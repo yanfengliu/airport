@@ -9,9 +9,11 @@
 // airside. A concourse's checkpoint is where its walking route from the hall crosses into it.
 // Rooms the map does have are used where they are; the rest are placed by those rules.
 
+import { indoorGateWalls } from '../../shared/gate-openings.ts';
+import { bridgeLines, DEPARTURES_FLOOR_HEIGHT } from '../../shared/jet-bridge.ts';
 import { mappedFloors } from './mapped-floors.ts';
 import { courtyard3 } from '../../shared/courtyard3.ts';
-import type { ClosedRoom, IndoorFloor, Layout, PolygonData } from '../../shared/layout.ts';
+import type { ClosedRoom, IndoorFloor, IndoorWall, Layout, PolygonData } from '../../shared/layout.ts';
 import { CONFIG } from '../config.ts';
 import { insidePolygon, withinAny } from './fittings.ts';
 import { NavGrid, UNREACHABLE } from './grid.ts';
@@ -19,7 +21,7 @@ import { NavGrid, UNREACHABLE } from './grid.ts';
 /** The walkable floors, by index into `grids`. */
 export const FLOOR = { arrivals: 0, landside: 1, airside: 2 } as const;
 /** Height of each floor above the ground, metres: the arrivals level, then the departures level. */
-export const FLOOR_HEIGHT = [0.6, 7.2, 7.2] as const;
+export const FLOOR_HEIGHT = [0.6, DEPARTURES_FLOOR_HEIGHT, DEPARTURES_FLOOR_HEIGHT] as const;
 
 /** Size of a grid cell, metres. */
 const CELL = 2.5;
@@ -92,6 +94,7 @@ export interface Place {
 }
 
 export interface TerminalPlan {
+  walls: IndoorWall[];
   mappedFloors: ReturnType<typeof mappedFloors>;
   grids: NavGrid[];
   /** The rooms closed to travellers that stay closed: none of them cuts off floor that could be walked to without it. */
@@ -332,7 +335,8 @@ export function buildTerminalPlan(layout: Layout, airlines: readonly { code: str
   }
   STAY_CLOSED.set(layout, closed);
   // The walls drawn inside: a step across one costs a long way round.
-  for (const w of layout.terminals.walls ?? []) {
+  const walls = indoorGateWalls(layout.terminals.walls ?? [], bridgeLines(layout).map((line) => line.threshold));
+  for (const w of walls) {
     for (const floor of w.floor === 'arrivals' ? [FLOOR.arrivals] : [FLOOR.landside, FLOOR.airside]) {
       for (let i = 2; i < w.pts.length; i += 2) grids[floor].addWall(w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1], WALL_THROUGH);
     }
@@ -504,6 +508,7 @@ export function buildTerminalPlan(layout: Layout, airlines: readonly { code: str
 
   const fields = new Map<number, Uint16Array>();
   return {
+    walls,
     mappedFloors: mappedFloors(layout.terminals, places),
     grids,
     closed,

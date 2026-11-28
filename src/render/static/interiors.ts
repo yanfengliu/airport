@@ -7,6 +7,8 @@
 // belts, and trays the x-ray belts. One group per level; the view shows one at a time.
 
 import * as THREE from 'three';
+import { bridgeLines } from '../../shared/jet-bridge.ts';
+import { splitGateWalls, GATE_DOOR_HEIGHT } from '../../shared/gate-openings.ts';
 import { courtyard3 } from '../../shared/courtyard3.ts';
 import type { AreaKind, Layout, PolygonData } from '../../shared/layout.ts';
 import { CAROUSEL_STRAIGHT, CAROUSEL_WIDTH, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, type Carousel, type Fitting, type FittingKind } from '../../sim/terminal/fittings.ts';
@@ -326,7 +328,14 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     const grids = lv === 'up' ? [terminals.plan.grids[FLOOR.landside], terminals.plan.grids[FLOOR.airside]] : [terminals.plan.grids[FLOOR.arrivals]];
     const floorAt = (x: number, y: number): boolean => grids.some((g) => g.cellAt(x, y) >= 0);
     const exterior = terminalGlazing(layout.terminals.buildings.map((b) => b.poly), lv === 'up' ? gallery : undefined, floorAt);
-    glassWalls(glass, frame, exterior, h, GLASS_HEIGHT, 3.0);
+    const gateDoors = lv === 'up' ? bridgeLines(layout).map((line) => line.threshold) : [];
+    const { panels, headers } = splitGateWalls(exterior, gateDoors);
+    glassWalls(glass, frame, panels, h, GLASS_HEIGHT, 3.0);
+    for (const [ax, ay, bx, by] of headers) {
+      pane(glass, ax, ay, bx, by, h + GATE_DOOR_HEIGHT, h + GLASS_HEIGHT, rgb(0xffffff));
+      wallAlong(frame, ax, ay, bx, by, h + GATE_DOOR_HEIGHT, h + GATE_DOOR_HEIGHT + 0.12, 0.16, MULLION, MULLION);
+      wallAlong(frame, ax, ay, bx, by, h + GLASS_HEIGHT, h + GLASS_HEIGHT + 0.28, 0.3, CUT, CUT);
+    }
     const rooms = fittings.rooms.filter((room) => level(room.floor) === lv);
     for (const room of rooms) {
       const area = layout.terminals.areas[room.room];
@@ -374,7 +383,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       wallAlong(frame, x0, y0, x1, y1, h, h + ROOM_WALL, 0.16, colour, CUT);
       drawn.push(x0, y0, x1, y1);
     };
-    for (const w of layout.terminals.walls ?? []) {
+    for (const w of terminals.plan.walls) {
       if (w.floor !== floorName) continue;
       for (let i = 2; i < w.pts.length; i += 2) wall(w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1], INNER_WALL);
     }

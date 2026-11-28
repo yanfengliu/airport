@@ -514,7 +514,7 @@ function at(f: { x: number; y: number; ux: number; uy: number }, along: number, 
 
 /** Everything inside the terminals, laid out from the plan, its queues and the mapped rooms. */
 export function buildFittings(layout: Layout, plan: TerminalPlan, queues: ReadonlyMap<number, ServiceQueue>, brandOf: (place: Place) => number, island: (place: Place) => boolean = () => false): Fittings {
-  const out = new Layouter(plan.grids, layout.terminals.buildings.map((b) => b.poly), new InnerWalls(layout.terminals.walls ?? [], plan.closed));
+  const out = new Layouter(plan.grids, layout.terminals.buildings.map((b) => b.poly), new InnerWalls(plan.walls, plan.closed));
   const span = new Map(layout.airfield.stands.map((s) => [s.id, s.span] as const));
   const gateSpan = new Map<number, number>();
   for (const [stand, place] of plan.holdroom) gateSpan.set(place.id, Math.max(gateSpan.get(place.id) ?? 0, span.get(stand) ?? 36));
@@ -533,7 +533,10 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
     if (place.kind === 'checkin') checkin(out, place, queue, brandOf(place), island(place));
     else if (place.kind === 'checkpoint') checkpoint(out, place, queue);
     else if (place.kind === 'customs') customs(out, place, queue);
-    else if (place.kind === 'holdroom') podium(out, place, queue);
+    else if (place.kind === 'holdroom') {
+      // E3's short turn past the partition needs space for the outside member of a walking pair.
+      podium(out, place, queue, place === plan.holdroom.get('E3'));
+    }
   }
   // Then what stands about them, where there is room left: kiosks, and boards where lines are joined.
   for (const id of ids) {
@@ -775,15 +778,21 @@ function customs(out: Layouter, place: Place, queue: ServiceQueue): void {
 export const BOOTH_FROM_PASSENGER = 0.4 + SIZE.booth[1] / 2;
 
 /** The gate: a reader at each boarding lane, the podium beside them. */
-function podium(out: Layouter, place: Place, queue: ServiceQueue): void {
+function podium(out: Layouter, place: Place, queue: ServiceQueue, wideReaderSpacing: boolean): void {
   const h = place.heading;
   const f = frameAt(place.x, place.y, h);
   for (const s of queue.servers) {
     const side = Math.sign((s.x - place.x) * -f.uy + (s.y - place.y) * f.ux) || 1;
     // Beside the lane, at the door or as near it as is inside the glass.
     const g = frameAt(s.x, s.y, h);
-    const along = [0.35, 0, -0.35, -0.7, -1.05].find((a) => out.withinWalls(...at(g, a, side * 0.42))) ?? -1.05;
-    const [x, y] = at(g, along, side * 0.42);
+    const across = side * (wideReaderSpacing ? 0.78 : 0.42);
+    const along = [0.35, 0, -0.35, -0.7, -1.05].find((a) => {
+      if (!wideReaderSpacing) return out.withinWalls(...at(g, a, across));
+      // The reader at the angled E3 window fits farther back. Check its whole base plus 2 cm.
+      const half = SIZE.reader[0] / 2 + 0.02;
+      return [-half, half].every((u) => [-half, half].every((v) => out.withinWalls(...at(g, a + u, across + v))));
+    }) ?? -1.05;
+    const [x, y] = at(g, along, across);
     out.put('reader', place.floor, x, y, h + Math.PI, 0, false);
   }
   // A metre into the hall from the door, on whichever side of the lanes there is floor for it.

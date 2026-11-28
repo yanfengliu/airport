@@ -4,6 +4,12 @@ Defects reported by the owner, each with the symptom as they saw it, what the in
 
 The mutation that made each gate go red is in [gate-proofs.md](gate-proofs.md).
 
+## Passengers could not walk from the departures level into a jet bridge (2026-11-28)
+
+The departures floor was at 7.2 m and the fixed link used the asset’s original 4.05 m floor. Both terminal views drew continuous glazing through gate entrances. Some indoor map walls duplicated that glazing. The aircraft-end checks verified the cab at the sill, while boarding completed at the scanner and arriving parties appeared inside the terminal.
+
+The fixed link now starts at a doorway in both wall meshes. The bridge deck and each walking party use the same threshold, fixed segments, rotunda, moving tunnel and aircraft sill. A retracting plate spans the final gap from the rigid cab to the aircraft skin. Boarding completes at the aircraft door. The regression raycasts at foot, body and head heights across the actual curtain walls, cutaway glazing and interior partitions at every contact gate. It also checks that the storey below and glazing above each door are still present. Contact aircraft wait for both the final walker and bridge retraction. The tests follow the selected indoor approach and both views of the deck. Rays into the aircraft verify a clear forward doorway when docked and a closed fuselage after departure. Scan cutoff, delayed inbound flights and starts in the middle of boarding have separate lifecycle regressions. [Doorway regression](../../test/gate-openings.test.ts)
+
 ## Bare terminals and lines too neat to be natural (2026-11-26)
 
 **Reported symptom:** "Airport needs seats, conveyor belt, luggage, stores, etc. I am not seeing those. Also why are people lining up so neatly? This is not natural." And then: "The interior is so basic and ugly right now." The owner pointed at Polyfork's low-poly models (polyfork.dev) for what objects and characters, and what art style, the airport should have.

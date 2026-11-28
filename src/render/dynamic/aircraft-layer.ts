@@ -1,13 +1,15 @@
 // Draws every aircraft, placed from simulation state and eased between simulation steps: most types
 // with one of Polyfork's airliners fitted to their size (src/shared/airframe.ts), the A380, which
 // Polyfork has no model of, with our own (tools/models/original/airliner.ts); each with its accent
-// colour the airline's. One instanced mesh per type. Without the models, each type is drawn from
+// colour the airline's. Open contact doors are instanced by type and side. Without the models, each type is drawn from
 // its proportions, with a tail in the airline's colour.
 
 import * as THREE from 'three';
 import type { Aircraft } from '../../sim/airside/aircraft.ts';
 import { AIRCRAFT } from '../../sim/fleet.ts';
 import { LIGHT_COLOURS, type Lights } from '../lights.ts';
+import { boardingSide, bridgeExtension, type BridgeEnd } from '../../shared/jet-bridge.ts';
+import { openAircraftDoor } from '../models/aircraft-door.ts';
 import { OWN_MODEL, modelFit } from '../../shared/airframe.ts';
 import { buildAircraftGeometry, lightsOf, type AircraftGeometry } from '../models/aircraft.ts';
 import { paintedMaterial, type Models } from '../models/library.ts';
@@ -42,6 +44,8 @@ interface TypeMeshes {
 
 export class AircraftLayer {
   readonly group = new THREE.Group();
+  private readonly ends: ReadonlyMap<string, BridgeEnd>;
+  private readonly displayed = new Map<number, TypeMeshes>();
   private readonly meshes = new Map<string, TypeMeshes>();
   private readonly matrix = new THREE.Matrix4();
   private readonly position = new THREE.Vector3();
@@ -51,7 +55,8 @@ export class AircraftLayer {
   private readonly colour = new THREE.Color();
   private readonly lamp = new THREE.Vector3();
 
-  constructor(models: Models = new Map()) {
+  constructor(models: Models = new Map(), ends: readonly BridgeEnd[] = []) {
+    this.ends = new Map(ends.map(end => [end.stand, end]));
     this.group.name = 'aircraft';
     const bodyMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.12, envMapIntensity: 0.9 });
     const liveryMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.1, envMapIntensity: 0.9 });
@@ -98,18 +103,48 @@ export class AircraftLayer {
     }
   }
 
+  /** Keep the ordinary body for flight and remote stands. Build a contact-door assembly only
+   * when a fully docked aircraft first uses that side, then instance it for subsequent visits. */
+  private bodyFor(a: Aircraft, now: number): TypeMeshes | undefined {
+    const ordinary = this.meshes.get(a.type.id);
+    if (!ordinary || a.phase !== 'parked' || a.visit.doorsClosed) return ordinary;
+    const end = this.ends.get(a.visit.stand);
+    if (!end || bridgeExtension(a.visit, now) < 1) return ordinary;
+    const side = boardingSide(a, end.x0, end.y0);
+    const key = a.type.id + (side === 1 ? '-open-left' : '-open-right');
+    let entry = this.meshes.get(key);
+    if (!entry) {
+      const body = ordinary.body.clone();
+      body.geometry = openAircraftDoor(ordinary.body.geometry, a.type, side);
+      body.name = 'aircraft-' + key;
+      body.count = 0;
+      this.group.add(body);
+      const livery = ordinary.livery?.clone() ?? null;
+      if (livery) {
+        livery.name = body.name + '-livery';
+        livery.count = 0;
+        this.group.add(livery);
+      }
+      entry = { body, livery, ids: [], lights: ordinary.lights };
+      this.meshes.set(key, entry);
+    }
+    return entry;
+  }
+
   /**
    * Place every aircraft; `alpha` is how far the frame is between the last two simulation steps.
    * With `lights`, each aircraft also shows its navigation lights, beacon, strobes and landing light.
    */
-  update(aircraft: readonly Aircraft[], alpha: number, lights: Lights | null = null): void {
+  update(aircraft: readonly Aircraft[], alpha: number, lights: Lights | null = null, now = 0): void {
+    this.displayed.clear();
     for (const entry of this.meshes.values()) entry.ids.length = 0;
     for (const a of aircraft) {
       if (a.phase === 'gone') continue;
-      const entry = this.meshes.get(a.type.id);
+      const entry = this.bodyFor(a, now);
       if (!entry || entry.ids.length >= CAPACITY) continue;
       const index = entry.ids.length;
       entry.ids.push(a.id);
+      this.displayed.set(a.id, entry);
       const x = a.px + (a.x - a.px) * alpha;
       const y = a.py + (a.y - a.py) * alpha;
       const alt = a.palt + (a.alt - a.palt) * alpha;
@@ -162,7 +197,7 @@ export class AircraftLayer {
 
   /** Project a body-local point (forward, up, right) in place, using the pose drawn this frame. */
   projectPoint(a: Aircraft, point: THREE.Vector3, camera: THREE.Camera): THREE.Vector3 | null {
-    const entry = this.meshes.get(a.type.id);
+    const entry = this.displayed.get(a.id);
     if (!entry) return null;
     const index = entry.ids.indexOf(a.id);
     if (index < 0) return null;

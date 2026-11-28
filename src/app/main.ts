@@ -1,6 +1,7 @@
 // Entry point: load the layout, build the world, run the frame loop, wire the controls.
 
 import * as THREE from 'three';
+import { bridgeCutaway } from '../render/bridge-cutaway.ts';
 import { MapCamera } from '../render/camera.ts';
 import { AircraftLayer } from '../render/dynamic/aircraft-layer.ts';
 import { BridgeLayer } from '../render/dynamic/bridge-layer.ts';
@@ -108,9 +109,10 @@ async function start(): Promise<void> {
   let sim = startSim(secondsOfDay);
   /** Simulated seconds owed to the simulation, less than one step. */
   let owed = 0;
-  const aircraftLayer = new AircraftLayer(models);
+  const aircraftLayer = new AircraftLayer(models, world.bridgeEnds);
   const gseLayer = new GseLayer(new Set(layout.airfield.stands.filter((s) => !s.contact).map((s) => s.id)), models);
   const bridgeLayer = new BridgeLayer(world.bridgeEnds, models);
+  const showBridgeInterior = bridgeCutaway(world.fixedBridges, bridgeLayer.group);
   const vehicleLayer = new VehicleLayer(models);
   const trainLayer = new TrainLayer(models);
   const peopleLayer = new PeopleLayer(60_000, models);
@@ -121,13 +123,14 @@ async function start(): Promise<void> {
   const setInside = (next: Inside): void => {
     inside = next;
     world.terminalShell.visible = next === 'off';
+    showBridgeInterior(next !== 'off');
     interiors.departures.visible = next === 'departures';
     interiors.arrivals.visible = next === 'arrivals';
     peopleLayer.group.visible = next !== 'off';
     peopleLayer.floors = [next === 'arrivals', next === 'departures', next === 'departures'];
   };
   const asked = params.get('inside');
-  if (asked === 'departures' || asked === 'arrivals') setInside(asked);
+  setInside(asked === 'departures' || asked === 'arrivals' ? asked : 'off');
   let speed = Number(params.get('speed') ?? 1);
   if (!Number.isFinite(speed) || speed < 0) speed = 1;
   let resumeSpeed = speed || 1;
@@ -321,8 +324,17 @@ async function start(): Promise<void> {
   });
 
   // Open a little above the first view and settle into it.
-  goToPreset(presetId ?? 'overview', true);
-  if (!params.has('capture')) {
+  const gateId = params.get('gate')?.toUpperCase();
+  const gate = gateId ? layout.airfield.stands.find((stand) => stand.id === gateId && stand.contact) : undefined;
+  if (gate?.door) {
+    const [x, y] = gate.door;
+    const plane = sim.airside.aircraft.find((aircraft) => aircraft.phase === 'parked' && aircraft.visit.stand === gate.id);
+    const dx = (plane?.x ?? gate.x) - x, dy = (plane?.y ?? gate.y) - y;
+    camera.setView({ x: x + 0.45 * dx, y: y + 0.45 * dy, h: 5, bearing: Math.atan2(dx, dy) * 180 / Math.PI - 75, distance: Math.max(52, Math.hypot(dx, dy) * 1.15), tilt: 47 }, true);
+    if (!asked) setInside('departures');
+    presetId = null;
+  } else goToPreset(presetId ?? 'overview', true);
+  if (presetId && !params.has('capture')) {
     const view = camera.view();
     camera.setView({ distance: view.distance * 1.5, tilt: Math.max(8, view.tilt - 14) }, true);
     goToPreset(presetId ?? 'overview');
@@ -338,7 +350,7 @@ async function start(): Promise<void> {
     world.lights.begin();
     // Moving lights are only worth placing once it is dark enough to see them.
     const lamps = stage.day < 0.85 ? world.lights : null;
-    aircraftLayer.update(sim.airside.aircraft, owed / CONFIG.dt, lamps);
+    aircraftLayer.update(sim.airside.aircraft, owed / CONFIG.dt, lamps, sim.time + owed);
     gseLayer.update(sim.airside.aircraft, sim.time + owed, owed / CONFIG.dt, camera.distance);
     bridgeLayer.update(sim.airside.aircraft, sim.time + owed);
     if (sim.roads) vehicleLayer.update(sim.roads.traffic.vehicles, owed / CONFIG.dt, camera.distance, lamps, camera.x, camera.y);

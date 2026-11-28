@@ -1,6 +1,9 @@
 // Terminal buildings from outside: curtain walls and roofs. The jet bridges are in bridges.ts.
 
 import * as THREE from 'three';
+import type { BridgeLine } from '../../shared/jet-bridge.ts';
+import { FLOOR, FLOOR_HEIGHT } from '../../sim/terminal/plan.ts';
+import { gateOpenings, GATE_DOOR_HEIGHT } from '../../shared/gate-openings.ts';
 import type { Building, Terminals } from '../../shared/layout.ts';
 import { MeshBuilder, fillPolygon, rgb, wallPolygon } from '../builder.ts';
 import type { FacadeTextures } from '../textures.ts';
@@ -31,7 +34,7 @@ export function terminalGlazing(facades: FacadeTextures): THREE.MeshStandardMate
   });
 }
 
-export function buildTerminalShells(terminals: Terminals, facades: FacadeTextures, mainHallParts: readonly Building[] = []): TerminalShells {
+export function buildTerminalShells(terminals: Terminals, facades: FacadeTextures, mainHallParts: readonly Building[] = [], bridges: readonly BridgeLine[] = []): TerminalShells {
   const shell = new THREE.Group();
   shell.name = 'terminal-shells';
 
@@ -43,11 +46,14 @@ export function buildTerminalShells(terminals: Terminals, facades: FacadeTexture
   const white = rgb(0xd6d9dc);
   const roofTone = rgb(0xb4b9bf);
   const glassTone = rgb(0xffffff);
+  const doorHeight = FLOOR_HEIGHT[FLOOR.airside];
+  const doors = bridges.map((line) => line.threshold);
+  const openings = { bottom: doorHeight, top: doorHeight + GATE_DOOR_HEIGHT, ranges: (edge: [number, number, number, number]) => gateOpenings(edge, doors) };
   const drawShell = (b: Pick<Building, 'poly' | 'minHeight' | 'height'>): void => {
     const top = b.height;
     const base = b.minHeight ?? 0;
     const glazedTop = Math.max(base + 1, top - FASCIA);
-    wallPolygon(glass, b.poly, base, glazedTop, glassTone, 1);
+    wallPolygon(glass, b.poly, base, glazedTop, glassTone, 1, openings);
     wallPolygon(trim, b.poly, glazedTop, top + 0.5, white);
     fillPolygon(roofs, b.poly, top, roofTone);
     if (base > 0.5) {

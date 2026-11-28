@@ -104,8 +104,14 @@ export function fillPolygon(b: MeshBuilder, poly: PolygonData, h: number, c: RGB
   }
 }
 
+interface WallApertures {
+  bottom: number;
+  top: number;
+  ranges: (edge: [number, number, number, number]) => [number, number][];
+}
+
 /** Vertical walls around every ring of a polygon, from h0 up to h1, facing away from the solid. */
-export function wallPolygon(b: MeshBuilder, poly: PolygonData, h0: number, h1: number, c: RGB, uvScale = 0): void {
+export function wallPolygon(b: MeshBuilder, poly: PolygonData, h0: number, h1: number, c: RGB, uvScale = 0, openings?: WallApertures): void {
   const rings: { flat: Flat; outer: boolean }[] = [{ flat: poly.outer, outer: true }, ...(poly.holes ?? []).map((flat) => ({ flat, outer: false }))];
   for (const { flat, outer } of rings) {
     const n = flat.length / 2;
@@ -124,13 +130,27 @@ export function wallPolygon(b: MeshBuilder, poly: PolygonData, h0: number, h1: n
       if (len < 0.01) continue;
       const nx = (y1 - y0) / len;
       const ny = -(x1 - x0) / len;
-      const u0 = run * uvScale;
-      const u1 = (run + len) * uvScale;
-      const a = b.vertex(x0, y0, h0, nx, ny, 0, c, u0, h0 * uvScale);
-      const bb = b.vertex(x1, y1, h0, nx, ny, 0, c, u1, h0 * uvScale);
-      const cc = b.vertex(x1, y1, h1, nx, ny, 0, c, u1, h1 * uvScale);
-      const d = b.vertex(x0, y0, h1, nx, ny, 0, c, u0, h1 * uvScale);
-      b.quad(a, bb, cc, d);
+      const panel = (from: number, to: number, low: number, high: number): void => {
+        if (to <= from || high <= low) return;
+        const ax = x0 + (x1 - x0) * from, ay = y0 + (y1 - y0) * from;
+        const bx = x0 + (x1 - x0) * to, by = y0 + (y1 - y0) * to;
+        const u0 = (run + len * from) * uvScale, u1 = (run + len * to) * uvScale;
+        const a = b.vertex(ax, ay, low, nx, ny, 0, c, u0, low * uvScale);
+        const bb = b.vertex(bx, by, low, nx, ny, 0, c, u1, low * uvScale);
+        const cc = b.vertex(bx, by, high, nx, ny, 0, c, u1, high * uvScale);
+        const d = b.vertex(ax, ay, high, nx, ny, 0, c, u0, high * uvScale);
+        b.quad(a, bb, cc, d);
+      };
+      let at = 0;
+      if (openings && h1 > openings.bottom && h0 < openings.top) {
+        for (const [from, to] of openings.ranges([x0, y0, x1, y1])) {
+          panel(at, from, h0, h1);
+          panel(from, to, h0, openings.bottom);
+          panel(from, to, openings.top, h1);
+          at = to;
+        }
+      }
+      panel(at, 1, h0, h1);
       run += len;
     }
   }

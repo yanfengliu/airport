@@ -2,6 +2,7 @@
 // Each person runs a short script of steps (walk to a place, join a queue, wait, change floor,
 // leave); the systems that own flights, security and shops write those scripts.
 
+import type { WalkwayPoint } from '../../shared/jet-bridge.ts';
 import { UNREACHABLE, type NavGrid } from './grid.ts';
 import { SPACING, type LineSpot, type ServiceQueue } from './queue.ts';
 
@@ -9,7 +10,7 @@ export const ROLE = { passenger: 0, security: 1, agent: 2, gate: 3, shop: 4, cle
 export type RoleName = keyof typeof ROLE;
 
 /** What a person is doing this moment. */
-export const ACT = { idle: 0, walk: 1, toPoint: 2, queued: 3, served: 4, wait: 5, exit: 6 } as const;
+export const ACT = { idle: 0, walk: 1, toPoint: 2, queued: 3, served: 4, wait: 5, exit: 6, bridge: 7 } as const;
 
 /** How a person holds themselves: standing, or sitting in a seat. */
 export const POSE = { standing: 0, sitting: 1 } as const;
@@ -42,7 +43,15 @@ const SEAT = -2;
 /** Distance-field value below which a walk has arrived (tenths of a cell). */
 const ARRIVED = 12;
 
+export const BRIDGE_FLOW = { boarding: 1, arriving: 2 } as const;
+export const BRIDGE_ROW_DEPTH = 0.75;
+export const BRIDGE_FILE_SPACING = 0.68;
+export const TRAILING_BAG = 0.5;
+type BoardingDoor = WalkwayPoint & { ux: number; uy: number; index: number };
+type Crossing = { points: readonly WalkwayPoint[]; next: number; transfer?: { x: number; y: number }; door?: BoardingDoor };
+
 export interface PeopleEvents {
+  bridgeEnded?(person: number, direction: number): void;
   /** A `notify` step was reached. */
   notify(person: number, event: number): void;
   /** A person was called to a server after waiting `waited` seconds, and finished being served. */
@@ -56,6 +65,9 @@ export interface PeopleEvents {
 
 export class People {
   readonly capacity: number;
+  /** 0 on a terminal floor, 1 walking to an aircraft, 2 walking from it. */
+  readonly bridge: Uint8Array;
+  private readonly crossings = new Map<number, Crossing>();
   /** One past the highest index ever used. */
   high = 0;
   alive: Uint8Array;
@@ -129,6 +141,7 @@ export class People {
 
   constructor(capacity: number, grids: NavGrid[], floorHeight: (floor: number, cell: number) => number, signals = 4096) {
     this.capacity = capacity;
+    this.bridge = new Uint8Array(capacity);
     this.grids = grids;
     this.floorHeight = floorHeight;
     this.alive = new Uint8Array(capacity);
@@ -259,6 +272,8 @@ export class People {
     if (!this.alive[id]) return;
     this.leaveCell(id);
     if (this.queue[id] >= 0) this.queues[this.queue[id]].leave(id);
+    this.crossings.delete(id);
+    this.bridge[id] = 0;
     this.alive[id] = 0;
     this.queue[id] = -1;
     this.seat[id] = -1;
@@ -267,17 +282,107 @@ export class People {
     this.count -= 1;
   }
 
+  syncFloorCell(id: number): void {
+    this.leaveCell(id);
+    this.enterCell(id);
+  }
+
   /** Replace what is left of a person's script. Steps are [kind, arg] pairs. */
   setScript(id: number, steps: readonly number[]): void {
     const n = Math.min(STEPS, steps.length / 2);
     for (let i = 0; i < n * 2; i += 1) this.script[id * STEPS * 2 + i] = steps[i];
     this.length[id] = n;
     this.pc[id] = 0;
-    this.act[id] = ACT.idle;
+    this.act[id] = this.bridge[id] ? ACT.bridge : ACT.idle;
     if (this.queue[id] >= 0) {
       this.queues[this.queue[id]].leave(id);
       this.queue[id] = -1;
     }
+  }
+
+  /** Enter the shared centreline at its end. Local passengers resume on the threshold's indoor
+   * cell. Customs bus transfers begin after the arriving party has left the bridge. */
+  followBridge(id: number, points: readonly WalkwayPoint[], direction: 1 | 2, transfer?: { x: number; y: number }): void {
+    const arriving = direction === BRIDGE_FLOW.arriving;
+    const at = arriving ? points.length - 1 : 0;
+    const first = points[at];
+    this.leaveCell(id);
+    this.x[id] = this.px[id] = first.x;
+    this.y[id] = this.py[id] = first.y;
+    this.h[id] = this.ph[id] = first.height;
+    this.bridge[id] = direction;
+    this.act[id] = ACT.bridge;
+    this.pose[id] = POSE.standing;
+    this.seat[id] = -1;
+    const crossing: Crossing = { points, next: at + (arriving ? -1 : 1), transfer };
+    if (!arriving) {
+      const lastPerson = (this.size[id] - 1) * BRIDGE_FILE_SPACING;
+      const lastBag = (this.luggage[id] - 1) * BRIDGE_FILE_SPACING + TRAILING_BAG;
+      const clearance = Math.max(lastPerson, lastBag);
+      const sill = points.at(-1)!, plate = points.at(-2)!;
+      const dx = sill.x - plate.x, dy = sill.y - plate.y, span = Math.hypot(dx, dy);
+      if (span > 0) {
+        const ux = dx / span, uy = dy / span;
+        crossing.door = { ...sill, ux, uy, index: points.length - 1 };
+        // The leader keeps walking into the vestibule while the single file passes through the door.
+        if (clearance > 0) crossing.points = [...points, { x: sill.x + ux * clearance, y: sill.y + uy * clearance, height: sill.height }];
+      }
+    }
+    this.crossings.set(id, crossing);
+  }
+
+  bridgePoints(id: number): readonly WalkwayPoint[] | undefined { return this.crossings.get(id)?.points; }
+
+  boardingDoor(id: number): BoardingDoor | undefined { return this.crossings.get(id)?.door; }
+
+  /** Signed distance the leader has walked into the cabin, once the route has reached this door. */
+  pastSill(id: number, x: number, y: number): number {
+    const crossing = this.crossings.get(id), door = crossing?.door;
+    if (!door || crossing!.next <= door.index) return -Infinity;
+    return (x - door.x) * door.ux + (y - door.y) * door.uy;
+  }
+
+  private crossBridge(id: number, distance: number): void {
+    const crossing = this.crossings.get(id)!;
+    const direction = this.bridge[id];
+    const arriving = direction === BRIDGE_FLOW.arriving;
+    while (crossing.next >= 0 && crossing.next < crossing.points.length) {
+      if (distance <= 0) return;
+      const goal = crossing.points[crossing.next];
+      const dx = goal.x - this.x[id], dy = goal.y - this.y[id], dh = goal.height - this.h[id];
+      const length = Math.hypot(dx, dy, dh);
+      if (Math.hypot(dx, dy) > 0.001) this.facing[id] = Math.atan2(dy, dx);
+      if (length > distance) {
+        const fraction = distance / length;
+        this.x[id] += dx * fraction;
+        this.y[id] += dy * fraction;
+        this.h[id] += dh * fraction;
+        return;
+      }
+      this.x[id] = goal.x;
+      this.y[id] = goal.y;
+      this.h[id] = goal.height;
+      distance -= length;
+      crossing.next += arriving ? -1 : 1;
+      // Keep the final previous/current pair for one interpolation interval before the owner's
+      // completion callback releases the party's index. This also covers a solo traveller.
+      if (!arriving && crossing.next === crossing.points.length) return;
+    }
+    this.crossings.delete(id);
+    this.bridge[id] = 0;
+    this.act[id] = ACT.idle;
+    if (crossing.door) {
+      this.x[id] = crossing.door.x;
+      this.y[id] = crossing.door.y;
+    }
+    if (arriving) {
+      if (crossing.transfer) {
+        this.x[id] = this.px[id] = crossing.transfer.x;
+        this.y[id] = this.py[id] = crossing.transfer.y;
+      }
+      this.enterCell(id);
+    }
+    this.events?.bridgeEnded?.(id, direction);
   }
 
   private enterCell(id: number): void {
@@ -317,6 +422,9 @@ export class People {
       }
       if (!this.alive[id]) continue;
       switch (this.act[id]) {
+        case ACT.bridge:
+          this.crossBridge(id, this.speed[id] * dt);
+          break;
         case ACT.walk:
           this.walk(id, dt);
           break;

@@ -1,6 +1,7 @@
 // The static world: everything that does not move, built once from the layout.
 
 import * as THREE from 'three';
+import { bridgeLines } from '../shared/jet-bridge.ts';
 import { courtyard3 } from '../shared/courtyard3.ts';
 import type { Building, Layout, TerminalBuilding } from '../shared/layout.ts';
 import { insidePolygon, withinAny } from '../sim/terminal/fittings.ts';
@@ -32,6 +33,8 @@ export interface StaticWorld {
   group: THREE.Group;
   /** Terminal walls and roofs, hidden in cut-away view. */
   terminalShell: THREE.Group;
+  /** Fixed links and rotundas, including their original instance transforms in cutaway. */
+  fixedBridges: THREE.Group;
   /** The ends of the jet bridges that reach out to the aircraft, drawn as they move. */
   bridgeEnds: BridgeEnd[];
   /** Fixed lights, and the moving ones other layers add each frame between `begin` and `end`. */
@@ -104,12 +107,13 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map()): St
   group.add(buildings.group);
   glows.push(...buildings.glows);
 
-  const terminals = buildTerminalShells(layout.terminals, facades, drawn.mainHallParts);
+  const lines = bridgeLines(layout);
+  const terminals = buildTerminalShells(layout.terminals, facades, drawn.mainHallParts, lines);
   // The parts of the terminals above their roofs only: the houses are in the buildings above already.
   const roofParts = buildBuildings({ buildings: drawn.aboveRoofs, boxes: [] }, facades, () => false, false);
   terminals.shell.add(roofParts.group);
   // The bridges stay when the roofs come off for the cut-away view.
-  const bridges = buildBridges(layout, models);
+  const bridges = buildBridges(layout, models, lines);
   group.add(terminals.shell, bridges.group);
   glows.push(...terminals.glows, ...roofParts.glows);
 
@@ -136,6 +140,7 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map()): St
   return {
     group,
     terminalShell: terminals.shell,
+    fixedBridges: bridges.group,
     bridgeEnds: bridges.ends,
     lights,
     update(seconds: number, day: number, view: FrameView): void {

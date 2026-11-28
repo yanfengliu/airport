@@ -14,6 +14,8 @@ import { BridgeLayer, doorFor } from '../src/render/dynamic/bridge-layer.ts';
 import { airfieldFurniture } from '../src/render/static/airfield-props.ts';
 import { BRIDGE_PARTS, BRIDGE_SHORTEST, JET_BRIDGE, ROTUNDA_GAP, buildBridges } from '../src/render/static/bridges.ts';
 import { airframe } from '../src/shared/airframe.ts';
+import { bridgeLines, dockedWalkway, type WalkwayPoint } from '../src/shared/jet-bridge.ts';
+import { FLOOR, FLOOR_HEIGHT } from '../src/sim/terminal/plan.ts';
 import { outline, polygonGap } from '../src/shared/footprint.ts';
 import { fuselageAt, newFuselage } from '../src/sim/airfield/path.ts';
 import { standPath, type Aircraft } from '../src/sim/airside/aircraft.ts';
@@ -137,8 +139,65 @@ describe('the jet bridges', () => {
     const { ends, group } = bridges();
     expect(ends.length).toBeGreaterThan(90);
     const names = group.children.map((m) => m.name).sort();
-    expect(names).toEqual(['jet-bridge-links', 'jet-bridge-posts', 'jet-bridge-rotundas']);
+    expect(names).toEqual(['jet-bridge-links', 'jet-bridge-posts', 'jet-bridge-rotunda-pedestals', 'jet-bridge-rotundas']);
     expect((group.children.find((m) => m.name === 'jet-bridge-rotundas') as THREE.InstancedMesh).count).toBe(ends.length);
+  });
+
+  it('connects all 104 contact gates to their actual facade at the departures floor, including the estimated B1 line', () => {
+    const lines = bridgeLines(layout);
+    const contact = layout.airfield.stands.filter(s => s.contact && s.door);
+    expect(lines.map(l => l.stand).sort()).toEqual(contact.map(s => s.id).sort());
+    expect(lines).toHaveLength(104);
+    expect(contact.filter(s => !s.bridge).map(s => s.id)).toEqual(['B1']);
+    for (const line of lines) {
+      const th = line.threshold, first = line.fixed[0];
+      const wall = layout.terminals.buildings.find(b => b.id === th.building)!.poly.outer;
+      const j = (th.edge + 2) % wall.length;
+      expect(toRing([wall[th.edge], wall[th.edge + 1], wall[j], wall[j + 1]], th.x, th.y)).toBeLessThan(1e-5);
+      expect(insideRing(wall, th.x + 0.2 * Math.cos(first.heading), th.y + 0.2 * Math.sin(first.heading))).toBe(false);
+      expect([first.x0, first.y0, th.height, first.startHeight]).toEqual([th.x, th.y, FLOOR_HEIGHT[FLOOR.airside], th.height]);
+    }
+  });
+
+  it('places the floor under the walked centreline on the source model and the fallback from each facade to the airliner', () => {
+    const check = new THREE.Raycaster();
+    check.near = 0;
+    check.far = 0.55;
+    const downward = new THREE.Vector3(0, -1, 0);
+    const faults: string[] = [];
+    const sim = new Sim(layout, { seed: 7, startTime: 4 * 3600 });
+    const lines = bridgeLines(layout);
+    for (const line of lines) {
+      const stand = layout.airfield.stands.find(s => s.id === line.stand)!;
+      const type = AIRCRAFT.A320;
+      const path = standPath(sim.airside.net, stand.id, type.length);
+      if (!path) continue;
+      const pose = fuselageAt(path, path.total, newFuselage());
+      const plane = { x: pose.x, y: pose.y, heading: pose.heading, type, phase: 'parked', visit: { stand: stand.id, doorsClosed: false, onBlockAt: -40 } } as Aircraft;
+      const walk = dockedWalkway(line, plane);
+      expect(walk[0]).toEqual(line.threshold);
+      for (const assets of [models, new Map()]) {
+        const { group, ends } = buildBridges(layout, assets, [line]);
+        const moving = new BridgeLayer(ends, assets);
+        moving.update([plane], 0);
+        group.updateMatrixWorld(true);
+        moving.group.updateMatrixWorld(true);
+        const hit = (p: WalkwayPoint): boolean => {
+          check.set(new THREE.Vector3(p.x, p.height + 0.28, -p.y), downward);
+          return check.intersectObjects([group, moving.group], true).some(h => Math.abs(h.point.y - p.height) < 0.075);
+        };
+        // Full slope and flat landings, through bends, over the drum and up to the sill.
+        for (let i = 1; i < walk.length; i++) {
+          const a = walk[i - 1], b = walk[i];
+          for (const t of [0.04, 0.5, 0.96]) {
+            if (!hit({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, height: a.height + (b.height - a.height) * t })) {
+              faults.push(stand.id + ' ' + (assets.size ? 'model' : 'fallback') + ' segment ' + i + ' at ' + t);
+            }
+          }
+        }
+      }
+    }
+    expect(faults.slice(0, 20)).toEqual([]);
   });
 
   it('park, with no aircraft at the stand, pulled well back: the cab no further out than half the mapped length, or the shortest the bridge gets', () => {
@@ -220,7 +279,7 @@ describe('the jet bridges', () => {
         const path = standPath(sim.airside.net, end.stand, type.length);
         if (!path) continue;
         const pose = fuselageAt(path, path.total, newFuselage());
-        const plane = { x: pose.x, y: pose.y, heading: pose.heading, type, phase: 'parked', visit: { stand: end.stand, doorsClosed: false } } as unknown as Aircraft;
+        const plane = { x: pose.x, y: pose.y, heading: pose.heading, type, phase: 'parked', visit: { stand: end.stand, doorsClosed: false, onBlockAt: -40 } } as unknown as Aircraft;
         const layer = new BridgeLayer([end], models);
         layer.update([plane], 0);
         const placed = (name: string): THREE.Matrix4 => {

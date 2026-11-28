@@ -13,13 +13,13 @@ npm run dev
 
 Then open the address Vite prints. `npm run build && npm run preview` serves the production build instead.
 
-The page takes a few parameters: `t=14:30` starts at that time of day, `seed=7` picks the day's schedule, `view=terminals` a camera preset, `speed=15` the speed, `weather=fog` the weather (`clear`, `low-cloud`, `fog`, `storm`), `inside=departures` the cut-away view, `board=1` opens the flight board and `ops=0` closes the operations panel.
+The page takes a few parameters: `t=14:30` starts at that time of day, `seed=7` picks the day's schedule, `view=terminals` a camera preset, `gate=B20` frames the gate and its bridge on the departures level, `speed=15` the speed, `weather=fog` the weather (`clear`, `low-cloud`, `fog`, `storm`), `inside=departures` the cut-away view, `board=1` opens the flight board and `ops=0` closes the operations panel.
 
 ## Controls
 
 - Drag to pan; right-drag, or drag with Shift held, to turn and tilt; wheel to zoom. The number keys go to the camera presets along the bottom. W, A, S and D pan, Q and E turn, R and V tilt, Z and X zoom.
 - Space pauses; `[` and `]` change speed (1×, 5×, 15×, 60×); the top bar jumps to dawn, day, dusk or night.
-- `I` lifts the terminal roofs to show the departures level, then the arrivals level.
+- `I` lifts the terminal roofs to show the departures level, then the arrivals level. Open `?gate=B20&t=08:30&ops=0` to watch a specific bridge. The departures cutaway reveals the walk from the gate reader to the aircraft. Families finish boarding when their last member and bag clear the sill.
 - `M` opens the passenger map. Select a terminal, floor and destination to locate it in the cutaway. Each terminal links to its official printable SFO map.
 - `O` opens the operations panel: the runway plan, weather, landing and take-off rates, delays, gates, every security checkpoint, bags, road speeds and an event log. Its buttons change the weather, close runways and close checkpoints, and the airport responds. A closed runway takes no new traffic, while aircraft already on their way to it still use it; a closed checkpoint works through its line and sends new travellers to the next one.
 - `B` opens the departure and arrival boards. Click a row, or click an aircraft anywhere on it on the map, to see its card; `F` follows it with the camera and `Esc` lets it go.

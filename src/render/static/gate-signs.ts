@@ -26,7 +26,7 @@ export interface GateSign {
 export function gateSigns(t: Terminals): GateSign[] {
   const signs: GateSign[] = [];
   const indoors = withinAny(t.map.terminals.buildings.map((b) => b.poly));
-  const walls = new InnerWalls(t.map.terminals.walls ?? [], t.plan.closed);
+  const walls = new InnerWalls(t.plan.walls, t.plan.closed);
   for (const [label, gate] of t.plan.holdroom) {
     const queue = t.queues.get(gate.id);
     if (!queue) continue;

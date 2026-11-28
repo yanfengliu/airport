@@ -1,5 +1,7 @@
 # Devlog Summary
 
+- 2026-11-28 · **Passengers walk from all 104 contact gates into the aircraft.** The departures doorways, sloping galleries and movable plates share a continuous floor with the open aircraft doorway. Arrivals walk it in reverse. Boarding finishes when the last person and bag in a party cross the sill, and pushback waits for retraction. [Boarding bridges](../work/0_sfo-simulation/plan.md#departure-level-jet-bridges)
+
 - 2026-11-28 · **A passenger map opens on the terminal and floor you choose.** The four official FlySFO maps guide the directory, the cutaways show terminal-specific surfaces and numbered gates, and the International Terminal has its bowed roof and skylights. Passengers can walk the mapped Courtyard 3 gallery between the D and E gates. Both AirTrain lines use the shared Terminals 2 and 3 station during the Terminal 3 West works. [Map sources and limits](../../README.md#public-terminal-maps).
 
 - 2026-11-28 · **Flights now drive work at the stand and traffic at the curb.** Shared crews refuel, inspect and clean parked aircraft. Boarding and pushback wait for release. Flight loads generate drop-offs and actual arrivals generate pickups. Staffed shops and cafés sell finite stock replenished by scheduled concourse deliveries. The aircraft card and Operations show current work and demand. [Simulation plan](../work/0_sfo-simulation/plan.md).

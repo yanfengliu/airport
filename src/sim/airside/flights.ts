@@ -23,6 +23,7 @@ export interface Visit {
   /** Actual times, once they have happened; NOT_YET until then. */
   landedAt: number;
   onBlockAt: number;
+  doorsClosedAt: number;
   offBlockAt: number;
   airborneAt: number;
   stand: string;
@@ -37,6 +38,8 @@ export interface Visit {
   deplaned: number;
   boarded: number;
   boardingOpen: boolean;
+  /** Booked outbound service was cancelled before the inbound aircraft arrived. */
+  outboundCancelled: boolean;
   doorsClosed: boolean;
   /** Go-arounds flown on this arrival. */
   goArounds: number;
@@ -47,6 +50,18 @@ export interface Visit {
  * simulation can start before midnight, and the book holds the day before, so times can be negative.
  */
 export const NOT_YET = -Infinity;
+
+export function departureClosed(visit: Visit): boolean {
+  return visit.outboundCancelled || visit.doorsClosed;
+}
+
+/** Both passenger simulations release the bridge from the instant the cabin doors actually close. */
+export function closePassengerDoors(visit: Visit, now: number): void {
+  if (visit.doorsClosed) return;
+  visit.doorsClosedAt = now;
+  visit.doorsClosed = true;
+  visit.boardingOpen = false;
+}
 
 /** Seconds of the day of a simulation time, which may be negative. */
 const clock = (t: number): number => ((t % DAY) + DAY) % DAY;
@@ -96,6 +111,7 @@ export class FlightBook {
           queuedEta: NOT_YET,
           landedAt: NOT_YET,
           onBlockAt: NOT_YET,
+          doorsClosedAt: NOT_YET,
           offBlockAt: NOT_YET,
           airborneAt: NOT_YET,
           stand: rotation.stand,
@@ -108,6 +124,7 @@ export class FlightBook {
           deplaned: 0,
           boarded: 0,
           boardingOpen: false,
+          outboundCancelled: false,
           doorsClosed: false,
           goArounds: 0,
         });
@@ -180,6 +197,10 @@ export class FlightBook {
       if (v.airborneAt !== NOT_YET) {
         status = 'Departed';
         tone = 'done';
+      }
+      if (v.outboundCancelled) {
+        status = 'Cancelled';
+        tone = 'late';
       }
       rows.push({ visit: v.id, flight: v.rotation.depFlight, airline: v.rotation.airline, city: DESTINATIONS[v.rotation.to].city, scheduled: clock(v.std), estimated: clock(v.offBlockAt !== NOT_YET ? v.offBlockAt : v.etd), gate: v.stand, status, tone });
     }

@@ -5,9 +5,10 @@
 // so that a whole terminal's crowd stays cheap to draw.
 
 import * as THREE from 'three';
+import { memberOnTurn, turningParty } from './bridge-formation.ts';
 import { CONFIG } from '../../sim/config.ts';
 import type { Fittings } from '../../sim/terminal/fittings.ts';
-import { ACT, POSE, ROLE, type People } from '../../sim/terminal/people.ts';
+import { ACT, BRIDGE_FILE_SPACING, BRIDGE_ROW_DEPTH, POSE, ROLE, TRAILING_BAG, type People } from '../../sim/terminal/people.ts';
 import { MeshBuilder, box, type RGB } from '../builder.ts';
 import { Crowd, OUTFITS, flatMaterial, outfitTable, placement, type Models } from '../models/library.ts';
 
@@ -100,7 +101,7 @@ export class PeopleLayer {
   private readonly skin: THREE.Color[];
   /** Beyond this camera distance nobody is drawn. */
   maxDistance = 3200;
-  /** Which floors to draw: a person is shown when `floors[person's floor]` is true. */
+  /** Which interior floors to draw. People on the raised bridge deck appear in either cutaway. */
   floors: boolean[] = [true, true, true];
   /** The seats the simulation sits people in, for drawing a party seated in a row. */
   fittings: Fittings | null = null;
@@ -227,7 +228,7 @@ export class PeopleLayer {
     let drawn = 0;
     this.drawnNear.fill(0, 0, people.high);
     for (let id = 0; id < people.high && drawn < NEAR_MOST; id += 1) {
-      if (!people.alive[id] || !this.floors[people.floor[id]]) continue;
+      if (!people.alive[id] || (!this.floors[people.floor[id]] && !people.bridge[id])) continue;
       const x = people.px[id] + (people.x[id] - people.px[id]) * alpha;
       const y = people.py[id] + (people.y[id] - people.py[id]) * alpha;
       const fx = x - this.nearX;
@@ -252,6 +253,7 @@ export class PeopleLayer {
       const dy = people.y[id] - people.py[id];
       const walking = dx * dx + dy * dy > 0.0004;
       const facing = walking ? Math.atan2(dy, dx) : people.facing[id];
+      const grade = people.bridge[id] && walking ? (people.h[id] - people.ph[id]) / Math.hypot(dx, dy) : 0;
       const c = Math.cos(facing);
       const s = Math.sin(facing);
       const size = Math.max(1, people.size[id]);
@@ -262,6 +264,10 @@ export class PeopleLayer {
       const pace = Math.sqrt(dx * dx + dy * dy) / CONFIG.dt;
       const running = walking && !queued && pace > RUNNING && pace < 8;
       const luggage = people.luggage[id];
+      const entered = people.bridge[id] ? people.pastSill(id, x, y) : -Infinity;
+      const door = people.bridge[id] ? people.boardingDoor(id) : undefined;
+      const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
+      const turn = turningParty(people, id, x, y, h);
       for (let member = 0; member < size; member += 1) {
         const crowd = this.crowdOf(people, id, member);
         if (!crowd) continue;
@@ -282,9 +288,9 @@ export class PeopleLayer {
           // another in a line, a loose knot standing about.
           let ahead = 0;
           let left = 0;
-          if (walking) {
+          if (walking || people.bridge[id]) {
             left = (member - (Math.min(size, 2) - 1) / 2) * 0.62 * (member < 2 ? 1 : 0);
-            ahead = member < 2 ? 0 : -0.75;
+            ahead = member < 2 ? 0 : -BRIDGE_ROW_DEPTH;
             if (member >= 2) left = (member - 2.5) * 0.55;
           } else if (queued) {
             ahead = -member * 0.62;
@@ -309,16 +315,26 @@ export class PeopleLayer {
             frame = first + (Math.floor((((this.time / IDLE_SECONDS + (mix(serial, 53 + member) % 1000) / 1000) % 1) + 1) % 1 * count) % count);
           }
         }
-        crowd.add(mx, my, h, face, frame, outfit, member >= 2 && size >= 3 ? 1 : tall);
+        const corner = turn ? memberOnTurn(turn, member, size) : null;
+        const feet = corner?.feet ?? h + grade * ((mx - x) * c + (my - y) * s);
+        if (corner) { mx = corner.x; my = corner.y; face = corner.face; }
+        const backInFile = member * BRIDGE_FILE_SPACING;
+        // Leave the centre at the sill for the rest of the step in which it crosses, so interpolation
+        // can display the actual last footfall even when a long step straddles the door.
+        if (previous < backInFile - 0.0001) {
+          const at = entered >= backInFile - 0.0001 ? door : undefined;
+          crowd.add(at?.x ?? mx, at?.y ?? my, at?.height ?? feet, face, frame, outfit, member >= 2 && size >= 3 ? 1 : tall);
+        }
         // A suitcase each, for as many members as the party has bags, pulled behind or stood beside.
-        if (this.bags && member < luggage && !sitting && this.bagCount < this.bags.instanceMatrix.count) {
+        if (this.bags && member < luggage && !sitting && previous < backInFile + TRAILING_BAG - 0.0001 && this.bagCount < this.bags.instanceMatrix.count) {
           const fc = Math.cos(face);
           const fs = Math.sin(face);
-          const back = walking ? 0.5 : -0.05;
-          const right = walking ? 0.3 : 0.42;
+          const back = walking || people.bridge[id] ? TRAILING_BAG : -0.05;
+          const right = (walking ? 0.3 : 0.42) * (1 - (turn?.narrow ?? 0));
           const bx = mx - fc * back + fs * right;
           const by = my - fs * back - fc * right;
-          this.bags.setMatrixAt(this.bagCount, placement(this.matrix, bx, by, h, face, 0.85, 0.85, 0.85, walking ? 0.5 : 0));
+          const at = entered >= backInFile + TRAILING_BAG - 0.0001 ? door : undefined;
+          this.bags.setMatrixAt(this.bagCount, placement(this.matrix, at?.x ?? bx, at?.y ?? by, at?.height ?? feet - grade * back, face, 0.85, 0.85, 0.85, walking ? 0.5 : 0));
           this.bagCount += 1;
         }
       }
@@ -330,7 +346,7 @@ export class PeopleLayer {
     if (show) {
       const matrices = this.bodies.instanceMatrix.array as Float32Array;
       for (let id = 0; id < people.high && count < this.capacity; id += 1) {
-        if (!people.alive[id] || !this.floors[people.floor[id]] || this.drawnNear[id]) continue;
+        if (!people.alive[id] || this.drawnNear[id] || (!this.floors[people.floor[id]] && !people.bridge[id])) continue;
         const x = people.px[id] + (people.x[id] - people.px[id]) * alpha;
         const y = people.py[id] + (people.y[id] - people.py[id]) * alpha;
         const h = people.ph[id] + (people.h[id] - people.ph[id]) * alpha;
@@ -341,27 +357,39 @@ export class PeopleLayer {
         const c = Math.cos(heading);
         const s = Math.sin(heading);
         const size = Math.max(1, people.size[id]);
+        const bridge = people.bridge[id];
+        const entered = bridge ? people.pastSill(id, x, y) : -Infinity;
+        const door = bridge ? people.boardingDoor(id) : undefined;
+        const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
+        const turn = turningParty(people, id, x, y, h);
+        const grade = bridge && dx * dx + dy * dy > 0.0004 ? (people.h[id] - people.ph[id]) / Math.hypot(dx, dy) : 0;
         for (let member = 0; member < size && count < this.capacity; member += 1) {
-          // Members walk abreast, a little staggered, about half a metre apart.
-          const across = (member - (size - 1) / 2) * 0.55;
-          const back = (member % 2) * 0.35;
-          const mx = x - s * across - c * back;
-          const my = y + c * across - s * back;
+          // On a bridge even a large party stays within the tunnel, at most two abreast.
+          const across = bridge ? (member % 2 - (Math.min(size, 2) - 1) / 2) * 0.62 : (member - (size - 1) / 2) * 0.55;
+          const back = bridge ? Math.floor(member / 2) * BRIDGE_ROW_DEPTH : (member % 2) * 0.35;
+          const backInFile = member * BRIDGE_FILE_SPACING;
+          if (previous >= backInFile - 0.0001) continue;
+          const at = entered >= backInFile - 0.0001 ? door : undefined;
+          const corner = turn ? memberOnTurn(turn, member, size) : null;
+          const mx = at?.x ?? corner?.x ?? x - s * across - c * back;
+          const my = at?.y ?? corner?.y ?? y + c * across - s * back;
+          const faceCos = corner ? Math.cos(corner.face) : c;
+          const faceSin = corner ? Math.sin(corner.face) : s;
           const o = count * 16;
-          matrices[o] = c;
+          matrices[o] = faceCos;
           matrices[o + 1] = 0;
-          matrices[o + 2] = -s;
+          matrices[o + 2] = -faceSin;
           matrices[o + 3] = 0;
           matrices[o + 4] = 0;
           matrices[o + 5] = member > 1 && size > 2 ? 0.72 : 1;
           matrices[o + 6] = 0;
           matrices[o + 7] = 0;
-          matrices[o + 8] = s;
+          matrices[o + 8] = faceSin;
           matrices[o + 9] = 0;
-          matrices[o + 10] = c;
+          matrices[o + 10] = faceCos;
           matrices[o + 11] = 0;
           matrices[o + 12] = mx;
-          matrices[o + 13] = h;
+          matrices[o + 13] = at?.height ?? corner?.feet ?? h - grade * back;
           matrices[o + 14] = -my;
           matrices[o + 15] = 1;
           // Members of a party dress differently; staff all wear the uniform.

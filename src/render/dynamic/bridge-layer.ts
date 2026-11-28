@@ -10,45 +10,17 @@
 
 import * as THREE from 'three';
 import { airframe } from '../../shared/airframe.ts';
+import { bridgeExtension, doorFor, sillPlateLength, tunnelSpan } from '../../shared/jet-bridge.ts';
+export { doorFor } from '../../shared/jet-bridge.ts';
+import { JointWalls, jointRoofAndFloor } from './joint-walls.ts';
+import { sillPlates } from './sill-plate.ts';
 import type { Aircraft } from '../../sim/airside/aircraft.ts';
 import { MeshBuilder, box } from '../builder.ts';
 import { flatMaterial, type Model, type Models } from '../models/library.ts';
-import { BRIDGE_FLOOR, BRIDGE_PARTS, BRIDGE_ROOF, BRIDGE_SHORTEST, BRIDGE_STEEL, BRIDGE_TUNNEL, JET_BRIDGE, parkedReach, type BridgeEnd } from '../static/bridges.ts';
+import { fallbackGallery, fallbackLanding, BRIDGE_PARTS, BRIDGE_SHORTEST, BRIDGE_STEEL, JET_BRIDGE, parkedReach, type BridgeEnd } from '../static/bridges.ts';
 
-/** The shortest a bridge's end gets without the models (with them, BRIDGE_SHORTEST). */
-const SHORTEST = 1.5;
-const SHORTEST_DRAWN = BRIDGE_SHORTEST;
-/** Simulated seconds to reach out to the door or to pull back. */
-const TRAVEL = 40;
-/** How far off the fuselage's side the bridge stops, metres. */
-const DOOR_GAP = 0.4;
-/** Length of the cab at the end of the tunnel, which turns to meet the door square on, metres, without the models. */
-const CAB = 2.8;
-/** The shortest the tunnel is drawn in, as a share of its length as made. */
-const SQUEEZE = 0.1;
 /** The legs of the lift are never drawn shorter than this share of their length as made. */
 const LEGS_LEAST = 0.1;
-
-/**
- * Where a parked aircraft's forward door is for a bridge whose pivot is at (px, py): on the side
- * of the fuselage facing the pivot, at the door of the aircraft as drawn, just off its skin.
- */
-export function doorFor(a: Pick<Aircraft, 'x' | 'y' | 'heading' | 'type'>, px: number, py: number): { x: number; y: number; nx: number; ny: number } {
-  const fx = Math.cos(a.heading);
-  const fy = Math.sin(a.heading);
-  // Left of the way the nose points; the right if the bridge comes from that side.
-  let sx = -fy;
-  let sy = fx;
-  if ((px - a.x) * sx + (py - a.y) * sy < 0) {
-    sx = -sx;
-    sy = -sy;
-  }
-  // The front left door of the aircraft as drawn, and the side of its fuselage.
-  const f = airframe(a.type);
-  const along = f.doors.front.x;
-  const out = f.ry + DOOR_GAP;
-  return { x: a.x + fx * along + sx * out, y: a.y + fy * along + sy * out, nx: sx, ny: sy };
-}
 
 /** The moving parts of Polyfork's bridge, each drawn once per bridge end. */
 interface Parts {
@@ -81,8 +53,11 @@ export class BridgeLayer {
   private readonly sideX: Float64Array;
   private readonly sideY: Float64Array;
   private readonly sill: Float32Array;
+  private readonly rotundaWalls: JointWalls | null;
+  private readonly cabWalls: JointWalls;
+  private readonly plates: THREE.InstancedMesh;
   private readonly matrix = new THREE.Matrix4();
-  private last = Number.NaN;
+  private readonly parked = new Map<string, Aircraft>();
 
   constructor(ends: readonly BridgeEnd[], models: Models = new Map()) {
     this.ends = ends;
@@ -97,6 +72,8 @@ export class BridgeLayer {
     const capacity = Math.max(1, ends.length);
     const got = Object.fromEntries(Object.entries(BRIDGE_PARTS).map(([part, id]) => [part, models.get(id)])) as Record<keyof typeof BRIDGE_PARTS, Model | undefined>;
     let meshes: THREE.InstancedMesh[];
+    this.rotundaWalls = got.rotunda ? new JointWalls(got.rotunda.geometry, JET_BRIDGE.linkFloor, JET_BRIDGE.rotunda, flatMaterial(), capacity, true) : null;
+    if (this.rotundaWalls) this.group.add(this.rotundaWalls.group);
     if (got.tunnel && got.cab && got.wheels && got.legs && got.lift) {
       const material = flatMaterial();
       const mesh = (model: Model, name: string): THREE.InstancedMesh => {
@@ -105,21 +82,33 @@ export class BridgeLayer {
         return m;
       };
       this.parts = { tunnel: mesh(got.tunnel, 'jet-bridge-tunnels'), cab: mesh(got.cab, 'jet-bridge-cabs'), wheels: mesh(got.wheels, 'jet-bridge-wheels'), legs: mesh(got.legs, 'jet-bridge-legs'), lift: mesh(got.lift, 'jet-bridge-lifts') };
+      this.cabWalls = new JointWalls(got.cab.geometry, JET_BRIDGE.cabFloor, JET_BRIDGE.drum, material, capacity);
+      this.parts.cab.geometry = jointRoofAndFloor(got.cab.geometry, JET_BRIDGE.cabFloor);
       this.boxes = null;
       meshes = Object.values(this.parts);
     } else {
       const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.2 });
       // A walkway one metre long, stretched to length per bridge; the post at the outer end.
       const walkway = new MeshBuilder();
-      box(walkway, 0, 0, BRIDGE_FLOOR, BRIDGE_ROOF, 0.5, 1.55, 0, BRIDGE_TUNNEL, BRIDGE_TUNNEL);
+      fallbackGallery(walkway, 0, 0, 0.5, 1.55, 0);
       const post = new MeshBuilder();
-      box(post, 0, 0, 0, BRIDGE_FLOOR, 0.45, 0.45, 0, BRIDGE_STEEL, BRIDGE_STEEL);
+      box(post, 0, 0, 0, 1, 0.45, 0.45, 0, BRIDGE_STEEL, BRIDGE_STEEL);
       const cab = new MeshBuilder();
-      box(cab, 0, 0, BRIDGE_FLOOR - 0.1, BRIDGE_ROOF + 0.15, CAB / 2, 1.75, 0, BRIDGE_STEEL, BRIDGE_TUNNEL);
+      const halfCab = (JET_BRIDGE.door - JET_BRIDGE.drum) / 2;
+      fallbackGallery(cab, 0, 0, halfCab, 1.75, 0);
+      fallbackLanding(cab, -halfCab, 0, JET_BRIDGE.drum - JET_BRIDGE.tunnel[1]);
       this.parts = null;
       this.boxes = { tunnel: new THREE.InstancedMesh(walkway.build(), material, capacity), cab: new THREE.InstancedMesh(cab.build(), material, capacity), post: new THREE.InstancedMesh(post.build(), material, capacity) };
+      this.cabWalls = new JointWalls(this.boxes.cab.geometry, 0, -halfCab, material, capacity);
+      this.boxes.cab.geometry = jointRoofAndFloor(this.boxes.cab.geometry, 0);
+      this.boxes.tunnel.name = 'jet-bridge-fallback-tunnels';
+      this.boxes.cab.name = 'jet-bridge-fallback-cabs';
+      this.boxes.post.name = 'jet-bridge-fallback-posts';
       meshes = Object.values(this.boxes);
     }
+    this.group.add(this.cabWalls.group);
+    this.plates = sillPlates(capacity);
+    this.group.add(this.plates);
     for (const mesh of meshes) {
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -132,18 +121,16 @@ export class BridgeLayer {
 
   /** Move each end towards where its stand's aircraft needs it, at simulated time `now`. */
   update(aircraft: readonly Aircraft[], now: number): void {
-    const docked = new Map<string, Aircraft>();
-    for (const a of aircraft) if (a.phase === 'parked' && !a.visit.doorsClosed) docked.set(a.visit.stand, a);
-    // The first time, and after a jump in time, the bridges are where they should be at once.
-    const dt = now - this.last;
-    const jump = !(dt >= 0 && dt < 600);
-    this.last = now;
-    const step = jump ? 1 : dt / TRAVEL;
+    this.parked.clear();
+    for (const a of aircraft) if (a.phase === 'parked') this.parked.set(a.visit.stand, a);
     // From the middle of the cab's drum to its face at the door.
-    const cabLength = this.parts ? JET_BRIDGE.door - JET_BRIDGE.drum : CAB;
-    const shortest = this.parts ? SHORTEST_DRAWN : SHORTEST;
+    const cabLength = JET_BRIDGE.door - JET_BRIDGE.drum;
+
+    this.rotundaWalls?.begin();
+    this.cabWalls.begin();
+    let plates = 0;
     this.ends.forEach((end, i) => {
-      const at = docked.get(end.stand);
+      const at = this.parked.get(end.stand);
       if (at) {
         const door = doorFor(at, end.x0, end.y0);
         this.doorX[i] = door.x;
@@ -152,14 +139,13 @@ export class BridgeLayer {
         this.sideY[i] = door.ny;
         this.sill[i] = airframe(at.type).doors.front.sill;
       }
-      const target = at ? 1 : 0;
-      this.out[i] = target > this.out[i] ? Math.min(target, this.out[i] + step) : Math.max(target, this.out[i] - step);
+      this.out[i] = at ? bridgeExtension(at.visit, now) : 0;
       // Parked, the end lies along the mapped line, well short of where it reaches; out, it swings
       // round on its pivot to the door of the aircraft at the stand.
       const mx = end.x1 - end.x0;
       const my = end.y1 - end.y0;
       const mapped = Math.hypot(mx, my);
-      const back = parkedReach(mapped, shortest);
+      const back = parkedReach(mapped, BRIDGE_SHORTEST);
       const restX = end.x0 + (mx / mapped) * back;
       const restY = end.y0 + (my / mapped) * back;
       // Out, the tunnel's tip (with the models, the middle of the cab's drum) is a cab's length off
@@ -177,10 +163,34 @@ export class BridgeLayer {
       const k = Math.hypot(kx, ky) || 1;
       kx /= k;
       ky /= k;
+      // Slide out over the final part of docking. The rigid cab retains its fuselage
+      // clearance; only this level floor panel reaches the skin at the sill.
+      if (at && !at.visit.doorsClosed && this.out[i] > 0.9) {
+        const span = sillPlateLength(at.type) * Math.min(1, (this.out[i] - 0.9) / 0.1);
+        const h = end.height + (this.sill[i] - end.height) * this.out[i];
+        this.matrix.set(kx * span, 0, ky, tipX + kx * cabLength, 0, 1, 0, h, -ky * span, 0, kx, -(tipY + ky * cabLength), 0, 0, 0, 1);
+        this.plates.setMatrixAt(plates++, this.matrix);
+      }
       if (this.parts) this.place(this.parts, i, end, tipX, tipY, length, c, s, kx, ky);
       else if (this.boxes) this.placeBoxes(this.boxes, i, end, tipX, tipY, length, c, s, kx, ky);
+      // The model's +z points to the right of its heading, so the map angle changes sign
+      // in the joint's local frame. Only the panels actually facing the mating tunnel open.
+      const tunnelHeading = Math.atan2(s, c), cabHeading = Math.atan2(ky, kx);
+      const fixedHeading = end.fixedHeading ?? Math.atan2(end.y1 - end.y0, end.x1 - end.x0);
+      if (this.rotundaWalls) {
+        const fx = Math.cos(fixedHeading), fy = Math.sin(fixedHeading), r = JET_BRIDGE.rotunda;
+        this.matrix.set(fx, 0, fy, end.x0 - fx*r, 0, 1, 0, end.height - JET_BRIDGE.linkFloor,
+          -fy, 0, fx, -(end.y0 - fy*r), 0, 0, 0, 1);
+        this.rotundaWalls.add(fixedHeading - tunnelHeading, this.matrix);
+      }
+      (this.parts?.cab ?? this.boxes!.cab).getMatrixAt(i, this.matrix);
+      this.cabWalls.add(cabHeading - tunnelHeading + Math.PI, this.matrix);
     });
-    for (const mesh of this.group.children) (mesh as THREE.InstancedMesh).instanceMatrix.needsUpdate = true;
+    this.plates.count = plates;
+    this.plates.boundingSphere = null;
+    this.rotundaWalls?.end();
+    this.cabWalls.end();
+    for (const mesh of this.group.children) if (mesh instanceof THREE.InstancedMesh) mesh.instanceMatrix.needsUpdate = true;
   }
 
   /**
@@ -194,14 +204,16 @@ export class BridgeLayer {
     const made = front - back;
     // The tunnel is drawn out or in between the rotunda and the drum: the model's x goes to
     // `b + x * sx` metres along from the pivot.
-    const sx = Math.max(SQUEEZE, (length - (back - J.rotunda) - (J.drum - front)) / made);
-    const b = back - J.rotunda - back * sx;
-    // Its floor stays at the rotunda's at the back and comes to the door's sill at the front, as it
-    // reaches out: raised by `rise` at the front and in proportion along it.
-    const rise = (this.sill[i] - J.cabFloor) * this.out[i];
-    const slope = rise / made;
+    const span = tunnelSpan(length);
+    const sx = (span.front - span.back) / made;
+    const b = span.back - back * sx;
+    // Both ends have a level landing. Account for the downward grade already in the source tunnel.
+    const cabHeight = end.height + (this.sill[i] - end.height) * this.out[i];
+    const base = end.height - J.linkFloor;
+    const rise = cabHeight - J.cabFloor;
+    const slope = (rise - base) / made;
     const m = this.matrix;
-    m.set(c * sx, 0, s, end.x0 + c * b, slope, 1, 0, -slope * back, -s * sx, 0, c, -(end.y0 + s * b), 0, 0, 0, 1);
+    m.set(c * sx, 0, s, end.x0 + c * b, slope, 1, 0, base - slope * back, -s * sx, 0, c, -(end.y0 + s * b), 0, 0, 0, 1);
     parts.tunnel.setMatrixAt(i, m);
     // The cab turns on the middle of its drum, at the tip, its floor raised with the tunnel's front.
     m.set(kx, 0, ky, tipX - kx * J.drum, 0, 1, 0, rise, -ky, 0, kx, -(tipY - ky * J.drum), 0, 0, 0, 1);
@@ -210,7 +222,7 @@ export class BridgeLayer {
     // its columns raised with the tunnel above them, and its legs reaching up to the columns.
     const a = b + (sx - 1) * J.lift;
     const [legsFrom, legsTo] = J.legs;
-    const up = Math.max(-(1 - LEGS_LEAST) * (legsTo - legsFrom), slope * (J.lift - back));
+    const up = Math.max(-(1 - LEGS_LEAST) * (legsTo - legsFrom), base + slope * (J.lift - back));
     const ox = end.x0 + c * a;
     const oy = end.y0 + s * a;
     m.set(c, 0, s, ox, 0, 1, 0, 0, -s, 0, c, -oy, 0, 0, 0, 1);
@@ -225,15 +237,18 @@ export class BridgeLayer {
   /** The plain boxes for end `i`: a walkway stretched from the pivot to the tip, a post there, the cab beyond. */
   private placeBoxes(boxes: Boxes, i: number, end: BridgeEnd, tipX: number, tipY: number, length: number, c: number, s: number, kx: number, ky: number): void {
     const m = this.matrix;
-    // Stretched along its length, overlapping the fixed part behind and reaching just past its post.
-    const stretch = length + 1.6;
-    m.set(c * stretch, 0, s, (end.x0 + tipX) / 2, 0, 1, 0, 0, -s * stretch, 0, c, -(end.y0 + tipY) / 2, 0, 0, 0, 1);
+    const cab = JET_BRIDGE.door - JET_BRIDGE.drum;
+    const h = end.height + (this.sill[i] - end.height) * this.out[i];
+    const span = tunnelSpan(length);
+    const run = span.front - span.back;
+    const mid = (span.back + span.front) / 2;
+    m.set(c * run, 0, s, end.x0 + c * mid, h - end.height, 1, 0, (end.height + h) / 2, -s * run, 0, c, -(end.y0 + s * mid), 0, 0, 0, 1);
     boxes.tunnel.setMatrixAt(i, m);
-    m.set(c, 0, s, tipX, 0, 1, 0, 0, -s, 0, c, -tipY, 0, 0, 0, 1);
+    m.set(c, 0, s, tipX, 0, h - 0.15, 0, 0, -s, 0, c, -tipY, 0, 0, 0, 1);
     boxes.post.setMatrixAt(i, m);
-    const cx = tipX + (kx * CAB) / 2;
-    const cy = tipY + (ky * CAB) / 2;
-    m.set(kx, 0, ky, cx, 0, 1, 0, 0, -ky, 0, kx, -cy, 0, 0, 0, 1);
+    // Include the landing behind the drum so it meets the tunnel when the cab is turned.
+    const cx = tipX + kx * cab / 2, cy = tipY + ky * cab / 2;
+    m.set(kx, 0, ky, cx, 0, 1, 0, h, -ky, 0, kx, -cy, 0, 0, 0, 1);
     boxes.cab.setMatrixAt(i, m);
   }
 }

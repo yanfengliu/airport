@@ -76,7 +76,7 @@ export class Sim {
     const centre: [number, number] = [gates.reduce((sum, s) => sum + s.x, 0) / gates.length, gates.reduce((sum, s) => sum + s.y, 0) / gates.length];
     this.roads = options.roads ? new RoadSim(layout.roads, layout.land.bounds, centre, rng.fork('roads')) : null;
     this.transit = options.roads ? buildTransit(layout.rail) : null;
-    this.terminals = options.people ? new Terminals(layout, this.airside.book, rng.fork('terminals'), options.startTime) : null;
+    this.terminals = options.people ? new Terminals(layout, this.airside.book, rng.fork('terminals'), options.startTime, (visit) => this.airside.byIdMap.get(visit.aircraft)) : null;
     this.roads?.airport.connectFlights(this.airside.book, layout.airfield.stands, this.terminals?.plan ?? passengerHalls(layout));
     // With trains as well, those who come and go by AirTrain and BART ride them.
     if (this.terminals && this.transit) this.terminals.connectTrains(this.transit);

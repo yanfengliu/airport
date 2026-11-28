@@ -1,5 +1,6 @@
 // The airside: every aircraft, the tower and the ground traffic control, stepped together.
 
+import { BRIDGE_TRAVEL_SECONDS } from '../../shared/jet-bridge.ts';
 import { parkedClearance, shapeClearance, shapeOf, type Parked, type Shape } from '../../shared/footprint.ts';
 import type { TaxiNet } from '../airfield/net.ts';
 import { fuselageAt, newFuselage } from '../airfield/path.ts';
@@ -9,7 +10,7 @@ import { AIRCRAFT, AIRLINE_BY_CODE, type AircraftType } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
 import type { Rotation } from '../schedule.ts';
 import { Aircraft, approachSeconds, leadInPath, pushPlansFor, standPath, wayInPath, waysIn, type AirsideServices } from './aircraft.ts';
-import { FlightBook, NOT_YET, TAXI_IN_NOMINAL, type Visit } from './flights.ts';
+import { closePassengerDoors, departureClosed, FlightBook, NOT_YET, TAXI_IN_NOMINAL, type Visit } from './flights.ts';
 import { GroundService } from './ground-service.ts';
 import { flowCosts } from './flows.ts';
 import { CLEAR_WEST, pairedApproaches, planFor, type Weather } from '../weather.ts';
@@ -606,7 +607,7 @@ export class Airside {
       // Let the gate and flight board know as soon as the assigned work forecasts a delay.
       const cleanFinish = jobs.cleaning.endsAt;
       const boardSeconds = v.rotation.paxOut * CONFIG.groundService.boardingSecondsPerPassengerPerDoor / type.doors;
-      const afterCabin = cleanFinish + boardSeconds + CONFIG.turnaround.doorsClose * 60;
+      const afterCabin = v.outboundCancelled ? cleanFinish : cleanFinish + boardSeconds + CONFIG.turnaround.doorsClose * 60;
       for (const [finish, reason] of [[jobs.fuel.endsAt, 'Fuel service'], [jobs.inspection.endsAt, 'Maintenance inspection'], [afterCabin, 'Cabin turnaround']] as const) {
         if (Number.isFinite(finish) && finish > v.etd) {
           v.etd = finish;
@@ -614,13 +615,14 @@ export class Airside {
         }
       }
       const boardingAt = v.etd - CONFIG.turnaround.boardingStarts[type.body] * 60;
-      if (!v.boardingOpen && !v.doorsClosed && jobs.cleaning.status === 'done' && this.now >= boardingAt && v.deplaned >= v.rotation.paxIn) v.boardingOpen = true;
+      if (!v.boardingOpen && !departureClosed(v) && jobs.cleaning.status === 'done' && this.now >= boardingAt && v.deplaned >= v.rotation.paxIn) v.boardingOpen = true;
       if (!this.passengersElsewhere && v.boardingOpen && v.boarded < v.rotation.paxOut) v.boarded = Math.min(v.rotation.paxOut, v.boarded + 5 * 0.3 * type.doors);
-      if (!v.doorsClosed && v.boardingOpen && v.boarded >= v.rotation.paxOut && this.now >= v.etd - CONFIG.turnaround.doorsClose * 60) {
-        v.doorsClosed = true;
-        v.boardingOpen = false;
+      if (!this.passengersElsewhere && !v.doorsClosed && v.boardingOpen && v.boarded >= v.rotation.paxOut && this.now >= v.etd - CONFIG.turnaround.doorsClose * 60) {
+        closePassengerDoors(v, this.now);
       }
-      if (v.doorsClosed && jobs.fuel.status === 'done' && jobs.inspection.status === 'done' && jobs.cleaning.status === 'done' && this.now >= v.etd) a.tryPushback(this.svc);
+      if (!v.doorsClosed) continue;
+      if (this.net.stands.get(v.stand)?.contact && this.now < v.doorsClosedAt + BRIDGE_TRAVEL_SECONDS) continue;
+      if (jobs.fuel.status === 'done' && jobs.inspection.status === 'done' && jobs.cleaning.status === 'done' && this.now >= v.etd) a.tryPushback(this.svc);
     }
   }
 
