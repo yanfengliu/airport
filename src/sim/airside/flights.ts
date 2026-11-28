@@ -40,6 +40,10 @@ export interface Visit {
   boardingOpen: boolean;
   /** Booked outbound service was cancelled before the inbound aircraft arrived. */
   outboundCancelled: boolean;
+  /** Accepted outbound cases still in sorting, on a cart, or being loaded. */
+  baggagePending?: number;
+  /** Last actual inbound hold batch must be clear of the aircraft. */
+  baggageUnloadUntil?: number;
   doorsClosed: boolean;
   /** Go-arounds flown on this arrival. */
   goArounds: number;

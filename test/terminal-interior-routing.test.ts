@@ -46,11 +46,13 @@ it('walks the furnished D1–E4 route, in both directions, through open sections
   }
 });
 
-it('puts the two arrivals-level restroom listings, their floor overlays and their walled rooms on the same level', () => {
+it('puts the domestic and international arrivals restroom listings, their floor overlays and their walled rooms on the same level', () => {
   const restrooms = passengerMaps(layout, plan).flatMap((m) => m.destinations.filter((p) => p.group === 'Restrooms'));
   const lower = restrooms.filter((r) => r.floor === 'arrivals');
   expect(restrooms.length).toBeGreaterThanOrEqual(39);
-  expect(lower.map((r) => r.name)).toEqual(['Restrooms · near Gate B2', 'Restrooms · near Gate E2']);
+  const expected = ['B2', 'E2', 'A1', 'A3', 'G1', 'G1'].map(gate => 'Restrooms · near Gate ' + gate);
+  expect(lower.map((r) => r.name).sort()).toEqual(expected.sort());
+  expect(new Set(lower.map(r => r.room)).size).toBe(6);
   for (const place of restrooms) {
     const room = layout.terminals.areas.findIndex((a) => a.poly === place.room);
     expect(plan.mappedFloors.rooms[room]).toBe(place.floor);

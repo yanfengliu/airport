@@ -1,5 +1,23 @@
 # Devlog Summary
 
+2026-11-28 · The Terminal 3 public-map hall now supplies continuous terrazzo under all seven baggage belts and the spaces between them.
+
+2026-11-28 · Ordinary E and F arrivals use seven numbered Terminal 3 belts from the SFO indoor map. B and C share the Harvey Milk Terminal 1 claim hall. Each flight keeps its assigned public carousel while later flights can use a less busy belt.
+
+2026-11-28 · Passengers whose bags are circulating walk to available public space near their assigned carousel before reserving its pickup edge. The shared halls have finite receiving places and keep their pickup aisles open.
+
+2026-11-28 · A passenger waiting for another case walks away from a full belt using the public entrance they used to reach the hall. Their previous position becomes available as they physically clear the belt.
+
+2026-11-28 · Waiting families leave space for other passengers to approach and pick up circulating cases. All 20 belts keep at least three such aisles clear at full rear-strip occupancy. Claim allocation checks nearby parties, preserving the same family and handoff clearances as a full scan.
+
+
+2026-11-28 · Crowds, reclaim belts and ramp cases upload only rendered instances. The weather transition keeps its duration on slower displays. Full-resolution airport captures and focused near/far pickup tests exercise both.
+
+
+- 2026-11-28 · **Ramp agents and passengers handle identifiable cases.** Parked aircraft unload and load real batches. Arriving cases emerge at a fixed feed and circulate until their owners physically lift them. The Operations panel counts active handling jobs and unique cases on shared belts.
+
+- 2026-11-28 · **Arrivals show the public halls and Terminal 2’s four mapped belts.** The lower floor follows mapped rooms and public circulation. The belts keep their measured shapes, numbers and baggage paths at close and overview distances. The arrivals directory uses SFO public storeys and locates the lower amenities. [Map sources and coverage](../../README.md#public-terminal-maps).
+
 - 2026-11-28 · **Passengers walk from all 104 contact gates into the aircraft.** The departures doorways, sloping galleries and movable plates share a continuous floor with the open aircraft doorway. Arrivals walk it in reverse. Boarding finishes when the last person and bag in a party cross the sill, and pushback waits for retraction. [Boarding bridges](../work/0_sfo-simulation/plan.md#departure-level-jet-bridges)
 
 - 2026-11-28 · **A passenger map opens on the terminal and floor you choose.** The four official FlySFO maps guide the directory, the cutaways show terminal-specific surfaces and numbered gates, and the International Terminal has its bowed roof and skylights. Passengers can walk the mapped Courtyard 3 gallery between the D and E gates. Both AirTrain lines use the shared Terminals 2 and 3 station during the Terminal 3 West works. [Map sources and limits](../../README.md#public-terminal-maps).

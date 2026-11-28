@@ -1,0 +1,27 @@
+/* The transparent middle is the scissored scene on the airport's existing canvas. */
+dialog.baggage-room {
+  width: min(610px, calc(100vw - 32px), calc((100vh - 160px) * 1.8));
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid #69757c;
+  border-radius: 10px;
+  box-shadow: 0 0 0 150vmax rgb(4 8 12 / 65%), 0 14px 65px rgb(0 0 0 / 32%);
+}
+dialog.baggage-room::backdrop { background: transparent; }
+body:has(.baggage-room[open]) #hud { visibility: hidden; }
+.baggage-room header, .baggage-room footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+  background: #182026;
+}
+.baggage-room h2 { margin: 0; font-size: 17px; }
+.baggage-room strong, .baggage-room span { display: block; }
+.baggage-room span { color: #aebcc3; margin-top: 2px; }
+.baggage-room-view { aspect-ratio: 1.8; }
+.baggage-room footer { min-height: 68px; }

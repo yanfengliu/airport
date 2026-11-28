@@ -7,10 +7,15 @@
 // carousels, and walkers going elsewhere keep out of the way. The renderer draws it. Only the
 // rooms come from the map; what stands in them is laid out here by rule, the same every time.
 
+import { arrivalsCafeFittings } from './arrivals-cafe.ts';
+import { passengerFloorEvidence } from '../../shared/passenger-floor-evidence.ts';
+import { hasTerminal3ClaimLayout, terminal3ClaimBelts, terminal3ClaimHall } from '../../shared/terminal3-claim.ts';
+import { claimTrack, pointOnClaimRing, ringLength, terminal2ClaimNumber, type ClaimTrack } from '../../shared/claim-track.ts';
 import type { AreaKind, ClosedRoom, IndoorWall, Layout, PolygonData } from '../../shared/layout.ts';
 import type { NavGrid } from './grid.ts';
 import { FLOOR, type Place, type TerminalPlan } from './plan.ts';
 import type { ServiceQueue } from './queue.ts';
+import { arrivalAmenities } from './arrival-amenities.ts';
 
 export type FittingKind =
   | 'desk'
@@ -34,7 +39,9 @@ export type FittingKind =
   | 'lowtable'
   | 'plant'
   | 'bin'
-  | 'trolleys';
+  | 'trolleys'
+  | 'atm'
+  | 'bottlefiller';
 
 /**
  * A piece of furniture or equipment. Its length runs along `heading` and its front faces a
@@ -62,6 +69,8 @@ export interface Fitting {
  * queue and sit where the drawn desks, lanes and seats are.
  */
 export const SIZE: Record<FittingKind, readonly [number, number, number]> = {
+  atm: [0.47, 0.56, 1.65],
+  bottlefiller: [1, 1, 1.8],
   desk: [2.0, 2.51, 1.43],
   backwall: [2.0, 0.3, 1.6],
   kiosk: [0.6, 0.57, 1.6],
@@ -110,6 +119,10 @@ export interface SeatGroup {
  * them and a half circle of belt at each end.
  */
 export interface Carousel {
+  /** Where an individual surveyed belt exists, its outer rim and plate loop. */
+  track?: ClaimTrack;
+  publicNumber?: number;
+  publicTerminal?: 2 | 3;
   /** The claim hall it stands in, by place id. */
   place: number;
   floor: number;
@@ -431,16 +444,18 @@ class Layouter {
     const pts = this.samples(x, y, heading, halfL, halfW, 0.6);
     for (let i = 0; i < pts.length; i += 2) {
       if (this.taken.has(this.key(floor, pts[i], pts[i + 1]))) return false;
-      if (!this.withinWalls(pts[i], pts[i + 1])) return false;
+      if (!this.withinWalls(pts[i], pts[i + 1]) && !(floor === FLOOR.arrivals && room && insidePolygon(room, pts[i], pts[i+1]))) return false;
       if (room ? !insidePolygon(room, pts[i], pts[i + 1]) : !this.walkable(floor, pts[i], pts[i + 1], inner)) return false;
     }
     return true;
   }
 
   /** Mark a rectangle as taken, and the cells under it as furnished for walkers. */
-  claim(floor: number, x: number, y: number, heading: number, halfL: number, halfW: number, furnish: boolean): void {
+  claim(floor: number, x: number, y: number, heading: number, halfL: number, halfW: number, furnish: boolean, footprint?: PolygonData): void {
     const pts = this.samples(x, y, heading, halfL, halfW, TAKEN_CELL * 0.8);
-    for (let i = 0; i < pts.length; i += 2) this.taken.add(this.key(floor, pts[i], pts[i + 1]));
+    for (let i = 0; i < pts.length; i += 2) {
+      if (!footprint || insidePolygon(footprint, pts[i], pts[i+1])) this.taken.add(this.key(floor, pts[i], pts[i+1]));
+    }
     if (!furnish) return;
     const ux = Math.cos(heading);
     const uy = Math.sin(heading);
@@ -456,6 +471,7 @@ class Layouter {
           if (id < 0) continue;
           const dx = grid.cx[id] - x;
           const dy = grid.cy[id] - y;
+          if (footprint && !insidePolygon(footprint, grid.cx[id], grid.cy[id])) continue;
           if (Math.abs(dx * ux + dy * uy) <= halfL + 0.4 && Math.abs(-dx * uy + dy * ux) <= halfW + 0.4) grid.extra[id] = FURNISHED;
         }
       }
@@ -553,11 +569,36 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
     gateSeats(out, layout, gate, s >= 64 ? 170 : s >= 50 ? 130 : s >= 34 ? 96 : 60);
   }
   // Claim halls.
-  const claims = [...new Set([...plan.claim.values()].flatMap((c) => [c.domestic, c.international]))].sort((a, b) => a.id - b.id);
-  for (const claim of claims) carousels(out, layout, claim);
+  const allClaimPlaces = plan.places.filter(p => p.kind === 'claim');
+  const specialty = allClaimPlaces.filter(p => /odd size|oversize/i.test(p.name));
+  const claims = [...new Set([...plan.claim.values()].flatMap(c => [c.domestic, c.international]).concat(specialty))]
+    .sort((a,b) => a.id-b.id);
+  const dHall = plan.claim.get('D')?.domestic;
+  if (dHall?.name === 'Baggage Claim D') mappedClaimBelts(out, layout, dHall, allClaimPlaces);
+  const t3 = hasTerminal3ClaimLayout(layout.terminals) ? allClaimPlaces.find(p => p.name === 'Terminal 3 Baggage Claim') : undefined;
+  for (const claim of claims) if (claim !== t3) carousels(out, layout, claim);
+  if (t3) {
+    const ids = terminal3ClaimBelts.map(b => putPublicCarousel(out,t3,terminal3ClaimHall,{outer:b.outline},{
+      x:b.x,y:b.y,length:b.length,width:b.width,heading:b.heading,publicNumber:b.number,publicTerminal:3,
+    }));
+    out.carouselsOf.set(t3.id,ids);
+  }
+  const evidence = passengerFloorEvidence(layout.terminals);
+  // Reserve the surveyed public fixtures before placing approximate shop furniture.
+  for (const { kind, point, facing } of arrivalAmenities(layout.terminals, plan)) {
+    const [length, width] = SIZE[kind];
+    const room = evidence.publicArrivalAreas.find(a => a.kind === 'hall' && insidePolygon(a.poly, point.x, point.y))?.poly;
+    for (const offset of [0, 0.35, 0.65, 0.9]) {
+      const x = point.x + offset * Math.cos(facing), y = point.y + offset * Math.sin(facing);
+      if (!out.fits(FLOOR.arrivals, x, y, facing + Math.PI / 2, length / 2, width / 2, false, room)) continue;
+      out.put(kind, FLOOR.arrivals, x, y, facing);
+      break;
+    }
+  }
   // Shops, cafés, lounges and toilets: the mapped rooms, each with walls and what is inside, where
   // rooms shown on the same passenger floor do not lie over one another.
   const kept = keptRooms(layout, plan);
+  const lobbyCafe = arrivalsCafeFittings(layout.terminals, evidence);
   const byRoom = new Map<number, Place>();
   for (const p of plan.places) if (p.room >= 0 && (p.kind === 'shop' || p.kind === 'food' || p.kind === 'lounge')) byRoom.set(p.room, p);
   for (const room of kept) {
@@ -565,11 +606,19 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
     const place = byRoom.get(room);
     const floor = place?.floor ?? (plan.mappedFloors.rooms[room] === 'arrivals' ? FLOOR.arrivals : FLOOR.airside);
     // A room the desks or lanes already stand in is not a room any more: no walls, no fittings.
-    if (out.takenShare(floor, area.poly) > 0.05) continue;
+    const cafe = place?.kind === 'food' && area.name === 'Starbucks' && floor === FLOOR.arrivals && lobbyCafe.length > 0;
+    if (!cafe && out.takenShare(floor, area.poly) > 0.05) continue;
     const front = frontOf(out, area.poly, floor);
     out.rooms.push({ room, kind: area.kind, floor, edges: walls(out, area.poly, floor) });
     if (!place) continue;
-    if (place.kind === 'shop') shop(out, place, area.poly, front);
+    if (cafe) {
+      for (const item of lobbyCafe) {
+        out.add(item);
+        if (item.kind !== 'counter') continue;
+        const toward = item.heading - Math.PI / 2;
+        out.spots(place.id, [item.x - 1.15 * Math.cos(toward), item.y - 1.15 * Math.sin(toward), toward]);
+      }
+    } else if (place.kind === 'shop') shop(out, place, area.poly, front);
     else if (place.kind === 'food') food(out, place, area.poly, front);
     else lounge(out, place, area.poly, front);
   }
@@ -941,6 +990,49 @@ function gateSeats(out: Layouter, layout: Layout, place: Place, wanted: number):
   }
 }
 
+/** Terminal 2's named claim hall contains four individually drawn OSM baggage
+ * claim areas (ways 1337534402–405). A nearby boarding area can already refer
+ * to one such child place; it must share that belt rather than build a duplicate. */
+function mappedClaimBelts(out: Layouter, layout: Layout, hall: Place, claims: Place[]): void {
+  const room = layout.terminals.areas[hall.room];
+  if (!room) return;
+  const ids: number[] = [];
+  layout.terminals.areas.forEach((unit, roomIndex) => {
+    if (unit.name || unit.kind !== 'claim' || unit.level !== room.level) return;
+    const f = orient(unit.poly);
+    if (!insidePolygon(room.poly, f.x, f.y)) return;
+    const index = putPublicCarousel(out,hall,room.poly,unit.poly,{
+      x:f.x,y:f.y,length:2*f.halfL,width:2*f.halfW,heading:Math.atan2(f.uy,f.ux),
+      publicNumber:terminal2ClaimNumber(unit.poly.outer),publicTerminal:2,
+    });
+    ids.push(index);
+    const alias = claims.find(c => c.room === roomIndex);
+    if (alias) out.carouselsOf.set(alias.id, [index]);
+  });
+  if (ids.length) out.carouselsOf.set(hall.id, ids);
+}
+
+/** The film, floor obstacle and waiting positions all use the same public belt outline. */
+function putPublicCarousel(out:Layouter, hall:Place, room:PolygonData, island:PolygonData,
+  shape:Pick<Carousel,'x'|'y'|'length'|'width'|'heading'|'publicNumber'|'publicTerminal'>):number {
+  const track=claimTrack(island.outer), index=out.carousels.length;
+  out.carousels.push({...shape,track,floor:hall.floor,place:hall.id});
+  out.claim(hall.floor,shape.x,shape.y,shape.heading,shape.length/2,shape.width/2,true,island);
+  const spots:number[]=[];
+  const length=ringLength(track.outline), count=Math.floor(length/1.15);
+  for (const back of [1.1,1.9]) {
+    for (let k=0;k<count;k++) {
+      const [bx,by,along]=pointOnClaimRing(track.outline,length,(k+(back>1.5?0.5:0.25))/count*length);
+      const nx=Math.sin(along), ny=-Math.cos(along), x=bx+nx*back, y=by+ny*back;
+      if (!insidePolygon(island,bx-nx*0.2,by-ny*0.2)) continue;
+      if (out.walkable(hall.floor,x,y) && insidePolygon(room,x,y) && !out.isTaken(hall.floor,x,y))
+        spots.push(x,y,along+Math.PI/2);
+    }
+  }
+  out.claimSpots[index]=spots;
+  return index;
+}
+
 /**
  * Carousels in a claim hall, as many as fit with room to stand round them, up to four; and the
  * places round each where people wait for their bags, facing the belt.
@@ -955,11 +1047,14 @@ function carousels(out: Layouter, layout: Layout, claim: Place): void {
     out.claim(floor, x, y, heading, length / 2, width / 2, true);
     list.push(index);
   };
+  const mapped = out.carouselsOf.get(claim.id);
+  if (mapped && out.carousels[mapped[0]].place !== claim.id) return;
+  if (mapped) list.push(...mapped);
   if (room) {
     const f = orient(room);
     const along = Math.max(1, Math.floor((2 * f.halfL - 6) / (CAROUSEL_LENGTH + 9)));
     const rows = Math.max(1, Math.floor((2 * f.halfW - 6) / (CAROUSEL_WIDTH + 9)));
-    for (let i = 0; i < along && list.length < 4; i += 1) {
+    for (let i = 0; !mapped && i < along && list.length < 4; i += 1) {
       for (let j = 0; j < rows && list.length < 4; j += 1) {
         const [x, y] = at(f, (i - (along - 1) / 2) * (CAROUSEL_LENGTH + 9), (j - (rows - 1) / 2) * (CAROUSEL_WIDTH + 9));
         const heading = headingOf(f.ux, f.uy);
@@ -1000,7 +1095,7 @@ function carousels(out: Layouter, layout: Layout, claim: Place): void {
   }
   if (!list.length) put(claim.x, claim.y, 0, CAROUSEL_LENGTH, CAROUSEL_WIDTH);
   out.carouselsOf.set(claim.id, list);
-  for (const index of list) out.claimSpots[index] = standRound(out, out.carousels[index]);
+  if (!mapped) for (const index of list) out.claimSpots[index] = standRound(out, out.carousels[index]);
 }
 
 /** Places to stand round a carousel's loop, a step back from its edge, facing it. */

@@ -1,8 +1,21 @@
 # Defect register
 
+2026-11-28 · The overnight replay left all circulating cases on one Terminal 2 belt and at United Odd Size. The nearest-room fallback had sent every E arrival to a single T2 island and every F arrival to the odd-size facility. The plan, directory, signs and individual flight allocation now share the public regular halls. Covered by the standard hall, numbered sign, whole-flight assignment and overnight tests.
+
+2026-11-28 · A traveller 462 m from Terminal 2 Claim 1 could reserve its only active pickup spot. The local admission test, surveyed-floor geometry check and narrow-hall case journey now cover remote reservations and the distance from each receiving position to a belt.
+
+2026-11-28 · A passenger waiting for a second bag could stand at the pickup edge indefinitely when the rear strip was full. Shared claim halls have no boarding-area identifier. Each arriving passenger now uses the public entrance from their own journey to retreat. The full-strip movement and overnight completion tests cover this blockage.
+
+2026-11-28 · At busy reclaim belts, people waiting for undelivered cases could occupy every approach while other people's bags circled. One D hall carousel held 41 bags with zero occupied front positions during the 13:00 replay. The waiting strip leaves multiple unobstructed pickup aisles for the largest family at every one of the twenty belts. Arrivals approach this strip while waiting for their bags. Covered by the full-strip clearance check and the physical pickup in `test/baggage-flow.test.ts`.
+
+
 Defects reported by the owner, each with the symptom as they saw it, what the investigation found, and the check that covers the defect's class from now on. Unlike a lesson, an entry stays after it becomes a gate: this is the standing list of what the gates could not see, which is where the next defect comes from.
 
 The mutation that made each gate go red is in [gate-proofs.md](gate-proofs.md).
+
+## The arrivals cutaway looked empty (2026-11-28)
+
+The renderer repeated the outline of each building on both storeys and hid detailed belts beyond 900 m. In Terminal 2 the input contained four individual reclaim belt outlines, yet the simulation generated generic belts for claims in that space. The public arrivals view now uses room polygons and lower public circulation within ground-bearing buildings. Its four Terminal 2 belts share geometry with baggage motion and passenger collection. The map and the cutaway use storey evidence for known public amenities. Regression tests check positive floor support at the belts, negative space under upper walkways, visibility at the Terminals preset and the positions of public amenities. [Lower-floor geometry](../../test/arrivals-floor.test.ts) · [Mapped belts](../../test/mapped-baggage-claim.test.ts) · [Public fixtures](../../test/arrival-amenities.test.ts)
 
 ## Passengers could not walk from the departures level into a jet bridge (2026-11-28)
 
@@ -19,3 +32,9 @@ The fixed link now starts at a doorway in both wall meshes. The bridge deck and 
 **Correction and check:** The furniture is now simulation data (`src/sim/terminal/fittings.ts`), laid out by rule in the mapped rooms and at the queues: check-in desks with their bag belts and the airline's wall, kiosks, security lanes with x-ray belts and body scanners or arches, passport booths, gate desks, banks of seats at every gate, carousels in the claim halls, shelves and tills in the shops, counters and tables with chairs in the cafés, armchairs in the lounges, plants, bins, trolleys and stanchions, all at the sizes of the Polyfork models they are drawn with (CC BY 4.0, converted by `tools/models/polyfork.ts`, credited in `public/models/CREDITS.md`). Walkers keep out of furnished floor. People sit in seats, board by group, browse aisles, sit at café tables, wait round their flight's carousel and pull their suitcases until check-in and after claim; in a line each keeps their own spacing and stands a little to one side, steps up only when a gap opens, and faces the front; past the ropes the line becomes a loose crowd. Near the camera people are drawn as Polyfork's characters, posed walking, standing or sitting and dressed from tables of outfits. `test/interiors.test.ts` covers the class: every check-in, security, passport and gate server has its desk, lane, booth or gate desk; nearly every gate has its own seats and every gate has seats close; every claim hall has carousels with room round them; nine in ten walled shops, cafés and lounges are fitted out; nothing stands off the floor or inside anything else, and no seat is inside furniture; the models are the sizes the layout uses; no line keeps one spacing, one centreline or one facing; a line's overflow is not a grid; people waiting at their gates sit, in real seats, one party to a seat; boarding lines stay short; and luggage is carried before check-in and after claim, never airside. Whether it looks right is judged, as before, by the captures.
 
 **Integrated verification:** see the commit that adds this entry, and [gate-proofs.md](gate-proofs.md) for the three mutations that each turned a test red.
+
+## 2026-11-28 — Luggage appeared on the reclaim carousel without a physical handoff
+
+The simulator inferred the quantity of luggage from travellers waiting at claim. An airline could appear to have loaded a case immediately after a passenger checked it. The viewer could see neither a handler move a case between an aircraft and a cart nor a passenger lift an identifiable case off the belt.
+
+The arrival, hold and carousel systems now share case and batch state. Rendered case identity and hand contact are exercised across both close and distant views. Regressions cover aircraft-side equipment, loaded versus pending cases, the feed opening, ownership at collection and the physical belt route. The model library already contained the necessary characters, handling equipment and passenger motions.

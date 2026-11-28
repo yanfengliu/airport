@@ -1,6 +1,31 @@
 # Gate proofs
 
+2026-11-28 · At 04:00, 1,756 cases still awaited feed at the E flights’ individual T2 belt, and 855 awaited feed at the F flights’ odd-size facility. The corrected ordinary routes use T3 belts 4–10. The plan test checks both E and F walking fields, the rendering test checks both sign faces against the passenger directory, and the flight test holds one assignment across multiple arrivals while another flight uses a less busy eligible belt.
+
+2026-11-28 · With frontage unrestricted, a remote traveller could reserve it while 41 cases circulated beside waiting owners. A synthetic receiving spot 22.5 m from the belt also held a traveller through 185 retries. After the shared range correction, the same traveller collected case 700001 after two admissions in the real dispatcher.
+
+2026-11-28 · After lifting a case at a full belt, the family in the area A regression moved only 0.000021 m in 120 seconds. At 13:48 four families at Terminal 2 still occupied the positions where they had already collected one case. The overnight run conserved all cases while 11,058 arrivals remained inside. The fixed-seed day test now requires completed overnight collection and exit.
+
+2026-11-28 · With the area A waiting strip filled by four-person parties, an unreserved arrival stopped 1.26 m from a pickup aisle. At T2 Claim 4 phase .755, two family centres passed within 0.16 m despite 2.13 m of endpoint separation. The physical receiving and two-way route-reservation regressions in `test/baggage-flow.test.ts` cover both failures.
+
+
+2026-11-28 · In the seed 7 replay from 13:00 to 13:48, the sampled D and G belts had full loops and zero occupied pickup positions. Their circulating bags were a median 39 and 23 minutes old. With protected pickup aisles, medians fell to 2 and 1 minute and 6 and 14 front positions served claimants. The deterministic geometry check fills every mapped waiting position with the largest party and requires three clear approaches per belt. A 1,200-reservation reference scan checks the indexed allocator against all physical overlaps.
+
+
+2026-11-28 · Claim 4's occupied waiting strip sends a solo claimant 3.63 m back from phase 0.935. Before the fix a second claimant took the frontage after the first walked 1.80 m, midway to the reserved holding point. The focused baggage-flow regression now checks that this frontage stays reserved until arrival and becomes available immediately afterward.
+
+
 For each gate added for a defect in [defect-register.md](defect-register.md) or a lesson in [lessons.md](lessons.md): the mutation that reintroduced the defect, and how the gate failed on it. Each mutation was made on the finished code, the test run, and the code restored.
+
+## Baggage ownership and family pickup (2026-11-28)
+
+Before the family clearance correction, all four D-exit to Claim 4 replays failed. At the distant setting, the fourth displayed family member entered another measured belt by 0.483 m. The corrected replays cover families of two and four, at 55 m and 650 m, through two consecutive pickups and departure. The normal browser run separately recorded case 2489 on its carousel, changing to its owner's hand once and remaining with the passenger on the way to the exit.
+
+The original animation inferred carousel bags from a delivery count and could display three checked cases at the same time, before the second and third case left the desk. The renderer tests now require the stable ID and colour at the desk, the intake, the moving plate and the owner's hand, including the frame either side of hand contact. Aircraft-side tests measure hand and deck contact on the real catalog models and check loading versus unloading direction.
+
+## Empty arrivals floor (2026-11-28)
+
+On the stable airport the same terminal footprint was tiled upstairs and downstairs. Two raised walkway probes struck a fictitious lower slab, the shape of the mapped Terminal 2 belts was absent, and the 1,750 m Terminals preset hid all detailed belt modules. The source contains four individual outlines extending outside the coarse Terminal 2 shell. The new tests verify support at those outlines and the actual rendered belt surfaces. A separate regression failed on the existing airport because the mapped public arrival-level cash machines and drinking-water point had no corresponding fixtures. [Floor test](../../test/arrivals-floor.test.ts) · [Baggage test](../../test/mapped-baggage-claim.test.ts) · [Amenities test](../../test/arrival-amenities.test.ts)
 
 ## Disconnected departure-level jet bridges (2026-11-28)
 

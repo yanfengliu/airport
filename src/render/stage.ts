@@ -18,6 +18,12 @@ export function hazeFor(weather: { visibility: number; ceiling: number }): numbe
   return Math.max(seeing, overcast);
 }
 
+/** Match the original 60 Hz weather fade at any frame rate. */
+export function approachHaze(current: number, target: number, seconds: number): number {
+  const remaining = (current - target) * Math.pow(0.94, 60 * Math.max(0, seconds));
+  return Math.abs(remaining) < 0.005 ? target : target + remaining;
+}
+
 export interface StageOptions {
   canvas: HTMLCanvasElement;
   /** Keep the drawing buffer so screenshots can read the canvas. */

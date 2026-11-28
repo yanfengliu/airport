@@ -15,7 +15,7 @@ it('cancels the outbound B20 customers and bags, then unloads the late inbound a
   const t = sim.terminals!, air = sim.airside;
   const visit = [...air.book.visits.values()].find((v) => v.stand === 'B20' && v.rotation.paxIn === 156 && v.state === 'scheduled' && t['partiesOf'].get(v.id)?.size)!;
   const bookings = [...t['partiesOf'].get(visit.id)!].reduce((n, person) => n + t.people.size[person], 0);
-  const bags = t['bagsOnFlight'].get(visit.id) ?? 0;
+  const bags = t.acceptedBagsFor(visit.id);
   visit.std = start - 4 * 3600 - 1;
   t['manageBoarding'](start);
   expect(visit.outboundCancelled).toBe(true);
@@ -47,7 +47,14 @@ it('cancels the outbound B20 customers and bags, then unloads the late inbound a
     expect(job.crew).not.toBeNull();
     job.endsAt = sim.time;
   }
+  // The outbound service was cancelled, but this aircraft still arrived carrying people's bags.
+  const unloadedAt = visit.baggageUnloadUntil!;
+  expect(unloadedAt).toBeGreaterThan(sim.time);
+  expect(unloadedAt).toBeLessThan(start + 1800);
+  sim.run(unloadedAt - sim.time - 1);
+  expect(visit.offBlockAt).toBe(NOT_YET);
   sim.run(BRIDGE_TRAVEL_SECONDS + 60);
+  expect(visit.offBlockAt).toBeGreaterThanOrEqual(unloadedAt);
   expect(visit.boarded).toBe(0);
   expect(visit.offBlockAt - visit.doorsClosedAt).toBeGreaterThanOrEqual(BRIDGE_TRAVEL_SECONDS);
   expect(visit.offBlockAt).toBeLessThanOrEqual(sim.time);

@@ -35,3 +35,22 @@ describe('operations panel numbers', () => {
     });
   }
 });
+
+it('counts each occupied claim slot and parked ramp team once, including shared claim halls', () => {
+  const sim = new Sim(layout, {seed:7, startTime:8*3600, people:true});
+  sim.warmUp(30*60, 0);
+  const t = sim.terminals!, ids = new Set<number>();
+  for (let i=0; i<t.fittings.carousels.length; i++) {
+    for (const bag of t.carouselCases(i, sim.time)) {
+      expect(ids.has(bag.id)).toBe(false);
+      ids.add(bag.id);
+    }
+  }
+  const jobs = sim.airside.aircraft.filter(a => a.phase === 'parked').map(a => t.currentRampJob(a.visit.id, sim.time));
+  expect(opsSnapshot(sim).bags).toMatchObject({
+    onBelts:ids.size, loading:jobs.filter(j => j?.direction === 'load').length,
+    unloading:jobs.filter(j => j?.direction === 'unload').length, collected:t.stats.bags.collected,
+    inSystem:t.stats.bags.pendingOutbound,
+  });
+  expect(t.stats.bags.arrived).toBeGreaterThan(0);
+});

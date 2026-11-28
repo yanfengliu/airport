@@ -1,0 +1,133 @@
+// The roofs give the projected building outlines. Downstairs, public terrazzo follows the
+// walked halls and mapped passenger rooms. A surveyed hall may project beyond a roof outline.
+import { ShapeUtils, Vector2 } from 'three';
+import type { PolygonData, Terminals as TerminalData } from '../../shared/layout.ts';
+import { passengerFloorEvidence } from '../../shared/passenger-floor-evidence.ts';
+import { withinAny } from '../../sim/terminal/fittings.ts';
+import { FLOOR, FLOOR_HEIGHT, type TerminalPlan } from '../../sim/terminal/plan.ts';
+import { arrivalCells, type FloorRect } from '../../sim/terminal/arrival-cells.ts';
+import { fillPolygon, shade, type MeshBuilder, type RGB } from '../builder.ts';
+import type { Wall } from './gallery-walls.ts';
+import { finishFor } from './terminal-finishes.ts';
+
+type Point = [number, number];
+type Contains = (x: number, y: number) => boolean;
+
+/** One step of Sutherland–Hodgman clipping against an axis-aligned rectangle edge. */
+function halfPlane(points: Point[], axis: 0 | 1, limit: number, sign: number): Point[] {
+  const result: Point[] = [];
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const a = points[j], b = points[i];
+    const da = sign * (a[axis] - limit), db = sign * (b[axis] - limit);
+    if ((da >= 0) !== (db >= 0)) {
+      const t = da / (da - db);
+      result.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+    }
+    if (db >= 0) result.push(b);
+  }
+  return result;
+}
+
+function fillWithin(builder: MeshBuilder, poly: PolygonData, rectangles: FloorRect[], h: number, colour: RGB, uv: number) {
+  const rings = [poly.outer, ...(poly.holes ?? [])].map(r => {
+    const points: Vector2[] = [];
+    for (let i = 0; i < r.length; i += 2) points.push(new Vector2(r[i], r[i + 1]));
+    return points;
+  });
+  const faces = ShapeUtils.triangulateShape(rings[0], rings.slice(1));
+  const vertices = rings.flat();
+  for (const face of faces) {
+    const tri: Point[] = face.map(i => [vertices[i].x, vertices[i].y]);
+    const xx = tri.map(p => p[0]), yy = tri.map(p => p[1]);
+    const x0 = Math.min(...xx), x1 = Math.max(...xx), y0 = Math.min(...yy), y1 = Math.max(...yy);
+    for (const [left, bottom, right, top] of rectangles) {
+      if (x0 >= right || x1 <= left || y0 >= top || y1 <= bottom) continue;
+      let points = tri;
+      if (left > x0) points = halfPlane(points, 0, left, 1);
+      if (right < x1) points = halfPlane(points, 0, right, -1);
+      if (bottom > y0) points = halfPlane(points, 1, bottom, 1);
+      if (top < y1) points = halfPlane(points, 1, top, -1);
+      if (points.length < 3) continue;
+      const base = builder.vertexCount;
+      for (const [x, y] of points) builder.vertex(x, y, h, 0, 0, 1, colour, x * uv, y * uv);
+      // Earcut faces and their clipped convex pieces are counterclockwise in the map plane.
+      for (let i = 2; i < points.length; i++) builder.tri(base, base + i - 1, base + i);
+    }
+  }
+}
+
+/** Real facade portions adjoining supported downstairs floor. The edge of an inferred walking
+ * area inside the building is not evidence of an interior wall. */
+function facade(polys: PolygonData[], contains: Contains, doorPoints: Point[]): Wall[] {
+  const spans: Wall[] = [];
+  for (const poly of polys) for (const ring of [poly.outer, ...(poly.holes ?? [])]) {
+    for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+      const ax = ring[j], ay = ring[j + 1], dx = ring[i] - ax, dy = ring[i + 1] - ay;
+      const length = Math.hypot(dx, dy);
+      if (length < 0.05) continue;
+      const ux = dx / length, uy = dy / length;
+      const ends = [0, length];
+      const steps = Math.ceil(length / 1.25);
+      for (let k = 1; k < steps; k++) ends.push(k * length / steps);
+      const doors: [number, number][] = [];
+      for (const [x, y] of doorPoints) {
+        const along = (x - ax) * ux + (y - ay) * uy;
+        if (along < -0.75 || along > length + 0.75 || Math.abs((x - ax) * uy - (y - ay) * ux) > 0.6) continue;
+        const lo = Math.max(0, along - 0.75), hi = Math.min(length, along + 0.75);
+        doors.push([lo, hi]);
+        ends.push(lo, hi);
+      }
+      ends.sort((a, b) => a - b);
+      let start: number | undefined;
+      for (let k = 1; k < ends.length; k++) {
+        if (ends[k] - ends[k - 1] < 1e-6) continue;
+        const mid = (ends[k - 1] + ends[k]) / 2, x = ax + ux * mid, y = ay + uy * mid;
+        const exposed = contains(x - 0.18 * uy, y + 0.18 * ux) !== contains(x + 0.18 * uy, y - 0.18 * ux);
+        if (exposed && !doors.some(([lo, hi]) => lo < mid && mid < hi)) start ??= ends[k - 1];
+        else if (start !== undefined) {
+          spans.push([ax + ux * start, ay + uy * start, ax + ux * ends[k - 1], ay + uy * ends[k - 1]]);
+          start = undefined;
+        }
+      }
+      if (start !== undefined) spans.push([ax + ux * start, ay + uy * start, ax + dx, ay + dy]);
+    }
+  }
+  return spans;
+}
+
+type FloorPlan = Pick<TerminalPlan, 'grids' | 'mappedFloors'>;
+
+export function arrivalsFootprint(data: TerminalData, plan: FloorPlan) {
+  const buildings = data.buildings.filter(b => b.minHeight <= FLOOR_HEIGHT[FLOOR.arrivals]);
+  const evidence = passengerFloorEvidence(data);
+  const publicKinds = new Set(['claim', 'hall', 'corridor', 'toilets', 'shop', 'food']);
+  // The operating floor is authoritative at gates, lounges and staffed facilities. A
+  // building's numeric OSM level alone does not relocate those places or their finishes.
+  const roomFloors = data.areas.map((a, i) =>
+    (publicKinds.has(a.kind) ? evidence.rooms[i] : undefined) ?? plan.mappedFloors.rooms[i]);
+  const publicRooms = data.areas.filter((a, i) => publicKinds.has(a.kind) && roomFloors[i] === 'arrivals');
+  // The SFO map supplies public floors for halls that have no individual OSM room.
+  const rooms = [...new Set([...publicRooms, ...evidence.publicArrivalAreas].map(a => a.poly))];
+  const withinShell = withinAny(buildings.map(b => b.poly)), withinRoom = withinAny(rooms);
+  const cells = arrivalCells(plan.grids[FLOOR.arrivals], withinShell);
+  const contains = (x: number, y: number) => withinRoom(x, y) || (cells.contains(x, y) && withinShell(x, y));
+  return {
+    evidence,
+    roomFloors,
+    rooms,
+    contains,
+    fill(b: MeshBuilder, h: number, uv: number) {
+      for (const building of buildings) fillWithin(b, building.poly, cells.rectangles, h, shade(finishFor(building.name).slab, 0.9), uv);
+      // Several mapped claim halls extend beyond the generalized building footprint. The
+      // measured room boundary is stronger evidence there. Raising this base 5 mm avoids seams.
+      const hallColour = shade(finishFor('').slab, 0.9);
+      for (const room of rooms) fillPolygon(b, room, h + 0.005, hallColour, uv);
+    },
+    glazing() {
+      const doors: Point[] = data.pois.filter(p => p.kind === 'door' &&
+        evidence.doorFloor(p.x, p.y, p.level) === 'arrivals').map(p => [p.x, p.y]);
+      const perimeter = [...buildings.map(b => b.poly), ...publicRooms.filter(a => a.kind === 'hall' || a.kind === 'claim').map(a => a.poly)];
+      return facade(perimeter, contains, doors);
+    },
+  };
+}

@@ -21,7 +21,7 @@ export interface OpsSnapshot {
   gates: { occupied: number; usable: number };
   /** Each checkpoint: lanes open of all, people waiting, and the recent wait in seconds. */
   checkpoints: { id: number; name: string; open: number; lanes: number; line: number; wait: number; closed: boolean }[];
-  bags: { inSystem: number; onBelts: number; mishandled: number };
+  bags: { inSystem: number; onBelts: number; loading: number; unloading: number; collected: number; mishandled: number };
   crews: { fuel: number; inspection: number; cleaning: number; queued: number };
   concessions: { open: number; outlets: number; soldOut: number; unitsSold: number; deliveries: number; revenue: number } | null;
   curbs: { dropOff: number; pickUp: number } | null;
@@ -32,6 +32,7 @@ export interface OpsSnapshot {
 }
 
 export interface OpsActions {
+  openBaggageRoom(): void;
   setWeather(id: string): void;
   setRunwayClosed(id: string, closed: boolean): void;
   setCheckpointClosed(id: number, closed: boolean): void;
@@ -99,8 +100,11 @@ export function createOpsPanel(presets: readonly { id: string; label: string }[]
   const security = el('div', { class: 'ops-table', attrs: { role: 'table', 'aria-label': 'Security checkpoints' } });
   const securityRows = new Map<number, { row: HTMLElement; lanes: HTMLElement; wait: HTMLElement; line: HTMLElement; button: HTMLButtonElement }>();
   const bags = stats([
-    ['inSystem', 'Checked bags on their way'],
+    ['inSystem', 'Checked bags awaiting loading'],
+    ['unloading', 'Aircraft unloading bags'],
+    ['loading', 'Aircraft loading bags'],
     ['onBelts', 'Bags on the claim belts'],
+    ['collected', 'Cases collected by passengers'],
     ['mishandled', 'Mishandled today'],
   ]);
   const crews = stats([['fuel', 'Stands refuelling'], ['inspection', 'Aircraft in inspection'], ['cleaning', 'Cabins being cleaned'], ['crewQueue', 'Jobs awaiting a crew']]);
@@ -125,7 +129,7 @@ export function createOpsPanel(presets: readonly { id: string; label: string }[]
     section('Movements', [moves.node]),
     section('Ground handling', [crews.node]),
     section('Security', [security]),
-    section('Bags', [bags.node]),
+    section('Bags', [bags.node, el('button', {class: 'chip', text: 'View baggage handling', attrs: {type: 'button'}, on: {click: actions.openBaggageRoom}})]),
     section('Concessions', [retail.node]),
     section('Roads', [roads.node]),
     section('Log', [log]),
@@ -198,6 +202,9 @@ export function createOpsPanel(presets: readonly { id: string; label: string }[]
     }
 
     bags.set('inSystem', s.bags.inSystem.toLocaleString('en-US'));
+    bags.set('unloading', String(s.bags.unloading));
+    bags.set('loading', String(s.bags.loading));
+    bags.set('collected', s.bags.collected.toLocaleString('en-US'));
     bags.set('onBelts', s.bags.onBelts.toLocaleString('en-US'));
     bags.set('mishandled', `${(s.bags.mishandled * 100).toFixed(2)}%`, s.bags.mishandled > 0.01 ? 'bad' : undefined);
     for (const r of s.roads) roads.set(r.name, r.vehicles ? `${Math.round(r.mph)} mph` : '—', r.vehicles && r.mph < 25 && r.name !== 'Terminal loop' ? 'warn' : undefined);

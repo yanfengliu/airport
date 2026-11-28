@@ -31,5 +31,11 @@ describe.concurrent('a day on the roads and a day of people', () => {
     const run = await tool('people.ts', ['--hours', '24', '--start', '04:00', '--seed', '7', '--every', '86400']);
     expect(run.output).toMatch(/^pass:/m);
     expect(run.status).toBe(0);
+    // This timetable has a quiet overnight period after its final arrivals. A full
+    // belt can conserve every case indefinitely while nobody gets to collect it.
+    const arrivals = JSON.parse(run.output.match(/; arriving: (\{[^}]+\})/)![1]) as {created:number;left:number};
+    const bags = JSON.parse(run.output.match(/^bags: (.+)$/m)![1]) as {arrived:number;collected:number;lost:number};
+    expect(arrivals.left).toBe(arrivals.created);
+    expect(bags.collected + bags.lost).toBe(bags.arrived);
   }, 480_000);
 });

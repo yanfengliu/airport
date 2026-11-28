@@ -141,12 +141,48 @@ After round 8, the whole-terminal furniture check found that two corners of one 
 
 All 201 automated tests passed on the integrated tree, including the full-day aircraft, road and passenger simulations. Strict types, the production build and the dependency audit passed. The final browser sweep captured 84 fixed, random and interior views at 2560 × 1440, across day, dusk and night. All 37 controls passed. At 1920 × 1080 on an Apple M3, the departures cutaway ran at 59.4 fps at normal speed and 49.7 fps at 60×. The preview and its nine-second Gate B20 recording were exercised on the same production bundle.
 
+## Baggage collection and handling
+
+The owner reported that bags appeared without an origin and asked who unloaded them, who loaded departing aircraft and whether passengers could lift their own cases. The existing Form Foundry library supplies the handler, loader, tug, cart, passenger, spinner suitcase and animatable poses. The work combines the public arrivals correction with actual baggage custody. The coordinator owns integration, the ordinary airport replay and release checks. Apron handles the aircraft and the illustrative cart handoff. Curb owns outbound and inbound accounting and occupied pickup positions. Concessions owns the visible feed, grasp, carry and family positioning.
+
+The simulated baggage route uses generic handling times. The public-facing T2 carousels follow the four mapped contours and numbers. The off-map handling view demonstrates a ramp agent working a cart. The public floor plan does not establish any concealed conveyor route. [SFO public maps](https://www.flysfo.com/maps) · [Airline ramp staffing](https://careers.alaskaair.com/career-opportunities/airport-operations/).
+
+The independent baggage review and recheck are in [review 11](reviews/11_integration.md), [review 12](reviews/12_integration.md) and [the final crowded-position recheck](reviews/13_integration.md). The T2 tests include real interrupted waits and second-case pickup when nearby holding positions are already occupied.
+
+The renderer updates the occupied part of each passenger and case buffer. Both pickup viewing distances and the elapsed-time weather transition are covered in [the rendering recheck](reviews/14_integration.md).
+
+The warm 13:00 replay exposed a waiting strip that could surround a full loop and block every ready owner. Six metres between reserved pickup aisles leaves other mapped positions available for waiting families. At 13:48, median belt ages at the two stopped loops fell from 39 and 23 minutes to 2 and 1 after that correction. These are ages of cases still circulating, not a passenger wait-time percentile.
+
+The [peak-capacity review](reviews/15_integration.md) identified two approach collisions. Entrants now request frontage or waiting space from the public approach before walking to the carousel. Clearance covers the lane from the entry cell through the waiting waypoint to the pickup edge. [The final physical recheck](reviews/16_integration.md) reproduced both original situations and verified the repairs.
+
+A later overnight replay retained 11,058 arriving passengers even though the aggregate balances passed. Four families on a full Terminal 2 belt had already collected a case and stayed on their former frontage while waiting for another. Claimants now retreat through their own public entrance when there is no waiting position. [Independent handover replay](reviews/17_integration.md).
+
+A remote owner no longer holds a pickup position while walking hundreds of metres to the belt. The mapped public floor supplies 1,164 additional local waiting positions for people with circulating cases. The odd-size belt dedicates part of its existing strip to those owners. [Admission review and measured handover](reviews/18_integration.md).
+
+The remaining overnight backlog was confined to two incorrectly assigned locations. E flights used one T2 island and F flights used United Odd Size. Ordinary B and C arrivals now share Terminal 1, D uses Terminal 2, and E and F share regular Terminal 3 carousels 4–10. Their estimated dimensions follow the public indoor artwork aligned to the curb and doors. Each flight keeps its assigned working belt. The implementation uses the registered conveyor and suitcase assets. [Public floor map](https://www.flysfo.com/maps) · [Construction notice](https://www.flysfo.com/flight-info/alerts-advisories/terminal-3-construction-closures-passenger-impacts).
+
+The dispatch check uses demand relative to the length of each carousel. An existing flight keeps its assignment as later flights arrive. [Terminal 3 independent review](reviews/19_integration.md).
+
+From 04:00 to 04:00 with seed 7, all 88,851 arriving passengers left. Owners collected 51,717 of 51,870 arriving cases, with 153 recorded lost and none still circulating. All 11,415 connecting passengers boarded. The terminal directory listed all seven regular T3 belts and opened claim 7. At 13:30, the selected claim 7 carried 20 cases and the adjacent claim 8 carried eight.
+
+The public T3 floor now supports all 540 independently sampled points around the seven belts. Passengers from D, E and F walked to every assigned mapped pickup position without crossing a carousel. A second morning sample, starting at 09:15 with seed 11, accounted for every passenger and case. At 13:30, the browser recording followed case 9291 as its owner lifted it from T3 claim 7 and carried it 7.6 m.
+
+All 253 focused tests and all three full-day tests passed. Strict TypeScript, the production build and the dependency audit passed. The desktop production build passed all 37 control checks, including opening the passenger map, and all ten running frame-rate checks. The 84 day, dusk and night views were captured at 2560 × 1440. The slowest tested running view on the Apple M3 was 48.4 fps.
+
+## Public arrivals floor
+
+The owner reported a largely empty arrivals level. This correction starts from the stable jet-bridge release at `d445b36`. The coordinator owns integration, maps, public amenities and verification. Apron owns the public floor boundaries and lower-detail views. Concessions owns the mapped Terminal 2 belts, bags and signs. Curb owns source-floor evidence where the international and domestic numbering differs. The separate dense walking simulation is a local preview pending its airport-wide gates.
+
+The existing renderer repeated ten building outlines on both storeys, including two elevated walkways, then hid detailed claim-belt modules at the Terminals camera distance. Compare the same terminal overview, baggage rooms and public directory before and after the change. Verify real support under every mapped belt, a functioning bag loop, accessible passenger collection, visibly open curb doors and exclusion of ground under elevated links. The field references are SFO’s public indoor map, its passenger directory and versioned OpenStreetMap geometry. The maps do not establish exact positions of every furnishing, belt number or lower service room. [SFO interactive floor maps](https://www.flysfo.com/maps) · [SFO passenger maps](https://www.flysfo.com/maps/static-maps) · [SFO public meeting points](https://www.flysfo.com/passengers/ground-transportation/meeting-points)
+
+The public-claim regression walks each surveyed T2 waiting position from the D exit and checks all four islands on every step. The simulation, the directory and the cutaway share the lobby café, restroom and drinking-water storeys. [Initial review](reviews/9_integration.md).
+
 ## Outcome
 
 A browser application that opens on the running airport, built from OpenStreetMap's SFO, with one deterministic simulation of aircraft and their tower and ground control, road traffic, AirTrain, BART and Caltrain, and the people, bags, queues, shops and staff in the terminals, drawn in 3D by day and night, with an operations panel, flight boards, an aircraft inspector and controls that change the weather and close runways and checkpoints. Each criterion above is checked as recorded beside it. The whole repository was reviewed independently by both lanes at the end of M5 (review 0) and its repairs checked by one (review 1); the records are in `reviews/`.
 
 Where the work falls short of the scope as written, or of what the reviewers asked:
-- **Bags** are counted per party, with the time each lot is ready to go out and come round, and balance exactly both ways; they are not followed one by one through sorting and carts to the hold and a carousel. Carts and belt loaders are drawn at each parked aircraft.
+- **Bags** move individually from check-in to a departing hold and from an arriving hold to a carousel and their owner. Through-checked domestic transfers go to the connecting flight. International onward recheck remains open. The baggage room shows an illustrative cart-to-intake replay.
 - **Staff** hand over their posts at each shift, but new staff appear at their posts rather than walking in.
 - **A runway closed** takes no new traffic; departures already sent to it still use it (review finding F1, by design: re-planning a taxiing departure's claimed way mid-journey is not something the ground model does).
 - **Road junctions**: traffic crossing inside a junction is not kept apart; the lights and merges are (F78).

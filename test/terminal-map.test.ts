@@ -51,3 +51,38 @@ it('locates the same departures-level Courtyard 3 gallery from both connecting t
   expect(gallery.room).toBe(courtyard3(layout.terminals));
   expect(insidePolygon(gallery.room!, gallery.x, gallery.y)).toBe(true);
 });
+
+it('maps the four public T2 reclaim belts in the order on SFO’s Level 1 directory', () => {
+  const belts = maps[1].destinations.filter(p => /^Baggage Claim [1-4]$/.test(p.name));
+  expect(belts.map(p => p.name)).toEqual(['Baggage Claim 1', 'Baggage Claim 2', 'Baggage Claim 3', 'Baggage Claim 4']);
+  for (const belt of belts) {
+    expect(belt.floor).toBe('arrivals');
+    expect(maps[1].arrivals).toContain(belt.room);
+    expect(insidePolygon(belt.room!, belt.x, belt.y)).toBe(true);
+  }
+  expect(maps[1].arrivals.some(poly => maps[1].outline.includes(poly))).toBe(false);
+});
+
+it('draws walkable floor behind T3 cash machines and indexes mapped international arrivals restrooms', () => {
+  const t3 = maps[2], intl = maps[3];
+  const machines = t3.destinations.filter(p => p.floor === 'arrivals' && p.group === 'Cash machines');
+  expect(machines.length).toBeGreaterThan(0);
+  for (const p of machines) {
+    expect(t3.lowerShells.some(b => insidePolygon(b, p.x, p.y))).toBe(true);
+    expect(t3.hallCells.some(([l,b,r,t]) => l <= p.x && p.x <= r && b <= p.y && p.y <= t)).toBe(true);
+  }
+  expect(intl.destinations.filter(p => p.group === 'Restrooms' && p.floor === 'arrivals').length).toBeGreaterThan(0);
+});
+
+it('frames every public walking cell within its own terminal arrivals overview', () => {
+  const grid = plan.grids[FLOOR.arrivals];
+  for (const map of maps) {
+    const [west,south,east,north] = map.hallBounds!;
+    const missed = [];
+    for (let i = 0; i < grid.count; i++) {
+      const x=grid.cx[i], y=grid.cy[i];
+      if (map.lowerShells.some(s => insidePolygon(s,x,y)) && (x<west || y<south || x>east || y>north)) missed.push(i);
+    }
+    expect(missed).toEqual([]);
+  }
+});

@@ -9,7 +9,9 @@ import type { Aircraft } from '../../sim/airside/aircraft.ts';
 import { AIRCRAFT } from '../../sim/fleet.ts';
 import { LIGHT_COLOURS, type Lights } from '../lights.ts';
 import { boardingSide, bridgeExtension, type BridgeEnd } from '../../shared/jet-bridge.ts';
-import { openAircraftDoor } from '../models/aircraft-door.ts';
+import { isRampWork, type RampJobLookup } from '../../shared/ramp-baggage.ts';
+import { rampRig } from './ramp-handling.ts';
+import { openAircraftDoor, openHatch } from '../models/aircraft-door.ts';
 import { OWN_MODEL, modelFit } from '../../shared/airframe.ts';
 import { buildAircraftGeometry, lightsOf, type AircraftGeometry } from '../models/aircraft.ts';
 import { paintedMaterial, type Models } from '../models/library.ts';
@@ -105,22 +107,25 @@ export class AircraftLayer {
 
   /** Keep the ordinary body for flight and remote stands. Build a contact-door assembly only
    * when a fully docked aircraft first uses that side, then instance it for subsequent visits. */
-  private bodyFor(a: Aircraft, now: number): TypeMeshes | undefined {
+  private bodyFor(a: Aircraft, now: number, rampJob?: RampJobLookup): TypeMeshes | undefined {
     const ordinary = this.meshes.get(a.type.id);
-    if (!ordinary || a.phase !== 'parked' || a.visit.doorsClosed) return ordinary;
+    if (!ordinary || a.phase !== 'parked') return ordinary;
     const end = this.ends.get(a.visit.stand);
-    if (!end || bridgeExtension(a.visit, now) < 1) return ordinary;
-    const side = boardingSide(a, end.x0, end.y0);
-    const key = a.type.id + (side === 1 ? '-open-left' : '-open-right');
+    const side = end && !a.visit.doorsClosed && bridgeExtension(a.visit, now) >= 1 ? boardingSide(a, end.x0, end.y0) : undefined;
+    const cargo = now >= a.visit.onBlockAt && isRampWork(rampJob?.(a.visit.id, now), now);
+    if (!side && !cargo) return ordinary;
+    const key = a.type.id + (side === 1 ? '-open-left' : side === -1 ? '-open-right' : '') + (cargo ? '-hold' : '');
     let entry = this.meshes.get(key);
     if (!entry) {
       const body = ordinary.body.clone();
-      body.geometry = openAircraftDoor(ordinary.body.geometry, a.type, side);
+      body.geometry = side ? openAircraftDoor(ordinary.body.geometry, a.type, side) : ordinary.body.geometry;
+      if (cargo) body.geometry = openHatch(body.geometry, -1, rampRig(a.type).port);
       body.name = 'aircraft-' + key;
       body.count = 0;
       this.group.add(body);
       const livery = ordinary.livery?.clone() ?? null;
       if (livery) {
+        if (cargo) livery.geometry = openHatch(livery.geometry, -1, rampRig(a.type).port, false);
         livery.name = body.name + '-livery';
         livery.count = 0;
         this.group.add(livery);
@@ -135,12 +140,12 @@ export class AircraftLayer {
    * Place every aircraft; `alpha` is how far the frame is between the last two simulation steps.
    * With `lights`, each aircraft also shows its navigation lights, beacon, strobes and landing light.
    */
-  update(aircraft: readonly Aircraft[], alpha: number, lights: Lights | null = null, now = 0): void {
+  update(aircraft: readonly Aircraft[], alpha: number, lights: Lights | null = null, now = 0, rampJob?: RampJobLookup): void {
     this.displayed.clear();
     for (const entry of this.meshes.values()) entry.ids.length = 0;
     for (const a of aircraft) {
       if (a.phase === 'gone') continue;
-      const entry = this.bodyFor(a, now);
+      const entry = this.bodyFor(a, now, rampJob);
       if (!entry || entry.ids.length >= CAPACITY) continue;
       const index = entry.ids.length;
       entry.ids.push(a.id);

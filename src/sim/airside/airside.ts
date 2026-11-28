@@ -622,7 +622,7 @@ export class Airside {
       }
       if (!v.doorsClosed) continue;
       if (this.net.stands.get(v.stand)?.contact && this.now < v.doorsClosedAt + BRIDGE_TRAVEL_SECONDS) continue;
-      if (jobs.fuel.status === 'done' && jobs.inspection.status === 'done' && jobs.cleaning.status === 'done' && this.now >= v.etd) a.tryPushback(this.svc);
+      if (!v.baggagePending && this.now >= (v.baggageUnloadUntil ?? -Infinity) && jobs.fuel.status === 'done' && jobs.inspection.status === 'done' && jobs.cleaning.status === 'done' && this.now >= v.etd) a.tryPushback(this.svc);
     }
   }
 

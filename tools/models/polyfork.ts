@@ -138,6 +138,7 @@ const MODELS: Wanted[] = [
   { id: 'vending-machine-471c29', role: 'prop' },
   { id: 'street-bin-770173', role: 'prop' },
   { id: 'atm-terminal-3b84f5', role: 'prop' },
+  { id: 'water-fountain-bottle-filler-919fbb', role: 'prop' },
   { id: 'traveller-92f20c', role: 'character', drop: HELD, dropped: 'the suitcase held in the hand removed' },
   { id: 'family-traveller-9af47e', role: 'character', drop: HELD, dropped: 'what it held in its hand removed' },
   { id: 'passenger-ac425a', role: 'character', drop: HELD, dropped: 'what it held in its hand removed' },

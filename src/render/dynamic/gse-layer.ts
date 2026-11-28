@@ -1,18 +1,23 @@
 // Draws the ground equipment round each parked aircraft, where gse-places.ts puts it as the
 // turnaround goes: each piece one of Polyfork's vehicles, flat-shaded and coloured as it was made,
-// and the ramp staff at work by them, Polyfork's characters standing in their built-in Idle, each
-// in their own place in it. Placed from the aircraft and its visit; nothing here is simulated.
+// with the registered crew, cases and containers placed from each flight's current work. The
+// transfer receipts and their ownership come from the simulation.
 // Without the models (they did not load) no equipment is drawn.
 
 import * as THREE from 'three';
 import type { Aircraft } from '../../sim/airside/aircraft.ts';
+import type { RampJobLookup } from '../../shared/ramp-baggage.ts';
+import { claimPalm, withClaimMotions } from '../models/claim-motion.ts';
+import { holdWorker } from './hold-reach.ts';
+import { CASE_GRIP, caseColour } from './claim-case.ts';
+import { emptyBaggageCart, transferPlate, workingLoader } from './rig-geometry.ts';
 import { MeshBuilder, box, rgb } from '../builder.ts';
-import { Crowd, OUTFITS, flatMaterial, outfitTable, placement, type Models } from '../models/library.ts';
+import { uploadInstances, Crowd, OUTFITS, flatMaterial, outfitTable, placement, type Models } from '../models/library.ts';
 import { GSE_MODELS, LOW_STAIRS, gseAround, type GseKind, type GsePlace } from './gse-places.ts';
 
 const KINDS = Object.keys(GSE_MODELS) as GseKind[];
 /** Pieces of each kind drawn at most: the trains have several cars, and two containers to a dolly. */
-const CAPACITY: Partial<Record<GseKind, number>> = { cart: 500, dolly: 500, uld: 1000, bagtug: 300 };
+const CAPACITY: Partial<Record<GseKind, number>> = { cart: 500, dolly: 500, uld: 1000, bagtug: 300, case: 2200 };
 const CAPACITY_REST = 220;
 /** Seconds of one cycle of the characters' built-in Idle clip. */
 const IDLE_SECONDS = 2.5;
@@ -57,12 +62,18 @@ export class GseLayer {
   private readonly matrix = new THREE.Matrix4();
   private readonly remote: ReadonlySet<string>;
   private readonly places: GsePlace[] = [];
+  private readonly morph = new THREE.Mesh();
+  private readonly palm = new THREE.Vector3();
+  private readonly hatchPalm = new THREE.Vector3();
+  private readonly grip = new THREE.Vector3();
+  private readonly colour = new THREE.Color();
   /** Equipment is skipped when the camera is too far for it to cover a pixel. */
   maxDistance = 2600;
 
   /** `remote` lists the stands with no jet bridge, where passengers use stairs. */
   constructor(remote: ReadonlySet<string>, models: Models) {
     this.remote = remote;
+    this.morph.morphTargetInfluences = [0];
     this.group.name = 'ground-equipment';
     const material = flatMaterial();
     let seed = 11;
@@ -72,15 +83,24 @@ export class GseLayer {
       if (id && !model) continue;
       if (GSE_MODELS[kind].person) {
         if (!model?.poses) continue;
-        const crowd = new Crowd(model, CAPACITY[kind] ?? CAPACITY_REST, outfitTable(model, true, (seed += 1)));
+        const crowd = new Crowd(kind === 'handler' ? withClaimMotions(model) : kind === 'holdHandler' ? holdWorker(model) : model, CAPACITY[kind] ?? CAPACITY_REST, outfitTable(model, true, (seed += 1)));
         crowd.mesh.castShadow = true;
         crowd.mesh.name = `gse-${kind}`;
         this.crowds.set(kind, crowd);
         this.group.add(crowd.mesh);
         continue;
       }
-      const geometry = kind === 'towbar' ? towbar() : kind === 'stairsLow' ? lowStairs(model!.geometry) : model!.geometry;
+      let geometry: THREE.BufferGeometry;
+      if (kind === 'towbar') geometry = towbar();
+      else if (kind === 'lip' || kind === 'rollers') geometry = transferPlate();
+      else if (kind === 'stairsLow') geometry = lowStairs(model!.geometry);
+      else if (kind === 'loader' || kind === 'kloader') geometry = workingLoader(model!.geometry, kind === 'kloader');
+      else if (kind === 'cart') geometry = emptyBaggageCart(model!.geometry);
+      else geometry = model!.geometry;
       const mesh = new THREE.InstancedMesh(geometry, material, CAPACITY[kind] ?? CAPACITY_REST);
+      // Three sizes the instance morph texture from the current draw count on its first write.
+      if (geometry.morphAttributes.position) mesh.setMorphAt(0, this.morph);
+      if (kind === 'case') mesh.setColorAt(0, this.colour.setHex(0xffffff));
       mesh.count = 0;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -94,14 +114,14 @@ export class GseLayer {
   }
 
   /** Place the equipment for every aircraft at `now`; `alpha` eases between simulation steps. */
-  update(aircraft: readonly Aircraft[], now: number, alpha: number, cameraDistance: number): void {
+  update(aircraft: readonly Aircraft[], now: number, alpha: number, cameraDistance: number, rampJob?: RampJobLookup): void {
     for (const kind of this.meshes.keys()) this.counts.set(kind, 0);
     for (const crowd of this.crowds.values()) crowd.begin();
     this.now = now;
     if (cameraDistance <= this.maxDistance && this.meshes.size) {
       for (const a of aircraft) {
         this.places.length = 0;
-        gseAround(a, now, this.remote.has(a.visit.stand), this.places);
+        gseAround(a, now, this.remote.has(a.visit.stand), this.places, a.phase === 'parked' ? rampJob?.(a.visit.id, now) : undefined);
         if (!this.places.length) continue;
         const x = a.px + (a.x - a.px) * alpha;
         const y = a.py + (a.y - a.py) * alpha;
@@ -114,31 +134,55 @@ export class GseLayer {
           const px = x + c * p.along - s * p.side;
           const py = y + s * p.along + c * p.side;
           const crowd = this.crowds.get(p.kind);
-          if (crowd) this.person(crowd, mix(a.id, k), px, py, h + p.turn);
-          else this.put(p, px, py, h + p.turn);
+          if (crowd) this.person(crowd, mix(a.id, p.kind === 'handler' ? 71 : k), px, py, h + p.turn, p);
+          else this.put(p, px, py, h + p.turn, a.visit.id);
         }
       }
     }
     for (const [kind, mesh] of this.meshes) {
       mesh.count = this.counts.get(kind)!;
-      mesh.instanceMatrix.needsUpdate = true;
+      uploadInstances(mesh.instanceMatrix, mesh.count);
+      if (mesh.morphTexture && mesh.count) mesh.morphTexture.needsUpdate = true;
+      if (kind === 'case') uploadInstances(mesh.instanceColor, mesh.count);
     }
     for (const crowd of this.crowds.values()) crowd.end();
   }
 
   /** One of the ramp staff, in the built-in Idle, at their own moment in it. */
-  private person(crowd: Crowd, hash: number, x: number, y: number, heading: number): void {
-    const [first, count] = crowd.pose('idle');
-    const phase = (((this.now / IDLE_SECONDS + hash / 100000) % 1) + 1) % 1;
-    crowd.add(x, y, 0, heading, first + (Math.floor(phase * count) % count), hash % OUTFITS);
+  private person(crowd: Crowd, hash: number, x: number, y: number, heading: number, p: GsePlace): void {
+    const [first, count] = crowd.pose(p.action ?? 'idle');
+    const phase = p.workPhase ?? (((this.now / IDLE_SECONDS + hash / 100000) % 1) + 1) % 1;
+    const frame = first + Math.min(count - 1, Math.floor(phase * count));
+    crowd.add(x, y, p.h, heading, frame, hash % OUTFITS);
+    if (p.kind === 'handler' || p.kind === 'holdHandler') {
+      const palm = p.kind === 'holdHandler' ? this.hatchPalm : this.palm;
+      claimPalm(crowd.model, frame, 0, palm);
+      palm.applyMatrix4(placement(this.matrix, x, y, p.h, heading));
+    }
   }
 
-  private put(p: GsePlace, x: number, y: number, heading: number): void {
+  private put(p: GsePlace, x: number, y: number, heading: number, visit: number): void {
     const mesh = this.meshes.get(p.kind);
     if (!mesh) return;
     const index = this.counts.get(p.kind)!;
     if (index >= mesh.instanceMatrix.count) return;
     this.counts.set(p.kind, index + 1);
-    mesh.setMatrixAt(index, placement(this.matrix, x, y, p.h, heading, 1, 1, p.length ?? 1));
+    const scale = p.scale ?? 1;
+    placement(this.matrix, x, y, p.h, heading, p.width ?? scale, scale, p.length ?? scale, p.tilt);
+    if (p.kind === 'case') {
+      if (p.handLock && this.crowds.has(p.holdGrip ? 'holdHandler' : 'handler')) {
+        const palm = p.holdGrip ? this.hatchPalm : this.palm;
+        this.grip.copy(CASE_GRIP).applyMatrix4(this.matrix);
+        this.matrix.elements[12] += (palm.x - this.grip.x) * p.handLock;
+        this.matrix.elements[13] += (palm.y - this.grip.y) * p.handLock;
+        this.matrix.elements[14] += (palm.z - this.grip.z) * p.handLock;
+      }
+      mesh.setColorAt(index, caseColour(p.caseId ?? visit * 17 + (p.slot ?? 0), this.colour));
+    }
+    if (p.lift !== undefined) {
+      this.morph.morphTargetInfluences![0] = p.lift;
+      mesh.setMorphAt(index, this.morph);
+    }
+    mesh.setMatrixAt(index, this.matrix);
   }
 }

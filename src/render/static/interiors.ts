@@ -7,6 +7,9 @@
 // belts, and trays the x-ray belts. One group per level; the view shows one at a time.
 
 import * as THREE from 'three';
+import { beltCaseMatrix, caseColour } from '../dynamic/claim-case.ts';
+import { claimFeed } from './claim-feed.ts';
+import { mappedClaimBelt, claimSignFaces } from './arrival-claim.ts';
 import { bridgeLines } from '../../shared/jet-bridge.ts';
 import { splitGateWalls, GATE_DOOR_HEIGHT } from '../../shared/gate-openings.ts';
 import { courtyard3 } from '../../shared/courtyard3.ts';
@@ -15,8 +18,9 @@ import { CAROUSEL_STRAIGHT, CAROUSEL_WIDTH, DESK_FROM_PASSENGER, EDGE, LANE, SIZ
 import { FLOOR, FLOOR_HEIGHT } from '../../sim/terminal/plan.ts';
 import type { Terminals } from '../../sim/terminal/terminals.ts';
 import { MeshBuilder, box, fillPolygon, rgb, shade, type RGB } from '../builder.ts';
-import { flatMaterial, placement, propInstances, type Model, type Models } from '../models/library.ts';
+import { uploadInstances, flatMaterial, placement, propInstances, type Model, type Models } from '../models/library.ts';
 import { ORDER, solidMesh } from './common.ts';
+import { arrivalsFootprint } from './arrivals-floor.ts';
 import { terminalGlazing, type Wall } from './gallery-walls.ts';
 import { GATE_SIGN_MODEL, gateSignFaces, gateSigns } from './gate-signs.ts';
 import { buildingFinishes, finishFor, panelledWall } from './terminal-finishes.ts';
@@ -88,6 +92,8 @@ const ROOM_WALL = 3.0;
 
 /** The model each kind of fitting is drawn with; null for those drawn here from boxes. */
 export const MODEL_OF: Record<FittingKind, string | null> = {
+  atm: 'atm-terminal-3b84f5',
+  bottlefiller: 'water-fountain-bottle-filler-919fbb',
   desk: 'check-in-desk-run-b96c12',
   backwall: null,
   kiosk: 'self-check-in-kiosk-3fe1c1',
@@ -255,15 +261,16 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   groups.up.name = 'interior-departures';
   groups.down.name = 'interior-arrivals';
 
+  const lower = arrivalsFootprint(layout.terminals, terminals.plan);
   const gallery = courtyard3(layout.terminals);
 
   // ---- floors -----------------------------------------------------------------------------
   const UV = 1 / 4.8;
   for (const [lv, h] of [['up', upstairs], ['down', downstairs]] as const) {
     const floor = new MeshBuilder();
-    for (const b of layout.terminals.buildings) {
-      const colour = finishFor(b.name).slab;
-      fillPolygon(floor, b.poly, h - 0.05, lv === 'down' ? shade(colour, 0.9) : colour, UV);
+    if (lv === 'down') lower.fill(floor, h - 0.05, UV);
+    else for (const b of layout.terminals.buildings) {
+      fillPolygon(floor, b.poly, h - 0.05, finishFor(b.name).slab, UV);
     }
     // One continuous gallery floor, slightly above the adjoining slabs where their footprints overlap.
     if (lv === 'up' && gallery) fillPolygon(floor, gallery, h - 0.025, finishFor('Terminal 2').slab, UV);
@@ -278,7 +285,8 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     const byLevel = new Map<string, { builder: MeshBuilder; rank: number; carpet: boolean }>();
     for (const [i, a] of layout.terminals.areas.entries()) {
       const look = ROOM_FLOOR[a.kind];
-      if (!look || terminals.plan.mappedFloors.rooms[i] !== (lv === 'down' ? 'arrivals' : 'departures')) continue;
+      const floorName = lower.roomFloors[i];
+      if (!look || floorName !== (lv === 'down' ? 'arrivals' : 'departures')) continue;
       const key = `${a.level ?? 0}:${look.carpet ? 1 : 0}`;
       let entry = byLevel.get(key);
       if (!entry) byLevel.set(key, (entry = { builder: new MeshBuilder(), rank: a.level ?? 0, carpet: Boolean(look.carpet) }));
@@ -327,7 +335,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     const frame = new MeshBuilder();
     const grids = lv === 'up' ? [terminals.plan.grids[FLOOR.landside], terminals.plan.grids[FLOOR.airside]] : [terminals.plan.grids[FLOOR.arrivals]];
     const floorAt = (x: number, y: number): boolean => grids.some((g) => g.cellAt(x, y) >= 0);
-    const exterior = terminalGlazing(layout.terminals.buildings.map((b) => b.poly), lv === 'up' ? gallery : undefined, floorAt);
+    const exterior = lv === 'down' ? lower.glazing() : terminalGlazing(layout.terminals.buildings.map((b) => b.poly), gallery, floorAt);
     const gateDoors = lv === 'up' ? bridgeLines(layout).map((line) => line.threshold) : [];
     const { panels, headers } = splitGateWalls(exterior, gateDoors);
     glassWalls(glass, frame, panels, h, GLASS_HEIGHT, 3.0);
@@ -336,7 +344,9 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       wallAlong(frame, ax, ay, bx, by, h + GATE_DOOR_HEIGHT, h + GATE_DOOR_HEIGHT + 0.12, 0.16, MULLION, MULLION);
       wallAlong(frame, ax, ay, bx, by, h + GLASS_HEIGHT, h + GLASS_HEIGHT + 0.28, 0.3, CUT, CUT);
     }
-    const rooms = fittings.rooms.filter((room) => level(room.floor) === lv);
+    const rooms = fittings.rooms.filter(room => room.kind === 'toilets'
+      ? lower.roomFloors[room.room] === (lv === 'down' ? 'arrivals' : 'departures')
+      : level(room.floor) === lv);
     for (const room of rooms) {
       const area = layout.terminals.areas[room.room];
       const r = area.poly.outer;
@@ -488,9 +498,21 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   const carouselModel = model(CAROUSEL);
   const plate = carouselModel ? extreme(carouselModel, 1) : rgb(0xb9bcc0);
   const base = carouselModel ? extreme(carouselModel, -1) : rgb(0x3a3f45);
+  const mappedBelts = new MeshBuilder(), feeds = new MeshBuilder();
+  const claimSigns: Record<2 | 3, Carousel[]> = { 2: [], 3: [] };
   for (const c of fittings.carousels) {
     const lv = level(c.floor);
     const h = heightOf(c.floor);
+    const inlet = claimFeed(feeds, c, h);
+    at(lv, CAROUSEL, inlet);
+    if ((c.track || c.publicNumber !== undefined) && model(GATE_SIGN_MODEL)) {
+      at(lv, GATE_SIGN_MODEL, { x: c.x, y: c.y, h, facing: c.heading + Math.PI / 2 });
+      claimSigns[c.publicTerminal ?? 2].push(c);
+    }
+    if (c.track) {
+      mappedClaimBelt(mappedBelts, c.track, h, carouselModel);
+      continue;
+    }
     const ux = Math.cos(c.heading);
     const uy = Math.sin(c.heading);
     const off = CAROUSEL_WIDTH / 2 - 0.6;
@@ -525,6 +547,12 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   }
 
   const detail: THREE.Object3D[] = [];
+  if (feeds.vertexCount) groups.down.add(solidMesh(feeds, flat, 'interior-down-claim-feed-hoods', false));
+  if (mappedBelts.vertexCount) groups.down.add(solidMesh(mappedBelts, flat, 'interior-down-mapped-claim-belts', false));
+  for (const terminal of [2, 3] as const) {
+    const faces = claimSignFaces(claimSigns[terminal], heightOf(FLOOR.arrivals), terminal);
+    if (faces) { groups.down.add(faces); detail.push(faces); }
+  }
   const faces = gateSignFaces(signLocations);
   if (faces) {
     groups.up.add(faces);
@@ -544,7 +572,9 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       }
       for (const [key, tile] of tiles) {
         const mesh = propInstances(m, flat, tile, `interior-${lv}-${id}-${key}`);
-        detail.push(mesh);
+        // A reclaim belt is a 21 m landmark even in a terminal-wide view. Its straight
+        // sections stay with its permanently visible endcaps; the tile still culls offscreen.
+        if (lv !== 'down' || id !== CAROUSEL) detail.push(mesh);
         groups[lv].add(mesh);
       }
     }
@@ -565,7 +595,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     for (let i = 0; i < count; i += 1) mesh.setColorAt(i, bagColours[(i * 7) % bagColours.length]);
     return mesh;
   };
-  const claimBags = makeBags(BAGS_ON_CAROUSEL * Math.max(1, fittings.carousels.length), 'interior-claim-bags');
+  let claimBags = makeBags(BAGS_ON_CAROUSEL * Math.max(1, fittings.carousels.length), 'interior-claim-bags');
   const checkinBags = makeBags(BAGS_AT_CHECKIN, 'interior-checkin-bags');
   if (claimBags) groups.down.add(claimBags);
   if (checkinBags) groups.up.add(checkinBags);
@@ -581,7 +611,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   trays.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   groups.up.add(trays);
   const matrix = new THREE.Matrix4();
-  const loop = 2 * CAROUSEL_STRAIGHT + Math.PI * (CAROUSEL_WIDTH - 1.2);
+  const claimColour = new THREE.Color();
 
   return {
     departures: groups.up,
@@ -590,40 +620,48 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       const near = cameraDistance <= DETAIL_DISTANCE;
       for (const mesh of detail) mesh.visible = near;
       if (groups.down.visible && claimBags) {
-        let n = 0;
-        world.fittings.carousels.forEach((c, index) => {
-          const waiting = Math.min(BAGS_ON_CAROUSEL, world.bagsOnCarousel(index));
-          for (let k = 0; k < waiting; k += 1) {
-            // Spaced round the belt, moving at half a metre a second, lying on the plates.
-            const [x, y, heading] = aroundCarousel(c, (k / Math.max(waiting, 24)) * loop + time * 0.5);
-            claimBags.setMatrixAt(n, placement(matrix, x, y, heightOf(c.floor) + 0.62, heading + ((k * 1.3) % 0.6) - 0.3, 0.8, 0.8, 0.8, -Math.PI / 2));
-            n += 1;
+        const queues = world.fittings.carousels.map((_,i) => world.carouselCases(i,time));
+        const total = queues.reduce((sum,list) => sum+list.length,0);
+        if (total > claimBags.instanceMatrix.count) {
+          groups.down.remove(claimBags); claimBags.dispose();
+          claimBags=makeBags(2*total,'interior-claim-bags')!;
+          groups.down.add(claimBags);
+        }
+        const mesh=claimBags, ids: number[] = [];
+        queues.forEach((entries,index) => {
+          const belt=world.fittings.carousels[index];
+          for (const item of entries) {
+            const slot=ids.length;
+            mesh.setMatrixAt(slot,beltCaseMatrix(matrix,belt,item.phase,time-item.fedAt));
+            mesh.setColorAt(slot,caseColour(item.id,claimColour));
+            ids.push(item.id);
           }
         });
-        claimBags.count = n;
-        claimBags.instanceMatrix.needsUpdate = true;
+        mesh.count=ids.length; mesh.userData.caseIds=ids;
+        uploadInstances(mesh.instanceMatrix, mesh.count);
+        uploadInstances(mesh.instanceColor, mesh.count);
       }
       if (!groups.up.visible) return;
       if (checkinBags) {
         // Each bag dropped at a desk rides the belt behind it back to the wall, at half a metre a second.
-        const drops = world.recentDrops();
-        let n = 0;
-        for (let i = 0; i < drops.length && n < BAGS_AT_CHECKIN; i += 4) {
-          const age = time - drops[i];
-          const place = world.plan.places[drops[i + 1]];
-          const server = world.queues.get(place.id)?.servers[drops[i + 2]];
-          if (!server || age < 0 || age > 6) continue;
-          const u = Math.cos(place.heading);
-          const v = Math.sin(place.heading);
-          for (let b = 0; b < Math.min(3, drops[i + 3]) && n < BAGS_AT_CHECKIN; b += 1) {
-            const back = DESK_FROM_PASSENGER - 0.55 + Math.max(0, age - b * 1.2) * 0.5;
-            const x = server.x + u * back + v * 0.05;
-            const y = server.y + v * back - u * 0.05;
-            checkinBags.setMatrixAt(n, placement(matrix, x, y, upstairs + 0.55, place.heading, 0.75, 0.75, 0.75, -Math.PI / 2));
-            n += 1;
-          }
+        const ids: number[] = [];
+        for (const item of world.recentCheckinCases()) {
+          const age = time - item.at;
+          if (age < 0 || age > 6 || ids.length >= checkinBags.instanceMatrix.count) continue;
+          const place = world.plan.places[item.place];
+          const server = world.queues.get(place.id)?.servers[item.server];
+          if (!server) continue;
+          const u = Math.cos(place.heading), v = Math.sin(place.heading);
+          const back = DESK_FROM_PASSENGER - 0.55 + age * 0.5;
+          const x = server.x + u * back + v * 0.05, y = server.y + v * back - u * 0.05;
+          const slot = ids.length;
+          checkinBags.setMatrixAt(slot, placement(matrix, x, y, upstairs + 0.55, place.heading, 0.75, 0.75, 0.75, -Math.PI / 2));
+          checkinBags.setColorAt(slot, caseColour(item.id, claimColour));
+          ids.push(item.id);
         }
-        checkinBags.count = n;
+        checkinBags.count = ids.length;
+        checkinBags.userData.caseIds = ids;
+        if (checkinBags.instanceColor) checkinBags.instanceColor.needsUpdate = true;
         checkinBags.instanceMatrix.needsUpdate = true;
       }
       // Trays through the x-ray of each lane serving someone.
@@ -656,39 +694,6 @@ function extreme(m: Model, sign: number): RGB {
   let best = 0;
   for (let s = 1; s < p.length / 3; s += 1) if (sign * (p[s * 3] + p[s * 3 + 1] + p[s * 3 + 2]) > sign * (p[best * 3] + p[best * 3 + 1] + p[best * 3 + 2])) best = s;
   return [p[best * 3], p[best * 3 + 1], p[best * 3 + 2]];
-}
-
-/** A point `d` metres round a carousel's belt, on the middle of its plates, and the way the belt runs there. */
-function aroundCarousel(c: Carousel, d: number): [number, number, number] {
-  const straight = CAROUSEL_STRAIGHT;
-  const r = CAROUSEL_WIDTH / 2 - 0.6;
-  const total = 2 * straight + 2 * Math.PI * r;
-  let s = ((d % total) + total) % total;
-  let u: number;
-  let v: number;
-  let along: number;
-  if (s < straight) {
-    u = -straight / 2 + s;
-    v = r;
-    along = 0;
-  } else if ((s -= straight) < Math.PI * r) {
-    const a = s / r;
-    u = straight / 2 + Math.sin(a) * r;
-    v = Math.cos(a) * r;
-    along = -a;
-  } else if ((s -= Math.PI * r) < straight) {
-    u = straight / 2 - s;
-    v = -r;
-    along = Math.PI;
-  } else {
-    const a = (s - straight) / r;
-    u = -straight / 2 - Math.sin(a) * r;
-    v = -Math.cos(a) * r;
-    along = Math.PI - a;
-  }
-  const ux = Math.cos(c.heading);
-  const uy = Math.sin(c.heading);
-  return [c.x + ux * u - uy * v, c.y + uy * u + ux * v, c.heading + along];
 }
 
 /** The island between a carousel's two runs and the half circles of belt at its ends. */

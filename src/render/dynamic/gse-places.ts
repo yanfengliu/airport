@@ -9,6 +9,8 @@
 // aircraft and its visit; nothing here is simulated, and nothing here needs three.js, so the
 // placement can be checked without drawing it (test/gse.test.ts).
 
+import { isRampWork, type RampJob } from '../../shared/ramp-baggage.ts';
+import { rampHandling } from './ramp-handling.ts';
 import { airframe, wingOver } from '../../shared/airframe.ts';
 import type { Aircraft } from '../../sim/airside/aircraft.ts';
 
@@ -21,6 +23,9 @@ export type GseKind =
   | 'kloader'
   | 'bagtug'
   | 'cart'
+  | 'case'
+  | 'lip'
+  | 'rollers'
   | 'dolly'
   | 'uld'
   | 'catering'
@@ -31,6 +36,7 @@ export type GseKind =
   | 'bus'
   | 'lavatory'
   | 'handler'
+  | 'holdHandler'
   | 'fueller'
   | 'engineer'
   | 'marshaller';
@@ -61,6 +67,9 @@ export const GSE_MODELS: Record<GseKind, GseModel> = {
   kloader: { id: 'container-loader-254a74', back: -4.51, front: 4.5, right: -1.5, left: 1.5, top: 3.02 },
   bagtug: { id: 'baggage-tug-fb69f7', back: -1.5, front: 1.61, right: -0.7, left: 0.7, top: 2.07 },
   cart: { id: 'baggage-cart-b1bb82', back: -1.28, front: 1.87, right: -0.8, left: 0.8, top: 2.12 },
+  case: { id: 'spinner-suitcase-1a55f1', back: -0.158, front: 0.158, right: -0.26, left: 0.298, top: 0.92 },
+  lip: { id: null, back: -0.5, front: 0.5, right: -0.5, left: 0.5, top: 0 },
+  rollers: { id: null, back: -0.5, front: 0.5, right: -0.5, left: 0.5, top: 0 },
   dolly: { id: 'container-dolly-0e4b32', back: -1.58, front: 1.58, right: -0.81, left: 0.81, top: 0.9 },
   uld: { id: 'uld-container-a055c6', back: -0.78, front: 0.78, right: -1, left: 1, top: 1.64 },
   catering: { id: 'catering-truck-496150', back: -3.97, front: 5.25, right: -1.5, left: 1.5, top: 5.55 },
@@ -73,6 +82,7 @@ export const GSE_MODELS: Record<GseKind, GseModel> = {
   lavatory: { id: 'lavatory-service-truck-023f33', back: -2.81, front: 2.8, right: -1.28, left: 1.34, top: 3.25 },
   // The ramp staff.
   handler: { id: 'baggage-handler-0823f5', person: true, back: -0.3, front: 0.3, right: -0.35, left: 0.35, top: 1.8 },
+  holdHandler: { id: 'baggage-handler-0823f5', person: true, back: -0.3, front: 0.3, right: -0.35, left: 0.35, top: 1.8 },
   fueller: { id: 'fuel-technician-df4ce0', person: true, back: -0.3, front: 0.3, right: -0.35, left: 0.35, top: 1.8 },
   engineer: { id: 'aircraft-maintenance-engineer-8bd28d', person: true, back: -0.3, front: 0.3, right: -0.35, left: 0.35, top: 1.8 },
   marshaller: { id: 'ground-marshaller-8e8631', person: true, back: -0.3, front: 0.3, right: -0.35, left: 0.35, top: 1.8 },
@@ -100,9 +110,19 @@ export interface GsePlace {
   h: number;
   turn: number;
   length?: number;
+  width?: number;
+  lift?: number;
+  tilt?: number;
+  scale?: number;
+  action?: 'idle' | 'walk' | 'pickup' | 'carry' | 'lift' | 'holdReach';
+  workPhase?: number;
+  handLock?: number;
+  slot?: number;
+  caseId?: number;
+  holdGrip?: boolean;
 }
 
-type RampJob = Pick<NonNullable<Aircraft['visit']['service']>['jobs']['fuel'], 'status'>;
+type GroundJobStatus = Pick<NonNullable<Aircraft['visit']['service']>['jobs']['fuel'], 'status'>;
 
 /** What the placement needs to know of an aircraft and its visit. */
 export interface Served {
@@ -110,7 +130,7 @@ export interface Served {
   type: Aircraft['type'];
   visit: Pick<Aircraft['visit'], 'onBlockAt' | 'doorsClosed' | 'deplaned' | 'boardingOpen'> & {
     rotation: Pick<Aircraft['visit']['rotation'], 'paxIn'>;
-    service: { jobs: Record<'fuel' | 'inspection', RampJob> } | null;
+    service: { jobs: Record<'fuel' | 'inspection', GroundJobStatus> } | null;
   };
 }
 
@@ -309,7 +329,7 @@ function busy(task: GseTask, a: Served, now: number, remote: boolean): boolean {
     case 'stairs':
       return true;
     case 'bags':
-      return !v.doorsClosed;
+      return false; // The transfer ledger supplies these through rampHandling.
     case 'catering':
       return v.deplaned >= v.rotation.paxIn && !v.boardingOpen && !v.doorsClosed;
     case 'fuel':
@@ -328,12 +348,13 @@ function busy(task: GseTask, a: Served, now: number, remote: boolean): boolean {
 }
 
 /** The equipment round an aircraft at `now`, added to `out`; `remote` when its stand has no jet bridge. */
-export function gseAround(a: Served, now: number, remote: boolean, out: GsePlace[] = []): GsePlace[] {
+export function gseAround(a: Served, now: number, remote: boolean, out: GsePlace[] = [], job?: RampJob): GsePlace[] {
   if (a.phase === 'pushback' || a.phase === 'starting') {
     out.push(...pushbackLayout(a.type));
     return out;
   }
   if (a.phase !== 'parked') return out;
   for (const p of turnaroundLayout(a.type, remote)) if (busy(p.task, a, now, remote)) out.push(p);
+  if (now >= a.visit.onBlockAt && isRampWork(job, now)) rampHandling(a.type, job, now, out);
   return out;
 }

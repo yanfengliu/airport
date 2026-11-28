@@ -11,6 +11,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { terminal3ClaimHall } from '../src/shared/terminal3-claim.ts';
+import { arrivalsFootprint } from '../src/render/static/arrivals-floor.ts';
+import { pointOnClaimRing } from '../src/shared/claim-track.ts';
 import { MODEL_OF } from '../src/render/static/interiors.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
@@ -132,15 +135,42 @@ describe('the terminals, furnished', () => {
     const { t, f } = fitted();
     const buildings = layout.terminals.buildings.map((b) => b.poly);
     const inside = (x: number, y: number): boolean => buildings.some((poly) => insidePolygon(poly, x, y));
+    const lower = arrivalsFootprint(layout.terminals, t.plan);
     const out: string[] = [];
-    const judge = (what: string, x: number, y: number): void => {
-      if (!inside(x, y)) out.push(`${what} at ${x.toFixed(1)},${y.toFixed(1)}`);
+    const judge = (what: string, x: number, y: number, supported = inside): void => {
+      if (!supported(x, y)) out.push(`${what} at ${x.toFixed(1)},${y.toFixed(1)}`);
     };
     // Every corner of every footprint (shrunk a little: touching the wall is not through it).
     for (const i of f.items) for (const [x, y] of corners(i)) judge(i.kind, x, y);
-    for (const c of f.carousels) for (const [x, y] of corners(c)) judge('carousel', x, y);
+    // Public reclaim rooms in both B and D project past the upper roof outline.
+    // Off that outline, require affirmative evidence from the assigned lower hall.
+    const supportsBelt = (place: number, x: number, y: number) => {
+      const room = layout.terminals.areas[t.plan.places[place].room];
+      const inHall = room?.kind === 'claim' && lower.evidence.publicArrivalAreas.includes(room) && insidePolygon(room.poly, x, y);
+      return lower.contains(x, y) && (inside(x, y) || inHall);
+    };
+    for (const c of f.carousels) {
+      if (!c.track) {
+        for (const [x, y] of corners(c)) judge('carousel', x, y, (x, y) => supportsBelt(c.place, x, y));
+        continue;
+      }
+      // The surveyed T2 rooms and the T3 public plan each supply the actual lower hall.
+      const hall = c.publicTerminal === 3 ? terminal3ClaimHall : layout.terminals.areas[t.plan.places[c.place].room].poly;
+      const supported = (x: number, y: number) => insidePolygon(hall, x, y) && lower.contains(x, y);
+      for (let k = 0; k < c.track.outline.length; k += 2) judge('mapped belt edge', c.track.outline[k], c.track.outline[k + 1], supported);
+      for (let d = 0; d < c.track.perimeter; d += 0.8) {
+        const [x, y] = pointOnClaimRing(c.track.path, c.track.perimeter, d);
+        judge('mapped belt surface', x, y, supported);
+      }
+    }
     for (let k = 0; k < f.seats.length; k += 3) judge('seat', f.seats[k], f.seats[k + 1]);
-    for (const spots of f.claimSpots) for (let k = 0; k < spots.length; k += 3) judge('claim spot', spots[k], spots[k + 1]);
+    for (const [i, spots] of f.claimSpots.entries()) {
+      const c = f.carousels[i];
+      const room = c.publicTerminal === 3 ? terminal3ClaimHall : layout.terminals.areas[t.plan.places[c.place].room]?.poly;
+      const support = (x: number, y: number) => lower.contains(x, y) && t.plan.grids[c.floor].cellAt(x, y) >= 0
+        && (c.track && room ? insidePolygon(room, x, y) : supportsBelt(c.place, x, y));
+      for (let k = 0; k < spots.length; k += 3) judge('claim spot', spots[k], spots[k + 1], support);
+    }
     for (const [, spots] of f.aisles) for (let k = 0; k < spots.length; k += 3) judge('shop spot', spots[k], spots[k + 1]);
     for (const rope of f.ropes) for (let k = 0; k < rope.pts.length; k += 2) judge('rope', rope.pts[k], rope.pts[k + 1]);
     const spot: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };

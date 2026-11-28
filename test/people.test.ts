@@ -55,9 +55,9 @@ describe('people in the terminals, over a morning', () => {
     expect(bags.checked).toBeGreaterThan(2000);
     expect(bags.arrived).toBeGreaterThan(500);
     // Every checked bag has exactly one outcome, and every arriving one is collected, lost or still inside.
-    expect(bags.loaded + bags.leftBehind + bags.misrouted + bags.returned).toBe(bags.checked);
+    expect(bags.pendingOutbound + bags.loaded + bags.leftBehind + bags.misrouted + bags.returned).toBe(bags.checked + bags.transferAccepted);
     expect(bags.collected + bags.lost + t.arrivingBagsInside()).toBe(bags.arrived);
-    expect(bags.leftBehind + bags.misrouted + bags.lost).toBeLessThan(0.01 * (bags.checked + bags.arrived));
+    expect(bags.leftBehind + bags.misrouted + bags.lost).toBeLessThan(0.01 * (bags.checked + bags.transferAccepted + bags.arrived));
   });
 
   it('has staff of each kind at work, and shops taking money', () => {

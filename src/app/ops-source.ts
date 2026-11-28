@@ -63,9 +63,8 @@ export function opsSnapshot(sim: Sim): OpsSnapshot {
   const usable = [...sim.usableStands.keys()].filter((id) => contact.has(id)).length;
 
   const checkpoints: OpsSnapshot['checkpoints'] = [];
-  let onBelts = 0;
   let people = 0;
-  let bags = { inSystem: 0, onBelts: 0, mishandled: 0 };
+  let bags: OpsSnapshot['bags'] = { inSystem: 0, onBelts: 0, loading: 0, unloading: 0, collected: 0, mishandled: 0 };
   const t = sim.terminals;
   if (t) {
     for (const place of new Set(t.plan.checkpoint.values())) {
@@ -76,9 +75,18 @@ export function opsSnapshot(sim: Sim): OpsSnapshot {
       checkpoints.push({ id: place.id, name: place.name.replace('Checkpoint ', ''), open: q.openServers, lanes: q.servers.length, line, wait: q.recentWait, closed: t.closedCheckpoints.has(place.id) });
     }
     checkpoints.sort((a, b) => a.name.localeCompare(b.name));
-    for (const claim of t.plan.claim.values()) for (const place of new Set([claim.domestic, claim.international])) onBelts += t.bagsOnBelt(place);
+    // Concourses can share a claim hall. Count each physical belt and aircraft once.
+    const onBelts = t.fittings.carousels.reduce((total, _, i) => total + t.bagsOnCarousel(i), 0);
+    let loading = 0, unloading = 0;
+    for (const aircraft of sim.airside.aircraft) {
+      if (aircraft.phase !== 'parked') continue;
+      const job = t.currentRampJob(aircraft.visit.id, now);
+      if (job?.direction === 'load') loading++;
+      if (job?.direction === 'unload') unloading++;
+    }
     const b = t.stats.bags;
-    bags = { inSystem: t.bagsInSystem(), onBelts, mishandled: (b.leftBehind + b.misrouted + b.lost) / Math.max(1, b.checked + b.delivered) };
+    bags = { inSystem: t.bagsInSystem(), onBelts, loading, unloading, collected: b.collected,
+      mishandled: (b.leftBehind + b.misrouted + b.lost) / Math.max(1, b.checked + b.transferAccepted + b.arrived) };
     const here = t.audit();
     people = here.departingHere + here.arrivingHere + here.staffHere;
   }

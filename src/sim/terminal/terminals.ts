@@ -9,6 +9,11 @@
 // The terminals count people off and on each flight and close its doors; a party not at the gate
 // by then has missed the flight and goes home.
 
+import { BaggageRamp, type OutboundBagCounts } from './baggage-ramp.ts';
+import { BaggageClaim } from './baggage-claim.ts';
+import { PICKUP_RADIUS } from './claim-clearance.ts';
+import { receivingCells } from './claim-vestibule.ts';
+import { waitingStrip, ClaimLine, claimStances, type ClaimStance } from './baggage-stands.ts';
 import type { Layout } from '../../shared/layout.ts';
 import { closePassengerDoors, departureClosed, NOT_YET, type FlightBook, type Visit } from '../airside/flights.ts';
 import { CONFIG } from '../config.ts';
@@ -63,7 +68,7 @@ const { lateShare: LATE_SHARE, lateLead: LATE_LEAD } = CONFIG.travellers;
 /** Metres from its gate within which a party can be boarding that gate's flight. */
 const GATE_REACH = 60;
 
-const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10 } as const;
+const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11 } as const;
 /** Boarding is called in this many groups, over this share of the time from the start of boarding to the doors closing. */
 const BOARDING_GROUPS = 6;
 const GROUPS_OVER = 0.5;
@@ -145,11 +150,11 @@ export interface TerminalStats {
    */
   connecting: { created: number; boarded: number; missed: number };
   /**
-   * Departing bags: every one checked is at once loaded, left behind or misrouted; a cancelled
+   * Departing bags: accepted cases remain pending until loaded, left behind or misrouted; a cancelled
    * flight's loaded bags are returned. Arriving bags: every one that arrives is in time collected
    * or lost; delivered counts those put on a belt.
    */
-  bags: { checked: number; loaded: number; leftBehind: number; misrouted: number; returned: number; arrived: number; delivered: number; collected: number; lost: number };
+  bags: OutboundBagCounts & { arrived: number; delivered: number; collected: number; lost: number };
   security: WaitStats;
   checkin: WaitStats;
   customs: WaitStats;
@@ -206,18 +211,21 @@ export class Terminals {
   private readonly divertedTo = new Map<string, Place>();
   /** What the terminals did that the operations log shows. */
   readonly events: { time: number; kind: string; text: string }[] = [];
-  /** Checked bags in the bag system: pairs of the time each lot is ready to go out, and how many. */
-  private readonly bagsMoving: number[] = [];
+  private readonly ramp: BaggageRamp;
+  private readonly reclaim: BaggageClaim;
+  private readonly claimStances: ClaimStance[][];
+  private readonly claimLines: ClaimLine[];
+  private readonly claimFields = new Map<number, number>();
+  private readonly pickupSpot = new Map<number, {person:number; stance:ClaimStance}>();
   /** Per arriving flight being deplaned: the flights its connecting passengers may change to. */
   private readonly onwardChoices = new Map<number, Visit[]>();
-  /** Checked bags counted as loaded for each departure not yet gone, by visit: a cancellation gives them back. */
-  private readonly bagsOnFlight = new Map<number, number>();
   /** Queues by place: check-in halls, checkpoints, customs, gates. */
   readonly queues = new Map<number, ServiceQueue>();
   private readonly queueId = new Map<number, number>();
   private readonly placeByQueue: Place[] = [];
   private readonly book: FlightBook;
   private readonly rng: Rng;
+  private readonly transferRng: Rng;
   private readonly layout: Layout;
   private readonly fieldId = new Map<number, number>();
   private readonly pointsAround = new Map<number, number[]>();
@@ -246,7 +254,6 @@ export class Terminals {
   private readonly seatHolder: Int32Array;
   /** Point ids: where to walk before sitting in each seat group; round each carousel; in each shop. */
   private readonly groupApproach: number[] = [];
-  private readonly claimPoints: number[][] = [];
   private readonly aislePoints = new Map<number, number[]>();
   /** Rows of check-in desks placed so far, for the next hall's to keep clear of. */
   private readonly deskRows: { x: number; y: number; heading: number; halfL: number; halfW: number }[] = [];
@@ -258,11 +265,11 @@ export class Terminals {
   private readonly entryFieldId = new Map<number, number>();
   /** Bags dropped at check-in: the time, the place, the desk and how many, four numbers each. */
   private readonly dropped: number[] = [];
+  private readonly checkinCases: {id:number; at:number; place:number; server:number}[] = [];
   /** Owner data per walker. */
   private readonly bags = new Uint8Array(CAPACITY);
-  private readonly bagReady = new Float64Array(CAPACITY);
-  private readonly lostBag = new Uint8Array(CAPACITY);
-  private readonly claimAt = new Int16Array(CAPACITY).fill(-1);
+  /** Shop visited by a shopper, or the public entrance used by an arriving claimant. */
+  private readonly activityPlace = new Int16Array(CAPACITY).fill(-1);
   /** Per walker: the carousel its bags come round on, by index; -1 for none. */
   private readonly carouselOf = new Int16Array(CAPACITY).fill(-1);
   /** Per walker: the station where it waits for a train, by index; -1 for none. */
@@ -283,6 +290,7 @@ export class Terminals {
     this.withinWalls = withinAny(layout.terminals.buildings.map((b) => b.poly));
     this.book = book;
     this.rng = rng;
+    this.transferRng = rng.fork('transfer-bags');
     this.now = now;
     this.startedAt = now;
     this.plan = buildTerminalPlan(layout, AIRLINES);
@@ -299,7 +307,7 @@ export class Terminals {
       departing: { created: 0, boarded: 0, missed: 0, cancelled: 0, placed: 0, hurried: 0 },
       arriving: { created: 0, left: 0, alreadyGone: 0 },
       connecting: { created: 0, boarded: 0, missed: 0 },
-      bags: { checked: 0, loaded: 0, leftBehind: 0, misrouted: 0, returned: 0, arrived: 0, delivered: 0, collected: 0, lost: 0 },
+      bags: { checked: 0, transferAccepted: 0, pendingOutbound: 0, loaded: 0, leftBehind: 0, misrouted: 0, returned: 0, arrived: 0, delivered: 0, collected: 0, lost: 0 },
       security: newWaits(),
       checkin: newWaits(),
       customs: newWaits(),
@@ -312,6 +320,7 @@ export class Terminals {
       const holdroom = holdroomForStand(this.plan, s);
       if (holdroom) this.holdroomOfStand.set(s.id, holdroom);
     }
+    this.people.claimAisles = this.plan.claimAisles;
     this.people.events = {
       bridgeEnded: (person, direction) => {
         const visit = this.bridges.finish(person);
@@ -320,7 +329,7 @@ export class Terminals {
       notify: (person, event) => this.onNotify(person, event),
       called: (person, queue, _server, waited) => this.onCalled(person, queue, waited),
       served: (person, queue, server) => this.onServed(person, queue, server),
-      left: () => undefined,
+      left: (person) => this.reclaim.forget(this.people.serial[person]),
       serviceTime: (person, queue) => this.serviceTime(person, queue),
     };
     // Every desk, lane, booth and gate exists from the start, so the place can be drawn whole.
@@ -338,7 +347,22 @@ export class Terminals {
       for (let i = 0; i < spots.length; i += 3) ids.push(this.people.addPoint(spots[i], spots[i + 1], spots[i + 2]));
       return ids;
     };
-    for (const spots of this.fittings.claimSpots) this.claimPoints.push(points(spots ?? []));
+    this.ramp = new BaggageRamp(this.stats.bags);
+    this.reclaim = new BaggageClaim(this.fittings.carousels, this.stats.bags);
+    this.claimStances = claimStances(this.fittings, this.plan, this.people, this.innerWalls);
+    const receiving = receivingCells(this.plan, this.fittings, this.claimStances, this.innerWalls, layout.terminals);
+    this.claimLines = this.claimStances.map((fronts, belt) => {
+      const waits = [], grid = this.plan.grids[FLOOR.arrivals], spots = this.fittings.claimSpots[belt];
+      for (let i=0;i<spots.length;i+=3) {
+        const x=spots[i], y=spots[i+1], cell=grid.cellAt(x,y);
+        if (cell>=0) waits.push({x,y,cell,point:this.people.addPoint(x,y,spots[i+2])});
+      }
+      const vestibule = receiving[belt].map(cell => {
+        const x=grid.cx[cell], y=grid.cy[cell], c=this.fittings.carousels[belt];
+        return {x,y,cell,point:this.people.addPoint(x,y,Math.atan2(c.y-y,c.x-x))};
+      });
+      return ClaimLine.inHall(fronts, waitingStrip(fronts, waits), vestibule);
+    });
     for (const [place, spots] of this.fittings.aisles) this.aislePoints.set(place, points(spots));
     this.housekeeping(true);
   }
@@ -999,6 +1023,7 @@ export class Terminals {
     if (housekeeping) this.housekeeping(false);
     this.spawnDue(now);
     this.deplaneDue(now);
+    this.reclaim.advance(now, (party, carousel, phase) => this.atPickupEdge(party, carousel, phase));
     this.people.step(now, dt, 0, 1);
     this.people.stepQueues(now);
     // Finish scanners due this tick before closing any flight at its cutoff.
@@ -1014,7 +1039,8 @@ export class Terminals {
     if (first) this.manageBoarding(now);
     this.manageLanes(now);
     this.manageStaff(now);
-    this.pruneBags();
+    this.ramp.advance(now, first);
+    for (const line of this.claimLines) line.clearVacated(this.people);
     this.pruneDrops();
     this.watchStations(now);
   }
@@ -1134,14 +1160,14 @@ export class Terminals {
     const holdroom = this.holdroomOf(visit);
     if (!checkpoint || !holdroom) return;
     const boardingAt = this.boardingStarts(visit);
+    let checkedAt = this.now;
     this.stats.departing.created += size;
     // A party with nowhere to be put, or no room for another walker, is taken to board unseen,
     // bags and all, so that the books still balance.
     const unseen = (): void => {
       visit.boarded += size;
       this.stats.departing.boarded += size;
-      this.stats.bags.checked += bags;
-      this.stats.bags.loaded += bags;
+      this.ramp.accept(visit, bags, checkedAt + 480, false);
     };
     // Reconstruct only stages that could already have finished before a mid-day start.
     // Use the nearest curb, typical party walking speed and service times at the desk and lane.
@@ -1153,6 +1179,7 @@ export class Terminals {
       const first = desk ?? checkpoint;
       const curb = this.nearestWay(first, 'curb');
       const landside = (curb ? Math.hypot(first.x - curb.x, first.y - curb.y) : 0) + Math.hypot(first.x - checkpoint.x, first.y - checkpoint.y);
+      checkedAt = this.now - late + (curb ? Math.hypot(first.x - curb.x, first.y - curb.y) / speed : 0) + (desk ? 35 + 18 * bags : 0);
       const toGate = landside + Math.hypot(holdroom.x - checkpoint.x, holdroom.y - checkpoint.y);
       gateAt = this.now - late + toGate / speed + (desk ? 35 + 18 * bags : 0) + 10 + 16 * size;
     }
@@ -1182,9 +1209,7 @@ export class Terminals {
         unseen();
         return;
       }
-      this.stats.bags.checked += bags;
-      this.stats.bags.loaded += bags;
-      this.bagsOnFlight.set(visit.id, (this.bagsOnFlight.get(visit.id) ?? 0) + bags);
+      this.ramp.accept(visit, bags, checkedAt + 480, false);
       // Somewhere about the gate already: in a seat if there is one.
       this.atGate(id, visit, true);
       return;
@@ -1216,8 +1241,7 @@ export class Terminals {
       // No room for another walker: taken to board unseen, bags and all, so the books still balance.
       visit.boarded += size;
       this.stats.departing.boarded += size;
-      this.stats.bags.checked += bags;
-      this.stats.bags.loaded += bags;
+      this.ramp.accept(visit, bags, this.now + 480, false);
       return;
     }
     this.bags[id] = bags;
@@ -1236,9 +1260,7 @@ export class Terminals {
     this.people.flags[id] = kind | (visit && (kind === KIND.departing ? visit.rotation.internationalOut : visit.rotation.customs) ? INTERNATIONAL : 0);
     this.people.visit[id] = visit ? visit.id : -1;
     this.bags[id] = 0;
-    this.bagReady[id] = 0;
-    this.lostBag[id] = 0;
-    this.claimAt[id] = -1;
+    this.activityPlace[id] = -1;
     this.carouselOf[id] = -1;
     this.boardAt[id] = -1;
     if (visit && kind === KIND.departing) this.partiesOf.get(visit.id)?.add(id);
@@ -1260,7 +1282,7 @@ export class Terminals {
       return;
     }
     const shop = this.rng.pick(shops);
-    this.claimAt[person] = shop.id;
+    this.activityPlace[person] = shop.id;
     this.people.setScript(person, [STEP.walk, this.field(shop), STEP.notify, EVENT.atShop]);
   }
 
@@ -1303,14 +1325,14 @@ export class Terminals {
 
   /** A departing party has reached the shop, café or lounge it made for: it browses, eats or sits, then goes to its gate. */
   private atShop(person: number, visit: Visit): void {
-    const shop = this.plan.places[this.claimAt[person]];
+    const shop = this.plan.places[this.activityPlace[person]];
     const holdroom = this.holdroomOf(visit);
     if (!shop || !holdroom) return;
     const spare = this.boardingStarts(visit) - this.now;
     const dwell = Math.round(Math.min(spare - 900, this.rng.range(600, 2400)));
     const toGate = [STEP.walk, this.field(holdroom), STEP.notify, EVENT.atGate];
     if (dwell < 120 || visit.boardingOpen || !this.canVisitShop(shop, this.people.size[person])) {
-      this.claimAt[person] = -1;
+      this.activityPlace[person] = -1;
       this.people.setScript(person, toGate);
       return;
     }
@@ -1319,7 +1341,7 @@ export class Terminals {
     if (shop.kind === 'lounge') {
       const seat = this.takeSeats(person, shop, 'lounge');
       const here = seat >= 0 ? [STEP.sit, seat] : [STEP.point, stand()];
-      this.claimAt[person] = -1;
+      this.activityPlace[person] = -1;
       this.people.setScript(person, [...here, STEP.wait, dwell, ...toGate]);
       return;
     }
@@ -1334,9 +1356,9 @@ export class Terminals {
 
   /** A customer has reached the till. A café customer takes a seat once the meal is paid for. */
   private checkout(person: number, visit: Visit): void {
-    const shop = this.plan.places[this.claimAt[person]];
+    const shop = this.plan.places[this.activityPlace[person]];
     const holdroom = this.holdroomOf(visit);
-    this.claimAt[person] = -1;
+    this.activityPlace[person] = -1;
     if (!holdroom) return;
     const toGate = [STEP.walk, this.field(holdroom), STEP.notify, EVENT.atGate];
     this.people.setScript(person, toGate);
@@ -1473,6 +1495,10 @@ export class Terminals {
     if (!international && this.rng.chance(AIRLINE_BY_CODE[visit.rotation.airline]?.connecting ?? 0)) {
       const onward = this.onwardFlight(visit, holdroom);
       if (onward) {
+        if (this.transferRng.chance(0.5)) {
+          const bags = Math.max(1, Math.round(size * this.transferRng.range(0.6, 1.2)));
+          this.ramp.transfer(visit, onward, this.now, bags, this.transferRng.range(320, 600), this.transferRng.chance(0.002));
+        }
         const id = this.addParty(KIND.departing, FLOOR.airside, holdroom.x, holdroom.y, size, onward);
         this.stats.departing.created += size;
         this.stats.connecting.created += size;
@@ -1506,19 +1532,6 @@ export class Terminals {
     const hasBags = this.rng.chance(international ? 0.85 : 0.5);
     const bags = hasBags ? Math.max(1, Math.round(size * this.rng.range(0.6, 1.2))) : 0;
     this.bags[id] = bags;
-    this.stats.bags.arrived += bags;
-    if (bags) {
-      // Bags start coming round a quarter of an hour after the aircraft parks, over a spread that
-      // grows with the number of people aboard.
-      const first = visit.onBlockAt + (AIRCRAFT[visit.rotation.type].body === 'wide' || AIRCRAFT[visit.rotation.type].body === 'super' ? 1100 : 780);
-      const spread = Math.min(1500, 360 + visit.rotation.paxIn * 3);
-      let ready = 0;
-      for (let b = 0; b < bags; b += 1) {
-        ready = Math.max(ready, first + this.rng.range(0, spread));
-        if (this.rng.chance(0.003)) this.lostBag[id] = 1;
-      }
-      this.bagReady[id] = ready;
-    }
     const steps: number[] = [];
     const customs = international ? this.plan.customs.get(area) ?? [...this.plan.customs.values()][0] : undefined;
     if (customs) steps.push(STEP.walk, this.entryField(customs), STEP.queue, this.queueAt(customs));
@@ -1527,11 +1540,23 @@ export class Terminals {
     steps.push(STEP.floor, FLOOR.arrivals);
     const claims = this.plan.claim.get(area);
     const claim = claims ? (international ? claims.international : claims.domestic) : undefined;
+    if (bags) {
+      const belts = claim ? (this.fittings.carouselsOf.get(claim.id) ?? []).filter(i => this.claimStances[i]?.length) : [];
+      const carousel = this.reclaim.assignFlight(visit,belts);
+      this.carouselOf[id] = carousel;
+      const wide = ['wide', 'super'].includes(AIRCRAFT[visit.rotation.type].body);
+      for (let b = 0; b < bags; b++) {
+        const caseId = this.ramp.caseId(), unloaded = this.ramp.unload(visit, this.now, caseId);
+        const ready = unloaded + this.rng.range(wide ? 430 : 320, wide ? 620 : 475);
+        this.reclaim.register(caseId, this.people.serial[id], size, carousel, ready, this.rng.chance(0.003));
+      }
+    }
     if (bags && claim) {
-      this.claimAt[id] = claim.id;
-      steps.push(STEP.walk, this.field(claim), STEP.notify, EVENT.atClaim);
+      this.activityPlace[id] = out?.id ?? -1;
+      // Choose a reserved position from the arrivals entrance, before entering a crowded belt aisle.
+      steps.push(STEP.notify, EVENT.atClaim);
     } else {
-      steps.push(STEP.notify, EVENT.leave);
+      steps.push(STEP.notify, bags ? EVENT.pickup : EVENT.leave);
     }
     this.people.setScript(id, steps);
     if (passage) {
@@ -1601,16 +1626,68 @@ export class Terminals {
         this.bridges.board(person);
         return;
       case EVENT.atClaim: {
-        const claim = this.plan.places[this.claimAt[person]];
-        const wait = Math.max(0, this.bagReady[person] - this.now) + (this.lostBag[person] ? 900 : 0);
-        this.stats.bags.delivered += this.lostBag[person] ? 0 : this.bags[person];
-        // A flight's bags all come round one carousel; its passengers wait there.
-        const carousels = claim ? this.fittings.carouselsOf.get(claim.id) : undefined;
-        const carousel = carousels?.length && visit ? carousels[visit.id % carousels.length] : -1;
-        this.carouselOf[person] = carousel;
-        const round = carousel >= 0 ? this.claimPoints[carousel] : undefined;
-        const spot = round?.length ? this.rng.pick(round) : claim ? this.rng.pick(this.around(claim, 14, 40)) : -1;
-        people.setScript(person, spot >= 0 ? [STEP.point, spot, STEP.wait, Math.round(wait), STEP.notify, EVENT.leave] : [STEP.wait, Math.round(wait), STEP.notify, EVENT.leave]);
+        const party=people.serial[person], carousel=this.carouselOf[person], line=this.claimLines[carousel];
+        if (!line) {
+          people.setScript(person, [STEP.notify, EVENT.pickup]);
+          return;
+        }
+        const reserve = <T extends {x:number;y:number}>(options:T[], radius=Infinity) =>
+          line.reserve(options,party,person,people.size[person],people.x[person],people.y[person],radius);
+        const onlyMissing=this.reclaim.onlyMissing(party);
+        if (onlyMissing && this.reclaim.pickup(party,carousel,0,this.now).done) {
+          line.leave(party);
+          this.pickupSpot.delete(party);
+          this.bags[person]=0;
+          people.syncFloorCell(person);
+          people.setScript(person,[STEP.notify,EVENT.leave]);
+          return;
+        }
+        const ready = !onlyMissing && !this.reclaim.waitingForFeed(party,this.now);
+        // A remote family walks to the hall before taking frontage from someone at the belt.
+        const stance = ready && reserve(line.fronts, PICKUP_RADIUS);
+        if (stance) {
+          this.pickupSpot.set(party,{person,stance});
+          people.syncFloorCell(person);
+          people.setScript(person,[STEP.walk,this.claimField(stance.waitCell),STEP.point,stance.waitPoint,
+            STEP.point,stance.touchPoint,STEP.notify,EVENT.pickup]);
+        } else {
+          const wait=reserve(ready ? line.readyWaits : line.waits);
+          people.syncFloorCell(person);
+          const walk=wait ? [STEP.walk,this.claimField(wait.cell),STEP.point,wait.point] : [];
+          const leavingFront = this.pickupSpot.delete(party);
+          if (!wait && leavingFront) {
+            // Shared claim halls have no single boarding area. Retreat to this passenger's entrance.
+            const entrance = this.plan.places[this.activityPlace[person]];
+            const cell=entrance ? this.plan.grids[FLOOR.arrivals].nearestCell(entrance.x,entrance.y,60) : -1;
+            if (cell>=0) walk.push(STEP.walk,this.claimField(cell));
+          }
+          people.setScript(person,[...walk,STEP.wait,6,STEP.notify,EVENT.atClaim]);
+        }
+        return;
+      }
+      case EVENT.pickup: {
+        const party = people.serial[person], carousel = this.carouselOf[person];
+        const stance = this.pickupSpot.get(party)?.stance;
+        if (stance && !this.atPickupEdge(party, carousel, stance.phase)) {
+          people.setScript(person, [STEP.point, stance.touchPoint, STEP.notify, EVENT.pickup]);
+          return;
+        }
+        const result = this.reclaim.pickup(party, carousel, stance?.phase ?? 0, this.now);
+        people.luggage[person] = Math.min(LUGGAGE_SHOWN, result.collected);
+        if (!result.done) {
+          if (stance && (this.reclaim.waitingForFeed(party,this.now) || (result.wait>=1 && this.reclaim.onlyMissing(party)))) {
+            this.claimLines[carousel].leave(party);
+            people.setScript(person, [STEP.notify, EVENT.atClaim]);
+            return;
+          }
+          people.setScript(person, [STEP.wait, Math.max(1, Math.ceil(result.wait)), STEP.notify, EVENT.pickup]);
+          return;
+        }
+        this.claimLines[carousel]?.leave(party);
+        this.pickupSpot.delete(party);
+        this.bags[person] = 0;
+        people.syncFloorCell(person);
+        people.setScript(person, [STEP.notify, EVENT.leave]);
         return;
       }
       case EVENT.leave: {
@@ -1621,16 +1698,7 @@ export class Terminals {
           return;
         }
         people.flags[person] |= LEAVING;
-        // Their bags are settled as they go: collected and pulled along, or reported lost.
-        if (this.bags[person]) {
-          if (this.lostBag[person]) this.stats.bags.lost += this.bags[person];
-          else {
-            this.stats.bags.collected += this.bags[person];
-            people.luggage[person] = Math.min(LUGGAGE_SHOWN, this.bags[person]);
-          }
-          this.bags[person] = 0;
-        }
-        this.claimAt[person] = -1;
+        this.activityPlace[person] = -1;
         this.carouselOf[person] = -1;
         const area = visit ? this.holdroomOf(visit)?.area ?? 'B' : 'B';
         this.leaveBuilding(person, area, this.rng.weighted(LEAVE_BY, (e) => e[1])[0]);
@@ -1717,51 +1785,52 @@ export class Terminals {
     if (!bags) return;
     this.dropped.push(this.now, place.id, server, bags);
     const visit = this.book.visits.get(this.people.visit[person]);
-    this.stats.bags.checked += bags;
     const ready = this.now + this.rng.range(480, 1500);
-    if (!visit || ready > visit.etd - 900) this.stats.bags.leftBehind += bags;
-    else if (this.rng.chance(0.002)) this.stats.bags.misrouted += bags;
-    else {
-      this.stats.bags.loaded += bags;
-      this.bagsOnFlight.set(visit.id, (this.bagsOnFlight.get(visit.id) ?? 0) + bags);
-    }
-    // Each is in the bag system, being sorted and screened, until it is ready to go out to its aircraft.
-    this.bagsMoving.push(ready, bags);
+    const ids = this.ramp.accept(visit, bags, ready, Boolean(visit && ready <= visit.etd - 900 && this.rng.chance(0.002)));
+    for (let i = 0; i < ids.length; i++)
+      this.checkinCases.push({id:ids[i], at:this.now + i*1.2, place:place.id, server});
     this.bags[person] = 0;
   }
 
   /** Arriving bags not yet collected or reported lost: on their way to a belt, or on one. */
   arrivingBagsInside(): number {
-    let n = 0;
-    const people = this.people;
-    for (let id = 0; id < people.high; id += 1) if (people.alive[id] && (people.flags[id] & KIND_MASK) === KIND.arriving) n += this.bags[id];
-    return n;
+    return this.reclaim.inside;
   }
 
-  /** Checked bags still being sorted and screened in the bag system. */
-  bagsInSystem(): number {
-    let n = 0;
-    for (let i = 0; i < this.bagsMoving.length; i += 2) if (this.bagsMoving[i] > this.now) n += this.bagsMoving[i + 1];
-    return n;
+  bagsInSystem(): number { return this.stats.bags.pendingOutbound; }
+
+  private claimField(cell:number):number {
+    let id=this.claimFields.get(cell);
+    if (id===undefined) {
+      const grid=this.plan.grids[FLOOR.arrivals];
+      id=this.people.addField(FLOOR.arrivals,grid.field([cell]),grid.cx[cell],grid.cy[cell]);
+      this.claimFields.set(cell,id);
+    }
+    return id;
   }
+
+  private atPickupEdge(party: number, carousel: number, phase: number): boolean {
+    const wait = this.pickupSpot.get(party);
+    if (!wait) return false;
+    const {person, stance} = wait, p = this.people;
+    return Boolean(p.alive[person] && p.serial[person] === party && this.carouselOf[person] === carousel
+      && this.claimLines[carousel]?.owns(party,stance.x,stance.y)
+      && p.floor[person] === FLOOR.arrivals && stance.phase === phase && Math.hypot(p.x[person]-stance.x, p.y[person]-stance.y) < 0.15);
+  }
+
+  currentRampJob(visit: number, now: number) { return this.ramp.current(visit, now); }
+  acceptedBagsFor(visit: number): number { return this.ramp.manifest(visit); }
+  carouselCases(carousel: number, now: number) { return this.reclaim.cases(carousel, now); }
+  passengerCases(person: number, now: number) { return this.reclaim.passengerCases(this.people.serial[person], now); }
 
   /** Forget bag drops whose bags have long gone down the belt. */
   private pruneDrops(): void {
     let from = 0;
     while (from < this.dropped.length && this.dropped[from] < this.now - DROPS_KEPT) from += 4;
     if (from) this.dropped.splice(0, from);
-  }
-
-  /** Forget the lots of bags that have left the bag system. */
-  private pruneBags(): void {
-    let kept = 0;
-    for (let i = 0; i < this.bagsMoving.length; i += 2) {
-      if (this.bagsMoving[i] <= this.now) continue;
-      this.bagsMoving[kept] = this.bagsMoving[i];
-      this.bagsMoving[kept + 1] = this.bagsMoving[i + 1];
-      kept += 2;
-    }
-    this.bagsMoving.length = kept;
+    let stale = 0;
+    while (stale < this.checkinCases.length && this.checkinCases[stale].at < this.now - DROPS_KEPT) stale++;
+    if (stale) this.checkinCases.splice(0,stale);
   }
 
   private serviceTime(person: number, queue: number): number {
@@ -1814,10 +1883,7 @@ export class Terminals {
           for (const person of [...(this.partiesOf.get(visit.id) ?? [])]) this.missed(person, true);
           this.partiesOf.delete(visit.id);
           // Their bags never flew: they go back to their owners.
-          const bags = this.bagsOnFlight.get(visit.id) ?? 0;
-          this.stats.bags.loaded -= bags;
-          this.stats.bags.returned += bags;
-          this.bagsOnFlight.delete(visit.id);
+          this.ramp.cancel(visit);
         }
         continue;
       }
@@ -1838,8 +1904,6 @@ export class Terminals {
         this.people.setSignal(signal, false);
         for (const person of [...(remaining ?? [])]) this.missed(person);
         this.partiesOf.delete(visit.id);
-        // Its bags are aboard and gone with it.
-        this.bagsOnFlight.delete(visit.id);
       }
     }
   }
@@ -2022,27 +2086,16 @@ export class Terminals {
 
   /** Bags on the belts of each claim hall now: delivered and not yet picked up. */
   bagsOnBelt(claim: Place): number {
-    let n = 0;
-    const people = this.people;
-    for (let id = 0; id < people.high; id += 1) {
-      if (!people.alive[id] || this.claimAt[id] !== claim.id || (people.flags[id] & KIND_MASK) !== KIND.arriving) continue;
-      if (this.bagReady[id] <= this.now && !this.lostBag[id]) n += this.bags[id];
-    }
-    return n;
+    return (this.fittings.carouselsOf.get(claim.id) ?? []).reduce((sum, i) => sum + this.bagsOnCarousel(i), 0);
   }
 
-  /** Bags going round one carousel now: delivered and not yet picked up. */
   bagsOnCarousel(carousel: number): number {
-    let n = 0;
-    const people = this.people;
-    for (let id = 0; id < people.high; id += 1) {
-      if (!people.alive[id] || this.carouselOf[id] !== carousel || (people.flags[id] & KIND_MASK) !== KIND.arriving) continue;
-      if (this.bagReady[id] <= this.now && !this.lostBag[id]) n += this.bags[id];
-    }
-    return n;
+    return this.reclaim.cases(carousel, this.now).length;
   }
 
   /** Bags dropped at check-in lately: the time, the place, the desk and how many, four numbers each. */
+  recentCheckinCases(): readonly {id:number; at:number; place:number; server:number}[] { return this.checkinCases; }
+
   recentDrops(): readonly number[] {
     return this.dropped;
   }

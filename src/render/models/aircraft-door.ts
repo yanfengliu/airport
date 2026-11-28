@@ -7,7 +7,15 @@ import { frontSillRadius } from '../../shared/jet-bridge.ts';
 /** side is +1 on the pilot's left, which is -Z in the aircraft renderer. */
 export function openAircraftDoor(source: THREE.BufferGeometry, type: AirframeType, side: 1 | -1): THREE.BufferGeometry {
   const { x, sill } = airframe(type).doors.front;
-  const half = 0.53, header = sill + 1.98, outer = frontSillRadius(type), inner = Math.max(0.30, outer - 1.04);
+  const outer = frontSillRadius(type);
+  return openHatch(source, side, { x, sill, half: 0.53, header: sill + 1.98, outer, inner: Math.max(0.30, outer - 1.04) });
+}
+
+/** Cut a visual opening in the existing aircraft skin; separate livery surfaces only need
+ * the aperture, since the actual body already supplies the recessed jambs and floor. */
+export function openHatch(source: THREE.BufferGeometry, side: 1 | -1,
+  {x, sill, half, header, outer, inner}: {x: number; sill: number; half: number; header: number; outer: number; inner: number},
+  line = true): THREE.BufferGeometry {
   const attributes = Object.entries(source.attributes).map(([name, attribute]) => ({
     name, size: attribute.itemSize, values: Array.from(attribute.array),
   }));
@@ -67,6 +75,7 @@ export function openAircraftDoor(source: THREE.BufferGeometry, type: AirframeTyp
   // A level threshold leads to the cabin. The recessed inner lining is visible through the cut.
   // Each quad faces the opening. A negative colour slot preserves its own finish under any livery.
   function panel(corners: number[][], normal: number[], colour: number[]): void {
+    if (!line) return;
     const first = pos.length / 3;
     for (const corner of corners) {
       for (const { name, size, values } of attributes) {

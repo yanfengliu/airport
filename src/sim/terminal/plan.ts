@@ -11,6 +11,9 @@
 
 import { indoorGateWalls } from '../../shared/gate-openings.ts';
 import { bridgeLines, DEPARTURES_FLOOR_HEIGHT } from '../../shared/jet-bridge.ts';
+import { passengerFloorEvidence } from '../../shared/passenger-floor-evidence.ts';
+import { hasTerminal3ClaimLayout, terminal3ClaimEntrance } from '../../shared/terminal3-claim.ts';
+import { ClaimAisles } from './claim-aisles.ts';
 import { mappedFloors } from './mapped-floors.ts';
 import { courtyard3 } from '../../shared/courtyard3.ts';
 import type { ClosedRoom, IndoorFloor, IndoorWall, Layout, PolygonData } from '../../shared/layout.ts';
@@ -97,6 +100,7 @@ export interface TerminalPlan {
   walls: IndoorWall[];
   mappedFloors: ReturnType<typeof mappedFloors>;
   grids: NavGrid[];
+  claimAisles: ClaimAisles;
   /** The rooms closed to travellers that stay closed: none of them cuts off floor that could be walked to without it. */
   closed: ClosedRoom[];
   places: Place[];
@@ -278,7 +282,11 @@ export function buildTerminalPlan(layout: Layout, airlines: readonly { code: str
   // Only passengers already on the gate side may use its floor outside those shells.
   const gallery = courtyard3(layout.terminals);
   const departures = gallery ? [...buildings, gallery] : buildings;
-  const floorPolygons = [buildings, buildings, departures];
+  const claimAisles = new ClaimAisles(layout.terminals);
+  const floorEvidence = passengerFloorEvidence(layout.terminals);
+  const halls = floorEvidence.publicArrivalAreas.filter(a => a.kind === 'hall' || a.kind === 'claim').map(a => a.poly);
+  const withinHall = withinAny(halls);
+  const floorPolygons = [[...buildings, ...halls], buildings, departures];
   const whole = new NavGrid(departures, CELL);
   const doorsByArea = new Map<string, Vec[]>();
   for (const s of layout.airfield.stands) {
@@ -291,7 +299,7 @@ export function buildTerminalPlan(layout: Layout, airlines: readonly { code: str
   // The floors people walk: the halls as mapped, without the rooms closed to travellers in them.
   // A closed room at a gate's door is open after all, and so is one whose closing would split
   // floor that could be walked across without it, as a corridor mapped as a room would.
-  const keep = [landside, landside, (x: number, y: number): boolean => !landside(x, y) || connectors.has(whole.cellAt(x, y))];
+  const keep = [(x: number, y: number) => (landside(x, y) || withinHall(x, y)) && claimAisles.clear(x, y, x, y), landside, (x: number, y: number): boolean => !landside(x, y) || connectors.has(whole.cellAt(x, y))];
   const floorOf = (floor: number): IndoorFloor => (floor === FLOOR.arrivals ? 'arrivals' : 'departures');
   const doors = layout.airfield.stands.filter((s) => s.contact && s.door).map((s) => s.door!);
   const known = STAY_CLOSED.get(layout);
@@ -425,17 +433,6 @@ export function buildTerminalPlan(layout: Layout, airlines: readonly { code: str
       return [add('claim', a.name ?? 'Baggage claim', FLOOR.arrivals, x, y, { size: area(a.poly), room })];
     })
     .filter((p): p is Place => p !== null);
-  const claim = new Map<string, { domestic: Place; international: Place }>();
-  for (const [letter, out] of exit) {
-    const named = (re: RegExp): Place | undefined => claimRooms.find((c) => re.test(c.name));
-    const nearest = [...claimRooms].sort((a, b) => Math.hypot(a.x - out.x, a.y - out.y) - Math.hypot(b.x - out.x, b.y - out.y))[0];
-    const fallback = nearest ?? add('claim', `Baggage claim ${letter}`, FLOOR.arrivals, out.x, out.y);
-    if (!fallback) continue;
-    const domestic = named(new RegExp(`^Domestic baggage claim ${letter}$`, 'i')) ?? named(new RegExp(`^Baggage claim ${letter}$`, 'i')) ?? fallback;
-    const international = named(new RegExp(`^Baggage claim ${letter}$`, 'i')) ?? domestic;
-    claim.set(letter, { domestic, international });
-  }
-
   // ---- check-in: named halls for the airlines that have them, the nearest hall for the rest ----
   const checkinRooms = layout.terminals.areas
     .flatMap((a, room) => {
@@ -502,14 +499,33 @@ export function buildTerminalPlan(layout: Layout, airlines: readonly { code: str
     const [x, y] = centroid(a.poly);
     // Mostly beyond security; a few in the halls.
     const air = grids[FLOOR.airside].nearestCell(x, y, 25);
-    const floor = air >= 0 ? FLOOR.airside : FLOOR.landside;
+    const lower = a.kind !== 'lounge' && floorEvidence.rooms[room] === 'arrivals';
+    const floor = lower ? FLOOR.arrivals : air >= 0 ? FLOOR.airside : FLOOR.landside;
     add(a.kind, a.name ?? (a.kind === 'food' ? 'Café' : a.kind === 'shop' ? 'Shop' : 'Lounge'), floor, x, y, { size: area(a.poly), room });
   });
+
+  // SFO assigns B/C to Terminal 1, D to Terminal 2 and E/F to Terminal 3.
+  // The public T3 hall is located from the passenger map and has no separate OSM room.
+  // https://www.flysfo.com/passengers/ground-transportation/meeting-points
+  const terminal3 = (exit.has('E') || exit.has('F')) && hasTerminal3ClaimLayout(layout.terminals)
+    ? add('claim', 'Terminal 3 Baggage Claim', FLOOR.arrivals, terminal3ClaimEntrance.x, terminal3ClaimEntrance.y) : null;
+  const named = (re: RegExp) => claimRooms.find(room => re.test(room.name));
+  const terminal1 = named(/^Baggage claim B$/i);
+  const claim = new Map<string, { domestic: Place; international: Place }>();
+  for (const [letter, out] of exit) {
+    const shared = letter === 'C' ? terminal1 : letter === 'E' || letter === 'F' ? terminal3 : undefined;
+    const hall = named(new RegExp(`^Baggage claim ${letter}$`, 'i'));
+    const domestic = shared ?? named(new RegExp(`^Domestic baggage claim ${letter}$`, 'i')) ?? hall
+      ?? [...claimRooms].sort((a, b) => Math.hypot(a.x - out.x, a.y - out.y) - Math.hypot(b.x - out.x, b.y - out.y))[0]
+      ?? add('claim', `Baggage claim ${letter}`, FLOOR.arrivals, out.x, out.y);
+    if (domestic) claim.set(letter, { domestic, international: hall ?? domestic });
+  }
 
   const fields = new Map<number, Uint16Array>();
   return {
     walls,
-    mappedFloors: mappedFloors(layout.terminals, places),
+    claimAisles,
+    mappedFloors: mappedFloors(layout.terminals, places, floorEvidence),
     grids,
     closed,
     places,

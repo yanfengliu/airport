@@ -274,6 +274,14 @@ export function outfitTable(model: Model, uniform: boolean, seed: number): Float
   return table;
 }
 
+/** Upload the drawn prefix of an instance attribute; its storage also reserves space for later arrivals. */
+export function uploadInstances(attribute: THREE.InstancedBufferAttribute | null, count: number): void {
+  if (!attribute || count === 0) return;
+  attribute.clearUpdateRanges();
+  attribute.addUpdateRange(0, count * attribute.itemSize);
+  attribute.needsUpdate = true;
+}
+
 /**
  * A character model drawn for many people at once: each instance carries a pose frame and an
  * outfit row; the vertex shader moves every vertex by its bone's matrix in that frame and colours
@@ -285,6 +293,7 @@ export class Crowd {
   readonly capacity: number;
   /** Per instance: the pose frame, and the outfit row. */
   readonly look: THREE.InstancedBufferAttribute;
+  readonly ankle: THREE.InstancedBufferAttribute;
   count = 0;
 
   constructor(model: Model, capacity: number, outfits: Float32Array) {
@@ -298,9 +307,11 @@ export class Crowd {
     const table = new THREE.DataTexture(outfits, info.palette.length / 3, OUTFITS, THREE.RGBAFormat, THREE.FloatType);
     table.needsUpdate = true;
     const geometry = model.geometry.clone();
-    this.look = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 2), 2);
+    this.look = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 4), 4);
     this.look.setUsage(THREE.DynamicDrawUsage);
     geometry.setAttribute('look', this.look);
+    this.ankle = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1).setUsage(THREE.DynamicDrawUsage);
+    geometry.setAttribute('ankle', this.ankle);
     const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
     material.onBeforeCompile = (shader) => {
       shader.uniforms.uPoses = { value: poses };
@@ -308,7 +319,7 @@ export class Crowd {
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
-          '#include <common>\nattribute float slot;\nattribute float bone;\nattribute vec2 look;\nuniform highp sampler2D uPoses;\nuniform highp sampler2D uOutfits;',
+          '#include <common>\nattribute float slot;\nattribute float bone;\nattribute vec4 look;\nattribute float ankle;\nuniform highp sampler2D uPoses;\nuniform highp sampler2D uOutfits;',
         )
         .replace(
           '#include <begin_vertex>',
@@ -318,6 +329,15 @@ export class Crowd {
             int f = int(look.x + 0.5);
             vec4 p = vec4(position, 1.0);
             transformed = vec3(dot(texelFetch(uPoses, ivec2(b * 3, f), 0), p), dot(texelFetch(uPoses, ivec2(b * 3 + 1, f), 0), p), dot(texelFetch(uPoses, ivec2(b * 3 + 2, f), 0), p));
+            if (look.z != 0.0 && ((b >= 1 && b <= 13) || b >= 22)) {
+              vec2 yz = transformed.yz - vec2(look.w, 0.0);
+              float c = cos(look.z), s = sin(look.z);
+              transformed.yz = vec2(c*yz.x-s*yz.y+look.w, s*yz.x+c*yz.y);
+            }
+            if (ankle != 0.0 && b != 16 && b != 17 && b != 20 && b != 21) {
+              float c = cos(ankle), s = sin(ankle);
+              transformed.yz = vec2(c*transformed.y-s*transformed.z, s*transformed.y+c*transformed.z);
+            }
           }`,
         )
         .replace('#include <color_vertex>', 'vColor = vec4(texelFetch(uOutfits, ivec2(int(slot + 0.5), int(look.y + 0.5)), 0).rgb, 1.0);');
@@ -342,17 +362,19 @@ export class Crowd {
   }
 
   /** Add one person; false when this model's crowd is full. */
-  add(x: number, y: number, h: number, facing: number, frame: number, outfit: number, size = 1): boolean {
+  add(x: number, y: number, h: number, facing: number, frame: number, outfit: number, size = 1, hipPitch = 0, hipHeight = 0, anklePitch = 0): boolean {
     if (this.count >= this.capacity) return false;
     this.mesh.setMatrixAt(this.count, placement(matrix, x, y, h, facing, size, size, size));
-    this.look.setXY(this.count, frame, outfit);
+    this.look.setXYZW(this.count, frame, outfit, hipPitch, hipHeight);
+    this.ankle.setX(this.count, anklePitch);
     this.count += 1;
     return true;
   }
 
   end(): void {
     this.mesh.count = this.count;
-    this.mesh.instanceMatrix.needsUpdate = true;
-    this.look.needsUpdate = true;
+    uploadInstances(this.mesh.instanceMatrix, this.count);
+    uploadInstances(this.look, this.count);
+    uploadInstances(this.ankle, this.count);
   }
 }

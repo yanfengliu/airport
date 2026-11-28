@@ -5,6 +5,7 @@
 // hour-by-hour story of any such change is `node tools/sim/scenario.ts`.
 
 import { describe, expect, it } from 'vitest';
+import { approachHaze } from '../src/render/stage.ts';
 import { TaxiNet } from '../src/sim/airfield/net.ts';
 import type { Visit } from '../src/sim/airside/flights.ts';
 import { CONFIG } from '../src/sim/config.ts';
@@ -158,4 +159,14 @@ describe('a closed runway', () => {
     expect(left.length).toBeGreaterThan(20);
     expect(left.every((v) => v.departureRunway === '01L')).toBe(true);
   });
+});
+
+it('clears the fog in the same elapsed time on fast, slow and uneven displays', () => {
+  for (const target of [0, 1]) {
+    const after = (spans: number[]) => spans.reduce((h, dt) => approachHaze(h, target, dt), 1-target);
+    const reference = after(Array(30).fill(1/60));
+    expect(after(Array(8).fill(1/16))).toBeCloseTo(reference, 8);
+    expect(after([0.02, 0.16, 0.01, 0.31])).toBeCloseTo(reference, 8);
+    expect(after(Array(20).fill(0.1))).toBe(target);
+  }
 });

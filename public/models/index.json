@@ -1295,6 +1295,52 @@
    ]
   },
   {
+   "id": "water-fountain-bottle-filler-919fbb",
+   "name": "Water Fountain (Bottle Filler)",
+   "role": "prop",
+   "source": "polyfork",
+   "category": "prop",
+   "credit": "Water Fountain (Bottle Filler) by Polyfork (https://polyfork.dev/asset/water-fountain-bottle-filler-919fbb), CC BY 4.0",
+   "page": "https://polyfork.dev/asset/water-fountain-bottle-filler-919fbb",
+   "changed": "converted to a compact form for this app (vertices welded and quantized, colours as slots)",
+   "size": [
+    1,
+    1.8,
+    1
+   ],
+   "file": "water-fountain-bottle-filler-919fbb.bin",
+   "vertices": 406,
+   "triangles": 560,
+   "box": [
+    -0.5,
+    0,
+    -0.5,
+    1,
+    1.7999999523162842,
+    1
+   ],
+   "palette": [
+    0.8632,
+    0.8228,
+    0.7682,
+    0.162,
+    0.1779,
+    0.2086,
+    0.0513,
+    0.0561,
+    0.0666,
+    0.0844,
+    0.0497,
+    0.0343,
+    0.3372,
+    0.2874,
+    0.2423,
+    0.0723,
+    0.5711,
+    0.7157
+   ]
+  },
+  {
    "id": "traveller-92f20c",
    "name": "Traveller",
    "role": "character",

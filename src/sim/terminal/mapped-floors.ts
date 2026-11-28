@@ -1,9 +1,10 @@
 import type { IndoorFloor, Terminals } from '../../shared/layout.ts';
+import { passengerFloorEvidence } from '../../shared/passenger-floor-evidence.ts';
 import { insidePolygon } from './fittings.ts';
 import { FLOOR, type Place } from './plan.ts';
 
 /** The building's mapped level numbers for public places, calibrated against its own passenger halls. */
-export function mappedFloors(terminals: Terminals, places: Place[]) {
+export function mappedFloors(terminals: Terminals, places: Place[], evidence = passengerFloorEvidence(terminals)) {
   const buildingAt = (x: number, y: number) => terminals.buildings.find((b) => insidePolygon(b.poly, x, y));
   const levels = new Map<string, Set<IndoorFloor>>();
   for (const place of places) {
@@ -16,6 +17,8 @@ export function mappedFloors(terminals: Terminals, places: Place[]) {
     levels.set(key, floors);
   }
   const locate = (x: number, y: number, level: number) => {
+    const publicLevel = evidence.locate(x, y, level);
+    if (publicLevel) return publicLevel;
     const building = buildingAt(x, y);
     if (!building) return;
     const floors = levels.get(building.id + ':' + level);
@@ -38,7 +41,9 @@ export function mappedFloors(terminals: Terminals, places: Place[]) {
         return found.floor;
       }
     }
-    return 'departures';
+    const place = places.find(p => p.room === i);
+    if (place) return place.floor === FLOOR.arrivals ? 'arrivals' : 'departures';
+    return evidence.publicArrivalAreas.includes(area) ? 'arrivals' : 'departures';
   });
   return { locate, rooms, restrooms };
 }

@@ -134,16 +134,17 @@ describe('ground equipment round a parked aircraft', () => {
     for (const type of types) {
       const wide = type.body === 'wide' || type.body === 'super';
       const count = (list: GsePlace[], kind: GseKind) => list.filter((p) => p.kind === kind).length;
-      const gate = gseAround(busy(type), 1_000, false);
-      expect(count(gate, wide ? 'kloader' : 'loader'), type.id).toBe(wide ? 2 : 1);
-      expect(count(gate, wide ? 'dolly' : 'cart'), type.id).toBe(wide ? 6 : 3);
+      const batch = { direction: 'unload' as const, startsAt: 970, endsAt: 1034, bags: 16 };
+      const gate = gseAround(busy(type), 1_000, false, [], batch);
+      expect(count(gate, wide ? 'kloader' : 'loader'), type.id).toBe(1);
+      expect(count(gate, wide ? 'dolly' : 'cart'), type.id).toBe(1);
       for (const kind of ['power', 'catering', 'hydrant', 'lavatory', 'fueller', 'engineer'] as GseKind[]) expect(count(gate, kind), `${type.id} ${kind}`).toBe(1);
       // A handler at each loader; the marshaller only as the aircraft comes onto the stand.
-      expect(count(gate, 'handler'), type.id).toBe(wide ? 2 : 1);
+      expect(count(gate, 'handler'), type.id).toBe(1);
       expect(count(gate, 'marshaller'), type.id).toBe(0);
       expect(count(gseAround({ ...busy(type), visit: { ...busy(type).visit, onBlockAt: 980 } }, 1_000, false), 'marshaller'), type.id).toBe(1);
       expect(count(gate, 'stairs') + count(gate, 'stairsLow') + count(gate, 'bus') + count(gate, 'tanker'), type.id).toBe(0);
-      const remote = gseAround(busy(type), 1_000, true);
+      const remote = gseAround(busy(type), 1_000, true, [], batch);
       expect(count(remote, wide ? 'stairs' : 'stairsLow'), type.id).toBe(wide ? 1 : 2);
       expect(count(remote, 'tanker'), type.id).toBe(1);
       expect(count(remote, 'hydrant'), type.id).toBe(0);
@@ -195,6 +196,32 @@ describe('ground equipment round a parked aircraft', () => {
       }
     }
     expect(faults).toEqual([]);
+  });
+
+  it('keeps the actual working cart, handler and coupled tug clear of aircraft and other vehicles throughout a receipt', () => {
+    const faults = new Set<string>();
+    const equipment = new Set<GseKind>(['loader','kloader','cart','dolly','bagtug','handler']);
+    const cargo = new Set<GseKind>(['case','uld','lip','rollers']);
+    for (const type of types) for (const remote of [false, true]) {
+      const a: Served = { phase:'parked', type, visit:{ onBlockAt:0,doorsClosed:false,deplaned:100,boardingOpen:false,
+        rotation:{paxIn:100}, service:{jobs:{fuel:{status:'working'},inspection:{status:'working'}}} } };
+      const job = {direction:'unload' as const,startsAt:970,endsAt:1034,bags:16};
+      for (let offset = 0; offset < 64; offset += 0.8) {
+        const list = gseAround(a,job.startsAt+offset,remote,[],job).filter(p => !cargo.has(p.kind));
+        const parts = list.map((p,i) => partsOf(p,i)[0]);
+        for (let i=0; i<parts.length;i++) {
+          if (!equipment.has(list[i].kind)) continue;
+          const hit=inAircraft(type,parts[i]);
+          if (hit) faults.add(type.id+' '+list[i].kind+' in '+hit.split(' ')[0]);
+          for(let j=0;j<parts.length;j++) {
+            if (j===i) continue;
+            const a=parts[i],b=parts[j], depth=Math.min(overlap(a.corners,b.corners),Math.min(a.z1,b.z1)-Math.max(a.z0,b.z0));
+            if(depth>TOUCH) faults.add(type.id+' '+list[i].kind+' in '+list[j].kind);
+          }
+        }
+      }
+    }
+    expect([...faults]).toEqual([]);
   });
 
   it('stands no piece in the drawn wing, an engine, the tailplane or the fuselage, for every type', () => {

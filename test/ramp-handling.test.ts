@@ -1,0 +1,134 @@
+import * as THREE from 'three';
+import { expect, it } from 'vitest';
+import { AircraftLayer } from '../src/render/dynamic/aircraft-layer.ts';
+import { CASE_GRIP, caseColour } from '../src/render/dynamic/claim-case.ts';
+import { holdWorker } from '../src/render/dynamic/hold-reach.ts';
+import { GseLayer } from '../src/render/dynamic/gse-layer.ts';
+import { GSE_MODELS } from '../src/render/dynamic/gse-places.ts';
+import { rampRig } from '../src/render/dynamic/ramp-handling.ts';
+import { claimPalm, withClaimMotions } from '../src/render/models/claim-motion.ts';
+import { DRAWN_BY, OWN_MODEL } from '../src/shared/airframe.ts';
+import { Aircraft } from '../src/sim/airside/aircraft.ts';
+import { AIRCRAFT, AIRLINES } from '../src/sim/fleet.ts';
+import { Sim } from '../src/sim/sim.ts';
+import { BaggageRamp } from '../src/sim/terminal/baggage-ramp.ts';
+import { loadLayoutFromDisk } from './helpers/layout.ts';
+import { loadModelsFromDisk } from './helpers/models.ts';
+
+const models = loadModelsFromDisk([...Object.values(GSE_MODELS).map(m => m.id ?? ''), ...Object.values(DRAWN_BY), ...Object.values(OWN_MODEL)]);
+const example = new Sim(loadLayoutFromDisk(), {seed:7, startTime:28800}).airside.aircraft[0].visit;
+
+function apron(type = AIRCRAFT.B738) {
+  const visit = { ...example, id:501, onBlockAt:0, offBlockAt:Infinity, etd:6000, boardingOpen:false, doorsClosed:true,
+    deplaned:1, outboundCancelled:false, rotation:{...example.rotation,paxIn:1,type:type.id} };
+  const a = new Aircraft(5, visit, type, AIRLINES[0]);
+  a.phase='parked'; a.x=a.px=0; a.y=a.py=0; a.alt=a.palt=0; a.heading=a.pheading=0;
+  const counts = {checked:0,transferAccepted:0,pendingOutbound:0,loaded:0,returned:0,leftBehind:0,misrouted:0};
+  const ramp = new BaggageRamp(counts);
+  const lookup = (id:number,time:number) => ramp.current(id,time);
+  const gse = new GseLayer(new Set(),models);
+  const mesh = (kind:string) => gse.group.getObjectByName('gse-'+kind) as THREE.InstancedMesh;
+  const matrix = (kind:string, index=0) => { const m=new THREE.Matrix4(); mesh(kind).getMatrixAt(index,m); return m; };
+  return { a, visit, counts, ramp, lookup, gse, mesh, matrix, draw:(at:number)=>gse.update([a],at,1,100,lookup) };
+}
+
+it('moves the ledger’s inbound case from the hold down the belt, into the real handler’s palm and onto the departing cart', () => {
+  const {a,visit,ramp,lookup,draw,mesh,matrix,gse} = apron();
+  draw(20);
+  for (const name of ['handler','holdHandler','case','cart','loader','bagtug']) expect(mesh(name).count).toBe(0);
+  ramp.unload(visit,0,17);
+  const batch=lookup(visit.id,90)!;
+  const at=(p:number)=>batch.startsAt + p*(batch.endsAt-batch.startsAt);
+  gse.update([],at(0.107),1,100,lookup);
+  expect(mesh('case').count).toBe(0);
+  gse.update([a],at(0.107),1,100,(_,at) => lookup(visit.id+1,at));
+  expect(mesh('handler').count + mesh('case').count).toBe(0);
+  draw(at(0.107));
+  const colour = new THREE.Color();
+  mesh('case').getColorAt(0,colour);
+  expect(colour.getHex()).toBe(caseColour(17,new THREE.Color()).getHex());
+  const inside = holdWorker(models.get('baggage-handler-0823f5')!);
+  const hatchFrame = mesh('holdHandler').geometry.getAttribute('look').getX(0);
+  const hatchPalm = claimPalm(inside,hatchFrame,0,new THREE.Vector3()).applyMatrix4(matrix('holdHandler'));
+  expect(CASE_GRIP.clone().applyMatrix4(matrix('case')).distanceTo(hatchPalm)).toBeLessThan(1e-4);
+  draw(at(0.12)); const initial = new THREE.Vector3().setFromMatrixPosition(matrix('case'));
+  draw(at(0.38)); const onBelt = new THREE.Vector3().setFromMatrixPosition(matrix('case'));
+  expect(onBelt.z).toBeGreaterThan(initial.z+3);
+  expect(onBelt.y).toBeLessThan(initial.y);
+  draw(at(0.60));
+  const handler = withClaimMotions(models.get('baggage-handler-0823f5')!);
+  const frame = mesh('handler').geometry.getAttribute('look').getX(0);
+  const palm = claimPalm(handler,frame,0,new THREE.Vector3()).applyMatrix4(matrix('handler'));
+  expect(CASE_GRIP.clone().applyMatrix4(matrix('case')).distanceTo(palm)).toBeLessThan(1e-4);
+  expect(frame).toBeGreaterThanOrEqual(handler.info.poses!.carry[0]);
+  draw(at(0.91));
+  const onCart = new THREE.Vector3().setFromMatrixPosition(matrix('case')).applyMatrix4(matrix('cart').invert());
+  expect(Math.abs(onCart.x)).toBeLessThan(0.8); expect(Math.abs(onCart.z)).toBeLessThan(1.2);
+  expect(onCart.y).toBeCloseTo(0.658,2);
+  const before = new THREE.Vector3().setFromMatrixPosition(matrix('bagtug'));
+  draw(at(0.99));
+  expect(new THREE.Vector3().setFromMatrixPosition(matrix('bagtug')).distanceTo(before)).toBeGreaterThan(3.5);
+  a.phase='taxiIn'; draw(at(0.55));
+  for (const name of ['handler','holdHandler','case','cart','loader','bagtug']) expect(mesh(name).count).toBe(0);
+  a.phase='parked'; draw(batch.endsAt);
+  expect(mesh('handler').count + mesh('case').count).toBe(0);
+});
+
+it('brings only accepted checked cases from cart to hold and clears them when their real batch finishes', () => {
+  const {visit,counts,ramp,lookup,draw,mesh,matrix}=apron();
+  ramp.accept(visit,0,10,false); ramp.advance(100);
+  draw(100); expect(mesh('case').count).toBe(0);
+  ramp.accept(visit,3,100,false); ramp.advance(100);
+  const batch=lookup(visit.id,118)!;
+  expect(batch.bags).toBe(3);
+  const at=(p:number)=>batch.startsAt+p*(batch.endsAt-batch.startsAt);
+  draw(at(0.01)); expect(mesh('case').count).toBe(3); expect(counts.loaded).toBe(0);
+  draw(at(0.89)); expect(mesh('case').count).toBe(1);
+  expect(new THREE.Vector3().setFromMatrixPosition(matrix('case')).z).toBeLessThan(2.7);
+  ramp.advance(batch.endsAt); draw(batch.endsAt);
+  expect(counts.loaded).toBe(3); expect(mesh('case').count + mesh('cart').count).toBe(0);
+});
+
+it('raises and lowers a loaded container on the registered scissor table before the dolly carries it away', () => {
+  const {visit,ramp,lookup,mesh,matrix,draw}=apron(AIRCRAFT.B789);
+  for(let i=0;i<12;i++) ramp.unload(visit,0,100+i);
+  const b=lookup(visit.id,90)!;
+  const at=(f:number)=>b.startsAt+f*(b.endsAt-b.startsAt);
+  draw(at(0.35));
+  expect(b.bags).toBe(12); expect(mesh('case').count).toBe(0);
+  expect(mesh('uld').count).toBe(1); expect(mesh('kloader').count).toBe(1);
+  const upper=new THREE.Vector3().setFromMatrixPosition(matrix('uld'));
+  draw(at(0.60));
+  const lower=new THREE.Vector3().setFromMatrixPosition(matrix('uld'));
+  expect(upper.y-lower.y).toBeGreaterThan(2);
+  const geometry=mesh('kloader').geometry, platform=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({side:THREE.DoubleSide}));
+  mesh('kloader').getMorphAt(0,platform);
+  platform.matrix.copy(matrix('kloader')); platform.matrixAutoUpdate=false; platform.updateMatrixWorld(true);
+  const deck = new THREE.Raycaster(lower.clone().add(new THREE.Vector3(0,0.3,0)),new THREE.Vector3(0,-1,0),0,0.5).intersectObject(platform,false)[0];
+  expect(deck).toBeDefined(); expect(Math.abs(deck.point.y-lower.y)).toBeLessThan(0.12);
+  draw(at(0.95));
+  const cartPos=new THREE.Vector3().setFromMatrixPosition(matrix('dolly')), unit=new THREE.Vector3().setFromMatrixPosition(matrix('uld'));
+  expect(unit.x).toBeCloseTo(cartPos.x); expect(unit.z).toBeCloseTo(cartPos.z); expect(unit.y).toBeCloseTo(0.55);
+});
+
+it('opens an actual right-side cargo hatch across the fleet only for that parked flight’s receipt', () => {
+  const layer = new AircraftLayer(models),fallback = new AircraftLayer(new Map());
+  for (const type of Object.values(AIRCRAFT)) {
+    const {a,visit,ramp,lookup} = apron(type);
+    ramp.unload(visit,0,17);
+    const {port} = rampRig(type);
+    const ray = new THREE.Raycaster(new THREE.Vector3(port.x,port.sill + 0.42,port.outer + 0.5),new THREE.Vector3(0,0,-1),0,port.outer+1);
+    for (const renderer of [layer, fallback]) {
+      const depth = (at:number) => {
+        renderer.update([a],1,null,at,lookup);
+        const meshes=renderer.group.children.filter(m=>(m as THREE.InstancedMesh).count>0);
+        return ray.intersectObjects(meshes,false)[0]?.point.z;
+      };
+      const closed=depth(40), open=depth(115), shut=depth(154);
+      expect(closed,type.id).toBeDefined();
+      expect(open,type.id+' lining').toBeCloseTo(port.inner,2);
+      expect(closed!,type.id).toBeGreaterThan(open! + 0.3);
+      expect(shut,type.id).toBeCloseTo(closed!,2);
+    }
+  }
+});

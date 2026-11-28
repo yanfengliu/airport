@@ -2,6 +2,7 @@
 // Each person runs a short script of steps (walk to a place, join a queue, wait, change floor,
 // leave); the systems that own flights, security and shops write those scripts.
 
+import type { ClaimAisles } from './claim-aisles.ts';
 import type { WalkwayPoint } from '../../shared/jet-bridge.ts';
 import { UNREACHABLE, type NavGrid } from './grid.ts';
 import { SPACING, type LineSpot, type ServiceQueue } from './queue.ts';
@@ -138,6 +139,7 @@ export class People {
   private readonly signals: Uint8Array;
   private readonly spot: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
   events: PeopleEvents | null = null;
+  claimAisles?: ClaimAisles;
 
   constructor(capacity: number, grids: NavGrid[], floorHeight: (floor: number, cell: number) => number, signals = 4096) {
     this.capacity = capacity;
@@ -574,8 +576,10 @@ export class People {
     }
     const crowd = grid.occupancy[target];
     const pace = crowd > 9 ? 0.3 : crowd > 5 ? 0.6 : 1;
-    const gx = grid.cx[target] + this.ox[id];
-    const gy = grid.cy[target] + this.oy[id];
+    let gx = grid.cx[target] + this.ox[id], gy = grid.cy[target] + this.oy[id];
+    if (this.floor[id] === 0 && this.claimAisles && !this.claimAisles.clear(gx, gy, gx, gy)) {
+      gx = grid.cx[target]; gy = grid.cy[target];
+    }
     this.moveTowards(id, gx, gy, this.speed[id] * pace * dt);
     const now = grid.cellAt(this.x[id], this.y[id]);
     if (now >= 0 && now !== cell) {
@@ -607,13 +611,20 @@ export class People {
 
   /** Step towards a point; true once there. */
   private moveTowards(id: number, x: number, y: number, distance: number): boolean {
+    let final = true;
+    if (this.floor[id] === 0 && this.claimAisles && !this.claimAisles.clear(this.x[id], this.y[id], x, y)) {
+      const corner = this.claimAisles.detour(this.x[id], this.y[id], x, y);
+      if (!corner) return false;
+      [x,y] = corner;
+      final = false;
+    }
     const dx = x - this.x[id];
     const dy = y - this.y[id];
     const d = Math.hypot(dx, dy);
     if (d <= distance || d < 0.05) {
       this.x[id] = x;
       this.y[id] = y;
-      return true;
+      return final;
     }
     this.x[id] += (dx / d) * distance;
     this.y[id] += (dy / d) * distance;

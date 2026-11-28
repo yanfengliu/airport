@@ -12,7 +12,7 @@ import { buildInteriors } from '../render/static/interiors.ts';
 import { VehicleLayer } from '../render/dynamic/vehicle-layer.ts';
 import { wingOver } from '../render/models/aircraft.ts';
 import { loadModels, type Models } from '../render/models/library.ts';
-import { Stage, hazeFor } from '../render/stage.ts';
+import { Stage, approachHaze, hazeFor } from '../render/stage.ts';
 import { buildStaticWorld } from '../render/world.ts';
 import { formatClock } from '../shared/sun.ts';
 import { CONFIG } from '../sim/config.ts';
@@ -26,6 +26,7 @@ import { createInspector } from '../ui/inspector.ts';
 import { passengerMaps } from '../ui/terminal-map-data.ts';
 import { createTerminalMap } from '../ui/terminal-map.ts';
 import { FLOOR, FLOOR_HEIGHT } from '../sim/terminal/plan.ts';
+import { createBaggageRoom } from '../render/baggage-room.ts';
 import { createOpsPanel } from '../ui/ops.ts';
 import { describeAircraft, pickAircraft } from './inspect.ts';
 import { loadLayout } from './layout-loader.ts';
@@ -111,6 +112,7 @@ async function start(): Promise<void> {
   let owed = 0;
   const aircraftLayer = new AircraftLayer(models, world.bridgeEnds);
   const gseLayer = new GseLayer(new Set(layout.airfield.stands.filter((s) => !s.contact).map((s) => s.id)), models);
+  const rampJob = (visitId: number, now: number) => sim.terminals?.currentRampJob(visitId, now);
   const bridgeLayer = new BridgeLayer(world.bridgeEnds, models);
   const showBridgeInterior = bridgeCutaway(world.fixedBridges, bridgeLayer.group);
   const vehicleLayer = new VehicleLayer(models);
@@ -160,7 +162,9 @@ async function start(): Promise<void> {
   // ---- panels: operations, flight boards, the aircraft inspector ----------------------------
   const hudRoot = document.querySelector<HTMLElement>('#hud')!;
   const panels: Record<PanelId, boolean> = { map: false, flights: params.get('board') === '1', ops: params.get('ops') !== '0' };
+  const baggageRoom = createBaggageRoom(models, stage.renderer, () => sim);
   const ops = createOpsPanel(WEATHER_PRESETS, {
+    openBaggageRoom: () => baggageRoom.open(),
     setWeather: (id) => {
       operator.weather = id;
       sim.setWeather(weatherOf(id));
@@ -273,6 +277,7 @@ async function start(): Promise<void> {
       secondsOfDay = seconds;
       select(null);
       follow(false);
+      baggageRoom.close();
       sim = startSim(seconds);
       owed = 0;
       refreshPanels();
@@ -341,27 +346,30 @@ async function start(): Promise<void> {
   }
 
   const focus = new THREE.Vector3();
-  const drawFrame = (realSeconds: number): void => {
+  const drawFrame = (realSeconds: number, elapsed: number): void => {
     focus.set(camera.x, camera.h, -camera.y);
     // The weather in the picture follows the weather the tower works to, over a second or so.
     const haze = hazeFor(sim.airside.weather);
-    stage.haze = Math.abs(haze - stage.haze) < 0.005 ? haze : stage.haze + (haze - stage.haze) * 0.06;
+    stage.haze = approachHaze(stage.haze, haze, elapsed);
     stage.update(secondsOfDay, focus, Math.max(160, camera.distance * 0.9));
     world.lights.begin();
     // Moving lights are only worth placing once it is dark enough to see them.
     const lamps = stage.day < 0.85 ? world.lights : null;
-    aircraftLayer.update(sim.airside.aircraft, owed / CONFIG.dt, lamps, sim.time + owed);
-    gseLayer.update(sim.airside.aircraft, sim.time + owed, owed / CONFIG.dt, camera.distance);
+    const poseTime = sim.time - CONFIG.dt + owed;
+    aircraftLayer.update(sim.airside.aircraft, owed / CONFIG.dt, lamps, poseTime, rampJob);
+    gseLayer.update(sim.airside.aircraft, poseTime, owed / CONFIG.dt, camera.distance, rampJob);
     bridgeLayer.update(sim.airside.aircraft, sim.time + owed);
     if (sim.roads) vehicleLayer.update(sim.roads.traffic.vehicles, owed / CONFIG.dt, camera.distance, lamps, camera.x, camera.y);
     if (sim.transit) trainLayer.update(sim.transit, owed / CONFIG.dt, sim.time + owed);
     if (sim.terminals && inside !== 'off') {
       peopleLayer.fittings = sim.terminals.fittings;
-      peopleLayer.update(sim.terminals.people, owed / CONFIG.dt, camera.distance, camera.x, camera.y, realSeconds);
-      interiors.update(sim.terminals, sim.time + owed, camera.distance);
+      peopleLayer.claims = sim.terminals;
+      peopleLayer.update(sim.terminals.people, owed / CONFIG.dt, camera.distance, camera.x, camera.y, realSeconds, poseTime);
+      interiors.update(sim.terminals, poseTime, camera.distance);
     }
     world.update(realSeconds, stage.day, { height: canvas.height, fov: stage.camera.fov, fog: stage.fogDensity, lamp: stage.lampGain });
     stage.render();
+    if (baggageRoom.isOpen) baggageRoom.draw(realSeconds);
     hud.update({ secondsOfDay, speed, fps, presetId, inside, panels });
     // The panels are text: once a second of real time is often enough.
     if (realSeconds >= nextPanels || realSeconds < nextPanels - 2) {
@@ -384,12 +392,13 @@ async function start(): Promise<void> {
 
   let last = performance.now();
   const frame = (now: number): void => {
-    const dt = Math.min(0.1, (now - last) / 1000);
+    const elapsed = (now - last) / 1000;
+    const dt = Math.min(0.1, elapsed);
     last = now;
     if (dt > 0) fps += (1 / dt - fps) * 0.05;
     advance(dt * speed);
     camera.update(dt);
-    drawFrame(now / 1000);
+    drawFrame(now / 1000, elapsed);
     requestAnimationFrame(frame);
   };
 
@@ -464,11 +473,11 @@ async function start(): Promise<void> {
     const seconds = ms / 1000;
     advance(seconds * speed);
     camera.update(seconds);
-    drawFrame(performance.now() / 1000);
+    drawFrame(performance.now() / 1000, seconds);
   };
 
   progress(1, 'Ready');
-  drawFrame(0);
+  drawFrame(0, 0);
   requestAnimationFrame(frame);
   loading.classList.add('done');
   canvas.focus();

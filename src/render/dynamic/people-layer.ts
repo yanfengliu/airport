@@ -5,12 +5,17 @@
 // so that a whole terminal's crowd stays cheap to draw.
 
 import * as THREE from 'three';
+import { withClaimMotions } from '../models/claim-motion.ts';
+import { ClaimRows, placeInClaimRow } from './claim-row.ts';
+import { carryingPlace, ClaimTravellers } from './claim-travellers.ts';
+import type { ClaimProvider } from './claim-case.ts';
+import { FLOOR } from '../../sim/terminal/plan.ts';
 import { memberOnTurn, turningParty } from './bridge-formation.ts';
 import { CONFIG } from '../../sim/config.ts';
 import type { Fittings } from '../../sim/terminal/fittings.ts';
 import { ACT, BRIDGE_FILE_SPACING, BRIDGE_ROW_DEPTH, POSE, ROLE, TRAILING_BAG, type People } from '../../sim/terminal/people.ts';
 import { MeshBuilder, box, type RGB } from '../builder.ts';
-import { Crowd, OUTFITS, flatMaterial, outfitTable, placement, type Models } from '../models/library.ts';
+import { uploadInstances, Crowd, OUTFITS, flatMaterial, outfitTable, placement, type Models } from '../models/library.ts';
 
 /** Clothing colours by palette index, for the far figures. The first entries are uniforms, by staff role. */
 export const CLOTHING: number[] = [
@@ -105,6 +110,10 @@ export class PeopleLayer {
   floors: boolean[] = [true, true, true];
   /** The seats the simulation sits people in, for drawing a party seated in a row. */
   fittings: Fittings | null = null;
+  claims: ClaimProvider | null = null;
+  private claimTime = 0;
+  private readonly checked: ClaimTravellers;
+  private readonly claimRows = new ClaimRows();
   private readonly crowds = new Map<string, Crowd>();
   private readonly travellers: { crowd: Crowd; weight: number }[] = [];
   private travellerWeight = 0;
@@ -158,7 +167,7 @@ export class PeopleLayer {
     for (const id of new Set(wanted)) {
       const model = models?.get(id);
       if (!model || !model.poses) continue;
-      const crowd = new Crowd(model, PER_MODEL, outfitTable(model, UNIFORMS.has(id), (seed += 1)));
+      const crowd = new Crowd(UNIFORMS.has(id) ? model : withClaimMotions(model), PER_MODEL, outfitTable(model, UNIFORMS.has(id), (seed += 1)));
       this.crowds.set(id, crowd);
       this.group.add(crowd.mesh);
     }
@@ -169,6 +178,8 @@ export class PeopleLayer {
       this.travellerWeight += weight;
     }
     const suitcase = models?.get(SUITCASE);
+    this.checked=new ClaimTravellers(suitcase);
+    this.checked.install(this.group);
     this.bags = suitcase ? new THREE.InstancedMesh(suitcase.geometry, flatMaterial(), PER_MODEL * 2) : null;
     if (this.bags) {
       this.bags.name = 'luggage';
@@ -203,7 +214,9 @@ export class PeopleLayer {
    * is the point on the map the camera looks at. People near it are drawn as characters, the rest
    * as figures.
    */
-  update(people: People, alpha: number, cameraDistance: number, focusX = 0, focusY = 0, time = 0): void {
+  update(people: People, alpha: number, cameraDistance: number, focusX = 0, focusY = 0, time = 0, claimTime = time): void {
+    this.claimTime=claimTime;
+    this.checked.begin();
     this.time = time;
     const visible = this.group.visible && cameraDistance <= this.maxDistance;
     const near = visible && this.crowds.size > 0 && cameraDistance <= NEAR;
@@ -216,11 +229,26 @@ export class PeopleLayer {
     if (near) this.drawNear(people, alpha);
     else this.drawnNear.fill(0, 0, people.high);
     this.drawFar(people, alpha, visible);
+    this.checked.end();
     for (const crowd of this.crowds.values()) crowd.end();
     if (this.bags) {
       this.bags.count = this.bagCount;
-      this.bags.instanceMatrix.needsUpdate = true;
+      uploadInstances(this.bags.instanceMatrix, this.bagCount);
     }
+  }
+
+  private walkDistance(id: number, serial: number, x: number, y: number): void {
+    // How far through the walk: by the distance walked since last drawn.
+    if (this.lastSerial[id] !== serial) {
+      this.lastSerial[id] = serial;
+      this.lastX[id] = x;
+      this.lastY[id] = y;
+      this.walked[id] = (mix(serial, 7) % 1000) / 100;
+    }
+    const moved = Math.hypot(x - this.lastX[id], y - this.lastY[id]);
+    if (moved < 5) this.walked[id] = (this.walked[id] + moved) % 10000;
+    this.lastX[id] = x;
+    this.lastY[id] = y;
   }
 
   private drawNear(people: People, alpha: number): void {
@@ -238,17 +266,7 @@ export class PeopleLayer {
       drawn += Math.max(1, people.size[id]);
       const h = people.ph[id] + (people.h[id] - people.ph[id]) * alpha;
       const serial = people.serial[id];
-      // How far through the walk: by the distance walked since last drawn.
-      if (this.lastSerial[id] !== serial) {
-        this.lastSerial[id] = serial;
-        this.lastX[id] = x;
-        this.lastY[id] = y;
-        this.walked[id] = (mix(serial, 7) % 1000) / 100;
-      }
-      const moved = Math.hypot(x - this.lastX[id], y - this.lastY[id]);
-      if (moved < 5) this.walked[id] = (this.walked[id] + moved) % 10000;
-      this.lastX[id] = x;
-      this.lastY[id] = y;
+      this.walkDistance(id,serial,x,y);
       const dx = people.x[id] - people.px[id];
       const dy = people.y[id] - people.py[id];
       const walking = dx * dx + dy * dy > 0.0004;
@@ -268,6 +286,9 @@ export class PeopleLayer {
       const door = people.bridge[id] ? people.boardingDoor(id) : undefined;
       const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
       const turn = turningParty(people, id, x, y, h);
+      const owned = people.role[id] === ROLE.passenger ? this.claims?.passengerCases(id, this.claimTime) : undefined;
+      const row = !sitting && !queued && people.role[id]===ROLE.passenger && people.floor[id]===FLOOR.arrivals
+        ? this.claimRows.at(this.fittings,people.claimAisles,id,serial,size,x,y,facing) : undefined;
       for (let member = 0; member < size; member += 1) {
         const crowd = this.crowdOf(people, id, member);
         if (!crowd) continue;
@@ -315,9 +336,13 @@ export class PeopleLayer {
             frame = first + (Math.floor((((this.time / IDLE_SECONDS + (mix(serial, 53 + member) % 1000) / 1000) % 1) + 1) % 1 * count) % count);
           }
         }
+        const place = row ? placeInClaimRow(row,member,size,x,y) : undefined;
+        if (place) [mx,my]=place;
         const corner = turn ? memberOnTurn(turn, member, size) : null;
         const feet = corner?.feet ?? h + grade * ((mx - x) * c + (my - y) * s);
         if (corner) { mx = corner.x; my = corner.y; face = corner.face; }
+        if (owned?.length && this.checked.draw(owned,member,crowd,this.fittings,this.claimTime,x,y,feet,facing,size,walking,
+          member>=2 && size>=3 ? 1 : tall,this.walked[id],outfit,place)) continue;
         const backInFile = member * BRIDGE_FILE_SPACING;
         // Leave the centre at the sill for the rest of the step in which it crosses, so interpolation
         // can display the actual last footfall even when a long step straddles the door.
@@ -326,7 +351,7 @@ export class PeopleLayer {
           crowd.add(at?.x ?? mx, at?.y ?? my, at?.height ?? feet, face, frame, outfit, member >= 2 && size >= 3 ? 1 : tall);
         }
         // A suitcase each, for as many members as the party has bags, pulled behind or stood beside.
-        if (this.bags && member < luggage && !sitting && previous < backInFile + TRAILING_BAG - 0.0001 && this.bagCount < this.bags.instanceMatrix.count) {
+        if (!owned?.length && this.bags && member < luggage && !sitting && previous < backInFile + TRAILING_BAG - 0.0001 && this.bagCount < this.bags.instanceMatrix.count) {
           const fc = Math.cos(face);
           const fs = Math.sin(face);
           const back = walking || people.bridge[id] ? TRAILING_BAG : -0.05;
@@ -363,6 +388,11 @@ export class PeopleLayer {
         const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
         const turn = turningParty(people, id, x, y, h);
         const grade = bridge && dx * dx + dy * dy > 0.0004 ? (people.h[id] - people.ph[id]) / Math.hypot(dx, dy) : 0;
+        const owned = people.role[id] === ROLE.passenger ? this.claims?.passengerCases(id, this.claimTime) : undefined;
+        if (owned?.length) this.walkDistance(id, people.serial[id], x, y);
+        const row = people.pose[id]!==POSE.sitting && people.act[id]!==ACT.queued && people.act[id]!==ACT.served &&
+          people.role[id]===ROLE.passenger && people.floor[id]===FLOOR.arrivals
+          ? this.claimRows.at(this.fittings,people.claimAisles,id,people.serial[id],size,x,y,heading) : undefined;
         for (let member = 0; member < size && count < this.capacity; member += 1) {
           // On a bridge even a large party stays within the tunnel, at most two abreast.
           const across = bridge ? (member % 2 - (Math.min(size, 2) - 1) / 2) * 0.62 : (member - (size - 1) / 2) * 0.55;
@@ -371,8 +401,16 @@ export class PeopleLayer {
           if (previous >= backInFile - 0.0001) continue;
           const at = entered >= backInFile - 0.0001 ? door : undefined;
           const corner = turn ? memberOnTurn(turn, member, size) : null;
-          const mx = at?.x ?? corner?.x ?? x - s * across - c * back;
-          const my = at?.y ?? corner?.y ?? y + c * across - s * back;
+          const place = row ? placeInClaimRow(row,member,size,x,y,!owned?.length)
+            : owned?.length ? carryingPlace(member,size,x,y,heading,dx*dx+dy*dy>0.0004) : undefined;
+          const mx = at?.x ?? corner?.x ?? place?.[0] ?? x - s * across - c * back;
+          const my = at?.y ?? corner?.y ?? place?.[1] ?? y + c * across - s * back;
+          if (owned?.length) {
+            const tall=member>=2 && size>=3 ? 1 : 0.94+(mix(people.serial[id],31+member)%120)/1000;
+            const walked=this.walked[id];
+            if (this.checked.draw(owned,member,this.crowdOf(people,id,member),this.fittings,this.claimTime,x,y,h,heading,size,dx*dx+dy*dy>0.0004,tall,walked,
+              mix(people.serial[id],23+member)%OUTFITS,place)) continue;
+          }
           const faceCos = corner ? Math.cos(corner.face) : c;
           const faceSin = corner ? Math.sin(corner.face) : s;
           const o = count * 16;
@@ -402,8 +440,8 @@ export class PeopleLayer {
     }
     this.bodies.count = count;
     this.heads.count = count;
-    this.bodies.instanceMatrix.needsUpdate = true;
-    if (this.bodies.instanceColor) this.bodies.instanceColor.needsUpdate = true;
-    if (this.heads.instanceColor) this.heads.instanceColor.needsUpdate = true;
+    uploadInstances(this.bodies.instanceMatrix, count);
+    uploadInstances(this.bodies.instanceColor, count);
+    uploadInstances(this.heads.instanceColor, count);
   }
 }
