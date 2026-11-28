@@ -1,5 +1,7 @@
 # Defect register
 
+2026-11-28 · Narrow roads appeared as the camera zoomed in. The road meshes were already present, but their projected surfaces fell below a pixel. The browser control gate measures the isolated asphalt at three zoom distances and checks that an opaque foreground surface hides it. [Road visibility regression](../../tools/visual/road-visibility.mjs)
+
 2026-11-28 · The overnight replay left all circulating cases on one Terminal 2 belt and at United Odd Size. The nearest-room fallback had sent every E arrival to a single T2 island and every F arrival to the odd-size facility. The plan, directory, signs and individual flight allocation now share the public regular halls. Covered by the standard hall, numbered sign, whole-flight assignment and overnight tests.
 
 2026-11-28 · A traveller 462 m from Terminal 2 Claim 1 could reserve its only active pickup spot. The local admission test, surveyed-floor geometry check and narrow-hall case journey now cover remote reservations and the distance from each receiving position to a belt.

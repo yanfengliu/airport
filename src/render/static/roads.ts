@@ -6,6 +6,7 @@ import { LANE_WIDTH, SHOULDER } from '../../shared/road-spec.ts';
 import { MeshBuilder, disc, ribbon, shade, type RGB } from '../builder.ts';
 import { laneRibbonWidth, laneTexture, type LaneSpec } from '../textures.ts';
 import { ORDER, PALETTE, decalMaterial, decalMesh, grainTexture, solidMesh } from './common.ts';
+import { roadSurface } from './road-surface.ts';
 import { deck, piers } from './structures.ts';
 
 /** Classes drawn as plain asphalt, without lane paint. */
@@ -102,15 +103,15 @@ export function buildRoads(roads: Roads, carried: (x: number, y: number) => bool
 
   const grain = grainTexture();
   group.add(decalMesh(casing, ORDER.roadCasing, decalMaterial(), 'road-casing'));
-  group.add(decalMesh(plain, ORDER.road, decalMaterial({ map: grain }), 'road-plain'));
+  group.add(roadSurface(plain, decalMaterial({ map: grain }), 'road-plain'));
   group.add(decalMesh(junction, ORDER.junction, decalMaterial({ map: grain }), 'road-junctions'));
   const deckMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 });
   group.add(solidMesh(structure, deckMaterial, 'road-structures'));
-  group.add(solidMesh(plainDeck, new THREE.MeshStandardMaterial({ vertexColors: true, map: grain, roughness: 0.95 }), 'road-plain-decks', false));
+  group.add(roadSurface(plainDeck, new THREE.MeshStandardMaterial({ vertexColors: true, map: grain, roughness: 0.95 }), 'road-plain-decks', true));
   for (const [key, entry] of painted) {
     const texture = laneTexture(entry.spec);
-    if (entry.ground.vertexCount) group.add(decalMesh(entry.ground, ORDER.road, decalMaterial({ map: texture }), `road-${key}`));
-    if (entry.raised.vertexCount) group.add(solidMesh(entry.raised, new THREE.MeshStandardMaterial({ map: texture, roughness: 0.92, metalness: 0 }), `road-deck-${key}`, false));
+    if (entry.ground.vertexCount) group.add(roadSurface(entry.ground, decalMaterial({ map: texture }), `road-${key}`));
+    if (entry.raised.vertexCount) group.add(roadSurface(entry.raised, new THREE.MeshStandardMaterial({ map: texture, roughness: 0.92, metalness: 0 }), `road-deck-${key}`, true));
   }
   return group;
 }

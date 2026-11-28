@@ -13,6 +13,7 @@ import { createServer } from 'node:http';
 import { extname, join, normalize, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { roadZoomCoverage } from './road-visibility.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const dist = join(root, 'dist');
@@ -309,6 +310,13 @@ try {
   await check('passenger map locates baggage claim on arrivals', claimLocated);
   await page.keyboard.press('Escape');
   await check('Escape closes the passenger map', !(await page.isVisible('.terminal-map')));
+
+  const road = await page.evaluate(roadZoomCoverage);
+  await check('open roads stay continuous across zoom and hide behind solid surfaces',
+    [road.close, road.overview, road.far, road.grazing].every(r =>
+      Math.abs(r.pixels - Math.max(1.5, r.surveyed)) < 0.4 && r.longestGap <= 2)
+      && road.inScene.pixels <= road.grazing.pixels + 0.25 && road.covered.pixels < 0.1,
+    JSON.stringify(road));
 
   // The day jump keeps what the viewer set up, and goes to the time asked for.
   await page.click('[data-jump="dusk"]');

@@ -1,5 +1,7 @@
 # Devlog Summary
 
+2026-11-28 · Distant road surfaces stay at least 1.5 CSS pixels wide as the camera zooms out. Close views follow the mapped lane widths. Buildings and overpasses still occlude the pavement.
+
 2026-11-28 · The Terminal 3 public-map hall now supplies continuous terrazzo under all seven baggage belts and the spaces between them.
 
 2026-11-28 · Ordinary E and F arrivals use seven numbered Terminal 3 belts from the SFO indoor map. B and C share the Harvey Milk Terminal 1 claim hall. Each flight keeps its assigned public carousel while later flights can use a less busy belt.

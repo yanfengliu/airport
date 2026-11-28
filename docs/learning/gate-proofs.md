@@ -1,5 +1,8 @@
 # Gate proofs
 
+2026-11-28 · On the 1920 × 1080 GPU canvas, Adrian Road covered 0.50 pixels at both 8,200 m and 14,000 m before the road-width correction. The same road covered 1.50 pixels at both distances afterward. At 800 m both builds covered 5.75 pixels, matching the projected surveyed width. The occlusion control measured zero on both builds. At 85 degrees the original exposed road measured zero, the intermediate screen-only shift measured 0.75 pixels and the corrected road plane measured 1.50 pixels. With the full foreground intact, only 0.25 pixels showed through the view.
+
+
 2026-11-28 · At 04:00, 1,756 cases still awaited feed at the E flights’ individual T2 belt, and 855 awaited feed at the F flights’ odd-size facility. The corrected ordinary routes use T3 belts 4–10. The plan test checks both E and F walking fields, the rendering test checks both sign faces against the passenger directory, and the flight test holds one assignment across multiple arrivals while another flight uses a less busy eligible belt.
 
 2026-11-28 · With frontage unrestricted, a remote traveller could reserve it while 41 cases circulated beside waiting owners. A synthetic receiving spot 22.5 m from the belt also held a traveller through 185 retries. After the shared range correction, the same traveller collected case 700001 after two admissions in the real dispatcher.

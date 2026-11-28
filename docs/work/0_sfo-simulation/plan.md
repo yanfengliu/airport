@@ -177,6 +177,10 @@ The existing renderer repeated ten building outlines on both storeys, including 
 
 The public-claim regression walks each surveyed T2 waiting position from the D exit and checks all four islands on every step. The simulation, the directory and the cutaway share the lobby café, restroom and drinking-water storeys. [Initial review](reviews/9_integration.md).
 
+## Road visibility across camera zoom
+
+The owner saw roads appear while zooming in. Public road ribbons already span the mapped network at every camera distance. A road projecting to a fraction of a pixel could lose its visible pavement between samples. The renderer applies a 1.5 CSS-pixel minimum to exposed asphalt and keeps physical lane geometry at close range. The expanded pixels follow the ground or ramp surface through perspective. The browser gate checks close, overview, far, grazing and occluded views. [Independent shader and regression review](reviews/20_integration.md).
+
 ## Outcome
 
 A browser application that opens on the running airport, built from OpenStreetMap's SFO, with one deterministic simulation of aircraft and their tower and ground control, road traffic, AirTrain, BART and Caltrain, and the people, bags, queues, shops and staff in the terminals, drawn in 3D by day and night, with an operations panel, flight boards, an aircraft inspector and controls that change the weather and close runways and checkpoints. Each criterion above is checked as recorded beside it. The whole repository was reviewed independently by both lanes at the end of M5 (review 0) and its repairs checked by one (review 1); the records are in `reviews/`.
