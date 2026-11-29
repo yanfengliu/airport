@@ -35,3 +35,35 @@ The main build completed the corridor runs with zero minimum swept center separa
 For the dedicated service queue, a physically occupied booth blocked the next customer even after service technically ended. Giving a person who plans to wait a reachable space beyond the booth let all 12 customers complete in ticket order, with a minimum swept separation of 0.567 m. In the earlier build only one customer finished. Separate family tests still found insufficient clearance between displayed running feet and a surveyed claim belt.
 
 The installed fleet hard-problem skill supplies the experiment procedure. The routing and human-flow sources above supply the domain methods and measurements. Raw timings, fixed inputs, test drivers, source hashes and rejected patches live in the airport checkout’s ignored `artifacts/visual/arrival-people/general-pedestrian-repairs/` directory.
+
+## Integrated airport and shoulder-turn results
+
+The frozen candidate came from airport revision `b2d6d74` plus the measured pedestrian changes. The complete patch has SHA-256 `9b53169f85f9ad82ec44e20f1f7cb91a5a9a391268d308fa9ca3caa427159f31`. It is available in the local benchmark evidence under `attempt-8/full-candidate.patch`. This build failed the airport-wide walking requirements.
+
+In the 1,000-person physical test, all 1,000 reached their current goal, including 100 passengers reassigned during the trip. Minimum swept center separation from the assigned blocker was 0.669 m. The separate 10,000-agent router benchmark returned 270,992 waypoints in 300,000 queries, with 800 walkers still awaiting a detour at the end, or 783 on the held-out seed. Median CPU time was 18.19 ms for a 10,000-agent update on an Apple M3. These timings concern the router. The physical full-terminal replay also evaluates individual feet, families, services and transfers.
+
+In the published one-way bottleneck comparison, midline crossings within 90 simulated seconds were as follows. A flow value needs both the first and the last member of the cohort to cross.
+
+| Width | People | Crossed, seed 29 | Crossed, seed 73 | Specific flow, seed 29 | Published specific flow |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.8 m | 20 | 20 | 20 | 0.648 | 1.86 |
+| 1.0 m | 20 | 20 | 20 | 0.550 | 2.19 |
+| 1.2 m | 20 | 16 | 18 | Incomplete | 2.31 |
+| 0.8 m | 60 | 42 | 41 | Incomplete | 1.61 |
+| 1.0 m | 60 | 41 | 42 | Incomplete | 1.90 |
+| 1.2 m | 60 | 42 | 17 | Incomplete | 1.97 |
+
+The seed-7 afternoon replay ran continuously from 13:00 through 13:36. At startup, reconstructing seats and vacant standing positions removed 18 exact-position clusters containing 700 passengers, while 829 people waited at their modeled public entrances. At 13:36 the simulation represented 14,034 people. 9,580 people in 5,685 parties assigned a movement action had displaced less than 0.5 m from the last recorded position for at least two simulated minutes. That measure excludes explicit waits and can miss oscillation. Physical events recorded 1,726 completed passenger party service visits and 119 individual stair transitions, of which 51 used the filmed staircase. Measurements in the two original windows followed individual feet at each half-second tick.
+
+| Local time | Individuals seen on the filmed stairs | Observed for the full window | Stayed within 5 cm of their starting point throughout | Moved at least 0.5 m |
+| --- | ---: | ---: | ---: | ---: |
+| 13:34:36.5 | 0 | 0 | 0 | 0 |
+| 13:35:36.5 | 0 | 0 | 0 | 0 |
+
+No arriving passenger entered the filmed staircase during either window. The earlier recording held 19 people stationary there. The new empty windows cannot establish successful passage during peak demand.
+
+### Body orientation and remaining failures
+
+Two registered, unladen travelers independently completed their walk through a 1.435 m opening in 6.3 simulated seconds. The detailed meshes occupied up to 1.571 m of combined width when walking straight and 1.087 m at the passing orientation. At the far level of detail the corresponding values were 1.443 m and 1.346 m. Across both detail levels the interpolated, submitted body bounds separated by at least 87 mm and cleared the jamb by at least 15 mm. These measurements used the frozen candidate’s original distant mesh. The feet retained their gait. In the separate open-hall recording the travelers turned through 80° and unwound. In a long corridor with parallel walls throughout, the same pair failed to complete in 30 s at widths from 0.90 m through 1.60 m. Both finished at 1.80 m and 2.20 m. The real paired-walker study tested narrower corridors with human participants and measured rotation as a function of the available width relative to the two bodies. The simulated travelers have different dimensions. [Yamamoto et al., Figures 3–7](https://arxiv.org/pdf/1903.07742)
+
+The two-person claim party stopped 29.48 m from its destination. A separate service fixture kept one booth reserved for 1,800 seconds as a customer oscillated 0.3 m laterally. Reassigning a traveler midway up a stair left that person walking at the old elevation with no floor cell. The luggage fixture served both travelers one at a time inside the opening, but two checked cases intersected on the approach. The old far mesh also had open edges at straight yaw in the magnified control frame. The integrated movement checks passed 46 of 51 tests. The observed gaps between consecutive stair exits reached 349 s and 272 s on two stairs against the 120 s limit.
