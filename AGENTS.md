@@ -67,5 +67,5 @@ The designated coordinator reads `../fleet/docs/skills/coordinator.md` before pl
 
 ## Conventions
 
-- `docs/work/0_sfo-simulation/plan.md` is the status record; `docs/devlog/summary.md` is history, newest first; `docs/learning/lessons.md` is read at session start.
+- `docs/work/0_sfo-simulation/plan.md` is the status record; `git log --first-parent` is history; `docs/learning/lessons.md` is read at session start.
 - Task output (raw OSM, captures, logs, the progress gallery at `artifacts/gallery/index.html`) stays under ignored `artifacts/`.
