@@ -1,0 +1,37 @@
+# Measuring pedestrian navigation at SFO
+
+A traveler changing destination needs a safe next step soon enough to use it. A small search-time budget can coexist with an expanding backlog, and a high crossing rate can conceal bodies passing through each other. These measurements keep travel, service and physical clearance observable independently.
+
+## Published methods
+
+- **Global route choice.** Treuille, Cooper and Popović use a changing potential field to distribute a group over routes as speed, density and the cost of travel change. Shared guidance fits passengers heading for the same concourse. Each passenger can still need a distinct final point at a booth or belt. [Continuum Crowds, University of Washington](https://grail.cs.washington.edu/projects/continuum-crowds/)
+- **Local collision avoidance.** ORCA divides responsibility for pairwise conflicts between moving agents. Its RVO2 implementation accepts a preferred velocity from the route planner. For the airport, a resting person cannot participate in that reciprocal movement. Relative motion, local space and the ability to reach an alternate aisle all matter. [ORCA, UNC authors](https://gamma-web.iacs.umd.edu/ORCA/) · [RVO2 documentation](https://gamma-web.iacs.umd.edu/RVO2/documentation/2.0/whatsnew.html)
+- **Right of way.** Silver’s windowed cooperative search reserves a limited future span on a grid. The transferable idea is a short claim on contested space, released when the owner clears it, leaves, or changes intent. Recast’s DetourCrowd separately tracks current corridors and outstanding requests, and invalidates the old request reference when a target changes. [Cooperative Pathfinding, AAAI](https://ocs.aaai.org/Library/AIIDE/2005/aiide05-020.php) · [DetourCrowd implementation](https://github.com/recastnavigation/recastnavigation/blob/main/DetourCrowd/Source/DetourCrowd.cpp)
+- **Body orientation.** Higuchi and colleagues measured walking through openings with and without a carried object and with and without shoulder rotation. Their subjects adjusted shoulder orientation to the available width and slowed when rotation was restricted. For an avatar this calls for oriented shoulder and hip geometry, space throughout the rotation and a separate allowance for what the traveler carries. [Higuchi et al., 2006](https://pubmed.ncbi.nlm.nih.gov/16761139/)
+
+## Frozen workloads
+
+The dynamic-routing test uses two 400 m by 160 m floors, 2.5 m cells, 32 goals per floor and individual start positions. At each half-second update, 1% of current goals change and another 0.2% of actors leave and are replaced. Actor identity changes even when the simulator reuses a slot. Measure six warm-up updates and 30 subsequent updates at each of 1,000, 5,000 and 10,000 actors. Seed 64503639 fixes churn and coordinates. This test follows the returned waypoint and records outstanding work. It excludes body sweeps and rendering, so the full-motion fixture separately checks minimum swept clearance and arrival at the exact new destination.
+
+The laboratory test uses a 4 m approach, a 2.8 m-long passage, 20 or 60 single adults, and widths of 0.8, 1.0 and 1.2 m. Run the airport movement engine with 0.2 m cells and 0.1 s steps. Keep the last observation at 90 s, record every crossing and report whole-cohort flow only when everyone crosses. Compare at the passage midpoint, retaining times at two other lines. The published specific flow is the cohort size divided by the opening width and elapsed first-to-last crossing time. The paper describes the initial distance differently in the diagram and prose. The reproduction follows the marked holding-area boundary, uses repeatable packing rather than the participants’ actual starting coordinates, and samples free speeds from 1.22 to 1.46 m/s. This recreates a laboratory scenario, not airport passenger demographics. [Seyfried et al., Figure 2 and Table 2](https://arxiv.org/pdf/physics/0702004)
+
+The normal SFO replay starts at 13:00 with seed 7, matches the app’s road warm-up and follows serial identities. A moving-state stall means less than 0.5 m of displacement for at least 120 simulated seconds while the person stays in the same movement action. Track declared waits and service separately. Measure entrance wait age, physical service completion, bag collection and actual stair exits. Check interactions against the bodies submitted to both character detail levels. A party-anchor trace alone cannot certify a child’s clearance.
+
+## Results from the 28 November 2026 experiments
+
+On the Apple M3, the initial capped search left 9,824 of 10,000 actors awaiting a detour after the final update. A subsequent combination of inexpensive grid-valid local alternatives and bounded exact search supplied 259,958 detour waypoints in 300,000 requests, up from 2,104. Pending actors fell to 1,049. In a paired run, median CPU per 10,000-person update rose from 20.95 to 26.51 ms, while net progress toward destinations dropped 27%. The earlier direct fallback in this isolated workload can walk through a neighbor. Among resolved waits in the later router the 95th percentile was 4.0 simulated seconds. A second seed ended with 1,173 pending. In a separate physical test all 1,000 people reached the right destination, including all 100 who changed goals, with at least 0.669 m swept separation from their blocker. These results concern the development candidates.
+
+| Passage width | Participants | Published specific flow in people/(m·s) | Main at 11c40a4 | Swept avoidance and physical service, seed 29 | Same candidate, seed 73 |
+| ---: | ---: | ---: | --- | --- | --- |
+| 0.8 m | 20 | 1.86 | 20 crossed, 14.88 | 4 crossed | 3 crossed |
+| 1.0 m | 20 | 2.19 | 20 crossed, 11.90 | 20 crossed, 0.42 | 20 crossed, 0.35 |
+| 1.2 m | 20 | 2.31 | 20 crossed, 9.92 | 20 crossed, 0.71 | 20 crossed, 0.64 |
+| 0.8 m | 60 | 1.61 | 60 crossed, 17.56 | 3 crossed | 1 crossed |
+| 1.0 m | 60 | 1.90 | 60 crossed, 14.17 | 14 crossed | 9 crossed |
+| 1.2 m | 60 | 1.97 | 60 crossed, 11.81 | 21 crossed | 32 crossed |
+
+The main build completed the corridor runs with zero minimum swept center separation. The later candidate maintained at least 0.56 m of separation in these runs and left people stopped at the entrance. The leading person in the earlier 0.8 m, 20-person experiment held the same position through the final ten seconds. With the neighbors removed, the identical requested step advanced and the person cleared the opening in 2.2 simulated seconds. The four-direction floor check also admitted shoulder overlap at the concave entrance corners. These separate observations distinguish lack of right of way from an unreachable destination.
+
+For the dedicated service queue, a physically occupied booth blocked the next customer even after service technically ended. Giving a person who plans to wait a reachable space beyond the booth let all 12 customers complete in ticket order, with a minimum swept separation of 0.567 m. In the earlier build only one customer finished. Separate family tests still found insufficient clearance between displayed running feet and a surveyed claim belt.
+
+The installed fleet hard-problem skill supplies the experiment procedure. The routing and human-flow sources above supply the domain methods and measurements. Raw timings, fixed inputs, test drivers, source hashes and rejected patches live in the airport checkout’s ignored `artifacts/visual/arrival-people/general-pedestrian-repairs/` directory.
