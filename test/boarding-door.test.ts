@@ -52,9 +52,9 @@ it.each([0, 4])('walks every family member and each of %i suitcases through the 
   const matrix = new THREE.Matrix4(), centre = new THREE.Vector3(), side = new THREE.Vector3();
   const ray = new THREE.Raycaster();
   const far = layer.group.children[0] as THREE.InstancedMesh;
-  const adult = mesh('crowd-traveller-92f20c'), child = mesh('crowd-neighborhood-child-8cc5ac'), luggage = mesh('luggage');
+  const adult = mesh('crowd-traveller-92f20c'), child = mesh('crowd-neighborhood-child-8cc5ac'), luggage = mesh('luggage'), farLuggage = mesh('luggage-far');
   const last = new Map<THREE.InstancedMesh, number[]>();
-  for (const [model, total] of [[adult, 2], [child, 2], [luggage, bags], [far, 4]] as const) last.set(model, Array(total).fill(Infinity));
+  for (const [model, total] of [[adult, 2], [child, 2], [luggage, bags], [farLuggage, bags], [far, 4]] as const) last.set(model, Array(total).fill(Infinity));
 
   // Check the jaws of the real opening are in this fixture, and exercise its narrowest section.
   ray.set(sill.clone().addScaledVector(across, 0.7).addScaledVector(inward, -0.5).setY(sill.y + 1.13), inward);
@@ -90,6 +90,7 @@ it.each([0, 4])('walks every family member and each of %i suitcases through the 
     }
     layer.update(p, 0.999, 600, door.x, door.y);
     sample(far, 0.999);
+    sample(farLuggage, 0.999);
   }
   expect(completions).toBe(1);
   expect(shoulderSamples).toBeGreaterThan(10);

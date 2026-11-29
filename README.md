@@ -74,3 +74,5 @@ The airport's geometry is from [OpenStreetMap](https://www.openstreetmap.org/cop
 Schedules, airlines' shares, passenger loads and every other number are synthetic, shaped to look like SFO's day; nothing is live or real flight data.
 
 The code is under the MIT licence; see [LICENSE](LICENSE).
+
+The airport also uses original Form Foundry luggage and stocked retail fixtures, plus its airport wardrobe fitted to the credited Polyfork human performers. The compact assets, source revision and per-model credits are under `public/models/foundry/`. Regenerate them with Node 24 using `node tools/models/import-foundry.mjs /path/to/3d-maker` from the airport checkout. The matching Form Foundry revision is in the generated index.

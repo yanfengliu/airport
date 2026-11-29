@@ -1246,7 +1246,13 @@ export class Terminals {
     }
     this.bags[id] = bags;
     // The bags to be checked are pulled along until then.
-    if (bags && checkin) this.people.luggage[id] = Math.min(LUGGAGE_SHOWN, bags);
+    if (bags && checkin) {
+      this.people.departureCases.set(id, Array.from({length:bags},()=>this.ramp.caseId()));
+      this.people.luggage[id] = Math.min(LUGGAGE_SHOWN, bags);
+    } else if (!bags && (this.people.serial[id] & 3) !== 0) {
+      // A party travelling without checked cases may still bring cabin luggage.
+      this.people.cabinLuggage[id] = Math.min(size, 1 + (this.people.serial[id] & 1));
+    }
     const steps: number[] = [];
     if (way.floor !== FLOOR.landside) steps.push(STEP.floor, FLOOR.landside);
     if (bags && checkin) steps.push(STEP.walk, this.entryField(checkin), STEP.queue, this.queueAt(checkin));
@@ -1786,7 +1792,9 @@ export class Terminals {
     this.dropped.push(this.now, place.id, server, bags);
     const visit = this.book.visits.get(this.people.visit[person]);
     const ready = this.now + this.rng.range(480, 1500);
-    const ids = this.ramp.accept(visit, bags, ready, Boolean(visit && ready <= visit.etd - 900 && this.rng.chance(0.002)));
+    const ids = this.ramp.accept(visit, this.people.departureCases.get(person) ?? bags, ready,
+      Boolean(visit && ready <= visit.etd - 900 && this.rng.chance(0.002)));
+    this.people.departureCases.delete(person);
     for (let i = 0; i < ids.length; i++)
       this.checkinCases.push({id:ids[i], at:this.now + i*1.2, place:place.id, server});
     this.bags[person] = 0;

@@ -1,5 +1,9 @@
 # Defect register
 
+2026-11-28 · Three travelers in the catalog sample had visor faces and mechanical limbs. A catalog role label had been enough to cast a robot as a human. Airport wardrobe v1 fits only named catalog accessories onto credited human bodies. Passenger and staff casting requires an identified human base for each fitted role. The wardrobe tests compare the emitted human geometry and motions to the donor.
+
+2026-11-28 · Passenger luggage repeated one spinner mesh and draw-slot tint. The checked receipt now identifies its shape and finish before bag drop and on the belt, at handoff and at pickup. The catalog tests inspect the GPU batches, real geometries, grip contact and support through the transfer.
+
 2026-11-28 · Narrow roads appeared as the camera zoomed in. The road meshes were already present, but their projected surfaces fell below a pixel. The browser control gate measures the isolated asphalt at three zoom distances and checks that an opaque foreground surface hides it. [Road visibility regression](../../tools/visual/road-visibility.mjs)
 
 2026-11-28 · The overnight replay left all circulating cases on one Terminal 2 belt and at United Odd Size. The nearest-room fallback had sent every E arrival to a single T2 island and every F arrival to the odd-size facility. The plan, directory, signs and individual flight allocation now share the public regular halls. Covered by the standard hall, numbered sign, whole-flight assignment and overnight tests.

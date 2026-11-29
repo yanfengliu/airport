@@ -45,8 +45,8 @@ export class BaggageRamp {
     return hold;
   }
 
-  accept(visit: Visit | undefined, bags: number, ready: number, misrouted: boolean): number[] {
-    const ids = Array.from({length:bags}, () => this.caseId());
+  accept(visit: Visit | undefined, bags: number | number[], ready: number, misrouted: boolean): number[] {
+    const ids = typeof bags==='number' ? Array.from({length:bags}, () => this.caseId()) : bags;
     this.counts.checked += ids.length;
     this.dispatch(visit, ids, ready, misrouted);
     return ids;

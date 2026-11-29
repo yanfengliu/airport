@@ -2,9 +2,11 @@ import * as THREE from 'three';
 import { expect, it } from 'vitest';
 import { AircraftLayer } from '../src/render/dynamic/aircraft-layer.ts';
 import { CASE_GRIP, caseColour } from '../src/render/dynamic/claim-case.ts';
+import { rampWorker } from '../src/render/models/foundry-wardrobe.ts';
 import { holdWorker } from '../src/render/dynamic/hold-reach.ts';
 import { GseLayer } from '../src/render/dynamic/gse-layer.ts';
 import { GSE_MODELS } from '../src/render/dynamic/gse-places.ts';
+import { checkedGeometry, checkedStyle, CHECKED_STYLES } from '../src/render/models/luggage.ts';
 import { rampRig } from '../src/render/dynamic/ramp-handling.ts';
 import { claimPalm, withClaimMotions } from '../src/render/models/claim-motion.ts';
 import { DRAWN_BY, OWN_MODEL } from '../src/shared/airframe.ts';
@@ -13,12 +15,13 @@ import { AIRCRAFT, AIRLINES } from '../src/sim/fleet.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { BaggageRamp } from '../src/sim/terminal/baggage-ramp.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
+import { surfaceGap } from './helpers/surface-gap.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 
 const models = loadModelsFromDisk([...Object.values(GSE_MODELS).map(m => m.id ?? ''), ...Object.values(DRAWN_BY), ...Object.values(OWN_MODEL)]);
 const example = new Sim(loadLayoutFromDisk(), {seed:7, startTime:28800}).airside.aircraft[0].visit;
 
-function apron(type = AIRCRAFT.B738) {
+function apron(type = AIRCRAFT.B738, library = models) {
   const visit = { ...example, id:501, onBlockAt:0, offBlockAt:Infinity, etd:6000, boardingOpen:false, doorsClosed:true,
     deplaned:1, outboundCancelled:false, rotation:{...example.rotation,paxIn:1,type:type.id} };
   const a = new Aircraft(5, visit, type, AIRLINES[0]);
@@ -26,7 +29,7 @@ function apron(type = AIRCRAFT.B738) {
   const counts = {checked:0,transferAccepted:0,pendingOutbound:0,loaded:0,returned:0,leftBehind:0,misrouted:0};
   const ramp = new BaggageRamp(counts);
   const lookup = (id:number,time:number) => ramp.current(id,time);
-  const gse = new GseLayer(new Set(),models);
+  const gse = new GseLayer(new Set(),library);
   const mesh = (kind:string) => gse.group.getObjectByName('gse-'+kind) as THREE.InstancedMesh;
   const matrix = (kind:string, index=0) => { const m=new THREE.Matrix4(); mesh(kind).getMatrixAt(index,m); return m; };
   return { a, visit, counts, ramp, lookup, gse, mesh, matrix, draw:(at:number)=>gse.update([a],at,1,100,lookup) };
@@ -47,7 +50,7 @@ it('moves the ledger’s inbound case from the hold down the belt, into the real
   const colour = new THREE.Color();
   mesh('case').getColorAt(0,colour);
   expect(colour.getHex()).toBe(caseColour(17,new THREE.Color()).getHex());
-  const inside = holdWorker(models.get('baggage-handler-0823f5')!);
+  const inside = holdWorker(rampWorker(models)!);
   const hatchFrame = mesh('holdHandler').geometry.getAttribute('look').getX(0);
   const hatchPalm = claimPalm(inside,hatchFrame,0,new THREE.Vector3()).applyMatrix4(matrix('holdHandler'));
   expect(CASE_GRIP.clone().applyMatrix4(matrix('case')).distanceTo(hatchPalm)).toBeLessThan(1e-4);
@@ -56,7 +59,7 @@ it('moves the ledger’s inbound case from the hold down the belt, into the real
   expect(onBelt.z).toBeGreaterThan(initial.z+3);
   expect(onBelt.y).toBeLessThan(initial.y);
   draw(at(0.60));
-  const handler = withClaimMotions(models.get('baggage-handler-0823f5')!);
+  const handler = withClaimMotions(rampWorker(models)!);
   const frame = mesh('handler').geometry.getAttribute('look').getX(0);
   const palm = claimPalm(handler,frame,0,new THREE.Vector3()).applyMatrix4(matrix('handler'));
   expect(CASE_GRIP.clone().applyMatrix4(matrix('case')).distanceTo(palm)).toBeLessThan(1e-4);
@@ -132,3 +135,67 @@ it('opens an actual right-side cargo hatch across the fleet only for that parked
     }
   }
 });
+
+it('takes each registered checked silhouette through both handlers’ hands and onto the inbound cart', () => {
+  const library = loadModelsFromDisk([...models.keys(), ...CHECKED_STYLES, 'ramp-baggage-handler']);
+  const {visit, ramp, lookup, draw, mesh, matrix, gse} = apron(AIRCRAFT.B738, library);
+  const receipts = [1, 2, 3, 6, 16, 17];
+  expect(new Set(receipts.map(checkedStyle))).toEqual(new Set(CHECKED_STYLES));
+  for (const id of receipts) ramp.unload(visit, 0, id);
+  const job = lookup(visit.id, 90)!;
+  for (const [i, id] of receipts.entries()) {
+    for (const [j, kind] of (['holdHandler', 'handler'] as const).entries()) {
+      const phase = .1 + .8*(i+(j ? .60 : .005))/receipts.length;
+      draw(job.startsAt + phase*(job.endsAt-job.startsAt));
+      const bag = gse.group.getObjectByName('gse-case-'+checkedStyle(id)) as THREE.InstancedMesh;
+      expect(bag.userData.caseIds).toEqual([id]);
+      expect(bag.geometry).toBe(checkedGeometry(library, id));
+      const pose = mesh(kind).geometry.getAttribute('look').getX(0);
+      const actor = gse['crowds'].get(kind)!.model;
+      expect(actor.info.id).toBe('ramp-baggage-handler');
+      const palm = claimPalm(actor, pose, 0, new THREE.Vector3()).applyMatrix4(matrix(kind));
+      const transform = new THREE.Matrix4(); bag.getMatrixAt(0, transform);
+      expect(CASE_GRIP.clone().applyMatrix4(transform).distanceTo(palm)).toBeLessThan(.001);
+    }
+  }
+  draw(job.startsAt + .94*(job.endsAt-job.startsAt));
+  const cart = matrix('cart').invert();
+  for (const [i, id] of receipts.entries()) {
+    const bag = gse.group.getObjectByName('gse-case-'+checkedStyle(id)) as THREE.InstancedMesh;
+    const transform = new THREE.Matrix4(); bag.getMatrixAt(0, transform); transform.premultiply(cart);
+    const lowest = new THREE.Box3().setFromBufferAttribute(bag.geometry.getAttribute('position') as THREE.BufferAttribute).applyMatrix4(transform).min.y;
+    expect(lowest).toBeCloseTo(.56 + Math.floor(i/9)*.23, 3);
+  }
+});
+
+it('sets the second cart layer on the particular shell beneath each bag', () => {
+  const library = loadModelsFromDisk([...models.keys(), ...CHECKED_STYLES, 'ramp-baggage-handler']);
+  const {visit, ramp, lookup, draw, gse} = apron(AIRCRAFT.B738, library);
+  const base = [1, 2, 3, 6, 16, 17, 18, 19, 20];
+  const upper = base.slice(0,6).map((_,i) => {
+    let id = 100+i*50;
+    while (checkedStyle(id)!==checkedStyle(base[(i+1)%6])) id++;
+    return id;
+  });
+  for (const id of [...base,...upper]) ramp.unload(visit,0,id);
+  const job = lookup(visit.id,90)!;
+  draw(job.startsAt+.94*(job.endsAt-job.startsAt));
+  const placed = (id:number) => {
+    const batch = gse.group.getObjectByName('gse-case-'+checkedStyle(id)) as THREE.InstancedMesh;
+    const slot = batch.userData.caseIds.indexOf(id);
+    expect(slot).toBeGreaterThanOrEqual(0);
+    const matrix = new THREE.Matrix4(); batch.getMatrixAt(slot,matrix);
+    return {geometry:batch.geometry,matrix};
+  };
+  const clearance = (a:ReturnType<typeof placed>,b:ReturnType<typeof placed>,dir:number) => {
+    const ground = new THREE.Mesh(a.geometry,new THREE.MeshBasicMaterial());
+    const rotate = new THREE.Matrix4().makeRotationX(dir>0 ? 0 : Math.PI);
+    ground.matrixWorld.multiplyMatrices(rotate,a.matrix);
+    return surfaceGap(b.geometry,rotate.clone().multiply(b.matrix),ground,4);
+
+  };
+  upper.forEach((id,i)=>{
+    const low=placed(base[i]), high=placed(id);
+    expect(Math.abs(Math.min(clearance(low,high,1),clearance(high,low,-1)))).toBeLessThan(.001);
+  });
+}, 30_000);

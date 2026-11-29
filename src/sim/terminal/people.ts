@@ -109,6 +109,10 @@ export class People {
   seat: Int32Array;
   /** Suitcases the party pulls along: set by the owner. */
   luggage: Uint8Array;
+  /** Personal cabin cases stay with their party beyond check-in. */
+  cabinLuggage:Uint8Array;
+  /** Cases allocated when the party enters, retained through physical check-in. */
+  readonly departureCases=new Map<number,number[]>();
   /** Who each one is: a number given once and never again, unlike the index, which is reused. */
   serial: Float64Array;
   private serials = 0;
@@ -173,6 +177,7 @@ export class People {
     this.facing = new Float32Array(capacity);
     this.seat = new Int32Array(capacity).fill(-1);
     this.luggage = new Uint8Array(capacity);
+    this.cabinLuggage = new Uint8Array(capacity);
     this.serial = new Float64Array(capacity);
     this.aim = new Int32Array(capacity).fill(-1);
     this.toward = new Int32Array(capacity).fill(-1);
@@ -256,6 +261,7 @@ export class People {
     this.pose[id] = POSE.standing;
     this.seat[id] = -1;
     this.luggage[id] = 0;
+    this.cabinLuggage[id] = role===ROLE.crew?1:0;
     this.aim[id] = -1;
     this.viaX[id] = NaN;
     this.pc[id] = 0;
@@ -276,6 +282,7 @@ export class People {
     if (this.queue[id] >= 0) this.queues[this.queue[id]].leave(id);
     this.crossings.delete(id);
     this.bridge[id] = 0;
+    this.departureCases.delete(id);
     this.alive[id] = 0;
     this.queue[id] = -1;
     this.seat[id] = -1;
@@ -319,7 +326,7 @@ export class People {
     const crossing: Crossing = { points, next: at + (arriving ? -1 : 1), transfer };
     if (!arriving) {
       const lastPerson = (this.size[id] - 1) * BRIDGE_FILE_SPACING;
-      const lastBag = (this.luggage[id] - 1) * BRIDGE_FILE_SPACING + TRAILING_BAG;
+      const lastBag = (Math.max(this.luggage[id],this.cabinLuggage[id]) - 1) * BRIDGE_FILE_SPACING + TRAILING_BAG;
       const clearance = Math.max(lastPerson, lastBag);
       const sill = points.at(-1)!, plate = points.at(-2)!;
       const dx = sill.x - plate.x, dy = sill.y - plate.y, span = Math.hypot(dx, dy);

@@ -99,12 +99,15 @@ describe('looking into jet bridges', () => {
     const meshes = layer.group.children as THREE.InstancedMesh[];
     const familyPoses = meshes.filter((m) => m.name.startsWith('crowd-')).flatMap(placements);
     expect(familyPoses).toHaveLength(4);
-    expect(placements(meshes.find((m) => m.name === 'luggage')!)).toHaveLength(2);
-    [...familyPoses, ...placements(meshes.find((m) => m.name === 'luggage')!)].forEach(onDeck);
+    expect(placements(layer.group.getObjectByName('luggage') as THREE.InstancedMesh)).toHaveLength(2);
+    [...familyPoses, ...placements(layer.group.getObjectByName('luggage') as THREE.InstancedMesh)].forEach(onDeck);
     layer.update(people, 0.5, 600);
     const distantBodies = placements(meshes[0]);
     expect(distantBodies).toHaveLength(4);
     distantBodies.forEach(onDeck);
+    const distantBags = placements(layer.group.getObjectByName('luggage-far') as THREE.InstancedMesh);
+    expect(distantBags).toHaveLength(2);
+    distantBags.forEach(onDeck);
     layer.floors = [false, true, true];
     layer.update(people, 0.5, 600);
     expect(meshes[0].count).toBe(5);

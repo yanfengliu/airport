@@ -93,8 +93,9 @@ export function rampHandling(type: AircraftType, job: RampJob, now: number, out:
   const receive = Math.min(1, step / 0.15);
   put('holdHandler',{along:r.port.x - 0.18,side:-r.port.inner - 0.32,h:r.port.sill},-Math.PI/2,
     {action:'holdReach',workPhase:completed === n ? 0.32 : 0.62 - 0.30*ease(receive)});
-  const suitcase = (p: Position, slot: number, handLock = 0, holdGrip = false) =>
-    put('case',{ along:p.along + 0.28, side:p.side, h:p.h + 0.098 },0,{ tilt:-Math.PI / 2, scale:0.62, slot, caseId:job.caseIds?.[slot], handLock, holdGrip });
+  const suitcase = (p: Position, slot: number, handLock = 0, holdGrip = false, onCart = 1) =>
+    put('case',{ along:p.along + 0.28, side:p.side, h:p.h + 0.098 },0,{ tilt:-Math.PI / 2, scale:0.62, slot, caseId:job.caseIds?.[slot], handLock, holdGrip,
+      stackWeight:slot>=9 ? onCart : 0, supportingCase:slot>=9 ? job.caseIds?.[slot-9] : undefined });
   for (let i = 0; i < completed; i++) suitcase(atCart(cart,i),i);
   const slot = atCart(cart,Math.min(completed,n-1));
   // Work from the cart's open side. Keep the handler out of the belt chassis and under the
@@ -117,6 +118,6 @@ export function rampHandling(type: AircraftType, job: RampJob, now: number, out:
     else bag = between(grip,slot,ease((step-0.68)/0.14));
     const atHold = step < 0.12;
     const lock = atHold ? 1 - ease((step-0.035)/0.085) : ease((step-0.40)/0.07)*(1-ease((step-0.73)/0.09));
-    suitcase(bag,completed,lock,atHold);
+    suitcase(bag,completed,lock,atHold,ease((step-0.68)/0.14));
   }
 }

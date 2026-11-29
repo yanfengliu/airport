@@ -8,16 +8,19 @@ import * as THREE from 'three';
 import type { Aircraft } from '../../sim/airside/aircraft.ts';
 import type { RampJobLookup } from '../../shared/ramp-baggage.ts';
 import { claimPalm, withClaimMotions } from '../models/claim-motion.ts';
+import { rampWorker } from '../models/foundry-wardrobe.ts';
 import { holdWorker } from './hold-reach.ts';
-import { CASE_GRIP, caseColour } from './claim-case.ts';
+import { CASE_GRIP } from './claim-case.ts';
 import { emptyBaggageCart, transferPlate, workingLoader } from './rig-geometry.ts';
+import { stackSeparation } from './cart-stack.ts';
+import { checkedBack, checkedGeometry, LuggageBatches } from '../models/luggage.ts';
 import { MeshBuilder, box, rgb } from '../builder.ts';
 import { uploadInstances, Crowd, OUTFITS, flatMaterial, outfitTable, placement, type Models } from '../models/library.ts';
 import { GSE_MODELS, LOW_STAIRS, gseAround, type GseKind, type GsePlace } from './gse-places.ts';
 
 const KINDS = Object.keys(GSE_MODELS) as GseKind[];
 /** Pieces of each kind drawn at most: the trains have several cars, and two containers to a dolly. */
-const CAPACITY: Partial<Record<GseKind, number>> = { cart: 500, dolly: 500, uld: 1000, bagtug: 300, case: 2200 };
+const CAPACITY: Partial<Record<GseKind, number>> = { cart: 500, dolly: 500, uld: 1000, bagtug: 300 };
 const CAPACITY_REST = 220;
 /** Seconds of one cycle of the characters' built-in Idle clip. */
 const IDLE_SECONDS = 2.5;
@@ -66,20 +69,25 @@ export class GseLayer {
   private readonly palm = new THREE.Vector3();
   private readonly hatchPalm = new THREE.Vector3();
   private readonly grip = new THREE.Vector3();
-  private readonly colour = new THREE.Color();
+  private readonly cases: LuggageBatches;
+  private readonly models: Models;
   /** Equipment is skipped when the camera is too far for it to cover a pixel. */
   maxDistance = 2600;
 
   /** `remote` lists the stands with no jet bridge, where passengers use stairs. */
   constructor(remote: ReadonlySet<string>, models: Models) {
     this.remote = remote;
+    this.models = models;
+    this.cases = new LuggageBatches(models, 'gse-case', 2200);
+    this.group.add(this.cases.group);
     this.morph.morphTargetInfluences = [0];
     this.group.name = 'ground-equipment';
     const material = flatMaterial();
     let seed = 11;
     for (const kind of KINDS) {
+      if (kind === 'case') continue;
       const id = GSE_MODELS[kind].id;
-      const model = id ? models.get(id) : null;
+      const model = kind==='handler' || kind==='holdHandler' ? rampWorker(models) : id ? models.get(id) : null;
       if (id && !model) continue;
       if (GSE_MODELS[kind].person) {
         if (!model?.poses) continue;
@@ -100,7 +108,6 @@ export class GseLayer {
       const mesh = new THREE.InstancedMesh(geometry, material, CAPACITY[kind] ?? CAPACITY_REST);
       // Three sizes the instance morph texture from the current draw count on its first write.
       if (geometry.morphAttributes.position) mesh.setMorphAt(0, this.morph);
-      if (kind === 'case') mesh.setColorAt(0, this.colour.setHex(0xffffff));
       mesh.count = 0;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -117,8 +124,9 @@ export class GseLayer {
   update(aircraft: readonly Aircraft[], now: number, alpha: number, cameraDistance: number, rampJob?: RampJobLookup): void {
     for (const kind of this.meshes.keys()) this.counts.set(kind, 0);
     for (const crowd of this.crowds.values()) crowd.begin();
+    this.cases.begin();
     this.now = now;
-    if (cameraDistance <= this.maxDistance && this.meshes.size) {
+    if (cameraDistance <= this.maxDistance && (this.meshes.size || this.cases.available)) {
       for (const a of aircraft) {
         this.places.length = 0;
         gseAround(a, now, this.remote.has(a.visit.stand), this.places, a.phase === 'parked' ? rampJob?.(a.visit.id, now) : undefined);
@@ -143,8 +151,8 @@ export class GseLayer {
       mesh.count = this.counts.get(kind)!;
       uploadInstances(mesh.instanceMatrix, mesh.count);
       if (mesh.morphTexture && mesh.count) mesh.morphTexture.needsUpdate = true;
-      if (kind === 'case') uploadInstances(mesh.instanceColor, mesh.count);
     }
+    this.cases.end();
     for (const crowd of this.crowds.values()) crowd.end();
   }
 
@@ -162,14 +170,20 @@ export class GseLayer {
   }
 
   private put(p: GsePlace, x: number, y: number, heading: number, visit: number): void {
-    const mesh = this.meshes.get(p.kind);
-    if (!mesh) return;
-    const index = this.counts.get(p.kind)!;
-    if (index >= mesh.instanceMatrix.count) return;
-    this.counts.set(p.kind, index + 1);
     const scale = p.scale ?? 1;
     placement(this.matrix, x, y, p.h, heading, p.width ?? scale, scale, p.length ?? scale, p.tilt);
     if (p.kind === 'case') {
+      const id = p.caseId ?? visit * 17 + (p.slot ?? 0);
+      const back = checkedBack(this.models, id);
+      this.matrix.elements[13] += (-0.158 - back) * scale;
+      if (p.stackWeight) {
+        const beneath = p.supportingCase ?? visit * 17 + (p.slot! - 9);
+        const lower = checkedGeometry(this.models, beneath), upper = checkedGeometry(this.models, id);
+        if (lower && upper) {
+          const thickness = stackSeparation(lower, upper) + back - checkedBack(this.models, beneath);
+          this.matrix.elements[13] += (scale * thickness - 0.23) * p.stackWeight;
+        }
+      }
       if (p.handLock && this.crowds.has(p.holdGrip ? 'holdHandler' : 'handler')) {
         const palm = p.holdGrip ? this.hatchPalm : this.palm;
         this.grip.copy(CASE_GRIP).applyMatrix4(this.matrix);
@@ -177,8 +191,14 @@ export class GseLayer {
         this.matrix.elements[13] += (palm.y - this.grip.y) * p.handLock;
         this.matrix.elements[14] += (palm.z - this.grip.z) * p.handLock;
       }
-      mesh.setColorAt(index, caseColour(p.caseId ?? visit * 17 + (p.slot ?? 0), this.colour));
+      this.cases.add(id, this.matrix);
+      return;
     }
+    const mesh = this.meshes.get(p.kind);
+    if (!mesh) return;
+    const index = this.counts.get(p.kind)!;
+    if (index >= mesh.instanceMatrix.count) return;
+    this.counts.set(p.kind, index + 1);
     if (p.lift !== undefined) {
       this.morph.morphTargetInfluences![0] = p.lift;
       mesh.setMorphAt(index, this.morph);

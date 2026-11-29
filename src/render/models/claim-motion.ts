@@ -2,15 +2,19 @@ import { Matrix4, Quaternion, Vector3 } from 'three';
 import source from './claim-motion-v1.json' with { type: 'json' };
 import type { Model } from './library.ts';
 
+export function claimRig(model: Model, rigId = model.info.id): readonly number[] | undefined {
+  return model.info.claimRest ?? source.rigs[(source.actors as Record<string, number>)[rigId]];
+}
+
 const result = new WeakMap<Model, Model>();
 /** Append registered CC0 pickup and carrying frames to a private pose atlas.
  * Each character keeps its original bind skeleton, limb lengths and native clips. */
 export function withClaimMotions(model: Model): Model {
   const cached = result.get(model);
   if (cached) return cached;
-  const id = (source.actors as Record<string,number>)[model.info.id], existing = model.poses;
-  if (id === undefined || !existing || model.info.bones !== source.joints.length) return model;
-  const rest = source.rigs[id], bones = source.joints.length, stride = bones*12;
+  const rest = claimRig(model), existing = model.poses;
+  if (!rest || !existing || model.info.bones !== source.joints.length) return model;
+  const bones = source.joints.length, stride = bones*12;
   const restWorld: Vector3[] = [];
   for (let b=0; b<bones; b++) {
     const v = new Vector3().fromArray(rest,b*3), p=source.parents[b];

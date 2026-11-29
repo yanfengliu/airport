@@ -118,6 +118,9 @@ export interface GsePlace {
   workPhase?: number;
   handLock?: number;
   slot?: number;
+  /** Support during transfer onto a case in the bottom layer of this cart. */
+  stackWeight?: number;
+  supportingCase?: number;
   caseId?: number;
   holdGrip?: boolean;
 }

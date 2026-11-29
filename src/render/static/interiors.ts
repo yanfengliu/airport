@@ -7,22 +7,25 @@
 // belts, and trays the x-ray belts. One group per level; the view shows one at a time.
 
 import * as THREE from 'three';
-import { beltCaseMatrix, caseColour } from '../dynamic/claim-case.ts';
+import { CheckinBelt } from '../dynamic/checkin-case.ts';
+import { beltCaseMatrix } from '../dynamic/claim-case.ts';
 import { claimFeed } from './claim-feed.ts';
 import { mappedClaimBelt, claimSignFaces } from './arrival-claim.ts';
 import { bridgeLines } from '../../shared/jet-bridge.ts';
 import { splitGateWalls, GATE_DOOR_HEIGHT } from '../../shared/gate-openings.ts';
 import { courtyard3 } from '../../shared/courtyard3.ts';
 import type { AreaKind, Layout, PolygonData } from '../../shared/layout.ts';
-import { CAROUSEL_STRAIGHT, CAROUSEL_WIDTH, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, type Carousel, type Fitting, type FittingKind } from '../../sim/terminal/fittings.ts';
+import { CAROUSEL_STRAIGHT, CAROUSEL_WIDTH, EDGE, LANE, SIZE, type Carousel, type Fitting, type FittingKind } from '../../sim/terminal/fittings.ts';
 import { FLOOR, FLOOR_HEIGHT } from '../../sim/terminal/plan.ts';
 import type { Terminals } from '../../sim/terminal/terminals.ts';
 import { MeshBuilder, box, fillPolygon, rgb, shade, type RGB } from '../builder.ts';
-import { uploadInstances, flatMaterial, placement, propInstances, type Model, type Models } from '../models/library.ts';
+import { checkedBack, checkedGeometry, LuggageBatches } from '../models/luggage.ts';
+import { flatMaterial, placement, propInstances, type Model, type Models } from '../models/library.ts';
 import { ORDER, solidMesh } from './common.ts';
 import { arrivalsFootprint } from './arrivals-floor.ts';
 import { terminalGlazing, type Wall } from './gallery-walls.ts';
 import { GATE_SIGN_MODEL, gateSignFaces, gateSigns } from './gate-signs.ts';
+import { merchandiseGlass, merchandisePlacement, shopMerchandise } from './shop-merchandise.ts';
 import { buildingFinishes, finishFor, panelledWall } from './terminal-finishes.ts';
 
 /** Floors of the rooms, by what they are for: tile, carpet or wood, in the colours they come in. */
@@ -121,12 +124,11 @@ const SEAT_ROW = 'gate-seating-row-cc0ff3';
 const TUB_CHAIR = 'velvet-tub-chair-b0b5f8';
 const CAROUSEL = 'baggage-reclaim-carousel-7ceef0';
 const STANCHIONS = 'queue-barrier-stanchion-run-1836c8';
-const SUITCASE = 'spinner-suitcase-1a55f1';
 /** Further than this, metres of camera distance, the furniture is too small to see and is not drawn. */
 const DETAIL_DISTANCE = 900;
 /** Size of the tiles the furniture is drawn in, metres. */
 const TILE = 400;
-/** Bags drawn on one carousel at most, and on all the check-in belts. */
+/** Initial instance capacity for a carousel and the check-in belts. */
 const BAGS_ON_CAROUSEL = 48;
 const BAGS_AT_CHECKIN = 600;
 
@@ -421,10 +423,17 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     placed[lv].set(id, list);
   };
   const own = { up: new MeshBuilder(), down: new MeshBuilder() };
+  const merchandise = shopMerchandise(layout, terminals.plan.places, fittings.items);
   const fitting = (f: Fitting): void => {
     const lv = level(f.floor);
     const h = heightOf(f.floor);
     const facing = f.heading - Math.PI / 2;
+    const display = merchandise.get(f);
+    const stocked = display ? model(display) : null;
+    if (stocked) {
+      at(lv, stocked.info.id, merchandisePlacement(f, stocked.info, h));
+      return;
+    }
     const id = MODEL_OF[f.kind];
     const m = id ? model(id) : null;
     if (f.kind === 'gondola' && m) {
@@ -570,8 +579,13 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
         tile.push(p);
         tiles.set(key, tile);
       }
+      const surfaces = merchandiseGlass(m, flat);
       for (const [key, tile] of tiles) {
         const mesh = propInstances(m, flat, tile, `interior-${lv}-${id}-${key}`);
+        if (surfaces) {
+          mesh.geometry = surfaces.geometry;
+          mesh.material = surfaces.materials;
+        }
         // A reclaim belt is a 21 m landmark even in a terminal-wide view. Its straight
         // sections stay with its permanently visible endcaps; the tile still culls offscreen.
         if (lv !== 'down' || id !== CAROUSEL) detail.push(mesh);
@@ -583,22 +597,11 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   }
 
   // ---- what moves: bags and trays ---------------------------------------------------------
-  const suitcase = model(SUITCASE);
-  const bagColours = [0x1f2937, 0x7f1d1d, 0x1e3a8a, 0x14532d, 0x6b7280, 0x92400e, 0x312e81, 0xcbc852, 0xb94c34, 0x497aa2].map((c) => new THREE.Color(c));
-  const makeBags = (count: number, name: string): THREE.InstancedMesh | null => {
-    if (!suitcase) return null;
-    const mesh = new THREE.InstancedMesh(suitcase.geometry, flat, count);
-    mesh.name = name;
-    mesh.count = 0;
-    mesh.frustumCulled = false;
-    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    for (let i = 0; i < count; i += 1) mesh.setColorAt(i, bagColours[(i * 7) % bagColours.length]);
-    return mesh;
-  };
-  let claimBags = makeBags(BAGS_ON_CAROUSEL * Math.max(1, fittings.carousels.length), 'interior-claim-bags');
-  const checkinBags = makeBags(BAGS_AT_CHECKIN, 'interior-checkin-bags');
-  if (claimBags) groups.down.add(claimBags);
-  if (checkinBags) groups.up.add(checkinBags);
+  const claimBags = new LuggageBatches(models, 'interior-claim-bags', BAGS_ON_CAROUSEL * Math.max(1, fittings.carousels.length));
+  const checkinBags = new LuggageBatches(models, 'interior-checkin-bags', BAGS_AT_CHECKIN);
+  const checkinBelt = new CheckinBelt(models.get(MODEL_OF.desk!)?.geometry);
+  groups.down.add(claimBags.group);
+  groups.up.add(checkinBags.group);
   const trayBuilder = new MeshBuilder();
   box(trayBuilder, 0, 0, 0, 0.1, 0.3, 0.22, 0, rgb(0x8f959c), rgb(0x9fa5ab));
   box(trayBuilder, 0.05, 0, 0.1, 0.3, 0.17, 0.12, 0, rgb(0x2b2f36), rgb(0x3b4049));
@@ -611,7 +614,6 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   trays.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   groups.up.add(trays);
   const matrix = new THREE.Matrix4();
-  const claimColour = new THREE.Color();
 
   return {
     departures: groups.up,
@@ -619,50 +621,30 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     update(world: Terminals, time: number, cameraDistance = 0): void {
       const near = cameraDistance <= DETAIL_DISTANCE;
       for (const mesh of detail) mesh.visible = near;
-      if (groups.down.visible && claimBags) {
-        const queues = world.fittings.carousels.map((_,i) => world.carouselCases(i,time));
-        const total = queues.reduce((sum,list) => sum+list.length,0);
-        if (total > claimBags.instanceMatrix.count) {
-          groups.down.remove(claimBags); claimBags.dispose();
-          claimBags=makeBags(2*total,'interior-claim-bags')!;
-          groups.down.add(claimBags);
-        }
-        const mesh=claimBags, ids: number[] = [];
-        queues.forEach((entries,index) => {
-          const belt=world.fittings.carousels[index];
-          for (const item of entries) {
-            const slot=ids.length;
-            mesh.setMatrixAt(slot,beltCaseMatrix(matrix,belt,item.phase,time-item.fedAt));
-            mesh.setColorAt(slot,caseColour(item.id,claimColour));
-            ids.push(item.id);
+      if (groups.down.visible && claimBags.available) {
+        claimBags.begin();
+        world.fittings.carousels.forEach((belt, index) => {
+          for (const item of world.carouselCases(index, time)) {
+            const back = checkedBack(models, item.id);
+            claimBags.add(item.id, beltCaseMatrix(matrix, belt, item.phase, time - item.fedAt, back));
           }
         });
-        mesh.count=ids.length; mesh.userData.caseIds=ids;
-        uploadInstances(mesh.instanceMatrix, mesh.count);
-        uploadInstances(mesh.instanceColor, mesh.count);
+        claimBags.end();
       }
       if (!groups.up.visible) return;
-      if (checkinBags) {
-        // Each bag dropped at a desk rides the belt behind it back to the wall, at half a metre a second.
-        const ids: number[] = [];
+      if (checkinBags.available) {
+        // Each receipt is visible from its own release at the desk onto the transverse rear conveyor.
+        checkinBags.begin();
         for (const item of world.recentCheckinCases()) {
           const age = time - item.at;
-          if (age < 0 || age > 6 || ids.length >= checkinBags.instanceMatrix.count) continue;
+          if (age < 0 || age > 6) continue;
           const place = world.plan.places[item.place];
           const server = world.queues.get(place.id)?.servers[item.server];
           if (!server) continue;
-          const u = Math.cos(place.heading), v = Math.sin(place.heading);
-          const back = DESK_FROM_PASSENGER - 0.55 + age * 0.5;
-          const x = server.x + u * back + v * 0.05, y = server.y + v * back - u * 0.05;
-          const slot = ids.length;
-          checkinBags.setMatrixAt(slot, placement(matrix, x, y, upstairs + 0.55, place.heading, 0.75, 0.75, 0.75, -Math.PI / 2));
-          checkinBags.setColorAt(slot, caseColour(item.id, claimColour));
-          ids.push(item.id);
+          const shape = checkedGeometry(models, item.id);
+          if (shape) checkinBags.add(item.id, checkinBelt.caseMatrix(matrix, shape, age, server.x, server.y, upstairs, place.heading));
         }
-        checkinBags.count = ids.length;
-        checkinBags.userData.caseIds = ids;
-        if (checkinBags.instanceColor) checkinBags.instanceColor.needsUpdate = true;
-        checkinBags.instanceMatrix.needsUpdate = true;
+        checkinBags.end();
       }
       // Trays through the x-ray of each lane serving someone.
       let t = 0;

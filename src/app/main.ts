@@ -269,7 +269,7 @@ async function start(): Promise<void> {
     select(a ? a.id : null);
   };
 
-  const credit = models.size ? `${provenance.attribution} · 3D models: Polyfork, CC BY 4.0` : provenance.attribution;
+  const credit = models.size ? `${provenance.attribution} · Models by Polyfork (CC BY 4.0) and Form Foundry (MIT)` : provenance.attribution;
   const hud = createHud(hudRoot, PRESETS, credit, {
     setSpeed,
     jumpTo: (seconds) => {

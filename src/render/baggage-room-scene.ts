@@ -1,9 +1,11 @@
 // A generic, off-map replay of an inbound case handoff. There are no airport coordinates in this scene.
 import * as THREE from 'three';
 import { flatMaterial, Crowd, outfitTable, placement, type Models } from './models/library.ts';
+import { checkedBack, checkedGeometry, checkedStyle, checkedTint, luggageModel } from './models/luggage.ts';
 import { emptyBaggageCart } from './dynamic/rig-geometry.ts';
+import { rampWorker } from './models/foundry-wardrobe.ts';
 import { claimPalm, withClaimMotions } from './models/claim-motion.ts';
-import { bendAtHip, CASE_GRIP, caseColour } from './dynamic/claim-case.ts';
+import { bendAtHip, CASE_GRIP } from './dynamic/claim-case.ts';
 
 export const ROOM_MODELS = ['baggage-handler-0823f5','baggage-cart-b1bb82','spinner-suitcase-1a55f1','baggage-reclaim-carousel-7ceef0'] as const;
 export interface RoomCase { id: number; fedAt: number }
@@ -27,7 +29,8 @@ export class BaggageRoomScene {
   readonly worker:Crowd;
   readonly bags:THREE.Mesh[]=[];
   private readonly cart:Rest[]=[];
-  private readonly belt:Rest;
+  private readonly belt:Rest[]=[];
+  private readonly models:Models;
   private readonly reach:number;
   private readonly m=new THREE.Matrix4();
   private readonly wrist=new THREE.Vector3();
@@ -35,8 +38,9 @@ export class BaggageRoomScene {
   private readonly q=new THREE.Quaternion();
   private readonly gripOffset=new THREE.Vector3();
   constructor(models:Models) {
-    const [human,cart,bag,belt]=ROOM_MODELS.map(id=>models.get(id)!);
-    const actor=withClaimMotions(human);
+    this.models=models;
+    const [,cart,bag,belt]=ROOM_MODELS.map(id=>models.get(id)!);
+    const actor=withClaimMotions(rampWorker(models)!);
     this.worker=new Crowd(actor,1,outfitTable(actor,true,0));
     const [pick,n]=this.worker.pose('pickup');
     this.reach=pick+Math.round((n-1)*.32);
@@ -60,11 +64,7 @@ export class BaggageRoomScene {
       mesh.visible=false;
       this.scene.add(mesh);
       this.bags.push(mesh);
-      // Both handles face the cart's open side; the case bodies lie inside the canopy.
-      this.cart.push(this.rest(new THREE.Vector3(-1.73,.55+.158*SIZE,-.35+i*.63),cartRotation,Math.PI));
     }
-    // The source mesh's sloping belt top is 0.70 m at the high edges of its overlapping plates.
-    this.belt=this.rest(new THREE.Vector3(1.05,.700+.158*SIZE*Math.hypot(1,.327),0),beltRotation,0);
     this.camera.position.set(3.20,3.38,6.65);
     this.camera.lookAt(.42,.78,0);
   }
@@ -87,18 +87,28 @@ export class BaggageRoomScene {
       const b=this.bags[i];
       b.visible=i<count;
       if(!b.visible) continue;
-      b.userData.caseId=cases[i].id;
-      caseColour(cases[i].id,(b.material as THREE.MeshLambertMaterial).color);
+      const id=cases[i].id;
+      if (b.userData.caseId!==id) {
+        const model=luggageModel(this.models,checkedStyle(id))!;
+        b.geometry=checkedGeometry(this.models,id)!;
+        b.userData.caseId=id;
+        b.userData.modelId=model.info.id;
+        checkedTint(this.models,id,(b.material as THREE.MeshLambertMaterial).color);
+        const back=checkedBack(this.models,id)*SIZE;
+        // Rest the measured back of this case on each support, keeping its handle towards the opening.
+        this.cart[i]=this.rest(new THREE.Vector3(-1.73,.55-back,-.35+i*.63),cartRotation,Math.PI);
+        this.belt[i]=this.rest(new THREE.Vector3(1.05,.700-back*Math.hypot(1,.327),0),beltRotation,0);
+      }
       const age=time-i*CYCLE;
       if(age<=TAKE) b.matrix.copy(this.cart[i].matrix);
       if(age>=RELEASE) {
-        b.matrix.copy(this.belt.matrix);
+        b.matrix.copy(this.belt[i].matrix);
         b.matrix.elements[12]+=(age-RELEASE)*.39;
       }
       b.matrixWorldNeedsUpdate=true;
     }
     if(count) {
-      const start=this.cart[at], end=this.belt;
+      const start=this.cart[at], end=this.belt[at];
       const [pick,n]=this.worker.pose('pickup'), [lift,nLift]=this.worker.pose('lift'), [carry,nCarry]=this.worker.pose('carry');
       const middle=pick+Math.round((n-1)*.64);
       const raisedFrame=(v:number) => v<.55 ? Math.round(this.reach+(middle-this.reach)*v/.55)

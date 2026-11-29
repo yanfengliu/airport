@@ -12,7 +12,14 @@ export interface ModelInfo {
   name: string;
   role: 'prop' | 'character';
   /** Whose it is: Polyfork's, converted, or our own (tools/models/original/). */
-  source?: 'polyfork' | 'original';
+  source?: 'polyfork' | 'original' | 'form-foundry';
+  /** Centre of the carry grip in the authored model frame. */
+  grip?: [number, number, number];
+  claimRest?: number[];
+  /** Human donor for a fitted Form Foundry outfit. */
+  humanBase?: string;
+  /** Authored telescoping travel, and welded vertex ranges belonging to the handle. */
+  pull?: {axis:'x'|'y'; travel:number; ranges:number[]};
   /** What kind of thing it is, as Polyfork sorts its models: vehicle, building, prop, character... */
   category?: string;
   credit: string;
@@ -25,6 +32,8 @@ export interface ModelInfo {
   triangles: number;
   box: number[];
   palette: number[];
+  /** Optional opacity per palette slot for authored display glazing. */
+  opacity?:number[];
   /**
    * What each colour slot is: for characters the part it is on (body, hair, top, coat...); for our
    * own models its name (fuselage, livery, stripe...).
@@ -51,17 +60,17 @@ export interface Model {
 export type Models = ReadonlyMap<string, Model>;
 
 export async function loadModels(base = `${import.meta.env.BASE_URL}models/`): Promise<Models> {
-  const response = await fetch(`${base}index.json`);
-  if (!response.ok) throw new Error(`Could not load the models (${response.status})`);
-  const index = (await response.json()) as { models: ModelInfo[] };
-  const entries = await Promise.all(
-    index.models.map(async (info) => {
-      const file = await fetch(`${base}${info.file}`);
-      if (!file.ok) throw new Error(`Could not load ${info.file} (${file.status})`);
+  const banks = await Promise.all(['', 'foundry/'].map(async folder => {
+    const response = await fetch(base + folder + 'index.json');
+    if (!response.ok) throw new Error('Could not load '+folder+' model index ('+response.status+')');
+    const index = await response.json() as {models: ModelInfo[]};
+    return Promise.all(index.models.map(async info => {
+      const file = await fetch(base + folder + info.file);
+      if (!file.ok) throw new Error('Could not load '+info.file+' ('+file.status+')');
       return [info.id, decode(info, await file.arrayBuffer())] as const;
-    }),
-  );
-  return new Map(entries);
+    }));
+  }));
+  return new Map(banks.flat());
 }
 
 /** The credits for every model, one line each, as CC BY asks. */

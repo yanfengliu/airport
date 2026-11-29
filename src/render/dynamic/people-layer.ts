@@ -5,6 +5,7 @@
 // so that a whole terminal's crowd stays cheap to draw.
 
 import * as THREE from 'three';
+import { foundryPassengers, foundryStaff } from '../models/foundry-wardrobe.ts';
 import { withClaimMotions } from '../models/claim-motion.ts';
 import { ClaimRows, placeInClaimRow } from './claim-row.ts';
 import { carryingPlace, ClaimTravellers } from './claim-travellers.ts';
@@ -15,7 +16,10 @@ import { CONFIG } from '../../sim/config.ts';
 import type { Fittings } from '../../sim/terminal/fittings.ts';
 import { ACT, BRIDGE_FILE_SPACING, BRIDGE_ROW_DEPTH, POSE, ROLE, TRAILING_BAG, type People } from '../../sim/terminal/people.ts';
 import { MeshBuilder, box, type RGB } from '../builder.ts';
-import { uploadInstances, Crowd, OUTFITS, flatMaterial, outfitTable, placement, type Models } from '../models/library.ts';
+import { uploadInstances, Crowd, OUTFITS, outfitTable, placement, type Models } from '../models/library.ts';
+
+import { checkedStyle, personalStyle, LuggageBatches } from '../models/luggage.ts';
+import { placeTravelBag } from './travel-bag.ts';
 
 /** Clothing colours by palette index, for the far figures. The first entries are uniforms, by staff role. */
 export const CLOTHING: number[] = [
@@ -44,6 +48,7 @@ const RUNNING = 2.2;
 
 /** Travellers' characters, and how often each is chosen. */
 const TRAVELLERS: [string, number][] = [
+  ...foundryPassengers.map((id): [string, number] => [id, 3]),
   ['traveller-92f20c', 3],
   ['family-traveller-9af47e', 2],
   ['passenger-ac425a', 3],
@@ -60,18 +65,18 @@ const TRAVELLERS: [string, number][] = [
 const CHILD = 'neighborhood-child-8cc5ac';
 /** Staff by role; the crew are pilots and cabin crew in turn. */
 const STAFF: Partial<Record<number, string[]>> = {
-  [ROLE.security]: ['airport-security-officer-8fd38a'],
-  [ROLE.agent]: ['check-in-agent-229fce'],
-  [ROLE.gate]: ['check-in-agent-229fce'],
-  [ROLE.shop]: ['barista-505240', 'shopkeeper-be5547'],
-  [ROLE.cleaner]: ['baggage-handler-0823f5'],
-  [ROLE.ramp]: ['baggage-handler-0823f5'],
-  [ROLE.crew]: ['airline-pilot-63226a', 'flight-attendant-befaf4'],
-  [ROLE.officer]: ['police-officer-1cc379'],
+  [ROLE.security]: [foundryStaff.security, 'airport-security-officer-8fd38a'],
+  [ROLE.agent]: [foundryStaff.agent, 'check-in-agent-229fce'],
+  [ROLE.gate]: [foundryStaff.gate, 'check-in-agent-229fce'],
+  [ROLE.shop]: [foundryStaff.shop, 'barista-505240', 'shopkeeper-be5547'],
+  [ROLE.cleaner]: [foundryStaff.cleaner, 'baggage-handler-0823f5'],
+  [ROLE.ramp]: [foundryStaff.ramp, 'baggage-handler-0823f5'],
+  [ROLE.crew]: [foundryStaff.crew, 'airline-pilot-63226a', 'flight-attendant-befaf4'],
+  [ROLE.officer]: [foundryStaff.officer, 'police-officer-1cc379'],
 };
 /** Models that are a uniform: their people differ in skin and hair, not in clothes. */
-const UNIFORMS = new Set(['airport-security-officer-8fd38a', 'check-in-agent-229fce', 'airline-pilot-63226a', 'flight-attendant-befaf4', 'baggage-handler-0823f5', 'police-officer-1cc379', 'barista-505240', 'shopkeeper-be5547']);
-const SUITCASE = 'spinner-suitcase-1a55f1';
+const UNIFORMS = new Set([...Object.values(foundryStaff), 'airport-security-officer-8fd38a', 'check-in-agent-229fce', 'airline-pilot-63226a', 'flight-attendant-befaf4', 'baggage-handler-0823f5', 'police-officer-1cc379', 'barista-505240', 'shopkeeper-be5547']);
+
 
 function bodyGeometry(): THREE.BufferGeometry {
   const b = new MeshBuilder();
@@ -115,10 +120,13 @@ export class PeopleLayer {
   private readonly checked: ClaimTravellers;
   private readonly claimRows = new ClaimRows();
   private readonly crowds = new Map<string, Crowd>();
+  private readonly staff = new Map<number, Crowd[]>();
   private readonly travellers: { crowd: Crowd; weight: number }[] = [];
   private travellerWeight = 0;
-  private readonly bags: THREE.InstancedMesh | null;
-  private bagCount = 0;
+  private readonly bags: LuggageBatches;
+  private readonly farBags: LuggageBatches;
+  private readonly models: Models|null;
+
   /**
    * Per person, drawn: metres walked (which times the walk and run cycles to the ground covered),
    * where last drawn, and whose that was.
@@ -166,10 +174,13 @@ export class PeopleLayer {
     const wanted = [...TRAVELLERS.map(([t]) => t), CHILD, ...Object.values(STAFF).flatMap((list) => list ?? [])];
     for (const id of new Set(wanted)) {
       const model = models?.get(id);
-      if (!model || !model.poses) continue;
+      if (!model?.poses || (model.info.source==='form-foundry' && !model.info.humanBase)) continue;
       const crowd = new Crowd(UNIFORMS.has(id) ? model : withClaimMotions(model), PER_MODEL, outfitTable(model, UNIFORMS.has(id), (seed += 1)));
       this.crowds.set(id, crowd);
       this.group.add(crowd.mesh);
+    }
+    for (const [role, ids] of Object.entries(STAFF)) {
+      this.staff.set(Number(role), (ids ?? []).flatMap(id => this.crowds.get(id) ?? []));
     }
     for (const [id, weight] of TRAVELLERS) {
       const crowd = this.crowds.get(id);
@@ -177,19 +188,12 @@ export class PeopleLayer {
       this.travellers.push({ crowd, weight });
       this.travellerWeight += weight;
     }
-    const suitcase = models?.get(SUITCASE);
-    this.checked=new ClaimTravellers(suitcase);
+    this.models=models;
+    this.checked=new ClaimTravellers(models);
     this.checked.install(this.group);
-    this.bags = suitcase ? new THREE.InstancedMesh(suitcase.geometry, flatMaterial(), PER_MODEL * 2) : null;
-    if (this.bags) {
-      this.bags.name = 'luggage';
-      this.bags.count = 0;
-      this.bags.frustumCulled = false;
-      this.bags.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      const colours = [0x1f2937, 0x7f1d1d, 0x1e3a8a, 0x14532d, 0x6b7280, 0x92400e, 0x312e81, 0xcbc852, 0xb94c34, 0x497aa2];
-      for (let i = 0; i < PER_MODEL * 2; i += 1) this.bags.setColorAt(i, this.colour.set(colours[(i * 7) % colours.length]));
-      this.group.add(this.bags);
-    }
+    this.bags=new LuggageBatches(models,'luggage',PER_MODEL*2,'personal');
+    this.farBags=new LuggageBatches(models,'luggage-far',capacity,'distant');
+    this.group.add(this.bags.group,this.farBags.group);
   }
 
   /** The character a member of a party is drawn as. */
@@ -197,8 +201,8 @@ export class PeopleLayer {
     const serial = people.serial[id];
     const role = people.role[id];
     if (role !== ROLE.passenger) {
-      const list = STAFF[role];
-      return list ? (this.crowds.get(list[mix(serial, 3) % list.length]) ?? null) : null;
+      const list = this.staff.get(role);
+      return list?.length ? list[mix(serial, 3) % list.length] : null;
     }
     // In a party of three or four, the third and fourth are children.
     if (member >= 2 && people.size[id] >= 3) return this.crowds.get(CHILD) ?? null;
@@ -225,16 +229,13 @@ export class PeopleLayer {
     this.nearY = focusY;
     this.reach2 = reach * Math.abs(reach);
     for (const crowd of this.crowds.values()) crowd.begin();
-    this.bagCount = 0;
+    this.bags.begin();
     if (near) this.drawNear(people, alpha);
     else this.drawnNear.fill(0, 0, people.high);
     this.drawFar(people, alpha, visible);
     this.checked.end();
     for (const crowd of this.crowds.values()) crowd.end();
-    if (this.bags) {
-      this.bags.count = this.bagCount;
-      uploadInstances(this.bags.instanceMatrix, this.bagCount);
-    }
+    this.bags.end();
   }
 
   private walkDistance(id: number, serial: number, x: number, y: number): void {
@@ -281,7 +282,7 @@ export class PeopleLayer {
       // in a line, is a run (a jump of more than a few metres is a change of floor, not a pace).
       const pace = Math.sqrt(dx * dx + dy * dy) / CONFIG.dt;
       const running = walking && !queued && pace > RUNNING && pace < 8;
-      const luggage = people.luggage[id];
+      const luggage = Math.max(people.cabinLuggage[id],people.luggage[id]);
       const entered = people.bridge[id] ? people.pastSill(id, x, y) : -Infinity;
       const door = people.bridge[id] ? people.boardingDoor(id) : undefined;
       const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
@@ -351,7 +352,7 @@ export class PeopleLayer {
           crowd.add(at?.x ?? mx, at?.y ?? my, at?.height ?? feet, face, frame, outfit, member >= 2 && size >= 3 ? 1 : tall);
         }
         // A suitcase each, for as many members as the party has bags, pulled behind or stood beside.
-        if (!owned?.length && this.bags && member < luggage && !sitting && previous < backInFile + TRAILING_BAG - 0.0001 && this.bagCount < this.bags.instanceMatrix.count) {
+        if (!owned?.length && this.bags.available && member < luggage && previous < backInFile + TRAILING_BAG - 0.0001) {
           const fc = Math.cos(face);
           const fs = Math.sin(face);
           const back = walking || people.bridge[id] ? TRAILING_BAG : -0.05;
@@ -359,14 +360,19 @@ export class PeopleLayer {
           const bx = mx - fc * back + fs * right;
           const by = my - fs * back - fc * right;
           const at = entered >= backInFile + TRAILING_BAG - 0.0001 ? door : undefined;
-          this.bags.setMatrixAt(this.bagCount, placement(this.matrix, at?.x ?? bx, at?.y ?? by, at?.height ?? feet - grade * back, face, 0.85, 0.85, 0.85, walking ? 0.5 : 0));
-          this.bagCount += 1;
+          const checked=people.departureCases.get(id)?.[member];
+          const key=checked??-(serial*8+member+1);
+          const style=checked!==undefined?checkedStyle(key):personalStyle(key,people.role[id]===ROLE.crew);
+          const matrix=placeTravelBag(this.matrix,this.models,style,crowd.model,frame,member>=2 && size>=3?1:tall,
+            at?.x??mx,at?.y??my,feet,face,at?.x??bx,at?.y??by,at?.height??feet-grade*back,walking,Boolean(sitting));
+          this.bags.add(key,matrix,style);
         }
       }
     }
   }
 
   private drawFar(people: People, alpha: number, show: boolean): void {
+    this.farBags.begin();
     let count = 0;
     if (show) {
       const matrices = this.bodies.instanceMatrix.array as Float32Array;
@@ -378,10 +384,13 @@ export class PeopleLayer {
         // Face the way they are moving; standing people face the way the simulation turns them.
         const dx = people.x[id] - people.px[id];
         const dy = people.y[id] - people.py[id];
-        const heading = dx * dx + dy * dy > 0.0004 ? Math.atan2(dy, dx) : people.facing[id];
+        const walking = dx * dx + dy * dy > 0.0004;
+        const heading = walking ? Math.atan2(dy, dx) : people.facing[id];
         const c = Math.cos(heading);
         const s = Math.sin(heading);
         const size = Math.max(1, people.size[id]);
+        const luggage = Math.max(people.cabinLuggage[id],people.luggage[id]);
+        const receipts = people.departureCases.get(id);
         const bridge = people.bridge[id];
         const entered = bridge ? people.pastSill(id, x, y) : -Infinity;
         const door = bridge ? people.boardingDoor(id) : undefined;
@@ -398,21 +407,34 @@ export class PeopleLayer {
           const across = bridge ? (member % 2 - (Math.min(size, 2) - 1) / 2) * 0.62 : (member - (size - 1) / 2) * 0.55;
           const back = bridge ? Math.floor(member / 2) * BRIDGE_ROW_DEPTH : (member % 2) * 0.35;
           const backInFile = member * BRIDGE_FILE_SPACING;
-          if (previous >= backInFile - 0.0001) continue;
+          const hasBag = !owned?.length && member < luggage && this.farBags.available && previous < backInFile+TRAILING_BAG-.0001;
+          if (previous >= backInFile - 0.0001 && !hasBag) continue;
           const at = entered >= backInFile - 0.0001 ? door : undefined;
           const corner = turn ? memberOnTurn(turn, member, size) : null;
           const place = row ? placeInClaimRow(row,member,size,x,y,!owned?.length)
             : owned?.length ? carryingPlace(member,size,x,y,heading,dx*dx+dy*dy>0.0004) : undefined;
-          const mx = at?.x ?? corner?.x ?? place?.[0] ?? x - s * across - c * back;
-          const my = at?.y ?? corner?.y ?? place?.[1] ?? y + c * across - s * back;
+          const footX = corner?.x ?? place?.[0] ?? x - s * across - c * back;
+          const footY = corner?.y ?? place?.[1] ?? y + c * across - s * back;
+          const feet = corner?.feet ?? h - grade * back, face = corner?.face ?? heading;
+          const faceCos = corner ? Math.cos(face) : c, faceSin = corner ? Math.sin(face) : s;
+          if (hasBag) {
+            const trail = walking || bridge ? TRAILING_BAG : -.05;
+            const right = (walking ? .30 : .42)*(1-(turn?.narrow??0));
+            const sill = entered >= backInFile + TRAILING_BAG - .0001 ? door : undefined;
+            const bx = sill?.x ?? footX-faceCos*trail+faceSin*right;
+            const by = sill?.y ?? footY-faceSin*trail-faceCos*right;
+            const key = receipts?.[member] ?? -(people.serial[id]*8+member+1);
+            const style = receipts?.[member]!==undefined ? checkedStyle(key) : personalStyle(key,people.role[id]===ROLE.crew);
+            this.farBags.add(key,placement(this.matrix,bx,by,sill?.height ?? feet-grade*trail,face),style);
+          }
+          if (previous >= backInFile - .0001) continue;
+          const mx=at?.x ?? footX, my=at?.y ?? footY;
           if (owned?.length) {
             const tall=member>=2 && size>=3 ? 1 : 0.94+(mix(people.serial[id],31+member)%120)/1000;
             const walked=this.walked[id];
             if (this.checked.draw(owned,member,this.crowdOf(people,id,member),this.fittings,this.claimTime,x,y,h,heading,size,dx*dx+dy*dy>0.0004,tall,walked,
               mix(people.serial[id],23+member)%OUTFITS,place)) continue;
           }
-          const faceCos = corner ? Math.cos(corner.face) : c;
-          const faceSin = corner ? Math.sin(corner.face) : s;
           const o = count * 16;
           matrices[o] = faceCos;
           matrices[o + 1] = 0;
@@ -427,7 +449,7 @@ export class PeopleLayer {
           matrices[o + 10] = faceCos;
           matrices[o + 11] = 0;
           matrices[o + 12] = mx;
-          matrices[o + 13] = at?.height ?? corner?.feet ?? h - grade * back;
+          matrices[o + 13] = at?.height ?? feet;
           matrices[o + 14] = -my;
           matrices[o + 15] = 1;
           // Members of a party dress differently; staff all wear the uniform.
@@ -438,6 +460,7 @@ export class PeopleLayer {
         }
       }
     }
+    this.farBags.end();
     this.bodies.count = count;
     this.heads.count = count;
     uploadInstances(this.bodies.instanceMatrix, count);
