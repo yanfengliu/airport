@@ -8,6 +8,10 @@
     {
       "id": 1,
       "theme": "physical-counter-queues"
+    },
+    {
+      "id": 2,
+      "theme": "terminal-daily-life"
     }
   ]
 }
