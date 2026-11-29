@@ -4,6 +4,10 @@
     {
       "id": 0,
       "theme": "sfo-simulation"
+    },
+    {
+      "id": 1,
+      "theme": "physical-counter-queues"
     }
   ]
 }
