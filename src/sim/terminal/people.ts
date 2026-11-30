@@ -722,6 +722,8 @@ export class People {
           this.ty[person] = queue.servers[server].y;
           this.viaX[person] = queue.servers[server].approachX;
           this.viaY[person] = queue.servers[server].approachY;
+          // Called while already standing at the server: there from the call.
+          if (Math.hypot(this.x[person] - this.tx[person], this.y[person] - this.ty[person]) < 0.05) queue.arrive(person, now, CONFIG.travellers.atDesk);
           this.events?.called(person, q, server, waited);
         },
         (person, server) => {

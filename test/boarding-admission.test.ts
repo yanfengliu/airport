@@ -79,6 +79,14 @@ it('accepts the E4 scan completed a quarter second before cutoff while the party
     p.stepQueues(now);
   }
   const scanner = queue.servers.find((s) => s.serving === person)!;
+  // Called a step off the reader, the party walks back to it: a scan ends only once they are there.
+  while (now + 0.5 < scanner.until) {
+    now += 0.5;
+    p.step(now, 0.5, person, p.capacity);
+    p.stepQueues(now);
+  }
+  expect(scanner.serving).toBe(person);
+  expect(scanner.arrived).toBe(true);
   const cutoff = scanner.until + 0.25;
   visit.etd = cutoff + 120;
   const boarded = visit.boarded;
