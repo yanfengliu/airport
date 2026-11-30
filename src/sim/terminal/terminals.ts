@@ -68,6 +68,8 @@ const { shiftsFrom: SHIFTS_FROM, shiftHours: SHIFT_HOURS } = CONFIG.staff;
 const { lateShare: LATE_SHARE, lateLead: LATE_LEAD } = CONFIG.travellers;
 /** Metres from its gate within which a party can be boarding that gate's flight. */
 const GATE_REACH = 60;
+/** How far from a checkpoint the screened may step across to the concourse's floor, metres: its widest bank of lanes and then some. */
+const CHECKPOINT_REACH = 80;
 
 const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11 } as const;
 /** Boarding is called in this many groups, over this share of the time from the start of boarding to the doors closing. */
@@ -310,6 +312,7 @@ export class Terminals {
   private readonly nearSeats = new Map<number, number[]>();
   /** Walks to where each queue is joined, by place id. */
   private readonly entryFieldId = new Map<number, number>();
+  private readonly airsideFieldId = new Map<number, number>();
   /** Bags dropped at check-in: the time, the place, the desk and how many, four numbers each. */
   private readonly dropped: number[] = [];
   private readonly checkinCases: {id:number; at:number; place:number; server:number}[] = [];
@@ -539,6 +542,31 @@ export class Terminals {
   }
 
   /** The walk to where a place's queue is joined, at the far end of its ropes; made the first time it is needed. */
+  /**
+   * The way on from a checkpoint's lanes to the floor beyond security: on the hall's floor, to the
+   * nearest of its cells near the checkpoint that the concourse's floor goes on from beside. The
+   * screened step across there, not where they stand at the end of their lane, which may be a
+   * long way from any of the concourse's floor, with walls between.
+   */
+  private airsideField(place: Place): number {
+    let id = this.airsideFieldId.get(place.id);
+    if (id === undefined) {
+      const [land, air] = [this.plan.grids[FLOOR.landside], this.plan.grids[FLOOR.airside]];
+      const goals: number[] = [];
+      for (let c = 0; c < land.count; c += 1) {
+        if (Math.hypot(land.cx[c] - place.x, land.cy[c] - place.y) > CHECKPOINT_REACH) continue;
+        for (const [dx, dy] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
+          if (air.cellAt(land.cx[c] + dx * land.cell, land.cy[c] + dy * land.cell) < 0) continue;
+          goals.push(c);
+          break;
+        }
+      }
+      id = this.people.addField(FLOOR.landside, land.field(goals.length ? goals : [place.cell]), place.x, place.y);
+      this.airsideFieldId.set(place.id, id);
+    }
+    return id;
+  }
+
   private entryField(place: Place): number {
     let id = this.entryFieldId.get(place.id);
     if (id === undefined) {
@@ -1462,7 +1490,7 @@ export class Terminals {
     const steps: number[] = [];
     if (way.floor !== FLOOR.landside) steps.push(STEP.floor, FLOOR.landside);
     if (bags && checkin) steps.push(STEP.walk, this.entryField(checkin), STEP.queue, this.queueAt(checkin));
-    steps.push(STEP.walk, this.entryField(checkpoint), STEP.queue, this.queueAt(checkpoint), STEP.floor, FLOOR.airside, STEP.notify, EVENT.airside);
+    steps.push(STEP.walk, this.entryField(checkpoint), STEP.queue, this.queueAt(checkpoint), STEP.walk, this.airsideField(checkpoint), STEP.floor, FLOOR.airside, STEP.notify, EVENT.airside);
     this.people.setScript(id, steps);
   }
 
