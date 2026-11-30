@@ -12,8 +12,9 @@
 // Bound: the line's order, its desks and their callbacks. Not where people stand, how they walk
 // to a desk, or whether they reach it before their service is counted: People does that, and
 // service starts when someone is called, wherever they are
-// (docs/work/1_physical-counter-queues/plan.md). People keeps to the queue's contract that nobody
-// joins a line they are already in or being served by; that is assumed here, not checked.
+// (docs/work/1_physical-counter-queues/plan.md). The queue's contract, that nobody joins a line
+// they are already in or being served at, is assumed here; test/line-membership.test.ts checks
+// that People keeps it through a busy hour of the real airport.
 
 import { ServiceQueue } from '../../src/sim/terminal/queue.ts';
 import { explore, type Explored, type System } from './explore.ts';
