@@ -104,6 +104,24 @@ describe('the service lines, as laid out', () => {
     expect(behind).toEqual([]);
   });
 
+  it('puts check-in desks on the same side of the walls as the line that waits for them, but where the map leaves no room', () => {
+    let desks = 0;
+    let behind = 0;
+    for (const { place, queue } of lines.filter((l) => l.place.kind === 'checkin')) {
+      const head = { x: 0, y: 0, dx: 0, dy: 0 };
+      queue.spotAt(0, head);
+      for (const s of queue.servers) {
+        desks += 1;
+        if (walls.some((w) => w.level === levelOf(place) && w.pts.some((_, k) => k >= 2 && k % 2 === 0 && crosses([head.x, head.y], [s.x, s.y], [w.pts[k - 2], w.pts[k - 1]], [w.pts[k], w.pts[k + 1]])))) behind += 1;
+      }
+    }
+    expect(desks).toBeGreaterThan(200);
+    // 103 of 256 were, on 30 November. Of the 31 left, 28 are three halls whose desks stand against
+    // the building's wall with a mapped wall a metre or two in front of them, no room for a line on
+    // their side: the map's walls there are surely open.
+    expect(behind).toBeLessThanOrEqual(31);
+  });
+
   it('squares a checkpoint up to the walls around it, unless the lanes its busiest hour needs fit only the way its concourse is entered', () => {
     const t = sim.terminals!;
     const departures = t.plan.walls.filter((w) => w.floor === 'departures').map((w) => w.pts);

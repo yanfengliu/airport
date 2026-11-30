@@ -1,0 +1,190 @@
+// A study of how everyone in the terminals walks: passengers and every kind of staff, each
+// half-second step of the airport as the app runs it from a clock time and seed. It reports, by
+// who the person is, what they were doing and what place it was for:
+//
+//   wall       a step through an indoor wall
+//   room       a step through a shop's, café's, lounge's or restroom's wall or glass (not its door)
+//   furniture  a step through furniture: desks, lanes' belts and scanners, podiums, readers, shelves, tables
+//   inside     ending a step inside a piece of furniture (once a person, once a piece)
+//   jump       a step of more than 2.5 m on one floor, off the bridges
+//
+//   node tools/studies/everyone.ts [--seed 8] [--at 07:00] [--minutes 20] [--out artifacts/studies/everyone]
+
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { loadLayoutFromDisk } from '../../test/helpers/layout.ts';
+import { EDGE, type Fitting } from '../../src/sim/terminal/fittings.ts';
+import { ACT, ROLE } from '../../src/sim/terminal/people.ts';
+import type { Sim } from '../../src/sim/sim.ts';
+import { activityName, appSim, clockOf, hhmm, parseClock, SegmentIndex, STEP_SECONDS, type AppMoment } from './study.ts';
+
+export type Rule = 'wall' | 'room' | 'furniture' | 'inside' | 'jump';
+/** Furniture nobody walks through: everything but what is drawn on the floor or the wall's face, and the body scanners and arches a security lane walks people through. */
+const SOLID = new Set(['desk', 'kiosk', 'xray', 'bins', 'booth', 'podium', 'reader', 'shelf', 'gondola', 'till', 'newsstand', 'counter', 'kitchen', 'table', 'lowtable', 'plant', 'bin', 'trolleys', 'atm', 'bottlefiller']);
+const ROLES = Object.fromEntries(Object.entries(ROLE).map(([k, v]) => [v, k])) as Record<number, string>;
+
+export interface Finding {
+  rule: Rule;
+  step: number;
+  time: number;
+  person: number;
+  serial: number;
+  x: number;
+  y: number;
+  floor: number;
+  /** Who, doing what, for which place: "passenger · served · checkpoint". */
+  key: string;
+  note: string;
+}
+
+export interface EveryoneStudy {
+  findings: Finding[];
+  counts: Record<string, number>;
+  /** Steps walked, by who and what they were doing, for rates. */
+  steps: Record<string, number>;
+}
+
+/** Run `steps` steps watching everyone. Keeps the first `keep` findings of each rule and key. */
+export function studyEveryone(sim: Sim, steps: number, keep = 6): EveryoneStudy {
+  const t = sim.terminals!;
+  const people = t.people;
+  const activity = t['activityPlace'] as Int16Array;
+  const queuePlace = new Map<number, string>();
+  for (const [placeId, queue] of t.queues) queuePlace.set([...t.queues.values()].indexOf(queue), t.plan.places[placeId].kind);
+  const level = (floor: number): number => (floor === 0 ? 0 : 1);
+  const walls = [new SegmentIndex<number>(), new SegmentIndex<number>()];
+  t.plan.walls.forEach((w, i) => walls[w.floor === 'arrivals' ? 0 : 1].addPolyline(w.pts, i));
+  const rooms = [new SegmentIndex<string>(), new SegmentIndex<string>()];
+  for (const r of t.fittings.rooms) {
+    const ring = sim.layout.terminals.areas[r.room].poly.outer;
+    const n = ring.length / 2;
+    for (let i = 0; i < n; i += 1) {
+      if (r.edges[i] === EDGE.door || r.edges[i] === EDGE.open) continue;
+      const j = (i + 1) % n;
+      rooms[r.floor === 0 ? 0 : 1].add(ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1], `${r.kind} ${r.edges[i] === EDGE.glass ? 'glass' : 'wall'}`);
+    }
+  }
+  const furniture = [new SegmentIndex<Fitting>(4), new SegmentIndex<Fitting>(4)];
+  const boxes: Fitting[][] = [[], []];
+  for (const f of t.fittings.items) {
+    if (!SOLID.has(f.kind)) continue;
+    const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
+    const [a, b] = [f.length / 2 - 0.05, f.width / 2 - 0.05];
+    const c = [[a, b], [a, -b], [-a, -b], [-a, b]].map(([p, q]) => [f.x + ux * p - uy * q, f.y + uy * p + ux * q]);
+    for (let i = 0; i < 4; i += 1) furniture[level(f.floor)].add(c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1], f);
+    boxes[level(f.floor)].push(f);
+  }
+  const inBox = (f: Fitting, x: number, y: number): boolean => {
+    const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
+    return Math.abs((x - f.x) * ux + (y - f.y) * uy) < f.length / 2 - 0.1 && Math.abs(-(x - f.x) * uy + (y - f.y) * ux) < f.width / 2 - 0.1;
+  };
+  const cap = people.capacity;
+  const px = new Float32Array(cap);
+  const py = new Float32Array(cap);
+  const pf = new Int8Array(cap).fill(-1);
+  const ps = new Float64Array(cap);
+  const study: EveryoneStudy = { findings: [], counts: {}, steps: {} };
+  const kept = new Map<string, number>();
+  const told = new Set<string>();
+  const report = (f: Omit<Finding, 'time' | 'serial'>, once?: string): void => {
+    if (once) {
+      if (told.has(once)) return;
+      told.add(once);
+    }
+    const k = `${f.rule}: ${f.key}`;
+    study.counts[k] = (study.counts[k] ?? 0) + 1;
+    if ((kept.get(k) ?? 0) >= keep) return;
+    kept.set(k, (kept.get(k) ?? 0) + 1);
+    study.findings.push({ ...f, time: sim.time, serial: people.serial[f.person] });
+  };
+  for (let step = 0; step < steps; step += 1) {
+    sim.step();
+    for (let p = 0; p < people.high; p += 1) {
+      if (!people.alive[p]) {
+        pf[p] = -1;
+        continue;
+      }
+      const same = pf[p] === people.floor[p] && ps[p] === people.serial[p] && people.act[p] !== ACT.bridge && !people.bridge[p];
+      if (same) {
+        const [x0, y0, x1, y1] = [px[p], py[p], people.x[p], people.y[p]];
+        const d = Math.hypot(x1 - x0, y1 - y0);
+        const role = ROLES[people.role[p]] ?? `role ${people.role[p]}`;
+        const where = people.queue[p] >= 0 ? queuePlace.get(people.queue[p]) : activity[p] >= 0 ? t.plan.places[activity[p]].kind : 'about';
+        const key = `${role} · ${activityName(people.act[p])} · ${where}`;
+        const lv = level(people.floor[p]);
+        if (d > 0.001) study.steps[key] = (study.steps[key] ?? 0) + 1;
+        if (d > 2.5) report({ rule: 'jump', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: `${d.toFixed(1)} m in one step` }, `jump ${people.serial[p]}`);
+        else if (d > 0.001) {
+          const wall = walls[lv].crossing(x0, y0, x1, y1);
+          if (wall) report({ rule: 'wall', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: `indoor wall ${wall.tag}` });
+          const room = rooms[lv].crossing(x0, y0, x1, y1);
+          if (room) report({ rule: 'room', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: room.tag });
+          const thing = furniture[lv].crossing(x0, y0, x1, y1);
+          if (thing) report({ rule: 'furniture', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: thing.tag.kind });
+          for (const f of boxes[lv]) {
+            if (Math.abs(f.x - x1) > 4 || Math.abs(f.y - y1) > 4 || !inBox(f, x1, y1)) continue;
+            report({ rule: 'inside', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: `inside a ${f.kind}` }, `inside ${people.serial[p]} ${f.x} ${f.y}`);
+            break;
+          }
+        }
+      }
+      px[p] = people.x[p];
+      py[p] = people.y[p];
+      pf[p] = people.floor[p];
+      ps[p] = people.serial[p];
+    }
+  }
+  return study;
+}
+
+function main(): void {
+  const argv = process.argv.slice(2);
+  const option = (name: string, fallback: string): string => (argv.includes(`--${name}`) ? argv[argv.indexOf(`--${name}`) + 1] : fallback);
+  const seed = Number(option('seed', '8'));
+  const clock = parseClock(option('at', '07:00'));
+  const steps = Math.round((Number(option('minutes', '20')) * 60) / STEP_SECONDS);
+  const out = resolve(option('out', 'artifacts/studies/everyone'));
+  mkdirSync(out, { recursive: true });
+  const layout = loadLayoutFromDisk();
+  const started = performance.now();
+  const study = studyEveryone(appSim(layout, seed, clock), steps);
+  // A moment to open in the app for the first finding of the most frequent kinds.
+  const top = Object.entries(study.counts).sort((a, b) => b[1] - a[1]).slice(0, 12);
+  const firsts = top.map(([k]) => study.findings.find((f) => `${f.rule}: ${f.key}` === k)!).filter(Boolean);
+  const sim = appSim(layout, seed, clock);
+  const checksums = new Map<Finding, number>();
+  const last = Math.max(0, ...firsts.map((f) => f.step));
+  for (let step = 0; step <= last; step += 1) {
+    sim.step();
+    for (const f of firsts) if (f.step === step) checksums.set(f, sim.checksum());
+  }
+  const moments: AppMoment[] = firsts.map((f, i) => ({
+    name: `${String(i + 1).padStart(2, '0')}-${f.rule}-${f.key.replace(/[^a-z]+/g, '-')}`,
+    clock: hhmm(clock),
+    seed,
+    steps: f.step + 1,
+    inside: f.floor === 0 ? 'arrivals' : 'departures',
+    view: { x: f.x, y: f.y, h: f.floor === 0 ? 0 : 5, distance: 18, bearing: 0, tilt: 30 },
+    checksum: checksums.get(f)!,
+    person: f.person,
+    serial: f.serial,
+    caption: `${f.rule}: ${f.key}, serial ${f.serial}, ${f.note}, at ${clockOf(f.time)}, seed ${seed}`,
+  }));
+  writeFileSync(join(out, 'moments.json'), `${JSON.stringify(moments, null, 1)}\n`);
+  const rate = (k: string): string => {
+    const key = k.slice(k.indexOf(': ') + 2);
+    return `${((1000 * study.counts[k]) / Math.max(1, study.steps[key] ?? 0)).toFixed(1)} per 1,000 steps`;
+  };
+  const summary = {
+    seed,
+    from: hhmm(clock),
+    minutes: (steps * STEP_SECONDS) / 60,
+    seconds: Number(((performance.now() - started) / 1000).toFixed(1)),
+    top: top.map(([k, v]) => `${v} ${k} (${rate(k)})`),
+    findings: study.findings.map((f) => ({ ...f, time: clockOf(f.time) })),
+  };
+  writeFileSync(join(out, 'summary.json'), `${JSON.stringify(summary, null, 1)}\n`);
+  console.log(JSON.stringify({ ...summary, findings: undefined, all: Object.entries(study.counts).sort((a, b) => b[1] - a[1]).slice(0, 40).map(([k, v]) => `${v} ${k}`) }, null, 1));
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) main();

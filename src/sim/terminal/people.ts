@@ -5,6 +5,7 @@
 import type { ClaimAisles } from './claim-aisles.ts';
 import type { WalkwayPoint } from '../../shared/jet-bridge.ts';
 import { UNREACHABLE, type NavGrid } from './grid.ts';
+import type { Obstacles } from './obstacles.ts';
 import { CONFIG } from '../config.ts';
 import { SPACING, type LineSpot, type ServiceQueue } from './queue.ts';
 
@@ -151,6 +152,8 @@ export class People {
   private readonly way: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
   events: PeopleEvents | null = null;
   claimAisles?: ClaimAisles;
+  /** What walkers keep their way between cells clear of, on the arrivals level and the departures level. */
+  obstacles?: [Obstacles, Obstacles];
 
   constructor(capacity: number, grids: NavGrid[], floorHeight: (floor: number, cell: number) => number, signals = 4096) {
     this.capacity = capacity;
@@ -605,6 +608,13 @@ export class People {
     let gx = grid.cx[target] + this.ox[id], gy = grid.cy[target] + this.oy[id];
     if (this.floor[id] === 0 && this.claimAisles && !this.claimAisles.clear(gx, gy, gx, gy)) {
       gx = grid.cx[target]; gy = grid.cy[target];
+    }
+    // Where the way to their place in the next cell would cut a wall's end, a piece of furniture or
+    // a rope that the way to its middle does not, to its middle.
+    const level = this.obstacles?.[this.floor[id] === 0 ? 0 : 1];
+    if (level && (gx !== grid.cx[target] || gy !== grid.cy[target]) && level.crosses(this.x[id], this.y[id], gx, gy) && !level.crosses(this.x[id], this.y[id], grid.cx[target], grid.cy[target])) {
+      gx = grid.cx[target];
+      gy = grid.cy[target];
     }
     this.moveTowards(id, gx, gy, this.speed[id] * pace * dt);
     const now = grid.cellAt(this.x[id], this.y[id]);

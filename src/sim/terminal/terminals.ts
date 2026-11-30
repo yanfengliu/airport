@@ -20,13 +20,14 @@ import { CONFIG } from '../config.ts';
 import { AIRCRAFT, AIRLINES, AIRLINE_BY_CODE } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
 import { Concessions, tradingHours, type ConcessionSummary } from './concessions.ts';
-import { BOOTH_FROM_PASSENGER, BRANDS, DESK_FROM_PASSENGER, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, orient, withinAny, type Fittings, type SeatKind } from './fittings.ts';
+import { BOOTH_FROM_PASSENGER, BRANDS, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, orient, withinAny, type Fittings, type SeatKind } from './fittings.ts';
 import { UNREACHABLE } from './grid.ts';
 import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
 import { PassengerBridges, type ParkedAircraft, type Passage } from './passenger-bridges.ts';
 import { BRIDGE_FLOW, People, POSE, ROLE, STEP } from './people.ts';
 import { FLOOR, FLOOR_HEIGHT, WALL_THROUGH, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
 import { LANE_WIDTH, ServiceQueue, TURN_IN } from './queue.ts';
+import { Obstacles } from './obstacles.ts';
 import type { Transit } from '../transit/trains.ts';
 
 /**
@@ -89,6 +90,9 @@ const DROPS_KEPT = 150;
 const NEAR_SEATS = 30;
 /** Metres between servers, by the kind of place: see queueAt. */
 const SPACING: Partial<Record<PlaceKind, number>> = { checkin: 2.0, checkpoint: 3.0, customs: 1.8, holdroom: 1.6 };
+
+/** Furniture a walker goes round, as round a wall: everything that stands on the floor but the seats, and the body scanners and arches a lane takes people through. */
+const WALKED_ROUND = new Set(['desk', 'kiosk', 'xray', 'bins', 'booth', 'podium', 'reader', 'shelf', 'gondola', 'till', 'newsstand', 'counter', 'kitchen', 'table', 'lowtable', 'plant', 'bin', 'trolleys', 'atm', 'bottlefiller']);
 
 /** A rectangle on the floor: its middle, the way its length runs and its half sizes. */
 interface FloorRect {
@@ -389,6 +393,34 @@ export class Terminals {
         for (let i = 2; i + 1 < rope.pts.length; i += 2) this.plan.grids[floor].addWall(rope.pts[i - 2], rope.pts[i - 1], rope.pts[i], rope.pts[i + 1], WALL_THROUGH);
       }
     }
+    // So are the sides of the furniture nobody walks through: a 2.5 m cell is counted furnished only
+    // when its middle is under a piece, and a belt, booth or gondola often covers no cell's middle.
+    // Walkers keep their way between cells clear of all of these, and of the walls, where they can.
+    const obstacles: [Obstacles, Obstacles] = [new Obstacles(), new Obstacles()];
+    for (const rope of this.fittings.ropes) {
+      for (let i = 2; i + 1 < rope.pts.length; i += 2) obstacles[rope.floor === FLOOR.arrivals ? 0 : 1].add(rope.pts[i - 2], rope.pts[i - 1], rope.pts[i], rope.pts[i + 1]);
+    }
+    for (const f of this.fittings.items) {
+      if (!WALKED_ROUND.has(f.kind)) continue;
+      const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
+      const [a, b] = [f.length / 2, f.width / 2];
+      const c = [[a, b], [a, -b], [-a, -b], [-a, b]].map(([p, q]) => [f.x + ux * p - uy * q, f.y + uy * p + ux * q]);
+      for (const floor of f.floor === FLOOR.arrivals ? [FLOOR.arrivals] : [FLOOR.landside, FLOOR.airside]) {
+        for (let i = 0; i < 4; i += 1) this.plan.grids[floor].addWall(c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1], WALL_THROUGH);
+      }
+      for (let i = 0; i < 4; i += 1) obstacles[f.floor === FLOOR.arrivals ? 0 : 1].add(c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1]);
+    }
+    for (const w of this.plan.walls) for (let i = 2; i + 1 < w.pts.length; i += 2) obstacles[w.floor === 'arrivals' ? 0 : 1].add(w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1]);
+    for (const r of this.fittings.rooms) {
+      const ring = layout.terminals.areas[r.room].poly.outer;
+      const n = ring.length / 2;
+      for (let i = 0; i < n; i += 1) {
+        if (r.edges[i] === EDGE.door || r.edges[i] === EDGE.open) continue;
+        const j = (i + 1) % n;
+        obstacles[r.floor === 0 ? 0 : 1].add(ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1]);
+      }
+    }
+    this.people.obstacles = obstacles;
     this.bridges = new PassengerBridges(layout, this.plan, this.people, this.fittings, parked);
     this.people.setSeats(this.fittings.seats);
     this.seatHolder = new Int32Array(this.fittings.seats.length / 3).fill(-1);
@@ -772,6 +804,14 @@ export class Terminals {
           // Its desks in another's desks or another's line count against it; its line over another's
           // desks too, though less.
           if (place.kind === 'checkin') score -= clash(deskRow(heading + turn, back), this.deskRows) + clash(deskRow(heading + turn, back), this.lineAreas) + clash(lineArea(heading + turn, len, back), this.deskRows) * 0.2;
+          // Nor a wall inside between where its passengers stand at the desks and where its line's
+          // head waits behind them: everyone called would walk through it.
+          if (place.kind === 'checkin') {
+            const h = heading + turn;
+            const [hx, hy] = [Math.cos(h), Math.sin(h)];
+            const [sx, sy] = [place.x - hx * (back + 1.25), place.y - hy * (back + 1.25)];
+            if (this.innerWalls.across(place.floor, sx, sy, h, 1.55, (servers * spacing) / 2)) score -= 1;
+          }
           if (score > best.score) best = { heading: heading + turn, length: len, back, score };
         }
       }
