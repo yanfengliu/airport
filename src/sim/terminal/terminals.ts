@@ -14,7 +14,7 @@ import { BaggageClaim } from './baggage-claim.ts';
 import { PICKUP_RADIUS } from './claim-clearance.ts';
 import { receivingCells } from './claim-vestibule.ts';
 import { waitingStrip, ClaimLine, claimStances, type ClaimStance } from './baggage-stands.ts';
-import type { Layout } from '../../shared/layout.ts';
+import type { IndoorFloor, Layout } from '../../shared/layout.ts';
 import { closePassengerDoors, departureClosed, NOT_YET, type FlightBook, type Visit } from '../airside/flights.ts';
 import { CONFIG } from '../config.ts';
 import { AIRCRAFT, AIRLINES, AIRLINE_BY_CODE } from '../fleet.ts';
@@ -28,6 +28,7 @@ import { BRIDGE_FLOW, People, POSE, ROLE, STEP } from './people.ts';
 import { FLOOR, FLOOR_HEIGHT, WALL_THROUGH, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
 import { LANE_WIDTH, ServiceQueue, TURN_IN } from './queue.ts';
 import { Obstacles } from './obstacles.ts';
+import { openWhereCrossed } from './doorways.ts';
 import type { Transit } from '../transit/trains.ts';
 
 /**
@@ -283,7 +284,7 @@ export class Terminals {
   private readonly freeSpots = new Map<number, [number, number]>();
   private readonly freePoints = new Map<number, number>();
   /** The walls inside, the map's and round the rooms closed to travellers: no line or lane stands across one. */
-  private readonly innerWalls: InnerWalls;
+  private innerWalls: InnerWalls;
   /** Whether a point stands within the terminals' walls, as drawn. */
   private readonly withinWalls: (x: number, y: number) => boolean;
   private readonly nearShops = new Map<number, Place[]>();
@@ -387,6 +388,7 @@ export class Terminals {
       if (place.kind === 'checkpoint' || place.kind === 'checkin' || place.kind === 'customs' || place.kind === 'holdroom') this.queueAt(place);
     }
     this.clearLinesOfDesks();
+    this.openServicePassages();
     // The furniture goes where the queues and the rooms leave it room; walkers then keep clear of it.
     this.fittings = buildFittings(layout, this.plan, this.queues, (place) => this.brandOf(place), (place) => this.islandPartner(place) !== null);
     // The lines' ropes are walls to walkers: someone passing goes round a line, and someone joining
@@ -707,6 +709,35 @@ export class Terminals {
     queue.setOpen(place.kind === 'holdroom' ? laid.front.length : Math.min(2, laid.front.length));
     this.queues.set(place.id, queue);
     return queue;
+  }
+
+  /**
+   * Where the map draws a wall between the head of a line and one of its own desks, lanes, booths
+   * or readers (a counter's front, a booth's glass, a gate's screen), whoever is called there walks
+   * through it: there is a way through. Cut before anything else is put on the floor, while the
+   * walking grid holds only the walls.
+   */
+  private openServicePassages(): void {
+    const steps: { floor: IndoorFloor; from: [number, number]; to: [number, number] }[] = [];
+    const head = { x: 0, y: 0, dx: 0, dy: 0 };
+    for (const [placeId, queue] of this.queues) {
+      const place = this.plan.places[placeId];
+      queue.spotAt(0, head);
+      for (const s of queue.servers) {
+        const to: [number, number] = place.kind === 'checkpoint' ? [s.approachX, s.approachY] : [s.x, s.y];
+        steps.push({ floor: place.floor === FLOOR.arrivals ? 'arrivals' : 'departures', from: [head.x, head.y], to });
+      }
+    }
+    const opened = openWhereCrossed(this.plan.walls, steps);
+    if (!opened.doors.length) return;
+    this.plan.walls = opened.walls;
+    for (const grid of this.plan.grids) grid.through.fill(0);
+    for (const w of this.plan.walls) {
+      for (const floor of w.floor === 'arrivals' ? [FLOOR.arrivals] : [FLOOR.landside, FLOOR.airside]) {
+        for (let i = 2; i + 1 < w.pts.length; i += 2) this.plan.grids[floor].addWall(w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1], WALL_THROUGH);
+      }
+    }
+    this.innerWalls = new InnerWalls(this.plan.walls, this.plan.closed);
   }
 
   /**
