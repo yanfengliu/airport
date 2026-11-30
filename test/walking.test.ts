@@ -165,7 +165,12 @@ describe('walking in the terminals', () => {
     expect(traps.length).toBeGreaterThan(100);
     const walking = new Set(traps);
     for (let id = 0; id < people.high; id += 1) if (!walking.has(id)) people.remove(id);
-    const stuck = walkAll(people, (id) => fieldOf.get(id)!, traps, 3000);
+    // Turning back and forth for ever is going five minutes without getting nearer, which walkAll
+    // catches whenever it happens. Some traps start a kilometre from their gate, and thousands of
+    // them crowd the same corridors, where a crowd slows the walk to a third; such a walker is still
+    // getting nearer after 3,000 s (32 of 7,386 were, with the lines laid out apart), so all walk
+    // until they are there or stop getting nearer, and any still walking at 10,000 s fails too.
+    const stuck = walkAll(people, (id) => fieldOf.get(id)!, traps, 10_000);
     expect(stuck.slice(0, 5).map((id) => `${people.x[id].toFixed(1)},${people.y[id].toFixed(1)} at ${people.speed[id]} m/s`)).toEqual([]);
   });
 });

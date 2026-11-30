@@ -100,6 +100,7 @@ export function studyLines(sim: Sim, steps: number, keep = 40, onStep?: (step: n
   const pSerial = new Float64Array(cap);
   const stuckFor = new Float32Array(cap);
   const stuckTold = new Uint8Array(cap);
+  const settled = new Uint8Array(cap);
   const inLine = new Int32Array(cap).fill(-1);
   const serving = lines.map((l) => l.queue.servers.map(() => ({ person: -1, near: 0, total: 0, last: Infinity })));
   const study: LineStudy = { cases: [], counts: Object.fromEntries(KINDS.map((k) => [k, 0])) as Record<Kind, number>, byDoing: {}, served: 0, endDistances: [], joins: 0, joinDistances: [], steps };
@@ -131,7 +132,8 @@ export function studyLines(sim: Sim, steps: number, keep = 40, onStep?: (step: n
         const x = people.x[p];
         const y = people.y[p];
         const d = Math.hypot(x - px[p], y - py[p]);
-        const doing = lineNow[p] >= 0 ? activityName(people.act[p]) : `${activityName(people.act[p])}, not in a line`;
+        // Someone in line who has not yet once stood at their place is still joining it.
+        const doing = lineNow[p] >= 0 ? `${activityName(people.act[p])}${people.act[p] === ACT.queued ? (settled[p] ? ', moving up' : ', joining') : ''}` : `${activityName(people.act[p])}, not in a line`;
         if (d > 2) report({ kind: 'jump', step, person: p, x, y, floor: people.floor[p], line: lineNow[p], doing, note: `${d.toFixed(1)} m in one step`, once: `jump ${p} ${people.serial[p]}` });
         else if (d > 0.001) {
           const rope = ropes[people.floor[p]].crossing(px[p], py[p], x, y);
@@ -156,9 +158,11 @@ export function studyLines(sim: Sim, steps: number, keep = 40, onStep?: (step: n
           study.joinDistances.push(Math.hypot(people.x[p] - queue.entrance.x, people.y[p] - queue.entrance.y));
           stuckFor[p] = 0;
           stuckTold[p] = 0;
+          settled[p] = 0;
         }
         // Still short of their place in line and not moving.
         const off = Math.hypot(people.tx[p] - people.x[p], people.ty[p] - people.y[p]);
+        if (off < 0.5) settled[p] = 1;
         const moved = Math.hypot(people.x[p] - people.px[p], people.y[p] - people.py[p]);
         stuckFor[p] = off > 1 && moved < 0.02 ? stuckFor[p] + STEP_SECONDS : 0;
         if (stuckFor[p] >= 20 && !stuckTold[p]) {
