@@ -26,7 +26,10 @@ export class Obstacles {
     }
   }
 
-  /** Whether the way straight from a to b crosses one, touching aside. */
+  /**
+   * Whether the way straight from a to b crosses one. Ending on one, or starting from it, is not
+   * crossing it; going through one's end is, as where two meet at a corner the way goes through both.
+   */
   crosses(ax: number, ay: number, bx: number, by: number): boolean {
     const o = (px: number, py: number, qx: number, qy: number, rx: number, ry: number): number => (qx - px) * (ry - py) - (qy - py) * (rx - px);
     for (let i = Math.floor(Math.min(ax, bx) / this.size); i <= Math.floor(Math.max(ax, bx) / this.size); i += 1) {
@@ -37,7 +40,7 @@ export class Obstacles {
           const d2 = o(cx, cy, dx, dy, bx, by);
           const d3 = o(ax, ay, bx, by, cx, cy);
           const d4 = o(ax, ay, bx, by, dx, dy);
-          if (((d1 > 1e-9 && d2 < -1e-9) || (d1 < -1e-9 && d2 > 1e-9)) && ((d3 > 1e-9 && d4 < -1e-9) || (d3 < -1e-9 && d4 > 1e-9))) return true;
+          if (((d1 > 1e-9 && d2 < -1e-9) || (d1 < -1e-9 && d2 > 1e-9)) && !((d3 > 1e-9 && d4 > 1e-9) || (d3 < -1e-9 && d4 < -1e-9))) return true;
         }
       }
     }

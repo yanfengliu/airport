@@ -136,7 +136,9 @@ export class NavGrid {
       const d2 = (bx - ax) * (qy - ay) - (by - ay) * (qx - ax);
       const d3 = (qx - px) * (ay - py) - (qy - py) * (ax - px);
       const d4 = (qx - px) * (by - py) - (qy - py) * (bx - px);
-      return d1 * d2 < 0 && d3 * d4 < 0;
+      // Through the wall's end counts: where two pieces of wall meet at a corner, a step through
+      // the corner itself goes through both.
+      return d1 * d2 < 0 && d3 * d4 <= 0;
     };
     for (let r = Math.max(0, r0); r <= Math.min(this.rows - 1, r1); r += 1) {
       for (let c = Math.max(0, c0); c <= Math.min(this.cols - 1, c1); c += 1) {

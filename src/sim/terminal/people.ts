@@ -126,6 +126,8 @@ export class People {
   private aim: Int32Array;
   /** The cell a walker is stepping to, downhill on the field it follows; -1 for none chosen yet. */
   private toward: Int32Array;
+  /** The cell a walker last looked from at the way on to the cell it is stepping to; -1 for none. */
+  private lookedFrom: Int32Array;
   /** A point someone called to a server goes by on the way there: the mouth of a lane; NaN for none. */
   private viaX: Float32Array;
   private viaY: Float32Array;
@@ -193,6 +195,7 @@ export class People {
     this.serial = new Float64Array(capacity);
     this.aim = new Int32Array(capacity).fill(-1);
     this.toward = new Int32Array(capacity).fill(-1);
+    this.lookedFrom = new Int32Array(capacity).fill(-1);
     this.viaX = new Float32Array(capacity).fill(NaN);
     this.viaY = new Float32Array(capacity).fill(NaN);
     this.script = new Int32Array(capacity * STEPS * 2);
@@ -606,21 +609,27 @@ export class People {
     //
     // A wall can cut a cell, leaving someone in it on the other side from its middle. They are
     // where the middle they can see is: their own cell's, or the nearest of its neighbours'. The
-    // next cell is chosen from there, and chosen afresh when the step to it from there is through
-    // a wall the walking field goes round.
+    // next cell is chosen from there; and on coming into a cell, once, chosen afresh if the step
+    // on to it from there is through a wall the walking field goes round. Looking again as they
+    // move about in the cell could turn them back and forth where a wall's end hides the way on
+    // from one spot and not from the next.
     const level = this.obstacles?.[this.floor[id] === 0 ? 0 : 1];
     let target = this.toward[id];
     let from = cell;
     let choose = target < 0 || field[target] >= field[cell];
-    if (!choose && level && level.crosses(this.x[id], this.y[id], grid.cx[target], grid.cy[target])) {
-      from = this.seenCell(id, grid, cell, level);
-      const wall = grid.wallBetween(from, target);
-      choose = wall > 0 && wall < UNREACHABLE && field[from] < field[target] + wall;
+    if (!choose && level && this.lookedFrom[id] !== cell) {
+      this.lookedFrom[id] = cell;
+      if (level.crosses(this.x[id], this.y[id], grid.cx[target], grid.cy[target])) {
+        from = this.seenCell(id, grid, cell, level);
+        const wall = grid.wallBetween(from, target);
+        choose = wall > 0 && wall < UNREACHABLE && field[from] < field[target] + wall;
+      }
     }
     if (choose) {
       if (level && from === cell) from = this.seenCell(id, grid, cell, level);
       target = grid.downhill(field, from, ((id * 2654435761) >>> 0) / 4294967296);
       this.toward[id] = target;
+      this.lookedFrom[id] = cell;
     }
     const crowd = grid.occupancy[target];
     const pace = crowd > 9 ? 0.3 : crowd > 5 ? 0.6 : 1;
@@ -629,15 +638,20 @@ export class People {
       gx = grid.cx[target]; gy = grid.cy[target];
     }
     // Their place in the next cell is a little off its middle, each their own way. Where a wall, a
-    // piece of furniture or a rope stands between the middle and their place, or between them and
-    // it, they make for the middle; where one stands between them and the middle too, for the
-    // middle of the cell they are in first, from where the step is clear.
+    // piece of furniture or a rope stands between them and their place, or between the middle and
+    // their place (which would leave them on its far side), they make for the middle if nothing
+    // stands between them and it; else for the middle of the cell they are in first, from where
+    // the step is clear; else for their place if they can see it, as when the middle is under a
+    // piece of furniture; else for the middle, through what is in the way.
     if (level) {
+      const [x, y] = [this.x[id], this.y[id]];
       const [mx, my] = [grid.cx[target], grid.cy[target]];
-      if ((gx !== mx || gy !== my) && (level.crosses(mx, my, gx, gy) || level.crosses(this.x[id], this.y[id], gx, gy))) [gx, gy] = [mx, my];
-      if (level.crosses(this.x[id], this.y[id], gx, gy)) {
+      const seen = !level.crosses(x, y, gx, gy);
+      if (!seen || ((gx !== mx || gy !== my) && level.crosses(mx, my, gx, gy))) {
         const [fx, fy] = [grid.cx[from], grid.cy[from]];
-        if (from !== target && !level.crosses(this.x[id], this.y[id], fx, fy) && !level.crosses(fx, fy, mx, my)) [gx, gy] = [fx, fy];
+        if (!level.crosses(x, y, mx, my)) [gx, gy] = [mx, my];
+        else if (from !== target && !level.crosses(x, y, fx, fy) && !level.crosses(fx, fy, mx, my)) [gx, gy] = [fx, fy];
+        else if (!seen) [gx, gy] = [mx, my];
       }
     }
     this.moveTowards(id, gx, gy, this.speed[id] * pace * dt);

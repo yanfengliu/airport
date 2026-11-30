@@ -105,7 +105,7 @@ function crossing(px: number, py: number, qx: number, qy: number, s: Segment): n
   if (Math.abs(den) < 1e-12) return -1;
   const t = ((s.ax - px) * ey - (s.ay - py) * ex) / den;
   const u = ((s.ax - px) * dy - (s.ay - py) * dx) / den;
-  return t > 0 && t < 1 && u > 0 && u < 1 ? u : -1;
+  return t > 0 && t < 1 && u >= 0 && u <= 1 ? u : -1;
 }
 
 /**
@@ -143,7 +143,7 @@ export function cutDoorways(grids: readonly NavGrid[], walls: readonly IndoorWal
           const s = segments[index];
           if (!floorsOf(s.floor).includes(floor)) continue;
           const u = crossing(px, py, qx, qy, s);
-          if (u >= 0 && pieces(s).some(([from, to]) => u > from && u < to)) out.push({ s, u });
+          if (u >= 0 && pieces(s).some(([from, to]) => u >= from && u <= to)) out.push({ s, u });
         }
       }
     }
