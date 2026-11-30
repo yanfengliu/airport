@@ -6,7 +6,8 @@
 // 2.5 m cells counted a piece of furniture only where it covered a cell's middle, which a belt,
 // booth or gondola often does not; now the sides of every piece are walls to walkers, and a walker
 // whose way to its place in the next cell would cut a wall's end, a piece or a rope aims for the
-// cell's middle instead.
+// cell's middle instead. The walls and glass drawn round shops, cafés, lounges and restrooms were
+// not walls to the grid at all; now they are, but for their doors and open sides.
 //
 // What remains is held below and lowered as it is fixed. Most of it is the grid's own way through
 // a wall where the map has no door (a step across a wall costs a long way round, but is allowed),
@@ -24,13 +25,13 @@ const total = (rule: string): number => Object.entries(study().counts).filter(([
 describe('everyone walking in the terminals, ten minutes from 07:00', () => {
   it('walks round furniture, seldom through it or into it', () => {
     expect(Object.values(study().steps).reduce((a, b) => a + b, 0)).toBeGreaterThan(500_000);
-    expect(total('furniture')).toBeLessThan(2200);
+    expect(total('furniture')).toBeLessThan(2000);
     expect(total('inside')).toBeLessThan(900);
   });
 
   it('keeps walls between rooms, held where the map gives them no door', () => {
     expect(total('wall')).toBeLessThan(5500);
-    expect(total('room')).toBeLessThan(2500);
+    expect(total('room')).toBeLessThan(1100);
   });
 
   it('moves nobody more than a step at a time on a floor', () => {

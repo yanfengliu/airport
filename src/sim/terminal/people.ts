@@ -221,6 +221,11 @@ export class People {
     return this.points.length / 2 - 1;
   }
 
+  /** Where point `id` of the point table is. */
+  pointAt(id: number): [number, number] {
+    return [this.points[id * 2], this.points[id * 2 + 1]];
+  }
+
   /** The seat table: x, y and the way the sitter faces, three numbers per seat. */
   setSeats(seats: ArrayLike<number>): void {
     this.seats = seats;

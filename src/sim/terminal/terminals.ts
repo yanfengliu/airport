@@ -411,6 +411,8 @@ export class Terminals {
       for (let i = 0; i < 4; i += 1) obstacles[f.floor === FLOOR.arrivals ? 0 : 1].add(c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1]);
     }
     for (const w of this.plan.walls) for (let i = 2; i + 1 < w.pts.length; i += 2) obstacles[w.floor === 'arrivals' ? 0 : 1].add(w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1]);
+    // The walls and glass drawn round shops, cafés, lounges and restrooms are walls to walkers too,
+    // who go in and out by their doors and open sides.
     for (const r of this.fittings.rooms) {
       const ring = layout.terminals.areas[r.room].poly.outer;
       const n = ring.length / 2;
@@ -418,6 +420,7 @@ export class Terminals {
         if (r.edges[i] === EDGE.door || r.edges[i] === EDGE.open) continue;
         const j = (i + 1) % n;
         obstacles[r.floor === 0 ? 0 : 1].add(ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1]);
+        for (const floor of r.floor === 0 ? [FLOOR.arrivals] : [FLOOR.landside, FLOOR.airside]) this.plan.grids[floor].addWall(ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1], WALL_THROUGH);
       }
     }
     this.people.obstacles = obstacles;
@@ -1529,7 +1532,12 @@ export class Terminals {
       }
       return;
     }
-    this.people.setScript(person, [STEP.point, this.rng.pick(this.around(holdroom, 16, 30, holdroom.heading)), ...until, ...board]);
+    // No seat: a place to stand near the gate, one walked to straight without passing a wall, a
+    // piece of furniture or a rope, if there is one.
+    const spots = this.around(holdroom, 16, 30, holdroom.heading);
+    const level = this.people.obstacles?.[holdroom.floor === FLOOR.arrivals ? 0 : 1];
+    const clear = level ? spots.filter((p) => !level.crosses(this.people.x[person], this.people.y[person], ...this.people.pointAt(p))) : spots;
+    this.people.setScript(person, [STEP.point, this.rng.pick(clear.length ? clear : spots), ...until, ...board]);
   }
 
   /** A departing party has reached the shop, café or lounge it made for: it browses, eats or sits, then goes to its gate. */
@@ -1546,21 +1554,38 @@ export class Terminals {
       return;
     }
     const aisles = this.aislePoints.get(shop.id);
-    const stand = (): number => (aisles?.length ? this.rng.pick(aisles) : this.rng.pick(this.around(shop, 7, 10)));
+    const options = aisles?.length ? aisles : this.around(shop, 7, 10);
+    // A customer walks straight from one spot to the next: of the spots, one reached from where
+    // they are without passing a shelf, a wall or a rope, if there is one; and, when they go on to
+    // the till after, one from which the till is in reach too.
+    const level = this.people.obstacles?.[shop.floor === FLOOR.arrivals ? 0 : 1];
+    const clear = (from: number | [number, number], to: number): boolean => {
+      const [ax, ay] = typeof from === 'number' ? this.people.pointAt(from) : from;
+      const [bx, by] = this.people.pointAt(to);
+      return !level || !level.crosses(ax, ay, bx, by);
+    };
+    const stand = (from: number | [number, number], then = -1): number => {
+      const good = options.filter((p) => clear(from, p) && (then < 0 || clear(p, then)));
+      return this.rng.pick(good.length ? good : options);
+    };
+    const here: [number, number] = [this.people.x[person], this.people.y[person]];
     if (shop.kind === 'lounge') {
       const seat = this.takeSeats(person, shop, 'lounge');
-      const here = seat >= 0 ? [STEP.sit, seat] : [STEP.point, stand()];
+      const at = seat >= 0 ? [STEP.sit, seat] : [STEP.point, stand(here)];
       this.activityPlace[person] = -1;
-      this.people.setScript(person, [...here, STEP.wait, dwell, ...toGate]);
+      this.people.setScript(person, [...at, STEP.wait, dwell, ...toGate]);
       return;
     }
     if (shop.kind === 'food') {
-      this.people.setScript(person, [STEP.point, stand(), STEP.notify, EVENT.shop]);
+      this.people.setScript(person, [STEP.point, stand(here), STEP.notify, EVENT.shop]);
       return;
     }
     // Browse the shelves, then pay at the till (the first aisle point where one fits).
     const half = Math.round(dwell / 2);
-    this.people.setScript(person, [STEP.point, stand(), STEP.wait, half, STEP.point, stand(), STEP.wait, dwell - half, STEP.point, aisles?.[0] ?? stand(), STEP.notify, EVENT.shop]);
+    const till = aisles?.[0] ?? -1;
+    const first = stand(here);
+    const second = stand(first, till);
+    this.people.setScript(person, [STEP.point, first, STEP.wait, half, STEP.point, second, STEP.wait, dwell - half, STEP.point, till >= 0 ? till : stand(second), STEP.notify, EVENT.shop]);
   }
 
   /** A customer has reached the till. A café customer takes a seat once the meal is paid for. */
