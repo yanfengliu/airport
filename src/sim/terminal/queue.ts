@@ -50,6 +50,10 @@ export const SPACING = 0.85;
  */
 const CROWD_LOOSER = 0.75;
 const CROWD_TRIES = 3000;
+/** How far from its middle the `k`th place of the crowd past the ropes stands, metres: its spiral fills a half circle. */
+const spiralRadius = (k: number): number => 0.95 * Math.sqrt(k + 0.5);
+/** Where someone in the crowd past the ropes may stand instead of on their own way out: metres further out, and radians round, nearest first. */
+const CROWD_BENDS: readonly (readonly [number, number])[] = [0, 1, 2, 4, 6].flatMap((dr) => [0, 0.15, -0.15, 0.3, -0.3, 0.5, -0.5, 0.8, -0.8, 1.2, -1.2].map((da) => [dr, da] as const));
 /** Metres in from the ropes' front or back that a walk along the line turns from one lane into the next: half the gap the ropes between lanes leave. */
 export const TURN_IN = LANE_WIDTH / 2;
 /** Metres beyond the ropes' front that someone called out of the line steps before heading for their server. */
@@ -69,6 +73,11 @@ export class ServiceQueue {
   /** Seconds waited by the last people to reach a server, for the measured wait. */
   private readonly recentWaits: number[] = [];
   private readonly joinedAt = new Map<number, number>();
+  /** The order each person in the line joined it in: their way out from the middle of the crowd past the ropes. */
+  private readonly tickets = new Map<number, number>();
+  private nextTicket = 0;
+  /** For a ticket whose own way out runs off the floor, how much further out and how far round it stands instead. */
+  private readonly crowdBend = new Map<number, [number, number]>();
   /** Where the crowd past the ropes may stand, or null for anywhere. */
   private readonly standable: ((x: number, y: number) => boolean) | null;
   /** The whole places of the crowd's spiral it may stand in, in the order it fills them: found as far as needed. */
@@ -128,6 +137,7 @@ export class ServiceQueue {
   }
 
   join(person: number, now: number): void {
+    this.tickets.set(person, this.nextTicket++);
     this.line.push(person);
     this.joinedAt.set(person, now);
   }
@@ -145,6 +155,8 @@ export class ServiceQueue {
     const at = this.line.indexOf(person);
     if (at >= 0) this.line.splice(at, 1);
     this.joinedAt.delete(person);
+    this.crowdBend.delete(this.tickets.get(person) ?? -1);
+    this.tickets.delete(person);
     for (const server of this.servers) if (server.serving === person) server.serving = -1;
   }
 
@@ -231,9 +243,27 @@ export class ServiceQueue {
 
   /**
    * Where someone stands with `d` metres of line ahead of them (0 is the head), and which way the
-   * line runs there.
+   * line runs there. Given who they are, a place in the crowd past the ropes keeps their own way
+   * out from its middle, and only comes nearer as the line moves: a crowd drifts forward, its
+   * people each stepping up when there is room, never crossing it to the next place of an order.
    */
-  spotAt(d: number, out: LineSpot): void {
+  spotAt(d: number, out: LineSpot, person = -1): void {
+    const ticket = person >= 0 ? this.tickets.get(person) : undefined;
+    if (ticket !== undefined && d > this.cum[this.cum.length - 1]) {
+      const r = spiralRadius((d - this.cum[this.cum.length - 1]) / SPACING / CROWD_LOOSER);
+      // Their own way out, or, where the floor is not there, the nearest way round from it that
+      // is, or a little further out; what served before is tried first.
+      const bends = this.crowdBend.get(ticket);
+      for (const [dr, da] of bends ? [bends, ...CROWD_BENDS] : CROWD_BENDS) {
+        const [x, y] = this.crowdOn(r + dr, ticket, da);
+        if (this.standable && !this.standable(x, y)) continue;
+        if (dr || da || bends) this.crowdBend.set(ticket, [dr, da]);
+        out.dx = Math.cos(this.shape.heading);
+        out.dy = Math.sin(this.shape.heading);
+        [out.x, out.y] = [x, y];
+        return;
+      }
+    }
     const total = this.cum[this.cum.length - 1];
     if (d <= total) {
       let i = 1;
@@ -263,6 +293,11 @@ export class ServiceQueue {
 
   /** The `k`th place of the crowd past the ropes, as its half circle fills, the floor aside. */
   private crowdAt(k: number): [number, number] {
+    return this.crowdOn(spiralRadius(k), k);
+  }
+
+  /** In the crowd past the ropes, `r` metres from its middle the way its spiral's `k`th place lies, turned `turn` radians, within the half circle. */
+  private crowdOn(r: number, k: number, turn = 0): [number, number] {
     const ux = Math.cos(this.shape.heading);
     const uy = Math.sin(this.shape.heading);
     const n = this.path.length;
@@ -270,8 +305,7 @@ export class ServiceQueue {
     const ey = this.path[n - 1];
     // The entrance's place across the rectangle; the crowd stands behind the back edge there.
     const across = (ex - this.shape.x) * -uy + (ey - this.shape.y) * ux;
-    const r = 0.95 * Math.sqrt(k + 0.5);
-    const a = ((k * 2.39996323) % Math.PI) - Math.PI / 2;
+    const a = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, ((k * 2.39996323) % Math.PI) - Math.PI / 2 + turn));
     const back = this.shape.length / 2 + 0.9 + r * Math.cos(a);
     const side = across + r * Math.sin(a);
     return [this.shape.x - ux * back - uy * side, this.shape.y - uy * back + ux * side];
@@ -342,6 +376,8 @@ export class ServiceQueue {
       }
       if (s.serving < 0 && s.open && this.line.length) {
         const person = this.line.shift()!;
+        this.crowdBend.delete(this.tickets.get(person) ?? -1);
+        this.tickets.delete(person);
         const waited = now - (this.joinedAt.get(person) ?? now);
         this.joinedAt.delete(person);
         this.totalServed += 1;

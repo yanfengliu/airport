@@ -684,7 +684,7 @@ export class People {
    * line, a little to one side as people stand, facing roughly the way it goes.
    */
   private standAt(id: number, queue: ServiceQueue, ahead: number): void {
-    queue.spotAt(ahead, this.spot);
+    queue.spotAt(ahead, this.spot, id);
     const side = this.ox[id] * 0.3;
     this.spot.x += -this.spot.dy * side;
     this.spot.y += this.spot.dx * side;
