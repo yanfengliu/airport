@@ -152,32 +152,50 @@ describe('a walker beside a wall', () => {
     }
   });
 
-  it('walks round a wall that cuts the cell they stand in, from either side of it', () => {
+  it('walks round a wall that cuts the cell they stand in, from either side of it, never back and forth', () => {
     // The wall runs through cells, not between them: at x = 9 through the cells 7.5 to 10 across,
     // and at x = 11 through those 10 to 12.5 across. Walkers stand on the side of it away from
-    // their cell's middle, with the place they are going on the far side of the wall from them.
-    for (const [wallX, startX, goalX] of [[9, 9.6, 3.75], [11, 10.4, 16.25]]) {
+    // their cell's middle, anywhere along it, with the place they are going on the far side of the
+    // wall from them, each with any of the offsets people keep in a cell.
+    const jitters = [0, 100, 199].flatMap((a) => [0, 100, 199].map((b) => a | (b << 8)));
+    const failures: string[] = [];
+    let walkers = 0;
+    for (const [wallX, side, goalX] of [[9, 1, 3.75], [11, -1, 16.25]]) {
       const grid = new NavGrid([hall], 2.5);
       grid.addWall(wallX, 0, wallX, 10, WALL_THROUGH);
       const obstacles = new Obstacles();
       obstacles.add(wallX, 0, wallX, 10);
-      const people = new People(16, [grid], () => 0);
-      people.obstacles = [obstacles, obstacles];
       const goal = grid.cellAt(goalX, 1.25);
-      const f = people.addField(0, grid.field([goal]), grid.cx[goal], grid.cy[goal]);
-      for (const [y, jitter] of [[1.25, 100 | (100 << 8)], [3.4, 0], [0.6, 199 | (199 << 8)]]) {
-        const id = people.add(ROLE.passenger, 0, startX, y, 1.3, 0, jitter);
-        people.setScript(id, [STEP.walk, f]);
-        let [x0, y0] = [people.x[id], people.y[id]];
-        let crossings = 0;
-        for (let now = 0; now < 120 && people.act[id] !== ACT.idle; now += CONFIG.dt) {
-          people.step(now, CONFIG.dt, 0, 1);
-          if (obstacles.crosses(x0, y0, people.x[id], people.y[id])) crossings += 1;
-          [x0, y0] = [people.x[id], people.y[id]];
+      const field = grid.field([goal]);
+      for (const away of [0.15, 0.5, 0.9]) {
+        for (const y of [0.4, 1.25, 3.4, 5.1, 7.6, 9.3]) {
+          for (const jitter of jitters) {
+            const people = new People(4, [grid], () => 0);
+            people.obstacles = [obstacles, obstacles];
+            const f = people.addField(0, field, grid.cx[goal], grid.cy[goal]);
+            const id = people.add(ROLE.passenger, 0, wallX + side * away, y, 1.3, 0, jitter);
+            people.setScript(id, [STEP.walk, f]);
+            walkers += 1;
+            let [x0, y0] = [people.x[id], people.y[id]];
+            let crossings = 0;
+            let walked = 0;
+            // Idle until its first step takes up the script; idle again once there.
+            for (let now = 0; now < 120; now += CONFIG.dt) {
+              people.step(now, CONFIG.dt, 0, 1);
+              if (obstacles.crosses(x0, y0, people.x[id], people.y[id])) crossings += 1;
+              walked += Math.hypot(people.x[id] - x0, people.y[id] - y0);
+              [x0, y0] = [people.x[id], people.y[id]];
+              if (people.act[id] === ACT.idle) break;
+            }
+            // There is within a step of the goal's cell, as People counts it, at their place in it.
+            const there = people.act[id] === ACT.idle && Math.hypot(people.x[id] - grid.cx[goal], people.y[id] - grid.cy[goal]) < 4;
+            // Round the wall's end, 10 m from the floor's edge, and no further than a walk there and back.
+            if (crossings || !there || walked > 45) failures.push(`wall at ${wallX}, from ${(wallX + side * away).toFixed(2)},${y}, offsets ${jitter}: ${crossings} through the wall, ${walked.toFixed(1)} m walked, ${there ? 'there' : `stopped at ${people.x[id].toFixed(2)},${people.y[id].toFixed(2)}`}`);
+          }
         }
-        expect({ wallX, y, crossings, there: people.act[id] === ACT.idle }).toEqual({ wallX, y, crossings: 0, there: true });
-        people.remove(id);
       }
     }
+    expect(walkers).toBe(324);
+    expect(failures.slice(0, 6)).toEqual([]);
   });
 });

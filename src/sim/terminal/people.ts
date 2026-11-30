@@ -628,13 +628,17 @@ export class People {
     if (this.floor[id] === 0 && this.claimAisles && !this.claimAisles.clear(gx, gy, gx, gy)) {
       gx = grid.cx[target]; gy = grid.cy[target];
     }
-    // Where the way to their place in the next cell would cut a wall's end, a piece of furniture or
-    // a rope, to its middle; where the way to that would too, to the middle of the cell they are
-    // in first, from where the step is clear.
-    if (level && level.crosses(this.x[id], this.y[id], gx, gy)) {
-      const [mx, my, fx, fy] = [grid.cx[target], grid.cy[target], grid.cx[from], grid.cy[from]];
-      if ((gx !== mx || gy !== my) && !level.crosses(this.x[id], this.y[id], mx, my)) [gx, gy] = [mx, my];
-      else if (from !== target && !level.crosses(this.x[id], this.y[id], fx, fy) && !level.crosses(fx, fy, mx, my)) [gx, gy] = [fx, fy];
+    // Their place in the next cell is a little off its middle, each their own way. Where a wall, a
+    // piece of furniture or a rope stands between the middle and their place, or between them and
+    // it, they make for the middle; where one stands between them and the middle too, for the
+    // middle of the cell they are in first, from where the step is clear.
+    if (level) {
+      const [mx, my] = [grid.cx[target], grid.cy[target]];
+      if ((gx !== mx || gy !== my) && (level.crosses(mx, my, gx, gy) || level.crosses(this.x[id], this.y[id], gx, gy))) [gx, gy] = [mx, my];
+      if (level.crosses(this.x[id], this.y[id], gx, gy)) {
+        const [fx, fy] = [grid.cx[from], grid.cy[from]];
+        if (from !== target && !level.crosses(this.x[id], this.y[id], fx, fy) && !level.crosses(fx, fy, mx, my)) [gx, gy] = [fx, fy];
+      }
     }
     this.moveTowards(id, gx, gy, this.speed[id] * pace * dt);
     const now = grid.cellAt(this.x[id], this.y[id]);
