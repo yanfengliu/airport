@@ -5,6 +5,7 @@
 import type { ClaimAisles } from './claim-aisles.ts';
 import type { WalkwayPoint } from '../../shared/jet-bridge.ts';
 import { UNREACHABLE, type NavGrid } from './grid.ts';
+import { CONFIG } from '../config.ts';
 import { SPACING, type LineSpot, type ServiceQueue } from './queue.ts';
 
 export const ROLE = { passenger: 0, security: 1, agent: 2, gate: 3, shop: 4, cleaner: 5, ramp: 6, crew: 7, officer: 8 } as const;
@@ -88,6 +89,10 @@ export class People {
   ty: Float32Array;
   until: Float64Array;
   queue: Int32Array;
+  /** Metres of line ahead of the place someone in a line is making for: how far along the line it is. */
+  queueAhead: Float32Array;
+  /** 1 for someone called to a server who has yet to leave the line through its head. */
+  leavingLine: Uint8Array;
   /** A small per-person offset inside a cell, so a crowd is not a grid of dots. */
   ox: Float32Array;
   oy: Float32Array;
@@ -142,6 +147,8 @@ export class People {
   private readonly queues: ServiceQueue[] = [];
   private readonly signals: Uint8Array;
   private readonly spot: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
+  /** The next point of someone's way along a line or out of it. */
+  private readonly way: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
   events: PeopleEvents | null = null;
   claimAisles?: ClaimAisles;
 
@@ -166,6 +173,8 @@ export class People {
     this.ty = new Float32Array(capacity);
     this.until = new Float64Array(capacity);
     this.queue = new Int32Array(capacity).fill(-1);
+    this.queueAhead = new Float32Array(capacity);
+    this.leavingLine = new Uint8Array(capacity);
     this.ox = new Float32Array(capacity);
     this.oy = new Float32Array(capacity);
     this.colour = new Uint8Array(capacity);
@@ -228,6 +237,11 @@ export class People {
   addQueue(queue: ServiceQueue): number {
     this.queues.push(queue);
     return this.queues.length - 1;
+  }
+
+  /** Put a queue laid out again in place of the one numbered `id`, before anyone has joined it. */
+  replaceQueue(id: number, queue: ServiceQueue): void {
+    this.queues[id] = queue;
   }
 
   queueAt(id: number): ServiceQueue {
@@ -447,12 +461,16 @@ export class People {
           // Out through the lane or past the booth, then on with the script.
           if (this.moveTowards(id, this.tx[id], this.ty[id], this.speed[id] * dt)) this.act[id] = ACT.idle;
           break;
-        case ACT.queued:
-          // Where to stand is set for the whole line at once, in stepQueues.
-          this.moveTowards(id, this.tx[id], this.ty[id], this.speed[id] * 1.2 * dt);
+        case ACT.queued: {
+          // Where to stand is set for the whole line at once, in stepQueues; the way there keeps
+          // between the line's ropes, in at its entrance and round the turns of its lanes.
+          const line = this.queues[this.queue[id]];
+          if (line?.waypoint(this.x[id], this.y[id], this.queueAhead[id], this.way)) this.moveTowards(id, this.way.x, this.way.y, this.speed[id] * 1.2 * dt);
+          else this.moveTowards(id, this.tx[id], this.ty[id], this.speed[id] * 1.2 * dt);
           break;
+        }
         case ACT.served:
-          this.approachServer(id, this.speed[id] * dt);
+          this.approachServer(id, this.speed[id] * dt, now);
           break;
         case ACT.wait:
           if (now >= this.until[id]) this.next(id);
@@ -520,6 +538,7 @@ export class People {
         this.standAt(id, queue, ahead);
         this.tx[id] = this.spot.x;
         this.ty[id] = this.spot.y;
+        this.queueAhead[id] = ahead;
         return false;
       }
       case STEP.wait:
@@ -600,10 +619,24 @@ export class People {
 
   /** Someone called from the side of a bank of lanes first gets behind their mouths, then
    * crosses the clear aisle to their own lane. A diagonal from the side cuts through its neighbours. */
-  private approachServer(id: number, distance: number): void {
+  private approachServer(id: number, distance: number, now: number): void {
+    // Out of the line first, the way it goes: along its lanes to the head, and out where the ropes
+    // leave the first lane open.
+    const line = this.queue[id] >= 0 ? this.queues[this.queue[id]] : undefined;
+    if (this.leavingLine[id]) {
+      if (line?.inside(this.x[id], this.y[id], -0.3) && line.along(this.x[id], this.y[id]) <= line.firstLane + 0.5) {
+        const turning = line.waypoint(this.x[id], this.y[id], 0, this.way);
+        if (!turning) line.headExit(this.way);
+        if (this.moveTowards(id, this.way.x, this.way.y, distance) && !turning) this.leavingLine[id] = 0;
+        return;
+      }
+      // Out of it, or called from further back: on to the server, and the line is not gone back into.
+      this.leavingLine[id] = 0;
+    }
     const mx = this.viaX[id], my = this.viaY[id];
     if (Number.isNaN(mx)) {
-      this.moveTowards(id, this.tx[id], this.ty[id], distance);
+      // There: the service, timed from the call, ends no sooner than its share at the desk from now.
+      if (this.moveTowards(id, this.tx[id], this.ty[id], distance) && line) line.arrive(id, now, CONFIG.travellers.atDesk);
       return;
     }
     const dx = this.tx[id] - mx, dy = this.ty[id] - my;
@@ -675,6 +708,7 @@ export class People {
         if (place === 0 || gap > 0.5 + 0.55 * Math.abs(this.ox[id] / 0.9)) {
           this.tx[id] = this.spot.x;
           this.ty[id] = this.spot.y;
+          this.queueAhead[id] = ahead;
         }
         ahead += this.room(id);
       }
@@ -683,6 +717,7 @@ export class People {
         (person) => this.events?.serviceTime(person, q) ?? 30,
         (person, server, waited) => {
           this.act[person] = ACT.served;
+          this.leavingLine[person] = 1;
           this.tx[person] = queue.servers[server].x;
           this.ty[person] = queue.servers[server].y;
           this.viaX[person] = queue.servers[server].approachX;

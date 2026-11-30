@@ -33,7 +33,7 @@ const CELL = 2.5;
  * to 30 m is shorter. Kept small enough that a long way through many walls drawn without their
  * doors still fits the field's sixteen bits.
  */
-const WALL_THROUGH = 120;
+export const WALL_THROUGH = 120;
 
 /** The closed rooms that stay closed, by map. */
 const STAY_CLOSED = new WeakMap<Layout, ClosedRoom[]>();

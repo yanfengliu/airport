@@ -25,6 +25,9 @@ export interface Server {
   /** Person being served, or -1, and when their turn ends. */
   serving: number;
   until: number;
+  /** Whether the person being served has reached the server, and how long their service was to take, seconds. */
+  arrived: boolean;
+  takes: number;
   /** People served since the facility opened, for throughput figures. */
   served: number;
 }
@@ -47,6 +50,10 @@ export const SPACING = 0.85;
  */
 const CROWD_LOOSER = 0.75;
 const CROWD_TRIES = 3000;
+/** Metres in from the ropes' front or back that a walk along the line turns from one lane into the next: half the gap the ropes between lanes leave. */
+export const TURN_IN = LANE_WIDTH / 2;
+/** Metres beyond the ropes' front that someone called out of the line steps before heading for their server. */
+const HEAD_OUT = 0.8;
 
 export class ServiceQueue {
   readonly shape: QueueShape;
@@ -76,7 +83,7 @@ export class ServiceQueue {
   constructor(shape: QueueShape, servers: readonly { x: number; y: number; exitX?: number; exitY?: number; approachX?: number; approachY?: number }[], standable: ((x: number, y: number) => boolean) | null = null) {
     this.shape = shape;
     this.standable = standable;
-    for (const s of servers) this.servers.push({ x: s.x, y: s.y, exitX: s.exitX ?? NaN, exitY: s.exitY ?? NaN, approachX: s.approachX ?? NaN, approachY: s.approachY ?? NaN, open: false, serving: -1, until: 0, served: 0 });
+    for (const s of servers) this.servers.push({ x: s.x, y: s.y, exitX: s.exitX ?? NaN, exitY: s.exitY ?? NaN, approachX: s.approachX ?? NaN, approachY: s.approachY ?? NaN, open: false, serving: -1, until: 0, arrived: false, takes: 0, served: 0 });
     // The head of the line is at the front edge; lanes run back and forth behind it.
     const ux = Math.cos(shape.heading);
     const uy = Math.sin(shape.heading);
@@ -86,8 +93,11 @@ export class ServiceQueue {
     const halfL = shape.length / 2;
     for (let lane = 0; lane < this.lanes; lane += 1) {
       const across = (lane - (this.lanes - 1) / 2) * LANE_WIDTH;
-      const near: [number, number] = [shape.x + ux * halfL + nx * across, shape.y + uy * halfL + ny * across];
-      const far: [number, number] = [shape.x - ux * halfL + nx * across, shape.y - uy * halfL + ny * across];
+      // Each lane's ends stand in from the ropes' front and back, in the middle of the gap the ropes
+      // between lanes leave there: the line turns from one lane into the next inside its ropes.
+      const end = halfL - TURN_IN;
+      const near: [number, number] = [shape.x + ux * end + nx * across, shape.y + uy * end + ny * across];
+      const far: [number, number] = [shape.x - ux * end + nx * across, shape.y - uy * end + ny * across];
       const [first, second] = lane % 2 === 0 ? [near, far] : [far, near];
       this.addPoint(first[0], first[1]);
       this.addPoint(second[0], second[1]);
@@ -146,6 +156,77 @@ export class ServiceQueue {
   /** Where the line is joined: the far end of the ropes. */
   get entrance(): { x: number; y: number } {
     return { x: this.path[this.path.length - 2], y: this.path[this.path.length - 1] };
+  }
+
+  /** Whether a point stands between the ropes, at least `margin` metres in from them (out from them, below zero). */
+  inside(x: number, y: number, margin = 0): boolean {
+    const { x: cx, y: cy, heading, length } = this.shape;
+    const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
+    const a = (x - cx) * ux + (y - cy) * uy;
+    const b = -(x - cx) * uy + (y - cy) * ux;
+    return Math.abs(a) <= length / 2 - margin && Math.abs(b) <= (this.lanes * LANE_WIDTH) / 2 - margin;
+  }
+
+  /** How far along the line from its head the point of its path nearest (x, y) is, metres. */
+  along(x: number, y: number): number {
+    let best = Infinity;
+    let at = 0;
+    for (let i = 1; i < this.cum.length; i += 1) {
+      const [x0, y0, x1, y1] = [this.path[(i - 1) * 2], this.path[(i - 1) * 2 + 1], this.path[i * 2], this.path[i * 2 + 1]];
+      const [dx, dy] = [x1 - x0, y1 - y0];
+      const len2 = dx * dx + dy * dy || 1;
+      const t = Math.max(0, Math.min(1, ((x - x0) * dx + (y - y0) * dy) / len2));
+      const d = Math.hypot(x0 + dx * t - x, y0 + dy * t - y);
+      if (d < best) [best, at] = [d, this.cum[i - 1] + t * Math.sqrt(len2)];
+    }
+    return at;
+  }
+
+  /** Point `i` of the line's path: a lane's end, where the line turns into the next lane, in the gap the ropes leave. */
+  private turnPoint(i: number, out: LineSpot): void {
+    out.x = this.path[i * 2];
+    out.y = this.path[i * 2 + 1];
+  }
+
+  /**
+   * Where someone between the line's ropes at (x, y), on the way to the place `to` metres along
+   * it, steps next so as to keep between them: round each turn of the lanes between here and there,
+   * through the middle of its gap. False when the way straight there is clear, in the same lane, or
+   * when they are outside the ropes or going to a place in the crowd past them.
+   */
+  waypoint(x: number, y: number, to: number, out: LineSpot): boolean {
+    const last = this.cum.length - 1;
+    if (to > this.cum[last] + 0.01) return false;
+    // From outside the ropes (joining, or in the crowd past them), straight to the place: the ropes
+    // stand where they are whether the line is long or short, and a short line is not walked whole.
+    if (!this.inside(x, y, -0.3)) return false;
+    const from = this.along(x, y);
+    const down = to < from;
+    // The turns between here and there, nearest first; any one already reached is passed.
+    let pick = -1;
+    for (let i = 1; i < last; i += 1) {
+      const c = this.cum[i];
+      if (down ? !(c < from + 0.05 && c > to + 0.05) : !(c > from - 0.05 && c < to - 0.05)) continue;
+      if (pick >= 0 && (down ? c < this.cum[pick] : c > this.cum[pick])) continue;
+      this.turnPoint(i, out);
+      if (Math.hypot(out.x - x, out.y - y) < 0.3) continue;
+      pick = i;
+    }
+    if (pick < 0) return false;
+    this.turnPoint(pick, out);
+    return true;
+  }
+
+  /** Metres of line in its first lane, the one open at the head. */
+  get firstLane(): number {
+    return this.cum[1];
+  }
+
+  /** Out of the line through its head: a step beyond the ropes' front, where the first lane is open. */
+  headExit(out: LineSpot): void {
+    const [ux, uy] = [Math.cos(this.shape.heading), Math.sin(this.shape.heading)];
+    out.x = this.path[0] + ux * (TURN_IN + HEAD_OUT);
+    out.y = this.path[1] + uy * (TURN_IN + HEAD_OUT);
   }
 
   /**
@@ -246,14 +327,14 @@ export class ServiceQueue {
   }
 
   /**
-   * Move the line on: finish anyone whose time is up and call the next person to each free open
-   * server. `serviceTime` gives how long a person will take; `done` is told who has finished and
-   * `called` who has gone to which server.
+   * Move the line on: finish anyone whose time is up and who has reached their server, and call
+   * the next person to each free open server. `serviceTime` gives how long a person will take,
+   * timed from the call; `done` is told who has finished and `called` who has gone to which server.
    */
   step(now: number, serviceTime: (person: number) => number, called: (person: number, server: number, waited: number) => void, done: (person: number, server: number) => void): void {
     for (let i = 0; i < this.servers.length; i += 1) {
       const s = this.servers[i];
-      if (s.serving >= 0 && now >= s.until) {
+      if (s.serving >= 0 && s.arrived && now >= s.until) {
         const person = s.serving;
         s.serving = -1;
         s.served += 1;
@@ -269,9 +350,23 @@ export class ServiceQueue {
         this.recentWaits.push(waited);
         if (this.recentWaits.length > 40) this.recentWaits.shift();
         s.serving = person;
-        s.until = now + serviceTime(person);
+        s.takes = serviceTime(person);
+        s.until = now + s.takes;
+        s.arrived = false;
         called(person, i, waited);
       }
+    }
+  }
+
+  /**
+   * The person a server called has reached it: their service ends no sooner than `atDesk` of it
+   * from now, however long they took to come. Said again, it changes nothing.
+   */
+  arrive(person: number, now: number, atDesk: number): void {
+    for (const s of this.servers) {
+      if (s.serving !== person || s.arrived) continue;
+      s.arrived = true;
+      s.until = Math.max(s.until, now + s.takes * atDesk);
     }
   }
 

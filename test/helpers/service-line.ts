@@ -16,6 +16,7 @@
 // they are already in or being served at, is assumed here; test/line-membership.test.ts checks
 // that People keeps it through a busy hour of the real airport.
 
+import { CONFIG } from '../../src/sim/config.ts';
 import { ServiceQueue } from '../../src/sim/terminal/queue.ts';
 import { explore, type Explored, type System } from './explore.ts';
 
@@ -24,13 +25,17 @@ export interface LineSize {
   desks: number;
 }
 
-/** Ticks a service may take. */
+/** Ticks a service may take, timed from the call. */
 const TIMES = [1, 2] as const;
+/** The share of a service the person called must spend at the desk, as the simulation has it. */
+const AT_DESK = CONFIG.travellers.atDesk;
 
 type Action =
   | { kind: 'join'; person: number }
   | { kind: 'leave'; person: number }
   | { kind: 'open'; desks: number }
+  /** Someone called reaches their desk. */
+  | { kind: 'arrive'; person: number }
   /** The clock moves on a tick and the line with it: the service time of each person called, in turn, and whether each person finishing joins again at once. */
   | { kind: 'tick'; times: readonly number[]; again: readonly boolean[] };
 
@@ -40,8 +45,8 @@ interface World {
   /** Who should be waiting, longest first, and since when. */
   waiting: number[];
   since: Map<number, number>;
-  /** Who each desk should be serving and when they finish, or null for nobody. */
-  desks: ({ person: number; due: number } | null)[];
+  /** Who each desk should be serving, how long their service takes, whether they have reached the desk, and when they may finish; or null for nobody. */
+  desks: ({ person: number; takes: number; arrived: boolean; due: number } | null)[];
   open: boolean[];
   called: number;
   finished: number;
@@ -87,7 +92,7 @@ export function exploreServiceLine(size: LineSize): { explored: Explored; reache
       const d = w.desks[i];
       rule(s.open === w.open[i], () => `desk ${i + 1} is ${s.open ? 'open' : 'closed'} but should be ${w.open[i] ? 'open' : 'closed'}`);
       rule(s.serving === (d ? d.person : -1), () => `desk ${i + 1} is serving ${name(s.serving)} but should be serving ${name(d?.person)}`);
-      if (d) rule(s.until === d.due, () => `desk ${i + 1} will finish ${name(d.person)} at tick ${s.until}, not at tick ${d.due}`);
+      if (d) rule(s.until === d.due && s.arrived === d.arrived, () => `desk ${i + 1} will finish ${name(d.person)} at tick ${s.until}, ${s.arrived ? 'there' : 'not yet there'}, not at tick ${d.due}, ${d.arrived ? 'there' : 'not yet there'}`);
     });
     const placed = [...q.line, ...q.servers.filter((s) => s.serving >= 0).map((s) => s.serving)];
     rule(new Set(placed).size === placed.length, () => `someone is in two places at once: ${names(placed)}`);
@@ -126,6 +131,17 @@ export function exploreServiceLine(size: LineSize): { explored: Explored; reache
         if (at < 0 && desk < 0) note(w, 'left a line they were not in');
         break;
       }
+      case 'arrive': {
+        tell(w, `${name(a.person)} reaches their desk`);
+        const d = w.desks.find((k) => k?.person === a.person);
+        w.queue.arrive(a.person, w.now, AT_DESK);
+        if (d && !d.arrived) {
+          d.arrived = true;
+          if (w.now + d.takes * AT_DESK > d.due) note(w, 'came late to the desk');
+          d.due = Math.max(d.due, w.now + d.takes * AT_DESK);
+        }
+        break;
+      }
       case 'open': {
         tell(w, a.desks === 0 ? 'every desk is closed' : a.desks === size.desks ? 'every desk is open' : `the first ${a.desks === 1 ? 'desk is' : `${a.desks} desks are`} open, the rest closed`);
         w.queue.setOpen(a.desks);
@@ -161,7 +177,7 @@ export function exploreServiceLine(size: LineSize): { explored: Explored; reache
             if (w.waiting.length > 1) note(w, 'called with others behind');
             w.waiting.shift();
             w.since.delete(person);
-            w.desks[desk] = { person, due: now + asked!.time };
+            w.desks[desk] = { person, takes: asked!.time, arrived: false, due: now + asked!.time };
             w.called += 1;
             asked = null;
           },
@@ -171,6 +187,7 @@ export function exploreServiceLine(size: LineSize): { explored: Explored; reache
             finishes += 1;
             tell(w, `  desk ${desk + 1} finishes ${name(person)}${again ? ', who joins the line again at once' : ''}`);
             rule(d !== null && d.person === person, () => `desk ${desk + 1} finished ${name(person)}, who was not being served there`);
+            rule(d!.arrived, () => `desk ${desk + 1} finished ${name(person)}, who had not reached it`);
             rule(now >= d!.due, () => `desk ${desk + 1} finished ${name(person)} at tick ${now}, before tick ${d!.due}`);
             if (!w.open[desk]) note(w, 'a closed desk finished its last customer');
             w.desks[desk] = null;
@@ -182,7 +199,7 @@ export function exploreServiceLine(size: LineSize): { explored: Explored; reache
             }
           },
         );
-        w.desks.forEach((d, i) => rule(!d || d.due > now, () => `desk ${i + 1} has not finished ${name(d!.person)}, due at tick ${d!.due}`));
+        w.desks.forEach((d, i) => rule(!d || !d.arrived || d.due > now, () => `desk ${i + 1} has not finished ${name(d!.person)}, there and due at tick ${d!.due}`));
         // Somebody who joins from inside the step's own callback may wait for the next tick; nobody else waits beside a free open desk.
         const free = w.desks.findIndex((d, i) => w.open[i] && !d);
         const left = w.waiting.find((p) => !cameBack.has(p));
@@ -212,6 +229,7 @@ export function exploreServiceLine(size: LineSize): { explored: Explored; reache
       for (const person of everyone) out.push({ kind: 'leave', person });
       const open = w.open.filter(Boolean).length;
       for (let desks = 0; desks <= size.desks; desks += 1) if (desks !== open) out.push({ kind: 'open', desks });
+      for (const d of w.desks) if (d && !d.arrived) out.push({ kind: 'arrive', person: d.person });
       // As many choices as the tick can use: a call for each open desk, while there are people to
       // call, those finishing included; a choice for each busy desk, which may finish.
       const busy = w.desks.filter(Boolean).length;
@@ -220,7 +238,7 @@ export function exploreServiceLine(size: LineSize): { explored: Explored; reache
       return out;
     },
     apply,
-    key: (w) => JSON.stringify([w.queue.line, w.queue.servers.map((s) => (s.serving < 0 ? [s.open] : [s.open, s.serving, s.until - w.now]))]),
+    key: (w) => JSON.stringify([w.queue.line, w.queue.servers.map((s) => (s.serving < 0 ? [s.open] : [s.open, s.serving, s.arrived, s.takes, Math.max(0, s.until - w.now)]))]),
     // From any state, with a desk open and nobody else coming, everyone is served and the line empties.
     check: (w) => {
       const present = everyone.filter((p) => inLine(w, p));
@@ -230,7 +248,11 @@ export function exploreServiceLine(size: LineSize): { explored: Explored; reache
       if (!w.open.some(Boolean)) apply(w, { kind: 'open', desks: 1 });
       const limit = 2 * present.length + 2;
       const quick = { kind: 'tick', times: Array.from({ length: size.desks }, () => 1), again: [] } as const;
-      for (let t = 0; t < limit && present.some((p) => inLine(w, p)); t += 1) apply(w, quick);
+      // Each person called comes straight to their desk.
+      for (let t = 0; t < limit && present.some((p) => inLine(w, p)); t += 1) {
+        for (const d of w.desks) if (d && !d.arrived) apply(w, { kind: 'arrive', person: d.person });
+        apply(w, quick);
+      }
       const stuck = present.filter((p) => inLine(w, p));
       rule(!stuck.length, () => `with a desk open and nobody else coming, ${names(stuck)} still had not been served after ${limit} ticks`);
     },

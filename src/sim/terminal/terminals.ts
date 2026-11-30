@@ -25,8 +25,8 @@ import { UNREACHABLE } from './grid.ts';
 import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
 import { PassengerBridges, type ParkedAircraft, type Passage } from './passenger-bridges.ts';
 import { BRIDGE_FLOW, People, POSE, ROLE, STEP } from './people.ts';
-import { FLOOR, FLOOR_HEIGHT, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
-import { LANE_WIDTH, ServiceQueue } from './queue.ts';
+import { FLOOR, FLOOR_HEIGHT, WALL_THROUGH, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
+import { LANE_WIDTH, ServiceQueue, TURN_IN } from './queue.ts';
 import type { Transit } from '../transit/trains.ts';
 
 /**
@@ -299,7 +299,7 @@ export class Terminals {
   private readonly groupApproach: number[] = [];
   private readonly aislePoints = new Map<number, number[]>();
   /** Rows of check-in desks placed so far, for the next hall's to keep clear of. */
-  private readonly deskRows: { x: number; y: number; heading: number; halfL: number; halfW: number }[] = [];
+  private readonly deskRows: (FloorRect & { owner: number })[] = [];
   /** Where each line already laid out waits, between its ropes, as a rectangle like a desk row's; on the arrivals level (0) or the departures level (1). */
   private readonly lineAreas: (FloorRect & { level: number })[] = [];
   /** Seat groups each place's people may use, worked out the first time they are needed. */
@@ -379,8 +379,16 @@ export class Terminals {
     for (const place of this.plan.places) {
       if (place.kind === 'checkpoint' || place.kind === 'checkin' || place.kind === 'customs' || place.kind === 'holdroom') this.queueAt(place);
     }
+    this.clearLinesOfDesks();
     // The furniture goes where the queues and the rooms leave it room; walkers then keep clear of it.
     this.fittings = buildFittings(layout, this.plan, this.queues, (place) => this.brandOf(place), (place) => this.islandPartner(place) !== null);
+    // The lines' ropes are walls to walkers: someone passing goes round a line, and someone joining
+    // it comes round the outside to its entrance rather than across its lanes.
+    for (const rope of this.fittings.ropes) {
+      for (const floor of rope.floor === FLOOR.arrivals ? [FLOOR.arrivals] : [FLOOR.landside, FLOOR.airside]) {
+        for (let i = 2; i + 1 < rope.pts.length; i += 2) this.plan.grids[floor].addWall(rope.pts[i - 2], rope.pts[i - 1], rope.pts[i], rope.pts[i + 1], WALL_THROUGH);
+      }
+    }
     this.bridges = new PassengerBridges(layout, this.plan, this.people, this.fittings, parked);
     this.people.setSeats(this.fittings.seats);
     this.seatHolder = new Int32Array(this.fittings.seats.length / 3).fill(-1);
@@ -501,7 +509,14 @@ export class Terminals {
     if (id === undefined) {
       const queue = this.queues.get(place.id);
       const grid = this.plan.grids[place.floor];
-      const e = queue ? queue.entrance : place;
+      let e: { x: number; y: number } = place;
+      if (queue) {
+        // Just outside the ropes there: the walk ends at the entrance, not between its ropes.
+        const { x, y, heading } = queue.shape;
+        const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
+        const out = Math.sign((queue.entrance.x - x) * ux + (queue.entrance.y - y) * uy) || -1;
+        e = { x: queue.entrance.x + out * ux * 1.5, y: queue.entrance.y + out * uy * 1.5 };
+      }
       const cell = grid.nearestCell(e.x, e.y, 30);
       if (cell < 0) return this.field(place);
       id = this.people.addField(place.floor, grid.field([cell]), grid.cx[cell], grid.cy[cell]);
@@ -615,22 +630,45 @@ export class Terminals {
       }
     }
     place.heading = laid.heading;
-    this.deskRows.push(...laid.ownRows);
-    const queue = new ServiceQueue(laid.area, laid.front, laid.crowd);
-    this.lineAreas.push({ x: laid.area.x, y: laid.area.y, heading: laid.area.heading, halfL: laid.area.length / 2, halfW: laid.area.width / 2, level: laid.level });
-    queue.setOpen(place.kind === 'holdroom' ? laid.front.length : Math.min(2, laid.front.length));
-    id = this.people.addQueue(queue);
+    id = this.people.addQueue(this.lineOf(place, laid, this.lineAreas.length));
     this.queueId.set(place.id, id);
     this.placeByQueue[id] = place;
-    this.queues.set(place.id, queue);
     return id;
+  }
+
+  /** The queue for a place's line as laid out, as the line numbered `id`: its desks and its waiting area kept for other lines to keep out of. */
+  private lineOf(place: Place, laid: LaidLine, id: number): ServiceQueue {
+    this.deskRows.push(...laid.ownRows.map((r) => ({ ...r, owner: place.id })));
+    const queue = new ServiceQueue(laid.area, laid.front, laid.crowd);
+    this.lineAreas[id] = { x: laid.area.x, y: laid.area.y, heading: laid.area.heading, halfL: laid.area.length / 2, halfW: laid.area.width / 2, level: laid.level };
+    queue.setOpen(place.kind === 'holdroom' ? laid.front.length : Math.min(2, laid.front.length));
+    this.queues.set(place.id, queue);
+    return queue;
+  }
+
+  /**
+   * Lay out again each line but a check-in hall's that a hall's desks laid out after it stand in (the
+   * second aisle of a counter island follows the first, whatever is there), the desks now known.
+   */
+  private clearLinesOfDesks(): void {
+    for (const [placeId, queue] of [...this.queues]) {
+      const place = this.plan.places[placeId];
+      if (place.kind === 'checkin') continue;
+      const s = queue.shape;
+      const area = { x: s.x, y: s.y, heading: s.heading, halfL: s.length / 2, halfW: s.width / 2 };
+      if (!this.deskRows.some((r) => r.owner !== placeId && rectsOverlap(area, r))) continue;
+      const id = this.queueId.get(placeId)!;
+      for (let k = this.deskRows.length - 1; k >= 0; k -= 1) if (this.deskRows[k].owner === placeId) this.deskRows.splice(k, 1);
+      this.people.replaceQueue(id, this.lineOf(place, this.layOutLine(place, place.heading, id), id));
+    }
   }
 
   /**
    * Where a place's servers stand and its line waits, starting from `start` as the way the line
    * faces; changing nothing, so that a place can be laid out more than one way and the best kept.
+   * `own` is the number its line has or will have among the lines, whose own waiting area it may stand in.
    */
-  private layOutLine(place: Place, start: number): LaidLine {
+  private layOutLine(place: Place, start: number, own = this.lineAreas.length): LaidLine {
     let servers = 4;
     let length = 18;
     let width = 10;
@@ -731,9 +769,9 @@ export class Terminals {
       for (const turn of [0, Math.PI, Math.PI / 2, -Math.PI / 2]) {
         for (const back of place.kind === 'checkin' ? [0, 1.5, 3, 4.5] : [0]) {
           let score = fit(heading + turn, len) - (turn === 0 ? 0 : 0.02) - back * 0.01;
-          // Its desks in another's line, or its line over another's desks, count against it too,
-          // though less than desks standing in desks.
-          if (place.kind === 'checkin') score -= clash(deskRow(heading + turn, back), this.deskRows) + (clash(deskRow(heading + turn, back), this.lineAreas) + clash(lineArea(heading + turn, len, back), this.deskRows)) * 0.2;
+          // Its desks in another's desks or another's line count against it; its line over another's
+          // desks too, though less.
+          if (place.kind === 'checkin') score -= clash(deskRow(heading + turn, back), this.deskRows) + clash(deskRow(heading + turn, back), this.lineAreas) + clash(lineArea(heading + turn, len, back), this.deskRows) * 0.2;
           if (score > best.score) best = { heading: heading + turn, length: len, back, score };
         }
       }
@@ -855,9 +893,8 @@ export class Terminals {
       [...this.deskRows, ...ownRows].some((r) => Math.abs((x - r.x) * Math.cos(r.heading) + (y - r.y) * Math.sin(r.heading)) <= r.halfL && Math.abs(-(x - r.x) * Math.sin(r.heading) + (y - r.y) * Math.cos(r.heading)) <= r.halfW);
     // Nor in another line: two lines' ropes on one floor would cross, and their people stand in each other's lanes.
     const lineLevel = place.floor === FLOOR.arrivals ? 0 : 1;
-    const own = this.lineAreas.length;
     const overlapsLine = (cx: number, cy: number, len: number, wide: number, h: number): boolean =>
-      this.lineAreas.some((o) => o.level === lineLevel && rectsOverlap({ x: cx, y: cy, heading: h, halfL: len / 2, halfW: wide / 2 }, o));
+      this.lineAreas.some((o, k) => k !== own && o.level === lineLevel && rectsOverlap({ x: cx, y: cy, heading: h, halfL: len / 2, halfW: wide / 2 }, o));
     const inOtherLine = (x: number, y: number): boolean =>
       this.lineAreas.some((o, k) => k !== own && o.level === lineLevel && Math.abs((x - o.x) * Math.cos(o.heading) + (y - o.y) * Math.sin(o.heading)) <= o.halfL && Math.abs(-(x - o.x) * Math.sin(o.heading) + (y - o.y) * Math.cos(o.heading)) <= o.halfW);
     let clearOfWalls = true;
@@ -882,7 +919,7 @@ export class Terminals {
     // the head is the front of its first lane, where ServiceQueue starts the line.
     const reached = (cx: number, cy: number, len: number, wide: number): number => {
       const across = (0 - (Math.max(1, Math.floor(wide / LANE_WIDTH)) - 1) / 2) * LANE_WIDTH;
-      const [hx, hy] = [cx + ux * (len / 2) - uy * across, cy + uy * (len / 2) + ux * across];
+      const [hx, hy] = [cx + ux * (len / 2 - TURN_IN) - uy * across, cy + uy * (len / 2 - TURN_IN) + ux * across];
       return front.filter((s) => {
         const [tx, ty] = [s.approachX ?? s.x, s.approachY ?? s.y];
         const d = Math.hypot(tx - hx, ty - hy);
@@ -895,7 +932,10 @@ export class Terminals {
       (!clearOfWalls || !this.innerWalls.across(place.floor, cx, cy, heading, len / 2, wide / 2)) &&
       (!reachingAll || reached(cx, cy, len, wide) === front.length) &&
       (!clearOfLines || !overlapsLine(cx, cy, len, wide, heading));
-    let area = { x: rowX - ux * (length / 2 + 2), y: rowY - uy * (length / 2 + 2), length, width, heading };
+    // Between the row and the ropes' front, an aisle: at a checkpoint, the lanes' mouths stand in it,
+    // clear of the ropes, for those called to cross it to their lane.
+    const aisle = place.kind === 'checkpoint' ? LANE_MOUTH + 0.4 : 2;
+    let area = { x: rowX - ux * (length / 2 + aisle), y: rowY - uy * (length / 2 + aisle), length, width, heading };
     // Clear of the walls inside and of other lines, its head reaching every server without passing
     // a wall, if it can be; then not reaching them all; then clear of other lines across a wall;
     // then clear of the walls in another line; if none of those, within the building anyway.
@@ -909,8 +949,8 @@ export class Terminals {
       search: for (const [len, wide] of sizes) {
         for (const back of [0, 1.5, 3, 4.5, 6]) {
           for (const side of [0, 1.3, -1.3, 2.6, -2.6, 3.9, -3.9, 5.2, -5.2, 6.5, -6.5]) {
-            const cx = rowX - ux * (len / 2 + 2 + back) - uy * side;
-            const cy = rowY - uy * (len / 2 + 2 + back) + ux * side;
+            const cx = rowX - ux * (len / 2 + aisle + back) - uy * side;
+            const cy = rowY - uy * (len / 2 + aisle + back) + ux * side;
             if (!covers(cx, cy, len, wide)) continue;
             area = { x: cx, y: cy, length: len, width: wide, heading };
             found = true;
@@ -929,8 +969,8 @@ export class Terminals {
               const side = k * 1.3;
               const cost = back + Math.abs(side) - (len * wide) / 100;
               if (cost >= bestCost) continue;
-              const cx = rowX - ux * (len / 2 + 2 + back) - uy * side;
-              const cy = rowY - uy * (len / 2 + 2 + back) + ux * side;
+              const cx = rowX - ux * (len / 2 + aisle + back) - uy * side;
+              const cy = rowY - uy * (len / 2 + aisle + back) + ux * side;
               if (!covers(cx, cy, len, wide)) continue;
               bestCost = cost;
               area = { x: cx, y: cy, length: len, width: wide, heading };
@@ -952,8 +992,8 @@ export class Terminals {
           for (const [len, wide] of sizes) {
             for (const back of [0, 1.5, 3, 4.5, 6]) {
               for (const side of [0, 1.3, -1.3, 2.6, -2.6, 3.9, -3.9, 5.2, -5.2, 6.5, -6.5]) {
-                const cx = rowX - hx * (len / 2 + 2 + back) - hy * side;
-                const cy = rowY - hy * (len / 2 + 2 + back) + hx * side;
+                const cx = rowX - hx * (len / 2 + aisle + back) - hy * side;
+                const cy = rowY - hy * (len / 2 + aisle + back) + hx * side;
                 // A little less for turning, so the way the row faces wins a tie.
                 const got = worth(cx, cy, len, wide, h) - (turn ? 0.01 : 0);
                 if (got > best + 1e-9) [best, area] = [got, { x: cx, y: cy, length: len, width: wide, heading: h }];

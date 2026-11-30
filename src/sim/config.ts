@@ -193,6 +193,11 @@ export const CONFIG = {
      */
     lateShare: 0.12,
     lateLead: [20, 45] as [number, number],
+    /**
+     * A service at a desk, lane, booth or gate reader is timed from the call, walking up included,
+     * but ends only once the person called has reached it and been there at least this share of it.
+     */
+    atDesk: 0.5,
   },
 
   staff: {
