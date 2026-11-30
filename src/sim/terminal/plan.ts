@@ -17,6 +17,7 @@ import { ClaimAisles } from './claim-aisles.ts';
 import { mappedFloors } from './mapped-floors.ts';
 import { courtyard3 } from '../../shared/courtyard3.ts';
 import type { ClosedRoom, IndoorFloor, IndoorWall, Layout, PolygonData } from '../../shared/layout.ts';
+import { cutDoorways, pockets } from './doorways.ts';
 import { CONFIG } from '../config.ts';
 import { insidePolygon, withinAny } from './fittings.ts';
 import { NavGrid, UNREACHABLE } from './grid.ts';
@@ -99,7 +100,10 @@ export interface Place {
 }
 
 export interface TerminalPlan {
+  /** The walls drawn inside, with the doorways the map leaves out cut in them. */
   walls: IndoorWall[];
+  /** Where those doorways were cut: x, y and the floor, in threes. */
+  doorways: number[];
   mappedFloors: ReturnType<typeof mappedFloors>;
   grids: NavGrid[];
   claimAisles: ClaimAisles;
@@ -295,7 +299,36 @@ export function squaredTo(heading: number, x: number, y: number, polylines: read
   return best;
 }
 
+/** The pockets each floor leaves out and the inside walls with their doorways cut, worked out once for each map. */
+interface FloorShape {
+  /** Grid positions (row * cols + col) of each floor left out. */
+  pockets: Set<number>[];
+  /** The walls as the plan has them; null for the walls as the map draws them. */
+  walls: IndoorWall[] | null;
+  /** Where each doorway was cut: x, y and the floor's grid, in threes. */
+  doors: number[];
+}
+const SHAPES = new WeakMap<Layout, FloorShape>();
+/** The grids a wall on each of the map's floors stands in. */
+const WALL_FLOORS: Record<IndoorFloor, readonly number[]> = { arrivals: [FLOOR.arrivals], departures: [FLOOR.landside, FLOOR.airside] };
+
 export function buildTerminalPlan(layout: Layout, airlines: readonly { code: string; areas: readonly string[]; internationalAreas: readonly string[] }[] = []): TerminalPlan {
+  let shape = SHAPES.get(layout);
+  if (!shape) {
+    // The floors as drawn, and the places on them: the pockets are the walled-off pieces with
+    // none of them in. Then the floors without the pockets, and the doorways their walls need.
+    const drawn = planOf(layout, [], null);
+    const pocketsLeft = pockets(drawn.grids, drawn.grids.map((_, floor) => drawn.places.filter((p) => p.floor === floor).map((p) => p.cell)));
+    const bare = terminalFloors(layout, { pockets: pocketsLeft, walls: null, doors: [] });
+    const cut = cutDoorways(bare.grids, bare.walls, (floor) => WALL_FLOORS[floor], WALL_THROUGH);
+    shape = { pockets: pocketsLeft, walls: cut.walls, doors: cut.doors };
+    SHAPES.set(layout, shape);
+  }
+  return planOf(layout, airlines, shape);
+}
+
+/** The walkable floors of the terminals, with the walls in them, and what the places on them are found from. */
+function terminalFloors(layout: Layout, shape: FloorShape | null) {
   const buildings = layout.terminals.buildings.map((b) => b.poly);
   // The departures road along the front of every hall.
   const segments: number[] = [];
@@ -331,21 +364,13 @@ export function buildTerminalPlan(layout: Layout, airlines: readonly { code: str
   const doors = layout.airfield.stands.filter((s) => s.contact && s.door).map((s) => s.door!);
   const known = STAY_CLOSED.get(layout);
   let closed = known ?? (layout.terminals.closed ?? []).filter((r) => !doors.some(([x, y]) => insidePolygon(r.poly, x, y) || nearRing(r.poly.outer, x, y, 6)));
-  const grids: NavGrid[] = [];
   // Which stay closed is the same for every simulation of a map: worked out for its first.
-  if (known) {
-    for (const floor of [FLOOR.arrivals, FLOOR.landside, FLOOR.airside]) {
-      const inRoom = withinAny(closed.filter((r) => r.floor === floorOf(floor)).map((r) => r.poly));
-      grids[floor] = new NavGrid(floorPolygons[floor], CELL, (x, y) => keep[floor](x, y) && !inRoom(x, y));
-    }
-  }
   for (let round = 0; round < 6 && !known; round += 1) {
     const reopen = new Set<ClosedRoom>();
     for (const floor of [FLOOR.arrivals, FLOOR.landside, FLOOR.airside]) {
       const rooms = closed.filter((r) => r.floor === floorOf(floor));
       const inRoom = withinAny(rooms.map((r) => r.poly));
       const grid = new NavGrid(floorPolygons[floor], CELL, (x, y) => keep[floor](x, y) && !inRoom(x, y));
-      grids[floor] = grid;
       const open = new NavGrid(floorPolygons[floor], CELL, keep[floor]);
       const was = components(open);
       const is = components(grid);
@@ -369,14 +394,26 @@ export function buildTerminalPlan(layout: Layout, airlines: readonly { code: str
     closed = closed.filter((r) => !reopen.has(r));
   }
   STAY_CLOSED.set(layout, closed);
-  // The walls drawn inside: a step across one costs a long way round.
-  const walls = indoorGateWalls(layout.terminals.walls ?? [], bridgeLines(layout).map((line) => line.threshold));
+  // The floors, without the rooms closed to travellers or the pockets nobody goes into.
+  const grids: NavGrid[] = [];
+  for (const floor of [FLOOR.arrivals, FLOOR.landside, FLOOR.airside]) {
+    const inRoom = withinAny(closed.filter((r) => r.floor === floorOf(floor)).map((r) => r.poly));
+    grids[floor] = new NavGrid(floorPolygons[floor], CELL, (x, y) => keep[floor](x, y) && !inRoom(x, y), shape?.pockets[floor]);
+  }
+  // The walls drawn inside, with their doorways: a step across one costs a long way round.
+  const drawn = indoorGateWalls(layout.terminals.walls ?? [], bridgeLines(layout).map((line) => line.threshold));
+  const walls = shape?.walls ?? drawn;
   for (const w of walls) {
-    for (const floor of w.floor === 'arrivals' ? [FLOOR.arrivals] : [FLOOR.landside, FLOOR.airside]) {
+    for (const floor of WALL_FLOORS[w.floor]) {
       for (let i = 2; i < w.pts.length; i += 2) grids[floor].addWall(w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1], WALL_THROUGH);
     }
   }
+  return { buildings, landside, claimAisles, floorEvidence, whole, doorsByArea, closed, grids, walls, drawn };
+}
 
+/** The plan of the terminals: the floors, shaped as `shape` says, and the places on them. */
+function planOf(layout: Layout, airlines: readonly { code: string; areas: readonly string[]; internationalAreas: readonly string[] }[], shape: FloorShape | null): TerminalPlan {
+  const { buildings, landside, claimAisles, floorEvidence, whole, doorsByArea, closed, grids, walls, drawn } = terminalFloors(layout, shape);
   const places: Place[] = [];
   const add = (kind: PlaceKind, name: string, floor: number, x: number, y: number, extra: Partial<Place> = {}): Place | null => {
     const grid = grids[floor];
@@ -427,7 +464,7 @@ export function buildTerminalPlan(layout: Layout, airlines: readonly { code: str
     // The way in is a step on the walking grid, an eighth of a turn at a time, which need not be
     // the way the building runs: the lanes are squared up to the walls around them.
     const wayIn = Math.atan2(into[1], into[0]);
-    const heading = squaredTo(wayIn, x, y, [...walls.filter((w) => w.floor === 'departures').map((w) => w.pts), ...buildings.map((b) => [...b.outer, b.outer[0], b.outer[1]])]);
+    const heading = squaredTo(wayIn, x, y, [...drawn.filter((w) => w.floor === 'departures').map((w) => w.pts), ...buildings.map((b) => [...b.outer, b.outer[0], b.outer[1]])]);
     const cp = shared ?? add('checkpoint', `Checkpoint ${letter}`, FLOOR.landside, x, y, { area: letter, size, room, heading, wayIn });
     if (!cp) continue;
     if (shared) cp.name += `/${letter}`;
@@ -554,6 +591,7 @@ export function buildTerminalPlan(layout: Layout, airlines: readonly { code: str
   const fields = new Map<number, Uint16Array>();
   return {
     walls,
+    doorways: shape?.doors ?? [],
     claimAisles,
     mappedFloors: mappedFloors(layout.terminals, places, floorEvidence),
     grids,

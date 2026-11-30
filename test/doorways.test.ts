@@ -1,0 +1,183 @@
+// The map draws many inside walls without their doors (src/sim/terminal/doorways.ts). On 30
+// November the departures and arrivals floors as drawn held about 8,000 steps between neighbouring
+// cells through a wall with no way round it within 30 m, and in ten minutes of the morning (seed
+// 8 from 07:00) walkers stepped through walls 4,401 times. The plan now leaves out the pockets
+// walled off with nothing in them, and cuts a doorway in the middle of each stretch of wall the
+// floor needs one in, until no way through a wall is shorter than the way round it.
+//
+// And a walker beside a wall goes round it: the step chosen counts what the wall adds to it, and
+// someone standing on the far side of a wall from the middle of the cell they are in is where the
+// middle they can see is (src/sim/terminal/grid.ts, src/sim/terminal/people.ts).
+
+import { describe, expect, it } from 'vitest';
+import { indoorGateWalls } from '../src/shared/gate-openings.ts';
+import { bridgeLines } from '../src/shared/jet-bridge.ts';
+import type { IndoorWall } from '../src/shared/layout.ts';
+import { CONFIG } from '../src/sim/config.ts';
+import { AIRLINES } from '../src/sim/fleet.ts';
+import { DOORWAY } from '../src/sim/terminal/doorways.ts';
+import { NavGrid } from '../src/sim/terminal/grid.ts';
+import { Obstacles } from '../src/sim/terminal/obstacles.ts';
+import { ACT, People, ROLE, STEP } from '../src/sim/terminal/people.ts';
+import { buildTerminalPlan, WALL_THROUGH } from '../src/sim/terminal/plan.ts';
+import { loadLayoutFromDisk } from './helpers/layout.ts';
+
+const layout = loadLayoutFromDisk();
+const plan = buildTerminalPlan(layout, AIRLINES);
+const STEP_COST = [10, 10, 10, 10, 14, 14, 14, 14];
+const WALL_COST = 7;
+
+/** Steps through a wall whose way round, counted as the walking field counts it, is dearer than the step through it. */
+function throughIsShorter(grid: NavGrid): string[] {
+  const dist = new Uint16Array(grid.count).fill(65535);
+  const touched: number[] = [];
+  const out: string[] = [];
+  for (let a = 0; a < grid.count; a += 1) {
+    for (let k = 0; k < 8; k += 1) {
+      const b = grid.neighbours[a * 8 + k];
+      if (b < a || grid.through[a * 8 + k] === 0) continue;
+      const limit = STEP_COST[k] + (grid.edge[b] ? WALL_COST : 0) + grid.extra[b] + grid.through[a * 8 + k];
+      for (const id of touched) dist[id] = 65535;
+      touched.length = 0;
+      const buckets: number[][] = [[a]];
+      dist[a] = 0;
+      touched.push(a);
+      let round = false;
+      for (let cost = 0; cost < buckets.length && !round; cost += 1) {
+        for (const id of buckets[cost] ?? []) {
+          if (dist[id] !== cost) continue;
+          if (id === b) {
+            round = true;
+            break;
+          }
+          for (let j = 0; j < 8; j += 1) {
+            const n = grid.neighbours[id * 8 + j];
+            if (n < 0 || grid.through[id * 8 + j] > 0) continue;
+            const next = cost + STEP_COST[j] + (grid.edge[n] ? WALL_COST : 0) + grid.extra[n];
+            if (next <= limit && next < dist[n]) {
+              if (dist[n] === 65535) touched.push(n);
+              dist[n] = next;
+              (buckets[next] ??= []).push(n);
+            }
+          }
+        }
+      }
+      if (!round) out.push(`${grid.cx[a]},${grid.cy[a]} to ${grid.cx[b]},${grid.cy[b]}`);
+    }
+  }
+  return out;
+}
+
+/** How many parts a floor falls into, with its walls stepped through or solid. */
+function parts(grid: NavGrid, solid: boolean): number {
+  const seen = new Uint8Array(grid.count);
+  let count = 0;
+  for (let c = 0; c < grid.count; c += 1) {
+    if (seen[c]) continue;
+    count += 1;
+    const stack = [c];
+    seen[c] = 1;
+    while (stack.length) {
+      const at = stack.pop()!;
+      for (let k = 0; k < 8; k += 1) {
+        const n = grid.neighbours[at * 8 + k];
+        if (n >= 0 && !seen[n] && !(solid && grid.through[at * 8 + k] > 0)) {
+          seen[n] = 1;
+          stack.push(n);
+        }
+      }
+    }
+  }
+  return count;
+}
+
+const length = (walls: readonly IndoorWall[]): number => {
+  let sum = 0;
+  for (const w of walls) for (let i = 2; i < w.pts.length; i += 2) sum += Math.hypot(w.pts[i] - w.pts[i - 2], w.pts[i + 1] - w.pts[i - 1]);
+  return sum;
+};
+
+describe('doorways in the walls the map draws', () => {
+  it('leaves no way through a wall shorter than the way round it', () => {
+    for (const grid of plan.grids) expect(throughIsShorter(grid).slice(0, 5)).toEqual([]);
+  });
+
+  it('splits no floor: anywhere one can walk to, one can walk to through doorways', () => {
+    for (const grid of plan.grids) expect(parts(grid, true)).toBe(parts(grid, false));
+  });
+
+  it('cuts only doorways, narrow gaps in the walls as drawn', () => {
+    const drawn = indoorGateWalls(layout.terminals.walls ?? [], bridgeLines(layout).map((line) => line.threshold));
+    const doors = plan.doorways.length / 3;
+    const cut = length(drawn) - length(plan.walls);
+    expect(doors).toBeGreaterThan(100);
+    expect(doors).toBeLessThan(700);
+    expect(cut).toBeGreaterThan(doors * DOORWAY * 0.5);
+    expect(cut).toBeLessThanOrEqual(doors * DOORWAY + 1e-6);
+    expect(cut / length(drawn)).toBeLessThan(0.05);
+  });
+
+  it('is the same plan whether worked out afresh or remembered', () => {
+    const afresh = buildTerminalPlan(loadLayoutFromDisk(), AIRLINES);
+    const again = buildTerminalPlan(layout, AIRLINES);
+    for (const other of [afresh, again]) {
+      expect(other.walls).toEqual(plan.walls);
+      expect(other.places.map((p) => [p.cell, p.x, p.y, p.heading])).toEqual(plan.places.map((p) => [p.cell, p.x, p.y, p.heading]));
+      other.grids.forEach((grid, floor) => {
+        expect(grid.count).toBe(plan.grids[floor].count);
+        expect(Array.from(grid.through)).toEqual(Array.from(plan.grids[floor].through));
+      });
+    }
+  });
+});
+
+describe('a walker beside a wall', () => {
+  // A hall 25 m by 12.5 m, with a wall across it from the floor's south edge to 2.5 m short of its north edge.
+  const hall = { outer: [0, 0, 25, 0, 25, 12.5, 0, 12.5] };
+
+  it('steps round a wall the walking field goes round, never through it', () => {
+    const grid = new NavGrid([hall], 2.5);
+    grid.addWall(10, 0, 10, 10, WALL_THROUGH);
+    const field = grid.field([grid.cellAt(13.75, 1.25)]);
+    for (const [x, y] of [[8.75, 1.25], [8.75, 3.75], [6.25, 1.25]]) {
+      for (const choice of [0.1, 0.9]) {
+        let at = grid.cellAt(x, y);
+        for (let guard = 0; guard < 40 && field[at] > 0; guard += 1) {
+          const next = grid.downhill(field, at, choice);
+          expect(grid.wallBetween(at, next)).toBe(0);
+          at = next;
+        }
+        expect(field[at]).toBe(0);
+      }
+    }
+  });
+
+  it('walks round a wall that cuts the cell they stand in, from either side of it', () => {
+    // The wall runs through cells, not between them: at x = 9 through the cells 7.5 to 10 across,
+    // and at x = 11 through those 10 to 12.5 across. Walkers stand on the side of it away from
+    // their cell's middle, with the place they are going on the far side of the wall from them.
+    for (const [wallX, startX, goalX] of [[9, 9.6, 3.75], [11, 10.4, 16.25]]) {
+      const grid = new NavGrid([hall], 2.5);
+      grid.addWall(wallX, 0, wallX, 10, WALL_THROUGH);
+      const obstacles = new Obstacles();
+      obstacles.add(wallX, 0, wallX, 10);
+      const people = new People(16, [grid], () => 0);
+      people.obstacles = [obstacles, obstacles];
+      const goal = grid.cellAt(goalX, 1.25);
+      const f = people.addField(0, grid.field([goal]), grid.cx[goal], grid.cy[goal]);
+      for (const [y, jitter] of [[1.25, 100 | (100 << 8)], [3.4, 0], [0.6, 199 | (199 << 8)]]) {
+        const id = people.add(ROLE.passenger, 0, startX, y, 1.3, 0, jitter);
+        people.setScript(id, [STEP.walk, f]);
+        let [x0, y0] = [people.x[id], people.y[id]];
+        let crossings = 0;
+        for (let now = 0; now < 120 && people.act[id] !== ACT.idle; now += CONFIG.dt) {
+          people.step(now, CONFIG.dt, 0, 1);
+          if (obstacles.crosses(x0, y0, people.x[id], people.y[id])) crossings += 1;
+          [x0, y0] = [people.x[id], people.y[id]];
+        }
+        expect({ wallX, y, crossings, there: people.act[id] === ACT.idle }).toEqual({ wallX, y, crossings: 0, there: true });
+        people.remove(id);
+      }
+    }
+  });
+});

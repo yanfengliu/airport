@@ -1,0 +1,263 @@
+// The map draws many inside walls without their doors. Read as drawn, a passenger's only way
+// into a gate room or a shop walled round on the map, or across a long partition, is through the
+// wall. So the doors are worked out from the floor: wherever the way round a wall from one side of
+// it to the other is longer than the way through, a doorway is cut in the middle of that stretch
+// of wall, and again until no way through a wall is shorter than the way round. Pockets walled off
+// from everything with nothing in them (a strip between a wall drawn along the facade and the
+// building's edge, a closet) are not floor at all.
+
+import type { IndoorFloor, IndoorWall } from '../../shared/layout.ts';
+import type { NavGrid } from './grid.ts';
+
+/** Width of a doorway worked out from the floor, metres. */
+export const DOORWAY = 1.8;
+/** A pocket is no bigger than this, in cells. */
+const POCKET = 60;
+/** Steps across a wall this close together, metres, are one stretch of it. */
+const STRETCH = 3;
+/** Rounds of doorways at most: each round's halve what is left of a stretch. */
+const ROUNDS = 10;
+
+const STEP = [10, 10, 10, 10, 14, 14, 14, 14];
+const WALL_COST = 7;
+const FAR = 65535;
+
+/** The pieces of a grid's floor with its walls solid: a label for each cell, and each piece's size in cells. */
+export function wallPieces(grid: NavGrid): { label: Int32Array; sizes: number[] } {
+  const label = new Int32Array(grid.count).fill(-1);
+  const sizes: number[] = [];
+  for (let c = 0; c < grid.count; c += 1) {
+    if (label[c] >= 0) continue;
+    const stack = [c];
+    label[c] = sizes.length;
+    let size = 0;
+    while (stack.length) {
+      const at = stack.pop()!;
+      size += 1;
+      for (let k = 0; k < 8; k += 1) {
+        const n = grid.neighbours[at * 8 + k];
+        if (n >= 0 && label[n] < 0 && grid.through[at * 8 + k] === 0) {
+          label[n] = sizes.length;
+          stack.push(n);
+        }
+      }
+    }
+    sizes.push(size);
+  }
+  return { label, sizes };
+}
+
+/**
+ * The pockets of each floor, as grid positions (row * cols + col): pieces of floor with the walls
+ * solid that hold none of `held` (cells of each floor), are small, and touch at most one other
+ * piece through their walls, so leaving them out cuts nothing off.
+ */
+export function pockets(grids: readonly NavGrid[], held: readonly (readonly number[])[]): Set<number>[] {
+  return grids.map((grid, floor) => {
+    const { label, sizes } = wallPieces(grid);
+    const holds = new Set(held[floor].map((c) => label[c]));
+    const touches = sizes.map(() => new Set<number>());
+    for (let c = 0; c < grid.count; c += 1) {
+      for (let k = 0; k < 8; k += 1) {
+        const n = grid.neighbours[c * 8 + k];
+        if (n >= 0 && label[n] !== label[c]) touches[label[c]].add(label[n]);
+      }
+    }
+    const out = new Set<number>();
+    for (let c = 0; c < grid.count; c += 1) {
+      const piece = label[c];
+      if (holds.has(piece) || sizes[piece] >= POCKET || touches[piece].size > 1) continue;
+      out.add(Math.floor((grid.cy[c] - grid.y0) / grid.cell) * grid.cols + Math.floor((grid.cx[c] - grid.x0) / grid.cell));
+    }
+    return out;
+  });
+}
+
+interface Segment {
+  floor: IndoorFloor;
+  ax: number;
+  ay: number;
+  bx: number;
+  by: number;
+  /** Doorways cut in it, as pairs of fractions along it. */
+  cuts: number[];
+}
+
+/** What is left of a segment between its doorways, as fractions along it. */
+function pieces(s: Segment): [number, number][] {
+  const cuts: [number, number][] = [];
+  for (let i = 0; i < s.cuts.length; i += 2) cuts.push([s.cuts[i], s.cuts[i + 1]]);
+  cuts.sort((p, q) => p[0] - q[0]);
+  const out: [number, number][] = [];
+  let at = 0;
+  for (const [from, to] of cuts) {
+    if (from > at) out.push([at, from]);
+    at = Math.max(at, to);
+  }
+  if (at < 1) out.push([at, 1]);
+  return out;
+}
+
+/** Where the step from p to q crosses the segment a-b, as a fraction along a-b, or -1. */
+function crossing(px: number, py: number, qx: number, qy: number, s: Segment): number {
+  const [dx, dy, ex, ey] = [qx - px, qy - py, s.bx - s.ax, s.by - s.ay];
+  const den = dx * ey - dy * ex;
+  if (Math.abs(den) < 1e-12) return -1;
+  const t = ((s.ax - px) * ey - (s.ay - py) * ex) / den;
+  const u = ((s.ax - px) * dy - (s.ay - py) * dx) / den;
+  return t > 0 && t < 1 && u > 0 && u < 1 ? u : -1;
+}
+
+/**
+ * The walls with doorways cut wherever the way round them is longer than the way through, which
+ * costs `through` more than a step. The grids, which have the walls in them at that cost and
+ * nothing else that costs a step through, are left with the doorways open. `floorsOf` gives the
+ * grids a wall's floor is on.
+ */
+export function cutDoorways(grids: readonly NavGrid[], walls: readonly IndoorWall[], floorsOf: (floor: IndoorFloor) => readonly number[], through: number): { walls: IndoorWall[]; doors: number[] } {
+  const segments: Segment[] = [];
+  for (const w of walls) {
+    for (let i = 2; i < w.pts.length; i += 2) segments.push({ floor: w.floor, ax: w.pts[i - 2], ay: w.pts[i - 1], bx: w.pts[i], by: w.pts[i + 1], cuts: [] });
+  }
+  // The segments by where they are, to find those a step crosses.
+  const BUCKET = 4;
+  const buckets = new Map<number, number[]>();
+  const key = (i: number, j: number): number => (i + 32768) * 65536 + (j + 32768);
+  segments.forEach((s, index) => {
+    for (let i = Math.floor(Math.min(s.ax, s.bx) / BUCKET); i <= Math.floor(Math.max(s.ax, s.bx) / BUCKET); i += 1) {
+      for (let j = Math.floor(Math.min(s.ay, s.by) / BUCKET); j <= Math.floor(Math.max(s.ay, s.by) / BUCKET); j += 1) {
+        const list = buckets.get(key(i, j));
+        if (list) list.push(index);
+        else buckets.set(key(i, j), [index]);
+      }
+    }
+  });
+  const crossed = (floor: number, px: number, py: number, qx: number, qy: number): { s: Segment; u: number }[] => {
+    const out: { s: Segment; u: number }[] = [];
+    const seen = new Set<number>();
+    for (let i = Math.floor(Math.min(px, qx) / BUCKET); i <= Math.floor(Math.max(px, qx) / BUCKET); i += 1) {
+      for (let j = Math.floor(Math.min(py, qy) / BUCKET); j <= Math.floor(Math.max(py, qy) / BUCKET); j += 1) {
+        for (const index of buckets.get(key(i, j)) ?? []) {
+          if (seen.has(index)) continue;
+          seen.add(index);
+          const s = segments[index];
+          if (!floorsOf(s.floor).includes(floor)) continue;
+          const u = crossing(px, py, qx, qy, s);
+          if (u >= 0 && pieces(s).some(([from, to]) => u > from && u < to)) out.push({ s, u });
+        }
+      }
+    }
+    return out;
+  };
+  const rebuild = (): void => {
+    for (const grid of grids) grid.through.fill(0);
+    for (const s of segments) {
+      for (const [from, to] of pieces(s)) {
+        const [x0, y0, x1, y1] = [s.ax + (s.bx - s.ax) * from, s.ay + (s.by - s.ay) * from, s.ax + (s.bx - s.ax) * to, s.ay + (s.by - s.ay) * to];
+        for (const floor of floorsOf(s.floor)) grids[floor].addWall(x0, y0, x1, y1, through);
+      }
+    }
+  };
+
+  // How far round the walls from a cell to its neighbour, as the walking field counts it, up to
+  // the cost of the step through the wall; above that, the way through is shorter.
+  const scratch = grids.map((grid) => new Uint16Array(grid.count).fill(FAR));
+  const touched: number[] = [];
+  const shorterThrough = (floor: number, a: number, k: number): boolean => {
+    const grid = grids[floor];
+    const dist = scratch[floor];
+    const b = grid.neighbours[a * 8 + k];
+    const limit = STEP[k] + (grid.edge[b] ? WALL_COST : 0) + grid.extra[b] + through;
+    for (const id of touched) dist[id] = FAR;
+    touched.length = 0;
+    const buckets: number[][] = [[a]];
+    dist[a] = 0;
+    touched.push(a);
+    for (let cost = 0; cost < buckets.length; cost += 1) {
+      const bucket = buckets[cost];
+      if (!bucket) continue;
+      for (const id of bucket) {
+        if (dist[id] !== cost) continue;
+        if (id === b) return false;
+        for (let j = 0; j < 8; j += 1) {
+          const n = grid.neighbours[id * 8 + j];
+          if (n < 0 || grid.through[id * 8 + j] > 0) continue;
+          const next = cost + STEP[j] + (grid.edge[n] ? WALL_COST : 0) + grid.extra[n];
+          if (next <= limit && next < dist[n]) {
+            if (dist[n] === FAR) touched.push(n);
+            dist[n] = next;
+            (buckets[next] ??= []).push(n);
+          }
+        }
+      }
+    }
+    return true;
+  };
+
+  interface Step { floor: number; a: number; k: number; x: number; y: number }
+  let steps: Step[] = [];
+  grids.forEach((grid, floor) => {
+    for (let a = 0; a < grid.count; a += 1) {
+      for (let k = 0; k < 8; k += 1) {
+        const b = grid.neighbours[a * 8 + k];
+        if (b > a && grid.through[a * 8 + k] > 0) steps.push({ floor, a, k, x: (grid.cx[a] + grid.cx[b]) / 2, y: (grid.cy[a] + grid.cy[b]) / 2 });
+      }
+    }
+  });
+  const doors: number[] = [];
+  for (let round = 0; round < ROUNDS; round += 1) {
+    steps = steps.filter((s) => grids[s.floor].through[s.a * 8 + s.k] > 0 && shorterThrough(s.floor, s.a, s.k));
+    if (!steps.length) break;
+    // The steps by stretch of wall: near each other, between the same two pieces of floor.
+    const labels = grids.map((grid) => wallPieces(grid).label);
+    const pair = (s: Step): string => {
+      const label = labels[s.floor];
+      const [p, q] = [label[s.a], label[grids[s.floor].neighbours[s.a * 8 + s.k]]];
+      return `${s.floor}:${Math.min(p, q)}:${Math.max(p, q)}`;
+    };
+    const parent = steps.map((_, i) => i);
+    const find = (i: number): number => {
+      while (parent[i] !== i) i = parent[i] = parent[parent[i]];
+      return i;
+    };
+    const near = new Map<string, number[]>();
+    steps.forEach((s, i) => {
+      const [gi, gj] = [Math.floor(s.x / STRETCH), Math.floor(s.y / STRETCH)];
+      const mine = pair(s);
+      for (let di = -1; di <= 1; di += 1) {
+        for (let dj = -1; dj <= 1; dj += 1) {
+          for (const j of near.get(`${s.floor}:${gi + di}:${gj + dj}`) ?? []) {
+            if (Math.hypot(steps[j].x - s.x, steps[j].y - s.y) <= STRETCH && pair(steps[j]) === mine) parent[find(i)] = find(j);
+          }
+        }
+      }
+      const at = `${s.floor}:${gi}:${gj}`;
+      (near.get(at) ?? near.set(at, []).get(at)!).push(i);
+    });
+    const stretches = new Map<number, number[]>();
+    steps.forEach((_, i) => {
+      const root = find(i);
+      (stretches.get(root) ?? stretches.set(root, []).get(root)!).push(i);
+    });
+    // A doorway in the middle of each stretch, through every wall its middle step crosses.
+    for (const members of stretches.values()) {
+      const [mx, my] = [members.reduce((m, i) => m + steps[i].x, 0) / members.length, members.reduce((m, i) => m + steps[i].y, 0) / members.length];
+      let middle = members[0];
+      for (const i of members) if (Math.hypot(steps[i].x - mx, steps[i].y - my) < Math.hypot(steps[middle].x - mx, steps[middle].y - my)) middle = i;
+      const s = steps[middle];
+      const grid = grids[s.floor];
+      const b = grid.neighbours[s.a * 8 + s.k];
+      for (const { s: wall, u } of crossed(s.floor, grid.cx[s.a], grid.cy[s.a], grid.cx[b], grid.cy[b])) {
+        const half = DOORWAY / 2 / Math.hypot(wall.bx - wall.ax, wall.by - wall.ay);
+        wall.cuts.push(Math.max(0, u - half), Math.min(1, u + half));
+        doors.push(wall.ax + (wall.bx - wall.ax) * u, wall.ay + (wall.by - wall.ay) * u, s.floor);
+      }
+    }
+    rebuild();
+  }
+  const out: IndoorWall[] = [];
+  for (const s of segments) {
+    for (const [from, to] of pieces(s)) out.push({ floor: s.floor, pts: [s.ax + (s.bx - s.ax) * from, s.ay + (s.by - s.ay) * from, s.ax + (s.bx - s.ax) * to, s.ay + (s.by - s.ay) * to] });
+  }
+  return { walls: out, doors };
+}

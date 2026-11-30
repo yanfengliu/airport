@@ -603,9 +603,23 @@ export class People {
     // Head for the next cell downhill, and keep on for it until there or somewhere as near the goal:
     // choosing afresh from each cell one crosses on the way could turn someone back and forth
     // between two cells for ever. Crowding ahead slows the pace.
+    //
+    // A wall can cut a cell, leaving someone in it on the other side from its middle. They are
+    // where the middle they can see is: their own cell's, or the nearest of its neighbours'. The
+    // next cell is chosen from there, and chosen afresh when the step to it from there is through
+    // a wall the walking field goes round.
+    const level = this.obstacles?.[this.floor[id] === 0 ? 0 : 1];
     let target = this.toward[id];
-    if (target < 0 || field[target] >= field[cell]) {
-      target = grid.downhill(field, cell, ((id * 2654435761) >>> 0) / 4294967296);
+    let from = cell;
+    let choose = target < 0 || field[target] >= field[cell];
+    if (!choose && level && level.crosses(this.x[id], this.y[id], grid.cx[target], grid.cy[target])) {
+      from = this.seenCell(id, grid, cell, level);
+      const wall = grid.wallBetween(from, target);
+      choose = wall > 0 && wall < UNREACHABLE && field[from] < field[target] + wall;
+    }
+    if (choose) {
+      if (level && from === cell) from = this.seenCell(id, grid, cell, level);
+      target = grid.downhill(field, from, ((id * 2654435761) >>> 0) / 4294967296);
       this.toward[id] = target;
     }
     const crowd = grid.occupancy[target];
@@ -615,11 +629,12 @@ export class People {
       gx = grid.cx[target]; gy = grid.cy[target];
     }
     // Where the way to their place in the next cell would cut a wall's end, a piece of furniture or
-    // a rope that the way to its middle does not, to its middle.
-    const level = this.obstacles?.[this.floor[id] === 0 ? 0 : 1];
-    if (level && (gx !== grid.cx[target] || gy !== grid.cy[target]) && level.crosses(this.x[id], this.y[id], gx, gy) && !level.crosses(this.x[id], this.y[id], grid.cx[target], grid.cy[target])) {
-      gx = grid.cx[target];
-      gy = grid.cy[target];
+    // a rope, to its middle; where the way to that would too, to the middle of the cell they are
+    // in first, from where the step is clear.
+    if (level && level.crosses(this.x[id], this.y[id], gx, gy)) {
+      const [mx, my, fx, fy] = [grid.cx[target], grid.cy[target], grid.cx[from], grid.cy[from]];
+      if ((gx !== mx || gy !== my) && !level.crosses(this.x[id], this.y[id], mx, my)) [gx, gy] = [mx, my];
+      else if (from !== target && !level.crosses(this.x[id], this.y[id], fx, fy) && !level.crosses(fx, fy, mx, my)) [gx, gy] = [fx, fy];
     }
     this.moveTowards(id, gx, gy, this.speed[id] * pace * dt);
     const now = grid.cellAt(this.x[id], this.y[id]);
@@ -662,6 +677,24 @@ export class People {
       return;
     }
     if (this.moveTowards(id, mx, my, distance)) this.viaX[id] = NaN;
+  }
+
+  /** The cell whose middle someone in `cell` can see: their own, or where a wall cuts them off from it, the nearest neighbour's they can. */
+  private seenCell(id: number, grid: NavGrid, cell: number, level: Obstacles): number {
+    const [x, y] = [this.x[id], this.y[id]];
+    if (!level.crosses(x, y, grid.cx[cell], grid.cy[cell])) return cell;
+    let best = cell;
+    let nearest = Infinity;
+    for (let k = 0; k < 8; k += 1) {
+      const n = grid.neighbours[cell * 8 + k];
+      if (n < 0) continue;
+      const d = Math.hypot(grid.cx[n] - x, grid.cy[n] - y);
+      if (d < nearest && !level.crosses(x, y, grid.cx[n], grid.cy[n])) {
+        best = n;
+        nearest = d;
+      }
+    }
+    return best;
   }
 
   /** Step towards a point; true once there. */

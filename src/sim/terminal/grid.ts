@@ -45,8 +45,11 @@ export class NavGrid {
    */
   readonly through: Uint16Array;
 
-  /** `keep`, when given, leaves out cells whose centre it rejects, to cut one floor into parts. */
-  constructor(polygons: readonly PolygonData[], cell: number, keep?: (x: number, y: number) => boolean) {
+  /**
+   * `keep`, when given, leaves out cells whose centre it rejects, to cut one floor into parts;
+   * `leaveOut` leaves out cells by grid position (row * cols + col).
+   */
+  constructor(polygons: readonly PolygonData[], cell: number, keep?: (x: number, y: number) => boolean, leaveOut?: ReadonlySet<number>) {
     this.cell = cell;
     let minX = Infinity;
     let minY = Infinity;
@@ -84,7 +87,7 @@ export class NavGrid {
           const from = Math.max(0, Math.ceil((crossings[k] - this.x0) / cell - 0.5));
           const to = Math.min(this.cols - 1, Math.floor((crossings[k + 1] - this.x0) / cell - 0.5));
           for (let col = from; col <= to; col += 1) {
-            if (keep && !keep(this.x0 + (col + 0.5) * cell, y)) continue;
+            if ((keep && !keep(this.x0 + (col + 0.5) * cell, y)) || leaveOut?.has(row * this.cols + col)) continue;
             inside[row * this.cols + col] = 1;
           }
         }
@@ -241,9 +244,18 @@ export class NavGrid {
     return distance;
   }
 
+  /** What the walls add to the step from cell `a` to cell `b`: 0 for the same cell, UNREACHABLE when they are not neighbours. */
+  wallBetween(a: number, b: number): number {
+    if (a === b) return 0;
+    for (let k = 0; k < 8; k += 1) if (this.neighbours[a * 8 + k] === b) return this.through[a * 8 + k];
+    return UNREACHABLE;
+  }
+
   /**
    * The neighbour to step to from `cell` to get nearer the goal of `field`. `choice` in [0, 1)
-   * picks among neighbours that are nearly as good, so a crowd spreads across a hall.
+   * picks among neighbours that are nearly as good, so a crowd spreads across a hall. A step
+   * through a wall counts what the wall adds to it: the far side is nearer the goal than the
+   * near, but the way there is round the wall unless the field went through it.
    */
   downhill(field: Uint16Array, cell: number, choice: number): number {
     const here = field[cell];
@@ -255,7 +267,7 @@ export class NavGrid {
     for (let k = 0; k < 8; k += 1) {
       const n = this.neighbours[cell * 8 + k];
       if (n < 0) continue;
-      const cost = field[n];
+      const cost = field[n] + this.through[cell * 8 + k];
       if (cost < bestCost) {
         second = best === cell ? -1 : best;
         secondCost = bestCost;
