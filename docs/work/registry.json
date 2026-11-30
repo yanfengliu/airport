@@ -16,6 +16,10 @@
     {
       "id": 3,
       "theme": "catalog-variety"
+    },
+    {
+      "id": 4,
+      "theme": "behavior-studies"
     }
   ]
 }

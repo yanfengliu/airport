@@ -26,7 +26,7 @@ import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
 import { PassengerBridges, type ParkedAircraft, type Passage } from './passenger-bridges.ts';
 import { BRIDGE_FLOW, People, POSE, ROLE, STEP } from './people.ts';
 import { FLOOR, FLOOR_HEIGHT, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
-import { ServiceQueue } from './queue.ts';
+import { LANE_WIDTH, ServiceQueue } from './queue.ts';
 import type { Transit } from '../transit/trains.ts';
 
 /**
@@ -89,6 +89,49 @@ const DROPS_KEPT = 150;
 const NEAR_SEATS = 30;
 /** Metres between servers, by the kind of place: see queueAt. */
 const SPACING: Partial<Record<PlaceKind, number>> = { checkin: 2.0, checkpoint: 3.0, customs: 1.8, holdroom: 1.6 };
+
+/** A rectangle on the floor: its middle, the way its length runs and its half sizes. */
+interface FloorRect {
+  x: number;
+  y: number;
+  heading: number;
+  halfL: number;
+  halfW: number;
+}
+
+/** A place's servers and the line waiting for them, as laid out (see Terminals.layOutLine). */
+interface LaidLine {
+  /** The way the line faces, toward its servers. */
+  heading: number;
+  /** Servers the place was to have; `front` has those that fit. */
+  wanted: number;
+  front: { x: number; y: number; exitX?: number; exitY?: number; approachX?: number; approachY?: number }[];
+  /** How many of `front` the head of the line reaches without passing a wall. */
+  reached: number;
+  area: { x: number; y: number; length: number; width: number; heading: number };
+  /** The place's own desk rows or lanes, for other lines to keep out of. */
+  ownRows: FloorRect[];
+  /** The arrivals level (0) or the departures level (1). */
+  level: number;
+  /** Where the crowd past the ropes may stand. */
+  crowd: (x: number, y: number) => boolean;
+}
+
+/** Whether two rectangles share any floor, edges touching aside: no axis of either separates them. */
+export function rectsOverlap(a: FloorRect, b: FloorRect): boolean {
+  for (const h of [a.heading, a.heading + Math.PI / 2, b.heading, b.heading + Math.PI / 2]) {
+    const [ux, uy] = [Math.cos(h), Math.sin(h)];
+    const span = (r: FloorRect): [number, number] => {
+      const c = r.x * ux + r.y * uy;
+      const e = Math.abs(r.halfL * Math.cos(r.heading - h)) + Math.abs(r.halfW * Math.sin(r.heading - h));
+      return [c - e, c + e];
+    };
+    const [a0, a1] = span(a);
+    const [b0, b1] = span(b);
+    if (a1 <= b0 + 1e-6 || b1 <= a0 + 1e-6) return false;
+  }
+  return true;
+}
 /** Signals from here on are stations': raised while a train stands there with its doors open. Below are flights'. */
 const STATION_SIGNALS = 4096;
 /** Longest a station waits for a train before its door works as a plain door again, seconds. */
@@ -257,8 +300,8 @@ export class Terminals {
   private readonly aislePoints = new Map<number, number[]>();
   /** Rows of check-in desks placed so far, for the next hall's to keep clear of. */
   private readonly deskRows: { x: number; y: number; heading: number; halfL: number; halfW: number }[] = [];
-  /** Where each line already laid out waits, between its ropes, as a rectangle like a desk row's. */
-  private readonly lineAreas: { x: number; y: number; heading: number; halfL: number; halfW: number }[] = [];
+  /** Where each line already laid out waits, between its ropes, as a rectangle like a desk row's; on the arrivals level (0) or the departures level (1). */
+  private readonly lineAreas: (FloorRect & { level: number })[] = [];
   /** Seat groups each place's people may use, worked out the first time they are needed. */
   private readonly nearSeats = new Map<number, number[]>();
   /** Walks to where each queue is joined, by place id. */
@@ -558,10 +601,42 @@ export class Terminals {
   private queueAt(place: Place): number {
     let id = this.queueId.get(place.id);
     if (id !== undefined) return id;
+    let laid = this.layOutLine(place, place.heading);
+    // A checkpoint is squared up to the walls around it where the lanes its busiest hour needs fit
+    // that way, each reached from its line without passing a wall. Where they do not, it is laid out
+    // the way its concourse is entered too, and the way more lanes are reached wins; as many, the
+    // way its line has more room.
+    if (place.kind === 'checkpoint' && place.wayIn !== undefined && Math.cos(place.wayIn - place.heading) < 1 - 1e-9) {
+      const need = Math.min(laid.wanted, Math.ceil((this.peakHour(place) / 150) * 1.25));
+      if (laid.reached < need) {
+        const other = this.layOutLine(place, place.wayIn);
+        const room = (l: LaidLine): number => l.area.length * l.area.width;
+        if (other.reached > laid.reached || (other.reached === laid.reached && room(other) > room(laid))) laid = other;
+      }
+    }
+    place.heading = laid.heading;
+    this.deskRows.push(...laid.ownRows);
+    const queue = new ServiceQueue(laid.area, laid.front, laid.crowd);
+    this.lineAreas.push({ x: laid.area.x, y: laid.area.y, heading: laid.area.heading, halfL: laid.area.length / 2, halfW: laid.area.width / 2, level: laid.level });
+    queue.setOpen(place.kind === 'holdroom' ? laid.front.length : Math.min(2, laid.front.length));
+    id = this.people.addQueue(queue);
+    this.queueId.set(place.id, id);
+    this.placeByQueue[id] = place;
+    this.queues.set(place.id, queue);
+    return id;
+  }
+
+  /**
+   * Where a place's servers stand and its line waits, starting from `start` as the way the line
+   * faces; changing nothing, so that a place can be laid out more than one way and the best kept.
+   */
+  private layOutLine(place: Place, start: number): LaidLine {
     let servers = 4;
     let length = 18;
     let width = 10;
-    let heading = place.heading;
+    let heading = start;
+    // Desk rows and lanes of this place's own, which its line keeps out of too.
+    const ownRows: FloorRect[] = [];
     if (place.kind === 'checkpoint') {
       // Lanes for the checkpoint's own busiest hour, at about 150 people a lane an hour, with a
       // margin: a checkpoint is built for the traffic it gets.
@@ -666,10 +741,10 @@ export class Terminals {
     }
     heading = best.heading;
     length = best.length;
-    place.heading = heading;
+    const wanted = servers;
     const ux = Math.cos(heading);
     const uy = Math.sin(heading);
-    if (place.kind === 'checkin') this.deskRows.push(deskRow(heading, best.back));
+    if (place.kind === 'checkin') ownRows.push(deskRow(heading, best.back));
     // A checkpoint's lanes go where the most of them stand on the floor: straight across the way
     // into the concourse if there is room, else further back in the hall or to one side. A row
     // of check-in desks stands back from another hall's.
@@ -683,7 +758,11 @@ export class Terminals {
       for (const [a, b] of LANE_POINTS) if (!withinWalls(...point(a, b))) return false;
       // Nor across a wall inside: the lane from its bins to the far end of its belt, the belt's side to the scanner's.
       const [mx, my] = point(LANE_MIDDLE[0], LANE_MIDDLE[1]);
-      return !this.innerWalls.across(place.floor, mx, my, heading, LANE_HALF[0], LANE_HALF[1]);
+      if (this.innerWalls.across(place.floor, mx, my, heading, LANE_HALF[0], LANE_HALF[1])) return false;
+      // Nor behind a wall from the middle of the row, where the line waits: along the row of lane
+      // mouths from the middle one to this one.
+      if (Math.abs(across) < 0.01) return true;
+      return !this.innerWalls.across(place.floor, cx - ux * LANE_MOUTH - (uy * across) / 2, cy - uy * LANE_MOUTH + (ux * across) / 2, heading + Math.PI / 2, Math.abs(across) / 2, 0.3);
     };
     const floors = [this.plan.grids[FLOOR.landside], this.plan.grids[FLOOR.airside]];
     const onFloor = (x: number, y: number): boolean => floors.some((g) => g.cellAt(x, y) >= 0);
@@ -729,7 +808,7 @@ export class Terminals {
     }
     // A checkpoint's lanes, bins to belts' ends and side to side, are furniture other lines keep out of.
     if (place.kind === 'checkpoint') {
-      this.deskRows.push({ x: rowX + ux * LANE_MIDDLE[0], y: rowY + uy * LANE_MIDDLE[0], heading, halfL: LANE_HALF[0], halfW: ((servers - 1) / 2) * spacing + LANE_HALF[1] });
+      ownRows.push({ x: rowX + ux * LANE_MIDDLE[0], y: rowY + uy * LANE_MIDDLE[0], heading, halfL: LANE_HALF[0], halfW: ((servers - 1) / 2) * spacing + LANE_HALF[1] });
     }
     const front: { x: number; y: number; exitX?: number; exitY?: number; approachX?: number; approachY?: number }[] = [];
     // A checkpoint keeps only the lanes that fit where its row stands (all of them, if none does).
@@ -773,8 +852,16 @@ export class Terminals {
     const standable = (x: number, y: number): boolean => level.some((g) => g.cellAt(x, y) >= 0) && withinWalls(x, y);
     // Nor in a row of another hall's check-in desks.
     const inDesks = (x: number, y: number): boolean =>
-      this.deskRows.some((r) => Math.abs((x - r.x) * Math.cos(r.heading) + (y - r.y) * Math.sin(r.heading)) <= r.halfL && Math.abs(-(x - r.x) * Math.sin(r.heading) + (y - r.y) * Math.cos(r.heading)) <= r.halfW);
+      [...this.deskRows, ...ownRows].some((r) => Math.abs((x - r.x) * Math.cos(r.heading) + (y - r.y) * Math.sin(r.heading)) <= r.halfL && Math.abs(-(x - r.x) * Math.sin(r.heading) + (y - r.y) * Math.cos(r.heading)) <= r.halfW);
+    // Nor in another line: two lines' ropes on one floor would cross, and their people stand in each other's lanes.
+    const lineLevel = place.floor === FLOOR.arrivals ? 0 : 1;
+    const own = this.lineAreas.length;
+    const overlapsLine = (cx: number, cy: number, len: number, wide: number, h: number): boolean =>
+      this.lineAreas.some((o) => o.level === lineLevel && rectsOverlap({ x: cx, y: cy, heading: h, halfL: len / 2, halfW: wide / 2 }, o));
+    const inOtherLine = (x: number, y: number): boolean =>
+      this.lineAreas.some((o, k) => k !== own && o.level === lineLevel && Math.abs((x - o.x) * Math.cos(o.heading) + (y - o.y) * Math.sin(o.heading)) <= o.halfL && Math.abs(-(x - o.x) * Math.sin(o.heading) + (y - o.y) * Math.cos(o.heading)) <= o.halfW);
     let clearOfWalls = true;
+    let clearOfLines = true;
     /** How much of an area people could stand in, as a share; -1 where any of it is beyond the building's walls. */
     const share = (cx: number, cy: number, len: number, wide: number, h = heading): number => {
       const [na, nb] = [Math.max(1, Math.ceil(len / 1.5)), Math.max(1, Math.ceil(wide / 1.5))];
@@ -791,11 +878,31 @@ export class Terminals {
       }
       return good / ((na + 1) * (nb + 1));
     };
-    const covers = (cx: number, cy: number, len: number, wide: number): boolean => share(cx, cy, len, wide) === 1 && (!clearOfWalls || !this.innerWalls.across(place.floor, cx, cy, heading, len / 2, wide / 2));
+    // How many of the servers the head of a line standing there reaches without passing a wall:
+    // the head is the front of its first lane, where ServiceQueue starts the line.
+    const reached = (cx: number, cy: number, len: number, wide: number): number => {
+      const across = (0 - (Math.max(1, Math.floor(wide / LANE_WIDTH)) - 1) / 2) * LANE_WIDTH;
+      const [hx, hy] = [cx + ux * (len / 2) - uy * across, cy + uy * (len / 2) + ux * across];
+      return front.filter((s) => {
+        const [tx, ty] = [s.approachX ?? s.x, s.approachY ?? s.y];
+        const d = Math.hypot(tx - hx, ty - hy);
+        return d < 0.01 || !this.innerWalls.across(place.floor, (hx + tx) / 2, (hy + ty) / 2, Math.atan2(ty - hy, tx - hx), d / 2, 0.05);
+      }).length;
+    };
+    let reachingAll = true;
+    const covers = (cx: number, cy: number, len: number, wide: number): boolean =>
+      share(cx, cy, len, wide) === 1 &&
+      (!clearOfWalls || !this.innerWalls.across(place.floor, cx, cy, heading, len / 2, wide / 2)) &&
+      (!reachingAll || reached(cx, cy, len, wide) === front.length) &&
+      (!clearOfLines || !overlapsLine(cx, cy, len, wide, heading));
     let area = { x: rowX - ux * (length / 2 + 2), y: rowY - uy * (length / 2 + 2), length, width, heading };
-    // Clear of the walls inside if it can be; if not, within the building anyway.
-    for (const walls of [true, false]) {
+    // Clear of the walls inside and of other lines, its head reaching every server without passing
+    // a wall, if it can be; then not reaching them all; then clear of other lines across a wall;
+    // then clear of the walls in another line; if none of those, within the building anyway.
+    for (const [walls, reach, lines] of [[true, true, true], [true, false, true], [false, false, true], [true, false, false], [false, false, false]] as const) {
       clearOfWalls = walls;
+      reachingAll = reach;
+      clearOfLines = lines;
       if (covers(area.x, area.y, length, width)) break;
       const sizes = [[1, 1], [1, 0.75], [0.75, 1], [0.75, 0.75], [0.5, 1], [1, 0.5], [0.5, 0.5]].map(([l, w]) => [length * l, Math.max(width * w, Math.min(width, 1.3))]);
       let found = false;
@@ -811,11 +918,34 @@ export class Terminals {
           }
         }
       }
+      if (!found) {
+        // Further back, further to one side or narrower, the head of the line as near its row as
+        // can be and, as near, the larger.
+        const narrower = [[1, 0.25], [0.75, 0.25], [0.5, 0.25], [0.375, 0.5], [0.375, 0.25]].map(([l, w]) => [length * l, Math.max(width * w, Math.min(width, 1.3))]);
+        let bestCost = Infinity;
+        for (const [len, wide] of [...sizes, ...narrower]) {
+          for (let back = 0; back <= 12; back += 1.5) {
+            for (let k = -10; k <= 10; k += 1) {
+              const side = k * 1.3;
+              const cost = back + Math.abs(side) - (len * wide) / 100;
+              if (cost >= bestCost) continue;
+              const cx = rowX - ux * (len / 2 + 2 + back) - uy * side;
+              const cy = rowY - uy * (len / 2 + 2 + back) + ux * side;
+              if (!covers(cx, cy, len, wide)) continue;
+              bestCost = cost;
+              area = { x: cx, y: cy, length: len, width: wide, heading };
+              found = true;
+            }
+          }
+        }
+      }
       if (found) break;
       // Nowhere wholly on the floor: the most of it that is, within the building at least, and
       // turned another way from the row if it must be.
-      if (!walls) {
-        let best = share(area.x, area.y, length, width);
+      if (!walls && !lines) {
+        // Standing in another line counts as much against a place as half of it off the floor.
+        const worth = (cx: number, cy: number, len: number, wide: number, h: number): number => share(cx, cy, len, wide, h) - (overlapsLine(cx, cy, len, wide, h) ? 0.5 : 0);
+        let best = worth(area.x, area.y, length, width, heading);
         for (const turn of [0, Math.PI / 2, -Math.PI / 2, Math.PI]) {
           const h = heading + turn;
           const [hx, hy] = [Math.cos(h), Math.sin(h)];
@@ -825,7 +955,7 @@ export class Terminals {
                 const cx = rowX - hx * (len / 2 + 2 + back) - hy * side;
                 const cy = rowY - hy * (len / 2 + 2 + back) + hx * side;
                 // A little less for turning, so the way the row faces wins a tie.
-                const got = share(cx, cy, len, wide, h) - (turn ? 0.01 : 0);
+                const got = worth(cx, cy, len, wide, h) - (turn ? 0.01 : 0);
                 if (got > best + 1e-9) [best, area] = [got, { x: cx, y: cy, length: len, width: wide, heading: h }];
               }
             }
@@ -833,14 +963,7 @@ export class Terminals {
         }
       }
     }
-    const queue = new ServiceQueue(area, front, (x, y) => standable(x, y) && !inDesks(x, y));
-    this.lineAreas.push({ x: area.x, y: area.y, heading: area.heading, halfL: area.length / 2, halfW: area.width / 2 });
-    queue.setOpen(place.kind === 'holdroom' ? front.length : Math.min(2, front.length));
-    id = this.people.addQueue(queue);
-    this.queueId.set(place.id, id);
-    this.placeByQueue[id] = place;
-    this.queues.set(place.id, queue);
-    return id;
+    return { heading, wanted, front, reached: reached(area.x, area.y, area.length, area.width), area, ownRows, level: lineLevel, crowd: (x, y) => standable(x, y) && !inDesks(x, y) && !inOtherLine(x, y) };
   }
 
   /**

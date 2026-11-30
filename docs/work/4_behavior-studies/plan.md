@@ -1,0 +1,40 @@
+# Small-scale studies of human behavior
+
+Status: active
+Owner: Claude behavior studies
+Created: 2026-11-30
+Updated: 2026-11-30
+
+## Problem and outcome
+
+The owner asked for small studies that show the people in the airport behave without bugs: following lines and moving along them, passing through security, checking in, shopping, eating, buying tickets, using restrooms and janitors cleaning them, with edge cases, and frequent pictures. Each study follows the real simulation step by step, reports what nobody in a real airport does, opens the app at those moments to show them, and leaves a deterministic test behind for each fixed class of defect.
+
+## Scope
+
+On main: service lines (check-in, security, customs, gate boarding), security lanes, check-in desks, shops, cafés, gate seating and boarding, cleaners. Not on main, so not studied until they exist: passengers using restrooms, janitors cleaning restrooms (both in [work unit 2](../2_terminal-daily-life/plan.md), owned by Codex), and buying tickets (no work unit). Physical queue admission and service that starts on arrival at the counter overlap [work unit 1](../1_physical-counter-queues/plan.md), owned by Codex; this unit measures them and fixes what is small and local, and records the rest.
+
+## Approach
+
+`tools/studies/` holds the studies. `study.ts` starts the airport exactly as the app does at a clock time and seed, so `tools/studies/capture.mjs` can open the built app at a reported moment (its checksum must match) and capture it with the person ringed and everything above their floor cut away. `lines.ts` follows everyone in and around every line each half-second step and counts rope and wall crossings, jumps, people standing on each other, people stuck short of their place, and services ending away from the desk; it draws the worst lines from above with the paths of the people it reports. Fixes are judged by the same study before and after on the same seed and minutes, and each fixed class gets a test.
+
+## Acceptance criteria
+
+- Every service line stands clear of every other line on its level and of indoor walls, and every security lane is reached from its line's head without passing a wall (`test/line-layout.test.ts`).
+- Checkpoints are squared to the walls around them where the lanes their busiest hour needs fit that way (`test/line-layout.test.ts`).
+- In the seed 8 study from 07:00, walkers and people in lines do not walk through ropes, and a service ends at its desk; each held by a test once fixed.
+- Each studied behavior has a capture from the app and a plot, sent to the owner and added to the progress gallery.
+- The repository gates and the visual sweep pass on each milestone merged to main.
+
+## Implementation steps
+
+- Lines study and capture tools.
+- Line layout: no overlapping lines, no walls through lines, reachable lanes, squared checkpoints.
+- Walkers keep out of other lines' ropes; people in a line follow its path in and out.
+- Service at the desk, gate boarding scans at the podium (with work unit 1's owner in mind).
+- Studies of security lanes, check-in desks, shops and cafés, gate seating and boarding, cleaners, with edge cases (closures, cancellations, families, lanes opening and closing).
+
+## Outcome
+
+Pending. First measurement, seed 8, 07:00 to 07:20 on main at 12a20a5: 17,844 steps through ropes (10,862 by walkers passing a line, 4,395 by people in their own line, 873 by people called to a desk), 13,161 through indoor walls (12,278 by walkers, which the walking grid allows at a cost where the map has no door), 365 people standing within 0.3 m of the person ahead in line, 27 of 956 services ending more than 1 m from the desk (boarding scans up to 17.6 m from the podium), 289 of 1,162 people joining a line more than 10 m from its entrance; 16 pairs of lines overlapping and 3 lines crossed by walls.
+
+After the line layout change, same seed and minutes: no lines overlap and none is crossed by a wall; people in a line stepping through another line's ropes fell from 890 to 17. Checkpoints A, B, D and F are squared to their walls; C and E fit fewer of the lanes they need squared (5 of 8, 6 of 13) and G's squared line would wait across a wall from its lanes, so those three keep the way in.

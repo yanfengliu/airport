@@ -94,6 +94,8 @@ export interface Place {
   room: number;
   /** Direction people face when queuing here, radians from east. */
   heading: number;
+  /** A checkpoint's way into its concourse, as the walking grid steps it: an eighth of a turn at a time. */
+  wayIn?: number;
 }
 
 export interface TerminalPlan {
@@ -268,6 +270,31 @@ function postSecurityConnectors(whole: NavGrid, airside: NavGrid, doorsByArea: R
   return cells;
 }
 
+/**
+ * Of the four ways the walls within `reach` of a point mostly run (their lengths weighing in, each
+ * way and the three square to it one way), the one nearest `heading`; `heading` itself where no
+ * wall is near.
+ */
+export function squaredTo(heading: number, x: number, y: number, polylines: readonly (readonly number[])[], reach = 40): number {
+  let c = 0;
+  let s = 0;
+  for (const pts of polylines) {
+    for (let i = 2; i + 1 < pts.length; i += 2) {
+      const [x0, y0, x1, y1] = [pts[i - 2], pts[i - 1], pts[i], pts[i + 1]];
+      if (Math.hypot((x0 + x1) / 2 - x, (y0 + y1) / 2 - y) > reach) continue;
+      const a = Math.atan2(y1 - y0, x1 - x0);
+      const len = Math.hypot(x1 - x0, y1 - y0);
+      c += len * Math.cos(4 * a);
+      s += len * Math.sin(4 * a);
+    }
+  }
+  if (Math.hypot(c, s) < 1e-6) return heading;
+  const base = Math.atan2(s, c) / 4;
+  let best = base;
+  for (let k = 1; k < 4; k += 1) if (Math.cos(base + (k * Math.PI) / 2 - heading) > Math.cos(best - heading)) best = base + (k * Math.PI) / 2;
+  return best;
+}
+
 export function buildTerminalPlan(layout: Layout, airlines: readonly { code: string; areas: readonly string[]; internationalAreas: readonly string[] }[] = []): TerminalPlan {
   const buildings = layout.terminals.buildings.map((b) => b.poly);
   // The departures road along the front of every hall.
@@ -397,8 +424,11 @@ export function buildTerminalPlan(layout: Layout, airlines: readonly { code: str
     }
     // Two concourses entered from one spot share a checkpoint.
     const shared = [...checkpoint.values()].find((c) => Math.hypot(c.x - x, c.y - y) < 30);
-    const heading = Math.atan2(into[1], into[0]);
-    const cp = shared ?? add('checkpoint', `Checkpoint ${letter}`, FLOOR.landside, x, y, { area: letter, size, room, heading });
+    // The way in is a step on the walking grid, an eighth of a turn at a time, which need not be
+    // the way the building runs: the lanes are squared up to the walls around them.
+    const wayIn = Math.atan2(into[1], into[0]);
+    const heading = squaredTo(wayIn, x, y, [...walls.filter((w) => w.floor === 'departures').map((w) => w.pts), ...buildings.map((b) => [...b.outer, b.outer[0], b.outer[1]])]);
+    const cp = shared ?? add('checkpoint', `Checkpoint ${letter}`, FLOOR.landside, x, y, { area: letter, size, room, heading, wayIn });
     if (!cp) continue;
     if (shared) cp.name += `/${letter}`;
     checkpoint.set(letter, cp);

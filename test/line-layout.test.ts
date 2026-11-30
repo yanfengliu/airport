@@ -1,0 +1,128 @@
+// Where the airport's service lines stand: check-in halls, security checkpoints, customs and the
+// gates' boarding lines. Two lines' waiting areas on one level would put their ropes through each
+// other and their people in each other's lanes; an indoor wall through a waiting area puts ropes
+// through the wall; a security lane on the far side of a wall from its line has its travellers
+// walk through the wall to reach it; a checkpoint laid out along a step of the walking grid stands
+// at an angle to the building. Each was seen in the app (seed 8, 07:00) before it was held here.
+// Bound: the layout as built; not how people use it (test/line-membership.test.ts and the studies
+// in tools/studies/ look at that).
+
+import { beforeAll, describe, expect, it } from 'vitest';
+import { Sim } from '../src/sim/sim.ts';
+import { squaredTo, type Place } from '../src/sim/terminal/plan.ts';
+import type { ServiceQueue } from '../src/sim/terminal/queue.ts';
+import { loadLayoutFromDisk } from './helpers/layout.ts';
+
+const layout = loadLayoutFromDisk();
+
+/** Whether segment a–b crosses segment c–d, touching aside. */
+function crosses(a: readonly number[], b: readonly number[], c: readonly number[], d: readonly number[]): boolean {
+  const o = (p: readonly number[], q: readonly number[], r: readonly number[]): number => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  const [d1, d2, d3, d4] = [o(c, d, a), o(c, d, b), o(a, b, c), o(a, b, d)];
+  return ((d1 > 1e-9 && d2 < -1e-9) || (d1 < -1e-9 && d2 > 1e-9)) && ((d3 > 1e-9 && d4 < -1e-9) || (d3 < -1e-9 && d4 > 1e-9));
+}
+
+function inside(poly: readonly (readonly number[])[], x: number, y: number): boolean {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i];
+    const [xj, yj] = poly[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
+  }
+  return c;
+}
+
+/** The corners of a line's waiting area. */
+function corners(queue: ServiceQueue): number[][] {
+  const s = queue.shape;
+  const [ux, uy] = [Math.cos(s.heading), Math.sin(s.heading)];
+  const [L, H] = [s.length / 2, s.width / 2];
+  return [[L, H], [L, -H], [-L, -H], [-L, H]].map(([a, b]) => [s.x + ux * a - uy * b, s.y + uy * a + ux * b]);
+}
+
+/** Whether two convex outlines share floor: an edge of one crosses an edge of the other, or one holds a corner of the other. */
+function overlap(a: number[][], b: number[][]): boolean {
+  if (a.some(([x, y]) => inside(b, x, y)) || b.some(([x, y]) => inside(a, x, y))) return true;
+  return a.some((p, i) => b.some((q, j) => crosses(p, a[(i + 1) % a.length], q, b[(j + 1) % b.length])));
+}
+
+describe('the service lines, as laid out', () => {
+  let lines: { place: Place; queue: ServiceQueue }[] = [];
+  let walls: { level: 'arrivals' | 'departures'; pts: number[] }[] = [];
+  let sim: Sim;
+  beforeAll(() => {
+    sim = new Sim(layout, { seed: 8, startTime: 7 * 3600, people: true });
+    const t = sim.terminals!;
+    lines = [...t.queues].map(([placeId, queue]) => ({ place: t.plan.places[placeId], queue }));
+    walls = t.plan.walls.map((w) => ({ level: w.floor, pts: w.pts }));
+  });
+  const levelOf = (p: Place): 'arrivals' | 'departures' => (p.floor === 0 ? 'arrivals' : 'departures');
+
+  it('keeps every waiting area clear of every other on its level', () => {
+    expect(lines.length).toBeGreaterThan(100);
+    const clashes: string[] = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (levelOf(lines[i].place) !== levelOf(lines[j].place)) continue;
+        if (overlap(corners(lines[i].queue), corners(lines[j].queue))) clashes.push(`${lines[i].place.name} and ${lines[j].place.name}`);
+      }
+    }
+    expect(clashes).toEqual([]);
+  });
+
+  it('runs no indoor wall through a waiting area', () => {
+    const through: string[] = [];
+    for (const { place, queue } of lines) {
+      const box = corners(queue);
+      for (const w of walls) {
+        if (w.level !== levelOf(place)) continue;
+        for (let k = 2; k + 1 < w.pts.length; k += 2) {
+          const [a, b] = [[w.pts[k - 2], w.pts[k - 1]], [w.pts[k], w.pts[k + 1]]];
+          if (inside(box, a[0], a[1]) || inside(box, b[0], b[1]) || box.some((p, i) => crosses(p, box[(i + 1) % 4], a, b))) {
+            through.push(place.name);
+            break;
+          }
+        }
+      }
+    }
+    expect([...new Set(through)]).toEqual([]);
+  });
+
+  it('reaches every security lane from the head of its line without passing a wall', () => {
+    const behind: string[] = [];
+    let lanes = 0;
+    for (const { place, queue } of lines.filter((l) => l.place.kind === 'checkpoint')) {
+      const head = { x: 0, y: 0, dx: 0, dy: 0 };
+      queue.spotAt(0, head);
+      for (const [i, s] of queue.servers.entries()) {
+        lanes += 1;
+        const mouth = [s.approachX, s.approachY];
+        if (walls.some((w) => w.level === 'departures' && w.pts.some((_, k) => k >= 2 && k % 2 === 0 && crosses([head.x, head.y], mouth, [w.pts[k - 2], w.pts[k - 1]], [w.pts[k], w.pts[k + 1]])))) behind.push(`${place.name} lane ${i + 1}`);
+      }
+    }
+    expect(lanes).toBeGreaterThan(60);
+    expect(behind).toEqual([]);
+  });
+
+  it('squares a checkpoint up to the walls around it, unless the lanes its busiest hour needs fit only the way its concourse is entered', () => {
+    const t = sim.terminals!;
+    const departures = t.plan.walls.filter((w) => w.floor === 'departures').map((w) => w.pts);
+    const outlines = layout.terminals.buildings.map((b) => [...b.poly.outer, b.poly.outer[0], b.poly.outer[1]]);
+    const squared: string[] = [];
+    for (const { place, queue } of lines.filter((l) => l.place.kind === 'checkpoint')) {
+      // The plan squares the checkpoint where it was found, within a cell of where it stands.
+      const square = squaredTo(place.heading, place.x, place.y, [...departures, ...outlines]);
+      // Any quarter turn of the walls' own way is square to them; within a degree and a half.
+      if (Math.abs(Math.sin(2 * (place.heading - square))) < 0.05) squared.push(place.name);
+      else {
+        // Not square: then a quarter turn of the way in, and the busiest hour needed more lanes than fit square.
+        expect(Math.abs(Math.sin(2 * (place.heading - place.wayIn!))), place.name).toBeLessThan(1e-6);
+        expect(queue.servers.length, place.name).toBeGreaterThanOrEqual(8);
+      }
+    }
+    // Checkpoints C and E fit fewer of their lanes square to their walls (5 of 8 and 6 of 13) than
+    // along the way in (8 and 10), and G's line, square, would wait across a wall from its lanes;
+    // those three stand along the way in, the four others square.
+    expect(squared.length).toBeGreaterThanOrEqual(4);
+  });
+});
