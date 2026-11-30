@@ -2,7 +2,9 @@
 // every 53rd cell of each floor, with each of the offsets people keep in a cell, to a spread of
 // places on that floor (gates, checkpoints, shops, check-in halls, claim halls), on the floors as
 // furnished in the app, each alone, and every step through what walkers keep clear of is counted.
-// Unlike a run of the airport, nothing here depends on who else happened to be where.
+// Unlike a run of the airport, nothing here depends on who else happened to be where. A walker
+// that gets no nearer for five minutes is trapped; one still walking after 25 minutes is slow (the
+// walkers to one place crowd its approach, and a crowd walks at a third of the pace).
 //
 //   node tools/studies/walk-bench.ts [--every 53] [--goals 60]
 
@@ -26,7 +28,8 @@ const obstacles = t.people.obstacles!;
 const kinds = ['holdroom', 'checkpoint', 'shop', 'food', 'checkin', 'claim', 'customs', 'exit'];
 const places = t.plan.places.filter((p) => kinds.includes(p.kind));
 const goals = Array.from({ length: goalCount }, (_, i) => places[Math.floor((i * places.length) / goalCount)]);
-let walkers = 0, steps = 0, wallSteps = 0, obstacleSteps = 0, stuck = 0;
+let walkers = 0, steps = 0, wallSteps = 0, obstacleSteps = 0, stuck = 0, trapped = 0;
+const trappedAt: string[] = [];
 const stuckAt: string[] = [];
 for (const goal of goals) {
   const grid = t.plan.grids[goal.floor];
@@ -45,9 +48,21 @@ for (const goal of goals) {
   walkers += ids.length;
   const x0 = Float32Array.from(people.x), y0 = Float32Array.from(people.y);
   let left = ids;
+  const best = new Map(ids.map((id) => [id, Infinity]));
+  const since = new Map(ids.map((id) => [id, 0]));
   for (let now = 0; left.length && now < 1500; now += CONFIG.dt) {
     people.step(now, CONFIG.dt, 0, 1);
     left = left.filter((id) => {
+      const d = field[people.cell[id]];
+      if (d < best.get(id)!) {
+        best.set(id, d);
+        since.set(id, now);
+      } else if (now - since.get(id)! > 300) {
+        trapped += 1;
+        if (trappedAt.length < 8) trappedAt.push(`${goal.name}: ${people.x[id].toFixed(1)},${people.y[id].toFixed(1)}`);
+        people.remove(id);
+        return false;
+      }
       steps += 1;
       const level = goal.floor === 0 ? 0 : 1;
       if (walls[level].crossing(x0[id], y0[id], people.x[id], people.y[id])) wallSteps += 1;
@@ -64,4 +79,4 @@ for (const goal of goals) {
   stuck += left.length;
   for (const id of left.slice(0, 2)) stuckAt.push(`${goal.name}: ${people.x[id].toFixed(1)},${people.y[id].toFixed(1)}`);
 }
-console.log(JSON.stringify({ walkers, steps, wallSteps, obstacleSteps, stuck, stuckAt: stuckAt.slice(0, 8), seconds: Math.round((performance.now() - started) / 100) / 10 }));
+console.log(JSON.stringify({ walkers, steps, wallSteps, obstacleSteps, trapped, trappedAt, slow: stuck, slowAt: stuckAt.slice(0, 4), seconds: Math.round((performance.now() - started) / 100) / 10 }));
