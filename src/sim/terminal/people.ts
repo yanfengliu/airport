@@ -522,6 +522,15 @@ export class People {
           this.next(id);
           return true;
         }
+        // From the cell they are in now, if a line, a desk or a straight walk to a point since their
+        // last walk has taken them beyond the cell it left them in and those beside it, as through a
+        // checkpoint's lane (on 30 November the walk off it set off back toward the line). Nearer,
+        // that cell is still the way they came, round what they stepped in among: a seat, a podium.
+        const grid = this.grids[this.floor[id]];
+        const [last, here] = [this.cell[id], grid ? grid.cellAt(this.x[id], this.y[id]) : -1];
+        let near = last >= 0 && here === last;
+        for (let k = 0; k < 8 && !near && last >= 0 && grid; k += 1) near = grid.neighbours[last * 8 + k] === here;
+        if (!near) this.syncFloorCell(id);
         this.tx[id] = arg;
         this.toward[id] = -1;
         this.lookedFrom[id] = -1;

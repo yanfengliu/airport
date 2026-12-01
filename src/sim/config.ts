@@ -201,8 +201,10 @@ export const CONFIG = {
   },
 
   restrooms: {
-    /** Of departing parties through security with time to spare, the share who go to a restroom first. */
+    /** Of departing parties through security with more than `spare` seconds before boarding, the share who go to a restroom first, if one is within `reach` metres. */
     chance: 0.3,
+    spare: 900,
+    reach: 300,
     /** Seconds in a stall, and at a basin, at random between these. */
     use: [60, 240] as [number, number],
     wash: [12, 30] as [number, number],
@@ -212,6 +214,8 @@ export const CONFIG = {
     cleanAfter: 25,
     cleanStall: [25, 50] as [number, number],
     cleanSink: [10, 20] as [number, number],
+    /** Seconds a janitor waiting for the stalls to empty waits before looking again. */
+    recheck: 10,
   },
 
   tickets: {

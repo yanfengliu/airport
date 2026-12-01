@@ -56,6 +56,8 @@ const spiralRadius = (k: number): number => 0.95 * Math.sqrt(k + 0.5);
 const CROWD_BENDS: readonly (readonly [number, number])[] = [0, 1, 2, 4, 6].flatMap((dr) => [0, 0.15, -0.15, 0.3, -0.3, 0.5, -0.5, 0.8, -0.8, 1.2, -1.2].map((da) => [dr, da] as const));
 /** Metres in from the ropes' front or back that a walk along the line turns from one lane into the next: half the gap the ropes between lanes leave. */
 export const TURN_IN = LANE_WIDTH / 2;
+/** Metres a way round the ropes counts as longer for a leg through something that stands round the line. */
+const BLOCKED_LEG = 30;
 /** Metres beyond the ropes' front that someone called out of the line steps before heading for their server. */
 const HEAD_OUT = 0.8;
 /** Metres out from the ropes that someone walks round them to the way in, and stands at it before stepping in. */
@@ -80,6 +82,12 @@ export class ServiceQueue {
   private nextTicket = 0;
   /** For a ticket whose own way out runs off the floor, how much further out and how far round it stands instead. */
   private readonly crowdBend = new Map<number, [number, number]>();
+  /**
+   * Whether a straight leg from one point to another goes through something walkers keep clear of
+   * (furniture, walls, other lines' ropes), which the terminal sets once its furniture is laid out;
+   * the walk round the ropes then prefers the way round whose legs are clear. Null: nothing is.
+   */
+  blocked: ((x0: number, y0: number, x1: number, y1: number) => boolean) | null = null;
   /** Where the crowd past the ropes may stand, or null for anywhere. */
   private readonly standable: ((x: number, y: number) => boolean) | null;
   /** The whole places of the crowd's spiral it may stand in, in the order it fills them: found as far as needed. */
@@ -322,7 +330,10 @@ export class ServiceQueue {
     for (const [ka, kb] of [[A, B], [-A, B], [-A, -B], [A, -B]] as const) {
       // Not the corner they stand at: from there, the next.
       if (Math.hypot(ka - pa, kb - pb) < 0.05 || !clear(pa, pb, ka, kb)) continue;
-      const way = Math.hypot(ka - pa, kb - pb) + round(along(ka, kb), door);
+      // A way to the corner through what stands round the line counts as much longer: the other
+      // way round, if clear, rather than through the trays along the front of a checkpoint's lanes.
+      const through = this.blocked?.(x, y, cx + ux * ka - uy * kb, cy + uy * ka + ux * kb) ? BLOCKED_LEG : 0;
+      const way = Math.hypot(ka - pa, kb - pb) + round(along(ka, kb), door) + through;
       if (way < bestWay) [best, bestWay] = [[ka, kb], way];
     }
     if (best) world(best[0], best[1]);
@@ -467,6 +478,21 @@ export class ServiceQueue {
       } else out.push([...at(-halfL, between(0)), ...at(-halfL, side)]);
     }
     return out;
+  }
+
+  /**
+   * Across the back of the first lane, which the ropes leave open as the way into a short line:
+   * shut to walkers passing by, as if roped, since nobody walks up a line's lanes to get somewhere
+   * else (the first lane was a way through every line of two lanes or more). Those joining are
+   * brought in by `approach`, not the walking grid. Empty for a line of one lane.
+   */
+  firstLaneBack(): number[] {
+    if (this.lanes < 2) return [];
+    const { x, y, heading, length } = this.shape;
+    const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
+    const side = (this.lanes / 2) * LANE_WIDTH;
+    const [back, from, to] = [-length / 2, -side, (1 - this.lanes / 2) * LANE_WIDTH];
+    return [x + ux * back - uy * from, y + uy * back + ux * from, x + ux * back - uy * to, y + uy * back + ux * to];
   }
 
   /**

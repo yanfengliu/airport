@@ -11,7 +11,7 @@
 import { describe, expect, it } from 'vitest';
 import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
-import { UNREACHABLE } from '../src/sim/terminal/grid.ts';
+import { NavGrid, UNREACHABLE } from '../src/sim/terminal/grid.ts';
 import { ACT, People, ROLE, STEP } from '../src/sim/terminal/people.ts';
 import { FLOOR_HEIGHT } from '../src/sim/terminal/plan.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
@@ -62,6 +62,42 @@ function walkAll(people: People, fieldOf: (id: number) => Uint16Array, ids: numb
   }
   return [...stuck, ...left];
 }
+
+describe('starting a walk', () => {
+  it('starts from the cell the walker stands in, whatever has moved them since their last walk', () => {
+    // On 30 November the walk off a checkpoint began from the cell where the walk to its line had
+    // ended: only walks keep a walker's cell, and the line, the lane and its scanner had taken them
+    // far from it, so the walk set off back toward the line. A hall 60 m by 30 m: a walker walks
+    // to one end, is moved straight to the other (as a line, a desk or a point moves people), and
+    // then walks to the middle of the far side.
+    const grid = new NavGrid([{ outer: [0, 0, 60, 0, 60, 30, 0, 30] }], 2.5);
+    const people = new People(8, [grid], () => 0);
+    const cellNear = (x: number, y: number): number => grid.cellAt(x, y);
+    const first = cellNear(3.75, 3.75);
+    const toFirst = people.addField(0, grid.field([first]), grid.cx[first], grid.cy[first]);
+    const across = people.addPoint(56.25, 3.75);
+    const last = cellNear(31.25, 26.25);
+    const toLast = people.addField(0, grid.field([last]), grid.cx[last], grid.cy[last]);
+    const id = people.add(ROLE.passenger, 0, 8.75, 13.75, 1.3, 0, 0);
+    people.setScript(id, [STEP.walk, toFirst, STEP.point, across, STEP.walk, toLast]);
+    const neighbours = (c: number): number[] => [c, ...Array.from({ length: 8 }, (_, k) => grid.neighbours[c * 8 + k]).filter((n) => n >= 0)];
+    let checked = false;
+    for (let now = 0; now < 120; now += CONFIG.dt) {
+      const walkingBefore = people.act[id] === ACT.walk && people.tx[id] === toLast;
+      people.step(now, CONFIG.dt, 0, 1);
+      // The first step of the last walk: the cell it heads for is its own or one beside it.
+      if (!walkingBefore && people.act[id] === ACT.walk && people.tx[id] === toLast) {
+        const here = grid.cellAt(people.x[id], people.y[id]);
+        expect(people.cell[id]).toBe(here);
+        expect(neighbours(here)).toContain(people['toward'][id]);
+        checked = true;
+      }
+    }
+    expect(checked).toBe(true);
+    // And it got there: a walk ends within a cell of where it goes.
+    expect(neighbours(last)).toContain(grid.cellAt(people.x[id], people.y[id]));
+  });
+});
 
 describe('walking in the terminals', () => {
   const terminals = once(() => new Sim(layout, { seed: 7, startTime: 6.5 * 3600, people: true }).terminals!);

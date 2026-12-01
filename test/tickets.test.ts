@@ -81,4 +81,44 @@ describe('ticket machines', () => {
     expect(onToStation.size).toBe(comers.length);
     expect([...machines.facility.servers, ...machines.facility.line].filter((id) => comers.includes(id))).toEqual([]);
   });
+
+  it('sends on to the station, without a ticket, whoever finds every machine and every place behind them taken', () => {
+    // On 30 November the line for the machines had no end: whoever came once all six places to
+    // wait were taken was given the last of them, on top of whoever stood there.
+    const s = sim();
+    const t = s.terminals!;
+    const people = t.people;
+    const machines = [...(t['machines'] as Map<number, Machines>).values()][0];
+    const ticketWay = t['ticketWay'] as Int16Array;
+    const room = machines.spots.length + machines.waits.length;
+    const comers: number[] = [];
+    // Half as many again as there are machines and places to wait, coming a second apart.
+    for (let k = 0; k < Math.ceil(room * 1.5); k += 1) {
+      const a = k * 0.7;
+      const id = people.add(ROLE.passenger, machines.way.floor, machines.way.x + Math.cos(a) * 12, machines.way.y + Math.sin(a) * 12, 1.2, 0, k * 6151);
+      ticketWay[id] = machines.way.id;
+      people.setScript(id, [STEP.wait, k, STEP.walk, machines.field, STEP.notify, 19]);
+      comers.push(id);
+    }
+    const waitAt = machines.waits.map((p) => people.pointAt(p));
+    const stacked: string[] = [];
+    const used = new Set<number>();
+    let longest = 0;
+    for (let step = 0; step < 2400 && comers.some((id) => people.alive[id] && ticketWay[id] >= 0); step += 1) {
+      s.step();
+      longest = Math.max(longest, machines.facility.line.length);
+      for (const id of machines.facility.servers) if (comers.includes(id)) used.add(id);
+      waitAt.forEach(([x, y], k) => {
+        const there = comers.filter((id) => people.alive[id] && people.act[id] === ACT.wait && Math.hypot(people.x[id] - x, people.y[id] - y) < 0.05);
+        if (there.length > 1) stacked.push(`place ${k}: ${there.join(', ')} at step ${step}`);
+      });
+    }
+    expect(stacked.slice(0, 3)).toEqual([]);
+    expect(longest).toBeLessThanOrEqual(machines.waits.length);
+    // Some bought one; the rest went on without; nobody is left at the machines.
+    expect(used.size).toBeGreaterThanOrEqual(room);
+    expect(used.size).toBeLessThan(comers.length);
+    expect(comers.filter((id) => people.alive[id] && ticketWay[id] >= 0)).toEqual([]);
+    expect([...machines.facility.servers, ...machines.facility.line].filter((id) => comers.includes(id))).toEqual([]);
+  });
 });
