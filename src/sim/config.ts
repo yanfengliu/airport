@@ -214,6 +214,14 @@ export const CONFIG = {
     cleanSink: [10, 20] as [number, number],
   },
 
+  tickets: {
+    /** Of those leaving by BART, the share with no card or ticket, who buy one at the machines first. */
+    buy: 0.5,
+    /** Seconds at a machine, at random between these, and seconds someone waits for one before going on without. */
+    time: [40, 120] as [number, number],
+    patience: 600,
+  },
+
   staff: {
     /** Shifts start at this hour of the day and last this many hours: at each start the posts change hands. */
     shiftsFrom: 6,

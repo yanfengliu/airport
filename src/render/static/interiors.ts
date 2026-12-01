@@ -121,6 +121,7 @@ export const MODEL_OF: Record<FittingKind, string | null> = {
   trolleys: 'passenger-luggage-trolley-2e11d7',
   stall: null,
   sink: null,
+  ticketmachine: 'self-check-in-kiosk-3fe1c1',
 };
 const SEAT_ROW = 'gate-seating-row-cc0ff3';
 const TUB_CHAIR = 'velvet-tub-chair-b0b5f8';

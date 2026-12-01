@@ -89,8 +89,9 @@ describe('a restroom in use', () => {
       s.step();
       // Others in the airport use it too; these are the ones sent.
       const sent = (id: number): boolean => comers.includes(id);
-      for (const id of restroom.facility.line) if (sent(id) && !order.includes(id)) order.push(id);
+      // Within a step, whoever is in a stall came before whoever is still waiting.
       for (const id of restroom.facility.servers) if (sent(id) && !order.includes(id)) order.push(id);
+      for (const id of restroom.facility.line) if (sent(id) && !order.includes(id)) order.push(id);
       for (const id of restroom.facility.servers) if (sent(id) && !entered.includes(id)) entered.push(id);
       // Nobody else inside a stall someone is in.
       stallAt.forEach(([x, y], k) => {

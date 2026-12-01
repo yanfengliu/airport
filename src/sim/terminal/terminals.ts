@@ -85,7 +85,7 @@ const SERVER_ROOM: Partial<Record<PlaceKind, { along: number; across: number; ha
 /** How far from a checkpoint the screened may step across to the concourse's floor, metres: its widest bank of lanes and then some. */
 const CHECKPOINT_REACH = 80;
 
-const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11, atRestroom: 12, stallDone: 13, washed: 14, restroomGiveUp: 15, janitorAt: 16, janitorCheck: 17, janitorMore: 18 } as const;
+const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11, atRestroom: 12, stallDone: 13, washed: 14, restroomGiveUp: 15, janitorAt: 16, janitorCheck: 17, janitorMore: 18, atMachines: 19, ticketDone: 20, ticketGiveUp: 21 } as const;
 /** Boarding is called in this many groups, over this share of the time from the start of boarding to the doors closing. */
 const BOARDING_GROUPS = 6;
 const GROUPS_OVER = 0.5;
@@ -175,6 +175,17 @@ const RESTROOM_DONE = 1 << 7;
 const RESTROOM_ELSEWHERE = 1 << 8;
 /** Stalls a janitor cleans in one round before going on to the next, so a round fits a script. */
 const STALLS_A_ROUND = 6;
+
+/** A station's ticket machines: where people use each and wait (point ids), and who uses and waits for them. */
+interface MachinesState {
+  way: Place;
+  facility: Facility;
+  spots: number[];
+  waits: number[];
+  waitingAt: Map<number, number>;
+  /** The walk to them: to the cell nearest the middle of the places to use them. */
+  field: number;
+}
 
 /** A restroom with stalls: where people go in it (point ids), who uses and waits for its stalls, and its cleaning. */
 interface RestroomState {
@@ -354,6 +365,11 @@ export class Terminals {
   private readonly janitorOf = new Map<number, number>();
   /** Choices about restrooms, apart from the rest so that the rest stay as they were. */
   private readonly restroomRng: Rng;
+  /** Each station's ticket machines, by the place id of its way in. */
+  private readonly machines = new Map<number, MachinesState>();
+  /** The way in to the station each person buying a ticket is going on to; -1 for none. */
+  private readonly ticketWay = new Int16Array(CAPACITY).fill(-1);
+  private readonly ticketRng: Rng;
   private readonly aislePoints = new Map<number, number[]>();
   /** Rows of check-in desks placed so far, for the next hall's to keep clear of. */
   private readonly deskRows: (FloorRect & { owner: number })[] = [];
@@ -393,6 +409,7 @@ export class Terminals {
     this.rng = rng;
     this.transferRng = rng.fork('transfer-bags');
     this.restroomRng = rng.fork('restrooms');
+    this.ticketRng = rng.fork('tickets');
     this.now = now;
     this.startedAt = now;
     this.plan = buildTerminalPlan(layout, AIRLINES);
@@ -431,7 +448,12 @@ export class Terminals {
       notify: (person, event) => this.onNotify(person, event),
       called: (person, queue, _server, waited) => this.onCalled(person, queue, waited),
       served: (person, queue, server) => this.onServed(person, queue, server),
-      left: (person) => this.reclaim.forget(this.people.serial[person]),
+      left: (person) => {
+        this.reclaim.forget(this.people.serial[person]);
+        // Out of any restroom or line for the ticket machines, so that whoever has the place next starts clear.
+        this.leaveRestroom(person);
+        this.ticketWay[person] = -1;
+      },
       serviceTime: (person, queue) => this.serviceTime(person, queue),
     };
     // Every desk, lane, booth and gate exists from the start, so the place can be drawn whole.
@@ -486,6 +508,16 @@ export class Terminals {
     this.people.setSeats(this.fittings.seats);
     this.seatHolder = new Int32Array(this.fittings.seats.length / 3).fill(-1);
     for (const g of this.fittings.groups) this.groupApproach.push(this.people.addPoint(g.ax, g.ay));
+    for (const [wayId, fit] of this.fittings.ticketMachines) {
+      const way = this.plan.places[wayId];
+      const grid = this.plan.grids[way.floor];
+      const n = fit.spots.length / 3;
+      const [mx, my] = [fit.spots.reduce((m, v, k) => m + (k % 3 === 0 ? v / n : 0), 0), fit.spots.reduce((m, v, k) => m + (k % 3 === 1 ? v / n : 0), 0)];
+      const cell = grid.nearestCell(mx, my, 10);
+      if (cell < 0) continue;
+      const points = (pts: readonly number[]): number[] => Array.from({ length: pts.length / 3 }, (_, k) => this.people.addPoint(pts[k * 3], pts[k * 3 + 1], pts[k * 3 + 2]));
+      this.machines.set(wayId, { way, facility: new Facility(n), spots: points(fit.spots), waits: points(fit.waits), waitingAt: new Map(), field: this.people.addField(way.floor, grid.field([cell]), grid.cx[cell], grid.cy[cell]) });
+    }
     for (const [placeId, fit] of this.fittings.restrooms) {
       const points = (pts: readonly number[]): number[] => Array.from({ length: pts.length / 3 }, (_, k) => this.people.addPoint(pts[k * 3], pts[k * 3 + 1], pts[k * 3 + 2]));
       const place = this.plan.places[placeId];
@@ -1373,6 +1405,7 @@ export class Terminals {
     this.manageLanes(now);
     this.manageStaff(now);
     this.tendRestrooms();
+    this.tendMachines();
     this.ramp.advance(now, first);
     for (const line of this.claimLines) line.clearVacated(this.people);
     this.pruneDrops();
@@ -1779,15 +1812,75 @@ export class Terminals {
       if (people.floor[person] !== floor) steps.push(STEP.floor, floor);
     }
     const way = this.nearestWay(here, by) ?? this.nearestWay(here, 'pickup');
+    // A passenger with no BART ticket buys one at the machines on the way.
+    const machines = way && people.role[person] === ROLE.passenger ? this.machines.get(way.id) : undefined;
+    if (machines && this.ticketRng.chance(CONFIG.tickets.buy)) {
+      this.ticketWay[person] = way!.id;
+      people.setScript(person, [...steps, STEP.walk, machines.field, STEP.notify, EVENT.atMachines]);
+      return;
+    }
+    people.setScript(person, [...steps, ...this.toWay(person, way)]);
+  }
+
+  /** On to a way out, and out: by train, waiting at the station until one stands there with its doors open, and getting on. */
+  private toWay(person: number, way: Place | null): number[] {
+    const steps: number[] = [];
     if (way) steps.push(STEP.walk, this.field(way));
-    // By train: wait at the station until one stands there with its doors open, and get on.
     const station = way && this.trainsRun ? this.stationOfWay.get(way.id) : undefined;
     if (station) {
       this.boardAt[person] = this.stationList.indexOf(station);
       steps.push(STEP.until, station.signal, STEP.notify, EVENT.aboard);
     }
     steps.push(STEP.notify, EVENT.leave, STEP.leave, 0);
-    people.setScript(person, steps);
+    return steps;
+  }
+
+  // ---- ticket machines -----------------------------------------------------------------------
+
+  /** At the machines: to a free one, or to wait behind them for the next. */
+  private atMachines(person: number): void {
+    const machines = this.machines.get(this.ticketWay[person]);
+    if (!machines) return this.ticketDone(person);
+    const machine = machines.facility.arrive(person);
+    if (machine >= 0) {
+      this.useMachine(machines, person, machine);
+      return;
+    }
+    const taken = new Set(machines.waitingAt.values());
+    let place = 0;
+    while (taken.has(place) && place < machines.waits.length - 1) place += 1;
+    machines.waitingAt.set(person, place);
+    this.people.setScript(person, [STEP.point, machines.waits[place], STEP.wait, CONFIG.tickets.patience, STEP.notify, EVENT.ticketGiveUp]);
+  }
+
+  private useMachine(machines: MachinesState, person: number, machine: number): void {
+    machines.waitingAt.delete(person);
+    this.people.setScript(person, [STEP.point, machines.spots[machine], STEP.wait, Math.round(this.ticketRng.range(...CONFIG.tickets.time)), STEP.notify, EVENT.ticketDone]);
+  }
+
+  /** Done at the machines, or gone from them: the next waiting has the machine, and this one goes on to the station. */
+  private ticketDone(person: number): void {
+    const wayId = this.ticketWay[person];
+    this.ticketWay[person] = -1;
+    const machines = this.machines.get(wayId);
+    if (machines) {
+      machines.waitingAt.delete(person);
+      const next = machines.facility.forget(person);
+      if (next) this.useMachine(machines, next.person, next.server);
+    }
+    this.people.setScript(person, this.toWay(person, wayId >= 0 ? this.plan.places[wayId] : null));
+  }
+
+  /** Anyone at the machines or waiting for one who is gone or elsewhere is let go. */
+  private tendMachines(): void {
+    for (const machines of this.machines.values()) {
+      for (const person of [...machines.facility.servers.filter((p) => p >= 0), ...machines.facility.line]) {
+        if (this.people.alive[person] && this.ticketWay[person] === machines.way.id) continue;
+        machines.waitingAt.delete(person);
+        const next = machines.facility.forget(person);
+        if (next) this.useMachine(machines, next.person, next.server);
+      }
+    }
   }
 
   // ---- arrivals ------------------------------------------------------------------------------
@@ -1987,6 +2080,13 @@ export class Terminals {
         return;
       case EVENT.janitorMore:
         this.cleanOn(person);
+        return;
+      case EVENT.atMachines:
+        this.atMachines(person);
+        return;
+      case EVENT.ticketDone:
+      case EVENT.ticketGiveUp:
+        this.ticketDone(person);
         return;
       case EVENT.board: {
         if (!visit || departureClosed(visit)) {

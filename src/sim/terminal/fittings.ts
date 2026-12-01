@@ -43,7 +43,8 @@ export type FittingKind =
   | 'atm'
   | 'bottlefiller'
   | 'stall'
-  | 'sink';
+  | 'sink'
+  | 'ticketmachine';
 
 /**
  * A piece of furniture or equipment. Its length runs along `heading` and its front faces a
@@ -98,6 +99,8 @@ export const SIZE: Record<FittingKind, readonly [number, number, number]> = {
   // A toilet stall: its partitions and door, drawn here, not from a model; and a vanity of one basin.
   stall: [1.0, 1.6, 2.0],
   sink: [0.75, 0.6, 0.9],
+  // A station's ticket machine: drawn with the self-service kiosk's model, at its size.
+  ticketmachine: [0.6, 0.57, 1.6],
 };
 
 /** Airlines with their own check-in halls, in the order the check-in walls' tints refer to. */
@@ -170,6 +173,8 @@ export interface Fittings {
   rooms: WalledRoom[];
   /** In each restroom, by place id: x, y and facing, three numbers each. */
   restrooms: Map<number, RestroomFit>;
+  /** At each station's ticket machines, by the place id of the way in from it: where people use each machine, and wait. */
+  ticketMachines: Map<number, { spots: number[]; waits: number[] }>;
 }
 
 /** Where people go in a restroom, each point x, y and the way they face there, three numbers each. */
@@ -378,6 +383,7 @@ class Layouter {
   readonly groups: SeatGroup[] = [];
   readonly groupsOf = new Map<number, number[]>();
   readonly restrooms = new Map<number, RestroomFit>();
+  readonly ticketMachines = new Map<number, { spots: number[]; waits: number[] }>();
   /** The mapped restrooms on each level (0 arrivals, 1 departures), which nobody puts seats in. */
   readonly restroomRooms: [PolygonData[], PolygonData[]] = [[], []];
   readonly carousels: Carousel[] = [];
@@ -568,6 +574,7 @@ class Layouter {
       ropes: this.ropes,
       rooms: this.rooms,
       restrooms: this.restrooms,
+      ticketMachines: this.ticketMachines,
     };
   }
 }
@@ -614,6 +621,8 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
   layout.terminals.areas.forEach((a, room) => {
     if (a.kind === 'toilets') out.restroomRooms[plan.mappedFloors.rooms[room] === 'arrivals' ? 0 : 1].push(a.poly);
   });
+  // Ticket machines where people come in from the BART station.
+  for (const way of plan.ways) if (way.kind === 'bart') ticketMachines(out, way);
   // Seats at the gates, the biggest aircraft's gates first, each as many as its aircraft needs.
   const gates = ids.map((id) => plan.places[id]).filter((p) => p.kind === 'holdroom');
   gates.sort((a, b) => (gateSpan.get(b.id) ?? 0) - (gateSpan.get(a.id) ?? 0) || a.id - b.id);
@@ -831,6 +840,38 @@ function kiosks(out: Layouter, place: Place, queue: ServiceQueue): void {
     if (!spots.every(([x, y]) => out.walkable(floor, x, y) && out.fits(floor, x, y, h, 0.35, 0.35, false))) continue;
     for (const [x, y] of spots) out.put('kiosk', floor, x, y, h - side * (Math.PI / 2));
     break;
+  }
+}
+
+/** Ticket machines in a row, and the metres from one to the next. */
+const MACHINES = 6;
+const MACHINE_PITCH = 0.8;
+
+/**
+ * A row of ticket machines near where people come in from a station, a few metres out, facing
+ * back that way: the first place round it, nearest first, where the row, a place in front of each
+ * machine to use it, and a place behind each of those to wait, all stand on open floor.
+ */
+function ticketMachines(out: Layouter, way: Place): void {
+  const floor = way.floor;
+  const [ml, md] = SIZE.ticketmachine;
+  for (const r of [4, 5.5, 7, 9]) {
+    for (let k = 0; k < 12; k += 1) {
+      const a = (k * Math.PI) / 6;
+      const [ux, uy] = [Math.cos(a), Math.sin(a)];
+      // The row's middle, r out; the machines face back towards the way in, along -u.
+      const f = { x: way.x + ux * r, y: way.y + uy * r, ux: -ux, uy: -uy };
+      const facing = Math.atan2(-uy, -ux);
+      const row = Array.from({ length: MACHINES }, (_, m) => (m - (MACHINES - 1) / 2) * MACHINE_PITCH);
+      const machines = row.map((c) => at(f, 0, c));
+      const spots = row.map((c) => at(f, md / 2 + 0.6, c));
+      const waits = row.map((c) => at(f, md / 2 + 1.8, c));
+      const open = (x: number, y: number): boolean => out.walkable(floor, x, y) && out.fits(floor, x, y, facing, 0.3, 0.3, false);
+      if (!machines.every(([x, y]) => out.fits(floor, x, y, facing + Math.PI / 2, ml / 2, md / 2, false)) || !spots.every(([x, y]) => open(x, y)) || !waits.every(([x, y]) => open(x, y))) continue;
+      for (const [x, y] of machines) out.put('ticketmachine', floor, x, y, facing);
+      out.ticketMachines.set(way.id, { spots: spots.flatMap(([x, y]) => [x, y, facing + Math.PI]), waits: waits.flatMap(([x, y]) => [x, y, facing + Math.PI]) });
+      return;
+    }
   }
 }
 
