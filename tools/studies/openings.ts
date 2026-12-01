@@ -38,7 +38,7 @@ for (const [placeId, queue] of t.queues) {
   if (!cut.length || views.filter((v) => v.name.startsWith(place.kind)).length >= (place.kind === 'checkin' ? 2 : 1)) continue;
   kinds.add(place.kind);
   const [x, y] = [cut.reduce((m, s) => m + s.x, 0) / cut.length, cut.reduce((m, s) => m + s.y, 0) / cut.length];
-  views.push({ name: `${place.kind}-${place.name.replace(/[^A-Za-z0-9]+/g, '-')}`, x: (x + head.x) / 2, y: (y + head.y) / 2, floor: place.floor, caption: `${place.name}: ${cut.length} of its ${queue.servers.length} ${place.kind === 'checkin' ? 'desks' : place.kind === 'customs' ? 'booths' : 'readers'} stood across a wall from its line's head; the wall now has a way through`, bearing: (-queue.shape.heading * 180) / Math.PI + 90 });
+  views.push({ name: `${place.kind}-${place.name.replace(/[^A-Za-z0-9]+/g, '-')}-${views.length + 1}`, x: (x + head.x) / 2, y: (y + head.y) / 2, floor: place.floor, caption: `${place.name}: ${cut.length} of its ${queue.servers.length} ${place.kind === 'checkin' ? 'desks' : place.kind === 'customs' ? 'booths' : 'readers'} stood across a wall from its line's head; the wall now has a way through`, bearing: (-queue.shape.heading * 180) / Math.PI + 90 });
 }
 // A few doorways the floor needed, on the departures level.
 for (const i of [40, 160, 300]) {

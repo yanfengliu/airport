@@ -262,12 +262,44 @@ export function cutDoorways(grids: readonly NavGrid[], walls: readonly IndoorWal
   return { walls: out, doors };
 }
 
+/** A rectangle on a floor: `halfL` either way along `heading` from (x, y), `halfW` either way across. */
+export interface FloorArea {
+  floor: IndoorFloor;
+  x: number;
+  y: number;
+  heading: number;
+  halfL: number;
+  halfW: number;
+}
+
+/** The part of a segment inside an area, as fractions along it; null when none is. */
+function insideArea(s: Segment, area: FloorArea): [number, number] | null {
+  const [ux, uy] = [Math.cos(area.heading), Math.sin(area.heading)];
+  const local = (px: number, py: number): [number, number] => [(px - area.x) * ux + (py - area.y) * uy, -(px - area.x) * uy + (py - area.y) * ux];
+  const [ax, ay] = local(s.ax, s.ay);
+  const [bx, by] = local(s.bx, s.by);
+  let [t0, t1] = [0, 1];
+  // Clip to each side of the rectangle in turn (Liang and Barsky).
+  for (const [p, q] of [[-(bx - ax), ax + area.halfL], [bx - ax, area.halfL - ax], [-(by - ay), ay + area.halfW], [by - ay, area.halfW - ay]]) {
+    if (Math.abs(p) < 1e-12) {
+      if (q < 0) return null;
+      continue;
+    }
+    const t = q / p;
+    if (p < 0) t0 = Math.max(t0, t);
+    else t1 = Math.min(t1, t);
+    if (t0 >= t1) return null;
+  }
+  return [t0, t1];
+}
+
 /**
  * The walls with a doorway cut wherever one of `steps` crosses one on its floor, centred where it
- * crosses: a way through for someone who has to go that way, as from the head of a line to the
- * desk across a counter's front the map draws as a wall.
+ * crosses, and with whatever of them stands in one of `areas` taken away: a way through for
+ * someone who has to go that way, as from the head of a line to the desk across a counter's front
+ * the map draws as a wall, and room for the desk itself and whoever works at it.
  */
-export function openWhereCrossed(walls: readonly IndoorWall[], steps: readonly { floor: IndoorFloor; from: readonly [number, number]; to: readonly [number, number] }[]): { walls: IndoorWall[]; doors: number[] } {
+export function openWhereCrossed(walls: readonly IndoorWall[], steps: readonly { floor: IndoorFloor; from: readonly [number, number]; to: readonly [number, number] }[], areas: readonly FloorArea[] = []): { walls: IndoorWall[]; doors: number[] } {
   const segments: Segment[] = [];
   for (const w of walls) {
     for (let i = 2; i < w.pts.length; i += 2) segments.push({ floor: w.floor, ax: w.pts[i - 2], ay: w.pts[i - 1], bx: w.pts[i], by: w.pts[i + 1], cuts: [] });
@@ -280,6 +312,16 @@ export function openWhereCrossed(walls: readonly IndoorWall[], steps: readonly {
       if (u < 0) continue;
       const half = DOORWAY / 2 / Math.hypot(s.bx - s.ax, s.by - s.ay);
       s.cuts.push(Math.max(0, u - half), Math.min(1, u + half));
+      doors.push(s.ax + (s.bx - s.ax) * u, s.ay + (s.by - s.ay) * u);
+    }
+  }
+  for (const area of areas) {
+    for (const s of segments) {
+      if (s.floor !== area.floor) continue;
+      const cut = insideArea(s, area);
+      if (!cut) continue;
+      s.cuts.push(cut[0], cut[1]);
+      const u = (cut[0] + cut[1]) / 2;
       doors.push(s.ax + (s.bx - s.ax) * u, s.ay + (s.by - s.ay) * u);
     }
   }

@@ -15,7 +15,7 @@ import { bridgeLines } from '../src/shared/jet-bridge.ts';
 import type { IndoorWall } from '../src/shared/layout.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { AIRLINES } from '../src/sim/fleet.ts';
-import { DOORWAY } from '../src/sim/terminal/doorways.ts';
+import { DOORWAY, openWhereCrossed } from '../src/sim/terminal/doorways.ts';
 import { NavGrid, UNREACHABLE } from '../src/sim/terminal/grid.ts';
 import { Obstacles } from '../src/sim/terminal/obstacles.ts';
 import { ACT, People, ROLE, STEP } from '../src/sim/terminal/people.ts';
@@ -274,5 +274,35 @@ describe('a walker in small halls of short walls, gapped corners and furniture',
     }
     expect(walkers).toBeGreaterThan(5000);
     expect(failures.slice(0, 6)).toEqual([]);
+  });
+});
+
+describe('opening drawn walls where a line needs a way through and room', () => {
+  const lengthOf = (walls: readonly IndoorWall[]): number => walls.reduce((sum, w) => sum + Math.hypot(w.pts[2] - w.pts[0], w.pts[3] - w.pts[1]), 0);
+
+  it('cuts a doorway where the way from a line to its desk crosses a wall, and nowhere else', () => {
+    const walls: IndoorWall[] = [{ floor: 'departures', pts: [0, 5, 20, 5] }, { floor: 'arrivals', pts: [0, 5, 20, 5] }];
+    const { walls: open, doors } = openWhereCrossed(walls, [{ floor: 'departures', from: [10, 0], to: [10, 8] }]);
+    expect(doors).toEqual([10, 5]);
+    const departures = open.filter((w) => w.floor === 'departures');
+    expect(departures.map((w) => w.pts.map((v) => Math.round(v * 100) / 100))).toEqual([[0, 5, 9.1, 5], [10.9, 5, 20, 5]]);
+    // The same wall on the other floor is not opened.
+    expect(open.filter((w) => w.floor === 'arrivals')).toEqual([{ floor: 'arrivals', pts: [0, 5, 20, 5] }]);
+  });
+
+  it('takes away what of a wall stands where a desk and its agent stand, however the wall runs', () => {
+    // A desk's room, 2 m by 3 m turned a quarter, and walls through it, along it, past it and inside it.
+    const area = { floor: 'departures' as const, x: 10, y: 10, heading: Math.PI / 2, halfL: 1.5, halfW: 1 };
+    const cases: [number[], number][] = [
+      [[0, 10, 20, 10], 18], // straight through: 2 m of it goes
+      [[10, 0, 10, 20], 17], // along it: 3 m goes
+      [[0, 13, 20, 13], 20], // past it: none goes
+      [[9.8, 9.5, 10.2, 10.5], 0], // all inside: all goes
+      [[5, 5, 15, 15], 8 * Math.SQRT2], // slantwise through its middle: 10√2 m long, the 2 m across it (2√2 m of wall) goes
+    ];
+    for (const [pts, left] of cases) {
+      const { walls: open } = openWhereCrossed([{ floor: 'departures', pts }], [], [area]);
+      expect(lengthOf(open)).toBeCloseTo(left, 6);
+    }
   });
 });

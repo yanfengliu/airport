@@ -28,7 +28,7 @@ import { BRIDGE_FLOW, People, POSE, ROLE, STEP } from './people.ts';
 import { FLOOR, FLOOR_HEIGHT, WALL_THROUGH, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
 import { LANE_WIDTH, ServiceQueue, TURN_IN } from './queue.ts';
 import { Obstacles } from './obstacles.ts';
-import { openWhereCrossed } from './doorways.ts';
+import { openWhereCrossed, type FloorArea } from './doorways.ts';
 import type { Transit } from '../transit/trains.ts';
 
 /**
@@ -69,6 +69,18 @@ const { shiftsFrom: SHIFTS_FROM, shiftHours: SHIFT_HOURS } = CONFIG.staff;
 const { lateShare: LATE_SHARE, lateLead: LATE_LEAD } = CONFIG.travellers;
 /** Metres from its gate within which a party can be boarding that gate's flight. */
 const GATE_REACH = 60;
+/**
+ * The room a server's desk, booth or reader takes up with whoever works it, from where the
+ * passenger stands at it, metres: its middle along the line's heading and across it (to the left),
+ * and half its length and width. A check-in desk stands from the passenger back to the airline's
+ * wall behind its agent, half a metre to the passenger's right; a passport booth behind each pair
+ * of windows; a gate's reader beside the lane, by the door.
+ */
+const SERVER_ROOM: Partial<Record<PlaceKind, { along: number; across: number; halfL: number; halfW: number }>> = {
+  checkin: { along: (DESK_FROM_PASSENGER + SIZE.desk[1] / 2 + 0.35 - 0.3) / 2, across: -0.5, halfL: (DESK_FROM_PASSENGER + SIZE.desk[1] / 2 + 0.35 + 0.3) / 2, halfW: SIZE.desk[0] / 2 },
+  customs: { along: (BOOTH_FROM_PASSENGER + SIZE.booth[1] / 2 - 0.3) / 2, across: 0, halfL: (BOOTH_FROM_PASSENGER + SIZE.booth[1] / 2 + 0.3) / 2, halfW: SIZE.booth[0] / 2 },
+  holdroom: { along: -0.35, across: 0, halfL: 0.85, halfW: 0.95 },
+};
 /** How far from a checkpoint the screened may step across to the concourse's floor, metres: its widest bank of lanes and then some. */
 const CHECKPOINT_REACH = 80;
 
@@ -714,21 +726,27 @@ export class Terminals {
   /**
    * Where the map draws a wall between the head of a line and one of its own desks, lanes, booths
    * or readers (a counter's front, a booth's glass, a gate's screen), whoever is called there walks
-   * through it: there is a way through. Cut before anything else is put on the floor, while the
-   * walking grid holds only the walls.
+   * through it: there is a way through; and where it runs through the room a desk, booth or reader
+   * and whoever works it take up, it is not there. Cut before anything else is put on the floor,
+   * while the walking grid holds only the walls.
    */
   private openServicePassages(): void {
     const steps: { floor: IndoorFloor; from: [number, number]; to: [number, number] }[] = [];
+    const areas: FloorArea[] = [];
     const head = { x: 0, y: 0, dx: 0, dy: 0 };
     for (const [placeId, queue] of this.queues) {
       const place = this.plan.places[placeId];
+      const floor: IndoorFloor = place.floor === FLOOR.arrivals ? 'arrivals' : 'departures';
+      const room = SERVER_ROOM[place.kind];
+      const [ux, uy] = [Math.cos(place.heading), Math.sin(place.heading)];
       queue.spotAt(0, head);
       for (const s of queue.servers) {
         const to: [number, number] = place.kind === 'checkpoint' ? [s.approachX, s.approachY] : [s.x, s.y];
-        steps.push({ floor: place.floor === FLOOR.arrivals ? 'arrivals' : 'departures', from: [head.x, head.y], to });
+        steps.push({ floor, from: [head.x, head.y], to });
+        if (room) areas.push({ floor, x: s.x + ux * room.along - uy * room.across, y: s.y + uy * room.along + ux * room.across, heading: place.heading, halfL: room.halfL, halfW: room.halfW });
       }
     }
-    const opened = openWhereCrossed(this.plan.walls, steps);
+    const opened = openWhereCrossed(this.plan.walls, steps, areas);
     if (!opened.doors.length) return;
     this.plan.walls = opened.walls;
     for (const grid of this.plan.grids) grid.through.fill(0);
