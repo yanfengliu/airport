@@ -824,9 +824,10 @@ export class People {
         (person) => this.events?.serviceTime(person, q) ?? 30,
         (person, server, waited) => {
           this.act[person] = ACT.served;
-          // Out of the line the way it goes, from between its ropes; from outside them, in by its
-          // way in first.
-          this.leavingLine[person] = queue.inside(this.x[person], this.y[person], -0.3) ? 1 : 2;
+          // Out of the line the way it goes, from between its ropes; from outside them, round them
+          // to the step beyond the head, but to a server with its own approach (a security lane),
+          // whose way from the side goes behind the lanes' mouths and in (below).
+          this.leavingLine[person] = queue.inside(this.x[person], this.y[person], -0.3) ? 1 : Number.isNaN(queue.servers[server].approachX) ? 2 : 0;
           this.tx[person] = queue.servers[server].x;
           this.ty[person] = queue.servers[server].y;
           this.viaX[person] = queue.servers[server].approachX;
