@@ -714,7 +714,11 @@ export class People {
     const [mx, my] = [grid.cx[target], grid.cy[target]];
     const [gx, gy] = [mx + this.ox[id], my + this.oy[id]];
     if (this.floor[id] === 0 && this.claimAisles && !this.claimAisles.clear(gx, gy, gx, gy)) return [mx, my];
-    if (level && (level.crosses(mx, my, gx, gy) || level.crosses(this.x[id], this.y[id], gx, gy))) return [mx, my];
+    // Already there, the way to it is no way at all: a place that lies on a rope or an edge, with
+    // where they stand kept a little less finely than where they aim, would otherwise send them to
+    // the middle and back for ever.
+    const near = Math.hypot(gx - this.x[id], gy - this.y[id]) < 0.05;
+    if (level && (level.crosses(mx, my, gx, gy) || (!near && level.crosses(this.x[id], this.y[id], gx, gy)))) return [mx, my];
     return [gx, gy];
   }
 

@@ -119,6 +119,8 @@ export const MODEL_OF: Record<FittingKind, string | null> = {
   plant: 'floor-houseplant-8fad17',
   bin: 'street-bin-770173',
   trolleys: 'passenger-luggage-trolley-2e11d7',
+  stall: null,
+  sink: null,
 };
 const SEAT_ROW = 'gate-seating-row-cc0ff3';
 const TUB_CHAIR = 'velvet-tub-chair-b0b5f8';
@@ -467,6 +469,21 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     } else if (f.kind === 'bins') {
       // A stack of grey trays.
       box(b, f.x, f.y, h, h + f.height, f.length / 2, f.width / 2, f.heading, rgb(0x8f959c), rgb(0x6f757c));
+    } else if (f.kind === 'stall') {
+      // Partitions either side and a door at the front, standing a little off the floor.
+      const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
+      const [fx, fy] = [uy, -ux];
+      const [low, high] = [h + 0.15, h + f.height - 0.05];
+      for (const side of [-1, 1]) {
+        const off = side * (f.length / 2 - 0.025);
+        box(b, f.x + ux * off, f.y + uy * off, low, high, 0.025, f.width / 2, f.heading, rgb(0xd6d0c4), rgb(0xb9b2a4));
+      }
+      const front = f.width / 2 - 0.025;
+      box(b, f.x + fx * front, f.y + fy * front, low, high, f.length / 2 - 0.05, 0.025, f.heading, rgb(0xa9b8c4), rgb(0x8796a3));
+    } else if (f.kind === 'sink') {
+      // A vanity with its basin.
+      box(b, f.x, f.y, h, h + f.height, f.length / 2, f.width / 2, f.heading, rgb(0xf2f1ee), rgb(0xc9c7c2));
+      box(b, f.x, f.y, h + f.height, h + f.height + 0.04, 0.2, 0.14, f.heading, rgb(0xd5dde3), rgb(0xb5bec5));
     }
   };
   for (const f of fittings.items) fitting(f);

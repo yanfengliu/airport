@@ -306,3 +306,28 @@ describe('opening drawn walls where a line needs a way through and room', () => 
     }
   });
 });
+
+describe('a walker whose place in a cell lies on a rope or an edge', () => {
+  it('stays at its place, not sent to the middle and back by where it stands being kept less finely than where it aims', () => {
+    // A rope through the very point a walker's place in a cell is: from that place, the way to it
+    // is a few micrometres long and may cross the rope; it must count as there.
+    const grid = new NavGrid([{ outer: [0, 0, 25, 0, 25, 12.5, 0, 12.5] }], 2.5);
+    const people = new People(4, [grid], () => 0);
+    const id = people.add(ROLE.passenger, 0, 0, 0, 1.3, 0, 163 | (37 << 8));
+    const cell = grid.cellAt(6.25, 6.25);
+    const [gx, gy] = [grid.cx[cell] + people.ox[id], grid.cy[cell] + people.oy[id]];
+    // Where it stands, kept as finely as positions are (single precision), a hair off its place.
+    people.x[id] = gx;
+    people.y[id] = gy;
+    expect(Math.hypot(people.x[id] - gx, people.y[id] - gy)).toBeGreaterThan(0);
+    // A rope across between the two, through the place itself.
+    const [dx, dy] = [people.x[id] - gx, people.y[id] - gy];
+    const along = Math.hypot(dx, dy);
+    const [nx, ny] = [-dy / along, dx / along];
+    const rope = new Obstacles();
+    rope.add(gx - nx * 2 + dx / 2, gy - ny * 2 + dy / 2, gx + nx * 2 + dx / 2, gy + ny * 2 + dy / 2);
+    expect(rope.crosses(people.x[id], people.y[id], gx, gy)).toBe(true);
+    const place = (people as unknown as { placeIn(id: number, grid: NavGrid, target: number, level: Obstacles): [number, number] }).placeIn(id, grid, cell, rope);
+    expect(place).toEqual([gx, gy]);
+  });
+});

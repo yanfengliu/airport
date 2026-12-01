@@ -314,13 +314,16 @@ describe('the terminals, furnished', () => {
       }
     });
     expect(clashes.slice(0, 10)).toEqual([]);
-    // Seats: none inside a fitting but the café table sets, whose chairs they are.
+    // Seats: none inside a fitting on their level but the café table sets, whose chairs they are.
+    // (A café's chairs on the departures level stand over the arrivals level's restrooms.)
     const hard = solid.filter((i) => i.kind !== 'table' && i.kind !== 'lowtable');
+    const seatLevel = new Int8Array(f.seats.length / 3);
+    for (const g of f.groups) seatLevel.fill(g.floor === FLOOR.arrivals ? 0 : 1, g.first, g.first + g.count);
     const inside: string[] = [];
     for (let s = 0; s < f.seats.length / 3; s += 1) {
       const [x, y] = [f.seats[s * 3], f.seats[s * 3 + 1]];
       for (const i of hard) {
-        if (Math.abs(i.x - x) > 8 || Math.abs(i.y - y) > 8) continue;
+        if (Math.abs(i.x - x) > 8 || Math.abs(i.y - y) > 8 || (i.floor === FLOOR.arrivals ? 0 : 1) !== seatLevel[s]) continue;
         if (overlap(corners(i), corners({ x, y, heading: 0, length: 0.2, width: 0.2 }, 0))) inside.push(`seat ${s} in a ${i.kind}`);
       }
     }

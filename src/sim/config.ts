@@ -200,6 +200,20 @@ export const CONFIG = {
     atDesk: 0.5,
   },
 
+  restrooms: {
+    /** Of departing parties through security with time to spare, the share who go to a restroom first. */
+    chance: 0.3,
+    /** Seconds in a stall, and at a basin, at random between these. */
+    use: [60, 240] as [number, number],
+    wash: [12, 30] as [number, number],
+    /** Seconds someone waits for a stall before giving up and going on. */
+    patience: 600,
+    /** Uses of a restroom's stalls after which a janitor comes to clean it, and seconds a janitor spends at each stall and basin. */
+    cleanAfter: 25,
+    cleanStall: [25, 50] as [number, number],
+    cleanSink: [10, 20] as [number, number],
+  },
+
   staff: {
     /** Shifts start at this hour of the day and last this many hours: at each start the posts change hands. */
     shiftsFrom: 6,

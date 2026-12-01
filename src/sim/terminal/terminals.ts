@@ -28,6 +28,7 @@ import { BRIDGE_FLOW, People, POSE, ROLE, STEP } from './people.ts';
 import { FLOOR, FLOOR_HEIGHT, WALL_THROUGH, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
 import { LANE_WIDTH, ServiceQueue, TURN_IN } from './queue.ts';
 import { Obstacles } from './obstacles.ts';
+import { Facility } from './facility.ts';
 import { openWhereCrossed, type FloorArea } from './doorways.ts';
 import type { Transit } from '../transit/trains.ts';
 
@@ -84,7 +85,7 @@ const SERVER_ROOM: Partial<Record<PlaceKind, { along: number; across: number; ha
 /** How far from a checkpoint the screened may step across to the concourse's floor, metres: its widest bank of lanes and then some. */
 const CHECKPOINT_REACH = 80;
 
-const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11 } as const;
+const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11, atRestroom: 12, stallDone: 13, washed: 14, restroomGiveUp: 15, janitorAt: 16, janitorCheck: 17, janitorMore: 18 } as const;
 /** Boarding is called in this many groups, over this share of the time from the start of boarding to the doors closing. */
 const BOARDING_GROUPS = 6;
 const GROUPS_OVER = 0.5;
@@ -107,7 +108,9 @@ const NEAR_SEATS = 30;
 const SPACING: Partial<Record<PlaceKind, number>> = { checkin: 2.0, checkpoint: 3.0, customs: 1.8, holdroom: 1.6 };
 
 /** Furniture a walker goes round, as round a wall: everything that stands on the floor but the seats, and the body scanners and arches a lane takes people through. */
-const WALKED_ROUND = new Set(['desk', 'kiosk', 'xray', 'bins', 'booth', 'podium', 'reader', 'shelf', 'gondola', 'till', 'newsstand', 'counter', 'kitchen', 'table', 'lowtable', 'plant', 'bin', 'trolleys', 'atm', 'bottlefiller']);
+const WALKED_ROUND = new Set(['desk', 'kiosk', 'xray', 'bins', 'booth', 'podium', 'reader', 'shelf', 'gondola', 'till', 'newsstand', 'counter', 'kitchen', 'table', 'lowtable', 'plant', 'bin', 'trolleys', 'atm', 'bottlefiller', 'sink', 'stall']);
+/** Furniture with an open front, its sides and back walls to walkers but not its front: a toilet stall, whose door its user goes in by. */
+const OPEN_FRONT = new Set(['stall']);
 
 /** A rectangle on the floor: its middle, the way its length runs and its half sizes. */
 interface FloorRect {
@@ -166,6 +169,35 @@ const LEAVING = 1 << 4;
 const CONNECTING = 1 << 5;
 /** Flag: a passenger who has started to hurry for a gate whose doors are about to close. */
 const HURRIED = 1 << 6;
+/** Flag: a departing party that has been to a restroom since security, and does not go again. */
+const RESTROOM_DONE = 1 << 7;
+/** Flag: a party that found its restroom closed or full and went on to another; it does not twice. */
+const RESTROOM_ELSEWHERE = 1 << 8;
+/** Stalls a janitor cleans in one round before going on to the next, so a round fits a script. */
+const STALLS_A_ROUND = 6;
+
+/** A restroom with stalls: where people go in it (point ids), who uses and waits for its stalls, and its cleaning. */
+interface RestroomState {
+  place: Place;
+  facility: Facility;
+  /** In each stall, at each stall's door, at each basin, and where to wait, first first. */
+  stalls: number[];
+  doors: number[];
+  sinks: number[];
+  waits: number[];
+  /** Uses of its stalls since it was last cleaned. */
+  uses: number;
+  /** The janitor on the way or cleaning; -1 for none. */
+  janitor: number;
+  cleaning: boolean;
+  /** How far the cleaning has got: stalls done, then one more once the basins are. */
+  next: number;
+  /** Who waits on which of its places to wait. */
+  waitingAt: Map<number, number>;
+  /** The walk to it, ending at the cell nearest its way in; and the point just inside it. */
+  field: number;
+  entry: number;
+}
 /** Seconds between an arrival and an onward flight that a connection may have, at least and at most. */
 const CONNECT_SHORTEST = 45 * 60;
 const CONNECT_LONGEST = 4 * 3600;
@@ -316,6 +348,12 @@ export class Terminals {
   private readonly seatHolder: Int32Array;
   /** Point ids: where to walk before sitting in each seat group; round each carousel; in each shop. */
   private readonly groupApproach: number[] = [];
+  /** Each restroom with stalls, by place id: its stalls and who uses and waits for them, and its cleaning. */
+  private readonly restrooms = new Map<number, RestroomState>();
+  /** The restroom each janitor is on the way to or cleaning, by person. */
+  private readonly janitorOf = new Map<number, number>();
+  /** Choices about restrooms, apart from the rest so that the rest stay as they were. */
+  private readonly restroomRng: Rng;
   private readonly aislePoints = new Map<number, number[]>();
   /** Rows of check-in desks placed so far, for the next hall's to keep clear of. */
   private readonly deskRows: (FloorRect & { owner: number })[] = [];
@@ -354,6 +392,7 @@ export class Terminals {
     this.book = book;
     this.rng = rng;
     this.transferRng = rng.fork('transfer-bags');
+    this.restroomRng = rng.fork('restrooms');
     this.now = now;
     this.startedAt = now;
     this.plan = buildTerminalPlan(layout, AIRLINES);
@@ -422,10 +461,12 @@ export class Terminals {
       const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
       const [a, b] = [f.length / 2, f.width / 2];
       const c = [[a, b], [a, -b], [-a, -b], [-a, b]].map(([p, q]) => [f.x + ux * p - uy * q, f.y + uy * p + ux * q]);
+      // The side from the second corner to the third is its front, which faces heading - PI / 2.
+      const sides = OPEN_FRONT.has(f.kind) ? [0, 2, 3] : [0, 1, 2, 3];
       for (const floor of f.floor === FLOOR.arrivals ? [FLOOR.arrivals] : [FLOOR.landside, FLOOR.airside]) {
-        for (let i = 0; i < 4; i += 1) this.plan.grids[floor].addWall(c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1], WALL_THROUGH);
+        for (const i of sides) this.plan.grids[floor].addWall(c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1], WALL_THROUGH);
       }
-      for (let i = 0; i < 4; i += 1) obstacles[f.floor === FLOOR.arrivals ? 0 : 1].add(c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1]);
+      for (const i of sides) obstacles[f.floor === FLOOR.arrivals ? 0 : 1].add(c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1]);
     }
     for (const w of this.plan.walls) for (let i = 2; i + 1 < w.pts.length; i += 2) obstacles[w.floor === 'arrivals' ? 0 : 1].add(w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1]);
     // The walls and glass drawn round shops, cafés, lounges and restrooms are walls to walkers too,
@@ -445,6 +486,15 @@ export class Terminals {
     this.people.setSeats(this.fittings.seats);
     this.seatHolder = new Int32Array(this.fittings.seats.length / 3).fill(-1);
     for (const g of this.fittings.groups) this.groupApproach.push(this.people.addPoint(g.ax, g.ay));
+    for (const [placeId, fit] of this.fittings.restrooms) {
+      const points = (pts: readonly number[]): number[] => Array.from({ length: pts.length / 3 }, (_, k) => this.people.addPoint(pts[k * 3], pts[k * 3 + 1], pts[k * 3 + 2]));
+      const place = this.plan.places[placeId];
+      const grid = this.plan.grids[place.floor];
+      const cell = grid.nearestCell(fit.entry[0], fit.entry[1], 10);
+      if (cell < 0) continue;
+      const field = this.people.addField(place.floor, grid.field([cell]), grid.cx[cell], grid.cy[cell]);
+      this.restrooms.set(placeId, { place, facility: new Facility(fit.stalls.length / 3), stalls: points(fit.stalls), doors: points(fit.doors), sinks: points(fit.sinks), waits: points(fit.waits), uses: 0, janitor: -1, cleaning: false, next: 0, waitingAt: new Map(), field, entry: points(fit.entry)[0] });
+    }
     const points = (spots: readonly number[]): number[] => {
       const ids: number[] = [];
       for (let i = 0; i < spots.length; i += 3) ids.push(this.people.addPoint(spots[i], spots[i + 1], spots[i + 2]));
@@ -1322,6 +1372,7 @@ export class Terminals {
     if (first) this.manageBoarding(now);
     this.manageLanes(now);
     this.manageStaff(now);
+    this.tendRestrooms();
     this.ramp.advance(now, first);
     for (const line of this.claimLines) line.clearVacated(this.people);
     this.pruneDrops();
@@ -1565,6 +1616,16 @@ export class Terminals {
       return;
     }
     const spare = this.boardingStarts(visit) - this.now;
+    // Some go to a restroom first, once.
+    if (!(this.people.flags[person] & RESTROOM_DONE) && !visit.boardingOpen && spare > 900 && this.restroomRng.chance(CONFIG.restrooms.chance)) {
+      const restroom = this.nearestRestroom(person);
+      if (restroom) {
+        this.people.flags[person] |= RESTROOM_DONE;
+        this.activityPlace[person] = restroom.place.id;
+        this.people.setScript(person, [STEP.walk, restroom.field, STEP.point, restroom.entry, STEP.notify, EVENT.atRestroom]);
+        return;
+      }
+    }
     const shops = this.shopsNear(holdroom).filter((shop) => this.canVisitShop(shop, this.people.size[person]));
     if (visit.boardingOpen || spare < 1500 || !shops.length || !this.rng.chance(0.7)) {
       this.people.setScript(person, [STEP.walk, this.field(holdroom), STEP.notify, EVENT.atGate]);
@@ -1690,6 +1751,7 @@ export class Terminals {
   /** The flight left without this departing party, or never came: it goes home. */
   private missed(person: number, cancelled = false): void {
     const people = this.people;
+    this.leaveRestroom(person);
     people.flags[person] |= MISSED;
     const visit = this.book.visits.get(people.visit[person]);
     if (cancelled) this.stats.departing.cancelled += people.size[person];
@@ -1906,6 +1968,25 @@ export class Terminals {
       case EVENT.shop:
         if (visit) this.checkout(person, visit);
         else this.missed(person);
+        return;
+      case EVENT.atRestroom:
+        this.atRestroom(person);
+        return;
+      case EVENT.stallDone:
+        this.stallDone(person);
+        return;
+      case EVENT.washed:
+      case EVENT.restroomGiveUp:
+        this.leaveRestroom(person);
+        if (visit) this.afterSecurity(person, visit);
+        else this.missed(person);
+        return;
+      case EVENT.janitorAt:
+      case EVENT.janitorCheck:
+        this.janitorAt(person);
+        return;
+      case EVENT.janitorMore:
+        this.cleanOn(person);
         return;
       case EVENT.board: {
         if (!visit || departureClosed(visit)) {
@@ -2328,7 +2409,10 @@ export class Terminals {
     this.cleaners = this.cleaners.filter((id) => this.people.alive[id] && this.people.role[id] === ROLE.cleaner);
     // Fewer at night: those not needed go home.
     while (this.cleaners.length > want) {
-      const id = this.cleaners.pop()!;
+      // Not one at work in a restroom: the last of the others.
+      const at = this.cleaners.findLastIndex((c) => !this.janitorOf.has(c));
+      if (at < 0) break;
+      const [id] = this.cleaners.splice(at, 1);
       this.leaveBuilding(id, this.nearestArea({ x: this.people.x[id], y: this.people.y[id] }), 'garage');
     }
     while (this.cleaners.length < want) {
@@ -2339,6 +2423,189 @@ export class Terminals {
       this.people.flags[id] = KIND.staff;
       this.cleaners.push(id);
       this.roam(id);
+    }
+  }
+
+  // ---- restrooms -----------------------------------------------------------------------------
+
+  /**
+   * The restroom with stalls nearest someone on their floor, within a few hundred metres and
+   * reachable on foot, that is open and has a place to wait free: not one being cleaned, nor one
+   * whose line already fills its places to wait. Not `but`.
+   */
+  private nearestRestroom(person: number, but?: RestroomState): RestroomState | null {
+    const people = this.people;
+    const floor = people.floor[person];
+    const cell = this.plan.grids[floor].cellAt(people.x[person], people.y[person]);
+    let best: RestroomState | null = null;
+    let nearest = 300;
+    for (const r of this.restrooms.values()) {
+      if (r.place.floor !== floor || r === but || !this.roomAt(r)) continue;
+      const d = Math.hypot(r.place.x - people.x[person], r.place.y - people.y[person]);
+      if (d >= nearest || (cell >= 0 && this.plan.field(r.place)[cell] === UNREACHABLE)) continue;
+      [best, nearest] = [r, d];
+    }
+    return best;
+  }
+
+  /** Whether a restroom takes someone new: open, and a place to wait free if all its stalls are taken. */
+  private roomAt(restroom: RestroomState): boolean {
+    return restroom.facility.open && !restroom.cleaning && restroom.janitor < 0 && restroom.facility.line.length < restroom.waits.length;
+  }
+
+  /**
+   * At the restroom: into a free stall, or to wait for one by the way in. One found closed for
+   * cleaning or with its places to wait full sends them on to the next, once; or on their way.
+   */
+  private atRestroom(person: number): void {
+    const restroom = this.restrooms.get(this.activityPlace[person]);
+    const visit = this.book.visits.get(this.people.visit[person]);
+    if (!restroom) {
+      this.activityPlace[person] = -1;
+      if (visit) this.afterSecurity(person, visit);
+      return;
+    }
+    if (!this.roomAt(restroom) && !restroom.facility.servers.includes(person) && !restroom.facility.line.includes(person)) {
+      const other = this.people.flags[person] & RESTROOM_ELSEWHERE ? null : this.nearestRestroom(person, restroom);
+      this.activityPlace[person] = -1;
+      if (other) {
+        this.people.flags[person] |= RESTROOM_ELSEWHERE;
+        this.activityPlace[person] = other.place.id;
+        this.people.setScript(person, [STEP.walk, other.field, STEP.point, other.entry, STEP.notify, EVENT.atRestroom]);
+      } else if (visit) this.afterSecurity(person, visit);
+      else this.missed(person);
+      return;
+    }
+    const stall = restroom.facility.arrive(person);
+    if (stall >= 0) {
+      this.useStall(restroom, person, stall);
+      return;
+    }
+    // The first place to wait nobody stands at.
+    const taken = new Set(restroom.waitingAt.values());
+    let place = 0;
+    while (taken.has(place) && place < restroom.waits.length - 1) place += 1;
+    restroom.waitingAt.set(person, place);
+    this.people.setScript(person, [STEP.point, restroom.waits[place], STEP.wait, CONFIG.restrooms.patience, STEP.notify, EVENT.restroomGiveUp]);
+  }
+
+  /** To the stall given, in, a while there, and out to its door. */
+  private useStall(restroom: RestroomState, person: number, stall: number): void {
+    restroom.waitingAt.delete(person);
+    const use = Math.round(this.restroomRng.range(...CONFIG.restrooms.use));
+    this.people.setScript(person, [STEP.point, restroom.doors[stall], STEP.point, restroom.stalls[stall], STEP.wait, use, STEP.point, restroom.doors[stall], STEP.notify, EVENT.stallDone]);
+  }
+
+  /** Out of the stall: the next waiting has it, and this one washes at a basin. */
+  private stallDone(person: number): void {
+    const restroom = this.restrooms.get(this.activityPlace[person]);
+    if (!restroom) return;
+    const next = restroom.facility.release(person);
+    if (next) this.useStall(restroom, next.person, next.server);
+    restroom.uses += 1;
+    const basin = restroom.sinks[this.restroomRng.int(restroom.sinks.length)];
+    this.people.setScript(person, [STEP.point, basin, STEP.wait, Math.round(this.restroomRng.range(...CONFIG.restrooms.wash)), STEP.notify, EVENT.washed]);
+    if (restroom.uses >= CONFIG.restrooms.cleanAfter && restroom.janitor < 0) this.sendJanitor(restroom);
+  }
+
+  /** Done with a restroom, or taken away from it: off any stall and out of its line, which the next in line is given. */
+  private leaveRestroom(person: number): void {
+    const restroom = this.restrooms.get(this.activityPlace[person]);
+    if (!restroom) return;
+    this.activityPlace[person] = -1;
+    restroom.waitingAt.delete(person);
+    const next = restroom.facility.forget(person);
+    if (next) this.useStall(restroom, next.person, next.server);
+  }
+
+  /** The nearest cleaner on the restroom's floor who is not at another, sent to clean it. */
+  private sendJanitor(restroom: RestroomState): void {
+    const people = this.people;
+    let best = -1;
+    let nearest = Infinity;
+    for (const id of this.cleaners) {
+      if (this.janitorOf.has(id) || !people.alive[id] || people.floor[id] !== restroom.place.floor) continue;
+      const d = Math.hypot(people.x[id] - restroom.place.x, people.y[id] - restroom.place.y);
+      if (d < nearest) [best, nearest] = [id, d];
+    }
+    if (best < 0) return;
+    restroom.janitor = best;
+    this.janitorOf.set(best, restroom.place.id);
+    people.setScript(best, [STEP.walk, restroom.field, STEP.point, restroom.entry, STEP.notify, EVENT.janitorAt]);
+  }
+
+  /** The janitor at the restroom: it is closed to anyone new, and cleaned once nobody is in a stall. */
+  private janitorAt(janitor: number): void {
+    const restroom = this.restrooms.get(this.janitorOf.get(janitor) ?? -1);
+    if (!restroom) {
+      this.roam(janitor);
+      return;
+    }
+    restroom.facility.close();
+    if (restroom.facility.users > 0) {
+      this.people.setScript(janitor, [STEP.point, restroom.waits[0], STEP.wait, 10, STEP.notify, EVENT.janitorCheck]);
+      return;
+    }
+    restroom.cleaning = true;
+    restroom.next = 0;
+    this.cleanOn(janitor);
+  }
+
+  /** The next round of cleaning: a few stalls, then the basins; then the restroom opens again. */
+  private cleanOn(janitor: number): void {
+    const restroom = this.restrooms.get(this.janitorOf.get(janitor) ?? -1);
+    if (!restroom) {
+      this.roam(janitor);
+      return;
+    }
+    const steps: number[] = [];
+    const stalls = restroom.stalls.length;
+    if (restroom.next < stalls) {
+      const end = Math.min(stalls, restroom.next + STALLS_A_ROUND);
+      // Each from its door, reaching in.
+      for (let k = restroom.next; k < end; k += 1) steps.push(STEP.point, restroom.doors[k], STEP.wait, Math.round(this.restroomRng.range(...CONFIG.restrooms.cleanStall)));
+      restroom.next = end;
+      this.people.setScript(janitor, [...steps, STEP.notify, EVENT.janitorMore]);
+      return;
+    }
+    if (restroom.next === stalls) {
+      for (const sink of restroom.sinks.slice(0, 6)) steps.push(STEP.point, sink, STEP.wait, Math.round(this.restroomRng.range(...CONFIG.restrooms.cleanSink)));
+      restroom.next += 1;
+      this.people.setScript(janitor, [...steps, STEP.notify, EVENT.janitorMore]);
+      return;
+    }
+    this.cleaned(restroom);
+    this.roam(janitor);
+  }
+
+  /** Clean: open again, those waiting given the free stalls first first, the janitor free. */
+  private cleaned(restroom: RestroomState): void {
+    this.janitorOf.delete(restroom.janitor);
+    restroom.janitor = -1;
+    restroom.cleaning = false;
+    restroom.uses = 0;
+    for (const grant of restroom.facility.reopen()) this.useStall(restroom, grant.person, grant.server);
+  }
+
+  /**
+   * Keep each restroom true to who is there: anyone using a stall or waiting who is gone or doing
+   * something else is let go, and a janitor who is gone or elsewhere leaves it open again; one that
+   * needs cleaning and has nobody coming gets someone.
+   */
+  private tendRestrooms(): void {
+    const people = this.people;
+    for (const restroom of this.restrooms.values()) {
+      const id = restroom.place.id;
+      for (const person of [...restroom.facility.servers.filter((p) => p >= 0), ...restroom.facility.line]) {
+        if (people.alive[person] && this.activityPlace[person] === id) continue;
+        restroom.waitingAt.delete(person);
+        const next = restroom.facility.forget(person);
+        if (next) this.useStall(restroom, next.person, next.server);
+      }
+      for (const person of restroom.waitingAt.keys()) if (!restroom.facility.line.includes(person)) restroom.waitingAt.delete(person);
+      const janitor = restroom.janitor;
+      if (janitor >= 0 && (!people.alive[janitor] || people.role[janitor] !== ROLE.cleaner || this.janitorOf.get(janitor) !== id)) this.cleaned(restroom);
+      if (restroom.janitor < 0 && restroom.uses >= CONFIG.restrooms.cleanAfter) this.sendJanitor(restroom);
     }
   }
 

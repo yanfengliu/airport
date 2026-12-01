@@ -76,7 +76,7 @@ const HALL_DEPTH = 95;
 /** A mapped room this close to where a rule would put something is used instead. */
 const SNAP = 70;
 
-export type PlaceKind = 'checkin' | 'checkpoint' | 'exit' | 'holdroom' | 'claim' | 'customs' | 'curb' | 'pickup' | 'airtrain' | 'bart' | 'garage' | 'shop' | 'food' | 'lounge';
+export type PlaceKind = 'checkin' | 'checkpoint' | 'exit' | 'holdroom' | 'claim' | 'customs' | 'curb' | 'pickup' | 'airtrain' | 'bart' | 'garage' | 'shop' | 'food' | 'lounge' | 'restroom';
 
 export interface Place {
   id: number;
@@ -325,6 +325,11 @@ export function buildTerminalPlan(layout: Layout, airlines: readonly { code: str
     SHAPES.set(layout, shape);
   }
   return planOf(layout, airlines, shape);
+}
+
+/** The mapped restrooms whose floor the map shows, by room, with where they are. */
+function mappedRestrooms(layout: Layout, places: Place[], evidence: ReturnType<typeof passengerFloorEvidence>) {
+  return [...mappedFloors(layout.terminals, places, evidence).restrooms].sort((a, b) => a[0] - b[0]);
 }
 
 /** The walkable floors of the terminals, with the walls in them, and what the places on them are found from. */
@@ -586,6 +591,14 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
       ?? [...claimRooms].sort((a, b) => Math.hypot(a.x - out.x, a.y - out.y) - Math.hypot(b.x - out.x, b.y - out.y))[0]
       ?? add('claim', `Baggage claim ${letter}`, FLOOR.arrivals, out.x, out.y);
     if (domestic) claim.set(letter, { domestic, international: hall ?? domestic });
+  }
+
+  // ---- restrooms: each mapped one whose floor the map shows -------------------------------------
+  // Last, so that the places before them keep their numbers.
+  for (const [room, at] of mappedRestrooms(layout, places, floorEvidence)) {
+    const air = grids[FLOOR.airside].nearestCell(at.x, at.y, 25);
+    const floor = at.floor === 'arrivals' ? FLOOR.arrivals : air >= 0 ? FLOOR.airside : FLOOR.landside;
+    add('restroom', layout.terminals.areas[room].name ?? 'Restroom', floor, at.x, at.y, { size: area(layout.terminals.areas[room].poly), room });
   }
 
   const fields = new Map<number, Uint16Array>();

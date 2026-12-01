@@ -41,7 +41,9 @@ export type FittingKind =
   | 'bin'
   | 'trolleys'
   | 'atm'
-  | 'bottlefiller';
+  | 'bottlefiller'
+  | 'stall'
+  | 'sink';
 
 /**
  * A piece of furniture or equipment. Its length runs along `heading` and its front faces a
@@ -93,6 +95,9 @@ export const SIZE: Record<FittingKind, readonly [number, number, number]> = {
   plant: [0.82, 0.75, 1.5],
   bin: [0.59, 0.58, 0.9],
   trolleys: [0.57, 3.0, 1.1],
+  // A toilet stall: its partitions and door, drawn here, not from a model; and a vanity of one basin.
+  stall: [1.0, 1.6, 2.0],
+  sink: [0.75, 0.6, 0.9],
 };
 
 /** Airlines with their own check-in halls, in the order the check-in walls' tints refer to. */
@@ -163,6 +168,21 @@ export interface Fittings {
   /** The stanchion lines of the queues, as polylines of x, y pairs. */
   ropes: { floor: number; pts: number[] }[];
   rooms: WalledRoom[];
+  /** In each restroom, by place id: x, y and facing, three numbers each. */
+  restrooms: Map<number, RestroomFit>;
+}
+
+/** Where people go in a restroom, each point x, y and the way they face there, three numbers each. */
+export interface RestroomFit {
+  /** In each stall, and in front of its door. */
+  stalls: number[];
+  doors: number[];
+  /** At each basin. */
+  sinks: number[];
+  /** Where those waiting for a stall stand, first first. */
+  waits: number[];
+  /** Just inside its way in, facing in. */
+  entry: number[];
 }
 
 /** Width of one seat at the gates, metres, centre to centre: four to a 2.47 m module. */
@@ -357,6 +377,9 @@ class Layouter {
   readonly seats: number[] = [];
   readonly groups: SeatGroup[] = [];
   readonly groupsOf = new Map<number, number[]>();
+  readonly restrooms = new Map<number, RestroomFit>();
+  /** The mapped restrooms on each level (0 arrivals, 1 departures), which nobody puts seats in. */
+  readonly restroomRooms: [PolygonData[], PolygonData[]] = [[], []];
   readonly carousels: Carousel[] = [];
   readonly carouselsOf = new Map<number, number[]>();
   readonly claimSpots: number[][] = [];
@@ -450,6 +473,31 @@ class Layouter {
     return true;
   }
 
+  /** Whether any of a rectangle stands in a mapped restroom on a floor's level. */
+  inRestroom(floor: number, x: number, y: number, heading: number, halfL: number, halfW: number): boolean {
+    const rooms = this.restroomRooms[floor === FLOOR.arrivals ? 0 : 1];
+    if (!rooms.length) return false;
+    const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
+    // Points a quarter metre apart over it, its corners among them, and any corner of a room in it.
+    const pts = this.samples(x, y, heading, halfL, halfW, 0.25);
+    for (const [p, q] of [[halfL, halfW], [halfL, -halfW], [-halfL, -halfW], [-halfL, halfW]]) pts.push(x + ux * p - uy * q, y + uy * p + ux * q);
+    for (let i = 0; i < pts.length; i += 2) if (rooms.some((r) => insidePolygon(r, pts[i], pts[i + 1]))) return true;
+    return rooms.some((r) => {
+      for (let i = 0; i < r.outer.length; i += 2) {
+        const [dx, dy] = [r.outer[i] - x, r.outer[i + 1] - y];
+        if (Math.abs(dx * ux + dy * uy) <= halfL && Math.abs(-dx * uy + dy * ux) <= halfW) return true;
+      }
+      return false;
+    });
+  }
+
+  /** Whether a rectangle is clear on its floor and, on the departures level, on both of that level's floors (the halls' and the concourses'), which are one floor in the building. */
+  fitsLevel(floor: number, x: number, y: number, heading: number, halfL: number, halfW: number, room: PolygonData): boolean {
+    if (!this.fits(floor, x, y, heading, halfL, halfW, false, room)) return false;
+    if (floor === FLOOR.arrivals) return true;
+    return this.fits(floor === FLOOR.landside ? FLOOR.airside : FLOOR.landside, x, y, heading, halfL, halfW, false, room);
+  }
+
   /** Mark a rectangle as taken, and the cells under it as furnished for walkers. */
   claim(floor: number, x: number, y: number, heading: number, halfL: number, halfW: number, furnish: boolean, footprint?: PolygonData): void {
     const pts = this.samples(x, y, heading, halfL, halfW, TAKEN_CELL * 0.8);
@@ -519,6 +567,7 @@ class Layouter {
       aisles: this.aisles,
       ropes: this.ropes,
       rooms: this.rooms,
+      restrooms: this.restrooms,
     };
   }
 }
@@ -561,6 +610,10 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
     if (place.kind === 'checkin') kiosks(out, place, queue);
     if (place.kind === 'checkin' || place.kind === 'checkpoint') boardAt(out, place, queue);
   }
+  // Nobody puts seats in a restroom.
+  layout.terminals.areas.forEach((a, room) => {
+    if (a.kind === 'toilets') out.restroomRooms[plan.mappedFloors.rooms[room] === 'arrivals' ? 0 : 1].push(a.poly);
+  });
   // Seats at the gates, the biggest aircraft's gates first, each as many as its aircraft needs.
   const gates = ids.map((id) => plan.places[id]).filter((p) => p.kind === 'holdroom');
   gates.sort((a, b) => (gateSpan.get(b.id) ?? 0) - (gateSpan.get(a.id) ?? 0) || a.id - b.id);
@@ -600,7 +653,7 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
   const kept = keptRooms(layout, plan);
   const lobbyCafe = arrivalsCafeFittings(layout.terminals, evidence);
   const byRoom = new Map<number, Place>();
-  for (const p of plan.places) if (p.room >= 0 && (p.kind === 'shop' || p.kind === 'food' || p.kind === 'lounge')) byRoom.set(p.room, p);
+  for (const p of plan.places) if (p.room >= 0 && (p.kind === 'shop' || p.kind === 'food' || p.kind === 'lounge' || p.kind === 'restroom')) byRoom.set(p.room, p);
   for (const room of kept) {
     const area = layout.terminals.areas[room];
     const place = byRoom.get(room);
@@ -620,6 +673,14 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
       }
     } else if (place.kind === 'shop') shop(out, place, area.poly, front);
     else if (place.kind === 'food') food(out, place, area.poly, front);
+    else if (place.kind === 'restroom') {
+      // Not one that shares floor with another room kept on its level, a shop's or another
+      // restroom's: what stands in the one would stand in the other.
+      const level = plan.mappedFloors.rooms[room];
+      const shared = kept.some((other) => other !== room && plan.mappedFloors.rooms[other] === level && polygonsMeet(area.poly, layout.terminals.areas[other].poly));
+      const fr = shared ? null : doorFront(area.poly, out.rooms[out.rooms.length - 1].edges);
+      if (fr) restroom(out, place, area.poly, fr);
+    }
     else lounge(out, place, area.poly, front);
   }
   return out.done();
@@ -939,7 +1000,7 @@ function gateSeats(out: Layouter, layout: Layout, place: Place, wanted: number):
   for (const c of candidates) {
     if (seats >= wanted) break;
     const [x, y] = at(f, -c.a, c.b);
-    if (!out.fits(place.floor, x, y, across, halfL, halfW, true)) continue;
+    if (!out.fits(place.floor, x, y, across, halfL, halfW, true) || out.inRestroom(place.floor, x, y, across, halfL, halfW)) continue;
     out.claim(place.floor, x, y, across, halfL, halfW - 0.55, true);
     out.claim(place.floor, x, y, across, halfL, halfW, false);
     // The end of the rows nearer the boarding line is where people come in.
@@ -1288,6 +1349,147 @@ function food(out: Layouter, place: Place, poly: PolygonData, fr: Front): void {
 export const CHAIR_OUT = 0.58;
 
 /** Lounges: a bar along the back and armchairs round low tables. */
+/**
+ * Whether two rooms share floor: more than a sliver of the first lies inside the second, sampled
+ * every half metre. Rooms side by side with a wall between them, as a pair of restrooms often are,
+ * do not.
+ */
+function polygonsMeet(a: PolygonData, b: PolygonData): boolean {
+  const [p, q] = [a.outer, b.outer];
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < p.length; i += 2) [x0, y0, x1, y1] = [Math.min(x0, p[i]), Math.min(y0, p[i + 1]), Math.max(x1, p[i]), Math.max(y1, p[i + 1])];
+  let [qx0, qy0, qx1, qy1] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < q.length; i += 2) [qx0, qy0, qx1, qy1] = [Math.min(qx0, q[i]), Math.min(qy0, q[i + 1]), Math.max(qx1, q[i]), Math.max(qy1, q[i + 1])];
+  if (qx0 > x1 || qx1 < x0 || qy0 > y1 || qy1 < y0) return false;
+  let [inside, shared] = [0, 0];
+  for (let x = x0 + 0.25; x < x1; x += 0.5) {
+    for (let y = y0 + 0.25; y < y1; y += 0.5) {
+      if (!insidePolygon(a, x, y)) continue;
+      inside += 1;
+      if (insidePolygon(b, x, y)) shared += 1;
+    }
+  }
+  return shared > inside * 0.02;
+}
+
+/**
+ * A room's frame from its way in: the front is the edge that is its door, the depth runs straight
+ * in from it to the room's far side, and across it the room's full width.
+ */
+function doorFront(poly: PolygonData, edges: readonly number[]): (Front & { doorX: number; doorY: number }) | null {
+  const r = poly.outer;
+  const n = r.length / 2;
+  const door = edges.indexOf(EDGE.door);
+  if (door < 0) return null;
+  const [ax, ay, bx, by] = [r[door * 2], r[door * 2 + 1], r[((door + 1) % n) * 2], r[((door + 1) % n) * 2 + 1]];
+  const length = Math.hypot(bx - ax, by - ay);
+  if (length < 0.5) return null;
+  const [mx, my] = [(ax + bx) / 2, (ay + by) / 2];
+  // Inward: the side of the door the room is on.
+  let [ux, uy] = [-(by - ay) / length, (bx - ax) / length];
+  if (!insidePolygon(poly, mx + ux * 0.2, my + uy * 0.2)) [ux, uy] = [-ux, -uy];
+  let [depth, lo, hi] = [0, Infinity, -Infinity];
+  for (let i = 0; i < r.length; i += 2) {
+    const [dx, dy] = [r[i] - mx, r[i + 1] - my];
+    depth = Math.max(depth, dx * ux + dy * uy);
+    const c = -dx * uy + dy * ux;
+    [lo, hi] = [Math.min(lo, c), Math.max(hi, c)];
+  }
+  const mid = (lo + hi) / 2;
+  return { x: mx - uy * mid, y: my + ux * mid, ux, uy, depth, width: hi - lo, doorX: mx, doorY: my };
+}
+
+/** How far in from the way in the first stall, basin or waiting place stands, metres: room to come in and turn. */
+const RESTROOM_ENTRY = 1.4;
+/** At most so many stalls in a restroom's row, basins along its side, and places to wait for a stall. */
+const STALLS_MOST = 10;
+const SINKS_MOST = 6;
+const WAITS_MOST = 6;
+
+/**
+ * A restroom: a row of stalls along the back, their doors to the room; basins along one side; and
+ * along the other, places to wait in turn for a stall, nearest the way in first.
+ */
+function restroom(out: Layouter, place: Place, poly: PolygonData, fr: Front & { doorX: number; doorY: number }): void {
+  const W = fr.width;
+  const floor = place.floor;
+  const alongFront = Math.atan2(fr.ux, -fr.uy);
+  const intoRoom = headingOf(fr.ux, fr.uy);
+  const fit: RestroomFit = { stalls: [], doors: [], sinks: [], waits: [], entry: [fr.doorX + fr.ux, fr.doorY + fr.uy, headingOf(fr.ux, fr.uy)] };
+  const [sl, sd] = SIZE.stall;
+  // How far in from the way in the room's far wall is, straight in at `c` across: the first of its
+  // edges a line in from the door meets.
+  const wallAt = (c: number): number => {
+    const [ox, oy] = at(fr, 0, c);
+    let nearest = Infinity;
+    const r = poly.outer;
+    for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+      const [ex, ey] = [r[i] - r[j], r[i + 1] - r[j + 1]];
+      const den = fr.ux * ey - fr.uy * ex;
+      if (Math.abs(den) < 1e-9) continue;
+      const t = ((r[j] - ox) * ey - (r[j + 1] - oy) * ex) / den;
+      const u = ((r[j] - ox) * fr.uy - (r[j + 1] - oy) * fr.ux) / den;
+      if (t > 0.3 && u >= 0 && u <= 1) nearest = Math.min(nearest, t);
+    }
+    return nearest;
+  };
+  // A row of stalls against the far wall: where each could stand, as deep in as the wall is there;
+  // then one straight row, at the depth most of them can stand at. A stall deeper in than its
+  // neighbours would have its door behind theirs, and the way out of it through them.
+  const row = Math.min(STALLS_MOST, Math.floor((W - 0.6) / sl));
+  const could: { c: number; back: number }[] = [];
+  for (let k = 0; k < row; k += 1) {
+    const c = (k - (row - 1) / 2) * sl;
+    // The wall behind the whole stall: the nearest of it across the stall's width.
+    const wall = Math.min(wallAt(c - sl / 2 + 0.05), wallAt(c), wallAt(c + sl / 2 - 0.05));
+    if (!Number.isFinite(wall)) continue;
+    const back = wall - sd / 2 - 0.05;
+    if (back - sd / 2 < RESTROOM_ENTRY + 1.2 || !within(poly, fr, back, c, false, sl, sd)) continue;
+    const [x, y] = at(fr, back, c);
+    if (out.fitsLevel(floor, x, y, alongFront, sl / 2, sd / 2, poly)) could.push({ c, back });
+  }
+  // The shallowest depth that the most can stand at: each stands there, the wall behind it no nearer.
+  let depth = -1;
+  let most = 0;
+  for (const { back } of could) {
+    const fit = could.filter((o) => o.back >= back - 1e-6 && o.back - back <= 0.3).length;
+    if (fit > most || (fit === most && back < depth)) [depth, most] = [back, fit];
+  }
+  for (const { c, back } of could) {
+    if (back < depth - 1e-6 || back - depth > 0.3) continue;
+    const [x, y] = at(fr, depth, c);
+    if (!out.fitsLevel(floor, x, y, alongFront, sl / 2, sd / 2, poly)) continue;
+    out.put('stall', floor, x, y, intoRoom + Math.PI);
+    const [dx, dy] = at(fr, depth - sd / 2 - 0.55, c);
+    fit.stalls.push(x, y, intoRoom + Math.PI);
+    fit.doors.push(dx, dy, intoRoom);
+  }
+  if (!fit.stalls.length) return;
+  const back = Math.max(...Array.from({ length: fit.stalls.length / 3 }, (_, k) => (fit.stalls[k * 3] - fr.x) * fr.ux + (fit.stalls[k * 3 + 1] - fr.y) * fr.uy));
+  // Basins along the left, from a little in from the way in to short of the stalls' doors.
+  const [kl, kd] = SIZE.sink;
+  const left = -W / 2 + kd / 2 + 0.05;
+  const room = back - sd / 2 - 1.2 - RESTROOM_ENTRY;
+  for (let k = 0; k < Math.min(SINKS_MOST, Math.floor(room / kl)); k += 1) {
+    const d = RESTROOM_ENTRY + kl / 2 + k * kl;
+    if (!within(poly, fr, d, left, true, kl, kd)) continue;
+    const [x, y] = at(fr, d, left);
+    if (!out.fitsLevel(floor, x, y, intoRoom, kl / 2, kd / 2, poly)) continue;
+    out.put('sink', floor, x, y, alongFront);
+    const [px, py] = at(fr, d, left + kd / 2 + 0.4);
+    fit.sinks.push(px, py, alongFront + Math.PI);
+  }
+  // Places to wait along the right, the first nearest the way in, all facing the stalls.
+  for (let k = 0; k < WAITS_MOST; k += 1) {
+    const d = RESTROOM_ENTRY + 0.4 + k * 0.8;
+    if (d > back - sd / 2 - 1.0) break;
+    const [x, y] = at(fr, d, W / 2 - 0.55);
+    if (!insidePolygon(poly, x, y) || !out.withinWalls(x, y)) continue;
+    fit.waits.push(x, y, intoRoom);
+  }
+  if (fit.sinks.length && fit.waits.length) out.restrooms.set(place.id, fit);
+}
+
 function lounge(out: Layouter, place: Place, poly: PolygonData, fr: Front): void {
   const D = fr.depth;
   const W = fr.width;
