@@ -1,5 +1,11 @@
 # Defect register
 
+2026-11-30 · Walkers stepped through indoor walls (4,401 steps in ten minutes from 07:00, seed 8), through furniture and through shops' walls. The step chosen ignored what a wall adds, walls cut 2.5 m cells, and the map draws about 8,000 cell-to-cell steps through walls with no way round within 30 m. The plan now cuts doorways where the floor needs them and leaves out walled-off empty pockets; a step counts the wall; a walker heads for the nearest-the-goal cell in sight and never for one further than the last. `test/doorways.test.ts` (no way through a wall shorter than round it; no floor split; walkers in cut cells and in sixty random small halls) and `test/walking-clear.test.ts`; `tools/studies/walk-bench.ts` measures it.
+
+2026-11-30 · Check-in desks, customs booths and gate readers stood across a drawn wall from the head of their line (31, 7 and 9), and in one hall a drawn wall ran through two desks. Doorways, then a way through where a wall stands between a line's head and its own server, and the room each desk, booth or reader takes up cleared of walls. `test/line-layout.test.ts` checks every server of every line.
+
+2026-11-30 · Joining a short line crossed its empty lanes' ropes (749 times in ten minutes): joiners walked straight to their place. They now go round the ropes to the entrance, or to the open back of the first lane. `test/line-joining.test.ts` (from all round lines of one to five lanes, and one line serving people one by one) and `test/line-walking.test.ts`.
+
 2026-11-28 · Three travelers in the catalog sample had visor faces and mechanical limbs. A catalog role label had been enough to cast a robot as a human. Airport wardrobe v1 fits only named catalog accessories onto credited human bodies. Passenger and staff casting requires an identified human base for each fitted role. The wardrobe tests compare the emitted human geometry and motions to the donor.
 
 2026-11-28 · Passenger luggage repeated one spinner mesh and draw-slot tint. The checked receipt now identifies its shape and finish before bag drop and on the belt, at handoff and at pickup. The catalog tests inspect the GPU batches, real geometries, grip contact and support through the transfer.
