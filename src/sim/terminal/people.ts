@@ -523,6 +523,7 @@ export class People {
         }
         this.tx[id] = arg;
         this.toward[id] = -1;
+        this.lookedFrom[id] = -1;
         this.act[id] = ACT.walk;
         return false;
       case STEP.point:
@@ -607,31 +608,23 @@ export class People {
     // choosing afresh from each cell one crosses on the way could turn someone back and forth
     // between two cells for ever. Crowding ahead slows the pace.
     //
-    // Where walls, ropes and furniture stand (obstacles), a walker heads for the cell nearest the
-    // goal of its own and those round it whose middle it can see from where it stands, looking on
-    // coming into a cell and on getting to its place in the one it was making for; and changes only
-    // for a cell nearer the goal than the one it is making for, so it never turns back. With none
-    // in sight it takes the walking field's own step, through what is in the way, as the field
-    // goes through where the way round is longer.
+    // A walker heads for the cell nearest the goal of its own and those round it, of those whose
+    // middle it can see from where it stands past the walls, ropes and furniture walkers keep clear
+    // of (obstacles), looking on coming into a cell and on getting to its place in the one it was
+    // making for; and changes only for a cell nearer the goal than the one it is making for, so it
+    // never turns back. With none nearer in sight it takes the walking field's own step, through
+    // what is in the way, as the field goes through where the way round is longer.
     const level = this.obstacles?.[this.floor[id] === 0 ? 0 : 1];
     const choice = ((id * 2654435761) >>> 0) / 4294967296;
     let target = this.toward[id];
-    let place: [number, number] | null = null;
-    if (!level) {
-      if (target < 0 || field[target] >= field[cell]) {
-        target = grid.downhill(field, cell, choice);
-        this.toward[id] = target;
-      }
-    } else {
-      if (target >= 0) place = this.placeIn(id, grid, target, level);
-      const there = place !== null && Math.abs(this.x[id] - place[0]) < 0.01 && Math.abs(this.y[id] - place[1]) < 0.01;
-      if (target < 0 || this.lookedFrom[id] !== cell || there) {
-        const next = this.nextCell(id, grid, field, cell, target, there, level, choice);
-        if (next !== target) place = null;
-        target = next;
-        this.toward[id] = target;
-        this.lookedFrom[id] = cell;
-      }
+    let place = target >= 0 ? this.placeIn(id, grid, target, level) : null;
+    const there = place !== null && Math.abs(this.x[id] - place[0]) < 0.01 && Math.abs(this.y[id] - place[1]) < 0.01;
+    if (target < 0 || this.lookedFrom[id] !== cell || there) {
+      const next = this.nextCell(id, grid, field, cell, target, there, level, choice);
+      if (next !== target) place = null;
+      target = next;
+      this.toward[id] = target;
+      this.lookedFrom[id] = cell;
     }
     const crowd = grid.occupancy[target];
     const pace = crowd > 9 ? 0.3 : crowd > 5 ? 0.6 : 1;
@@ -680,13 +673,14 @@ export class People {
   }
 
   /**
-   * Of a walker's cell and those round it, the one nearest the goal whose middle it can see, if
+   * Of a walker's cell and those round it, the one nearest the goal whose middle it can see past
+   * the obstacles (any, with none given), if
    * that is nearer than the one it is making for (`target`); else that one still, unless it is
    * at its place there (`there`) with nothing nearer in sight; then the walking field's own step from its cell, which may
    * be through a wall, a rope or a piece of furniture where the way round is longer. Among those
    * nearly as near, `choice` picks, so a crowd spreads across a hall.
    */
-  private nextCell(id: number, grid: NavGrid, field: Uint16Array, cell: number, target: number, there: boolean, level: Obstacles, choice: number): number {
+  private nextCell(id: number, grid: NavGrid, field: Uint16Array, cell: number, target: number, there: boolean, level: Obstacles | undefined, choice: number): number {
     const [x, y] = [this.x[id], this.y[id]];
     const bound = target >= 0 ? field[target] : UNREACHABLE;
     let best = -1;
@@ -697,7 +691,7 @@ export class People {
       const n = k < 0 ? cell : grid.neighbours[cell * 8 + k];
       if (n < 0) continue;
       const cost = field[n];
-      if (cost >= secondCost || cost >= bound || level.crosses(x, y, grid.cx[n], grid.cy[n])) continue;
+      if (cost >= secondCost || cost >= bound || (level && level.crosses(x, y, grid.cx[n], grid.cy[n]))) continue;
       if (cost < bestCost) {
         [second, secondCost] = [best, bestCost];
         [best, bestCost] = [n, cost];

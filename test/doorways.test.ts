@@ -16,10 +16,11 @@ import type { IndoorWall } from '../src/shared/layout.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { AIRLINES } from '../src/sim/fleet.ts';
 import { DOORWAY } from '../src/sim/terminal/doorways.ts';
-import { NavGrid } from '../src/sim/terminal/grid.ts';
+import { NavGrid, UNREACHABLE } from '../src/sim/terminal/grid.ts';
 import { Obstacles } from '../src/sim/terminal/obstacles.ts';
 import { ACT, People, ROLE, STEP } from '../src/sim/terminal/people.ts';
 import { buildTerminalPlan, WALL_THROUGH } from '../src/sim/terminal/plan.ts';
+import { Rng } from '../src/sim/rng.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 
 const layout = loadLayoutFromDisk();
@@ -196,6 +197,82 @@ describe('a walker beside a wall', () => {
       }
     }
     expect(walkers).toBe(324);
+    expect(failures.slice(0, 6)).toEqual([]);
+  });
+});
+
+describe('a walker in small halls of short walls, gapped corners and furniture', () => {
+  // Sixty halls of 10 by 7 cells, each with six pieces of wall placed at random: short pieces
+  // like a reader or a rope's end between two cells' middles, long walls whose ends stand off the
+  // cells' corners, and two walls meeting at a corner with a gap at the corner as a doorway cut
+  // there leaves; some cells cost more to cross, as under a seat. From every cell, anywhere in it,
+  // at any pace and offset, with the obstacles walkers see and without (a step is then chosen on
+  // the walking grid alone), everyone gets to the goal, and the cell each makes for only ever comes
+  // nearer it: a walker that never turns to a cell further from the goal cannot turn back and forth.
+  it('always arrives, and never makes for a cell further from the goal than the last', () => {
+    const rng = new Rng(11);
+    const failures: string[] = [];
+    let walkers = 0;
+    for (let hall = 0; hall < 60; hall += 1) {
+      const grid = new NavGrid([{ outer: [0, 0, 25, 0, 25, 17.5, 0, 17.5] }], 2.5);
+      const obstacles = new Obstacles();
+      const pieces: number[][] = [];
+      for (let i = 0; i < 6; i += 1) {
+        const [x, y] = [rng.range(2, 23), rng.range(2, 15.5)];
+        const kind = rng.int(3);
+        if (kind === 0) {
+          const [a, l] = [rng.range(0, Math.PI), rng.range(0.3, 1.6)];
+          pieces.push([x, y, x + Math.cos(a) * l, y + Math.sin(a) * l]);
+        } else if (kind === 1) {
+          const l = rng.range(4, 12);
+          pieces.push(rng.chance(0.5) ? [x, y, Math.min(24.9, x + l), y] : [x, y, x, Math.min(17.4, y + l)]);
+        } else {
+          const gap = rng.range(0.1, 0.6);
+          pieces.push([x + gap, y, Math.min(24.9, x + 6), y], [x, y + gap, x, Math.min(17.4, y + 6)]);
+        }
+      }
+      for (const [ax, ay, bx, by] of pieces) {
+        grid.addWall(ax, ay, bx, by, WALL_THROUGH);
+        obstacles.add(ax, ay, bx, by);
+      }
+      for (let i = 0; i < 5; i += 1) grid.extra[rng.int(grid.count)] = 40;
+      const goal = rng.int(grid.count);
+      const field = grid.field([goal]);
+      for (const seeing of [false, true]) {
+        const people = new People(grid.count + 8, [grid], () => 0);
+        if (seeing) people.obstacles = [obstacles, obstacles];
+        const f = people.addField(0, field, grid.cx[goal], grid.cy[goal]);
+        const ids: number[] = [];
+        for (let c = 0; c < grid.count; c += 1) {
+          if (field[c] === UNREACHABLE || field[c] <= 12) continue;
+          const id = people.add(ROLE.passenger, 0, grid.cx[c] + rng.range(-1.2, 1.2), grid.cy[c] + rng.range(-1.2, 1.2), rng.range(1, 2.5), 0, rng.int(200) | (rng.int(200) << 8));
+          people.setScript(id, [STEP.walk, f]);
+          ids.push(id);
+        }
+        walkers += ids.length;
+        const toward = (people as unknown as { toward: Int32Array }).toward;
+        const last = new Map<number, number>();
+        let left = ids;
+        for (let now = 0; left.length && now < 300; now += CONFIG.dt) {
+          people.step(now, CONFIG.dt, 0, 1);
+          left = left.filter((id) => {
+            if (people.act[id] === ACT.idle) {
+              people.remove(id);
+              return false;
+            }
+            const target = toward[id];
+            if (target >= 0) {
+              const before = last.get(id);
+              if (before !== undefined && field[target] > before) failures.push(`hall ${hall}, ${seeing ? 'seeing' : 'blind'}: ${id} turned from a cell ${before} from the goal to one ${field[target]}`);
+              last.set(id, field[target]);
+            }
+            return true;
+          });
+        }
+        for (const id of left) failures.push(`hall ${hall}, ${seeing ? 'seeing' : 'blind'}: ${id} not there after 300 s, at ${people.x[id].toFixed(2)},${people.y[id].toFixed(2)}`);
+      }
+    }
+    expect(walkers).toBeGreaterThan(5000);
     expect(failures.slice(0, 6)).toEqual([]);
   });
 });

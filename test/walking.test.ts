@@ -115,13 +115,17 @@ describe('walking in the terminals', () => {
   it('turns nobody back and forth between two cells where each has two ways on as good as each other', () => {
     const t = terminals();
     const grids = t.plan.grids;
-    const people = new People(60_000, grids, (floor) => FLOOR_HEIGHT[floor] ?? 0);
+    const people = new People(150_000, grids, (floor) => FLOOR_HEIGHT[floor] ?? 0);
     const fieldOf = new Map<number, Uint16Array>();
     const traps: number[] = [];
     // To every gate: for each cell and each neighbour beside it, the cells each of them steps on
     // to, as a walker breaking ties either way would; where the line between those two aim points
     // (a cell's middle and the walker's offset) crosses from the one cell straight into the other,
-    // a walker starts on it just short of the edge, as one coming that way would cross it.
+    // a walker starts on it just short of the edge, as one coming that way would cross it. Not
+    // where a wall, a rope or a piece of furniture stands between the two cells: nobody walks the
+    // line between them there, and since a step counts what it goes through, two cells either
+    // side of a short piece (a reader, a rope's end) often each step round it the other's way,
+    // which would start walkers in the piece itself, 3,780 of them for Gate A1 alone.
     for (const goal of t.plan.places) {
       if (goal.kind !== 'holdroom') continue;
       const grid = grids[goal.floor];
@@ -132,7 +136,7 @@ describe('walking in the terminals', () => {
       for (let a = 0; a < grid.count; a += 1) {
         for (let k = 0; k < 4; k += 1) {
           const b = grid.neighbours[a * 8 + k];
-          if (b < 0) continue;
+          if (b < 0 || grid.through[a * 8 + k] > 0) continue;
           const [nx, ny] = [DX[k], DY[k]];
           for (const [w, low] of [[0, true], [1, false]] as const) {
             const [ta, tb] = [down[w][a], down[w][b]];
@@ -151,8 +155,10 @@ describe('walking in the terminals', () => {
               const start: [number, number] = [x - ((px - qx) / length) * 0.02, y - ((py - qy) / length) * 0.02];
               if (grid.cellAt(...start) !== a) continue;
               // An id that breaks ties this way; those skipped over stand idle and are gone at once.
-              while (tieBreak(people.high) < 0.4 !== low) people.add(ROLE.passenger, goal.floor, ...start, 1, 0, 0);
+              // (With room for no more, add gives -1 and the store stays full: stop rather than spin.)
+              while (tieBreak(people.high) < 0.4 !== low) if (people.add(ROLE.passenger, goal.floor, ...start, 1, 0, 0) < 0) throw new Error('no room for more walkers');
               const id = people.add(ROLE.passenger, goal.floor, ...start, PACES[traps.length % PACES.length], 0, j);
+              if (id < 0) throw new Error('no room for more walkers');
               people.setScript(id, [STEP.walk, f]);
               fieldOf.set(id, field);
               traps.push(id);
