@@ -898,15 +898,21 @@ export class Terminals {
     const steps: { floor: IndoorFloor; from: [number, number]; to: [number, number] }[] = [];
     const areas: FloorArea[] = [];
     const head = { x: 0, y: 0, dx: 0, dy: 0 };
+    const out = { x: 0, y: 0, dx: 0, dy: 0 };
     for (const [placeId, queue] of this.queues) {
       const place = this.plan.places[placeId];
       const floor: IndoorFloor = place.floor === FLOOR.arrivals ? 'arrivals' : 'departures';
       const room = SERVER_ROOM[place.kind];
       const [ux, uy] = [Math.cos(place.heading), Math.sin(place.heading)];
       queue.spotAt(0, head);
+      queue.headExit(out);
       for (const s of queue.servers) {
-        const to: [number, number] = place.kind === 'checkpoint' ? [s.approachX, s.approachY] : [s.x, s.y];
-        steps.push({ floor, from: [head.x, head.y], to });
+        // The way whoever is called takes (People.approachServer): along the line to its head, a
+        // step out past the ropes, then by the server's approach, if it has one, to it; a
+        // checkpoint's lane is reached at its mouth.
+        const approach = !Number.isNaN(s.approachX);
+        const legs: [number, number][] = [[head.x, head.y], [out.x, out.y], ...(approach ? [[s.approachX, s.approachY] as [number, number]] : []), ...(place.kind === 'checkpoint' && approach ? [] : [[s.x, s.y] as [number, number]])];
+        for (let i = 1; i < legs.length; i += 1) steps.push({ floor, from: legs[i - 1], to: legs[i] });
         if (room) areas.push({ floor, x: s.x + ux * room.along - uy * room.across, y: s.y + uy * room.along + ux * room.across, heading: place.heading, halfL: room.halfL, halfW: room.halfW });
       }
     }

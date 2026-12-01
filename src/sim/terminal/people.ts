@@ -656,16 +656,39 @@ export class People {
    * crosses the clear aisle to their own lane. A diagonal from the side cuts through its neighbours. */
   private approachServer(id: number, distance: number, now: number): void {
     // Out of the line first, the way it goes: along its lanes to the head, and out where the ropes
-    // leave the first lane open.
+    // leave the first lane open; from however far back they are called (on 30 November those
+    // called still walking up a long empty line, Customs G's 311 m after a flight came in, went
+    // straight for their booth across its ropes and the walls beyond).
     const line = this.queue[id] >= 0 ? this.queues[this.queue[id]] : undefined;
+    if (this.leavingLine[id] === 2) {
+      // Called from outside the ropes, as on joining a line with nobody in it and a server free:
+      // round them, clear of what stands by the line, to the step beyond its head, and on from there
+      // as anyone called from in it (straight to the server, they went across the line and the
+      // walls beyond it).
+      if (line && !line.inside(this.x[id], this.y[id], -0.3)) {
+        line.headExit(this.spot);
+        if (line.approach(this.x[id], this.y[id], Infinity, this.spot.x, this.spot.y, this.way)) {
+          this.moveTowards(id, this.way.x, this.way.y, distance);
+          return;
+        }
+      }
+      this.leavingLine[id] = 1;
+    }
     if (this.leavingLine[id]) {
-      if (line?.inside(this.x[id], this.y[id], -0.3) && line.along(this.x[id], this.y[id]) <= line.firstLane + 0.5) {
+      if (line?.inside(this.x[id], this.y[id], -0.3)) {
         const turning = line.waypoint(this.x[id], this.y[id], 0, this.way);
         if (!turning) line.headExit(this.way);
         if (this.moveTowards(id, this.way.x, this.way.y, distance) && !turning) this.leavingLine[id] = 0;
         return;
       }
-      // Out of it, or called from further back: on to the server, and the line is not gone back into.
+      // Out past the ropes' front: on to the step beyond the head before turning for the server,
+      // the way the passages to the servers are cut (Terminals.openServicePassages); turned for it
+      // at the ropes, the way to a desk at Southwest's clipped the end of a wall the cut just missed.
+      if (line) {
+        line.headExit(this.way);
+        if (this.moveTowards(id, this.way.x, this.way.y, distance)) this.leavingLine[id] = 0;
+        return;
+      }
       this.leavingLine[id] = 0;
     }
     const mx = this.viaX[id], my = this.viaY[id];
@@ -801,7 +824,9 @@ export class People {
         (person) => this.events?.serviceTime(person, q) ?? 30,
         (person, server, waited) => {
           this.act[person] = ACT.served;
-          this.leavingLine[person] = 1;
+          // Out of the line the way it goes, from between its ropes; from outside them, in by its
+          // way in first.
+          this.leavingLine[person] = queue.inside(this.x[person], this.y[person], -0.3) ? 1 : 2;
           this.tx[person] = queue.servers[server].x;
           this.ty[person] = queue.servers[server].y;
           this.viaX[person] = queue.servers[server].approachX;

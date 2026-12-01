@@ -109,6 +109,73 @@ describe('joining a line from outside its ropes', () => {
     expect(failures.slice(0, 6)).toEqual([]);
   });
 
+  it('comes into a line with its back to a wall by its entrance, and is called out by its head, never through the wall', () => {
+    // On 30 November a check-in line stood with its back to a wall: those joining it short, for its
+    // first lane, walked round the ropes to that lane's open back, behind the wall, and in through
+    // it, and so did those called from outside the ropes on joining it empty (87 steps through the
+    // wall in this hall). The first lane's back is now the way in only where nothing stands between
+    // it and the walk round the ropes; someone called from outside goes round to the step beyond
+    // the head. A hall 40 m by 30 m, a line of four lanes, a wall 0.4 m behind its back, one desk;
+    // people every half minute or so, so the line is often empty when they come.
+    const grid = new NavGrid([{ outer: [0, 0, 40, 0, 40, 30, 0, 30] }], 2.5);
+    const head = 15 - 1.5 * LANE_WIDTH;
+    const queue = new ServiceQueue({ x: 20, y: 15, heading: 0, length: 10, width: 4 * LANE_WIDTH }, [{ x: 27, y: head, approachX: 26, approachY: head }]);
+    queue.setOpen(1);
+    const wall = new Obstacles();
+    const all = new Obstacles();
+    for (const seg of [[14.6, 7, 14.6, 23], ...queue.ropes().flatMap((r) => Array.from({ length: r.length / 2 - 1 }, (_, i) => r.slice(i * 2, i * 2 + 4))), queue.firstLaneBack()]) {
+      grid.addWall(seg[0], seg[1], seg[2], seg[3], WALL_THROUGH);
+      all.add(seg[0], seg[1], seg[2], seg[3]);
+    }
+    wall.add(14.6, 7, 14.6, 23);
+    queue.blocked = (x0, y0, x1, y1) => all.crosses(x0, y0, x1, y1);
+    const people = new People(64, [grid], () => 0);
+    people.obstacles = [all, all];
+    let served = 0;
+    people.events = { notify: () => {}, called: () => {}, served: () => (served += 1), left: () => {}, serviceTime: () => 25 };
+    const q = people.addQueue(queue);
+    // To a cell beside a point outside the entrance, its middle, and the point, as Terminals.entryWay
+    // has it; three metres out, as it is where the floor nearer is taken, so that some are called
+    // on joining before they are in.
+    const { x: ex, y: ey } = queue.entrance;
+    const out = Math.sign(ex - 20) || -1;
+    const cell = grid.cellAt(ex + out * 4.25, ey);
+    const way = [STEP.walk, people.addField(0, grid.field([cell]), grid.cx[cell], grid.cy[cell]), STEP.point, people.addPoint(grid.cx[cell], grid.cy[cell]), STEP.point, people.addPoint(ex + out * 3, ey)];
+    const away = grid.cellAt(38.75, 28.75);
+    const toAway = people.addField(0, grid.field([away]), grid.cx[away], grid.cy[away]);
+    const rng = new Rng(5);
+    const comers: number[] = [];
+    let through = 0;
+    let calledOutside = 0;
+    const was = new Map<number, [number, number]>();
+    for (let now = 0, next = 0; now < 1800; now += CONFIG.dt) {
+      if (now >= next && comers.length < 40) {
+        let [x, y] = [0, 0];
+        do [x, y] = [rng.range(1, 39), rng.range(1, 29)];
+        while (Math.abs(x - 20) < 7 && Math.abs(y - 15) < 5);
+        const id = people.add(ROLE.passenger, 0, x, y, rng.range(1.1, 1.5), 0, rng.int(200) | (rng.int(200) << 8));
+        people.setScript(id, [...way, STEP.queue, q, STEP.walk, toAway, STEP.leave, 0]);
+        comers.push(id);
+        next = now + rng.range(20, 40);
+      }
+      const before = new Map(comers.map((id) => [id, people.act[id]]));
+      people.step(now, CONFIG.dt, 0, 1);
+      people.stepQueues(now);
+      for (const id of comers) {
+        if (!people.alive[id]) continue;
+        const busy = people.act[id] === ACT.queued || people.act[id] === ACT.served;
+        if (people.act[id] === ACT.served && before.get(id) !== ACT.served && !queue.inside(people.x[id], people.y[id], -0.3)) calledOutside += 1;
+        const at = was.get(id);
+        if (at && busy && wall.crosses(at[0], at[1], people.x[id], people.y[id])) through += 1;
+        was.set(id, [people.x[id], people.y[id]]);
+      }
+    }
+    expect(served).toBe(40);
+    // Some were called on joining, outside the ropes, as the case needs.
+    expect(calledOutside).toBeGreaterThan(5);
+    expect(through).toBe(0);
+  });
+
   it('goes in a short line by the back of its first lane, and a longer one by its entrance', () => {
     const queue = new ServiceQueue({ x: 0, y: 0, heading: 0, length: 10, width: 4 * LANE_WIDTH }, [{ x: 0, y: 0 }]);
     const way: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };

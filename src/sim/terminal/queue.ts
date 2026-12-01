@@ -90,6 +90,8 @@ export class ServiceQueue {
   blocked: ((x0: number, y0: number, x1: number, y1: number) => boolean) | null = null;
   /** Which sides of the walk round the ropes are blocked, in the order `approach` runs round them. */
   private sidesBlocked: boolean[] | null = null;
+  /** Whether the back of the first lane can be come to from the walk round the ropes; null until asked, with `blocked` set. */
+  private backOpen: boolean | null = null;
   /** Where the crowd past the ropes may stand, or null for anywhere. */
   private readonly standable: ((x: number, y: number) => boolean) | null;
   /** The whole places of the crowd's spiral it may stand in, in the order it fills them: found as far as needed. */
@@ -281,10 +283,19 @@ export class ServiceQueue {
       out.x = cx + ux * a - uy * b;
       out.y = cy + uy * a + ux * b;
     };
-    // The way in, as the point of the line's path just inside it and the point just outside it.
-    const n = this.path.length;
-    const [ia, ib] = this.lanes >= 2 && to <= this.cum[1] ? local(this.path[2], this.path[3]) : local(this.path[n - 2], this.path[n - 1]);
     const [A, B] = [halfL + ROUND_OUT, halfW + ROUND_OUT];
+    // The way in, as the point of the line's path just inside it and the point just outside it. The
+    // back of the first lane only where nothing stands between it and the walk round the ropes:
+    // where a line stands with its back to a wall, the walk round to it went behind the wall, and
+    // whoever came for the first lane stepped in through the wall.
+    const n = this.path.length;
+    if (this.blocked && this.backOpen === null && this.lanes >= 2) {
+      const [ba, bb] = local(this.path[2], this.path[3]);
+      const side = Math.sign(ba) || -1;
+      const at = (a: number, b: number): [number, number] => [cx + ux * a - uy * b, cy + uy * a + ux * b];
+      this.backOpen = !this.blocked(...at(side * A, bb), ...at(side * (halfL + 0.05), bb));
+    }
+    const [ia, ib] = this.lanes >= 2 && to <= this.cum[1] && this.backOpen !== false ? local(this.path[2], this.path[3]) : local(this.path[n - 2], this.path[n - 1]);
     // Where they make for outside the ropes: their place in the crowd past them, or the way in.
     const [da, db] = crowd ? local(spotX, spotY) : [ia > 0 ? A : -A, ib];
     const [pa, pb] = local(x, y);

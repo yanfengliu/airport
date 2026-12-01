@@ -113,14 +113,20 @@ describe('the service lines, as laid out', () => {
     // 7 of 53 customs booths and the readers at 5 gates (9 in all). The map's walls there are surely
     // open: where one stands between a line's head and its own desk, booth or reader, there is now a
     // way through it for whoever is called (Terminals.openServicePassages).
+    // The way whoever is called takes (People.approachServer): from the head a step out past the
+    // ropes, then by the server's approach, if it has one, to it.
     const behind: string[] = [];
     const servers: Record<string, number> = {};
     for (const { place, queue } of lines.filter((l) => l.place.kind !== 'checkpoint')) {
       const head = { x: 0, y: 0, dx: 0, dy: 0 };
+      const out = { x: 0, y: 0, dx: 0, dy: 0 };
       queue.spotAt(0, head);
+      queue.headExit(out);
       for (const [i, s] of queue.servers.entries()) {
         servers[place.kind] = (servers[place.kind] ?? 0) + 1;
-        if (walls.some((w) => w.level === levelOf(place) && w.pts.some((_, k) => k >= 2 && k % 2 === 0 && crosses([head.x, head.y], [s.x, s.y], [w.pts[k - 2], w.pts[k - 1]], [w.pts[k], w.pts[k + 1]])))) behind.push(`${place.name} ${i + 1}`);
+        const legs = [[head.x, head.y], [out.x, out.y], ...(Number.isNaN(s.approachX) ? [] : [[s.approachX, s.approachY]]), [s.x, s.y]];
+        const through = legs.some((from, k) => k > 0 && walls.some((w) => w.level === levelOf(place) && w.pts.some((_, j) => j >= 2 && j % 2 === 0 && crosses(legs[k - 1], from, [w.pts[j - 2], w.pts[j - 1]], [w.pts[j], w.pts[j + 1]]))));
+        if (through) behind.push(`${place.name} ${i + 1}`);
       }
     }
     expect(servers.checkin).toBeGreaterThan(200);
@@ -129,35 +135,40 @@ describe('the service lines, as laid out', () => {
     expect(behind).toEqual([]);
   });
 
-  it('walks those called to their desk, booth, reader or lane there through no drawn wall, all but a few', () => {
-    // The check above tests the straight line from a line's head to each server, which is where the
-    // passages are cut, so it can only fail if they are not; this follows the people called. Ten
-    // minutes from 07:00, seed 8: on main 69 steps through walls (Southwest's and another hall's
-    // desks), now 2, at Southwest's. (Seed 3 also has 35 at Customs G, not yet found out.)
-    const s = new Sim(layout, { seed: 8, startTime: 7 * 3600, people: true });
-    const t = s.terminals!;
-    const p = t.people;
-    const drawn = [new Obstacles(), new Obstacles()];
-    for (const w of t.plan.walls) for (let i = 2; i < w.pts.length; i += 2) drawn[w.floor === 'arrivals' ? 0 : 1].add(w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1]);
-    const was = new Map<number, [number, number]>();
-    let steps = 0;
-    let through = 0;
-    for (let step = 0; step < 1200; step += 1) {
-      s.step();
-      for (let id = 0; id < p.high; id += 1) {
-        if (!p.alive[id] || p.act[id] !== ACT.served) {
-          was.delete(id);
-          continue;
+  it('walks those called to their desk, booth, reader or lane there through no drawn wall', () => {
+    // The check above tests the way from a line's head to each server, which is where the passages
+    // are cut; this follows the people called, ten minutes from 07:00, on two mornings. On main on
+    // 30 November seed 8 had 69 steps through walls (Southwest's and another hall's desks), and seed
+    // 3 had 35 more at Customs G: people called while still walking up a long empty line went
+    // straight for their booth across it, those called on joining an empty line went straight from
+    // outside its ropes, and those leaving by the head turned for their desk short of the step the
+    // passages are cut from. Now none.
+    for (const seed of [8, 3]) {
+      const s = new Sim(layout, { seed, startTime: 7 * 3600, people: true });
+      const t = s.terminals!;
+      const p = t.people;
+      const drawn = [new Obstacles(), new Obstacles()];
+      for (const w of t.plan.walls) for (let i = 2; i < w.pts.length; i += 2) drawn[w.floor === 'arrivals' ? 0 : 1].add(w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1]);
+      const was = new Map<number, [number, number]>();
+      let steps = 0;
+      const through: string[] = [];
+      for (let step = 0; step < 1200; step += 1) {
+        s.step();
+        for (let id = 0; id < p.high; id += 1) {
+          if (!p.alive[id] || p.act[id] !== ACT.served) {
+            was.delete(id);
+            continue;
+          }
+          const before = was.get(id);
+          was.set(id, [p.x[id], p.y[id]]);
+          if (!before) continue;
+          steps += 1;
+          if (drawn[p.floor[id] === 0 ? 0 : 1].crosses(before[0], before[1], p.x[id], p.y[id])) through.push(`seed ${seed}: ${p.x[id].toFixed(1)},${p.y[id].toFixed(1)}`);
         }
-        const before = was.get(id);
-        was.set(id, [p.x[id], p.y[id]]);
-        if (!before) continue;
-        steps += 1;
-        if (drawn[p.floor[id] === 0 ? 0 : 1].crosses(before[0], before[1], p.x[id], p.y[id])) through += 1;
       }
+      expect(steps).toBeGreaterThan(40_000);
+      expect(through.slice(0, 5)).toEqual([]);
     }
-    expect(steps).toBeGreaterThan(40_000);
-    expect(through).toBeLessThanOrEqual(5);
   });
 
   it('has nobody join a line from inside furniture', () => {
