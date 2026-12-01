@@ -205,8 +205,9 @@ interface RestroomState {
   next: number;
   /** Who waits on which of its places to wait. */
   waitingAt: Map<number, number>;
-  /** The walk to it, ending at the cell nearest its way in; and the point just inside it. */
+  /** The walk to it, ending at the cell nearest the point just outside its way in; and the points just outside and just inside it. */
   field: number;
+  outside: number;
   entry: number;
 }
 /** Seconds between an arrival and an onward flight that a connection may have, at least and at most. */
@@ -522,10 +523,10 @@ export class Terminals {
       const points = (pts: readonly number[]): number[] => Array.from({ length: pts.length / 3 }, (_, k) => this.people.addPoint(pts[k * 3], pts[k * 3 + 1], pts[k * 3 + 2]));
       const place = this.plan.places[placeId];
       const grid = this.plan.grids[place.floor];
-      const cell = grid.nearestCell(fit.entry[0], fit.entry[1], 10);
+      const cell = grid.nearestCell(fit.outside[0], fit.outside[1], 10);
       if (cell < 0) continue;
       const field = this.people.addField(place.floor, grid.field([cell]), grid.cx[cell], grid.cy[cell]);
-      this.restrooms.set(placeId, { place, facility: new Facility(fit.stalls.length / 3), stalls: points(fit.stalls), doors: points(fit.doors), sinks: points(fit.sinks), waits: points(fit.waits), uses: 0, janitor: -1, cleaning: false, next: 0, waitingAt: new Map(), field, entry: points(fit.entry)[0] });
+      this.restrooms.set(placeId, { place, facility: new Facility(fit.stalls.length / 3), stalls: points(fit.stalls), doors: points(fit.doors), sinks: points(fit.sinks), waits: points(fit.waits), uses: 0, janitor: -1, cleaning: false, next: 0, waitingAt: new Map(), field, outside: points(fit.outside)[0], entry: points(fit.entry)[0] });
     }
     const points = (spots: readonly number[]): number[] => {
       const ids: number[] = [];
@@ -1655,7 +1656,7 @@ export class Terminals {
       if (restroom) {
         this.people.flags[person] |= RESTROOM_DONE;
         this.activityPlace[person] = restroom.place.id;
-        this.people.setScript(person, [STEP.walk, restroom.field, STEP.point, restroom.entry, STEP.notify, EVENT.atRestroom]);
+        this.people.setScript(person, [STEP.walk, restroom.field, STEP.point, restroom.outside, STEP.point, restroom.entry, STEP.notify, EVENT.atRestroom]);
         return;
       }
     }
@@ -2571,7 +2572,7 @@ export class Terminals {
       if (other) {
         this.people.flags[person] |= RESTROOM_ELSEWHERE;
         this.activityPlace[person] = other.place.id;
-        this.people.setScript(person, [STEP.walk, other.field, STEP.point, other.entry, STEP.notify, EVENT.atRestroom]);
+        this.people.setScript(person, [STEP.walk, other.field, STEP.point, other.outside, STEP.point, other.entry, STEP.notify, EVENT.atRestroom]);
       } else if (visit) this.afterSecurity(person, visit);
       else this.missed(person);
       return;
@@ -2631,7 +2632,7 @@ export class Terminals {
     if (best < 0) return;
     restroom.janitor = best;
     this.janitorOf.set(best, restroom.place.id);
-    people.setScript(best, [STEP.walk, restroom.field, STEP.point, restroom.entry, STEP.notify, EVENT.janitorAt]);
+    people.setScript(best, [STEP.walk, restroom.field, STEP.point, restroom.outside, STEP.point, restroom.entry, STEP.notify, EVENT.janitorAt]);
   }
 
   /** The janitor at the restroom: it is closed to anyone new, and cleaned once nobody is in a stall. */

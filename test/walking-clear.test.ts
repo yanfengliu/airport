@@ -9,9 +9,14 @@
 // cell's middle instead. The walls and glass drawn round shops, cafés, lounges and restrooms were
 // not walls to the grid at all; now they are, but for their doors and open sides.
 //
-// What remains is held below and lowered as it is fixed. Most of it is the grid's own way through
-// a wall where the map has no door (a step across a wall costs a long way round, but is allowed),
-// and a few walls drawn between check-in desks and the hall they serve.
+// On 30 November, the step a walker chose came to count what a wall adds to it; a walker heads for
+// the nearest-the-goal cell in sight and never for one further than the last; the plan cuts
+// doorways where the map draws walls without them (src/sim/terminal/doorways.ts); and the walls
+// between lines and their own desks are opened. Ten minutes then held about 560 steps through
+// walls, 490 through furniture, 200 ending inside a piece and 330 through shops' and restrooms'
+// walls, most of them people walking straight to a point, standing in a line or going to their
+// server, and walkers on the few metres after stepping across from one floor to the next. What
+// remains is held below and lowered as it is fixed.
 
 import { describe, expect, it } from 'vitest';
 import { appSim } from '../tools/studies/study.ts';
@@ -25,13 +30,13 @@ const total = (rule: string): number => Object.entries(study().counts).filter(([
 describe('everyone walking in the terminals, ten minutes from 07:00', () => {
   it('walks round furniture, seldom through it or into it', () => {
     expect(Object.values(study().steps).reduce((a, b) => a + b, 0)).toBeGreaterThan(500_000);
-    expect(total('furniture')).toBeLessThan(2000);
-    expect(total('inside')).toBeLessThan(900);
+    expect(total('furniture')).toBeLessThan(700);
+    expect(total('inside')).toBeLessThan(300);
   });
 
   it('keeps walls between rooms, held where the map gives them no door', () => {
-    expect(total('wall')).toBeLessThan(5500);
-    expect(total('room')).toBeLessThan(1100);
+    expect(total('wall')).toBeLessThan(750);
+    expect(total('room')).toBeLessThan(450);
   });
 
   it('moves nobody more than a step at a time on a floor', () => {

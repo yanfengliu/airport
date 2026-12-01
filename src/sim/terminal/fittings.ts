@@ -186,8 +186,9 @@ export interface RestroomFit {
   sinks: number[];
   /** Where those waiting for a stall stand, first first. */
   waits: number[];
-  /** Just inside its way in, facing in. */
+  /** Just inside its way in, facing in; and just outside it, facing in, where the walk to it ends. */
   entry: number[];
+  outside: number[];
 }
 
 /** Width of one seat at the gates, metres, centre to centre: four to a 2.47 m module. */
@@ -1456,7 +1457,7 @@ function restroom(out: Layouter, place: Place, poly: PolygonData, fr: Front & { 
   const floor = place.floor;
   const alongFront = Math.atan2(fr.ux, -fr.uy);
   const intoRoom = headingOf(fr.ux, fr.uy);
-  const fit: RestroomFit = { stalls: [], doors: [], sinks: [], waits: [], entry: [fr.doorX + fr.ux, fr.doorY + fr.uy, headingOf(fr.ux, fr.uy)] };
+  const fit: RestroomFit = { stalls: [], doors: [], sinks: [], waits: [], entry: [fr.doorX + fr.ux, fr.doorY + fr.uy, headingOf(fr.ux, fr.uy)], outside: [fr.doorX - fr.ux * 0.8, fr.doorY - fr.uy * 0.8, headingOf(fr.ux, fr.uy)] };
   const [sl, sd] = SIZE.stall;
   // How far in from the way in the room's far wall is, straight in at `c` across: the first of its
   // edges a line in from the door meets.

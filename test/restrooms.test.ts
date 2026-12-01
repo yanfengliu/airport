@@ -31,6 +31,7 @@ interface Restroom {
   janitor: number;
   cleaning: boolean;
   field: number;
+  outside: number;
   entry: number;
 }
 
@@ -67,7 +68,7 @@ describe('a restroom in use', () => {
     // An airside restroom with a few stalls.
     const restroom = [...restrooms.values()].find((r) => r.place.floor === 2 && r.stalls.length >= 3 && r.stalls.length <= 5)!;
     expect(restroom).toBeDefined();
-    const way = [STEP.walk, restroom.field, STEP.point, restroom.entry];
+    const way = [STEP.walk, restroom.field, STEP.point, restroom.outside, STEP.point, restroom.entry];
     // As many as it has stalls and places to wait, coming a few seconds apart from round about.
     const comers: number[] = [];
     for (let k = 0; k < restroom.stalls.length + restroom.waits.length; k += 1) {
@@ -122,7 +123,7 @@ describe('a restroom in use', () => {
     const restrooms = t['restrooms'] as Map<number, Restroom>;
     const activity = t['activityPlace'] as Int16Array;
     const restroom = [...restrooms.values()].filter((r) => r.place.floor === 2 && r.janitor < 0 && r.stalls.length >= 3)[1];
-    const way = [STEP.walk, restroom.field, STEP.point, restroom.entry];
+    const way = [STEP.walk, restroom.field, STEP.point, restroom.outside, STEP.point, restroom.entry];
     restroom.uses = CONFIG.restrooms.cleanAfter - 1;
     // One more use calls a janitor; more people come while it is being cleaned.
     const comers: number[] = [];
