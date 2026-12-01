@@ -116,7 +116,7 @@ describe('joining a line from outside its ropes', () => {
     let served = 0;
     people.events = { notify: () => {}, called: () => {}, served: () => (served += 1), left: () => {}, serviceTime: () => 25 };
     const q = people.addQueue(queue);
-    // Just outside the entrance, as Terminals.entryField has it.
+    // Just outside the entrance, as Terminals.entryWay has it.
     const { x: ex, y: ey } = queue.entrance;
     const out = Math.sign(ex - 20) || -1;
     const door = grid.cellAt(ex + out * 1.5, ey);

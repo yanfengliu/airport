@@ -379,7 +379,7 @@ export class Terminals {
   /** Seat groups each place's people may use, worked out the first time they are needed. */
   private readonly nearSeats = new Map<number, number[]>();
   /** Walks to where each queue is joined, by place id. */
-  private readonly entryFieldId = new Map<number, number>();
+  private readonly entryWays = new Map<number, number[]>();
   private readonly airsideFieldId = new Map<number, number>();
   /** Bags dropped at check-in: the time, the place, the desk and how many, four numbers each. */
   private readonly dropped: number[] = [];
@@ -664,25 +664,59 @@ export class Terminals {
     return id;
   }
 
-  private entryField(place: Place): number {
-    let id = this.entryFieldId.get(place.id);
-    if (id === undefined) {
-      const queue = this.queues.get(place.id);
-      const grid = this.plan.grids[place.floor];
-      let e: { x: number; y: number } = place;
-      if (queue) {
-        // Just outside the ropes there: the walk ends at the entrance, not between its ropes.
-        const { x, y, heading } = queue.shape;
-        const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
-        const out = Math.sign((queue.entrance.x - x) * ux + (queue.entrance.y - y) * uy) || -1;
-        e = { x: queue.entrance.x + out * ux * 1.5, y: queue.entrance.y + out * uy * 1.5 };
+  /**
+   * The way to a place's line: on the walking grid, then straight to just outside its entrance, so
+   * that the walk ends at the entrance, not between its ropes. A checkpoint's line may be joined at
+   * its front, across the aisle from its lanes, where a cell's middle, or even the point a metre
+   * and a half out, can be among the lanes' trays and belts; so the point is the nearest round
+   * about that is clear of furniture, and the grid walk ends at the cell nearest it whose middle
+   * is clear of furniture and in sight of it.
+   */
+  private entryWay(place: Place): number[] {
+    let way = this.entryWays.get(place.id);
+    if (way) return way;
+    const queue = this.queues.get(place.id);
+    const grid = this.plan.grids[place.floor];
+    way = [STEP.walk, this.field(place)];
+    if (queue) {
+      const { x, y, heading } = queue.shape;
+      const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
+      const out = Math.sign((queue.entrance.x - x) * ux + (queue.entrance.y - y) * uy) || -1;
+      const level = this.people.obstacles?.[place.floor === FLOOR.arrivals ? 0 : 1];
+      // A metre and a half out from the entrance, or the nearest point round about clear of
+      // furniture by a body's width, on floor that can be walked, with nothing between it and the
+      // entrance.
+      const furniture = this.fittings.items.filter((f) => (f.floor === FLOOR.arrivals) === (place.floor === FLOOR.arrivals) && f.kind !== 'board' && Math.hypot(f.x - queue.entrance.x, f.y - queue.entrance.y) < 12);
+      const clear = (px: number, py: number): boolean =>
+        grid.cellAt(px, py) >= 0 &&
+        !furniture.some((f) => {
+          const [c, sn] = [Math.cos(f.heading), Math.sin(f.heading)];
+          return Math.abs((px - f.x) * c + (py - f.y) * sn) < f.length / 2 + 0.35 && Math.abs(-(px - f.x) * sn + (py - f.y) * c) < f.width / 2 + 0.35;
+        }) &&
+        !(level && level.crosses(px, py, queue.entrance.x, queue.entrance.y));
+      const candidates: [number, number][] = [];
+      for (const along of [1.5, 1.0, 2.0, 2.5, 3.0]) for (const side of [0, -0.6, 0.6, -1.2, 1.2, -1.8, 1.8, -2.4, 2.4]) candidates.push([queue.entrance.x + out * ux * along - uy * side, queue.entrance.y + out * uy * along + ux * side]);
+      const [nx, ny] = [queue.entrance.x + out * ux * 1.5, queue.entrance.y + out * uy * 1.5];
+      candidates.sort((a, b) => Math.hypot(a[0] - nx, a[1] - ny) - Math.hypot(b[0] - nx, b[1] - ny));
+      const [ex, ey] = candidates.find(([px, py]) => clear(px, py)) ?? [nx, ny];
+      const [col, row] = [Math.floor((ex - grid.x0) / grid.cell), Math.floor((ey - grid.y0) / grid.cell)];
+      let cell = -1;
+      let nearest = Infinity;
+      for (let dr = -3; dr <= 3; dr += 1) {
+        for (let dc = -3; dc <= 3; dc += 1) {
+          const [r, c] = [row + dr, col + dc];
+          if (r < 0 || c < 0 || r >= grid.rows || c >= grid.cols) continue;
+          const id = grid.index[r * grid.cols + c];
+          if (id < 0 || grid.extra[id] > 0 || (level && level.crosses(grid.cx[id], grid.cy[id], ex, ey))) continue;
+          const d = Math.hypot(grid.cx[id] - ex, grid.cy[id] - ey);
+          if (d < nearest) [cell, nearest] = [id, d];
+        }
       }
-      const cell = grid.nearestCell(e.x, e.y, 30);
-      if (cell < 0) return this.field(place);
-      id = this.people.addField(place.floor, grid.field([cell]), grid.cx[cell], grid.cy[cell]);
-      this.entryFieldId.set(place.id, id);
+      if (cell < 0) cell = grid.nearestCell(ex, ey, 30);
+      if (cell >= 0) way = [STEP.walk, this.people.addField(place.floor, grid.field([cell]), grid.cx[cell], grid.cy[cell]), STEP.point, this.people.addPoint(ex, ey)];
     }
-    return id;
+    this.entryWays.set(place.id, way);
+    return way;
   }
 
   /** The airline whose wall stands behind a check-in hall's desks, as an index into BRANDS; -1 for none. */
@@ -1623,8 +1657,8 @@ export class Terminals {
     }
     const steps: number[] = [];
     if (way.floor !== FLOOR.landside) steps.push(STEP.floor, FLOOR.landside);
-    if (bags && checkin) steps.push(STEP.walk, this.entryField(checkin), STEP.queue, this.queueAt(checkin));
-    steps.push(STEP.walk, this.entryField(checkpoint), STEP.queue, this.queueAt(checkpoint), STEP.walk, this.airsideField(checkpoint), STEP.floor, FLOOR.airside, STEP.notify, EVENT.airside);
+    if (bags && checkin) steps.push(...this.entryWay(checkin), STEP.queue, this.queueAt(checkin));
+    steps.push(...this.entryWay(checkpoint), STEP.queue, this.queueAt(checkpoint), STEP.walk, this.airsideField(checkpoint), STEP.floor, FLOOR.airside, STEP.notify, EVENT.airside);
     this.people.setScript(id, steps);
   }
 
@@ -2001,7 +2035,7 @@ export class Terminals {
     this.bags[id] = bags;
     const steps: number[] = [];
     const customs = international ? this.plan.customs.get(area) ?? [...this.plan.customs.values()][0] : undefined;
-    if (customs) steps.push(STEP.walk, this.entryField(customs), STEP.queue, this.queueAt(customs));
+    if (customs) steps.push(...this.entryWay(customs), STEP.queue, this.queueAt(customs));
     const out = this.plan.exit.get(area) ?? [...this.plan.exit.values()][0];
     if (out) steps.push(STEP.walk, this.field(out));
     steps.push(STEP.floor, FLOOR.arrivals);

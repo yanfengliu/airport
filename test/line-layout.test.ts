@@ -127,6 +127,45 @@ describe('the service lines, as laid out', () => {
     expect(behind).toEqual([]);
   });
 
+  it('has nobody join a line from inside furniture', () => {
+    // On 30 November a passenger's walk to Checkpoint G ended in one of its lanes' x-ray belts: the
+    // line is joined at its front, across the aisle from the lanes, and a walk on the grid ends once
+    // within a cell of where it is going, at the walker's own spot in that cell, which was among the
+    // belts; and at Checkpoints B and F the point a metre and a half out from the entrance was
+    // itself in a lane's trays. Now the walk ends at a cell clear of furniture and steps straight to
+    // a point just outside the entrance that is clear of it too. Ten minutes of the airport, every
+    // join watched.
+    const s = new Sim(layout, { seed: 7, startTime: 6.5 * 3600, people: true });
+    const t = s.terminals!;
+    const people = t.people;
+    const furniture = t.fittings.items.filter((f) => f.kind !== 'board');
+    const inFurniture = (floor: number, x: number, y: number): string | null => {
+      for (const f of furniture) {
+        if ((f.floor === 0) !== (floor === 0) || Math.abs(f.x - x) > 6 || Math.abs(f.y - y) > 6) continue;
+        const [c, sn] = [Math.cos(f.heading), Math.sin(f.heading)];
+        if (Math.abs((x - f.x) * c + (y - f.y) * sn) < f.length / 2 && Math.abs(-(x - f.x) * sn + (y - f.y) * c) < f.width / 2) return f.kind;
+      }
+      return null;
+    };
+    const queuedBefore = new Uint8Array(people.capacity);
+    let joins = 0;
+    const bad: string[] = [];
+    for (let step = 0; step < 1200; step += 1) {
+      s.step();
+      for (let id = 0; id < people.high; id += 1) {
+        const queued = people.alive[id] === 1 && people.queue[id] >= 0 ? 1 : 0;
+        if (queued && !queuedBefore[id]) {
+          joins += 1;
+          const kind = inFurniture(people.floor[id], people.x[id], people.y[id]);
+          if (kind) bad.push(`${t.plan.places[[...t.queues.keys()][people.queue[id]]]?.name ?? people.queue[id]}: joined from inside a ${kind} at ${people.x[id].toFixed(1)},${people.y[id].toFixed(1)}`);
+        }
+        queuedBefore[id] = queued;
+      }
+    }
+    expect(joins).toBeGreaterThan(300);
+    expect(bad.slice(0, 5)).toEqual([]);
+  });
+
   it('squares a checkpoint up to the walls around it, unless the lanes its busiest hour needs fit only the way its concourse is entered', () => {
     const t = sim.terminals!;
     const departures = t.plan.walls.filter((w) => w.floor === 'departures').map((w) => w.pts);
