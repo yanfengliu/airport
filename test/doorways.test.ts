@@ -15,7 +15,7 @@ import { bridgeLines } from '../src/shared/jet-bridge.ts';
 import type { IndoorWall } from '../src/shared/layout.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { AIRLINES } from '../src/sim/fleet.ts';
-import { DOORWAY, openWhereCrossed } from '../src/sim/terminal/doorways.ts';
+import { cutDoorways, DOORWAY, openWhereCrossed } from '../src/sim/terminal/doorways.ts';
 import { NavGrid, UNREACHABLE } from '../src/sim/terminal/grid.ts';
 import { Obstacles } from '../src/sim/terminal/obstacles.ts';
 import { ACT, People, ROLE, STEP } from '../src/sim/terminal/people.ts';
@@ -116,6 +116,46 @@ describe('doorways in the walls the map draws', () => {
     expect(cut).toBeGreaterThan(doors * DOORWAY * 0.5);
     expect(cut).toBeLessThanOrEqual(doors * DOORWAY + 1e-6);
     expect(cut / length(drawn)).toBeLessThan(0.05);
+  });
+
+  it('cuts each floor the same doorways whether it is worked out alone or with other floors', () => {
+    // On 30 November the search for the way round a wall kept one list of the cells it had set for
+    // every floor, so a search on one floor put back another's and left its own last search's set;
+    // a later search there could not pass them, found no way round, and cut a doorway nobody needed
+    // (15 of 466 on the map). Pairs of small halls, each with long walls that need several rounds of
+    // doorways: each floor alone, and the two together.
+    const hallsOf = (seed: number): IndoorWall[][] => {
+      const rng = new Rng(seed);
+      // Walls right across the hall, two each way, which cut it into rooms the floor needs ways between.
+      return [0, 1].map((floor) => Array.from({ length: 4 }, (_, k): IndoorWall => {
+        const [at, tilt] = [rng.range(8, k < 2 ? 32 : 52), rng.range(-0.15, 0.15)];
+        const pts = k < 2 ? [-1, at - tilt * 31, 61, at + tilt * 31] : [at - tilt * 21, -1, at + tilt * 21, 41];
+        return { floor: floor === 0 ? 'arrivals' : 'departures', pts };
+      }));
+    };
+    const floorsOf = (f: string): number[] => (f === 'arrivals' ? [0] : [1]);
+    // Two halls with the walls in them, as the plan builds its floors before cutting doorways.
+    const halls = (walls: readonly IndoorWall[]): NavGrid[] => {
+      const grids = [0, 1].map(() => new NavGrid([{ outer: [0, 0, 60, 0, 60, 40, 0, 40] }], 2.5));
+      for (const w of walls) for (const f of floorsOf(w.floor)) for (let i = 2; i < w.pts.length; i += 2) grids[f].addWall(w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1], WALL_THROUGH);
+      return grids;
+    };
+    const doorsOn = (doors: number[], floor: number): string[] => {
+      const out: string[] = [];
+      for (let i = 0; i < doors.length; i += 3) if (doors[i + 2] === floor) out.push(`${doors[i].toFixed(2)},${doors[i + 1].toFixed(2)}`);
+      return out.sort();
+    };
+    const differ: string[] = [];
+    let cut = 0;
+    for (let seed = 1; seed <= 30; seed += 1) {
+      const [w0, w1] = hallsOf(seed);
+      const both = cutDoorways(halls([...w0, ...w1]), [...w0, ...w1], floorsOf, WALL_THROUGH).doors;
+      const alone = [w0, w1].map((w) => cutDoorways(halls(w), w, floorsOf, WALL_THROUGH).doors);
+      cut += both.length / 3;
+      for (const floor of [0, 1]) if (doorsOn(both, floor).join(' ') !== doorsOn(alone[floor], floor).join(' ')) differ.push(`seed ${seed}, floor ${floor}: ${doorsOn(both, floor).length} together, ${doorsOn(alone[floor], floor).length} alone`);
+    }
+    expect(cut).toBeGreaterThan(60);
+    expect(differ).toEqual([]);
   });
 
   it('is the same plan whether worked out afresh or remembered', () => {

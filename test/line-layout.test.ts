@@ -9,6 +9,8 @@
 
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Sim } from '../src/sim/sim.ts';
+import { ACT } from '../src/sim/terminal/people.ts';
+import { Obstacles } from '../src/sim/terminal/obstacles.ts';
 import { squaredTo, type Place } from '../src/sim/terminal/plan.ts';
 import type { ServiceQueue } from '../src/sim/terminal/queue.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
@@ -125,6 +127,37 @@ describe('the service lines, as laid out', () => {
     expect(servers.customs).toBeGreaterThan(40);
     expect(servers.holdroom).toBeGreaterThan(150);
     expect(behind).toEqual([]);
+  });
+
+  it('walks those called to their desk, booth, reader or lane there through no drawn wall, all but a few', () => {
+    // The check above tests the straight line from a line's head to each server, which is where the
+    // passages are cut, so it can only fail if they are not; this follows the people called. Ten
+    // minutes from 07:00, seed 8: on main 69 steps through walls (Southwest's and another hall's
+    // desks), now 2, at Southwest's. (Seed 3 also has 35 at Customs G, not yet found out.)
+    const s = new Sim(layout, { seed: 8, startTime: 7 * 3600, people: true });
+    const t = s.terminals!;
+    const p = t.people;
+    const drawn = [new Obstacles(), new Obstacles()];
+    for (const w of t.plan.walls) for (let i = 2; i < w.pts.length; i += 2) drawn[w.floor === 'arrivals' ? 0 : 1].add(w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1]);
+    const was = new Map<number, [number, number]>();
+    let steps = 0;
+    let through = 0;
+    for (let step = 0; step < 1200; step += 1) {
+      s.step();
+      for (let id = 0; id < p.high; id += 1) {
+        if (!p.alive[id] || p.act[id] !== ACT.served) {
+          was.delete(id);
+          continue;
+        }
+        const before = was.get(id);
+        was.set(id, [p.x[id], p.y[id]]);
+        if (!before) continue;
+        steps += 1;
+        if (drawn[p.floor[id] === 0 ? 0 : 1].crosses(before[0], before[1], p.x[id], p.y[id])) through += 1;
+      }
+    }
+    expect(steps).toBeGreaterThan(40_000);
+    expect(through).toBeLessThanOrEqual(5);
   });
 
   it('has nobody join a line from inside furniture', () => {

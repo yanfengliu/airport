@@ -161,11 +161,15 @@ export function cutDoorways(grids: readonly NavGrid[], walls: readonly IndoorWal
 
   // How far round the walls from a cell to its neighbour, as the walking field counts it, up to
   // the cost of the step through the wall; above that, the way through is shorter.
+  // Each floor's distances, and the cells each search set, put back before the next on that floor
+  // (one list for all floors once put back another floor's cells and left the last search's on
+  // its own, which then barred later searches there and cut doorways nobody needed).
   const scratch = grids.map((grid) => new Uint16Array(grid.count).fill(FAR));
-  const touched: number[] = [];
+  const touchedOn = grids.map((): number[] => []);
   const shorterThrough = (floor: number, a: number, k: number): boolean => {
     const grid = grids[floor];
     const dist = scratch[floor];
+    const touched = touchedOn[floor];
     const b = grid.neighbours[a * 8 + k];
     const limit = STEP[k] + (grid.edge[b] ? WALL_COST : 0) + grid.extra[b] + through;
     for (const id of touched) dist[id] = FAR;
