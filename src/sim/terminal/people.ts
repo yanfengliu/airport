@@ -473,10 +473,11 @@ export class People {
           if (this.moveTowards(id, this.tx[id], this.ty[id], this.speed[id] * dt)) this.act[id] = ACT.idle;
           break;
         case ACT.queued: {
-          // Where to stand is set for the whole line at once, in stepQueues; the way there keeps
-          // between the line's ropes, in at its entrance and round the turns of its lanes.
+          // Where to stand is set for the whole line at once, in stepQueues; the way there goes
+          // round the outside of the line's ropes to the way in, then keeps between them, round the
+          // turns of its lanes.
           const line = this.queues[this.queue[id]];
-          if (line?.waypoint(this.x[id], this.y[id], this.queueAhead[id], this.way)) this.moveTowards(id, this.way.x, this.way.y, this.speed[id] * 1.2 * dt);
+          if (line && (line.approach(this.x[id], this.y[id], this.queueAhead[id], this.tx[id], this.ty[id], this.way) || line.waypoint(this.x[id], this.y[id], this.queueAhead[id], this.way))) this.moveTowards(id, this.way.x, this.way.y, this.speed[id] * 1.2 * dt);
           else this.moveTowards(id, this.tx[id], this.ty[id], this.speed[id] * 1.2 * dt);
           break;
         }

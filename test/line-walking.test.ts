@@ -7,10 +7,12 @@
 //
 // Now a service ends only once the person has reached the desk and been there their share of it;
 // people in a line move up along it and turn between lanes in the gaps the ropes leave; someone
-// called leaves by the line's head; walkers go round lines' ropes as round walls. What remains is
-// held below and lowered as it is fixed: joining a short line still cuts across its empty lanes
-// (the ropes do not shorten the way a real checkpoint's belts are reset), and the walking grid's
-// 2.5 m cells do not see every rope in a walker's way.
+// called leaves by the line's head; walkers go round lines' ropes as round walls. On 30 November
+// people joining a line still went straight from where their walk to it ended to their place,
+// across its empty lanes (749 times in ten minutes); now they go round the ropes to the entrance,
+// or to the open back of the first lane when their place is in it, and someone bound for the crowd
+// past the ropes from between them goes along the line to its entrance and out (2). What remains
+// is held below and lowered as it is fixed.
 
 import { describe, expect, it } from 'vitest';
 import { appSim } from '../tools/studies/study.ts';
@@ -34,7 +36,11 @@ describe('walking in and around the lines, ten minutes from 07:00', () => {
   });
 
   it('moves people up a line along it, turning between its lanes where the ropes leave room', () => {
-    expect(crossings('queued, moving up')).toBeLessThan(150);
+    expect(crossings('queued, moving up')).toBeLessThan(100);
+  });
+
+  it('brings people joining a line round its ropes and in, not across its lanes', () => {
+    expect(crossings('queued, joining')).toBeLessThan(15);
   });
 
   it('sends walkers going elsewhere round the lines rather than through their ropes', () => {

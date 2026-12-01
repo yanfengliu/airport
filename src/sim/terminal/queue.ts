@@ -58,6 +58,8 @@ const CROWD_BENDS: readonly (readonly [number, number])[] = [0, 1, 2, 4, 6].flat
 export const TURN_IN = LANE_WIDTH / 2;
 /** Metres beyond the ropes' front that someone called out of the line steps before heading for their server. */
 const HEAD_OUT = 0.8;
+/** Metres out from the ropes that someone walks round them to the way in, and stands at it before stepping in. */
+const ROUND_OUT = 0.6;
 
 export class ServiceQueue {
   readonly shape: QueueShape;
@@ -203,15 +205,17 @@ export class ServiceQueue {
   /**
    * Where someone between the line's ropes at (x, y), on the way to the place `to` metres along
    * it, steps next so as to keep between them: round each turn of the lanes between here and there,
-   * through the middle of its gap. False when the way straight there is clear, in the same lane, or
-   * when they are outside the ropes or going to a place in the crowd past them.
+   * through the middle of its gap; to a place in the crowd past the ropes, along the line to its
+   * entrance and out. False when the way straight there is clear, in the same lane, or when they
+   * are outside the ropes.
    */
   waypoint(x: number, y: number, to: number, out: LineSpot): boolean {
     const last = this.cum.length - 1;
-    if (to > this.cum[last] + 0.01) return false;
-    // From outside the ropes (joining, or in the crowd past them), straight to the place: the ropes
-    // stand where they are whether the line is long or short, and a short line is not walked whole.
+    // From outside the ropes, `approach` says.
     if (!this.inside(x, y, -0.3)) return false;
+    // Going to the crowd past the ropes from between them: along the line to its entrance first.
+    const crowd = to > this.cum[last] + 0.01;
+    if (crowd) to = this.cum[last];
     const from = this.along(x, y);
     const down = to < from;
     // The turns between here and there, nearest first; any one already reached is passed.
@@ -224,8 +228,110 @@ export class ServiceQueue {
       if (Math.hypot(out.x - x, out.y - y) < 0.3) continue;
       pick = i;
     }
-    if (pick < 0) return false;
-    this.turnPoint(pick, out);
+    if (pick >= 0) {
+      this.turnPoint(pick, out);
+      return true;
+    }
+    if (!crowd) return false;
+    // In the last lane on the way to the crowd: to the entrance, then out past the ropes' end the
+    // way the lane runs.
+    const n = this.path.length;
+    const [ex, ey] = [this.path[n - 2], this.path[n - 1]];
+    const [lx, ly] = [ex - this.path[n - 4], ey - this.path[n - 3]];
+    const length = Math.hypot(lx, ly) || 1;
+    const [ux, uy] = [lx / length, ly / length];
+    // Short of the entrance, to it; level with it or past it, on out.
+    if ((x - ex) * ux + (y - ey) * uy < -0.3 && Math.hypot(ex - x, ey - y) > 0.3) {
+      out.x = ex;
+      out.y = ey;
+      return true;
+    }
+    out.x = ex + ux * (TURN_IN + ROUND_OUT);
+    out.y = ey + uy * (TURN_IN + ROUND_OUT);
+    return true;
+  }
+
+  /**
+   * Where someone outside the ropes on the way to the place `to` metres along the line steps next:
+   * round the outside of the ropes, keeping clear of them, to the way in, and in. The way in is the
+   * entrance, but when their place is in the first lane, the back of the first lane, which is left
+   * open as a real line's belt is unhooked there to let people into a short line without walking
+   * its empty lanes. Someone going to a place in the crowd past the ropes (`spotX`, `spotY`) goes
+   * round them to it. False when they are inside the ropes (`waypoint` then) or when the way
+   * straight to their place in the crowd is clear.
+   */
+  approach(x: number, y: number, to: number, spotX: number, spotY: number, out: LineSpot): boolean {
+    if (this.inside(x, y, -0.3)) return false;
+    const crowd = to > this.cum[this.cum.length - 1] + 0.01;
+    const { x: cx, y: cy, heading, length } = this.shape;
+    const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
+    const [halfL, halfW] = [length / 2, (this.lanes * LANE_WIDTH) / 2];
+    const local = (px: number, py: number): [number, number] => [(px - cx) * ux + (py - cy) * uy, -(px - cx) * uy + (py - cy) * ux];
+    const world = (a: number, b: number): void => {
+      out.x = cx + ux * a - uy * b;
+      out.y = cy + uy * a + ux * b;
+    };
+    // The way in, as the point of the line's path just inside it and the point just outside it.
+    const n = this.path.length;
+    const [ia, ib] = this.lanes >= 2 && to <= this.cum[1] ? local(this.path[2], this.path[3]) : local(this.path[n - 2], this.path[n - 1]);
+    const [A, B] = [halfL + ROUND_OUT, halfW + ROUND_OUT];
+    // Where they make for outside the ropes: their place in the crowd past them, or the way in.
+    const [da, db] = crowd ? local(spotX, spotY) : [ia > 0 ? A : -A, ib];
+    const [pa, pb] = local(x, y);
+    if (!crowd && Math.hypot(pa - da, pb - db) < 0.35) {
+      world(ia, ib);
+      return true;
+    }
+    // Round the outside: straight there where nothing of the ropes is in the way, else by the corner
+    // of the walk round them that makes the way shortest.
+    const clear = (a0: number, b0: number, a1: number, b1: number): boolean => {
+      // Whether the segment keeps out of the ropes' rectangle, with a margin (Liang and Barsky).
+      const [ra, rb] = [halfL + 0.3, halfW + 0.3];
+      let [t0, t1] = [0, 1];
+      for (const [p, q] of [[-(a1 - a0), a0 + ra], [a1 - a0, ra - a0], [-(b1 - b0), b0 + rb], [b1 - b0, rb - b0]]) {
+        if (Math.abs(p) < 1e-12) {
+          if (q < 0) return true;
+          continue;
+        }
+        const t = q / p;
+        if (p < 0) t0 = Math.max(t0, t);
+        else t1 = Math.min(t1, t);
+        if (t0 > t1) return true;
+      }
+      return false;
+    };
+    if (clear(pa, pb, da, db)) {
+      // Nothing in the way: straight there, which for a place in the crowd is theirs to walk to.
+      if (crowd) return false;
+      world(da, db);
+      return true;
+    }
+    // Distance along the walk round the ropes, anticlockwise from the front's right-hand end.
+    const total = 4 * (A + B);
+    const along = (a: number, b: number): number => {
+      if (Math.abs(a - A) < 1e-6) return b + B;
+      if (Math.abs(b - B) < 1e-6) return 2 * B + (A - a);
+      if (Math.abs(a + A) < 1e-6) return 2 * B + 2 * A + (B - b);
+      return 4 * B + 2 * A + (a + A);
+    };
+    const round = (s0: number, s1: number): number => Math.min(Math.abs(s0 - s1), total - Math.abs(s0 - s1));
+    // Where they make for, taken to the walk round the ropes: out to its nearest side.
+    const door = Math.abs(da) / A >= Math.abs(db) / B ? along(Math.sign(da) * A, Math.max(-B, Math.min(B, db))) : along(Math.max(-A, Math.min(A, da)), Math.sign(db) * B);
+    let best: [number, number] | null = null;
+    let bestWay = Infinity;
+    for (const [ka, kb] of [[A, B], [-A, B], [-A, -B], [A, -B]] as const) {
+      // Not the corner they stand at: from there, the next.
+      if (Math.hypot(ka - pa, kb - pb) < 0.05 || !clear(pa, pb, ka, kb)) continue;
+      const way = Math.hypot(ka - pa, kb - pb) + round(along(ka, kb), door);
+      if (way < bestWay) [best, bestWay] = [[ka, kb], way];
+    }
+    if (best) world(best[0], best[1]);
+    else {
+      // Close in by the ropes with no corner in sight: out to the walk round them first.
+      const outA = Math.abs(pa) / A, outB = Math.abs(pb) / B;
+      if (outA >= outB) world(Math.sign(pa) * A, Math.max(-B, Math.min(B, pb)));
+      else world(Math.max(-A, Math.min(A, pa)), Math.sign(pb) * B);
+    }
     return true;
   }
 
@@ -330,7 +436,8 @@ export class ServiceQueue {
   /**
    * The ropes that keep the line to its lanes, as polylines of x, y pairs: the two sides, one
    * between each pair of lanes, open at the end where the line turns, and the front and back,
-   * open where the line leaves for the servers and where it is joined.
+   * open where the line leaves for the servers, where it is joined, and at the back of the first
+   * lane, the way into a short line.
    */
   ropes(): number[][] {
     const { x, y, heading, length } = this.shape;
@@ -351,11 +458,13 @@ export class ServiceQueue {
       else out.push([...at(halfL - LANE_WIDTH, between(i)), ...at(-halfL, between(i))]);
     }
     if (lanes >= 2) {
-      // The last lane is joined at the back when there is an odd number of lanes, else at the front.
+      // The last lane is joined at the back when there is an odd number of lanes, else at the front;
+      // the first lane's back is left open, the way into a short line.
       const odd = lanes % 2 === 1;
       out.push([...at(halfL, between(0)), ...at(halfL, odd ? side : between(lanes - 2))]);
-      if (odd) out.push([...at(-halfL, -side), ...at(-halfL, between(lanes - 2))]);
-      else out.push([...at(-halfL, -side), ...at(-halfL, side)]);
+      if (odd) {
+        if (lanes >= 3) out.push([...at(-halfL, between(0)), ...at(-halfL, between(lanes - 2))]);
+      } else out.push([...at(-halfL, between(0)), ...at(-halfL, side)]);
     }
     return out;
   }

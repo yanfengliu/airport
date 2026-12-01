@@ -1,0 +1,154 @@
+// Joining a line from outside its ropes (src/sim/terminal/queue.ts, ServiceQueue.approach). On 30
+// November someone joining went straight from the entrance to their place, so joining a short
+// line crossed every empty lane's ropes on the way to the head (749 rope crossings by people
+// joining in ten minutes of the airport, seed 8 from 07:00, tools/studies/lines.ts). Now they walk
+// round the outside of the ropes to the way in and follow the lanes from there: the way in is the
+// entrance, or for a place in the first lane its back, left open as a real line's belt is
+// unhooked to shorten it. Held here on lines of every width and turn, from all round them.
+
+import { describe, expect, it } from 'vitest';
+import { CONFIG } from '../src/sim/config.ts';
+import { Rng } from '../src/sim/rng.ts';
+import { NavGrid } from '../src/sim/terminal/grid.ts';
+import { Obstacles } from '../src/sim/terminal/obstacles.ts';
+import { ACT, People, ROLE, STEP } from '../src/sim/terminal/people.ts';
+import { WALL_THROUGH } from '../src/sim/terminal/plan.ts';
+import { LANE_WIDTH, ServiceQueue, type LineSpot } from '../src/sim/terminal/queue.ts';
+
+/** Walk someone at (x, y) to the place `to` metres along the line, a step of up to `step` metres at a time, as People does: round the ropes and in, round the turns, then straight there. */
+function walk(queue: ServiceQueue, x: number, y: number, to: number, step = 0.6): { path: number[]; there: boolean } {
+  const way: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
+  const spot: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
+  queue.spotAt(to, spot);
+  const path = [x, y];
+  for (let i = 0; i < 400; i += 1) {
+    const [gx, gy] = queue.approach(x, y, to, spot.x, spot.y, way) || queue.waypoint(x, y, to, way) ? [way.x, way.y] : [spot.x, spot.y];
+    const d = Math.hypot(gx - x, gy - y);
+    if (d < 1e-6 && gx === spot.x && gy === spot.y) return { path, there: true };
+    const k = Math.min(1, step / (d || 1));
+    [x, y] = [x + (gx - x) * k, y + (gy - y) * k];
+    path.push(x, y);
+    if (Math.hypot(spot.x - x, spot.y - y) < 1e-6) return { path, there: true };
+  }
+  return { path, there: false };
+}
+
+describe('joining a line from outside its ropes', () => {
+  it('walks round the ropes and in, never through them, from anywhere round any line', () => {
+    const failures: string[] = [];
+    let walks = 0;
+    for (const lanes of [1, 2, 3, 4, 5]) {
+      for (const heading of [0, 0.7, Math.PI / 2 + 0.2, Math.PI]) {
+        const queue = new ServiceQueue({ x: 50, y: 30, heading, length: 10, width: lanes * LANE_WIDTH }, [{ x: 0, y: 0 }]);
+        const ropes = new Obstacles();
+        for (const rope of queue.ropes()) for (let i = 2; i < rope.length; i += 2) ropes.add(rope[i - 2], rope[i - 1], rope[i], rope[i + 1]);
+        const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
+        const [halfL, halfW] = [5, (lanes * LANE_WIDTH) / 2];
+        const total = queue.roped;
+        // Places: the head, in the first lane, at its back, a little into the next, the middle, the
+        // last, and in the crowd past the ropes, near and further out.
+        const places = [0.4, Math.min(3, total * 0.3), queue.firstLane - 0.2, Math.min(total, queue.firstLane + 1.5), total / 2, total - 0.3, total + 2, total + 12];
+        // Starts: all round the ropes, from just outside them to a few metres out, and just inside
+        // them, as where a walk to the entrance ends a step short of it.
+        for (const out of [-0.5, 0.45, 1.2, 3]) {
+          for (let t = 0; t < 1; t += 1 / 24) {
+            // A point on the rectangle out from the ropes, going round it.
+            const perimeter = 4 * (halfL + halfW + 2 * out);
+            let s = t * perimeter;
+            const [A, B] = [halfL + out, halfW + out];
+            let a: number, b: number;
+            if (s < 2 * B) [a, b] = [A, -B + s];
+            else if ((s -= 2 * B) < 2 * A) [a, b] = [A - s, B];
+            else if ((s -= 2 * A) < 2 * B) [a, b] = [-A, B - s];
+            else [a, b] = [-A + (s - 2 * B), -B];
+            const [x, y] = [50 + ux * a - uy * b, 30 + uy * a + ux * b];
+            for (const to of places) {
+              walks += 1;
+              const { path, there } = walk(queue, x, y, to);
+              let through = 0;
+              for (let i = 2; i + 1 < path.length; i += 2) if (ropes.crosses(path[i - 2], path[i - 1], path[i], path[i + 1])) through += 1;
+              if (through || !there) failures.push(`${lanes} lanes, heading ${heading.toFixed(2)}, from ${a.toFixed(1)},${b.toFixed(1)} to ${to.toFixed(1)} m: ${through} through the ropes, ${there ? 'there' : 'not there'}`);
+            }
+          }
+        }
+      }
+    }
+    expect(walks).toBeGreaterThan(2000);
+    expect(failures.slice(0, 8)).toEqual([]);
+  });
+
+  it('goes in a short line by the back of its first lane, and a longer one by its entrance', () => {
+    const queue = new ServiceQueue({ x: 0, y: 0, heading: 0, length: 10, width: 4 * LANE_WIDTH }, [{ x: 0, y: 0 }]);
+    const way: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
+    // From behind the line, a little way out: the first step is to just outside the way in.
+    const firstStep = (to: number): [number, number] => {
+      expect(queue.approach(-9, 0, to, 0, 0, way)).toBe(true);
+      return [Math.round(way.x * 100) / 100, Math.round(way.y * 100) / 100];
+    };
+    const [first, entrance] = [firstStep(2), firstStep(queue.roped - 1)];
+    // The first lane runs along the right of the rectangle; four lanes end at the front, so the entrance is there.
+    expect(first[0]).toBeCloseTo(-5.6, 6);
+    expect(first[1]).toBeCloseTo(-1.5 * LANE_WIDTH, 6);
+    expect(entrance).not.toEqual(first);
+    // Inside the ropes, or going to the crowd past them, it is not the way in that says.
+    expect(queue.approach(0, 0, 2, 0, 0, way)).toBe(false);
+    // To the crowd past the ropes with nothing in the way, straight there.
+    expect(queue.approach(-9, 0, queue.roped + 3, -7, 0, way)).toBe(false);
+  });
+
+  it('brings people who come one by one to a short line in by its first lane, through no rope, and serves them all', () => {
+    // A hall 40 m by 30 m, a line of four lanes 10 m long in it, one desk at its head. People come
+    // from anywhere in the hall about every half minute and take 25 s at the desk, so the line is
+    // seldom more than a few people long: each walks on the walking grid to just outside the
+    // entrance, as in the airport, joins, and goes to the desk.
+    const grid = new NavGrid([{ outer: [0, 0, 40, 0, 40, 30, 0, 30] }], 2.5);
+    const queue = new ServiceQueue({ x: 20, y: 15, heading: 0, length: 10, width: 4 * LANE_WIDTH }, [{ x: 27, y: 15 - 1.5 * LANE_WIDTH, approachX: 26, approachY: 15 - 1.5 * LANE_WIDTH }]);
+    queue.setOpen(1);
+    const ropes = new Obstacles();
+    for (const rope of queue.ropes()) {
+      for (let i = 2; i < rope.length; i += 2) {
+        grid.addWall(rope[i - 2], rope[i - 1], rope[i], rope[i + 1], WALL_THROUGH);
+        ropes.add(rope[i - 2], rope[i - 1], rope[i], rope[i + 1]);
+      }
+    }
+    const people = new People(64, [grid], () => 0);
+    people.obstacles = [ropes, ropes];
+    let served = 0;
+    people.events = { notify: () => {}, called: () => {}, served: () => (served += 1), left: () => {}, serviceTime: () => 25 };
+    const q = people.addQueue(queue);
+    // Just outside the entrance, as Terminals.entryField has it.
+    const { x: ex, y: ey } = queue.entrance;
+    const out = Math.sign(ex - 20) || -1;
+    const door = grid.cellAt(ex + out * 1.5, ey);
+    const toLine = people.addField(0, grid.field([door]), grid.cx[door], grid.cy[door]);
+    const away = grid.cellAt(1.25, 28.75);
+    const toAway = people.addField(0, grid.field([away]), grid.cx[away], grid.cy[away]);
+    const rng = new Rng(5);
+    const comers: number[] = [];
+    let through = 0;
+    const was = new Map<number, [number, number]>();
+    for (let now = 0, next = 0; now < 1800; now += CONFIG.dt) {
+      if (now >= next && comers.length < 40) {
+        let [x, y] = [0, 0];
+        do [x, y] = [rng.range(1, 39), rng.range(1, 29)];
+        while (Math.abs(x - 20) < 7 && Math.abs(y - 15) < 5);
+        const id = people.add(ROLE.passenger, 0, x, y, rng.range(1.1, 1.5), 0, rng.int(200) | (rng.int(200) << 8));
+        people.setScript(id, [STEP.walk, toLine, STEP.queue, q, STEP.walk, toAway, STEP.leave, 0]);
+        comers.push(id);
+        next = now + rng.range(20, 40);
+      }
+      people.step(now, CONFIG.dt, 0, 1);
+      people.stepQueues(now);
+      for (const id of comers) {
+        if (!people.alive[id]) continue;
+        const before = was.get(id);
+        // Joining and moving up a line keeps between its ropes; nobody in it steps through one.
+        if (before && people.act[id] === ACT.queued && ropes.crosses(before[0], before[1], people.x[id], people.y[id])) through += 1;
+        was.set(id, [people.x[id], people.y[id]]);
+      }
+    }
+    expect(comers.length).toBe(40);
+    expect(served).toBe(40);
+    expect(through).toBe(0);
+  });
+});
