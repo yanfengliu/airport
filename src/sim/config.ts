@@ -200,6 +200,20 @@ export const CONFIG = {
     atDesk: 0.5,
   },
 
+  lines: {
+    /** Metres the walk round a line's ropes counts as longer for each side or leg of it that goes through something standing by the line. */
+    blockedLeg: 30,
+  },
+
+  walking: {
+    /**
+     * What a step through the walls and glass round a shop, café, lounge or restroom adds to the
+     * walking field, in tenths of a cell (a mapped wall adds 120): 150 m of walking, so the way
+     * through its door is the way in and out.
+     */
+    roomWallThrough: 600,
+  },
+
   restrooms: {
     /** Of departing parties through security with more than `spare` seconds before boarding, the share who go to a restroom first, if one is within `reach` metres. */
     chance: 0.3,

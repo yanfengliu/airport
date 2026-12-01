@@ -1486,11 +1486,14 @@ function restroom(out: Layouter, place: Place, poly: PolygonData, fr: Front & { 
   const alongFront = Math.atan2(fr.ux, -fr.uy);
   const intoRoom = headingOf(fr.ux, fr.uy);
   const fit: RestroomFit = { stalls: [], doors: [], sinks: [], waits: [], entry: [fr.doorX + fr.ux, fr.doorY + fr.uy, headingOf(fr.ux, fr.uy)], outside: [fr.doorX - fr.ux * 0.8, fr.doorY - fr.uy * 0.8, headingOf(fr.ux, fr.uy)] };
-  // Only one on its own floor's walking grid, which those who use it walk to and stand in: not one
-  // that is on the other half of the departures level, the landside half for one taken to be
-  // airside, nor one across the line between them. (A room wholly on its floor still has some of
-  // it in cells against its walls that the grid leaves out: at least nine tenths is on it.)
-  if (!out.onFloor(floor, fit.outside[0], fit.outside[1]) || !out.onFloor(floor, fit.entry[0], fit.entry[1]) || out.floorShare(floor, poly) < 0.9) return;
+  // Those who use restrooms are departing passengers through security (Terminals.afterSecurity), so
+  // only those on the gates' floor are fitted out; and only one on that floor's walking grid, which
+  // they walk to and stand in, not on the landside half of the departures level or across the line
+  // between the halves: its way in on the grid, most of it, and every place in it someone stands
+  // at (checked below) not on the landside half alone.
+  if (floor !== FLOOR.airside) return;
+  if (!out.onFloor(floor, fit.outside[0], fit.outside[1]) || !out.onFloor(floor, fit.entry[0], fit.entry[1]) || out.floorShare(floor, poly) < 0.5) return;
+  const landsideOnly = ([x, y]: readonly number[]): boolean => out.onFloor(FLOOR.landside, x, y) && !out.onFloor(floor, x, y);
   const [sl, sd] = SIZE.stall;
   // How far in from the way in the room's far wall is, straight in at `c` across: the first of its
   // edges a line in from the door meets.
@@ -1554,6 +1557,8 @@ function restroom(out: Layouter, place: Place, poly: PolygonData, fr: Front & { 
   }
   // Fitted out only if it can be used, with somewhere to wash and to wait: no stalls nobody comes to.
   if (!sinks.length || !fit.waits.length) return;
+  const standAt = [...stalls.flatMap((c) => [at(fr, depth, c), at(fr, depth - sd / 2 - 0.55, c)]), ...sinks.map((d) => at(fr, d, left + kd / 2 + 0.4)), ...Array.from({ length: fit.waits.length / 3 }, (_, k) => [fit.waits[k * 3], fit.waits[k * 3 + 1]])];
+  if (standAt.some(landsideOnly)) return;
   for (const c of stalls) {
     const [x, y] = at(fr, depth, c);
     out.put('stall', floor, x, y, intoRoom + Math.PI);

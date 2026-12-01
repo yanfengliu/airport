@@ -25,7 +25,7 @@ import { UNREACHABLE } from './grid.ts';
 import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
 import { PassengerBridges, type ParkedAircraft, type Passage } from './passenger-bridges.ts';
 import { BRIDGE_FLOW, People, POSE, ROLE, STEP } from './people.ts';
-import { FLOOR, FLOOR_HEIGHT, ROOM_WALL_THROUGH, WALL_THROUGH, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
+import { FLOOR, FLOOR_HEIGHT, WALL_THROUGH, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
 import { LANE_WIDTH, ServiceQueue, TURN_IN } from './queue.ts';
 import { Obstacles } from './obstacles.ts';
 import { Facility } from './facility.ts';
@@ -512,7 +512,7 @@ export class Terminals {
         if (r.edges[i] === EDGE.door || r.edges[i] === EDGE.open) continue;
         const j = (i + 1) % n;
         obstacles[r.floor === 0 ? 0 : 1].add(ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1]);
-        for (const floor of r.floor === 0 ? [FLOOR.arrivals] : [FLOOR.landside, FLOOR.airside]) this.plan.grids[floor].addWall(ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1], ROOM_WALL_THROUGH);
+        for (const floor of r.floor === 0 ? [FLOOR.arrivals] : [FLOOR.landside, FLOOR.airside]) this.plan.grids[floor].addWall(ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1], CONFIG.walking.roomWallThrough);
       }
     }
     this.people.obstacles = obstacles;
@@ -2704,7 +2704,8 @@ export class Terminals {
     // A basin nobody is at, or, all in use, any.
     const free = restroom.washing.flatMap((at, k) => (at < 0 ? [k] : []));
     const basin = free.length ? free[this.restroomRng.int(free.length)] : this.restroomRng.int(restroom.sinks.length);
-    restroom.washing[basin] = person;
+    // Not over whoever is at it already: theirs it stays until they go.
+    if (free.length) restroom.washing[basin] = person;
     this.people.setScript(person, [STEP.point, restroom.sinks[basin], STEP.wait, Math.round(this.restroomRng.range(...CONFIG.restrooms.wash)), STEP.notify, EVENT.washed]);
     if (restroom.uses >= CONFIG.restrooms.cleanAfter && restroom.janitor < 0) this.sendJanitor(restroom);
   }

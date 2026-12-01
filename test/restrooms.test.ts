@@ -43,7 +43,8 @@ describe('restrooms as laid out', () => {
   it('stands every stall, basin and place to wait inside its restroom, the stalls apart', () => {
     const t = sim().terminals!;
     const fitted = [...t.fittings.restrooms];
-    expect(fitted.length).toBeGreaterThan(20);
+    // Those on the gates' floor that can be used: 19 of the map's 64 restroom rooms.
+    expect(fitted.length).toBeGreaterThan(15);
     const problems: string[] = [];
     for (const [placeId, fit] of fitted) {
       const place = t.plan.places[placeId];
@@ -90,6 +91,9 @@ describe('restrooms as laid out', () => {
     const drawn = t.fittings.items.filter((f) => f.kind === 'stall');
     expect(drawn.filter((f) => !at.has([f.x, f.y].map((v) => v.toFixed(2)).join())).map((f) => `${f.x.toFixed(1)},${f.y.toFixed(1)}`)).toEqual([]);
     expect(used.size).toBe(t.fittings.restrooms.size);
+    // Restrooms are used by departing passengers once through security: none is fitted out anywhere
+    // else, where its stalls would stand unused (arrivals' restrooms were, on 30 November).
+    expect([...used.values()].filter((r) => r.place.floor !== 2).map((r) => r.place.id)).toEqual([]);
     expect(drawn.length).toBe(stalls);
     expect(t.fittings.items.filter((f) => f.kind === 'sink').length).toBe(basins);
   });

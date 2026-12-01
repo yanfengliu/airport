@@ -77,6 +77,38 @@ describe('joining a line from outside its ropes', () => {
     expect(failures.slice(0, 8)).toEqual([]);
   });
 
+  it('comes round the clear way where something stands across the walk round one side, and gets in, from anywhere round', () => {
+    // On 30 November the walk round a line came to count a leg to a corner through something
+    // standing by the ropes as 30 m longer, but only the first leg: a step off the corner, the way
+    // back to it was clear and cheaper, and a joiner stepped back and forth there all their wait.
+    // A bin standing across the walk round one long side of lines of two to four lanes.
+    const failures: string[] = [];
+    let walks = 0;
+    for (const lanes of [2, 3, 4]) {
+      for (const side of [1, -1]) {
+        for (const at of [-3, 1, 4]) {
+          const queue = new ServiceQueue({ x: 0, y: 0, heading: 0, length: 10, width: lanes * LANE_WIDTH }, [{ x: 0, y: 0 }]);
+          const halfW = (lanes * LANE_WIDTH) / 2;
+          const bin = new Obstacles();
+          bin.add(at, side * (halfW + 0.1), at, side * (halfW + 1.4));
+          queue.blocked = (x0, y0, x1, y1) => bin.crosses(x0, y0, x1, y1);
+          const total = queue.roped;
+          for (const to of [0.4, Math.min(3, total * 0.3), queue.firstLane - 0.2, total / 2, total - 0.3]) {
+            for (let t = 0; t < 1; t += 1 / 16) {
+              const a = t * 2 * Math.PI;
+              const [x, y] = [Math.cos(a) * 9, Math.sin(a) * (halfW + 3)];
+              walks += 1;
+              const { there } = walk(queue, x, y, to);
+              if (!there) failures.push(`${lanes} lanes, a bin at ${at} on the ${side > 0 ? 'left' : 'right'}, from ${x.toFixed(1)},${y.toFixed(1)} to ${to.toFixed(1)} m`);
+            }
+          }
+        }
+      }
+    }
+    expect(walks).toBeGreaterThan(1000);
+    expect(failures.slice(0, 6)).toEqual([]);
+  });
+
   it('goes in a short line by the back of its first lane, and a longer one by its entrance', () => {
     const queue = new ServiceQueue({ x: 0, y: 0, heading: 0, length: 10, width: 4 * LANE_WIDTH }, [{ x: 0, y: 0 }]);
     const way: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };

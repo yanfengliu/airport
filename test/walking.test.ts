@@ -99,6 +99,35 @@ describe('starting a walk', () => {
   });
 });
 
+describe('starting a walk off the walking grid', () => {
+  it('starts from the cell nearest them, not the one their last walk ended in, at the floor\'s edge', () => {
+    // A cell at the edge of the floor lacks some of its neighbours, and someone standing off the
+    // grid is in no cell: that is no sign they are beside it. A walker's walk ends in the corner
+    // cell of a hall, they are taken just past its far side (as to a desk or a lane's end beyond
+    // the floor), and then walk to the middle of the hall's far half.
+    const grid = new NavGrid([{ outer: [0, 0, 60, 0, 60, 30, 0, 30] }], 2.5);
+    const people = new People(8, [grid], () => 0);
+    const corner = grid.cellAt(1.25, 1.25);
+    const toCorner = people.addField(0, grid.field([corner]), grid.cx[corner], grid.cy[corner]);
+    const off = people.addPoint(62, 15);
+    const last = grid.cellAt(31.25, 26.25);
+    const toLast = people.addField(0, grid.field([last]), grid.cx[last], grid.cy[last]);
+    const id = people.add(ROLE.passenger, 0, 6.25, 6.25, 1.3, 0, 0);
+    people.setScript(id, [STEP.walk, toCorner, STEP.point, off, STEP.walk, toLast]);
+    let checked = false;
+    for (let now = 0; now < 200; now += CONFIG.dt) {
+      const walkingBefore = people.act[id] === ACT.walk && people.tx[id] === toLast;
+      people.step(now, CONFIG.dt, 0, 1);
+      if (!walkingBefore && people.act[id] === ACT.walk && people.tx[id] === toLast) {
+        expect(grid.cellAt(62, 15)).toBe(-1);
+        expect(people.cell[id]).toBe(grid.nearestCell(62, 15, 30));
+        checked = true;
+      }
+    }
+    expect(checked).toBe(true);
+  });
+});
+
 describe('walking in the terminals', () => {
   const terminals = once(() => new Sim(layout, { seed: 7, startTime: 6.5 * 3600, people: true }).terminals!);
 

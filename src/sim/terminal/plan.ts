@@ -35,13 +35,6 @@ const CELL = 2.5;
  * doors still fits the field's sixteen bits.
  */
 export const WALL_THROUGH = 120;
-/**
- * The same for the walls and glass drawn round a shop, café, lounge or restroom, which always has
- * its door or open side: as much as 150 m of walking, so that the way through its door is the way
- * in and out, where at the cost of any wall the walk to a restroom went through its glass and
- * through rooms on the way (some 240 steps in ten minutes).
- */
-export const ROOM_WALL_THROUGH = 600;
 
 /** The closed rooms that stay closed, by map. */
 const STAY_CLOSED = new WeakMap<Layout, ClosedRoom[]>();

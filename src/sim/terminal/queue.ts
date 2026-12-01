@@ -3,6 +3,8 @@
 // stand at its head. Who is in the line is held here; where each of them stands follows from how
 // much line is ahead of them.
 
+import { CONFIG } from '../config.ts';
+
 export interface QueueShape {
   /** Centre of the waiting area, the direction people face while queuing, and its size. */
   x: number;
@@ -56,8 +58,6 @@ const spiralRadius = (k: number): number => 0.95 * Math.sqrt(k + 0.5);
 const CROWD_BENDS: readonly (readonly [number, number])[] = [0, 1, 2, 4, 6].flatMap((dr) => [0, 0.15, -0.15, 0.3, -0.3, 0.5, -0.5, 0.8, -0.8, 1.2, -1.2].map((da) => [dr, da] as const));
 /** Metres in from the ropes' front or back that a walk along the line turns from one lane into the next: half the gap the ropes between lanes leave. */
 export const TURN_IN = LANE_WIDTH / 2;
-/** Metres a way round the ropes counts as longer for a leg through something that stands round the line. */
-const BLOCKED_LEG = 30;
 /** Metres beyond the ropes' front that someone called out of the line steps before heading for their server. */
 const HEAD_OUT = 0.8;
 /** Metres out from the ropes that someone walks round them to the way in, and stands at it before stepping in. */
@@ -88,6 +88,8 @@ export class ServiceQueue {
    * the walk round the ropes then prefers the way round whose legs are clear. Null: nothing is.
    */
   blocked: ((x0: number, y0: number, x1: number, y1: number) => boolean) | null = null;
+  /** Which sides of the walk round the ropes are blocked, in the order `approach` runs round them. */
+  private sidesBlocked: boolean[] | null = null;
   /** Where the crowd past the ropes may stand, or null for anywhere. */
   private readonly standable: ((x: number, y: number) => boolean) | null;
   /** The whole places of the crowd's spiral it may stand in, in the order it fills them: found as far as needed. */
@@ -322,7 +324,47 @@ export class ServiceQueue {
       if (Math.abs(a + A) < 1e-6) return 2 * B + 2 * A + (B - b);
       return 4 * B + 2 * A + (a + A);
     };
-    const round = (s0: number, s1: number): number => Math.min(Math.abs(s0 - s1), total - Math.abs(s0 - s1));
+    // The four sides of the walk round, as `along` runs, and which go through something that stands
+    // by the line (the same for the whole of its life, so found the first time anyone comes round).
+    const starts = [0, 2 * B, 2 * B + 2 * A, 4 * B + 2 * A];
+    if (this.blocked && !this.sidesBlocked) {
+      const ends: [number, number][] = [[A, -B], [A, B], [-A, B], [-A, -B]];
+      this.sidesBlocked = ends.map(([a0, b0], i) => {
+        const [a1, b1] = ends[(i + 1) % 4];
+        return this.blocked!(cx + ux * a0 - uy * b0, cy + uy * a0 + ux * b0, cx + ux * a1 - uy * b1, cy + uy * a1 + ux * b1);
+      });
+    }
+    const sideAt = (s: number): number => (s < starts[1] ? 0 : s < starts[2] ? 1 : s < starts[3] ? 2 : 3);
+    // The way round from one place on the walk to another, the shorter of the two ways, each side
+    // either goes along that is blocked counting CONFIG.lines.blockedLeg metres longer: the whole way
+    // weighed, so that a way chosen stays the cheapest as one goes along it.
+    const round = (s0: number, s1: number): number => {
+      let best = Infinity;
+      for (const dir of [1, -1]) {
+        let left = (((dir * (s1 - s0)) % total) + total) % total;
+        let cost = left;
+        let at = s0;
+        for (let guard = 0; this.sidesBlocked && left > 1e-6 && guard < 6; guard += 1) {
+          if (dir > 0) {
+            if (at >= total - 1e-9) at -= total;
+            const side = sideAt(at);
+            const step = Math.min(left, (side === 3 ? total : starts[side + 1]) - at);
+            if (this.sidesBlocked[side]) cost += CONFIG.lines.blockedLeg;
+            at += step;
+            left -= step;
+          } else {
+            if (at <= 1e-9) at += total;
+            const side = sideAt(at - 1e-9);
+            const step = Math.min(left, at - starts[side]);
+            if (this.sidesBlocked[side]) cost += CONFIG.lines.blockedLeg;
+            at -= step;
+            left -= step;
+          }
+        }
+        best = Math.min(best, cost);
+      }
+      return best;
+    };
     // Where they make for, taken to the walk round the ropes: out to its nearest side.
     const door = Math.abs(da) / A >= Math.abs(db) / B ? along(Math.sign(da) * A, Math.max(-B, Math.min(B, db))) : along(Math.max(-A, Math.min(A, da)), Math.sign(db) * B);
     let best: [number, number] | null = null;
@@ -332,7 +374,7 @@ export class ServiceQueue {
       if (Math.hypot(ka - pa, kb - pb) < 0.05 || !clear(pa, pb, ka, kb)) continue;
       // A way to the corner through what stands round the line counts as much longer: the other
       // way round, if clear, rather than through the trays along the front of a checkpoint's lanes.
-      const through = this.blocked?.(x, y, cx + ux * ka - uy * kb, cy + uy * ka + ux * kb) ? BLOCKED_LEG : 0;
+      const through = this.blocked?.(x, y, cx + ux * ka - uy * kb, cy + uy * ka + ux * kb) ? CONFIG.lines.blockedLeg : 0;
       const way = Math.hypot(ka - pa, kb - pb) + round(along(ka, kb), door) + through;
       if (way < bestWay) [best, bestWay] = [[ka, kb], way];
     }
