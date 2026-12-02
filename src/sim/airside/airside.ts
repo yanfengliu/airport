@@ -9,6 +9,7 @@ import { CONFIG } from '../config.ts';
 import { AIRCRAFT, AIRLINE_BY_CODE, type AircraftType } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
 import type { Rotation } from '../schedule.ts';
+import { touchdownSpeed } from './flight.ts';
 import { Aircraft, approachSeconds, leadInPath, pushPlansFor, standPath, wayInPath, waysIn, type AirsideServices } from './aircraft.ts';
 import { closePassengerDoors, departureClosed, FlightBook, NOT_YET, TAXI_IN_NOMINAL, type Visit } from './flights.ts';
 import { GroundService } from './ground-service.ts';
@@ -513,7 +514,7 @@ export class Airside {
     }
     this.svc.planFor(-1);
     const tiles = new Set<number>();
-    for (const way of waysIn(this.svc, end, stand, node, CONFIG.approach.touchdownBeyondThreshold, type.vApp - 3)) {
+    for (const way of waysIn(this.svc, end, stand, node, CONFIG.approach.touchdownBeyondThreshold, touchdownSpeed(type.vApp))) {
       const path = wayInPath(this.net, info, way, type);
       if (this.traffic.restingOn(this.probe, path) !== -1) continue;
       if (coming.some((rest) => rest.some((tile) => path.index.has(tile)))) continue;

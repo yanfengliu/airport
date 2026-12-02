@@ -34,15 +34,57 @@ export const CONFIG = {
     /** How far out on final an arrival first appears, measured from its touchdown point. */
     startDistance: 22_000,
     glideSlope: (3 * Math.PI) / 180,
-    /** Touchdown aim point, beyond the landing threshold. */
-    touchdownBeyondThreshold: 320,
+    /** Where the glide path meets the runway, beyond the landing threshold: the painted aiming point. */
+    aimBeyondThreshold: 320,
+    /** Where the wheels touch, beyond the landing threshold: the flare carries an aircraft past the point it aimed at. */
+    touchdownBeyondThreshold: 440,
+    /** Slope of the path as the wheels touch, metres down per metre forward: 0.5 to 0.65 m/s of sink at approach speeds. */
+    touchdownSlope: 0.0085,
+    /** Speed that comes off through the flare, m/s. */
+    flareBleed: 3,
+    /** Nose-up attitude down the glide path, radians, and what the speed lost in the flare adds on top of the path's flattening. */
+    pitch: 0.045,
+    flareNoseUp: 0.012,
     /** Speed far out, and where the slow-down to final approach speed starts and ends. */
     initialSpeed: 96,
     slowFrom: 13_000,
     slowTo: 7_500,
     /** Height at which a landing is abandoned if the runway is not clear. */
     decisionHeight: 60,
-    flareHeight: 12,
+  },
+
+  /** What holds for an aircraft in the air or with its nose off the ground, in every phase. */
+  flight: {
+    /** Fastest the rate of climb or descent changes, m/s²: a quarter of a g, as a firm pull-up. */
+    verticalAccel: 2.5,
+    /** Fastest the nose is raised or lowered in the air, rad/s, and how fast it is raised to take off. */
+    pitchRate: 0.05,
+    rotation: 0.055,
+    /** How fast the nose is lowered once the main wheels are on the runway, rad/s. */
+    derotation: 0.035,
+    /** Nose-up attitude a rotation stops at with the wheels still on the ground, radians: short of the tail. */
+    rotationLimit: 0.2,
+  },
+
+  climb: {
+    /** Rate of climb once established, m/s, by size: the twins climb steeply, the four-engined giant does not. */
+    rate: { regional: 15, narrow: 14.5, wide: 13, super: 10 },
+    /** How fast the rate of climb builds after the wheels leave the ground, m/s². */
+    build: 1.8,
+    /** Speed at lift-off and in the climb, m/s over the speed at which the nose was raised, and the acceleration between them. */
+    liftOffOverRotation: 4,
+    speedOverRotation: 14,
+    accel: 1.1,
+    /** Angle the wing meets the air at as the wheels leave the ground, radians. */
+    liftOffAttitude: 0.13,
+  },
+
+  goAround: {
+    /** Speed flown, m/s, the acceleration to it, the rate of climb, and the attitude without the path's angle. */
+    speed: 88,
+    accel: 1.6,
+    climbRate: 11,
+    attitude: 0.07,
   },
 
   runway: {
@@ -108,7 +150,6 @@ export const CONFIG = {
     brakingHard: 2.5,
     brakingEasy: 1.4,
     takeoffAccel: { regional: 2.5, narrow: 2.3, wide: 1.9, super: 1.7 },
-    climbRate: 13,
   },
 
   taxi: {

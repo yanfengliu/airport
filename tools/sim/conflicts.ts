@@ -3,6 +3,7 @@
 // be put to it directly (test/conflicts.test.ts). The rule is set out in soak.ts's header.
 
 import type { Layout } from '../../src/shared/layout.ts';
+import { THRESHOLD_HEIGHT } from '../../src/sim/airside/flight.ts';
 import { CONFIG } from '../../src/sim/config.ts';
 
 /** What the judge needs to know of an aircraft: where it is, how high and fast, which way it faces (radians from east), and what it is doing. */
@@ -40,7 +41,7 @@ const AWAY = CONFIG.runway.departedSpeedForLanding;
  * keeps its approach phase until its wheels touch; below this height it is over the runway, in
  * the flare, and the runway ahead of it must be clear as for a landing on its roll-out.
  */
-export const THRESHOLD_HEIGHT = CONFIG.approach.touchdownBeyondThreshold * Math.tan(CONFIG.approach.glideSlope);
+export { THRESHOLD_HEIGHT };
 
 export function stripsOf(layout: Layout): Strip[] {
   return layout.airfield.runways.map((r) => {

@@ -5,6 +5,7 @@ import { arcPieces, buildPath, coveredPieces, fuselageAt, newFuselage, speedFor,
 import { newMover, type Mover, type Traffic } from '../airfield/traffic.ts';
 import { CONFIG } from '../config.ts';
 import type { AircraftType, Airline } from '../fleet.ts';
+import { approachHeight, approachPitch, approachSlope, climbPitch, climbSpeed, flareProgress, touchdownSpeed, towards } from './flight.ts';
 import type { Rng } from '../rng.ts';
 import { NOT_YET, type Visit } from './flights.ts';
 import { pushPieces, pushbackOptions, type PushbackOption } from './pushback.ts';
@@ -16,7 +17,6 @@ export type Phase = 'approach' | 'landing' | 'taxiIn' | 'parked' | 'pushback' | 
 const STRIP_STEP = 2;
 /** Metres beyond each end of a runway that still count as on it. */
 const STRIP_END = 40;
-const TAN_GLIDE = Math.tan(CONFIG.approach.glideSlope);
 /** The nose sits this far behind the lead point of its path. */
 const FRONT = CONFIG.taxi.bodyMargin / 3;
 /** Length of centreline a departure turns onto before stopping to line up, beyond its own length. */
@@ -149,7 +149,7 @@ export function wayInPath(net: TaxiNet, info: RunwayEndInfo, way: WayIn, type: A
 export function landingRollSeconds(vApp: number, distance: number): number {
   const touch = CONFIG.approach.touchdownBeyondThreshold;
   if (distance <= touch) return distance / vApp;
-  const v0 = vApp - 3;
+  const v0 = touchdownSpeed(vApp);
   const coast = 28;
   const a = 1.9;
   const brakeDistance = (v0 * v0 - coast * coast) / (2 * a);
@@ -280,6 +280,8 @@ export class Aircraft {
   heading = 0;
   pitch = 0;
   bank = 0;
+  /** Rate of climb, m/s: below zero going down, zero on the ground. */
+  climb = 0;
   px = 0;
   py = 0;
   palt = 0;
@@ -491,7 +493,8 @@ export class Aircraft {
   private flyApproach(svc: AirsideServices, dt: number): void {
     const info = this.info!;
     const vApp = this.type.vApp;
-    const target = approachSpeed(this.distance, vApp);
+    // The speed that comes off in the flare comes off through it, not at the moment the wheels touch.
+    const target = approachSpeed(this.distance, vApp) - CONFIG.approach.flareBleed * flareProgress(this.distance);
     this.speed += Math.max(-1.2 * dt, Math.min(1.2 * dt, target - this.speed));
     this.distance -= this.speed * dt;
     const beyond = CONFIG.approach.touchdownBeyondThreshold;
@@ -500,11 +503,11 @@ export class Aircraft {
     this.x = info.end.x + info.ux * along;
     this.y = info.end.y + info.uy * along;
     this.heading = info.heading;
-    // Down the glide path, then a flare that eases the last few metres.
-    const onSlope = Math.max(0, this.distance) * TAN_GLIDE;
-    const flare = CONFIG.approach.flareHeight;
-    this.alt = onSlope > flare ? onSlope : flare * Math.pow(onSlope / flare, 1.6);
-    this.pitch = onSlope > flare ? 0.045 : 0.045 + 0.06 * (1 - onSlope / flare);
+    // Down the glide path to the aiming point, then the flare: the path flattens, the nose comes up
+    // with it, and the wheels meet the runway beyond the point aimed at.
+    this.alt = approachHeight(this.distance);
+    this.pitch = approachPitch(this.distance);
+    this.climb = -this.speed * approachSlope(this.distance);
     this.bank = 0;
 
     if (svc.now >= this.nextReport) {
@@ -523,7 +526,7 @@ export class Aircraft {
       let reason = svc.tower.mayLand(this.id, this.runwayEnd) ? '' : `runway ${this.runwayEnd} not clear`;
       // The way off the runway and on to a stand is fixed before the wheels touch: a landing that
       // could find none would be left standing on the runway with nowhere to go.
-      if (!reason && !this.chooseExit(svc, CONFIG.approach.touchdownBeyondThreshold, vApp - 3, Math.max(0, this.thresholdTime - svc.now))) {
+      if (!reason && !this.chooseExit(svc, CONFIG.approach.touchdownBeyondThreshold, touchdownSpeed(vApp), Math.max(0, this.thresholdTime - svc.now))) {
         reason = `no way off the runway (${this.refusal})`;
         const key = `no way off: ${this.refusal.replace(/#\d+/, '#')}`;
         svc.tower.goAroundReasons[key] = (svc.tower.goAroundReasons[key] ?? 0) + 1;
@@ -539,8 +542,9 @@ export class Aircraft {
     if (this.distance <= 0) {
       this.phase = 'landing';
       this.alt = 0;
+      this.climb = 0;
       this.along = touchdownAlong - this.distance;
-      this.speed = Math.min(this.speed, vApp - 3);
+      this.speed = Math.min(this.speed, touchdownSpeed(vApp));
       this.visit.state = 'landed';
       this.visit.landedAt = svc.now;
       this.nextAsk = 0;
@@ -551,10 +555,14 @@ export class Aircraft {
 
   private flyGoAround(svc: AirsideServices, dt: number): void {
     const info = this.info!;
-    this.speed = Math.min(88, this.speed + 1.6 * dt);
-    this.distance -= this.speed * dt;
-    this.alt += Math.min(11, 5 + this.alt * 0.04) * dt;
-    this.pitch += (0.17 - this.pitch) * Math.min(1, dt * 0.8);
+    const go = CONFIG.goAround;
+    this.speed = towards(this.speed, go.speed, go.accel * dt);
+    // The descent is stopped and turned into a climb no faster than a firm pull-up does it, so a
+    // little more height goes first; the nose follows the path flown.
+    this.climb = towards(this.climb, go.climbRate, CONFIG.flight.verticalAccel * dt);
+    this.alt += this.climb * dt;
+    this.pitch = towards(this.pitch, Math.asin(this.climb / this.speed) + go.attitude, CONFIG.flight.pitchRate * dt);
+    this.distance -= Math.sqrt(Math.max(0, this.speed * this.speed - this.climb * this.climb)) * dt;
     const along = info.end.displaced + CONFIG.approach.touchdownBeyondThreshold - this.distance;
     this.x = info.end.x + info.ux * along;
     this.y = info.end.y + info.uy * along;
@@ -671,7 +679,8 @@ export class Aircraft {
     this.x = info.end.x + info.ux * this.along;
     this.y = info.end.y + info.uy * this.along;
     this.heading = info.heading;
-    this.pitch += (0 - this.pitch) * Math.min(1, dt * 1.5);
+    // The nose is lowered onto the runway, not dropped.
+    this.pitch = Math.max(0, this.pitch - CONFIG.flight.derotation * dt);
     if (this.exit && this.along >= this.exitAlong) {
       // Onto the turn-off: from here the aircraft follows its path. The runway places it by its
       // middle and the path by a lead point ahead of its nose: carry it on from exactly where it is.
@@ -864,7 +873,7 @@ export class Aircraft {
       // The same time on the runway the take-off clearance will ask for, after the time it takes to
       // roll onto the runway and stop there: cleared any later, it would stand lined up in the way
       // of the next landing.
-      const rollSeconds = (this.type.vRot + 4) / CONFIG.runway.takeoffAccel[this.type.body] + 6;
+      const rollSeconds = (this.type.vRot + CONFIG.climb.liftOffOverRotation) / CONFIG.runway.takeoffAccel[this.type.body] + 6;
       const lineUpSeconds = (mover.path!.total - mover.s) / 4 + 12;
       if (!svc.tower.mayLineUp(this.id, this.runwayEnd, svc.now, lineUpSeconds, rollSeconds)) {
         this.noteLimit(`line up: ${svc.tower.denial}`, svc.tower.deniedBy);
@@ -1039,7 +1048,7 @@ export class Aircraft {
     if (svc.now < this.nextAsk) return;
     this.nextAsk = svc.now + 1;
     const accel = CONFIG.runway.takeoffAccel[this.type.body];
-    const toRotate = (this.type.vRot + 4) / accel;
+    const toRotate = (this.type.vRot + CONFIG.climb.liftOffOverRotation) / accel;
     const crossings = svc.tower
       .crossingsAlong(this.runwayEnd)
       .filter((c) => c.along > this.along)
@@ -1056,20 +1065,24 @@ export class Aircraft {
 
   private flyDeparture(svc: AirsideServices, dt: number): void {
     const info = this.info!;
-    const accel = CONFIG.runway.takeoffAccel[this.type.body];
+    const type = this.type;
     if (this.phase === 'takeoff') {
-      this.speed += accel * dt;
-      if (this.speed >= this.type.vRot) this.pitch = Math.min(0.2, this.pitch + 0.055 * dt);
-      if (this.speed >= this.type.vRot + 4) {
+      this.speed += CONFIG.runway.takeoffAccel[type.body] * dt;
+      if (this.speed >= type.vRot) this.pitch = Math.min(CONFIG.flight.rotationLimit, this.pitch + CONFIG.flight.rotation * dt);
+      if (this.speed >= type.vRot + CONFIG.climb.liftOffOverRotation) {
         this.phase = 'climb';
+        this.climb = 0;
         this.visit.airborneAt = svc.now;
       }
     } else {
-      this.speed = Math.min(98, this.speed + 1.1 * dt);
-      this.pitch = Math.min(0.24, this.pitch + 0.03 * dt);
-      this.alt += Math.min(CONFIG.runway.climbRate, 2 + this.alt * 0.25) * dt;
+      // The rate of climb builds from nothing as the wheels leave the ground, to what the type
+      // climbs at; the nose follows the path flown.
+      this.speed = Math.min(climbSpeed(type), this.speed + CONFIG.climb.accel * dt);
+      this.climb = towards(this.climb, CONFIG.climb.rate[type.body], CONFIG.climb.build * dt);
+      this.alt += this.climb * dt;
+      this.pitch = towards(this.pitch, climbPitch(type, this.speed, this.climb), CONFIG.flight.pitchRate * dt);
     }
-    this.along += this.speed * Math.cos(Math.min(0.2, this.pitch)) * dt;
+    this.along += Math.sqrt(Math.max(0, this.speed * this.speed - this.climb * this.climb)) * dt;
     this.x = info.end.x + info.ux * this.along;
     this.y = info.end.y + info.uy * this.along;
     this.heading = info.heading;
@@ -1098,5 +1111,6 @@ export class Aircraft {
     this.alt = 0;
     this.pitch = 0;
     this.bank = 0;
+    this.climb = 0;
   }
 }
