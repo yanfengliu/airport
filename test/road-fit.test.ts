@@ -252,6 +252,166 @@ describe('a road parting, and a road losing a lane', () => {
   });
 });
 
+describe('which of two like roads carries on, where two of as many lanes and of one class part or join', () => {
+  const P = 'primary' as const;
+  /** The road before, or after: two lanes east along y = 0, to the node at (0, 0) or from it. */
+  const third = (joining: boolean, name?: string, lanes = 2): Way => ({ pts: joining ? [[0, 0], [300, 0]] : [[-300, 0], [0, 0]], lanes, back: 0, cls: P, name });
+  /** A road out of the node, or into it, heading so many degrees to the left of east. */
+  const branch = (joining: boolean, degrees: number, name?: string, lanes = 2): Way => ({ pts: joining ? [ray(degrees + 180, 300), [0, 0]] : [[0, 0], ray(degrees, 300)], lanes, back: 0, cls: P, name });
+  /** How far each of the two ends from the node, where the road before or after has its line. */
+  const off = (roads: Roads, joining: boolean): [number, number] => [1, 2].map((i) => Math.hypot(...points(roads.edges[i].pts)[joining ? roads.edges[i].pts.length / 3 - 1 : 0])) as [number, number];
+  const W = LANE_WIDTH[P];
+
+  // Two lanes and two cannot both be the two lanes before, or after: the lanes of one carry on,
+  // and the other is a lane's width to the side, its nearer lane on the outer lane of the first.
+  it.each([
+    ['parting: the one with the name of the road before, listed second and leaving it at the same angle', false, 'Arrivals', [12, undefined], [-12, 'Arrivals'], 1],
+    ['parting: the one with the name, listed first', false, 'Arrivals', [12, 'Arrivals'], [-12, undefined], 0],
+    ['parting: the one with the name, though it turns 15 degrees and the other runs straight on', false, 'Arrivals', [0, undefined], [-15, 'Arrivals'], 1],
+    ['parting: the one with the name of the road before, where the other has a name of its own', false, 'Arrivals', [3, 'Departures'], [-15, 'Arrivals'], 1],
+    ['joining: the one with the name of the road after, listed second', true, 'Arrivals', [12, undefined], [-12, 'Arrivals'], 1],
+    ['joining: the one with the name, though it comes in at 15 degrees and the other straight', true, 'Arrivals', [0, undefined], [15, 'Arrivals'], 1],
+    ['parting, neither named: the first in the data, though the other runs straighter', false, undefined, [20, undefined], [-3, undefined], 0],
+    ['parting, neither named: the first in the data, which runs straighter', false, undefined, [-3, undefined], [20, undefined], 0],
+    ['joining, neither named: the first in the data, though the other runs straighter', true, undefined, [20, undefined], [-3, undefined], 0],
+    ['parting, both with the name of the road before: the first in the data', false, 'Arrivals', [20, 'Arrivals'], [-3, 'Arrivals'], 0],
+    ['parting, with a name that is not the name of the road before: the first in the data', false, 'Arrivals', [3, undefined], [-20, 'Departures'], 0],
+    ['parting, one named and the road before not: the first in the data', false, undefined, [3, undefined], [-20, 'Arrivals'], 0],
+    ['joining, one named and the road after not: the first in the data', true, undefined, [3, undefined], [-20, 'Arrivals'], 0],
+    ['parting from a road with no name, the first named and the second not: the first in the data, since no name is not a name they share', false, undefined, [3, 'Arrivals'], [-20, undefined], 0],
+  ] as [string, boolean, string | undefined, [number, string?], [number, string?], number][])('%s', (_, joining, name, a, b, main) => {
+    const { roads, mapped } = fittedScene([third(joining, name), branch(joining, ...a), branch(joining, ...b)], 16);
+    const ends = off(roads, joining);
+    // As mapped, both lines end at the node.
+    expect(off(mapped, joining)).toEqual([0, 0]);
+    expect(ends[main]).toBeLessThan(0.05);
+    expect(ends[1 - main]).toBeCloseTo(W, 1);
+    // The road before, or after, is where it was.
+    expect(roads.edges[0]).toBe(mapped.edges[0]);
+  });
+
+  it.each([
+    ['parting: one of them 45 degrees off the road before', false, [0, 'Arrivals'], [45, undefined]],
+    ['joining: one of them 45 degrees off the road after', true, [0, 'Arrivals'], [45, undefined]],
+    ['parting: the one with the name 45 degrees off the road before, and the other straight on', false, [45, 'Arrivals'], [0, undefined]],
+    ['joining: the one with the name 45 degrees off the road after, and the other straight on', true, [45, 'Arrivals'], [0, undefined]],
+  ] as [string, boolean, [number, string?], [number, string?]][])('is neither, and both are where the map has them, with one of them turning off: %s', (_, joining, a, b) => {
+    // A road turned into or out of, not a slip road: nothing is beside anything at the node.
+    const { roads, mapped } = fittedScene([third(joining, 'Arrivals'), branch(joining, ...a), branch(joining, ...b)], 16);
+    roads.edges.forEach((e, i) => expect(e, `way ${i}`).toBe(mapped.edges[i]));
+  });
+
+  /**
+   * A road into the node, or out of it, with a bend 80 m from the node: heading `near` degrees to
+   * the left of east between the bend and the node, and `far` degrees for the 200 m beyond it.
+   */
+  const bent = (into: boolean, near: number, far: number, name?: string): Way => {
+    const [bx, by] = ray(into ? near + 180 : near, 80);
+    const [fx, fy] = ray(into ? far + 180 : far, 200);
+    const pts = [[0, 0], [bx, by], [bx + fx, by + fy]];
+    return { pts: into ? pts.reverse() : pts, lanes: 2, back: 0, cls: P, name };
+  };
+
+  // Whether two roads run on with a third is how the three run at the node where they meet. A
+  // slip road the map brings round a bend is a slip road still, and so is one beside a road that
+  // bends away further on.
+  it.each([
+    ['joining: a road that comes round a bend 80 m back, 60 degrees off the road there and 12 at the node', true, third(true, 'Arrivals'), bent(true, 12, 60)],
+    ['parting: a road that leaves at 12 degrees and bends away to 60, 80 m on', false, third(false, 'Arrivals'), bent(false, 12, 60)],
+    ['joining: the road after bends away by 60 degrees, 80 m on', true, bent(false, 0, 60, 'Arrivals'), branch(true, 12)],
+    ['parting: the road before comes round a bend of 60 degrees, 80 m back', false, bent(true, 0, 60, 'Arrivals'), branch(false, 12)],
+  ] as [string, boolean, Way, Way][])('is told by how the roads run at the node, not further off: %s', (_, joining, other, slip) => {
+    const { roads, mapped } = fittedScene([other, branch(joining, 0, 'Arrivals'), slip], 16);
+    expect(off(mapped, joining)).toEqual([0, 0]);
+    const ends = off(roads, joining);
+    // The road is where it was at the node, and the other a lane's width to its side.
+    expect(ends[0]).toBeLessThan(0.05);
+    expect(ends[1]).toBeCloseTo(W, 1);
+  });
+
+  it('is the wider of the two before anything else: three lanes carry on as the three, though the two have the name and run straight on', () => {
+    // Three lanes part into three, 15 degrees to the left, and two straight on that keep the name.
+    const { roads } = fittedScene([third(false, 'Arrivals', 3), branch(false, 15, undefined, 3), branch(false, 0, 'Arrivals', 2)], 16);
+    const ends = off(roads, false);
+    expect(ends[0]).toBeLessThan(0.05);
+    // The two lanes are beside the three but for the one lane they share: a lane and a half over.
+    expect(ends[1]).toBeCloseTo(1.5 * W, 1);
+  });
+});
+
+describe('a road that parts round an island and comes together again', () => {
+  const P = 'primary' as const;
+  const W = LANE_WIDTH[P];
+  /**
+   * Two lanes east, and from (0, 0) to (60, 0) a bay of two lanes on their left, 10 m off: drawn
+   * away from the road at 30 degrees and back to it at 45, steeper than a slip road is taken to
+   * join at. The bay is given before the road it lies beside.
+   */
+  const island = (back: readonly number[][] = [[42, 10], [52, 8], [60, 0]]): Way[] => [
+    { pts: [[-300, 0], [0, 0]], lanes: 2, back: 0, cls: P, name: 'Arrivals' },
+    { pts: [[0, 0], [12, 7], [24, 10], ...back], lanes: 2, back: 0, cls: P },
+    { pts: [[0, 0], [60, 0]], lanes: 2, back: 0, cls: P, name: 'Arrivals' },
+    { pts: [[60, 0], [360, 0]], lanes: 2, back: 0, cls: P, name: 'Arrivals' },
+  ];
+
+  it('has the bay beside the road at both ends, a lane over, its nearer lane on the road\'s outer lane', () => {
+    const on = fittedScene(island(), 16);
+    const [before, bay, road, after] = on.roads.edges;
+    // The road is where it was, all of it.
+    for (const e of [before, road, after]) expect(points(e.pts).every(([, y]) => y === 0)).toBe(true);
+    const line = points(bay.pts);
+    const [first, last] = [line[0], line[line.length - 1]];
+    expect(Math.abs(first[0])).toBeLessThan(0.05);
+    expect(first[1]).toBeCloseTo(W, 1);
+    expect(Math.abs(last[0] - 60)).toBeLessThan(0.05);
+    expect(last[1]).toBeCloseTo(W, 1);
+    // Between its ends it is where the map has it.
+    const was = points(on.mapped.edges[1].pts);
+    const between = line.filter(([x]) => x > 10 && x < 55);
+    expect(between.length).toBeGreaterThan(3);
+    for (const [x, y] of between) expect(offLine(x, y, was), `at x ${x.toFixed(0)}`).toBeLessThan(0.01);
+    // The lanes lead as they lie: the road's two straight on at both nodes, its left lane into the
+    // bay's right lane as well, and the bay's right lane back into the road's left one. The bay's
+    // left lane begins at the one node and ends at the other.
+    const [l0, l1, l2, l3] = [0, 1, 2, 3].map(on.link);
+    const to = (from: number, into: number): [number, number, number] => {
+      const c = on.net.connection(from, into)!;
+      return [c.lo, c.hi, c.base];
+    };
+    expect(to(l0, l2)).toEqual([0, 1, 0]);
+    expect(to(l0, l1)).toEqual([0, 0, 1]);
+    expect(to(l2, l3)).toEqual([0, 1, 0]);
+    expect(to(l1, l3)).toEqual([0, 1, -1]);
+    expect(on.net.links[l1].runIn).toEqual([0, 1]);
+  });
+
+  it('is left where the map has it where a road parts both ways round the island, neither side running on from it', () => {
+    // Three lanes to a node, two lanes away from it at 50 degrees to the left and two at 50 to
+    // the right, and three lanes on from where they come together 100 m on: the two halves of a
+    // ring, not a road and a bay beside it.
+    const side = (way: number): number[][] => [[0, 0], [30, 36 * way], [70, 36 * way], [100, 0]];
+    const { roads, mapped } = fittedScene(
+      [
+        { pts: [[-300, 0], [0, 0]], lanes: 3, back: 0, cls: P, name: 'Arrivals' },
+        { pts: side(1), lanes: 2, back: 0, cls: P, name: 'Arrivals' },
+        { pts: side(-1), lanes: 2, back: 0, cls: P },
+        { pts: [[100, 0], [400, 0]], lanes: 3, back: 0, cls: P, name: 'Arrivals' },
+      ],
+      16,
+    );
+    roads.edges.forEach((e, i) => expect(e, `way ${i}`).toBe(mapped.edges[i]));
+  });
+
+  it('is left where the map has it at the far end, where the bay comes back square to the road: a junction, not a road joining', () => {
+    const { roads, mapped } = fittedScene(island([[45, 10], [58, 9], [60, 0]]), 16);
+    const line = points(roads.edges[1].pts);
+    expect(line[line.length - 1]).toEqual([60, 0]);
+    // Away from the road it is still its slip road.
+    expect(line[0][1]).toBeCloseTo(W, 1);
+    expect(points(mapped.edges[1].pts)[0]).toEqual([0, 0]);
+  });
+});
+
 describe('what is paved through a node', () => {
   it('has no step in either edge: a road wider than what it meets tapers to it', () => {
     for (const [name, made] of Object.entries(SCENES)) {

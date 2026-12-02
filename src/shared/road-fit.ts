@@ -35,6 +35,13 @@
 //   the build makes a ramp. Where it cannot, the two are side by side at two heights, and are not
 //   painted as one.
 //
+// Which of two roads that join or part is the road and which the slip road, the map does not say
+// either (`chains`). The wider is the road, then the one of the greater class. Of two alike, the
+// one that has the name of the road they join or part from, which is that road carrying on as
+// itself; and the first in the data where the names do not tell. Two that part at one node and
+// come together at the next are the two sides of an island: road and slip road at both nodes,
+// however steeply the map draws the one away from the other or back to it.
+//
 // Two roads are moved apart only where one is beside the other, and a line the map draws near
 // another is often not beside it. Not where one passes over the other: there the two lines cross
 // with no node, and whatever heights the map build guessed for them, a road is not moved off what
@@ -212,7 +219,29 @@ function chains(lines: readonly Line[], nodeCount: number): Chains {
     prev[to] = from;
     step[from] = by;
   };
-  const main = (a: number, b: number): number => (lines[a].rank >= lines[b].rank ? a : b);
+  /**
+   * Which of two roads that join into a third, or part from one, is the road, and which the slip
+   * road: the wider, then the one of the greater class. Of two alike, the one that has the name of
+   * the third where the other has not, which is the road carrying on as itself; and the first in
+   * the data if the names do not tell them apart.
+   */
+  const main = (a: number, b: number, third: Line): number => {
+    if (lines[a].rank !== lines[b].rank) return lines[a].rank > lines[b].rank ? a : b;
+    const named = (i: number): boolean => !!third.edge.name && lines[i].edge.name === third.edge.name;
+    return named(b) && !named(a) ? b : a;
+  };
+  /**
+   * Whether a road and another run on with a third as a road and its slip road, where the two
+   * come to a node or leave one: each within `SHALLOW` of the way the third runs there. Or the two
+   * are the two sides of an island, leaving one node and coming to the next both: then the road
+   * itself within `SHALLOW`, and the other however the map draws it away from the road and back.
+   */
+  const runOn = (road: number, slip: number, third: Line, joining: boolean): boolean => {
+    const heading = directionAt(third.pts, !joining);
+    const within = (i: number): boolean => dot(directionAt(lines[i].pts, joining), heading) > Math.cos(SHALLOW);
+    const island = lines[road].edge.a === lines[slip].edge.a && lines[road].edge.b === lines[slip].edge.b;
+    return within(road) && (island || within(slip));
+  };
   /** 1 if the point is to the right of a line through `at` running `along`, -1 if to its left. */
   const side = (at: readonly number[], along: readonly number[], point: readonly number[]): number => (along[0] * (point[1] - at[1]) - along[1] * (point[0] - at[0]) < 0 ? 1 : -1);
   /**
@@ -241,20 +270,18 @@ function chains(lines: readonly Line[], nodeCount: number): Chains {
       }
     } else if (ins.length === 2 && outs.length === 1) {
       const on = lines[outs[0]];
-      const heading = directionAt(on.pts, false);
-      if (!ins.every((i) => dot(directionAt(lines[i].pts, true), heading) > Math.cos(SHALLOW))) continue;
-      const from = main(ins[0], ins[1]);
+      const from = main(ins[0], ins[1], on);
       const slip = from === ins[0] ? ins[1] : ins[0];
+      if (!runOn(from, slip, on, true)) continue;
       const at = [lines[from].pts[lines[from].pts.length - 3], lines[from].pts[lines[from].pts.length - 2]];
       const right = side(at, directionAt(lines[from].pts, true), pointAlong(lines[slip].pts, 30, true));
       carryOn(from, outs[0], right * (on.half - lines[from].half));
       meets.push({ main: from, slip, atEnd: true, right, shared: shared(lines[from], lines[slip], on) });
     } else if (ins.length === 1 && outs.length === 2) {
       const from = lines[ins[0]];
-      const heading = directionAt(from.pts, true);
-      if (!outs.every((o) => dot(directionAt(lines[o].pts, false), heading) > Math.cos(SHALLOW))) continue;
-      const to = main(outs[0], outs[1]);
+      const to = main(outs[0], outs[1], from);
       const slip = to === outs[0] ? outs[1] : outs[0];
+      if (!runOn(to, slip, from, false)) continue;
       const at = [lines[to].pts[0], lines[to].pts[1]];
       const right = side(at, directionAt(lines[to].pts, false), pointAlong(lines[slip].pts, 30, false));
       carryOn(ins[0], to, right * (lines[to].half - from.half));

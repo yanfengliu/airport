@@ -232,7 +232,7 @@ interface Measure {
   crossedJoins: Link[];
   forks: number;
   crossedForks: Link[];
-  /** Metres of lane lying over a lane of another road going the same way: within 160 m of a node the two share, elsewhere, and over two such lanes at once. */
+  /** Metres of lane lying over a lane of another road going the same way: within 160 m along the road of a node both come to or both come from, elsewhere, and over two such lanes at once. */
   overNear: number;
   overElsewhere: number;
   overTwo: number;
@@ -333,6 +333,24 @@ function measure(roads: Roads): Measure {
     }
   }
   const runOn = (a: Link, b: Link): boolean => a.next.some((c) => c.link === b.id) || b.next.some((c) => c.link === a.id);
+  /** The nodes within 160 m of a point of a link going on along the road (`ahead`), or back along it, through whatever it leads to or from. */
+  const reached = (link: Link, s: number, ahead: boolean): Set<number> => {
+    const found = new Map<number, number>();
+    const walk = (at: Link, gone: number): void => {
+      const node = ahead ? at.to : at.from;
+      if (gone > 160 || (found.get(node) ?? Infinity) <= gone) return;
+      found.set(node, gone);
+      for (const other of ahead ? at.next.map((c) => c.link) : at.prev) walk(net.links[other], gone + net.links[other].len);
+    };
+    walk(link, ahead ? link.len - s : s);
+    return new Set(found.keys());
+  };
+  /** Whether two points of two roads are within 160 m of a node both roads come to, or both come from. */
+  const meet = (a: Sample, b: Sample, ahead: boolean): boolean => {
+    const nodes = reached(b.link, b.s, ahead);
+    for (const node of reached(a.link, a.s, ahead)) if (nodes.has(node)) return true;
+    return false;
+  };
   for (const a of samples) {
     const cx = Math.floor(a.x / CELL);
     const cy = Math.floor(a.y / CELL);
@@ -344,8 +362,7 @@ function measure(roads: Roads): Measure {
           if (b.link.edge === a.link.edge || runOn(a.link, b.link)) continue;
           if (Math.hypot(a.x - b.x, a.y - b.y) > NEAR || Math.abs(a.z - b.z) > 2 || turn(a.heading, b.heading) > 0.26) continue;
           over.add(b.link.id * 16 + b.lane);
-          const fromNode = a.link.to === b.link.to ? a.link.len - a.s : a.link.from === b.link.from ? a.s : Infinity;
-          if (fromNode > 160) near = false;
+          if (!meet(a, b, true) && !meet(a, b, false)) near = false;
         }
       }
     }
@@ -374,15 +391,15 @@ describe('the lanes of the map', () => {
     expect(Math.max(...mapped.fastSteps)).toBeGreaterThan(8);
     // Fitted, a dozen: at ramps that end in a junction, and where a ramp narrows beside another.
     expect(fitted.fastSteps.length).toBeGreaterThan(400);
-    expect(over(fitted.fastSteps, 1)).toBeLessThanOrEqual(14);
-    expect(Math.max(...fitted.fastSteps)).toBeLessThan(2.3);
-    // And on every kind of one-way road, a third of what there was, and by more than 2 m at two
-    // places in three of those there were: what is left is at junctions on the streets, where the
-    // roads that meet are not side by side.
+    expect(over(fitted.fastSteps, 1)).toBeLessThanOrEqual(13);
+    expect(Math.max(...fitted.fastSteps)).toBeLessThan(2.2);
+    // And on every kind of one-way road, under a third of what there was, and by more than 2 m at
+    // little more than half of the places there were: what is left is at junctions on the
+    // streets, where the roads that meet are not side by side.
     expect(over(mapped.steps, 1)).toBeGreaterThan(600);
     expect(over(mapped.steps, 2)).toBeGreaterThan(28);
-    expect(over(fitted.steps, 1)).toBeLessThan(205);
-    expect(over(fitted.steps, 2)).toBeLessThan(22);
+    expect(over(fitted.steps, 1)).toBeLessThan(200);
+    expect(over(fitted.steps, 2)).toBeLessThan(20);
   });
 
   it('do not cross where roads join or part', () => {
@@ -399,13 +416,40 @@ describe('the lanes of the map', () => {
   });
 
   it('lie over a lane of another road only where the two run together into one', () => {
-    // As mapped: 9 km of lane over another road's lane, some of it over two at once.
+    // As mapped: 10 km of lane over another road's lane, some of it over two at once, and some
+    // nowhere near a node the two roads both come to or both come from.
     expect(mapped.overNear + mapped.overElsewhere).toBeGreaterThan(9000);
     expect(mapped.overTwo).toBeGreaterThan(700);
-    // Fitted: half of that, each stretch the last of a slip road before its node or the first after it...
-    expect(fitted.overNear).toBeLessThan(4600);
-    // ...next to nothing anywhere else, and never over two lanes.
-    expect(fitted.overElsewhere).toBeLessThan(60);
+    expect(mapped.overElsewhere).toBeGreaterThan(200);
+    // Fitted: under half of that, each stretch the last of a slip road before the node where it
+    // joins or the first after the one where it leaves...
+    expect(fitted.overNear).toBeLessThan(4500);
+    // ...none anywhere else, and never over two lanes.
+    expect(fitted.overElsewhere).toBe(0);
     expect(fitted.overTwo).toBe(0);
+  });
+
+  it('carry on along the road that keeps its name, where another like it parts from it or joins it', () => {
+    // Two roads of as many lanes and one class out of a node, or into one, one of them with the
+    // name of the road before, or after, and as many lanes as it: all of those lanes run straight
+    // on between the two, and it is the other that is a lane over. As the map lists them, the
+    // other comes first at three forks of the Arrivals road and one of the Departures road.
+    const net = new RoadNet(loadLayoutFromDisk().roads);
+    const alike = (pair: readonly Link[]): boolean => pair.length === 2 && pair.every(fits) && pair[0].lanes === pair[1].lanes && pair[0].cls === pair[1].cls;
+    const found = { parting: 0, joining: 0 };
+    for (const link of net.links) {
+      if (!fits(link) || !link.name) continue;
+      for (const joining of [false, true]) {
+        const pair = joining ? link.prev.map((id) => net.links[id]) : link.next.map((c) => net.links[c.link]);
+        if (!alike(pair)) continue;
+        const named = pair.filter((other) => other.name === link.name && other.lanes === link.lanes);
+        if (named.length !== 1) continue;
+        found[joining ? 'joining' : 'parting'] += 1;
+        const c = joining ? net.connection(named[0].id, link.id)! : net.connection(link.id, named[0].id)!;
+        expect([c.lo, c.hi, c.base], `${link.name}, link ${link.id}, ${joining ? 'joined by' : 'parting into'} link ${named[0].id}`).toEqual([0, link.lanes - 1, 0]);
+      }
+    }
+    expect(found.parting).toBeGreaterThanOrEqual(9);
+    expect(found.joining).toBeGreaterThanOrEqual(16);
   });
 });
