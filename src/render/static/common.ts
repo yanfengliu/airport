@@ -77,6 +77,23 @@ export function decalMaterial(options: { map?: THREE.Texture | null; lit?: boole
   return options.lit === false ? new THREE.MeshBasicMaterial(common) : new THREE.MeshLambertMaterial(common);
 }
 
+/** The stencil's mark of where the ground is opened over a road in a cutting, made before anything is drawn (cuttings.ts). */
+export const OPENED = 1;
+
+/**
+ * Have a material of the ground's own surface not drawn where the ground is opened over a cutting:
+ * the land, the water under it, and what is painted on them. Not a road's paving or its lines,
+ * which lie in the cutting or on what crosses over it.
+ */
+export function ofTheGround<T extends THREE.Material>(material: T): T {
+  // Three's name for testing against the stencil; with nothing let through its mask, it writes none.
+  material.stencilWrite = true;
+  material.stencilWriteMask = 0;
+  material.stencilFunc = THREE.NotEqualStencilFunc;
+  material.stencilRef = OPENED;
+  return material;
+}
+
 export function decalMesh(builder: MeshBuilder, order: number, material: THREE.Material, name: string): THREE.Mesh {
   const mesh = new THREE.Mesh(builder.build(), material);
   mesh.name = name;

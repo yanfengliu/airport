@@ -7,9 +7,10 @@
 // The cutting of a road is as wide as its paving and a margin each side, from where the road goes
 // below the ground to where it comes up again. Where two cuttings lie on each other at one height,
 // two roads that part or join below the ground, they are one cutting: no wall stands where there
-// is another's floor at the foot of it. Where one floor is higher than the other, a road that
-// crosses over a deeper one or climbs away beside it, the lower one's wall goes up to the higher
-// floor and no further. Where the roads at a node meet at an angle, the floor is filled out
+// is floor at the foot of it, another road's or the road's own where it turns tighter than its
+// cutting is wide. Where one floor is higher than the other, a road that crosses over a deeper one
+// or climbs away beside it, the lower one's wall goes up to the higher floor and no further.
+// Where the roads at a node meet at an angle, the floor is filled out
 // between their ends. And a tunnel has a short open piece at each end that a cutting comes to: its
 // mouth is the wall across the far end of that, a few metres in, or further in where the tunnel
 // leaves an open road at an angle and its mouth would stand half in that road's cutting.
@@ -29,7 +30,7 @@ export const MOUTH_SETBACK = 3;
 export const MOUTH_REACH = 24;
 /** Two floors no further apart in height than this, metres, are one floor: no wall between them. */
 export const ONE_FLOOR = 0.4;
-/** How far outside a piece's own floor a wall's foot is looked for on another's: on the line itself both pieces have it. */
+/** How far outside a piece's outline a floor is looked for at the foot of its wall: on the line itself its own is there. */
 const OUTSIDE = 0.05;
 /** Walls are settled a stretch of this length at a time, metres. */
 const WALL_PIECE = 1;
@@ -51,9 +52,15 @@ export interface Cuttings {
   mouths: number[];
   /**
    * The paving of roads on the ground that lies over a cutting, as triangles of x and y, six
-   * numbers each: a road that crosses over one. The ground is not opened under it.
+   * numbers each: a road that crosses over one. The ground is not opened under it, and the road
+   * below is under a bridge there.
    */
   over: number[];
+  /**
+   * The open ends of the tunnels: which edge each is of, and the line of it, x, y and z of each of
+   * its points, the way the edge goes. The road is in the open there, to be laid as any other is.
+   */
+  ends: { edge: number; pts: number[] }[];
 }
 
 /** One part of the floor: a road's stretch below the ground, a tunnel's open end, or what fills out a node. */
@@ -167,16 +174,14 @@ const CELL = 12;
 class Patchwork {
   private readonly cells = new Map<number, number[]>();
   private readonly tris: number[] = [];
-  private readonly owners: number[] = [];
 
   private static key(cx: number, cy: number): number {
     return (cx + 4096) * 8192 + cy + 4096;
   }
 
-  add(tris: readonly number[], owner: number): void {
+  add(tris: readonly number[]): void {
     for (let at = 0; at < tris.length; at += 9) {
-      const id = this.owners.length;
-      this.owners.push(owner);
+      const id = this.tris.length / 9;
       for (let k = 0; k < 9; k += 1) this.tris.push(tris[at + k]);
       const xs = [tris[at], tris[at + 3], tris[at + 6]];
       const ys = [tris[at + 1], tris[at + 4], tris[at + 7]];
@@ -191,12 +196,11 @@ class Patchwork {
     }
   }
 
-  /** The height of each triangle the point is on that is not `but`'s, there. */
-  heights(x: number, y: number, but = -1): number[] {
+  /** The height of each triangle the point is on, there. */
+  heights(x: number, y: number): number[] {
     const out: number[] = [];
     const t = this.tris;
     for (const id of this.cells.get(Patchwork.key(Math.floor(x / CELL), Math.floor(y / CELL))) ?? []) {
-      if (this.owners[id] === but) continue;
       const o = id * 9;
       // How far the point is towards each corner: all three of one sign, it is on the triangle.
       const [x0, y0, x1, y1, x2, y2] = [t[o], t[o + 1], t[o + 3], t[o + 4], t[o + 6], t[o + 7]];
@@ -318,19 +322,20 @@ export function cuttings(roads: Roads, deckFrom: number): Cuttings {
   // begins is settled first, since the floor is filled out between the ends at a node, and how
   // far in each goes after, since its mouth is to stand clear of that.
   const reached = new Set(ends.keys());
-  const stubs: { line: number[]; half: number; least: number; most: number }[] = [];
-  for (const e of roads.edges) {
-    if (!e.tunnel) continue;
+  const stubs: { edge: number; back: boolean; line: number[]; half: number; least: number; most: number }[] = [];
+  roads.edges.forEach((e, edge) => {
+    if (!e.tunnel) return;
     // Open at both ends, it keeps a roof over its middle.
     const most = reached.has(e.a) && reached.has(e.b) ? Math.min(MOUTH_REACH, e.len / 2 - 1) : MOUTH_REACH;
-    if (most < 0.5) continue;
-    for (const [node, line] of [[e.a, e.pts], [e.b, reversed(e.pts)]] as const) {
-      if (!reached.has(node)) continue;
+    if (most < 0.5) return;
+    for (const back of [false, true]) {
+      if (!reached.has(back ? e.b : e.a)) continue;
+      const line = back ? reversed(e.pts) : e.pts;
       const half = roadWidth(e) / 2;
-      stubs.push({ line, half, least: Math.min(MOUTH_SETBACK, most), most });
-      endAt(node, sections(firstOf(line, 1), half + CUT_MARGIN, -Infinity)[0]);
+      stubs.push({ edge, back, line, half, least: Math.min(MOUTH_SETBACK, most), most });
+      endAt(back ? e.b : e.a, sections(firstOf(line, 1), half + CUT_MARGIN, -Infinity)[0]);
     }
-  }
+  });
 
   // Between the ends of the pieces that meet at a node: the least shape that holds them all.
   for (const [node, corners] of ends) {
@@ -351,11 +356,15 @@ export function cuttings(roads: Roads, deckFrom: number): Cuttings {
   }
 
   const floor = new Patchwork();
-  pieces.forEach((p, id) => floor.add(p.tris, id));
-  /** The floors just outside a stretch of a piece's outline, to the right of the way round: on the line itself both pieces have it. */
-  const beyond = (id: number, ax: number, ay: number, bx: number, by: number): number[] => {
+  for (const p of pieces) floor.add(p.tris);
+  /**
+   * The floors just outside a stretch of a piece's outline, to the right of the way round. The
+   * piece's own is one of them where it lies on itself: a road that turns tighter than its
+   * cutting is wide, or winds round over itself.
+   */
+  const beyond = (ax: number, ay: number, bx: number, by: number): number[] => {
     const length = Math.hypot(bx - ax, by - ay) || 1;
-    return floor.heights((ax + bx) / 2 + ((by - ay) / length) * OUTSIDE, (ay + by) / 2 - ((bx - ax) / length) * OUTSIDE, id);
+    return floor.heights((ax + bx) / 2 + ((by - ay) / length) * OUTSIDE, (ay + by) / 2 - ((bx - ax) / length) * OUTSIDE);
   };
   /** A stretch of outline cut into pieces no longer than `WALL_PIECE`: a long one may have another floor against one part of it only. */
   const cut = (rim: readonly number[], at: number): number[][] => {
@@ -366,38 +375,41 @@ export function cuttings(roads: Roads, deckFrom: number): Cuttings {
       return [ax + (bx - ax) * t0, ay + (by - ay) * t0, az + (bz - az) * t0, ax + (bx - ax) * t1, ay + (by - ay) * t1, az + (bz - az) * t1];
     });
   };
+  const open: Cuttings['ends'] = [];
   for (const stub of stubs) {
     // As far in as it takes for nothing else's floor to lie at the foot of the mouth, a metre at a time.
     let piece: Piece | null = null;
+    let line: number[] = [];
     for (let along = stub.least; ; along = Math.min(stub.most, along + 1)) {
-      const run = sections(firstOf(stub.line, along), stub.half + CUT_MARGIN, -Infinity);
+      line = firstOf(stub.line, along);
+      const run = sections(line, stub.half + CUT_MARGIN, -Infinity);
       piece = stretch(run);
       // Its outline goes across the start, along the right side, and then across the far end.
       piece.mouth = { at: run.length, half: stub.half };
-      const clear = cut(piece.rim, run.length * 6).every(([ax, ay, az, bx, by, bz]) => beyond(-1, ax, ay, bx, by).every((z) => z > (az + bz) / 2 + ONE_FLOOR));
+      const clear = cut(piece.rim, run.length * 6).every(([ax, ay, az, bx, by, bz]) => beyond(ax, ay, bx, by).every((z) => z > (az + bz) / 2 + ONE_FLOOR));
       if (clear || along >= stub.most) break;
     }
-    floor.add(piece.tris, pieces.length);
+    floor.add(piece.tris);
     pieces.push(piece);
+    open.push({ edge: stub.edge, pts: stub.back ? reversed(line) : line });
   }
-
 
   /**
    * How high the wall along a stretch of a piece's outline goes, or null where there is none: none
-   * where another piece's floor is at its foot at this floor's height or lower; to the lowest
-   * floor above it there, if there is one; and to the ground.
+   * where there is floor at its foot at this floor's height or lower; to the lowest floor above
+   * it there, if there is one; and to the ground.
    */
-  const wallTop = (id: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number): number | null => {
+  const wallTop = (ax: number, ay: number, az: number, bx: number, by: number, bz: number): number | null => {
     const foot = (az + bz) / 2;
     let top = 0;
-    for (const z of beyond(id, ax, ay, bx, by)) {
+    for (const z of beyond(ax, ay, bx, by)) {
       if (z <= foot + ONE_FLOOR) return null;
       top = Math.min(top, z);
     }
     return top > foot + 1e-6 ? top : null;
   };
-  const out: Cuttings = { floor: [], walls: [], mouths: [], over: [] };
-  pieces.forEach((p, id) => {
+  const out: Cuttings = { floor: [], walls: [], mouths: [], over: [], ends: open };
+  for (const p of pieces) {
     out.floor.push(...p.tris);
     for (let at = 0; at < p.rim.length; at += 6) {
       const [ax, ay, az, bx, by, bz] = p.rim.slice(at, at + 6);
@@ -409,7 +421,7 @@ export function cuttings(roads: Roads, deckFrom: number): Cuttings {
       let lowest = 0;
       let across = true;
       for (const part of cut(p.rim, at)) {
-        const top = wallTop(id, part[0], part[1], part[2], part[3], part[4], part[5]);
+        const top = wallTop(part[0], part[1], part[2], part[3], part[4], part[5]);
         if (top !== null) {
           out.walls.push(...part, top);
           lowest = Math.min(lowest, top);
@@ -417,7 +429,7 @@ export function cuttings(roads: Roads, deckFrom: number): Cuttings {
       }
       if (mouth && across) out.mouths.push((ax + bx) / 2, (ay + by) / 2, (az + bz) / 2, (by - ay) / length, -(bx - ax) / length, mouth.half, lowest);
     }
-  });
+  }
   for (let at = 0; at < level.length; at += 6) if (floor.under(level, at)) out.over.push(...level.slice(at, at + 6));
   return out;
 }
@@ -428,7 +440,7 @@ export function cuttings(roads: Roads, deckFrom: number): Cuttings {
  */
 export function cuttingFloors(cut: Cuttings): (x: number, y: number) => number[] {
   const floor = new Patchwork();
-  floor.add(cut.floor, 0);
+  floor.add(cut.floor);
   // A place on the line between two triangles of one floor is on both of them.
   return (x, y) => floor.heights(x, y).sort((p, q) => p - q).filter((z, k, all) => k === 0 || z - all[k - 1] > 1e-6);
 }

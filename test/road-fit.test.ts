@@ -7,6 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { onTheApron } from '../src/shared/apron-roads.ts';
 import type { RoadEdge, Roads } from '../src/shared/layout.ts';
 import { MEDIAN, fitRoads } from '../src/shared/road-fit.ts';
 import { LANE_WIDTH, laneOffset, pavedSides, roadWidth } from '../src/shared/road-spec.ts';
@@ -982,7 +983,8 @@ describe('what the fit leaves alone', () => {
 });
 
 describe('the map, fitted', () => {
-  const mapped = loadMappedLayoutFromDisk().roads;
+  // What the fit is given: the map's roads with the airside ones on the apron (apron-roads.test.ts).
+  const mapped = onTheApron(loadMappedLayoutFromDisk().roads);
   const roads = loadLayoutFromDisk().roads;
 
   it('is what every reader of the layout is given, and leaves the generated roads as they were', () => {

@@ -75,6 +75,27 @@ const onOne = (tris: readonly number[], x: number, y: number): boolean => {
   return false;
 };
 
+/**
+ * What is wrong with the walls, if anything: each is to have its own floor at its foot on the left
+ * of the way it is given, no floor at its foot or lower on the right, and its top at the lowest
+ * floor above it there, or at the ground.
+ */
+const wrongWalls = (walls: readonly Wall[], floors: (x: number, y: number) => number[]): string[] => {
+  const wrong: string[] = [];
+  for (const w of walls) {
+    const [ux, uy] = [(w.bx - w.ax) / w.length, (w.by - w.ay) / w.length];
+    const say = (what: string): void => void wrong.push(`${what} at (${w.x.toFixed(1)}, ${w.y.toFixed(1)}, ${w.foot.toFixed(2)}) top ${w.top.toFixed(2)}`);
+    if (!(w.top > w.foot && w.top <= 0)) say('no height');
+    if (!floors(w.x - uy * 0.1, w.y + ux * 0.1).some((z) => Math.abs(z - w.foot) < 0.05)) say('no floor inside');
+    const outside = floors(w.x + uy * 0.05, w.y - ux * 0.05);
+    const others = outside.filter((z) => z > w.foot + ONE_FLOOR);
+    if (others.length < outside.length) say('floor at its foot outside');
+    const least = others.length ? Math.min(0, ...others) : 0;
+    if (Math.abs(w.top - least) > 0.05) say(`top is not ${least.toFixed(2)}`);
+  }
+  return wrong;
+};
+
 const made = (ways: readonly Way[]): { cut: Cuttings; walls: Wall[]; mouths: Mouth[]; floors: (x: number, y: number) => number[] } => {
   const cut = cuttings(roadsOf(ways, 12), DECK);
   return { cut, walls: wallsOf(cut), mouths: mouthsOf(cut), floors: cuttingFloors(cut) };
@@ -250,14 +271,61 @@ describe('a deep road with a shallow one crossing over it, both below the ground
     expect(floors(100, 50).map((z) => Math.round(z * 10) / 10)).toEqual([-1]);
   });
 
-  it('counts floors no further apart in height than a step as one floor, with no wall between', () => {
-    const { walls: stepped } = made([
-      { pts: [[0, 0, -6.5], [200, 0, -6.5]] },
-      { pts: [[100, -100, -6.5 + ONE_FLOOR - 0.05], [100, 100, -6.5 + ONE_FLOOR - 0.05]] },
-    ]);
-    // The lower one's wall is not there where the other is; the higher one's is not there either.
-    for (const w of [...alongY(stepped, SIDE), ...alongY(stepped, -SIDE)]) expect(Math.abs(w.x - 100)).toBeGreaterThan(SIDE - 1);
-    for (const w of [...alongX(stepped, 100 + SIDE), ...alongX(stepped, 100 - SIDE)]) expect(Math.abs(w.y)).toBeGreaterThan(SIDE - 1);
+  const crossedAt = (z: number): Wall[] => made([{ pts: [[0, 0, -6.5], [200, 0, -6.5]] }, { pts: [[100, -100, z], [100, 100, z]] }]).walls;
+
+  it('counts floors a kerb\'s height apart as one floor, with no wall between', () => {
+    // 35 cm up, and 35 cm down.
+    for (const z of [-6.15, -6.85]) {
+      const stepped = crossedAt(z);
+      // The lower one's wall is not there where the other is; the higher one's is not there either.
+      for (const w of [...alongY(stepped, SIDE), ...alongY(stepped, -SIDE)]) expect(Math.abs(w.x - 100)).toBeGreaterThan(SIDE - 1);
+      for (const w of [...alongX(stepped, 100 + SIDE), ...alongX(stepped, 100 - SIDE)]) expect(Math.abs(w.y)).toBeGreaterThan(SIDE - 1);
+    }
+  });
+
+  it('counts floors half a metre apart or more as two: the lower one keeps its wall under the other, that far up', () => {
+    for (const z of [-6, -5.5, -3]) {
+      const stepped = crossedAt(z);
+      const under = [...alongY(stepped, SIDE), ...alongY(stepped, -SIDE)].filter((w) => Math.abs(w.x - 100) < SIDE - 1);
+      expect(total(under), `the other at ${z}`).toBeGreaterThan(2 * (2 * SIDE - 2) - 2.1);
+      for (const w of under) expect(w.top, `the other at ${z}`).toBeCloseTo(z, 6);
+    }
+  });
+});
+
+describe('a road whose cutting lies on itself', () => {
+  it('has no wall on its own floor where it turns tighter than its cutting is wide', () => {
+    // 5 m down: east for 60 m, a quarter turn to the left on a radius of 2 m, and north for 60 m.
+    // The inner edge of the way in and of the way out cross 2.4 m short of the turn, and what is
+    // past that of each lies on the other's floor.
+    const turn = Array.from({ length: 7 }, (_, k) => [2 * Math.sin((k * Math.PI) / 12), 2 - 2 * Math.cos((k * Math.PI) / 12), -5]);
+    const { walls, floors } = made([{ pts: [[-60, 0, -5], ...turn, [2, 62, -5]] }]);
+    expect(wrongWalls(walls, floors)).toEqual([]);
+    // The two inner walls come to their corner, and stop there.
+    const [inX, inY] = [2 - SIDE, SIDE];
+    const inner = [...alongY(walls, inY).filter((w) => w.x < 0), ...alongX(walls, inX).filter((w) => w.y > 2)];
+    for (const w of alongY(walls, inY)) expect(Math.max(w.ax, w.bx)).toBeLessThan(inX + 1.01);
+    for (const w of alongX(walls, inX)) expect(Math.min(w.ay, w.by)).toBeGreaterThan(inY - 1.01);
+    expect(total(inner)).toBeGreaterThan(2 * (60 + inX) - 2.1);
+    expect(total(inner)).toBeLessThan(2 * (60 + inX) + 2.1);
+    // All of it: the two ends, 8.8 m each; the outside, 60 m, a quarter of a circle of 6.4 m and
+    // 60 m; and the inside, 57.6 m twice. The walls on its own floor would be 8.6 m more.
+    expect(total(walls)).toBeGreaterThan(262.9 - 2.5);
+    expect(total(walls)).toBeLessThan(262.9 + 2.5);
+    // And the floor is whole across the turn.
+    for (const [x, y] of [[0, 0], [2, 2], [-2, 4], [4, -2], [-2.3, 4.3], [5, 1]]) expect(floors(x, y)[0], `(${x}, ${y})`).toBeCloseTo(-5, 6);
+  });
+
+  it('is two floors where it winds round over itself: its wall below goes up to its own floor above, as to another road\'s', () => {
+    // One road: east 8 m down, round to the left as it climbs, and back across its own start 2 m down.
+    const { walls, floors } = made([{ pts: [[-60, 0, -8], [60, 0, -8], [120, 0, -7], [120, 80, -5], [0, 80, -3], [0, 30, -2], [0, -60, -2]] }]);
+    expect(floors(0, 0).map((z) => Math.round(z * 10) / 10)).toEqual([-8, -2]);
+    expect(wrongWalls(walls, floors)).toEqual([]);
+    const below = [...alongY(walls, SIDE), ...alongY(walls, -SIDE)].filter((w) => w.foot < -7.9 && Math.abs(w.x) < SIDE - 1);
+    expect(total(below)).toBeGreaterThan(2 * (2 * SIDE - 2) - 2.1);
+    for (const w of below) expect(w.top).toBeCloseTo(-2, 6);
+    // And above, no wall stands where the road below is open beside it.
+    for (const w of [...alongX(walls, SIDE), ...alongX(walls, -SIDE)].filter((v) => v.foot > -2.1 && v.y < 30)) expect(Math.abs(w.y)).toBeGreaterThan(SIDE - 1);
   });
 });
 
@@ -293,6 +361,21 @@ describe('a tunnel', () => {
     expect(floors(170, 0)).toEqual([]);
     expect(floors(216.9, 0)).toEqual([]);
     expect(floors(217.1, 0)[0]).toBeCloseTo(-6.5, 6);
+  });
+
+  it('gives each open end as a line, the way the tunnel goes, for its road to be laid there', () => {
+    const lines = (ways: readonly Way[]): number[][] => made(ways).cut.ends.map((end) => end.pts.map((v) => Math.round(v * 1e6) / 1e6));
+    // The tunnel is the second of the roads: three metres of it at its start, and three at its end.
+    expect(made([down, tunnel(120, 220), up(220)]).cut.ends.map((end) => end.edge)).toEqual([1, 1]);
+    expect(lines([down, tunnel(120, 220), up(220)])).toEqual([[120, 0, -6.5, 123, 0, -6.5], [217, 0, -6.5, 220, 0, -6.5]]);
+    // Given the other way, its ends go that way.
+    expect(lines([down, { pts: [[220, 0, -6.5], [120, 0, -6.5]], tunnel: true }, up(220)])).toEqual([[220, 0, -6.5, 217, 0, -6.5], [123, 0, -6.5, 120, 0, -6.5]]);
+    // As far as the mouth is in: straight on past the end of a first piece shorter than that, and the two metres each end of a short tunnel.
+    expect(lines([down, tunnel(120, 121), tunnel(121, 221), up(221)])).toEqual([[120, 0, -6.5, 123, 0, -6.5], [218, 0, -6.5, 221, 0, -6.5]]);
+    expect(lines([down, tunnel(120, 126), up(126)])).toEqual([[120, 0, -6.5, 122, 0, -6.5], [124, 0, -6.5, 126, 0, -6.5]]);
+    // And none where no open road comes.
+    expect(made([tunnel(0, 100), tunnel(100, 200)]).cut.ends).toEqual([]);
+    expect(made([down, tunnel(120, 220), tunnel(220, 320), up(320)]).cut.ends.map((end) => end.edge)).toEqual([1, 2]);
   });
 
   it('is opened only at an end that an open road comes to: not where one tunnel carries on as another', () => {
@@ -335,18 +418,36 @@ describe('a tunnel', () => {
     expect(total(alongX(walls, -SIDE))).toBeCloseTo(200, 6);
   });
 
+  it('has the floor filled out between an open road\'s end and its own where it leaves at an angle', () => {
+    // An open road east to a node, and a tunnel on from it 45 degrees to the left.
+    const { floors, mouths } = made([
+      { pts: [[-100, 0, -6.5], [0, 0, -6.5]] },
+      { pts: [[0, 0, -6.5], [70.7, 70.7, -6.5]], tunnel: true },
+    ]);
+    // On the outside of the bend, past the end of the one and short of the start of the other.
+    const [x, y] = [3.5 * Math.cos((-67.5 * Math.PI) / 180), 3.5 * Math.sin((-67.5 * Math.PI) / 180)];
+    expect(floors(x, y)).toHaveLength(1);
+    expect(floors(x, y)[0]).toBeCloseTo(-6.5, 6);
+    expect(floors((x * 4.2) / 3.5, (y * 4.2) / 3.5)).toEqual([]);
+    expect(mouths).toHaveLength(1);
+  });
+
   it('has its mouth no further in than MOUTH_REACH, whatever is in the way', () => {
     // A tunnel that leaves an open road at 5 degrees: it is not clear of that road's cutting for 100 m.
     const far = [200 * Math.cos((5 * Math.PI) / 180), 200 * Math.sin((5 * Math.PI) / 180)];
-    const { floors } = made([
+    const { floors, mouths, cut } = made([
       { pts: [[-100, 0, -6.5], [0, 0, -6.5]] },
       { pts: [[0, 0, -6.5], [200, 0, -6.5]] },
       { pts: [[0, 0, -6.5], [far[0], far[1], -6.5]], tunnel: true },
     ]);
-    // On the tunnel's line and on the side away from the open road: opened to MOUTH_REACH, and no further.
+    // On the tunnel's line and on the side away from the open road: opened for 24 m, and no further.
     const at = (s: number): number[] => floors((far[0] * s) / 200 - (far[1] / 200) * 4.3, (far[1] * s) / 200 + (far[0] / 200) * 4.3);
-    expect(at(MOUTH_REACH - 0.5)).toHaveLength(1);
-    expect(at(MOUTH_REACH + 0.5)).toEqual([]);
+    expect(MOUTH_REACH).toBe(24);
+    expect(at(23.5)).toHaveLength(1);
+    expect(at(24.5)).toEqual([]);
+    expect(cut.ends).toHaveLength(1);
+    // And it is given no mouth there: a mouth is in a wall that stands all the way across, and half of this one would be in the open road.
+    expect(mouths).toEqual([]);
   });
 
   it('has its mouth in a wall that goes up to a road crossing over it, where there is one', () => {
@@ -429,8 +530,9 @@ describe('the map\'s own roads', () => {
         if (!floors(x, y).some((f) => Math.abs(f - z) < 0.05)) missed.push(`edge ${id} at (${x.toFixed(0)}, ${y.toFixed(0)}, ${z.toFixed(1)})`);
       }
     });
-    // Some ten kilometres of them.
-    expect(below).toBeGreaterThan(8000);
+    // Some five kilometres of them, all public roads: the airside ones are on the apron (apron-roads.test.ts).
+    expect(below).toBeGreaterThan(5000);
+    expect(roads.edges.filter((e) => e.cls === 'airside' && !e.tunnel && e.pts.some((v, k) => k % 3 === 2 && v < -0.1)).length).toBeLessThan(3);
     expect(missed).toEqual([]);
   });
 
@@ -464,22 +566,10 @@ describe('the map\'s own roads', () => {
   });
 
   it('have a wall wherever a floor has no other at its edge, as high as to the ground or to the next floor up', () => {
-    expect(walls.length).toBeGreaterThan(15000);
-    const wrong: string[] = [];
-    for (const w of walls) {
-      const [ux, uy] = [(w.bx - w.ax) / w.length, (w.by - w.ay) / w.length];
-      const say = (what: string): void => void wrong.push(`${what} at (${w.x.toFixed(1)}, ${w.y.toFixed(1)}, ${w.foot.toFixed(2)}) top ${w.top.toFixed(2)}`);
-      if (!(w.top > w.foot && w.top <= 0)) say('no height');
-      // The cutting on the left: its own floor is there, at its foot.
-      if (!floors(w.x - uy * 0.1, w.y + ux * 0.1).some((z) => Math.abs(z - w.foot) < 0.05)) say('no floor inside');
-      // And on the right no floor at its foot or below: only floors higher up, and it goes up to the lowest of those.
-      const outside = floors(w.x + uy * 0.05, w.y - ux * 0.05);
-      // (Its own floor may be there too where the road bends back on itself.)
-      const others = outside.filter((z) => z > w.foot + ONE_FLOOR);
-      const least = others.length ? Math.min(0, ...others) : 0;
-      if (Math.abs(w.top - least) > 0.05 && outside.length === others.length) say(`top is not ${least.toFixed(2)}`);
-    }
-    expect(wrong.slice(0, 20)).toEqual([]);
+    expect(walls.length).toBeGreaterThan(10000);
+    // The cutting on the left of each, its own floor at its foot; on the right no floor at its
+    // foot or below, only floors higher up, and it goes up to the lowest of those.
+    expect(wrongWalls(walls, floors).slice(0, 20)).toEqual([]);
   });
 
   it('have a tunnel mouth at every end of a tunnel that an open road below the ground comes to, and at no other', () => {
@@ -491,7 +581,7 @@ describe('the map\'s own roads', () => {
       if (reached(e.a)) ends.push({ edge: id, node: e.a, dx: e.pts[3] - e.pts[0], dy: e.pts[4] - e.pts[1] });
       if (reached(e.b)) ends.push({ edge: id, node: e.b, dx: e.pts[n - 6] - e.pts[n - 3], dy: e.pts[n - 5] - e.pts[n - 2] });
     });
-    expect(ends.length).toBeGreaterThan(20);
+    expect(ends.length).toBeGreaterThan(10);
     expect(mouths).toHaveLength(ends.length);
     const taken = new Set<number>();
     for (const end of ends) {
@@ -507,6 +597,27 @@ describe('the map\'s own roads', () => {
       expect(floors(m.x - m.dx * 0.5, m.y - m.dy * 0.5).some((z) => Math.abs(z - m.z) < 0.05)).toBe(true);
       expect(floors(m.x + m.dx * 0.5, m.y + m.dy * 0.5).filter((z) => z < m.z + ONE_FLOOR)).toEqual([]);
       expect(m.top).toBeGreaterThan(m.z + 3);
+    }
+  });
+
+  it('have the open end of each of those tunnels given, the way its edge goes, from the tunnel\'s end to its mouth', () => {
+    expect(cut.ends).toHaveLength(mouths.length);
+    for (const end of cut.ends) {
+      const e = roads.edges[end.edge];
+      expect(e.tunnel, `edge ${end.edge}`).toBe(1);
+      const [n, m] = [end.pts.length, e.pts.length];
+      const [fx, fy] = [end.pts[n - 3] - end.pts[0], end.pts[n - 2] - end.pts[1]];
+      expect(Math.hypot(fx, fy), `edge ${end.edge}`).toBeGreaterThan(MOUTH_SETBACK - 1e-6);
+      expect(Math.hypot(fx, fy), `edge ${end.edge}`).toBeLessThan(MOUTH_REACH + 1e-6);
+      expect(fx * (e.pts[m - 3] - e.pts[0]) + fy * (e.pts[m - 2] - e.pts[1]), `edge ${end.edge}`).toBeGreaterThan(0);
+      // One end of it is the edge's own, and the other is at a mouth.
+      const atStart = Math.hypot(end.pts[0] - e.pts[0], end.pts[1] - e.pts[1]) < 1e-6;
+      const atEnd = Math.hypot(end.pts[n - 3] - e.pts[m - 3], end.pts[n - 2] - e.pts[m - 2]) < 1e-6;
+      expect(atStart || atEnd, `edge ${end.edge}`).toBe(true);
+      const [ix, iy, iz] = atStart ? end.pts.slice(n - 3) : end.pts.slice(0, 3);
+      expect(mouths.some((mouth) => Math.hypot(mouth.x - ix, mouth.y - iy) < 1e-3 && Math.abs(mouth.z - iz) < 1e-3), `edge ${end.edge}`).toBe(true);
+      // And it lies on the floor that was opened for it.
+      expect(floors((end.pts[0] + end.pts[n - 3]) / 2, (end.pts[1] + end.pts[n - 2]) / 2).some((z) => Math.abs(z - (end.pts[2] + end.pts[n - 1]) / 2) < 0.05), `edge ${end.edge}`).toBe(true);
     }
   });
 

@@ -13,6 +13,7 @@ import { createServer } from 'node:http';
 import { extname, join, normalize, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { cuttingsSeen } from './cuttings-seen.mjs';
 import { roadZoomCoverage } from './road-visibility.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -319,6 +320,13 @@ try {
       Math.abs(r.pixels - Math.max(1.5, r.surveyed)) < 0.4 && r.longestGap <= 2)
       && road.inScene.pixels <= road.grazing.pixels + 0.25 && road.covered.pixels < 0.1,
     JSON.stringify(road));
+
+  // Not one place hidden by the ground. Of the 31 along the roads 18 are seen and of the 12 open ends 5, the
+  // others being under a deck, a building or the rail; fewer are asked for, since a vehicle may stand on one.
+  const cut = await page.evaluate(cuttingsSeen);
+  await check('roads below the ground are seen in their cuttings, tunnels are paved to their mouths, and the ground is drawn elsewhere',
+    cut.roads.hidden.length === 0 && cut.ends.hidden.length === 0 && cut.roads.seen >= 12 && cut.ends.seen >= 3 && cut.runway > 0.9,
+    JSON.stringify(cut));
 
   // The day jump keeps what the viewer set up, and goes to the time asked for.
   await page.click('[data-jump="dusk"]');

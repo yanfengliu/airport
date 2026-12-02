@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { VEHICLE_MODELS } from '../src/render/dynamic/vehicle-layer.ts';
+import { OPENED } from '../src/render/static/common.ts';
 import { MODEL_REACH, ParkedCars } from '../src/render/static/parked-cars.ts';
 import type { PolygonData } from '../src/shared/layout.ts';
 import { PARKED_MODELS, layOutStalls, parkedCars, stallLines, type ParkedCar, type ParkingLot } from '../src/shared/parking.ts';
@@ -244,12 +245,35 @@ describe('parked cars drawn', () => {
     expect(parked.hiddenWithin).toBe(0);
   });
 
+  /** The lines painted for some lots: those on the ground, and those on a roof where any lot is one. */
+  const lines = (lots: ParkingLot[]): { onGround: THREE.Mesh; onRoof: THREE.Mesh | undefined } => {
+    const made = new ParkedCars(lots, [], models).group.children;
+    return { onGround: made.find((m) => m.name === 'parking-lines') as THREE.Mesh, onRoof: made.find((m) => m.name === 'parking-lines-raised') as THREE.Mesh | undefined };
+  };
+
   it('paint a lot\'s lines on its ground, and none on a deck that comes with its own', () => {
-    const lines = (lots: ParkingLot[]): THREE.Mesh => new ParkedCars(lots, [], models).group.children.find((m) => m.name === 'parking-lines') as THREE.Mesh;
-    const painted = lines([ground]).geometry.getAttribute('position');
+    const painted = lines([ground]).onGround.geometry.getAttribute('position');
     expect(painted.count).toBe(stallLines(ground).length);
-    const up = lines([lot(21.4)]).geometry.getAttribute('position');
+    const up = lines([lot(21.4)]).onRoof!.geometry.getAttribute('position');
+    expect(up.count).toBe(stallLines(lot(21.4)).length);
     for (let i = 0; i < up.count; i += 1) expect(up.getY(i)).toBeCloseTo(21.4, 6);
-    expect(lines([{ ...ground, painted: true }]).geometry.getAttribute('position')?.count ?? 0).toBe(0);
+    expect(lines([{ ...ground, painted: true }]).onGround.geometry.getAttribute('position')?.count ?? 0).toBe(0);
+  });
+
+  it('leave the lines on the ground undrawn where the ground is opened over a cutting, and never those on a roof', () => {
+    // What is marked as opened is the ground, whatever stands in front of it: a roof's lines are not the ground's.
+    const { onGround, onRoof } = lines([ground, lot(21.4)]);
+    const [low, high] = [onGround.geometry.getAttribute('position'), onRoof!.geometry.getAttribute('position')];
+    expect(low.count).toBe(stallLines(ground).length);
+    expect(high.count).toBe(stallLines(lot(21.4)).length);
+    for (let i = 0; i < low.count; i += 1) expect(low.getY(i)).toBe(0);
+    for (let i = 0; i < high.count; i += 1) expect(high.getY(i)).toBeCloseTo(21.4, 6);
+    const [ofGround, ofRoof] = [onGround.material as THREE.Material, onRoof!.material as THREE.Material];
+    expect([ofGround.stencilWrite, ofGround.stencilFunc, ofGround.stencilRef, ofGround.stencilWriteMask]).toEqual([true, THREE.NotEqualStencilFunc, OPENED, 0]);
+    expect(ofRoof.stencilWrite).toBe(false);
+    // Both fade out with distance, and are drawn as paint on what they lie on.
+    expect(ofRoof.transparent && ofGround.transparent).toBe(true);
+    expect(onRoof!.renderOrder).toBe(onGround.renderOrder);
+    expect(lines([ground]).onRoof).toBeUndefined();
   });
 });

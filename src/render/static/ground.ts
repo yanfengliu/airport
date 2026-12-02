@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import type { Land, SurfaceKind } from '../../shared/layout.ts';
 import { MeshBuilder, box, fillPolygon, ribbon, rgb, wallPolygon, type RGB } from '../builder.ts';
 import { waterNormals } from '../textures.ts';
-import { ORDER, PALETTE, decalMaterial, decalMesh, grainTexture, solidMesh } from './common.ts';
+import { ORDER, PALETTE, decalMaterial, decalMesh, grainTexture, ofTheGround, solidMesh } from './common.ts';
 
 const WATER_LEVEL = -1.4;
 const TILE = 1 / 40;
@@ -37,7 +37,8 @@ export function buildGround(land: Land): Ground {
   // ---- the bay --------------------------------------------------------------------------
   const ripples = waterNormals();
   ripples.repeat.set(330, 330);
-  const waterMaterial = new THREE.MeshStandardMaterial({
+  // It lies under the land too, and is not to be seen in a cutting that goes below it.
+  const waterMaterial = ofTheGround(new THREE.MeshStandardMaterial({
     color: 0x2a5568,
     roughness: 0.16,
     metalness: 0.02,
@@ -47,7 +48,7 @@ export function buildGround(land: Land): Ground {
     polygonOffset: true,
     polygonOffsetFactor: 2,
     polygonOffsetUnits: 8,
-  });
+  }));
   const water = new THREE.Mesh(new THREE.PlaneGeometry(90_000, 90_000), waterMaterial);
   water.rotation.x = -Math.PI / 2;
   water.position.y = WATER_LEVEL;
@@ -56,19 +57,23 @@ export function buildGround(land: Land): Ground {
   group.add(water);
 
   // ---- dry land, with a rock edge down to the water ---------------------------------------
+  // The flat of it is one mesh and its edges and rocks another: only the flat is left undrawn
+  // over a cutting, and a rock in front of one is not to have a hole in it.
   const solid = new MeshBuilder();
+  const edges = new MeshBuilder();
   const rock = SURFACE_COLOUR.rock;
   for (const p of land.land) {
     fillPolygon(solid, p, 0, PALETTE.land, TILE);
-    wallPolygon(solid, p, WATER_LEVEL - 0.4, 0, rock);
+    wallPolygon(edges, p, WATER_LEVEL - 0.4, 0, rock);
   }
   for (const s of land.surfaces) {
     if (s.kind !== 'rock') continue;
-    fillPolygon(solid, s.poly, 0.7, rock, TILE);
-    wallPolygon(solid, s.poly, WATER_LEVEL - 0.4, 0.7, rock);
+    fillPolygon(edges, s.poly, 0.7, rock, TILE);
+    wallPolygon(edges, s.poly, WATER_LEVEL - 0.4, 0.7, rock);
   }
-  const landMesh = solidMesh(solid, new THREE.MeshLambertMaterial({ vertexColors: true, map: grainTexture() }), 'land', false);
-  group.add(landMesh);
+  const landMaterial = (): THREE.Material => new THREE.MeshLambertMaterial({ vertexColors: true, map: grainTexture() });
+  group.add(solidMesh(solid, ofTheGround(landMaterial()), 'land', false));
+  group.add(solidMesh(edges, landMaterial(), 'shore', false));
 
   // ---- ground cover, largest patches first so smaller ones draw over them -----------------
   const cover = new MeshBuilder();
@@ -77,7 +82,7 @@ export function buildGround(land: Land): Ground {
     fillPolygon(cover, s.poly, 0, SURFACE_COLOUR[s.kind], TILE);
   }
   for (const w of land.waterways) ribbon(cover, w.pts, 2, w.width, PALETTE.water);
-  group.add(decalMesh(cover, ORDER.surface, decalMaterial({ map: grainTexture() }), 'ground-cover'));
+  group.add(decalMesh(cover, ORDER.surface, ofTheGround(decalMaterial({ map: grainTexture() })), 'ground-cover'));
 
   // ---- approach-light piers ---------------------------------------------------------------
   const pier = new MeshBuilder();

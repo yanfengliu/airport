@@ -6,6 +6,7 @@
 // is the one at the same x.
 
 import { describe, expect, it } from 'vitest';
+import { onTheApron } from '../src/shared/apron-roads.ts';
 import type { RoadEdge, Roads } from '../src/shared/layout.ts';
 import { ONE_SURFACE, STEEPEST, fitRoads } from '../src/shared/road-fit.ts';
 import { LANE_WIDTH } from '../src/shared/road-spec.ts';
@@ -487,7 +488,8 @@ function besides(roads: Roads): { edge: number; k: number; other: number; dz: nu
 }
 
 describe('the heights of the map’s roads, fitted', () => {
-  const mapped = loadMappedLayoutFromDisk().roads;
+  // What the fit is given: the map's roads with the airside ones on the apron (apron-roads.test.ts).
+  const mapped = onTheApron(loadMappedLayoutFromDisk().roads);
   const roads = loadLayoutFromDisk().roads;
   // The lanes where the fit puts them, with every road as high as the map has it.
   const placed = fitRoads(mapped, false);

@@ -2,6 +2,7 @@
 
 import * as THREE from 'three';
 import type { RoadClass, RoadEdge, Roads } from '../../shared/layout.ts';
+import type { Cuttings } from '../../shared/road-cuttings.ts';
 import { LANE_WIDTH, SHOULDER, pavedSides } from '../../shared/road-spec.ts';
 import { MeshBuilder, disc, ribbon, shade, type RGB } from '../builder.ts';
 import { LANE_PERIOD, laneRibbonWidth, laneTexture, type LaneSpec } from '../textures.ts';
@@ -158,8 +159,12 @@ export function junctionDiscs(roads: Roads): { x: number; y: number; z: number; 
   return discs;
 }
 
-/** The roads; `carried` says where a building carries a deck, so that no pier stands there. */
-export function buildRoads(roads: Roads, carried: (x: number, y: number) => boolean = () => false): THREE.Group {
+/**
+ * The roads. `carried` says where a deck needs no pier under it, as where a building carries it,
+ * and `open` gives the ends of the tunnels that are in the open (shared/road-cuttings.ts): the rest
+ * of a tunnel is not drawn.
+ */
+export function buildRoads(roads: Roads, carried: (x: number, y: number) => boolean = () => false, open: Cuttings['ends'] = []): THREE.Group {
   const group = new THREE.Group();
   group.name = 'roads';
 
@@ -172,8 +177,7 @@ export function buildRoads(roads: Roads, carried: (x: number, y: number) => bool
   const concrete = PALETTE.concrete;
   const white: RGB = [1, 1, 1];
 
-  roads.edges.forEach((e) => {
-    if (e.tunnel) return;
+  const lay = (e: RoadEdge): void => {
     const spec = laneSpec(e);
     const width = laneRibbonWidth(spec);
     const runs = heightRuns(e);
@@ -222,7 +226,15 @@ export function buildRoads(roads: Roads, carried: (x: number, y: number) => bool
         else ribbon(entry.ground, e.pts, 3, width, white, laid);
       }
     }
-  });
+  };
+  for (const e of roads.edges) if (!e.tunnel) lay(e);
+  // The open end of a tunnel is the tunnel's road for as far as it is open, with its own edge lines.
+  for (const end of open) {
+    const e = roads.edges[end.edge];
+    let len = 0;
+    for (let i = 3; i < end.pts.length; i += 3) len += Math.hypot(end.pts[i] - end.pts[i - 3], end.pts[i + 1] - end.pts[i - 2]);
+    lay({ a: e.a, b: e.b, pts: end.pts, len, cls: e.cls, lanes: e.lanes, back: e.back, speed: e.speed });
+  }
 
   for (const j of junctionDiscs(roads)) disc(junction, j.x, j.y, j.z, j.radius, PALETTE.asphalt);
 

@@ -59,6 +59,8 @@ export class Stage {
     this.renderer = new THREE.WebGLRenderer({
       canvas: options.canvas,
       antialias: true,
+      // For leaving the ground undrawn over a road in a cutting (static/cuttings.ts).
+      stencil: true,
       powerPreference: 'high-performance',
       preserveDrawingBuffer: options.preserveDrawingBuffer ?? false,
     });

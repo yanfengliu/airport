@@ -11,7 +11,7 @@ import { LINE_WIDTH, PARKED_MODELS, stallLines, type ParkedCar, type ParkingLot 
 import { MeshBuilder, box, ribbon, shade, type RGB } from '../builder.ts';
 import { VEHICLE_MODELS } from '../dynamic/vehicle-layer.ts';
 import { paintedMaterial, placement, type Models } from '../models/library.ts';
-import { ORDER, PALETTE, decalMaterial, decalMesh } from './common.ts';
+import { ORDER, PALETTE, decalMaterial, decalMesh, ofTheGround } from './common.ts';
 
 /** Metres across a block of ground whose cars are drawn together. */
 const BLOCK = 320;
@@ -47,23 +47,33 @@ function farShape(): THREE.BufferGeometry {
   return b.build();
 }
 
-/** The stall lines of every lot that does not come with its own, as paint on its ground that fades out with distance. */
-function paintLines(lots: readonly ParkingLot[]): THREE.Mesh {
-  const b = new MeshBuilder();
+/**
+ * The stall lines of every lot that does not come with its own, as paint on its ground that fades
+ * out with distance: those on the ground, and those on a roof. The ones on the ground are the
+ * ground's, not drawn where it is opened over a road in a cutting; the ones on a roof are not,
+ * since what is marked as opened is the ground, whatever stands in front of it.
+ */
+function paintLines(lots: readonly ParkingLot[]): THREE.Mesh[] {
+  const ground = new MeshBuilder();
+  const raised = new MeshBuilder();
   const paint = shade(PALETTE.paintWhite, 0.92);
   for (const lot of lots) {
     if (lot.painted) continue;
     const segments = stallLines(lot);
-    for (let i = 0; i < segments.length; i += 4) ribbon(b, segments.slice(i, i + 4), 2, LINE_WIDTH, paint, { lift: lot.h ?? 0 });
+    for (let i = 0; i < segments.length; i += 4) ribbon(lot.h ? raised : ground, segments.slice(i, i + 4), 2, LINE_WIDTH, paint, { lift: lot.h ?? 0 });
   }
-  const material = decalMaterial({ transparent: true });
-  material.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying float vAway;').replace('#include <project_vertex>', '#include <project_vertex>\nvAway = -mvPosition.z;');
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vAway;')
-      .replace('#include <color_fragment>', `#include <color_fragment>\ndiffuseColor.a *= 1.0 - smoothstep(${LINES_FADE[0].toFixed(1)}, ${LINES_FADE[1].toFixed(1)}, vAway);`);
+  const fading = (material: THREE.Material): THREE.Material => {
+    material.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying float vAway;').replace('#include <project_vertex>', '#include <project_vertex>\nvAway = -mvPosition.z;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying float vAway;')
+        .replace('#include <color_fragment>', `#include <color_fragment>\ndiffuseColor.a *= 1.0 - smoothstep(${LINES_FADE[0].toFixed(1)}, ${LINES_FADE[1].toFixed(1)}, vAway);`);
+    };
+    return material;
   };
-  return decalMesh(b, ORDER.paint, material, 'parking-lines');
+  const meshes = [decalMesh(ground, ORDER.paint, fading(ofTheGround(decalMaterial({ transparent: true }))), 'parking-lines')];
+  if (raised.vertexCount) meshes.push(decalMesh(raised, ORDER.paint, fading(decalMaterial({ transparent: true })), 'parking-lines-raised'));
+  return meshes;
 }
 
 interface Block {
@@ -114,7 +124,7 @@ export class ParkedCars {
     this.count = cars.length;
     this.near = new Int32Array(cars.length);
     this.away = new Float32Array(cars.length);
-    this.group.add(paintLines(lots));
+    this.group.add(...paintLines(lots));
 
     const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.25, envMapIntensity: 0.8 });
     material.onBeforeCompile = (shader) => {

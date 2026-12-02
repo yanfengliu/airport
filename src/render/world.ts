@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { bridgeLines } from '../shared/jet-bridge.ts';
 import { courtyard3 } from '../shared/courtyard3.ts';
 import type { Building, Layout, TerminalBuilding } from '../shared/layout.ts';
+import { cuttingFloors, cuttings } from '../shared/road-cuttings.ts';
 import { insidePolygon, withinAny } from '../sim/terminal/fittings.ts';
 import { Lights } from './lights.ts';
 import type { Models } from './models/library.ts';
@@ -11,12 +12,13 @@ import { airfieldFurniture, airfieldLamps, buildAirfieldProps } from './static/a
 import { buildAirfieldGround } from './static/airfield.ts';
 import { buildBridges, type BridgeEnd } from './static/bridges.ts';
 import { buildBuildings, type NightGlow } from './static/buildings.ts';
+import { buildCuttings } from './static/cuttings.ts';
 import { buildGroundGlow } from './static/glow.ts';
 import { buildKitBuildings, kitBuildings } from './static/kit-buildings.ts';
 import { buildGround } from './static/ground.ts';
 import { buildTower } from './static/landmarks.ts';
 import { buildRail } from './static/rail.ts';
-import { buildRoads } from './static/roads.ts';
+import { ELEVATED_FROM, buildRoads } from './static/roads.ts';
 import { INTERNATIONAL_MAIN_HALL, buildTerminalShells } from './static/terminals.ts';
 import { facadeTextures } from './textures.ts';
 
@@ -90,10 +92,16 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map()): St
   const ground = buildGround(layout.land);
   group.add(ground.group);
   group.add(buildAirfieldGround(layout.airfield));
-  // Where a road or a railway passes through a terminal, the building carries it: no piers in the halls.
+  // The roads below the ground that are not in a tunnel: the ground is opened over them.
+  const cut = cuttings(layout.roads, ELEVATED_FROM);
+  const floors = cuttingFloors(cut);
+  group.add(buildCuttings(cut));
+  // Where a road or a railway passes through a terminal, the building carries it: no piers in the
+  // halls. And none in a cutting, on the road below.
   const inTerminal = withinAny(layout.terminals.buildings.map((b) => b.poly));
-  group.add(buildRoads(layout.roads, inTerminal));
-  group.add(buildRail(layout.rail, inTerminal));
+  const noPier = (x: number, y: number): boolean => inTerminal(x, y) || floors(x, y).length > 0;
+  group.add(buildRoads(layout.roads, noPier, cut.ends));
+  group.add(buildRail(layout.rail, noPier));
   // The airfield's furniture, drawn with the models: the gates' floodlights are on its masts.
   const furniture = models.size ? airfieldFurniture(layout) : null;
   if (furniture) group.add(buildAirfieldProps(furniture, models));
