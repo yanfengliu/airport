@@ -10,6 +10,10 @@ import { PeopleLayer } from '../render/dynamic/people-layer.ts';
 import { TrainLayer } from '../render/dynamic/train-layer.ts';
 import { buildInteriors } from '../render/static/interiors.ts';
 import { VehicleLayer } from '../render/dynamic/vehicle-layer.ts';
+import { garageRoofs } from '../render/static/garage-decks.ts';
+import { kitBuildings } from '../render/static/kit-buildings.ts';
+import { ParkedCars } from '../render/static/parked-cars.ts';
+import { parkedCars, parkingLots } from '../shared/parking.ts';
 import { wingOver } from '../render/models/aircraft.ts';
 import { loadModels, type Models } from '../render/models/library.ts';
 import { Stage, approachHaze, hazeFor } from '../render/stage.ts';
@@ -116,10 +120,14 @@ async function start(): Promise<void> {
   const bridgeLayer = new BridgeLayer(world.bridgeEnds, models);
   const showBridgeInterior = bridgeCutaway(world.fixedBridges, bridgeLayer.group);
   const vehicleLayer = new VehicleLayer(models);
+  // Cars stand in the car parks on the ground and on the roofs of the multi-storey ones, as those are drawn.
+  const kit = models.size ? kitBuildings(layout, new Map([...models].map(([id, m]) => [id, m.info.box]))) : null;
+  const lots = [...parkingLots(layout), ...garageRoofs(layout, kit?.placements ?? [], kit?.replaced ?? new Set())];
+  const parked = new ParkedCars(lots, parkedCars(lots), models);
   const trainLayer = new TrainLayer(models);
   const peopleLayer = new PeopleLayer(60_000, models);
   const interiors = buildInteriors(layout, sim.terminals!, models);
-  stage.scene.add(aircraftLayer.group, gseLayer.group, bridgeLayer.group, vehicleLayer.group, trainLayer.group, peopleLayer.group, interiors.departures, interiors.arrivals);
+  stage.scene.add(aircraftLayer.group, gseLayer.group, bridgeLayer.group, vehicleLayer.group, parked.group, trainLayer.group, peopleLayer.group, interiors.departures, interiors.arrivals);
   let inside: Inside = 'off';
   /** Lift the terminal roofs and show one level inside, or put them back. */
   const setInside = (next: Inside): void => {
@@ -360,6 +368,7 @@ async function start(): Promise<void> {
     gseLayer.update(sim.airside.aircraft, poseTime, owed / CONFIG.dt, camera.distance, rampJob);
     bridgeLayer.update(sim.airside.aircraft, sim.time + owed);
     if (sim.roads) vehicleLayer.update(sim.roads.traffic.vehicles, owed / CONFIG.dt, camera.distance, lamps, camera.x, camera.y);
+    parked.update(stage.camera);
     if (sim.transit) trainLayer.update(sim.transit, owed / CONFIG.dt, sim.time + owed);
     if (sim.terminals && inside !== 'off') {
       peopleLayer.fittings = sim.terminals.fittings;

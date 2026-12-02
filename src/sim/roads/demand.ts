@@ -1,6 +1,7 @@
 // Who drives where: through traffic on the freeways and streets, entering at the edges of the
 // map and leaving at another edge, at volumes that follow the hours of the day.
 
+import { CAR_PAINT, PLAIN_PAINTS, PLAIN_SHARE } from '../../shared/vehicle-paint.ts';
 import type { Rng } from '../rng.ts';
 import type { Link, RoadNet } from './net.ts';
 import type { RoadTraffic, Vehicle, VehicleKind } from './traffic.ts';
@@ -13,14 +14,14 @@ const LANE_FLOW: Record<string, number> = { motorway: 1150, trunk: 700, primary:
 
 const KINDS: [VehicleKind, number][] = [['car', 52], ['suv', 30], ['van', 7], ['truck', 7], ['taxi', 3], ['bus', 1]];
 
-const PAINT = [0xf1f2f3, 0xe3e5e8, 0x1e2126, 0x2b2e33, 0x8a9099, 0xb7bcc3, 0x5f6670, 0x7d1f24, 0xa32a2f, 0x1f3a66, 0x2f5d94, 0x36506b, 0x4a5a44, 0x6d5a45, 0xc9b8a0, 0x3c3f45];
+const PAINT: readonly number[] = CAR_PAINT;
 
 export function paintFor(rng: Rng, kind: VehicleKind): number {
   if (kind === 'taxi') return 0xf2c21b;
   if (kind === 'bus') return rng.pick([0xe8eaec, 0x2f6f9f, 0xc7372f]);
   if (kind === 'truck') return rng.pick([0xe8eaec, 0xdadde0, 0x2c4a7a, 0x8a2b2b, 0x3f4349]);
   // White, grey, silver and black are most of what is on the road.
-  return rng.chance(0.62) ? rng.pick(PAINT.slice(0, 7)) : rng.pick(PAINT);
+  return rng.chance(PLAIN_SHARE) ? rng.pick(PAINT.slice(0, PLAIN_PAINTS)) : rng.pick(PAINT);
 }
 
 export function hourlyShare(secondsOfDay: number): number {
