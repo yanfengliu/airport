@@ -23,6 +23,23 @@ export function fittedScene(ways: readonly Way[], speed: number): FittedScene {
   return { mapped, roads, net, traffic: new RoadTraffic(net), poser: new VehiclePoser(net), link: (way) => net.links.find((l) => l.edge === way && l.from === roads.edges[way].a)!.id };
 }
 
+/**
+ * A street with a turning lane. Way 0 runs two lanes east to a node at the origin; way 1 is a piece
+ * of three lanes `length` metres long; from its end way 2 carries two lanes straight on and way 3
+ * takes one off to the right. The piece's third lane opens at the origin, on the right, and leads
+ * only to the road that turns off. Limits of `speed` m/s; the road before is `before` metres long.
+ */
+export function turningLane(length: number, speed = 13, before = 500): FittedScene {
+  const cls = 'secondary' as const;
+  const ways: Way[] = [
+    { pts: [[-before, 0], [0, 0]], lanes: 2, back: 0, cls },
+    { pts: [[0, 0], [length, 0]], lanes: 3, back: 0, cls },
+    { pts: [[length, 0], [length + 500, 0]], lanes: 2, back: 0, cls },
+    { pts: [[length, 0], [length + 30, -4], [length + 55, -16], [length + 70, -36], [length + 75, -200]], lanes: 1, back: 0, cls },
+  ];
+  return fittedScene(ways, speed);
+}
+
 /** Vehicles coming onto a way, so many an hour, each to drive one of `routes`: the ways after the first, and the share of the stream that takes them. */
 export interface Stream {
   way: number;

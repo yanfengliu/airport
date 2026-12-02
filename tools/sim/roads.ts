@@ -73,6 +73,10 @@ for (const name of ['US 101', 'I 380']) {
 }
 const stops = s.stopsMade + s.stopsMissed;
 if (stops && s.stopsMissed > 0.05 * stops) failures.push(`${s.stopsMissed} of ${stops} curb stops given up`);
-if (hours >= 24) console.log(failures.length ? `FAIL: ${failures.join('; ')}` : 'pass: nobody stuck ten minutes, the freeways carry their demand, the curbs are served');
+// A turn is missed by a driver carried past it in the wrong lane: by no more than one driver in
+// five thousand, which is what knowing the lane in time comes to (one in 270 before drivers went
+// straight into a lane that opens and kept the lane for a turn through the junctions before it).
+if (s.missedTurns * 5000 > s.spawned) failures.push(`${s.missedTurns} turns missed by ${s.spawned} drivers`);
+if (hours >= 24) console.log(failures.length ? `FAIL: ${failures.join('; ')}` : 'pass: nobody stuck ten minutes, the freeways carry their demand, the curbs are served, hardly a turn is missed');
 console.log(`ran ${hours} h in ${elapsed.toFixed(1)} s (${Math.round((hours * 3600) / elapsed)}x real time, ${((elapsed * 1000) / steps).toFixed(2)} ms a step); checksum ${roads.checksum()}`);
 process.exit(hours >= 24 && failures.length ? 1 : 0);

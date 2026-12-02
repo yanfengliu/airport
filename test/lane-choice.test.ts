@@ -1,0 +1,248 @@
+// Which lanes of a road keep a driver on its way, and how it gets into them. A driver plans for the
+// junctions it can see, as far off as it looks and however many links the map has cut the road
+// into; knows of each as it comes into view, and not only from the start of a road; keeps the lane
+// a turn needs through the short pieces of a junction on the way to it; and, where no lane of its
+// road runs into the lane it will need, keeps to the nearest. On a street, as on a freeway, a
+// driver who has to move over beside someone eases back to go in behind them.
+// Bound: made-up streets of a few ways. What a driver does inside a junction itself is not held:
+// there a turn is still made from any lane.
+
+import { describe, expect, it } from 'vitest';
+import { CONFIG } from '../src/sim/config.ts';
+import { lanesFor, lookDistance } from '../src/sim/roads/lane-choice.ts';
+import { fittedScene, place, run, turningLane, type FittedScene } from './helpers/road-scenes.ts';
+import type { Scene, Way } from './helpers/small-roads.ts';
+
+const S = 'secondary' as const;
+/** The limit on the made-up streets, m/s: a driver on them looks 520 m ahead. */
+const SPEED = 13;
+
+/** The lanes of `way` that keep a driver `s` metres along it on its way by the ways in `route`, and how far along it works them out again. */
+function choice(on: Scene, way: number, s: number, route: readonly number[]): { lanes: [number, number]; again: number } {
+  const got = lanesFor(on.net, on.net.links[on.link(way)], s, route.map(on.link), 0, -1, { lo: 0, hi: 0, again: 0 });
+  return { lanes: [got.lo, got.hi], again: got.again };
+}
+const lanes = (on: Scene, way: number, s: number, route: readonly number[]): [number, number] => choice(on, way, s, route).lanes;
+
+/** The street with a turning lane 19 m long (`turningLane`), the road before it cut into `pieces` of `each` metres: ways 0 to `pieces` - 1, then the piece with the turning lane, the road on and the road off. */
+function cut(pieces: number, each: number): { on: FittedScene; turning: number[]; straight: number[] } {
+  const ways: Way[] = [];
+  for (let i = 0; i < pieces; i += 1) ways.push({ pts: [[(i - pieces) * each, 0], [(i + 1 - pieces) * each, 0]], lanes: 2, back: 0, cls: S });
+  ways.push({ pts: [[0, 0], [19, 0]], lanes: 3, back: 0, cls: S }, { pts: [[19, 0], [519, 0]], lanes: 2, back: 0, cls: S }, { pts: [[19, 0], [49, -4], [74, -16], [89, -36], [94, -200]], lanes: 1, back: 0, cls: S });
+  const along = Array.from({ length: pieces }, (_, i) => i + 1);
+  return { on: fittedScene(ways, SPEED), turning: [...along, pieces + 2], straight: [...along, pieces + 1] };
+}
+
+describe('the lanes that keep a driver on its way', () => {
+  it('are worked out again where the next junction comes into view, and not only from the start of a road', () => {
+    // 500 m to a turning lane 70 m long: the turn at its end is 570 m from the start of the road, and a driver looks 520 m.
+    const on = turningLane(70, SPEED);
+    const road = on.net.links[on.link(0)];
+    expect(lookDistance(road)).toBe(520);
+    // From 10 m along, the turn is not in view: either lane, and the lanes are to be worked out again 50 m along.
+    expect(choice(on, 0, 10, [1, 3]).lanes).toEqual([0, 1]);
+    expect(choice(on, 0, 10, [1, 3]).again).toBeCloseTo(50, 1);
+    expect(choice(on, 0, 49, [1, 3]).lanes).toEqual([0, 1]);
+    // From there it is: the lane beside the turning lane, and nothing more will come into view from this road.
+    expect(choice(on, 0, 51, [1, 3])).toEqual({ lanes: [1, 1], again: Infinity });
+    expect(choice(on, 0, 51, [1, 2])).toEqual({ lanes: [0, 1], again: Infinity });
+    // A road longer than a driver looks: nothing in view until the junction at its end is.
+    const long = turningLane(19, SPEED, 900);
+    expect(choice(long, 0, 100, [1, 3]).lanes).toEqual([0, 1]);
+    expect(choice(long, 0, 100, [1, 3]).again).toBeCloseTo(380, 1);
+    expect(choice(long, 0, 381, [1, 3]).again).toBeCloseTo(399, 1);
+    expect(choice(long, 0, 400, [1, 3])).toEqual({ lanes: [1, 1], again: Infinity });
+  });
+
+  it('are moved into by a driver who came onto the road before its turn was in view', () => {
+    const on = turningLane(70, SPEED);
+    const road = on.net.links[on.link(0)];
+    const car = place(on, 'car', [0, 1, 3], 0, 20, 12);
+    const wanted: string[] = [];
+    let movedAt = Infinity;
+    run(on, 60, () => {
+      if (car.gone || car.link !== road.id) return;
+      const now = `${car.laneLo}-${car.laneHi}`;
+      if (wanted[wanted.length - 1] !== now) wanted.push(now);
+      // Once it knows: from 50 m along.
+      if (car.s > 50 + 13 * CONFIG.dt) expect(now).toBe('1-1');
+      if (car.lane === 1 && movedAt === Infinity) movedAt = car.s;
+    });
+    expect(wanted).toEqual(['0-1', '1-1']);
+    // It is across within a hundred metres of knowing, with four hundred still to go; and takes its turn.
+    expect(movedAt).toBeLessThan(150);
+    expect(on.traffic.stats.missedTurns).toBe(0);
+    expect(on.net.links[car.link].edge).toBe(3);
+  });
+
+  it('are known as far off as a driver looks, however many links the road is cut into', () => {
+    // Ten pieces of 40 m before the turning lane: the turn is 419 m and eleven junctions from the start of the first.
+    const ten = cut(10, 40);
+    for (const piece of [0, 3, 9]) {
+      expect(lanes(ten.on, piece, 5, ten.turning.slice(piece)), `piece ${piece}`).toEqual([1, 1]);
+      expect(lanes(ten.on, piece, 5, ten.straight.slice(piece)), `piece ${piece}`).toEqual([0, 1]);
+    }
+    // Twenty: from 5 m along the eighth the turn is 534 m off, and from 19 m along it, or from the ninth, it is in view.
+    const twenty = cut(20, 40);
+    expect(choice(twenty.on, 7, 5, twenty.turning.slice(7)).lanes).toEqual([0, 1]);
+    expect(choice(twenty.on, 7, 5, twenty.turning.slice(7)).again).toBeCloseTo(19, 1);
+    expect(lanes(twenty.on, 7, 20, twenty.turning.slice(7))).toEqual([1, 1]);
+    expect(lanes(twenty.on, 8, 5, twenty.turning.slice(8))).toEqual([1, 1]);
+    expect(lanes(twenty.on, 0, 5, twenty.turning)).toEqual([0, 1]);
+  });
+
+  it('are kept through the short piece of a junction on the way to the turn', () => {
+    // 300 m of road, a piece of 24 m that a side street leaves at the end of, and 100 m more to the turning lane.
+    const ways: Way[] = [
+      { pts: [[-424, 0], [-124, 0]], lanes: 2, back: 0, cls: S },
+      { pts: [[-124, 0], [-100, 0]], lanes: 2, back: 0, cls: S },
+      { pts: [[-100, 0], [0, 0]], lanes: 2, back: 0, cls: S },
+      { pts: [[0, 0], [19, 0]], lanes: 3, back: 0, cls: S },
+      { pts: [[19, 0], [519, 0]], lanes: 2, back: 0, cls: S },
+      { pts: [[19, 0], [49, -4], [74, -16], [89, -36], [94, -200]], lanes: 1, back: 0, cls: S },
+      { pts: [[-100, 0], [-100, -150]], lanes: 1, back: 0, cls: S },
+    ];
+    const on = fittedScene(ways, SPEED);
+    // The piece is of the junction: short, and with a road turning off it, its lanes do not each lead somewhere of their own.
+    const piece = on.net.links[on.link(1)];
+    expect([piece.len, piece.pointed]).toEqual([24, false]);
+    // Bound for the turning lane a driver is in the lane beside it before the junction, on its piece and after.
+    for (const [way, route] of [[0, [1, 2, 3, 5]], [1, [2, 3, 5]], [2, [3, 5]]] as const) expect(lanes(on, way, 5, route), `way ${way}`).toEqual([1, 1]);
+    expect(lanes(on, 0, 5, [1, 2, 3, 4])).toEqual([0, 1]);
+    // The turn at the end of the piece itself, into the side street, is made from either lane still, as the traffic
+    // makes it (`RoadNet.leadsTo`): which lane a turn inside a junction is made from is not settled here.
+    expect(piece.next.map((c) => [on.net.links[c.link].edge, c.lo, c.hi])).toEqual([[2, 0, 1], [6, 1, 1]]);
+    expect(lanes(on, 1, 5, [6])).toEqual([0, 1]);
+    expect(lanes(on, 0, 200, [1, 6])).toEqual([0, 1]);
+    // And a car that starts in the other lane is across before the junction, goes through it in that lane and takes its turn.
+    const car = place(on, 'car', [0, 1, 2, 3, 5], 0, 20, 12);
+    const through = new Set<number>();
+    run(on, 60, () => {
+      if (!car.gone && car.link === piece.id) through.add(car.lane);
+    });
+    expect([...through]).toEqual([1]);
+    expect(on.traffic.stats.missedTurns).toBe(0);
+    expect(on.net.links[car.link].edge).toBe(5);
+  });
+
+  it('are the one lane a new lane opens for, on the short piece of a junction before it', () => {
+    // A right turn at a junction onto a road of two lanes, and right again 200 m along it from its second lane. The turn is marked from the
+    // right lane of the junction's piece, which runs into the road's first lane; the second opens there, for that lane.
+    const ways: Way[] = [
+      { pts: [[-324, 0], [-24, 0]], lanes: 2, back: 0, cls: S },
+      { pts: [[-24, 0], [0, 0]], lanes: 2, back: 0, cls: S },
+      { pts: [[0, 0], [300, 0]], lanes: 2, back: 0, cls: S },
+      { pts: [[0, 0], [0, -200]], lanes: 2, back: 0, cls: S },
+      { pts: [[0, -200], [0, -500]], lanes: 1, back: 0, cls: S },
+      { pts: [[0, -200], [-200, -200]], lanes: 1, back: 0, cls: S },
+    ];
+    const on = fittedScene(ways, SPEED);
+    const piece = on.net.links[on.link(1)];
+    const road = on.net.links[on.link(3)];
+    expect([piece.len, piece.pointed]).toEqual([24, false]);
+    expect(on.net.connection(piece.id, road.id)).toMatchObject({ lo: 1, hi: 1, base: 0, opensLeft: 0, opensRight: 1 });
+    expect(road.runIn).toEqual([1, 0]);
+    expect(lanes(on, 3, 5, [5])).toEqual([1, 1]);
+    // On the piece every lane makes the turn, into the road's first lane; only the right one is taken into the second. So that is the lane
+    // to be in, on the piece and before it, though the left one runs in as near.
+    expect(lanes(on, 1, 5, [3, 5])).toEqual([1, 1]);
+    expect(lanes(on, 0, 5, [1, 3, 5])).toEqual([1, 1]);
+    // Bound straight on down that road, either.
+    expect(lanes(on, 1, 5, [3, 4])).toEqual([0, 1]);
+    // A car from the left lane is across before the junction, comes round into the new lane and takes its second turn from it.
+    const car = place(on, 'car', [0, 1, 3, 5], 0, 20, 12);
+    const held = new Set<string>();
+    run(on, 60, () => {
+      if (!car.gone && (car.link === piece.id || car.link === road.id)) held.add(`${on.net.links[car.link].edge}: ${car.lane} from ${car.fromLane}`);
+    });
+    expect([...held]).toEqual(['1: 1 from 1', '3: 1 from 1']);
+    expect(on.traffic.stats.missedTurns).toBe(0);
+    expect(on.net.links[car.link].edge).toBe(5);
+  });
+
+  it('are those that run in nearest to the lane wanted, where none runs into it', () => {
+    // Three lanes and a slip road from the left become four for 100 m, and the first of the four leaves to the left:
+    // the slip road's lane runs into that one, and the road's three into the others.
+    const ways: Way[] = [
+      { pts: [[-400, 0], [0, 0]], lanes: 3, back: 0, cls: S },
+      { pts: [[-300, 60], [-150, 25], [-60, 8], [0, 0]], lanes: 1, back: 0, cls: S },
+      { pts: [[0, 0], [100, 0]], lanes: 4, back: 0, cls: S },
+      { pts: [[100, 0], [500, 0]], lanes: 3, back: 0, cls: S },
+      { pts: [[100, 0], [130, 4], [155, 16], [170, 36], [175, 200]], lanes: 1, back: 0, cls: S },
+    ];
+    const on = fittedScene(ways, SPEED);
+    const four = on.net.links[on.link(2)];
+    expect(on.net.connection(on.link(0), four.id)).toMatchObject({ lo: 0, hi: 2, base: 1 });
+    expect(four.next.map((c) => [on.net.links[c.link].edge, c.lo, c.hi])).toEqual([[4, 0, 0], [3, 1, 3]]);
+    // Bound off to the left from the road: its left lane, which runs into the lane beside the one that leaves.
+    expect(lanes(on, 0, 100, [2, 4])).toEqual([0, 0]);
+    expect(lanes(on, 0, 100, [2, 3])).toEqual([0, 2]);
+    expect(lanes(on, 1, 100, [2, 4])).toEqual([0, 0]);
+    // A car from the road's right lane is in its left by the four lanes, has one lane to cross on them, and leaves.
+    const car = place(on, 'car', [0, 2, 4], 2, 100, 12);
+    let entered = -1;
+    run(on, 60, () => {
+      if (!car.gone && car.link === four.id && entered < 0) entered = car.lane;
+    });
+    expect(entered).toBe(1);
+    expect(on.traffic.stats.missedTurns).toBe(0);
+    expect(on.net.links[car.link].edge).toBe(4);
+    // The same from the other side: the slip road comes in from the right, and the last of the four leaves to the right.
+    const mirrored: Way[] = [
+      { pts: [[-400, 0], [0, 0]], lanes: 3, back: 0, cls: S },
+      { pts: [[-300, -60], [-150, -25], [-60, -8], [0, 0]], lanes: 1, back: 0, cls: S },
+      { pts: [[0, 0], [100, 0]], lanes: 4, back: 0, cls: S },
+      { pts: [[100, 0], [500, 0]], lanes: 3, back: 0, cls: S },
+      { pts: [[100, 0], [130, -4], [155, -16], [170, -36], [175, -200]], lanes: 1, back: 0, cls: S },
+    ];
+    const other = fittedScene(mirrored, SPEED);
+    expect(other.net.connection(other.link(0), other.link(2))).toMatchObject({ lo: 0, hi: 2, base: 0 });
+    expect(other.net.links[other.link(2)].next.map((c) => [other.net.links[c.link].edge, c.lo, c.hi])).toEqual([[3, 0, 2], [4, 3, 3]]);
+    expect(lanes(other, 0, 100, [2, 4])).toEqual([2, 2]);
+    expect(lanes(other, 0, 100, [2, 3])).toEqual([0, 2]);
+    expect(lanes(other, 1, 100, [2, 4])).toEqual([0, 0]);
+  });
+});
+
+describe('a driver who has to move over beside someone', () => {
+  /** Two side by side 200 m short of a turning lane, both doing `v`: the one on the left bound for the turn, the other straight on with its front 2 m ahead. */
+  function beside(limit: number, v: number): { on: FittedScene; mover: ReturnType<typeof place>; other: ReturnType<typeof place> } {
+    const on = turningLane(19, limit);
+    const road = on.net.links[on.link(0)];
+    const mover = place(on, 'car', [0, 1, 3], 0, road.len - 200, v);
+    const other = place(on, 'car', [0, 1, 2], 1, road.len - 198, v);
+    // Neither is in a hurry to be going faster than this.
+    mover.keenness = other.keenness = v / limit;
+    return { on, mover, other };
+  }
+
+  it('eases back on a street and goes in behind them, as it would at speed on a freeway', () => {
+    const { on, mover, other } = beside(SPEED, 12);
+    let slowest = Infinity;
+    let movedAt = Infinity;
+    run(on, 40, (time) => {
+      if (mover.gone) return;
+      // While it is still beside them: how it follows once it is behind is another matter.
+      if (movedAt === Infinity && mover.lane === 0) slowest = Math.min(slowest, mover.v);
+      if (mover.lane === 1 && mover.link === on.link(0) && movedAt === Infinity) movedAt = time;
+    });
+    // To 2 m/s less than the other, no slower, and it is in behind them within a few seconds, 150 m short of the turn.
+    expect(slowest).toBeGreaterThan(12 - CONFIG.driving.tuck.drop);
+    expect(slowest).toBeLessThan(10.5);
+    expect(movedAt).toBeLessThan(5);
+    expect(on.traffic.stats.missedTurns).toBe(0);
+    expect(on.net.links[mover.link].edge).toBe(3);
+    expect(other.gone || on.net.links[other.link].edge === 2).toBe(true);
+  });
+
+  it('does not slow beside a queue to push into it: what is at speed on a street is a crawl on a freeway', () => {
+    // The same two at 12 m/s where the limit is 29: a queue, and a driver beside it holds its speed.
+    const { on, mover } = beside(29, 12);
+    let slowest = Infinity;
+    run(on, 10, () => {
+      if (!mover.gone) slowest = Math.min(slowest, mover.v);
+    });
+    expect(CONFIG.driving.tuck.crawl * 29).toBeGreaterThan(11.5);
+    expect(slowest).toBeGreaterThan(CONFIG.driving.tuck.crawl * 29 - 0.05);
+  });
+});

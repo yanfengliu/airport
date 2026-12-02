@@ -13,6 +13,7 @@
 // in the lane it is leaving and in the one it is making for.
 
 import { CONFIG } from '../config.ts';
+import { entryLane } from './lane-choice.ts';
 import { LanePath, PATH_RANGE, type PathPoint } from './lane-path.ts';
 import type { LanePoint, RoadNet } from './net.ts';
 import type { Vehicle } from './traffic.ts';
@@ -30,13 +31,23 @@ export interface Pose {
   heading: number;
 }
 
+/** A place, or how far one place is from another, with the way a path is going there, or how much more one is than another: see `VehiclePoser.apart` and `rearWas`. */
+export interface Carried {
+  x: number;
+  y: number;
+  z: number;
+  goingX: number;
+  goingY: number;
+  goingZ: number;
+}
+
 export class VehiclePoser {
   private readonly net: RoadNet;
   /** The lane a vehicle is being laid along; see `layPath`. */
   private readonly path: LanePath;
   private readonly points: PathPoint[] = [0, 1, 2, 3].map(() => ({ x: 0, y: 0, z: 0 }));
   private readonly point: LanePoint = { x: 0, y: 0, z: 0, heading: 0 };
-  private readonly gap = { x: 0, y: 0, goingX: 0, goingY: 0 };
+  private readonly gap = { x: 0, y: 0, z: 0, goingX: 0, goingY: 0, goingZ: 0 };
 
   constructor(net: RoadNet) {
     this.net = net;
@@ -55,7 +66,7 @@ export class VehiclePoser {
     // How far ahead of its rear axle its middle is.
     const ahead = vehicle.rearAxle - vehicle.length / 2;
     const changing = slide < 1 && vehicle.fromLane !== vehicle.lane;
-    const carrying = carry < 1 && (vehicle.carryX !== 0 || vehicle.carryY !== 0);
+    const carrying = carry < 1 && (vehicle.carryX !== 0 || vehicle.carryY !== 0 || vehicle.carryZ !== 0);
     // Most of the time a vehicle is on one straight of its road, in its lane and clear of the
     // road's ends: then it lies along its lane's line there, with nothing to work out.
     if (!changing && !carrying) {
@@ -92,8 +103,10 @@ export class VehiclePoser {
       const rate = slideRate(carry) / DRIVING.laneChangeSeconds;
       rear.x += vehicle.carryX * left;
       rear.y += vehicle.carryY * left;
+      rear.z += vehicle.carryZ * left;
       going.x += vehicle.carryGoingX * left;
       going.y += vehicle.carryGoingY * left;
+      going.z += vehicle.carryGoingZ * left;
       acrossX -= vehicle.carryX * rate;
       acrossY -= vehicle.carryY * rate;
     }
@@ -117,33 +130,40 @@ export class VehiclePoser {
   }
 
   /**
-   * For a vehicle part way through a change of lane: how far, metres east and north, the lane it
-   * is leaving is from the one it is making for, where its rear axle was a step ago; and how much
-   * more to the east and north that lane was taking it for each metre driven (`going`).
+   * For a vehicle part way through a change of lane: how far, metres east, north and up, the lane
+   * it is leaving is from the one it is making for, where its rear axle was a step ago; and how
+   * much more to the east, the north and upward that lane was taking it for each metre driven
+   * (`going`). Up as well: on a slope two lanes that are led round a corner differently are not at
+   * one height abreast.
    */
-  apart(vehicle: Vehicle): { x: number; y: number; goingX: number; goingY: number } {
+  apart(vehicle: Vehicle): Carried {
     const [rear, going, rearWas, goingWas] = this.points;
     const axle = vehicle.ps - vehicle.rearAxle;
     this.rearIn(vehicle, vehicle.lane, axle, rear, going);
     this.rearIn(vehicle, vehicle.fromLane, axle, rearWas, goingWas);
     this.gap.x = rearWas.x - rear.x;
     this.gap.y = rearWas.y - rear.y;
+    this.gap.z = rearWas.z - rear.z;
     this.gap.goingX = goingWas.x - going.x;
     this.gap.goingY = goingWas.y - going.y;
+    this.gap.goingZ = goingWas.z - going.z;
     return this.gap;
   }
 
   /**
    * Where a vehicle's rear axle was a step ago on its lane's path as that path is laid now, and
-   * how much to the east and north the path was taking it there for each metre driven (`going`).
+   * how much to the east, the north and upward the path was taking it there for each metre driven
+   * (`going`).
    */
-  rearWas(vehicle: Vehicle): { x: number; y: number; goingX: number; goingY: number } {
+  rearWas(vehicle: Vehicle): Carried {
     const [rear, going] = this.points;
     this.rearIn(vehicle, vehicle.lane, vehicle.ps - vehicle.rearAxle, rear, going);
     this.gap.x = rear.x;
     this.gap.y = rear.y;
+    this.gap.z = rear.z;
     this.gap.goingX = going.x;
     this.gap.goingY = going.y;
+    this.gap.goingZ = going.z;
     return this.gap;
   }
 
@@ -185,7 +205,8 @@ export class VehiclePoser {
       const wanted = vehicle.route[vehicle.routeAt + k];
       const c = this.net.leadsTo(from, onLane, wanted);
       if (!c) break;
-      onLane = this.net.landingLane(c, onLane);
+      // By its route, into the lane its way wants where one opens there, as the traffic will take it.
+      onLane = c.link === wanted ? entryLane(this.net, c, onLane, vehicle.route, vehicle.routeAt + k + 1, vehicle.stopLink) : this.net.landingLane(c, onLane);
       from = links[c.link];
       path.add(from, onLane, path.end);
       // Off its route from here: where it goes after that is not yet settled.

@@ -8,9 +8,10 @@
 
 import { CONFIG } from '../config.ts';
 import type { Rng } from '../rng.ts';
+import { entryLane, lanesFor, lookDistance, type Lanes } from './lane-choice.ts';
 import { PATH_RANGE, axleBack, turnHalfSpan } from './lane-path.ts';
 import { JUNCTION_LENGTH, approachOf, type Connection, type Link, type RoadNet } from './net.ts';
-import { VehiclePoser, smooth } from './pose.ts';
+import { VehiclePoser, smooth, type Carried } from './pose.ts';
 
 export type VehicleKind = 'car' | 'suv' | 'van' | 'taxi' | 'shuttle' | 'bus' | 'truck';
 
@@ -60,14 +61,17 @@ export interface Vehicle {
   trail: number[];
   trailLanes: number[];
   /**
-   * What is left of a change of lane that the end of a link cut short: how far, metres east and
-   * north, the vehicle stood from its lane's line when it began; how much more to the east and
-   * north the lane it was leaving was taking it for each metre driven; and how far through it is.
+   * What is left of a change of lane that the end of a link cut short: how far, metres east,
+   * north and up, the vehicle stood from its lane's line when it began; how much more to the east,
+   * the north and upward the lane it was leaving was taking it for each metre driven; and how far
+   * through it is.
    */
   carryX: number;
   carryY: number;
+  carryZ: number;
   carryGoingX: number;
   carryGoingY: number;
+  carryGoingZ: number;
   carrySlide: number;
   /**
    * As it was a step ago, for drawing it between steps (`VehiclePoser`): how far along its link,
@@ -99,8 +103,11 @@ export interface Vehicle {
    * `CONFIG.driving.merge`.
    */
   slot: number;
-  /** The lanes for the junctions ahead have been worked out from close enough to matter. */
-  sorted: boolean;
+  /**
+   * How far along its link it works its lanes out again: where the next junction of its way that
+   * it does not plan for yet has come near enough (`Lanes.again`).
+   */
+  sortAt: number;
 }
 
 const DRIVING = CONFIG.driving;
@@ -122,10 +129,6 @@ const CLEAR_OF_LANE = 0.6;
 export const STOP_REACH = 22;
 /** Times a driver who passed the curb, or missed a turn on the way to it, goes round to try again. */
 const STOP_TRIES = 2;
-/** How many junctions ahead the choice of lane looks, and how far. */
-const LOOK_AHEAD = 4;
-/** How far ahead a driver sorts into lane: about forty seconds of driving, as the signs allow. */
-const lookDistance = (link: Link): number => Math.max(320, link.speed * 40);
 const SIGNAL_CYCLE = 64;
 /** The most links a vehicle moves on to in one step: a junction is mapped as several, each a few metres long. */
 const MOST_HOPS = 4;
@@ -264,8 +267,10 @@ export class RoadTraffic {
       trailLanes: [],
       carryX: 0,
       carryY: 0,
+      carryZ: 0,
       carryGoingX: 0,
       carryGoingY: 0,
+      carryGoingZ: 0,
       carrySlide: 1,
       ps: length,
       pv: speed,
@@ -280,7 +285,7 @@ export class RoadTraffic {
       tuck: null,
       tuckUntil: 0,
       slot: -1,
-      sorted: false,
+      sortAt: Infinity,
     };
     this.setLaneRange(vehicle);
     // Enter in the allowed lane with the most room.
@@ -305,73 +310,22 @@ export class RoadTraffic {
     return vehicle;
   }
 
-  /**
-   * Which lanes of its current link keep a vehicle on its route, looking several junctions
-   * ahead so the lane for a turn two junctions on is taken in good time.
-   */
+  /** Work out which lanes of its current link keep a vehicle on its route (`lanesFor`). */
   private setLaneRange(vehicle: Vehicle): void {
-    const net = this.net;
-    const link = net.links[vehicle.link];
-    // The connections the route takes from here, as far as the driver is thinking: the junctions
-    // within the next few hundred metres. Sorting into lane any earlier wastes the other lanes.
-    const chain: Connection[] = [];
-    const sources: Link[] = [];
-    let from = vehicle.link;
-    let reach = link.len - vehicle.s;
-    const look = lookDistance(link);
-    vehicle.sorted = reach <= look;
-    // A curb stop ahead is as far as the driver plans: it has to be reached in the curb lane.
-    let curbLane = -1;
-    for (let k = 0; k < LOOK_AHEAD && reach <= look; k += 1) {
-      const nextId = vehicle.route[vehicle.routeAt + k];
-      if (nextId === undefined) break;
-      const c = net.connection(from, nextId);
-      if (!c) break;
-      chain.push(c);
-      sources.push(net.links[from]);
-      from = nextId;
-      reach += net.links[nextId].len;
-      if (nextId === vehicle.stopLink) {
-        curbLane = net.links[nextId].lanes - 1;
-        break;
-      }
-    }
-    let lo = 0;
-    let hi = link.lanes - 1;
-    if (chain.length) {
-      // Backwards from the furthest junction: a lane is good if it lands in a good lane.
-      let goodLo = curbLane >= 0 ? curbLane : 0;
-      let goodHi = curbLane >= 0 ? curbLane : Infinity;
-      for (let k = chain.length - 1; k >= 0; k -= 1) {
-        const c = chain[k];
-        let newLo = -1;
-        let newHi = -1;
-        for (let lane = c.lo; lane <= c.hi; lane += 1) {
-          const landed = net.landingLane(c, lane);
-          if (landed < goodLo || landed > goodHi) continue;
-          if (newLo === -1) newLo = lane;
-          newHi = lane;
-        }
-        // Nothing lines up that far ahead: settle for the next turn and sort the rest out later.
-        if (newLo === -1) {
-          newLo = c.lo;
-          newHi = c.hi;
-        }
-        // Inside a junction any lane will do: there is no room to choose one, and no need. A
-        // short piece of a road whose lanes each lead somewhere of their own is not that.
-        if (sources[k].len < JUNCTION_LENGTH && !sources[k].pointed) {
-          newLo = 0;
-          newHi = sources[k].lanes - 1;
-        }
-        goodLo = newLo;
-        goodHi = newHi;
-      }
-      lo = goodLo;
-      hi = goodHi;
-    }
-    if (vehicle.stopLink === vehicle.link) lo = hi = link.lanes - 1;
-    vehicle.laneLo = lo;
-    vehicle.laneHi = Math.min(hi, link.lanes - 1);
+    const lanes = lanesFor(this.net, this.net.links[vehicle.link], vehicle.s, vehicle.route, vehicle.routeAt, vehicle.stopLink, LANES);
+    vehicle.sortAt = lanes.again;
+    vehicle.laneLo = lanes.lo;
+    vehicle.laneHi = lanes.hi;
+  }
+
+  /**
+   * The lane of the link after that a vehicle goes into from `lane` by connection `c`, which is
+   * taken from the link `k` links on from its own: by its route, the lane its way wants where one
+   * opens there (`entryLane`); off its route, where the lane runs.
+   */
+  private laneInto(vehicle: Vehicle, c: Connection, lane: number, k: number): number {
+    if (c.link !== vehicle.route[vehicle.routeAt + k]) return this.net.landingLane(c, lane);
+    return entryLane(this.net, c, lane, vehicle.route, vehicle.routeAt + k + 1, vehicle.stopLink);
   }
 
   /** Give a vehicle somewhere to pull up: at `s` on `link`, at the curb, for `seconds`. */
@@ -475,7 +429,7 @@ export class RoadTraffic {
       const c = this.net.leadsTo(fromLink, lane, vehicle.route[vehicle.routeAt + k]);
       if (!c) return k === 0 && !fromLink.exits && fromLink.next.length ? { gap: toEnd - 1, v: 0 } : FREE;
       const next = this.net.links[c.link];
-      lane = this.net.landingLane(c, lane);
+      lane = this.laneInto(vehicle, c, lane, k);
       let first: Vehicle | undefined = this.lanes[c.link][lane][0];
       // Someone at the start of that lane who is pulling out of it is still in the way.
       const leaving = this.leavingAhead(c.link, lane, -50, (first ? first.s : 260 - gap) + 50);
@@ -545,7 +499,7 @@ export class RoadTraffic {
       OWN_LINK[pieces] = from.id;
       pieces += 1;
       next = this.net.links[c.link];
-      landed = this.net.landingLane(c, lane);
+      landed = this.laneInto(vehicle, c, lane, pieces - 1);
       if (next.runIn[landed] > 1) break;
       // Not at the end of this link: at the end of the next, then, if the road carries on into
       // it and that is still within the zone.
@@ -704,7 +658,7 @@ export class RoadTraffic {
             const gap = guest.s - guest.length - vehicle.s;
             if (guest.gone || guest.link !== vehicle.link || guest.lane === vehicle.lane || guest.s < vehicle.s || now > vehicle.letInUntil) vehicle.letIn = null;
             else if (gap >= 1) accel = Math.min(accel, this.follow(vehicle.v, desired, gap, guest.v) + 0.4);
-            else if (guest.v > vehicle.v - TUCK.slower) accel = Math.min(accel, easeBehind(vehicle.v, guest.v));
+            else if (guest.v > vehicle.v - TUCK.slower) accel = Math.min(accel, easeBehind(vehicle.v, guest.v, link.speed));
           }
           // And drop back for someone in the way in the lane it has to move to: a driver who must
           // change lane finds a gap by easing off for one, to a little less than they are doing
@@ -712,7 +666,7 @@ export class RoadTraffic {
           const tuck = vehicle.tuck;
           if (tuck) {
             if (tuck.gone || tuck.link !== vehicle.link || tuck.lane === vehicle.lane || now > vehicle.tuckUntil) vehicle.tuck = null;
-            else accel = Math.min(accel, easeBehind(vehicle.v, tuck.v));
+            else accel = Math.min(accel, easeBehind(vehicle.v, tuck.v, link.speed));
           }
           // A planned stop at the curb: in the curb lane, up to the place; not there yet, slowly
           // past it, looking for a way in.
@@ -789,8 +743,8 @@ export class RoadTraffic {
       // and a jam at a junction must not hide behind its signal.
       vehicle.stuck = vehicle.v < 0.3 ? vehicle.stuck + dt : 0;
       if (vehicle.stuck > this.stats.longestStuck) this.stats.longestStuck = vehicle.stuck;
-      // Close enough to the junctions ahead now to choose a lane for them.
-      if (!vehicle.sorted && link.len - vehicle.s <= lookDistance(link)) this.setLaneRange(vehicle);
+      // Close enough to another junction ahead now to choose a lane for it.
+      if (vehicle.s >= vehicle.sortAt) this.setLaneRange(vehicle);
 
       // Arrived at a planned stop?
       if (vehicle.stopLink === vehicle.link && vehicle.v < 0.4 && Math.abs(vehicle.stopS - vehicle.s) < STOP_REACH && vehicle.lane === link.lanes - 1) {
@@ -847,7 +801,7 @@ export class RoadTraffic {
       this.onLeave?.(vehicle);
       return false;
     }
-    const landed = this.net.landingLane(c, vehicle.lane);
+    const landed = this.laneInto(vehicle, c, vehicle.lane, 0);
     const target = this.lanes[c.link][landed];
     const s = vehicle.s - link.len;
     // No room at the start of the next link, counting anyone still pulling out of that lane: wait
@@ -972,8 +926,11 @@ export class RoadTraffic {
       const toEnd = link.len - vehicle.s;
       for (const c of link.next) {
         if (lane < c.lo || lane > c.hi) continue;
-        const last = this.lanes[c.link][this.net.landingLane(c, lane)][0];
-        if (last && toEnd + last.s - last.length < gapAhead(keen, vehicle.v - last.v)) ok = false;
+        // Into the lane it runs into, or one that opens beside that.
+        for (let into = this.net.entryFirst(c, lane); into <= this.net.entryLast(c, lane); into += 1) {
+          const last = this.lanes[c.link][into][0];
+          if (last && toEnd + last.s - last.length < gapAhead(keen, vehicle.v - last.v)) ok = false;
+        }
       }
     }
     if (behind) {
@@ -988,10 +945,10 @@ export class RoadTraffic {
         const c = this.net.connection(feederId, vehicle.link);
         if (!c) continue;
         for (let from = c.lo; from <= c.hi; from += 1) {
-          if (this.net.landingLane(c, from) !== lane) continue;
+          if (lane < this.net.entryFirst(c, from) || lane > this.net.entryLast(c, from)) continue;
           const queue = this.lanes[feederId][from];
           const coming = queue[queue.length - 1];
-          if (!coming || coming.route[coming.routeAt] !== vehicle.link) continue;
+          if (!coming || coming.route[coming.routeAt] !== vehicle.link || this.laneInto(coming, c, from, 0) !== lane) continue;
           if (rear + (feeder.len - coming.s) < Math.max(MIN_GAP, gapBehind(keen, coming.v - vehicle.v, coming.v))) ok = false;
         }
       }
@@ -1005,7 +962,8 @@ export class RoadTraffic {
   /** Whether someone in a lane that springs from the one `lane` does (`Link.twins`) is where `vehicle` would be in `lane`, or too near in front or behind. */
   private partingBeside(vehicle: Vehicle, lane: number, keen: number): boolean {
     for (const twin of this.net.links[vehicle.link].twins[lane]) {
-      if (vehicle.s - vehicle.length > twin.until) continue;
+      // The lane it is in: who is ahead and behind it there it has kept clear of already.
+      if (vehicle.s - vehicle.length > twin.until || (twin.link === vehicle.link && twin.lane === vehicle.lane)) continue;
       const list = this.lanes[twin.link][twin.lane];
       const index = this.firstBeyond(list, vehicle.s);
       const front = list[index];
@@ -1161,8 +1119,10 @@ export class RoadTraffic {
     const old = vehicle.pcarry < 1 && left > 1e-6 ? Math.min(1, (1 - smooth(vehicle.pcarry)) / left) : 0;
     vehicle.carryX = apart.x + vehicle.carryX * old;
     vehicle.carryY = apart.y + vehicle.carryY * old;
+    vehicle.carryZ = apart.z + vehicle.carryZ * old;
     vehicle.carryGoingX = apart.goingX + vehicle.carryGoingX * old;
     vehicle.carryGoingY = apart.goingY + vehicle.carryGoingY * old;
+    vehicle.carryGoingZ = apart.goingZ + vehicle.carryGoingZ * old;
     vehicle.carrySlide = vehicle.slide;
     vehicle.pcarry = vehicle.pslide;
   }
@@ -1173,14 +1133,16 @@ export class RoadTraffic {
    * was (`had` is where the old one had it), to be made up over the time a change of lane takes.
    * Without this it would be on the new path at once.
    */
-  private carryFrom(vehicle: Vehicle, had: { x: number; y: number; goingX: number; goingY: number }): void {
+  private carryFrom(vehicle: Vehicle, had: Carried): void {
     const has = this.poser.rearWas(vehicle);
     // With one already being made up, what is left of that and this together, as one just begun.
     const old = vehicle.pcarry < 1 ? 1 - smooth(vehicle.pcarry) : 0;
     vehicle.carryX = had.x - has.x + vehicle.carryX * old;
     vehicle.carryY = had.y - has.y + vehicle.carryY * old;
+    vehicle.carryZ = had.z - has.z + vehicle.carryZ * old;
     vehicle.carryGoingX = had.goingX - has.goingX + vehicle.carryGoingX * old;
     vehicle.carryGoingY = had.goingY - has.goingY + vehicle.carryGoingY * old;
+    vehicle.carryGoingZ = had.goingZ - has.goingZ + vehicle.carryGoingZ * old;
     vehicle.pcarry = 0;
     vehicle.carrySlide = this.dt / LANE_CHANGE_SECONDS;
   }
@@ -1190,10 +1152,11 @@ const FREE = { gap: Infinity, v: 0 } as const;
 
 /**
  * The most a driver doing `v` speeds up, m/s², while dropping back from someone beside who is
- * doing `theirs`: easing to a little less than that, and no slower than a crawl. See `CONFIG.driving.tuck`.
+ * doing `theirs`, on a road whose limit is `limit`: easing to a little less than that, and no
+ * slower than a crawl for that road. See `CONFIG.driving.tuck`.
  */
-function easeBehind(v: number, theirs: number): number {
-  const slowTo = Math.max(TUCK.crawl, theirs - TUCK.drop);
+function easeBehind(v: number, theirs: number, limit: number): number {
+  const slowTo = Math.max(TUCK.crawl * limit, theirs - TUCK.drop);
   return v > slowTo ? Math.max(slowTo - v, -TUCK.ease) : Infinity;
 }
 
@@ -1214,6 +1177,8 @@ function gapBehind(keen: number, closing: number, v: number): number {
 }
 
 const RUN = { t: 0, v: 0 };
+/** Scratch for `setLaneRange`. */
+const LANES: Lanes = { lo: 0, hi: 0, again: Infinity };
 /** The links ahead of a vehicle as far as where its lane runs together with another, and its lane on each: scratch for `merging`. */
 const OWN_LINK: number[] = [];
 

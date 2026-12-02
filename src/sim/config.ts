@@ -257,14 +257,16 @@ export const CONFIG = {
      * near ahead in the lane beside; a driver in that lane, from someone who has asked to come in
      * and is not yet wholly ahead. Never both, so two who want each other's lane do not slow each
      * other to a stand. Easing back is slowing by no more than `ease`, m/s², to `drop` m/s less
-     * than the other is doing, and no slower than `crawl`: it is for traffic at speed, where a gap
-     * has to be made; slower traffic finds its gaps as it stops and starts, and a driver crawling
-     * beside a queue to get into it holds up a lane. The driver who has to move does so only
-     * once the turn is near enough that the move is as pressing as `keen`, between nothing far
-     * from the turn and 1 at it, and only for someone going no more than `slower` m/s slower than
-     * itself: nobody stops in a moving lane to push into a queue.
+     * than the other is doing, and no slower than `crawl`, a share of the road's limit: it is for
+     * traffic at speed, where a gap has to be made; slower traffic finds its gaps as it stops and
+     * starts, and a driver crawling beside a queue to get into it holds up a lane. A share, since
+     * what is at speed on a street is a queue on a freeway: at 12 m/s on a street of that limit
+     * two drivers would otherwise pace each other past the turn. The driver who has to move does
+     * so only once the turn is near enough that the move is as pressing as `keen`, between
+     * nothing far from the turn and 1 at it, and only for someone going no more than `slower`
+     * m/s slower than itself: nobody stops in a moving lane to push into a queue.
      */
-    tuck: { keen: 0.5, drop: 2, slower: 4, crawl: 12, ease: 1.5 },
+    tuck: { keen: 0.5, drop: 2, slower: 4, crawl: 0.41, ease: 1.5 },
     /**
      * A driver with a place at the curb to pull up at who is not in the curb lane yet slows to
      * `speed`, m/s, from `from` metres before the place: looking for a way in between those

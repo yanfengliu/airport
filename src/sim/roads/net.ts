@@ -18,6 +18,14 @@ export interface Connection {
   base: number;
   /** Change of heading, radians, positive to the left. */
   turn: number;
+  /**
+   * How many lanes of the link after open at the node to the left of the lane that lane `lo` runs
+   * into, and to the right of the one that lane `hi` runs into, for that lane alone to be taken
+   * into: lanes that no lane of any road runs into, beside one that no other lane runs into. A
+   * turning lane begins so, and a road that gains a lane. Nothing where there are none.
+   */
+  opensLeft: number;
+  opensRight: number;
 }
 
 /**
@@ -82,9 +90,11 @@ export interface Link {
    */
   pointed: boolean;
   /**
-   * For each of its lanes, the lanes of other links out of the same node that spring from the
-   * same lane of a link before it, where both run on from that link: for their first stretch, up
-   * to `until` metres along, the two lie one over the other, and whoever is in either is in both.
+   * For each of its lanes, the lanes that spring from the same lane of a link before it: those of
+   * other links out of the same node, where both run on from that link, and those of its own that
+   * open at the node beside the lane that one runs into (`Connection.opensLeft`). For their first
+   * stretch, up to `until` metres along, the two lie one over the other, and whoever is in either
+   * is in both.
    */
   twins: { link: number; lane: number; until: number }[][];
   /**
@@ -373,7 +383,7 @@ export class RoadNet {
         let hi = Math.max(lo, Math.min(link.lanes - 1, Math.ceil((before / total) * link.lanes - 1e-9) - 1));
         if (pointed) [lo, hi] = pointed[index];
         const base = this.pointedAt(link, lo, hi, out) ?? landing.get(key(link.id, out.id)) ?? 0;
-        link.next.push({ link: out.id, lo, hi, base, turn: angleDiff(out.headIn, link.headOut) });
+        link.next.push({ link: out.id, lo, hi, base, turn: angleDiff(out.headIn, link.headOut), opensLeft: 0, opensRight: 0 });
         out.prev.push(link.id);
       });
     }
@@ -408,6 +418,76 @@ export class RoadNet {
     for (const link of this.links) {
       for (const c of link.next) for (let lane = c.lo; lane <= c.hi; lane += 1) this.links[c.link].runIn[this.landingLane(c, lane)] += 1;
     }
+
+    // The lanes that open at a node, to the left or the right of every lane that is run into, and
+    // the one lane each may be entered from: see `Connection.opensLeft`. They and the lane beside
+    // them spring from that lane, and lie over each other until the new lane is its full width.
+    for (const link of this.links) {
+      let first = 0;
+      while (first < link.lanes && link.runIn[first] === 0) first += 1;
+      if (first === link.lanes) continue;
+      let last = link.lanes - 1;
+      while (link.runIn[last] === 0) last -= 1;
+      for (const fromId of link.prev) {
+        const from = this.links[fromId];
+        const c = this.connection(fromId, link.id)!;
+        if (first > 0 && link.runIn[first] === 1 && this.landingLane(c, c.lo) === first) {
+          c.opensLeft = first;
+          this.sprung(from, c.lo, link, 0, first);
+        }
+        if (last < link.lanes - 1 && link.runIn[last] === 1 && this.landingLane(c, c.hi) === last) {
+          c.opensRight = link.lanes - 1 - last;
+          this.sprung(from, c.hi, link, last, link.lanes - 1);
+        }
+      }
+    }
+  }
+
+  /** Note lanes `lo` to `hi` of link `b` as springing, each pair of them, from lane `lane` of link `a` (`Link.twins`). */
+  private sprung(a: Link, lane: number, b: Link, lo: number, hi: number): void {
+    for (let i = lo; i <= hi; i += 1) {
+      for (let j = i + 1; j <= hi; j += 1) {
+        const until = this.opensOver(a, lane, b, i, j);
+        if (until <= 0) continue;
+        b.twins[i].push({ link: b.id, lane: j, until });
+        b.twins[j].push({ link: b.id, lane: i, until });
+      }
+    }
+  }
+
+  /**
+   * A lane's line along link `b` as it is for whoever comes onto it from lane `lane` of link `a`,
+   * from the lane's corner with that one on: brought across from there as `LanePath` brings it,
+   * taking the link's own end for the line's.
+   */
+  private entering(a: Link, lane: number, b: Link, into: number): LaneRun {
+    const offset = this.offset(b, into);
+    const corner = this.corner(a, this.offset(a, lane), b, offset, { x: 0, y: 0 });
+    const begin = this.lineParam(b, offset, false, corner.x, corner.y);
+    const at = { x: 0, y: 0, z: 0 };
+    this.linePoint(b, offset, begin, at);
+    const reachIn = Math.max(1, Math.min(Math.max(1, JOIN_REACH - Math.max(0, begin)), b.len - begin));
+    return { link: b, offset, begin, end: Infinity, inX: corner.x - at.x, inY: corner.y - at.y, outX: 0, outY: 0, reachIn, reachOut: 1 };
+  }
+
+  /**
+   * How far along link `b`, metres, two of its lanes lie one over the other for whoever comes onto
+   * them from lane `lane` of link `a`: until their lines, each brought across from that lane's end
+   * as it is driven, are side by side. No further than the link, or `TOGETHER`.
+   */
+  private opensOver(a: Link, lane: number, b: Link, one: number, other: number): number {
+    const most = Math.min(b.len, TOGETHER);
+    const apart = LANE_WIDTH[b.cls] - OVERLAP;
+    const p = this.entering(a, lane, b, one);
+    const q = this.entering(a, lane, b, other);
+    const at = { x: 0, y: 0, z: 0 };
+    const to = { x: 0, y: 0, z: 0 };
+    for (let d = 0; d < most; d += 1) {
+      this.lanePoint(p, d, at);
+      this.lanePoint(q, d, to);
+      if (Math.hypot(at.x - to.x, at.y - to.y) >= apart) return d;
+    }
+    return most;
   }
 
   /**
@@ -625,6 +705,20 @@ export class RoadNet {
     const next = this.links[connection.link];
     const clamped = Math.max(connection.lo, Math.min(connection.hi, lane));
     return Math.max(0, Math.min(next.lanes - 1, connection.base + clamped - connection.lo));
+  }
+
+  /**
+   * The first and the last of the lanes of the link after that a vehicle in `lane` may be taken
+   * into by a connection: the one its lane runs into, and with it those that open beside that one
+   * for it alone (`Connection.opensLeft`). A lane to one side of the connection's own counts as
+   * the nearest of them, as in `landingLane`.
+   */
+  entryFirst(connection: Connection, lane: number): number {
+    return this.landingLane(connection, lane) - (lane <= connection.lo ? connection.opensLeft : 0);
+  }
+
+  entryLast(connection: Connection, lane: number): number {
+    return this.landingLane(connection, lane) + (lane >= connection.hi ? connection.opensRight : 0);
   }
 
   /** Position of a point `s` metres along a link, in a lane (which may be fractional mid-change). */

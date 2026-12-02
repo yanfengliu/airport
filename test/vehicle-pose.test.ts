@@ -17,6 +17,7 @@ import { VEHICLE_LENGTH, type VehicleKind } from '../src/sim/roads/traffic.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { pavementOf } from './helpers/pavement.ts';
+import { fittedScene, place } from './helpers/road-scenes.ts';
 import { changeLane, drive, enter, offLine, outline, scene, turnBetween, type Drive, type Sample, type Way } from './helpers/small-roads.ts';
 
 const DRIVING = CONFIG.driving;
@@ -415,6 +416,45 @@ describe('a vehicle on a slope', () => {
     expect(sunk).toBeLessThan(0.15);
     expect(seams(run).apart).toBeLessThan(1e-6);
   });
+
+  it('keeps its height where the end of a link cuts a change of lane short', () => {
+    // The corner of 'a vehicle changing lane', at the top of a climb of 8 m in 100. The two lanes turn it at different
+    // places, so abreast they are not at one height: put straight onto the lane it was making for, it was 5 cm off
+    // where the step before left it.
+    const on = scene([{ pts: [[0, 0, 0], [0, 100, 8]], lanes: 2, back: 0 }, { pts: [[0, 100, 8], [114.7, 263.8, 8]], lanes: 2, back: 0 }], 10);
+    const vehicle = enter(on, 'car', [0, 1], 0);
+    const run = drive(on, vehicle, { poses: 5, seconds: 16, before: (time) => {
+      if (time === 8.5) changeLane(on, vehicle, 1, time);
+    } });
+    const ended = run.samples.find((s) => s.link !== run.samples[0].link)!.time;
+    expect(ended).toBeGreaterThan(8.5 + 0.4);
+    expect(ended).toBeLessThan(8.5 + DRIVING.laneChangeSeconds - 0.4);
+    expect(seams(run).apart).toBeLessThan(1e-6);
+    expect(seams(run).turned).toBeLessThan(1e-6);
+    // And it does climb: 8 m in the scene, a few centimetres from one pose to the next.
+    expect(run.samples[run.samples.length - 1].z - run.samples[0].z).toBeGreaterThan(6);
+  });
+
+  it('keeps its height where a turn is not made, at the top of a climb', () => {
+    // Two lanes climb 8 m in 100 and part at the top, the left one straight on and the right one 30 degrees off. A car in the
+    // left lane that wants the road to the right has someone beside it, and goes where its own lane leads. The path it was
+    // laid on was led round into the turn, and where its rear axle was that path is 3 cm lower than the one it is left with.
+    const on = fittedScene([
+      { pts: [[0, 0, 0], [0, 100, 8]], lanes: 2, back: 0 },
+      { pts: [[0, 100, 8], [0, 300, 8]], lanes: 1, back: 0 },
+      { pts: [[0, 100, 8], [100, 273.2, 8]], lanes: 1, back: 0 },
+    ], 10);
+    const car = place(on, 'car', [0, 2], 0, 60, 9);
+    car.nextChange = 1e9;
+    place(on, 'car', [0, 2], 1, 61, 9).nextChange = 1e9;
+    let carried = 0;
+    const run = drive(on, car, { poses: 5, seconds: 12, before: () => (carried = Math.max(carried, Math.abs(car.carryZ))) });
+    expect(on.traffic.stats.missedTurns).toBe(1);
+    expect(on.net.links[run.samples[run.samples.length - 1].link].edge).toBe(1);
+    expect(carried).toBeGreaterThan(0.02);
+    expect(seams(run).apart).toBeLessThan(1e-6);
+    expect(seams(run).turned).toBeLessThan(1e-6);
+  });
 });
 
 describe('a vehicle drawn between steps', () => {
@@ -478,8 +518,8 @@ describe("the morning's traffic, drawn", () => {
     }
     expect(steps).toBeGreaterThan(1_000_000);
     expect(nowhere).toBe(0);
-    // A step begins where the last ended: on the ground and in its heading exactly, in its height to a centimetre or so.
-    expect(apart).toBeLessThan(0.02);
+    // A step begins where the last ended: on the ground, in its height and in its heading.
+    expect(apart).toBeLessThan(1e-6);
     expect(turned).toBeLessThan(0.1 * DEGREE);
     // Laid on the middle of its link, 18,000 of these steps in twenty minutes took a vehicle 2 m
     // or more further than it drove. Those left over a metre are cars taken the long way round a
