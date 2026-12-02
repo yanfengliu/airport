@@ -247,7 +247,8 @@ export const CONFIG = {
      * before it, from where the lanes are one file: after the one before, of either lane, by
      * `headway` seconds, by the time that one takes to be clear of the point, and by what it takes
      * to slow to that one's speed. Until the file, nobody brakes harder than `brake`, m/s², for
-     * someone in the other lane.
+     * someone in the other lane. The metres are counted along the road, through the links a
+     * freeway or a slip road is cut into.
      */
     merge: { zone: 250, file: 80, headway: 1.2, brake: 3 },
     /**

@@ -9,7 +9,7 @@
 import { CONFIG } from '../config.ts';
 import type { Rng } from '../rng.ts';
 import { PATH_RANGE, axleBack, turnHalfSpan } from './lane-path.ts';
-import { JUNCTION_LENGTH, type Connection, type Link, type RoadNet } from './net.ts';
+import { JUNCTION_LENGTH, approachOf, type Connection, type Link, type RoadNet } from './net.ts';
 import { VehiclePoser, smooth } from './pose.ts';
 
 export type VehicleKind = 'car' | 'suv' | 'van' | 'taxi' | 'shuttle' | 'bus' | 'truck';
@@ -94,8 +94,9 @@ export interface Vehicle {
   tuck: Vehicle | null;
   tuckUntil: number;
   /**
-   * When it means to be where its lane and another become one file, on the link it is on; less
-   * than nothing while it has no such plan. See `CONFIG.driving.merge`.
+   * When it means to be where its lane and another become one file, at the first place along its
+   * way where lanes run together; less than nothing while it has no such plan. See
+   * `CONFIG.driving.merge`.
    */
   slot: number;
   /** The lanes for the junctions ahead have been worked out from close enough to matter. */
@@ -513,26 +514,52 @@ export class RoadTraffic {
   }
 
   /**
-   * The most a vehicle may speed up, m/s², for the lanes that run together with its own into the
-   * lane it is making for, so that the streams take turns and are one file by the time their
-   * lanes are one. Within `MERGE.file` of the lanes' end it follows the nearest vehicle of another
-   * such lane that is nearer the end, as it would one in front. Before that it settles when to be
-   * at the start of the file: after everyone, of any of those lanes, who means to be there
-   * sooner, by `MERGE.headway` and by what it takes to slow to their speed. Whoever can be there
-   * first goes first, a driver pulling away from a stand as much as one passing at speed.
+   * The most a vehicle may speed up, m/s², for the lanes that run together with its own into one
+   * lane, at the first place along its way where that happens, so that the streams take turns and
+   * are one file by the time their lanes are one. The place may be at the end of a link further
+   * on: a road is cut into links wherever anything joins or leaves it, and every distance here is
+   * counted along the road through them (`RoadNet.approaches`). Within `MERGE.file` of the lanes'
+   * end the vehicle follows the nearest one of another such lane that is nearer the end, as it
+   * would one in front. Before that it settles when to be at the start of the file: after
+   * everyone, of any of those lanes, who means to be there sooner, by `MERGE.headway` and by what
+   * it takes to slow to their speed. Whoever can be there first goes first, a driver pulling away
+   * from a stand as much as one passing at speed.
    */
   private merging(vehicle: Vehicle, link: Link, now: number, desired: number): number {
-    const toEnd = link.len - vehicle.s;
     vehicle.slot = -1;
-    if (toEnd > MERGE.zone) return Infinity;
-    const nextId = vehicle.route[vehicle.routeAt];
-    if (nextId === undefined) return Infinity;
-    const next = this.net.links[nextId];
-    const c = this.net.connection(link.id, nextId);
-    if (!c) return Infinity;
-    // Two streams run together where another road joins, or where this road loses a lane.
-    if (next.prev.length < 2 && c.hi - c.lo < next.lanes) return Infinity;
-    const landed = this.net.landingLane(c, vehicle.lane);
+    const here = link.len - vehicle.s;
+    if (here > MERGE.zone) return Infinity;
+    // Along its way, to the first lane that another lane runs into as well as its own: where
+    // another road joins, or where the road loses a lane.
+    let from = link;
+    let lane = vehicle.lane;
+    let beyond = 0;
+    let pieces = 0;
+    let next: Link;
+    let landed: number;
+    for (;;) {
+      // By its route; with none, where its lane leads, which is the way it will go (`advance`).
+      const nextId = vehicle.route[vehicle.routeAt + pieces];
+      const c = nextId === undefined ? this.net.leadsTo(from, lane, undefined) : this.net.connection(from.id, nextId);
+      if (!c) return Infinity;
+      OWN_LINK[pieces] = from.id;
+      pieces += 1;
+      next = this.net.links[c.link];
+      landed = this.net.landingLane(c, lane);
+      if (next.runIn[landed] > 1) break;
+      // Not at the end of this link: at the end of the next, then, if the road carries on into
+      // it and that is still within the zone.
+      beyond += next.len;
+      if (here + beyond > MERGE.zone || !this.net.carriesOn(from, c)) return Infinity;
+      from = next;
+      lane = landed;
+    }
+    // Its own place among the lanes that lead there. Its distance is counted as everyone else's
+    // is, from the same entry: any two of them have to agree, to the last digit, on which could
+    // be there sooner.
+    const approaches = this.net.approaches(next, landed);
+    const me = approachOf(approaches, vehicle.lane, OWN_LINK, pieces);
+    const toEnd = (me < 0 ? beyond : approaches[me].offset) + link.len - vehicle.s;
     const inFile = toEnd <= MERGE.file;
     const mine = Math.round(toEnd);
     let accel = Infinity;
@@ -546,63 +573,70 @@ export class RoadTraffic {
     }
     // The earliest it may be there for those ahead of it.
     let after = -Infinity;
-    for (const otherLinkId of next.prev) {
-      const otherLink = this.net.links[otherLinkId];
+    for (let i = 0; i < approaches.length; i += 1) {
+      const a = approaches[i];
+      // The lanes that lead into its own, further back: whoever is there is behind it.
+      if (me >= 0 && i > me && i < approaches[me].end) continue;
+      const otherLink = this.net.links[a.link];
       // A road held at a red light has no turn to go first: its traffic is waiting at the line.
-      if (otherLinkId !== link.id && !this.green(otherLink, now)) continue;
-      const oc = this.net.connection(otherLinkId, nextId);
-      if (!oc) continue;
-      for (let lane = oc.lo; lane <= oc.hi; lane += 1) {
-        if (this.net.landingLane(oc, lane) !== landed) continue;
-        const own = otherLinkId === link.id && lane === vehicle.lane;
-        const list = this.lanes[otherLinkId][lane];
-        // From the one nearest the junction back, as far as the zone reaches.
-        let filed: Vehicle | null = null;
-        for (let k = list.length - 1; k >= 0; k -= 1) {
-          const other = list[k];
-          const otherToEnd = otherLink.len - other.s;
-          if (otherToEnd > MERGE.zone) break;
-          // Someone standing at the kerb, or bound elsewhere, is not coming this way.
-          if (other === vehicle || other.stoppedUntil >= 0 || other.route[other.routeAt] !== nextId) continue;
-          if (otherToEnd <= MERGE.file || inFile) {
-            if (own) continue;
-            // In the file the nearer goes first; a tie goes to the bigger road, then the lower id.
-            // Distances to the metre, so that the order is the same whichever pair is compared and
-            // three streams cannot each wait for another: a strict order, never a ring.
-            const theirs = Math.round(otherToEnd);
-            const ahead = theirs < mine || (theirs === mine && (otherLink.speed > link.speed || (otherLink.speed === link.speed && other.id < vehicle.id)));
-            if (ahead) filed = other;
-            else if (inFile) break;
-            continue;
-          }
-          // Both still on their way to the file: whoever could be there sooner is ahead, which
-          // both agree on whatever either has since settled for.
-          const run = otherToEnd - MERGE.file;
-          freeRun(run, other.v, otherLink.speed * other.keenness, RUN);
-          const could = now + RUN.t;
-          const ahead = own ? otherToEnd < toEnd : could < free || (could === free && (otherLink.speed > link.speed || (otherLink.speed === link.speed && other.id < vehicle.id)));
-          if (!ahead) continue;
-          // When they mean to be there, and how fast by then if they change speed steadily.
-          let theirs = could;
-          let theirSpeed = RUN.v;
-          if (other.slot > could) {
-            theirs = other.slot;
-            theirSpeed = Math.max(0, Math.min(theirSpeed, (2 * run) / (theirs - now) - other.v));
-          }
-          // As far behind as it would follow: the headway, the time they take to be their own
-          // length and a gap further on, and what it takes to slow to their speed.
-          const slower = Math.max(0, arriving - theirSpeed);
-          after = Math.max(after, theirs + MERGE.headway + (other.length + MIN_GAP) / Math.max(theirSpeed, 1) + (slower * slower) / (2 * MERGE.brake * Math.max(arriving, 1)));
+      if (a.link !== link.id && !this.green(otherLink, now)) continue;
+      // Its own lane, here and on the links ahead: whoever is there it follows anyway.
+      const own = i === me || (i < me && me < a.end);
+      const list = this.lanes[a.link][a.lane];
+      const bound = a.via;
+      // From the one nearest the lanes' end back, as far as the zone reaches.
+      let filed: Vehicle | null = null;
+      for (let k = list.length - 1; k >= 0; k -= 1) {
+        const other = list[k];
+        const otherToEnd = a.offset + otherLink.len - other.s;
+        if (otherToEnd > MERGE.zone) break;
+        // Someone standing at the kerb, or bound elsewhere, is not coming this way. Someone with
+        // no way of their own is: they go where their lane leads.
+        if (other === vehicle || other.stoppedUntil >= 0) continue;
+        let coming = true;
+        for (let i = 0; i < bound.length; i += 1) {
+          const theirWay = other.route[other.routeAt + i];
+          if (theirWay !== undefined && theirWay !== bound[i]) coming = false;
         }
-        if (filed) {
-          const gap = toEnd - (otherLink.len - filed.s) - filed.length;
-          const closing = vehicle.v - filed.v;
-          // As hard as they are braking, and as much harder as it takes to be going no faster
-          // than them by the time it is up to them; no harder than that for someone who is still
-          // in the next lane.
-          const needed = Math.max(0, -filed.accel) + (closing > 0 ? (closing * closing) / (2 * Math.max(gap - MIN_GAP, 1)) : 0);
-          accel = Math.min(accel, Math.max(this.follow(vehicle.v, desired, gap, filed.v), -Math.max(MERGE.brake, needed)));
+        if (!coming) continue;
+        if (otherToEnd <= MERGE.file || inFile) {
+          if (own) continue;
+          // In the file the nearer goes first; a tie goes to the bigger road, then the lower id.
+          // Distances to the metre, so that the order is the same whichever pair is compared and
+          // three streams cannot each wait for another: a strict order, never a ring.
+          const theirs = Math.round(otherToEnd);
+          const ahead = theirs < mine || (theirs === mine && (otherLink.speed > link.speed || (otherLink.speed === link.speed && other.id < vehicle.id)));
+          if (ahead) filed = other;
+          else if (inFile) break;
+          continue;
         }
+        // Both still on their way to the file: whoever could be there sooner is ahead, which
+        // both agree on whatever either has since settled for.
+        const run = otherToEnd - MERGE.file;
+        freeRun(run, other.v, otherLink.speed * other.keenness, RUN);
+        const could = now + RUN.t;
+        const ahead = own ? otherToEnd < toEnd : could < free || (could === free && (otherLink.speed > link.speed || (otherLink.speed === link.speed && other.id < vehicle.id)));
+        if (!ahead) continue;
+        // When they mean to be there, and how fast by then if they change speed steadily.
+        let theirs = could;
+        let theirSpeed = RUN.v;
+        if (other.slot > could) {
+          theirs = other.slot;
+          theirSpeed = Math.max(0, Math.min(theirSpeed, (2 * run) / (theirs - now) - other.v));
+        }
+        // As far behind as it would follow: the headway, the time they take to be their own
+        // length and a gap further on, and what it takes to slow to their speed.
+        const slower = Math.max(0, arriving - theirSpeed);
+        after = Math.max(after, theirs + MERGE.headway + (other.length + MIN_GAP) / Math.max(theirSpeed, 1) + (slower * slower) / (2 * MERGE.brake * Math.max(arriving, 1)));
+      }
+      if (filed) {
+        const gap = toEnd - (a.offset + otherLink.len - filed.s) - filed.length;
+        const closing = vehicle.v - filed.v;
+        // As hard as they are braking, and as much harder as it takes to be going no faster
+        // than them by the time it is up to them; no harder than that for someone who is still
+        // in the next lane.
+        const needed = Math.max(0, -filed.accel) + (closing > 0 ? (closing * closing) / (2 * Math.max(gap - MIN_GAP, 1)) : 0);
+        accel = Math.min(accel, Math.max(this.follow(vehicle.v, desired, gap, filed.v), -Math.max(MERGE.brake, needed)));
       }
     }
     if (inFile) return accel;
@@ -839,7 +873,6 @@ export class RoadTraffic {
     vehicle.pslide = 1;
     vehicle.letIn = null;
     vehicle.tuck = null;
-    vehicle.slot = -1;
     target.unshift(vehicle);
     this.routeFrom(vehicle, link, c, wanted);
     if (had) this.carryFrom(vehicle, had);
@@ -863,8 +896,8 @@ export class RoadTraffic {
     if (c.link === wanted) vehicle.routeAt += 1;
     else {
       // Missed the turn: find another way from where the lane has led, by the curb if it has yet
-      // to stop there.
-      this.stats.missedTurns += 1;
+      // to stop there. With no way it knew of, it had no turn to miss.
+      if (wanted !== undefined) this.stats.missedTurns += 1;
       const goal = vehicle.goal;
       let route: number[] | null = null;
       if (vehicle.stopLink >= 0) {
@@ -874,9 +907,14 @@ export class RoadTraffic {
         if (!route) this.giveUpStop(vehicle);
       }
       route ??= this.routeOn(c.link, goal);
+      // Where it was going cannot be reached from here: off the map, then, by the nearest way, and
+      // from now, not from the end of this link, so that it knows meanwhile where it is heading.
+      if (!route && goal >= 0) {
+        vehicle.goal = -1;
+        route = this.routeOn(c.link, -1);
+      }
       vehicle.route = route ?? [];
       vehicle.routeAt = 0;
-      if (!route) vehicle.goal = -1;
     }
     this.setLaneRange(vehicle);
   }
@@ -1026,6 +1064,8 @@ export class RoadTraffic {
     vehicle.pslide = 0;
     vehicle.letIn = null;
     vehicle.tuck = null;
+    // A turn settled among those ahead in the lane it has left says nothing in this one.
+    vehicle.slot = -1;
     vehicle.nextChange = now + 4;
     this.addChanging(vehicle);
   }
@@ -1174,6 +1214,8 @@ function gapBehind(keen: number, closing: number, v: number): number {
 }
 
 const RUN = { t: 0, v: 0 };
+/** The links ahead of a vehicle as far as where its lane runs together with another, and its lane on each: scratch for `merging`. */
+const OWN_LINK: number[] = [];
 
 /**
  * How long a vehicle doing `v` takes over `d` metres with nothing in its way, speeding up as it

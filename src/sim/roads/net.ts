@@ -4,6 +4,7 @@
 import { angleDiff } from '../../shared/geo.ts';
 import type { RoadClass, Roads } from '../../shared/layout.ts';
 import { JOIN_REACH, LANE_WIDTH, laneOffset } from '../../shared/road-spec.ts';
+import { CONFIG } from '../config.ts';
 
 export { JOIN_REACH };
 
@@ -17,6 +18,37 @@ export interface Connection {
   base: number;
   /** Change of heading, radians, positive to the left. */
   turn: number;
+}
+
+/**
+ * A lane that leads to where lanes run together into one: on link `link`, whose end is `offset`
+ * metres short of that place, with the links driven from it to the lane they share. The lanes
+ * that lead to a place are listed each before those that lead into it, which are the entries
+ * after it up to `end`: whoever is on one of those is behind whoever is on it, in its own lane.
+ */
+export interface Approach {
+  link: number;
+  lane: number;
+  offset: number;
+  via: number[];
+  end: number;
+}
+
+/**
+ * Which of the lanes that lead to a place is `lane` of the link someone is on, bound through the
+ * links `way[1]` to `way[pieces - 1]` on from their own, `way[0]`, to the link the place is on:
+ * its place in the list, or -1. One lane may lead to a place by more than one way, of any number
+ * of links each.
+ */
+export function approachOf(approaches: readonly Approach[], lane: number, way: readonly number[], pieces: number): number {
+  for (let i = 0; i < approaches.length; i += 1) {
+    const a = approaches[i];
+    if (a.link !== way[0] || a.lane !== lane || a.via.length !== pieces) continue;
+    let same = true;
+    for (let k = 1; k < pieces; k += 1) if (a.via[k - 1] !== way[k]) same = false;
+    if (same) return i;
+  }
+  return -1;
 }
 
 export interface Link {
@@ -55,6 +87,13 @@ export interface Link {
    * to `until` metres along, the two lie one over the other, and whoever is in either is in both.
    */
   twins: { link: number; lane: number; until: number }[][];
+  /**
+   * For each of its lanes, how many lanes of the links before it run into it where it begins:
+   * more than one where lanes become one.
+   */
+  runIn: number[];
+  /** For each of its lanes, once asked for, the lanes that lead to it: see `RoadNet.approaches`. */
+  approaches: (Approach[] | undefined)[];
   /** Links that feed this one. */
   prev: number[];
   /** The link runs up to a signalled junction from outside it: its end is a stop line. */
@@ -124,6 +163,8 @@ const APPROACH = 15;
 const RUNS_ON = 0.6;
 /** A lane within this much of a lane's width of another's line, across a node, carries on as it. */
 const LINED_UP = 0.25;
+/** The classes of road on which where lanes run together is counted back along the road: see `RoadNet.carriesOn`. */
+const FREEWAY: Partial<Record<RoadClass, boolean>> = { motorway: true, motorway_link: true };
 /** A link shorter than this, metres, is the inside of a junction. */
 export const JUNCTION_LENGTH = 60;
 /** The furthest from a node, metres, two lanes that meet there are looked at for lying one over the other. */
@@ -252,6 +293,8 @@ export class RoadNet {
           next: [],
           pointed: false,
           twins: [],
+          runIn: [],
+          approaches: [],
           prev: [],
           // A link that starts inside the junction it ends in is part of the junction, not a way in.
           signal: junction[to] !== -1 && junction[from] !== junction[to],
@@ -356,6 +399,46 @@ export class RoadNet {
         }
       }
     }
+
+    // The lanes that run into each lane: see `Link.runIn`.
+    for (const link of this.links) {
+      link.runIn = new Array<number>(link.lanes).fill(0);
+      link.approaches = new Array<Approach[] | undefined>(link.lanes).fill(undefined);
+    }
+    for (const link of this.links) {
+      for (const c of link.next) for (let lane = c.lo; lane <= c.hi; lane += 1) this.links[c.link].runIn[this.landingLane(c, lane)] += 1;
+    }
+  }
+
+  /**
+   * The lanes that lead to lane `lane` of `link` where it begins, for when more than one does:
+   * those that run into it there, and those that lead to them along the road, as far back as
+   * the merge's `zone` from that place. A road is cut into links wherever anything joins or
+   * leaves it, and is one road for all that: back through a node wherever the road carries on
+   * through it (`carriesOn`).
+   */
+  approaches(link: Link, lane: number): readonly Approach[] {
+    const known = link.approaches[lane];
+    if (known) return known;
+    const reach = CONFIG.driving.merge.zone;
+    const found: Approach[] = [];
+    const back = (to: Link, toLane: number, offset: number, via: number[]): void => {
+      for (const fromId of to.prev) {
+        const c = this.connection(fromId, to.id);
+        const from = this.links[fromId];
+        if (!c || (via.length > 1 && !this.carriesOn(from, c))) continue;
+        for (let k = c.lo; k <= c.hi; k += 1) {
+          if (this.landingLane(c, k) !== toLane) continue;
+          const entry: Approach = { link: fromId, lane: k, offset, via, end: 0 };
+          found.push(entry);
+          if (offset + from.len < reach) back(from, k, offset + from.len, [fromId, ...via]);
+          entry.end = found.length;
+        }
+      }
+    };
+    back(link, lane, 0, [link.id]);
+    link.approaches[lane] = found;
+    return found;
   }
 
   /**
@@ -501,6 +584,16 @@ export class RoadNet {
     this.linePoint(of, 0, at, here);
     this.linePoint(other, 0, along, there);
     return (there.x - here.x) * Math.sin(heading) - (there.y - here.y) * Math.cos(heading);
+  }
+
+  /**
+   * Whether the link a connection leads into is the same freeway or slip road still as `from`,
+   * which it leaves: running straight on, not a turn off it. There a lane that ends is signed
+   * well before, and where it ends is counted back along the road through such links; on any
+   * other road a junction is taken where it is.
+   */
+  carriesOn(from: Link, c: Connection): boolean {
+    return Math.abs(c.turn) < RUNS_ON && FREEWAY[from.cls] === true && FREEWAY[this.links[c.link].cls] === true;
   }
 
   connection(from: number, to: number): Connection | undefined {

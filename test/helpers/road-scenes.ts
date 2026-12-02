@@ -60,6 +60,12 @@ export const SCENES = {
   },
   // Three lanes and a ramp of two become three: two lanes too many.
   double: { speed: 29, ways: [{ pts: [[-600, 0], [0, 0]], lanes: 3, back: 0, cls: M }, { pts: slipIn(1), lanes: 2, back: 0, cls: L, speed: 22 }, { pts: [[0, 0], [600, 0]], lanes: 3, back: 0, cls: M }], streams: [{ way: 0, perHour: 3600, routes: [[[2], 1]] }, { way: 1, perHour: 900, routes: [[[2], 1]] }] },
+  // Four lanes and a ramp of two become six, and 96 m on five: the ramp's two lanes are one from there, as on US 101 south after the ramp from I 380.
+  squeeze: {
+    speed: 29,
+    ways: [{ pts: [[-600, 0], [0, 0]], lanes: 4, back: 0, cls: M }, { pts: slipIn(1), lanes: 2, back: 0, cls: L }, { pts: [[0, 0], [96, 0]], lanes: 6, back: 0, cls: M }, { pts: [[96, 0], [700, 0]], lanes: 5, back: 0, cls: M }],
+    streams: [{ way: 0, perHour: 4600, routes: [[[2, 3], 1]] }, { way: 1, perHour: 1500, routes: [[[2, 3], 1]] }],
+  },
   // Three lanes become two.
   drop: { speed: 29, ways: [{ pts: [[-600, 0], [0, 0]], lanes: 3, back: 0, cls: M }, { pts: [[0, 0], [600, 0]], lanes: 2, back: 0, cls: M }], streams: [{ way: 0, perHour: 3300, routes: [[[1], 1]] }] },
   // Three lanes part into two and a slip road of one.
@@ -82,6 +88,23 @@ export const LONE = {
   shortFork: { speed: 29, ways: [{ pts: [[-600, 0], [-40, 0]], lanes: 3, back: 0, cls: M }, { pts: [[-40, 0], [0, 0]], lanes: 3, back: 0, cls: M }, { pts: [[0, 0], [600, 0]], lanes: 2, back: 0, cls: M }, { pts: slipOut(0, 1), lanes: 1, back: 0, cls: L, speed: 22 }] },
   // Two lanes and a ramp of one into a node, and two lanes and a slip road of one out of it: the ramp's lane runs into the road's outer lane, and leads to the slip road as well.
   mergeFork: { speed: 29, ways: [{ pts: [[-600, 0], [0, 0]], lanes: 2, back: 0, cls: M }, { pts: slipIn(1), lanes: 1, back: 0, cls: L }, { pts: [[0, 0], [600, 0]], lanes: 2, back: 0, cls: M }, { pts: slipOut(0, 1), lanes: 1, back: 0, cls: L, speed: 22 }] },
+  // The squeeze, with its ramp in three pieces, the last two of 50 m, and parting between those: two lanes on to the road, and its outer lane to a slip road away as well.
+  forkedRamp: {
+    speed: 29,
+    ways: [
+      { pts: [[-600, 0], [0, 0]], lanes: 4, back: 0, cls: M },
+      { pts: [[-600, -90], [-450, -60], [-300, -30], [-200, -14], [-100, -4]], lanes: 2, back: 0, cls: L },
+      { pts: [[-100, -4], [-50, -2]], lanes: 2, back: 0, cls: L },
+      { pts: [[-50, -2], [0, 0]], lanes: 2, back: 0, cls: L },
+      { pts: [[0, 0], [96, 0]], lanes: 6, back: 0, cls: M },
+      { pts: [[96, 0], [700, 0]], lanes: 5, back: 0, cls: M },
+      { pts: [[-50, -2], [50, -22], [150, -58], [300, -128]], lanes: 1, back: 0, cls: L },
+    ],
+  },
+  // Three lanes part into two and a slip road of one, and the two are cut into two pieces of road 300 m on.
+  cutFork: { speed: 29, ways: [{ pts: [[-600, 0], [0, 0]], lanes: 3, back: 0, cls: M }, { pts: [[0, 0], [300, 0]], lanes: 2, back: 0, cls: M }, { pts: slipOut(0, 1), lanes: 1, back: 0, cls: L, speed: 22 }, { pts: [[300, 0], [600, 0]], lanes: 2, back: 0, cls: M }] },
+  // A slip road of one lane parts into two that come together again 100 m on, the one on the right by 3 m the longer way round: its one lane leads to where they join by either.
+  diamond: { speed: 22, ways: [{ pts: [[-300, 0], [0, 0]], lanes: 1, back: 0, cls: L }, { pts: [[0, 0], [100, 0]], lanes: 1, back: 0, cls: L }, { pts: [[0, 0], [27, -9], [73, -9], [100, 0]], lanes: 1, back: 0, cls: L }, { pts: [[100, 0], [500, 0]], lanes: 1, back: 0, cls: L }] },
 } satisfies Record<string, { ways: Way[]; speed: number }>;
 
 /** How wide each kind of vehicle is drawn, metres. */
