@@ -134,6 +134,20 @@ export class VehiclePoser {
   }
 
   /**
+   * Where a vehicle's rear axle was a step ago on its lane's path as that path is laid now, and
+   * how much to the east and north the path was taking it there for each metre driven (`going`).
+   */
+  rearWas(vehicle: Vehicle): { x: number; y: number; goingX: number; goingY: number } {
+    const [rear, going] = this.points;
+    this.rearIn(vehicle, vehicle.lane, vehicle.ps - vehicle.rearAxle, rear, going);
+    this.gap.x = rear.x;
+    this.gap.y = rear.y;
+    this.gap.goingX = going.x;
+    this.gap.goingY = going.y;
+    return this.gap;
+  }
+
+  /**
    * Where a vehicle's rear axle would be if it were following `lane`, `axle` metres along its
    * link, and how that place moves as it drives on (`LanePath.rear`).
    */

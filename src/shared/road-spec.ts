@@ -27,9 +27,44 @@ export const SHOULDER: Record<RoadClass, number> = {
   airside: 0.3,
 };
 
+/**
+ * How far from a node, metres, a lane's line is brought across to where the lane carries on, and
+ * so how long the taper is of a road that is wider there than the one it meets.
+ */
+export const JOIN_REACH = 30;
+
 /** Paved width of an edge: all lanes both ways plus both shoulders. */
 export function roadWidth(e: Pick<RoadEdge, 'cls' | 'lanes' | 'back'>): number {
   return (e.lanes + e.back) * LANE_WIDTH[e.cls] + 2 * SHOULDER[e.cls];
+}
+
+/**
+ * How far to the left and to the right of an edge's line its paved strip reaches at each of its
+ * points: half its width, and less where it tapers towards an end (`RoadEdge.taper`), down to
+ * nothing left of it at all. Null for an edge that is one width all the way.
+ */
+export function pavedSides(e: Pick<RoadEdge, 'pts' | 'cls' | 'lanes' | 'back' | 'taper'>): { lefts: number[]; rights: number[] } | null {
+  const taper = e.taper;
+  if (!taper) return null;
+  const half = roadWidth(e) / 2;
+  const n = e.pts.length / 3;
+  const along = [0];
+  for (let k = 1; k < n; k += 1) along.push(along[k - 1] + Math.hypot(e.pts[k * 3] - e.pts[k * 3 - 3], e.pts[k * 3 + 1] - e.pts[k * 3 - 2]));
+  const length = along[n - 1];
+  const reach = Math.min(JOIN_REACH, length) || 1;
+  const lefts: number[] = [];
+  const rights: number[] = [];
+  for (let k = 0; k < n; k += 1) {
+    const start = Math.max(0, 1 - along[k] / reach);
+    const end = Math.max(0, 1 - (length - along[k]) / reach);
+    const left = half - taper[0] * start - taper[2] * end;
+    const right = half - taper[1] * start - taper[3] * end;
+    // Drawn in from both sides by more than its width, there is nothing of it: its edges meet.
+    const over = Math.max(0, -(left + right) / 2);
+    lefts.push(left + over);
+    rights.push(right + over);
+  }
+  return { lefts, rights };
 }
 
 /**

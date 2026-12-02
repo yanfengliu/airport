@@ -241,6 +241,35 @@ export const CONFIG = {
     yawSpeed: 5,
     /** The most links a vehicle remembers having come along: its rear is still on them for a while. */
     trail: 16,
+    /**
+     * Where lanes run together, at a slip road's end or where a road loses a lane. From `zone`
+     * metres before the lanes' end each driver settles when to be at the point `file` metres
+     * before it, from where the lanes are one file: after the one before, of either lane, by
+     * `headway` seconds, by the time that one takes to be clear of the point, and by what it takes
+     * to slow to that one's speed. Until the file, nobody brakes harder than `brake`, m/s², for
+     * someone in the other lane.
+     */
+    merge: { zone: 250, file: 80, headway: 1.2, brake: 3 },
+    /**
+     * Making room for a change of lane that has to be made. Of two drivers side by side, the one
+     * whose front is behind the other's eases back: the driver who has to move, from someone too
+     * near ahead in the lane beside; a driver in that lane, from someone who has asked to come in
+     * and is not yet wholly ahead. Never both, so two who want each other's lane do not slow each
+     * other to a stand. Easing back is slowing by no more than `ease`, m/s², to `drop` m/s less
+     * than the other is doing, and no slower than `crawl`: it is for traffic at speed, where a gap
+     * has to be made; slower traffic finds its gaps as it stops and starts, and a driver crawling
+     * beside a queue to get into it holds up a lane. The driver who has to move does so only
+     * once the turn is near enough that the move is as pressing as `keen`, between nothing far
+     * from the turn and 1 at it, and only for someone going no more than `slower` m/s slower than
+     * itself: nobody stops in a moving lane to push into a queue.
+     */
+    tuck: { keen: 0.5, drop: 2, slower: 4, crawl: 12, ease: 1.5 },
+    /**
+     * A driver with a place at the curb to pull up at who is not in the curb lane yet slows to
+     * `speed`, m/s, from `from` metres before the place: looking for a way in between those
+     * already standing there, which nobody finds at the speed of the road.
+     */
+    pullIn: { from: 70, speed: 6 },
   },
 
   curbTraffic: {

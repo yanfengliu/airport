@@ -207,6 +207,30 @@ export interface RoadEdge {
   /** Carried on a structure above ground. */
   bridge?: 1;
   tunnel?: 1;
+  /**
+   * Not in the data: worked out when the layout is made (road-fit.ts). How far, metres, the left
+   * and the right edge of the paved strip are drawn in at the edge's start and at its end, as
+   * [start left, start right, end left, end right]: the road is wider there than the road it
+   * carries on from or carries on as, and tapers to it over `JOIN_REACH`.
+   */
+  taper?: [number, number, number, number];
+  /**
+   * Not in the data either: what lies along the road's left side and along its right at each of
+   * its points, where another road going the same way is there (road-fit.ts). 0 is nothing: the
+   * side has the road's own edge line. Where the road is the greater of the two: 1 with the other
+   * lying against it, so that the line between them is a solid white one and not an edge line,
+   * and 2 with the other running together with it into the lanes they share at a node, or out of
+   * them, so that the line is a dotted one and the road's own paving goes no further than it.
+   * 3 where the road is the lesser of the two, either way: the line between them is the other
+   * road's to draw, and the other road's paving lies over this one's.
+   */
+  joined?: { left?: number[]; right?: number[] };
+  /**
+   * Not in the data either: the line the map draws for it and its length, where its lanes have
+   * been put somewhere else (road-fit.ts). What stands beside a road, a terminal's hall or its
+   * kerb, is placed from the line the map draws, so that it does not move when the lanes do.
+   */
+  mapped?: { pts: number[]; len: number };
 }
 
 export interface Roads {

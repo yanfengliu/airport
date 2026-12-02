@@ -1,0 +1,745 @@
+// How drivers behave where roads join and part, lanes end, and the kerb is: streams of traffic and
+// single vehicles on the small fitted scenes of road-scenes.ts, each small enough to say what
+// ought to happen. What is counted throughout is what would be seen: vehicles as they are drawn,
+// one inside another or not.
+
+import { describe, expect, it } from 'vitest';
+import { CONFIG } from '../src/sim/config.ts';
+import { curbStretch } from '../src/sim/roads/airport.ts';
+import { RoadSim } from '../src/sim/roads/roads.ts';
+import { VehiclePoser, type Pose } from '../src/sim/roads/pose.ts';
+import type { Vehicle } from '../src/sim/roads/traffic.ts';
+import type { Layout } from '../src/shared/layout.ts';
+import { Rng } from '../src/sim/rng.ts';
+import { loadLayoutFromDisk, loadMappedLayoutFromDisk } from './helpers/layout.ts';
+import { LONE, SCENES, drawnInside, fittedScene, flow, park, place, roomIn, run, slipIn, type FittedScene, type Made } from './helpers/road-scenes.ts';
+import { scene, turnBetween, type Way } from './helpers/small-roads.ts';
+
+const M = 'motorway' as const;
+const P = 'primary' as const;
+const DEGREE = Math.PI / 180;
+const names = Object.keys(SCENES) as (keyof typeof SCENES)[];
+const made = (name: keyof typeof SCENES): FittedScene => fittedScene(SCENES[name].ways, SCENES[name].speed);
+/** The way a vehicle is on. */
+const wayOf = (on: FittedScene, vehicle: Vehicle): number => on.net.links[vehicle.link].edge;
+/** How many pairs are drawn one inside the other now. */
+const inside = (on: FittedScene): number => drawnInside(on.traffic.vehicles, on.poser).length;
+
+describe('streams through a merge, a fork and a lane drop', () => {
+  it.each(names)('%s: nobody is drawn inside anybody, stands, or misses a turn', (name) => {
+    const { ways, speed, streams }: Made = SCENES[name];
+    for (const seed of [11, 5]) {
+      const result = flow(fittedScene(ways, speed), streams, { seed });
+      expect(result.examples, `seed ${seed}`).toEqual([]);
+      expect(result.inside).toBe(0);
+      expect(result.longestStand).toBeLessThan(5);
+      expect(result.missedTurns).toBe(0);
+      streams.forEach((stream, i) => {
+        // Ten minutes of each stream came on, all but a few; and all of those drove off the far
+        // end but the minute's worth still on their way.
+        expect(result.entered[i], `seed ${seed}, stream ${i}`).toBeGreaterThan((stream.perHour / 6) * 0.95);
+        expect(result.through[i], `seed ${seed}, stream ${i}`).toBeGreaterThan(result.entered[i] * 0.7);
+      });
+    }
+  });
+
+  it('as the map draws the same roads, they are driven through each other', () => {
+    // With the lanes laid either side of the lines as given: a ramp's lanes across the road's.
+    const drawn = (name: keyof typeof SCENES): number => flow(scene(SCENES[name].ways, SCENES[name].speed), SCENES[name].streams).inside;
+    expect(drawn('weave')).toBeGreaterThan(100);
+    expect(drawn('option')).toBeGreaterThan(30);
+    expect(drawn('double') + drawn('swap') + drawn('gain') + drawn('fork')).toBeGreaterThan(30);
+  });
+});
+
+describe('two streams into one lane', () => {
+  const zip = (scale: number, seed: number): { through: number[]; entered: number[]; inside: number } => flow(made('zip'), SCENES.zip.streams, { scale, seed, minutes: 20 });
+
+  it('both get through whole while there is room for both', () => {
+    // 880 an hour of each: 1,760 into a lane that carries 1,800.
+    for (const seed of [11, 5]) {
+      const { through, entered, inside: drawn } = zip(1.1, seed);
+      expect(drawn).toBe(0);
+      for (const i of [0, 1]) {
+        expect(entered[i]).toBeGreaterThan(285);
+        expect(through[i]).toBeGreaterThan(entered[i] * 0.93);
+      }
+    }
+  });
+
+  it('take turns once both are queued: each gets half of what the lane carries', () => {
+    for (const scale of [1.5, 2]) {
+      for (const seed of [11, 5]) {
+        const { through, inside: drawn } = zip(scale, seed);
+        expect(drawn).toBe(0);
+        // 1,800 an hour between them, and neither more than a twentieth ahead of the other.
+        expect(through[0] + through[1]).toBeGreaterThan(580);
+        expect(Math.min(...through) / Math.max(...through)).toBeGreaterThan(0.93);
+      }
+    }
+  });
+
+  it('do not starve the one that queues first', () => {
+    // 1,000 an hour of each is a little more than the lane carries. Whichever stream first has to
+    // queue then stays the slower: those still at speed are at the lanes' end sooner. It gets
+    // three quarters of what the other does, and which of the two it is goes by chance.
+    const shares = [11, 5, 23, 41].map((seed) => zip(1.25, seed).through);
+    for (const through of shares) expect(Math.min(...through) / Math.max(...through)).toBeGreaterThan(0.65);
+    expect(shares.some((through) => through[0] > through[1])).toBe(true);
+    expect(shares.some((through) => through[1] > through[0])).toBe(true);
+  });
+
+  it('let a vehicle standing at the end of the slip road in beside a full road', () => {
+    const on = made('taper');
+    const ramp = on.net.links[on.link(1)];
+    const car = place(on, 'car', [1, 2], 0, ramp.len - 20, 0);
+    let onRoadAt = -1;
+    let atSpeedAt = -1;
+    const result = flow(on, [{ way: 0, perHour: 3400, routes: [[[2], 1]] }], {
+      minutes: 3,
+      each: (time) => {
+        if (onRoadAt < 0 && wayOf(on, car) === 2) onRoadAt = time;
+        if (atSpeedAt < 0 && car.v > 20) atSpeedAt = time;
+      },
+    });
+    // It is on the road as soon as it can drive the 20 m, and up to speed with the rest.
+    expect(onRoadAt).toBeGreaterThan(0);
+    expect(onRoadAt).toBeLessThan(8);
+    expect(atSpeedAt).toBeLessThan(20);
+    expect(result.examples).toEqual([]);
+    expect(result.through[0]).toBeGreaterThan(result.entered[0] * 0.65);
+  });
+
+  it('do not hold a vehicle at speed for a slow one far back on the other road', () => {
+    const on = made('taper');
+    // 250 m short of the node at 29 m/s, and a car crawling 200 m short of it on the slip road.
+    const fast = place(on, 'car', [0, 2], 1, 350, 29);
+    place(on, 'car', [1, 2], 0, on.net.links[on.link(1)].len - 207, 5);
+    let least = Infinity;
+    run(on, 12, () => {
+      if (!fast.gone) least = Math.min(least, fast.v);
+      expect(inside(on)).toBe(0);
+    });
+    expect(least).toBeGreaterThan(28.9);
+  });
+
+  it('have the one behind in the file brake as hard as the one ahead has to', () => {
+    // A queue's tail stands just past the node; two come at it at 20 m/s, one from each road,
+    // 12 m apart. The first has 38 m to stop in, and the second no more.
+    const on = made('zip');
+    park(place(on, 'car', [2], 0, 15, 0));
+    const first = place(on, 'car', [0, 2], 0, 570, 20);
+    const second = place(on, 'car', [1, 2], 0, on.net.links[on.link(1)].len - 42, 20);
+    let hardest = 0;
+    run(on, 20, () => {
+      hardest = Math.min(hardest, second.accel);
+      expect(inside(on)).toBe(0);
+    });
+    expect(on.traffic.overlaps()).toBe(0);
+    expect(Math.max(first.v, second.v)).toBeLessThan(0.01);
+    // Held to the 3 m/s² of an ordinary merge it would have been in the back of the first.
+    expect(hardest).toBeLessThan(-5);
+  });
+
+  it('have one of two that come level give way, and only one', () => {
+    // Level where the file begins, 80 m short of the node, at one speed, on roads as fast as each other.
+    for (const speed of [20, 12]) {
+      const on = made('zip');
+      const first = place(on, 'car', [0, 2], 0, on.net.links[on.link(0)].len - 80, speed);
+      const second = place(on, 'car', [1, 2], 0, on.net.links[on.link(1)].len - 80, speed);
+      const least = [Infinity, Infinity];
+      let hardest = 0;
+      run(on, 14, () => {
+        least[0] = Math.min(least[0], first.v);
+        least[1] = Math.min(least[1], second.v);
+        hardest = Math.min(hardest, second.accel);
+        expect(inside(on)).toBe(0);
+      });
+      // One never slows. The other makes room behind it at the 3 m/s² of an ordinary merge, and both are through.
+      expect(least[0], `${speed} m/s`).toBeGreaterThanOrEqual(speed);
+      expect(hardest).toBeCloseTo(-CONFIG.driving.merge.brake, 6);
+      expect(least[1]).toBeLessThan(speed - 4);
+      expect([wayOf(on, first), wayOf(on, second)]).toEqual([2, 2]);
+      expect(first.s - second.s).toBeGreaterThan(40);
+    }
+  });
+
+  it('give no turn to someone standing for good in a lane that ends', () => {
+    // Three lanes into two, and someone 30 m short of the end of the lane that ends. Stood there for good, they are
+    // gone by at the speed of the road; pulling away from a stand, they are made room for.
+    const beside = (standing: boolean): number => {
+      const on = made('drop');
+      const before = on.net.links[on.link(0)];
+      const stood = place(on, 'car', [0, 1], 2, before.len - 30, 0);
+      if (standing) park(stood);
+      const car = place(on, 'car', [0, 1], 1, before.len - 300, 27);
+      car.nextChange = 1e9;
+      let least = Infinity;
+      run(on, 14, () => {
+        expect(inside(on)).toBe(0);
+        if (!car.gone) least = Math.min(least, car.v);
+      });
+      return least;
+    };
+    expect(beside(true)).toBeGreaterThanOrEqual(27);
+    expect(beside(false)).toBeLessThan(25);
+  });
+
+  it('give no turn to someone bound for another road', () => {
+    // A ramp whose lane runs into the road's outer lane and leads to a slip road as well. One on it 10 m nearer the
+    // node than a car in that outer lane: bound for the road it goes first, and bound for the slip road it is not
+    // coming this way at all.
+    const besideOne = (bound: number): number => {
+      const on = fittedScene(LONE.mergeFork.ways, LONE.mergeFork.speed);
+      const road = on.net.links[on.link(0)];
+      const ramp = on.net.links[on.link(1)];
+      const other = place(on, 'car', [1, bound], 0, ramp.len - 190, 22);
+      other.keenness = 22 / ramp.speed;
+      const car = place(on, 'car', [0, 2], 1, road.len - 200, 22);
+      car.keenness = 22 / road.speed;
+      car.nextChange = 1e9;
+      let least = Infinity;
+      run(on, 14, () => {
+        expect(inside(on)).toBe(0);
+        if (!car.gone) least = Math.min(least, car.v);
+      });
+      expect([wayOf(on, car), wayOf(on, other)]).toEqual([2, bound]);
+      return least;
+    };
+    expect(besideOne(3)).toBeGreaterThanOrEqual(22);
+    expect(besideOne(2)).toBeLessThan(18);
+  });
+
+  it('have a driver begin to slow for a slow one ahead in the file while that can still be done gently', () => {
+    // A lorry at 8 or 10 m/s near the end of the slip road, and a car at 29 m/s on the road whose place is behind it.
+    for (const [slow, short] of [[8, 100], [10, 120]]) {
+      const on = made('taper');
+      const ramp = on.net.links[on.link(1)];
+      const lorry = place(on, 'truck', [1, 2], 0, ramp.len - short, slow);
+      lorry.keenness = slow / ramp.speed;
+      const car = place(on, 'car', [0, 2], 1, on.net.links[on.link(0)].len - 250, 29);
+      car.nextChange = 1e9;
+      let hardest = 0;
+      run(on, 25, () => {
+        expect(inside(on)).toBe(0);
+        if (!car.gone && wayOf(on, car) === 0) hardest = Math.min(hardest, car.accel);
+      });
+      // Left until the lorry's place is reached it takes all of the 3 m/s² a merge allows.
+      expect(hardest, `${slow} m/s`).toBeLessThan(-1.5);
+      expect(hardest, `${slow} m/s`).toBeGreaterThan(-2.5);
+    }
+  });
+});
+
+describe('room to change lane', () => {
+  it('is none beside a vehicle coming in on a slip road, level with it', () => {
+    // 40 m short of the node in the inner lane, wanting the outer one that the slip road runs onto.
+    const beside = (short: number | null): boolean => {
+      const on = made('taper');
+      const car = place(on, 'car', [0, 2], 0, 560, 25);
+      if (short !== null) place(on, 'car', [1, 2], 0, on.net.links[on.link(1)].len - short, 25);
+      return roomIn(on, car, 1, 1);
+    };
+    expect(beside(null)).toBe(true);
+    expect(beside(40)).toBe(false);
+    // Well ahead of the one on the slip road, or well behind it, there is.
+    expect(beside(80)).toBe(true);
+    expect(beside(10)).toBe(true);
+  });
+
+  it('is none beside a vehicle in the lane of another road that has just parted from the one wanted', () => {
+    // Past a fork whose middle lane led both ways: the road's outer lane and the slip road's
+    // inner one lie one over the other for the first 120 m.
+    const beside = (at: number, slipAt: number | null): boolean => {
+      const on = made('option');
+      const car = place(on, 'car', [1], 0, at, 25);
+      if (slipAt !== null) place(on, 'car', [2], 0, slipAt, 25);
+      return roomIn(on, car, 1, 1);
+    };
+    expect(beside(30, null)).toBe(true);
+    expect(beside(30, 31)).toBe(false);
+    expect(beside(100, 100)).toBe(false);
+    expect(beside(30, 60)).toBe(true);
+    // Once the two lanes are clear of each other, someone level in the other is beside, not in the way.
+    expect(beside(130, 130)).toBe(true);
+  });
+
+  it('is none into a gap whose leader is just past the end of the link', () => {
+    const behind = (pastEnd: number | null, going: number): boolean => {
+      const on = fittedScene([{ pts: [[-300, 0], [0, 0]], lanes: 2, back: 0, cls: M }, { pts: [[0, 0], [300, 0]], lanes: 2, back: 0, cls: M }], 29);
+      const car = place(on, 'car', [0, 1], 0, 295, 25);
+      if (pastEnd !== null) place(on, 'car', [1], 1, pastEnd, going);
+      return roomIn(on, car, 1, 1);
+    };
+    expect(behind(null, 0)).toBe(true);
+    // Someone going 5 m/s, 8 m and 20 m past the end: on the next link, and in the way all the same.
+    expect(behind(8, 5)).toBe(false);
+    expect(behind(20, 5)).toBe(false);
+    expect(behind(40, 5)).toBe(true);
+    // Going as fast as it is, they are no nearer for being 8 m ahead.
+    expect(behind(8, 25)).toBe(true);
+  });
+
+  it('always leaves room to brake, however much the driver has to get across', () => {
+    // A car at 20 m/s and another in the lane it wants, `gap` metres clear of it and closing at `closing`.
+    const room = (gap: number, closing: number, ahead: boolean): boolean => {
+      const on = fittedScene([{ pts: [[-300, 0], [300, 0]], lanes: 2, back: 0, cls: M }], 29);
+      const car = place(on, 'car', [0], 0, 300, 20);
+      if (ahead) place(on, 'car', [0], 1, 300 + 4.6 + gap, 20 - closing);
+      else place(on, 'car', [0], 1, 300 - 4.6 - gap, 20 + closing);
+      return roomIn(on, car, 1, 1);
+    };
+    for (const ahead of [true, false]) {
+      // One that must will take a gap of 3 m from someone going as fast, or drawing away.
+      expect(room(3, 0, ahead)).toBe(true);
+      expect(room(3, -5, ahead)).toBe(true);
+      // Not from someone closing at 5 m/s, who would be 2.5 m nearer before they had begun to brake.
+      expect(room(3, 5, ahead)).toBe(false);
+      expect(room(8, 5, ahead)).toBe(true);
+      // At 10 m/s it takes 5 m to react and 7 m to brake.
+      expect(room(12, 10, ahead)).toBe(false);
+      expect(room(25, 10, ahead)).toBe(true);
+    }
+  });
+});
+
+describe('one lane out of its turn at a fork', () => {
+  /** A car in the middle lane of three, 30 m short of a fork, that wants the slip road the outer lane leads to; and perhaps one beside it there. */
+  const atFork = (beside: boolean): { on: FittedScene; car: Vehicle; other: Vehicle | null } => {
+    const on = made('fork');
+    const car = place(on, 'car', [0, 2], 1, 570, 25);
+    // It has left it too late to change lane: what it does at the fork itself is the question.
+    car.nextChange = 1e9;
+    const other = beside ? place(on, 'car', [0, 2], 2, 571, 25) : null;
+    return { on, car, other };
+  };
+
+  it('cuts across with the lane beside clear', () => {
+    const { on, car } = atFork(false);
+    run(on, 4);
+    expect(wayOf(on, car)).toBe(2);
+    expect(on.traffic.stats.missedTurns).toBe(0);
+  });
+
+  it('goes where its own lane leads with someone in the way, and is drawn without a jump as it does', () => {
+    const { on, car, other } = atFork(true);
+    const pose: Pose = { x: 0, y: 0, z: 0, heading: 0 };
+    let last: Pose | null = null;
+    let apart = 0;
+    let turned = 0;
+    run(on, 6, () => {
+      expect(inside(on)).toBe(0);
+      if (last) {
+        on.poser.pose(car, 0, pose);
+        apart = Math.max(apart, Math.hypot(pose.x - last.x, pose.y - last.y));
+        turned = Math.max(turned, Math.abs(turnBetween(last.heading, pose.heading)));
+      }
+      on.poser.pose(car, 1, pose);
+      last = { ...pose };
+    });
+    expect(wayOf(on, car)).toBe(1);
+    expect(wayOf(on, other!)).toBe(2);
+    expect(on.traffic.stats.missedTurns).toBe(1);
+    // Its lane's path was laid for the turn until it was not made: each step still begins where the last ended.
+    expect(apart).toBeLessThan(0.001);
+    expect(turned).toBeLessThan(0.01 * DEGREE);
+  });
+});
+
+describe('a short piece of road before a fork', () => {
+  it('is reached in the lane for the turn: a driver sorts itself out before it, not on it', () => {
+    // 40 m of three lanes before they part. A car in the inner lane 410 m short of the fork that wants the slip road.
+    const on = fittedScene(LONE.shortFork.ways, LONE.shortFork.speed);
+    const car = place(on, 'car', [0, 1, 3], 0, 150, 27);
+    let entered = -1;
+    run(on, 30, () => {
+      expect(inside(on)).toBe(0);
+      if (!car.gone && entered < 0 && wayOf(on, car) === 1) entered = car.lane;
+    });
+    expect(entered).toBe(2);
+    expect(car.gone || wayOf(on, car) === 3).toBe(true);
+    expect(on.traffic.stats.missedTurns).toBe(0);
+  });
+});
+
+describe('two side by side, one of which has to be in the other lane', () => {
+  /**
+   * 400 m short of a fork at 27 m/s: a car in the middle lane that wants the slip road, and one in
+   * the outer lane that leads there, `lead` metres ahead of it and going `otherSpeed`. With a
+   * `carSpeed`, the car is doing that and wants to go no faster.
+   */
+  const pair = (lead: number, otherSpeed = 27, carSpeed?: number): { on: FittedScene; car: Vehicle; other: Vehicle; watch: () => { carLeast: number; otherLeast: number; easedBy: number; changedAt: number } } => {
+    const on = made('fork');
+    const other = place(on, 'car', [0, 2], 2, 200 + lead, otherSpeed);
+    other.keenness = otherSpeed / 29;
+    const car = place(on, 'car', [0, 2], 1, 200, carSpeed ?? 27);
+    if (carSpeed !== undefined) car.keenness = carSpeed / 29;
+    const watch = (): { carLeast: number; otherLeast: number; easedBy: number; changedAt: number } => {
+      const seen = { carLeast: Infinity, otherLeast: Infinity, easedBy: 0, changedAt: -1 };
+      run(on, 25, (time) => {
+        expect(inside(on)).toBe(0);
+        if (!car.gone && wayOf(on, car) === 0) {
+          seen.carLeast = Math.min(seen.carLeast, car.v);
+          if (car.lane === 2 && seen.changedAt < 0) seen.changedAt = time;
+          // How hard it braked while still beside the other, before it moved across.
+          if (seen.changedAt < 0) seen.easedBy = Math.min(seen.easedBy, car.accel);
+        }
+        if (!other.gone && wayOf(on, other) === 0) seen.otherLeast = Math.min(seen.otherLeast, other.v);
+      });
+      return seen;
+    };
+    return { on, car, other, watch };
+  };
+
+  it('has the one whose front is behind ease back, gently, and drop in behind', () => {
+    const { on, car, watch } = pair(2);
+    const seen = watch();
+    // No harder than 1.5 m/s², and the one ahead never slows for it.
+    expect(seen.easedBy).toBeLessThan(-0.5);
+    expect(seen.easedBy).toBeGreaterThanOrEqual(-CONFIG.driving.tuck.ease - 1e-9);
+    expect(seen.otherLeast).toBeGreaterThan(26.99);
+    expect(seen.changedAt).toBeGreaterThan(0);
+    expect(seen.changedAt).toBeLessThan(8);
+    expect(car.gone || wayOf(on, car) === 2).toBe(true);
+    expect(on.traffic.stats.missedTurns).toBe(0);
+  });
+
+  it('has the one in the lane wanted ease back for one whose front is ahead of its own, or level', () => {
+    for (const lead of [-2, 0]) {
+      const { on, car, watch } = pair(lead);
+      const seen = watch();
+      // The one that has to move never slows: the other lets it in.
+      expect(seen.carLeast, `${lead} m`).toBeGreaterThan(27);
+      expect(seen.easedBy).toBe(0);
+      expect(seen.otherLeast).toBeLessThan(26);
+      expect(seen.changedAt).toBeGreaterThan(0);
+      expect(seen.changedAt).toBeLessThan(8);
+      expect(car.gone || wayOf(on, car) === 2).toBe(true);
+      expect(on.traffic.stats.missedTurns).toBe(0);
+    }
+  });
+
+  it('does not have a driver ease back for someone much slower: it goes on past', () => {
+    const { on, car, watch } = pair(2, 20);
+    const seen = watch();
+    expect(seen.carLeast).toBeGreaterThan(27);
+    expect(seen.easedBy).toBe(0);
+    expect(car.gone || wayOf(on, car) === 2).toBe(true);
+  });
+
+  it('does not have a driver go on easing back for one it has since drawn ahead of', () => {
+    // The one that has to move is 3 m ahead and 3 m/s slower: the other eases back for it, is ahead of it within
+    // two seconds all the same, and from then on it is the slower one that drops in behind.
+    const { on, car, watch } = pair(-3, 27, 24);
+    const seen = watch();
+    expect(seen.otherLeast).toBeLessThan(26.5);
+    expect(seen.otherLeast).toBeGreaterThan(25);
+    expect(seen.carLeast).toBeGreaterThan(19);
+    expect(seen.changedAt).toBeGreaterThan(0);
+    expect(seen.changedAt).toBeLessThan(8);
+    expect(car.gone || wayOf(on, car) === 2).toBe(true);
+    expect(on.traffic.stats.missedTurns).toBe(0);
+  });
+});
+
+describe('past a fork, in a lane that another road springs from too', () => {
+  /** Someone standing on the slip road's inner lane `at` metres past the fork, and a car carrying on along the road in the lane that one sprang from. */
+  const behindOne = (at: number): { on: FittedScene; car: Vehicle; least: number; hardest: number } => {
+    const on = made('option');
+    park(place(on, 'car', [2], 0, at, 0));
+    const car = place(on, 'car', [0, 1], 1, 400, 27);
+    const seen = { on, car, least: Infinity, hardest: 0 };
+    run(on, 30, () => {
+      expect(inside(on)).toBe(0);
+      if (car.gone) return;
+      seen.least = Math.min(seen.least, car.v);
+      seen.hardest = Math.min(seen.hardest, car.accel);
+    });
+    return seen;
+  };
+
+  it('a driver slows for whoever is ahead in the other road\'s lane, and moves over to pass', () => {
+    for (const at of [40, 100]) {
+      const { on, car, least, hardest } = behindOne(at);
+      // Seen from far enough off to brake as for anyone else, and passed in the lane beside.
+      expect(least, `${at} m`).toBeLessThan(21);
+      expect(hardest).toBeGreaterThan(-3);
+      expect(car.gone || (wayOf(on, car) === 1 && car.lane === 0 && car.s > at + 100)).toBe(true);
+    }
+  });
+
+  it('takes no notice of them once the two lanes are clear of each other', () => {
+    const { least } = behindOne(125);
+    expect(least).toBeGreaterThan(27);
+  });
+
+  it('a driver who cannot move over stops behind them, by braking as for anyone else', () => {
+    const on = made('option');
+    const stood = park(place(on, 'car', [2], 0, 60, 0));
+    park(place(on, 'car', [1], 0, 58, 0));
+    const car = place(on, 'car', [0, 1], 1, 400, 27);
+    let held = 0;
+    let hardest = 0;
+    run(on, 40, () => {
+      expect(inside(on)).toBe(0);
+      // How much slower it was left at a step than its own braking left it: held back by nothing else.
+      held = Math.max(held, Math.max(0, car.pv + car.accel * CONFIG.dt) - car.v);
+      hardest = Math.min(hardest, car.accel);
+    });
+    expect(held).toBeLessThan(1e-9);
+    expect(hardest).toBeGreaterThan(-3);
+    expect(car.v).toBeLessThan(0.01);
+    expect([wayOf(on, car), car.lane]).toEqual([1, 1]);
+    const gap = stood.s - stood.length - car.s;
+    expect(gap).toBeGreaterThan(2);
+    expect(gap).toBeLessThan(3);
+  });
+
+  it('a driver too near to stop is held behind them all the same, not driven through', () => {
+    // 10 m behind the one standing, at 25 m/s: nothing a driver can do stops it in that.
+    const on = made('option');
+    const stood = park(place(on, 'car', [2], 0, 40, 0));
+    const car = place(on, 'car', [1], 1, 25, 25);
+    car.nextChange = 1e9;
+    run(on, 6);
+    expect(wayOf(on, car)).toBe(1);
+    expect(car.s).toBeLessThanOrEqual(stood.s - stood.length);
+    expect(car.v).toBe(0);
+  });
+
+  it('a driver behind a lorry does not pull out to pass into the lane they stand over', () => {
+    // A lorry at 8 m/s on the road's inner lane 50 m past the fork and a car behind it wanting to go faster. With
+    // someone standing 50 m along the slip road's inner lane, over the road's outer lane, and with nobody.
+    const passing = (standing: boolean): { at: number; least: number } => {
+      const on = made('option');
+      if (standing) park(place(on, 'car', [2], 0, 50, 0));
+      const lorry = place(on, 'truck', [1], 0, 50, 8);
+      lorry.keenness = 8 / 29;
+      const car = place(on, 'car', [1], 0, 20, 10);
+      const seen = { at: -1, least: Infinity };
+      run(on, 20, () => {
+        expect(inside(on)).toBe(0);
+        if (car.gone) return;
+        seen.least = Math.min(seen.least, car.v);
+        if (seen.at < 0 && car.lane === 1) seen.at = car.s;
+      });
+      return seen;
+    };
+    // Out at once with the lane clear; with someone standing over it, not until it is past them, and never slowed for them.
+    expect(passing(false).at).toBeGreaterThan(0);
+    expect(passing(false).at).toBeLessThan(30);
+    const waited = passing(true);
+    expect(waited.at).toBeGreaterThan(50);
+    expect(waited.least).toBeGreaterThan(8);
+  });
+});
+
+describe('the kerb', () => {
+  const stretch = (ways: readonly Way[], way: number): readonly [number, number] | null => {
+    const on = fittedScene(ways, 13);
+    return curbStretch(on.net, on.net.links[on.link(way)]);
+  };
+  const road = (pts: number[][], lanes = 2): Way => ({ pts, lanes, back: 0, cls: P });
+
+  it('is all of a road that keeps its kerb lane to itself, but for its ends', () => {
+    expect(stretch([road([[0, 0], [300, 0]])], 0)).toEqual([14, 290]);
+    // And none of one too short to pull up on.
+    expect(stretch([road([[0, 0], [40, 0]])], 0)).toBeNull();
+  });
+
+  it('stops short of where another road runs into the kerb lane', () => {
+    const on = fittedScene([road([[-300, 0], [0, 0]]), road(slipIn(1).map(([x, y]) => [x / 2, y / 2]), 1), road([[0, 0], [300, 0]])], 13);
+    const link = on.net.links[on.link(0)];
+    const [, until] = on.net.ownStretch(link, 1);
+    expect(until).toBeLessThan(link.len - 50);
+    expect(curbStretch(on.net, link)).toEqual([14, until - 3]);
+  });
+
+  it('begins where the kerb lane is clear of a lane that parted from it, with room for the longest vehicle to stand', () => {
+    const on = fittedScene([road([[-300, 0], [0, 0]]), road([[0, 0], [300, 0]]), road([[0, 0], [50, -2], [100, -7], [150, -15], [300, -45]])], 13);
+    const link = on.net.links[on.link(1)];
+    const [own] = on.net.ownStretch(link, 1);
+    expect(own).toBeGreaterThan(50);
+    // A stop is made within 22 m of where it was meant, and a bus is 12 m long.
+    expect(curbStretch(on.net, link)).toEqual([own + 22 + 12, 290]);
+  });
+
+  it('on the map is 2.8 km on 28 links, each clear of every other road\'s lanes', () => {
+    const layout = loadLayoutFromDisk();
+    const gates = layout.airfield.stands.filter((s) => s.contact);
+    const centre: [number, number] = [gates.reduce((sum, s) => sum + s.x, 0) / gates.length, gates.reduce((sum, s) => sum + s.y, 0) / gates.length];
+    const roads = new RoadSim(layout.roads, layout.land.bounds, centre, new Rng(1).fork('roads'));
+    const { net } = roads;
+    const kerbs = net.links.filter((l) => (l.name === 'Departures' || l.name === 'Arrivals') && l.lanes >= 2).map((l) => ({ link: l, at: curbStretch(net, l) }));
+    const used = kerbs.filter((k) => k.at !== null);
+    expect(used.length).toBeGreaterThanOrEqual(26);
+    expect(used.reduce((sum, k) => sum + k.at![1] - k.at![0], 0)).toBeGreaterThan(2700);
+    // Some of them lose a part to a road that joins or leaves, and a few are lost whole.
+    expect(used.filter((k) => k.at![0] > 14 || k.at![1] < k.link.len - 10).length).toBeGreaterThanOrEqual(5);
+    expect(kerbs.length).toBeGreaterThan(used.length);
+    for (const { link, at } of used) {
+      const [own, until] = net.ownStretch(link, link.lanes - 1);
+      expect(at![0], `link ${link.id}`).toBeGreaterThanOrEqual(own);
+      expect(at![1], `link ${link.id}`).toBeLessThanOrEqual(until);
+    }
+    // Every place a driver means to pull up at in the morning is on one of them.
+    let planned = 0;
+    let time = 7.5 * 3600;
+    const seen = new Set<number>();
+    for (let step = 0; step < 600; step += 1) {
+      time += CONFIG.dt;
+      roads.step(CONFIG.dt, time, time);
+      for (const v of roads.traffic.vehicles) {
+        if (v.stopLink < 0 || seen.has(v.id)) continue;
+        seen.add(v.id);
+        planned += 1;
+        const at = curbStretch(net, net.links[v.stopLink]);
+        expect(at, `link ${v.stopLink}`).not.toBeNull();
+        expect(v.stopS).toBeGreaterThanOrEqual(at![0]);
+        expect(v.stopS).toBeLessThanOrEqual(at![1]);
+      }
+    }
+    expect(planned).toBeGreaterThan(60);
+  });
+
+  /**
+   * A kerb lane full of standing cars but for a space at 300 m, `space` metres from one's front
+   * bumper to the next one's rear; and a car in the lane beside with that space as its place.
+   */
+  const pullIn = (space: number, crawl: boolean): { made: number; missed: number; passing: number; last: number } => {
+    const on = fittedScene([road([[0, 0], [500, 0]])], 13);
+    for (let s = 300 - space / 2; s >= 150; s -= 6) park(place(on, 'car', [0], 1, s, 0));
+    for (let s = 300 + space / 2 + 4.6; s <= 420; s += 6) park(place(on, 'car', [0], 1, s, 0));
+    const car = place(on, 'car', [0], 0, 140, 13);
+    on.traffic.planStop(car, on.link(0), 300 + space / 2 - 1.2, 60);
+    const pull = CONFIG.driving.pullIn as { speed: number };
+    const usual = pull.speed;
+    if (!crawl) pull.speed = 99;
+    const seen = { made: 0, missed: 0, passing: -1, last: 13 };
+    try {
+      run(on, 60, () => {
+        expect(inside(on)).toBe(0);
+        if (seen.passing < 0 && car.s >= 275) seen.passing = car.v;
+        if (car.s < 220) seen.last = car.v;
+      });
+    } finally {
+      pull.speed = usual;
+    }
+    seen.made = on.traffic.stats.stopsMade;
+    seen.missed = on.traffic.stats.stopsMissed;
+    return seen;
+  };
+
+  it('is reached from the lane beside by slowing to look for a space', () => {
+    for (const space of [14, 18, 24]) {
+      const seen = pullIn(space, true);
+      // At its own speed until 70 m short of its place; then down to 6 m/s, and into the space.
+      expect(seen.last, `${space} m`).toBeGreaterThan(12.9);
+      expect(seen.passing).toBeLessThan(6.5);
+      expect([seen.made, seen.missed]).toEqual([1, 0]);
+    }
+  });
+
+  it('would be driven past at speed: a space that size has no room to brake into from 13 m/s', () => {
+    for (const space of [14, 18, 24]) {
+      const seen = pullIn(space, false);
+      expect(seen.passing, `${space} m`).toBeGreaterThan(12.9);
+      expect([seen.made, seen.missed]).toEqual([0, 1]);
+    }
+  });
+});
+
+describe('a link shorter than a step', () => {
+  it('is crossed, and the next, and the next, in the one step', () => {
+    // At 29 m/s a step is 14.5 m: over one link of 3 m, three of 2 m, and six.
+    for (const short of [[3], [2, 2, 2], [2, 2, 2, 2, 2, 2]]) {
+      const ways: Way[] = [{ pts: [[0, 0], [300, 0]], lanes: 2, back: 0, cls: M }];
+      let x = 300;
+      for (const length of short) {
+        ways.push({ pts: [[x, 0], [x + length, 0]], lanes: 2, back: 0, cls: M });
+        x += length;
+      }
+      ways.push({ pts: [[x, 0], [x + 300, 0]], lanes: 2, back: 0, cls: M });
+      const on = fittedScene(ways, 29);
+      const car = place(on, 'car', ways.map((_, i) => i), 0, 196.5, 29);
+      const pose: Pose = { x: 0, y: 0, z: 0, heading: 0 };
+      const seen: number[] = [];
+      let lastX = NaN;
+      run(on, 6, () => {
+        if (car.gone) return;
+        if (!Number.isNaN(lastX)) {
+          on.poser.pose(car, 0, pose);
+          expect(pose.x).toBeCloseTo(lastX, 6);
+        }
+        on.poser.pose(car, 1, pose);
+        // 14.5 m on the ground every step, whatever it crossed.
+        if (!Number.isNaN(lastX)) expect(pose.x - lastX).toBeCloseTo(14.5, 6);
+        lastX = pose.x;
+        seen.push(wayOf(on, car));
+      });
+      // Seven steps on the first road, and by the end on the last: never seen on most of those between.
+      expect(seen.slice(0, 7)).toEqual([0, 0, 0, 0, 0, 0, 0]);
+      expect(seen[seen.length - 1]).toBe(ways.length - 1);
+      expect(new Set(seen).size).toBeLessThanOrEqual(short.length > 4 ? 3 : 2);
+      expect(on.traffic.stats.missedTurns).toBe(0);
+    }
+  });
+});
+
+describe("a morning's traffic on the map", () => {
+  /**
+   * The pairs that come to be drawn one inside the other over ten minutes from 07:30, by the roads
+   * the two are on: both on a freeway, one on a freeway and one on a slip road, both on slip roads,
+   * and all of them wherever they are.
+   */
+  const morning = (layout: Layout, seed: number): { freeway: number; joining: number; slips: number; all: number } => {
+    const gates = layout.airfield.stands.filter((s) => s.contact);
+    const centre: [number, number] = [gates.reduce((sum, s) => sum + s.x, 0) / gates.length, gates.reduce((sum, s) => sum + s.y, 0) / gates.length];
+    const roads = new RoadSim(layout.roads, layout.land.bounds, centre, new Rng(seed).fork('roads'));
+    const poser = new VehiclePoser(roads.net);
+    const count = { freeway: 0, joining: 0, slips: 0, all: 0 };
+    let open = new Set<string>();
+    let time = 7.5 * 3600;
+    for (let step = 0; step < 1200; step += 1) {
+      time += CONFIG.dt;
+      roads.step(CONFIG.dt, time, time);
+      const now = new Set<string>();
+      for (const [a, b] of drawnInside(roads.traffic.vehicles, poser)) {
+        const key = `${a.id}:${b.id}`;
+        now.add(key);
+        if (open.has(key)) continue;
+        const classes = [roads.net.links[a.link].cls, roads.net.links[b.link].cls];
+        const freeways = classes.filter((cls) => cls === 'motorway').length;
+        const slips = classes.filter((cls) => cls === 'motorway_link').length;
+        count.all += 1;
+        if (freeways === 2) count.freeway += 1;
+        else if (freeways === 1 && slips === 1) count.joining += 1;
+        else if (slips === 2) count.slips += 1;
+      }
+      open = now;
+    }
+    return count;
+  };
+
+  it('as the map draws the roads, has a hundred pairs a minute driven through each other on the freeways', () => {
+    const mapped = morning(loadMappedLayoutFromDisk(), 1);
+    expect(mapped.freeway).toBeGreaterThan(500);
+    expect(mapped.joining).toBeGreaterThan(150);
+    expect(mapped.all).toBeGreaterThan(1200);
+  });
+
+  it('with the lanes where they lie, has nobody drawn inside anybody on a freeway or where a slip road meets one', () => {
+    for (const seed of [1, 2]) {
+      const fitted = morning(loadLayoutFromDisk(), seed);
+      expect(fitted.freeway, `seed ${seed}`).toBe(0);
+      // One slip road at the I 380 interchange (way 2314) is mapped climbing from 1.6 m as it
+      // crosses the US 101 Spur, 1.9 m over it where a bridge would be 5 m: a bus on the one and
+      // a car on the other are drawn through each other there once in a while.
+      expect(fitted.joining, `seed ${seed}`).toBeLessThanOrEqual(1);
+      // What is left on slip roads is at their ends among the streets, where a queue at the
+      // lights changes lane at a crawl; and the streets' own junctions make up the rest.
+      expect(fitted.slips, `seed ${seed}`).toBeLessThan(25);
+      expect(fitted.all, `seed ${seed}`).toBeLessThan(620);
+    }
+  });
+});

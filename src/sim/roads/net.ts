@@ -3,7 +3,9 @@
 
 import { angleDiff } from '../../shared/geo.ts';
 import type { RoadClass, Roads } from '../../shared/layout.ts';
-import { laneOffset } from '../../shared/road-spec.ts';
+import { JOIN_REACH, LANE_WIDTH, laneOffset } from '../../shared/road-spec.ts';
+
+export { JOIN_REACH };
 
 /** How lanes of one link feed one of the links after it. */
 export interface Connection {
@@ -41,6 +43,18 @@ export interface Link {
   headIn: number;
   headOut: number;
   next: Connection[];
+  /**
+   * Every one of its lanes runs straight on into a lane of a link after it, as along a road or at
+   * a fork whose branches lie side by side: its lanes lead where they point, and nothing is
+   * shared out among its exits.
+   */
+  pointed: boolean;
+  /**
+   * For each of its lanes, the lanes of other links out of the same node that spring from the
+   * same lane of a link before it, where both run on from that link: for their first stretch, up
+   * to `until` metres along, the two lie one over the other, and whoever is in either is in both.
+   */
+  twins: { link: number; lane: number; until: number }[][];
   /** Links that feed this one. */
   prev: number[];
   /** The link runs up to a signalled junction from outside it: its end is a stop line. */
@@ -104,10 +118,20 @@ export interface LaneRun {
 const MITRE_LIMIT = 2;
 /** Two links that meet at more than this, the sine of the angle, make a turn: a lane's lines along them cross near the node. */
 const TURN_FROM = 0.5;
-/** How far from a node, metres, a lane's line is brought across to its corner there. */
-export const JOIN_REACH = 30;
+/** How far from a node, metres, a road is looked at to tell which side of another it comes in on or goes out on. */
+const APPROACH = 15;
+/** Two links that meet at less than this, radians, run on into each other: neither turns off the other. */
+const RUNS_ON = 0.6;
+/** A lane within this much of a lane's width of another's line, across a node, carries on as it. */
+const LINED_UP = 0.25;
 /** A link shorter than this, metres, is the inside of a junction. */
 export const JUNCTION_LENGTH = 60;
+/** The furthest from a node, metres, two lanes that meet there are looked at for lying one over the other. */
+const TOGETHER = 150;
+/** Two lanes whose lines are nearer than their widths by more than this, metres, lie one over the other. */
+const OVERLAP = 0.5;
+/** Lanes this far apart in height, metres, are on different levels. */
+const LEVELS_APART = 2;
 
 /** Per vertex of a line of x, y, z triples, the mitre of a line a metre to its right; see `Link.mitre`. */
 function mitres(pts: readonly number[]): number[] {
@@ -226,6 +250,8 @@ export class RoadNet {
           headIn: Math.atan2(pts[4] - pts[1], pts[3] - pts[0]),
           headOut: Math.atan2(pts[n - 2] - pts[n - 5], pts[n - 3] - pts[n - 6]),
           next: [],
+          pointed: false,
+          twins: [],
           prev: [],
           // A link that starts inside the junction it ends in is part of the junction, not a way in.
           signal: junction[to] !== -1 && junction[from] !== junction[to],
@@ -260,8 +286,11 @@ export class RoadNet {
       for (const outId of this.outOf[node]) {
         const out = this.links[outId];
         const feeders = into[node].map((id) => this.links[id]).filter((l) => !(l.edge === out.edge && l.id !== out.id));
-        // Sorted so the feeder arriving furthest from the left comes first.
-        feeders.sort((p, q) => angleDiff(out.headIn, q.headOut) - angleDiff(out.headIn, p.headOut));
+        // Sorted so the feeder arriving furthest from the left comes first: by where each comes
+        // from, not by which way it points as it arrives, since a slip road runs alongside the
+        // road it joins and points the same way.
+        const side = new Map(feeders.map((l) => [l.id, this.sideOf(out, 0, out.headIn, l, Math.max(0, l.len - APPROACH))]));
+        feeders.sort((p, q) => side.get(p.id)! - side.get(q.id)!);
         feeders.forEach((feeder, index) => {
           const width = Math.min(out.lanes, feeder.lanes);
           let base = 0;
@@ -279,7 +308,8 @@ export class RoadNet {
       // Leftmost exit first. The link's lanes are shared out among its exits in proportion to
       // their own lanes, with no lane left leading nowhere: where there are more lanes than the
       // exit has, the outer ones run together as they cross the junction.
-      outs.sort((p, q) => angleDiff(q.headIn, link.headOut) - angleDiff(p.headIn, link.headOut));
+      const side = new Map(outs.map((o) => [o.id, this.sideOf(link, link.len, link.headOut, o, Math.min(o.len, APPROACH))]));
+      outs.sort((p, q) => side.get(p.id)! - side.get(q.id)!);
       // How much of the road each exit deserves: its lanes, more for a bigger road, more again
       // for the one that carries straight on. A side street does not get a third of a freeway.
       const weights = outs.map((out) => {
@@ -287,17 +317,190 @@ export class RoadNet {
         return out.lanes * CLASS_WEIGHT[out.cls] * (turn < 0.35 ? 2 : 1);
       });
       const total = weights.reduce((sum, w) => sum + w, 0);
+      // Where every lane runs straight on into a lane of one of the exits, as at a fork whose
+      // branches lie beside each other, each lane leads where it points and nothing is shared out.
+      const pointed = this.pointed(link, outs);
+      link.pointed = pointed !== null;
       let before = 0;
       outs.forEach((out, index) => {
         // Lanes from the exit's share of the width, left to right. Shares meet inside a lane more
         // often than between two, and then both exits are taken from that lane.
-        const lo = Math.min(link.lanes - 1, Math.floor((before / total) * link.lanes + 1e-9));
+        let lo = Math.min(link.lanes - 1, Math.floor((before / total) * link.lanes + 1e-9));
         before += weights[index];
-        const hi = Math.max(lo, Math.min(link.lanes - 1, Math.ceil((before / total) * link.lanes - 1e-9) - 1));
-        link.next.push({ link: out.id, lo, hi, base: landing.get(key(link.id, out.id)) ?? 0, turn: angleDiff(out.headIn, link.headOut) });
+        let hi = Math.max(lo, Math.min(link.lanes - 1, Math.ceil((before / total) * link.lanes - 1e-9) - 1));
+        if (pointed) [lo, hi] = pointed[index];
+        const base = this.pointedAt(link, lo, hi, out) ?? landing.get(key(link.id, out.id)) ?? 0;
+        link.next.push({ link: out.id, lo, hi, base, turn: angleDiff(out.headIn, link.headOut) });
         out.prev.push(link.id);
       });
     }
+
+    // The lanes that spring from one lane: see `Link.twins`.
+    for (const link of this.links) link.twins = Array.from({ length: link.lanes }, () => []);
+    const twin = (a: Link, lane: number, b: Link, other: number): void => {
+      if (!a.twins[lane].some((t) => t.link === b.id && t.lane === other)) a.twins[lane].push({ link: b.id, lane: other, until: this.together(a, lane, b, other, true) });
+    };
+    for (const link of this.links) {
+      for (let i = 0; i < link.next.length; i += 1) {
+        const p = link.next[i];
+        if (Math.abs(p.turn) >= RUNS_ON) continue;
+        for (let j = i + 1; j < link.next.length; j += 1) {
+          const q = link.next[j];
+          if (Math.abs(q.turn) >= RUNS_ON) continue;
+          for (let lane = Math.max(p.lo, q.lo); lane <= Math.min(p.hi, q.hi); lane += 1) {
+            const a = this.landingLane(p, lane);
+            const b = this.landingLane(q, lane);
+            twin(this.links[p.link], a, this.links[q.link], b);
+            twin(this.links[q.link], b, this.links[p.link], a);
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * How far from a node, metres, a lane of one link and a lane of another lie one over the other:
+   * from where both leave it (`after`), or back from where both come to it. Until their lines are
+   * side by side, or one is a level above the other; nothing if they are apart at the node, and
+   * no further than the shorter of the two links, or `TOGETHER`.
+   */
+  private together(a: Link, laneA: number, b: Link, laneB: number, after: boolean): number {
+    const most = Math.min(a.len, b.len, TOGETHER);
+    const apart = (LANE_WIDTH[a.cls] + LANE_WIDTH[b.cls]) / 2 - OVERLAP;
+    const p: LanePoint = { x: 0, y: 0, z: 0, heading: 0 };
+    const q: LanePoint = { x: 0, y: 0, z: 0, heading: 0 };
+    for (let d = 0; d < most; d += 5) {
+      this.point(a, after ? d : a.len - d, laneA, p);
+      this.point(b, after ? d : b.len - d, laneB, q);
+      if (Math.hypot(p.x - q.x, p.y - q.y) >= apart || Math.abs(p.z - q.z) >= LEVELS_APART) return d;
+    }
+    return most;
+  }
+
+  /**
+   * The stretch of a link, from how far along it to how far, where one of its lanes has the road
+   * to itself: clear of the lanes of other roads that spring from the lane it springs from
+   * (`Link.twins`), and of those that run into the lane it runs into.
+   */
+  ownStretch(link: Link, lane: number): [number, number] {
+    let from = 0;
+    for (const twin of link.twins[lane]) from = Math.max(from, twin.until);
+    let back = 0;
+    for (const c of link.next) {
+      if (lane < c.lo || lane > c.hi) continue;
+      const landed = this.landingLane(c, lane);
+      for (const otherId of this.links[c.link].prev) {
+        if (otherId === link.id) continue;
+        const other = this.links[otherId];
+        const oc = this.connection(otherId, c.link);
+        if (!oc) continue;
+        for (let k = oc.lo; k <= oc.hi; k += 1) if (this.landingLane(oc, k) === landed) back = Math.max(back, this.together(link, lane, other, k, false));
+      }
+    }
+    return [from, link.len - back];
+  }
+
+  /**
+   * Where the end of a lane of link `a` is across the start of link `b`, counted in `b`'s lanes:
+   * 0 on the line of its first lane, 1 on its second, less than nothing to the left of them all.
+   */
+  private laneAcross(a: Link, lane: number, b: Link): number {
+    const n = a.pts.length;
+    const i = a.mitre.length - 2;
+    const oa = this.offset(a, lane);
+    const x = a.pts[n - 3] + a.mitre[i] * oa - b.pts[0];
+    const y = a.pts[n - 2] + a.mitre[i + 1] * oa - b.pts[1];
+    return (x * b.mitre[0] + y * b.mitre[1] - this.offset(b, 0)) / LANE_WIDTH[b.cls];
+  }
+
+  /** Where the start of a lane of link `b` is across the end of link `a`, counted in `a`'s lanes. */
+  private laneBack(a: Link, b: Link, lane: number): number {
+    const n = a.pts.length;
+    const i = a.mitre.length - 2;
+    const ob = this.offset(b, lane);
+    const x = b.pts[0] + b.mitre[0] * ob - a.pts[n - 3];
+    const y = b.pts[1] + b.mitre[1] * ob - a.pts[n - 2];
+    return (x * a.mitre[i] + y * a.mitre[i + 1] - this.offset(a, 0)) / LANE_WIDTH[a.cls];
+  }
+
+  /**
+   * For a link all of whose exits run on from it: the lanes that lead to each, where the lanes
+   * tell: every lane of every exit either carries a lane of the link straight on or starts clear
+   * of them all, and no lane of the link is left leading nowhere. A branch whose lanes all start
+   * to one side springs from the lane on that side. Null where the lanes do not tell, as where a
+   * road's branches are each mapped from its middle.
+   */
+  private pointed(link: Link, outs: readonly Link[]): [number, number][] | null {
+    if (!outs.length) return null;
+    const led = new Uint8Array(link.lanes);
+    const lanes: [number, number][] = [];
+    for (const out of outs) {
+      if (Math.abs(angleDiff(out.headIn, link.headOut)) >= RUNS_ON) return null;
+      let lo = Infinity;
+      let hi = -Infinity;
+      let side = 0;
+      for (let lane = 0; lane < out.lanes; lane += 1) {
+        const at = this.laneBack(link, out, lane);
+        // Rounded from just below nothing it would be minus nothing: a lane's number is plain 0.
+        const nearest = Math.round(at) + 0;
+        if (at <= -1 + LINED_UP || at >= link.lanes - LINED_UP) side += at < 0 ? -1 : 1;
+        else if (Math.abs(at - nearest) <= LINED_UP && nearest >= 0 && nearest < link.lanes) {
+          lo = Math.min(lo, nearest);
+          hi = Math.max(hi, nearest);
+        } else return null;
+      }
+      if (lo > hi) lo = hi = side < 0 ? 0 : link.lanes - 1;
+      for (let lane = lo; lane <= hi; lane += 1) led[lane] = 1;
+      lanes.push([lo, hi]);
+    }
+    return led.every((l) => l === 1) ? lanes : null;
+  }
+
+  /**
+   * The lane of link `b` that lane `lo` of link `a` runs into, where `b` runs on from `a` and its
+   * lanes `lo` to `hi` each run into a lane of `b` or end clear to one side of them all: then a
+   * lane leads to the lane it points at, and the ones that end to the nearest. May be less than
+   * nothing or more than `b` has lanes, for lanes that end to the left or the right. Undefined
+   * where the lanes do not tell.
+   */
+  private pointedAt(a: Link, lo: number, hi: number, b: Link): number | undefined {
+    if (Math.abs(angleDiff(b.headIn, a.headOut)) >= RUNS_ON) return undefined;
+    for (let lane = lo; lane <= hi; lane += 1) {
+      const at = this.laneAcross(a, lane, b);
+      const clear = at <= -1 + LINED_UP || at >= b.lanes - LINED_UP;
+      if (!clear && Math.abs(at - Math.round(at)) > LINED_UP) return undefined;
+    }
+    return Math.round(this.laneAcross(a, lo, b)) + 0;
+  }
+
+  /**
+   * Whether the point (`x`, `y`) at a node, on the line of a lane, is on the lanes of one of the
+   * roads that run on from `link` there (`after`), or run on into it.
+   */
+  private carriedOn(link: Link, after: boolean, x: number, y: number): boolean {
+    const others = after ? link.next : link.prev;
+    for (const other of others) {
+      const o = this.links[typeof other === 'number' ? other : other.link];
+      if (Math.abs(angleDiff(after ? o.headIn : link.headIn, after ? link.headOut : o.headOut)) >= RUNS_ON) continue;
+      const i = after ? 0 : o.pts.length - 3;
+      const j = after ? 0 : o.mitre.length - 2;
+      const across = (x - o.pts[i]) * o.mitre[j] + (y - o.pts[i + 1]) * o.mitre[j + 1];
+      const width = LANE_WIDTH[o.cls];
+      if (across >= this.offset(o, 0) - width / 2 - 0.1 && across <= this.offset(o, o.lanes - 1) + width / 2 + 0.1) return true;
+    }
+    return false;
+  }
+
+  /**
+   * How far to the right of link `of`, where it is `at` metres along and heading `heading`, the
+   * point `along` metres along link `other` lies: less than nothing to its left.
+   */
+  private sideOf(of: Link, at: number, heading: number, other: Link, along: number): number {
+    const here = { x: 0, y: 0, z: 0 };
+    const there = { x: 0, y: 0, z: 0 };
+    this.linePoint(of, 0, at, here);
+    this.linePoint(other, 0, along, there);
+    return (there.x - here.x) * Math.sin(heading) - (there.y - here.y) * Math.cos(heading);
   }
 
   connection(from: number, to: number): Connection | undefined {
@@ -308,8 +511,9 @@ export class RoadNet {
   leadsTo(link: Link, lane: number, wanted: number | undefined): Connection | undefined {
     let fallback: Connection | undefined;
     let near: Connection | undefined;
-    // A link a few metres long is the inside of a junction: from there every lane reaches every exit.
-    if (wanted !== undefined && link.len < JUNCTION_LENGTH) {
+    // A link a few metres long is the inside of a junction: from there every lane reaches every
+    // exit. Not so a short piece of a road whose lanes each lead somewhere of their own.
+    if (wanted !== undefined && link.len < JUNCTION_LENGTH && !link.pointed) {
       const direct = this.connection(link.id, wanted);
       if (direct) return direct;
     }
@@ -401,12 +605,19 @@ export class RoadNet {
     } else if (dot <= 0) {
       out.x = (ax + bx) / 2;
       out.y = (ay + by) / 2;
-    } else if (b.prev.length > 1) {
-      out.x = bx;
-      out.y = by;
     } else {
-      out.x = ax;
-      out.y = ay;
+      // A lane that ends at the node, with no lane of any road carrying on where it was, comes
+      // across before the node, on its own road; one that begins there, after it. Otherwise as
+      // the roads go: across before the node where roads join, and after it where they do not.
+      const ends = !this.carriedOn(a, true, ax, ay);
+      const begins = !this.carriedOn(b, false, bx, by);
+      if (ends !== begins ? ends : b.prev.length > 1) {
+        out.x = bx;
+        out.y = by;
+      } else {
+        out.x = ax;
+        out.y = ay;
+      }
     }
     return out;
   }

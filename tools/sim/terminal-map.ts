@@ -8,7 +8,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LAYOUT_FILES, type Layout, type PolygonData } from '../../src/shared/layout.ts';
+import type { PolygonData } from '../../src/shared/layout.ts';
+import { layoutFrom } from '../../src/shared/layout-from.ts';
 import { AIRLINES } from '../../src/sim/fleet.ts';
 import { FLOOR, buildTerminalPlan } from '../../src/sim/terminal/plan.ts';
 
@@ -19,7 +20,7 @@ if (!out) throw new Error('usage: terminal-map.ts <out.svg> [--focus cx,cy,halfW
 const option = (name: string): string | undefined => (argv.includes(`--${name}`) ? argv[argv.indexOf(`--${name}`) + 1] : undefined);
 const [cx, cy, half] = (option('focus') ?? '-1050,-330,900').split(',').map(Number);
 const size = Number(option('size') ?? 2400);
-const layout = Object.fromEntries(LAYOUT_FILES.map((name) => [name, JSON.parse(readFileSync(join(root, 'public', 'data', `${name}.json`), 'utf8'))])) as unknown as Layout;
+const layout = layoutFrom((name) => JSON.parse(readFileSync(join(root, 'public', 'data', `${name}.json`), 'utf8')));
 const plan = buildTerminalPlan(layout, AIRLINES);
 
 const scale = size / (2 * half);

@@ -4,6 +4,7 @@
 import type { Roads } from '../../src/shared/layout.ts';
 import { MeshBuilder, disc, ribbon } from '../../src/render/builder.ts';
 import { junctionDiscs, roadWidth } from '../../src/render/static/roads.ts';
+import { pavedSides } from '../../src/shared/road-spec.ts';
 
 /** How far a point is from the nearest drawn road surface, metres: nothing where it is on one. */
 export type Pavement = (x: number, y: number) => number;
@@ -11,7 +12,7 @@ export type Pavement = (x: number, y: number) => number;
 export function pavementOf(roads: Roads): Pavement {
   const builder = new MeshBuilder();
   const white = [1, 1, 1] as const;
-  for (const e of roads.edges) if (!e.tunnel) ribbon(builder, e.pts, 3, roadWidth(e), white);
+  for (const e of roads.edges) if (!e.tunnel) ribbon(builder, e.pts, 3, roadWidth(e), white, pavedSides(e) ?? {});
   for (const j of junctionDiscs(roads)) disc(builder, j.x, j.y, j.z, j.radius, white);
   const geometry = builder.build();
   const position = geometry.getAttribute('position');

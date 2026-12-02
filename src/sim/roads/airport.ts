@@ -9,7 +9,7 @@ import { FlightCurbDemand } from './flight-curbs.ts';
 import type { Rng } from '../rng.ts';
 import { hourlyShare, paintFor } from './demand.ts';
 import type { Link, RoadNet } from './net.ts';
-import type { RoadTraffic, Vehicle, VehicleKind } from './traffic.ts';
+import { STOP_REACH, type RoadTraffic, type Vehicle, type VehicleKind } from './traffic.ts';
 
 /** What a vehicle on an airport errand is doing; kept in `vehicle.purpose`. */
 export const PURPOSE = { through: 0, dropOff: 1, pickUp: 2, toGarage: 3, fromGarage: 4 } as const;
@@ -22,6 +22,11 @@ const PARKING_KINDS: [VehicleKind, number][] = [['car', 58], ['suv', 36], ['van'
 
 /** A stretch of curb must be at least this long to be worth pulling up at. */
 const CURB_LENGTH = 45;
+/** Nobody means to pull up within this much of the start of a stretch of curb, metres, or of its end. */
+const CURB_IN = 14;
+const CURB_OUT = 10;
+/** The longest vehicle that pulls up at a curb, metres. */
+const LONGEST = 12;
 
 export interface AirportTrafficStats {
   /** Vehicles that pulled up at the curb, not just set out to. */
@@ -40,6 +45,8 @@ export class AirportTraffic {
   scale = 1;
   readonly departuresCurbs: Link[];
   readonly arrivalsCurbs: Link[];
+  /** For each curb link, from how far along it to how far a vehicle may mean to pull up: see `curbStretch`. */
+  private readonly curbs = new Map<number, readonly [number, number]>();
   private readonly net: RoadNet;
   private readonly rng: Rng;
   private flights: FlightCurbDemand | null = null;
@@ -67,8 +74,15 @@ export class AirportTraffic {
       .filter((l) => l.enters && atEdge(...start(l)) && (l.cls === 'motorway' || l.cls === 'primary'))
       .map((link) => ({ link, weight: link.lanes * (link.cls === 'motorway' ? 6 : 1) }));
     this.out = (l) => l.exits && atEdge(...end(l)) && (l.cls === 'motorway' || l.cls === 'primary' || l.cls === 'motorway_link');
-    this.departuresCurbs = net.links.filter((l) => l.name === 'Departures' && l.len >= CURB_LENGTH && l.lanes >= 2);
-    this.arrivalsCurbs = net.links.filter((l) => l.name === 'Arrivals' && l.len >= CURB_LENGTH && l.lanes >= 2);
+    const curbsOn = (name: string): Link[] =>
+      net.links.filter((l) => {
+        if (l.name !== name || l.lanes < 2) return false;
+        const stretch = curbStretch(net, l);
+        if (stretch) this.curbs.set(l.id, stretch);
+        return stretch !== null;
+      });
+    this.departuresCurbs = curbsOn('Departures');
+    this.arrivalsCurbs = curbsOn('Arrivals');
     // A road that stops inside the airport stops at a car park: the map shows the way in, not the bays.
     this.garagesIn = net.links.filter((l) => l.exits && !atEdge(...end(l)) && near(end(l), 1500) && l.cls !== 'motorway');
     this.garagesOut = net.links.filter((l) => l.enters && !atEdge(...start(l)) && near(start(l), 1500) && l.cls !== 'motorway');
@@ -111,7 +125,8 @@ export class AirportTraffic {
       vehicle.purpose = errand === 'dropOff' ? PURPOSE.dropOff : PURPOSE.pickUp;
       // Setting down is quick; someone waiting for a passenger with bags takes longer.
       const dwell = errand === 'dropOff' ? rng.range(25, 75) : rng.range(35, 120);
-      traffic.planStop(vehicle, curb.id, rng.range(14, curb.len - 10), kind === 'bus' || kind === 'shuttle' ? dwell + 40 : dwell);
+      const [from, to] = this.curbs.get(curb.id)!;
+      traffic.planStop(vehicle, curb.id, rng.range(from, to), kind === 'bus' || kind === 'shuttle' ? dwell + 40 : dwell);
       return true;
     }
     if (errand === 'toGarage') {
@@ -166,6 +181,20 @@ export class AirportTraffic {
       }
     }
   }
+}
+
+/**
+ * Where along a link named for a curb a vehicle may mean to pull up, from how far along it to how
+ * far: null where there is too little of it to be worth pulling up at. There is no curb where the
+ * curb lane lies under a lane of another road, one that has just parted from it or is about to run
+ * into it: whoever stood there would stand in that road's way. A vehicle may pull up a little
+ * short of where it meant to, behind another, and has to be wholly on the curb then too.
+ */
+export function curbStretch(net: RoadNet, link: Link): readonly [number, number] | null {
+  const [own, until] = net.ownStretch(link, link.lanes - 1);
+  const from = own > 0 ? Math.max(CURB_IN, own + STOP_REACH + LONGEST) : CURB_IN;
+  const to = until < link.len ? Math.min(link.len - CURB_OUT, until - 3) : link.len - CURB_OUT;
+  return to - from >= CURB_LENGTH - CURB_IN - CURB_OUT ? [from, to] : null;
 }
 
 /** A vehicle stopped at a curb, for whoever puts people into and out of it. */

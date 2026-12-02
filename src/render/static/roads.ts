@@ -2,18 +2,21 @@
 
 import * as THREE from 'three';
 import type { RoadClass, RoadEdge, Roads } from '../../shared/layout.ts';
-import { LANE_WIDTH, SHOULDER } from '../../shared/road-spec.ts';
+import { LANE_WIDTH, SHOULDER, pavedSides } from '../../shared/road-spec.ts';
 import { MeshBuilder, disc, ribbon, shade, type RGB } from '../builder.ts';
-import { laneRibbonWidth, laneTexture, type LaneSpec } from '../textures.ts';
+import { LANE_PERIOD, laneRibbonWidth, laneTexture, type LaneSpec } from '../textures.ts';
 import { ORDER, PALETTE, decalMaterial, decalMesh, grainTexture, solidMesh } from './common.ts';
 import { roadSurface } from './road-surface.ts';
 import { deck, piers } from './structures.ts';
 
 /** Classes drawn as plain asphalt, without lane paint. */
 const PLAIN = new Set<RoadClass>(['local', 'service', 'airside']);
-const ELEVATED_FROM = 0.6;
+/** A road higher than this, metres, is on a deck there; lower, it is painted on the ground. */
+export const ELEVATED_FROM = 0.6;
 /** Above this height a road on the ground has sides down to it. */
 const RAISED_FROM = 0.05;
+/** How far above a deck's own height its running surface is laid, metres. */
+export const DECK_LIFT = 0.12;
 
 export function laneSpec(e: RoadEdge): LaneSpec {
   return { forward: e.lanes, back: e.back, laneWidth: LANE_WIDTH[e.cls], shoulder: SHOULDER[e.cls] };
@@ -21,6 +24,112 @@ export function laneSpec(e: RoadEdge): LaneSpec {
 
 export function roadWidth(e: RoadEdge): number {
   return laneRibbonWidth(laneSpec(e));
+}
+
+/** A stretch of an edge, from one of its points to another, with one paint all the way. */
+export interface PaintRun {
+  from: number;
+  to: number;
+  /** What is along each side, as `RoadEdge.joined` has it: 0 the edge line, 1 a solid white line, 2 a dotted one, 3 none. */
+  left: number;
+  right: number;
+}
+
+/**
+ * The stretches of an edge along which each of its sides is one thing all the way. Between two
+ * points that differ, the side is as the lower of the two has it: a line gives way to a lesser
+ * one only where the lesser one has begun.
+ */
+export function joinedRuns(e: RoadEdge): PaintRun[] {
+  const last = e.pts.length / 3 - 1;
+  const { left, right } = e.joined ?? {};
+  if (!left && !right) return [{ from: 0, to: last, left: 0, right: 0 }];
+  const runs: PaintRun[] = [];
+  for (let k = 0; k < last; k += 1) {
+    const l = left ? Math.min(left[k], left[k + 1]) : 0;
+    // On the right an edge line and a solid white line are the same line.
+    const r = right ? Math.min(right[k], right[k + 1]) : 0;
+    const run = runs[runs.length - 1];
+    if (run && run.left === l && run.right === (r === 1 ? 0 : r)) run.to = k + 1;
+    else runs.push({ from: k, to: k + 1, left: l, right: r === 1 ? 0 : r });
+  }
+  return runs;
+}
+
+const LEFT_PAINT = [undefined, 'lane', 'dotted', 'none'] as const;
+const RIGHT_PAINT = [undefined, undefined, 'dotted', 'none'] as const;
+
+/**
+ * Where two roads going the same way lie on each other, what is drawn over what, lowest first:
+ * the greater road's shoulder beyond its dotted line; the lesser road, whole; and everything else,
+ * the greater road's lanes among it, which there go no further than the dotted line. So the lesser
+ * road's own edge line shows right up to where the two are one, on the greater road's shoulder.
+ */
+export const LAYER = { shoulder: 0, lesser: 1, top: 2 } as const;
+/** How far past the edge of its lanes, metres, the greater road's top layer goes: room for the line along them. */
+export const LINE_ROOM = 0.15;
+
+/** A stretch of an edge to lay as one strip: its paint, its layer, and how far it reaches either side of the edge's line at each point. */
+export interface Strip extends PaintRun {
+  layer: number;
+  lefts: number[];
+  rights: number[];
+}
+
+export function strips(e: RoadEdge): Strip[] {
+  const half = roadWidth(e) / 2;
+  const n = e.pts.length / 3;
+  const whole = pavedSides(e) ?? { lefts: new Array<number>(n).fill(half), rights: new Array<number>(n).fill(half) };
+  const lanes = half - SHOULDER[e.cls];
+  const out: Strip[] = [];
+  for (const run of joinedRuns(e)) {
+    if (run.left === 3 || run.right === 3) out.push({ ...run, layer: LAYER.lesser, ...whole });
+    else if (run.left === 2 || run.right === 2) {
+      const lefts = run.left === 2 ? whole.lefts.map((w) => Math.min(w, lanes + LINE_ROOM)) : whole.lefts;
+      const rights = run.right === 2 ? whole.rights.map((w) => Math.min(w, lanes + LINE_ROOM)) : whole.rights;
+      out.push({ ...run, layer: LAYER.top, lefts, rights });
+      // And what is beyond the line on each such side, from just inside it.
+      const inside = new Array<number>(n).fill(LINE_ROOM - lanes);
+      if (run.left === 2) out.push({ ...run, layer: LAYER.shoulder, lefts: whole.lefts, rights: inside });
+      if (run.right === 2) out.push({ ...run, layer: LAYER.shoulder, lefts: inside, rights: whole.rights });
+    } else out.push({ ...run, layer: LAYER.top, ...whole });
+  }
+  return out;
+}
+
+/** A stretch of an edge, from one of its points to another, that is on a deck all the way or on the ground all the way. */
+export interface HeightRun {
+  from: number;
+  to: number;
+  up: boolean;
+}
+
+/**
+ * The stretches of an edge between `from` and `to` that are each drawn one way: as a deck from
+ * the last point on the ground before the road is up to the first after it, and painted on the
+ * ground elsewhere. A slip road that comes down off a bridge to lie on the road it joins is a
+ * deck and then paint, in one edge.
+ */
+export function heightRuns(e: RoadEdge, from = 0, to = e.pts.length / 3 - 1): HeightRun[] {
+  const up = (k: number): boolean => e.pts[k * 3 + 2] > ELEVATED_FROM;
+  const runs: HeightRun[] = [];
+  for (let k = from; k < to; k += 1) {
+    const high = up(k) || up(k + 1);
+    const run = runs[runs.length - 1];
+    if (run && run.up === high) run.to = k + 1;
+    else runs.push({ from: k, to: k + 1, up: high });
+  }
+  return runs;
+}
+
+/**
+ * An edge's points with a deck's running surface as high as it is laid: lifted where the road is
+ * up and not where it is down, so that the surface comes down to the ground where the deck does.
+ */
+export function deckSurface(e: RoadEdge): number[] {
+  const pts = e.pts.slice();
+  for (let i = 2; i < pts.length; i += 3) if (pts[i] > ELEVATED_FROM) pts[i] += DECK_LIFT;
+  return pts;
 }
 
 const maxZ = (e: RoadEdge): number => {
@@ -59,16 +168,16 @@ export function buildRoads(roads: Roads, carried: (x: number, y: number) => bool
   const plainDeck = new MeshBuilder();
   const junction = new MeshBuilder();
   const structure = new MeshBuilder();
-  const painted = new Map<string, { spec: LaneSpec; ground: MeshBuilder; raised: MeshBuilder }>();
+  const painted = new Map<string, { spec: LaneSpec; layer: number; ground: MeshBuilder; raised: MeshBuilder }>();
   const concrete = PALETTE.concrete;
   const white: RGB = [1, 1, 1];
 
-  const elevated = roads.edges.map((e) => maxZ(e) > ELEVATED_FROM);
-  roads.edges.forEach((e, index) => {
+  roads.edges.forEach((e) => {
     if (e.tunnel) return;
     const spec = laneSpec(e);
     const width = laneRibbonWidth(spec);
-    const up = elevated[index];
+    const runs = heightRuns(e);
+    const up = runs.some((run) => run.up);
     if (up) {
       deck(structure, e.pts, width, concrete);
       piers(structure, e.pts, width, concrete, undefined, carried);
@@ -77,25 +186,41 @@ export function buildRoads(roads: Roads, carried: (x: number, y: number) => bool
       // ground, so that it does not float.
       deck(structure, e.pts, width, concrete, 0);
     }
+    const surface = up ? deckSurface(e) : e.pts;
+    // Narrower towards an end where it is wider there than the road it meets.
+    const tapered = pavedSides(e);
+    const sides = tapered ?? {};
+    const cased = tapered ? { lefts: tapered.lefts.map((w) => w + 1.2), rights: tapered.rights.map((w) => w + 1.2) } : {};
     if (PLAIN.has(e.cls)) {
       const tone = e.cls === 'airside' ? shade(PALETTE.asphalt, 1.25) : PALETTE.asphalt;
-      if (up) ribbon(plainDeck, e.pts, 3, width, tone, { vLength: width, lift: 0.12 });
-      else {
-        if (e.cls === 'local') ribbon(casing, e.pts, 3, width + 2.4, PALETTE.roadCasing);
-        ribbon(plain, e.pts, 3, width, tone, { vLength: width });
+      for (const run of runs) {
+        const stretch = { from: run.from, to: run.to };
+        if (run.up) ribbon(plainDeck, surface, 3, width, tone, { vLength: width, ...sides, ...stretch });
+        else {
+          if (e.cls === 'local') ribbon(casing, e.pts, 3, width + 2.4, PALETTE.roadCasing, { ...cased, ...stretch });
+          ribbon(plain, e.pts, 3, width, tone, { vLength: width, ...sides, ...stretch });
+        }
       }
       return;
     }
-    const key = `${spec.forward}|${spec.back}|${spec.laneWidth}|${spec.shoulder}`;
-    let entry = painted.get(key);
-    if (!entry) {
-      entry = { spec, ground: new MeshBuilder(), raised: new MeshBuilder() };
-      painted.set(key, entry);
+    if (!e.cls.startsWith('motorway')) {
+      for (const run of runs) if (!run.up) ribbon(casing, e.pts, 3, width + 2.4, PALETTE.roadCasing, { ...cased, from: run.from, to: run.to });
     }
-    if (up) ribbon(entry.raised, e.pts, 3, width, white, { vLength: 12, lift: 0.12 });
-    else {
-      if (!e.cls.startsWith('motorway')) ribbon(casing, e.pts, 3, width + 2.4, PALETTE.roadCasing);
-      ribbon(entry.ground, e.pts, 3, width, white, { vLength: 12 });
+    // Its paint, with the line along whatever lies against another road as the two of them have it.
+    for (const strip of strips(e)) {
+      const key = `${spec.forward}|${spec.back}|${spec.laneWidth}|${spec.shoulder}|${strip.left}|${strip.right}|${strip.layer}`;
+      let entry = painted.get(key);
+      if (!entry) {
+        const left = LEFT_PAINT[strip.left];
+        const right = RIGHT_PAINT[strip.right];
+        entry = { spec: { ...spec, ...(left ? { left } : {}), ...(right ? { right } : {}) }, layer: strip.layer, ground: new MeshBuilder(), raised: new MeshBuilder() };
+        painted.set(key, entry);
+      }
+      for (const run of heightRuns(e, strip.from, strip.to)) {
+        const laid = { vLength: LANE_PERIOD, lefts: strip.lefts, rights: strip.rights, from: run.from, to: run.to };
+        if (run.up) ribbon(entry.raised, surface, 3, width, white, laid);
+        else ribbon(entry.ground, e.pts, 3, width, white, laid);
+      }
     }
   });
 
@@ -107,11 +232,24 @@ export function buildRoads(roads: Roads, carried: (x: number, y: number) => bool
   group.add(decalMesh(junction, ORDER.junction, decalMaterial({ map: grain }), 'road-junctions'));
   const deckMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 });
   group.add(solidMesh(structure, deckMaterial, 'road-structures'));
-  group.add(roadSurface(plainDeck, new THREE.MeshStandardMaterial({ vertexColors: true, map: grain, roughness: 0.95 }), 'road-plain-decks', true));
-  for (const [key, entry] of painted) {
+  // A deck's running surface is lit as the ground's is, so that a road is one colour where it comes
+  // down off a deck: the sky's light on the solid things of the scene is not on what is painted
+  // on the ground, and would make every deck paler than the road either side of it.
+  group.add(roadSurface(plainDeck, new THREE.MeshLambertMaterial({ vertexColors: true, map: grain }), 'road-plain-decks', true));
+  // The layers in their order: on the ground by being drawn one after another, on a deck by each
+  // standing a hair nearer the eye than the one below.
+  for (const [key, entry] of [...painted].sort((p, q) => p[1].layer - q[1].layer)) {
     const texture = laneTexture(entry.spec);
-    if (entry.ground.vertexCount) group.add(roadSurface(entry.ground, decalMaterial({ map: texture }), `road-${key}`));
-    if (entry.raised.vertexCount) group.add(roadSurface(entry.raised, new THREE.MeshStandardMaterial({ map: texture, roughness: 0.92, metalness: 0 }), `road-deck-${key}`, true));
+    if (entry.ground.vertexCount) {
+      const mesh = roadSurface(entry.ground, decalMaterial({ map: texture }), `road-${key}`);
+      mesh.renderOrder = ORDER.road + entry.layer / 4;
+      group.add(mesh);
+    }
+    if (entry.raised.vertexCount) {
+      const nearer = entry.layer - LAYER.lesser;
+      const material = new THREE.MeshLambertMaterial({ map: texture, polygonOffset: nearer !== 0, polygonOffsetFactor: -nearer, polygonOffsetUnits: -2 * nearer });
+      group.add(roadSurface(entry.raised, material, `road-deck-${key}`, true));
+    }
   }
   return group;
 }

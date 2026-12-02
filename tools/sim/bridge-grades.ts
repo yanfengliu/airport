@@ -5,7 +5,7 @@
 // The terminal permits departures floor ± g × fixed run. Bisect to find the lowest grade for
 // which every interval overlaps. This changes no map, gate markers or registered model.
 import { readFileSync } from 'node:fs';
-import { LAYOUT_FILES, type Layout } from '../../src/shared/layout.ts';
+import { layoutFrom } from '../../src/shared/layout-from.ts';
 import { bridgeLines, doorFor, JET_BRIDGE, tunnelSpan } from '../../src/shared/jet-bridge.ts';
 import { airframe } from '../../src/shared/airframe.ts';
 import { fuselageAt, newFuselage } from '../../src/sim/airfield/path.ts';
@@ -13,9 +13,7 @@ import { standPath } from '../../src/sim/airside/aircraft.ts';
 import { AIRCRAFT } from '../../src/sim/fleet.ts';
 import { Sim } from '../../src/sim/sim.ts';
 
-const layout = Object.fromEntries(LAYOUT_FILES.map(k => [
-  k, JSON.parse(readFileSync(new URL('../../public/data/' + k + '.json', import.meta.url), 'utf8')),
-])) as Layout;
+const layout = layoutFrom((name) => JSON.parse(readFileSync(new URL('../../public/data/' + name + '.json', import.meta.url), 'utf8')));
 const sim = new Sim(layout, { seed: 7, startTime: 4 * 3600 });
 for (const line of bridgeLines(layout)) {
   const usable = sim.usableStands.get(line.stand);

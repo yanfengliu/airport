@@ -9,12 +9,23 @@ import { insidePolygon, withinAny } from '../src/sim/terminal/fittings.ts';
 import { AIRLINES } from '../src/sim/fleet.ts';
 import { UNREACHABLE } from '../src/sim/terminal/grid.ts';
 import { buildTerminalPlan, FLOOR } from '../src/sim/terminal/plan.ts';
-import { loadLayoutFromDisk } from './helpers/layout.ts';
+import { loadLayoutFromDisk, loadMappedLayoutFromDisk } from './helpers/layout.ts';
 
 const layout = loadLayoutFromDisk();
 const plan = buildTerminalPlan(layout, AIRLINES);
 
 describe('the floor plan of the terminals', () => {
+  it('stands where the map draws the terminals’ roads, wherever their lanes are put', () => {
+    // The halls and the kerbs are told from the Departures and Arrivals roads, and the lanes of some of those are moved (road-fit.ts).
+    const moved = layout.roads.edges.filter((e) => (e.name === 'Departures' || e.name === 'Arrivals') && e.mapped);
+    expect(moved.length).toBeGreaterThan(10);
+    const asMapped = buildTerminalPlan(loadMappedLayoutFromDisk(), AIRLINES);
+    expect(plan.places).toEqual(asMapped.places);
+    expect(plan.ways).toEqual(asMapped.ways);
+    expect(plan.doorways).toEqual(asMapped.doorways);
+    expect(plan.grids.length).toBe(asMapped.grids.length);
+  });
+
   it('lets every gate be walked to from its own concourse after security', () => {
     const unreached: string[] = [];
     for (const holdroom of plan.holdroom.values()) {

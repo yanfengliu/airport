@@ -24,7 +24,9 @@ Its body points the way its rear axle is moving, since rear wheels do not steer.
 
 Changing lane, it is between where it would be in the lane it is leaving and in the one it is making for, and turned by its own sideways speed. A change cut short by the end of a link is carried over as what was left of it: how far off its new lane the vehicle stood, and how the lane it left was taking it (`carryX`, `carryGoingX` and the rest), faded out over the time the change had left.
 
-Held by `test/vehicle-pose.test.ts`.
+A turn not made is carried the same way. A vehicle one lane out of its turn that finds no room to cut across at the end of a link goes where its own lane leads ([road lanes](road-lanes.md)), and the path it was laid on, which was laid for the turn, is no longer its path. How far apart the two paths are where its rear axle was a step ago, and how each was taking it, is noted as it moves on (`RoadTraffic.carryFrom`, from `VehiclePoser.rearWas`) and made up over the time a change of lane takes.
+
+Held by `test/vehicle-pose.test.ts`: over a morning's traffic every step of every vehicle begins where the last one ended, which is what the carrying of a turn not made is for (without it the worst is 7 cm, where under 2 cm is asked). `test/merging.test.ts` holds that such a vehicle goes where its own lane leads; on its small fork the two paths part only after the node, so there is nothing to carry there.
 
 ## Tried and dropped
 

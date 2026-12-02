@@ -171,6 +171,16 @@ export interface RibbonOptions {
   offset?: number;
   /** A width for each point, in place of the one width. */
   widths?: readonly number[];
+  /**
+   * How far the strip reaches to the left and to the right of each point, in place of half the
+   * width each way. The texture stays where it would be on a strip of the whole width, so a strip
+   * drawn in on one side loses what was painted there and keeps the rest unsqueezed.
+   */
+  lefts?: readonly number[];
+  rights?: readonly number[];
+  /** Lay only the stretch between these two points, its corners as they are in the whole line. */
+  from?: number;
+  to?: number;
   /** How far a corner's mitre may lengthen the strip's width, as the least cosine of half its turn. */
   mitre?: number;
 }
@@ -189,7 +199,9 @@ export function ribbon(b: MeshBuilder, pts: readonly number[], stride: 2 | 3, wi
   let run = 0;
   let prevLeft = -1;
   let prevRight = -1;
-  for (let i = 0; i < n; i += 1) {
+  const from = options.from ?? 0;
+  const to = options.to ?? n - 1;
+  for (let i = 0; i <= to; i += 1) {
     const x = pts[i * stride];
     const y = pts[i * stride + 1];
     const h = (stride === 3 ? pts[i * stride + 2] : 0) + lift;
@@ -231,11 +243,14 @@ export function ribbon(b: MeshBuilder, pts: readonly number[], stride: 2 | 3, wi
     const lx = -ty / cos;
     const ly = tx / cos;
     if (i > 0) run += al;
+    if (i < from) continue;
     const v = vLength ? run / vLength : 0;
     const w = options.widths ? options.widths[i] / 2 : half;
-    const left = b.vertex(x + lx * (w + offset), y + ly * (w + offset), h, 0, 0, 1, c, 0, v);
-    const right = b.vertex(x - lx * (w - offset), y - ly * (w - offset), h, 0, 0, 1, c, 1, v);
-    if (i > 0) b.quad(prevRight, right, left, prevLeft);
+    const toLeft = options.lefts ? options.lefts[i] : w + offset;
+    const toRight = options.rights ? options.rights[i] : w - offset;
+    const left = b.vertex(x + lx * toLeft, y + ly * toLeft, h, 0, 0, 1, c, options.lefts ? (half - toLeft) / width : 0, v);
+    const right = b.vertex(x - lx * toRight, y - ly * toRight, h, 0, 0, 1, c, options.rights ? (half + toRight) / width : 1, v);
+    if (i > from) b.quad(prevRight, right, left, prevLeft);
     prevLeft = left;
     prevRight = right;
   }

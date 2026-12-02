@@ -10,7 +10,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LAYOUT_FILES, type Layout } from '../../src/shared/layout.ts';
+import { layoutFrom } from '../../src/shared/layout-from.ts';
 import { formatClock } from '../../src/shared/sun.ts';
 import { Sim } from '../../src/sim/sim.ts';
 import { percentile } from '../../src/sim/terminal/terminals.ts';
@@ -23,7 +23,7 @@ const seed = Number(option('seed', '7'));
 const every = Number(option('every', '1800'));
 const [hh, mm] = option('start', '06:00').split(':').map(Number);
 
-const layout = Object.fromEntries(LAYOUT_FILES.map((name) => [name, JSON.parse(readFileSync(join(root, 'public', 'data', `${name}.json`), 'utf8'))])) as unknown as Layout;
+const layout = layoutFrom((name) => JSON.parse(readFileSync(join(root, 'public', 'data', `${name}.json`), 'utf8')));
 let started = performance.now();
 const sim = new Sim(layout, { seed, startTime: hh * 3600 + mm * 60, people: true });
 const t = sim.terminals!;

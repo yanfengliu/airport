@@ -56,7 +56,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bodyClearance, fuselageClearance, shapeClearance, shapeOf, type Parked, type Shape } from '../../src/shared/footprint.ts';
-import { LAYOUT_FILES, type Layout } from '../../src/shared/layout.ts';
+import { layoutFrom } from '../../src/shared/layout-from.ts';
 import type { Aircraft } from '../../src/sim/airside/aircraft.ts';
 import { NOT_YET } from '../../src/sim/airside/flights.ts';
 import { Sim } from '../../src/sim/sim.ts';
@@ -97,7 +97,7 @@ const LIMITS = {
 /** Seconds before the end of the run by which a visit must be due to leave to count in the cycle cohort. */
 const CYCLE_SLACK = 2 * 3600;
 
-const layout = Object.fromEntries(LAYOUT_FILES.map((name) => [name, JSON.parse(readFileSync(join(root, 'public', 'data', `${name}.json`), 'utf8'))])) as unknown as Layout;
+const layout = layoutFrom((name) => JSON.parse(readFileSync(join(root, 'public', 'data', `${name}.json`), 'utf8')));
 const strips = stripsOf(layout);
 
 /** An aircraft where it is, as the lines the map's stand rule draws: for the old centreline measure. */

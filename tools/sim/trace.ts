@@ -16,7 +16,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bodyClearance, parkedClearance, type Parked } from '../../src/shared/footprint.ts';
-import { LAYOUT_FILES, type Layout } from '../../src/shared/layout.ts';
+import { layoutFrom } from '../../src/shared/layout-from.ts';
 import { formatClock } from '../../src/shared/sun.ts';
 import type { Aircraft } from '../../src/sim/airside/aircraft.ts';
 import { Sim } from '../../src/sim/sim.ts';
@@ -33,7 +33,7 @@ const quiet = argv.includes('--quiet');
 /** `--dump HH:MM` prints every aircraft that is waiting, or held at its stand, at that time. */
 const dumpAt = argv.includes('--dump') ? option('dump', '').split(':').map(Number) : null;
 
-const layout = Object.fromEntries(LAYOUT_FILES.map((name) => [name, JSON.parse(readFileSync(join(root, 'public', 'data', `${name}.json`), 'utf8'))])) as unknown as Layout;
+const layout = layoutFrom((name) => JSON.parse(readFileSync(join(root, 'public', 'data', `${name}.json`), 'utf8')));
 const cpuStart = process.cpuUsage();
 const sim = new Sim(layout, { seed, startTime: hh * 3600 + mm * 60 });
 const net = sim.airside.net;

@@ -45,6 +45,26 @@ describe('tracked files', () => {
   });
 });
 
+describe('the layout', () => {
+  // Every road in the generated sections is the line the map draws it as; what is driven on and drawn has the
+  // lanes put where they lie. A reader that makes the layout out of the sections for itself sees other roads.
+  const readers = tracked.filter((f) => /^(src|tools|test)\/.*\.ts$/.test(f) && !f.startsWith('tools/osm/'));
+  const code = (file: string): string =>
+    readFileSync(join(repoRoot, file), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '');
+
+  it('is made from its sections in one place, by every tool and test that reads them', () => {
+    const fromDisk = readers.filter((f) => /public\W{1,8}data\b/.test(code(f)));
+    // The eight studies under tools/sim and the tests' own loader.
+    expect(fromDisk.length).toBeGreaterThanOrEqual(9);
+    expect(fromDisk.filter((f) => !/\b(layoutFrom|mappedLayout)\(/.test(code(f)))).toEqual([]);
+    expect(readers.filter((f) => /Object\.fromEntries\(\s*LAYOUT_FILES/.test(code(f)))).toEqual(['src/shared/layout-from.ts']);
+    // A made-up layout in a test is cast to one; nothing else is.
+    expect(readers.filter((f) => !f.startsWith('test/') && /\bas\s+(unknown\s+as\s+)?Layout\b/.test(code(f)))).toEqual(['src/shared/layout-from.ts']);
+  });
+});
+
 describe('simulation boundary', () => {
   const sources = tracked.filter((f) => /^src\/(sim|shared)\/.*\.ts$/.test(f));
 

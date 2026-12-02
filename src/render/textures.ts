@@ -139,9 +139,21 @@ export interface LaneSpec {
   back: number;
   laneWidth: number;
   shoulder: number;
+  /**
+   * What is on the left side in place of the yellow line of a left edge, and on the right in place
+   * of the white one, where another road going the same way is there (`RoadEdge.joined`): a solid
+   * white line between the two, a dotted one where the other runs together with this one, or no
+   * line where the line is the other road's to draw.
+   */
+  left?: 'lane' | 'dotted' | 'none';
+  right?: 'dotted' | 'none';
 }
 
 export const laneRibbonWidth = (s: LaneSpec): number => (s.forward + s.back) * s.laneWidth + 2 * s.shoulder;
+
+/** How long a stretch of road the lane texture is, metres, and how many dots of a dotted line are in it. */
+export const LANE_PERIOD = 12;
+const DOTS = 3;
 
 /**
  * Road surface with its paint, one 12 m period long: solid edge lines, dashed lane lines, and a
@@ -178,10 +190,17 @@ export function laneTexture(spec: LaneSpec): THREE.CanvasTexture {
     ctx.fillStyle = 'rgba(232,232,226,0.95)';
     ctx.fillRect(xAt(m) - line / 2, 0, line, height * 0.25);
   };
+  // A metre of line in every four: the line a lane is left across, or joined across.
+  const dotted = (m: number): void => {
+    ctx.fillStyle = 'rgba(232,232,226,0.95)';
+    for (let k = 0; k < DOTS; k += 1) ctx.fillRect(xAt(m) - line / 2, (height * k) / DOTS, line, height / LANE_PERIOD);
+  };
   const white = 'rgba(232,232,226,0.95)';
   const yellow = 'rgba(226,186,60,0.95)';
-  solid(spec.shoulder, spec.back > 0 ? white : yellow);
-  solid(metres - spec.shoulder, white);
+  if (spec.left === 'dotted') dotted(spec.shoulder);
+  else if (spec.left !== 'none') solid(spec.shoulder, spec.back > 0 || spec.left === 'lane' ? white : yellow);
+  if (spec.right === 'dotted') dotted(metres - spec.shoulder);
+  else if (spec.right !== 'none') solid(metres - spec.shoulder, white);
   for (let k = 1; k < spec.back; k += 1) dashed(spec.shoulder + k * spec.laneWidth);
   if (spec.back > 0) {
     const centre = spec.shoulder + spec.back * spec.laneWidth;

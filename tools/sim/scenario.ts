@@ -19,7 +19,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fuselageClearance, shapeClearance, shapeOf, type Shape } from '../../src/shared/footprint.ts';
-import { LAYOUT_FILES, type Layout } from '../../src/shared/layout.ts';
+import { layoutFrom } from '../../src/shared/layout-from.ts';
 import { formatClock } from '../../src/shared/sun.ts';
 import type { Aircraft } from '../../src/sim/airside/aircraft.ts';
 import { TAXI_IN_NOMINAL } from '../../src/sim/airside/flights.ts';
@@ -60,7 +60,7 @@ for (const [flag, closed] of [['close', true], ['open', false]] as const) {
 }
 changes.sort((a, b) => a.at - b.at);
 
-const layout = Object.fromEntries(LAYOUT_FILES.map((name) => [name, JSON.parse(readFileSync(join(root, 'public', 'data', `${name}.json`), 'utf8'))])) as unknown as Layout;
+const layout = layoutFrom((name) => JSON.parse(readFileSync(join(root, 'public', 'data', `${name}.json`), 'utf8')));
 const sim = new Sim(layout, { seed, startTime: start });
 /** Metres apart at which two fuselages, or two parked aircraft, touch: as tools/sim/soak.ts has them. */
 const FUSELAGE_GAP = 0.3;

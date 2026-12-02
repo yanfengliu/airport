@@ -9,13 +9,14 @@ import { VehiclePoser, type Pose } from '../../src/sim/roads/pose.ts';
 import { RoadTraffic, type Vehicle, type VehicleKind } from '../../src/sim/roads/traffic.ts';
 import { Rng } from '../../src/sim/rng.ts';
 
-/** A road: its points (x, y and, off the ground, z), its lanes the way it is given and back, its class, and its own limit if it has one, m/s. */
+/** A road: its points (x, y and, off the ground, z), its lanes the way it is given and back, its class, its own limit if it has one, m/s, and whether it is a bridge. */
 export interface Way {
   pts: readonly (readonly number[])[];
   lanes?: number;
   back?: number;
   cls?: RoadClass;
   speed?: number;
+  bridge?: boolean;
 }
 
 export interface Scene {
@@ -39,7 +40,7 @@ export function roadsOf(ways: readonly Way[], speed: number): Roads {
   const edges: Roads['edges'] = ways.map((w) => {
     let len = 0;
     for (let i = 1; i < w.pts.length; i += 1) len += Math.hypot(w.pts[i][0] - w.pts[i - 1][0], w.pts[i][1] - w.pts[i - 1][1]);
-    return { a: nodeAt(w.pts[0]), b: nodeAt(w.pts[w.pts.length - 1]), pts: w.pts.flatMap((p) => [p[0], p[1], p[2] ?? 0]), len, cls: w.cls ?? 'tertiary', lanes: w.lanes ?? 1, back: w.back ?? 1, speed: w.speed ?? speed };
+    return { a: nodeAt(w.pts[0]), b: nodeAt(w.pts[w.pts.length - 1]), pts: w.pts.flatMap((p) => [p[0], p[1], p[2] ?? 0]), len, cls: w.cls ?? 'tertiary', lanes: w.lanes ?? 1, back: w.back ?? 1, speed: w.speed ?? speed, ...(w.bridge ? { bridge: 1 as const } : {}) };
   });
   return { nodes, edges };
 }

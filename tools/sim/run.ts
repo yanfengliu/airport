@@ -10,7 +10,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LAYOUT_FILES, type Layout } from '../../src/shared/layout.ts';
+import { layoutFrom } from '../../src/shared/layout-from.ts';
 import { formatClock } from '../../src/shared/sun.ts';
 import { Sim } from '../../src/sim/sim.ts';
 
@@ -23,7 +23,7 @@ const every = Number(option('every', '600'));
 const [hh, mm] = option('start', '06:00').split(':').map(Number);
 const svgPath = argv.includes('--svg') ? option('svg', '') : '';
 
-const layout = Object.fromEntries(LAYOUT_FILES.map((name) => [name, JSON.parse(readFileSync(join(root, 'public', 'data', `${name}.json`), 'utf8'))])) as unknown as Layout;
+const layout = layoutFrom((name) => JSON.parse(readFileSync(join(root, 'public', 'data', `${name}.json`), 'utf8')));
 const started = performance.now();
 const sim = new Sim(layout, { seed, startTime: hh * 3600 + mm * 60 });
 console.log(`schedule: ${sim.rotations.length} visits; parked at start: ${sim.airside.aircraft.length}; built in ${(performance.now() - started).toFixed(0)} ms`);

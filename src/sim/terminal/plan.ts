@@ -339,7 +339,9 @@ function terminalFloors(layout: Layout, shape: FloorShape | null) {
   const segments: number[] = [];
   for (const e of layout.roads.edges) {
     if (e.name !== 'Departures') continue;
-    for (let i = 3; i < e.pts.length; i += 3) segments.push(e.pts[i - 3], e.pts[i - 2], e.pts[i], e.pts[i + 1]);
+    // Where the map draws it, not where its lanes have been put: the hall does not move with them.
+    const pts = (e.mapped ?? e).pts;
+    for (let i = 3; i < pts.length; i += 3) segments.push(pts[i - 3], pts[i - 2], pts[i], pts[i + 1]);
   }
   const road = new SegmentIndex(segments, HALL_DEPTH);
   const landside = (x: number, y: number): boolean => road.distance(x, y) < HALL_DEPTH;
@@ -543,10 +545,12 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
     if (place) ways.push(place);
   };
   for (const e of layout.roads.edges) {
-    if ((e.name !== 'Departures' && e.name !== 'Arrivals') || e.len < 45) continue;
-    const mid = Math.floor(e.pts.length / 6) * 3;
+    // The kerbs too are where the map draws the road.
+    const { pts, len } = e.mapped ?? e;
+    if ((e.name !== 'Departures' && e.name !== 'Arrivals') || len < 45) continue;
+    const mid = Math.floor(pts.length / 6) * 3;
     const floor = e.name === 'Departures' ? FLOOR.landside : FLOOR.arrivals;
-    pushWay(add(e.name === 'Departures' ? 'curb' : 'pickup', `${e.name} curb`, floor, e.pts[mid], e.pts[mid + 1]));
+    pushWay(add(e.name === 'Departures' ? 'curb' : 'pickup', `${e.name} curb`, floor, pts[mid], pts[mid + 1]));
   }
   // Stations and garages stand apart from the halls, joined to them by walkways and skybridges:
   // people from them come in where the walkway meets the nearest hall.

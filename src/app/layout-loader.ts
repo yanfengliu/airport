@@ -1,6 +1,7 @@
 // Fetch the layout sections the app is built from.
 
 import { LAYOUT_FILES, type Layout, type Provenance } from '../shared/layout.ts';
+import { layoutFrom } from '../shared/layout-from.ts';
 
 export interface LoadedLayout {
   layout: Layout;
@@ -20,6 +21,6 @@ export async function loadLayout(onProgress: (done: number, total: number) => vo
     return data;
   };
   const [sections, provenance] = await Promise.all([Promise.all(LAYOUT_FILES.map((name) => get<unknown>(name))), get<Provenance>('provenance')]);
-  const layout = Object.fromEntries(LAYOUT_FILES.map((name, i) => [name, sections[i]])) as unknown as Layout;
+  const layout = layoutFrom((name) => sections[LAYOUT_FILES.indexOf(name)]);
   return { layout, provenance };
 }
