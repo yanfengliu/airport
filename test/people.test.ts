@@ -1,7 +1,12 @@
-// People in the terminals over a morning: nobody goes missing from the books, security keeps up,
-// bags get where they are going, and staff are at work. Bound: the full day is
-// `node tools/sim/people.ts --start 04:00 --hours 24`, which takes about a minute; this runs the
-// first morning wave, three hours, and checks the same things on it.
+// People in the terminals over a busy morning: nobody goes missing from the books, security keeps
+// up, bags get where they are going, staff are at work, a closed checkpoint's travellers go round,
+// a shift hands over, the trains carry people, and the same seed gives the same morning.
+// Bound: one morning, 07:00 to 08:30 on seed 4, serves most of this (it was three mornings and a
+// second pair for determinism until 1 December, 6.5 hours of simulation more for the same checks).
+// The whole day, on another seed, is `node tools/sim/people.ts --start 04:00 --hours 24` (some two
+// minutes), which test/day.test.ts runs: it judges the rates over a day, and this the same rates
+// on the morning peak together with what the day does not ask: that there were people, bags and
+// connections to judge at all, staff of every kind, and shops selling.
 
 import { describe, expect, it } from 'vitest';
 import { Sim } from '../src/sim/sim.ts';
@@ -12,14 +17,23 @@ import { once } from './helpers/once.ts';
 
 const layout = loadLayoutFromDisk();
 
-describe('people in the terminals, over a morning', () => {
-  const morning = once(() => {
-    const sim = new Sim(layout, { seed: 3, startTime: 5 * 3600, people: true });
-    sim.run(3 * 3600);
-    const t = sim.terminals!;
-    return { t, s: t.stats, here: t.audit() };
-  });
+/**
+ * The morning these tests share, with Checkpoint C closed from the start or as it is: an hour and
+ * a half from 07:00, and what the books said ten minutes in.
+ */
+const morningRun = (close: boolean) => {
+  const sim = new Sim(layout, { seed: 4, startTime: 7 * 3600, people: true });
+  const t = sim.terminals!;
+  if (close) expect(t.setCheckpointClosed(t.plan.checkpoint.get('C')!.id, true)).toBeNull();
+  sim.run(10 * 60);
+  const early = { placed: t.stats.departing.placed, created: t.stats.departing.created };
+  sim.run(80 * 60);
+  return { sim, t, s: t.stats, here: t.audit(), early };
+};
+const morning = once(() => morningRun(false));
+const closedMorning = once(() => morningRun(true));
 
+describe('people in the terminals, over a morning', () => {
   it('accounts for everyone it creates', () => {
     const { s, here } = morning();
     expect(s.departing.created).toBeGreaterThan(5000);
@@ -32,6 +46,15 @@ describe('people in the terminals, over a morning', () => {
     const { s } = morning();
     expect(s.departing.boarded).toBeGreaterThan(3000);
     expect(s.departing.missed).toBeLessThan(0.02 * (s.departing.boarded + s.departing.missed));
+  });
+
+  it('places nobody part-way along after the start', () => {
+    // At the start some are placed where they would be by now; after that, everyone comes in by a
+    // door and goes through check-in and security, however close to departure they come.
+    const { s, early } = morning();
+    expect(early.placed).toBeGreaterThan(0);
+    expect(s.departing.created - early.created).toBeGreaterThan(1000);
+    expect(s.departing.placed).toBe(early.placed);
   });
 
   it('has passengers change planes airside, and almost all of them make their connection', () => {
@@ -88,15 +111,7 @@ describe('a start after boarding has begun', () => {
 
 describe('a closed checkpoint', () => {
   // The same morning twice, with Checkpoint C open and with it closed from the start.
-  const run = (close: boolean): Sim => {
-    const sim = new Sim(layout, { seed: 4, startTime: 7 * 3600, people: true });
-    const t = sim.terminals!;
-    const c = t.plan.checkpoint.get('C')!;
-    if (close) expect(t.setCheckpointClosed(c.id, true)).toBeNull();
-    sim.run(5400);
-    return sim;
-  };
-  const both = once(() => ({ open: run(false), closed: run(true) }));
+  const both = once(() => ({ open: morning().sim, closed: closedMorning().sim }));
   const queue = (sim: Sim, area: string) => sim.terminals!.queues.get(sim.terminals!.plan.checkpoint.get(area)!.id)!;
 
   it('empties its line and shuts its lanes', () => {
@@ -144,26 +159,6 @@ describe('staff through a change of shift', () => {
   });
 });
 
-describe('departing passengers once the day is running', () => {
-  // At the start some are placed where they would be by now; after that, everyone comes in by a
-  // door and goes through check-in and security, however close to departure they come.
-  const running = once(() => {
-    const sim = new Sim(layout, { seed: 6, startTime: 9 * 3600, people: true });
-    sim.run(10 * 60);
-    const placedAtStart = sim.terminals!.stats.departing.placed;
-    const createdAtStart = sim.terminals!.stats.departing.created;
-    sim.run(80 * 60);
-    return { placedAtStart, createdAtStart, s: sim.terminals!.stats.departing };
-  });
-
-  it('places nobody part-way along after the start', () => {
-    const { placedAtStart, createdAtStart, s } = running();
-    expect(placedAtStart).toBeGreaterThan(0);
-    expect(s.created - createdAtStart).toBeGreaterThan(1000);
-    expect(s.placed).toBe(placedAtStart);
-  });
-});
-
 describe('people and the trains', () => {
   // With the roads on, AirTrain and BART run, and those who come and go by them ride them.
   const morning = once(() => {
@@ -201,12 +196,7 @@ describe('people and the trains', () => {
 });
 
 describe('determinism with people', () => {
-  it('gives the same terminals after an hour for the same seed', () => {
-    const run = (): number => {
-      const sim = new Sim(layout, { seed: 8, startTime: 7 * 3600, people: true });
-      sim.run(3600);
-      return sim.checksum();
-    };
-    expect(run()).toBe(run());
+  it('gives the same terminals after the same morning for the same seed', () => {
+    expect(morningRun(false).sim.checksum()).toBe(morning().sim.checksum());
   });
 });

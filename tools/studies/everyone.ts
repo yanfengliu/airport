@@ -21,6 +21,8 @@ import { activityName, appSim, clockOf, hhmm, parseClock, SegmentIndex, STEP_SEC
 export type Rule = 'wall' | 'room' | 'furniture' | 'inside' | 'jump';
 /** Furniture nobody walks through: everything but what is drawn on the floor or the wall's face, and the body scanners and arches a security lane walks people through. */
 const SOLID = new Set(['desk', 'kiosk', 'xray', 'bins', 'booth', 'podium', 'reader', 'shelf', 'gondola', 'till', 'newsstand', 'counter', 'kitchen', 'table', 'lowtable', 'plant', 'bin', 'trolleys', 'atm', 'bottlefiller']);
+/** No piece of furniture is this far from its middle to an edge, metres: a point is inside only pieces whose middle is within this of it each way. */
+const BOX_REACH = 4;
 const ROLES = Object.fromEntries(Object.entries(ROLE).map(([k, v]) => [v, k])) as Record<number, string>;
 
 export interface Finding {
@@ -46,6 +48,19 @@ export interface EveryoneStudy {
 
 /** Run `steps` steps watching everyone. Keeps the first `keep` findings of each rule and key. */
 export function studyEveryone(sim: Sim, steps: number, keep = 6): EveryoneStudy {
+  const { study, look } = watchEveryone(sim, keep);
+  for (let step = 0; step < steps; step += 1) {
+    sim.step();
+    look(step);
+  }
+  return study;
+}
+
+/**
+ * The study as something to call after each step of `sim`, for a run that something else is
+ * stepping (another study's, which the tests share: half an hour's warm-up is most of either).
+ */
+export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look: (step: number) => void } {
   const t = sim.terminals!;
   const people = t.people;
   const activity = t['activityPlace'] as Int16Array;
@@ -65,18 +80,41 @@ export function studyEveryone(sim: Sim, steps: number, keep = 6): EveryoneStudy 
     }
   }
   const furniture = [new SegmentIndex<Fitting>(4), new SegmentIndex<Fitting>(4)];
+  // The pieces by where their middles are, in squares twice BOX_REACH across: asking every piece
+  // about every person at every step, there being thousands of each, was most of the study's time.
   const boxes: Fitting[][] = [[], []];
+  const boxesAt: Map<number, number[]>[] = [new Map(), new Map()];
+  const square = (x: number, y: number): number => (Math.floor(x / (2 * BOX_REACH)) + 32768) * 65536 + (Math.floor(y / (2 * BOX_REACH)) + 32768);
   for (const f of t.fittings.items) {
     if (!SOLID.has(f.kind)) continue;
     const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
     const [a, b] = [f.length / 2 - 0.05, f.width / 2 - 0.05];
     const c = [[a, b], [a, -b], [-a, -b], [-a, b]].map(([p, q]) => [f.x + ux * p - uy * q, f.y + uy * p + ux * q]);
     for (let i = 0; i < 4; i += 1) furniture[level(f.floor)].add(c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1], f);
+    const list = boxesAt[level(f.floor)].get(square(f.x, f.y));
+    if (list) list.push(boxes[level(f.floor)].length);
+    else boxesAt[level(f.floor)].set(square(f.x, f.y), [boxes[level(f.floor)].length]);
     boxes[level(f.floor)].push(f);
   }
   const inBox = (f: Fitting, x: number, y: number): boolean => {
     const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
     return Math.abs((x - f.x) * ux + (y - f.y) * uy) < f.length / 2 - 0.1 && Math.abs(-(x - f.x) * uy + (y - f.y) * ux) < f.width / 2 - 0.1;
+  };
+  /** The first piece on a level, in the order they were laid out, that a point is inside: its middle is within BOX_REACH of the point each way. */
+  const boxHolding = (lv: number, x: number, y: number): Fitting | null => {
+    let first = Infinity;
+    for (const sx of [x - BOX_REACH, x + BOX_REACH]) {
+      for (const sy of [y - BOX_REACH, y + BOX_REACH]) {
+        for (const index of boxesAt[lv].get(square(sx, sy)) ?? []) {
+          if (index >= first) break;
+          const f = boxes[lv][index];
+          if (Math.abs(f.x - x) > BOX_REACH || Math.abs(f.y - y) > BOX_REACH || !inBox(f, x, y)) continue;
+          first = index;
+          break;
+        }
+      }
+    }
+    return first < Infinity ? boxes[lv][first] : null;
   };
   const cap = people.capacity;
   const px = new Float32Array(cap);
@@ -97,8 +135,7 @@ export function studyEveryone(sim: Sim, steps: number, keep = 6): EveryoneStudy 
     kept.set(k, (kept.get(k) ?? 0) + 1);
     study.findings.push({ ...f, time: sim.time, serial: people.serial[f.person] });
   };
-  for (let step = 0; step < steps; step += 1) {
-    sim.step();
+  const look = (step: number): void => {
     for (let p = 0; p < people.high; p += 1) {
       if (!people.alive[p]) {
         pf[p] = -1;
@@ -121,11 +158,8 @@ export function studyEveryone(sim: Sim, steps: number, keep = 6): EveryoneStudy 
           if (room) report({ rule: 'room', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: room.tag });
           const thing = furniture[lv].crossing(x0, y0, x1, y1);
           if (thing) report({ rule: 'furniture', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: thing.tag.kind });
-          for (const f of boxes[lv]) {
-            if (Math.abs(f.x - x1) > 4 || Math.abs(f.y - y1) > 4 || !inBox(f, x1, y1)) continue;
-            report({ rule: 'inside', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: `inside a ${f.kind}` }, `inside ${people.serial[p]} ${f.x} ${f.y}`);
-            break;
-          }
+          const f = boxHolding(lv, x1, y1);
+          if (f) report({ rule: 'inside', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: `inside a ${f.kind}` }, `inside ${people.serial[p]} ${f.x} ${f.y}`);
         }
       }
       px[p] = people.x[p];
@@ -133,8 +167,8 @@ export function studyEveryone(sim: Sim, steps: number, keep = 6): EveryoneStudy 
       pf[p] = people.floor[p];
       ps[p] = people.serial[p];
     }
-  }
-  return study;
+  };
+  return { study, look };
 }
 
 function main(): void {

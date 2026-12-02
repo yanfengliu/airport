@@ -4,12 +4,21 @@ import { People, ROLE, STEP } from '../src/sim/terminal/people.ts';
 import { FLOOR } from '../src/sim/terminal/plan.ts';
 import { insidePolygon } from '../src/sim/terminal/fittings.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
+import { once } from './helpers/once.ts';
+
+// One airport for the three halls: each walks people of its own over the plan and the fittings,
+// which they read, and over the arrivals floor's count of who is in each cell, which they change
+// and which is put back to the airport's own before each hall.
+const airport = once(() => {
+  const t = new Sim(loadLayoutFromDisk(), {seed:7, startTime:0, people:true}).terminals!;
+  return { t, occupancy: t.plan.grids[FLOOR.arrivals].occupancy.slice() };
+});
 
 it.each(['D', 'E', 'F'])('walks from the %s exit to every assigned public claim spot without crossing any carousel', letter => {
-  const layout = loadLayoutFromDisk();
-  const t = new Sim(layout, {seed:7, startTime:0, people:true}).terminals!;
+  const { t, occupancy } = airport();
   const hall = t.plan.claim.get(letter)!.domestic, exit = t.plan.exit.get(letter)!;
   const grid = t.plan.grids[FLOOR.arrivals];
+  grid.occupancy.set(occupancy);
   const first = grid.nearestCell(exit.x, exit.y, 60);
   const field = t.plan.field(hall);
   const rings = t.fittings.carousels.flatMap(c => c.track ? [{outer:c.track.outline}] : []);

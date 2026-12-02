@@ -4,8 +4,9 @@
 // through the wall; a security lane on the far side of a wall from its line has its travellers
 // walk through the wall to reach it; a checkpoint laid out along a step of the walking grid stands
 // at an angle to the building. Each was seen in the app (seed 8, 07:00) before it was held here.
-// Bound: the layout as built; not how people use it (test/line-membership.test.ts and the studies
-// in tools/studies/ look at that).
+// Bound: the layout as built, and from it the two ways people take that it alone decides: from a
+// line's head to the server that called, and into a line from where a walk to it ends. How people
+// use the lines otherwise, test/line-membership.test.ts and the studies in tools/studies/.
 
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Sim } from '../src/sim/sim.ts';
@@ -70,6 +71,27 @@ describe('the service lines, as laid out', () => {
       }
     }
     expect(clashes).toEqual([]);
+  });
+
+  it('stands the crowd past a line\'s ropes in no other line\'s waiting area', () => {
+    // A line longer than its ropes goes on as a crowd behind them, on the floor there is; that is
+    // no other line's lanes (Terminals.layOutLine's `crowd`, asked for everyone in a crowd at
+    // every step). The first 250 places each line's crowd would take.
+    const areas = lines.map(({ queue }) => corners(queue));
+    const spot = { x: 0, y: 0, dx: 0, dy: 0 };
+    const wrong = new Set<string>();
+    let placed = 0;
+    lines.forEach(({ place, queue }, i) => {
+      for (let k = 1; k <= 250; k += 1) {
+        queue.spotAt(queue.roped + k * 0.85, spot);
+        placed += 1;
+        lines.forEach((other, j) => {
+          if (j !== i && levelOf(other.place) === levelOf(place) && inside(areas[j], spot.x, spot.y)) wrong.add(`${place.name}'s crowd in the line of ${other.place.name}`);
+        });
+      }
+    });
+    expect(placed).toBeGreaterThan(25_000);
+    expect([...wrong]).toEqual([]);
   });
 
   it('runs no indoor wall through a waiting area', () => {

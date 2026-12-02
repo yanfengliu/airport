@@ -104,7 +104,7 @@ function trainsInsideEachOther(transit: Transit): { pairs: number; deepest: numb
   return { pairs: pairs.size, deepest };
 }
 
-describe('an hour of trains', () => {
+describe('two hours of trains', () => {
   const transit = buildTransit(layout.rail);
   const calls = new Map<string, number>();
   transit.onDoorsOpen = (_train, route, stop) => {

@@ -17,19 +17,41 @@
 // walls, most of them people walking straight to a point, standing in a line or going to their
 // server, and walkers on the few metres after stepping across from one floor to the next. What
 // remains is held below and lowered as it is fixed.
+//
+// In and around the airport's lines, the same ten minutes (tools/studies/lines.ts; the two studies
+// watch one run, since the half hour the app warms the airport up for is most of either). On 29
+// November a gate's boarding scan could finish with the passenger still 17.6 m from the reader,
+// people called to a security lane crossed the line's ropes to reach it, people moving up a line
+// cut across its lanes at the turns, and walkers going elsewhere walked through lines' ropes some
+// 5,000 times in ten minutes. Now a service ends only once the person has reached the desk and
+// been there their share of it; people in a line move up along it and turn between lanes in the
+// gaps the ropes leave; someone called leaves by the line's head; walkers go round lines' ropes as
+// round walls. On 30 November people joining a line still went straight from where their walk to
+// it ended to their place, across its empty lanes (749 times in ten minutes); now they go round
+// the ropes to the entrance, or to the open back of the first lane when their place is in it, and
+// someone bound for the crowd past the ropes from between them goes along the line to its entrance
+// and out (2). What remains is held below and lowered as it is fixed.
 
 import { describe, expect, it } from 'vitest';
 import { appSim } from '../tools/studies/study.ts';
-import { studyEveryone, type EveryoneStudy } from '../tools/studies/everyone.ts';
+import { watchEveryone, type EveryoneStudy } from '../tools/studies/everyone.ts';
+import { studyLines, type LineStudy } from '../tools/studies/lines.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { once } from './helpers/once.ts';
 
-const study = once((): EveryoneStudy => studyEveryone(appSim(loadLayoutFromDisk(), 8, 7 * 3600), 1200, 1));
-const total = (rule: string): number => Object.entries(study().counts).filter(([k]) => k.startsWith(`${rule}:`)).reduce((n, [, v]) => n + v, 0);
+/** Ten minutes from 07:00 on seed 8, as the app opens it, with both studies watching each step. */
+const studies = once((): { everyone: EveryoneStudy; lines: LineStudy } => {
+  const sim = appSim(loadLayoutFromDisk(), 8, 7 * 3600);
+  const everyone = watchEveryone(sim, 1);
+  const lines = studyLines(sim, 1200, 0, everyone.look);
+  return { everyone: everyone.study, lines };
+});
+const total = (rule: string): number => Object.entries(studies().everyone.counts).filter(([k]) => k.startsWith(`${rule}:`)).reduce((n, [, v]) => n + v, 0);
+const crossings = (doing: string): number => studies().lines.byDoing[`rope: ${doing}`] ?? 0;
 
 describe('everyone walking in the terminals, ten minutes from 07:00', () => {
   it('walks round furniture, seldom through it or into it', () => {
-    expect(Object.values(study().steps).reduce((a, b) => a + b, 0)).toBeGreaterThan(500_000);
+    expect(Object.values(studies().everyone.steps).reduce((a, b) => a + b, 0)).toBeGreaterThan(500_000);
     expect(total('furniture')).toBeLessThan(700);
     expect(total('inside')).toBeLessThan(300);
   });
@@ -41,5 +63,29 @@ describe('everyone walking in the terminals, ten minutes from 07:00', () => {
 
   it('moves nobody more than a step at a time on a floor', () => {
     expect(total('jump')).toBe(0);
+  });
+});
+
+describe('walking in and around the lines, ten minutes from 07:00', () => {
+  it('serves people at the desk, lane, booth or reader that called them', () => {
+    expect(studies().lines.served).toBeGreaterThan(400);
+    // Within a metre of the server when the service ends, every one.
+    expect(studies().lines.endDistances.filter((d) => d > 1)).toEqual([]);
+  });
+
+  it('brings people called out of a line by its head and across to their server, seldom through a rope', () => {
+    expect(crossings('served')).toBeLessThan(300);
+  });
+
+  it('moves people up a line along it, turning between its lanes where the ropes leave room', () => {
+    expect(crossings('queued, moving up')).toBeLessThan(100);
+  });
+
+  it('brings people joining a line round its ropes and in, not across its lanes', () => {
+    expect(crossings('queued, joining')).toBeLessThan(15);
+  });
+
+  it('sends walkers going elsewhere round the lines rather than through their ropes', () => {
+    expect(crossings('walk, passing another line') + crossings('toPoint, passing another line')).toBeLessThan(2900);
   });
 });

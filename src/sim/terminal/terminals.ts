@@ -121,6 +121,15 @@ interface FloorRect {
   halfW: number;
 }
 
+/**
+ * A rectangle of floor with the way it runs as a unit vector, worked out once: whether a place is
+ * in one is asked of every desk row and every line's area, for every place in every crowd past a
+ * line's ropes, at every step, and working the vector out each time was a sixth of a day's run.
+ */
+type Turned<T extends FloorRect = FloorRect> = T & { ux: number; uy: number };
+const turned = <T extends FloorRect>(r: T): Turned<T> => ({ ...r, ux: Math.cos(r.heading), uy: Math.sin(r.heading) });
+const holds = (r: Turned, x: number, y: number): boolean => Math.abs((x - r.x) * r.ux + (y - r.y) * r.uy) <= r.halfL && Math.abs(-(x - r.x) * r.uy + (y - r.y) * r.ux) <= r.halfW;
+
 /** A place's servers and the line waiting for them, as laid out (see Terminals.layOutLine). */
 interface LaidLine {
   /** The way the line faces, toward its servers. */
@@ -376,9 +385,9 @@ export class Terminals {
   private readonly ticketRng: Rng;
   private readonly aislePoints = new Map<number, number[]>();
   /** Rows of check-in desks placed so far, for the next hall's to keep clear of. */
-  private readonly deskRows: (FloorRect & { owner: number })[] = [];
+  private readonly deskRows: Turned<FloorRect & { owner: number }>[] = [];
   /** Where each line already laid out waits, between its ropes, as a rectangle like a desk row's; on the arrivals level (0) or the departures level (1). */
-  private readonly lineAreas: (FloorRect & { level: number })[] = [];
+  private readonly lineAreas: Turned<FloorRect & { level: number }>[] = [];
   /** Seat groups each place's people may use, worked out the first time they are needed. */
   private readonly nearSeats = new Map<number, number[]>();
   /** Walks to where each queue is joined, by place id. */
@@ -879,9 +888,9 @@ export class Terminals {
 
   /** The queue for a place's line as laid out, as the line numbered `id`: its desks and its waiting area kept for other lines to keep out of. */
   private lineOf(place: Place, laid: LaidLine, id: number): ServiceQueue {
-    this.deskRows.push(...laid.ownRows.map((r) => ({ ...r, owner: place.id })));
+    this.deskRows.push(...laid.ownRows.map((r) => turned({ ...r, owner: place.id })));
     const queue = new ServiceQueue(laid.area, laid.front, laid.crowd);
-    this.lineAreas[id] = { x: laid.area.x, y: laid.area.y, heading: laid.area.heading, halfL: laid.area.length / 2, halfW: laid.area.width / 2, level: laid.level };
+    this.lineAreas[id] = turned({ x: laid.area.x, y: laid.area.y, heading: laid.area.heading, halfL: laid.area.length / 2, halfW: laid.area.width / 2, level: laid.level });
     queue.setOpen(place.kind === 'holdroom' ? laid.front.length : Math.min(2, laid.front.length));
     this.queues.set(place.id, queue);
     return queue;
@@ -1179,14 +1188,24 @@ export class Terminals {
     const level = place.floor === FLOOR.arrivals ? [this.plan.grids[FLOOR.arrivals]] : floors;
     const standable = (x: number, y: number): boolean => level.some((g) => g.cellAt(x, y) >= 0) && withinWalls(x, y);
     // Nor in a row of another hall's check-in desks.
-    const inDesks = (x: number, y: number): boolean =>
-      [...this.deskRows, ...ownRows].some((r) => Math.abs((x - r.x) * Math.cos(r.heading) + (y - r.y) * Math.sin(r.heading)) <= r.halfL && Math.abs(-(x - r.x) * Math.sin(r.heading) + (y - r.y) * Math.cos(r.heading)) <= r.halfW);
+    const ownTurned = ownRows.map(turned);
+    const inDesks = (x: number, y: number): boolean => {
+      for (const r of this.deskRows) if (holds(r, x, y)) return true;
+      for (const r of ownTurned) if (holds(r, x, y)) return true;
+      return false;
+    };
     // Nor in another line: two lines' ropes on one floor would cross, and their people stand in each other's lanes.
     const lineLevel = place.floor === FLOOR.arrivals ? 0 : 1;
     const overlapsLine = (cx: number, cy: number, len: number, wide: number, h: number): boolean =>
       this.lineAreas.some((o, k) => k !== own && o.level === lineLevel && rectsOverlap({ x: cx, y: cy, heading: h, halfL: len / 2, halfW: wide / 2 }, o));
-    const inOtherLine = (x: number, y: number): boolean =>
-      this.lineAreas.some((o, k) => k !== own && o.level === lineLevel && Math.abs((x - o.x) * Math.cos(o.heading) + (y - o.y) * Math.sin(o.heading)) <= o.halfL && Math.abs(-(x - o.x) * Math.sin(o.heading) + (y - o.y) * Math.cos(o.heading)) <= o.halfW);
+    const inOtherLine = (x: number, y: number): boolean => {
+      const areas = this.lineAreas;
+      for (let k = 0; k < areas.length; k += 1) {
+        const o = areas[k];
+        if (k !== own && o && o.level === lineLevel && holds(o, x, y)) return true;
+      }
+      return false;
+    };
     let clearOfWalls = true;
     let clearOfLines = true;
     /** How much of an area people could stand in, as a share; -1 where any of it is beyond the building's walls. */

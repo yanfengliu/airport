@@ -4,7 +4,7 @@
 
 2026-11-30 · Check-in desks, customs booths and gate readers stood across a drawn wall from the head of their line (31, 7 and 9), and in one hall a drawn wall ran through two desks. Doorways, then a way through where a wall stands between a line's head and its own server, and the room each desk, booth or reader takes up cleared of walls. `test/line-layout.test.ts` checks every server of every line.
 
-2026-11-30 · Joining a short line crossed its empty lanes' ropes (749 times in ten minutes): joiners walked straight to their place. They now go round the ropes to the entrance, or to the open back of the first lane. `test/line-joining.test.ts` (from all round lines of one to five lanes, and one line serving people one by one) and `test/line-walking.test.ts`.
+2026-11-30 · Joining a short line crossed its empty lanes' ropes (749 times in ten minutes): joiners walked straight to their place. They now go round the ropes to the entrance, or to the open back of the first lane. `test/line-joining.test.ts` (from all round lines of one to five lanes, and one line serving people one by one) and the lines' block of `test/walking-clear.test.ts` (`test/line-walking.test.ts` until 1 December, when the two came to share one run).
 
 2026-11-28 · Three travelers in the catalog sample had visor faces and mechanical limbs. A catalog role label had been enough to cast a robot as a human. Airport wardrobe v1 fits only named catalog accessories onto credited human bodies. Passenger and staff casting requires an identified human base for each fitted role. The wardrobe tests compare the emitted human geometry and motions to the donor.
 

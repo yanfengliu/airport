@@ -1,6 +1,8 @@
 // The whole simulation: flights move in a short run, and the same seed gives the same airport.
-// Bound: the day-long airside benchmark is `tools/sim/soak.ts`, which takes minutes; these take
-// seconds and check far less.
+// Bound: two hours of flights on one seed, and sameness after six hours of airside and one of
+// everything but people. The day-long airside benchmark, `tools/sim/soak.ts`, judges how well a
+// whole day goes on another seed (test/soak.test.ts runs it, in some twenty seconds), and how many
+// of the gates the airport can use, which no run changes; people's sameness is in test/people.test.ts.
 
 import { describe, expect, it } from 'vitest';
 import { Sim } from '../src/sim/sim.ts';
@@ -22,12 +24,6 @@ describe('airside, briefly', () => {
     expect(sim.airside.tower.stats.takeoffs).toBeGreaterThanOrEqual(10);
   });
 
-  it('uses most of the numbered gates', () => {
-    const sim = briefly();
-    const gates = layout.airfield.stands.filter((s) => s.contact);
-    expect(gates.filter((s) => sim.usableStands.has(s.id)).length).toBeGreaterThanOrEqual(85);
-  });
-
   it('never hands a piece of taxiway back out of turn', () => {
     const sim = briefly();
     expect(sim.airside.traffic.outOfOrder).toBe(0);
@@ -44,20 +40,17 @@ describe('determinism', () => {
     expect(run()).toBe(run());
   });
 
-  it('counts the trains in the checksum: moving one changes it', () => {
-    const sim = new Sim(layout, { seed: 5, startTime: 7 * 3600, roads: true });
-    sim.run(60);
-    const before = sim.checksum();
-    sim.transit!.trains[0].s += 5;
-    expect(sim.checksum()).not.toBe(before);
-  });
-
-  it('gives the same airport, roads and trains included, after an hour', () => {
-    const run = (): number => {
+  it('gives the same airport, roads and trains included, after an hour, and counts the trains in it', () => {
+    const run = (): Sim => {
       const sim = new Sim(layout, { seed: 5, startTime: 7 * 3600, roads: true });
       sim.run(3600);
-      return sim.checksum();
+      return sim;
     };
-    expect(run()).toBe(run());
+    const [one, other] = [run(), run()];
+    const same = one.checksum();
+    expect(other.checksum()).toBe(same);
+    // The trains are in the checksum: moving one changes it.
+    other.transit!.trains[0].s += 5;
+    expect(other.checksum()).not.toBe(same);
   });
 });

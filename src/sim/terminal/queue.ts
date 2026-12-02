@@ -64,7 +64,11 @@ const HEAD_OUT = 0.8;
 const ROUND_OUT = 0.6;
 
 export class ServiceQueue {
+  /** Where the line stands, which stays as given: the way it faces is worked out once from it, below. */
   readonly shape: QueueShape;
+  /** The way the line faces, as a unit vector: asked for several times for everyone in every line, every step. */
+  private readonly ux: number;
+  private readonly uy: number;
   readonly servers: Server[] = [];
   /** People in line, head first. */
   readonly line: number[] = [];
@@ -92,8 +96,20 @@ export class ServiceQueue {
   private sidesBlocked: boolean[] | null = null;
   /** Whether the back of the first lane can be come to from the walk round the ropes; null until asked, with `blocked` set. */
   private backOpen: boolean | null = null;
-  /** Where the crowd past the ropes may stand, or null for anywhere. */
+  /**
+   * Where the crowd past the ropes may stand, or null for anywhere: a matter of the floor alone,
+   * the same for the same place whenever it is asked, as `crowdSpot` counts on.
+   */
   private readonly standable: ((x: number, y: number) => boolean) | null;
+  /**
+   * For a ticket in the crowd past the ropes, with how much line ahead its place was last worked
+   * out and where that was. Everyone's place is asked for at every step, and while the line stands
+   * still it is the same place: the floor is asked again only once there is less line ahead.
+   * `found` false: none of the ticket's own ways out is on the floor, and the places the crowd
+   * shares serve instead (in one hour of an afternoon that was one asking in sixty, and half of
+   * all that was asked of the floor, each trying every bend again).
+   */
+  private readonly crowdSpot = new Map<number, { d: number; found: boolean; x: number; y: number }>();
   /** The whole places of the crowd's spiral it may stand in, in the order it fills them: found as far as needed. */
   private readonly crowd: number[] = [];
   /** Whether the crowd has every place near enough that it may stand in. */
@@ -105,6 +121,8 @@ export class ServiceQueue {
 
   constructor(shape: QueueShape, servers: readonly { x: number; y: number; exitX?: number; exitY?: number; approachX?: number; approachY?: number }[], standable: ((x: number, y: number) => boolean) | null = null) {
     this.shape = shape;
+    this.ux = Math.cos(shape.heading);
+    this.uy = Math.sin(shape.heading);
     this.standable = standable;
     for (const s of servers) this.servers.push({ x: s.x, y: s.y, exitX: s.exitX ?? NaN, exitY: s.exitY ?? NaN, approachX: s.approachX ?? NaN, approachY: s.approachY ?? NaN, open: false, serving: -1, until: 0, arrived: false, takes: 0, served: 0 });
     // The head of the line is at the front edge; lanes run back and forth behind it.
@@ -170,6 +188,7 @@ export class ServiceQueue {
     if (at >= 0) this.line.splice(at, 1);
     this.joinedAt.delete(person);
     this.crowdBend.delete(this.tickets.get(person) ?? -1);
+    this.crowdSpot.delete(this.tickets.get(person) ?? -1);
     this.tickets.delete(person);
     for (const server of this.servers) if (server.serving === person) server.serving = -1;
   }
@@ -186,8 +205,8 @@ export class ServiceQueue {
 
   /** Whether a point stands between the ropes, at least `margin` metres in from them (out from them, below zero). */
   inside(x: number, y: number, margin = 0): boolean {
-    const { x: cx, y: cy, heading, length } = this.shape;
-    const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
+    const { x: cx, y: cy, length } = this.shape;
+    const { ux, uy } = this;
     const a = (x - cx) * ux + (y - cy) * uy;
     const b = -(x - cx) * uy + (y - cy) * ux;
     return Math.abs(a) <= length / 2 - margin && Math.abs(b) <= (this.lanes * LANE_WIDTH) / 2 - margin;
@@ -195,15 +214,21 @@ export class ServiceQueue {
 
   /** How far along the line from its head the point of its path nearest (x, y) is, metres. */
   along(x: number, y: number): number {
+    const { path, cum } = this;
     let best = Infinity;
     let at = 0;
-    for (let i = 1; i < this.cum.length; i += 1) {
-      const [x0, y0, x1, y1] = [this.path[(i - 1) * 2], this.path[(i - 1) * 2 + 1], this.path[i * 2], this.path[i * 2 + 1]];
-      const [dx, dy] = [x1 - x0, y1 - y0];
+    for (let i = 1; i < cum.length; i += 1) {
+      const x0 = path[(i - 1) * 2];
+      const y0 = path[(i - 1) * 2 + 1];
+      const dx = path[i * 2] - x0;
+      const dy = path[i * 2 + 1] - y0;
       const len2 = dx * dx + dy * dy || 1;
       const t = Math.max(0, Math.min(1, ((x - x0) * dx + (y - y0) * dy) / len2));
       const d = Math.hypot(x0 + dx * t - x, y0 + dy * t - y);
-      if (d < best) [best, at] = [d, this.cum[i - 1] + t * Math.sqrt(len2)];
+      if (d < best) {
+        best = d;
+        at = cum[i - 1] + t * Math.sqrt(len2);
+      }
     }
     return at;
   }
@@ -275,8 +300,8 @@ export class ServiceQueue {
   approach(x: number, y: number, to: number, spotX: number, spotY: number, out: LineSpot): boolean {
     if (this.inside(x, y, -0.3)) return false;
     const crowd = to > this.cum[this.cum.length - 1] + 0.01;
-    const { x: cx, y: cy, heading, length } = this.shape;
-    const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
+    const { x: cx, y: cy, length } = this.shape;
+    const { ux, uy } = this;
     const [halfL, halfW] = [length / 2, (this.lanes * LANE_WIDTH) / 2];
     const local = (px: number, py: number): [number, number] => [(px - cx) * ux + (py - cy) * uy, -(px - cx) * uy + (py - cy) * ux];
     const world = (a: number, b: number): void => {
@@ -406,7 +431,7 @@ export class ServiceQueue {
 
   /** Out of the line through its head: a step beyond the ropes' front, where the first lane is open. */
   headExit(out: LineSpot): void {
-    const [ux, uy] = [Math.cos(this.shape.heading), Math.sin(this.shape.heading)];
+    const { ux, uy } = this;
     out.x = this.path[0] + ux * (TURN_IN + HEAD_OUT);
     out.y = this.path[1] + uy * (TURN_IN + HEAD_OUT);
   }
@@ -420,17 +445,27 @@ export class ServiceQueue {
   spotAt(d: number, out: LineSpot, person = -1): void {
     const ticket = person >= 0 ? this.tickets.get(person) : undefined;
     if (ticket !== undefined && d > this.cum[this.cum.length - 1]) {
-      const r = spiralRadius((d - this.cum[this.cum.length - 1]) / SPACING / CROWD_LOOSER);
-      // Their own way out, or, where the floor is not there, the nearest way round from it that
-      // is, or a little further out; what served before is tried first.
-      const bends = this.crowdBend.get(ticket);
-      for (const [dr, da] of bends ? [bends, ...CROWD_BENDS] : CROWD_BENDS) {
-        const [x, y] = this.crowdOn(r + dr, ticket, da);
-        if (this.standable && !this.standable(x, y)) continue;
-        if (dr || da || bends) this.crowdBend.set(ticket, [dr, da]);
-        out.dx = Math.cos(this.shape.heading);
-        out.dy = Math.sin(this.shape.heading);
-        [out.x, out.y] = [x, y];
+      let kept = this.crowdSpot.get(ticket);
+      if (kept === undefined) this.crowdSpot.set(ticket, (kept = { d: NaN, found: false, x: 0, y: 0 }));
+      if (kept.d !== d) {
+        kept.d = d;
+        kept.found = false;
+        const r = spiralRadius((d - this.cum[this.cum.length - 1]) / SPACING / CROWD_LOOSER);
+        // Their own way out, or, where the floor is not there, the nearest way round from it that
+        // is, or a little further out; what served before is tried first.
+        const bends = this.crowdBend.get(ticket);
+        for (const [dr, da] of bends ? [bends, ...CROWD_BENDS] : CROWD_BENDS) {
+          const [x, y] = this.crowdOn(r + dr, ticket, da);
+          if (this.standable && !this.standable(x, y)) continue;
+          if (dr || da || bends) this.crowdBend.set(ticket, [dr, da]);
+          [kept.found, kept.x, kept.y] = [true, x, y];
+          break;
+        }
+      }
+      if (kept.found) {
+        out.dx = this.ux;
+        out.dy = this.uy;
+        [out.x, out.y] = [kept.x, kept.y];
         return;
       }
     }
@@ -456,8 +491,8 @@ export class ServiceQueue {
     // the ropes begin, filling a half circle outwards from its middle as people bunch up there;
     // where the floor is limited, in the places of it the floor has.
     const k = (d - total) / SPACING;
-    out.dx = Math.cos(this.shape.heading);
-    out.dy = Math.sin(this.shape.heading);
+    out.dx = this.ux;
+    out.dy = this.uy;
     [out.x, out.y] = this.crowdAt(this.standable ? this.crowdPlace(Math.floor(k / CROWD_LOOSER)) : k);
   }
 
@@ -468,8 +503,7 @@ export class ServiceQueue {
 
   /** In the crowd past the ropes, `r` metres from its middle the way its spiral's `k`th place lies, turned `turn` radians, within the half circle. */
   private crowdOn(r: number, k: number, turn = 0): [number, number] {
-    const ux = Math.cos(this.shape.heading);
-    const uy = Math.sin(this.shape.heading);
+    const { ux, uy } = this;
     const n = this.path.length;
     const ex = this.path[n - 2];
     const ey = this.path[n - 1];
@@ -565,6 +599,7 @@ export class ServiceQueue {
       if (s.serving < 0 && s.open && this.line.length) {
         const person = this.line.shift()!;
         this.crowdBend.delete(this.tickets.get(person) ?? -1);
+        this.crowdSpot.delete(this.tickets.get(person) ?? -1);
         this.tickets.delete(person);
         const waited = now - (this.joinedAt.get(person) ?? now);
         this.joinedAt.delete(person);

@@ -1,7 +1,8 @@
 // Road traffic moves: freeways near their limits at the morning peak, nobody stuck, nobody inside
 // anybody else, cars at the curbs and every curb stop accounted for, three streams merging in
-// turn, and the same seed giving the same day.
-// Bound: forty simulated minutes of one morning, not a whole day; the soak test covers a day.
+// turn, and the same seed giving the same traffic.
+// Bound: forty simulated minutes of one morning (ten for sameness), not a whole day; a day of
+// roads is `tools/sim/roads.ts`, which test/day.test.ts runs.
 
 import { describe, expect, it } from 'vitest';
 import type { Roads } from '../src/shared/layout.ts';
