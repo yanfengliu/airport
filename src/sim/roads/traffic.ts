@@ -6,8 +6,11 @@
 // A driver who cannot get into the lane for a turn does what drivers do: carries on where the
 // lane leads and finds another way, rather than stopping in a moving lane.
 
+import { CONFIG } from '../config.ts';
 import type { Rng } from '../rng.ts';
-import type { Connection, Link, RoadNet } from './net.ts';
+import { PATH_RANGE, axleBack, turnHalfSpan } from './lane-path.ts';
+import { JUNCTION_LENGTH, type Connection, type Link, type RoadNet } from './net.ts';
+import { VehiclePoser, smooth } from './pose.ts';
 
 export type VehicleKind = 'car' | 'suv' | 'van' | 'taxi' | 'shuttle' | 'bus' | 'truck';
 
@@ -17,6 +20,9 @@ export interface Vehicle {
   id: number;
   kind: VehicleKind;
   length: number;
+  /** How far behind its front bumper its rear axle is, and half the stretch of lane that axle is put at the middle of (`turnHalfSpan`). */
+  rearAxle: number;
+  halfSpan: number;
   /** Paint colour, sRGB hex. */
   colour: number;
   /** Links still to drive after the current one, in order. */
@@ -32,7 +38,7 @@ export interface Vehicle {
   accel: number;
   /** How fast this driver likes to go relative to the limit. */
   keenness: number;
-  /** Lane the vehicle is sliding from while it changes lane, and how far through the slide it is. */
+  /** Lane the vehicle is sliding from while it changes lane, and how far through the slide it is: done at 1 or more. */
   fromLane: number;
   slide: number;
   /** A planned stop: on which link, where, and for how long. */
@@ -47,15 +53,32 @@ export interface Vehicle {
   purpose: number;
   /** Seconds it has been unable to move. */
   stuck: number;
-  /** Pose now and a step ago, for drawing. */
-  x: number;
-  y: number;
-  z: number;
-  heading: number;
-  px: number;
-  py: number;
-  pz: number;
-  pheading: number;
+  /**
+   * The links it has come along, the last first, and the lane it held on each as it left: its
+   * rear is still on them for a while after its front has left.
+   */
+  trail: number[];
+  trailLanes: number[];
+  /**
+   * What is left of a change of lane that the end of a link cut short: how far, metres east and
+   * north, the vehicle stood from its lane's line when it began; how much more to the east and
+   * north the lane it was leaving was taking it for each metre driven; and how far through it is.
+   */
+  carryX: number;
+  carryY: number;
+  carryGoingX: number;
+  carryGoingY: number;
+  carrySlide: number;
+  /**
+   * As it was a step ago, for drawing it between steps (`VehiclePoser`): how far along its link,
+   * counted from the start of the link it is on now, so less than nothing if it was on the link
+   * before; how fast it was going; and how far through a change of lane, and through one carried
+   * over.
+   */
+  ps: number;
+  pv: number;
+  pslide: number;
+  pcarry: number;
   gone: boolean;
   /** Lanes of the current link from which the route can be followed, inclusive. */
   laneLo: number;
@@ -68,11 +91,12 @@ export interface Vehicle {
   sorted: boolean;
 }
 
+const DRIVING = CONFIG.driving;
 const MIN_GAP = 2.2;
 const HEADWAY = 1.2;
 const ACCEL = 1.8;
 const BRAKE = 2.6;
-const LANE_CHANGE_SECONDS = 2.4;
+const LANE_CHANGE_SECONDS = DRIVING.laneChangeSeconds;
 /**
  * How far across, in lane widths, a vehicle changing lane has to be before it is clear of the
  * lane it is leaving: two vehicles side by side closer than this would be inside each other.
@@ -85,8 +109,6 @@ const LOOK_AHEAD = 4;
 /** How far ahead a driver sorts into lane: about forty seconds of driving, as the signs allow. */
 const lookDistance = (link: Link): number => Math.max(320, link.speed * 40);
 const SIGNAL_CYCLE = 64;
-/** Links shorter than this are the inside of a junction, where lanes are not kept. */
-const JUNCTION_LENGTH = 60;
 
 export interface TrafficStats {
   spawned: number;
@@ -114,13 +136,15 @@ export class RoadTraffic {
   /** Links whose list of vehicles changing lane is not empty. */
   private readonly changingOn: number[] = [];
   private nextId = 1;
-  private readonly point = { x: 0, y: 0, z: 0, heading: 0 };
+  /** Works out where a vehicle is on the ground, for a change of lane cut short (`carryOver`). */
+  private readonly poser: VehiclePoser;
   onArrive: ((vehicle: Vehicle) => void) | null = null;
   onLeave: ((vehicle: Vehicle) => void) | null = null;
   readonly net: RoadNet;
 
   constructor(net: RoadNet) {
     this.net = net;
+    this.poser = new VehiclePoser(net);
     this.lanes = net.links.map((link) => Array.from({ length: link.lanes }, () => []));
     this.changing = net.links.map(() => []);
   }
@@ -190,6 +214,8 @@ export class RoadTraffic {
       id: this.nextId,
       kind,
       length,
+      rearAxle: axleBack(length, false),
+      halfSpan: turnHalfSpan(length),
       colour,
       route,
       routeAt: 0,
@@ -209,14 +235,17 @@ export class RoadTraffic {
       stoppedUntil: -1,
       purpose: 0,
       stuck: 0,
-      x: 0,
-      y: 0,
-      z: 0,
-      heading: 0,
-      px: 0,
-      py: 0,
-      pz: 0,
-      pheading: 0,
+      trail: [],
+      trailLanes: [],
+      carryX: 0,
+      carryY: 0,
+      carryGoingX: 0,
+      carryGoingY: 0,
+      carrySlide: 1,
+      ps: length,
+      pv: speed,
+      pslide: 1,
+      pcarry: 1,
       gone: false,
       laneLo: 0,
       laneHi: l.lanes - 1,
@@ -244,11 +273,6 @@ export class RoadTraffic {
     this.nextId += 1;
     this.lanes[link][best].unshift(vehicle);
     this.vehicles.push(vehicle);
-    this.place(vehicle);
-    vehicle.px = vehicle.x;
-    vehicle.py = vehicle.y;
-    vehicle.pz = vehicle.z;
-    vehicle.pheading = vehicle.heading;
     this.stats.spawned += 1;
     return vehicle;
   }
@@ -407,25 +431,6 @@ export class RoadTraffic {
     return lo;
   }
 
-  /** The connection a lane of a link actually leads into, whatever the route says. */
-  private leadsTo(link: Link, lane: number, wanted: number | undefined): Connection | undefined {
-    let fallback: Connection | undefined;
-    let near: Connection | undefined;
-    // A link a few metres long is the inside of a junction: from there every lane reaches every exit.
-    if (wanted !== undefined && link.len < JUNCTION_LENGTH) {
-      const direct = this.net.connection(link.id, wanted);
-      if (direct) return direct;
-    }
-    for (const c of link.next) {
-      // One lane out is near enough: the driver cuts across as the junction opens.
-      if (c.link === wanted && lane >= c.lo - 1 && lane <= c.hi + 1) near = c;
-      if (lane < c.lo || lane > c.hi) continue;
-      if (c.link === wanted) return c;
-      fallback ??= c;
-    }
-    return near ?? fallback;
-  }
-
   /**
    * What is ahead of the front vehicle of a lane, beyond the end of its link: a red signal, the
    * last vehicle on the lane it will land in, or nothing.
@@ -438,7 +443,7 @@ export class RoadTraffic {
     let fromLink = link;
     let lane = vehicle.lane;
     for (let k = 0; k < 3; k += 1) {
-      const c = this.leadsTo(fromLink, lane, vehicle.route[vehicle.routeAt + k]);
+      const c = this.net.leadsTo(fromLink, lane, vehicle.route[vehicle.routeAt + k]);
       if (!c) return k === 0 && !fromLink.exits && fromLink.next.length ? { gap: toEnd - 1, v: 0 } : FREE;
       const next = this.net.links[c.link];
       lane = this.net.landingLane(c, lane);
@@ -516,10 +521,10 @@ export class RoadTraffic {
         const list = byLane[lane];
         for (let i = list.length - 1; i >= 0; i -= 1) {
           const vehicle = list[i];
-          vehicle.px = vehicle.x;
-          vehicle.py = vehicle.y;
-          vehicle.pz = vehicle.z;
-          vehicle.pheading = vehicle.heading;
+          vehicle.ps = vehicle.s;
+          vehicle.pv = vehicle.v;
+          vehicle.pslide = vehicle.slide;
+          vehicle.pcarry = vehicle.carrySlide;
           if (vehicle.stoppedUntil >= 0) {
             vehicle.accel = 0;
             vehicle.v = 0;
@@ -596,7 +601,11 @@ export class RoadTraffic {
     for (const vehicle of this.vehicles) {
       if (vehicle.stoppedUntil >= 0 || vehicle.gone) continue;
       const link = net.links[vehicle.link];
-      if (vehicle.slide < 1) vehicle.slide = Math.min(1, vehicle.slide + dt / LANE_CHANGE_SECONDS);
+      // A change of lane is done at 1, and is let run on past it by the part of this step that was
+      // left over: that says when within the step it was done, for whoever draws it then.
+      if (vehicle.slide < 1) vehicle.slide += dt / LANE_CHANGE_SECONDS;
+      // Before it can move on to the next link: a change cut short there is as far through as this.
+      if (vehicle.carrySlide < 1) vehicle.carrySlide += dt / LANE_CHANGE_SECONDS;
       // Standing at a light counts too: a red phase is far shorter than any wait worth reporting,
       // and a jam at a junction must not hide behind its signal.
       vehicle.stuck = vehicle.v < 0.3 ? vehicle.stuck + dt : 0;
@@ -617,15 +626,13 @@ export class RoadTraffic {
       if (vehicle.s >= link.len) this.advance(vehicle, link);
     }
 
-    // Tidy: drop the gone and refresh poses.
+    // Tidy: drop the gone.
     for (let i = this.vehicles.length - 1; i >= 0; i -= 1) {
       const vehicle = this.vehicles[i];
       if (vehicle.gone) {
         this.vehicles[i] = this.vehicles[this.vehicles.length - 1];
         this.vehicles.pop();
-        continue;
       }
-      this.place(vehicle);
     }
   }
 
@@ -637,7 +644,7 @@ export class RoadTraffic {
 
   private advance(vehicle: Vehicle, link: Link): void {
     const wanted = vehicle.route[vehicle.routeAt];
-    const c = this.leadsTo(link, vehicle.lane, wanted);
+    const c = this.net.leadsTo(link, vehicle.lane, wanted);
     if (!c) {
       // The end of the road: off the map, or into a car park the map does not show. A stop it has
       // not made by now it never will.
@@ -661,11 +668,15 @@ export class RoadTraffic {
       return;
     }
     this.removeFromLane(vehicle);
+    this.carryOver(vehicle);
+    this.remember(vehicle, link);
     vehicle.s = s;
+    vehicle.ps -= link.len;
     vehicle.link = c.link;
     vehicle.lane = landed;
     vehicle.fromLane = landed;
     vehicle.slide = 1;
+    vehicle.pslide = 1;
     vehicle.letIn = null;
     target.unshift(vehicle);
     // Driven past the curb without stopping: round the loop for another go, as drivers do, a
@@ -772,12 +783,14 @@ export class RoadTraffic {
   }
 
   private moveToLane(vehicle: Vehicle, lane: number, now: number): void {
+    this.carryOver(vehicle);
     this.removeFromLane(vehicle);
     const to = this.lanes[vehicle.link][lane];
     to.splice(this.firstBeyond(to, vehicle.s), 0, vehicle);
     vehicle.fromLane = vehicle.lane;
     vehicle.lane = lane;
     vehicle.slide = 0;
+    vehicle.pslide = 0;
     vehicle.letIn = null;
     vehicle.nextChange = now + 4;
     this.addChanging(vehicle);
@@ -828,20 +841,51 @@ export class RoadTraffic {
     if (best >= 0) this.moveToLane(vehicle, best, now);
   }
 
-  private place(vehicle: Vehicle): void {
-    const link = this.net.links[vehicle.link];
-    const lane = vehicle.fromLane + (vehicle.lane - vehicle.fromLane) * smooth(vehicle.slide);
-    // Drawn at its middle: `s` is the front bumper.
-    this.net.point(link, vehicle.s - vehicle.length / 2, lane, this.point);
-    vehicle.x = this.point.x;
-    vehicle.y = this.point.y;
-    vehicle.z = this.point.z;
-    vehicle.heading = this.point.heading;
+  /**
+   * As a vehicle leaves a link: keep it, and the lane held on it, for as long as the lane's path
+   * where the vehicle's rear is can depend on it.
+   */
+  private remember(vehicle: Vehicle, link: Link): void {
+    const links = this.net.links;
+    const trail = vehicle.trail;
+    trail.unshift(link.id);
+    vehicle.trailLanes.unshift(vehicle.lane);
+    // How far behind its front bumper that is.
+    const reach = vehicle.rearAxle + vehicle.halfSpan + PATH_RANGE;
+    let keep = 0;
+    let back = 0;
+    while (keep < trail.length && back < reach) {
+      back += links[trail[keep]].len;
+      keep += 1;
+    }
+    keep = Math.min(keep + 1, DRIVING.trail);
+    if (trail.length > keep) {
+      trail.length = keep;
+      vehicle.trailLanes.length = keep;
+    }
+  }
+
+  /**
+   * As a vehicle leaves a link, or sets off for another lane, with a change of lane not yet made
+   * at the start of this step: note how far it then was from the lane it was making for, to be
+   * made up over the rest of the time that change would have taken. Without this it would be in
+   * that lane at once.
+   */
+  private carryOver(vehicle: Vehicle): void {
+    if (vehicle.pslide >= 1 || vehicle.fromLane === vehicle.lane) return;
+    const apart = this.poser.apart(vehicle);
+    const left = 1 - smooth(vehicle.pslide);
+    // With one already being made up, the two together, as one that is as far through as this.
+    const old = vehicle.pcarry < 1 && left > 1e-6 ? Math.min(1, (1 - smooth(vehicle.pcarry)) / left) : 0;
+    vehicle.carryX = apart.x + vehicle.carryX * old;
+    vehicle.carryY = apart.y + vehicle.carryY * old;
+    vehicle.carryGoingX = apart.goingX + vehicle.carryGoingX * old;
+    vehicle.carryGoingY = apart.goingY + vehicle.carryGoingY * old;
+    vehicle.carrySlide = vehicle.slide;
+    vehicle.pcarry = vehicle.pslide;
   }
 }
 
 const FREE = { gap: Infinity, v: 0 } as const;
 
-function smooth(t: number): number {
-  return t * t * (3 - 2 * t);
-}
+

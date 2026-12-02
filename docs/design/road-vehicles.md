@@ -1,0 +1,35 @@
+# Road vehicles: where the traffic has them and where they are drawn
+
+How it stands now. Edit this in place when the code changes; what was tried and dropped is at the end.
+
+## Two things kept apart
+
+The traffic (`src/sim/roads/traffic.ts`) keeps a vehicle as a place along a road: its link, its lane, how far along the link its front bumper is, and how far through a change of lane it is. Nothing the simulation decides needs more, and the traffic's checksum is of these alone.
+
+Where that is on the ground, and which way the vehicle points, is worked out when someone looks (`src/sim/roads/pose.ts`, `VehiclePoser.pose`): the renderer for each vehicle it draws, at the instant between two steps it is drawing, and the tests and studies that measure what is drawn. So a run without a screen pays nothing for it, and a vehicle taken through a corner at speed is drawn on the curve at every frame, not on a straight line between where two steps leave it. For that the traffic keeps, beside each vehicle's place, its place a step ago (`ps`, `pv`, `pslide`, `pcarry`) and the links it has just come along (`trail`), since its rear is still on them.
+
+## A lane's line
+
+A lane's line keeps its distance to the right of its road's own line all the way (`RoadNet.linePoint`). Round a bend inside a link it turns where its two stretches meet (a mitre, `Link.mitre`), so it has no step and does not double back. Between two links it turns at a corner (`RoadNet.corner`): where the two lines cross at a turn, at the start of the next link at a merge, at the end of this one otherwise.
+
+At a turn the lane's lines cross short of the node on the inside and past it on the outside, so a lane's line along a link is a run from `begin` to `end` in metres along the link, not from nothing to its length (`LaneRun`). Where a corner is not on the line at all, as where a branch is mapped from the middle of a wide road, the line is brought across to it over the 30 m next to the node (`JOIN_REACH`).
+
+The traffic counts in metres along the road's own line, and a lane's path is not that long: shorter round the inside of a turn, longer round the outside. What a path gains or loses at a corner is made up evenly over 30 m either side of the node (`LanePath.along`), so that a vehicle neither races up to a corner nor crawls away from one.
+
+## A vehicle on its lane
+
+Its rear axle is put at the middle of the stretch of lane around it (`LanePath.rear`). That rounds every corner of the line into a curve; the stretch is as long as makes the curve at a right angle the tightest the vehicle can turn (`turnHalfSpan`: a car's 4.25 m, or the vehicle's own wheelbase if that is more), and it takes out whatever small steps the map leaves where one link ends and the next begins.
+
+Its body points the way its rear axle is moving, since rear wheels do not steer. Its front goes wherever that puts it: the nose of a bus swings wide of the lane its rear wheels keep to.
+
+Changing lane, it is between where it would be in the lane it is leaving and in the one it is making for, and turned by its own sideways speed. A change cut short by the end of a link is carried over as what was left of it: how far off its new lane the vehicle stood, and how the lane it left was taking it (`carryX`, `carryGoingX` and the rest), faded out over the time the change had left.
+
+Held by `test/vehicle-pose.test.ts`.
+
+## Tried and dropped
+
+- The middle of the vehicle on the link its front is on, square to it (how it was until December 2026). A vehicle stood still at the start of each short link and then leapt (between 59% and 141% of what it drove on a straight road cut into links of 2 to 4 m), turned 90 degrees in one step at a corner, and was drawn up to 5 m off the road where a lane's line and its link's part.
+- Both axles on the lane's path, the body along the chord between them. The tail of a long vehicle swings 1.1 to 1.7 m out of its lane on the far side of a left turn, which no vehicle's does.
+- The front axle on the path and the rear following it, as a trailer follows a hitch. It needs the vehicle's history, so it cannot be worked out for any instant alone, and every vehicle cuts the inside of a right turn (a car by 0.43 m, a bus by 1.79 m).
+- Working the pose out for every vehicle at every step. It made a run without a screen 46% slower (15.5 s against 10.6 s for three hours), for poses nobody looked at, and left the renderer drawing chords between them.
+- Taking the whole of what a lane's path gains at a corner at the corner itself. Where the corner lies some metres past the node of a short link, vehicles went up to it at 191% of their speed and away at 16%.

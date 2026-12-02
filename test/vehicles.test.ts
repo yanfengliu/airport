@@ -12,14 +12,18 @@ import { DOORS_MOVE, GAP, MODELS, doorShare } from '../src/render/dynamic/train-
 import { TRAILER, VEHICLE_MODELS, VehicleLayer } from '../src/render/dynamic/vehicle-layer.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { LANE_WIDTH } from '../src/shared/road-spec.ts';
+import type { Pose } from '../src/sim/roads/pose.ts';
 import { VEHICLE_LENGTH, type Vehicle, type VehicleKind } from '../src/sim/roads/traffic.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 
 const ids = [...Object.values(VEHICLE_MODELS).flatMap((list) => list.map((m) => m.id)), TRAILER.id];
 const models = loadModelsFromDisk(ids);
 
+/** Where the one vehicle of each drawing below is. */
+const AT: Pose = { x: 120, y: -40, z: 2, heading: 0.7 };
+
 /** A vehicle's drawn extent, metres: along its heading from its point, across it, and its lowest point. */
-function extent(layer: VehicleLayer, id: string, v: Vehicle): { back: number; front: number; across: number; bottom: number } {
+function extent(layer: VehicleLayer, id: string, v: Pose): { back: number; front: number; across: number; bottom: number } {
   const mesh = layer.group.children.find((m) => m.name === `vehicles-${id}`) as THREE.InstancedMesh;
   const matrix = new THREE.Matrix4();
   mesh.getMatrixAt(0, matrix);
@@ -49,10 +53,10 @@ describe('road vehicles drawn as models', () => {
       list.forEach((m, k) => {
         const layer = new VehicleLayer(models);
         // The model is chosen by the vehicle's id; this one is the kth of its kind.
-        const v = { id: k, kind, length: VEHICLE_LENGTH[kind], colour: 0x3366aa, x: 120, y: -40, z: 2, px: 120, py: -40, pz: 2, heading: 0.7, pheading: 0.7 } as unknown as Vehicle;
-        layer.update([v], 1, 200, null, v.x, v.y);
+        const v = { id: k, kind, length: VEHICLE_LENGTH[kind], colour: 0x3366aa } as unknown as Vehicle;
+        layer.update([v], (_, __, out) => Object.assign(out, AT), 1, 200, null, AT.x, AT.y);
         const half = v.length / 2;
-        const body = extent(layer, m.id, v);
+        const body = extent(layer, m.id, AT);
         expect(body.bottom, `${m.id} on the road`).toBeCloseTo(0, 1);
         if (kind !== 'truck') {
           expect(body.back, `${m.id} back`).toBeCloseTo(-half, 1);
@@ -62,7 +66,7 @@ describe('road vehicles drawn as models', () => {
           return;
         }
         // A truck: the tractor at the front of its length, the trailer at the back, coupled.
-        const trailer = extent(layer, TRAILER.id, v);
+        const trailer = extent(layer, TRAILER.id, AT);
         expect(body.front, 'the tractor at the front').toBeCloseTo(half, 1);
         expect(trailer.back, 'the trailer at the back').toBeCloseTo(-half, 1);
         expect(trailer.front - trailer.back, 'the trailer its own length').toBeCloseTo(TRAILER.length, 1);

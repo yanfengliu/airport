@@ -214,6 +214,35 @@ export const CONFIG = {
     passingClearance: 0.3,
   },
 
+  /** How a road vehicle is laid along its lane. */
+  driving: {
+    /**
+     * The tightest turn, metres, the rear axle of a car makes: its front wheels turned about 33
+     * degrees. A longer vehicle's is its own wheelbase where that is more, its front wheels at 45
+     * degrees: a bus needs twice the room. A lane's line turns a corner at a point and nothing on
+     * wheels does; see `turnHalfSpan`.
+     */
+    turnRadius: 4.25,
+    /** Where a vehicle's front and rear axles are, as shares of its length back from the front bumper. */
+    frontAxle: 0.2,
+    rearAxle: 0.8,
+    /**
+     * The furthest apart, metres, the axles of a long vehicle are: a 12 m bus has some 6 m between
+     * its axles and a long tail behind the rear one, and a lorry's rear wheels are not at its end.
+     */
+    longestWheelbase: 6.5,
+    /** How long a vehicle takes to move across from one lane to the next, seconds. */
+    laneChangeSeconds: 2.4,
+    /**
+     * A vehicle changing lane points the way its rear axle is moving, along the road and across
+     * it together; its speed along the road is taken as no less than this, m/s, so that one
+     * creeping across in a queue is turned some 25 degrees at most rather than square to the road.
+     */
+    yawSpeed: 5,
+    /** The most links a vehicle remembers having come along: its rear is still on them for a while. */
+    trail: 16,
+  },
+
   curbTraffic: {
     /** Curb vehicles represented per local passenger, including shared rides and shuttles. */
     tripsPerPassenger: 0.14,

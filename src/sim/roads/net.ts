@@ -32,6 +32,12 @@ export interface Link {
   /** x, y, z triples in the direction of travel. */
   pts: number[];
   cum: number[];
+  /**
+   * Per vertex, x and y of the point a metre to the right of it on a line that keeps a metre to
+   * the right of the road's own, less the vertex: where the two stretches of that line either
+   * side of the vertex meet. At the ends, square to the road.
+   */
+  mitre: number[];
   headIn: number;
   headOut: number;
   next: Connection[];
@@ -52,6 +58,82 @@ export interface LanePoint {
   y: number;
   z: number;
   heading: number;
+}
+
+/** A sum of points along a lane, each weighted by the length it stands for: `w` is the length. */
+export interface LaneSum {
+  x: number;
+  y: number;
+  z: number;
+  w: number;
+}
+
+/**
+ * A lane's own line along one link, between its corners with the links before and after
+ * (`RoadNet.corner`).
+ *
+ * The line keeps `offset` metres to the right of the road's all the way: round a bend it turns
+ * where its two stretches meet, not where the road's does, so it neither jumps nor doubles back
+ * there as a line drawn square to each stretch would. It is measured as the road is, in metres
+ * along the road's own line, and runs straight on before 0 and beyond the link's length: at a
+ * turn the lane's lines along the two links cross short of the node on the inside and past it on
+ * the outside, so the lane's line along a link does not begin at 0 and end at the link's length
+ * but at `begin` and `end`. Where a corner is not on the line at all, because the lane shifts
+ * sideways there, it is `in` or `out` away from the line's end, and the line is brought across to
+ * it over the `reachIn` or `reachOut` metres next to it, within `JOIN_REACH` of the node: a lane
+ * that shifts across at a node does so there, not all the way along a straight.
+ */
+export interface LaneRun {
+  link: Link;
+  offset: number;
+  /** Minus infinity where nothing comes before, and infinity where nothing comes after. */
+  begin: number;
+  end: number;
+  inX: number;
+  inY: number;
+  outX: number;
+  outY: number;
+  reachIn: number;
+  reachOut: number;
+}
+
+/**
+ * A lane's line is not let run further out from a bend than this many times its distance from the
+ * road's own line: at a bend of more than 120 degrees the meeting of its two stretches is far off.
+ */
+const MITRE_LIMIT = 2;
+/** Two links that meet at more than this, the sine of the angle, make a turn: a lane's lines along them cross near the node. */
+const TURN_FROM = 0.5;
+/** How far from a node, metres, a lane's line is brought across to its corner there. */
+export const JOIN_REACH = 30;
+/** A link shorter than this, metres, is the inside of a junction. */
+export const JUNCTION_LENGTH = 60;
+
+/** Per vertex of a line of x, y, z triples, the mitre of a line a metre to its right; see `Link.mitre`. */
+function mitres(pts: readonly number[]): number[] {
+  const n = pts.length / 3;
+  // The right-hand normal of each stretch; a stretch of no length takes the one before it.
+  const nx: number[] = [];
+  const ny: number[] = [];
+  for (let k = 0; k + 1 < n; k += 1) {
+    const dx = pts[k * 3 + 3] - pts[k * 3];
+    const dy = pts[k * 3 + 4] - pts[k * 3 + 1];
+    const l = Math.hypot(dx, dy);
+    if (l > 1e-6) {
+      nx.push(dy / l);
+      ny.push(-dx / l);
+    } else {
+      nx.push(k ? nx[k - 1] : 0);
+      ny.push(k ? ny[k - 1] : -1);
+    }
+  }
+  const out: number[] = [nx[0], ny[0]];
+  for (let k = 1; k + 1 < n; k += 1) {
+    const scale = 1 / Math.max(1 / MITRE_LIMIT, 1 + nx[k - 1] * nx[k] + ny[k - 1] * ny[k]);
+    out.push((nx[k - 1] + nx[k]) * scale, (ny[k - 1] + ny[k]) * scale);
+  }
+  out.push(nx[n - 2], ny[n - 2]);
+  return out;
 }
 
 /** How much of an approach's width an exit of each class of road claims, lane for lane. */
@@ -140,6 +222,7 @@ export class RoadNet {
           name: e.name ?? '',
           pts,
           cum,
+          mitre: mitres(pts),
           headIn: Math.atan2(pts[4] - pts[1], pts[3] - pts[0]),
           headOut: Math.atan2(pts[n - 2] - pts[n - 5], pts[n - 3] - pts[n - 6]),
           next: [],
@@ -221,6 +304,25 @@ export class RoadNet {
     return this.links[from].next.find((c) => c.link === to);
   }
 
+  /** The connection a lane of a link actually leads into, whatever the route says. */
+  leadsTo(link: Link, lane: number, wanted: number | undefined): Connection | undefined {
+    let fallback: Connection | undefined;
+    let near: Connection | undefined;
+    // A link a few metres long is the inside of a junction: from there every lane reaches every exit.
+    if (wanted !== undefined && link.len < JUNCTION_LENGTH) {
+      const direct = this.connection(link.id, wanted);
+      if (direct) return direct;
+    }
+    for (const c of link.next) {
+      // One lane out is near enough: the driver cuts across as the junction opens.
+      if (c.link === wanted && lane >= c.lo - 1 && lane <= c.hi + 1) near = c;
+      if (lane < c.lo || lane > c.hi) continue;
+      if (c.link === wanted) return c;
+      fallback ??= c;
+    }
+    return near ?? fallback;
+  }
+
   /** The lane reached on the next link from `lane` of this one. */
   landingLane(connection: Connection, lane: number): number {
     const next = this.links[connection.link];
@@ -254,6 +356,204 @@ export class RoadNet {
     out.z = link.pts[i + 2] + (link.pts[i + 5] - link.pts[i + 2]) * t;
     out.heading = heading;
     return out;
+  }
+
+  /** How far to the right of a link's own line one of its lanes runs; the lane may be fractional. */
+  offset(link: Link, lane: number): number {
+    return laneOffset(link.cls, link.lanes, link.opposing, lane);
+  }
+
+  /**
+   * Where a lane's line along link `a`, `oa` metres to the right of the road's, meets the line it
+   * carries on along link `b`, `ob` to the right of that: the corner of the lane at the node
+   * between them.
+   *
+   * At a turn the two lines cross, short of the node on the inside of the turn and past it on the
+   * outside, and the corner is where they cross. Where the road runs on nearly straight they run
+   * side by side, apart by however much the two links' own lines disagree about where the lane
+   * is: every road is mapped as a line down its middle, so where one forks, each branch's line
+   * starts from the middle of the whole road, not from the lanes that lead into it. There the
+   * lane is where it was, and the link after is brought across to it; unless roads join there,
+   * when it is where it will be, and each road joining is brought across to its lanes of the road
+   * they make. A road that doubles back meets its other side half way.
+   */
+  corner(a: Link, oa: number, b: Link, ob: number, out: { x: number; y: number }): { x: number; y: number } {
+    const n = a.pts.length;
+    const ia = a.mitre.length - 2;
+    // Where each line would end, square to its own road, at the node.
+    const ax = a.pts[n - 3] + a.mitre[ia] * oa;
+    const ay = a.pts[n - 2] + a.mitre[ia + 1] * oa;
+    const bx = b.pts[0] + b.mitre[0] * ob;
+    const by = b.pts[1] + b.mitre[1] * ob;
+    // The directions of travel: the right-hand normals turned back a quarter turn.
+    const dax = -a.mitre[ia + 1];
+    const day = a.mitre[ia];
+    const dbx = -b.mitre[1];
+    const dby = b.mitre[0];
+    const cross = dax * dby - day * dbx;
+    const dot = dax * dbx + day * dby;
+    if (Math.abs(cross) >= TURN_FROM && dot > -0.87) {
+      // Along a's line from its end to where it crosses b's, held to a few lane widths.
+      const reach = MITRE_LIMIT * Math.max(3, Math.abs(oa), Math.abs(ob));
+      const along = Math.max(-reach, Math.min(reach, ((bx - ax) * dby - (by - ay) * dbx) / cross));
+      out.x = ax + dax * along;
+      out.y = ay + day * along;
+    } else if (dot <= 0) {
+      out.x = (ax + bx) / 2;
+      out.y = (ay + by) / 2;
+    } else if (b.prev.length > 1) {
+      out.x = bx;
+      out.y = by;
+    } else {
+      out.x = ax;
+      out.y = ay;
+    }
+    return out;
+  }
+
+  /**
+   * A lane's line where it is one straight piece and nothing pulls on it: from `from` to `to`
+   * metres along a link, if that stretch lies on one straight of the road and clear of both
+   * ends' `JOIN_REACH`. Gives the point `ahead` metres on the ground beyond the line's point `at`
+   * metres along the link, and the way the line runs there, and true; or false, when the stretch
+   * is not so simple and `laneSum` has to be asked. On the ground, since a metre of a road's own
+   * line is not a metre of a lane's beside a bend, where the lane's line is the shorter or the
+   * longer of the two.
+   */
+  straight(link: Link, from: number, to: number, at: number, ahead: number, offset: number, out: LanePoint): boolean {
+    const reach = Math.min(JOIN_REACH, link.len);
+    if (from < reach || to > link.len - reach) return false;
+    const cum = link.cum;
+    let k = 0;
+    let hi = cum.length - 2;
+    while (k < hi) {
+      const mid = (k + hi + 1) >> 1;
+      if (cum[mid] <= from) k = mid;
+      else hi = mid - 1;
+    }
+    if (to > cum[k + 1]) return false;
+    const pts = link.pts;
+    const mitre = link.mitre;
+    const i = k * 3;
+    const j = k * 2;
+    const run = cum[k + 1] - cum[k] || 1;
+    const t = (at - cum[k]) / run;
+    const x0 = pts[i] + mitre[j] * offset;
+    const y0 = pts[i + 1] + mitre[j + 1] * offset;
+    const dx = pts[i + 3] + mitre[j + 2] * offset - x0;
+    const dy = pts[i + 4] + mitre[j + 3] * offset - y0;
+    const on = ahead / (Math.hypot(dx, dy) || 1);
+    out.x = x0 + dx * (t + on);
+    out.y = y0 + dy * (t + on);
+    out.z = pts[i + 2] + (pts[i + 5] - pts[i + 2]) * (t + ahead / run);
+    out.heading = Math.atan2(dy, dx);
+    return true;
+  }
+
+  /**
+   * The point of a lane's line, `offset` metres right of a link's own, `at` metres along the
+   * link: the line alone, as it is before any corner draws it across. Before 0 and beyond the
+   * link's length it runs straight on.
+   */
+  linePoint(link: Link, offset: number, at: number, out: { x: number; y: number; z: number }): void {
+    const cum = link.cum;
+    const pts = link.pts;
+    const mitre = link.mitre;
+    let k = 0;
+    let hi = cum.length - 2;
+    while (k < hi) {
+      const mid = (k + hi + 1) >> 1;
+      if (cum[mid] <= at) k = mid;
+      else hi = mid - 1;
+    }
+    const t = (at - cum[k]) / (cum[k + 1] - cum[k] || 1);
+    const i = k * 3;
+    const j = k * 2;
+    const x0 = pts[i] + mitre[j] * offset;
+    const y0 = pts[i + 1] + mitre[j + 1] * offset;
+    out.x = x0 + (pts[i + 3] + mitre[j + 2] * offset - x0) * t;
+    out.y = y0 + (pts[i + 4] + mitre[j + 3] * offset - y0) * t;
+    out.z = pts[i + 2] + (pts[i + 5] - pts[i + 2]) * Math.max(0, Math.min(1, t));
+  }
+
+  /**
+   * How far along a link, in metres along its own line, a point lies beside a lane's line: on the
+   * line's first straight carried on backwards (`atEnd` false) or its last carried on forwards.
+   * That is where the lane's line begins or ends, when the point is its corner with the next link.
+   */
+  lineParam(link: Link, offset: number, atEnd: boolean, x: number, y: number): number {
+    const cum = link.cum;
+    const pts = link.pts;
+    const mitre = link.mitre;
+    const k = atEnd ? cum.length - 2 : 0;
+    const i = k * 3;
+    const j = k * 2;
+    const x0 = pts[i] + mitre[j] * offset;
+    const y0 = pts[i + 1] + mitre[j + 1] * offset;
+    const dx = pts[i + 3] + mitre[j + 2] * offset - x0;
+    const dy = pts[i + 4] + mitre[j + 3] * offset - y0;
+    const l2 = dx * dx + dy * dy;
+    // A lane on the inside of a bend so sharp that its line has no length there: at the node itself.
+    if (l2 < 1e-6) return atEnd ? link.len : 0;
+    return cum[k] + (((x - x0) * dx + (y - y0) * dy) / l2) * (cum[k + 1] - cum[k]);
+  }
+
+  /** The point of a lane's line `at` metres along its link: what `laneSum` adds up, at one place. */
+  lanePoint(run: LaneRun, at: number, out: { x: number; y: number; z: number }): void {
+    this.linePoint(run.link, run.offset, at, out);
+    const pullIn = Math.max(0, Math.min(1, 1 - (at - run.begin) / run.reachIn));
+    const pullOut = Math.max(0, Math.min(1, 1 - (run.end - at) / run.reachOut));
+    out.x += run.inX * pullIn + run.outX * pullOut;
+    out.y += run.inY * pullIn + run.outY * pullOut;
+  }
+
+  /**
+   * Add to `sum` the points of a lane's line from `from` to `to` metres along its link, each
+   * weighted by the length it stands for: divided by `sum.w` afterwards, the middle of that
+   * stretch of the lane.
+   */
+  laneSum(run: LaneRun, from: number, to: number, sum: LaneSum): void {
+    const link = run.link;
+    const offset = run.offset;
+    const cum = link.cum;
+    const pts = link.pts;
+    const mitre = link.mitre;
+    const last = cum.length - 2;
+    // Where each end's pull on the line stops.
+    const inEnds = run.begin + run.reachIn;
+    const outBegins = run.end - run.reachOut;
+    let k = 0;
+    let hi = last;
+    while (k < hi) {
+      const mid = (k + hi + 1) >> 1;
+      if (cum[mid] <= from) k = mid;
+      else hi = mid - 1;
+    }
+    let a = from;
+    while (a < to) {
+      // One piece at a time, each straight: up to the next vertex, or to where an end's pull stops.
+      const vertex = k === last ? Infinity : cum[k + 1];
+      let b = Math.min(to, vertex);
+      if (a < inEnds && inEnds < b) b = inEnds;
+      if (a < outBegins && outBegins < b) b = outBegins;
+      if (b > a) {
+        const at = (a + b) / 2;
+        const t = (at - cum[k]) / (cum[k + 1] - cum[k] || 1);
+        const i = k * 3;
+        const j = k * 2;
+        const x0 = pts[i] + mitre[j] * offset;
+        const y0 = pts[i + 1] + mitre[j + 1] * offset;
+        const pullIn = Math.max(0, Math.min(1, 1 - (at - run.begin) / run.reachIn));
+        const pullOut = Math.max(0, Math.min(1, 1 - (run.end - at) / run.reachOut));
+        const w = b - a;
+        sum.x += (x0 + (pts[i + 3] + mitre[j + 2] * offset - x0) * t + run.inX * pullIn + run.outX * pullOut) * w;
+        sum.y += (y0 + (pts[i + 4] + mitre[j + 3] * offset - y0) * t + run.inY * pullIn + run.outY * pullOut) * w;
+        sum.z += (pts[i + 2] + (pts[i + 5] - pts[i + 2]) * Math.max(0, Math.min(1, t))) * w;
+        sum.w += w;
+      }
+      a = b;
+      if (b >= vertex) k += 1;
+    }
   }
 
   /**

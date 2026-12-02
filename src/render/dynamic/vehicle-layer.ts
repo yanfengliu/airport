@@ -4,6 +4,7 @@
 // light shape of its kind, tinted: one instanced mesh per kind.
 
 import * as THREE from 'three';
+import type { Pose } from '../../sim/roads/pose.ts';
 import { VEHICLE_LENGTH, type Vehicle, type VehicleKind } from '../../sim/roads/traffic.ts';
 import { LIGHT_COLOURS, type Lights } from '../lights.ts';
 import { paintedMaterial, placement, type Models } from '../models/library.ts';
@@ -64,6 +65,7 @@ export class VehicleLayer {
   private trailer: Fleet | null = null;
   private readonly matrix = new THREE.Matrix4();
   private readonly colour = new THREE.Color();
+  private readonly pose: Pose = { x: 0, y: 0, z: 0, heading: 0 };
   /** Vehicles are skipped when the camera is too far for them to cover a pixel. */
   maxDistance = 9000;
 
@@ -109,23 +111,21 @@ export class VehicleLayer {
   }
 
   /**
-   * With `lights`, each vehicle also shows head and tail lights. (`focusX`, `focusY`) is what the
-   * camera looks at: vehicles near it are drawn as models.
+   * Draw the vehicles `alpha` of the way through the step last made, each where `poseOf` puts it
+   * then (`VehiclePoser.pose`). With `lights`, each also shows head and tail lights. (`focusX`,
+   * `focusY`) is what the camera looks at: vehicles near it are drawn as models.
    */
-  update(vehicles: readonly Vehicle[], alpha: number, cameraDistance: number, lights: Lights | null = null, focusX = 0, focusY = 0): void {
+  update(vehicles: readonly Vehicle[], poseOf: (vehicle: Vehicle, share: number, out: Pose) => unknown, alpha: number, cameraDistance: number, lights: Lights | null = null, focusX = 0, focusY = 0): void {
     for (const kind of this.meshes.keys()) this.counts.set(kind, 0);
     for (const list of this.fleets.values()) for (const f of list) f.count = 0;
     if (this.trailer) this.trailer.count = 0;
     const reach = cameraDistance <= NEAR && this.fleets.size ? Math.min(NEAR_REACH_MOST, cameraDistance * NEAR_REACH) : -1;
     if (cameraDistance <= this.maxDistance) {
       const m = this.matrix.elements;
+      const pose = this.pose;
       for (const v of vehicles) {
-        const x = v.px + (v.x - v.px) * alpha;
-        const y = v.py + (v.y - v.py) * alpha;
-        const z = v.pz + (v.z - v.pz) * alpha;
-        let turn = v.heading - v.pheading;
-        turn = Math.atan2(Math.sin(turn), Math.cos(turn));
-        const heading = v.pheading + turn * alpha;
+        poseOf(v, alpha, pose);
+        const { x, y, z, heading } = pose;
         const c = Math.cos(heading);
         const s = Math.sin(heading);
         const list = this.fleets.get(v.kind);

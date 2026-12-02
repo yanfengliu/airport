@@ -65,7 +65,8 @@ try {
   await check('opens on the GPU with the operations panel', /apple|metal|angle/i.test(gpu) && !/swiftshader|llvmpipe|software/i.test(gpu) && (await page.isVisible('.ops')), gpu);
   // The first frame is a running airport: aircraft taxiing and in the air, traffic on the roads,
   // and, with nothing pressed, the clock running and aircraft and vehicles moving from one frame
-  // to the next. A count of aircraft in moving phases passes a paused start as well.
+  // to the next. A count of aircraft in moving phases passes a paused start as well, and the two
+  // counts added together pass with nothing on the roads moving, or with nothing read at all.
   const first = await sfo('JSON.parse(window.render_game_to_text())');
   const moving = ['taxiIn', 'taxiOut', 'approach', 'landing', 'takeoff', 'climb', 'pushback'].reduce((n, phase) => n + (first.aircraft[phase] ?? 0), 0);
   const motion = await page.evaluate(
@@ -77,19 +78,20 @@ try {
         const clock = window.__sfo.time();
         const steps = sim.steps;
         const aircraft = where(sim.airside.aircraft);
-        const vehicles = where(sim.roads.traffic.vehicles);
+        // Vehicles where they are drawn: the traffic keeps only how far along its road each is.
+        const vehicles = where(window.__sfo.vehicles());
         let frames = 0;
         const frame = () => {
           frames += 1;
           if (frames < 90) return void requestAnimationFrame(frame);
-          done({ frames, clock: window.__sfo.time() - clock, steps: sim.steps - steps, aircraft: moved(aircraft, sim.airside.aircraft), vehicles: moved(vehicles, sim.roads.traffic.vehicles) });
+          done({ frames, clock: window.__sfo.time() - clock, steps: sim.steps - steps, aircraft: moved(aircraft, sim.airside.aircraft), vehicles: moved(vehicles, window.__sfo.vehicles()) });
         };
         requestAnimationFrame(frame);
       }),
   );
   await check(
     'opens with the airport already running',
-    moving >= 3 && (first.aircraft.parked ?? 0) >= 20 && first.vehicles > 300 && motion.clock > 0.5 && motion.steps > 0 && motion.aircraft + motion.vehicles > 0,
+    moving >= 3 && (first.aircraft.parked ?? 0) >= 20 && first.vehicles > 300 && motion.clock > 0.5 && motion.steps > 0 && motion.aircraft > 0 && motion.vehicles > 0,
     `${moving} aircraft moving, ${first.aircraft.parked} parked, ${first.vehicles} vehicles; over ${motion.frames} frames the clock ran ${motion.clock.toFixed(2)} s in ${motion.steps} steps and ${motion.aircraft} aircraft and ${motion.vehicles} vehicles moved`,
   );
 

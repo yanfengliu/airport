@@ -21,6 +21,8 @@ import { buildStaticWorld } from '../render/world.ts';
 import { formatClock } from '../shared/sun.ts';
 import { CONFIG } from '../sim/config.ts';
 import { AIRLINE_BY_CODE } from '../sim/fleet.ts';
+import { VehiclePoser, type Pose } from '../sim/roads/pose.ts';
+import type { Vehicle } from '../sim/roads/traffic.ts';
 import { DAY } from '../sim/schedule.ts';
 import { Sim } from '../sim/sim.ts';
 import { WEATHER_PRESETS, type Weather } from '../sim/weather.ts';
@@ -120,6 +122,13 @@ async function start(): Promise<void> {
   const bridgeLayer = new BridgeLayer(world.bridgeEnds, models);
   const showBridgeInterior = bridgeCutaway(world.fixedBridges, bridgeLayer.group);
   const vehicleLayer = new VehicleLayer(models);
+  // The traffic keeps how far along its road each vehicle is; where that is on the ground is
+  // worked out for the instant drawn. One poser for each run of the day, since each has its roads.
+  let poser: { of: Sim; poser: VehiclePoser } | null = null;
+  const poseOf = (vehicle: Vehicle, share: number, out: Pose): void => {
+    if (poser?.of !== sim) poser = { of: sim, poser: new VehiclePoser(sim.roads!.net) };
+    poser.poser.pose(vehicle, share, out);
+  };
   // Cars stand in the car parks on the ground and on the roofs of the multi-storey ones, as those are drawn.
   const kit = models.size ? kitBuildings(layout, new Map([...models].map(([id, m]) => [id, m.info.box]))) : null;
   const lots = [...parkingLots(layout), ...garageRoofs(layout, kit?.placements ?? [], kit?.replaced ?? new Set())];
@@ -367,7 +376,7 @@ async function start(): Promise<void> {
     aircraftLayer.update(sim.airside.aircraft, owed / CONFIG.dt, lamps, poseTime, rampJob);
     gseLayer.update(sim.airside.aircraft, poseTime, owed / CONFIG.dt, camera.distance, rampJob);
     bridgeLayer.update(sim.airside.aircraft, sim.time + owed);
-    if (sim.roads) vehicleLayer.update(sim.roads.traffic.vehicles, owed / CONFIG.dt, camera.distance, lamps, camera.x, camera.y);
+    if (sim.roads) vehicleLayer.update(sim.roads.traffic.vehicles, poseOf, owed / CONFIG.dt, camera.distance, lamps, camera.x, camera.y);
     parked.update(stage.camera);
     if (sim.transit) trainLayer.update(sim.transit, owed / CONFIG.dt, sim.time + owed);
     if (sim.terminals && inside !== 'off') {
@@ -457,6 +466,14 @@ async function start(): Promise<void> {
       return wing ? screenOf(id, (wing.lead + wing.trail) / 2, side, wing.under + 0.25) : null;
     },
     screenOf,
+    /** Where each road vehicle is drawn at this instant: its middle and the way it points. */
+    vehicles: () => {
+      const at: Pose = { x: 0, y: 0, z: 0, heading: 0 };
+      return (sim.roads?.traffic.vehicles ?? []).map((v) => {
+        poseOf(v, owed / CONFIG.dt, at);
+        return { id: v.id, x: at.x, y: at.y, z: at.z, heading: at.heading };
+      });
+    },
   };
   window.render_game_to_text = () =>
     JSON.stringify({
