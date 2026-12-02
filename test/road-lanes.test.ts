@@ -376,10 +376,13 @@ describe('the lanes of the map', () => {
     expect(fitted.fastSteps.length).toBeGreaterThan(400);
     expect(over(fitted.fastSteps, 1)).toBeLessThanOrEqual(14);
     expect(Math.max(...fitted.fastSteps)).toBeLessThan(2.3);
-    // And on every kind of one-way road, a third of what there was: what is left is at junctions
-    // on the streets, which the fit does not touch.
+    // And on every kind of one-way road, a third of what there was, and by more than 2 m at two
+    // places in three of those there were: what is left is at junctions on the streets, where the
+    // roads that meet are not side by side.
     expect(over(mapped.steps, 1)).toBeGreaterThan(600);
-    expect(over(fitted.steps, 1)).toBeLessThan(230);
+    expect(over(mapped.steps, 2)).toBeGreaterThan(28);
+    expect(over(fitted.steps, 1)).toBeLessThan(205);
+    expect(over(fitted.steps, 2)).toBeLessThan(22);
   });
 
   it('do not cross where roads join or part', () => {
@@ -388,12 +391,11 @@ describe('the lanes of the map', () => {
     expect(mapped.forks).toBeGreaterThan(60);
     expect(mapped.crossedJoins.length).toBeGreaterThan(15);
     expect(mapped.crossedForks.length).toBeGreaterThan(12);
-    // Fitted: nowhere on a freeway or a ramp, and at six places on the terminal's own roads,
-    // where two roads of two lanes become one of two and one of two parts into two of two.
+    // Fitted: nowhere that a road parts, and at two places where two roads of two lanes become
+    // one of two, on the terminal's own roads and on East Millbrae Avenue. Never on a freeway or a ramp.
     expect(fitted.crossedJoins.filter(fast)).toEqual([]);
-    expect(fitted.crossedForks.filter(fast)).toEqual([]);
-    expect(fitted.crossedJoins.length).toBeLessThanOrEqual(4);
-    expect(fitted.crossedForks.length).toBeLessThanOrEqual(2);
+    expect(fitted.crossedJoins.length).toBeLessThanOrEqual(2);
+    expect(fitted.crossedForks.length).toBe(0);
   });
 
   it('lie over a lane of another road only where the two run together into one', () => {
@@ -403,7 +405,7 @@ describe('the lanes of the map', () => {
     // Fitted: half of that, each stretch the last of a slip road before its node or the first after it...
     expect(fitted.overNear).toBeLessThan(4600);
     // ...next to nothing anywhere else, and never over two lanes.
-    expect(fitted.overElsewhere).toBeLessThan(150);
+    expect(fitted.overElsewhere).toBeLessThan(60);
     expect(fitted.overTwo).toBe(0);
   });
 });

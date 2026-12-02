@@ -28,6 +28,15 @@ const half = (e: RoadEdge): number => ((e.lanes + e.back) * LANE_WIDTH[e.cls]) /
 const points = (pts: readonly number[]): [number, number][] => Array.from({ length: pts.length / 3 }, (_, k) => [pts[k * 3], pts[k * 3 + 1]]);
 /** The length of a line of x, y, z triples on the ground. */
 const lengthOf = (pts: readonly number[]): number => points(pts).reduce((sum, p, k, all) => (k ? sum + Math.hypot(p[0] - all[k - 1][0], p[1] - all[k - 1][1]) : 0), 0);
+/** The y of a line of x, y points at an x: the line runs on from west to east. */
+function yAt(line: readonly (readonly number[])[], x: number): number {
+  let k = 1;
+  while (k < line.length - 1 && line[k][0] < x) k += 1;
+  const [a, b] = [line[k - 1], line[k]];
+  return a[1] + ((b[1] - a[1]) * (x - a[0])) / (b[0] - a[0]);
+}
+/** The end of a ray of `length` metres from (0, 0), so many degrees left of east. */
+const ray = (degrees: number, length: number): number[] => [Math.cos((degrees * Math.PI) / 180) * length, Math.sin((degrees * Math.PI) / 180) * length];
 /** The sharpest turn a line makes at any of its points, radians. */
 function sharpest(pts: readonly number[]): number {
   const p = points(pts);
@@ -35,6 +44,35 @@ function sharpest(pts: readonly number[]): number {
   for (let k = 1; k + 1 < p.length; k += 1) {
     const turn = Math.atan2(p[k + 1][1] - p[k][1], p[k + 1][0] - p[k][0]) - Math.atan2(p[k][1] - p[k - 1][1], p[k][0] - p[k - 1][0]);
     worst = Math.max(worst, Math.abs(Math.atan2(Math.sin(turn), Math.cos(turn))));
+  }
+  return worst;
+}
+
+/**
+ * How hard a line bends, as the sideways pull on something driven along it at `speed`, m/s²: at
+ * each of its points at least `inside` metres from both its ends, the turn between the chord from
+ * 15 m back along the line and the chord to 15 m on, times the speed squared, over the 15 m. The
+ * same for a line however many points it is drawn with. The most, and where.
+ */
+function hardestBend(pts: readonly number[], speed: number, inside: number): { pull: number; x: number; y: number } {
+  const p = points(pts);
+  const along = [0];
+  for (let k = 1; k < p.length; k += 1) along.push(along[k - 1] + Math.hypot(p[k][0] - p[k - 1][0], p[k][1] - p[k - 1][1]));
+  const length = along[p.length - 1];
+  const at = (s: number): [number, number] => {
+    let k = 1;
+    while (k < p.length - 1 && along[k] < s) k += 1;
+    const t = along[k] > along[k - 1] ? (s - along[k - 1]) / (along[k] - along[k - 1]) : 0;
+    return [p[k - 1][0] + (p[k][0] - p[k - 1][0]) * t, p[k - 1][1] + (p[k][1] - p[k - 1][1]) * t];
+  };
+  let worst = { pull: 0, x: 0, y: 0 };
+  for (let k = 1; k + 1 < p.length; k += 1) {
+    const reach = Math.min(15, along[k], length - along[k]);
+    if (reach < 3 || Math.min(along[k], length - along[k]) < inside) continue;
+    const [a, b] = [at(along[k] - reach), at(along[k] + reach)];
+    const [ax, ay, bx, by] = [p[k][0] - a[0], p[k][1] - a[1], b[0] - p[k][0], b[1] - p[k][1]];
+    const pull = (speed * speed * Math.abs(Math.atan2(ax * by - ay * bx, ax * bx + ay * by))) / reach;
+    if (pull > worst.pull) worst = { pull, x: p[k][0], y: p[k][1] };
   }
   return worst;
 }
@@ -151,6 +189,56 @@ describe('a road parting, and a road losing a lane', () => {
     expect(laneY(main, 1, true)).toBeCloseTo(laneY(on, 1, false), 6);
     expect(Math.abs(laneY(main, 1, true) - laneY(slip, 0, false))).toBeLessThan(0.35);
     expect(Math.abs(laneY(main, 2, true) - laneY(slip, 1, false))).toBeLessThan(0.15);
+  });
+
+  it.each([
+    ['leaves', [{ pts: [[-300, 0], [0, 0]], lanes: 3, back: 0, cls: M }, { pts: [[0, 0], ray(11, 300)], lanes: 2, back: 0, cls: M }, { pts: [[0, 0], ray(-30, 300)], lanes: 1, back: 0, cls: L }], 1, 2, false],
+    ['joins', [{ pts: [ray(169, 300), [0, 0]], lanes: 2, back: 0, cls: M }, { pts: [ray(210, 300), [0, 0]], lanes: 1, back: 0, cls: L }, { pts: [[0, 0], [300, 0]], lanes: 3, back: 0, cls: M }], 0, 1, true],
+  ] as [string, Way[], number, number, boolean][])('has a slip road beside the road it %s at the node itself, however wide the angle the map draws between them there', (_, ways, mainAt, slipAt, atEnd) => {
+    // Two lanes and one make three, or three part into two and one: the two lanes 11 degrees to
+    // the left of the three, and the slip road 30 degrees to their right.
+    const { roads, mapped } = fittedScene(ways, 22);
+    const end = (e: RoadEdge, back = 0): [number, number] => points(e.pts)[atEnd ? e.pts.length / 3 - 1 - back : back];
+    const [main, slip] = [roads.edges[mainAt], roads.edges[slipAt]];
+    // As mapped the two lines are one point at the node: the slip road's lane down the middle of the road.
+    expect(end(mapped.edges[slipAt])).toEqual(end(mapped.edges[mainAt]));
+    // The way the main road runs at the node, and from its end there to the slip road's.
+    const [from, to] = atEnd ? [end(main, 1), end(main)] : [end(main), end(main, 1)];
+    const length = Math.hypot(to[0] - from[0], to[1] - from[1]);
+    const [ux, uy] = [(to[0] - from[0]) / length, (to[1] - from[1]) / length];
+    const [dx, dy] = [end(slip)[0] - end(main)[0], end(slip)[1] - end(main)[1]];
+    // Square to the road, on its right, as far off as their lanes lie side by side.
+    expect(dx * uy - dy * ux).toBeCloseTo(half(main) + half(slip), 2);
+    expect(Math.abs(dx * ux + dy * uy)).toBeLessThan(0.05);
+  });
+
+  it.each([
+    ['leaves', [{ pts: [[-300, 0], [0, 0]], lanes: 3, back: 0, cls: M }, { pts: [[0, 0], [400, 0]], lanes: 2, back: 0, cls: M }, { pts: [[0, 0], [60, -12], [120, -40], [150, -40], [200, 20], [230, 56]], lanes: 1, back: 0, cls: L }], 1, 2],
+    ['joins', [{ pts: [[-400, 0], [0, 0]], lanes: 2, back: 0, cls: M }, { pts: [[-230, 56], [-200, 20], [-150, -40], [-120, -40], [-60, -12], [0, 0]], lanes: 1, back: 0, cls: L }, { pts: [[0, 0], [300, 0]], lanes: 3, back: 0, cls: M }], 0, 1],
+  ] as [string, Way[], number, number][])('has a slip road beside the road it %s near the node only: where it turns across that road 180 m off, it is where the map has it', (_, ways, mainAt, slipAt) => {
+    // The slip road loops round and crosses the road it belongs to at 50 degrees, with no node there: over it, or under.
+    const { roads, mapped } = fittedScene(ways, 22);
+    const slip = points(roads.edges[slipAt].pts);
+    const was = points(mapped.edges[slipAt].pts);
+    // At the node it is beside the road...
+    expect(Math.abs(slip[slipAt === 2 ? 0 : slip.length - 1][1])).toBeGreaterThan(4);
+    // ...and more than 40 m from it, on both sides of the road, on the map's own line.
+    const far = slip.filter(([x]) => Math.abs(x) > 40);
+    expect(far.length).toBe(19);
+    for (const [x, y] of far) expect(offLine(x, y, was), `at ${x.toFixed(0)}, ${y.toFixed(0)}`).toBeLessThan(0.01);
+    expect(far.filter(([, y]) => y > 5).length).toBeGreaterThan(3);
+    expect(far.filter(([, y]) => y < -5).length).toBeGreaterThan(8);
+    // Nor is the road moved where the slip road crosses it.
+    const crossed = points(roads.edges[mainAt].pts).filter(([x]) => Math.abs(x) > 150);
+    expect(crossed.length).toBeGreaterThan(10);
+    for (const [x, y] of crossed) expect(y, `the road at ${x.toFixed(0)}`).toBe(0);
+  });
+
+  it('leaves a slip road where the map has it at a junction, where it leaves 50 degrees off the road that carries on', () => {
+    // The same three roads at a node a street comes to as well: the legs of a junction, not a road parting.
+    const mapped = roadsOf([{ pts: [[-300, 0], [0, 0]], lanes: 3, back: 0, cls: M }, { pts: [[0, 0], ray(20, 300)], lanes: 2, back: 0, cls: M }, { pts: [[0, 0], ray(-30, 300)], lanes: 1, back: 0, cls: L }, { pts: [[0, 0], [0, 200]] }], 22);
+    const roads = fitRoads(mapped);
+    roads.edges.forEach((e, i) => expect(e, `way ${i}`).toBe(mapped.edges[i]));
   });
 
   it('keeps the left edge straight where a lane ends with no slip road', () => {
@@ -285,6 +373,389 @@ describe('the two sides of a divided road', () => {
   });
 });
 
+describe('a road that is not beside another', () => {
+  /** How much of a move sideways is left `t` of the way along the 150 m it is eased away over. */
+  const left = (t: number): number => {
+    const u = Math.min(1, Math.max(0, t));
+    return 1 - u * u * (3 - 2 * u);
+  };
+  const road = (pts: number[][], lanes: number, cls: 'motorway' | 'motorway_link' = M): Way => ({ pts, lanes, back: 0, cls });
+
+  it('is not moved off the line the other kept to before it turned away', () => {
+    // Three lanes part into two that turn north 40 m on and a slip road that leaves to the right,
+    // comes back across the line the two lanes were on, and goes off to the north-east.
+    const slip = [[0, 0], [20, -7], [45, -7], [75, -1], [100, 20]];
+    const { roads, mapped } = fittedScene([road([[-300, 0], [0, 0]], 3), road([[0, 0], [40, 0], [40, 100]], 2), road(slip, 1, L)], 22);
+    const [, main, out] = roads.edges;
+    // Beside the two lanes it leaves, it is kept off them: it springs from the edge of their lanes.
+    expect(lineY(out, false)).toBeCloseTo(lineY(main, false) - half(main) - half(out), 2);
+    expect(lineY(out, false)).toBeLessThan(-4);
+    // Past where they turned away it is beside nothing, and is where the map drew it.
+    const line = points(mapped.edges[2].pts);
+    const beyond = points(out.pts).filter(([x]) => x > 30);
+    expect(beyond.length).toBeGreaterThan(6);
+    for (const [x, y] of beyond) expect(offLine(x, y, line), `at ${x.toFixed(0)}, ${y.toFixed(0)}`).toBeLessThan(0.01);
+    for (const corner of slip.slice(2)) expect(beyond.some(([x, y]) => Math.hypot(x - corner[0], y - corner[1]) < 0.01), `${corner}`).toBe(true);
+  });
+
+  it('is not moved off a road it passes over, whatever height the map build gave it there', () => {
+    // A ramp crosses a road at ten degrees with no node between them: one of them is over the other.
+    const ramp = [[-200, -35.3], [200, 35.3]];
+    const at = (pts: number[][], up: number): number[][] => pts.map(([x, y]) => [x, y, up]);
+    const crossings: [string, (up: number) => Way[]][] = [
+      ['a ramp over a road', (up) => [road([[-300, 0, 0], [300, 0, 0]], 2), road(at(ramp, up), 2, L)]],
+      // Neither gives way to the other: each is left where it is, the first in the list and the second.
+      ['a road over one like it', (up) => [road([[-300, 0, 0], [300, 0, 0]], 2), road(at(ramp, up), 2)]],
+      // The road is in two pieces that meet 10 m past the crossing: the ramp is over the road, not over one piece of it.
+      ['a ramp over a road in two pieces', (up) => [road([[-300, 0, 0], [10, 0, 0]], 2), road([[10, 0, 0], [300, 0, 0]], 2), road(at(ramp, up), 2, L)]],
+      // Going the other way it is not clear of the road until it is a median further off.
+      ['a ramp over a road that goes the other way', (up) => [road([[-300, 0, 0], [300, 0, 0]], 2), road(at([...ramp].reverse(), up), 2, L)]],
+    ];
+    for (const [name, ways] of crossings) {
+      for (const up of [2, 5]) {
+        const mapped = roadsOf(ways(up), 22);
+        const roads = fitRoads(mapped);
+        roads.edges.forEach((e, i) => expect(e, `${name}, ${up} m up, way ${i}`).toBe(mapped.edges[i]));
+      }
+    }
+  });
+
+  it('is moved off a road it has passed over from where it stops drawing away from it', () => {
+    // The same ramp bends 30 m past the crossing to run on beside the road, nearer than their lanes lie.
+    const { roads, mapped } = fittedScene([road([[-300, 0, 0], [300, 0, 0]], 2), road([[-200, -35.3, 2], [0, 0, 2], [30, 5.3, 2], [300, 5.3, 2]], 2, L)], 22);
+    const [main, ramp] = roads.edges;
+    expect(main).toBe(mapped.edges[0]);
+    const line = points(mapped.edges[1].pts);
+    const p = points(ramp.pts);
+    // Across the road and as far as the bend it is where the map drew it, on both sides of the crossing.
+    for (const [x, y] of p.filter(([x]) => x <= 30.01)) expect(offLine(x, y, line), `at ${x.toFixed(0)}`).toBeLessThan(0.01);
+    expect(p.filter(([x, y]) => x <= 30.01 && Math.abs(y) < half(main) + half(ramp)).length).toBeGreaterThan(6);
+    // From the next point on it is beside the road, as far off as their lanes lie side by side.
+    const beside = p.filter(([x]) => x > 30.01);
+    expect(beside.length).toBe(18);
+    for (const [x, y] of beside) expect(y, `at ${x.toFixed(0)}`).toBeCloseTo(half(main) + half(ramp), 2);
+  });
+
+  it('is two roads, one over the other, where they are more than 4.5 m apart in height all along', () => {
+    const mapped = roadsOf([road([[-300, 0, 0], [300, 0, 0]], 2), road([[-300, 1, 5], [300, 1, 5]], 2)], 29);
+    const roads = fitRoads(mapped);
+    roads.edges.forEach((e, i) => expect(e, `way ${i}`).toBe(mapped.edges[i]));
+  });
+
+  it('is moved off a road it comes down beside by more and more over 150 m before it is level with it', () => {
+    // A ramp 4 m from the middle of a road and 12 m over it at its start comes down to it over 800 m.
+    const { roads, mapped } = fittedScene([road([[-400, 0, 0], [400, 0, 0]], 2), road([[-400, -4, 12], [400, -4, 0]], 1, L)], 22);
+    const [main, ramp] = roads.edges;
+    for (const [x, y] of points(main.pts)) expect(y, `the road at ${x.toFixed(0)}`).toBe(0);
+    expect(mapped.edges[1].pts.length).toBe(6);
+    const wanting = half(main) + half(ramp) - 4;
+    const p = points(ramp.pts);
+    const height = (x: number): number => 12 - ((x + 400) * 12) / 800;
+    // The first of its points within 4.5 m of the road's height, and every one after it: beside the road.
+    const level = p.findIndex(([x]) => height(x) <= 4.5);
+    expect(height(p[level - 1][0])).toBeGreaterThan(4.5);
+    for (const [x, y] of p.slice(level)) expect(y, `at ${x.toFixed(0)}`).toBeCloseTo(-4 - wanting, 3);
+    // Before it: by what is left of that, 150 m back to none.
+    for (const [x, y] of p.slice(0, level)) expect(y, `at ${x.toFixed(0)}`).toBeCloseTo(-4 - wanting * left((p[level][0] - x) / 150), 3);
+    expect(p.filter(([, y]) => y === -4).length).toBeGreaterThan(20);
+    expect(p.filter(([, y]) => y < -4.01 && y > -3.99 - wanting).length).toBeGreaterThan(8);
+    // And nowhere a corner: the map's line had none.
+    expect(sharpest(ramp.pts)).toBeLessThan(0.01);
+    expect(ramp.pts.filter((_, i) => i % 3 === 2)).toEqual(p.map(([x]) => expect.closeTo(height(x), 6)));
+  });
+
+  it('is moved off a road it climbs away from by less and less over 150 m past where it was last level with it', () => {
+    // The same ramp the other way up: beside the road at its start, and 12 m over it 800 m on.
+    const { roads } = fittedScene([road([[-400, 0, 0], [400, 0, 0]], 2), road([[-400, -4, 0], [400, -4, 12]], 1, L)], 22);
+    const [main, ramp] = roads.edges;
+    for (const [x, y] of points(main.pts)) expect(y, `the road at ${x.toFixed(0)}`).toBe(0);
+    const wanting = half(main) + half(ramp) - 4;
+    const p = points(ramp.pts);
+    const height = (x: number): number => ((x + 400) * 12) / 800;
+    // The last of its points within 4.5 m of the road's height, and every one before it: beside the road.
+    const level = p.reduce((last, [x], k) => (height(x) <= 4.5 ? k : last), -1);
+    expect(height(p[level + 1][0])).toBeGreaterThan(4.5);
+    for (const [x, y] of p.slice(0, level + 1)) expect(y, `at ${x.toFixed(0)}`).toBeCloseTo(-4 - wanting, 3);
+    // After it: by what is left of that, 150 m on to none.
+    for (const [x, y] of p.slice(level + 1)) expect(y, `at ${x.toFixed(0)}`).toBeCloseTo(-4 - wanting * left((x - p[level][0]) / 150), 3);
+    expect(p.filter(([, y]) => y === -4).length).toBeGreaterThan(20);
+    expect(p.filter(([, y]) => y < -4.01 && y > -3.99 - wanting).length).toBeGreaterThan(8);
+    expect(sharpest(ramp.pts)).toBeLessThan(0.01);
+  });
+
+  it('is never moved further off a road it comes down beside than their lanes lie side by side', () => {
+    // A ramp half a metre clear of a road's lanes closes on the road over the 150 m before it is
+    // level with it. Where the map has it nearer than their lanes lie it is beside them, level or
+    // not, and nowhere is it led further off than that.
+    const line = [[-400, -6.15, 12], [-50, -6.15, 6.75], [100, -4, 4.5], [400, -4, 0]];
+    const { roads } = fittedScene([road([[-400, 0, 0], [400, 0, 0]], 2), road(line, 1, L)], 22);
+    const [main, ramp] = roads.edges;
+    for (const [x, y] of points(main.pts)) expect(y, `the road at ${x.toFixed(0)}`).toBe(0);
+    const beside = half(main) + half(ramp);
+    const p = points(ramp.pts);
+    for (const [x, y] of p) expect(y, `at ${x.toFixed(0)}`).toBeCloseTo(Math.min(yAt(line, x), -beside), 3);
+    // Eight of its points are nearer than that on the map and more than 4.5 m over the road.
+    expect(p.filter(([x]) => yAt(line, x) > -beside + 0.05 && x < 99).length).toBe(8);
+  });
+
+  it.each([
+    ['ends', [road([[-300, 2], [300, 2]], 2), road([[300, -2], [0, -2]], 2)]],
+    ['begins', [road([[300, 2], [-300, 2]], 2), road([[0, -2], [300, -2]], 2)]],
+  ] as [string, Way[]][])('is moved off the other side of a divided road less and less past where the map %s that side', (_, ways) => {
+    // One side runs the whole 600 m. The other is drawn only east of x = 0, with a node of its own there that nothing else comes to.
+    const { roads } = fittedScene(ways, 29);
+    const [whole, part] = roads.edges;
+    const apart = half(whole) + MEDIAN / 2;
+    for (const [x, y] of points(part.pts)) expect(y, `the part at ${x.toFixed(0)}`).toBeCloseTo(-apart, 3);
+    const p = points(whole.pts);
+    expect(p.length).toBe(41);
+    for (const [x, y] of p) expect(y, `the whole at ${x.toFixed(0)}`).toBeCloseTo(x >= 0 ? apart : 2 + (apart - 2) * left(-x / 150), 3);
+    expect(p.filter(([x, y]) => x < 0 && y === 2).length).toBe(11);
+    // A step of 3.1 m in one stretch would be a corner of 12 degrees and one back.
+    expect(sharpest(whole.pts)).toBeLessThan(0.02);
+  });
+
+  it('is moved over for a lane the road beside it gains on its side, from 150 m before the lane begins', () => {
+    // Two lanes become three at a node nothing else comes to, the new one on the right; a road runs along 6 m to the right.
+    const made = (lanes: number): Roads => fittedScene([road([[-300, 0], [0, 0]], 2), road([[0, 0], [300, 0]], lanes), road([[-300, -6], [300, -6]], 1, L)], 22).roads;
+    for (const [x, y] of points(made(2).edges[2].pts)) expect(y, `with no lane gained, at ${x.toFixed(0)}`).toBe(-6);
+    const roads = made(3);
+    const [before, after, beside] = roads.edges;
+    // The left edge of the road's lanes runs straight through the node, and the right edge steps out by a lane.
+    expect(lineY(before, true) + half(before)).toBeCloseTo(lineY(after, false) + half(after), 6);
+    expect(lineY(before, true) - half(before) - (lineY(after, false) - half(after))).toBeCloseTo(LANE_WIDTH.motorway, 6);
+    const p = points(beside.pts);
+    // Moved off a line that is itself eased sideways, it is moved a hair along as well.
+    const at = (x: number): number => p.find(([px]) => Math.abs(px - x) < 0.1)![1];
+    // Off the three lanes by its own half width all the way along them, and where the lane begins.
+    for (const [x, y] of p.filter(([px]) => px >= -0.1)) expect(y, `at ${x.toFixed(0)}`).toBeCloseTo(points(after.pts).find(([ax]) => Math.abs(ax - x) < 0.1)![1] - half(after) - half(beside), 2);
+    const lane = LANE_WIDTH.motorway;
+    expect(at(0)).toBeCloseTo(-lane / 4 - half(after) - half(beside), 2);
+    expect(at(0)).toBeLessThan(-8);
+    // Before it, by more and more: the lane is counted a little at first and wholly at the node, as
+    // far out as the road's own line is eased a quarter of a lane the other way. Nothing 120 m back.
+    const led = (x: number): number => Math.max(0, half(before) + half(beside) + (lane - lane / 4) * left(-x / 150) - 6);
+    for (const [x, y] of p.filter(([px]) => px <= -120)) expect(y, `at ${x.toFixed(0)}`).toBe(-6);
+    for (const x of [-105, -90, -75, -60, -45, -30, -15]) expect(at(x), `at ${x}`).toBeCloseTo(-6 - led(x), 2);
+    expect(led(-105)).toBeGreaterThan(0.02);
+    expect(led(-15)).toBeGreaterThan(2);
+    for (let k = 1; k < p.length; k += 1) if (p[k][0] <= 0) expect(p[k][1], `at ${p[k][0].toFixed(0)}`).toBeLessThanOrEqual(p[k - 1][1] + 1e-9);
+    expect(sharpest(beside.pts)).toBeLessThan(0.04);
+  });
+
+  it('is moved over as far after the node for a lane the road beside it has lost there', () => {
+    // The same roads the other way about, three lanes becoming two: what the road beside them is given is the mirror of it.
+    const beside = (before: number, after: number): [number, number][] => points(fittedScene([road([[-300, 0], [0, 0]], before), road([[0, 0], [300, 0]], after), road([[-300, -6], [300, -6]], 1, L)], 22).roads.edges[2].pts);
+    const gained = beside(2, 3);
+    const lost = beside(3, 2);
+    expect(lost.length).toBe(gained.length);
+    lost.forEach(([x, y], k) => {
+      const [gx, gy] = gained[gained.length - 1 - k];
+      expect(x, `point ${k}`).toBeCloseTo(-gx, 3);
+      expect(y, `at ${x.toFixed(0)}`).toBeCloseTo(gy, 3);
+    });
+    expect(lost.filter(([x, y]) => x > 1 && y < -6.2).length).toBeGreaterThan(6);
+  });
+
+  it('is moved over for the lane from where the piece of road before it begins, where that is nearer than 150 m', () => {
+    // The two lanes are in two pieces, the second 60 m long: the lane is counted along that one, none of it at its start and all of it at the node.
+    const { roads } = fittedScene([road([[-300, 0], [-60, 0]], 2), road([[-60, 0], [0, 0]], 2), road([[0, 0], [300, 0]], 3), road([[-300, -6], [300, -6]], 1, L)], 22);
+    const [, before, after, beside] = roads.edges;
+    const lane = LANE_WIDTH.motorway;
+    const p = points(beside.pts);
+    const at = (x: number): number => p.find(([px]) => Math.abs(px - x) < 0.1)![1];
+    // The road's own line is eased a quarter of a lane the other way over 150 m, as it is in one piece.
+    const led = (x: number): number => Math.max(0, half(before) + half(beside) + lane * left(-x / 60) - (lane / 4) * left(-x / 150) - 6);
+    for (const [x, y] of p.filter(([px]) => px <= -45)) expect(y, `at ${x.toFixed(0)}`).toBe(-6);
+    expect(led(-45)).toBe(0);
+    for (const x of [-30, -15]) expect(Math.abs(at(x) + 6 + led(x)), `at ${x}`).toBeLessThan(0.01);
+    expect(led(-30)).toBeGreaterThan(0.6);
+    expect(at(0)).toBeCloseTo(-lane / 4 - half(after) - half(beside), 2);
+  });
+
+  it('is moved off a road in two pieces as off a road in one, where it is beside the end of the one and the start of the other', () => {
+    const { roads } = fittedScene([road([[-300, 0], [0, 0]], 2), road([[0, 0], [300, 0]], 2), road([[-300, -5], [300, -5]], 1, L)], 22);
+    const [first, second, beside] = roads.edges;
+    for (const e of [first, second]) for (const [x, y] of points(e.pts)) expect(y, `the road at ${x.toFixed(0)}`).toBe(0);
+    const p = points(beside.pts);
+    expect(p.some(([x]) => x === 0)).toBe(true);
+    for (const [x, y] of p) expect(y, `at ${x.toFixed(0)}`).toBeCloseTo(-half(first) - half(beside), 6);
+  });
+
+  it('is led off the road it is beside, and not off one it is over', () => {
+    // Two roads on a deck 8 m up, 2 m nearer than their lanes lie. Under the first of them, 3 m to its other side, a wider road.
+    const { roads, mapped } = fittedScene([road([[-300, 0, 8], [300, 0, 8]], 2), road([[-300, 3, 0], [300, 3, 0]], 3), road([[-300, -5.4, 8], [300, -5.4, 8]], 2)], 29);
+    const [deck, under, other] = roads.edges;
+    expect(under).toBe(mapped.edges[1]);
+    // Each of the two on the deck gives way by half of what is wanting, and the one over the wide road by no more for that.
+    const wanting = 2 * half(deck) - 5.4;
+    for (const [x, y] of points(deck.pts)) expect(y, `at ${x.toFixed(0)}`).toBeCloseTo(wanting / 2, 6);
+    for (const [x, y] of points(other.pts)) expect(y, `at ${x.toFixed(0)}`).toBeCloseTo(-5.4 - wanting / 2, 6);
+  });
+
+  it('is beside a road all the way round the outside of a corner in it', () => {
+    // A road turns 22 degrees to its right at (0, 0). A slip road 4.5 m to its left turns with it, with a point in the
+    // wedge between the road's two stretches: past the end of the one and before the start of the other.
+    const corner = [[-200, 0], [0, 0], [200, -80]];
+    const { roads } = fittedScene([road(corner, 2), road([[-200, 4.5], [1, 4.5], [200, -75.5]], 1, L)], 22);
+    const [main, outer] = roads.edges;
+    const p = points(outer.pts);
+    expect(p.filter(([x, y]) => x > 0 && x * 200 - y * 80 < 0).length).toBe(1);
+    for (const [x, y] of p) expect(offLine(x, y, corner), `at ${x.toFixed(0)}, ${y.toFixed(0)}`).toBeCloseTo(half(main) + half(outer), 2);
+  });
+
+  it('keeps to its side of a road it leaves at a junction, where the map draws its line across the road\'s a little way on', () => {
+    // Three lanes come to a junction with a street. Two carry on, and a slip road leaves whose line
+    // the map draws half a metre to the left of theirs for 30 m, and then across them to the right.
+    const line = [[0, 0], [30, 0.5], [60, -1], [150, -10], [300, -40]];
+    const { roads, mapped } = fittedScene([road([[-300, 0], [0, 0]], 3), road([[0, 0], [300, 0]], 2), road(line, 1, L), { pts: [[0, 0], [0, 200]] }], 22);
+    const [before, on, slip] = roads.edges;
+    expect(before).toBe(mapped.edges[0]);
+    for (const [x, y] of points(on.pts)) expect(y, `the road at ${x.toFixed(0)}`).toBe(0);
+    const beside = half(on) + half(slip);
+    const p = points(slip.pts);
+    // Beside the two lanes from the node on, on their right, wherever the map has it nearer than that; and where the map has it, beyond.
+    for (const [x, y] of p) expect(y, `at ${x.toFixed(0)}`).toBeCloseTo(Math.min(-beside, yAt(line, x)), 2);
+    expect(p[0][1]).toBeCloseTo(-beside, 6);
+    expect(p.filter(([, y]) => Math.abs(y + beside) < 0.01).length).toBeGreaterThan(8);
+  });
+
+  it('keeps to its side of the road it joins, where the map draws its line across that road\'s a piece of road back', () => {
+    // The road is in two pieces before the node. Along the further one, 130 m and more back, the
+    // slip road's line wanders a metre across the road's and back again.
+    const line = [[-600, -30], [-300, -3], [-200, 1], [-100, -0.5], [0, 0]];
+    const { roads } = fittedScene([road([[-600, 0], [-100, 0]], 2), road([[-100, 0], [0, 0]], 2), road(line, 1, L), road([[0, 0], [300, 0]], 3)], 22);
+    const [far, near, slip] = roads.edges;
+    const main = [...points(far.pts), ...points(near.pts)];
+    const beside = half(far) + half(slip);
+    let against = 0;
+    for (const [x, y] of points(slip.pts)) {
+      // On the road's right, no nearer than their lanes lie side by side; and beside them from where the map first has it nearer.
+      expect(yAt(main, x) - y, `at ${x.toFixed(0)}`).toBeGreaterThan(beside - 0.01);
+      if (x < -329) continue;
+      against += 1;
+      expect(yAt(main, x) - y, `at ${x.toFixed(0)}`).toBeLessThan(beside + 0.01);
+    }
+    expect(against).toBeGreaterThan(20);
+  });
+});
+
+describe('one-way roads that turn back on each other at a node', () => {
+  const road = (pts: number[][], lanes: number, cls: 'motorway' | 'motorway_link' = M): Way => ({ pts, lanes, back: 0, cls });
+  /** How much of what opens from the node is still shut `t` of the way along the 30 m it opens over. */
+  const shut = (t: number): number => {
+    const u = Math.min(1, Math.max(0, t));
+    return 1 - u * u * (3 - 2 * u);
+  };
+  /** How far along a line each of its points is from its first. */
+  const along = (line: readonly (readonly number[])[]): number[] => line.map((_, k) => line.slice(1, k + 1).reduce((sum, p, j) => sum + Math.hypot(p[0] - line[j][0], p[1] - line[j][1]), 0));
+
+  it.each([
+    ['each side one road', [road([[-300, -2], [0, 0]], 2), road([[0, 0], [-300, 2]], 2)]],
+    ['one side cut in two 20 m from the node', [road([[-300, -2], [-20, -2 / 15]], 2), road([[-20, -2 / 15], [0, 0]], 2), road([[0, 0], [-300, 2]], 2)]],
+    ['one road carrying on from the node', [road([[-300, -2], [0, 0]], 2), road([[0, 0], [-300, 2]], 2), { pts: [[0, 0], [300, 0]], lanes: 2, back: 2, cls: 'secondary' }]],
+  ] as [string, Way[]][])('have their lanes side by side at the node where they are the two sides of one road, and the median opens over 30 m: %s', (_, ways) => {
+    // A road comes east to a node and goes back west from it, the map's two lines 4 m apart 300 m out.
+    const { roads } = fittedScene(ways, 22);
+    const sides = roads.edges.filter((e) => e.back === 0);
+    const pieces = sides.slice(0, -1).map((e) => points(e.pts));
+    // Each side from the node outwards.
+    const east = pieces.flat().reverse();
+    const west = points(sides[sides.length - 1].pts);
+    const lanes = 2 * half(sides[0]);
+    for (const [side, other] of [[east, west], [west, east]]) {
+      const from = along(side);
+      // To within what a line with a point every 15 m sags from a curve: the two sides' points are not opposite each other.
+      side.forEach(([x, y], k) => expect(Math.abs(offLine(x, y, other) - lanes - MEDIAN * (1 - shut(from[k] / 30))), `${from[k].toFixed(0)} m from the node`).toBeLessThan(0.12));
+      // At the node half the road's lanes from it, as on the one road past it; 30 m out, a median between the two.
+      expect(Math.hypot(side[0][0], side[0][1])).toBeCloseTo(lanes / 2, 2);
+      expect(side.filter((_, k) => from[k] > 1 && from[k] < 29).length).toBeGreaterThanOrEqual(1);
+    }
+    // And a side cut in two has no step where it is cut.
+    for (let k = 1; k < pieces.length; k += 1) {
+      const [end, start] = [pieces[k - 1][pieces[k - 1].length - 1], pieces[k][0]];
+      expect(Math.hypot(end[0] - start[0], end[1] - start[1])).toBeLessThan(0.02);
+    }
+  });
+
+  it('open no wider between two such nodes than the nearer of the two lets them', () => {
+    // The two sides of a road are apart for 40 m, with one road at each end of that.
+    const { roads } = fittedScene([road([[-40, 0], [-20, -2], [0, 0]], 2), road([[0, 0], [-20, 2], [-40, 0]], 2), { pts: [[0, 0], [300, 0]], lanes: 2, back: 2, cls: 'secondary' }, { pts: [[-340, 0], [-40, 0]], lanes: 2, back: 2, cls: 'secondary' }], 22);
+    const [east, west] = [points(roads.edges[0].pts), points(roads.edges[1].pts)];
+    const lanes = 2 * half(roads.edges[0]);
+    for (const [side, other] of [[east, west], [west, east]]) {
+      const from = along(side);
+      const length = from[from.length - 1];
+      expect(side.length).toBe(5);
+      side.forEach(([x, y], k) => expect(Math.abs(offLine(x, y, other) - lanes - MEDIAN * (1 - shut(Math.min(from[k], length - from[k]) / 30))), `${from[k].toFixed(0)} m along`).toBeLessThan(0.12));
+      // At each end the lanes of the two are side by side; half way they are most of a median apart.
+      for (const k of [0, 4]) expect(offLine(side[k][0], side[k][1], other), `point ${k}`).toBeCloseTo(lanes, 2);
+      expect(offLine(side[2][0], side[2][1], other)).toBeGreaterThan(lanes + 2);
+    }
+  });
+
+  it('are a median apart right up to a junction where they are the two sides of a street that a one-way road crosses', () => {
+    // The one-way road runs east through the street's southbound side at (0, 0) and its northbound
+    // side 8 m on; the street is 6 degrees off square to it, and its sides 8 m apart on the map.
+    const street = (from: number[], to: number[]): Way => ({ pts: [from, to], lanes: 2, back: 0, cls: 'secondary' });
+    const [north, south] = [ray(96, 300), ray(276, 300)];
+    const ways = [street([-300, 0], [0, 0]), street([0, 0], [8, 0]), street([8, 0], [300, 0]), street(north, [0, 0]), street([0, 0], south), street([8 + south[0], south[1]], [8, 0]), street([8, 0], [8 + north[0], north[1]])];
+    const { roads, mapped } = fittedScene(ways, 13);
+    for (const way of [0, 1, 2]) expect(roads.edges[way], `way ${way}`).toBe(mapped.edges[way]);
+    const down = [...points(roads.edges[3].pts), ...points(roads.edges[4].pts)];
+    const up = [...points(roads.edges[5].pts), ...points(roads.edges[6].pts)];
+    const need = 2 * half(roads.edges[3]) + MEDIAN;
+    // The turn from the one-way road into the southbound side is sharper than a right angle, and
+    // the piece between the two sides is 8 m long: the northbound side is no leg of that junction.
+    // (At the map's edge, 300 m off, the two sides do not end level with each other.)
+    for (const [side, other] of [[down, up], [up, down]]) {
+      const near = side.filter(([, y]) => Math.abs(y) < 280);
+      expect(near.length).toBeGreaterThan(38);
+      for (const [x, y] of near) expect(offLine(x, y, other), `at ${x.toFixed(0)}, ${y.toFixed(0)}`).toBeCloseTo(need, 2);
+    }
+  });
+
+  it('are the legs of a junction where one of them runs on through the node: not side by side at the node, and less so the nearer it', () => {
+    // A road runs east through a node, and a ramp leaves the node back the way the road came, 11 degrees off it.
+    const { roads, mapped } = fittedScene([road([[-300, 0], [0, 0]], 2), road([[0, 0], [300, 0]], 2), road([[0, 0], [-60, 12], [-300, 12]], 1, L)], 22);
+    const [before, after, ramp] = roads.edges;
+    expect(after).toBe(mapped.edges[1]);
+    // Taken for the two sides of one road, the road's end and the ramp's start would each be half its lanes off the node.
+    expect(points(before.pts)[before.pts.length / 3 - 1]).toEqual([0, 0]);
+    expect(points(ramp.pts)[0]).toEqual([0, 0]);
+    const need = half(before) + half(ramp) + MEDIAN;
+    const lines = [points(before.pts).reverse(), points(ramp.pts)];
+    lines.forEach((line, which) => {
+      const was = points(mapped.edges[which * 2].pts);
+      const from = along(line);
+      let moved = 0;
+      line.forEach(([x, y], k) => {
+        // No nearer the other than the two may be that far from the node, and where the map has it unless it was nearer than that.
+        const apart = offLine(x, y, lines[1 - which]);
+        expect(apart, `${from[k].toFixed(0)} m from the node`).toBeGreaterThan(need * (1 - shut(from[k] / 30)) - 0.05);
+        if (offLine(x, y, was) < 0.01) return;
+        moved += 1;
+        // The other is moved for where it is itself along the road, a little further out along the ramp than along the road.
+        expect(apart, `${from[k].toFixed(0)} m from the node`).toBeLessThan(need * (1 - shut((from[k] + 1) / 30)) + 0.3);
+      });
+      expect(moved).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it('are not side by side at all where two leave a node opposite ways, or come to it head on', () => {
+    const street: Way = { pts: [[0, -300], [0, 0]] };
+    const junctions: [string, Way[]][] = [
+      ['leaving', [road([[0, 0], [-300, 0]], 2), road([[0, 0], [300, 0]], 2), street]],
+      ['arriving', [road([[-300, 0], [0, 0]], 2), road([[300, 0], [0, 0]], 2), street]],
+    ];
+    for (const [name, ways] of junctions) {
+      const mapped = roadsOf(ways, 22);
+      const roads = fitRoads(mapped);
+      roads.edges.forEach((e, i) => expect(e, `${name}, way ${i}`).toBe(mapped.edges[i]));
+    }
+  });
+});
+
 describe('what the fit leaves alone', () => {
   const road = (pts: number[][], more: Partial<Way> = {}): Way => ({ pts, lanes: 2, back: 0, cls: M, ...more });
   const untouched: [string, Way[]][] = [
@@ -293,6 +764,9 @@ describe('what the fit leaves alone', () => {
     ['roads that cross', [road([[-300, 0], [300, 0]]), road([[0, -300], [0.5, 300]])]],
     ['a two-way road beside a one-way one', [road([[-300, 0], [300, 0]]), road([[-300, 3], [300, 3]], { lanes: 1, back: 1, cls: 'tertiary' })]],
     ['a service road beside a one-way one', [road([[-300, 0], [300, 0]]), road([[-300, 3], [300, 3]], { lanes: 1, cls: 'service' })]],
+    // Nothing says which side of the other it belongs on.
+    ['a road drawn on the very line of another going the same way', [road([[-300, 0], [300, 0]]), road([[-300, 0], [300, 0]], { lanes: 1, cls: L })]],
+    ['a road drawn on the line of another going the same way for a part of its length', [road([[-300, 0], [300, 0]]), road([[-200, 0], [200, 0]], { lanes: 1, cls: L })]],
   ];
 
   it.each(untouched)('%s', (_, ways) => {
@@ -415,5 +889,28 @@ describe('the map, fitted', () => {
     expect(metres).toBeLessThan(82_000);
     expect(furthest).toBeGreaterThan(8);
     expect(furthest).toBeLessThan(16);
+  });
+
+  it('puts no bend into a road that the map does not draw, but where a slip road comes alongside', () => {
+    // More than 40 m from its ends a road is moved only off what lies beside it, and what lies
+    // beside it comes and goes little by little: so the line bends as the map's does, and at one
+    // place more, where it stops closing on the road it joins and runs on beside it. The hardest
+    // of those is a slip road's 14 degrees, 5.1 m/s² at its 18 m/s. A road stepped sideways by a
+    // lane's width between one point and the next, as the freeway was where the map ends its
+    // other side, pulls 12 m/s² and more. At its ends a road is moved to where its lanes meet the
+    // lanes of the roads there, and what bends is the corner the map draws at the node.
+    let hardest = 0;
+    let looked = 0;
+    roads.edges.forEach((e, i) => {
+      if (!e.mapped) return;
+      const now = hardestBend(e.pts, e.speed, 40);
+      if (!now.pull) return;
+      looked += 1;
+      const was = hardestBend(e.mapped.pts, e.speed, 0);
+      if (now.pull > was.pull + 0.5) hardest = Math.max(hardest, now.pull);
+      expect(now.pull, `edge ${i} (${e.cls}, ${e.speed.toFixed(0)} m/s) at ${now.x.toFixed(0)}, ${now.y.toFixed(0)}, where the map's line pulls ${was.pull.toFixed(1)} at most`).toBeLessThan(Math.max(5.5, was.pull + 0.5));
+    });
+    expect(looked).toBeGreaterThan(250);
+    expect(hardest).toBeGreaterThan(4);
   });
 });

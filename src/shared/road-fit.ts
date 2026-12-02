@@ -1,12 +1,13 @@
 // Where the lanes of the one-way roads lie, given the lines the map draws them as.
 //
 // The map draws each road as one line and says how many lanes it has. Laid evenly either side of
-// that line, the lanes come out wrong in three ways, each put right here before anything is drawn
+// that line, the lanes come out wrong in these ways, each put right here before anything is drawn
 // or driven:
 //
 // - Where a slip road joins a one-way road or leaves it, the map brings the slip road's line in to
 //   the middle of the road, so its lanes would lie across that road's for a couple of hundred
-//   metres. It is kept alongside instead: no nearer than their lanes lie side by side.
+//   metres. It is kept alongside instead: no nearer than their lanes lie side by side, and on one
+//   side of the road all the way to the node, at whatever angle the map draws the two from it.
 // - Where a one-way road gains or loses lanes, its line is drawn through all the same, so every
 //   lane would step sideways by half the difference. The lanes that carry on run straight instead:
 //   the road is the wider or the narrower on the side the slip road is on, or on its right where
@@ -21,7 +22,11 @@
 //   parts into two with more lanes between them than it has: a lane of each springs from one lane,
 //   and the two lines part over as far.
 // - The two sides of a divided road are often mapped nearer each other than their lanes are wide.
-//   They are moved apart, each by half of what is wanting, with a median left between them.
+//   They are moved apart, each by half of what is wanting, with a median left between them. Where
+//   one side ends at a node and the other begins there, the road being one road past it, their
+//   lanes are side by side at the node, as they are on the one road, and the median opens over
+//   `OPENING` metres from it. Where one-way roads turn back on each other at a node that others
+//   come to as well, they are the legs of a junction, and are not side by side there at all.
 // - A slip road's height is the map build's own guess: down from a bridge at an even slope to the
 //   node where it joins, so that beside the road it joins it would still be a metre or two above
 //   it. Lanes that lie side by side with nothing between them are one surface: the slip road is
@@ -29,6 +34,19 @@
 //   back along it, as far back from the node as that can be done without making it steeper than
 //   the build makes a ramp. Where it cannot, the two are side by side at two heights, and are not
 //   painted as one.
+//
+// Two roads are moved apart only where one is beside the other, and a line the map draws near
+// another is often not beside it. Not where one passes over the other: there the two lines cross
+// with no node, and whatever heights the map build guessed for them, a road is not moved off what
+// it is over (`passings`). Not where they are more than `LEVEL` apart in height. Not off the line
+// a road kept to before it turned away: a point is beside a stretch of another line only if it
+// is level with the stretch, or round the outside of a corner in the line (`nearest`). And not
+// past where the map ends a road, though there the road is taken to carry on as it was going.
+//
+// Nor does a road step sideways where something begins to be beside it. It is led up to the place
+// over `SPREAD` metres first (`apart`, with `easing`): where another road comes down beside it or
+// climbs away from it, where the other side of a divided road begins at the map's edge, and where
+// the road beside it gains a lane on its side or loses one.
 //
 // Only one-way roads are moved, sideways, and up or down only as above; a road with nothing too
 // near it and the same lanes all the way is left exactly as mapped. The nodes stay where they are:
@@ -41,11 +59,12 @@ import { LANE_WIDTH, SHOULDER } from './road-spec.ts';
 const SHALLOW = 0.6;
 /** Left between the lanes of two roads that run opposite ways, metres. */
 export const MEDIAN = 3;
-/** Roads within this much of each other's height, metres, are side by side; from `CLEAR` apart, one passes over the other. */
+/** Roads within this much of each other's height, metres, are side by side; further apart than that, one passes over the other. */
 const LEVEL = 4.5;
-const CLEAR = 6;
 /** The cosine of the most two roads' directions may differ by and still run alongside. */
 const ALONGSIDE = 0.9;
+/** And of the most they may near the node where one joins the other or leaves it: each runs on within `SHALLOW` of the road they come to, or come from. */
+const MEETING = Math.cos(2 * SHALLOW);
 /** A line being moved has a point at least this often, metres, so that it can follow the road it is moved away from. */
 const SPACING = 15;
 /** How far apart, metres, two lines are looked at for running too near. */
@@ -56,6 +75,8 @@ const END_REACH = 3;
 const SPREAD = 150;
 /** How far from the node two roads share, metres, the side one is on of the other is looked for. */
 const SIDE_REACH = 60;
+/** How far from a node where one-way roads turn back on each other, metres, they are as far apart as any: see `turnings`. */
+const OPENING = 30;
 /** Two roads this near to as far apart as their lanes lie side by side, metres, lie against each other. */
 const AGAINST = 0.5;
 /** A road wider than the one it meets by less than this, metres, is not tapered to it. */
@@ -68,6 +89,8 @@ export const ONE_SURFACE = 0.15;
 export const STEEPEST = 0.055;
 /** Times the heights are settled: a road brought to another's height may have a third brought to its own. */
 const HEIGHT_PASSES = 6;
+/** A road passing over another is drawing away from it while it is this much further off, metres, at each of its points than at the last. */
+const STILL_AWAY = 0.1;
 /** Classes left alone: car-park aisles and the ramps of the garages wind round each other. */
 const LEFT_ALONE = new Set<RoadClass>(['service', 'airside']);
 /** Which of two roads of equal width is the main one. */
@@ -85,6 +108,16 @@ interface Line {
   changed: boolean;
   /** Its heights are not the map's any more. */
   lifted: boolean;
+  /** Nothing else comes to the node it starts at, or to the one it ends at: the map ends there, and the road goes on. */
+  openStart: boolean;
+  openEnd: boolean;
+  /**
+   * How much further out, metres, the lanes of the road it carries on as reach on its right and
+   * on its left, and those of the road it carries on from: what the road gains on that side at a
+   * node nothing else comes to, or has just lost there. Nothing where a slip road joins or leaves,
+   * which is where the lanes come from or go.
+   */
+  wider: [number, number, number, number];
 }
 
 /** The width of a road's lanes, all of them. */
@@ -163,6 +196,8 @@ interface Chains {
   /** How much further to the right the lanes of the road each carries on as are centred. */
   step: Float64Array;
   meets: Meet[];
+  /** The nodes one road carries on through as another, with no slip road there and nothing else. */
+  plain: Uint8Array;
 }
 
 function chains(lines: readonly Line[], nodeCount: number): Chains {
@@ -171,6 +206,7 @@ function chains(lines: readonly Line[], nodeCount: number): Chains {
   const prev = new Int32Array(lines.length).fill(-1);
   const step = new Float64Array(lines.length);
   const meets: Meet[] = [];
+  const plain = new Uint8Array(nodeCount);
   const carryOn = (from: number, to: number, by: number): void => {
     next[from] = to;
     prev[to] = from;
@@ -199,7 +235,10 @@ function chains(lines: readonly Line[], nodeCount: number): Chains {
     const outs = outOf[node];
     if (ins.length === 1 && outs.length === 1) {
       // Nothing joins and nothing leaves: the lane gained or lost is the right-hand one.
-      if (dot(directionAt(lines[ins[0]].pts, true), directionAt(lines[outs[0]].pts, false)) > Math.cos(SHALLOW)) carryOn(ins[0], outs[0], lines[outs[0]].half - lines[ins[0]].half);
+      if (dot(directionAt(lines[ins[0]].pts, true), directionAt(lines[outs[0]].pts, false)) > Math.cos(SHALLOW)) {
+        carryOn(ins[0], outs[0], lines[outs[0]].half - lines[ins[0]].half);
+        plain[node] = 1;
+      }
     } else if (ins.length === 2 && outs.length === 1) {
       const on = lines[outs[0]];
       const heading = directionAt(on.pts, false);
@@ -222,7 +261,7 @@ function chains(lines: readonly Line[], nodeCount: number): Chains {
       meets.push({ main: to, slip, atEnd: false, right, shared: shared(lines[to], lines[slip], from) });
     }
   }
-  return { next, prev, step, meets };
+  return { next, prev, step, meets, plain };
 }
 
 /** Part of a step in a road's lanes, as it bears on one line: `amount` at the node, less with distance from it. */
@@ -378,17 +417,28 @@ interface Stretch {
 
 const CELL = 50;
 
-function index(lines: readonly Line[]): Map<number, Stretch[]> {
+/** The stretches of the fitted lines by where they are; with `onward`, a line that ends where the map does is found that far past its end as well. */
+function index(lines: readonly Line[], onward = 0): Map<number, Stretch[]> {
   const grid = new Map<number, Stretch[]>();
   lines.forEach((line, id) => {
     if (!line.fitted) return;
     const pts = line.pts;
-    for (let k = 0; k + 1 < pts.length / 3; k += 1) {
+    const last = pts.length / 3 - 2;
+    for (let k = 0; k <= last; k += 1) {
       const i = k * 3;
-      const x0 = Math.floor(Math.min(pts[i], pts[i + 3]) / CELL);
-      const x1 = Math.floor(Math.max(pts[i], pts[i + 3]) / CELL);
-      const y0 = Math.floor(Math.min(pts[i + 1], pts[i + 4]) / CELL);
-      const y1 = Math.floor(Math.max(pts[i + 1], pts[i + 4]) / CELL);
+      let [ax, ay, bx, by] = [pts[i], pts[i + 1], pts[i + 3], pts[i + 4]];
+      const before = onward > 0 && k === 0 && line.openStart;
+      const after = onward > 0 && k === last && line.openEnd;
+      if (before || after) {
+        const l = Math.hypot(bx - ax, by - ay) || 1;
+        const [ex, ey] = [((bx - ax) / l) * onward, ((by - ay) / l) * onward];
+        if (before) [ax, ay] = [ax - ex, ay - ey];
+        if (after) [bx, by] = [bx + ex, by + ey];
+      }
+      const x0 = Math.floor(Math.min(ax, bx) / CELL);
+      const x1 = Math.floor(Math.max(ax, bx) / CELL);
+      const y0 = Math.floor(Math.min(ay, by) / CELL);
+      const y1 = Math.floor(Math.max(ay, by) / CELL);
       for (let x = x0; x <= x1; x += 1) {
         for (let y = y0; y <= y1; y += 1) {
           const key = x * 65537 + y;
@@ -416,14 +466,24 @@ interface Near {
   /** The other line's height there, and how far from the point's. */
   z: number;
   dz: number;
+  /** How far past the other line's end that is, where the map ends there and the road is taken to carry on: 0 beside the line itself. */
+  beyond: number;
+  /** The stretch of the other line that is on, and how far along the stretch. */
+  k: number;
+  t: number;
 }
 
 /**
  * Where line `other` comes nearest the point (`x`, `y`, `z`) of a line running `along` there, if it
- * runs alongside it there: the nearest point must lie beside the other line, not off its end,
- * except within `past` metres of an end.
+ * runs alongside it there. The point must lie beside the stretch that is nearest: level with it,
+ * or past its end by no more than it is off to its side, as it is round the outside of a corner.
+ * Further past than that it is beside nothing: the line a stretch kept to is not where the road
+ * went after it turned away. Nor is it beside a line off the end of it, except within `past`
+ * metres of the end; and except within `onward` metres of an end where the map ends, the road
+ * taken to carry on as it was going. With `meeting` the two are near the node where one joins the
+ * other or leaves it, and run alongside there however the map draws each away from it.
  */
-function nearest(other: Line, stretches: readonly number[], x: number, y: number, z: number, along: readonly number[], past: number): Near | null {
+function nearest(other: Line, stretches: readonly number[], x: number, y: number, z: number, along: readonly number[], past: number, onward = 0, meeting = false): Near | null {
   const pts = other.pts;
   const last = pts.length / 3 - 2;
   let best: Near | null = null;
@@ -436,37 +496,219 @@ function nearest(other: Line, stretches: readonly number[], x: number, y: number
     const ux = dx / l;
     const uy = dy / l;
     const cos = ux * along[0] + uy * along[1];
-    if (Math.abs(cos) < ALONGSIDE) continue;
+    if (meeting ? cos < MEETING : Math.abs(cos) < ALONGSIDE) continue;
     let t = (x - pts[i]) * ux + (y - pts[i + 1]) * uy;
-    // Off the end of the whole line: not beside it.
-    if ((k === 0 && t < -past) || (k === last && t > l + past)) continue;
-    t = Math.max(0, Math.min(l, t));
+    const over = t < 0 ? -t : t - l;
+    let beyond = 0;
+    if (over > 0) {
+      if (t < 0 ? k === 0 : k === last) {
+        // Off the end of the whole line.
+        const open = onward > 0 && (t < 0 ? other.openStart : other.openEnd);
+        if (over > (open ? onward : past)) continue;
+        if (open) beyond = over;
+      } else if (over > Math.abs((x - pts[i]) * uy - (y - pts[i + 1]) * ux)) continue;
+    }
+    if (!beyond) t = Math.max(0, Math.min(l, t));
     const px = pts[i] + ux * t;
     const py = pts[i + 1] + uy * t;
     const distance = Math.hypot(x - px, y - py);
     if (best && distance >= best.distance) continue;
-    const pz = pts[i + 2] + ((pts[i + 5] - pts[i + 2]) * t) / l;
-    best = { x: x - px, y: y - py, distance, ux, uy, same: cos > 0, z: pz, dz: Math.abs(z - pz) };
+    const pz = pts[i + 2] + ((pts[i + 5] - pts[i + 2]) * Math.max(0, Math.min(l, t))) / l;
+    best = { x: x - px, y: y - py, distance, ux, uy, same: cos > 0, z: pz, dz: Math.abs(z - pz), beyond, k, t };
   }
   return best;
+}
+
+/** The roads that pass over one another, or under, and those that turn back on one another at a node: see `passings` and `turnings`. */
+interface Passing {
+  /** The row each line is in, and how many rows there are. */
+  rowOf: Int32Array;
+  rows: number;
+  /** By a line's index times the number of rows plus a row's: the points of the line, 1 where it passes over that row or under it. */
+  over: Map<number, Uint8Array>;
+  /** For each line, the nodes near it where roads turn back on one another, and for each node whether it is where the two sides of one road meet: see `turnings`. */
+  turns: Turn[][];
+  sides: Uint8Array;
+}
+
+/** A node where roads turn back on one another, as it bears on one line: see `turnings`. */
+interface Turn {
+  node: number;
+  /** How far from the node the nearer end of the line is, along the road, and whether the node is beyond its end. */
+  from: number;
+  ahead: boolean;
+}
+
+/**
+ * The nodes where one-way roads turn back on one another: one ends there and another begins that
+ * heads back the way the first came, or two leave it opposite ways, or two come to it so. Where
+ * that is one road in and one road out, the two are the two sides of a divided road, which is one
+ * road past the node (`sides`). Anywhere else the roads there are the legs of a junction. For each
+ * line (`turns`), the nodes of that kind it leads to or from within `OPENING` metres, through
+ * whatever one-way roads run on into each other on the way, whatever else comes to the nodes
+ * between them.
+ */
+function turnings(lines: readonly Line[], nodeCount: number): { turns: Turn[][]; sides: Uint8Array } {
+  const { into, outOf } = meetings(lines, nodeCount);
+  const turns: Turn[][] = lines.map(() => []);
+  const sides = new Uint8Array(nodeCount);
+  const walk = (first: number, forward: boolean, node: number): void => {
+    const todo: [number, number][] = [[first, 0]];
+    while (todo.length) {
+      const [id, gone] = todo.pop()!;
+      if (turns[id].some((turn) => turn.node === node)) continue;
+      turns[id].push({ node, from: gone, ahead: !forward });
+      const far = gone + lines[id].edge.len;
+      if (far >= OPENING) continue;
+      const heading = directionAt(lines[id].pts, forward);
+      for (const on of (forward ? outOf : into)[forward ? lines[id].edge.b : lines[id].edge.a]) {
+        if (dot(heading, directionAt(lines[on].pts, !forward)) > Math.cos(SHALLOW)) todo.push([on, far]);
+      }
+    }
+  };
+  for (let node = 0; node < nodeCount; node += 1) {
+    // The way each road there runs as it comes to the node, or as it leaves.
+    const ins = into[node].map((id) => directionAt(lines[id].pts, true));
+    const outs = outOf[node].map((id) => directionAt(lines[id].pts, false));
+    const back = (list: [number, number][], others: [number, number][], same: boolean): boolean => list.some((d, i) => others.some((o, j) => (!same || j > i) && dot(d, o) < 0));
+    if (!back(ins, outs, false) && !back(ins, ins, true) && !back(outs, outs, true)) continue;
+    if (ins.length === 1 && outs.length === 1) sides[node] = 1;
+    for (const id of outOf[node]) walk(id, true, node);
+    for (const id of into[node]) walk(id, false, node);
+  }
+  return { turns, sides };
+}
+
+/** How far a point is from the nearest of some lines. */
+function offLines(lines: readonly Line[], which: readonly number[], x: number, y: number): number {
+  let best = Infinity;
+  for (const id of which) {
+    const pts = lines[id].pts;
+    for (let i = 0; i + 3 < pts.length; i += 3) {
+      const dx = pts[i + 3] - pts[i];
+      const dy = pts[i + 4] - pts[i + 1];
+      const l2 = dx * dx + dy * dy;
+      const t = l2 > 1e-12 ? Math.max(0, Math.min(1, ((x - pts[i]) * dx + (y - pts[i + 1]) * dy) / l2)) : 0;
+      best = Math.min(best, Math.hypot(x - pts[i] - dx * t, y - pts[i + 1] - dy * t));
+    }
+  }
+  return best;
+}
+
+/**
+ * Where one road passes over another, or under it: where the map draws the two lines across each
+ * other and has no node there, since roads that cross on one level meet at a node. A road is not
+ * beside what it is over, whatever the map build guessed their heights to be, so it is not moved
+ * off it there: from where it comes nearer than their lanes would lie side by side, across, and
+ * for as long as it goes on drawing away on the other side. Two roads that meet at a node cross
+ * near it only because the map draws both to the middle of the road there, which is for `joins`.
+ */
+function passings(lines: readonly Line[], all: readonly number[][], beside: Map<number, Join[]>, nodeCount: number): Passing {
+  const rowOf = new Int32Array(lines.length).fill(-1);
+  all.forEach((row, r) => row.forEach((id) => (rowOf[id] = r)));
+  const over = new Map<number, Uint8Array>();
+  const grid = index(lines);
+  const seen = new Set<number>();
+  /** Line `id` crosses line `other` on the stretch after its point `k`. */
+  const pass = (id: number, k: number, other: number): void => {
+    const pts = lines[id].pts;
+    const row = all[rowOf[other]];
+    const need = lines[id].half + lines[other].half + MEDIAN;
+    const key = id * all.length + rowOf[other];
+    let flags = over.get(key);
+    if (!flags) over.set(key, (flags = new Uint8Array(pts.length / 3)));
+    for (const dir of [1, -1]) {
+      let was = -1;
+      for (let j = dir > 0 ? k + 1 : k; j >= 0 && j < flags.length; j += dir) {
+        const off = offLines(lines, row, pts[j * 3], pts[j * 3 + 1]);
+        if (off >= need || off < was + STILL_AWAY) break;
+        flags[j] = 1;
+        was = off;
+      }
+    }
+  };
+  for (const list of grid.values()) {
+    for (let p = 0; p < list.length; p += 1) {
+      for (let q = p + 1; q < list.length; q += 1) {
+        const [s, t] = [list[p], list[q]];
+        if (s.line === t.line) continue;
+        const pair = (s.line * 4096 + s.k) * 16777216 + t.line * 4096 + t.k;
+        if (seen.has(pair)) continue;
+        seen.add(pair);
+        if (beside.has(s.line * lines.length + t.line) || beside.has(t.line * lines.length + s.line)) continue;
+        const a = lines[s.line].pts;
+        const b = lines[t.line].pts;
+        const [i, j] = [s.k * 3, t.k * 3];
+        const [ax, ay, bx, by] = [a[i + 3] - a[i], a[i + 4] - a[i + 1], b[j + 3] - b[j], b[j + 4] - b[j + 1]];
+        const cross = ax * by - ay * bx;
+        if (Math.abs(cross) < 1e-9) continue;
+        const u = ((b[j] - a[i]) * by - (b[j + 1] - a[i + 1]) * bx) / cross;
+        const v = ((b[j] - a[i]) * ay - (b[j + 1] - a[i + 1]) * ax) / cross;
+        if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
+        // Near a node the two share, the map's lines cross for being drawn to it.
+        const [x, y] = [a[i] + ax * u, a[i + 1] + ay * u];
+        const [e, o] = [lines[s.line].edge, lines[t.line].edge];
+        const shared = [e.a === o.a || e.a === o.b ? 0 : -1, e.b === o.a || e.b === o.b ? a.length - 3 : -1];
+        if (shared.some((end) => end >= 0 && Math.hypot(x - a[end], y - a[end + 1]) < SPREAD)) continue;
+        pass(s.line, s.k, t.line);
+        pass(t.line, t.k, s.line);
+      }
+    }
+  }
+  return { rowOf, rows: all.length, over, ...turnings(lines, nodeCount) };
+}
+
+/** One road too near another at one of its points. */
+interface Want {
+  /** The way it is to move. */
+  x: number;
+  y: number;
+  /** How far, if the two are side by side there. */
+  by: number;
+  /** How far with the lane counted that the other road gains on this side a little further on, or has just lost: 0 if it gains none. */
+  lead: number;
+  /** The row the other road is in. */
+  row: number;
+  /**
+   * They are side by side there: within `LEVEL` of each other's height, and the other road itself
+   * beside the point, not only the way it would carry on past where the map ends.
+   */
+  level: boolean;
 }
 
 /**
  * Move the one-way roads apart wherever two run alongside nearer than their lanes need: the lesser
  * of two that run the same way gives way to the greater, and two that run opposite ways move by
  * half each. Returns the furthest any point was moved.
+ *
+ * Two roads are side by side only where they are within `LEVEL` of each other's height, and a road
+ * that ends where the map does has nothing beside it past its end. Left at that, a road would step
+ * sideways where another comes down beside it, and where the other side of a divided road begins.
+ * So with `easing`, done once before any of the above, each road is moved by what leads up to such
+ * a step instead: by what it will be moved where the two are first side by side, less and less
+ * over `SPREAD` back along it from there, and never by more than would put the two side by side.
+ * Likewise beside a road that gains a lane on this side at a node, or loses one: the lane is
+ * counted from `SPREAD` before the node, or from the start of that piece of road if that is
+ * nearer, a little of it at first and all of it at the node; and for as far after a node where one
+ * is lost.
  */
-function apart(lines: Line[], sides: Map<number, number>, beside: Map<number, Join[]>): number {
-  const grid = index(lines);
+function apart(lines: Line[], sides: Map<number, number>, beside: Map<number, Join[]>, passing: Passing, easing: boolean): number {
+  const grid = index(lines, easing ? SPREAD : 0);
   const pushes: { line: number; k: number; x: number; y: number }[] = [];
   const found = new Map<number, number[]>();
   let furthest = 0;
+  // How far along each line each of its points is.
+  const along = lines.map((line) => {
+    const cum = [0];
+    if (line.fitted) for (let k = 3; k < line.pts.length; k += 3) cum.push(cum[cum.length - 1] + Math.hypot(line.pts[k] - line.pts[k - 3], line.pts[k + 1] - line.pts[k - 2]));
+    return cum;
+  });
   lines.forEach((line, id) => {
     if (!line.fitted) return;
     const pts = line.pts;
     const n = pts.length / 3;
-    const cum = [0];
-    for (let k = 1; k < n; k += 1) cum.push(cum[k - 1] + Math.hypot(pts[k * 3] - pts[k * 3 - 3], pts[k * 3 + 1] - pts[k * 3 - 2]));
+    const cum = along[id];
+    const wants: Want[][] = [];
     for (let k = 0; k < n; k += 1) {
       const i = k * 3;
       const x = pts[i];
@@ -476,12 +718,11 @@ function apart(lines: Line[], sides: Map<number, number>, beside: Map<number, Jo
       const a = Math.max(0, k - 1) * 3;
       const b = Math.min(n - 1, k + 1) * 3;
       const al = Math.hypot(pts[b] - pts[a], pts[b + 1] - pts[a + 1]) || 1;
-      const along = [(pts[b] - pts[a]) / al, (pts[b + 1] - pts[a + 1]) / al];
+      const heading = [(pts[b] - pts[a]) / al, (pts[b + 1] - pts[a + 1]) / al];
       // The stretches of other lines near enough to matter, by line.
       nearby(grid, id, x, y, found);
-      let px = 0;
-      let py = 0;
-      const wanted: { x: number; y: number; by: number }[] = [];
+      const wanted: Want[] = [];
+      wants.push(wanted);
       for (const [otherId, stretches] of found) {
         const other = lines[otherId];
         const e = line.edge;
@@ -490,16 +731,21 @@ function apart(lines: Line[], sides: Map<number, number>, beside: Map<number, Jo
         const inLine = e.b === o.a || e.a === o.b;
         // They join at one node or part at one: side by side right up to it.
         const together = e.b === o.b || e.a === o.a;
-        const near = nearest(other, stretches, x, y, z, along, together ? END_REACH : 0);
+        const key = id * lines.length + otherId;
+        const meet = beside.get(key);
+        // Where one joins the other at a node or leaves it there, the map draws both from the node itself, at whatever angle.
+        const meeting = meet !== undefined && ((e.a === o.a && cum[k] < SIDE_REACH) || (e.b === o.b && cum[n - 1] - cum[k] < SIDE_REACH));
+        const near = nearest(other, stretches, x, y, z, heading, together || inLine ? END_REACH : 0, easing ? SPREAD : 0, meeting);
         if (!near || near.distance > REACH) continue;
         if (inLine && near.same) continue;
+        const row = passing.rowOf[otherId];
+        if (passing.over.get(id * passing.rows + row)?.[k]) continue;
         let need = line.half + other.half + (near.same ? 0 : MEDIAN);
         let ax = near.x;
         let ay = near.y;
         // How far it is from the other line, on the side of it that it belongs.
         let off = near.distance;
-        const key = id * lines.length + otherId;
-        const joined = near.same ? beside.get(key) : undefined;
+        const joined = near.same ? meet : undefined;
         if ((together || joined) && near.same) {
           // Two roads that join at a node or part at one keep to one side of each other all the
           // way to it, wherever the lines the map draws for them cross.
@@ -514,29 +760,70 @@ function apart(lines: Line[], sides: Map<number, number>, beside: Map<number, Jo
           for (const j of joined ?? []) less = Math.max(less, j.shared * fade((j.from + (j.ahead ? cum[n - 1] - cum[k] : cum[k])) / SPREAD));
           need -= less;
         } else if (near.distance < 1) {
-          // On top of the other line: away to the side its own line comes from.
-          const away = sideOf(line, k, other, stretches);
+          // On top of the other line: away to the side its own line comes from. One that lies along
+          // a road going the other way for all its length is that road's other side: on its left.
+          const away = sideOf(line, k, other, stretches) ?? (near.same ? null : [-near.uy, near.ux]);
           if (!away) continue;
           [ax, ay] = away;
         } else {
           ax /= near.distance;
           ay /= near.distance;
         }
-        if (off >= need - 1e-6) continue;
-        let weight = Math.max(0, Math.min(1, (CLEAR - near.dz) / (CLEAR - LEVEL)));
-        if (inLine) {
-          // A road that doubles back beside itself: apart, but together where the two meet.
-          const node = e.b === o.a ? [pts[(n - 1) * 3], pts[(n - 1) * 3 + 1]] : [pts[0], pts[1]];
-          weight *= Math.max(0, Math.min(1, (Math.hypot(x - node[0], y - node[1]) - 10) / 30));
+        if (!near.same) {
+          // Near a node where the two turn back on each other. The two sides of a road that is one
+          // road past the node: their lanes side by side there, as they are on the one road, and
+          // the median between them opening from it. The legs of a junction: not side by side at
+          // the node at all, and no nearer side by side for being near it.
+          let shut = 0;
+          let sides = false;
+          for (const turn of passing.turns[id]) {
+            if (!passing.turns[otherId].some((t) => t.node === turn.node)) continue;
+            const by = fade((turn.from + (turn.ahead ? cum[n - 1] - cum[k] : cum[k])) / OPENING);
+            if (by <= shut) continue;
+            shut = by;
+            sides = passing.sides[turn.node] === 1;
+          }
+          need = sides ? need - MEDIAN * shut : need * (1 - shut);
         }
+        // The lane the other road gains on this side a little further on, or has just lost.
+        let lane = 0;
+        if (easing && !near.beyond) {
+          const [after, before] = ax * near.uy - ay * near.ux > 0 ? [other.wider[0], other.wider[2]] : [other.wider[1], other.wider[3]];
+          const length = along[otherId][along[otherId].length - 1];
+          const from = along[otherId][near.k] + near.t;
+          const span = Math.min(SPREAD, length);
+          lane = Math.max(after * fade((length - from) / span), before * fade(from / span));
+        }
+        if (off >= need + lane - 1e-6) continue;
         const share = joined ? (joined[0].yields ? 1 : 0) : !near.same || line.rank === other.rank ? 0.5 : line.rank < other.rank ? 1 : 0;
-        const by = (need - off) * share * weight;
-        if (by <= 1e-6) continue;
-        wanted.push({ x: ax, y: ay, by });
+        wanted.push({ x: ax, y: ay, by: Math.max(0, need - off) * share, lead: lane > 0 ? (need + lane - off) * share : 0, row, level: near.dz <= LEVEL && near.beyond === 0 });
       }
+    }
+    if (easing) {
+      // Where each row of roads is side by side with this one, and how far it is moved off it there.
+      const levels = new Map<number, [number, number][]>();
+      wants.forEach((wanted, k) => {
+        for (const w of wanted) {
+          if (!w.level) continue;
+          const list = levels.get(w.row);
+          if (list) list.push([cum[k], w.by]);
+          else levels.set(w.row, [[cum[k], w.by]]);
+        }
+      });
+      wants.forEach((wanted, k) => {
+        for (const w of wanted) {
+          let led = 0;
+          if (!w.level) for (const [at, by] of levels.get(w.row) ?? []) led = Math.max(led, by * fade(Math.abs(at - cum[k]) / SPREAD));
+          w.by = w.level ? w.lead : Math.min(w.by, led);
+        }
+      });
+    }
+    wants.forEach((wanted, k) => {
       // Each push in turn, the longest first, as far as the ones before it have not already gone.
-      wanted.sort((p, q) => q.by - p.by);
-      for (const w of wanted) {
+      let px = 0;
+      let py = 0;
+      const counted = wanted.filter((w) => (easing || w.level) && w.by > 1e-6).sort((p, q) => q.by - p.by);
+      for (const w of counted) {
         const more = w.by - (px * w.x + py * w.y);
         if (more > 0) {
           px += w.x * more;
@@ -544,7 +831,7 @@ function apart(lines: Line[], sides: Map<number, number>, beside: Map<number, Jo
         }
       }
       if (px !== 0 || py !== 0) pushes.push({ line: id, k, x: px, y: py });
-    }
+    });
   });
   for (const p of pushes) {
     const line = lines[p.line];
@@ -950,6 +1237,12 @@ const FITTED = new WeakSet<Roads>();
  */
 export function fitRoads(roads: Roads, level = true): Roads {
   if (FITTED.has(roads)) return roads;
+  // How many roads come to each node: one only where the map ends.
+  const coming = new Uint16Array(roads.nodes.length);
+  for (const edge of roads.edges) {
+    coming[edge.a] += 1;
+    coming[edge.b] += 1;
+  }
   const lines: Line[] = roads.edges.map((edge) => ({
     edge,
     pts: edge.pts,
@@ -958,8 +1251,24 @@ export function fitRoads(roads: Roads, level = true): Roads {
     rank: (edge.lanes + edge.back) * 10 + CLASS_RANK[edge.cls],
     changed: false,
     lifted: false,
+    openStart: coming[edge.a] === 1,
+    openEnd: coming[edge.b] === 1,
+    wider: [0, 0, 0, 0],
   }));
   const chain = chains(lines, roads.nodes.length);
+  lines.forEach((line, id) => {
+    const [on, from] = [chain.next[id], chain.prev[id]];
+    if (on >= 0 && chain.plain[line.edge.b]) {
+      const more = lines[on].half - line.half;
+      line.wider[0] = Math.max(0, more + chain.step[id]);
+      line.wider[1] = Math.max(0, more - chain.step[id]);
+    }
+    if (from >= 0 && chain.plain[line.edge.a]) {
+      const more = lines[from].half - line.half;
+      line.wider[2] = Math.max(0, more - chain.step[from]);
+      line.wider[3] = Math.max(0, more + chain.step[from]);
+    }
+  });
   const beside = joins(lines, chain);
   for (const [i, drifts] of steps(lines, chain)) {
     lines[i].pts = drifted(finer(lines[i].pts), drifts);
@@ -968,7 +1277,9 @@ export function fitRoads(roads: Roads, level = true): Roads {
   // A line that is moved needs points often enough to follow what it is moved away from.
   const trial = lines.map((line) => ({ ...line, pts: line.fitted ? finer(line.pts) : line.pts, changed: false }));
   const sides = new Map<number, number>();
-  for (let pass = 0; pass < PASSES; pass += 1) if (apart(trial, sides, beside) < 0.02) break;
+  const passing = passings(trial, rows(trial, chain), beside, roads.nodes.length);
+  apart(trial, sides, beside, passing, true);
+  for (let pass = 0; pass < PASSES; pass += 1) if (apart(trial, sides, beside, passing, false) < 0.02) break;
   const heights = level ? levelled(trial, roads.nodes.length, chain, beside) : new Map<number, number>();
   // As they now lie: which lie against each other, and which are wider than the road they meet.
   for (let i = 0; i < trial.length; i += 1) trial[i].changed ||= lines[i].changed;

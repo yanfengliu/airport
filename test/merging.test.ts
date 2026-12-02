@@ -620,6 +620,40 @@ describe('one lane out of its turn at a fork', () => {
     expect(turned).toBeLessThan(0.01 * DEGREE);
   });
 
+  it('is drawn without a jump where its path had come across before the node, as it does where roads join there too', () => {
+    // Two lanes and a ramp into a node, two lanes and a slip road out of it. A car in the inner
+    // lane that wants the slip road, with a faster one coming up 12 m behind it in the outer lane.
+    const on = fittedScene(LONE.mergeFork.ways, LONE.mergeFork.speed);
+    const car = place(on, 'car', [0, 3], 0, 570, 25);
+    car.nextChange = 1e9;
+    place(on, 'car', [0, 2], 1, 558, 29).nextChange = 1e9;
+    const pose: Pose = { x: 0, y: 0, z: 0, heading: 0 };
+    let last: Pose | null = null;
+    let first: number | null = null;
+    let across = 0;
+    let apart = 0;
+    let turned = 0;
+    run(on, 6, () => {
+      expect(inside(on)).toBe(0);
+      if (last) {
+        on.poser.pose(car, 0, pose);
+        apart = Math.max(apart, Math.hypot(pose.x - last.x, pose.y - last.y));
+        turned = Math.max(turned, Math.abs(turnBetween(last.heading, pose.heading)));
+      }
+      on.poser.pose(car, 1, pose);
+      first ??= pose.y;
+      if (wayOf(on, car) === 0) across = Math.abs(pose.y - first);
+      last = { ...pose };
+    });
+    expect(wayOf(on, car)).toBe(2);
+    expect(on.traffic.stats.missedTurns).toBe(1);
+    // Where roads join at a node a lane's path comes across before it: by the node, the path
+    // for the turn had the car most of a lane over from the lane it is left in.
+    expect(across).toBeGreaterThan(2.5);
+    expect(apart).toBeLessThan(0.001);
+    expect(turned).toBeLessThan(0.01 * DEGREE);
+  });
+
   it('with its turn missed for good, knows at once which way it is going instead', () => {
     // The road it is left on is cut into two pieces 300 m on, and the slip road it wanted cannot be reached from either.
     const on = fittedScene(LONE.cutFork.ways, LONE.cutFork.speed);
