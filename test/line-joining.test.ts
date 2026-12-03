@@ -9,8 +9,8 @@
 import { describe, expect, it } from 'vitest';
 import { CONFIG } from '../src/sim/config.ts';
 import { Rng } from '../src/sim/rng.ts';
-import { NavGrid } from '../src/sim/terminal/grid.ts';
-import { Obstacles } from '../src/sim/terminal/obstacles.ts';
+import { NavGrid } from '../src/sim/behaviour/walking/grid.ts';
+import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
 import { ACT, People, ROLE, STEP } from '../src/sim/terminal/people.ts';
 import { WALL_THROUGH } from '../src/sim/terminal/plan.ts';
 import { LANE_WIDTH, ServiceQueue, type LineSpot } from '../src/sim/terminal/queue.ts';

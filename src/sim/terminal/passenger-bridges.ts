@@ -6,7 +6,7 @@ import type { Layout } from '../../shared/layout.ts';
 import type { Aircraft } from '../airside/aircraft.ts';
 import type { Visit } from '../airside/flights.ts';
 import { insidePolygon, InnerWalls, type Fittings } from './fittings.ts';
-import { UNREACHABLE } from './grid.ts';
+import { UNREACHABLE } from '../behaviour/walking/grid.ts';
 import { BRIDGE_FLOW, STEP, type People } from './people.ts';
 import { FLOOR, FLOOR_HEIGHT, type TerminalPlan } from './plan.ts';
 

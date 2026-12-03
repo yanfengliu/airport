@@ -10,7 +10,7 @@
 
 import { loadLayoutFromDisk } from '../../test/helpers/layout.ts';
 import { CONFIG } from '../../src/sim/config.ts';
-import { UNREACHABLE } from '../../src/sim/terminal/grid.ts';
+import { UNREACHABLE } from '../../src/sim/behaviour/walking/grid.ts';
 import { ACT, People, ROLE, STEP } from '../../src/sim/terminal/people.ts';
 import { FLOOR_HEIGHT } from '../../src/sim/terminal/plan.ts';
 import { appSim, SegmentIndex } from './study.ts';

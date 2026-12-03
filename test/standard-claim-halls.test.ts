@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { insidePolygon } from '../src/sim/terminal/fittings.ts';
-import { UNREACHABLE } from '../src/sim/terminal/grid.ts';
+import { UNREACHABLE } from '../src/sim/behaviour/walking/grid.ts';
 import { arrivalStart } from '../src/sim/terminal/passenger-halls.ts';
 import { buildTerminalPlan, FLOOR } from '../src/sim/terminal/plan.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';

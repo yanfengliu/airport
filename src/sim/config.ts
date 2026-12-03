@@ -388,6 +388,8 @@ export const CONFIG = {
      * through its door is the way in and out.
      */
     roomWallThrough: 600,
+    /** The pace a crowd allows (src/sim/behaviour/walking/steering.ts): more than `busy` people in the cell a walker makes for, `busyPace` of its own speed; more than `packed`, `packedPace`. */
+    crowd: { busy: 5, busyPace: 0.6, packed: 9, packedPace: 0.3 },
   },
 
   restrooms: {

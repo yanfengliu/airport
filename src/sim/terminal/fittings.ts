@@ -12,7 +12,7 @@ import { passengerFloorEvidence } from '../../shared/passenger-floor-evidence.ts
 import { hasTerminal3ClaimLayout, terminal3ClaimBelts, terminal3ClaimHall } from '../../shared/terminal3-claim.ts';
 import { claimTrack, pointOnClaimRing, ringLength, terminal2ClaimNumber, type ClaimTrack } from '../../shared/claim-track.ts';
 import type { AreaKind, ClosedRoom, IndoorWall, Layout, PolygonData } from '../../shared/layout.ts';
-import type { NavGrid } from './grid.ts';
+import type { NavGrid } from '../behaviour/walking/grid.ts';
 import { FLOOR, type Place, type TerminalPlan } from './plan.ts';
 import type { ServiceQueue } from './queue.ts';
 import { arrivalAmenities } from './arrival-amenities.ts';

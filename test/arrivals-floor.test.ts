@@ -5,7 +5,7 @@ import { buildInteriors } from '../src/render/static/interiors.ts';
 import { pointOnClaimRing } from '../src/shared/claim-track.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { insidePolygon, withinAny } from '../src/sim/terminal/fittings.ts';
-import { NavGrid } from '../src/sim/terminal/grid.ts';
+import { NavGrid } from '../src/sim/behaviour/walking/grid.ts';
 import { FLOOR } from '../src/sim/terminal/plan.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';

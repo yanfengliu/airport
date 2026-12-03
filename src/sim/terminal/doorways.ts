@@ -7,7 +7,7 @@
 // building's edge, a closet) are not floor at all.
 
 import type { IndoorFloor, IndoorWall } from '../../shared/layout.ts';
-import type { NavGrid } from './grid.ts';
+import type { NavGrid } from '../behaviour/walking/grid.ts';
 
 /** Width of a doorway worked out from the floor, metres. */
 export const DOORWAY = 1.8;

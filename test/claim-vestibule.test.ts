@@ -4,7 +4,7 @@ import { ClaimAisles } from '../src/sim/terminal/claim-aisles.ts';
 import { claimSeparation } from '../src/sim/terminal/claim-clearance.ts';
 import { receivingCells } from '../src/sim/terminal/claim-vestibule.ts';
 import { InnerWalls, insidePolygon, type Fittings } from '../src/sim/terminal/fittings.ts';
-import { NavGrid } from '../src/sim/terminal/grid.ts';
+import { NavGrid } from '../src/sim/behaviour/walking/grid.ts';
 import type { TerminalPlan } from '../src/sim/terminal/plan.ts';
 
 it('shares finite hall cells across two belts, preserving both pickup legs, waits, rooms and partitions', () => {

@@ -1,4 +1,4 @@
-import type { NavGrid } from './grid.ts';
+import type { NavGrid } from '../behaviour/walking/grid.ts';
 
 export type FloorRect = [number, number, number, number];
 

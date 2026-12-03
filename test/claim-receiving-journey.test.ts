@@ -5,7 +5,7 @@ import { ClaimLine } from '../src/sim/terminal/baggage-stands.ts';
 import { ClaimAisles } from '../src/sim/terminal/claim-aisles.ts';
 import { receivingCells } from '../src/sim/terminal/claim-vestibule.ts';
 import { InnerWalls, type Fittings } from '../src/sim/terminal/fittings.ts';
-import { NavGrid } from '../src/sim/terminal/grid.ts';
+import { NavGrid } from '../src/sim/behaviour/walking/grid.ts';
 import { People, STEP } from '../src/sim/terminal/people.ts';
 import type { TerminalPlan } from '../src/sim/terminal/plan.ts';
 import { Terminals } from '../src/sim/terminal/terminals.ts';

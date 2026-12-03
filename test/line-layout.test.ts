@@ -11,7 +11,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Sim } from '../src/sim/sim.ts';
 import { ACT } from '../src/sim/terminal/people.ts';
-import { Obstacles } from '../src/sim/terminal/obstacles.ts';
+import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
 import { squaredTo, type Place } from '../src/sim/terminal/plan.ts';
 import type { ServiceQueue } from '../src/sim/terminal/queue.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';

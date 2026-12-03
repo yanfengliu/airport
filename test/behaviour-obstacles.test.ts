@@ -1,12 +1,12 @@
 // The index walkers ask, at every step, whether their way crosses something they keep clear of
-// (src/sim/terminal/obstacles.ts). It was made over on 1 December to ask less of the machine (a
+// (src/sim/behaviour/walking/obstacles.ts). It was made over on 1 December to ask less of the machine (a
 // fifth of a day of people was spent in it), so what it answers is held here against asking every
 // segment in turn, the plain way. Bound: the index and its rule for what crossing is; what is put
 // in it, and what walkers do about the answer, test/doorways.test.ts and test/walking-clear.test.ts.
 
 import { describe, expect, it } from 'vitest';
 import { Rng } from '../src/sim/rng.ts';
-import { Obstacles } from '../src/sim/terminal/obstacles.ts';
+import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
 
 type Segment = [number, number, number, number];
 

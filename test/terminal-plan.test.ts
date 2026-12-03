@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { courtyard3 } from '../src/shared/courtyard3.ts';
 import { insidePolygon, withinAny } from '../src/sim/terminal/fittings.ts';
 import { AIRLINES } from '../src/sim/fleet.ts';
-import { UNREACHABLE } from '../src/sim/terminal/grid.ts';
+import { UNREACHABLE } from '../src/sim/behaviour/walking/grid.ts';
 import { buildTerminalPlan, FLOOR } from '../src/sim/terminal/plan.ts';
 import { loadLayoutFromDisk, loadMappedLayoutFromDisk } from './helpers/layout.ts';
 

@@ -82,3 +82,20 @@ Wandering a beat (`wander.ts`):
 - `wanderTo`: one of the places within reach, at random, and a while there, in whole seconds drawn evenly between two bounds. A cleaner between jobs goes to a shop or place to eat within 350 m on its floor, reachable on foot, and stays 40 to 200 s (`CONFIG.staff.wander`).
 
 Still in the terminals, since they read its places and people: which posts are wanted and where each holder stands, the restroom's cleaning routine, and the walk out by the garage.
+
+## Walking (`walking/`)
+
+How people get about a floor, thousands at once. At the airport everyone in the terminals walks this way: travellers to check-in, security, the shops and their gates, staff to their posts, cleaners about their beat.
+
+A floor as a grid (`grid.ts`):
+
+- `NavGrid`: a floor cut into square cells (2.5 m at the airport), each a neighbour of the eight round it but not across a corner of the floor. `field` reckons how far every cell is from the nearest of a set of goals on foot, in tenths of a cell: 10 a cell straight on, 14 across, 7 more into a cell along an edge so that ways keep to the middle of a hall, what furniture standing in a cell adds to stepping into it (`extra`), and what a wall adds to a step through it (`addWall`, the dearest of those it goes through, its end included, as where two walls meet at a corner). Everyone going to one place walks down one field, none searching for a way of its own. `downhill` is the field's own step from a cell, what a wall adds counted, so a walker goes round by the door; with no way on nearer the goal it stays. `nearestCell`, `reachable` and `wallBetween` answer the rest.
+- `Obstacles` (`obstacles.ts`): the segments a walker keeps clear of between cells, at the airport the walls, the walls and glass of rooms but for their doors, the sides of furniture and the ropes of lines, kept in buckets of 4 m since every walker asks at every step.
+
+Steering (`steering.ts`):
+
+- `nextCell`: of a walker's own cell and those round it, the one nearest the goal whose middle it can see past the obstacles, if nearer than the one it makes for; else that one still, unless it is at its place there with nothing nearer in sight, when it takes the field's own step (through what is in the way, where the field goes through). It looks on coming into a cell and on getting to its place, and never turns back. Of two within 4 tenths of a cell of each other, a walker whose preference is under 0.4 takes the second found, so that a crowd spreads across a hall instead of filing down one line of cells.
+- `preference`: a walker's own fixed preference in [0, 1), from its id, by steps of the golden ratio's fraction round the unit, so that walkers near in id are not near in preference.
+- `paceIn`: the share of its own speed a crowd allows a walker, by how many stand in the cell it makes for: at the airport more than 5, 0.6; more than 9, 0.3 (`CONFIG.walking.crowd`).
+
+Still in the people system (`src/sim/terminal/people.ts`), since they read its people: where in a cell each walker makes for (a place of its own off the middle), stepping out of a line and up to a counter, the walk to a seat, and the way straight for a goal on a floor cut off from it.

@@ -1,8 +1,13 @@
-// A walkable floor as a grid: which cells are inside the buildings, and for any set of goal
-// cells, how far every other cell is from the nearest goal by foot. People walk downhill on one
-// of these distance fields, so thousands can share a route without anyone searching for it.
+// A walkable floor as a grid: which cells are inside the outlines of the floor, and for any set of
+// goal cells, how far every other cell is from the nearest goal by foot. People walk downhill on
+// one of these distance fields (steering.ts), so thousands can share a route without anyone
+// searching for it.
 
-import type { PolygonData } from '../../shared/layout.ts';
+/** An outline of floor, as flat x, y pairs, with any holes in it. */
+export interface Outline {
+  outer: readonly number[];
+  holes?: readonly (readonly number[])[];
+}
 
 /** Cost of a step to a side neighbour and to a diagonal one. */
 const STRAIGHT = 10;
@@ -49,7 +54,7 @@ export class NavGrid {
    * `keep`, when given, leaves out cells whose centre it rejects, to cut one floor into parts;
    * `leaveOut` leaves out cells by grid position (row * cols + col).
    */
-  constructor(polygons: readonly PolygonData[], cell: number, keep?: (x: number, y: number) => boolean, leaveOut?: ReadonlySet<number>) {
+  constructor(polygons: readonly Outline[], cell: number, keep?: (x: number, y: number) => boolean, leaveOut?: ReadonlySet<number>) {
     this.cell = cell;
     let minX = Infinity;
     let minY = Infinity;

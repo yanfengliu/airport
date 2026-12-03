@@ -1,7 +1,7 @@
-// What a walker in the terminals does not walk through on the way from one cell of the walking
-// grid to the next: the indoor walls, the walls and glass of shops and restrooms but for their
-// doors, the sides of the furniture, and the lines' ropes. The grid makes stepping across one
-// costly; this lets a walker keep its line between cells clear of them too.
+// What a walker does not walk through on the way from one cell of a walking grid (grid.ts) to the
+// next, as segments: walls, the walls and glass of rooms but for their doors, the sides of
+// furniture, the ropes of a line. The grid makes stepping across one costly; this lets a walker
+// keep its line between cells clear of them too.
 
 /** The buckets of an Obstacles as one list: bucket (i, j) holds `items[start[k] .. start[k + 1])`, k = (i - i0) * rows + (j - j0). */
 interface Buckets {

@@ -1,5 +1,5 @@
 // Everyone walking in the terminals follows a distance field downhill to where they are going
-// (src/sim/terminal/grid.ts, src/sim/terminal/people.ts). Bound: on the floors as furnished, from
+// (src/sim/behaviour/walking/, src/sim/terminal/people.ts). Bound: on the floors as furnished, from
 // all round every gate, where people wait for boarding, to its door, and from all over each floor to
 // its checkpoints and check-in halls, at the paces people walk, hurry and run and with the offsets
 // they keep in a cell, every walker gets there, in no more than three times the time its field's
@@ -11,7 +11,8 @@
 import { describe, expect, it } from 'vitest';
 import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
-import { NavGrid, UNREACHABLE } from '../src/sim/terminal/grid.ts';
+import { NavGrid, UNREACHABLE } from '../src/sim/behaviour/walking/grid.ts';
+import { preference } from '../src/sim/behaviour/walking/steering.ts';
 import { ACT, People, ROLE, STEP } from '../src/sim/terminal/people.ts';
 import { FLOOR_HEIGHT } from '../src/sim/terminal/plan.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
@@ -32,8 +33,6 @@ const STARTS = [-1.1, -0.4, 0.3, 1.0].flatMap((u) => [-1.0, -0.3, 0.4, 1.1].map(
 /** Offsets of a cell's neighbours beside it, as NavGrid keeps them. */
 const DX = [1, 0, -1, 0];
 const DY = [0, 1, 0, -1];
-/** How a walker of each id breaks ties between ways on that are nearly as good (see People.walk, NavGrid.downhill). */
-const tieBreak = (id: number): number => ((id * 2654435761) >>> 0) / 4294967296;
 
 /** Walk them all, a step at a time as the simulation does; each is gone once there. Returns who never got nearer for five minutes. */
 function walkAll(people: People, fieldOf: (id: number) => Uint16Array, ids: number[], until: number): number[] {
@@ -221,7 +220,7 @@ describe('walking in the terminals', () => {
               if (grid.cellAt(...start) !== a) continue;
               // An id that breaks ties this way; those skipped over stand idle and are gone at once.
               // (With room for no more, add gives -1 and the store stays full: stop rather than spin.)
-              while (tieBreak(people.high) < 0.4 !== low) if (people.add(ROLE.passenger, goal.floor, ...start, 1, 0, 0) < 0) throw new Error('no room for more walkers');
+              while (preference(people.high) < 0.4 !== low) if (people.add(ROLE.passenger, goal.floor, ...start, 1, 0, 0) < 0) throw new Error('no room for more walkers');
               const id = people.add(ROLE.passenger, goal.floor, ...start, PACES[traps.length % PACES.length], 0, j);
               if (id < 0) throw new Error('no room for more walkers');
               people.setScript(id, [STEP.walk, f]);

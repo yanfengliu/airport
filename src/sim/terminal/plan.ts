@@ -20,7 +20,7 @@ import type { ClosedRoom, IndoorFloor, IndoorWall, Layout, PolygonData } from '.
 import { cutDoorways, pockets } from './doorways.ts';
 import { CONFIG } from '../config.ts';
 import { insidePolygon, withinAny } from './fittings.ts';
-import { NavGrid, UNREACHABLE } from './grid.ts';
+import { NavGrid, UNREACHABLE } from '../behaviour/walking/grid.ts';
 
 /** The walkable floors, by index into `grids`. */
 export const FLOOR = { arrivals: 0, landside: 1, airside: 2 } as const;

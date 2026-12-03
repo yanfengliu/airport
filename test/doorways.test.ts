@@ -7,7 +7,7 @@
 //
 // And a walker beside a wall goes round it: the step chosen counts what the wall adds to it, and
 // someone standing on the far side of a wall from the middle of the cell they are in is where the
-// middle they can see is (src/sim/terminal/grid.ts, src/sim/terminal/people.ts).
+// middle they can see is (src/sim/behaviour/walking/, src/sim/terminal/people.ts).
 
 import { describe, expect, it } from 'vitest';
 import { indoorGateWalls } from '../src/shared/gate-openings.ts';
@@ -16,8 +16,8 @@ import type { IndoorWall } from '../src/shared/layout.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { AIRLINES } from '../src/sim/fleet.ts';
 import { cutDoorways, DOORWAY, openWhereCrossed } from '../src/sim/terminal/doorways.ts';
-import { NavGrid, UNREACHABLE } from '../src/sim/terminal/grid.ts';
-import { Obstacles } from '../src/sim/terminal/obstacles.ts';
+import { NavGrid, UNREACHABLE } from '../src/sim/behaviour/walking/grid.ts';
+import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
 import { ACT, People, ROLE, STEP } from '../src/sim/terminal/people.ts';
 import { buildTerminalPlan, WALL_THROUGH } from '../src/sim/terminal/plan.ts';
 import { Rng } from '../src/sim/rng.ts';
