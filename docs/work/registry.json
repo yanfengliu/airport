@@ -28,6 +28,10 @@
     {
       "id": 6,
       "theme": "behaviour-library"
+    },
+    {
+      "id": 7,
+      "theme": "staff-workdays"
     }
   ]
 }
