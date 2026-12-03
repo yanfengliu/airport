@@ -12,7 +12,7 @@
 import { describe, expect, it } from 'vitest';
 import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
-import { EDGE, insidePolygon } from '../src/sim/terminal/fittings.ts';
+import { EDGE, insidePolygon, type Fitting } from '../src/sim/terminal/fittings.ts';
 import { ROLE } from '../src/sim/terminal/people.ts';
 import { FLOOR, type Place } from '../src/sim/terminal/plan.ts';
 import { percentile } from '../src/sim/behaviour/lines/waits.ts';
@@ -162,17 +162,25 @@ function crossesWall(walls: number[], ax: number, ay: number, bx: number, by: nu
   return false;
 }
 
-/** What else walkers do not walk through on a level (0 arrivals, 1 departures), as plain segments: the ropes of the lines, the sides of every piece of furniture, and the walls of rooms but for their doors and open sides. */
-function obstacleSegments(t: NonNullable<Sim['terminals']>, level = 1): number[] {
+/** The four sides of a piece of furniture, as plain segments. */
+function sidesOf(f: Fitting): number[] {
+  const [c, sn, a, b] = [Math.cos(f.heading), Math.sin(f.heading), f.length / 2, f.width / 2];
+  const corners = [[a, b], [a, -b], [-a, -b], [-a, b]].map(([u, v]) => [f.x + c * u - sn * v, f.y + sn * u + c * v]);
+  return corners.flatMap(([x, y], i) => [x, y, ...corners[(i + 1) % 4]]);
+}
+
+/** Whether a point is under a piece of furniture. */
+function under(f: Fitting, x: number, y: number): boolean {
+  const [c, s] = [Math.cos(f.heading), Math.sin(f.heading)];
+  return Math.abs((x - f.x) * c + (y - f.y) * s) < f.length / 2 && Math.abs(-(x - f.x) * s + (y - f.y) * c) < f.width / 2;
+}
+
+/** What else walkers do not walk through on a level (0 arrivals, 1 departures), as plain segments: the ropes of the lines, the sides of every piece of furniture (unless `furniture` is false), and the walls of rooms but for their doors and open sides. */
+function obstacleSegments(t: NonNullable<Sim['terminals']>, level = 1, furniture = true): number[] {
   const segs: number[] = [];
   const onLevel = (floor: number): boolean => (floor === FLOOR.arrivals ? 0 : 1) === level;
   for (const rope of t.fittings.ropes) if (onLevel(rope.floor)) for (let i = 2; i + 1 < rope.pts.length; i += 2) segs.push(rope.pts[i - 2], rope.pts[i - 1], rope.pts[i], rope.pts[i + 1]);
-  for (const f of t.fittings.items) {
-    if (!onLevel(f.floor)) continue;
-    const [c, sn, a, b] = [Math.cos(f.heading), Math.sin(f.heading), f.length / 2, f.width / 2];
-    const corners = [[a, b], [a, -b], [-a, -b], [-a, b]].map(([u, v]) => [f.x + c * u - sn * v, f.y + sn * u + c * v]);
-    corners.forEach(([x, y], i) => segs.push(x, y, ...corners[(i + 1) % 4]));
-  }
+  for (const f of furniture ? t.fittings.items : []) if (onLevel(f.floor)) segs.push(...sidesOf(f));
   for (const r of t.fittings.rooms) {
     if (!onLevel(r.floor)) continue;
     const ring = layout.terminals.areas[r.room].poly.outer;
@@ -218,22 +226,34 @@ function doorSteps(t: NonNullable<Sim['terminals']>): { steps: number; across: s
 
 /**
  * The staff doors and walks of every place with posts, against the plan, each check its own: no leg
- * of a walk across a wall or into a room closed to travellers; no door in a piece of furniture or
- * outside the buildings.
+ * of a walk across a wall or into a room closed to travellers; nor across a line's rope, a room's
+ * wall or a piece of furniture, but for what the place's own staff stand in and walk through along
+ * a row, a desk's place behind its counter or a booth, the last leg to a little short of the post,
+ * which may stand against one; no door in a piece of furniture or outside the buildings; no gate
+ * agent within 0.7 m of another of the gate's lanes, half a passenger and half an agent and a little
+ * between.
  */
-function staffWays(t: NonNullable<Sim['terminals']>): { places: number; legs: number; makeshift: string[]; crossing: string[]; inFurniture: string[]; outside: string[] } {
+function staffWays(t: NonNullable<Sim['terminals']>): { places: number; legs: number; makeshift: string[]; crossing: string[]; through: string[]; inLane: string[]; inFurniture: string[]; outside: string[] } {
   const walls = wallSegments(t);
+  const lines = [obstacleSegments(t, 0, false), obstacleSegments(t, 1, false)];
   const posted = t.plan.places.filter((pl) => ['checkin', 'checkpoint', 'customs', 'holdroom', 'shop', 'food'].includes(pl.kind));
-  const out = { places: posted.length, legs: 0, makeshift: [] as string[], crossing: [] as string[], inFurniture: [] as string[], outside: [] as string[] };
+  const out = { places: posted.length, legs: 0, makeshift: [] as string[], crossing: [] as string[], through: [] as string[], inLane: [] as string[], inFurniture: [] as string[], outside: [] as string[] };
   for (const place of posted) {
     const way = t.staffWayOf(place);
     if (way.makeshift) out.makeshift.push(place.name);
     const level = place.floor === FLOOR.arrivals ? 0 : 1;
+    const posts = way.ways.map((walk) => walk[walk.length - 1]);
+    const items = t.fittings.items.filter((f) => (f.floor === FLOOR.arrivals) === (place.floor === FLOOR.arrivals) && Math.hypot(f.x - place.x, f.y - place.y) < 90);
+    const round = items.filter((f) => !posts.some(([x, y]) => under(f, x, y))).flatMap(sidesOf);
     way.ways.forEach((walk, i) => {
       for (let k = 1; k < walk.length; k += 1) {
         out.legs += 1;
         const [[ax, ay], [bx, by]] = [walk[k - 1], walk[k]];
-        if (crossesWall(walls[level], ax, ay, bx, by)) out.crossing.push(`${place.name}, post ${i}: (${ax.toFixed(1)}, ${ay.toFixed(1)}) to (${bx.toFixed(1)}, ${by.toFixed(1)})`);
+        const leg = `${place.name}, post ${i}: (${ax.toFixed(1)}, ${ay.toFixed(1)}) to (${bx.toFixed(1)}, ${by.toFixed(1)})`;
+        if (crossesWall(walls[level], ax, ay, bx, by)) out.crossing.push(leg);
+        const reach = k === walk.length - 1 ? Math.max(0, 1 - 0.4 / (Math.hypot(bx - ax, by - ay) || 1)) : 1;
+        const [ex, ey] = [ax + (bx - ax) * reach, ay + (by - ay) * reach];
+        if (crossesWall(lines[level], ax, ay, ex, ey) || crossesWall(round, ax, ay, ex, ey)) out.through.push(leg);
       }
       const [x, y] = walk[0];
       for (const item of t.fittings.items) {
@@ -243,6 +263,16 @@ function staffWays(t: NonNullable<Sim['terminals']>): { places: number; legs: nu
       }
       if (!layout.terminals.buildings.some((building) => insidePolygon(building.poly, x, y))) out.outside.push(`${place.name}, post ${i}: door at (${x.toFixed(1)}, ${y.toFixed(1)})`);
     });
+    if (place.kind === 'holdroom') {
+      const lanes = t.queues.get(place.id)?.servers ?? [];
+      const [ux, uy] = [Math.cos(place.heading), Math.sin(place.heading)];
+      posts.forEach(([x, y], i) => {
+        lanes.forEach((o, j) => {
+          const across = Math.abs(-(x - o.x) * uy + (y - o.y) * ux);
+          if (j !== i && across < 0.7) out.inLane.push(`${place.name}, post ${i}: ${across.toFixed(2)} m from lane ${j}`);
+        });
+      });
+    }
   }
   return out;
 }
@@ -401,14 +431,23 @@ describe('staff through a change of shift', () => {
   // shops, so its crossings and doors are its own.
   const seven = once(() => new Sim(layout, { seed: 7, startTime: 13 * 3600, people: true }).terminals!);
 
-  it('finds every place with posts a staff door on its floor, with a walk to each post through no wall', () => {
-    const { places, legs, makeshift, crossing, inFurniture, outside } = handover();
+  it('finds every place with posts a staff door on its floor, with a walk to each post through no wall, rope, room or furniture but what its staff stand in', () => {
+    // Once gate agents walked through the boarding pass readers, the podiums and the lines' ropes,
+    // and baristas and shop assistants through counters, tables and gondolas.
+    const { places, legs, makeshift, crossing, through, inFurniture, outside } = handover();
     expect(places).toBeGreaterThan(250);
     expect(legs).toBeGreaterThan(1000);
     expect(makeshift).toEqual([]);
     expect(crossing).toEqual([]);
+    expect(through).toEqual([]);
     expect(inFurniture).toEqual([]);
     expect(outside).toEqual([]);
+  });
+
+  it('stands no gate agent in another of the gate\'s boarding lanes', () => {
+    // Once the agent of the lane by the glass stood on the other side, 0.05 m from the next lane's
+    // line, at 29 gates.
+    for (const inLane of [handover().inLane, staffWays(seven()).inLane]) expect(inLane).toEqual([]);
   });
 
   it('hands every post over in person, before the shift begins: the relief is at it before the holder leaves', () => {

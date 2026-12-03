@@ -20,8 +20,8 @@ import { CONFIG } from '../config.ts';
 import { AIRCRAFT, AIRLINES, AIRLINE_BY_CODE } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
 import { Concessions, tradingHours, type ConcessionSummary } from './concessions.ts';
-import { BOOTH_FROM_PASSENGER, BRANDS, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, orient, withinAny, type Fittings, type SeatKind } from './fittings.ts';
-import { staffWay, type Floor, type Point, type StaffWay } from './staff-doors.ts';
+import { BOOTH_FROM_PASSENGER, BRANDS, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, orient, withinAny, type Fitting, type Fittings, type SeatKind } from './fittings.ts';
+import { postAt, staffWay, type Floor, type Point, type StaffWay } from './staff-doors.ts';
 import { cellBeside, linkNear, type Link } from './staff-commutes.ts';
 import { UNREACHABLE } from '../behaviour/walking/grid.ts';
 import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
@@ -129,6 +129,22 @@ const SPACING: Partial<Record<PlaceKind, number>> = { checkin: 2.0, checkpoint: 
 const WALKED_ROUND = new Set(['desk', 'kiosk', 'xray', 'bins', 'booth', 'podium', 'reader', 'shelf', 'gondola', 'till', 'newsstand', 'counter', 'kitchen', 'table', 'lowtable', 'plant', 'bin', 'trolleys', 'atm', 'bottlefiller', 'sink', 'stall']);
 /** Furniture with an open front, its sides and back walls to walkers but not its front: a toilet stall, whose door its user goes in by. */
 const OPEN_FRONT = new Set(['stall']);
+
+/** Half a body's width, metres: how far a spot someone stands at keeps off the walls. */
+const BODY = 0.25;
+
+/** The corners of a piece of furniture, in turn round it; the side from the second to the third is its front. */
+function cornersOf(f: Fitting): [number, number][] {
+  const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
+  const [a, b] = [f.length / 2, f.width / 2];
+  return [[a, b], [a, -b], [-a, -b], [-a, b]].map(([p, q]) => [f.x + ux * p - uy * q, f.y + uy * p + ux * q]);
+}
+
+/** Whether a point is under a piece of furniture. */
+function under(f: Fitting, x: number, y: number): boolean {
+  const [c, s] = [Math.cos(f.heading), Math.sin(f.heading)];
+  return Math.abs((x - f.x) * c + (y - f.y) * s) < f.length / 2 && Math.abs(-(x - f.x) * s + (y - f.y) * c) < f.width / 2;
+}
 
 /** A rectangle on the floor: its middle, the way its length runs and its half sizes. */
 interface FloorRect {
@@ -582,9 +598,7 @@ export class Terminals {
     }
     for (const f of this.fittings.items) {
       if (!WALKED_ROUND.has(f.kind)) continue;
-      const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
-      const [a, b] = [f.length / 2, f.width / 2];
-      const c = [[a, b], [a, -b], [-a, -b], [-a, b]].map(([p, q]) => [f.x + ux * p - uy * q, f.y + uy * p + ux * q]);
+      const c = cornersOf(f);
       // The side from the second corner to the third is its front, which faces heading - PI / 2.
       const sides = OPEN_FRONT.has(f.kind) ? [0, 2, 3] : [0, 1, 2, 3];
       for (const floor of f.floor === FLOOR.arrivals ? [FLOOR.arrivals] : [FLOOR.landside, FLOOR.airside]) {
@@ -2923,9 +2937,7 @@ export class Terminals {
     if (!this.furnitureSides) {
       this.furnitureSides = [new Obstacles(), new Obstacles()];
       for (const f of this.fittings.items) {
-        const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
-        const [a, b] = [f.length / 2, f.width / 2];
-        const c = [[a, b], [a, -b], [-a, -b], [-a, b]].map(([p, q]) => [f.x + ux * p - uy * q, f.y + uy * p + ux * q]);
+        const c = cornersOf(f);
         for (let i = 0; i < 4; i += 1) this.furnitureSides[f.floor === FLOOR.arrivals ? 0 : 1].add(c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1]);
       }
     }
@@ -2934,6 +2946,36 @@ export class Terminals {
 
   /** Every side of every piece of furniture, by level (arrivals, departures), for steps walked straight off the grids: made when first asked for. */
   private furnitureSides: [Obstacles, Obstacles] | null = null;
+
+  /**
+   * The lines' ropes and the backs of their first lanes, and the walls of the rooms but for their
+   * doors and open sides, by level (arrivals, departures): what staff walking straight from a door to
+   * a post go round besides the walls and the furniture. Made when first asked for.
+   */
+  private linesAndRooms(): [Obstacles, Obstacles] {
+    if (this.lineAndRoomSides) return this.lineAndRoomSides;
+    const sides: [Obstacles, Obstacles] = [new Obstacles(), new Obstacles()];
+    for (const rope of this.fittings.ropes) {
+      for (let i = 2; i + 1 < rope.pts.length; i += 2) sides[rope.floor === FLOOR.arrivals ? 0 : 1].add(rope.pts[i - 2], rope.pts[i - 1], rope.pts[i], rope.pts[i + 1]);
+    }
+    for (const [placeId, queue] of this.queues) {
+      const back = queue.firstLaneBack();
+      if (back.length) sides[this.plan.places[placeId].floor === FLOOR.arrivals ? 0 : 1].add(back[0], back[1], back[2], back[3]);
+    }
+    for (const r of this.fittings.rooms) {
+      const ring = this.layout.terminals.areas[r.room].poly.outer;
+      const n = ring.length / 2;
+      for (let i = 0; i < n; i += 1) {
+        if (r.edges[i] === EDGE.door || r.edges[i] === EDGE.open) continue;
+        const j = (i + 1) % n;
+        sides[r.floor === FLOOR.arrivals ? 0 : 1].add(ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1]);
+      }
+    }
+    this.lineAndRoomSides = sides;
+    return sides;
+  }
+
+  private lineAndRoomSides: [Obstacles, Obstacles] | null = null;
 
   /** Whether a member of staff is still about: alive, and not someone else given their id. */
   private present(hand: Hand): boolean {
@@ -2973,21 +3015,42 @@ export class Terminals {
         const [c, sn] = [Math.cos(i.heading), Math.sin(i.heading)];
         return Math.abs((x - i.x) * c + (y - i.y) * sn) > i.length / 2 + 0.3 || Math.abs(-(x - i.x) * sn + (y - i.y) * c) > i.width / 2 + 0.3;
       });
-    const floor: Floor = {
-      open: (x, y) => level.some((grid) => grid.cellAt(x, y) >= 0) && this.withinWalls(x, y) && clearOfFurniture(x, y),
-      clear: (ax, ay, bx, by) => this.clearStep(place.floor, ax, ay, bx, by),
-    };
+    const open = (x: number, y: number): boolean => level.some((grid) => grid.cellAt(x, y) >= 0) && this.withinWalls(x, y) && clearOfFurniture(x, y);
+    // A body fits: inside the building and off its inner walls by half a body's width, clear of the furniture.
+    const stand = (x: number, y: number): boolean =>
+      [[0, 0], [BODY, 0], [-BODY, 0], [0, BODY], [0, -BODY]].every(([dx, dy]) => this.withinWalls(x + dx, y + dy)) && !this.innerWalls.across(place.floor, x, y, 0, BODY, BODY) && clearOfFurniture(x, y);
     const queue = this.queues.get(place.id);
+    // The staff walk straight from the door to their posts, round what walkers go round: the walls,
+    // the lines' ropes, the rooms' walls and every piece of furniture, but for what the place's own
+    // staff stand in, walked through along a row, as a desk's place behind its counter or a booth.
+    const posts: Point[] = queue ? queue.servers.map((s) => postAt(place, s, { open, stand, clear: () => true }, queue.servers)) : [this.freeSpot(place)];
+    const round = new Obstacles();
+    for (const item of near) {
+      if (posts.some(([x, y]) => under(item, x, y))) continue;
+      const c = cornersOf(item);
+      for (let i = 0; i < 4; i += 1) round.add(c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1]);
+    }
+    const lines = this.linesAndRooms()[arrivals ? 0 : 1];
+    const floor: Floor = {
+      open,
+      stand,
+      clear: (ax, ay, bx, by) => this.clearStep(place.floor, ax, ay, bx, by) && !lines.crosses(ax, ay, bx, by) && !round.crosses(ax, ay, bx, by),
+    };
     if (!queue) {
-      const till: Point = this.freeSpot(place);
+      const till: Point = posts[0];
       const mapped = place.room >= 0 ? this.layout.terminals.areas[place.room].poly : null;
-      // A door into the back of the shop a few metres from its counter, inside the shop if the counter is.
+      // A door into the back of the shop a few metres from its counter, inside the shop if the counter
+      // is: on the walking floor, at a point of the compass; failing that, anywhere a body fits, at
+      // a point of a finer compass, as at the end of the aisle behind a café's counter.
       const room = mapped && insidePolygon(mapped, till[0], till[1]) ? mapped : null;
       let door: Point | null = null;
-      for (const r of [3, 2, 4.5, 1.5, 6]) {
-        for (let k = 0; k < 8 && !door; k += 1) {
-          const [x, y] = [till[0] + r * Math.cos((k * Math.PI) / 4), till[1] + r * Math.sin((k * Math.PI) / 4)];
-          if (floor.open(x, y) && (!room || insidePolygon(room, x, y)) && floor.clear(x, y, till[0], till[1])) door = [x, y];
+      for (const [fits, turns] of [[open, 8], [stand, 16]] as const) {
+        for (const r of [3, 2, 4.5, 1.5, 6]) {
+          for (let k = 0; k < turns && !door; k += 1) {
+            const [x, y] = [till[0] + r * Math.cos((k * 2 * Math.PI) / turns), till[1] + r * Math.sin((k * 2 * Math.PI) / turns)];
+            if (fits(x, y) && (!room || insidePolygon(room, x, y)) && floor.clear(x, y, till[0], till[1])) door = [x, y];
+          }
+          if (door) break;
         }
         if (door) break;
       }
