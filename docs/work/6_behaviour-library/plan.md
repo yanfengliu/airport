@@ -1,6 +1,6 @@
 # Rules of behaviour as a library
 
-Status: active
+Status: complete
 Owner: Claude, main session
 Created: 2026-12-02
 Updated: 2026-12-02
@@ -50,10 +50,10 @@ The survey this plan is drawn from mapped each rule, its file and lines, and wha
 
 ## Acceptance criteria
 
-- [ ] Every rule in the catalogue lives in `src/sim/behaviour/`, takes its numbers as parameters, and is held by tests on a made-up scene of its own.
-- [ ] Nothing in `src/sim/behaviour/` imports the airport (`test/repo.test.ts`).
-- [ ] The goldens are unchanged by every milestone, and the gates pass on each.
-- [ ] The catalogue says of each rule what it decides, from what, where its law comes from when it has one, and its parameters.
+- [x] Every rule in the catalogue lives in `src/sim/behaviour/`, takes its numbers as parameters, and is held by tests on a made-up scene of its own.
+- [x] Nothing in `src/sim/behaviour/` imports the airport (`test/repo.test.ts`).
+- [x] The goldens are unchanged by every milestone, and the gates pass on each.
+- [x] The catalogue says of each rule what it decides, from what, where its law comes from when it has one, and its parameters.
 
 ## Implementation steps
 
@@ -66,7 +66,13 @@ The survey this plan is drawn from mapped each rule, its file and lines, and wha
 
 ## Outcome
 
-Pending. Record the verified revision, checks and limitations at closure.
+Complete, verified at 8650c8e on 2026-12-02. The rules of driving, lines and service, work, walking, the time of day and arrivals are a library, `src/sim/behaviour/`, of plain functions and small classes over parameter types of their own, which loads nothing outside its own folder (`test/repo.test.ts`), each rule held by tests on made-up scenes in `test/behaviour-*.test.ts` and described in [the catalogue](../../design/behaviour.md). The airport's systems use it and behave exactly as before: every golden stood through every milestone and the review's repairs, but for the people's fingerprint, pinned anew once (ba65dcb) because the record of waits gained a field the fingerprint folds; folded without it, every golden was as pinned before.
+
+Checks at 8650c8e: `npm run typecheck`, `npm run build`, `npm run audit`, `npm test` (96 files, 904 tests) and `node tools/sim/goldens.ts`, every system as pinned; breakages of each rule made one at a time, each red, are in `docs/learning/gate-proofs.md`. `npm run visual` was last run at M5 (984c104); nothing drawn or clicked changed after it.
+
+Review: [round 0](reviews/0_implementation.md), of M1 to M5 at 984c104, by two fresh Claude subagents, Codex being at its usage limit and the Claude CLI not logged in; the same model family as the author. Of 29 findings, none P0, 27 were repaired in 80f511e, ba65dcb and 8650c8e, three of them in part; F12, the library's words for a counter, is noted; F23, posts held by a recycled id, goes to work unit 7. The repairs were checked by the gates and by breaking each, not reviewed again. They made the library stand alone (its own `Random` and geometry), took the numbers still written into it as parameters (the walking grid's `Wayfinding`, the obstacles' bucket size, a driver's slowest speed, a line's `LineTerms`, the width of the waits' bins, the late leads in seconds), moved stop or go at an amber into it (`stopsForLight`), made the hour, the shift and the crews go round midnight and before the clock's first, and corrected the catalogue where it said more than the code does.
+
+Limitations: the rules that read the airport's places, lanes and people stay in its systems, as each milestone below says; a train's braking, the road net's `RUNS_ON` and the schedule's windows keep their own arithmetic, since moving them would change what they do. The suite took 200 to 385 s over the unit, depending on what else the machine ran, and each day-long run in it is given 420 s.
 
 M0, the goldens. A fingerprint of each system is folded every simulated minute: every driver's id, link, lane, place and speed to the last bit, its way, every junction's lights and the books of the roads; everyone in the terminals, where, on which floor, doing what, in which line and seat, every line's order and its servers, and the books of the people and the bags; every aircraft, where, how high and fast, in which phase, its passengers off and on, and the tower's books; every train, where, how fast, its doors and its load. They are read off every simulated hour of the two day-long runs of the suite (roads from 04:00 on seed 7; people with the airside from 04:00 on seed 7) and every minute of five after the airport opens as the app opens it (08:30 on seed 7, after its warm-up, all four systems). Folding them costs a fifth of a millisecond for the people of a busy morning, 0.3 s in a day; the app's run takes 7 s. Pinned values written twice in fresh processes are the same, and the roads day's checksum is as before (3807671991), so reading them changes nothing.
 
