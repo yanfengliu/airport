@@ -5,7 +5,8 @@
 //
 // Every `every` simulated seconds: parties and staff inside, people created, boarded, missed and
 // gone, security and check-in waits, bags, and the time a step takes. At the end, the books are
-// balanced: everyone created must have boarded, missed, left, or still be inside.
+// balanced: everyone created must have boarded, missed, left, or still be inside; and the run's
+// fingerprints, of the people and of the airside, at every hour (tools/sim/fingerprint.ts).
 
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -14,6 +15,8 @@ import { layoutFrom } from '../../src/shared/layout-from.ts';
 import { formatClock } from '../../src/shared/sun.ts';
 import { Sim } from '../../src/sim/sim.ts';
 import { percentile } from '../../src/sim/terminal/terminals.ts';
+import { CONFIG } from '../../src/sim/config.ts';
+import { FOLD_STEPS, type Golden, type Print, fingerprintLine, mark, printSim } from './fingerprint.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const argv = process.argv.slice(2);
@@ -34,8 +37,13 @@ let nextReport = sim.time;
 started = performance.now();
 let lastWall = started;
 let lastSteps = 0;
+const prints: Record<string, Print> = {};
+const marks: Golden = {};
+const HOUR_STEPS = Math.round(3600 / CONFIG.dt);
 while (sim.time < end) {
   sim.step();
+  if (sim.steps % FOLD_STEPS === 0) printSim(prints, sim);
+  if (sim.steps % HOUR_STEPS === 0) mark(marks, prints);
   if (sim.time >= nextReport) {
     nextReport += every;
     const s = t.stats;
@@ -74,6 +82,7 @@ const lines = [...t.queues.entries()].map(([id, q]) => ({ name: t.plan.places[id
 console.log(`longest waits by queue (min): ${lines.map((q) => `${q.name} ${q.longest} (${q.open}/${q.of} open, ${q.line} in line)`).join('; ')}`);
 const arrivingBalance = s.arriving.created - s.arriving.left - a.arrivingHere;
 console.log(`balance: departing ${departingBalance} unaccounted, arriving ${arrivingBalance} unaccounted; missed ${((100 * s.departing.missed) / Math.max(1, s.departing.boarded + s.departing.missed)).toFixed(2)}% of those whose flight left`);
+console.log(fingerprintLine(marks));
 console.log(`ran ${hours} h in ${((performance.now() - started) / 1000).toFixed(1)} s; checksum ${sim.checksum()}`);
 
 // The acceptance criteria for people and bags, judged on this run; exit code 1 if any fails.

@@ -4,12 +4,14 @@
 // and a whole day of people judged on theirs (everyone and every bag accounted for, misses,
 // mishandled bags and security waits within their limits). Neither judges time, so the two run side
 // by side, and from the start of the suite alongside the other tests (vite.config.ts): the people
-// day is the longest thing in it. Bound: seed 7, from 04:00; run the tools with other seeds and
-// starts for more.
+// day is the longest thing in it. Each run is also held to its golden (tools/sim/fingerprint.ts):
+// the fingerprints of everything it runs, hour by hour, exactly as pinned in test/goldens.json.
+// Bound: seed 7, from 04:00; run the tools with other seeds and starts for more.
 
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { DAY_RUNS, readFingerprints, readGoldens } from '../tools/sim/fingerprint.ts';
 import { repoRoot } from './helpers/layout.ts';
 
 /** Run one of the benchmark tools to its end: its exit status and everything it printed. */
@@ -22,17 +24,23 @@ const tool = (name: string, args: string[]): Promise<{ status: number | null; ou
     child.on('close', (status) => done({ status, output }));
   });
 
+const goldens = readGoldens();
+const [ROADS, PEOPLE] = Object.keys(DAY_RUNS);
+const PIN = 'differs from its golden: a change made to change behaviour pins it anew with `node tools/sim/goldens.ts --write` and says so';
+
 describe.concurrent('a day on the roads and a day of people', () => {
-  it('passes the roads benchmark on seed 7', async () => {
-    const run = await tool('roads.ts', ['--hours', '24', '--start', '04:00', '--seed', '7', '--every', '86400']);
+  it('passes the roads benchmark on seed 7, exactly as pinned', async () => {
+    const run = await tool(DAY_RUNS[ROADS].tool, DAY_RUNS[ROADS].args);
     expect(run.output).toMatch(/^pass:/m);
     expect(run.status).toBe(0);
+    expect(readFingerprints(run.output), `${ROADS} ${PIN}`).toEqual(goldens[ROADS]);
   }, 480_000);
 
-  it('passes the people benchmark on seed 7', async () => {
-    const run = await tool('people.ts', ['--hours', '24', '--start', '04:00', '--seed', '7', '--every', '86400']);
+  it('passes the people benchmark on seed 7, exactly as pinned', async () => {
+    const run = await tool(DAY_RUNS[PEOPLE].tool, DAY_RUNS[PEOPLE].args);
     expect(run.output).toMatch(/^pass:/m);
     expect(run.status).toBe(0);
+    expect(readFingerprints(run.output), `${PEOPLE} ${PIN}`).toEqual(goldens[PEOPLE]);
     // This timetable has a quiet overnight period after its final arrivals. A full
     // belt can conserve every case indefinitely while nobody gets to collect it.
     const arrivals = JSON.parse(run.output.match(/; arriving: (\{[^}]+\})/)![1]) as {created:number;left:number};

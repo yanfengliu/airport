@@ -55,7 +55,7 @@ The survey this plan is drawn from mapped each rule, its file and lines, and wha
 
 ## Implementation steps
 
-- [ ] M0: goldens of every system.
+- [x] M0: goldens of every system (`tools/sim/fingerprint.ts`, `tools/sim/goldens.ts`, `test/goldens.json`, held by `test/day.test.ts` and `test/goldens.test.ts`).
 - [ ] M1: the boundary test, and the driving rules.
 - [ ] M2: lines and service.
 - [ ] M3: work.
@@ -65,3 +65,5 @@ The survey this plan is drawn from mapped each rule, its file and lines, and wha
 ## Outcome
 
 Pending. Record the verified revision, checks and limitations at closure.
+
+M0, the goldens. A fingerprint of each system is folded every simulated minute: every driver's id, link, lane, place and speed to the last bit, its way, every junction's lights and the books of the roads; everyone in the terminals, where, on which floor, doing what, in which line and seat, every line's order and its servers, and the books of the people and the bags; every aircraft, where, how high and fast, in which phase, its passengers off and on, and the tower's books; every train, where, how fast, its doors and its load. They are read off every simulated hour of the two day-long runs of the suite (roads from 04:00 on seed 7; people with the airside from 04:00 on seed 7) and every minute of five after the airport opens as the app opens it (08:30 on seed 7, after its warm-up, all four systems). Folding them costs a fifth of a millisecond for the people of a busy morning, 0.3 s in a day; the app's run takes 7 s. Pinned values written twice in fresh processes are the same, and the roads day's checksum is as before (3807671991), so reading them changes nothing.

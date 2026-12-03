@@ -5,6 +5,7 @@
 //
 // Prints, every `every` simulated seconds: vehicles on the map, how many have come and gone, the
 // mean speed on each freeway, the longest any vehicle has stood still, and what could not get in.
+// At the end, the run's fingerprint at every hour (tools/sim/fingerprint.ts).
 
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -14,6 +15,7 @@ import { formatClock } from '../../src/shared/sun.ts';
 import { CONFIG } from '../../src/sim/config.ts';
 import { Rng } from '../../src/sim/rng.ts';
 import { RoadSim } from '../../src/sim/roads/roads.ts';
+import { FOLD_STEPS, Print, fingerprintLine, printRoads } from './fingerprint.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const argv = process.argv.slice(2);
@@ -48,10 +50,15 @@ const end = time + hours * 3600;
 let nextReport = time;
 const wall = performance.now();
 let steps = 0;
+const print = new Print();
+const marks: string[] = [];
+const HOUR_STEPS = Math.round(3600 / CONFIG.dt);
 while (time < end) {
   time += CONFIG.dt;
   steps += 1;
   roads.step(CONFIG.dt, time, time % 86400);
+  if (steps % FOLD_STEPS === 0) printRoads(print, roads);
+  if (steps % HOUR_STEPS === 0) marks.push(print.hex);
   if (time >= nextReport) {
     nextReport += every;
     const s = roads.traffic.stats;
@@ -78,5 +85,6 @@ if (stops && s.stopsMissed > 0.05 * stops) failures.push(`${s.stopsMissed} of ${
 // straight into a lane that opens and kept the lane for a turn through the junctions before it).
 if (s.missedTurns * 5000 > s.spawned) failures.push(`${s.missedTurns} turns missed by ${s.spawned} drivers`);
 if (hours >= 24) console.log(failures.length ? `FAIL: ${failures.join('; ')}` : 'pass: nobody stuck ten minutes, the freeways carry their demand, the curbs are served, hardly a turn is missed');
+console.log(fingerprintLine({ roads: marks }));
 console.log(`ran ${hours} h in ${elapsed.toFixed(1)} s (${Math.round((hours * 3600) / elapsed)}x real time, ${((elapsed * 1000) / steps).toFixed(2)} ms a step); checksum ${roads.checksum()}`);
 process.exit(hours >= 24 && failures.length ? 1 : 0);
