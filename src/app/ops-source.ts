@@ -3,7 +3,7 @@ import { SERVICE_KINDS } from '../sim/airside/ground-service.ts';
 // panel itself knows nothing of how the airport works. Cheap enough to take once a second.
 
 import { NOT_YET, TAXI_IN_NOMINAL } from '../sim/airside/flights.ts';
-import { DAY } from '../sim/schedule.ts';
+import { secondsOfDay } from '../sim/behaviour/time/day.ts';
 import type { Sim } from '../sim/sim.ts';
 import { tailwindOn28 } from '../sim/weather.ts';
 import type { OpsSnapshot } from '../ui/ops.ts';
@@ -108,7 +108,7 @@ export function opsSnapshot(sim: Sim): OpsSnapshot {
     }
   }
 
-  const events = [...airside.events, ...(t?.events ?? [])].sort((a, b) => b.time - a.time).slice(0, 14).map((e) => ({ time: ((e.time % DAY) + DAY) % DAY, kind: e.kind, text: e.text }));
+  const events = [...airside.events, ...(t?.events ?? [])].sort((a, b) => b.time - a.time).slice(0, 14).map((e) => ({ time: secondsOfDay(e.time), kind: e.kind, text: e.text }));
   const w = airside.weather;
   return {
     plan: tower.plan.name,

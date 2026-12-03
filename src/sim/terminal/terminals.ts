@@ -36,6 +36,8 @@ import { crewAt, resizeCrew } from '../behaviour/work/crews.ts';
 import { nearestFree } from '../behaviour/work/dispatch.ts';
 import { shiftOf, staffPosts } from '../behaviour/work/shifts.ts';
 import { wanderTo } from '../behaviour/work/wander.ts';
+import { showUp } from '../behaviour/arrivals/show-up.ts';
+import { hourIndex, hourOfDay } from '../behaviour/time/day.ts';
 import { openWhereCrossed, type FloorArea } from './doorways.ts';
 import type { Transit } from '../transit/trains.ts';
 
@@ -74,8 +76,8 @@ const HOUSEKEEPING = 5;
 /** At a mid-day start, travellers who came more than this many seconds before are through security. */
 const WARM_THROUGH = 2400;
 const { shiftsFrom: SHIFTS_FROM, shiftHours: SHIFT_HOURS, cleaners: CLEANERS, wander: WANDER } = CONFIG.staff;
-const { staffing: STAFFING, service: SERVICE } = CONFIG.lines;
-const { lateShare: LATE_SHARE, lateLead: LATE_LEAD } = CONFIG.travellers;
+const { staffing: STAFFING, service: SERVICE, night: NIGHT } = CONFIG.lines;
+const SHOW_UP = CONFIG.travellers.showUp;
 /** Metres from its gate within which a party can be boarding that gate's flight. */
 const GATE_REACH = 60;
 /**
@@ -1339,7 +1341,7 @@ export class Terminals {
     for (const visit of this.book.visits.values()) {
       if (this.plan.checkpoint.get(this.areaOf(visit)) !== checkpoint) continue;
       const at = visit.rotation.dep - 5400;
-      byHour[(((Math.floor(at / 3600) % 24) + 24) % 24)] += visit.rotation.paxOut;
+      byHour[hourIndex(at)] += visit.rotation.paxOut;
     }
     // The book holds whole days of the same timetable: count them by the day each visit belongs to,
     // not by the day its departure falls on, which for an overnight stay is the next.
@@ -1525,11 +1527,7 @@ export class Terminals {
         left -= size;
         // How early people come: earlier for flights abroad, never later than the bag cut-off if
         // they have bags to check; of those with none, a few cut it fine, and some of them run.
-        const hasBags = this.rng.chance(international ? 0.85 : 0.55);
-        const late = !hasBags && this.rng.chance(LATE_SHARE);
-        const lead = late
-          ? this.rng.range(LATE_LEAD[0], LATE_LEAD[1]) * 60 * (international ? 1.5 : 1)
-          : international ? this.rng.bounded(9600, 1800, 5400, 15000) : this.rng.bounded(6300, 1500, 3000, 12000);
+        const { bags: hasBags, lead } = showUp(international ? SHOW_UP.international : SHOW_UP.domestic, this.rng);
         const bags = hasBags ? Math.max(1, Math.round(size * this.rng.range(0.6, 1.2))) : 0;
         this.pending.push({ at: visit.std - lead, visit: visit.id, size, bags });
         added = true;
@@ -2523,8 +2521,8 @@ export class Terminals {
 
   /** Open as many lanes, desks and booths as the line needs, within what the place has. */
   private manageLanes(now: number): void {
-    const hour = (now / 3600) % 24;
-    const night = hour < 4.5 || hour > 23.5;
+    const hour = hourOfDay(now);
+    const night = hour < NIGHT[1] || hour > NIGHT[0];
     for (const [placeId, queue] of this.queues) {
       const place = this.plan.places[placeId];
       if (place.kind === 'holdroom') continue;
@@ -2564,7 +2562,7 @@ export class Terminals {
       }
     }
     // A new shift: everyone at a post goes home, by the garage, and others take their places.
-    const shift = shiftOf((now / 3600) % 24, SHIFTS_FROM, SHIFT_HOURS);
+    const shift = shiftOf(hourOfDay(now), SHIFTS_FROM, SHIFT_HOURS);
     const handover = this.shift >= 0 && shift !== this.shift;
     this.shift = shift;
     staffPosts(
@@ -2600,7 +2598,7 @@ export class Terminals {
   }
 
   private manageCleaners(now: number): void {
-    const want = crewAt((now / 3600) % 24, CLEANERS.from, CLEANERS.to, CLEANERS.day, CLEANERS.night);
+    const want = crewAt(hourOfDay(now), CLEANERS.from, CLEANERS.to, CLEANERS.day, CLEANERS.night);
     this.cleaners = this.cleaners.filter((id) => this.people.alive[id] && this.people.role[id] === ROLE.cleaner);
     // Fewer at night: those not needed go home by the garage, but none at work in a restroom. A new one starts at a shop.
     resizeCrew(

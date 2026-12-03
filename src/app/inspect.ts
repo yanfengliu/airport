@@ -5,8 +5,8 @@ import type { AircraftLayer } from '../render/dynamic/aircraft-layer.ts';
 import { formatClock } from '../shared/sun.ts';
 import type { Aircraft } from '../sim/airside/aircraft.ts';
 import { NOT_YET } from '../sim/airside/flights.ts';
+import { secondsOfDay } from '../sim/behaviour/time/day.ts';
 import { AIRCRAFT, AIRLINE_BY_CODE, DESTINATIONS } from '../sim/fleet.ts';
-import { DAY } from '../sim/schedule.ts';
 import type { Sim } from '../sim/sim.ts';
 import type { InspectorInfo } from '../ui/inspector.ts';
 
@@ -61,7 +61,7 @@ const PHASES: Record<string, string> = {
   climb: 'Climbing out',
 };
 
-const clock = (t: number): string => (Number.isFinite(t) ? formatClock(((t % DAY) + DAY) % DAY) : '—');
+const clock = (t: number): string => (Number.isFinite(t) ? formatClock(secondsOfDay(t)) : '—');
 
 export function describeAircraft(sim: Sim, a: Aircraft, following: boolean): InspectorInfo {
   const v = a.visit;

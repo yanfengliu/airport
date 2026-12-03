@@ -2,6 +2,7 @@
 // times and the status a flight board would show.
 
 import type { Turnaround } from './ground-service.ts';
+import { secondsOfDay } from '../behaviour/time/day.ts';
 import { DESTINATIONS } from '../fleet.ts';
 import { DAY, type Rotation } from '../schedule.ts';
 
@@ -68,7 +69,6 @@ export function closePassengerDoors(visit: Visit, now: number): void {
 }
 
 /** Seconds of the day of a simulation time, which may be negative. */
-const clock = (t: number): number => ((t % DAY) + DAY) % DAY;
 
 /** Minutes a flight may run behind schedule before the board calls it delayed. */
 const DELAY_SHOWN = 10 * 60;
@@ -173,7 +173,7 @@ export class FlightBook {
         status = v.deplaned < v.rotation.paxIn ? 'At gate' : 'Arrived';
         tone = 'done';
       }
-      rows.push({ visit: v.id, flight: v.rotation.arrFlight, airline: v.rotation.airline, city: DESTINATIONS[v.rotation.from].city, scheduled: clock(v.sta), estimated: clock(v.onBlockAt !== NOT_YET ? v.onBlockAt : eta), gate: v.stand, status, tone });
+      rows.push({ visit: v.id, flight: v.rotation.arrFlight, airline: v.rotation.airline, city: DESTINATIONS[v.rotation.from].city, scheduled: secondsOfDay(v.sta), estimated: secondsOfDay(v.onBlockAt !== NOT_YET ? v.onBlockAt : eta), gate: v.stand, status, tone });
     }
     const shown = (id: number): number => {
       const v = this.visits.get(id)!;
@@ -206,7 +206,7 @@ export class FlightBook {
         status = 'Cancelled';
         tone = 'late';
       }
-      rows.push({ visit: v.id, flight: v.rotation.depFlight, airline: v.rotation.airline, city: DESTINATIONS[v.rotation.to].city, scheduled: clock(v.std), estimated: clock(v.offBlockAt !== NOT_YET ? v.offBlockAt : v.etd), gate: v.stand, status, tone });
+      rows.push({ visit: v.id, flight: v.rotation.depFlight, airline: v.rotation.airline, city: DESTINATIONS[v.rotation.to].city, scheduled: secondsOfDay(v.std), estimated: secondsOfDay(v.offBlockAt !== NOT_YET ? v.offBlockAt : v.etd), gate: v.stand, status, tone });
     }
     rows.sort((a, b) => this.visits.get(a.visit)!.etd - this.visits.get(b.visit)!.etd);
     return rows.slice(0, limit);

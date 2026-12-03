@@ -2,6 +2,7 @@
 // and its hall. Pickup traffic starts after the aircraft actually reaches its stand.
 import type { Stand } from '../../shared/layout.ts';
 import { departureClosed, NOT_YET, type FlightBook } from '../airside/flights.ts';
+import { waveShare } from '../behaviour/arrivals/rates.ts';
 import { CONFIG } from '../config.ts';
 import { AIRLINE_BY_CODE } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
@@ -10,17 +11,8 @@ import type { Link, RoadNet } from './net.ts';
 
 type Direction = 'dropOff' | 'pickUp';
 type Location = { x: number; y: number };
-type Timing = readonly [number, number, number];
 type Frontage = { index: number; share: number }[];
 const settings = CONFIG.curbTraffic;
-
-/** Fraction of a triangular arrival wave on the roads by the given elapsed time in minutes. */
-function fraction(t: number, [first, peak, last]: Timing): number {
-  if (t <= first) return 0;
-  if (t >= last) return 1;
-  if (t <= peak) return (t - first) ** 2 / ((last - first) * (peak - first));
-  return 1 - (last - t) ** 2 / ((last - first) * (last - peak));
-}
 
 /** Spread vehicles over the nearby curb segments in proportion to their available frontage. */
 function frontage(at: Location, links: readonly Link[], positions: Location[]): Frontage {
@@ -86,8 +78,8 @@ export class FlightCurbDemand {
       if (!curb) continue;
       const local = 1 - (AIRLINE_BY_CODE[r.airline]?.connecting ?? 0);
       const vehiclesPerHour = 60 * settings.tripsPerPassenger;
-      if (out) this.add('dropOff', curb.departures, r.paxOut * local * vehiclesPerHour * (fraction(lead, departure) - fraction(lead - 1, departure)));
-      if (into) this.add('pickUp', r.customs ? curb.international : curb.domestic, r.paxIn * (r.customs ? 1 : local) * vehiclesPerHour * (fraction(since + 1, arrival) - fraction(since, arrival)));
+      if (out) this.add('dropOff', curb.departures, r.paxOut * local * vehiclesPerHour * (waveShare(lead, departure) - waveShare(lead - 1, departure)));
+      if (into) this.add('pickUp', r.customs ? curb.international : curb.domestic, r.paxIn * (r.customs ? 1 : local) * vehiclesPerHour * (waveShare(since + 1, arrival) - waveShare(since, arrival)));
     }
   }
 

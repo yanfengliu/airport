@@ -10,7 +10,8 @@ import { CONFIG } from './config.ts';
 import { passengerHalls } from './terminal/passenger-halls.ts';
 import { Rng } from './rng.ts';
 import { RoadSim } from './roads/roads.ts';
-import { DAY, buildSchedule, type Rotation } from './schedule.ts';
+import { buildSchedule, type Rotation } from './schedule.ts';
+import { secondsOfDay } from './behaviour/time/day.ts';
 import { Terminals } from './terminal/terminals.ts';
 import { buildTransit } from './transit/routes.ts';
 import type { Transit } from './transit/trains.ts';
@@ -83,7 +84,7 @@ export class Sim {
   }
 
   get secondsOfDay(): number {
-    return ((this.time % DAY) + DAY) % DAY;
+    return secondsOfDay(this.time);
   }
 
   // ---- commands: what the operations panel may change ----------------------------------------

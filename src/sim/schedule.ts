@@ -3,11 +3,12 @@
 // long-haul flights, overnight parking and a first wave of departures in the morning.
 
 import type { Stand } from '../shared/layout.ts';
+import { DAY } from './behaviour/time/day.ts';
 import { CONFIG } from './config.ts';
 import { AIRCRAFT, AIRLINES, BANKS, DESTINATIONS, LONG_HAUL_KM, type Airline, type Destination } from './fleet.ts';
 import type { Rng } from './rng.ts';
 
-export const DAY = 86_400;
+export { DAY };
 
 export interface Rotation {
   id: number;

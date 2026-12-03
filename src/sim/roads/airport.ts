@@ -6,6 +6,7 @@ import type { Stand } from '../../shared/layout.ts';
 import type { FlightBook } from '../airside/flights.ts';
 import type { PassengerHalls } from '../terminal/passenger-halls.ts';
 import { FlightCurbDemand } from './flight-curbs.ts';
+import { dueIn } from '../behaviour/arrivals/rates.ts';
 import type { Rng } from '../rng.ts';
 import { hourlyShare, paintFor } from './demand.ts';
 import type { Link, RoadNet } from './net.ts';
@@ -172,7 +173,7 @@ export class AirportTraffic {
         if (this.flights) rate = this.flights.perHour[errand] * this.scale;
         this.curbDemandPerHour[errand] = rate;
       }
-      this.owed[errand] += rate * dt / 3600;
+      this.owed[errand] += dueIn(rate, dt);
       let tries = 0;
       while (this.owed[errand] >= 1 && tries < 2) {
         tries += 1;

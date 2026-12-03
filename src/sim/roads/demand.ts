@@ -2,12 +2,15 @@
 // map and leaving at another edge, at volumes that follow the hours of the day.
 
 import { CAR_PAINT, PLAIN_PAINTS, PLAIN_SHARE } from '../../shared/vehicle-paint.ts';
+import { dueIn } from '../behaviour/arrivals/rates.ts';
+import { hourOfDay, profileAt } from '../behaviour/time/day.ts';
+import { CONFIG } from '../config.ts';
 import type { Rng } from '../rng.ts';
 import type { Link, RoadNet } from './net.ts';
 import type { RoadTraffic, Vehicle, VehicleKind } from './traffic.ts';
 
 /** Share of the daily peak flowing in each hour of the day. */
-const HOURLY = [0.12, 0.08, 0.07, 0.08, 0.15, 0.36, 0.7, 0.95, 1, 0.86, 0.76, 0.75, 0.78, 0.8, 0.86, 0.95, 1, 1, 0.9, 0.7, 0.55, 0.45, 0.32, 0.2];
+const HOURLY = CONFIG.roadDemand.hourly;
 
 /** Vehicles an hour that one lane brings in at the peak, by the kind of road. */
 const LANE_FLOW: Record<string, number> = { motorway: 1150, trunk: 700, primary: 380, secondary: 240, tertiary: 150 };
@@ -24,11 +27,9 @@ export function paintFor(rng: Rng, kind: VehicleKind): number {
   return rng.chance(PLAIN_SHARE) ? rng.pick(PAINT.slice(0, PLAIN_PAINTS)) : rng.pick(PAINT);
 }
 
+/** The share of the peak hour's traffic at a time of day. */
 export function hourlyShare(secondsOfDay: number): number {
-  const h = (secondsOfDay / 3600) % 24;
-  const a = HOURLY[Math.floor(h) % 24];
-  const b = HOURLY[(Math.floor(h) + 1) % 24];
-  return a + (b - a) * (h - Math.floor(h));
+  return profileAt(HOURLY, hourOfDay(secondsOfDay));
 }
 
 interface Entry {
@@ -116,7 +117,7 @@ export class ThroughTraffic {
   step(traffic: RoadTraffic, dt: number, secondsOfDay: number): void {
     const share = hourlyShare(secondsOfDay) * this.scale;
     for (const entry of this.entries) {
-      const wanted = (entry.peak * share * dt) / 3600;
+      const wanted = dueIn(entry.peak * share, dt);
       entry.owed += wanted;
       const road = this.byRoad(entry.link.name);
       road.requested += wanted;

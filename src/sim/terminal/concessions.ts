@@ -1,3 +1,4 @@
+import { secondsOfDay } from '../behaviour/time/day.ts';
 import { CONFIG } from '../config.ts';
 import type { Rng } from '../rng.ts';
 import { DAY } from '../schedule.ts';
@@ -31,7 +32,7 @@ export interface ConcessionSummary {
 const settings = CONFIG.concessions;
 
 export function tradingHours(now: number): boolean {
-  const hour = (((now % DAY) + DAY) % DAY) / 3600;
+  const hour = secondsOfDay(now) / 3600;
   return hour >= CONFIG.staff.shopsOpen[0] && hour < CONFIG.staff.shopsOpen[1];
 }
 

@@ -4,6 +4,8 @@ How it stands now. Edit this in place when a rule moves into the library or chan
 
 `src/sim/behaviour/` holds the rules by which the simulation's drivers and people behave, as plain functions and small state over parameter types of their own, for this simulation and any other: it imports nothing of the airport, only itself, the seeded random source and shared geometry (`test/repo.test.ts` holds that). The airport's values for the parameters are in `src/sim/config.ts`, and its systems (the road traffic, the terminals, the people) call the rules. Each rule is held by tests on made-up scenes of its own, with made-up numbers (`test/behaviour-*.test.ts`); what the airport makes of it, by the airport's own tests.
 
+Its parts: [driving](#driving-driving), [lines and service](#lines-and-service-lines), [work](#work-work), [walking](#walking-walking), [the time of day](#the-time-of-day-time) and [arrivals](#arrivals-arrivals), each a folder of small modules.
+
 Moving a rule here leaves what the simulation does exactly as it was, to the last bit: the goldens hold that (`tools/sim/fingerprint.ts`, `test/goldens.json`), fingerprints of every driver, person, aircraft and train, folded every simulated minute over the two day-long runs of the suite and the first minutes of the airport as the app opens it. A change made to change what a rule does pins them anew (`node tools/sim/goldens.ts --write`) and says so in its commit.
 
 ## Driving (`driving/`)
@@ -99,3 +101,26 @@ Steering (`steering.ts`):
 - `paceIn`: the share of its own speed a crowd allows a walker, by how many stand in the cell it makes for: at the airport more than 5, 0.6; more than 9, 0.3 (`CONFIG.walking.crowd`).
 
 Still in the people system (`src/sim/terminal/people.ts`), since they read its people: where in a cell each walker makes for (a place of its own off the middle), stepping out of a line and up to a counter, the walk to a seat, and the way straight for a goal on a floor cut off from it.
+
+## The time of day (`time/`)
+
+The simulation's clock counts seconds from a midnight; much of what people do goes by the hour of the day.
+
+- `DAY`, `secondsOfDay`: seconds in a day, and the seconds since the last midnight, a time before the clock's first wrapping to the day before. The schedule's `DAY` is this one; the simulation's time of day, the flight boards' times and the times the inspector and the operations panel show are reckoned by `secondsOfDay`.
+- `hourOfDay`: the hour of the day with its fraction, of a time on a clock counting up from a midnight; at the airport the hour by which the terminals change shift, size the cleaning crew and judge it night at the lines. `hourIndex`: the whole hour, 0 to 23, a time falls in, before the first midnight too; the terminals count each checkpoint's busiest hour by it.
+- `profileAt`: a value given for each hour of the day, at the hour, read in a straight line between the hours either side, round midnight from the last to the first. At the airport, the share of the peak hour's road traffic (`CONFIG.roadDemand.hourly`), for through traffic and the airport's own errands.
+
+The windows of the day stay where they are used, each with its own edges and its numbers in `CONFIG`: shops trade from 05:00 up to 23:30 (`CONFIG.staff.shopsOpen`), cleaners work by day after 05:00 and before 23:00 (`CONFIG.staff.cleaners`, through `crewAt`), and it is night at the lines after 23:30 and before 04:30 (`CONFIG.lines.night`).
+
+## Arrivals (`arrivals/`)
+
+How many come when.
+
+Rates and waves (`rates.ts`):
+
+- `dueIn`: how many arrivals fall due in so many seconds at a rate an hour. Owed a fraction at a time, they come once a whole one is owed. At the airport through traffic enters at the map's edges at each road's peak rate times the hour's share, three at most a step, a little at random in the gaps, the rest owed (at most 40, the tail of a queue beyond the map); and the airport's errands, drop-offs and pick-ups by the flights and trips to and from the garages, come the same way, two at most a step.
+- `waveShare`: the share of a wave of arrivals come by a time: none by the first, all by the last, and between them a triangle rising to the peak and falling to the last. At the airport the cars that bring travellers for a flight come between 45 and 180 minutes before it leaves, most at 105 (90, 160 and 240 for a flight abroad), and those that fetch them between 6 and 55 minutes after it parks, most at 22 (18, 45 and 90 through customs) (`CONFIG.curbTraffic`).
+
+Coming for a departure (`show-up.ts`):
+
+- `showUp`: whether a party has bags to check in, whether it cuts it fine, and how long before departure it comes. Most come at a lead drawn from a normal spread and kept between bounds; of those with no bags, a share cut it fine, a few minutes before. At the airport, for a flight at home, 55% have bags and most come 105 minutes before, give or take 25, between 50 minutes and 3 hours 20; for a flight abroad, 85%, 160 minutes give or take 30, between 90 minutes and 4 hours 10; of those with no bags, 12% come 20 to 45 minutes before, half as much again for a flight abroad, and some of them run for the gate (`CONFIG.travellers.showUp`).

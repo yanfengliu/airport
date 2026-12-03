@@ -328,6 +328,11 @@ export const CONFIG = {
     signal: { amber: 3, clear: 1, least: 7, most: 40, idle: 5, zone: 20, gap: 2.5, short: 0.6, late: 2 },
   },
 
+  roadDemand: {
+    /** The share of the peak hour's traffic in each hour of the day, at the hour from midnight, through traffic and the airport's errands alike (src/sim/behaviour/time/day.ts, `profileAt`). */
+    hourly: [0.12, 0.08, 0.07, 0.08, 0.15, 0.36, 0.7, 0.95, 1, 0.86, 0.76, 0.75, 0.78, 0.8, 0.86, 0.95, 1, 1, 0.9, 0.7, 0.55, 0.45, 0.32, 0.2],
+  },
+
   curbTraffic: {
     /** Curb vehicles represented per local passenger, including shared rides and shuttles. */
     tripsPerPassenger: 0.14,
@@ -342,12 +347,16 @@ export const CONFIG = {
 
   travellers: {
     /**
-     * Of departing travellers with no bags to check, the share who cut it fine, and how fine:
-     * minutes before departure they come, at random between these (half as much again for a
-     * flight abroad). Some of them run for the gate.
+     * How early departing parties come (src/sim/behaviour/arrivals/show-up.ts), for a flight at home
+     * and abroad: the share with bags to check in; most at a lead, seconds before departure, drawn
+     * from a normal mean and deviation and kept between least and most; and, of those with no bags,
+     * the share who cut it fine, coming minutes before at random between `late`, times `lateBy`.
+     * Some of them run for the gate.
      */
-    lateShare: 0.12,
-    lateLead: [20, 45] as [number, number],
+    showUp: {
+      domestic: { withBags: 0.55, lead: [6300, 1500, 3000, 12000] as [number, number, number, number], lateShare: 0.12, late: [20, 45] as [number, number], lateBy: 1 },
+      international: { withBags: 0.85, lead: [9600, 1800, 5400, 15000] as [number, number, number, number], lateShare: 0.12, late: [20, 45] as [number, number], lateBy: 1.5 },
+    },
     /**
      * A service at a desk, lane, booth or gate reader is timed from the call, walking up included,
      * but ends only once the person called has reached it and been there at least this share of it.
@@ -367,6 +376,8 @@ export const CONFIG = {
      * closed checkpoint once its line is empty. Opened at once, closed one at a time.
      */
     staffing: { target: 600, mean: { checkpoint: 24, checkin: 32, customs: 45 }, least: 2, leastAtNight: 1 },
+    /** Night, for the least counters open: after the first hour of the day and before the second. */
+    night: [23.5, 4.5] as [number, number],
     /**
      * Seconds to serve someone (src/sim/behaviour/lines/service.ts): `base`, and `each` for each
      * person of a party, or each bag at check-in, the whole times a factor drawn between `low` and
