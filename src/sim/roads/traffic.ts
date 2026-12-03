@@ -13,6 +13,7 @@ import { entryLane, lanesFor, lookDistance, type Lanes } from './lane-choice.ts'
 import { PATH_RANGE, axleBack, turnHalfSpan } from './lane-path.ts';
 import { JUNCTION_LENGTH, approachOf, type Connection, type Link, type RoadNet } from './net.ts';
 import { VehiclePoser, smooth, type Carried } from './pose.ts';
+import { GREEN, RED, Signals } from './signals.ts';
 
 export type VehicleKind = 'car' | 'suv' | 'van' | 'taxi' | 'shuttle' | 'bus' | 'truck';
 
@@ -103,6 +104,13 @@ export interface Vehicle {
   tuck: Vehicle | null;
   tuckUntil: number;
   /**
+   * Until when it is looking for room to move over to a lane it has to be in: till then it slows so
+   * as to be able to stop at the last place it can move over (`CONFIG.driving.moveOver`). And the
+   * link on which it gave up waiting there, to go on and miss its turn; less than nothing if none.
+   */
+  movingOver: number;
+  gaveUpOn: number;
+  /**
    * When it means to be where its lane and another become one file, at the first place along its
    * way where lanes run together; less than nothing while it has no such plan. See
    * `CONFIG.driving.merge`.
@@ -121,12 +129,6 @@ export interface Vehicle {
   amberAt: number;
   amberGo: boolean;
 }
-
-/** What a light shows. */
-export type Light = 0 | 1 | 2;
-export const GREEN = 0;
-export const AMBER = 1;
-export const RED = 2;
 
 const DRIVING = CONFIG.driving;
 const MIN_GAP = 2.2;
@@ -150,6 +152,16 @@ const PAST_PLACE = 3;
 /** Times a driver who passed the curb, or missed a turn on the way to it, goes round to try again. */
 const STOP_TRIES = 2;
 const SIGNAL = DRIVING.signal;
+/**
+ * How long the amber lasts at the end of a road of a given limit, seconds: as long as a driver at
+ * that speed takes to reach the line from where it can no longer stop for it (`stopsFor`), in
+ * whole steps.
+ */
+const amberFor = (speed: number): number => Math.max(SIGNAL.amber, Math.ceil((REACTION + speed / (2 * BRAKE)) / CONFIG.dt - 1e-6) * CONFIG.dt);
+/** The furthest from a stop line, metres, that anyone is looked for who may be coming to it: the keenest driver on the fastest road. */
+const LINE_REACH = SIGNAL.zone + 36 * SIGNAL.gap;
+/** No links between a stop line and the link that ends at it. */
+const AT_ITS_END: readonly number[] = [];
 /** Where what a driver stops for at a line is put, metres past the line: it comes to rest `MIN_GAP` short of that. */
 const PAST_LINE = MIN_GAP - SIGNAL.short;
 /** A driver whose front is further over a line than this, metres, is in the junction and goes on out of it whatever the light shows. */
@@ -158,6 +170,7 @@ const OVER_LINE = 1;
 const MOST_HOPS = 4;
 const MERGE = DRIVING.merge;
 const TUCK = DRIVING.tuck;
+const MOVE_OVER = DRIVING.moveOver;
 const PULL_IN = DRIVING.pullIn;
 const BEND = DRIVING.bend;
 
@@ -191,6 +204,8 @@ export class RoadTraffic {
   private readonly poser: VehiclePoser;
   /** How tight the bends of each road are, for whoever drives it. */
   private readonly bends: Bends;
+  /** The lights of the junctions: whose turn at the green it is at each. */
+  readonly signals: Signals;
   /** The length of the step being made, seconds. */
   private dt: number = CONFIG.dt;
   onArrive: ((vehicle: Vehicle) => void) | null = null;
@@ -203,6 +218,7 @@ export class RoadTraffic {
     this.bends = new Bends(net);
     this.lanes = net.links.map((link) => Array.from({ length: link.lanes }, () => []));
     this.changing = net.links.map(() => []);
+    this.signals = new Signals(net, amberFor);
   }
 
   /** Vehicles on a link, for measuring flow and speed. */
@@ -315,6 +331,8 @@ export class RoadTraffic {
       letInUntil: 0,
       tuck: null,
       tuckUntil: 0,
+      movingOver: -1,
+      gaveUpOn: -1,
       slot: -1,
       sortAt: Infinity,
       amberLink: -1,
@@ -378,13 +396,38 @@ export class RoadTraffic {
     this.setLaneRange(vehicle);
   }
 
-  /** What the light at the end of a link shows; green where there is none (`CONFIG.driving.signal`). */
-  light(link: Link, now: number): Light {
-    if (!link.signal) return GREEN;
-    // Two phases by compass axis; each junction's cycle is offset by its own number.
-    const half = SIGNAL.cycle / 2;
-    const t = (now + link.junction * 17 + (Math.abs(Math.sin(link.headOut)) > 0.7071 ? 0 : half)) % SIGNAL.cycle;
-    return t < half - SIGNAL.amber - SIGNAL.clear ? GREEN : t < half - SIGNAL.clear ? AMBER : RED;
+  /**
+   * Whether anyone is at the stop line a link ends at, or coming to it: within `SIGNAL.zone` metres
+   * of it, or `SIGNAL.gap` seconds further off at its speed. What the lights go by (`Signals.step`).
+   */
+  private readonly wanted = (line: number): boolean => {
+    const link = this.net.links[line];
+    return this.comingTo(link, AT_ITS_END, -link.hold);
+  };
+
+  /**
+   * Whether anyone on `link` is at a stop line or coming to it that lies `beyond` metres past the
+   * link's end by way of the links `via`, the nearest first; and, where the link is too short to
+   * tell, anyone on the roads that lead into it.
+   */
+  private comingTo(link: Link, via: readonly number[], beyond: number): boolean {
+    for (const list of this.lanes[link.id]) {
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const v = list[i];
+        const toLine = link.len - v.s + beyond;
+        if (toLine > LINE_REACH) break;
+        // Not one over the line, who is in the junction; nor one standing at the kerb; nor one too far off yet.
+        if (toLine < -OVER_LINE || v.stoppedUntil >= 0 || toLine > SIGNAL.zone + v.v * SIGNAL.gap) continue;
+        // Nor one bound another way before the line.
+        let bound = true;
+        for (let k = 0; k < via.length && bound; k += 1) bound = v.route[v.routeAt + k] === via[k];
+        if (bound) return true;
+      }
+    }
+    const before = link.len + beyond;
+    if (before >= LINE_REACH) return false;
+    for (const p of link.prev) if (this.comingTo(this.net.links[p], [link.id, ...via], before)) return true;
+    return false;
   }
 
   /**
@@ -398,9 +441,9 @@ export class RoadTraffic {
    * otherwise, it stops.
    */
   private stopsFor(vehicle: Vehicle, link: Link, toLine: number, now: number): boolean {
-    const light = this.light(link, now);
+    const light = this.signals.light(link);
     if (light === GREEN || toLine < -OVER_LINE) return false;
-    const chosen = vehicle.amberLink === link.id && now - vehicle.amberAt <= SIGNAL.amber + SIGNAL.late;
+    const chosen = vehicle.amberLink === link.id && now - vehicle.amberAt <= this.signals.amber(link) + SIGNAL.late;
     if (light === RED) return !(chosen && vehicle.amberGo);
     if (!chosen) {
       vehicle.amberLink = link.id;
@@ -614,7 +657,7 @@ export class RoadTraffic {
       if (me >= 0 && i > me && i < approaches[me].end) continue;
       const otherLink = this.net.links[a.link];
       // A road whose light is not green has no turn to go first: its traffic is stopping at the line.
-      if (a.link !== link.id && this.light(otherLink, now) !== GREEN) continue;
+      if (a.link !== link.id && this.signals.light(otherLink) !== GREEN) continue;
       // Its own lane, here and on the links ahead: whoever is there it follows anyway.
       const own = i === me || (i < me && me < a.end);
       const list = this.lanes[a.link][a.lane];
@@ -728,6 +771,7 @@ export class RoadTraffic {
   step(dt: number, now: number): void {
     const net = this.net;
     this.dt = dt;
+    this.signals.step(now, this.wanted);
     // Forget the vehicles that are clear of the lane they left, or gone from the link.
     const links = this.changingOn.splice(0);
     for (const linkId of links) {
@@ -792,6 +836,12 @@ export class RoadTraffic {
           if (tuck) {
             if (tuck.gone || tuck.link !== vehicle.link || tuck.lane === vehicle.lane || now > vehicle.tuckUntil) vehicle.tuck = null;
             else accel = Math.min(accel, easeBehind(vehicle.v, tuck.v, link.speed));
+          }
+          // Still looking for room to move over to a lane it has to be in: slow, so as to be able
+          // to stop at the last place it can move over, and stop there if it must, to be let in.
+          if (vehicle.movingOver >= now && vehicle.gaveUpOn !== linkId && link.cls !== 'motorway') {
+            if (vehicle.stuck > MOVE_OVER.patience) vehicle.gaveUpOn = linkId;
+            else accel = Math.min(accel, stopWithin(vehicle.v, this.toLastPlace(vehicle, link) - MOVE_OVER.short, dt));
           }
           // A planned stop at the curb: in the curb lane, up to the place; not there yet, slowly
           // past it, looking for a way in.
@@ -1137,6 +1187,13 @@ export class RoadTraffic {
     return false;
   }
 
+  /** The first in `lane` of a vehicle's link whose front is behind the vehicle's rear. */
+  private whollyBehind(vehicle: Vehicle, lane: number): Vehicle | null {
+    const list = this.lanes[vehicle.link][lane];
+    for (let k = this.firstBeyond(list, vehicle.s) - 1; k >= 0; k -= 1) if (list[k].s <= vehicle.s - vehicle.length) return list[k];
+    return null;
+  }
+
   private moveToLane(vehicle: Vehicle, lane: number, now: number): void {
     this.carryOver(vehicle);
     this.removeFromLane(vehicle);
@@ -1148,6 +1205,7 @@ export class RoadTraffic {
     vehicle.pslide = 0;
     vehicle.letIn = null;
     vehicle.tuck = null;
+    vehicle.movingOver = -1;
     // A turn settled among those ahead in the lane it has left says nothing in this one.
     vehicle.slot = -1;
     vehicle.nextChange = now + 4;
@@ -1156,6 +1214,8 @@ export class RoadTraffic {
 
   private considerLaneChange(vehicle: Vehicle, link: Link, now: number): void {
     vehicle.nextChange = now + 0.5;
+    // Until it is in a lane that keeps it on its way it is ready to wait for room to move over.
+    if (link.lanes > 1 && (vehicle.lane < vehicle.laneLo || vehicle.lane > vehicle.laneHi)) vehicle.movingOver = now + 1;
     // Not at the very end of the link: a move there would be a dive past whoever is waiting. Nor
     // before the whole vehicle is on it, where those coming on behind cannot see it.
     if (link.lanes < 2 || vehicle.s > link.len - 3 || vehicle.s - vehicle.length < 1) return;
@@ -1171,10 +1231,14 @@ export class RoadTraffic {
         // With more lanes still to cross, the next move follows as soon as this one is made.
         vehicle.nextChange = now + LANE_CHANGE_SECONDS + 0.2;
       } else {
-        if (room.behind && room.behind.letIn === null && keen > 0.55 && vehicle.v - room.behind.v < 4) {
-          // Running out of road, and going no faster than the lane it wants: ask to be let in.
-          room.behind.letIn = vehicle;
-          room.behind.letInUntil = now + 10;
+        // Running out of road, and going no faster than the lane it wants: ask to be let in. By the
+        // one behind it there; or, if that one is alongside and too much faster to drop back for it,
+        // as beside a slow file, by the first wholly behind it, who can hold back.
+        const alongside = room.behind && room.behind.s > vehicle.s - vehicle.length && room.behind.v >= vehicle.v + TUCK.slower;
+        const asked = alongside ? this.whollyBehind(vehicle, vehicle.lane + step) : room.behind;
+        if (asked && asked.letIn === null && keen > 0.55 && vehicle.v - asked.v < 4) {
+          asked.letIn = vehicle;
+          asked.letInUntil = now + 10;
         }
         // And, with the turn coming up, ease off to drop in behind whoever is in the way there.
         if (room.blocker && keen > TUCK.keen && room.blocker.v > vehicle.v - TUCK.slower) {
@@ -1205,6 +1269,35 @@ export class RoadTraffic {
       }
     }
     if (best >= 0) this.moveToLane(vehicle, best, now);
+  }
+
+  /**
+   * How far a driver can go on in the lane it is in before it is too late to move over to one that
+   * keeps it on its way: to the end of the link from which its lane no longer leads that way.
+   * Infinity if the lane leads its way as far as it plans its lanes (`lookDistance`), or its way
+   * ends, or runs to a place at the curb, which is pulled in at by its own rule (`PULL_IN`), or
+   * where it is too late is a link of one lane, with no other to move to.
+   */
+  private toLastPlace(vehicle: Vehicle, link: Link): number {
+    let lane = vehicle.lane;
+    let from = link;
+    let toEnd = link.len - vehicle.s;
+    const look = lookDistance(link);
+    for (let k = 0; toEnd <= look; k += 1) {
+      const nextId = vehicle.route[vehicle.routeAt + k];
+      if (nextId === undefined || from.id === vehicle.stopLink) return Infinity;
+      const c = this.net.connection(from.id, nextId);
+      if (!c) return Infinity;
+      if (lane < c.lo || lane > c.hi) {
+        // On a short piece of road inside a junction a turn is made from any lane (`lanesFor`).
+        if (from.len >= JUNCTION_LENGTH || from.pointed) return from.lanes > 1 ? toEnd : Infinity;
+        lane = Math.min(c.hi, Math.max(c.lo, lane));
+      }
+      lane = this.laneInto(vehicle, c, lane, k);
+      from = this.net.links[nextId];
+      toEnd += from.len;
+    }
+    return Infinity;
   }
 
   /**
@@ -1288,6 +1381,15 @@ const WAY_ON: number[] = [];
 function easeBehind(v: number, theirs: number, limit: number): number {
   const slowTo = Math.max(TUCK.crawl * limit, theirs - TUCK.drop);
   return v > slowTo ? Math.max(slowTo - v, -TUCK.ease) : Infinity;
+}
+
+/**
+ * The most a driver doing `v` speeds up, m/s², in a step of `dt` seconds, to be able to stop
+ * within `room` metres braking at `CONFIG.driving.moveOver.brake`: it brakes so, once it has to.
+ */
+function stopWithin(v: number, room: number, dt: number): number {
+  const most = Math.sqrt(2 * MOVE_OVER.brake * Math.max(0, room));
+  return Math.max((most - v) / dt, -HARDEST);
 }
 
 /**

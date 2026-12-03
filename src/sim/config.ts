@@ -268,6 +268,16 @@ export const CONFIG = {
      */
     tuck: { keen: 0.5, drop: 2, slower: 4, crawl: 0.41, ease: 1.5 },
     /**
+     * A driver that has to move over to another lane to stay on its way, and has found no room
+     * there yet, slows so that it could still stop at the last place it can move over braking at
+     * `brake` m/s²: `short` metres before the end of the link from which its lane no longer leads
+     * its way. If it must it stops there, to be let in, as a driver does beside a slow file that
+     * it has to join; there it waits no longer than `patience` seconds before it gives up, goes
+     * on and misses its turn. Not on a freeway, where nobody stops in a running lane: a driver
+     * there that cannot get over misses its exit.
+     */
+    moveOver: { short: 4, brake: 1.5, patience: 30 },
+    /**
      * A driver with a place at the curb to pull up at who is not in the curb lane yet slows to
      * `speed`, m/s, from `from` metres before the place: looking for a way in between those
      * already standing there, which nobody finds at the speed of the road.
@@ -287,14 +297,18 @@ export const CONFIG = {
      */
     bend: { sideways: { car: 2.8, suv: 2.8, taxi: 2.8, van: 2.4, shuttle: 2, bus: 1.6, truck: 1.6 }, brake: 0.7, hardest: 4, room: 0.5 },
     /**
-     * The lights of a junction. The roads that run more north and south than east and west have
-     * the first half of each `cycle`, seconds, and the others the second: green, then amber for
-     * `amber` seconds, then red, with `clear` seconds of red for all before the other roads' green.
-     * A driver stops with its front `short` metres short of the line (`Link.hold`). One too near
-     * the line to stop when the amber came on goes through, for up to `late` seconds into the red
-     * if it is slowing for a turn.
+     * The lights of a junction. Its roads that do not cross each other have their turn at the green
+     * together (`RoadNet.lights`), and a turn passes on by who is at the stop lines (`Signals`):
+     * someone is at a line or coming to it who is within `zone` metres of it, or `gap` seconds
+     * further off at their speed. A green lasts `least` seconds at the least. It rests while nobody
+     * is at another turn's line; it is held for those still coming to it, for no longer than `most`
+     * seconds after someone else first asks; and with nobody anywhere for `idle` seconds it goes
+     * back to the widest road's turn. Amber lasts `amber` seconds, and longer on a faster road;
+     * then all show red for `clear` seconds before the next green. A driver stops with its front
+     * `short` metres short of the line (`Link.hold`). One too near the line to stop when the amber
+     * came on goes through, for up to `late` seconds into the red if it is slowing for a turn.
      */
-    signal: { cycle: 64, amber: 3, clear: 1, short: 0.6, late: 2 },
+    signal: { amber: 3, clear: 1, least: 7, most: 40, idle: 5, zone: 20, gap: 2.5, short: 0.6, late: 2 },
   },
 
   curbTraffic: {

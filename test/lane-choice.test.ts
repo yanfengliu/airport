@@ -3,14 +3,18 @@
 // into; knows of each as it comes into view, and not only from the start of a road; keeps the lane
 // a turn needs through the short pieces of a junction on the way to it; and, where no lane of its
 // road runs into the lane it will need, keeps to the nearest. On a street, as on a freeway, a
-// driver who has to move over beside someone eases back to go in behind them.
+// driver who has to move over beside someone eases back to go in behind them; and on a street one
+// who has to join a slow file slows to its speed in time, waits at the last place it can move over
+// if it must, and is let in there.
 // Bound: made-up streets of a few ways. What a driver does inside a junction itself is not held:
 // there a turn is still made from any lane.
 
 import { describe, expect, it } from 'vitest';
+import type { RoadClass } from '../src/shared/layout.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { lanesFor, lookDistance } from '../src/sim/roads/lane-choice.ts';
-import { fittedScene, place, run, turningLane, type FittedScene } from './helpers/road-scenes.ts';
+import type { Vehicle, VehicleKind } from '../src/sim/roads/traffic.ts';
+import { fittedScene, park, place, run, turningLane, type FittedScene } from './helpers/road-scenes.ts';
 import type { Scene, Way } from './helpers/small-roads.ts';
 
 const S = 'secondary' as const;
@@ -244,5 +248,91 @@ describe('a driver who has to move over beside someone', () => {
     });
     expect(CONFIG.driving.tuck.crawl * 29).toBeGreaterThan(11.5);
     expect(slowest).toBeGreaterThan(CONFIG.driving.tuck.crawl * 29 - 0.05);
+  });
+});
+
+describe('a driver who has to move into a slow file to stay on its way', () => {
+  const MOVE_OVER = CONFIG.driving.moveOver;
+  /**
+   * A road of three lanes 600 m long, in `pieces` links of a length, whose kerb lane leads only to a
+   * road off to the right and the other two straight on, at `limit` m/s. In the kerb lane a file of
+   * cars that will go no faster than `fileV` m/s, `every` seconds apart and fed from behind; in the
+   * middle lane a `kind` 500 m short of the turn at 13 m/s, bound for it. `stand` has the file stand
+   * for good.
+   */
+  function file(kind: VehicleKind, fileV: number, every: number, options: { cls?: RoadClass; limit?: number; stand?: boolean; pieces?: number } = {}): { on: FittedScene; mover: Vehicle; feed: (time: number) => void; road: number[] } {
+    const cls = options.cls ?? S;
+    const limit = options.limit ?? 15.6;
+    const pieces = options.pieces ?? 1;
+    const each = 600 / pieces;
+    const ways: Way[] = [];
+    for (let i = 0; i < pieces; i += 1) ways.push({ pts: [[-600 + i * each, 0], [-600 + (i + 1) * each, 0]], lanes: 3, back: 0, cls });
+    ways.push({ pts: [[0, 0], [400, 0]], lanes: 2, back: 0, cls }, { pts: [[0, 0], [30, -4], [55, -16], [70, -36], [75, -300]], lanes: 1, back: 0, cls });
+    const on = fittedScene(ways, limit);
+    const last = on.net.links[on.link(pieces - 1)];
+    expect(last.next.map((c) => [on.net.links[c.link].edge, c.lo, c.hi])).toEqual([[pieces, 0, 1], [pieces + 1, 2, 2]]);
+    // Way `i` of the road, on to the turn.
+    const from = (i: number): number[] => [...Array.from({ length: pieces - i }, (_, k) => i + k), pieces + 1];
+    const mover = place(on, kind, from(0), 1, 100, 13);
+    const join = (s: number): void => {
+      const i = Math.min(pieces - 1, Math.floor(s / each));
+      const car = place(on, 'car', from(i), 2, s - i * each, options.stand ? 0 : fileV);
+      car.keenness = fileV / limit;
+      if (options.stand) park(car);
+    };
+    for (let s = 590; s > 20; s -= Math.max(fileV, 6) * every) join(s);
+    const feed = (time: number): void => {
+      const first = (on.traffic as unknown as { lanes: Vehicle[][][] }).lanes[on.link(0)][2][0];
+      if (!options.stand && time % every === 0 && (!first || first.s - first.length > 12)) join(5);
+    };
+    return { on, mover, feed, road: Array.from({ length: pieces }, (_, i) => on.link(i)) };
+  }
+
+  it('slows to the speed of the file in time, waits at the last place it can move over if it must, and is let in there by the first driver wholly behind it', () => {
+    // With the road one link, and cut into two: the last place it can move over is where the kerb lane parts, not where the link it is on ends.
+    for (const [kind, pieces] of [['car', 1], ['truck', 1], ['truck', 2]] as const) {
+      const { on, mover, feed, road } = file(kind, 6, 2.5, { pieces });
+      let hardest = 0;
+      let stood = 0;
+      let askedBehind = false;
+      run(on, 80, (time) => {
+        feed(time);
+        if (mover.gone || !road.includes(mover.link)) return;
+        // Braking as it does to stop at the last place, until it is going at a walk.
+        if (mover.pv > 3) hardest = Math.max(hardest, (mover.pv - mover.v) / CONFIG.dt);
+        if (mover.v < 0.3) stood += CONFIG.dt;
+        // Whether, while it stands, one wholly behind it is asked to let it in.
+        if (mover.v < 0.3) for (const other of on.traffic.vehicles) if (other.letIn === mover && other.s <= mover.s - mover.length) askedBehind = true;
+      });
+      expect(on.traffic.stats.missedTurns, kind).toBe(0);
+      expect(mover.gone || on.net.links[mover.link].edge === pieces + 1, kind).toBe(true);
+      expect(hardest, kind).toBeLessThan(MOVE_OVER.brake + 0.25);
+      expect(stood, kind).toBeLessThan(6);
+      // The truck stood beside the file, and was let in by one wholly behind it: whoever is beside it cannot drop back for it.
+      if (kind === 'truck') expect(askedBehind).toBe(true);
+    }
+  });
+
+  it('does not stop for it in a running lane of a freeway: it misses its exit', () => {
+    const { on, mover, feed } = file('truck', 6, 2.5, { cls: 'motorway', limit: 29 });
+    let slowest = Infinity;
+    run(on, 40, (time) => {
+      feed(time);
+      if (!mover.gone && mover.link === on.link(0)) slowest = Math.min(slowest, mover.v);
+    });
+    expect(on.traffic.stats.missedTurns).toBe(1);
+    expect(slowest).toBeGreaterThan(3);
+  });
+
+  it('gives up waiting at the last place when the file does not move, and goes on', () => {
+    const { on, mover } = file('truck', 6, 2.5, { stand: true });
+    let stood = 0;
+    run(on, 90, () => {
+      if (!mover.gone && mover.link === on.link(0) && mover.v < 0.3) stood += CONFIG.dt;
+    });
+    expect(stood).toBeGreaterThan(MOVE_OVER.patience);
+    expect(stood).toBeLessThan(MOVE_OVER.patience + 1.5);
+    expect(on.traffic.stats.missedTurns).toBe(1);
+    expect(on.net.links[mover.link].edge).toBe(1);
   });
 });

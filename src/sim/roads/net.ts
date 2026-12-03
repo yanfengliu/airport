@@ -115,8 +115,14 @@ export interface Link {
    * is joined from beside.
    */
   hold: number;
-  /** Which junction's signals those are; every stop line of one junction shares a cycle. */
+  /** Which junction's signals those are: the node the junction is numbered by, or less than nothing. */
   junction: number;
+  /**
+   * The lights its stop line is one of, by their number in `RoadNet.lights`, and which of their
+   * turns at the green it has; less than nothing where the link has no light.
+   */
+  lights: number;
+  turn: number;
   /** The link ends at the edge of the mapped area. */
   exits: boolean;
   /** The link starts at the edge of the mapped area. */
@@ -266,11 +272,25 @@ function signalJunctions(roads: Roads): Int32Array {
   return junction;
 }
 
+/**
+ * Whether two roads that come to one place heading `a` and `b` cross there: they head neither the
+ * same way nor opposite ways, within `RUNS_ON`.
+ */
+function crosses(a: number, b: number): boolean {
+  const between = Math.abs(angleDiff(a, b));
+  return between >= RUNS_ON && between <= Math.PI - RUNS_ON;
+}
+
 export class RoadNet {
   readonly links: Link[] = [];
   readonly nodeCount: number;
   /** Links leaving each node. */
   readonly outOf: number[][];
+  /**
+   * The lights of each junction that has them: its stop lines, by the links that end at them,
+   * shared out into the turns they have at the green (`Link.lights`, `Link.turn`).
+   */
+  readonly lights: number[][][];
 
   constructor(roads: Roads) {
     this.nodeCount = roads.nodes.length;
@@ -319,6 +339,8 @@ export class RoadNet {
           signal: junction[to] !== -1 && junction[from] !== junction[to],
           hold: 0,
           junction: junction[to],
+          lights: -1,
+          turn: -1,
           exits: degree[to] === 1,
           enters: degree[from] === 1,
         };
@@ -330,6 +352,7 @@ export class RoadNet {
     });
     this.connect();
     this.holds(roads);
+    this.lights = this.turns();
     // A carriageway can end at a node that other roads also touch, so the ends of the network
     // are told by where a link leads, not by how many roads meet at its last node.
     for (const link of this.links) {
@@ -359,13 +382,46 @@ export class RoadNet {
       const back = link.headOut + Math.PI;
       let hold = 0;
       for (const arm of arms[link.to]) {
-        const between = Math.abs(angleDiff(arm.heading, back));
-        if (between < RUNS_ON || between > Math.PI - RUNS_ON) continue;
-        hold = Math.max(hold, arm.half / Math.sin(between) + HOLD_SHORT);
+        if (!crosses(arm.heading, back)) continue;
+        hold = Math.max(hold, arm.half / Math.sin(Math.abs(angleDiff(arm.heading, back))) + HOLD_SHORT);
       }
       // Not further back than the link is long: a piece of road a few metres long inside a junction.
       link.hold = Math.min(hold, Math.max(0, link.len - 1));
     }
+  }
+
+  /**
+   * Share the stop lines of each junction with lights out into turns at the green. No two roads
+   * that cross have one turn; those that do not cross, the two ways along one road or two roads
+   * that come in side by side, share one. The widest road's turn is the first, which is where the
+   * green rests with nobody about (`Signals`).
+   */
+  private turns(): number[][][] {
+    const lines = new Map<number, Link[]>();
+    for (const link of this.links) {
+      if (!link.signal) continue;
+      const at = lines.get(link.junction);
+      if (at) at.push(link);
+      else lines.set(link.junction, [link]);
+    }
+    const lights: number[][][] = [];
+    for (const links of lines.values()) {
+      links.sort((a, b) => b.lanes - a.lanes || a.id - b.id);
+      const turns: Link[][] = [];
+      for (const link of links) {
+        let turn = turns.find((members) => members.every((other) => !crosses(link.headOut, other.headOut)));
+        if (!turn) turns.push((turn = []));
+        turn.push(link);
+      }
+      turns.forEach((members, k) => {
+        for (const link of members) {
+          link.lights = lights.length;
+          link.turn = k;
+        }
+      });
+      lights.push(turns.map((members) => members.map((link) => link.id)));
+    }
+    return lights;
   }
 
   /** Work out, at every junction, which lanes lead into which lanes. */

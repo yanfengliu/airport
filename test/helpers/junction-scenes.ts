@@ -1,13 +1,14 @@
 // Made-up junctions with traffic through them, small enough to say what ought to happen at each.
 // A junction's arms are named for where they lie, W, E, S and N, north being up and traffic keeping
-// to the right. Each arm is a way given from its far end to the junction, so its forward link comes
-// in and its back link goes out.
+// to the right, or by any name with the bearing it lies on. Each arm is a way given from its far
+// end to the junction, so its forward link comes in and its back link goes out.
 import { fitRoads } from '../../src/shared/road-fit.ts';
 import type { RoadClass, Roads } from '../../src/shared/layout.ts';
 import { CONFIG } from '../../src/sim/config.ts';
 import { Rng } from '../../src/sim/rng.ts';
 import { RoadNet } from '../../src/sim/roads/net.ts';
 import { VehiclePoser } from '../../src/sim/roads/pose.ts';
+import { AMBER, GREEN, type Lights } from '../../src/sim/roads/signals.ts';
 import { RoadTraffic, type Vehicle, type VehicleKind } from '../../src/sim/roads/traffic.ts';
 import { drawnInside } from './road-scenes.ts';
 import { roadsOf, type Way } from './small-roads.ts';
@@ -32,10 +33,12 @@ export interface ArmSpec {
   back?: number;
   cls?: RoadClass;
   name?: string;
+  /** Where the arm lies from the junction, degrees anticlockwise from east: for an arm not named W, E, S or N. */
+  at?: number;
 }
 
 const FAR = 300;
-const ENDS: Record<string, [number, number]> = { W: [-1, 0], E: [1, 0], S: [0, -1], N: [0, 1] };
+const BEARING: Record<string, number> = { E: 0, N: 90, W: 180, S: 270 };
 
 /**
  * A junction of the ways given, with lights at the nodes at `lights`, and the arms named: each
@@ -60,16 +63,49 @@ export function junctionOf(ways: Way[], speed: number, lights: readonly (readonl
   return { roads, net, traffic: new RoadTraffic(net), poser: new VehiclePoser(net), arms: out };
 }
 
-/** Roads that meet at one node at the origin: the arms named of W, E, S and N. */
-export function meeting(arms: Record<string, ArmSpec>, options: { speed?: number; lights?: boolean } = {}): Junction {
+/**
+ * Roads that meet at one node at the origin: the arms named of W, E, S and N, or lying where each
+ * says, and the whole of it `turned` degrees anticlockwise.
+ */
+export function meeting(arms: Record<string, ArmSpec>, options: { speed?: number; lights?: boolean; turned?: number } = {}): Junction {
   const ways: Way[] = [];
   const which: Record<string, number> = {};
   for (const [name, spec] of Object.entries(arms)) {
-    const [dx, dy] = ENDS[name];
+    const bearing = (((spec.at ?? BEARING[name]) + (options.turned ?? 0)) * Math.PI) / 180;
+    // To a hundredth of a millimetre, so that an arm due north is due north.
+    const [x, y] = [Math.round(Math.cos(bearing) * FAR * 1e5) / 1e5, Math.round(Math.sin(bearing) * FAR * 1e5) / 1e5];
     which[name] = ways.length;
-    ways.push({ pts: [[dx * FAR, dy * FAR], [0, 0]], lanes: spec.lanes, back: spec.back ?? spec.lanes, cls: spec.cls ?? 'tertiary', name: spec.name ?? (dx ? 'Main Street' : 'Cross Street') });
+    ways.push({ pts: [[x, y], [0, 0]], lanes: spec.lanes, back: spec.back ?? spec.lanes, cls: spec.cls ?? 'tertiary', name: spec.name ?? (name === 'W' || name === 'E' ? 'Main Street' : 'Cross Street') });
   }
   return junctionOf(ways, options.speed ?? 13, options.lights ? [[0, 0]] : [], which);
+}
+
+/** The lights of the junction an arm comes to, and which of their turns at the green the arm has. */
+export function lightsOf(j: Junction, arm: string): { lights: Lights; turn: number } {
+  const link = j.net.links[j.arms[arm].in];
+  return { lights: j.traffic.signals.junctions[link.lights], turn: link.turn };
+}
+
+/**
+ * Give an arm's turn the green at `now`, to be held for `lasting` seconds whoever waits elsewhere:
+ * no green is shorter than the least, so one counted as begun later is held the longer.
+ */
+export function giveGreen(j: Junction, arm: string, now: number, lasting = 0): void {
+  const { lights, turn } = lightsOf(j, arm);
+  lights.at = turn;
+  lights.shows = GREEN;
+  lights.since = now + lasting - CONFIG.driving.signal.least;
+  lights.asked = -1;
+  lights.quiet = now + lasting;
+}
+
+/** Turn an arm's light amber at `now`: after it and the red for all, the green goes to `next`'s turn. */
+export function turnAmber(j: Junction, arm: string, now: number, next: string): void {
+  const { lights, turn } = lightsOf(j, arm);
+  lights.at = turn;
+  lights.shows = AMBER;
+  lights.since = now;
+  lights.next = lightsOf(j, next).turn;
 }
 
 /**

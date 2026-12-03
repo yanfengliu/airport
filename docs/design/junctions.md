@@ -4,7 +4,7 @@ How it stands now. Edit this in place when the code changes; what was tried and 
 
 ## What the map gives
 
-A junction is a node where roads meet, or several a few metres apart: a road of two carriageways crossed by a street is two nodes with a piece of the street between them. A node may carry a traffic signal. Signals within 45 m of each other are one junction with one cycle (`signalJunctions` in `src/sim/roads/net.ts`), and a node within 22 m of one of them is inside that junction. A link that runs up to a junction from outside it ends at a stop line (`Link.signal`); a link that starts inside the junction it ends in is part of it and has no light of its own. Of the map's 3,582 links 163 end at a stop line with lights. The map has no stop signs and no give-way signs.
+A junction is a node where roads meet, or several a few metres apart: a road of two carriageways crossed by a street is two nodes with a piece of the street between them. A node may carry a traffic signal. Signals within 45 m of each other are one junction with one set of lights (`signalJunctions` in `src/sim/roads/net.ts`), and a node within 22 m of one of them is inside that junction. A link that runs up to a junction from outside it ends at a stop line (`Link.signal`); a link that starts inside the junction it ends in is part of it and has no light of its own. Of the map's 3,582 links 163 end at a stop line with lights. The map has no stop signs and no give-way signs.
 
 ## The line a driver waits behind
 
@@ -18,7 +18,17 @@ A driver stops with its front 0.6 m short of the line (`CONFIG.driving.signal.sh
 
 ## The lights
 
-Two phases by compass: the links that head more north or south than east or west have the first half of the 64 s cycle, the others the second, and each junction's cycle is offset by its own number so that lights along a street do not all change together (`RoadTraffic.light`). A phase is 28 s of green, 3 s of amber and then red, with 1 s of red for all before the other phase's green. Before, there was no amber: 28 s of green and 4 s of red for all.
+Each junction's lights are its own, and go by its own roads and by who is at them, as lights with loops in the road do (`src/sim/roads/signals.ts`).
+
+Whose green is whose. A junction's stop lines are shared into turns, and the lines of one turn have the green together. No two roads that cross share a turn; the two ways along one road do, and so do a road and one that joins it from beside. Two lines cross where their headings differ by between 34 and 146 degrees (`crosses` in `src/sim/roads/net.ts`, by `RUNS_ON`). The lines are taken widest road first, then by link number, and each goes into the first turn that holds nothing it crosses, or begins a new one (`RoadNet.turns`); so the first turn is the widest road's. Of the map's 50 junctions with lights 38 have two turns, 4 have three, where three roads cross at one place, and 8 have one, where nothing crosses: the ends of freeway ramps that join a road from beside, and a few roads that only part or join. Before, the lights went by the compass, the links that head more north or south than east or west having the first half of a fixed 64 s cycle: at 10 of the 50 junctions, those that lie cornerwise to the compass, two roads that cross had the green together, all four at Adrian Road and Rollins Road.
+
+When the green passes on (`Signals.step`, by `CONFIG.driving.signal`). A green lasts 7 s at the least (`least`). It stays while nobody comes to another turn's line. Once somebody does, it stays for those still coming to it, but no longer than 40 s from when the other was first seen (`most`), and passes on as soon as nobody more is coming to it. It passes to the next turn somebody is coming to, in their order, over any turn nobody wants. With nobody coming anywhere for 5 s (`idle`), a green that is not the first turn's goes back to the first, so the widest road has it while all is quiet. The change is amber, then 1 s of red for all (`clear`), then the next turn's green.
+
+Who is coming to a line (`RoadTraffic.wanted`). A driver within 20 m of it (`zone`), or within 2.5 s of it at its speed (`gap`), and not more than a metre over it, and not stopped at the kerb. The lights look for them on the link that ends at the line and back along the links that lead to it, as far as the farthest a driver at 36 m/s could be and still be counted, and count only those whose route takes them over the line: 101 of the map's 163 stop lines have less than 60 m of link before them.
+
+How long the amber lasts. Long enough for a driver at the road's limit, too near the line to stop, to reach it: half a second and the limit over twice 2.6 m/s², to the half second above, and 3 s at the least (`amberFor` in `src/sim/roads/traffic.ts`). That is 3 s at 13 m/s, 3.5 at 15.6, 4 at 18 and 6.5 at 29, the limit of the map's fastest roads that end at lights. A turn's amber is that of its fastest road.
+
+On a made-up crossroads of two streets of two lanes each way, in ten minutes with nobody turning: turned 45 degrees to the compass, nobody is drawn inside anybody (279 times before); square to it, none as before. The longest anybody stands is 39 s (29 s before), on one lane each way 10 s (29 s). A busy road crossed by a quiet street keeps the green until somebody comes to the street, and its drivers take 49 s through the scene (61 to 64 s before).
 
 At amber a driver stops if it can do so short of the line by braking as it does for anything it sees coming: half a second and then 2.6 m/s², 39 m from 13 m/s. If it cannot, it goes on through (`RoadTraffic.stopsFor`). What it chooses it keeps to, so that a driver braking for the line does not think again half way, and one that went on does not stand on its brakes if the light turns red before it is over the line, as it may for one slowing for its turn: a van bound round the corner to the right, 37 m back at 13 m/s when the amber comes on, is over the line about a second into the red. The choice lasts for the amber and 2 s more (`late`), by when a driver that went on is over the line or held up by something else, and one held up is a driver at a red light like any other. It is a choice about one light: the next light is another matter.
 
@@ -32,13 +42,13 @@ Stopping for a light from where it only just can, a driver's speed falls by 3.2 
 
 Found by counting, on made-up junctions and on the map, the pairs of vehicles drawn one inside the other (`drawnInside`), and not yet mended:
 
-- The lights go by the compass and by the clock. At 10 of the map's 50 junctions with lights, those that lie cornerwise to the compass, two roads that cross have the green together (all four at Adrian Road and Rollins Road), and at 8 a road is stopped for nothing that crosses it.
-- A turn at the end of a short piece of road inside a junction is made from any lane of it, across the others (`lanesFor`, `RoadNet.leadsTo`). On the map, of 373 pairs in ten minutes of a morning, 272 have one of the two turning from a lane its turn is not marked from.
+- A turn at the end of a short piece of road inside a junction is made from any lane of it, across the others (`lanesFor`, `RoadNet.leadsTo`). On the map, of 222 pairs in ten minutes of a morning, 145 have one of the two turning from a lane its turn is not marked from.
 - A right turn lands in the far lane of the road it turns into, across the near ones (`landing` in `RoadNet.connect`).
 - A lane's line turns a corner where the two lanes' lines cross, in the middle of the junction, so a left turn is driven as far as the middle and then round the tightest turn the vehicle makes, and two drivers turning left from opposite ways cross each other's paths, as they do not on a road.
 - Nobody gives way: a driver turning left across traffic coming the other way is drawn through it, as is everyone at a crossing with no lights.
 - Where a turn from one road and the traffic of another run into one lane at a crossroads, they take turns as two lanes of a freeway do where one ends (`RoadTraffic.merging`), whichever of them has the red.
 - The lights and the lines are not drawn.
+- A left turn at lights has no arrow of its own: it goes on the green of its road, through those coming the other way, since nobody gives way yet. The lights of neighbouring junctions are not timed to each other, and they give no time to anybody on foot, for nobody walks on these roads.
 
 ## Tried and dropped
 
