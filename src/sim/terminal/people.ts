@@ -325,8 +325,10 @@ export class People {
 
   /** Replace what is left of a person's script. Steps are [kind, arg] pairs. */
   setScript(id: number, steps: readonly number[]): void {
-    // A step without its argument would cut the script short of its last step, which then never runs.
+    // A step without its argument would cut the script short of its last step, which then never
+    // runs; so would steps beyond the most a script holds.
     if (steps.length % 2 !== 0) throw new Error(`A script is pairs of step and argument: ${steps.length} numbers given`);
+    if (steps.length / 2 > STEPS) throw new Error(`A script is at most ${STEPS} steps: ${steps.length / 2} given`);
     const n = Math.min(STEPS, steps.length / 2);
     for (let i = 0; i < n * 2; i += 1) this.script[id * STEPS * 2 + i] = steps[i];
     this.length[id] = n;

@@ -448,6 +448,17 @@ export const CONFIG = {
     /** Shifts start at this hour of the day and last this many hours: at each start the posts change hands. */
     shiftsFrom: 6,
     shiftHours: 8,
+    /**
+     * How the next shift comes to work (work unit 7, M2): by the ways into the building at these
+     * weights, the airport's own choice (AirTrain from the long-term and staff car parks, BART, the
+     * garages, a few dropped at the curb); each setting off to be at their post `early` seconds
+     * before the shift, between the two at random, walking at `pace` metres a second, and none
+     * setting off more than `longest` seconds before it. Those going off go home the way they came.
+     */
+    comeBy: [['airtrain', 35], ['bart', 25], ['garage', 30], ['curb', 10]] as [string, number][],
+    early: [300, 900] as [number, number],
+    pace: 1.3,
+    longest: 2700,
     /** Hours of the day the shops and places to eat are open, staffed and taking money. */
     shopsOpen: [5, 23.5] as [number, number],
     /** Cleaners at work in the terminals (src/sim/behaviour/work/crews.ts): `day` of them between the hours `from` and `to`, `night` otherwise. */

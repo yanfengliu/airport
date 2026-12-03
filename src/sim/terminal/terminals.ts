@@ -22,6 +22,7 @@ import type { Rng } from '../rng.ts';
 import { Concessions, tradingHours, type ConcessionSummary } from './concessions.ts';
 import { BOOTH_FROM_PASSENGER, BRANDS, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, orient, withinAny, type Fittings, type SeatKind } from './fittings.ts';
 import { staffWay, type Floor, type Point, type StaffWay } from './staff-doors.ts';
+import { cellBeside, linkNear, type Link } from './staff-commutes.ts';
 import { UNREACHABLE } from '../behaviour/walking/grid.ts';
 import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
 import { PassengerBridges, type ParkedAircraft, type Passage } from './passenger-bridges.ts';
@@ -35,7 +36,7 @@ import { countersFor, openNext } from '../behaviour/lines/staffing.ts';
 import { newWaits, recordWait, type WaitStats } from '../behaviour/lines/waits.ts';
 import { crewAt, resizeCrew } from '../behaviour/work/crews.ts';
 import { nearestFree } from '../behaviour/work/dispatch.ts';
-import { keepPosts, shiftCount, type Duty, type Held } from '../behaviour/work/shifts.ts';
+import { keepPosts, shiftCount, shiftDue, shiftStart, type Duty, type Held } from '../behaviour/work/shifts.ts';
 import { wanderTo } from '../behaviour/work/wander.ts';
 import { showUp } from '../behaviour/arrivals/show-up.ts';
 import { hourIndex, hourOfDay } from '../behaviour/time/day.ts';
@@ -76,7 +77,13 @@ const LOOKAHEAD = 5 * 3600;
 const HOUSEKEEPING = 5;
 /** At a mid-day start, travellers who came more than this many seconds before are through security. */
 const WARM_THROUGH = 2400;
-const { shiftsFrom: SHIFTS_FROM, shiftHours: SHIFT_HOURS, cleaners: CLEANERS, wander: WANDER } = CONFIG.staff;
+const { shiftsFrom: SHIFTS_FROM, shiftHours: SHIFT_HOURS, cleaners: CLEANERS, wander: WANDER, early: EARLY, pace: STAFF_PACE, longest: LONGEST_COMMUTE } = CONFIG.staff;
+/** The ways into the building staff come to work by, with their weights. */
+const COME_BY = CONFIG.staff.comeBy as [PlaceKind, number][];
+/** Metres from a door on the arrivals level within which staff go down to it from the departures level. */
+const STAIRS_REACH = 200;
+/** Metres from a staff door standing off its floor's walking grid within which a cell of the grid it is walked to from may be. */
+const DOOR_REACH = 5;
 const { staffing: STAFFING, service: SERVICE, night: NIGHT } = CONFIG.lines;
 const SHOW_UP = CONFIG.travellers.showUp;
 /** Metres from its gate within which a party can be boarding that gate's flight. */
@@ -96,7 +103,7 @@ const SERVER_ROOM: Partial<Record<PlaceKind, { along: number; across: number; ha
 /** How far from a checkpoint the screened may step across to the concourse's floor, metres: its widest bank of lanes and then some. */
 const CHECKPOINT_REACH = 80;
 
-const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11, atRestroom: 12, stallDone: 13, washed: 14, restroomGiveUp: 15, janitorAt: 16, janitorCheck: 17, janitorMore: 18, atMachines: 19, ticketDone: 20, ticketGiveUp: 21, outOfRestroom: 22, atPost: 23 } as const;
+const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11, atRestroom: 12, stallDone: 13, washed: 14, restroomGiveUp: 15, janitorAt: 16, janitorCheck: 17, janitorMore: 18, atMachines: 19, ticketDone: 20, ticketGiveUp: 21, outOfRestroom: 22, atPost: 23, atDoor: 24 } as const;
 /** Boarding is called in this many groups, over this share of the time from the start of boarding to the doors closing. */
 const BOARDING_GROUPS = 6;
 const GROUPS_OVER = 0.5;
@@ -195,6 +202,8 @@ const RESTROOM_DONE = 1 << 7;
 const RESTROOM_ELSEWHERE = 1 << 8;
 /** Flag: a member of staff who has come to their post. */
 const AT_POST = 1 << 9;
+/** Flag: a member of staff in by their staff door: come through it from the way in, or brought there or at the post. */
+const AT_DOOR = 1 << 10;
 /** Stalls a janitor cleans in one round before going on to the next, so a round fits a script. */
 const STALLS_A_ROUND = 6;
 
@@ -323,9 +332,50 @@ interface PostOf {
 interface PostPoints {
   door: Point;
   post: Point;
-  /** The points walked from the door to the post, and back, by their numbers in the people's table. */
+  /** The points walked from the door to the post, and back to the door, by their numbers in the people's table. */
   to: number[];
   back: number[];
+  /** The door's number in the people's table. */
+  doorAt: number;
+  /** Metres from the door along the way to the post. */
+  legs: number;
+}
+
+/** How the relief for a post's next shift comes to it: by which way into the building, null for none, and how many seconds before the shift they set off. */
+interface Commute {
+  shift: number;
+  way: Place | null;
+  lead: number;
+}
+
+/**
+ * Where staff step from landside onto the walking grid of another floor on the way to a staff
+ * door, and back on the way home: beside a checkpoint to airside, or down to the arrivals level.
+ */
+interface StaffLink {
+  /** The floor stepped onto. */
+  floor: number;
+  /** The landside cell stepped from, the other floor's cell stepped onto, and the metres of the step. */
+  cell: number;
+  onCell: number;
+  length: number;
+  /** The walk to the step's landside cell, and the point stepped onto, by their numbers in the people's tables. */
+  inField: number;
+  onto: number;
+  /** The walk back on the other floor to the cell stepped onto, and the point back on landside. */
+  outField: number;
+  back: number;
+  /** Walking distances on the other floor to the cell stepped onto, tenths of a cell. */
+  fromStep: Uint16Array;
+}
+
+/** A post's way in from the ways into the building: to its staff door, on the walking grid it is walked to by, stepping onto that from landside where it is another's. */
+interface StaffRoute {
+  floor: number;
+  /** The cell the door is walked to and from, and, where the door stands off it, the cell's middle as a point's number in the people's table; -1 where the door stands in it. */
+  cell: number;
+  beside: number;
+  link: StaffLink | null;
 }
 
 export class Terminals {
@@ -381,6 +431,20 @@ export class Terminals {
   /** Each place's staff door and ways, and each post's ways as points, made when first wanted. */
   private readonly staffWays = new Map<number, StaffWay>();
   private readonly postPoints = new Map<string, PostPoints>();
+  /** The post each member of staff was brought for, by person, until let go from it. */
+  private readonly staffPost = new Map<number, string>();
+  /** Per post, how its relief for the next shift comes, drawn when first needed. */
+  private readonly commutes = new Map<string, Commute>();
+  /** Per post, its way in from the ways into the building; null where there is none and staff come from the door. */
+  private readonly routes = new Map<string, StaffRoute | null>();
+  /** Where staff step onto another floor's grid: beside each checkpoint, by its place id, and down to each door on the arrivals level, by its cell. */
+  private readonly links = new Map<string, StaffLink | null>();
+  /** The walk to each staff door, by floor and cell, as a field's number in the people's table. */
+  private readonly doorFields = new Map<string, number>();
+  /** The way into the building each member of staff came by and goes home by, as a place id; -1 for one who started at their door or post. */
+  private readonly homeWay = new Int32Array(CAPACITY).fill(-1);
+  /** Choices of how staff come to work, apart from the rest so that the rest stay as they were. */
+  private readonly commuteRng: Rng;
   /** The furniture: desks, lanes, seats, shelves, tables, carousels. */
   readonly fittings: Fittings;
   /** Who holds each seat, by person; a seat is free once its holder has gone or got up. */
@@ -438,6 +502,7 @@ export class Terminals {
     this.transferRng = rng.fork('transfer-bags');
     this.restroomRng = rng.fork('restrooms');
     this.ticketRng = rng.fork('tickets');
+    this.commuteRng = rng.fork('commutes');
     this.now = now;
     this.startedAt = now;
     this.plan = buildTerminalPlan(layout, AIRLINES);
@@ -481,6 +546,7 @@ export class Terminals {
         // Out of any restroom or line for the ticket machines, so that whoever has the place next starts clear.
         this.leaveRestroom(person);
         this.ticketWay[person] = -1;
+        this.homeWay[person] = -1;
       },
       serviceTime: (person, queue) => this.serviceTimeAt(person, queue),
     };
@@ -2173,6 +2239,11 @@ export class Terminals {
       case EVENT.atPost:
         people.flags[person] |= AT_POST;
         return;
+      case EVENT.atDoor:
+        people.flags[person] |= AT_DOOR;
+        // Let go on the way in, their post no longer wanted: in by the door, and off the floor.
+        if (!this.staffPost.has(person)) people.setScript(person, [STEP.leave, 0]);
+        return;
       case EVENT.atGate:
         if (visit) this.atGate(person, visit);
         else this.missed(person);
@@ -2578,8 +2649,9 @@ export class Terminals {
       }
     }
     for (const [key, post] of wanted) this.postOf.set(key, post);
-    // At the start the staff on duty are at their posts already; after it, they come by their doors.
-    keepPosts(this.posts, wanted, shiftCount(now, SHIFTS_FROM, SHIFT_HOURS), first ? this.openingDuty : this.duty);
+    // At the start the staff on duty are at their posts already; after it, the next shift come by
+    // the ways into the building, and others by their doors.
+    keepPosts(this.posts, wanted, first ? this.openingDuty : this.duty);
     // A counter serves only while its holder is at it.
     for (const [placeId, queue] of this.queues) {
       queue.servers.forEach((s, i) => {
@@ -2590,7 +2662,13 @@ export class Terminals {
     this.manageCleaners(now);
   }
 
-  /** What keeping the posts asks of the airport: staff come by their doors and go back by them. */
+  /**
+   * What keeping the posts asks of the airport. The next shift come to work by the ways into the
+   * building, each setting off to be at their post a few minutes before the shift, and walk in by
+   * their post's staff door; those they relieve go back out by the door and home the way they came.
+   * Those brought to fill a post during a shift come from behind its door, and go back behind it
+   * when it is no longer wanted.
+   */
   private readonly duty = this.dutyFor(false);
   /** The same at the start of a run, when those on duty are at their posts already. */
   private readonly openingDuty = this.dutyFor(true);
@@ -2604,29 +2682,243 @@ export class Terminals {
         const server = post && post.server >= 0 ? this.queues.get(post.place.id)?.servers[post.server] : undefined;
         return !server || server.serving < 0;
       },
-      bring: (key, post) => {
-        const way = this.pointsOf(key, post);
-        const [x, y] = opening ? way.post : way.door;
-        const id = this.people.add(post.role, post.place.floor, x, y, 1.3, UNIFORM[post.role] ?? 0, this.rng.int(0x7fffffff), 1);
+      shift: (key, post) => {
+        const current = shiftCount(this.now, SHIFTS_FROM, SHIFT_HOURS);
+        // Nobody sets off for the next shift sooner than the longest commute before it.
+        if (this.now < shiftStart(current + 1, SHIFTS_FROM, SHIFT_HOURS) - LONGEST_COMMUTE) return current;
+        return shiftDue(this.now, this.commuteOf(key, post, current + 1).lead, SHIFTS_FROM, SHIFT_HOURS);
+      },
+      bring: (key, post, why) => {
+        const points = this.pointsOf(key, post);
+        // The way into the building they came to work by, if their post has a way in: for the next
+        // shift, the one drawn for their commute, walked in from; for those at their posts at the
+        // start or behind their doors already, one drawn as theirs would have been.
+        const route = this.routeOf(key, post);
+        const walksIn = !opening && why === 'relieve';
+        const way = !route ? null : walksIn ? (this.commutes.get(key)?.way ?? null) : this.wayFor(route, points.door, this.commuteRng.weighted(COME_BY, (e) => e[1])[0]);
+        const [floor, [x, y]]: [number, Point] = walksIn && way ? [way.floor, [way.x, way.y]] : [post.place.floor, opening ? points.post : points.door];
+        const id = this.people.add(post.role, floor, x, y, STAFF_PACE, UNIFORM[post.role] ?? 0, this.rng.int(0x7fffffff), 1);
         if (id < 0) return null;
+        this.staffPost.set(id, key);
+        this.homeWay[id] = way ? way.id : -1;
+        const toPost = [...points.to.flatMap((point) => [STEP.point, point]), STEP.notify, EVENT.atPost, STEP.wait, 1e8];
         if (opening) {
-          this.people.flags[id] = KIND.staff | AT_POST;
+          this.people.flags[id] = KIND.staff | AT_DOOR | AT_POST;
           this.people.setScript(id, [STEP.wait, 1e8]);
-        } else {
+        } else if (walksIn && route && way) {
+          // To the door's floor, through the door, and on along the way to the post, on its floor.
           this.people.flags[id] = KIND.staff;
-          this.people.setScript(id, [...way.to.flatMap((point) => [STEP.point, point]), STEP.notify, EVENT.atPost, STEP.wait, 1e8]);
+          const onto = route.floor !== post.place.floor ? [STEP.floor, post.place.floor] : [];
+          this.people.setScript(id, [...this.stepsIn(route), STEP.point, points.doorAt, STEP.notify, EVENT.atDoor, ...onto, ...toPost]);
+        } else {
+          this.people.flags[id] = KIND.staff | AT_DOOR;
+          this.people.setScript(id, toPost);
         }
         return { id, serial: this.people.serial[id] };
       },
-      release: (hand, key) => {
+      release: (hand, key, why) => {
+        const id = hand.id;
+        this.people.flags[id] &= ~AT_POST;
+        this.staffPost.delete(id);
         const post = this.postOf.get(key);
-        if (!post) return;
-        // Back along the way to the door, and off duty.
-        this.people.flags[hand.id] &= ~AT_POST;
-        this.people.setScript(hand.id, [...this.pointsOf(key, post).back.flatMap((point) => [STEP.point, point]), STEP.leave, 0]);
+        // Not yet in by their door: they go on in by it, and no further (onNotify, atDoor).
+        if (!post || !(this.people.flags[id] & AT_DOOR)) return;
+        // Back along the way to the door; relieved, on home the way they came; otherwise behind the door.
+        const back = this.pointsOf(key, post).back.flatMap((point) => [STEP.point, point]);
+        const route = why === 'relieved' ? this.routeOf(key, post) : null;
+        const way = route ? this.cameBy(id) : null;
+        const home = route && way ? [...(route.floor !== post.place.floor ? [STEP.floor, route.floor] : []), ...this.stepsOut(route, way)] : [];
+        this.people.setScript(id, [...back, ...home, STEP.leave, 0]);
       },
     };
   }
+
+  /**
+   * How the relief for a post's shift `shift` comes: by a way into the building drawn by the
+   * weights staff come by, the nearest of its kind from which the post's way in can be walked, and
+   * setting off long enough before the shift to walk in and be at the post a few minutes early.
+   * Drawn once a post and shift.
+   */
+  private commuteOf(key: string, post: PostOf, shift: number): Commute {
+    let commute = this.commutes.get(key);
+    if (commute?.shift === shift) return commute;
+    const by = this.commuteRng.weighted(COME_BY, (e) => e[1])[0];
+    const early = this.commuteRng.range(EARLY[0], EARLY[1]);
+    const route = this.routeOf(key, post);
+    const way = route ? this.wayFor(route, this.pointsOf(key, post).door, by) : null;
+    const walk = route && way ? this.walkIn(way, route) + this.pointsOf(key, post).legs : 0;
+    commute = { shift, way, lead: Math.min(LONGEST_COMMUTE, walk / STAFF_PACE + early) };
+    this.commutes.set(key, commute);
+    return commute;
+  }
+
+  /** The way into the building of kind `by` nearest a post's door from which its way in can be walked; failing that, the nearest of any kind staff come by. */
+  private wayFor(route: StaffRoute, door: Point, by: PlaceKind): Place | null {
+    const target = route.link ? route.link.cell : route.cell;
+    let [best, any]: (Place | null)[] = [null, null];
+    let [bestD, anyD] = [Infinity, Infinity];
+    for (const way of this.plan.ways) {
+      if (!COME_BY.some(([kind]) => kind === way.kind) || this.plan.field(way)[target] === UNREACHABLE) continue;
+      const d = Math.hypot(way.x - door[0], way.y - door[1]);
+      if (way.kind === by && d < bestD) [best, bestD] = [way, d];
+      if (d < anyD) [any, anyD] = [way, d];
+    }
+    return best ?? any;
+  }
+
+  /** Metres from a way into the building to a post's staff door by its way in, as the walking fields count them. */
+  private walkIn(way: Place, route: StaffRoute): number {
+    const tenths = this.plan.grids[FLOOR.landside].cell / 10;
+    const link = route.link;
+    const toDoor = link ? this.plan.field(way)[link.cell] * tenths + link.length + link.fromStep[route.cell] * tenths : this.plan.field(way)[route.cell] * tenths;
+    return toDoor;
+  }
+
+  /** The steps from a way into the building to a post's staff door: onto the door's grid where it is not landside's, to the door's cell, and to its middle where the door stands off it. */
+  private stepsIn(route: StaffRoute): number[] {
+    const toDoor = [STEP.walk, this.doorField(route.floor, route.cell), ...(route.beside >= 0 ? [STEP.point, route.beside] : [])];
+    const link = route.link;
+    return link ? [STEP.walk, link.inField, STEP.point, link.onto, STEP.floor, link.floor, ...toDoor] : toDoor;
+  }
+
+  /** The steps from a post's staff door to a way into the building, on the door's grid: back onto landside where it is another's, and to the way. */
+  private stepsOut(route: StaffRoute, way: Place): number[] {
+    const toWay = [STEP.walk, this.field(way)];
+    const link = route.link;
+    const fromDoor = route.beside >= 0 ? [STEP.point, route.beside] : [];
+    return link ? [...fromDoor, STEP.walk, link.outField, STEP.point, link.back, STEP.floor, FLOOR.landside, ...toWay] : [...fromDoor, ...toWay];
+  }
+
+  /**
+   * A post's way in from the ways into the building, made when first asked for: to its staff door
+   * on the walking grid of its place's floor, from the cell it stands in or, where it stands in
+   * none, a cell beside it with nothing between; stepping onto that grid from landside beside the
+   * checkpoint of the place's concourse, or down to the arrivals level near the door. A
+   * checkpoint's door, at the screened end of its lanes, may stand on airside's grid, and is walked
+   * to on it. Null where no cell or step will do, and staff for the post come from behind its door.
+   */
+  private routeOf(key: string, post: PostOf): StaffRoute | null {
+    let route = this.routes.get(key);
+    if (route !== undefined) return route;
+    route = null;
+    const place = post.place;
+    const door = this.pointsOf(key, post).door;
+    const onAirside = place.kind === 'checkpoint' && this.plan.grids[place.floor].cellAt(door[0], door[1]) < 0 && this.plan.grids[FLOOR.airside].cellAt(door[0], door[1]) >= 0;
+    const floor = onAirside ? FLOOR.airside : place.floor;
+    const grid = this.plan.grids[floor];
+    const cell = cellBeside(grid, door, DOOR_REACH, (x, y) => this.clearWay(floor, x, y, door[0], door[1]));
+    if (cell >= 0) {
+      const link = floor === FLOOR.airside ? this.crossingAt(this.plan.checkpoint.get(place.area || this.nearestArea(place))) : floor === FLOOR.arrivals ? this.stairsTo(door, cell) : null;
+      const beside = grid.cellAt(door[0], door[1]) === cell ? -1 : this.people.addPoint(grid.cx[cell], grid.cy[cell]);
+      if (floor === FLOOR.landside || (link && link.fromStep[cell] !== UNREACHABLE)) route = { floor, cell, beside, link };
+    }
+    this.routes.set(key, route);
+    return route;
+  }
+
+  /**
+   * Where staff cross from landside to airside beside a checkpoint: a landside cell and an
+   * airside cell at it or beside it, no wall between, the landside one joined to the checkpoint
+   * and the airside one to its concourses' exits, nearest the checkpoint's own staff door, which
+   * stands by the lanes where the screened come off them. Made when first asked for.
+   */
+  private crossingAt(checkpoint: Place | undefined): StaffLink | null {
+    if (!checkpoint) return null;
+    const key = `across:${checkpoint.id}`;
+    let link = this.links.get(key);
+    if (link !== undefined) return link;
+    const [land, air] = [this.plan.grids[FLOOR.landside], this.plan.grids[FLOOR.airside]];
+    const toCheckpoint = this.plan.field(checkpoint);
+    const toExits = [...this.plan.checkpoint].flatMap(([area, c]) => {
+      const exit = c === checkpoint ? this.plan.exit.get(area) : undefined;
+      return exit ? [this.plan.field(exit)] : [];
+    });
+    const found = linkNear(land, air, {
+      near: this.staffWayOf(checkpoint).ways[0][0],
+      around: [checkpoint.x, checkpoint.y],
+      reach: CHECKPOINT_REACH,
+      beside: true,
+      ok: (c, a) => toCheckpoint[c] !== UNREACHABLE && toExits.every((f) => f[a] !== UNREACHABLE) && this.clearWay(FLOOR.landside, land.cx[c], land.cy[c], air.cx[a], air.cy[a]),
+    });
+    link = found ? this.makeLink(FLOOR.airside, found) : null;
+    this.links.set(key, link);
+    return link;
+  }
+
+  /** Where staff go down from the departures level to a staff door on the arrivals level: the nearest point both have floor, joined to the curb above and the door below. */
+  private stairsTo(door: Point, cell: number): StaffLink | null {
+    const key = `down:${cell}`;
+    let link = this.links.get(key);
+    if (link !== undefined) return link;
+    const [land, below] = [this.plan.grids[FLOOR.landside], this.plan.grids[FLOOR.arrivals]];
+    const curb = this.nearestWay({ x: door[0], y: door[1] }, 'curb');
+    const fromCurb = curb ? this.plan.field(curb) : null;
+    const toDoor = below.field([cell]);
+    const found = fromCurb && linkNear(land, below, { near: door, around: door, reach: STAIRS_REACH, beside: false, ok: (c, b) => fromCurb[c] !== UNREACHABLE && toDoor[b] !== UNREACHABLE });
+    link = found ? this.makeLink(FLOOR.arrivals, found) : null;
+    this.links.set(key, link);
+    return link;
+  }
+
+  private makeLink(floor: number, found: Link): StaffLink {
+    const [land, other] = [this.plan.grids[FLOOR.landside], this.plan.grids[floor]];
+    const [fx, fy, tx, ty] = [land.cx[found.from], land.cy[found.from], other.cx[found.to], other.cy[found.to]];
+    const fromStep = other.field([found.to]);
+    return {
+      floor,
+      cell: found.from,
+      onCell: found.to,
+      length: Math.hypot(tx - fx, ty - fy),
+      inField: this.people.addField(FLOOR.landside, land.field([found.from]), fx, fy),
+      onto: this.people.addPoint(tx, ty),
+      outField: this.people.addField(floor, fromStep, tx, ty),
+      back: this.people.addPoint(fx, fy),
+      fromStep,
+    };
+  }
+
+  /** The walk to a staff door's cell on a floor, made the first time it is needed. */
+  private doorField(floor: number, cell: number): number {
+    const key = `${floor}:${cell}`;
+    let id = this.doorFields.get(key);
+    if (id === undefined) {
+      const grid = this.plan.grids[floor];
+      id = this.people.addField(floor, grid.field([cell]), grid.cx[cell], grid.cy[cell]);
+      this.doorFields.set(key, id);
+    }
+    return id;
+  }
+
+  /** Whether a step from (ax, ay) to (bx, by) on a floor's level crosses no wall drawn inside, keeping a body's half width off it. */
+  private clearStep(floor: number, ax: number, ay: number, bx: number, by: number): boolean {
+    const length = Math.hypot(bx - ax, by - ay);
+    return length < 1e-6 || !this.innerWalls.across(floor, (ax + bx) / 2, (ay + by) / 2, Math.atan2(by - ay, bx - ax), length / 2, 0.2);
+  }
+
+  /**
+   * Whether a step walked straight, off the walking grid, from (ax, ay) to (bx, by) on a floor's
+   * level crosses nothing walkers keep clear of: no wall drawn inside, by a body's half width, and
+   * no rope of a line, side of furniture or wall of a room. A walk on a grid goes round these; a step
+   * between grids, or from a cell to a door off it, is checked against them here.
+   */
+  private clearWay(floor: number, ax: number, ay: number, bx: number, by: number): boolean {
+    const level = floor === FLOOR.arrivals ? 0 : 1;
+    if (!this.clearStep(floor, ax, ay, bx, by) || this.people.obstacles?.[level].crosses(ax, ay, bx, by)) return false;
+    // Nor through any piece of furniture, those walked through on the grids too: a lane's scanner.
+    if (!this.furnitureSides) {
+      this.furnitureSides = [new Obstacles(), new Obstacles()];
+      for (const f of this.fittings.items) {
+        const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
+        const [a, b] = [f.length / 2, f.width / 2];
+        const c = [[a, b], [a, -b], [-a, -b], [-a, b]].map(([p, q]) => [f.x + ux * p - uy * q, f.y + uy * p + ux * q]);
+        for (let i = 0; i < 4; i += 1) this.furnitureSides[f.floor === FLOOR.arrivals ? 0 : 1].add(c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1]);
+      }
+    }
+    return !this.furnitureSides[level].crosses(ax, ay, bx, by);
+  }
+
+  /** Every side of every piece of furniture, by level (arrivals, departures), for steps walked straight off the grids: made when first asked for. */
+  private furnitureSides: [Obstacles, Obstacles] | null = null;
 
   /** Whether a member of staff is still about: alive, and not someone else given their id. */
   private present(hand: Hand): boolean {
@@ -2644,8 +2936,10 @@ export class Terminals {
     if (points) return points;
     // From the post's door, the first point of its way, along the rest; and back, to the door.
     const [door, ...walk] = this.staffWayOf(post.place).ways[Math.max(0, post.server)];
-    const back = [...walk.slice(0, -1).reverse(), door];
-    points = { door, post: walk.at(-1) ?? door, to: walk.map(([x, y]) => this.people.addPoint(x, y)), back: back.map(([x, y]) => this.people.addPoint(x, y)) };
+    const back = [...walk.slice(0, -1).reverse(), door].map(([x, y]) => this.people.addPoint(x, y));
+    let legs = 0;
+    walk.forEach(([x, y], i) => (legs += Math.hypot(x - (walk[i - 1] ?? door)[0], y - (walk[i - 1] ?? door)[1])));
+    points = { door, post: walk.at(-1) ?? door, to: walk.map(([x, y]) => this.people.addPoint(x, y)), back, doorAt: back[back.length - 1], legs };
     this.postPoints.set(key, points);
     return points;
   }
@@ -2666,10 +2960,7 @@ export class Terminals {
       });
     const floor: Floor = {
       open: (x, y) => level.some((grid) => grid.cellAt(x, y) >= 0) && this.withinWalls(x, y) && clearOfFurniture(x, y),
-      clear: (ax, ay, bx, by) => {
-        const length = Math.hypot(bx - ax, by - ay);
-        return length < 1e-6 || !this.innerWalls.across(place.floor, (ax + bx) / 2, (ay + by) / 2, Math.atan2(by - ay, bx - ax), length / 2, 0.2);
-      },
+      clear: (ax, ay, bx, by) => this.clearStep(place.floor, ax, ay, bx, by),
     };
     const queue = this.queues.get(place.id);
     if (!queue) {
@@ -2708,6 +2999,19 @@ export class Terminals {
   /** Every post held, by key, with its holder and any relief on the way, as ids. */
   postHolders(): { key: string; holder: number; relief: number; atPost: boolean }[] {
     return [...this.posts].map(([key, held]) => ({ key, holder: held.holder.id, relief: held.relief ? held.relief.id : -1, atPost: this.atPost(held.holder) }));
+  }
+
+  /** The way into the building a member of staff at a post came to work by, and goes home by once relieved: null for anyone else, and for one whose post has no way in. */
+  cameBy(id: number): Place | null {
+    return this.people.alive[id] === 1 && this.homeWay[id] >= 0 ? this.plan.places[this.homeWay[id]] : null;
+  }
+
+  /** Where staff step from landside onto airside beside a checkpoint, from one cell's middle to the other's: null where there is no such step. Made, as for walking it, when first asked for. */
+  staffCrossing(checkpoint: Place): { from: Point; to: Point } | null {
+    const link = this.crossingAt(checkpoint);
+    if (!link) return null;
+    const [land, air] = [this.plan.grids[FLOOR.landside], this.plan.grids[FLOOR.airside]];
+    return { from: [land.cx[link.cell], land.cy[link.cell]], to: [air.cx[link.onCell], air.cy[link.onCell]] };
   }
 
   private manageCleaners(now: number): void {

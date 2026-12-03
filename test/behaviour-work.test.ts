@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { hourOfDay } from '../src/sim/behaviour/time/day.ts';
 import { crewAt, resizeCrew } from '../src/sim/behaviour/work/crews.ts';
 import { assignEarliest, nearestFree, type CrewJob } from '../src/sim/behaviour/work/dispatch.ts';
-import { keepPosts, shiftCount, shiftOf, type Duty, type Held } from '../src/sim/behaviour/work/shifts.ts';
+import { keepPosts, shiftCount, shiftDue, shiftOf, shiftStart, type Duty, type Held } from '../src/sim/behaviour/work/shifts.ts';
 import { wanderTo } from '../src/sim/behaviour/work/wander.ts';
 import { Rng } from '../src/sim/rng.ts';
 
@@ -30,9 +30,27 @@ describe('shifts and posts', () => {
     for (let t = -86_400; t < 3 * 86_400; t += 1800) expect((((shiftCount(t, 6, 8) % 3) + 3) % 3)).toBe(shiftOf(hourOfDay(t), 6, 8));
   });
 
+  it('tells when a shift begins, and which shift a post is due for when its relief is a lead away', () => {
+    const h = 3600;
+    expect([0, 1, 2, -1].map((n) => shiftStart(n, 6, 8) / h)).toEqual([6, 14, 22, -2]);
+    for (const n of [-2, 0, 1, 5]) {
+      expect(shiftCount(shiftStart(n, 6, 8), 6, 8)).toBe(n);
+      expect(shiftCount(shiftStart(n, 6, 8) - 0.5, 6, 8)).toBe(n - 1);
+    }
+    // At 13:40, a relief 25 minutes away is due for the 14:00 shift; one 15 minutes away not yet,
+    // and one exactly 20 minutes away is due, getting there as it begins.
+    const t = 13 * h + 40 * 60;
+    expect([25, 15, 20].map((m) => shiftDue(t, m * 60, 6, 8))).toEqual([1, 0, 1]);
+    // No lead is the shift under way; and so is a lead below nothing, never one gone: at 14:10, the
+    // 14:00 shift, not the 06:00 one.
+    expect(shiftDue(t, 0, 6, 8)).toBe(0);
+    expect(shiftDue(14 * h + 10 * 60, -3 * h, 6, 8)).toBe(1);
+  });
+
   /**
    * A small world of posts: who is about, the post each has come to, the posts whose work is not
-   * done, and, in turn, who was brought to which post and who released from which.
+   * done, the shift each is due for where it is not the one under way, and, in turn, who was
+   * brought to which post and who released from which, and why.
    */
   function staffing() {
     const posts = new Map<string, Held<number>>();
@@ -40,37 +58,47 @@ describe('shifts and posts', () => {
     const at = new Map<number, string>();
     const busy = new Set<string>();
     const nobodyFor = new Set<string>();
+    const dueFor = new Map<string, number>();
     const log: string[] = [];
     let next = 0;
+    let shift = 0;
     const duty: Duty<string, { desk: string }, number> = {
       present: (person) => about.has(person),
       atPost: (person, post) => at.get(person) === post,
       done: (post) => !busy.has(post),
-      bring: (post, want) => {
+      shift: (post, want) => {
+        expect(want.desk).toBe(post);
+        return dueFor.get(post) ?? shift;
+      },
+      bring: (post, want, why) => {
         expect(want.desk).toBe(post);
         if (nobodyFor.has(post)) return null;
         about.add(next);
-        log.push(`bring ${next} to ${post}`);
+        log.push(`bring ${next} to ${post} to ${why}`);
         return next++;
       },
-      release: (person, post) => {
+      release: (person, post, why) => {
         about.delete(person);
         at.delete(person);
-        log.push(`release ${person} from ${post}`);
+        log.push(`release ${person} from ${post}, ${why}`);
       },
     };
-    const run = (wanted: string[], shift: number): void => keepPosts(posts, new Map(wanted.map((desk) => [desk, { desk }])), shift, duty);
+    /** Keep the posts wanted, in shift `now`. */
+    const run = (wanted: string[], now: number): void => {
+      shift = now;
+      keepPosts(posts, new Map(wanted.map((desk) => [desk, { desk }])), duty);
+    };
     const held = (): string => [...posts].map(([post, h]) => `${post}:${h.holder}${h.relief === null ? '' : `<${h.relief}`}@${h.shift}`).join(' ');
     /** What was logged since the last look. */
     let seen = 0;
     const news = (): string[] => log.slice(seen, (seen = log.length));
-    return { posts, about, at, busy, nobodyFor, run, held, news };
+    return { posts, about, at, busy, nobodyFor, dueFor, run, held, news };
   }
 
   it('brings someone for each post wanted, in the order wanted, and holds it for them on their way and once there', () => {
     const s = staffing();
     s.run(['a', 'b'], 0);
-    expect(s.news()).toEqual(['bring 0 to a', 'bring 1 to b']);
+    expect(s.news()).toEqual(['bring 0 to a to fill', 'bring 1 to b to fill']);
     expect(s.held()).toBe('a:0@0 b:1@0');
     s.run(['a', 'b'], 0);
     s.at.set(0, 'a');
@@ -85,20 +113,49 @@ describe('shifts and posts', () => {
     s.at.set(0, 'a').set(1, 'b');
     s.news();
     s.run(['a', 'b'], 1);
-    expect(s.news()).toEqual(['bring 2 to a', 'bring 3 to b']);
+    expect(s.news()).toEqual(['bring 2 to a to relieve', 'bring 3 to b to relieve']);
     expect(s.held()).toBe('a:0<2@0 b:1<3@0');
     // On their way, nothing changes hands, and nobody more is brought.
     s.run(['a', 'b'], 1);
     expect(s.news()).toEqual([]);
     s.at.set(2, 'a');
     s.run(['a', 'b'], 1);
-    expect(s.news()).toEqual(['release 0 from a']);
+    expect(s.news()).toEqual(['release 0 from a, relieved']);
     expect(s.held()).toBe('a:2@1 b:1<3@0');
     // A relief who goes before getting there is forgotten, and another brought.
     s.about.delete(3);
     s.run(['a', 'b'], 1);
-    expect(s.news()).toEqual(['bring 4 to b']);
+    expect(s.news()).toEqual(['bring 4 to b to relieve']);
     expect(s.held()).toBe('a:2@1 b:1<4@0');
+  });
+
+  it('brings each post\'s relief as early as its own lead asks, and never relieves a holder come for a later shift', () => {
+    const s = staffing();
+    s.run(['a', 'b'], 0);
+    s.at.set(0, 'a').set(1, 'b');
+    s.news();
+    // b's relief has further to come, so b is due for the next shift while a is not yet.
+    s.dueFor.set('b', 1);
+    s.run(['a', 'b'], 0);
+    expect(s.news()).toEqual(['bring 2 to b to relieve']);
+    s.at.set(2, 'b');
+    s.run(['a', 'b'], 0);
+    expect(s.news()).toEqual(['release 1 from b, relieved']);
+    expect(s.held()).toBe('a:0@0 b:2@1');
+    // The next shift begins: a's relief is brought now, and b, held for it already, keeps its holder.
+    s.dueFor.clear();
+    s.run(['a', 'b'], 1);
+    expect(s.news()).toEqual(['bring 3 to a to relieve']);
+    expect(s.held()).toBe('a:0<3@0 b:2@1');
+    // A post filled while due for a later shift is held for that one, and its holder not relieved
+    // when the shift under way is still the one before it.
+    s.dueFor.set('c', 2);
+    s.run(['a', 'b', 'c'], 1);
+    expect(s.news()).toEqual(['bring 4 to c to fill']);
+    s.dueFor.clear();
+    s.run(['a', 'b', 'c'], 1);
+    expect(s.news()).toEqual([]);
+    expect(s.held()).toBe('a:0<3@0 b:2@1 c:4@2');
   });
 
   it('leaves a post no longer wanted once its work is done, sending back a relief on the way', () => {
@@ -108,13 +165,13 @@ describe('shifts and posts', () => {
     s.news();
     s.busy.add('b');
     s.run(['a'], 1);
-    expect(s.news()).toEqual(['release 3 from b']);
+    expect(s.news()).toEqual(['release 3 from b, unwanted']);
     expect(s.held()).toBe('a:0<2@0 b:1@0');
     s.run(['a'], 1);
     expect(s.news()).toEqual([]);
     s.busy.delete('b');
     s.run(['a'], 1);
-    expect(s.news()).toEqual(['release 1 from b']);
+    expect(s.news()).toEqual(['release 1 from b, unwanted']);
     expect(s.held()).toBe('a:0<2@0');
   });
 
@@ -129,7 +186,7 @@ describe('shifts and posts', () => {
     s.about.delete(1);
     s.about.delete(3);
     s.run(['a', 'b'], 1);
-    expect(s.news()).toEqual(['bring 4 to b']);
+    expect(s.news()).toEqual(['bring 4 to b to fill']);
     expect(s.held()).toBe('a:2@1 b:4@1');
   });
 

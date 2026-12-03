@@ -1,7 +1,7 @@
 // People in the terminals over a busy morning: nobody goes missing from the books, security keeps
 // up, bags get where they are going, staff are at work, a closed checkpoint's travellers go round,
-// a shift hands over in person, staff coming and going by their staff doors, the trains carry
-// people, and the same seed gives the same morning.
+// a shift hands over in person, the next shift coming to work by the ways into the building and
+// others by their staff doors, the trains carry people, and the same seed gives the same morning.
 // Bound: one morning, 07:00 to 08:30 on seed 4, serves most of this (it was three mornings and a
 // second pair for determinism until 1 December, 6.5 hours of simulation more for the same checks).
 // The whole day, on another seed, is `node tools/sim/people.ts --start 04:00 --hours 24` (some two
@@ -10,10 +10,11 @@
 // connections to judge at all, staff of every kind, and shops selling.
 
 import { describe, expect, it } from 'vitest';
+import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
-import { insidePolygon } from '../src/sim/terminal/fittings.ts';
+import { EDGE, insidePolygon } from '../src/sim/terminal/fittings.ts';
 import { ROLE } from '../src/sim/terminal/people.ts';
-import { FLOOR } from '../src/sim/terminal/plan.ts';
+import { FLOOR, type Place } from '../src/sim/terminal/plan.ts';
 import { percentile } from '../src/sim/behaviour/lines/waits.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { once } from './helpers/once.ts';
@@ -140,21 +141,65 @@ describe('a closed checkpoint', () => {
   });
 });
 
-/**
- * The staff doors and walks of every place with posts, against the plan, each check its own: the
- * walls drawn inside and the outlines of the rooms closed to travellers, as plain segments, crossed
- * by no leg of a walk; no door in a piece of furniture or outside the buildings.
- */
-function staffWays(t: NonNullable<Sim['terminals']>): { places: number; legs: number; makeshift: string[]; crossing: string[]; inFurniture: string[]; outside: string[] } {
+/** The walls drawn inside and the outlines of the rooms closed to travellers, as plain segments, on the arrivals level (0) and the departures level (1). */
+function wallSegments(t: NonNullable<Sim['terminals']>): number[][] {
   const walls: number[][] = [[], []];
   for (const w of t.plan.walls) for (let i = 2; i < w.pts.length; i += 2) walls[w.floor === 'arrivals' ? 0 : 1].push(w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1]);
   for (const room of t.plan.closed) {
     const r = room.poly.outer;
     for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) walls[room.floor === 'arrivals' ? 0 : 1].push(r[j], r[j + 1], r[i], r[i + 1]);
   }
-  const turn = (ax: number, ay: number, bx: number, by: number, cx: number, cy: number): number => Math.sign((bx - ax) * (cy - ay) - (by - ay) * (cx - ax));
-  const crosses = (ax: number, ay: number, bx: number, by: number, w: number[], k: number): boolean =>
-    turn(ax, ay, bx, by, w[k], w[k + 1]) * turn(ax, ay, bx, by, w[k + 2], w[k + 3]) < 0 && turn(w[k], w[k + 1], w[k + 2], w[k + 3], ax, ay) * turn(w[k], w[k + 1], w[k + 2], w[k + 3], bx, by) < 0;
+  return walls;
+}
+
+/** Whether the step from (ax, ay) to (bx, by) crosses any of the segments. */
+function crossesWall(walls: number[], ax: number, ay: number, bx: number, by: number): boolean {
+  const turn = (px: number, py: number, qx: number, qy: number, rx: number, ry: number): number => Math.sign((qx - px) * (ry - py) - (qy - py) * (rx - px));
+  for (let k = 0; k < walls.length; k += 4) {
+    const [wx, wy, vx, vy] = [walls[k], walls[k + 1], walls[k + 2], walls[k + 3]];
+    if (turn(ax, ay, bx, by, wx, wy) * turn(ax, ay, bx, by, vx, vy) < 0 && turn(wx, wy, vx, vy, ax, ay) * turn(wx, wy, vx, vy, bx, by) < 0) return true;
+  }
+  return false;
+}
+
+/** What else walkers do not walk through on the departures level, as plain segments: the ropes of the lines, the sides of every piece of furniture, and the walls of rooms but for their doors and open sides. */
+function obstacleSegments(t: NonNullable<Sim['terminals']>): number[] {
+  const segs: number[] = [];
+  for (const rope of t.fittings.ropes) if (rope.floor !== FLOOR.arrivals) for (let i = 2; i + 1 < rope.pts.length; i += 2) segs.push(rope.pts[i - 2], rope.pts[i - 1], rope.pts[i], rope.pts[i + 1]);
+  for (const f of t.fittings.items) {
+    if (f.floor === FLOOR.arrivals) continue;
+    const [c, sn, a, b] = [Math.cos(f.heading), Math.sin(f.heading), f.length / 2, f.width / 2];
+    const corners = [[a, b], [a, -b], [-a, -b], [-a, b]].map(([u, v]) => [f.x + c * u - sn * v, f.y + sn * u + c * v]);
+    corners.forEach(([x, y], i) => segs.push(x, y, ...corners[(i + 1) % 4]));
+  }
+  for (const r of t.fittings.rooms) {
+    if (r.floor === 0) continue;
+    const ring = layout.terminals.areas[r.room].poly.outer;
+    const n = ring.length / 2;
+    for (let i = 0; i < n; i += 1) if (r.edges[i] !== EDGE.door && r.edges[i] !== EDGE.open) segs.push(ring[i * 2], ring[i * 2 + 1], ring[((i + 1) % n) * 2], ring[((i + 1) % n) * 2 + 1]);
+  }
+  return segs;
+}
+
+/** Where staff step onto airside beside each checkpoint: whether there is such a step, whether it crosses a wall or anything else walkers do not walk through, and how far it is from the checkpoint's own staff door. */
+function staffCrossings(t: NonNullable<Sim['terminals']>): { name: string; found: boolean; across: boolean; fromDoor: number }[] {
+  const [walls, obstacles] = [wallSegments(t)[1], obstacleSegments(t)];
+  return t.plan.places.filter((pl) => pl.kind === 'checkpoint').map((c) => {
+    const crossing = t.staffCrossing(c);
+    const door = t.staffWayOf(c).ways[0][0];
+    if (!crossing) return { name: c.name, found: false, across: false, fromDoor: Infinity };
+    const [[ax, ay], [bx, by]] = [crossing.from, crossing.to];
+    return { name: c.name, found: true, across: crossesWall(walls, ax, ay, bx, by) || crossesWall(obstacles, ax, ay, bx, by), fromDoor: Math.hypot(ax - door[0], ay - door[1]) };
+  });
+}
+
+/**
+ * The staff doors and walks of every place with posts, against the plan, each check its own: no leg
+ * of a walk across a wall or into a room closed to travellers; no door in a piece of furniture or
+ * outside the buildings.
+ */
+function staffWays(t: NonNullable<Sim['terminals']>): { places: number; legs: number; makeshift: string[]; crossing: string[]; inFurniture: string[]; outside: string[] } {
+  const walls = wallSegments(t);
   const posted = t.plan.places.filter((pl) => ['checkin', 'checkpoint', 'customs', 'holdroom', 'shop', 'food'].includes(pl.kind));
   const out = { places: posted.length, legs: 0, makeshift: [] as string[], crossing: [] as string[], inFurniture: [] as string[], outside: [] as string[] };
   for (const place of posted) {
@@ -165,7 +210,7 @@ function staffWays(t: NonNullable<Sim['terminals']>): { places: number; legs: nu
       for (let k = 1; k < walk.length; k += 1) {
         out.legs += 1;
         const [[ax, ay], [bx, by]] = [walk[k - 1], walk[k]];
-        for (let w = 0; w < walls[level].length; w += 4) if (crosses(ax, ay, bx, by, walls[level], w)) out.crossing.push(`${place.name}, post ${i}: (${ax.toFixed(1)}, ${ay.toFixed(1)}) to (${bx.toFixed(1)}, ${by.toFixed(1)})`);
+        if (crossesWall(walls[level], ax, ay, bx, by)) out.crossing.push(`${place.name}, post ${i}: (${ax.toFixed(1)}, ${ay.toFixed(1)}) to (${bx.toFixed(1)}, ${by.toFixed(1)})`);
       }
       const [x, y] = walk[0];
       for (const item of t.fittings.items) {
@@ -180,44 +225,67 @@ function staffWays(t: NonNullable<Sim['terminals']>): { places: number; legs: nu
 }
 
 describe('staff through a change of shift', () => {
-  // The 14:00 handover, every post and every member of staff at one looked at each tick from 13:55
-  // to 14:03, while counters also open and close as their lines want. People are told apart by
-  // their serial numbers: an index in the store may be someone new's by the next look.
+  // The 14:00 handover, every post and every member of staff looked at each tick from 13:10 to
+  // 14:05, while counters also open and close as their lines want: the next shift come to work by
+  // the ways into the building, setting off from 13:15 at the earliest, and walk in by their posts'
+  // staff doors, those for posts airside crossing beside a checkpoint, to be at their posts on their
+  // places' floors; those they relieve go home by the ways they came by, which they were known to
+  // have come by from when they were first seen; others are brought from, and go back behind, their
+  // posts' doors. People are told apart by their serial numbers: an index in the store may be
+  // someone new's by the next look.
+  const SHIFT = 14 * 3600;
   const handover = once(() => {
-    const sim = new Sim(layout, { seed: 4, startTime: 13 * 3600 + 40 * 60, people: true });
+    const sim = new Sim(layout, { seed: 4, startTime: 13 * 3600, people: true });
     const t = sim.terminals!;
     const p = t.people;
     const staff = new Set<number>([ROLE.security, ROLE.agent, ROLE.officer, ROLE.gate, ROLE.shop]);
-    const doorOf = (key: string): [number, number] => {
-      const [placeId, server] = key.startsWith('shop:') ? [Number(key.slice(5)), 0] : key.split(':').map(Number);
-      return t.staffWayOf(t.plan.places[placeId]).ways[server][0];
-    };
-    const look = () => new Map(t.postHolders().map((h) => [h.key, { holder: p.serial[h.holder], relief: h.relief >= 0 ? p.serial[h.relief] : -1, atPost: h.atPost }]));
+    const placeOf = (key: string): Place => t.plan.places[Number(key.startsWith('shop:') ? key.slice(5) : key.split(':')[0])];
+    const doorOf = (key: string): [number, number] => t.staffWayOf(placeOf(key)).ways[key.startsWith('shop:') ? 0 : Number(key.split(':')[1])][0];
+    const look = () => new Map(t.postHolders().map((h) => [h.key, { holder: p.serial[h.holder], id: h.holder, relief: h.relief >= 0 ? p.serial[h.relief] : -1, atPost: h.atPost }]));
     const serverOf = (key: string) => (key.startsWith('shop:') ? undefined : t.queues.get(Number(key.split(':')[0]))?.servers[Number(key.split(':')[1])]);
-    sim.run(15 * 60);
+    const checkpoints = t.plan.places.filter((pl) => pl.kind === 'checkpoint');
+    const fromCheckpoint = (x: number, y: number): number => Math.min(...checkpoints.map((c) => Math.hypot(x - c.x, y - c.y)));
+    sim.run(10 * 60);
     let last = look();
     const first = last;
-    const seen = { handovers: 0, toOneAway: 0, leftByHolder: 0, created: 0, removed: 0, calls: 0, unattendedCalls: 0, opened: 0, closed: 0, closedServing: 0 };
-    // Where each member of staff was last seen, and the post they last held or were coming to.
-    const where = new Map<number, { x: number; y: number; key: string | undefined }>();
+    const seen = { handovers: 0, toOneAway: 0, leftByHolder: 0, afterShift: 0, firstHandover: Infinity, lastHandover: -Infinity, created: 0, fromWays: 0, earliest: Infinity, removed: 0, toWays: 0, crossed: 0, calls: 0, unattendedCalls: 0, opened: 0, closed: 0, closedServing: 0, atPosts: 0 };
+    // When each member of staff last held a post or was on the way to one; those who have held none for twenty minutes, still about.
+    const lastPosted = new Map<number, number>();
+    const lingering = new Set<number>();
+    // The kinds of way the next shift came in by, and how many by each.
+    const cameByKind = new Map<string, number>();
+    // Where and on which floor each member of staff was last seen, the post they last held or were coming to, and the way they came to work by.
+    const where = new Map<number, { x: number; y: number; floor: number; key: string | undefined; came: Place | null }>();
+    const fromIts = (way: Place | null, x: number, y: number): number => (way ? Math.hypot(x - way.x, y - way.y) : Infinity);
+    // Holders whose posts have passed to their reliefs.
+    const relieved = new Set<number>();
     const away: string[] = [];
     const keyOf = (now: ReturnType<typeof look>): Map<number, string> => new Map([...now].flatMap(([key, h]) => (h.relief >= 0 ? [[h.holder, key], [h.relief, key]] : [[h.holder, key]])));
     // Those already walking out when the watch begins are not known by their post: any staff door will do for them.
     const posted = t.plan.places.filter((pl) => ['checkin', 'checkpoint', 'customs', 'holdroom', 'shop', 'food'].includes(pl.kind));
     const doors = posted.flatMap((pl) => t.staffWayOf(pl).ways.map((way) => way[0]));
     const fromDoor = (x: number, y: number, key: string | undefined): number => (key ? Math.hypot(x - doorOf(key)[0], y - doorOf(key)[1]) : Math.min(...doors.map(([dx, dy]) => Math.hypot(x - dx, y - dy))));
-    for (const [serial, key] of keyOf(last)) where.set(serial, { x: NaN, y: NaN, key });
-    for (let id = 0; id < p.high; id += 1) if (p.alive[id] && staff.has(p.role[id])) where.set(p.serial[id], { x: p.x[id], y: p.y[id], key: where.get(p.serial[id])?.key });
+    for (const [serial, key] of keyOf(last)) where.set(serial, { x: NaN, y: NaN, floor: -1, key, came: null });
+    for (let id = 0; id < p.high; id += 1) if (p.alive[id] && staff.has(p.role[id])) where.set(p.serial[id], { x: p.x[id], y: p.y[id], floor: p.floor[id], key: where.get(p.serial[id])?.key, came: t.cameBy(id) });
     const serving = new Map<string, number>();
     for (const [placeId, q] of t.queues) q.servers.forEach((s, i) => serving.set(`${placeId}:${i}`, s.serving));
-    for (let tick = 0; tick < 8 * 60 * 2; tick += 1) {
+    for (let tick = 0; tick < 55 * 60 * 2; tick += 1) {
       sim.run(0.5);
       const now = look();
       for (const [key, h] of now) {
         const before = last.get(key);
+        // At a post, on its place's floor: a holder who came in over another floor's grid stepped back onto it.
+        if (h.atPost) {
+          seen.atPosts += 1;
+          if (p.floor[h.id] !== placeOf(key).floor) away.push(`#${h.holder} at ${key} on floor ${p.floor[h.id]}`);
+        }
         if (!before) seen.opened += 1;
         else if (before.holder !== h.holder) {
           seen.handovers += 1;
+          seen.firstHandover = Math.min(seen.firstHandover, sim.time);
+          seen.lastHandover = Math.max(seen.lastHandover, sim.time);
+          relieved.add(before.holder);
+          if (sim.time > SHIFT) seen.afterShift += 1;
           if (!h.atPost) seen.toOneAway += 1;
         } else if (before.atPost && !h.atPost) seen.leftByHolder += 1;
       }
@@ -244,24 +312,43 @@ describe('staff through a change of shift', () => {
         alive.add(serial);
         const was = where.get(serial);
         const key = posts.get(serial) ?? was?.key;
+        // Nobody stays about long once they hold no post: walking out by a door or home by a way takes minutes.
+        if (posts.has(serial) || !lastPosted.has(serial)) lastPosted.set(serial, sim.time);
+        else if (sim.time - lastPosted.get(serial)! > 20 * 60) lingering.add(serial);
+        const [x, y, floor] = [p.x[id], p.y[id], p.floor[id]];
         if (!was) {
-          // New since the last look, half a second's walk at most from the door of the post they come to.
+          // New since the last look, half a second's walk at most from a way into the building as a
+          // post's relief, or from the door of the post they come to.
           seen.created += 1;
-          if (!key || !(fromDoor(p.x[id], p.y[id], key) < 0.7)) away.push(`#${serial} created for ${key} at ${p.x[id].toFixed(1)}, ${p.y[id].toFixed(1)}`);
+          const came = t.cameBy(id);
+          if (key !== undefined && now.get(key)!.relief === serial && fromIts(came, x, y) < 0.7) {
+            seen.fromWays += 1;
+            seen.earliest = Math.min(seen.earliest, sim.time);
+            cameByKind.set(came!.kind, (cameByKind.get(came!.kind) ?? 0) + 1);
+          } else if (!key || !(fromDoor(x, y, key) < 0.7)) away.push(`#${serial} created for ${key} at ${x.toFixed(1)}, ${y.toFixed(1)}`);
+        } else if (was.floor >= 0 && floor !== was.floor && floor !== FLOOR.arrivals && was.floor !== FLOOR.arrivals) {
+          // A step between landside and airside: beside a checkpoint.
+          seen.crossed += 1;
+          if (!(fromCheckpoint(x, y) < 80)) away.push(`#${serial} crossed for ${key} at ${x.toFixed(1)}, ${y.toFixed(1)}`);
         }
-        where.set(serial, { x: p.x[id], y: p.y[id], key });
+        // The way they came by is theirs from when they are first seen.
+        where.set(serial, { x, y, floor, key, came: was ? was.came : t.cameBy(id) });
       }
       for (const [serial, was] of where) {
         if (alive.has(serial)) continue;
-        // Gone since the last look: they were standing in the door of the post they last held.
+        // Gone since the last look: relieved, at the way into the building they came by; otherwise,
+        // and relieved from a post with no way in, standing in the door of the post they last held.
         seen.removed += 1;
-        if (!(fromDoor(was.x, was.y, was.key) < 0.05)) away.push(`#${serial} removed after ${was.key} at ${was.x.toFixed(1)}, ${was.y.toFixed(1)}`);
+        if (relieved.has(serial) && was.came) {
+          if (fromIts(was.came, was.x, was.y) < 4) seen.toWays += 1;
+          else away.push(`#${serial}, relieved, removed after ${was.key} at ${was.x.toFixed(1)}, ${was.y.toFixed(1)}`);
+        } else if (!(fromDoor(was.x, was.y, was.key) < 0.05)) away.push(`#${serial} removed after ${was.key} at ${was.x.toFixed(1)}, ${was.y.toFixed(1)}`);
         where.delete(serial);
       }
       last = now;
     }
     const kept = [...first].filter(([key]) => last.has(key));
-    return { seen, away, kept: kept.length, rehanded: kept.filter(([key, h]) => last.get(key)!.holder !== h.holder).length, ...staffWays(t) };
+    return { seen, away, lingering: lingering.size, cameByKind, crossings: staffCrossings(t), kept: kept.length, rehanded: kept.filter(([key, h]) => last.get(key)!.holder !== h.holder).length, ...staffWays(t) };
   });
 
   it('finds every place with posts a staff door on its floor, with a walk to each post through no wall', () => {
@@ -274,21 +361,61 @@ describe('staff through a change of shift', () => {
     expect(outside).toEqual([]);
   });
 
-  it('hands every post over in person: the relief is at it before the holder leaves', () => {
+  it('hands every post over in person, before the shift begins: the relief is at it before the holder leaves', () => {
     const { seen, kept, rehanded } = handover();
     expect(seen.handovers).toBeGreaterThan(200);
     expect(seen.toOneAway).toBe(0);
     expect(seen.leftByHolder).toBe(0);
-    // Every post held before the change and still wanted after it is in other hands by 14:03.
+    expect(seen.afterShift).toBe(0);
+    // Each relief sets off to be at the post a few minutes before the shift: none much sooner.
+    expect(seen.firstHandover).toBeGreaterThan(SHIFT - 20 * 60);
+    // Every post held before the change and still wanted after it is in other hands by 14:05.
     expect(kept).toBeGreaterThan(200);
     expect(rehanded).toBe(kept);
   });
 
-  it('brings every member of staff in at the staff door of their post and takes them out there, never at the post', () => {
+  it('brings the next shift in by the ways into the building, and those they relieve home the way they came, crossing to airside beside a checkpoint', () => {
     const { seen, away } = handover();
-    expect(seen.created).toBeGreaterThan(200);
-    expect(seen.removed).toBeGreaterThan(200);
+    expect(seen.fromWays).toBeGreaterThan(200);
+    // Nobody sets off sooner than the longest commute before the shift.
+    expect(seen.earliest).toBeGreaterThanOrEqual(SHIFT - CONFIG.staff.longest);
+    expect(seen.toWays).toBeGreaterThan(150);
+    expect(seen.crossed).toBeGreaterThan(100);
     expect(away).toEqual([]);
+  });
+
+  it('brings staff in by each kind of way about as often as the weights they come by ask', () => {
+    // A way of the kind drawn may not be walkable to a post, and another is taken: the shares are near the weights, not at them.
+    const { seen, cameByKind } = handover();
+    const comeBy = CONFIG.staff.comeBy as [string, number][];
+    const total = comeBy.reduce((sum, [, weight]) => sum + weight, 0);
+    for (const [kind, weight] of comeBy) expect(Math.abs((cameByKind.get(kind) ?? 0) / seen.fromWays - weight / total), kind).toBeLessThan(0.08);
+  });
+
+  it('has staff step onto airside beside every checkpoint, through no wall, rope, furniture or room, near its own staff door', () => {
+    // The doors stand clear of the furniture, which is each seed's own fit-out of the shops: the
+    // app's seed, 7, has its own crossings, and once had one across a line's rope.
+    const seven = new Sim(layout, { seed: 7, startTime: 13 * 3600, people: true }).terminals!;
+    for (const crossings of [handover().crossings, staffCrossings(seven)]) {
+      expect(crossings.length).toBe(7);
+      for (const c of crossings) {
+        expect(c.found, c.name).toBe(true);
+        expect(c.across, c.name).toBe(false);
+        expect(c.fromDoor, c.name).toBeLessThan(40);
+      }
+    }
+  });
+
+  it('brings everyone else in at the staff door of their post and takes them out there, never at the post', () => {
+    const { seen, away } = handover();
+    expect(seen.created - seen.fromWays).toBeGreaterThan(200);
+    expect(seen.removed - seen.toWays).toBeGreaterThan(200);
+    expect(away).toEqual([]);
+  });
+
+  it('leaves nobody about who holds no post: those let go are out of the building within twenty minutes', () => {
+    const { lingering } = handover();
+    expect(lingering).toBe(0);
   });
 
   it('calls nobody to a counter with nobody at it, and leaves a closed counter only once its last customer is done', () => {
