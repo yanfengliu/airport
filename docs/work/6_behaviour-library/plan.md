@@ -1,0 +1,67 @@
+# Rules of behaviour as a library
+
+Status: active
+Owner: Claude, main session
+Created: 2026-12-03
+Updated: 2026-12-03
+
+## Problem and outcome
+
+The rules by which the simulation's people and drivers behave are written into the airport's own code: how a driver follows, makes room, waits to move over and meets a light, inside the road traffic engine (`src/sim/roads/traffic.ts`, its numbers as constants in the code); how people walk, stand in line and are served, and how staff in each role go through a shift, inside the people's script machine (`src/sim/terminal/people.ts`) and the terminals' orchestrator (`src/sim/terminal/terminals.ts`, some 2,900 lines). Some are written two to four times over: who of a pool of servers or workers takes the next job, the hour of the day, and a vehicle's braking to a stop.
+
+The owner wants these rules reusable by future simulations, clean and well organized (2026-12-02): not only driving, but human behaviour in general, such as queues and how people in different professional roles go through their day.
+
+The outcome: a library, `src/sim/behaviour/`, of the rules as plain functions and small classes over parameter objects, each held by tests on small made-up scenes of its own, described in a catalogue, and importing nothing of the airport. The airport's systems use the library and behave exactly as before.
+
+## Scope
+
+Included, each rule moved as it is, with its numbers and the order of its arithmetic unchanged:
+
+- Driving: following whoever is ahead, the room a change of lane needs, easing back to make room, waiting to move over into a slow file, and the lights (whose turn, when it passes on, how long the amber, stop or go at amber).
+- Lines and service: the order a line is served in, a pool of servers or desks, how many are open for the load, the waits kept for reporting, and errands to a pooled facility (tickets, restrooms).
+- Work: rosters and shifts, sending the nearest free worker to a job, cleaning and patrol.
+- Walking: steering over the walking grid, the pace of a crowd.
+- Time of day and arrivals: the hour, windows of the day, and arrivals owed at a rate.
+
+Excluded: changing what any rule does. A rule now written twice with different numbers keeps both until a later change made on purpose, with its own figures. Also excluded: the aircraft and the tower (rules of aviation, not of people), routing (four shortest-path searches whose ties are broken differently), and the renderer beyond following names that move.
+
+Dependencies: the lights by each junction's own roads (unit 5) land first. Units 1 and 2, on the terminals' lines and daily life, have not changed since 2026-11-28; this unit moves code they describe without changing what it does.
+
+## Approach
+
+Goldens first. Fingerprints of the exact state of each system (every driver's place, speed and lane, and the lights; every person's place, activity and line, and every server; every aircraft; every train), folded every simulated minute and read off at marks along a run, so that a difference that comes and goes still shows, are pinned for the two day-long runs the suite makes anyway (the roads; the people with the airside) and for minutes of the airport as the app opens it, all four systems at once. A milestone of this unit leaves them as they are; a change made to change behaviour writes them anew (`node tools/sim/goldens.ts --write`) and says so in its commit.
+
+A test in `test/repo.test.ts` holds the boundary, from the library's first file: `src/sim/behaviour/` imports nothing outside itself but the seeded random source and shared geometry, and no airport type.
+
+Each rule declares the parameters it takes as a type of its own. `src/sim/config.ts` keeps the airport's values and is checked against those types. Where a rule runs in a hot loop (300,000 drivers a day, tens of thousands of walkers) its parameters are copied once into fields or module constants, and it allocates nothing.
+
+Milestones, each merged to main with the gates passing and the goldens unchanged:
+
+- M0: the goldens.
+- M1: the boundary test, and the driving rules.
+- M2: lines and service.
+- M3: work: rosters, shifts, dispatch, cleaning and patrol.
+- M4: walking.
+- M5: time of day and arrivals, and the catalogue (`docs/design/behaviour.md`).
+
+The survey this plan is drawn from mapped each rule, its file and lines, and what ties it to the airport; it was a read of the code at 5eb6395 by a subagent, not checked line by line.
+
+## Acceptance criteria
+
+- [ ] Every rule in the catalogue lives in `src/sim/behaviour/`, takes its numbers as parameters, and is held by tests on a made-up scene of its own.
+- [ ] Nothing in `src/sim/behaviour/` imports the airport (`test/repo.test.ts`).
+- [ ] The goldens are unchanged by every milestone, and the gates pass on each.
+- [ ] The catalogue says of each rule what it decides, from what, where its law comes from when it has one, and its parameters.
+
+## Implementation steps
+
+- [ ] M0: goldens of every system.
+- [ ] M1: the boundary test, and the driving rules.
+- [ ] M2: lines and service.
+- [ ] M3: work.
+- [ ] M4: walking.
+- [ ] M5: time of day, arrivals, and the catalogue.
+
+## Outcome
+
+Pending. Record the verified revision, checks and limitations at closure.
