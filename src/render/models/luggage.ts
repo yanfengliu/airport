@@ -37,17 +37,43 @@ export function checkedTint(models:Models|null,key:number,out:Color):Color {
   return luggageModel(models,checkedStyle(key))?.info.grip ? out.setRGB(1,1,1) : caseColour(key,out);
 }
 
+/**
+ * How far from its wheels a bag's telescoping handle, pulled out, holds its grip (m): over them with
+ * the bag stood upright, or the duffel on its end, a carry-on's, about a metre. A model whose handle
+ * slides out less has its tubes run on out of the case to this, as a handle of more stages would.
+ */
+export const HANDLE_TOP=0.97;
+/** How much further than the model's own slide a handle is pulled out to reach `HANDLE_TOP` (m). */
+function furtherOut(model:Model):number {
+  const pull=model.info.pull;
+  if(!pull)return 0;
+  const axis=pull.axis==='x'?0:1;
+  return Math.max(0,HANDLE_TOP-(model.info.grip![axis]+pull.travel-model.info.box[axis]));
+}
+/** Where a bag is held with its handle pulled out, in the model's own frame. */
+export function pulledGrip(model:Model,out:Vector3):Vector3 {
+  out.fromArray(model.info.grip!);
+  const pull=model.info.pull;
+  if(pull)out[pull.axis]+=pull.travel+furtherOut(model);
+  return out;
+}
 const extended=new WeakMap<Model,BufferGeometry>();
+/** A bag pulled along: its handle slid out as far as the model's own slide goes, then, beyond the case, on to `HANDLE_TOP`. */
 export function walkingGeometry(model:Model):BufferGeometry{
   const pull=model.info.pull;
   if(!pull)return model.geometry;
   let geometry=extended.get(model);
   if(!geometry){
     geometry=model.geometry.clone();
-    const xyz=geometry.getAttribute('position'), axis=pull.axis==='x'?0:1;
-    for(let r=0;r<pull.ranges.length;r+=2){
-      const from=pull.ranges[r],end=from+pull.ranges[r+1];
-      for(let i=from;i<end;i++)xyz.setComponent(i,axis,xyz.getComponent(i,axis)+pull.travel);
+    const xyz=geometry.getAttribute('position'), axis=pull.axis==='x'?0:1, handle=new Set<number>();
+    for(let r=0;r<pull.ranges.length;r+=2)for(let i=pull.ranges[r];i<pull.ranges[r]+pull.ranges[r+1];i++)handle.add(i);
+    for(const i of handle)xyz.setComponent(i,axis,xyz.getComponent(i,axis)+pull.travel);
+    const further=furtherOut(model);
+    if(further>0){
+      // The tubes stretch where they come out of the case: what of the handle is beyond its end moves on.
+      let end=-Infinity;
+      for(let i=0;i<xyz.count;i++)if(!handle.has(i))end=Math.max(end,xyz.getComponent(i,axis));
+      for(const i of handle)if(xyz.getComponent(i,axis)>end)xyz.setComponent(i,axis,xyz.getComponent(i,axis)+further);
     }
     xyz.needsUpdate=true;geometry.computeBoundingBox();extended.set(model,geometry);
   }

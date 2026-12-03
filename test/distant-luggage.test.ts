@@ -38,8 +38,12 @@ it('keeps checked receipts, cabin bags and the crew case visible at both camera 
         expect(drawn.has(key)).toBe(false);
         drawn.set(key,mesh.userData.modelId);
         mesh.getMatrixAt(i,at);
-        const pos=new Vector3().setFromMatrixPosition(at);
-        expect(pos.y).toBeCloseTo(7.2,2);
+        const pos=new Vector3().setFromMatrixPosition(at), xyz=mesh.geometry.getAttribute('position'), v=new Vector3();
+        let low=Infinity;
+        for(let k=0;k<xyz.count;k++)low=Math.min(low,v.fromBufferAttribute(xyz,k).applyMatrix4(at).y);
+        // Near, in the hand: on its wheels on the floor, or carried off it; far, stood on the floor.
+        if(!near || library.get(mesh.userData.modelId)!.info.pull)expect(low).toBeCloseTo(7.2,2);
+        else {expect(low).toBeGreaterThan(7.2);expect(low).toBeLessThan(7.7);}
         expect(Math.abs(pos.z+2)).toBeLessThan(.7);
       }
       if (!near && mesh.count) {

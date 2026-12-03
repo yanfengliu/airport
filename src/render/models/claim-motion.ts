@@ -22,7 +22,8 @@ export function withClaimMotions(model: Model): Model {
   }
   const count = (source.clips.pickup.hips.length + source.clips.carry.hips.length)/3;
   const walk = model.info.poses!.walk, held = 2*walk[1]+2, lifts = 5*10;
-  const atlas = new Float32Array(existing.length + (count+source.clips.pickup.hips.length/3+held+lifts)*stride);
+  const run = model.info.poses!.run, running = run && run[1] > 1 ? run[1] : 0, idle = model.info.poses!.idle, own = 2*walk[1]+running+2*idle[1];
+  const atlas = new Float32Array(existing.length + (count+source.clips.pickup.hips.length/3+held+lifts+own)*stride);
   atlas.set(existing);
   const poses = { ...model.info.poses }, rot = new Quaternion(), offset = new Vector3(), unit = new Vector3(1,1,1);
   const world = source.joints.map(() => new Matrix4()), inverse = restWorld.map(v => new Matrix4().makeTranslation(-v.x,-v.y,-v.z));
@@ -99,20 +100,42 @@ export function withClaimMotions(model: Model): Model {
     for(let f=0;f<10;f++) for(let j=0;j<stride;j++) atlas[(start+f)*stride+j]=atlas[from+j]+(atlas[to+j]-atlas[from+j])*f/9;
     start+=10;
   }
+  // A traveller's own bag in the right hand (`travelClip`): one on wheels pulled as they walk, run or
+  // stand about, the arm held as for a golf bag; one without carried at the side by its handle as they
+  // walk, or stand with their feet under their hips.
+  poses.pullRight=holding(walk[0],walk[1],[[1,PULLING]]);
+  if (running) poses.pullRightRun=holding(run![0],running,[[1,PULLING_RUN]]);
+  poses.pullRightIdle=holding(idle[0],idle[1],[[1,PULLING]]);
+  poses.carryRight=holding(walk[0],walk[1],[[1,CARRYING_OWN]]);
+  poses.carryRightIdle=holding(idle[0],idle[1],[[1,CARRYING_OWN]],true);
   const derived = { ...model, poses: atlas, info: { ...model.info, poses } };
   result.set(model,derived);
   return derived;
 }
 
-/** An arm held still while the legs walk or stand: out from the side and back from straight down at the shoulder, and the forearm bent forward at the elbow (rad). */
-export interface HeldArm { readonly out: number; readonly back: number; readonly bend: number }
+/**
+ * An arm held still while the legs walk or stand: out from the side and back from straight down at
+ * the shoulder, and the forearm bent forward at the elbow (rad); out and back from the chest as it
+ * leans, or, `level`, from the way it faces alone.
+ */
+export interface HeldArm { readonly out: number; readonly back: number; readonly bend: number; readonly level?: boolean }
 /** Pulling a bag on its wheels: the arm out from the side and back, all but straight, its handle clear of the hip. */
 export const PULLING: HeldArm = { out: 25*Math.PI/180, back: 15*Math.PI/180, bend: 8*Math.PI/180 };
 /** Carrying a case at the side by its handle: the arm a little out from the side, straight down. */
 export const CARRYING: HeldArm = { out: 20*Math.PI/180, back: 0, bend: 4*Math.PI/180 };
+/**
+ * Pulling a bag on its wheels at a run: the arm back from straight down, not from the chest leaning
+ * into the run, which would lift the hand behind them nearly to the shoulder and stand the bag on end.
+ */
+export const PULLING_RUN: HeldArm = { out: 25*Math.PI/180, back: 25*Math.PI/180, bend: 8*Math.PI/180, level: true };
+/**
+ * Carrying one's own bag at the side by its handle, drawn full size, not at a claimed case's scale:
+ * the arm further out, the bag clear of the leg as it swings and of the stance.
+ */
+export const CARRYING_OWN: HeldArm = { out: 28*Math.PI/180, back: 0, bend: 4*Math.PI/180 };
 
 const chest=new Matrix4(), world=new Matrix4(), shift=new Matrix4(), turn=new Quaternion(), bone=new Quaternion();
-const joint=new Vector3(), aim=new Vector3(), along=new Vector3(), unit=new Vector3(), ONE=new Vector3(1,1,1);
+const joint=new Vector3(), aim=new Vector3(), along=new Vector3(), unit=new Vector3(), ONE=new Vector3(1,1,1), UP=new Vector3(0,1,0);
 /**
  * Hold the arm on `side` (0 the left, 1 the right) of the pose row at `dst` as `arm` says: from
  * where the pose has the shoulder, the upper arm and forearm aimed out and back from the chest as
@@ -130,8 +153,10 @@ function holdArm(atlas: Float32Array, dst: number, side: 0|1, arm: HeldArm, rest
     const m = world.multiply(shift.makeTranslation(-restWorld[b].x,-restWorld[b].y,-restWorld[b].z)).elements, k = dst+b*12;
     for (let row=0; row<3; row++) for (let col=0; col<4; col++) atlas[k+4*row+col]=m[4*col+row];
   };
-  // The chest's lean and turn, from the spine above the shoulders; the arm from the shoulder's end.
+  // The chest's lean and turn, from the spine above the shoulders, or its turn alone for an arm held
+  // level; the arm from the shoulder's end.
   turn.setFromRotationMatrix(read(3, chest));
+  if (arm.level) { aim.set(0,0,1).applyQuaternion(turn); turn.setFromAxisAngle(UP, Math.atan2(aim.x, aim.z)); }
   joint.fromArray(rest, upper*3).applyMatrix4(read(shoulder, chest));
   for (const [b, child, back] of [[upper, fore, arm.back], [fore, hand, arm.back-arm.bend]]) {
     aim.set(outward*Math.sin(arm.out), -Math.cos(arm.out)*Math.cos(back), -Math.cos(arm.out)*Math.sin(back)).applyQuaternion(turn);

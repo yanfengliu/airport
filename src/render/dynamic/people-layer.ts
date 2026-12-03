@@ -19,7 +19,7 @@ import { MeshBuilder, box, type RGB } from '../builder.ts';
 import { uploadInstances, Crowd, OUTFITS, outfitTable, placement, type Models } from '../models/library.ts';
 
 import { checkedStyle, personalStyle, LuggageBatches } from '../models/luggage.ts';
-import { placeTravelBag } from './travel-bag.ts';
+import { placeTravelBag, travelClip } from './travel-bag.ts';
 
 /** Clothing colours by palette index, for the far figures. The first entries are uniforms, by staff role. */
 export const CLOTHING: number[] = [
@@ -63,7 +63,10 @@ export const TRAVELLERS: [string, number][] = [
   ['visitor-with-badge-1005a3', 1],
   ['spectator-d086fe', 1],
 ];
-const CHILD = 'neighborhood-child-8cc5ac';
+/** The character a party's children are drawn as. */
+export const CHILD = 'neighborhood-child-8cc5ac';
+/** The crew's characters: cabin crew and pilots in turn. */
+export const CREW = [foundryStaff.crew, 'airline-pilot-63226a', 'flight-attendant-befaf4'];
 /** Staff by role; the crew are pilots and cabin crew in turn. */
 const STAFF: Partial<Record<number, string[]>> = {
   [ROLE.security]: [foundryStaff.security, 'airport-security-officer-8fd38a'],
@@ -72,7 +75,7 @@ const STAFF: Partial<Record<number, string[]>> = {
   [ROLE.shop]: [foundryStaff.shop, 'barista-505240', 'shopkeeper-be5547'],
   [ROLE.cleaner]: [foundryStaff.cleaner, 'baggage-handler-0823f5'],
   [ROLE.ramp]: [foundryStaff.ramp, 'baggage-handler-0823f5'],
-  [ROLE.crew]: [foundryStaff.crew, 'airline-pilot-63226a', 'flight-attendant-befaf4'],
+  [ROLE.crew]: CREW,
   [ROLE.officer]: [foundryStaff.officer, 'police-officer-1cc379'],
 };
 /** Models that are a uniform: their people differ in skin and hair, not in clothes. */
@@ -301,6 +304,17 @@ export class PeopleLayer {
         let my = y;
         let face = facing;
         let frame: number;
+        // A bag of their own, as many members as the party has bags: a checked case until bag drop,
+        // then a cabin bag; none while the claim draws cases they have taken off a belt.
+        const checked = people.departureCases.get(id)?.[member];
+        const key = checked ?? -(serial * 8 + member + 1);
+        const style = !owned?.length && this.bags.available && member < luggage
+          ? checked !== undefined ? checkedStyle(key) : personalStyle(key, people.role[id] === ROLE.crew) : undefined;
+        /** The clip they are drawn in with their bag in hand, where their model has it; else `bare`. */
+        const held = (bare: string, walk: boolean, run: boolean) => {
+          const clip = style === undefined ? undefined : travelClip(this.models, style, checked !== undefined, walk, run);
+          return clip && crowd.model.info.poses?.[clip] ? clip : bare;
+        };
         if (sitting) {
           const seat = people.seat[id] + member;
           mx = seats[seat * 3];
@@ -330,12 +344,13 @@ export class PeopleLayer {
             // The built-in walk, or run when faster than walking, timed to the ground covered so
             // that a planted foot stays planted: one cycle for every stride the model takes.
             const run = running && crowd.pose('run')[1] > 1;
-            const [first, count] = crowd.pose(run ? 'run' : 'walk');
-            const stride = ((run ? crowd.model.info.runStride : crowd.model.info.stride) ?? STRIDE) * tall;
+            const clip = held(run ? 'run' : 'walk', true, run), runs = clip === 'run' || clip === 'pullRightRun';
+            const [first, count] = crowd.pose(clip);
+            const stride = ((runs ? crowd.model.info.runStride : crowd.model.info.stride) ?? STRIDE) * tall;
             frame = first + (Math.floor((((this.walked[id] / stride + member * 0.37) % 1) + 1) % 1 * count) % count);
           } else {
             // The built-in idle, each person at their own point in it: breathing, shifting their weight.
-            const [first, count] = crowd.pose('idle');
+            const [first, count] = crowd.pose(held('idle', false, false));
             frame = first + (Math.floor((((this.time / IDLE_SECONDS + (mix(serial, 53 + member) % 1000) / 1000) % 1) + 1) % 1 * count) % count);
           }
         }
@@ -353,8 +368,8 @@ export class PeopleLayer {
           const at = entered >= backInFile - 0.0001 ? door : undefined;
           crowd.add(at?.x ?? mx, at?.y ?? my, at?.height ?? feet, face, frame, outfit, member >= 2 && size >= 3 ? 1 : tall);
         }
-        // A suitcase each, for as many members as the party has bags, pulled behind or stood beside.
-        if (!owned?.length && this.bags.available && member < luggage && previous < backInFile + TRAILING_BAG - 0.0001) {
+        // Their bag in their right hand, or beside their seat, until it is through the aircraft's door.
+        if (style !== undefined && previous < backInFile + TRAILING_BAG - 0.0001) {
           const fc = Math.cos(face);
           const fs = Math.sin(face);
           const back = walking || people.bridge[id] ? TRAILING_BAG : -0.05;
@@ -362,9 +377,6 @@ export class PeopleLayer {
           const bx = mx - fc * back + fs * right;
           const by = my - fs * back - fc * right;
           const at = entered >= backInFile + TRAILING_BAG - 0.0001 ? door : undefined;
-          const checked=people.departureCases.get(id)?.[member];
-          const key=checked??-(serial*8+member+1);
-          const style=checked!==undefined?checkedStyle(key):personalStyle(key,people.role[id]===ROLE.crew);
           const matrix=placeTravelBag(this.matrix,this.models,style,crowd.model,frame,member>=2 && size>=3?1:tall,
             at?.x??mx,at?.y??my,feet,face,at?.x??bx,at?.y??by,at?.height??feet-grade*back,walking,Boolean(sitting));
           this.bags.add(key,matrix,style);
