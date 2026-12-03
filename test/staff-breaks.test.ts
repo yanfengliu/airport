@@ -29,12 +29,13 @@ describe('staff through their breaks', () => {
     const sim = new Sim(layout, { seed: 4, startTime: START, people: true });
     const t = sim.terminals!;
     const p = t.people;
-    const placeOf = (key: string): Place => t.plan.places[Number(key.startsWith('shop:') ? key.slice(5) : key.split(':')[0])];
-    const indexOf = (key: string): number => (key.startsWith('shop:') ? 0 : Number(key.split(':')[1]));
+    // A post's place and its server there, as the terminal has them: -1 for a shop's counter and a baggage service office's, whose staff have one way.
+    const placeOf = (key: string): Place => t.placeOfPost(key)!.place;
+    const indexOf = (key: string): number => Math.max(0, t.placeOfPost(key)!.server);
     const wayOf = (key: string): [number, number][] => t.staffWayOf(placeOf(key)).ways[indexOf(key)];
     // Metres from a post's door to the post, along its way.
     const legsOf = (key: string): number => wayOf(key).reduce((sum, [x, y], i, way) => sum + (i ? Math.hypot(x - way[i - 1][0], y - way[i - 1][1]) : 0), 0);
-    const serverOf = (key: string) => (key.startsWith('shop:') ? undefined : t.queues.get(Number(key.split(':')[0]))?.servers[indexOf(key)]);
+    const serverOf = (key: string) => (t.placeOfPost(key)!.server < 0 ? undefined : t.queues.get(placeOf(key).id)?.servers[indexOf(key)]);
     const look = () => new Map(t.postHolders().map((h) => [h.key, { ...h, serial: p.serial[h.holder], coverSerial: h.cover >= 0 ? p.serial[h.cover] : -1 }]));
     const seen = { breaks: 0, covered: 0, shut: 0, closing: 0, back: 0, calls: 0, unworkedCalls: 0, coveredCalls: 0, coversIn: 0, coversOut: 0, mostCovers: 0, letGo: 0 };
     const coveredAt = new Map<string, number>();
@@ -253,9 +254,8 @@ describe('staff through their breaks', () => {
     for (let s = 0; s < 3600 && !found; s += 5) {
       sim.run(5);
       for (const h of t.postHolders()) {
-        const place = t.plan.places[Number(h.key.split(':')[0])];
-        const lane = Number(h.key.split(':')[1]);
-        if (h.key.startsWith('shop:') || place.kind !== 'checkpoint' || p.act[h.holder] !== ACT.away || lane !== t.queues.get(place.id)!.openServers - 1) continue;
+        const { place, server: lane } = t.placeOfPost(h.key)!;
+        if (place.kind !== 'checkpoint' || p.act[h.holder] !== ACT.away || lane !== t.queues.get(place.id)!.openServers - 1) continue;
         if (sim.setCheckpointClosed(place.id, true) !== null || !t.closedCheckpoints.has(place.id)) continue;
         const way = t.staffWayOf(place).ways[lane];
         const legs = way.reduce((sum, [x, y], i) => sum + (i ? Math.hypot(x - way[i - 1][0], y - way[i - 1][1]) : 0), 0);

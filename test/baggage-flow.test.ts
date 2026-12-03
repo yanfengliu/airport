@@ -61,14 +61,14 @@ it('loads real desk and through-checked case IDs only after their cart, hold and
 });
 
 it('keeps each moving case in exactly one custody across the fractional handoff and reports separately lost cases',()=>{
-  const c={arrived:0,delivered:0,collected:0,lost:0}, claim=new BaggageClaim([belt],c);
+  const c={arrived:0,delivered:0,collected:0,lost:0, swept: 0}, claim=new BaggageClaim([belt],c);
   claim.register(91,40,2,0,10,false); claim.register(92,40,2,0,10,false);
   claim.register(93,41,1,0,10,false); claim.register(94,42,1,0,10,true);
   claim.advance(20,()=>false);
   const before=claim.cases(0,20);
   expect(before.map(b=>b.id).sort()).toEqual([91,92,93]);
   expect(new Set(before.map(b=>b.fedAt)).size).toBe(3);
-  expect(c).toEqual({arrived:4,delivered:3,collected:0,lost:0});
+  expect(c).toEqual({arrived:4,delivered:3,collected:0,lost:0, swept: 0});
   const phase=0.4, first=claim.pickup(40,0,phase,20);
   const contact=first.wait+20;
   claim.advance(contact,()=>false);
@@ -92,7 +92,7 @@ it('keeps each moving case in exactly one custody across the fractional handoff 
 });
 
 it('queues a full carousel until individual physical slots come back past the feed',()=>{
-  const c={arrived:0,delivered:0,collected:0,lost:0}, claim=new BaggageClaim([belt],c);
+  const c={arrived:0,delivered:0,collected:0,lost:0, swept: 0}, claim=new BaggageClaim([belt],c);
   const capacity=Math.floor(claimBeltLength(belt)/1.25);
   for(let id=0;id<capacity+5;id++) claim.register(id,id,1,0,0,false);
   claim.advance(650,()=>false);
@@ -131,7 +131,7 @@ it('frees Claim 4 frontage after a solo passenger steps back to wait for their s
   const line = new ClaimLine([front],[wait]);
   const people = {alive:Uint8Array.of(1,1), serial:Float64Array.of(10,11),
     x:Float32Array.of(front.x,wait.x), y:Float32Array.of(front.y,wait.y)};
-  const claim = new BaggageClaim([belt],{arrived:0,delivered:0,collected:0,lost:0});
+  const claim = new BaggageClaim([belt],{arrived:0,delivered:0,collected:0,lost:0, swept: 0});
   claim.register(1,10,1,0,0,false);
   claim.register(2,10,1,0,600,false);
   claim.advance(1,()=>false);
@@ -299,6 +299,6 @@ it('walks an arriving claimant to its real belt edge, then walks away and exits 
   expect(exited).toBe(true);
   expect(travelled).toBeGreaterThan(5);
   const b=t.stats.bags;
-  expect(b.arrived).toBe(b.collected+b.lost+t.arrivingBagsInside());
+  expect(b.arrived).toBe(b.collected+b.lost+b.swept+t.arrivingBagsInside());
   expect(b.loaded+b.pendingOutbound+b.returned+b.leftBehind+b.misrouted).toBe(b.checked+b.transferAccepted);
 },120000);

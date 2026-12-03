@@ -436,6 +436,26 @@ export const CONFIG = {
     recheck: 10,
   },
 
+  baggageService: {
+    /**
+     * Of the bags off a flight within the US, the share whose owner did not fly with it: rebooked
+     * after missing a connection that the bag made, as US rules let a bag fly without its owner on
+     * a flight within the country (not abroad, work unit 8 M2). Such a bag comes round the belt
+     * with nobody coming for it, about one in two hundred, of the order of the bags a US airline
+     * mishandles.
+     */
+    withoutOwner: 0.005,
+    /**
+     * A bag nobody takes is lifted off the belt once it has gone round `after` seconds, the airline's
+     * choice, long enough for a flight's passengers to have taken theirs; a runner from the hall's
+     * baggage service office takes up to `carry` at a trip, one pulled in each hand, the longest
+     * gone round first (src/sim/behaviour/baggage/unclaimed.ts).
+     */
+    sweep: { after: 1500, carry: 2 },
+    /** Seconds at the office's counter, between these at random, for someone whose bag did not come to report it and leave their address. */
+    report: [300, 660] as [number, number],
+  },
+
   tickets: {
     /** Of those leaving by BART, the share with no card or ticket, who buy one at the machines first. */
     buy: 0.5,
@@ -468,14 +488,14 @@ export const CONFIG = {
      * shut. A place has out at most `covers` of its posts held, and at least one, in covers: as many
      * as its lanes at a checkpoint, where a lane's crew covers its own; one for every two booths at
      * passport control; one for every four desks at check-in; and a second hand at a shop or place
-     * to eat. A gate's agents take theirs between flights (M4), not here.
+     * to eat, and at a claim hall's baggage service office. A gate's agents take theirs between flights (M4), not here.
      */
     breaks: {
       rest: { minutes: 15, every: 4, least: 3.5 },
       meal: { minutes: 30, every: 5 },
       stagger: 1800,
       wait: 900,
-      covers: { checkpoint: 1, customs: 0.5, checkin: 0.25, shop: 1, food: 1 } as Partial<Record<string, number>>,
+      covers: { checkpoint: 1, customs: 0.5, checkin: 0.25, shop: 1, food: 1, claim: 1 } as Partial<Record<string, number>>,
     },
     /** Hours of the day the shops and places to eat are open, staffed and taking money. */
     shopsOpen: [5, 23.5] as [number, number],

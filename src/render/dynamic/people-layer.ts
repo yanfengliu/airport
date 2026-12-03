@@ -175,7 +175,8 @@ export class PeopleLayer {
     for (const id of new Set(wanted)) {
       const model = models?.get(id);
       if (!model?.poses || (model.info.source==='form-foundry' && !model.info.humanBase)) continue;
-      const crowd = new Crowd(UNIFORMS.has(id) ? model : withClaimMotions(model), PER_MODEL, outfitTable(model, UNIFORMS.has(id), (seed += 1)));
+      // Staff lift bags off the belts too: a baggage service office's runner.
+      const crowd = new Crowd(withClaimMotions(model), PER_MODEL, outfitTable(model, UNIFORMS.has(id), (seed += 1)));
       this.crowds.set(id, crowd);
       this.group.add(crowd.mesh);
     }
@@ -287,7 +288,7 @@ export class PeopleLayer {
       const door = people.bridge[id] ? people.boardingDoor(id) : undefined;
       const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
       const turn = turningParty(people, id, x, y, h);
-      const owned = people.role[id] === ROLE.passenger ? this.claims?.passengerCases(id, this.claimTime) : undefined;
+      const owned = this.claims?.passengerCases(id, this.claimTime);
       const row = !sitting && !queued && people.role[id]===ROLE.passenger && people.floor[id]===FLOOR.arrivals
         ? this.claimRows.at(this.fittings,people.claimAisles,id,serial,size,x,y,facing) : undefined;
       for (let member = 0; member < size; member += 1) {
@@ -397,7 +398,7 @@ export class PeopleLayer {
         const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
         const turn = turningParty(people, id, x, y, h);
         const grade = bridge && dx * dx + dy * dy > 0.0004 ? (people.h[id] - people.ph[id]) / Math.hypot(dx, dy) : 0;
-        const owned = people.role[id] === ROLE.passenger ? this.claims?.passengerCases(id, this.claimTime) : undefined;
+        const owned = this.claims?.passengerCases(id, this.claimTime);
         if (owned?.length) this.walkDistance(id, people.serial[id], x, y);
         const row = people.pose[id]!==POSE.sitting && people.act[id]!==ACT.queued && people.act[id]!==ACT.served &&
           people.role[id]===ROLE.passenger && people.floor[id]===FLOOR.arrivals

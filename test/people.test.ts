@@ -81,9 +81,9 @@ describe('people in the terminals, over a morning', () => {
     const bags = s.bags;
     expect(bags.checked).toBeGreaterThan(2000);
     expect(bags.arrived).toBeGreaterThan(500);
-    // Every checked bag has exactly one outcome, and every arriving one is collected, lost or still inside.
+    // Every checked bag has exactly one outcome, and every arriving one is collected, lost, taken off its belt by the baggage service, or still inside.
     expect(bags.pendingOutbound + bags.loaded + bags.leftBehind + bags.misrouted + bags.returned).toBe(bags.checked + bags.transferAccepted);
-    expect(bags.collected + bags.lost + t.arrivingBagsInside()).toBe(bags.arrived);
+    expect(bags.collected + bags.lost + bags.swept + t.arrivingBagsInside()).toBe(bags.arrived);
     expect(bags.leftBehind + bags.misrouted + bags.lost).toBeLessThan(0.01 * (bags.checked + bags.transferAccepted + bags.arrived));
   });
 
@@ -140,6 +140,11 @@ describe('a closed checkpoint', () => {
     expect(t.setCheckpointClosed(t.plan.checkpoint.get('D')!.id, true)).toMatch(/No other way/);
   });
 });
+
+/** Every place with staff posts: the counters, desks, booths, gates and shops, and the claim halls with a baggage service office, whose agent's post is its counter. */
+function postedPlaces(t: NonNullable<Sim['terminals']>): Place[] {
+  return [...t.plan.places.filter((pl) => ['checkin', 'checkpoint', 'customs', 'holdroom', 'shop', 'food'].includes(pl.kind)), ...t.fittings.baggageServices.map((s) => t.plan.places[s.place])];
+}
 
 /** The walls drawn inside and the outlines of the rooms closed to travellers, as plain segments, on the arrivals level (0) and the departures level (1). */
 function wallSegments(t: NonNullable<Sim['terminals']>): number[][] {
@@ -211,7 +216,7 @@ function doorSteps(t: NonNullable<Sim['terminals']>): { steps: number; across: s
   const walls = wallSegments(t);
   const obstacles = [obstacleSegments(t, 0), obstacleSegments(t, 1)];
   const out = { steps: 0, across: [] as string[] };
-  for (const place of t.plan.places.filter((pl) => ['checkin', 'checkpoint', 'customs', 'holdroom', 'shop', 'food'].includes(pl.kind))) {
+  for (const place of postedPlaces(t)) {
     t.staffWayOf(place).ways.forEach((_, i) => {
       const step = t.staffDoorStep(place, i);
       if (!step) return;
@@ -247,7 +252,7 @@ function fromWalls(walls: number[], x: number, y: number): number {
 function staffWays(t: NonNullable<Sim['terminals']>): { places: number; legs: number; makeshift: string[]; crossing: string[]; through: string[]; inLane: string[]; inFurniture: string[]; outside: string[]; onWall: string[] } {
   const walls = wallSegments(t);
   const lines = [obstacleSegments(t, 0, false), obstacleSegments(t, 1, false)];
-  const posted = t.plan.places.filter((pl) => ['checkin', 'checkpoint', 'customs', 'holdroom', 'shop', 'food'].includes(pl.kind));
+  const posted = postedPlaces(t);
   const out = { places: posted.length, legs: 0, makeshift: [] as string[], crossing: [] as string[], through: [] as string[], inLane: [] as string[], inFurniture: [] as string[], outside: [] as string[], onWall: [] as string[] };
   for (const place of posted) {
     const way = t.staffWayOf(place);
@@ -308,16 +313,17 @@ describe('staff through a change of shift', () => {
     const t = sim.terminals!;
     const p = t.people;
     const staff = new Set<number>([ROLE.security, ROLE.agent, ROLE.officer, ROLE.gate, ROLE.shop]);
-    const placeOf = (key: string): Place => t.plan.places[Number(key.startsWith('shop:') ? key.slice(5) : key.split(':')[0])];
-    const doorOf = (key: string): [number, number] => t.staffWayOf(placeOf(key)).ways[key.startsWith('shop:') ? 0 : Number(key.split(':')[1])][0];
+    // A post's place and its server there, as the terminal has them: -1 for a shop's counter and a baggage service office's, whose staff have one way.
+    const placeOf = (key: string): Place => t.placeOfPost(key)!.place;
+    const doorOf = (key: string): [number, number] => t.staffWayOf(placeOf(key)).ways[Math.max(0, t.placeOfPost(key)!.server)][0];
     const look = () => new Map(t.postHolders().map((h) => [h.key, { holder: p.serial[h.holder], id: h.holder, relief: h.relief >= 0 ? p.serial[h.relief] : -1, atPost: h.atPost }]));
-    const serverOf = (key: string) => (key.startsWith('shop:') ? undefined : t.queues.get(Number(key.split(':')[0]))?.servers[Number(key.split(':')[1])]);
+    const serverOf = (key: string) => (t.placeOfPost(key)!.server < 0 ? undefined : t.queues.get(placeOf(key).id)?.servers[t.placeOfPost(key)!.server]);
     const checkpoints = t.plan.places.filter((pl) => pl.kind === 'checkpoint');
     const fromCheckpoint = (x: number, y: number): number => Math.min(...checkpoints.map((c) => Math.hypot(x - c.x, y - c.y)));
     sim.run(10 * 60);
     let last = look();
     const first = last;
-    const seen = { handovers: 0, toOneAway: 0, leftByHolder: 0, afterShift: 0, firstHandover: Infinity, lastHandover: -Infinity, created: 0, fromWays: 0, earliest: Infinity, removed: 0, toWays: 0, crossed: 0, calls: 0, unattendedCalls: 0, opened: 0, closed: 0, closedServing: 0, atPosts: 0, walksIn: 0, walksHome: 0 };
+    const seen = { handovers: 0, toOneAway: 0, leftByHolder: 0, afterShift: 0, firstHandover: Infinity, lastHandover: -Infinity, created: 0, fromWays: 0, runners: 0, earliest: Infinity, removed: 0, toWays: 0, crossed: 0, calls: 0, unattendedCalls: 0, opened: 0, closed: 0, closedServing: 0, atPosts: 0, walksIn: 0, walksHome: 0 };
     // Where each member of staff holding no post was when they last moved 2 m, and when; those who have stood within 2 m of it for five minutes.
     const still = new Map<number, { x: number; y: number; t: number }>();
     const lingering = new Set<number>();
@@ -341,7 +347,7 @@ describe('staff through a change of shift', () => {
     const away: string[] = [];
     const keyOf = (now: ReturnType<typeof look>): Map<number, string> => new Map([...now].flatMap(([key, h]) => (h.relief >= 0 ? [[h.holder, key], [h.relief, key]] : [[h.holder, key]])));
     // Those already walking out when the watch begins are not known by their post: any staff door will do for them.
-    const posted = t.plan.places.filter((pl) => ['checkin', 'checkpoint', 'customs', 'holdroom', 'shop', 'food'].includes(pl.kind));
+    const posted = postedPlaces(t);
     const doors = posted.flatMap((pl) => t.staffWayOf(pl).ways.map((way) => way[0]));
     const fromDoor = (x: number, y: number, key: string | undefined): number => (key ? Math.hypot(x - doorOf(key)[0], y - doorOf(key)[1]) : Math.min(...doors.map(([dx, dy]) => Math.hypot(x - dx, y - dy))));
     for (const [serial, key] of keyOf(last)) where.set(serial, { x: NaN, y: NaN, floor: -1, key, came: null });
@@ -390,6 +396,12 @@ describe('staff through a change of shift', () => {
         });
       }
       const posts = keyOf(now);
+      // The baggage service offices' runners, out for the bags left on the belts: an office's staff, at no post.
+      const runners = new Set<number>();
+      t.fittings.baggageServices.forEach((_, i) => {
+        const runner = t.baggageServiceState(i)!.runner;
+        if (runner >= 0) runners.add(p.serial[runner]);
+      });
       const alive = new Set<number>();
       for (let id = 0; id < p.high; id += 1) {
         if (!p.alive[id] || !staff.has(p.role[id])) continue;
@@ -414,7 +426,8 @@ describe('staff through a change of shift', () => {
             seen.earliest = Math.min(seen.earliest, sim.time);
             cameByKind.set(came!.kind, (cameByKind.get(came!.kind) ?? 0) + 1);
             walking.set(serial, { walked: 0, from: [x, y] });
-          } else if (!key || !(fromDoor(x, y, key) < 0.7)) away.push(`#${serial} created for ${key} at ${x.toFixed(1)}, ${y.toFixed(1)}`);
+          } else if (!(key || runners.has(serial)) || !(fromDoor(x, y, key) < 0.7)) away.push(`#${serial} created for ${key} at ${x.toFixed(1)}, ${y.toFixed(1)}`);
+          else if (!key) seen.runners += 1;
         } else if (was.floor >= 0 && floor !== was.floor && floor !== FLOOR.arrivals && was.floor !== FLOOR.arrivals) {
           // A step between landside and airside: beside a checkpoint.
           seen.crossed += 1;
@@ -519,9 +532,11 @@ describe('staff through a change of shift', () => {
     }
   });
 
-  it('brings everyone else in at the staff door of their post and takes them out there, never at the post', () => {
+  it('brings everyone else in at the staff door of their post, or of the office that sends them for a bag, and takes them out there, never at the post', () => {
     const { seen, away } = handover();
     expect(seen.created - seen.fromWays).toBeGreaterThan(200);
+    // An office's runners too, out of its door and back in by it.
+    expect(seen.runners).toBeGreaterThan(0);
     expect(seen.removed - seen.toWays).toBeGreaterThan(200);
     expect(away).toEqual([]);
   });

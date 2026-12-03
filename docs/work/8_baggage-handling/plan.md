@@ -38,7 +38,7 @@ Small scenes first: one belt with a bag nobody takes; one aircraft with a passen
 ## Acceptance criteria
 
 - [ ] Every bag is accounted for at the end of the day, the ledgers' sums extended with the new outcomes (offloaded, held at baggage service, inspected, left behind at the make-up), and the people day's judged criteria pass.
-- [ ] M1: bags nobody takes are lifted off the belts by an agent and held at the office; none goes round longer than the rule allows; the agent's walk, lift and carry are drawn.
+- [x] M1: bags nobody takes are lifted off the belts by an agent and held at the office; none goes round longer than the rule allows; the agent's walk, lift and carry are drawn.
 - [ ] M2: no flight abroad leaves with a bag of a passenger who did not board it; its pushback waits for the offload, and the passenger leaves with their bags from the office.
 - [ ] M3: odd-size items reach the odd-size claim and are fetched there by their owners, drawn as odd-size items.
 - [ ] M4: a share of international arrivals is referred to secondary, and their bags are inspected there before they leave.
@@ -47,7 +47,7 @@ Small scenes first: one belt with a bag nobody takes; one aircraft with a passen
 
 ## Implementation steps
 
-- [ ] M1, baggage service and unclaimed bags.
+- [x] M1, baggage service and unclaimed bags: an office in each of the seven claim halls with belts of their own; one bag in two hundred off a flight within the US with no owner come for it, swept off after 25 minutes by the office's runner and held in its pen; those whose bags never came reporting at its counter (`test/baggage-service.test.ts`).
 - [ ] M2, bags matched to passengers on flights abroad.
 - [ ] M3, odd-size items.
 - [ ] M4, customs.

@@ -3,7 +3,7 @@ import { BaggageClaim } from '../src/sim/terminal/baggage-claim.ts';
 
 it('keeps a flight together while directing later flights to the least occupied eligible belt', () => {
   const belt = {x:0,y:0,length:22,width:5,heading:0,floor:0,place:0};
-  const claim = new BaggageClaim([belt,belt,belt],{arrived:0,delivered:0,collected:0,lost:0});
+  const claim = new BaggageClaim([belt,belt,belt],{arrived:0,delivered:0,collected:0,lost:0, swept: 0});
   const f1={id:0}, f2={id:2}, f3={id:4};
   expect(claim.assignFlight(f1,[0,1])).toBe(0);
   claim.register(1,14,1,0,60,false);
@@ -18,7 +18,7 @@ it('keeps a flight together while directing later flights to the least occupied 
 it('uses spare space on a larger eligible belt when a smaller belt already has a case waiting', () => {
   const small={x:0,y:0,length:16,width:5,heading:0,floor:0,place:0};
   const large={...small,length:32};
-  const claim=new BaggageClaim([small,large],{arrived:0,delivered:0,collected:0,lost:0});
+  const claim=new BaggageClaim([small,large],{arrived:0,delivered:0,collected:0,lost:0, swept: 0});
   const smallCapacity=Math.floor((2*(small.length-small.width)+Math.PI*(small.width-1.2))/1.25);
   for(let i=0;i<smallCapacity+1;i++) claim.register(i+1,i+1,1,0,0,false);
   for(let i=0;i<smallCapacity+2;i++) claim.register(i+1000,i+1000,1,1,0,false);

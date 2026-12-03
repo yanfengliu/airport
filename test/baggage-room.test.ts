@@ -10,7 +10,7 @@ import { claimPalm } from '../src/render/models/claim-motion.ts';
 
 const models=loadModelsFromDisk(ROOM_MODELS);
 const carousels=[0,1].map(i=>({x:0,y:0,heading:0,width:6,length:20,place:i,floor:0}));
-const counts=()=>({arrived:0,delivered:0,collected:0,lost:0});
+const counts=()=>({arrived:0,delivered:0,collected:0,lost:0, swept: 0});
 const cases:RoomCase[]=[{id:37,fedAt:102},{id:42,fedAt:106}];
 const r=(left:number,top:number,width:number,height:number)=>({left,top,width,height,right:left+width,bottom:top+height}) as DOMRectReadOnly;
 
@@ -27,7 +27,7 @@ describe('the cart-to-reclaim illustrative replay',()=>{
     expect(roomFeed({time:110,terminals})).toEqual({label:'East hall',cases:expected});
     expect(expected.map(c=>c.id)).toEqual([42,49]);
     expect(expected[1].fedAt).toBeGreaterThan(expected[0].fedAt);
-    expect(totals).toEqual({arrived:5,delivered:3,collected:0,lost:0});
+    expect(totals).toEqual({arrived:5,delivered:3,collected:0,lost:0, swept: 0});
   });
 
   it('keeps the real model’s handle attached to its rendered palm throughout both transfers, and advances the preceding case',()=>{

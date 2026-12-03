@@ -9,22 +9,22 @@ import { PeopleLayer } from '../src/render/dynamic/people-layer.ts';
 import { CASE_GRIP, caseColour, slotAtHandle, SPINNER_BODY } from '../src/render/dynamic/claim-case.ts';
 import { claimPalm } from '../src/render/models/claim-motion.ts';
 import { buildInteriors } from '../src/render/static/interiors.ts';
+import { standInCanvases } from './helpers/canvas.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 
 const t=new Sim(loadLayoutFromDisk(),{seed:7,startTime:8*3600,people:true}).terminals!, f=t.fittings;
-const models=loadModelsFromDisk(['traveller-92f20c','spinner-suitcase-1a55f1','baggage-reclaim-carousel-7ceef0']);
+const models=loadModelsFromDisk(['traveller-92f20c','spinner-suitcase-1a55f1','baggage-reclaim-carousel-7ceef0','check-in-agent-229fce','gate-check-in-agent']);
 const level=FLOOR_HEIGHT[FLOOR.arrivals], matrix=new THREE.Matrix4();
 let scene:ReturnType<typeof buildInteriors>;
 beforeAll(()=>{
-  const ctx={createImageData:(w:number,h:number)=>({data:new Uint8Array(w*h*4)}),putImageData(){}, fillRect(){},fillText(){},beginPath(){},moveTo(){},lineTo(){},closePath(){},fill(){}};
-  vi.stubGlobal('document',{createElement:()=>({getContext:()=>ctx})});
+  standInCanvases();
   try {scene=buildInteriors(t.map,t,models);} finally {vi.unstubAllGlobals();}
   scene.arrivals.visible=true;
 });
 
 it.each([50,650])('shows a case emerging from a public feed, reaching its owner’s palm and leaving the belt exactly once at camera %dm',camera=>{
-  const counts={arrived:0,delivered:0,collected:0,lost:0}, ledger=new BaggageClaim(f.carousels,counts);
+  const counts={arrived:0,delivered:0,collected:0,lost:0, swept: 0}, ledger=new BaggageClaim(f.carousels,counts);
   const index=f.carouselsOf.get(t.plan.claim.get('D')!.domestic.id)![1], c=f.carousels[index];
   const phase=.28,[x,y,face]=claimPickupSpot(c,phase);
   const p=new People(8,t.plan.grids,()=>level);
@@ -136,6 +136,31 @@ it('keeps multiple owners and both hands identifiable, including an interrupted 
   }
 });
 
+it.each([50,650])('draws a baggage service runner, an agent, lifting a case nobody came for off the belt into their hand as an owner does, at camera %dm',camera=>{
+  // The office's staff are agents; they lift a bag off the belt with the same reach and grip as a traveller.
+  const index=f.carouselsOf.get(t.plan.claim.get('D')!.domestic.id)![0],c=f.carousels[index];
+  const p=new People(4,t.plan.grids,()=>level), phase=.35, [x,y,face]=claimPickupSpot(c,phase);
+  const runner=p.add(ROLE.agent,FLOOR.arrivals,x,y,1.3,0,0);
+  p.facing[runner]=face;
+  const hand={id:7001,member:0,carousel:index,contactPhase:phase,reachAt:7.45,contactAt:8,liftedAt:8.7};
+  const layer=new PeopleLayer(8,models);layer.fittings=f;
+  layer.claims={passengerCases:(id,now)=>id===runner && hand.reachAt<=now ? [hand] : []};
+  for (const now of [7, 20]) {
+    layer.update(p,1,camera,x,y,500,now);
+    const cases=layer.group.getObjectByName('passenger-checked-cases') as THREE.InstancedMesh;
+    if (now<hand.reachAt) { expect(cases.userData.caseIds).toEqual([]); continue; }
+    expect(cases.userData.caseIds).toEqual([7001]);
+    const crowd=layer['crowdOf'](p,runner,0)!;
+    expect(['check-in-agent-229fce','gate-check-in-agent']).toContain(crowd.model.info.id);
+    const palm=claimPalm(crowd.model,crowd.look.getX(0),0,new THREE.Vector3());
+    const axis=new THREE.Vector3(1,0,0), hip=crowd.look.getW(0);
+    palm.y-=hip;palm.applyAxisAngle(axis,crowd.look.getZ(0));palm.y+=hip;
+    palm.applyAxisAngle(axis,crowd.ankle.getX(0));
+    crowd.mesh.getMatrixAt(0,matrix);palm.applyMatrix4(matrix);
+    cases.getMatrixAt(0,matrix);expect(CASE_GRIP.clone().applyMatrix4(matrix).distanceTo(palm)).toBeLessThan(.002);
+  }
+});
+
 it('shows each tagged case on the check-in belt only after its own release and keeps its ramp colour', () => {
   const desk = t.plan.places.find(p => p.kind === 'checkin' && t.queues.get(p.id)?.servers.length)!;
   const records = [17, 29].map((id, index) => ({ id, at:102+1.2*index, place:desk.id, server:0 }));
@@ -163,7 +188,7 @@ it.each([50,650])('keeps a collected case in its owner’s hand through the L1�
   const x=upper.cx[common], y=upper.cy[common];
   const people=new People(2,t.plan.grids,floor=>FLOOR_HEIGHT[floor]);
   const person=people.add(ROLE.passenger,FLOOR.arrivals,sx,sy,1.4,0,0), party=people.serial[person];
-  const ledger=new BaggageClaim(f.carousels,{arrived:0,delivered:0,collected:0,lost:0});
+  const ledger=new BaggageClaim(f.carousels,{arrived:0,delivered:0,collected:0,lost:0, swept: 0});
   const atEdge=()=>Math.hypot(people.x[person]-sx,people.y[person]-sy)<.01;
   ledger.register(2084,party,1,index,0,false);
   ledger.advance(0,atEdge);

@@ -1,6 +1,8 @@
 // Individual cases keep their identity from unloading to the owner's hand. A feed can put a
 // case on the moving loop only when an empty physical slot passes the fixed inlet; each case lies
-// in its slot as it fell (`caseLie`), and its owner takes it when its handle comes by.
+// in its slot as it fell (`caseLie`), and its owner takes it when its handle comes by. A case whose
+// owner did not fly with it goes round with nobody coming for it, until it is handed over to whoever
+// the hall's baggage service sends for it, who takes it off as an owner would: swept, not collected.
 import type { Carousel } from './fittings.ts';
 import { caseLie, claimBeltLength, handleAhead } from '../../shared/claim-belt.ts';
 
@@ -13,13 +15,18 @@ interface CheckedCase {
   id: number; party: number; member: number; carousel: number;
   ready: number; lost: boolean; settled: boolean; slot: number; fedAt: number;
   hand?: PassengerCase;
+  /** Handed over to someone sent to take it off the belt, its owner not coming for it. */
+  swept?: boolean;
 }
 interface Belt {
   length: number; loop: number; tick: number; next: number; slots: (CheckedCase | undefined)[];
   waiting: CheckedCase[];
   retired: CheckedCase[];
+  /** Cases on their way to the belt or on it whose owner is not coming for them, nobody yet sent for them. */
+  unowned: CheckedCase[];
 }
-interface Counts { arrived: number; delivered: number; collected: number; lost: number }
+/** Bags come; put on a belt; taken off by their owners; never come, their owners told so; taken off by the baggage service. */
+interface Counts { arrived: number; delivered: number; collected: number; lost: number; swept: number }
 const EMPTY_HANDS: PassengerCase[] = [];
 const SPEED = 0.5;
 export const REACH_SECONDS = 0.55;
@@ -37,7 +44,7 @@ export class BaggageClaim {
     this.belts = carousels.map(c => {
       const length = claimBeltLength(c), loop = length / SPEED;
       const slots = Array<CheckedCase | undefined>(Math.max(1, Math.floor(length / 1.25)));
-      return {length, loop, tick:loop / slots.length, next:-Infinity, slots, waiting:[], retired:[]};
+      return {length, loop, tick:loop / slots.length, next:-Infinity, slots, waiting:[], retired:[], unowned:[]};
     });
   }
 
@@ -68,10 +75,47 @@ export class BaggageClaim {
     this.inside++;
     this.counts.arrived++;
     if (item.lost) return;
-    const waiting = this.belts[carousel].waiting;
+    this.queueForFeed(item);
+  }
+
+  /** A case whose owner did not fly with it, ready for belt `carousel` at `ready`: put on it like any other, nobody coming for it. */
+  registerUnowned(id: number, carousel: number, ready: number): void {
+    const belt = this.belts[carousel];
+    if (!belt) throw new Error(`no belt ${carousel} for a case nobody is coming for`);
+    const item: CheckedCase = {id, party:-1, member:0, carousel, ready, lost:false, settled:false, slot:-1, fedAt:Infinity};
+    belt.unowned.push(item);
+    this.inside++;
+    this.counts.arrived++;
+    this.queueForFeed(item);
+  }
+
+  /** In line for its belt's feed, in the order cases are ready. */
+  private queueForFeed(item: CheckedCase): void {
+    const waiting = this.belts[item.carousel].waiting;
     let j = waiting.length;
-    while (j && waiting[j-1].ready > ready) j--;
+    while (j && waiting[j-1].ready > item.ready) j--;
     waiting.splice(j, 0, item);
+  }
+
+  /** The cases going round a belt at `now` that nobody is coming for and nobody has been sent for, each with when it came onto the belt. */
+  unowned(carousel: number, now: number): {id: number; fedAt: number}[] {
+    return (this.belts[carousel]?.unowned ?? []).filter(c => c.fedAt <= now).map(c => ({id:c.id, fedAt:c.fedAt}));
+  }
+
+  /** Cases going round belt `carousel` that nobody is coming for, handed over to `party`, someone sent to take them off, theirs to take as an owner would. */
+  handOver(carousel: number, ids: readonly number[], party: number): void {
+    const belt = this.belts[carousel];
+    if (this.parties.has(party)) throw new Error(`party ${party} has cases already`);
+    const taken = ids.map(id => belt?.unowned.find(c => c.id === id));
+    if (!belt || !taken.length || taken.some(c => !c || !Number.isFinite(c.fedAt))) throw new Error('only cases going round with nobody coming for them are handed over');
+    const list: CheckedCase[] = [];
+    for (const item of taken as CheckedCase[]) {
+      belt.unowned.splice(belt.unowned.indexOf(item), 1);
+      item.party = party;
+      item.swept = true;
+      list.push(item);
+    }
+    this.parties.set(party, list);
   }
 
   advance(now: number, atEdge: (party: number, carousel: number, phase: number) => boolean): void {
@@ -84,7 +128,8 @@ export class BaggageClaim {
       const belt = this.belts[item.carousel];
       belt.slots[item.slot] = undefined;
       belt.retired.push(item);
-      this.counts.collected++;
+      if (item.swept) this.counts.swept++;
+      else this.counts.collected++;
       this.inside--;
     }
     for (const belt of this.belts) {
@@ -127,6 +172,11 @@ export class BaggageClaim {
     const cases = this.parties.get(party);
     if (cases?.some(c=>c.hand && now < c.hand.liftedAt)) return false;
     return Boolean(cases?.some(c => !c.settled && !c.lost) && !cases.some(c => !c.settled && Number.isFinite(c.fedAt)));
+  }
+
+  /** How many of a party's cases never came. */
+  lostOf(party: number): number {
+    return this.parties.get(party)?.filter(c => c.lost).length ?? 0;
   }
 
   onlyMissing(party:number): boolean {

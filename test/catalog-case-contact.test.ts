@@ -11,6 +11,7 @@ import { placement } from '../src/render/models/library.ts';
 import { People, ROLE } from '../src/sim/terminal/people.ts';
 import { FLOOR, FLOOR_HEIGHT } from '../src/sim/terminal/plan.ts';
 import { Sim } from '../src/sim/sim.ts';
+import { standInCanvases } from './helpers/canvas.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { surfaceGap } from './helpers/surface-gap.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
@@ -20,8 +21,7 @@ const library = loadModelsFromDisk([...CHECKED_STYLES, ...ROOM_MODELS, 'business
 const airport = new Sim(loadLayoutFromDisk(), {seed:7, startTime:28800, people:true}).terminals!;
 let scene: ReturnType<typeof buildInteriors>;
 beforeAll(() => {
-  const context = {createImageData:(w:number,h:number)=>({data:new Uint8Array(w*h*4)}),putImageData(){},fillRect(){},fillText(){},beginPath(){},moveTo(){},lineTo(){},closePath(){},fill(){}};
-  vi.stubGlobal('document',{createElement:()=>({getContext:()=>context})});
+  standInCanvases();
   try { scene=buildInteriors(airport.map,airport,library); } finally { vi.unstubAllGlobals(); }
   scene.arrivals.visible = scene.departures.visible = true;
 });

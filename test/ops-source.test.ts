@@ -51,6 +51,8 @@ it('counts each occupied claim slot and parked ramp team once, including shared 
     onBelts:ids.size, loading:jobs.filter(j => j?.direction === 'load').length,
     unloading:jobs.filter(j => j?.direction === 'unload').length, collected:t.stats.bags.collected,
     inSystem:t.stats.bags.pendingOutbound,
+    // Every bag taken off a belt by the baggage service is held at its office.
+    held:t.stats.bags.swept,
   });
   expect(t.stats.bags.arrived).toBeGreaterThan(0);
 });

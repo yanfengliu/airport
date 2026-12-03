@@ -5,6 +5,7 @@ import { Sim } from '../src/sim/sim.ts';
 import { insidePolygon, orient } from '../src/sim/terminal/fittings.ts';
 import { FLOOR, FLOOR_HEIGHT } from '../src/sim/terminal/plan.ts';
 import { buildInteriors } from '../src/render/static/interiors.ts';
+import { standInCanvases } from './helpers/canvas.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 
@@ -34,9 +35,7 @@ it('matches the signed arrivals floor to its local OSM level at each passenger t
 });
 
 it('renders the arrivals-lobby café counters and shelves inside the mapped footprint only downstairs', () => {
-  const ctx = {createImageData: (w: number, h: number) => ({data: new Uint8ClampedArray(w * h * 4)}),
-    putImageData() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}};
-  vi.stubGlobal('document', {createElement: () => ({getContext: () => ctx})});
+  standInCanvases();
   const ids = ['cafe-counter-d8b226', 'back-bar-shelf-unit-11ab89'];
   try {
     const terminal = new Sim(layout, {seed: 7, startTime: 8 * 3600, people: true}).terminals!;

@@ -15,6 +15,7 @@ import { BaggageClaim } from '../src/sim/terminal/baggage-claim.ts';
 import type { Carousel } from '../src/sim/terminal/fittings.ts';
 import { FLOOR, FLOOR_HEIGHT } from '../src/sim/terminal/plan.ts';
 import { Sim } from '../src/sim/sim.ts';
+import { standInCanvases } from './helpers/canvas.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 import { undersideGap } from './helpers/surface-gap.ts';
@@ -28,8 +29,7 @@ const belts = [carousels.findIndex(c => c.track), carousels.findIndex(c => !c.tr
 const degrees = (radians: number) => radians * 180 / Math.PI;
 let scene: ReturnType<typeof buildInteriors>;
 beforeAll(() => {
-  const context = { createImageData: (w: number, h: number) => ({ data: new Uint8Array(w * h * 4) }), putImageData() {}, fillRect() {}, fillText() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {} };
-  vi.stubGlobal('document', { createElement: () => ({ getContext: () => context }) });
+  standInCanvases();
   try { scene = buildInteriors(airport.map, airport, models); } finally { vi.unstubAllGlobals(); }
   scene.arrivals.updateMatrixWorld(true);
 });
@@ -92,7 +92,7 @@ function near(a: [number, number][], b: [number, number][], gap: number): boolea
 
 /** Every slot of a belt filled from the feed and gone round once, as the simulation has them. */
 function fullBelt(index: number): { id: number; phase: number }[] {
-  const ledger = new BaggageClaim(carousels, { arrived: 0, delivered: 0, collected: 0, lost: 0 });
+  const ledger = new BaggageClaim(carousels, { arrived: 0, delivered: 0, collected: 0, lost: 0, swept: 0 });
   const slots = Math.floor(claimBeltLength(carousels[index]) / 1.25);
   for (let k = 0; k < slots; k++) ledger.register(5000 + k * 13, 9000 + k, 1, index, 0, false);
   const loop = claimBeltLength(carousels[index]) / 0.5;
@@ -182,7 +182,7 @@ describe('cases on a reclaim belt', () => {
     for (let k = 0; k < 60; k++) {
       const id = 11000 + k * 17, owner = stances[(k * 7) % stances.length].phase;
       // The simulation's own timing: the slot its case is in when the owner's hand comes to it.
-      const ledger = new BaggageClaim(carousels, { arrived: 0, delivered: 0, collected: 0, lost: 0 });
+      const ledger = new BaggageClaim(carousels, { arrived: 0, delivered: 0, collected: 0, lost: 0, swept: 0 });
       ledger.register(id, 1, 1, index, 0, false);
       ledger.advance(0, () => false);
       const contact = ledger.pickup(1, index, owner, 1).wait + 1;

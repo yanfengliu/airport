@@ -10,6 +10,7 @@
 import { arrivalsCafeFittings } from './arrivals-cafe.ts';
 import { passengerFloorEvidence } from '../../shared/passenger-floor-evidence.ts';
 import { hasTerminal3ClaimLayout, terminal3ClaimBelts, terminal3ClaimHall } from '../../shared/terminal3-claim.ts';
+import { officeAt, officeRects, type BaggageService, type OfficeRect } from './baggage-office.ts';
 import { claimTrack, pointOnClaimRing, ringLength, terminal2ClaimNumber, type ClaimTrack } from '../../shared/claim-track.ts';
 import type { AreaKind, ClosedRoom, IndoorWall, Layout, PolygonData } from '../../shared/layout.ts';
 import type { NavGrid } from '../behaviour/walking/grid.ts';
@@ -44,7 +45,8 @@ export type FittingKind =
   | 'bottlefiller'
   | 'stall'
   | 'sink'
-  | 'ticketmachine';
+  | 'ticketmachine'
+  | 'servicedesk';
 
 /**
  * A piece of furniture or equipment. Its length runs along `heading` and its front faces a
@@ -101,6 +103,8 @@ export const SIZE: Record<FittingKind, readonly [number, number, number]> = {
   sink: [0.75, 0.6, 0.9],
   // A station's ticket machine: drawn with the self-service kiosk's model, at its size.
   ticketmachine: [0.6, 0.57, 1.6],
+  /** A baggage service office's counter: the gates' desk. */
+  servicedesk: [2.07, 1.17, 2.44],
 };
 
 /** Airlines with their own check-in halls, in the order the check-in walls' tints refer to. */
@@ -177,6 +181,8 @@ export interface Fittings {
   ticketMachines: Map<number, { spots: number[]; waits: number[] }>;
   /** Each gate's podium, by the gate's place id: its screen shows the gate. */
   podiums: Map<number, Fitting>;
+  /** A baggage service office in each claim hall with belts of its own, but the odd-size claim (`baggageService`). */
+  baggageServices: BaggageService[];
 }
 
 /** Where people go in a restroom, each point x, y and the way they face there, three numbers each. */
@@ -388,6 +394,7 @@ class Layouter {
   readonly restrooms = new Map<number, RestroomFit>();
   readonly ticketMachines = new Map<number, { spots: number[]; waits: number[] }>();
   readonly podiums = new Map<number, Fitting>();
+  readonly baggageServices: BaggageService[] = [];
   /** The mapped restrooms on each level (0 arrivals, 1 departures), which nobody puts seats in. */
   readonly restroomRooms: [PolygonData[], PolygonData[]] = [[], []];
   readonly carousels: Carousel[] = [];
@@ -600,6 +607,7 @@ class Layouter {
       restrooms: this.restrooms,
       ticketMachines: this.ticketMachines,
       podiums: this.podiums,
+      baggageServices: this.baggageServices,
     };
   }
 }
@@ -699,6 +707,14 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
       out.put(kind, FLOOR.arrivals, x, y, facing);
       break;
     }
+  }
+  // A baggage service office in each claim hall with belts of its own, where there is room for one
+  // against a wall; the odd-size claim's bags are seen to at its own counter.
+  for (const claim of claims) {
+    if (specialty.includes(claim)) continue;
+    const room = claim === t3 ? terminal3ClaimHall : claim.room >= 0 ? layout.terminals.areas[claim.room].poly : null;
+    const belts = (out.carouselsOf.get(claim.id) ?? []).filter((i) => out.carousels[i].place === claim.id);
+    if (room && belts.length) baggageService(out, plan, claim, room, belts.flatMap((i) => out.claimSpots[i] ?? []));
   }
   // Shops, cafés, lounges and toilets: the mapped rooms, each with walls and what is inside, where
   // rooms shown on the same passenger floor do not lie over one another.
@@ -1189,6 +1205,118 @@ function gateSeats(out: Layouter, layout: Layout, place: Place, wanted: number):
       }
     }
   }
+}
+
+/**
+ * A claim hall's baggage service office (src/sim/terminal/baggage-office.ts): with its back to a
+ * stretch of wall long enough for it, the office, the line in front of its counter and a walk in
+ * front of both on the hall's floor with nothing standing there, clear of where people wait for
+ * their bags and of the doorways. Against a wall drawn inside, or a back room's, at its face on the
+ * hall's side, if one will do, the nearest the middle of the hall; failing that, at the hall's own
+ * edge, where its own back wall stands (it has one wherever it is: the airline's panel, with the
+ * office's door in it). None where nothing fits.
+ */
+function baggageService(out: Layouter, plan: TerminalPlan, hall: Place, room: PolygonData, waiting: readonly number[]): void {
+  const counter = [SIZE.servicedesk[0], SIZE.servicedesk[1]] as const;
+  const rects = officeRects(counter);
+  const middle = orient(room);
+  const level = hall.floor === FLOOR.arrivals ? 'arrivals' : 'departures';
+  // Stretches of wall on the hall's level, each with how far off its line an office's back stands
+  // and what standing there costs: the walls drawn, then the hall's edge.
+  const walls: [number, number, number, number, number, number][] = [];
+  for (const w of plan.walls) if (w.floor === level) for (let i = 2; i < w.pts.length; i += 2) walls.push([w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1], WALL_FACE, 0]);
+  for (const c of plan.closed) {
+    if (c.floor !== level) continue;
+    const r = c.poly.outer;
+    for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) walls.push([r[j], r[j + 1], r[i], r[i + 1], WALL_FACE, 0]);
+  }
+  const edge = room.outer;
+  for (let i = 0, j = edge.length - 2; i < edge.length; j = i, i += 2) walls.push([edge[j], edge[j + 1], edge[i], edge[i + 1], 0, 1e4]);
+  let best: { score: number; service: BaggageService } | null = null;
+  for (const [ax, ay, bx, by, face, cost] of walls) {
+    const length = Math.hypot(bx - ax, by - ay);
+    if (length < rects.length + 0.4) continue;
+    const [ex, ey] = [(bx - ax) / length, (by - ay) / length];
+    const [mx, my] = [(ax + bx) / 2, (ay + by) / 2];
+    for (const side of [1, -1]) {
+      // The hall's side of the wall.
+      const [nx, ny] = [-ey * side, ex * side];
+      if (!insidePolygon(room, mx + nx * 1.5, my + ny * 1.5)) continue;
+      // Laid out from either end of the wall, the pen towards the other.
+      for (const from of [0, 1]) {
+        const [ux, uy] = from ? [-ex, -ey] : [ex, ey];
+        for (let s = 0.2; s + rects.length + 0.2 <= length; s += 0.5) {
+          const [ox, oy] = from ? [bx - ex * s + nx * face, by - ey * s + ny * face] : [ax + ex * s + nx * face, ay + ey * s + ny * face];
+          const service = officeAt(hall.id, hall.floor, ox, oy, ux, uy, nx, ny, counter);
+          const [cx, cy] = officeCentre(service, rects.office);
+          const score = cost + Math.hypot(cx - middle.x, cy - middle.y);
+          if (best && score >= best.score) continue;
+          if (!officeFits(out, plan, service, rects, room, waiting)) continue;
+          best = { score, service };
+        }
+      }
+    }
+  }
+  if (!best) return;
+  const service = best.service;
+  for (const [rect, furnish] of [[rects.office, true], [rects.line, true], [rects.front, false]] as const) {
+    const [cx, cy] = officeCentre(service, rect);
+    out.claim(service.floor, cx, cy, Math.atan2(service.uy, service.ux), (rect.a1 - rect.a0) / 2, (rect.b1 - rect.b0) / 2, furnish);
+  }
+  out.put('servicedesk', service.floor, service.counter[0], service.counter[1], service.counter[2]);
+  out.ropes.push({ floor: service.floor, pts: service.rope });
+  out.baggageServices.push(service);
+}
+
+/** Half the thickness the walls inside are drawn, and a little: an office's back stands this far off a wall's line. */
+const WALL_FACE = 0.2;
+
+/** The middle of a rectangle of an office's frame. */
+function officeCentre(s: BaggageService, r: OfficeRect): [number, number] {
+  const [a, b] = [(r.a0 + r.a1) / 2, (r.b0 + r.b1) / 2];
+  return [s.x + s.ux * a + s.nx * b, s.y + s.uy * a + s.ny * b];
+}
+
+/** Whether an office fits where it is laid out: its rectangles on the hall's floor with nothing there, its points on the walking floor, and clear of the waiting round the belts and of the doorways. */
+function officeFits(out: Layouter, plan: TerminalPlan, s: BaggageService, rects: ReturnType<typeof officeRects>, room: PolygonData, waiting: readonly number[]): boolean {
+  const heading = Math.atan2(s.uy, s.ux);
+  // On the walking floor with nothing there, and in the hall: the office from its middle out, the
+  // drawn wall it stands against a little off the mapped hall's edge, as it may be.
+  for (const rect of [rects.office, rects.line, rects.front]) {
+    const [cx, cy] = officeCentre(s, rect);
+    if (!out.fits(s.floor, cx, cy, heading, (rect.a1 - rect.a0) / 2, (rect.b1 - rect.b0) / 2, false)) return false;
+    const far = rect === rects.office ? [(rect.b0 + rect.b1) / 2, rect.b1] : [rect.b0, rect.b1];
+    for (const b of far) for (const a of [rect.a0, (rect.a0 + rect.a1) / 2, rect.a1]) {
+      if (!insidePolygon(room, s.x + s.ux * a + s.nx * b, s.y + s.uy * a + s.ny * b)) return false;
+    }
+  }
+  // Within a rectangle grown by `margin` all round.
+  const near = (x: number, y: number, rect: OfficeRect, margin: number): boolean => {
+    const [dx, dy] = [x - s.x, y - s.y];
+    const [a, b] = [dx * s.ux + dy * s.uy, dx * s.nx + dy * s.ny];
+    return a > rect.a0 - margin && a < rect.a1 + margin && b > rect.b0 - margin && b < rect.b1 + margin;
+  };
+  for (let i = 0; i < waiting.length; i += 3) {
+    if (near(waiting[i], waiting[i + 1], rects.office, 1) || near(waiting[i], waiting[i + 1], rects.line, 1) || near(waiting[i], waiting[i + 1], rects.front, 0.3)) return false;
+  }
+  for (let i = 0; i < plan.doorways.length; i += 3) {
+    if ((plan.doorways[i + 2] === FLOOR.arrivals) === (s.floor === FLOOR.arrivals) && near(plan.doorways[i], plan.doorways[i + 1], rects.office, 2)) return false;
+  }
+  // Nor before a back room's door.
+  for (const c of plan.closed) {
+    if ((c.floor === 'arrivals') !== (s.floor === FLOOR.arrivals)) continue;
+    for (let i = 0; i < c.doors.length; i += 2) if (near(c.doors[i], c.doors[i + 1], rects.office, 2)) return false;
+  }
+  // Those who walk there walk on the floor.
+  const points = [s.door, s.agent, s.customer, ...pairs(s.waits, 3), ...pairs(s.into, 2), ...pairs(s.drops, 3)];
+  return points.every(([x, y]) => out.walkable(s.floor, x, y));
+}
+
+/** A flat list read as points of `stride` numbers, their x and y. */
+function pairs(list: readonly number[], stride: number): [number, number][] {
+  const out: [number, number][] = [];
+  for (let i = 0; i + 1 < list.length; i += stride) out.push([list[i], list[i + 1]]);
+  return out;
 }
 
 /** Terminal 2's named claim hall contains four individually drawn OSM baggage

@@ -7,12 +7,12 @@ import { PassengerBridges } from '../src/sim/terminal/passenger-bridges.ts';
 import { buildInteriors } from '../src/render/static/interiors.ts';
 import { buildTerminalShells } from '../src/render/static/terminals.ts';
 import type { FacadeTextures } from '../src/render/textures.ts';
+import { standInCanvases } from './helpers/canvas.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 
 it('leaves a full-height doorway in the exterior and cutaway at every boarding bridge, with the lower storey sealed', () => {
   // Only the floor texture needs a canvas. The raycasts below use the actual three.js wall meshes.
-  const ctx = { createImageData: (w: number, h: number) => ({ data: new Uint8Array(w * h * 4) }), putImageData() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, fill() {} };
-  vi.stubGlobal('document', { createElement: () => ({ getContext: () => ctx }) });
+  standInCanvases();
   try {
     const layout = loadLayoutFromDisk();
     const lines = bridgeLines(layout);

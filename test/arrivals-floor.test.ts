@@ -8,6 +8,7 @@ import { Sim } from '../src/sim/sim.ts';
 import { insidePolygon, withinAny } from '../src/sim/terminal/fittings.ts';
 import { NavGrid } from '../src/sim/behaviour/walking/grid.ts';
 import { FLOOR } from '../src/sim/terminal/plan.ts';
+import { standInCanvases } from './helpers/canvas.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 
@@ -15,8 +16,7 @@ it('draws the real lower public halls, including claim extensions, while leaving
   const layout = loadLayoutFromDisk(), data = layout.terminals;
   const t = new Sim(layout, { seed: 7, startTime: 0, people: true }).terminals!;
   const lower = arrivalsFootprint(data, t.plan);
-  const ctx = { createImageData: (w: number, h: number) => ({ data: new Uint8Array(w * h * 4) }), putImageData() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, fill() {} };
-  vi.stubGlobal('document', { createElement: () => ({ getContext: () => ctx }) });
+  standInCanvases();
   try {
     const belt = 'baggage-reclaim-carousel-7ceef0';
     const cart = 'passenger-luggage-trolley-2e11d7';

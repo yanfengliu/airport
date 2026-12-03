@@ -26,6 +26,7 @@ import { ORDER, solidMesh } from './common.ts';
 import { arrivalsFootprint } from './arrivals-floor.ts';
 import { terminalGlazing, type Wall } from './gallery-walls.ts';
 import { GATE_SIGN_MODEL, gateSignFaces, gateSigns } from './gate-signs.ts';
+import { baggageServiceFaces, baggageServicePanels } from './baggage-service.ts';
 import { merchandiseGlass, merchandisePlacement, shopMerchandise } from './shop-merchandise.ts';
 import { buildingFinishes, finishFor, panelledWall } from './terminal-finishes.ts';
 
@@ -123,6 +124,7 @@ export const MODEL_OF: Record<FittingKind, string | null> = {
   stall: null,
   sink: null,
   ticketmachine: 'self-check-in-kiosk-3fe1c1',
+  servicedesk: 'gate-boarding-desk-8e0555',
 };
 const SEAT_ROW = 'gate-seating-row-cc0ff3';
 const TUB_CHAIR = 'velvet-tub-chair-b0b5f8';
@@ -134,6 +136,8 @@ const DETAIL_DISTANCE = 900;
 const TILE = 400;
 /** Initial instance capacity for a carousel and the check-in belts. */
 const BAGS_ON_CAROUSEL = 48;
+/** The scale checked cases are drawn at, on the belts and in the hand, and so standing in a baggage service office's pen. */
+const PEN_CASE_SCALE = 0.8;
 const BAGS_AT_CHECKIN = 600;
 
 export interface Interiors {
@@ -553,6 +557,9 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     carouselEnds(own[lv], c, h, plate, base, carouselModel);
   }
 
+  // The baggage service offices' panels and doors.
+  baggageServicePanels(own.down, fittings.baggageServices, heightOf(FLOOR.arrivals));
+
   // Stanchions along every rope, stretched a little to fit each run.
   const stanchion = model(STANCHIONS);
   if (stanchion) {
@@ -581,6 +588,8 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     const faces = claimSignFaces(claimSigns[terminal], heightOf(FLOOR.arrivals), terminal);
     if (faces) { groups.down.add(faces); detail.push(faces); }
   }
+  const officeFaces = baggageServiceFaces(fittings.baggageServices, heightOf(FLOOR.arrivals));
+  if (officeFaces) { groups.down.add(officeFaces); detail.push(officeFaces); }
   const faces = gateSignFaces(signLocations);
   if (faces) {
     groups.up.add(faces);
@@ -646,6 +655,15 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
           for (const item of world.carouselCases(index, time)) {
             claimBags.add(item.id, beltCaseMatrix(matrix, belt, item.phase, time - item.fedAt, checkedBody(models, item.id), caseLie(item.id)));
           }
+        });
+        // The bags the baggage service offices hold, standing on their wheels in the pens.
+        world.fittings.baggageServices.forEach((service, index) => {
+          world.baggageServiceBags(index).forEach((id, spot) => {
+            if (id < 0) return;
+            const body = checkedBody(models, id);
+            const [x, y, facing] = service.pen.slice(spot * 3, spot * 3 + 3);
+            claimBags.add(id, placement(matrix, x, y, heightOf(service.floor) - body.bottom * PEN_CASE_SCALE, facing, PEN_CASE_SCALE, PEN_CASE_SCALE, PEN_CASE_SCALE));
+          });
         });
         claimBags.end();
       }
