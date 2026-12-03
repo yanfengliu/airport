@@ -32,6 +32,10 @@ import { Facility } from '../behaviour/lines/facility.ts';
 import { serviceTime } from '../behaviour/lines/service.ts';
 import { countersFor, openNext } from '../behaviour/lines/staffing.ts';
 import { newWaits, recordWait, type WaitStats } from '../behaviour/lines/waits.ts';
+import { crewAt, resizeCrew } from '../behaviour/work/crews.ts';
+import { nearestFree } from '../behaviour/work/dispatch.ts';
+import { shiftOf, staffPosts } from '../behaviour/work/shifts.ts';
+import { wanderTo } from '../behaviour/work/wander.ts';
 import { openWhereCrossed, type FloorArea } from './doorways.ts';
 import type { Transit } from '../transit/trains.ts';
 
@@ -69,7 +73,7 @@ const LOOKAHEAD = 5 * 3600;
 const HOUSEKEEPING = 5;
 /** At a mid-day start, travellers who came more than this many seconds before are through security. */
 const WARM_THROUGH = 2400;
-const { shiftsFrom: SHIFTS_FROM, shiftHours: SHIFT_HOURS } = CONFIG.staff;
+const { shiftsFrom: SHIFTS_FROM, shiftHours: SHIFT_HOURS, cleaners: CLEANERS, wander: WANDER } = CONFIG.staff;
 const { staffing: STAFFING, service: SERVICE } = CONFIG.lines;
 const { lateShare: LATE_SHARE, lateLead: LATE_LEAD } = CONFIG.travellers;
 /** Metres from its gate within which a party can be boarding that gate's flight. */
@@ -2559,23 +2563,25 @@ export class Terminals {
         wanted.set(`shop:${shop.id}`, { x, y, floor: shop.floor, role: ROLE.shop });
       }
     }
-    // A new shift: everyone at a post goes home, and others take their places.
-    const shift = Math.floor(((((now / 3600) % 24) - SHIFTS_FROM + 24) % 24) / SHIFT_HOURS);
+    // A new shift: everyone at a post goes home, by the garage, and others take their places.
+    const shift = shiftOf((now / 3600) % 24, SHIFTS_FROM, SHIFT_HOURS);
     const handover = this.shift >= 0 && shift !== this.shift;
     this.shift = shift;
-    for (const [key, post] of this.posts) {
-      if (!handover && wanted.has(key) && this.people.alive[post.person]) continue;
-      if (this.people.alive[post.person]) this.leaveBuilding(post.person, this.nearestArea(post), 'garage');
-      this.posts.delete(key);
-    }
-    for (const [key, want] of wanted) {
-      if (this.posts.has(key)) continue;
-      const id = this.people.add(want.role, want.floor, want.x, want.y, 1.3, UNIFORM[want.role] ?? 0, this.rng.int(0x7fffffff), 1);
-      if (id < 0) continue;
-      this.people.flags[id] = KIND.staff;
-      this.people.setScript(id, [STEP.wait, 1e8]);
-      this.posts.set(key, { ...want, person: id });
-    }
+    staffPosts(
+      this.posts,
+      wanted,
+      handover,
+      (person) => Boolean(this.people.alive[person]),
+      (post) => this.leaveBuilding(post.person, this.nearestArea(post), 'garage'),
+      (want) => {
+        const id = this.people.add(want.role, want.floor, want.x, want.y, 1.3, UNIFORM[want.role] ?? 0, this.rng.int(0x7fffffff), 1);
+        if (id >= 0) {
+          this.people.flags[id] = KIND.staff;
+          this.people.setScript(id, [STEP.wait, 1e8]);
+        }
+        return id;
+      },
+    );
     this.manageCleaners(now);
   }
 
@@ -2594,26 +2600,24 @@ export class Terminals {
   }
 
   private manageCleaners(now: number): void {
-    const hour = (now / 3600) % 24;
-    const want = hour > 5 && hour < 23 ? 36 : 14;
+    const want = crewAt((now / 3600) % 24, CLEANERS.from, CLEANERS.to, CLEANERS.day, CLEANERS.night);
     this.cleaners = this.cleaners.filter((id) => this.people.alive[id] && this.people.role[id] === ROLE.cleaner);
-    // Fewer at night: those not needed go home.
-    while (this.cleaners.length > want) {
-      // Not one at work in a restroom: the last of the others.
-      const at = this.cleaners.findLastIndex((c) => !this.janitorOf.has(c));
-      if (at < 0) break;
-      const [id] = this.cleaners.splice(at, 1);
-      this.leaveBuilding(id, this.nearestArea({ x: this.people.x[id], y: this.people.y[id] }), 'garage');
-    }
-    while (this.cleaners.length < want) {
-      const start = this.rng.pick(this.shops);
-      if (!start) break;
-      const id = this.people.add(ROLE.cleaner, start.floor, start.x, start.y, 1.1, UNIFORM[ROLE.cleaner], this.rng.int(0x7fffffff), 1);
-      if (id < 0) break;
-      this.people.flags[id] = KIND.staff;
-      this.cleaners.push(id);
-      this.roam(id);
-    }
+    // Fewer at night: those not needed go home by the garage, but none at work in a restroom. A new one starts at a shop.
+    resizeCrew(
+      this.cleaners,
+      want,
+      (id) => this.janitorOf.has(id),
+      (id) => this.leaveBuilding(id, this.nearestArea({ x: this.people.x[id], y: this.people.y[id] }), 'garage'),
+      () => {
+        const start = this.rng.pick(this.shops);
+        if (!start) return -1;
+        const id = this.people.add(ROLE.cleaner, start.floor, start.x, start.y, 1.1, UNIFORM[ROLE.cleaner], this.rng.int(0x7fffffff), 1);
+        if (id < 0) return -1;
+        this.people.flags[id] = KIND.staff;
+        this.roam(id);
+        return id;
+      },
+    );
   }
 
   // ---- restrooms -----------------------------------------------------------------------------
@@ -2723,14 +2727,12 @@ export class Terminals {
   /** The nearest cleaner on the restroom's floor who is not at another, sent to clean it. */
   private sendJanitor(restroom: RestroomState): void {
     const people = this.people;
-    let best = -1;
-    let nearest = Infinity;
-    for (const id of this.cleaners) {
+    const best = nearestFree(
+      this.cleaners,
       // Only a cleaner: the list is brought up to date only every few seconds, and the id of one gone since may be someone else's.
-      if (this.janitorOf.has(id) || !people.alive[id] || people.role[id] !== ROLE.cleaner || people.floor[id] !== restroom.place.floor) continue;
-      const d = Math.hypot(people.x[id] - restroom.place.x, people.y[id] - restroom.place.y);
-      if (d < nearest) [best, nearest] = [id, d];
-    }
+      (id) => !this.janitorOf.has(id) && Boolean(people.alive[id]) && people.role[id] === ROLE.cleaner && people.floor[id] === restroom.place.floor,
+      (id) => Math.hypot(people.x[id] - restroom.place.x, people.y[id] - restroom.place.y),
+    );
     if (best < 0) return;
     restroom.janitor = best;
     this.janitorOf.set(best, restroom.place.id);
@@ -2822,14 +2824,14 @@ export class Terminals {
     const x = this.people.x[person];
     const y = this.people.y[person];
     const cell = this.plan.grids[floor].cellAt(x, y);
-    const options = this.shops.filter((s) => s.floor === floor && Math.hypot(s.x - x, s.y - y) < 350 && (cell < 0 || this.plan.field(s)[cell] !== 0xffff));
+    const options = this.shops.filter((s) => s.floor === floor && Math.hypot(s.x - x, s.y - y) < WANDER.reach && (cell < 0 || this.plan.field(s)[cell] !== 0xffff));
     if (!options.length) {
       this.people.setScript(person, [STEP.leave, 0]);
       return;
     }
-    const to = this.rng.pick(options);
+    const { to, stay } = wanderTo(options, WANDER.stay, this.rng);
     // Up to the shop, and then to where they can stand clear of its counters and shelves.
-    this.people.setScript(person, [STEP.walk, this.field(to), STEP.point, this.freePoint(to), STEP.wait, Math.round(this.rng.range(40, 200)), STEP.notify, EVENT.roam]);
+    this.people.setScript(person, [STEP.walk, this.field(to), STEP.point, this.freePoint(to), STEP.wait, stay, STEP.notify, EVENT.roam]);
   }
 
   // ---- what the panel and the tests read ---------------------------------------------------------

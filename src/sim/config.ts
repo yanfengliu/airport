@@ -422,6 +422,10 @@ export const CONFIG = {
     shiftHours: 8,
     /** Hours of the day the shops and places to eat are open, staffed and taking money. */
     shopsOpen: [5, 23.5] as [number, number],
+    /** Cleaners at work in the terminals (src/sim/behaviour/work/crews.ts): `day` of them between the hours `from` and `to`, `night` otherwise. */
+    cleaners: { from: 5, to: 23, day: 36, night: 14 },
+    /** A cleaner between jobs goes to a shop or place to eat within `reach` metres on its floor, at random, and stays there seconds between `stay` (src/sim/behaviour/work/wander.ts). */
+    wander: { reach: 350, stay: [40, 200] as [number, number] },
   },
 } as const;
 

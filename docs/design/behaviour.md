@@ -57,3 +57,28 @@ How long a service takes (`service.ts`, parameters `ServiceTime`, the airport's 
 The waits kept for reporting (`waits.ts`): `recordWait` counts a party as its people in a histogram of 20 s bins, with the longest; `percentile` gives the wait a share of everyone waited no longer than, to the end of its bin. The airport keeps them for its security lanes, check-in and passport control, an hour of bins and one for longer.
 
 Still in the terminals (`src/sim/terminal/terminals.ts`), since they read its places and people: which line someone joins and how they walk up to it (`people.ts`), the errands to the stalls and machines (which restroom, the place to wait, giving up after a while), a closed checkpoint working through its line, and how many lanes, desks and booths a place is built with.
+
+## Work (`work/`)
+
+How people of the trades go through their day. At the airport those at a post (security officers at the lanes, agents at the check-in desks, officers at the passport booths, gate staff at a boarding gate's reader, shop and café staff at their counters) come on with their shift and stand their post while it is wanted; cleaners work about the terminals, wandering between shops and sent to restrooms that need cleaning; ground crews go from aircraft to aircraft.
+
+Shifts and posts (`shifts.ts`, the airport's numbers in `CONFIG.staff`):
+
+- `shiftOf`: which shift of the day an hour falls in, shifts of so many hours counted from an hour: at the airport three of eight hours from 06:00.
+- `staffPosts`: posts kept staffed. At a change of shift every post changes hands, its holder sent off and someone new taking it; between changes a post no longer wanted, or whose holder has gone, is given up, and every wanted post nobody holds is filled. At the airport a desk, lane or booth is wanted while it is open, a gate's reader while its flight boards, and a shop's counter while it trades; those sent off leave by the garage.
+
+Crews (`crews.ts`):
+
+- `crewAt`: how many of a crew are at work at an hour: the airport's cleaners are 36 between 05:00 and 23:00 and 14 at night (`CONFIG.staff.cleaners`).
+- `resizeCrew`: a crew brought to that many: those no longer needed go home, the last taken on first but none busy at a job; new ones are taken on until there are enough. A new cleaner starts at a shop.
+
+Who takes a job (`dispatch.ts`):
+
+- `nearestFree`: the nearest worker free for a job, the first of any as near. A restroom used 25 times since it was last cleaned (`CONFIG.restrooms.cleanAfter`) gets the nearest cleaner on its floor not at another; it closes to newcomers when the cleaner comes, is cleaned once its stalls are empty, a few stalls at a time and then the basins, and opens again (the routine is the terminals').
+- `assignEarliest`: a job for a pool of crews that go from job to job goes to the crew free soonest, the first of any as soon, and starts once both are ready; the crew is free again after the way to its next. The airport's fuel, inspection and cabin cleaning crews (`CONFIG.groundService.crews`, `transferSeconds`), the jobs taken in the order asked for.
+
+Wandering a beat (`wander.ts`):
+
+- `wanderTo`: one of the places within reach, at random, and a while there, in whole seconds drawn evenly between two bounds. A cleaner between jobs goes to a shop or place to eat within 350 m on its floor, reachable on foot, and stays 40 to 200 s (`CONFIG.staff.wander`).
+
+Still in the terminals, since they read its places and people: which posts are wanted and where each holder stands, the restroom's cleaning routine, and the walk out by the garage.

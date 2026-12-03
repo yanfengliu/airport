@@ -1,4 +1,5 @@
 // Each crew serves one stand at a time. Its next assignment includes the trip between stands.
+import { assignEarliest } from '../behaviour/work/dispatch.ts';
 import { CONFIG } from '../config.ts';
 import { AIRCRAFT, DESTINATIONS } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
@@ -79,14 +80,7 @@ export class GroundService {
       const slots = this.freeAt[kind];
       if (!slots.length) continue;
       pending[kind].sort((a, b) => a.work.requestedAt - b.work.requestedAt || a.visit - b.visit);
-      for (const { work } of pending[kind]) {
-        let crew = 0;
-        for (let i = 1; i < slots.length; i++) if (slots[i] < slots[crew]) crew = i;
-        work.crew = crew;
-        work.startsAt = Math.max(work.requestedAt, slots[crew]);
-        work.endsAt = work.startsAt + work.duration;
-        slots[crew] = work.endsAt + cfg.transferSeconds[kind];
-      }
+      for (const { work } of pending[kind]) assignEarliest(slots, work, cfg.transferSeconds[kind]);
     }
     for (const v of parked) {
       const s = v.service!;
