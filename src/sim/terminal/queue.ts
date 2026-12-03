@@ -56,6 +56,13 @@ export const TURN_IN = LANE_WIDTH / 2;
 const HEAD_OUT = 0.8;
 /** Metres out from the ropes that someone walks round them to the way in, and stands at it before stepping in. */
 const ROUND_OUT = 0.6;
+/**
+ * Metres a place may lie past the end of the ropes and still be the line's last, not the crowd's:
+ * what a sum of the room each person takes may be out by. Where they stand and the way they walk
+ * there both ask `pastRopes`; when one put a place a hair past the end in the crowd and the other
+ * kept it on the line, its holder stepped back and forth across the back rope between the two.
+ */
+const PAST_ROPES = 0.01;
 
 export class ServiceQueue extends ServiceLine<Server> {
   /** Where the line stands, which stays as given: the way it faces is worked out once from it, below. */
@@ -156,6 +163,11 @@ export class ServiceQueue extends ServiceLine<Server> {
     return this.cum[this.cum.length - 1];
   }
 
+  /** Whether a place `d` metres from the head is past the end of the ropes, in the crowd beyond them. */
+  pastRopes(d: number): boolean {
+    return d > this.roped + PAST_ROPES;
+  }
+
   /** Where the line is joined: the far end of the ropes. */
   get entrance(): { x: number; y: number } {
     return { x: this.path[this.path.length - 2], y: this.path[this.path.length - 1] };
@@ -209,7 +221,7 @@ export class ServiceQueue extends ServiceLine<Server> {
     // From outside the ropes, `approach` says.
     if (!this.inside(x, y, -0.3)) return false;
     // Going to the crowd past the ropes from between them: along the line to its entrance first.
-    const crowd = to > this.cum[last] + 0.01;
+    const crowd = this.pastRopes(to);
     if (crowd) to = this.cum[last];
     const from = this.along(x, y);
     const down = to < from;
@@ -257,7 +269,7 @@ export class ServiceQueue extends ServiceLine<Server> {
    */
   approach(x: number, y: number, to: number, spotX: number, spotY: number, out: LineSpot): boolean {
     if (this.inside(x, y, -0.3)) return false;
-    const crowd = to > this.cum[this.cum.length - 1] + 0.01;
+    const crowd = this.pastRopes(to);
     const { x: cx, y: cy, length } = this.shape;
     const { ux, uy } = this;
     const [halfL, halfW] = [length / 2, (this.lanes * LANE_WIDTH) / 2];
@@ -402,7 +414,7 @@ export class ServiceQueue extends ServiceLine<Server> {
    */
   spotAt(d: number, out: LineSpot, person = -1): void {
     const ticket = person >= 0 ? this.tickets.get(person) : undefined;
-    if (ticket !== undefined && d > this.cum[this.cum.length - 1]) {
+    if (ticket !== undefined && this.pastRopes(d)) {
       let kept = this.crowdSpot.get(ticket);
       if (kept === undefined) this.crowdSpot.set(ticket, (kept = { d: NaN, found: false, x: 0, y: 0 }));
       if (kept.d !== d) {
@@ -428,7 +440,7 @@ export class ServiceQueue extends ServiceLine<Server> {
       }
     }
     const total = this.cum[this.cum.length - 1];
-    if (d <= total) {
+    if (!this.pastRopes(d)) {
       let i = 1;
       while (i < this.cum.length - 1 && this.cum[i] < d) i += 1;
       const x0 = this.path[(i - 1) * 2];

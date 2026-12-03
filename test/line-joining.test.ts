@@ -15,11 +15,11 @@ import { ACT, People, ROLE, STEP } from '../src/sim/terminal/people.ts';
 import { WALL_THROUGH } from '../src/sim/terminal/plan.ts';
 import { LANE_WIDTH, ServiceQueue, type LineSpot } from '../src/sim/terminal/queue.ts';
 
-/** Walk someone at (x, y) to the place `to` metres along the line, a step of up to `step` metres at a time, as People does: round the ropes and in, round the turns, then straight there. */
-function walk(queue: ServiceQueue, x: number, y: number, to: number, step = 0.6): { path: number[]; there: boolean } {
+/** Walk someone at (x, y) to the place `to` metres along the line, a step of up to `step` metres at a time, as People does: round the ropes and in, round the turns, then straight there. Given who they are, a place past the ropes is their own in the crowd. */
+function walk(queue: ServiceQueue, x: number, y: number, to: number, step = 0.6, person = -1): { path: number[]; there: boolean } {
   const way: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
   const spot: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
-  queue.spotAt(to, spot);
+  queue.spotAt(to, spot, person);
   const path = [x, y];
   for (let i = 0; i < 400; i += 1) {
     const [gx, gy] = queue.approach(x, y, to, spot.x, spot.y, way) || queue.waypoint(x, y, to, way) ? [way.x, way.y] : [spot.x, spot.y];
@@ -74,6 +74,47 @@ describe('joining a line from outside its ropes', () => {
       }
     }
     expect(walks).toBeGreaterThan(2000);
+    expect(failures.slice(0, 8)).toEqual([]);
+  });
+
+  it('takes someone whose place is a hair past the end of the ropes to the line\'s last place, not back and forth across the back rope', () => {
+    // A place is the sum of the room of everyone ahead, which may come out a hair past the end of
+    // the ropes when they are full. On 2 December, ten minutes of the airport (seed 8 from 07:00)
+    // put one such place in the crowd behind the ropes for where they stood, and on the line for the
+    // way there: the traveller walked back along the line to its turn, and stepped across the back
+    // rope and back each tick for 20 s. Within a centimetre past the end, a place is the line's last.
+    const failures: string[] = [];
+    for (const lanes of [1, 2, 3, 4]) {
+      for (const heading of [0, Math.PI / 4]) {
+        const queue = new ServiceQueue({ x: 0, y: 0, heading, length: 9, width: lanes * LANE_WIDTH }, [{ x: 0, y: 0 }]);
+        const ropes = new Obstacles();
+        for (const rope of queue.ropes()) for (let i = 2; i < rope.length; i += 2) ropes.add(rope[i - 2], rope[i - 1], rope[i], rope[i + 1]);
+        const person = 7;
+        queue.join(person, 0);
+        const { x: ex, y: ey } = queue.entrance;
+        const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
+        // From the entrance, as someone just come in; and from a little way out round the ropes.
+        const starts: [number, number][] = [[ex, ey], ...[0, 1, 2, 3].map((k): [number, number] => {
+          const [a, b] = [[6, 0], [0, 4], [-6, 0], [0, -4]][k];
+          return [ux * a - uy * b, uy * a + ux * b];
+        })];
+        for (const past of [1e-9, 1e-6, 0.005, 0.01]) {
+          const to = queue.roped + past;
+          const spot: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
+          queue.spotAt(to, spot, person);
+          if (Math.hypot(spot.x - ex, spot.y - ey) > 1e-6) failures.push(`${lanes} lanes, heading ${heading.toFixed(2)}: ${past} m past the end stands off the entrance`);
+          for (const [x, y] of starts) {
+            const { path, there } = walk(queue, x, y, to, 0.78, person);
+            let through = 0;
+            for (let i = 2; i + 1 < path.length; i += 2) if (ropes.crosses(path[i - 2], path[i - 1], path[i], path[i + 1])) through += 1;
+            if (through || !there) failures.push(`${lanes} lanes, heading ${heading.toFixed(2)}, from ${x.toFixed(1)},${y.toFixed(1)} to ${past} m past the end: ${through} through the ropes, ${there ? 'there' : 'not there'}`);
+          }
+        }
+        // A little further past, the crowd's.
+        expect(queue.pastRopes(queue.roped + 0.011)).toBe(true);
+        expect(queue.pastRopes(queue.roped + 0.01)).toBe(false);
+      }
+    }
     expect(failures.slice(0, 8)).toEqual([]);
   });
 

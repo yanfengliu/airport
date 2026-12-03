@@ -1,6 +1,6 @@
 // The rules of work in the library of behaviour (src/sim/behaviour/work/), each on a made-up scene
 // of its own with made-up numbers, nothing of the airport: the shift an hour falls in and posts
-// kept staffed through a day; a crew brought to the size the hour wants; who of a pool of workers
+// handed over in person through a day; a crew brought to the size the hour wants; who of a pool of workers
 // takes a job; and wandering a beat. What the airport makes of them is held by its own tests
 // (test/people.test.ts, test/restrooms.test.ts, test/sim.test.ts and others).
 // Bound: the rules' bookkeeping, not where workers walk.
@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { hourOfDay } from '../src/sim/behaviour/time/day.ts';
 import { crewAt, resizeCrew } from '../src/sim/behaviour/work/crews.ts';
 import { assignEarliest, nearestFree, type CrewJob } from '../src/sim/behaviour/work/dispatch.ts';
-import { shiftOf, staffPosts, type Held } from '../src/sim/behaviour/work/shifts.ts';
+import { keepPosts, shiftCount, shiftOf, type Duty, type Held } from '../src/sim/behaviour/work/shifts.ts';
 import { wanderTo } from '../src/sim/behaviour/work/wander.ts';
 import { Rng } from '../src/sim/rng.ts';
 
@@ -23,70 +23,126 @@ describe('shifts and posts', () => {
     expect([-2, -20, -30, 30, 46, hourOfDay(-72000)].map((h) => shiftOf(h, 6, 8))).toEqual([2, 2, 1, 0, 2, 2]);
   });
 
-  /** A small world of posts: who is present, who was sent off, and who was taken on, in turn. */
-  function staffing(nobodyFor: string[] = []) {
-    const posts = new Map<string, { desk: string } & Held>();
-    const present = new Set<number>();
-    const sent: number[] = [];
+  it('counts the shifts begun since the clock started, telling the same shift of one day from the next', () => {
+    const h = 3600;
+    expect([6 * h, 14 * h - 0.5, 14 * h, 22 * h, 30 * h, 0, -3 * h].map((t) => shiftCount(t, 6, 8))).toEqual([0, 0, 1, 2, 3, -1, -2]);
+    // The same shift of the day as shiftOf, round the clock.
+    for (let t = -86_400; t < 3 * 86_400; t += 1800) expect((((shiftCount(t, 6, 8) % 3) + 3) % 3)).toBe(shiftOf(hourOfDay(t), 6, 8));
+  });
+
+  /**
+   * A small world of posts: who is about, the post each has come to, the posts whose work is not
+   * done, and, in turn, who was brought to which post and who released from which.
+   */
+  function staffing() {
+    const posts = new Map<string, Held<number>>();
+    const about = new Set<number>();
+    const at = new Map<number, string>();
+    const busy = new Set<string>();
+    const nobodyFor = new Set<string>();
+    const log: string[] = [];
     let next = 0;
-    const run = (wanted: string[], handover = false): void =>
-      staffPosts(
-        posts,
-        new Map(wanted.map((desk) => [desk, { desk }])),
-        handover,
-        (person) => present.has(person),
-        (post) => {
-          sent.push(post.person);
-          present.delete(post.person);
-        },
-        (want) => {
-          if (nobodyFor.includes(want.desk)) return -1;
-          present.add(next);
-          return next++;
-        },
-      );
-    const held = (): string => [...posts.values()].map((p) => `${p.desk}:${p.person}`).join(' ');
-    return { posts, present, sent, run, held };
+    const duty: Duty<string, { desk: string }, number> = {
+      present: (person) => about.has(person),
+      atPost: (person, post) => at.get(person) === post,
+      done: (post) => !busy.has(post),
+      bring: (post, want) => {
+        expect(want.desk).toBe(post);
+        if (nobodyFor.has(post)) return null;
+        about.add(next);
+        log.push(`bring ${next} to ${post}`);
+        return next++;
+      },
+      release: (person, post) => {
+        about.delete(person);
+        at.delete(person);
+        log.push(`release ${person} from ${post}`);
+      },
+    };
+    const run = (wanted: string[], shift: number): void => keepPosts(posts, new Map(wanted.map((desk) => [desk, { desk }])), shift, duty);
+    const held = (): string => [...posts].map(([post, h]) => `${post}:${h.holder}${h.relief === null ? '' : `<${h.relief}`}@${h.shift}`).join(' ');
+    /** What was logged since the last look. */
+    let seen = 0;
+    const news = (): string[] => log.slice(seen, (seen = log.length));
+    return { posts, about, at, busy, nobodyFor, run, held, news };
   }
 
-  it('fills each post wanted, keeps its holder while it is wanted, and sends them off when it is not', () => {
+  it('brings someone for each post wanted, in the order wanted, and holds it for them on their way and once there', () => {
     const s = staffing();
-    s.run(['a', 'b']);
-    expect(s.held()).toBe('a:0 b:1');
-    s.run(['a', 'b']);
-    expect(s.held()).toBe('a:0 b:1');
-    // Post b closes: its holder goes; post c opens.
-    s.run(['a', 'c']);
-    expect(s.held()).toBe('a:0 c:2');
-    expect(s.sent).toEqual([1]);
+    s.run(['a', 'b'], 0);
+    expect(s.news()).toEqual(['bring 0 to a', 'bring 1 to b']);
+    expect(s.held()).toBe('a:0@0 b:1@0');
+    s.run(['a', 'b'], 0);
+    s.at.set(0, 'a');
+    s.run(['a', 'b'], 0);
+    expect(s.news()).toEqual([]);
+    expect(s.held()).toBe('a:0@0 b:1@0');
   });
 
-  it('changes every hand at a handover, and fills a post whose holder has gone without sending anyone', () => {
+  it('hands a post over in person at a change of shift: the holder goes only once the relief is at the post', () => {
     const s = staffing();
-    s.run(['a', 'b']);
-    s.run(['a', 'b'], true);
-    expect(s.held()).toBe('a:2 b:3');
-    expect(s.sent).toEqual([0, 1]);
-    // The holder of a has gone of themself: nobody is sent, someone new takes it.
-    s.present.delete(2);
-    s.run(['a', 'b']);
-    expect(s.held()).toBe('b:3 a:4');
-    expect(s.sent).toEqual([0, 1]);
-    // The holder of b has gone of themself before the next handover: only the holder still there is sent.
-    s.present.delete(3);
-    s.run(['a', 'b'], true);
-    expect(s.held()).toBe('a:5 b:6');
-    expect(s.sent).toEqual([0, 1, 4]);
+    s.run(['a', 'b'], 0);
+    s.at.set(0, 'a').set(1, 'b');
+    s.news();
+    s.run(['a', 'b'], 1);
+    expect(s.news()).toEqual(['bring 2 to a', 'bring 3 to b']);
+    expect(s.held()).toBe('a:0<2@0 b:1<3@0');
+    // On their way, nothing changes hands, and nobody more is brought.
+    s.run(['a', 'b'], 1);
+    expect(s.news()).toEqual([]);
+    s.at.set(2, 'a');
+    s.run(['a', 'b'], 1);
+    expect(s.news()).toEqual(['release 0 from a']);
+    expect(s.held()).toBe('a:2@1 b:1<3@0');
+    // A relief who goes before getting there is forgotten, and another brought.
+    s.about.delete(3);
+    s.run(['a', 'b'], 1);
+    expect(s.news()).toEqual(['bring 4 to b']);
+    expect(s.held()).toBe('a:2@1 b:1<4@0');
   });
 
-  it('leaves a post empty for want of anyone to take it, and tries again next time', () => {
-    const nobody = ['b'];
-    const s = staffing(nobody);
-    s.run(['a', 'b']);
-    expect(s.held()).toBe('a:0');
-    nobody.length = 0;
-    s.run(['a', 'b']);
-    expect(s.held()).toBe('a:0 b:1');
+  it('leaves a post no longer wanted once its work is done, sending back a relief on the way', () => {
+    const s = staffing();
+    s.run(['a', 'b'], 0);
+    s.run(['a', 'b'], 1);
+    s.news();
+    s.busy.add('b');
+    s.run(['a'], 1);
+    expect(s.news()).toEqual(['release 3 from b']);
+    expect(s.held()).toBe('a:0<2@0 b:1@0');
+    s.run(['a'], 1);
+    expect(s.news()).toEqual([]);
+    s.busy.delete('b');
+    s.run(['a'], 1);
+    expect(s.news()).toEqual(['release 1 from b']);
+    expect(s.held()).toBe('a:0<2@0');
+  });
+
+  it('gives a post whose holder has gone to the relief on the way, or, with none, to someone brought afresh', () => {
+    const s = staffing();
+    s.run(['a', 'b'], 0);
+    s.run(['a', 'b'], 1);
+    s.news();
+    // The holder of a goes with its relief on the way: the relief holds it, for this shift.
+    s.about.delete(0);
+    // The holder of b goes, and so does its relief: b is filled afresh, for this shift.
+    s.about.delete(1);
+    s.about.delete(3);
+    s.run(['a', 'b'], 1);
+    expect(s.news()).toEqual(['bring 4 to b']);
+    expect(s.held()).toBe('a:2@1 b:4@1');
+  });
+
+  it('leaves a post empty for want of anyone to bring, and asks again at the next call', () => {
+    const s = staffing();
+    s.nobodyFor.add('b');
+    s.run(['a', 'b'], 0);
+    expect(s.held()).toBe('a:0@0');
+    s.run(['a', 'b'], 1);
+    expect(s.held()).toBe('a:0<1@0');
+    s.nobodyFor.clear();
+    s.run(['a', 'b'], 1);
+    expect(s.held()).toBe('a:0<1@0 b:2@1');
   });
 });
 

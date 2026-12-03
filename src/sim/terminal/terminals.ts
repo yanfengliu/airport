@@ -21,6 +21,7 @@ import { AIRCRAFT, AIRLINES, AIRLINE_BY_CODE } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
 import { Concessions, tradingHours, type ConcessionSummary } from './concessions.ts';
 import { BOOTH_FROM_PASSENGER, BRANDS, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, orient, withinAny, type Fittings, type SeatKind } from './fittings.ts';
+import { staffWay, type Floor, type Point, type StaffWay } from './staff-doors.ts';
 import { UNREACHABLE } from '../behaviour/walking/grid.ts';
 import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
 import { PassengerBridges, type ParkedAircraft, type Passage } from './passenger-bridges.ts';
@@ -34,7 +35,7 @@ import { countersFor, openNext } from '../behaviour/lines/staffing.ts';
 import { newWaits, recordWait, type WaitStats } from '../behaviour/lines/waits.ts';
 import { crewAt, resizeCrew } from '../behaviour/work/crews.ts';
 import { nearestFree } from '../behaviour/work/dispatch.ts';
-import { shiftOf, staffPosts } from '../behaviour/work/shifts.ts';
+import { keepPosts, shiftCount, type Duty, type Held } from '../behaviour/work/shifts.ts';
 import { wanderTo } from '../behaviour/work/wander.ts';
 import { showUp } from '../behaviour/arrivals/show-up.ts';
 import { hourIndex, hourOfDay } from '../behaviour/time/day.ts';
@@ -95,7 +96,7 @@ const SERVER_ROOM: Partial<Record<PlaceKind, { along: number; across: number; ha
 /** How far from a checkpoint the screened may step across to the concourse's floor, metres: its widest bank of lanes and then some. */
 const CHECKPOINT_REACH = 80;
 
-const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11, atRestroom: 12, stallDone: 13, washed: 14, restroomGiveUp: 15, janitorAt: 16, janitorCheck: 17, janitorMore: 18, atMachines: 19, ticketDone: 20, ticketGiveUp: 21, outOfRestroom: 22 } as const;
+const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11, atRestroom: 12, stallDone: 13, washed: 14, restroomGiveUp: 15, janitorAt: 16, janitorCheck: 17, janitorMore: 18, atMachines: 19, ticketDone: 20, ticketGiveUp: 21, outOfRestroom: 22, atPost: 23 } as const;
 /** Boarding is called in this many groups, over this share of the time from the start of boarding to the doors closing. */
 const BOARDING_GROUPS = 6;
 const GROUPS_OVER = 0.5;
@@ -192,6 +193,8 @@ const HURRIED = 1 << 6;
 const RESTROOM_DONE = 1 << 7;
 /** Flag: a party that found its restroom closed or full and went on to another; it does not twice. */
 const RESTROOM_ELSEWHERE = 1 << 8;
+/** Flag: a member of staff who has come to their post. */
+const AT_POST = 1 << 9;
 /** Stalls a janitor cleans in one round before going on to the next, so a round fits a script. */
 const STALLS_A_ROUND = 6;
 
@@ -303,13 +306,26 @@ interface Station {
   lastDoors: number;
 }
 
-interface Post {
-  /** Where the member of staff stands, and on which floor. */
-  x: number;
-  y: number;
-  floor: number;
+/** A member of staff, by id and serial: an id given up and taken again is someone else. */
+interface Hand {
+  id: number;
+  serial: number;
+}
+
+/** A post: the place it is at and its server there, or -1 for a shop's counter, and the role that holds it. */
+interface PostOf {
+  place: Place;
+  server: number;
   role: number;
-  person: number;
+}
+
+/** A post's way from its staff door, as points of the people's point table, and back. */
+interface PostPoints {
+  door: Point;
+  post: Point;
+  /** The points walked from the door to the post, and back, by their numbers in the people's table. */
+  to: number[];
+  back: number[];
 }
 
 export class Terminals {
@@ -358,7 +374,13 @@ export class Terminals {
   private readonly partiesOf = new Map<number, Set<number>>();
   private readonly deplaning = new Map<number, number>();
   private readonly boarding = new Set<number>();
-  private readonly posts = new Map<string, Post>();
+  /** The posts held, by key: a place's id and server, or a shop's. */
+  private readonly posts = new Map<string, Held<Hand>>();
+  /** Every post ever wanted, by key, with its place, server and role. */
+  private readonly postOf = new Map<string, PostOf>();
+  /** Each place's staff door and ways, and each post's ways as points, made when first wanted. */
+  private readonly staffWays = new Map<number, StaffWay>();
+  private readonly postPoints = new Map<string, PostPoints>();
   /** The furniture: desks, lanes, seats, shelves, tables, carousels. */
   readonly fittings: Fittings;
   /** Who holds each seat, by person; a seat is free once its holder has gone or got up. */
@@ -1381,8 +1403,8 @@ export class Terminals {
   }
 
   private staffedShop(id: number): boolean {
-    const post = this.posts.get(`shop:${id}`);
-    return !!post && !!this.people.alive[post.person];
+    const held = this.posts.get(`shop:${id}`);
+    return !!held && this.atPost(held.holder);
   }
 
   private canVisitShop(shop: Place, size: number): boolean {
@@ -1503,7 +1525,7 @@ export class Terminals {
     this.startDeplaning(now, first);
     if (first) this.manageBoarding(now);
     this.manageLanes(now);
-    this.manageStaff(now);
+    this.manageStaff(now, first);
     this.tendRestrooms();
     this.tendMachines();
     this.ramp.advance(now, first);
@@ -2148,6 +2170,9 @@ export class Terminals {
         if (visit) this.afterSecurity(person, visit);
         else this.leaveBuilding(person, 'B', 'pickup');
         return;
+      case EVENT.atPost:
+        people.flags[person] |= AT_POST;
+        return;
       case EVENT.atGate:
         if (visit) this.atGate(person, visit);
         else this.missed(person);
@@ -2537,52 +2562,135 @@ export class Terminals {
     }
   }
 
-  private manageStaff(now: number): void {
-    const wanted = new Map<string, Omit<Post, 'person'>>();
+  private manageStaff(now: number, first: boolean): void {
+    const wanted = new Map<string, PostOf>();
     for (const [placeId, queue] of this.queues) {
       const place = this.plan.places[placeId];
-      const role = place.kind === 'checkpoint' ? ROLE.security : place.kind === 'checkin' ? ROLE.agent : place.kind === 'customs' ? ROLE.officer : ROLE.gate;
       if (place.kind === 'holdroom' && !this.boardingAt(place)) continue;
+      const role = place.kind === 'checkpoint' ? ROLE.security : place.kind === 'checkin' ? ROLE.agent : place.kind === 'customs' ? ROLE.officer : ROLE.gate;
       queue.servers.forEach((s, i) => {
-        if (!s.open) return;
-        const ux = Math.cos(place.heading);
-        const uy = Math.sin(place.heading);
-        // Behind the desk, at the booth's window, where the bags come off the x-ray belt, beside the boarding lane.
-        let along = DESK_FROM_PASSENGER + 0.3;
-        let aside = 0;
-        if (place.kind === 'checkpoint') [along, aside] = [6.6, LANE.belt - 0.9];
-        else if (place.kind === 'customs') along = BOOTH_FROM_PASSENGER + 0.3;
-        else if (place.kind === 'holdroom') [along, aside] = [0.4, (Math.sign((s.x - place.x) * -uy + (s.y - place.y) * ux) || 1) * 1.55];
-        wanted.set(`${placeId}:${i}`, { x: s.x + ux * along - uy * aside, y: s.y + uy * along + ux * aside, floor: place.floor, role });
+        if (s.open) wanted.set(`${placeId}:${i}`, { place, server: i, role });
       });
     }
     if (tradingHours(now)) {
       for (const shop of this.shops) {
-        if (shop.kind === 'lounge') continue;
-        const [x, y] = this.freeSpot(shop);
-        wanted.set(`shop:${shop.id}`, { x, y, floor: shop.floor, role: ROLE.shop });
+        if (shop.kind !== 'lounge') wanted.set(`shop:${shop.id}`, { place: shop, server: -1, role: ROLE.shop });
       }
     }
-    // A new shift: everyone at a post goes home, by the garage, and others take their places.
-    const shift = shiftOf(hourOfDay(now), SHIFTS_FROM, SHIFT_HOURS);
-    const handover = this.shift >= 0 && shift !== this.shift;
-    this.shift = shift;
-    staffPosts(
-      this.posts,
-      wanted,
-      handover,
-      (person) => Boolean(this.people.alive[person]),
-      (post) => this.leaveBuilding(post.person, this.nearestArea(post), 'garage'),
-      (want) => {
-        const id = this.people.add(want.role, want.floor, want.x, want.y, 1.3, UNIFORM[want.role] ?? 0, this.rng.int(0x7fffffff), 1);
-        if (id >= 0) {
-          this.people.flags[id] = KIND.staff;
-          this.people.setScript(id, [STEP.wait, 1e8]);
-        }
-        return id;
-      },
-    );
+    for (const [key, post] of wanted) this.postOf.set(key, post);
+    // At the start the staff on duty are at their posts already; after it, they come by their doors.
+    keepPosts(this.posts, wanted, shiftCount(now, SHIFTS_FROM, SHIFT_HOURS), first ? this.openingDuty : this.duty);
+    // A counter serves only while its holder is at it.
+    for (const [placeId, queue] of this.queues) {
+      queue.servers.forEach((s, i) => {
+        const held = this.posts.get(`${placeId}:${i}`);
+        s.attended = !!held && this.atPost(held.holder);
+      });
+    }
     this.manageCleaners(now);
+  }
+
+  /** What keeping the posts asks of the airport: staff come by their doors and go back by them. */
+  private readonly duty = this.dutyFor(false);
+  /** The same at the start of a run, when those on duty are at their posts already. */
+  private readonly openingDuty = this.dutyFor(true);
+
+  private dutyFor(opening: boolean): Duty<string, PostOf, Hand> {
+    return {
+      present: (hand) => this.present(hand),
+      atPost: (hand) => this.atPost(hand),
+      done: (key) => {
+        const post = this.postOf.get(key);
+        const server = post && post.server >= 0 ? this.queues.get(post.place.id)?.servers[post.server] : undefined;
+        return !server || server.serving < 0;
+      },
+      bring: (key, post) => {
+        const way = this.pointsOf(key, post);
+        const [x, y] = opening ? way.post : way.door;
+        const id = this.people.add(post.role, post.place.floor, x, y, 1.3, UNIFORM[post.role] ?? 0, this.rng.int(0x7fffffff), 1);
+        if (id < 0) return null;
+        if (opening) {
+          this.people.flags[id] = KIND.staff | AT_POST;
+          this.people.setScript(id, [STEP.wait, 1e8]);
+        } else {
+          this.people.flags[id] = KIND.staff;
+          this.people.setScript(id, [...way.to.flatMap((point) => [STEP.point, point]), STEP.notify, EVENT.atPost, STEP.wait, 1e8]);
+        }
+        return { id, serial: this.people.serial[id] };
+      },
+      release: (hand, key) => {
+        const post = this.postOf.get(key);
+        if (!post) return;
+        // Back along the way to the door, and off duty.
+        this.people.flags[hand.id] &= ~AT_POST;
+        this.people.setScript(hand.id, [...this.pointsOf(key, post).back.flatMap((point) => [STEP.point, point]), STEP.leave, 0]);
+      },
+    };
+  }
+
+  /** Whether a member of staff is still about: alive, and not someone else given their id. */
+  private present(hand: Hand): boolean {
+    return this.people.alive[hand.id] === 1 && this.people.serial[hand.id] === hand.serial;
+  }
+
+  /** Whether a member of staff has come to their post. */
+  private atPost(hand: Hand): boolean {
+    return this.present(hand) && (this.people.flags[hand.id] & AT_POST) !== 0;
+  }
+
+  /** A post's way from its place's staff door and back, as points, made when first asked for. */
+  private pointsOf(key: string, post: PostOf): PostPoints {
+    let points = this.postPoints.get(key);
+    if (points) return points;
+    // From the post's door, the first point of its way, along the rest; and back, to the door.
+    const [door, ...walk] = this.staffWayOf(post.place).ways[Math.max(0, post.server)];
+    const back = [...walk.slice(0, -1).reverse(), door];
+    points = { door, post: walk.at(-1) ?? door, to: walk.map(([x, y]) => this.people.addPoint(x, y)), back: back.map(([x, y]) => this.people.addPoint(x, y)) };
+    this.postPoints.set(key, points);
+    return points;
+  }
+
+  /** A place's staff door and the ways from it to its posts: a shop's to its counter. */
+  staffWayOf(place: Place): StaffWay {
+    let way = this.staffWays.get(place.id);
+    if (way) return way;
+    // The departures level is one floor, landside and airside, as staff walk it.
+    const arrivals = place.floor === FLOOR.arrivals;
+    const level = arrivals ? [this.plan.grids[FLOOR.arrivals]] : [this.plan.grids[FLOOR.landside], this.plan.grids[FLOOR.airside]];
+    // A door stands clear of the furniture about, by a body's width.
+    const near = this.fittings.items.filter((i) => (i.floor === FLOOR.arrivals) === arrivals && Math.hypot(i.x - place.x, i.y - place.y) < 80);
+    const clearOfFurniture = (x: number, y: number): boolean =>
+      near.every((i) => {
+        const [c, sn] = [Math.cos(i.heading), Math.sin(i.heading)];
+        return Math.abs((x - i.x) * c + (y - i.y) * sn) > i.length / 2 + 0.3 || Math.abs(-(x - i.x) * sn + (y - i.y) * c) > i.width / 2 + 0.3;
+      });
+    const floor: Floor = {
+      open: (x, y) => level.some((grid) => grid.cellAt(x, y) >= 0) && this.withinWalls(x, y) && clearOfFurniture(x, y),
+      clear: (ax, ay, bx, by) => {
+        const length = Math.hypot(bx - ax, by - ay);
+        return length < 1e-6 || !this.innerWalls.across(place.floor, (ax + bx) / 2, (ay + by) / 2, Math.atan2(by - ay, bx - ax), length / 2, 0.2);
+      },
+    };
+    const queue = this.queues.get(place.id);
+    if (!queue) {
+      const till: Point = this.freeSpot(place);
+      const mapped = place.room >= 0 ? this.layout.terminals.areas[place.room].poly : null;
+      // A door into the back of the shop a few metres from its counter, inside the shop if the counter is.
+      const room = mapped && insidePolygon(mapped, till[0], till[1]) ? mapped : null;
+      let door: Point | null = null;
+      for (const r of [3, 2, 4.5, 1.5, 6]) {
+        for (let k = 0; k < 8 && !door; k += 1) {
+          const [x, y] = [till[0] + r * Math.cos((k * Math.PI) / 4), till[1] + r * Math.sin((k * Math.PI) / 4)];
+          if (floor.open(x, y) && (!room || insidePolygon(room, x, y)) && floor.clear(x, y, till[0], till[1])) door = [x, y];
+        }
+        if (door) break;
+      }
+      way = { ways: [door ? [door, till] : [till]], makeshift: !door };
+    } else {
+      way = staffWay(place, queue.servers, floor);
+    }
+    this.staffWays.set(place.id, way);
+    return way;
   }
 
   private boardingAt(holdroom: Place): boolean {
@@ -2591,12 +2699,15 @@ export class Terminals {
   }
 
   private cleaners: number[] = [];
-  /** The shift on now, counted from SHIFTS_FROM; -1 before the first look. */
-  private shift = -1;
 
-  /** Who is at the posts now, by person id: the staff on shift. */
+  /** Who is at the posts now, by person id: the staff on shift who have come to them. */
   onPosts(): number[] {
-    return [...this.posts.values()].map((p) => p.person).filter((id) => this.people.alive[id]);
+    return [...this.posts.values()].filter((held) => this.atPost(held.holder)).map((held) => held.holder.id);
+  }
+
+  /** Every post held, by key, with its holder and any relief on the way, as ids. */
+  postHolders(): { key: string; holder: number; relief: number; atPost: boolean }[] {
+    return [...this.posts].map(([key, held]) => ({ key, holder: held.holder.id, relief: held.relief ? held.relief.id : -1, atPost: this.atPost(held.holder) }));
   }
 
   private manageCleaners(now: number): void {

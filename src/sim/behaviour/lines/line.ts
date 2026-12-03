@@ -1,6 +1,6 @@
 // A line of people served at a row of counters: check-in desks, security lanes, passport booths, a
 // gate's reader, a shop's tills. Whoever has waited longest is called to the first free counter
-// that is open. Their service is timed from the call, walking up included, and ends no sooner than
+// that is open and attended. Their service is timed from the call, walking up included, and ends no sooner than
 // a share of it after they reach the counter, however long they took to come. A counter that closes
 // finishes whoever it serves and calls nobody new. Someone may give up, or be called away, from
 // the line or from a counter.
@@ -10,9 +10,11 @@
 // that keeps a place in the line for each person forgets it in `forget`
 // (src/sim/terminal/queue.ts).
 
-/** One counter of a line: whether it is open, and whom it serves until when. */
+/** One counter of a line: whether it is open and someone is at it, and whom it serves until when. */
 export interface Counter {
   open: boolean;
+  /** Whether someone is at the counter to serve: one with nobody at it calls nobody. A simulation that keeps no staff leaves it so. */
+  attended: boolean;
   /** Person being served, or -1, and when their turn ends. */
   serving: number;
   until: number;
@@ -24,7 +26,7 @@ export interface Counter {
 }
 
 /** A counter, closed and idle. */
-export const counter = (): Counter => ({ open: false, serving: -1, until: 0, arrived: false, takes: 0, served: 0 });
+export const counter = (): Counter => ({ open: false, attended: true, serving: -1, until: 0, arrived: false, takes: 0, served: 0 });
 
 /** How a line keeps its account. */
 export interface LineTerms {
@@ -97,7 +99,7 @@ export class ServiceLine<C extends Counter = Counter> {
 
   /**
    * Move the line on: finish anyone whose time is up and who has reached their counter, and call
-   * the next person to each free open counter. `serviceTime` gives how long a person will take,
+   * the next person to each free counter that is open and attended. `serviceTime` gives how long a person will take,
    * timed from the call; `done` is told who has finished and `called` who has gone to which counter.
    */
   step(now: number, serviceTime: (person: number) => number, called: (person: number, server: number, waited: number) => void, done: (person: number, server: number) => void): void {
@@ -109,7 +111,7 @@ export class ServiceLine<C extends Counter = Counter> {
         s.served += 1;
         done(person, i);
       }
-      if (s.serving < 0 && s.open && this.line.length) {
+      if (s.serving < 0 && s.open && s.attended && this.line.length) {
         const person = this.line.shift()!;
         this.forget(person);
         const waited = now - (this.joinedAt.get(person) ?? now);

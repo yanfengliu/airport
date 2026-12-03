@@ -72,6 +72,8 @@ it('accepts the E4 scan completed a quarter second before cutoff while the party
   const person = t['addParty'](1, FLOOR.airside, first.x, first.y, 1, visit);
   t['atGate'](person, visit);
   queue.setOpen(queue.servers.length);
+  // The people and the lines are stepped by hand here, so nobody is brought to the readers: they are taken as staffed.
+  for (const s of queue.servers) s.attended = true;
   let now = start;
   while (now < start + 120 && !queue.servers.some((s) => s.serving === person)) {
     now += 0.5;

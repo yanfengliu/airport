@@ -101,6 +101,31 @@ describe('a line served at a row of counters', () => {
     expect(line.line).toEqual([1, 0]);
   });
 
+  it('calls nobody to an open counter with nobody at it, and finishes a service under way there as it would', () => {
+    const line = bare(2);
+    line.setOpen(2);
+    line.servers[0].attended = false;
+    for (const person of [0, 1, 2]) line.join(person, 0);
+    const called: string[] = [];
+    const finished: number[] = [];
+    const step = (now: number): void => line.step(now, () => 10, (person, server) => called.push(`${person}@${server}`), (person) => finished.push(person));
+    // Only the attended counter calls.
+    step(0);
+    expect(called).toEqual(['0@1']);
+    line.arrive(0, 0);
+    // Someone comes to the first: it calls the next at once.
+    line.servers[0].attended = true;
+    step(1);
+    expect(called).toEqual(['0@1', '1@0']);
+    line.arrive(1, 1);
+    // Whoever was at the first goes mid-service: the service ends when it would, and nobody more is called there.
+    line.servers[0].attended = false;
+    step(11);
+    expect(finished).toEqual([1, 0]);
+    expect(called).toEqual(['0@1', '1@0', '2@1']);
+    expect(line.servers[0].serving).toBe(-1);
+  });
+
   it('counts its open counters', () => {
     const line = bare(3);
     expect(line.openServers).toBe(0);

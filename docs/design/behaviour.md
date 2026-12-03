@@ -41,7 +41,8 @@ Still in the road traffic engine (`src/sim/roads/traffic.ts`), since they read i
 A line served at a row of counters (`line.ts`, `ServiceLine` over counters of the `Counter` type, on terms of `LineTerms` given when it is made, the airport's in `CONFIG.lines`; the airport's lines, `ServiceQueue` in `src/sim/terminal/queue.ts`, add the ropes the line snakes between and where each person stands):
 
 - `join`: someone joins at the back. Nobody joins a line they are in or being served at: they leave it first.
-- `step`: whoever has waited longest is called to the first free counter that is open, and told how long they waited; a counter finishes whoever it serves once their time is up and they have reached it. A service is timed from the call, walking up included.
+- `step`: whoever has waited longest is called to the first free counter that is open and attended, and told how long they waited; a counter finishes whoever it serves once their time is up and they have reached it. A service is timed from the call, walking up included.
+- A counter's `attended`: whether someone is at it to serve. An open counter with nobody at it calls nobody, though a service under way there finishes as it would. A simulation that keeps no staff leaves it set; at the airport a counter is attended while the holder of its post is at it.
 - `arrive`: someone called reaches their counter, and their service ends no sooner than a share of it from then, however long they took to come: half of it at the airport (`atDesk`).
 - `setOpen` and `openServers`: the first so many counters open, and how many are; one that closes finishes whoever it serves and calls nobody new.
 - `leave`: someone gives up, or is called away, from the line or from a counter.
@@ -67,12 +68,15 @@ Still in the terminals (`src/sim/terminal/terminals.ts`), since they read its pl
 
 ## Work (`work/`)
 
-How people of the trades go through their day. At the airport those at a post (security officers at the lanes, agents at the check-in desks, officers at the passport booths, gate staff at a boarding gate's reader, shop and café staff at their counters) come on with their shift and stand their post while it is wanted; cleaners work about the terminals, wandering between shops and sent to restrooms that need cleaning; ground crews go from aircraft to aircraft.
+How people of the trades go through their day. At the airport those at a post (security officers at the lanes, agents at the check-in desks, officers at the passport booths, gate staff at a boarding gate's reader, shop and café staff at their counters) come on with their shift by a staff door near their place, take their post over in person from whoever holds it, and stand it while it is wanted; cleaners work about the terminals, wandering between shops and sent to restrooms that need cleaning; ground crews go from aircraft to aircraft.
 
-Shifts and posts (`shifts.ts`, posts held as `Held`, the airport's numbers in `CONFIG.staff`):
+Shifts and posts (`shifts.ts`, a post held as `Held`, what the caller does for it as `Duty`, the airport's numbers in `CONFIG.staff`):
 
 - `shiftOf`: which shift of the day an hour falls in, shifts of so many hours counted from an hour, an hour outside 0 to 24 taken round the clock: at the airport three of eight hours from 06:00.
-- `staffPosts`: posts kept staffed. At a change of shift every post changes hands, its holder sent off if still there and someone new taking it; between changes a post no longer wanted, or whose holder has gone, is given up, and every wanted post nobody holds is filled, or tried again next time if nobody can be brought. At the airport a desk, lane or booth is wanted while it is open, a gate's reader while its flight boards, and a shop's counter while it trades; those sent off leave by the garage.
+- `shiftCount`: how many shifts have begun since the clock started, telling the same shift of one day from the next.
+- `keepPosts`: posts handed over in person. A post has a holder, who may not yet have come to it, and may have a relief on the way. A wanted post nobody holds gets someone brought for it, or is tried again next time if nobody can be brought. At a change of shift a relief is brought, and the holder is released only once the relief is at the post, so a post is never left while its holder is there. A relief who has gone is forgotten and another brought; a holder who has gone gives the post to the relief, or it is given up. A post no longer wanted sends its relief back and is left by its holder only once its work is done. Who is brought and released, whether they are still about and at the post, and whether a post's work is done are the caller's, as are the handles it holds people by. At the airport a desk, lane or booth is wanted while it is open, a gate's reader while its flight boards, and a shop's counter while it trades; a counter's work is done when it serves nobody. Staff are brought at their place's staff door and walk to the post, and walk back to the door when released and go off duty there; they are held by their serial, so that an id used again is not taken for them.
+
+Where staff come from (`src/sim/terminal/staff-doors.ts`): a staff door is on its place's floor, inside the walls, clear of the furniture: beyond one end of a row of desks, lanes or booths, from which the staff walk along the aisle on their side of the row, behind the desks, past the ends of the belts, behind the booths; beside a gate's podium or in its doorway; at the back of a shop or café, a few metres from its counter. Each post comes by the first door from which every leg of its walk is clear of the walls, so that where a wall crosses a row's aisle, the posts beyond it come by a door at the row's other end. Staff are not drawn beyond a door. `test/staff-doors.test.ts` holds the choice on made-up places and floors; `test/people.test.ts` holds every place of the real plan, each walk checked against the walls drawn inside as plain segments, and everyone at a post through a change of shift created and removed at their door.
 
 Crews (`crews.ts`, parameters `CrewHours`):
 
@@ -88,7 +92,7 @@ Wandering a beat (`wander.ts`):
 
 - `wanderTo`: one of the places within reach, at random, and a while there, in whole seconds drawn evenly between two bounds; there is somewhere to go. A cleaner between jobs goes to a shop or place to eat within 350 m on its floor, reachable on foot, and stays 40 to 200 s (`CONFIG.staff.wander`).
 
-Still in the terminals, since they read its places and people: which posts are wanted and where each holder stands, the restroom's cleaning routine, and the walk out by the garage.
+Still in the terminals, since they read its places and people: which posts are wanted and where each holder stands, the restroom's cleaning routine, and the cleaners' walk out by the garage.
 
 ## Walking (`walking/`)
 

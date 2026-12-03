@@ -35,18 +35,20 @@ Where staff come from and go to is the airport's. A staff door is a point near a
 
 Small scenes first: the rule on made-up posts; then each kind of place's door and walks, drawn from above and checked for clear walks on the real plan; then a busy morning, then the day.
 
+Each milestone passes the gates with its breakages recorded in `docs/learning/gate-proofs.md`; the milestones are reviewed independently together at the unit's close, as work unit 6's were.
+
 ## Acceptance criteria
 
-- [ ] At a change of shift no post is left while its holder is there: the relief is at the post before the holder leaves it (a test over a change of shift, on the rule and in the airport).
-- [ ] Nobody appears or vanishes at a post: every member of staff is created at a staff door or a way into the building and removed there (a test following each from creation to removal).
-- [ ] A counter calls nobody while nobody is at it, and its holder leaves only once its last customer is done (tests on the rule and on the airport's lines).
+- [x] At a change of shift no post is left while its holder is there: the relief is at the post before the holder leaves it (a test over a change of shift, on the rule and in the airport).
+- [ ] Nobody appears or vanishes at a post: every member of staff is created at a staff door or a way into the building and removed there (a test following each from creation to removal). Done for the staff at posts in M1 (`test/people.test.ts`); the cleaners still start at a shop and go home by the garage until M5.
+- [x] A counter calls nobody while nobody is at it, and its holder leaves only once its last customer is done (tests on the rule and on the airport's lines).
 - [ ] Staff come to work by the ways into the building and leave by them (M2); breaks are taken as the parameters say, relieved or closed (M3); gate agents and crews keep to their flights (M4); cleaners and shop staff come and go as the others (M5).
 - [ ] The day runs' judged criteria pass, and the goldens are rewritten at each milestone with the reason.
 - [ ] The rules are in `src/sim/behaviour/work/`, held by tests on made-up scenes, and in the catalogue (`docs/design/behaviour.md`).
 
 ## Implementation steps
 
-- [ ] M1: handing over in person.
+- [x] M1: handing over in person. Staff doors for every place with posts, each post's walk clear of the walls (`src/sim/terminal/staff-doors.ts`), the rule `keepPosts`, counters attended only while their holder is at them. Found on the way and held by tests: a script missing a step's argument is refused, which kept the first released staff standing in their door; a line's place a hair past the end of its ropes is the line's last for where its holder stands and for the way there alike, where one traveller had stepped back and forth across a rope for 20 s.
 - [ ] M2: coming to work.
 - [ ] M3: breaks.
 - [ ] M4: gate agents and flight crews.
