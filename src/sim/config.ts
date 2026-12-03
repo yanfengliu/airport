@@ -492,6 +492,27 @@ export const CONFIG = {
     within: 150,
   },
 
+  customs: {
+    /**
+     * Customs at the way out for arrivals from abroad (work unit 8 M4,
+     * src/sim/behaviour/baggage/customs.ts): seconds the exit officer takes over a party's
+     * declaration; the share of parties sent to secondary, a few in a hundred, and of those the share
+     * whose bags are opened on a bench, the rest X-rayed, as most are sent for food or plants an
+     * X-ray shows; seconds to lift a bag onto the X-ray's belt or off it; and at a bench, seconds of
+     * questions and the declaration, and of going through each bag.
+     */
+    exit: [3, 9] as [number, number],
+    refer: 0.03,
+    open: 0.35,
+    lift: [5, 10] as [number, number],
+    talk: [60, 180] as [number, number],
+    search: [120, 360] as [number, number],
+    /** Desks at each hall's exit, benches in each secondary room, and the X-ray's belt speed, metres a second. */
+    desks: 3,
+    benches: 6,
+    belt: 0.25,
+  },
+
   tickets: {
     /** Of those leaving by BART, the share with no card or ticket, who buy one at the machines first. */
     buy: 0.5,

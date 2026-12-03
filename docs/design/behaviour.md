@@ -157,7 +157,7 @@ Coming for a departure (`show-up.ts`, its terms as `ShowUp`):
 
 ## Baggage (`baggage/`)
 
-What is done with bags, and who in a party carries them. At the airport: the bags left going round the reclaim belts, taken off and held by each claim hall's baggage service office; the bags of those not aboard a flight abroad, taken off it before it leaves; and golf bags and skis, too long for a case's place on a belt, brought out at the odd-size claim.
+What is done with bags, and who in a party carries them. At the airport: the bags left going round the reclaim belts, taken off and held by each claim hall's baggage service office; the bags of those not aboard a flight abroad, taken off it before it leaves; golf bags and skis, too long for a case's place on a belt, brought out at the odd-size claim; and the bags customs looks in on the way out for arrivals from abroad.
 
 Bags nobody takes (`unclaimed.ts`, its terms as `SweepTerms`, the airport's in `CONFIG.baggageService.sweep`):
 
@@ -178,6 +178,16 @@ Odd-size items (`odd-size.ts`, its terms as `OddSizeTerms`, the airport's in `CO
 - `oddItem`: whether a party with checked bags has an odd-size item besides them, and which kind: one draw against the share, and when it has one, a second for the kind, by the kinds' weights. The airport's share is one party in fifty, golf clubs three times to skis' or a snowboard's two.
 - `oddLater`: how many seconds after it would have come with the party's bags an odd-size item comes out, carried by hand from the ramp rather than sent down the feed: one draw, evenly between two bounds, 2 and 10 minutes at the airport.
 - `placesFor`: how many places on a belt an item takes lying along it, with room clear at either end between it and what lies in the places either side; one at least. At the airport the places are 1.25 m apart and 0.15 m is kept clear, so a golf bag in its travel cover (1.27 m) and skis in their bag (1.61 m) take two each.
+
+Customs at the way out (`customs.ts`, its terms as `CustomsTerms`, the airport's in `CONFIG.customs`):
+
+- `exitTime`: seconds the officer at the exit takes over a party's declaration: one draw, evenly between two bounds, 3 to 9 seconds at the airport.
+- `referral`: whether a party is sent to secondary, and how its bags are looked at there, `'xray'` or `'open'`; null for waved on out: one draw against the share sent, and for those sent a second against the share opened. The airport sends 3 parties in a hundred, and opens the bags of 35 of every hundred sent, X-raying the rest's, as most are sent for food or plants an X-ray shows.
+- `searchTime`: seconds a party stands at the bench while its bags are opened and gone through: the questions and the declaration, then each bag, a draw for each: 1 to 3 minutes and 2 to 6 minutes a bag at the airport.
+- `liftTimes`: seconds to lift each bag onto the X-ray's belt or off it, a draw for each: 5 to 10 seconds at the airport.
+- `liftedOff`: when each bag is lifted off the far end of the X-ray's belt: once it has come through and its owner is there, one at a time in the order they went on, each taking its lift.
+
+A party sent with no bag to look in, terms that are not shares or spans of time, or a lift off for a bag that never went on, is refused.
 
 Who carries what (`carrying.ts`):
 

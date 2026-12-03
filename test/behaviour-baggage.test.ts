@@ -2,8 +2,10 @@
 // made-up scene of its own with made-up numbers, nothing of the airport: when a bag nobody takes is
 // swept off a belt, and which an agent goes for in one trip; which flights may carry a bag whose
 // owner is not aboard, and what comes off a hold to reach one; which parties have an odd-size item,
-// how much later it comes out, and how much of a belt it takes. What the airport makes of them is
-// held by its own tests (test/baggage-service.test.ts, test/bag-match.test.ts, test/odd-size.test.ts).
+// how much later it comes out, and how much of a belt it takes; and who customs sends to secondary,
+// and how long their bags are looked at there. What the airport makes of them is held by its own
+// tests (test/baggage-service.test.ts, test/bag-match.test.ts, test/odd-size.test.ts,
+// test/customs-exit.test.ts).
 // Bound: the rules' bookkeeping, not where agents walk.
 
 import { describe, expect, it } from 'vitest';
@@ -11,6 +13,7 @@ import { dueOff, sweep, type SweepTerms } from '../src/sim/behaviour/baggage/unc
 import { bagFliesAlone, dig } from '../src/sim/behaviour/baggage/match.ts';
 import { oddItem, oddLater, placesFor, type OddSizeTerms } from '../src/sim/behaviour/baggage/odd-size.ts';
 import { carriers } from '../src/sim/behaviour/baggage/carrying.ts';
+import { exitTime, liftedOff, liftTimes, referral, searchTime, type CustomsTerms } from '../src/sim/behaviour/baggage/customs.ts';
 import { Rng } from '../src/sim/rng.ts';
 
 describe('bags nobody takes', () => {
@@ -66,20 +69,21 @@ describe('bags whose owner is not aboard', () => {
   });
 });
 
+/** A made-up source whose draws are given in turn, to see which draws a rule makes. */
+const drawing = (values: number[]) => {
+  const drawn: string[] = [];
+  return {
+    drawn,
+    next() { drawn.push('next'); return values.shift()!; },
+    range(min: number, max: number) { drawn.push('range'); return min + (max - min) * values.shift()!; },
+    chance(p: number) { drawn.push('chance'); return values.shift()! < p; },
+    pick<T>(items: readonly T[]) { return items[0]; },
+    bounded(mean: number) { return mean; },
+  };
+};
+
 describe('odd-size items', () => {
   const terms: OddSizeTerms<'golf' | 'ski' | 'bike'> = { share: 0.1, kinds: { golf: 3, ski: 2, bike: 0 }, later: [100, 400] };
-  // A made-up source whose draws are given in turn, to see which draws a rule makes.
-  const drawing = (values: number[]) => {
-    const drawn: string[] = [];
-    return {
-      drawn,
-      next() { drawn.push('next'); return values.shift()!; },
-      range(min: number, max: number) { drawn.push('range'); return min + (max - min) * values.shift()!; },
-      chance(p: number) { drawn.push('chance'); return values.shift()! < p; },
-      pick<T>(items: readonly T[]) { return items[0]; },
-      bounded(mean: number) { return mean; },
-    };
-  };
 
   it('come with a share of parties, of each kind as often as its weight says, never a kind weighed at nothing', () => {
     // Not one of the share: one draw, and nothing.
@@ -182,5 +186,92 @@ describe('who carries a party\'s things', () => {
     expect(() => carriers(2, 0, [true])).toThrow();
     expect(() => carriers(2, 3, [false])).toThrow();
     expect(() => carriers(2, 2, [false], 0)).toThrow();
+  });
+});
+
+describe('customs at the way out', () => {
+  const terms: CustomsTerms = { exit: [4, 10], refer: 0.05, open: 0.4, lift: [5, 9], talk: [60, 180], search: [100, 300] };
+
+  it('looks at each party\'s declaration at the exit for between the least and the most, one draw', () => {
+    const r = drawing([0.5]);
+    expect(exitTime(r, terms)).toBe(7);
+    expect(r.drawn).toEqual(['range']);
+    expect(exitTime(drawing([0]), terms)).toBe(4);
+  });
+
+  it('sends a share of parties to secondary, a share of those to have their bags opened and the rest X-rayed', () => {
+    // Waved on: one draw, and nothing more.
+    const on = drawing([0.05]);
+    expect(referral(on, terms)).toBeNull();
+    expect(on.drawn).toEqual(['chance']);
+    // Sent: a second draw for how their bags are looked at.
+    const open = drawing([0.049, 0.39]);
+    expect(referral(open, terms)).toBe('open');
+    expect(open.drawn).toEqual(['chance', 'chance']);
+    expect(referral(drawing([0.049, 0.4]), terms)).toBe('xray');
+    // Of many parties, about the share are sent, and about the share of those opened.
+    const rng = new Rng(3), seen = { open: 0, xray: 0, on: 0 };
+    for (let i = 0; i < 40000; i += 1) seen[referral(rng, terms) ?? 'on'] += 1;
+    expect((seen.open + seen.xray) / 40000).toBeGreaterThan(0.045);
+    expect((seen.open + seen.xray) / 40000).toBeLessThan(0.055);
+    expect(seen.open / (seen.open + seen.xray)).toBeGreaterThan(0.36);
+    expect(seen.open / (seen.open + seen.xray)).toBeLessThan(0.44);
+    // Nobody sent, or all of those sent opened.
+    expect(referral(drawing([0]), { ...terms, refer: 0 })).toBeNull();
+    expect(referral(drawing([0.5, 0.99]), { ...terms, refer: 1, open: 1 })).toBe('open');
+  });
+
+  it('keeps a party at the bench for the questions and then each of their bags, a draw for each', () => {
+    const r = drawing([0.5, 0, 1, 0.25]);
+    // 120 s of questions, then bags of 100, 300 and 150 s.
+    expect(searchTime(r, 3, terms)).toBe(670);
+    expect(r.drawn).toEqual(['range', 'range', 'range', 'range']);
+    // More bags, longer: never less than the questions and the least for each bag.
+    const rng = new Rng(9);
+    for (let bags = 1; bags <= 6; bags += 1) {
+      const t = searchTime(rng, bags, terms);
+      expect(t).toBeGreaterThanOrEqual(60 + 100 * bags);
+      expect(t).toBeLessThanOrEqual(180 + 300 * bags);
+    }
+  });
+
+  it('takes a lift for each bag onto the X-ray\'s belt, a draw for each', () => {
+    const r = drawing([0, 0.5, 1]);
+    expect(liftTimes(r, 3, terms)).toEqual([5, 7, 9]);
+    expect(r.drawn).toEqual(['range', 'range', 'range']);
+  });
+
+  it('lifts each bag off the far end of the X-ray once it has come through and its owner is there, one at a time, in the order they went on', () => {
+    // Bags on at 10 and 20 s, 30 s through: at the end at 40 and 50. An owner there at 35 waits for
+    // the first, lifts it off by 45, waits for the second, lifts it off by 56.
+    expect(liftedOff([10, 20], 30, 35, [5, 6])).toEqual([45, 56]);
+    // An owner there late lifts them off one after the other.
+    expect(liftedOff([10, 20], 30, 100, [5, 6])).toEqual([105, 111]);
+    // However they come: never off before it is through and its owner there, nor while the bag before is being lifted.
+    const rng = new Rng(4);
+    for (let n = 0; n < 200; n += 1) {
+      const bags = 1 + (n % 5), on: number[] = [], lift = liftTimes(rng, bags, terms);
+      let t = rng.range(0, 50);
+      for (let b = 0; b < bags; b += 1) on.push((t += rng.range(0, 20)));
+      const through = rng.range(10, 40), there = rng.range(0, 120), off = liftedOff(on, through, there, lift);
+      off.forEach((at, b) => {
+        expect(at - lift[b]).toBeGreaterThanOrEqual(Math.max(on[b] + through, there) - 1e-9);
+        if (b) expect(at - lift[b]).toBeGreaterThanOrEqual(off[b - 1] - 1e-9);
+      });
+    }
+  });
+
+  it('refuses terms, parties or belts that are not', () => {
+    expect(() => referral(new Rng(1), { ...terms, refer: 1.2 })).toThrow();
+    expect(() => referral(new Rng(1), { ...terms, open: -0.1 })).toThrow();
+    expect(() => exitTime(new Rng(1), { ...terms, exit: [10, 4] })).toThrow();
+    expect(() => exitTime(new Rng(1), { ...terms, exit: [0, 4] })).toThrow();
+    expect(() => searchTime(new Rng(1), 0, terms)).toThrow();
+    expect(() => searchTime(new Rng(1), 1.5, terms)).toThrow();
+    expect(() => searchTime(new Rng(1), 1, { ...terms, search: [300, 100] })).toThrow();
+    expect(() => liftTimes(new Rng(1), 0, terms)).toThrow();
+    expect(() => liftTimes(new Rng(1), 2, { ...terms, lift: [0, 3] })).toThrow();
+    expect(() => liftedOff([1, 2], 10, 0, [3])).toThrow();
+    expect(() => liftedOff([1], -1, 0, [3])).toThrow();
   });
 });
