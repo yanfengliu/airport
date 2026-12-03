@@ -113,7 +113,20 @@ export interface Vehicle {
    * it does not plan for yet has come near enough (`Lanes.again`).
    */
   sortAt: number;
+  /**
+   * The link whose light it last met at amber, when, and whether it chose to go on through: what
+   * it chose it keeps to while that amber shows. Less than nothing before it has met one.
+   */
+  amberLink: number;
+  amberAt: number;
+  amberGo: boolean;
 }
+
+/** What a light shows. */
+export type Light = 0 | 1 | 2;
+export const GREEN = 0;
+export const AMBER = 1;
+export const RED = 2;
 
 const DRIVING = CONFIG.driving;
 const MIN_GAP = 2.2;
@@ -136,7 +149,11 @@ export const STOP_REACH = 22;
 const PAST_PLACE = 3;
 /** Times a driver who passed the curb, or missed a turn on the way to it, goes round to try again. */
 const STOP_TRIES = 2;
-const SIGNAL_CYCLE = 64;
+const SIGNAL = DRIVING.signal;
+/** Where what a driver stops for at a line is put, metres past the line: it comes to rest `MIN_GAP` short of that. */
+const PAST_LINE = MIN_GAP - SIGNAL.short;
+/** A driver whose front is further over a line than this, metres, is in the junction and goes on out of it whatever the light shows. */
+const OVER_LINE = 1;
 /** The most links a vehicle moves on to in one step: a junction is mapped as several, each a few metres long. */
 const MOST_HOPS = 4;
 const MERGE = DRIVING.merge;
@@ -300,6 +317,9 @@ export class RoadTraffic {
       tuckUntil: 0,
       slot: -1,
       sortAt: Infinity,
+      amberLink: -1,
+      amberAt: 0,
+      amberGo: false,
     };
     this.setLaneRange(vehicle);
     // Enter in the allowed lane with the most room.
@@ -358,13 +378,36 @@ export class RoadTraffic {
     this.setLaneRange(vehicle);
   }
 
-  private green(link: Link, now: number): boolean {
-    if (!link.signal) return true;
+  /** What the light at the end of a link shows; green where there is none (`CONFIG.driving.signal`). */
+  light(link: Link, now: number): Light {
+    if (!link.signal) return GREEN;
     // Two phases by compass axis; each junction's cycle is offset by its own number.
-    const axis = Math.abs(Math.sin(link.headOut)) > 0.7071 ? 0 : 1;
-    const t = (now + link.junction * 17) % SIGNAL_CYCLE;
-    const half = SIGNAL_CYCLE / 2;
-    return axis === 0 ? t < half - 4 : t >= half && t < SIGNAL_CYCLE - 4;
+    const half = SIGNAL.cycle / 2;
+    const t = (now + link.junction * 17 + (Math.abs(Math.sin(link.headOut)) > 0.7071 ? 0 : half)) % SIGNAL.cycle;
+    return t < half - SIGNAL.amber - SIGNAL.clear ? GREEN : t < half - SIGNAL.clear ? AMBER : RED;
+  }
+
+  /**
+   * Whether a driver stops for the light at the end of `link`, whose line is `toLine` metres ahead
+   * of its front. Not if it is over the line already: it is in the junction then, and goes on out
+   * of it. At amber, if it can stop short of the line braking no harder than it does for anything
+   * it sees coming. What it chooses then it keeps to, so that a driver braking for the line does
+   * not think again half way, and one who went on does not stand on its brakes if the light is
+   * red before it is over the line, as it may be for one slowing for its turn: for `SIGNAL.late`
+   * seconds past the amber, by when it is over the line or held up by something else. At red,
+   * otherwise, it stops.
+   */
+  private stopsFor(vehicle: Vehicle, link: Link, toLine: number, now: number): boolean {
+    const light = this.light(link, now);
+    if (light === GREEN || toLine < -OVER_LINE) return false;
+    const chosen = vehicle.amberLink === link.id && now - vehicle.amberAt <= SIGNAL.amber + SIGNAL.late;
+    if (light === RED) return !(chosen && vehicle.amberGo);
+    if (!chosen) {
+      vehicle.amberLink = link.id;
+      vehicle.amberAt = now;
+      vehicle.amberGo = toLine < vehicle.v * REACTION + (vehicle.v * vehicle.v) / (2 * BRAKE);
+    }
+    return !vehicle.amberGo;
   }
 
   /**
@@ -445,7 +488,7 @@ export class RoadTraffic {
   private beyond(vehicle: Vehicle, link: Link, now: number): { gap: number; v: number } {
     const toEnd = link.len - vehicle.s;
     if (toEnd > 260) return FREE;
-    if (!this.green(link, now)) return { gap: toEnd - 1.5, v: 0 };
+    if (this.stopsFor(vehicle, link, toEnd - link.hold, now)) return { gap: toEnd - link.hold + PAST_LINE, v: 0 };
     let gap = toEnd;
     let fromLink = link;
     let lane = vehicle.lane;
@@ -468,7 +511,7 @@ export class RoadTraffic {
       if (first) return { gap: gap + first.s - first.length, v: first.v };
       gap += next.len;
       if (gap > 260) return FREE;
-      if (!this.green(next, now)) return { gap: gap - 1.5, v: 0 };
+      if (this.stopsFor(vehicle, next, gap - next.hold, now)) return { gap: gap - next.hold + PAST_LINE, v: 0 };
       fromLink = next;
     }
     return FREE;
@@ -570,8 +613,8 @@ export class RoadTraffic {
       // The lanes that lead into its own, further back: whoever is there is behind it.
       if (me >= 0 && i > me && i < approaches[me].end) continue;
       const otherLink = this.net.links[a.link];
-      // A road held at a red light has no turn to go first: its traffic is waiting at the line.
-      if (a.link !== link.id && !this.green(otherLink, now)) continue;
+      // A road whose light is not green has no turn to go first: its traffic is stopping at the line.
+      if (a.link !== link.id && this.light(otherLink, now) !== GREEN) continue;
       // Its own lane, here and on the links ahead: whoever is there it follows anyway.
       const own = i === me || (i < me && me < a.end);
       const list = this.lanes[a.link][a.lane];
@@ -714,8 +757,15 @@ export class RoadTraffic {
           const desired = link.speed * vehicle.keenness;
           const leader = list[i + 1];
           let accel: number;
-          if (leader) accel = this.follow(vehicle.v, desired, leader.s - leader.length - vehicle.s, leader.v);
-          else {
+          if (leader) {
+            accel = this.follow(vehicle.v, desired, leader.s - leader.length - vehicle.s, leader.v);
+            // The light at the end of its road is every driver's to stop for, not the first one's
+            // only: the one ahead may go through on an amber that the one behind cannot.
+            if (link.signal) {
+              const toLine = link.len - vehicle.s - link.hold;
+              if (this.stopsFor(vehicle, link, toLine, now)) accel = Math.min(accel, this.follow(vehicle.v, desired, toLine + PAST_LINE, 0));
+            }
+          } else {
             const lead = this.beyond(vehicle, link, now);
             accel = this.follow(vehicle.v, desired, lead.gap, lead.v);
           }

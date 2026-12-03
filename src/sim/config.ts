@@ -286,6 +286,15 @@ export const CONFIG = {
      * nothing (bends.ts).
      */
     bend: { sideways: { car: 2.8, suv: 2.8, taxi: 2.8, van: 2.4, shuttle: 2, bus: 1.6, truck: 1.6 }, brake: 0.7, hardest: 4, room: 0.5 },
+    /**
+     * The lights of a junction. The roads that run more north and south than east and west have
+     * the first half of each `cycle`, seconds, and the others the second: green, then amber for
+     * `amber` seconds, then red, with `clear` seconds of red for all before the other roads' green.
+     * A driver stops with its front `short` metres short of the line (`Link.hold`). One too near
+     * the line to stop when the amber came on goes through, for up to `late` seconds into the red
+     * if it is slowing for a turn.
+     */
+    signal: { cycle: 64, amber: 3, clear: 1, short: 0.6, late: 2 },
   },
 
   curbTraffic: {

@@ -108,6 +108,13 @@ export interface Link {
   prev: number[];
   /** The link runs up to a signalled junction from outside it: its end is a stop line. */
   signal: boolean;
+  /**
+   * How far short of the link's end, metres, the line is that a vehicle waits behind when it has
+   * to wait at the node there: clear of the lanes of every road that crosses its own at the node,
+   * and `HOLD_SHORT` more. Nothing where no road crosses: where its road only carries on, parts or
+   * is joined from beside.
+   */
+  hold: number;
   /** Which junction's signals those are; every stop line of one junction shares a cycle. */
   junction: number;
   /** The link ends at the edge of the mapped area. */
@@ -177,6 +184,8 @@ const LINED_UP = 0.25;
 const FREEWAY: Partial<Record<RoadClass, boolean>> = { motorway: true, motorway_link: true };
 /** A link shorter than this, metres, is the inside of a junction. */
 export const JUNCTION_LENGTH = 60;
+/** How far back from the edge of the lanes that cross it, metres, the line is that a vehicle waits behind. */
+const HOLD_SHORT = 1;
 /** The furthest from a node, metres, two lanes that meet there are looked at for lying one over the other. */
 const TOGETHER = 150;
 /** Two lanes whose lines are nearer than their widths by more than this, metres, lie one over the other. */
@@ -308,6 +317,7 @@ export class RoadNet {
           prev: [],
           // A link that starts inside the junction it ends in is part of the junction, not a way in.
           signal: junction[to] !== -1 && junction[from] !== junction[to],
+          hold: 0,
           junction: junction[to],
           exits: degree[to] === 1,
           enters: degree[from] === 1,
@@ -319,11 +329,42 @@ export class RoadNet {
       if (e.back > 0) add(true);
     });
     this.connect();
+    this.holds(roads);
     // A carriageway can end at a node that other roads also touch, so the ends of the network
     // are told by where a link leads, not by how many roads meet at its last node.
     for (const link of this.links) {
       link.exits = link.next.length === 0;
       link.enters = link.prev.length === 0;
+    }
+  }
+
+  /**
+   * Where the line is at the end of each link that a vehicle waits behind (`Link.hold`). A road
+   * that meets the link's at the node crosses it if it neither carries on from it nor lies beside
+   * it there, within `RUNS_ON` of either: its lanes, both ways, lie half their width each side of
+   * its line, and the link's own line comes to their edge that far back from the node, and further
+   * for a road that crosses at a slant.
+   */
+  private holds(roads: Roads): void {
+    const arms: { heading: number; half: number }[][] = Array.from({ length: this.nodeCount }, () => []);
+    for (const e of roads.edges) {
+      if (e.cls === 'airside') continue;
+      const half = ((e.lanes + e.back) * LANE_WIDTH[e.cls]) / 2;
+      const n = e.pts.length;
+      arms[e.a].push({ heading: Math.atan2(e.pts[4] - e.pts[1], e.pts[3] - e.pts[0]), half });
+      arms[e.b].push({ heading: Math.atan2(e.pts[n - 5] - e.pts[n - 2], e.pts[n - 6] - e.pts[n - 3]), half });
+    }
+    for (const link of this.links) {
+      // The way back along the link from the node, to set against the way each road leaves it: the link's own lies beside it.
+      const back = link.headOut + Math.PI;
+      let hold = 0;
+      for (const arm of arms[link.to]) {
+        const between = Math.abs(angleDiff(arm.heading, back));
+        if (between < RUNS_ON || between > Math.PI - RUNS_ON) continue;
+        hold = Math.max(hold, arm.half / Math.sin(between) + HOLD_SHORT);
+      }
+      // Not further back than the link is long: a piece of road a few metres long inside a junction.
+      link.hold = Math.min(hold, Math.max(0, link.len - 1));
     }
   }
 
