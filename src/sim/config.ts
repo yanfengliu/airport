@@ -350,14 +350,15 @@ export const CONFIG = {
   travellers: {
     /**
      * How early departing parties come (src/sim/behaviour/arrivals/show-up.ts), for a flight at home
-     * and abroad: the share with bags to check in; most at a lead, seconds before departure, drawn
-     * from a normal mean and deviation and kept between least and most; and, of those with no bags,
-     * the share who cut it fine, coming minutes before at random between `late`, times `lateBy`.
-     * Some of them run for the gate.
+     * and abroad: the share with bags to check in, their errand; most at a lead, seconds before
+     * departure, drawn from a normal mean and deviation and kept between least and most; and, of
+     * those with no bags, the share who cut it fine, coming at a lead drawn evenly between `late`:
+     * 20 to 45 minutes before for a flight at home, half as much again for one abroad. Some of
+     * them run for the gate.
      */
     showUp: {
-      domestic: { withBags: 0.55, lead: [6300, 1500, 3000, 12000] as [number, number, number, number], lateShare: 0.12, late: [20, 45] as [number, number], lateBy: 1 },
-      international: { withBags: 0.85, lead: [9600, 1800, 5400, 15000] as [number, number, number, number], lateShare: 0.12, late: [20, 45] as [number, number], lateBy: 1.5 },
+      domestic: { errand: 0.55, lead: [6300, 1500, 3000, 12000] as [number, number, number, number], lateShare: 0.12, late: [1200, 2700] as [number, number] },
+      international: { errand: 0.85, lead: [9600, 1800, 5400, 15000] as [number, number, number, number], lateShare: 0.12, late: [1800, 4050] as [number, number] },
     },
   },
 

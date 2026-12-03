@@ -1528,7 +1528,7 @@ export class Terminals {
         left -= size;
         // How early people come: earlier for flights abroad, never later than the bag cut-off if
         // they have bags to check; of those with none, a few cut it fine, and some of them run.
-        const { bags: hasBags, lead } = showUp(international ? SHOW_UP.international : SHOW_UP.domestic, this.rng);
+        const { errand: hasBags, lead } = showUp(international ? SHOW_UP.international : SHOW_UP.domestic, this.rng);
         const bags = hasBags ? Math.max(1, Math.round(size * this.rng.range(0.6, 1.2))) : 0;
         this.pending.push({ at: visit.std - lead, visit: visit.id, size, bags });
         added = true;

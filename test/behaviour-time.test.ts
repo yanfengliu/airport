@@ -61,36 +61,36 @@ describe('arrivals', () => {
 });
 
 describe('how early a party comes for a departure', () => {
-  const p: ShowUp = { withBags: 0.5, lead: [6000, 1200, 3000, 9000], lateShare: 0.25, late: [20, 40], lateBy: 1.5 };
+  const p: ShowUp = { errand: 0.5, lead: [6000, 1200, 3000, 9000], lateShare: 0.25, late: [1800, 3600] };
 
-  it('draws bags or none, then for none late or not, then the lead, and nothing more', () => {
+  it('draws an errand or none, then for none late or not, then the lead, and nothing more', () => {
     const [rng, twin] = [new Rng(3), new Rng(3)];
-    let withBags = 0;
+    let errands = 0;
     let late = 0;
     for (let i = 0; i < 4000; i += 1) {
       const party = showUp(p, rng);
-      const bags = twin.chance(0.5);
-      const fine = !bags && twin.chance(0.25);
-      const lead = fine ? twin.range(20, 40) * 60 * 1.5 : twin.bounded(6000, 1200, 3000, 9000);
-      expect(party).toEqual({ bags, late: fine, lead });
-      if (bags) withBags += 1;
+      const errand = twin.chance(0.5);
+      const fine = !errand && twin.chance(0.25);
+      const lead = fine ? twin.range(1800, 3600) : twin.bounded(6000, 1200, 3000, 9000);
+      expect(party).toEqual({ errand, late: fine, lead });
+      if (errand) errands += 1;
       if (fine) late += 1;
     }
     expect(rng.next()).toBe(twin.next());
-    expect(Math.abs(withBags / 4000 - 0.5)).toBeLessThan(0.03);
-    expect(Math.abs(late / (4000 - withBags) - 0.25)).toBeLessThan(0.03);
+    expect(Math.abs(errands / 4000 - 0.5)).toBeLessThan(0.03);
+    expect(Math.abs(late / (4000 - errands) - 0.25)).toBeLessThan(0.03);
   });
 
-  it('keeps the lead between its bounds, cuts it fine only with no bags, and then minutes before, times lateBy', () => {
+  it('keeps the lead between its bounds, cuts it fine only with no errand, and then at a lead drawn evenly between its two', () => {
     const rng = new Rng(9);
     for (let i = 0; i < 2000; i += 1) {
       const party = showUp({ ...p, lead: [6000, 1e5, 3000, 9000] }, rng);
-      if (party.late) expect(!party.bags && party.lead >= 1800 && party.lead <= 3600).toBe(true);
+      if (party.late) expect(!party.errand && party.lead >= 1800 && party.lead <= 3600).toBe(true);
       else expect(party.lead >= 3000 && party.lead <= 9000).toBe(true);
     }
-    expect(Array.from({ length: 200 }, () => showUp({ ...p, withBags: 1, lateShare: 1 }, rng).late).some(Boolean)).toBe(false);
-    const fine = Array.from({ length: 200 }, () => showUp({ ...p, withBags: 0, lateShare: 1, lateBy: 1 }, rng));
-    expect(fine.every((f) => f.late && !f.bags && f.lead >= 1200 && f.lead <= 2400)).toBe(true);
+    expect(Array.from({ length: 200 }, () => showUp({ ...p, errand: 1, lateShare: 1 }, rng).late).some(Boolean)).toBe(false);
+    const fine = Array.from({ length: 200 }, () => showUp({ ...p, errand: 0, lateShare: 1, late: [1200, 2400] }, rng));
+    expect(fine.every((f) => f.late && !f.errand && f.lead >= 1200 && f.lead <= 2400)).toBe(true);
     // Drawn evenly between: about as many each side of the middle.
     expect(Math.abs(fine.filter((f) => f.lead < 1800).length - 100)).toBeLessThan(30);
   });
