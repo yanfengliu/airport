@@ -2,7 +2,8 @@
 import { Vector3, Color } from 'three';
 import { writeModel } from '../format.ts';
 
-export function compactProp(root, def, out, gripNode) {
+export function compactProp(root, def, out, gripSpec) {
+  const gripNode = typeof gripSpec === 'string' ? gripSpec : undefined, gripAxis = gripSpec?.axis;
   const positions=[], triangles=[], slots=[], colours=[], opacity=[], palette=new Map(), vertices=new Map();
   const v=new Vector3(), c=new Color(), surface=new Color();
   root.updateMatrixWorld(true);
@@ -10,7 +11,7 @@ export function compactProp(root, def, out, gripNode) {
   let handle=null;
   const grip=gripNode && root.getObjectByName(gripNode);
   if(gripNode && !grip)throw Error(def.id+' has no '+gripNode);
-  const outerAxis=gripNode==='EndPullHandle' ? 'x':'y';
+  const outerAxis=gripAxis ?? (gripNode==='EndPullHandle' ? 'x':'y');
   let extreme=-Infinity;
   root.traverseVisible(obj=>{
     if(!obj.isMesh)return;
@@ -25,7 +26,7 @@ export function compactProp(root, def, out, gripNode) {
         const j=geo.index?geo.index.getX(i):i;
         v.fromBufferAttribute(pos,j).applyMatrix4(obj.matrixWorld);
         // A crossbar runs across its handle. Use the point nearest its centre at the extreme.
-        if(onGrip && (v[outerAxis]>extreme+.0005 || (Math.abs(v[outerAxis]-extreme)<=.0005 &&
+        if((onGrip || gripAxis) && (v[outerAxis]>extreme+.0005 || (Math.abs(v[outerAxis]-extreme)<=.0005 &&
           (outerAxis==='y'?Math.abs(v.x):Math.abs(v.z))<(outerAxis==='y'?Math.abs(handle?.[0]??Infinity):Math.abs(handle?.[2]??Infinity))))){
           extreme=v[outerAxis];handle=v.toArray();
         }

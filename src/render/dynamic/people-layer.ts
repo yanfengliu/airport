@@ -47,7 +47,8 @@ const IDLE_SECONDS = 2.5;
 const RUNNING = 2.2;
 
 /** Travellers' characters, and how often each is chosen. */
-const TRAVELLERS: [string, number][] = [
+/** The grown-up travellers' characters, each with how often it is the one drawn, against the others. */
+export const TRAVELLERS: [string, number][] = [
   ...foundryPassengers.map((id): [string, number] => [id, 3]),
   ['traveller-92f20c', 3],
   ['family-traveller-9af47e', 2],

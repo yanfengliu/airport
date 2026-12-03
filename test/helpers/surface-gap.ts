@@ -60,6 +60,38 @@ export function undersideGap(shape:BufferGeometry, transform:Matrix4, ground:Mes
   return lowest;
 }
 
+/**
+ * Points of the underside of a shape, in its own space, each with how far above the drawn faces
+ * below it it is: sampled on every face of it that looks down, no further apart than `spacing`, so
+ * that a long thing resting on one small part of it is seen to; faces more than `reach` above a
+ * point are not under it. Points over nothing drawn are left out.
+ */
+export function undersideSamples(shape:BufferGeometry, transform:Matrix4, ground:Mesh, spacing=0.03, reach=0.05):{at:Vector3; gap:number}[] {
+  const bins=columns(ground), attr=shape.getAttribute('position'), indices=shape.getIndex()!;
+  const a=new Vector3(), b=new Vector3(), c=new Vector3(), la=new Vector3(), lb=new Vector3(), lc=new Vector3(), p=new Vector3(), hit=new Vector3();
+  const ray=new Ray(new Vector3(),new Vector3(0,-1,0)), out:{at:Vector3; gap:number}[]=[];
+  for (let i=0;i<indices.count;i+=3) {
+    la.fromBufferAttribute(attr,indices.getX(i)); lb.fromBufferAttribute(attr,indices.getX(i+1)); lc.fromBufferAttribute(attr,indices.getX(i+2));
+    a.copy(la).applyMatrix4(transform); b.copy(lb).applyMatrix4(transform).sub(a); c.copy(lc).applyMatrix4(transform).sub(a);
+    const normal=new Vector3().crossVectors(b,c);
+    if (normal.y > -0.3*normal.length()) continue;
+    const steps=Math.max(1,Math.ceil(Math.max(b.length(),c.length(),b.distanceTo(c))/spacing));
+    for (let s=0;s<=steps;s++) for (let t=0;s+t<=steps;t++) {
+      p.copy(a).addScaledVector(b,s/steps).addScaledVector(c,t/steps);
+      const faces=bins.get(key(bin(p.x),bin(p.z)));
+      if (!faces) continue;
+      ray.origin.set(p.x,p.y+reach,p.z);
+      let gap=Infinity;
+      for (const f of faces) {
+        if(p.x<f.minX || p.x>f.maxX || p.z<f.minZ || p.z>f.maxZ) continue;
+        if(ray.intersectTriangle(f.a,f.b,f.c,false,hit)) gap=Math.min(gap,p.y-hit.y);
+      }
+      if (gap<Infinity) out.push({at:new Vector3().copy(la).addScaledVector(lb.clone().sub(la),s/steps).addScaledVector(lc.clone().sub(la),t/steps),gap});
+    }
+  }
+  return out;
+}
+
 export function surfaceGap(shape:BufferGeometry, transform:Matrix4, ground:Mesh, ceiling=1.55):number {
   const bins=columns(ground), attr=shape.getAttribute('position'), p=new Vector3(), hit=new Vector3();
   const ray=new Ray(new Vector3(),new Vector3(0,-1,0));

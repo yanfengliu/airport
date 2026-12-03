@@ -2,6 +2,7 @@
 // otherwise.
 
 import { CONCESSION_CONFIG } from './terminal/concession-config.ts';
+import type { OddKind } from '../shared/odd-size.ts';
 
 export const CONFIG = {
   concessions: CONCESSION_CONFIG,
@@ -473,6 +474,22 @@ export const CONFIG = {
      * they are and be handed them. Each drawn evenly between the two.
      */
     offload: { respond: [300, 720] as [number, number], toOffice: [900, 1500] as [number, number], handBack: [120, 300] as [number, number] },
+  },
+
+  oddSize: {
+    /**
+     * Odd-size items (work unit 8 M3, src/sim/behaviour/baggage/odd-size.ts): of the parties
+     * arriving with checked bags, the share with an odd-size item besides them, sports gear in a bag
+     * too long for a case's place on the belt; how often each kind is the one against the other,
+     * golf clubs the more, as San Francisco's golfers and skiers come home all year, the skiers in
+     * winter; and seconds after it would have come with the party's bags that it comes out, carried
+     * by hand from the ramp and put on the odd-size claim's belt.
+     */
+    share: 0.02,
+    kinds: { 'golf-bag': 3, 'ski-bag': 2 } as Record<OddKind, number>,
+    later: [120, 600] as [number, number],
+    /** Metres from a claim hall within which an odd-size claim takes the hall's odd-size items; elsewhere they come round on the hall's own belts. */
+    within: 150,
   },
 
   tickets: {

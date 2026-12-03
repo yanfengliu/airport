@@ -113,8 +113,8 @@ it('keeps multiple owners and both hands identifiable, including an interrupted 
   const index=f.carouselsOf.get(t.plan.claim.get('D')!.domestic.id)![0],c=f.carousels[index];
   const p=new People(12,t.plan.grids,()=>level), phase=.35, [x,y,face]=claimPickupSpot(c,phase);
   const a=p.add(ROLE.passenger,FLOOR.arrivals,x,y,1.4,0,0,2),b=p.add(ROLE.passenger,FLOOR.arrivals,x+3,y+2,1.4,0,0);
-  const mk=(id:number,member:number,contactAt:number)=>({id,member,carousel:index,contactPhase:phase,reachAt:contactAt-.55,contactAt,liftedAt:contactAt+.70});
-  const family=[mk(47,0,8),mk(52,1,9),mk(66,0,20)], other=[mk(81,0,6)];
+  const mk=(id:number,member:number,contactAt:number,side=0)=>({id,member,side,carousel:index,contactPhase:phase,reachAt:contactAt-.55,contactAt,liftedAt:contactAt+.70});
+  const family=[mk(47,0,8),mk(52,1,9),mk(66,0,20,1)], other=[mk(81,0,6)];
   const layer=new PeopleLayer(16,models);layer.fittings=f;
   const assignments=new Map([[a,family],[b,other]]);
   layer.claims={passengerCases:(id,now)=>(assignments.get(id)??[]).filter(c=>c.reachAt<=now)};
@@ -142,7 +142,7 @@ it.each([50,650])('draws a baggage service runner, an agent, lifting a case nobo
   const p=new People(4,t.plan.grids,()=>level), phase=.35, [x,y,face]=claimPickupSpot(c,phase);
   const runner=p.add(ROLE.agent,FLOOR.arrivals,x,y,1.3,0,0);
   p.facing[runner]=face;
-  const hand={id:7001,member:0,carousel:index,contactPhase:phase,reachAt:7.45,contactAt:8,liftedAt:8.7};
+  const hand={id:7001,member:0,side:0,carousel:index,contactPhase:phase,reachAt:7.45,contactAt:8,liftedAt:8.7};
   const layer=new PeopleLayer(8,models);layer.fittings=f;
   layer.claims={passengerCases:(id,now)=>id===runner && hand.reachAt<=now ? [hand] : []};
   for (const now of [7, 20]) {

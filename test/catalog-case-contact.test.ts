@@ -66,7 +66,7 @@ it('keeps each receipt’s geometry through reclaim, hand contact, and walking a
   layer.fittings=airport.fittings;
   expect(new Set(receipts.map(checkedStyle))).toEqual(new Set(CHECKED_STYLES));
   for (const id of receipts) {
-    const item = {id, member:0, carousel:index, contactPhase:phase, reachAt:8, contactAt:9, liftedAt:10};
+    const item = {id, member:0, side:0, carousel:index, contactPhase:phase, reachAt:8, contactAt:9, liftedAt:10};
     layer.claims={passengerCases:()=>[item]};
     // Until the hand meets it the case is in the slot that brings its handle to the owner.
     const world = Object.assign(Object.create(airport) as typeof airport,{carouselCases:(c:number,t:number)=>

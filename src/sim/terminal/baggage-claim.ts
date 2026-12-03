@@ -3,17 +3,27 @@
 // in its slot as it fell (`caseLie`), and its owner takes it when its handle comes by. A case whose
 // owner did not fly with it goes round with nobody coming for it, until it is handed over to whoever
 // the hall's baggage service sends for it, who takes it off as an owner would: swept, not collected.
+// An odd-size item lies along its belt over more than one place, going on only when all of them
+// come by free; its owner may have bags on another belt, and takes theirs off one belt at a time.
 import type { Carousel } from './fittings.ts';
-import { caseLie, claimBeltLength, handleAhead } from '../../shared/claim-belt.ts';
+import { CASE_PITCH, caseLie, claimBeltLength, handleAhead, placesOf } from '../../shared/claim-belt.ts';
+import { oddKindOf } from '../../shared/odd-size.ts';
+import { carriers } from '../behaviour/baggage/carrying.ts';
 
 export interface BeltCase { id: number; party: number; fedAt: number; phase: number }
 export interface PassengerCase {
   id: number; member: number; carousel: number; contactPhase: number;
   reachAt: number; contactAt: number; liftedAt: number;
+  /** Which of its carrier's hands it is carried in, counting from 0: a golf or ski bag in hand 0 (`carriers`). */
+  side: number;
 }
 interface CheckedCase {
   id: number; party: number; member: number; carousel: number;
+  /** Which of its carrier's hands it goes in, counting from 0. */
+  side: number;
   ready: number; lost: boolean; settled: boolean; slot: number; fedAt: number;
+  /** How many of the belt's places it takes, from `slot` on: one, or more for an odd-size item. */
+  places: number;
   hand?: PassengerCase;
   /** Handed over to someone sent to take it off the belt, its owner not coming for it. */
   swept?: boolean;
@@ -24,6 +34,8 @@ interface Belt {
   retired: CheckedCase[];
   /** Cases on their way to the belt or on it whose owner is not coming for them, nobody yet sent for them. */
   unowned: CheckedCase[];
+  /** How many cases have come onto it. */
+  fed: number;
 }
 /** Bags come; put on a belt; taken off by their owners; never come, their owners told so; taken off by the baggage service. */
 interface Counts { arrived: number; delivered: number; collected: number; lost: number; swept: number }
@@ -43,8 +55,8 @@ export class BaggageClaim {
     this.counts = counts;
     this.belts = carousels.map(c => {
       const length = claimBeltLength(c), loop = length / SPEED;
-      const slots = Array<CheckedCase | undefined>(Math.max(1, Math.floor(length / 1.25)));
-      return {length, loop, tick:loop / slots.length, next:-Infinity, slots, waiting:[], retired:[], unowned:[]};
+      const slots = Array<CheckedCase | undefined>(Math.max(1, Math.floor(length / CASE_PITCH)));
+      return {length, loop, tick:loop / slots.length, next:-Infinity, slots, waiting:[], retired:[], unowned:[], fed:0};
     });
   }
 
@@ -67,11 +79,14 @@ export class BaggageClaim {
   register(id: number, party: number, size: number, carousel: number, ready: number, lost: boolean): void {
     let cases = this.parties.get(party);
     if (!cases) { cases = []; this.parties.set(party, cases); }
-    const ordinal = cases.length, adults = Math.min(2, size);
-    const member = ordinal < adults * 2 ? ordinal % adults : Math.min(size - 1, 2);
-    const item: CheckedCase = {id, party, member, carousel, ready, lost:lost || !this.belts[carousel],
-      settled:false, slot:-1, fedAt:Infinity};
+    if (cases.some(c => c.hand)) throw new Error(`case ${id} comes to party ${party} after one of theirs has been taken off`);
+    const item: CheckedCase = {id, party, member:0, side:0, carousel, ready, lost:lost || !this.belts[carousel],
+      settled:false, slot:-1, fedAt:Infinity, places:placesOf(id)};
+    if (!item.lost && item.places > this.belts[carousel].slots.length) throw new Error(`case ${id} is longer than belt ${carousel}`);
     cases.push(item);
+    // Shared out again with each case the party brings, all before any comes round: a golf or ski bag
+    // with a grown-up, in their hand 0, each one's hands kept to two things.
+    carriers(size, Math.min(2, size), cases.map(c => oddKindOf(c.id) !== undefined)).forEach(({member, hand}, k) => { cases[k].member = member; cases[k].side = hand; });
     this.inside++;
     this.counts.arrived++;
     if (item.lost) return;
@@ -82,7 +97,7 @@ export class BaggageClaim {
   registerUnowned(id: number, carousel: number, ready: number): void {
     const belt = this.belts[carousel];
     if (!belt) throw new Error(`no belt ${carousel} for a case nobody is coming for`);
-    const item: CheckedCase = {id, party:-1, member:0, carousel, ready, lost:false, settled:false, slot:-1, fedAt:Infinity};
+    const item: CheckedCase = {id, party:-1, member:0, side:0, carousel, ready, lost:false, settled:false, slot:-1, fedAt:Infinity, places:placesOf(id)};
     belt.unowned.push(item);
     this.inside++;
     this.counts.arrived++;
@@ -126,7 +141,7 @@ export class BaggageClaim {
       if (!atEdge(item.party, item.carousel, hand.contactPhase)) { item.hand = undefined; continue; }
       item.settled = true;
       const belt = this.belts[item.carousel];
-      belt.slots[item.slot] = undefined;
+      for (let k = 0; k < item.places; k++) belt.slots[(item.slot + k) % belt.slots.length] = undefined;
       belt.retired.push(item);
       if (item.swept) this.counts.swept++;
       else this.counts.collected++;
@@ -137,12 +152,17 @@ export class BaggageClaim {
       while (belt.waiting.length && belt.waiting[0].ready <= now) {
         belt.next = Math.max(belt.next, Math.ceil(belt.waiting[0].ready / belt.tick));
         if (belt.next * belt.tick > now) break;
-        const feed = belt.next++, slot = ((feed % belt.slots.length) + belt.slots.length) % belt.slots.length;
-        if (belt.slots[slot]) continue;
-        const item = belt.waiting.shift()!;
+        const n = belt.slots.length, feed = belt.next++, slot = ((feed % n) + n) % n, item = belt.waiting[0];
+        // The places that come by the feed now and next, as many as it takes, all free.
+        let free = true;
+        for (let k = 0; k < item.places; k++) if (belt.slots[(slot + k) % n]) free = false;
+        if (!free) continue;
+        belt.waiting.shift();
         item.slot = slot;
         item.fedAt = feed * belt.tick;
-        belt.slots[slot] = item;
+        for (let k = 0; k < item.places; k++) belt.slots[(slot + k) % n] = item;
+        belt.next += item.places - 1;
+        belt.fed++;
         this.counts.delivered++;
       }
     }
@@ -152,7 +172,7 @@ export class BaggageClaim {
     const belt = this.belts[carousel];
     if (!belt) return [];
     const out: BeltCase[] = [];
-    for (const c of [...belt.slots, ...belt.retired]) {
+    for (const c of new Set([...belt.slots, ...belt.retired])) {
       if (!c || now < c.fedAt || (c.hand && now >= c.hand.contactAt)) continue;
       const age = (now - c.fedAt) / belt.loop;
       out.push({id:c.id, party:c.party, fedAt:c.fedAt, phase:age - Math.floor(age)});
@@ -168,8 +188,14 @@ export class BaggageClaim {
     return out ?? EMPTY_HANDS;
   }
 
-  waitingForFeed(party: number, now: number): boolean {
-    const cases = this.parties.get(party);
+  /** How many cases have come onto belt `carousel` so far. */
+  fedOn(carousel: number): number {
+    return this.belts[carousel]?.fed ?? 0;
+  }
+
+  /** Whether a party has cases still to come onto belt `carousel` and none of them on it yet, nor one in hand. */
+  waitingForFeed(party: number, now: number, carousel: number): boolean {
+    const cases = this.parties.get(party)?.filter(c => c.carousel === carousel);
     if (cases?.some(c=>c.hand && now < c.hand.liftedAt)) return false;
     return Boolean(cases?.some(c => !c.settled && !c.lost) && !cases.some(c => !c.settled && Number.isFinite(c.fedAt)));
   }
@@ -179,16 +205,26 @@ export class BaggageClaim {
     return this.parties.get(party)?.filter(c => c.lost).length ?? 0;
   }
 
-  onlyMissing(party:number): boolean {
-    return this.parties.get(party)?.every(c=>c.lost || c.settled) ?? false;
+  /** Whether all a party has left to come on belt `carousel` is cases that never came. */
+  onlyMissing(party:number, carousel:number): boolean {
+    return this.parties.get(party)?.every(c=>c.carousel !== carousel || c.lost || c.settled) ?? false;
   }
 
-  /** Only called with the party standing at the designated edge. One case per reach. */
-  pickup(party: number, carousel: number, phase: number, now: number): {done: boolean; wait: number; collected: number} {
+  /** The belt a party has a case still to take off, other than belt `from`; -1 for none. */
+  nextCarousel(party: number, from: number): number {
+    return this.parties.get(party)?.find(c => !c.settled && c.carousel !== from)?.carousel ?? -1;
+  }
+
+  /**
+   * Only called with the party standing at the designated edge of belt `carousel`. One case per
+   * reach. Whether all its cases on this belt are off it (`here`), and all of them anywhere (`done`);
+   * one that never came is given up here once the belt has had long enough to bring it.
+   */
+  pickup(party: number, carousel: number, phase: number, now: number): {done: boolean; here: boolean; wait: number; collected: number} {
     const list = this.parties.get(party) ?? [];
     let next = now + 2;
     for (const c of list) {
-      if (!c.lost || c.settled) continue;
+      if (!c.lost || c.settled || c.carousel !== carousel) continue;
       if (now < c.ready + 900) continue;
       c.settled = true;
       this.inside--;
@@ -209,14 +245,15 @@ export class BaggageClaim {
         if (at < contact) { contact = at; selected = c; }
       }
       if (selected) {
-        selected.hand = {id:selected.id, member:selected.member, carousel, contactPhase:phase,
+        selected.hand = {id:selected.id, member:selected.member, side:selected.side, carousel, contactPhase:phase,
           reachAt:contact - REACH_SECONDS, contactAt:contact, liftedAt:contact + LIFT_SECONDS};
         this.reaching.add(selected);
         next = contact;
       }
     }
-    const done = list.every(c => c.settled && (!c.hand || now >= c.hand.liftedAt));
-    return {done, wait:Math.max(0, next - now), collected:list.filter(c=>c.settled && !c.lost).length};
+    const off = (c: CheckedCase) => c.settled && (!c.hand || now >= c.hand.liftedAt);
+    return {done:list.every(off), here:list.every(c => c.carousel !== carousel || off(c)), wait:Math.max(0, next - now),
+      collected:list.filter(c=>c.settled && !c.lost).length};
   }
 
   forget(party: number): void {

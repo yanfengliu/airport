@@ -1,13 +1,17 @@
 // The rules of baggage handling in the library of behaviour (src/sim/behaviour/baggage/), each on a
 // made-up scene of its own with made-up numbers, nothing of the airport: when a bag nobody takes is
 // swept off a belt, and which an agent goes for in one trip; which flights may carry a bag whose
-// owner is not aboard, and what comes off a hold to reach one. What the airport makes of them is
-// held by its own tests (test/baggage-service.test.ts, test/bag-match.test.ts).
+// owner is not aboard, and what comes off a hold to reach one; which parties have an odd-size item,
+// how much later it comes out, and how much of a belt it takes. What the airport makes of them is
+// held by its own tests (test/baggage-service.test.ts, test/bag-match.test.ts, test/odd-size.test.ts).
 // Bound: the rules' bookkeeping, not where agents walk.
 
 import { describe, expect, it } from 'vitest';
 import { dueOff, sweep, type SweepTerms } from '../src/sim/behaviour/baggage/unclaimed.ts';
 import { bagFliesAlone, dig } from '../src/sim/behaviour/baggage/match.ts';
+import { oddItem, oddLater, placesFor, type OddSizeTerms } from '../src/sim/behaviour/baggage/odd-size.ts';
+import { carriers } from '../src/sim/behaviour/baggage/carrying.ts';
+import { Rng } from '../src/sim/rng.ts';
 
 describe('bags nobody takes', () => {
   const terms: SweepTerms = { after: 1200, carry: 2 };
@@ -59,5 +63,124 @@ describe('bags whose owner is not aboard', () => {
     expect(dig(hold, new Set([99]))).toEqual({ off: [], back: [], found: [] });
     expect(dig([], new Set([1]))).toEqual({ off: [], back: [], found: [] });
     expect(() => dig([[1, 2], [2]], new Set([1]))).toThrow();
+  });
+});
+
+describe('odd-size items', () => {
+  const terms: OddSizeTerms<'golf' | 'ski' | 'bike'> = { share: 0.1, kinds: { golf: 3, ski: 2, bike: 0 }, later: [100, 400] };
+  // A made-up source whose draws are given in turn, to see which draws a rule makes.
+  const drawing = (values: number[]) => {
+    const drawn: string[] = [];
+    return {
+      drawn,
+      next() { drawn.push('next'); return values.shift()!; },
+      range(min: number, max: number) { drawn.push('range'); return min + (max - min) * values.shift()!; },
+      chance(p: number) { drawn.push('chance'); return values.shift()! < p; },
+      pick<T>(items: readonly T[]) { return items[0]; },
+      bounded(mean: number) { return mean; },
+    };
+  };
+
+  it('come with a share of parties, of each kind as often as its weight says, never a kind weighed at nothing', () => {
+    // Not one of the share: one draw, and nothing.
+    const none = drawing([0.5]);
+    expect(oddItem(none, terms)).toBeUndefined();
+    expect(none.drawn).toEqual(['chance']);
+    // One of the share: a second draw picks the kind, golf for the first three fifths, skis for the rest.
+    const golf = drawing([0.05, 0.59]);
+    expect(oddItem(golf, terms)).toBe('golf');
+    expect(golf.drawn).toEqual(['chance', 'next']);
+    expect(oddItem(drawing([0.05, 0.6]), terms)).toBe('ski');
+    expect(oddItem(drawing([0.05, 0.999999]), terms)).toBe('ski');
+    // At the very end of the draws, where rounding may take it past the last weight: the last kind with a weight, not one weighed at nothing.
+    expect(oddItem(drawing([0.05, 1]), terms)).toBe('ski');
+    // Of many parties, about the share have one, three golf bags to every two of skis, and no bicycle.
+    const rng = new Rng(5), seen = { golf: 0, ski: 0, bike: 0, none: 0 };
+    for (let i = 0; i < 20000; i += 1) seen[oddItem(rng, terms) ?? 'none'] += 1;
+    expect(seen.none / 20000).toBeGreaterThan(0.89);
+    expect(seen.none / 20000).toBeLessThan(0.91);
+    expect(seen.golf / seen.ski).toBeGreaterThan(1.35);
+    expect(seen.golf / seen.ski).toBeLessThan(1.65);
+    expect(seen.bike).toBe(0);
+  });
+
+  it('come out between the least and most later than the party\'s bags, one draw', () => {
+    const r = drawing([0.25]);
+    expect(oddLater(r, terms)).toBe(175);
+    expect(r.drawn).toEqual(['range']);
+    expect(oddLater(drawing([0]), terms)).toBe(100);
+  });
+
+  it('take as many places on a belt as their length lying along it, with room clear at both ends', () => {
+    // A case 0.7 m long takes one place 1.25 m apart; a golf bag of 1.26 m, or skis of 1.62 m, two; a 2.6 m kayak three.
+    expect(placesFor(0.7, 1.25, 0.15)).toBe(1);
+    expect(placesFor(1.26, 1.25, 0.15)).toBe(2);
+    expect(placesFor(1.62, 1.25, 0.15)).toBe(2);
+    expect(placesFor(2.6, 1.25, 0.15)).toBe(3);
+    // Exactly filling its places with the room clear: no more.
+    expect(placesFor(2.2, 1.25, 0.15)).toBe(2);
+    expect(placesFor(2.21, 1.25, 0.15)).toBe(3);
+  });
+
+  it('refuse terms or things that are not', () => {
+    expect(() => oddItem(new Rng(1), { ...terms, share: 1.5 })).toThrow();
+    expect(() => oddItem(new Rng(1), { ...terms, kinds: { golf: 0, ski: 0, bike: 0 } })).toThrow();
+    expect(() => oddItem(new Rng(1), { ...terms, kinds: { golf: -1, ski: 2, bike: 0 } })).toThrow();
+    expect(() => oddLater(new Rng(1), { ...terms, later: [400, 100] })).toThrow();
+    expect(() => placesFor(0, 1.25, 0.15)).toThrow();
+    expect(() => placesFor(1, 0, 0.15)).toThrow();
+    expect(() => placesFor(1, 1.25, -0.1)).toThrow();
+  });
+});
+
+describe('who carries a party\'s things', () => {
+  const who = (size: number, awkward: boolean[]) => carriers(size, Math.min(2, size), awkward).map(c => `${c.member}/${c.hand}`);
+
+  it('share them out between the grown-ups, two each, then give the children what is left', () => {
+    // Four people, five cases: the two grown-ups one each in turn, then each a second, then a child one.
+    expect(who(4, [false, false, false, false, false])).toEqual(['0/0', '1/0', '0/1', '1/1', '2/0']);
+    // A couple with one case: the first of them; alone with one: theirs.
+    expect(who(2, [false])).toEqual(['0/0']);
+    expect(who(1, [false])).toEqual(['0/0']);
+  });
+
+  it('give a golf or ski bag to a grown-up, in their first hand, whenever it comes, and share the rest round it', () => {
+    // Alone with a case and a golf bag: the golf bag in hand 0, the case in hand 1, though the case came first.
+    expect(who(1, [false, true])).toEqual(['0/1', '0/0']);
+    // A couple with two cases and skis: one of them pulls the skis and carries a case, the other the other case.
+    expect(who(2, [false, false, true])).toEqual(['1/0', '0/1', '0/0']);
+    // Three with four cases and a golf bag: a child takes the case left once the grown-ups' hands are full, never the golf bag.
+    expect(who(3, [false, false, false, false, true])).toEqual(['1/0', '0/1', '1/1', '2/0', '0/0']);
+    // Two awkward things go to the two grown-ups; a third to one of them again, not to a child with free hands.
+    expect(who(4, [true, false, true])).toEqual(['0/0', '0/1', '1/0']);
+    expect(who(4, [true, true, true, false])).toEqual(['0/0', '1/0', '0/1', '1/1']);
+  });
+
+  it('keep everyone to two things while anyone has a hand free, and past that give the next to whoever has least', () => {
+    for (let size = 1; size <= 4; size += 1) {
+      for (let things = 0; things <= 2 * size + 2; things += 1) {
+        for (const odd of [-1, 0, things - 1]) {
+          const awkward = Array.from({ length: things }, (_, k) => k === odd);
+          const adults = Math.min(2, size), given = carriers(size, adults, awkward), what = `${things} things, ${odd < 0 ? 'none' : `thing ${odd}`} awkward, in a party of ${size}`;
+          const hands = Array.from({ length: size }, (_, m) => given.flatMap((c, k) => c.member === m ? [{ hand: c.hand, odd: awkward[k] }] : []));
+          for (const mine of hands) {
+            // Each in a hand of their own, from the first on; an awkward thing before the rest.
+            expect(mine.map(h => h.hand).sort((a, b) => a - b), what).toEqual(mine.map((_, k) => k));
+            for (const h of mine) if (h.odd) expect(mine.filter(o => !o.odd).every(o => o.hand > h.hand), what).toBe(true);
+          }
+          given.forEach(({ member }, k) => { if (awkward[k]) expect(member, what).toBeLessThan(adults); });
+          // Two each at most while anyone has a hand free; a child something only once each grown-up has two.
+          if (things <= 2 * size) expect(Math.max(...hands.map(h => h.length)), what).toBeLessThanOrEqual(2);
+          if (hands.slice(adults).some(h => h.length)) expect(hands.slice(0, adults).every(h => h.length >= 2), what).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('refuse a party that is not one, or one with nobody grown up to take an awkward thing', () => {
+    expect(() => carriers(0, 1, [false])).toThrow();
+    expect(() => carriers(2, 0, [true])).toThrow();
+    expect(() => carriers(2, 3, [false])).toThrow();
+    expect(() => carriers(2, 2, [false], 0)).toThrow();
   });
 });

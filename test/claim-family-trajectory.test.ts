@@ -85,7 +85,7 @@ it.each([[2,55],[4,55],[2,650],[4,650]])('keeps all %i relatives clear and separ
   const arrived=tick/2;
   for(const member of [0,1]) {
     const contactAt=arrived+1+member*2.5;
-    cases.push({id:90+member,member,carousel:claim,contactPhase:.65,reachAt:contactAt-.55,contactAt,liftedAt:contactAt+.70});
+    cases.push({id:90+member,member,side:0,carousel:claim,contactPhase:.65,reachAt:contactAt-.55,contactAt,liftedAt:contactAt+.70});
   }
   for(let k=1;k<=360;k++) present(1,arrived+k/60);
   p.setScript(id,[STEP.point,p.addPoint(hall.x,hall.y),STEP.wait,10]);

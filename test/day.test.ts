@@ -1,8 +1,8 @@
 // The day-long road and people benchmarks, as part of the gate: a whole day of road traffic judged
 // on the 'Roads flow' criterion (nobody standing ten minutes, the freeways carrying their demand,
 // the curbs served) and on how many turns are missed (no more than one for five thousand drivers),
-// and a whole day of people judged on theirs (everyone and every bag accounted for, nobody walking
-// stuck, misses, mishandled bags and security waits within their limits). Neither judges time, so
+// and a whole day of people judged on theirs (everyone and every bag accounted for, every reclaim
+// belt used, nobody walking stuck, misses, mishandled bags and security waits within their limits). Neither judges time, so
 // the two run side by side, and from the start of the suite alongside the other tests
 // (vite.config.ts): the people day is the longest thing in it. Each run is also held to its golden (tools/sim/fingerprint.ts):
 // the fingerprints of everything it runs, hour by hour, exactly as pinned in test/goldens.json.

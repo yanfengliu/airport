@@ -21,6 +21,10 @@ const url=pathToFileURL(maker+'/').href;
 registerHooks({resolve(specifier,context,next){
   if(context.parentURL?.startsWith(url) && specifier.startsWith('.') && !/\.[a-z]+$/i.test(specifier))
     return next(specifier+'.ts',context);
+  // A checkout without its own packages installed builds with this repository's three.js, which
+  // gives the same meshes byte for byte (checked on the revision that added the odd-size items).
+  if(context.parentURL?.startsWith(url) && !specifier.startsWith('.') && !specifier.startsWith('node:'))
+    try{return next(specifier,context);}catch{return next(specifier,{...context,parentURL:pathToFileURL(repo+'/').href});}
   return next(specifier,context);
 }});
 const source=rel=>import(new URL('src/'+rel,url));

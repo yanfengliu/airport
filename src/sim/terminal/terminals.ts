@@ -33,6 +33,8 @@ import { Obstacles } from '../behaviour/walking/obstacles.ts';
 import { Facility } from '../behaviour/lines/facility.ts';
 import { sweep } from '../behaviour/baggage/unclaimed.ts';
 import { bagFliesAlone } from '../behaviour/baggage/match.ts';
+import { oddItem, oddLater } from '../behaviour/baggage/odd-size.ts';
+import { oddCaseId } from '../../shared/odd-size.ts';
 import { stayFor } from '../behaviour/time/keeping.ts';
 import type { BaggageService } from './baggage-office.ts';
 import { meanService, serviceTime } from '../behaviour/lines/service.ts';
@@ -612,6 +614,9 @@ export class Terminals {
   /** Each claim hall's baggage service office, and by the hall's place id. */
   private readonly services: ServiceState[] = [];
   private readonly serviceOfHall = new Map<number, ServiceState>();
+  /** The belt of the odd-size claim that takes a claim hall's odd-size items, by the hall's place id; and the hall an odd-size claim takes them for, by its place id. */
+  private readonly oddBeltOf = new Map<number, number>();
+  private readonly hallOfOddClaim = new Map<number, number>();
   /** The office each runner is out for, and each traveller is reporting a bag at, by person. */
   private readonly runnerOf = new Map<number, ServiceState>();
   private readonly reportAt = new Map<number, ServiceState>();
@@ -623,6 +628,7 @@ export class Terminals {
   private readonly collecting = new Map<number, Collecting>();
   /** Who loses track of the time, apart from the rest so that the rest stay as they were. */
   private readonly lingerRng: Rng;
+  private readonly oddRng: Rng;
   private readonly aislePoints = new Map<number, number[]>();
   /** Rows of check-in desks placed so far, for the next hall's to keep clear of. */
   private readonly deskRows: Turned<FloorRect & { owner: number }>[] = [];
@@ -679,6 +685,7 @@ export class Terminals {
     this.breakRng = rng.fork('breaks');
     this.serviceRng = rng.fork('baggage-service');
     this.lingerRng = rng.fork('losing-track');
+    this.oddRng = rng.fork('odd-size');
     this.now = now;
     this.startedAt = now;
     this.plan = buildTerminalPlan(layout, AIRLINES);
@@ -911,6 +918,21 @@ export class Terminals {
       this.services.push(state);
       this.serviceOfHall.set(place.id, state);
     });
+    // Each claim hall's odd-size items come out at the odd-size claim nearest it, within a short walk.
+    const halls = new Set([...this.plan.claim.values()].flatMap((c) => [c.domestic, c.international]));
+    for (const hall of halls) {
+      let best = -1, nearest: number = CONFIG.oddSize.within;
+      for (const id of this.fittings.oddSizeClaims) {
+        const odd = this.plan.places[id], belt = (this.fittings.carouselsOf.get(id) ?? []).find((i) => this.claimStances[i]?.length);
+        const d = Math.hypot(odd.x - hall.x, odd.y - hall.y);
+        if (belt === undefined || odd.floor !== hall.floor || d > nearest) continue;
+        best = belt;
+        nearest = d;
+      }
+      if (best < 0) continue;
+      this.oddBeltOf.set(hall.id, best);
+      this.hallOfOddClaim.set(this.fittings.carousels[best].place, hall.id);
+    }
     for (const [place, spots] of this.fittings.aisles) this.aislePoints.set(place, points(spots));
     this.housekeeping(true);
   }
@@ -2584,9 +2606,27 @@ export class Terminals {
     this.people.setScript(person, [...(inPen ? [STEP.point, s.into[3], STEP.point, s.into[2]] : []), STEP.point, s.into[1], STEP.leave, 0]);
   }
 
-  /** Someone whose bag never came goes to report it at their hall's office, if it has one: whether they go. */
+  /**
+   * A party with all its cases off one belt: on to the belt where it has one still to take off, an
+   * odd-size item at the odd-size claim; or, with all off, out, a runner to the office's pen, and
+   * someone a bag of whose never came to report it first.
+   */
+  private offBelt(person: number, done: boolean): void {
+    const from = this.carouselOf[person], next = done ? -1 : this.reclaim.nextCarousel(this.people.serial[person], from);
+    if (next >= 0) {
+      this.carouselOf[person] = next;
+      this.people.setScript(person, [STEP.notify, EVENT.atClaim]);
+      return;
+    }
+    this.bags[person] = 0;
+    if (this.runnerOf.has(person)) this.toPen(person);
+    else if (!this.toReport(person, from)) this.people.setScript(person, [STEP.notify, EVENT.leave]);
+  }
+
+  /** Someone whose bag never came goes to report it at their hall's office, if it has one, or that of the hall an odd-size claim takes items for: whether they go. */
   private toReport(person: number, carousel: number): boolean {
-    const s = carousel >= 0 ? this.serviceOfHall.get(this.fittings.carousels[carousel].place) : undefined;
+    const place = carousel >= 0 ? this.fittings.carousels[carousel].place : -1;
+    const s = this.serviceOfHall.get(place) ?? this.serviceOfHall.get(this.hallOfOddClaim.get(place) ?? -1);
     if (!s || this.kind(person) !== KIND.arriving || !this.reclaim.lostOf(this.people.serial[person])) return false;
     this.reportAt.set(person, s);
     this.people.setScript(person, [STEP.walk, s.lineField, STEP.notify, EVENT.atService]);
@@ -2864,6 +2904,16 @@ export class Terminals {
         const ready = unloaded + this.rng.range(wide ? 430 : 320, wide ? 620 : 475);
         this.reclaim.register(caseId, this.people.serial[id], size, carousel, ready, this.rng.chance(0.003));
       }
+      // Now and then a party has an odd-size item besides its bags. Carried by hand from the ramp, it
+      // comes out later than they do, at the odd-size claim near the hall if there is one, else on
+      // the party's own belt.
+      const odd = carousel >= 0 && claim ? oddItem(this.oddRng, CONFIG.oddSize) : undefined;
+      if (odd && claim) {
+        const caseId = oddCaseId(this.ramp.caseId(), odd), unloaded = this.ramp.unload(visit, this.now, caseId);
+        const ready = unloaded + this.oddRng.range(wide ? 430 : 320, wide ? 620 : 475) + oddLater(this.oddRng, CONFIG.oddSize);
+        this.reclaim.register(caseId, this.people.serial[id], size, this.oddBeltOf.get(claim.id) ?? carousel, ready, this.oddRng.chance(0.003));
+        this.bags[id] += 1;
+      }
       // Bags whose owners did not fly with them, as a bag may on a flight within the US, come
       // round with the rest, nobody coming for them, where the hall has an office to see to them.
       if (!international && carousel >= 0 && this.serviceOfHall.has(this.fittings.carousels[carousel].place)) {
@@ -2998,16 +3048,16 @@ export class Terminals {
         }
         const reserve = <T extends {x:number;y:number}>(options:T[], radius=Infinity) =>
           line.reserve(options,party,person,people.size[person],people.x[person],people.y[person],radius);
-        const onlyMissing=this.reclaim.onlyMissing(party);
-        if (onlyMissing && this.reclaim.pickup(party,carousel,0,this.now).done) {
+        const onlyMissing=this.reclaim.onlyMissing(party,carousel);
+        const given = onlyMissing ? this.reclaim.pickup(party,carousel,0,this.now) : undefined;
+        if (given?.here) {
           line.leave(party);
           this.pickupSpot.delete(party);
-          this.bags[person]=0;
           people.syncFloorCell(person);
-          if (!this.toReport(person, carousel)) people.setScript(person,[STEP.notify,EVENT.leave]);
+          this.offBelt(person, given.done);
           return;
         }
-        const ready = !onlyMissing && !this.reclaim.waitingForFeed(party,this.now);
+        const ready = !onlyMissing && !this.reclaim.waitingForFeed(party,this.now,carousel);
         // A remote family walks to the hall before taking frontage from someone at the belt.
         const stance = ready && reserve(line.fronts, PICKUP_RADIUS);
         if (stance) {
@@ -3039,8 +3089,8 @@ export class Terminals {
         }
         const result = this.reclaim.pickup(party, carousel, stance?.phase ?? 0, this.now);
         people.luggage[person] = Math.min(LUGGAGE_SHOWN, result.collected);
-        if (!result.done) {
-          if (stance && (this.reclaim.waitingForFeed(party,this.now) || (result.wait>=1 && this.reclaim.onlyMissing(party)))) {
+        if (!result.here) {
+          if (stance && (this.reclaim.waitingForFeed(party,this.now,carousel) || (result.wait>=1 && this.reclaim.onlyMissing(party,carousel)))) {
             this.claimLines[carousel].leave(party);
             people.setScript(person, [STEP.notify, EVENT.atClaim]);
             return;
@@ -3050,10 +3100,8 @@ export class Terminals {
         }
         this.claimLines[carousel]?.leave(party);
         this.pickupSpot.delete(party);
-        this.bags[person] = 0;
         people.syncFloorCell(person);
-        if (this.runnerOf.has(person)) this.toPen(person);
-        else if (!this.toReport(person, carousel)) people.setScript(person, [STEP.notify, EVENT.leave]);
+        this.offBelt(person, result.done);
         return;
       }
       case EVENT.penDrop:
@@ -3167,6 +3215,11 @@ export class Terminals {
   /** Arriving bags not yet collected or reported lost: on their way to a belt, or on one. */
   arrivingBagsInside(): number {
     return this.reclaim.inside;
+  }
+
+  /** The reclaim belts no case has come onto yet, by their hall's name and their number among the airport's belts. */
+  idleBelts(): string[] {
+    return this.fittings.carousels.flatMap((c, i) => this.reclaim.fedOn(i) ? [] : [`${this.plan.places[c.place].name} (belt ${i})`]);
   }
 
   bagsInSystem(): number { return this.stats.bags.pendingOutbound; }

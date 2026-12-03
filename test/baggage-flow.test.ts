@@ -138,7 +138,7 @@ it('frees Claim 4 frontage after a solo passenger steps back to wait for their s
   expect(line.reserve(line.fronts,10,0,1,front.x,front.y)).toBe(front);
   const contact = 1+claim.pickup(10,0,front.phase,1).wait;
   claim.advance(contact,() => line.owns(10,front.x,front.y));
-  expect(claim.waitingForFeed(10,contact+1)).toBe(true);
+  expect(claim.waitingForFeed(10,contact+1,0)).toBe(true);
   line.leave(10);
   expect(line.reserve(line.waits,10,0,1,front.x,front.y)).toBe(wait);
   people.x[0]=(front.x+wait.x)/2; people.y[0]=(front.y+wait.y)/2;

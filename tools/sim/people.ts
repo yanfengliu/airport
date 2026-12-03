@@ -6,8 +6,9 @@
 // Every `every` simulated seconds: parties and staff inside, people created, boarded, missed and
 // gone, security and check-in waits, bags, and the time a step takes. At the end, the books are
 // balanced: everyone created must have boarded, missed, left, or still be inside; nobody walking
-// may have made no way for ten minutes; and the run's fingerprints, of the people and of the
-// airside, at every hour (tools/sim/fingerprint.ts).
+// may have made no way for ten minutes; over a whole day, every reclaim belt must have brought bags
+// round; and the run's fingerprints, of the people and of the airside, at every hour
+// (tools/sim/fingerprint.ts).
 
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -98,6 +99,8 @@ while (sim.time < end) {
 const s = t.stats;
 const a = t.audit();
 console.log(`bags: ${JSON.stringify(s.bags)}`);
+const idle = t.idleBelts();
+console.log(`reclaim belts: ${t.fittings.carousels.length - idle.length} of ${t.fittings.carousels.length} brought bags round${idle.length ? `; none came onto ${idle.join(', ')}` : ''}`);
 console.log(`takings: ${Object.entries(s.takings).map(([k, v]) => `${k} $${Math.round(v)}`).join(', ')}`);
 const departingBalance = s.departing.created - s.departing.boarded - s.departing.missed - s.departing.cancelled - a.departingHere - a.departingRiding;
 console.log(`departing: ${JSON.stringify(s.departing)}; arriving: ${JSON.stringify(s.arriving)}; connecting, among the departing: ${JSON.stringify(s.connecting)}`);
@@ -119,9 +122,12 @@ if (madeNoWay.size) failures.push(`${madeNoWay.size} walking made no way for ten
 if (b.pendingOutbound + b.loaded + b.leftBehind + b.misrouted + b.returned + b.offloaded !== b.checked + b.transferAccepted) failures.push('checked bags without an outcome');
 if (b.offloaded !== b.handedBack + t.offloadedBagsOut()) failures.push('bags taken off a flight neither handed back nor on their way to their owner');
 if (b.collected + b.lost + b.swept + t.arrivingBagsInside() !== b.arrived) failures.push('arriving bags without an outcome');
+// Over a whole day every belt the airport lays out is used, the odd-size claim's among them: it was
+// not, until 3 December, nothing checked being odd-size.
+if (hours >= 24 && idle.length) failures.push(`${idle.length} reclaim belts never used`);
 if (share(s.departing.missed, s.departing.boarded + s.departing.missed) >= 0.02) failures.push('2% or more missed their flight');
 if (share(s.connecting.missed, s.connecting.boarded + s.connecting.missed) >= 0.02) failures.push('2% or more missed their connection');
 if (share(b.leftBehind + b.misrouted + b.lost, b.checked + b.transferAccepted + b.arrived) >= 0.01) failures.push('1% or more of bags mishandled');
 if (percentile(t.waitsWithLines('checkpoint'), 0.95) >= 30 * 60) failures.push('the 95th-percentile security wait, those still in line counted, is 30 minutes or more');
-console.log(failures.length ? `FAIL: ${failures.join('; ')}` : 'pass: everyone and every bag accounted for, nobody walking stuck, misses, mishandling and security waits within their limits');
+console.log(failures.length ? `FAIL: ${failures.join('; ')}` : `pass: everyone and every bag accounted for${hours >= 24 ? ', every reclaim belt used' : ''}, nobody walking stuck, misses, mishandling and security waits within their limits`);
 process.exit(failures.length ? 1 : 0);

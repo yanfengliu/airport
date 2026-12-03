@@ -183,6 +183,8 @@ export interface Fittings {
   podiums: Map<number, Fitting>;
   /** A baggage service office in each claim hall with belts of its own, but the odd-size claim (`baggageService`). */
   baggageServices: BaggageService[];
+  /** The place ids of the claims for odd-size items, mapped as such ("Odd Size Baggage Claim"). */
+  oddSizeClaims: number[];
 }
 
 /** Where people go in a restroom, each point x, y and the way they face there, three numbers each. */
@@ -395,6 +397,7 @@ class Layouter {
   readonly ticketMachines = new Map<number, { spots: number[]; waits: number[] }>();
   readonly podiums = new Map<number, Fitting>();
   readonly baggageServices: BaggageService[] = [];
+  readonly oddSizeClaims: number[] = [];
   /** The mapped restrooms on each level (0 arrivals, 1 departures), which nobody puts seats in. */
   readonly restroomRooms: [PolygonData[], PolygonData[]] = [[], []];
   readonly carousels: Carousel[] = [];
@@ -608,6 +611,7 @@ class Layouter {
       ticketMachines: this.ticketMachines,
       podiums: this.podiums,
       baggageServices: this.baggageServices,
+      oddSizeClaims: this.oddSizeClaims,
     };
   }
 }
@@ -684,6 +688,7 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
   // Claim halls.
   const allClaimPlaces = plan.places.filter(p => p.kind === 'claim');
   const specialty = allClaimPlaces.filter(p => /odd size|oversize/i.test(p.name));
+  out.oddSizeClaims.push(...specialty.map(p => p.id));
   const claims = [...new Set([...plan.claim.values()].flatMap(c => [c.domestic, c.international]).concat(specialty))]
     .sort((a,b) => a.id-b.id);
   const dHall = plan.claim.get('D')?.domestic;

@@ -1,20 +1,36 @@
 import { BufferGeometry, Color, DynamicDrawUsage, Group, InstancedMesh, Matrix4, Vector3 } from 'three';
 import { distantLuggage } from './distant-luggage.ts';
-import { CASE_GRIP, caseColour, SPINNER_BODY, type CaseBody } from '../dynamic/claim-case.ts';
+import { CASE_GRIP, CASE_SCALE, caseColour, SPINNER_BODY, type CaseBody } from '../dynamic/claim-case.ts';
 import {flatMaterial, uploadInstances, type Model, type Models} from './library.ts';
+import { oddKindOf, type OddKind } from '../../shared/odd-size.ts';
 
 const spinner='spinner-suitcase-1a55f1';
 export const CHECKED_STYLES=['softside-rolling-suitcase','checked-trunk-suitcase','wheeled-travel-duffel',
   'hard-equipment-case','vintage-leather-valise','rolling-laptop-tote'] as const;
 const checkedWeights=[0,0,0,0,1,1,1,2,2,3,4,5];
 const rolling=['softside-rolling-suitcase','checked-trunk-suitcase','rolling-laptop-tote'];
+/** The model drawn for each kind of odd-size item, at its own size. */
+export const ODD_MODELS: Record<OddKind,string>={'golf-bag':'golf-travel-cover-bag','ski-bag':'ski-snowboard-bag'};
+/**
+ * How a case whose model does not stand upright with its grip on top is turned to be held so: the
+ * duffel's wheels and telescoping grip are at the two ends of its long X axis; so are the ski bag's
+ * wheels and handle, and it is turned to have its underside, wheels and skids, for its back, which
+ * it lies on on a belt and rolls on when pulled.
+ */
+const HELD_TURN:Record<string,Matrix4>={
+  'wheeled-travel-duffel':new Matrix4().makeRotationZ(Math.PI/2),
+  'ski-snowboard-bag':new Matrix4().set(0,0,1,0, 1,0,0,0, 0,1,0,0, 0,0,0,1),
+};
 
 function hash(id:number):number {
   let x=Math.imul(id ^ (id>>>16),0x45d9f3b);
   x=Math.imul(x^(x>>>16),0x45d9f3b);
   return (x^(x>>>16))>>>0;
 }
-export function checkedStyle(id:number):string {return CHECKED_STYLES[checkedWeights[hash(id)%checkedWeights.length]];}
+export function checkedStyle(id:number):string {
+  const odd=oddKindOf(id);
+  return odd ? ODD_MODELS[odd] : CHECKED_STYLES[checkedWeights[hash(id)%checkedWeights.length]];
+}
 export function personalStyle(id:number,crew=false):string {return crew?'pilot-flight-case':rolling[hash(id)%rolling.length];}
 export function luggageModel(models:Models|null,style:string):Model|undefined {return models?.get(style)??models?.get(spinner);}
 export function checkedTint(models:Models|null,key:number,out:Color):Color {
@@ -44,11 +60,8 @@ function heldGeometry(model:Model):BufferGeometry {
   if(!shape){
     shape=model.geometry.clone();
     const grip=new Vector3(...model.info.grip);
-    if(model.info.id==='wheeled-travel-duffel'){
-      // The duffel's wheels and telescoping grip are at opposite ends of its long X axis.
-      shape.rotateZ(Math.PI/2);
-      grip.applyAxisAngle(new Vector3(0,0,1),Math.PI/2);
-    }
+    const turn=HELD_TURN[model.info.id];
+    if(turn){shape.applyMatrix4(turn);grip.applyMatrix4(turn);}
     shape.translate(CASE_GRIP.x-grip.x,CASE_GRIP.y-grip.y,CASE_GRIP.z-grip.z);
     shape.computeBoundingBox();
     held.set(model,shape);
@@ -63,10 +76,58 @@ export function checkedBack(models:Models|null,id:number):number {
   if(!luggageModel(models,checkedStyle(id))?.info.grip)return -.158;
   return checkedGeometry(models,id)?.boundingBox?.min.z??-.158;
 }
-/** The box round a checked case as it is held, to lay it on a belt by. */
+const drags=new WeakMap<BufferGeometry,number[]>();
+/**
+ * How high above the floor the grip of a case held as `shape` is, drawn at `scale`, tilted back on
+ * its wheels by each whole degree from upright to 85°, the bottom on the floor; from the mesh.
+ */
+function dragHeights(shape:BufferGeometry,scale:number):number[] {
+  let heights=drags.get(shape);
+  if(heights)return heights;
+  const xyz=shape.getAttribute('position');
+  heights=[];
+  for(let degree=0;degree<=85;degree++){
+    const angle=-degree*Math.PI/180, c=Math.cos(angle), s=Math.sin(angle);
+    let floor=Infinity;
+    for(let i=0;i<xyz.count;i++)floor=Math.min(floor,c*xyz.getY(i)-s*xyz.getZ(i));
+    heights.push(scale*(c*CASE_GRIP.y-s*CASE_GRIP.z-floor));
+  }
+  drags.set(shape,heights);
+  return heights;
+}
+const unders=new WeakMap<BufferGeometry,number[]>();
+/** How far apart, at most, the points sampled on a face of a case are, and how wide the squares of its outline whose lowest point is kept (m). */
+const UNDER_STEP=0.03, UNDER_CELL=0.04;
+/**
+ * Points on the underside of a case held as `shape`, x y z in turn, to rest it on the plates by:
+ * the lowest point of it over each 4 cm square of its outline, as it lies on its back, sampled
+ * across every face, not only at corners, which a long flat face has only at its ends.
+ */
+function underside(shape:BufferGeometry):number[] {
+  let points=unders.get(shape);
+  if(points)return points;
+  const xyz=shape.getAttribute('position'), index=shape.getIndex(), box=shape.boundingBox!;
+  const lowest=new Map<number,number[]>(), a=new Vector3(), b=new Vector3(), c=new Vector3();
+  const count=index?index.count:xyz.count, at=(i:number)=>index?index.getX(i):i;
+  for(let i=0;i<count;i+=3){
+    a.fromBufferAttribute(xyz,at(i)); b.fromBufferAttribute(xyz,at(i+1)).sub(a); c.fromBufferAttribute(xyz,at(i+2)).sub(a);
+    const steps=Math.max(1,Math.ceil(Math.max(b.length(),c.length(),b.distanceTo(c))/UNDER_STEP));
+    for(let s=0;s<=steps;s++)for(let t=0;s+t<=steps;t++){
+      const x=a.x+(b.x*s+c.x*t)/steps, y=a.y+(b.y*s+c.y*t)/steps, z=a.z+(b.z*s+c.z*t)/steps;
+      const cell=Math.floor((x-box.min.x)/UNDER_CELL)*4096+Math.floor((y-box.min.y)/UNDER_CELL), known=lowest.get(cell);
+      if(!known||z<known[2])lowest.set(cell,[x,y,z]);
+    }
+  }
+  points=[...lowest.values()].flat();
+  unders.set(shape,points);
+  return points;
+}
+/** The box round a checked case as it is held, to lay it on a belt by, and the scale it is drawn at; for an odd-size item, how it is pulled on its wheels and what of it rests on the plates. */
 export function checkedBody(models:Models|null,id:number):CaseBody {
-  const box=luggageModel(models,checkedStyle(id))?.info.grip ? checkedGeometry(models,id)?.boundingBox : undefined;
-  return box ? {left:box.min.x,right:box.max.x,bottom:box.min.y,top:box.max.y,back:box.min.z} : SPINNER_BODY;
+  const shape=luggageModel(models,checkedStyle(id))?.info.grip ? checkedGeometry(models,id) : undefined, box=shape?.boundingBox;
+  if(!shape || !box)return SPINNER_BODY;
+  const odd=oddKindOf(id)!==undefined, scale=odd?1:CASE_SCALE;
+  return {left:box.min.x,right:box.max.x,bottom:box.min.y,top:box.max.y,back:box.min.z,front:box.max.z,scale,...(odd?{drag:dragHeights(shape,scale),under:underside(shape)}:{})};
 }
 
 /** A draw call per occupied silhouette. Instance storage grows independently with demand. */

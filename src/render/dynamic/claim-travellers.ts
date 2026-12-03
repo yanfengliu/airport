@@ -4,6 +4,7 @@ import type { PassengerCase } from '../../sim/terminal/baggage-claim.ts';
 import { Crowd, type Models } from '../models/library.ts';
 import { checkedBody, LuggageBatches } from '../models/luggage.ts';
 import { claimActor, handCaseMatrix } from './claim-case.ts';
+import { oddKindOf } from '../../shared/odd-size.ts';
 
 /** The same family positions at both distances after any member collects a case. */
 export function carryingPlace(member:number, size:number, x:number, y:number, face:number, walking:boolean):[number,number] {
@@ -32,14 +33,18 @@ export class ClaimTravellers {
     if (!owned.length || !crowd?.model.info.poses?.pickup || !fittings || !this.batches.available) return false;
     const cases=owned.filter(c=>c.member===member && now>=c.reachAt).sort((a,b)=>a.reachAt-b.reachAt || a.id-b.id);
     if (!cases.length) return false;
-    const current=cases[cases.length-1], hand=(cases.length-1)%2;
+    // Each in the hand the party gave it to: a golf or ski bag pulled on its wheels in the left, and
+    // with one, a case carried at the side in the right.
+    const odd=(c:PassengerCase)=>oddKindOf(c.id)!==undefined, current=cases[cases.length-1];
+    const pulling=cases.some(odd) ? cases.some(c=>!odd(c) && c.side%2===1) ? 2 : 1 : 0;
     [x,y]=place ?? carryingPlace(member,size,x,y,face,walking);
-    const actor=claimActor(crowd.model,current,fittings.carousels[current.carousel],now,x,y,h,face,tall,walked,hand,checkedBody(this.models,current.id));
+    const actor=claimActor(crowd.model,current,fittings.carousels[current.carousel],now,x,y,h,face,tall,walked,current.side%2,
+      checkedBody(this.models,current.id),walking,pulling);
     if (!crowd.add(actor.x,actor.y,actor.h,actor.face,actor.frame,outfit,tall,actor.pitch,actor.hip,actor.ankle)) return false;
-    for (const [slot,item] of cases.entries()) {
+    for (const item of cases) {
       if (now<item.contactAt) continue;
       const transform = handCaseMatrix(this.matrix, crowd.model, actor, item, fittings.carousels[item.carousel],
-        tall, now, slot % 2, checkedBody(this.models, item.id));
+        tall, now, item.side % 2, checkedBody(this.models, item.id));
       this.batches.add(item.id, transform);
     }
     return true;

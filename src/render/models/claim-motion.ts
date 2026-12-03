@@ -21,11 +21,23 @@ export function withClaimMotions(model: Model): Model {
     restWorld.push(p<0 ? v : v.add(restWorld[p]));
   }
   const count = (source.clips.pickup.hips.length + source.clips.carry.hips.length)/3;
-  const atlas = new Float32Array(existing.length + (count+source.clips.pickup.hips.length/3+20)*stride);
+  const walk = model.info.poses!.walk, held = 2*walk[1]+2, lifts = 5*10;
+  const atlas = new Float32Array(existing.length + (count+source.clips.pickup.hips.length/3+held+lifts)*stride);
   atlas.set(existing);
   const poses = { ...model.info.poses }, rot = new Quaternion(), offset = new Vector3(), unit = new Vector3(1,1,1);
   const world = source.joints.map(() => new Matrix4()), inverse = restWorld.map(v => new Matrix4().makeTranslation(-v.x,-v.y,-v.z));
   const bone = new Matrix4(), position = model.geometry.getAttribute('position'), joints = model.geometry.getAttribute('bone');
+  /** Set the pose row at `dst` down, or up, until the lowest point of the feet is on the floor. */
+  const plant = (dst: number) => {
+    let min = Infinity;
+    for (let v=0; v<position.count; v++) {
+      const b=joints.getX(v);
+      if (![16,17,20,21].includes(b)) continue;
+      const k=dst+b*12+4;
+      min=Math.min(min,atlas[k]*position.getX(v)+atlas[k+1]*position.getY(v)+atlas[k+2]*position.getZ(v)+atlas[k+3]);
+    }
+    if (Number.isFinite(min)) for (let b=0; b<bones; b++) atlas[dst+b*12+7]-=min;
+  };
   let start = existing.length / stride;
   for (const [name,clip] of Object.entries(source.clips)) {
     const frames = clip.hips.length / 3;
@@ -45,14 +57,7 @@ export function withClaimMotions(model: Model): Model {
       }
       // Keep the supporting foot planted on the public floor when shapes and
       // proportions differ from the reference skeleton used for retargeting.
-      let min = Infinity;
-      for (let v=0; v<position.count; v++) {
-        const b=joints.getX(v);
-        if (![16,17,20,21].includes(b)) continue;
-        const k=dst+b*12+4;
-        min=Math.min(min,atlas[k]*position.getX(v)+atlas[k+1]*position.getY(v)+atlas[k+2]*position.getZ(v)+atlas[k+3]);
-      }
-      if (Number.isFinite(min)) for (let b=0; b<bones; b++) atlas[dst+b*12+7]-=min;
+      plant(dst);
     }
     start+=frames;
   }
@@ -66,15 +71,106 @@ export function withClaimMotions(model: Model): Model {
     }
   }
   start+=n;
-  for (const [name, frames] of [['lift',pick],['liftRight',poses.pickupRight[0]]] as const) {
+  // Pulling a golf or ski bag on its wheels in the left hand, and carrying a case at the side in the
+  // right or not: the character's own walk and stand, with the arm or arms that hold held still.
+  // Standing, they stand with their feet under their hips, not the stand's wide stance, which would
+  // put a foot where a case at their side hangs.
+  const holding = (from: number, frames: number, arms: readonly (readonly [0|1, HeldArm])[], together = false): [number, number] => {
+    const at = start;
+    atlas.copyWithin(start*stride, from*stride, (from+frames)*stride);
+    for (let f=0; f<frames; f++) {
+      if (together) { for (const side of [0, 1] as const) standLeg(atlas, (start+f)*stride, side, rest, restWorld); plant((start+f)*stride); }
+      for (const [side, arm] of arms) holdArm(atlas, (start+f)*stride, side, arm, rest, restWorld);
+    }
+    start += frames;
+    return [at, frames];
+  };
+  const stand=(poses.stand ?? poses.idle)[0];
+  poses.pull=holding(walk[0],walk[1],[[0,PULLING]]);
+  poses.pullCarry=holding(walk[0],walk[1],[[0,PULLING],[1,CARRYING]]);
+  poses.pullStand=holding(stand,1,[[0,PULLING]],true);
+  poses.pullCarryStand=holding(stand,1,[[0,PULLING],[1,CARRYING]],true);
+  // From taking hold of a case to carrying it by its handle in front; or to standing with a golf or
+  // ski bag in the left hand to pull, and a case in the right if there is one.
+  for (const [name, frames, end] of [['lift',pick,poses.carry[0]],['liftRight',poses.pickupRight[0],poses.carry[0]],
+    ['liftPull',pick,poses.pullStand[0]],['liftPullCarry',pick,poses.pullCarryStand[0]],['liftRightPullCarry',poses.pickupRight[0],poses.pullCarryStand[0]]] as const) {
     poses[name]=[start,10];
-    const from=(frames+Math.round((n-1)*0.64))*stride, to=poses.carry[0]*stride;
+    const from=(frames+Math.round((n-1)*0.64))*stride, to=end*stride;
     for(let f=0;f<10;f++) for(let j=0;j<stride;j++) atlas[(start+f)*stride+j]=atlas[from+j]+(atlas[to+j]-atlas[from+j])*f/9;
     start+=10;
   }
   const derived = { ...model, poses: atlas, info: { ...model.info, poses } };
   result.set(model,derived);
   return derived;
+}
+
+/** An arm held still while the legs walk or stand: out from the side and back from straight down at the shoulder, and the forearm bent forward at the elbow (rad). */
+export interface HeldArm { readonly out: number; readonly back: number; readonly bend: number }
+/** Pulling a bag on its wheels: the arm out from the side and back, all but straight, its handle clear of the hip. */
+export const PULLING: HeldArm = { out: 25*Math.PI/180, back: 15*Math.PI/180, bend: 8*Math.PI/180 };
+/** Carrying a case at the side by its handle: the arm a little out from the side, straight down. */
+export const CARRYING: HeldArm = { out: 20*Math.PI/180, back: 0, bend: 4*Math.PI/180 };
+
+const chest=new Matrix4(), world=new Matrix4(), shift=new Matrix4(), turn=new Quaternion(), bone=new Quaternion();
+const joint=new Vector3(), aim=new Vector3(), along=new Vector3(), unit=new Vector3(), ONE=new Vector3(1,1,1);
+/**
+ * Hold the arm on `side` (0 the left, 1 the right) of the pose row at `dst` as `arm` says: from
+ * where the pose has the shoulder, the upper arm and forearm aimed out and back from the chest as
+ * it leans and turns, the hand straight on from the forearm. Rows are bone matrices, each the bone's
+ * place times the way back from its rest place, as the clips above are made.
+ */
+function holdArm(atlas: Float32Array, dst: number, side: 0|1, arm: HeldArm, rest: readonly number[], restWorld: readonly Vector3[]): void {
+  const [shoulder, upper, fore, hand] = side ? [10, 11, 12, 13] : [6, 7, 8, 9], outward = side ? -1 : 1;
+  const read = (b: number, out: Matrix4) => {
+    const k = dst+b*12;
+    return out.set(atlas[k],atlas[k+1],atlas[k+2],atlas[k+3],atlas[k+4],atlas[k+5],atlas[k+6],atlas[k+7],atlas[k+8],atlas[k+9],atlas[k+10],atlas[k+11],0,0,0,1)
+      .multiply(shift.makeTranslation(restWorld[b].x,restWorld[b].y,restWorld[b].z));
+  };
+  const write = (b: number) => {
+    const m = world.multiply(shift.makeTranslation(-restWorld[b].x,-restWorld[b].y,-restWorld[b].z)).elements, k = dst+b*12;
+    for (let row=0; row<3; row++) for (let col=0; col<4; col++) atlas[k+4*row+col]=m[4*col+row];
+  };
+  // The chest's lean and turn, from the spine above the shoulders; the arm from the shoulder's end.
+  turn.setFromRotationMatrix(read(3, chest));
+  joint.fromArray(rest, upper*3).applyMatrix4(read(shoulder, chest));
+  for (const [b, child, back] of [[upper, fore, arm.back], [fore, hand, arm.back-arm.bend]]) {
+    aim.set(outward*Math.sin(arm.out), -Math.cos(arm.out)*Math.cos(back), -Math.cos(arm.out)*Math.sin(back)).applyQuaternion(turn);
+    along.fromArray(rest, child*3);
+    bone.setFromUnitVectors(unit.copy(along).normalize(), aim);
+    world.compose(joint, bone, ONE); write(b);
+    joint.add(along.applyQuaternion(bone));
+  }
+  world.compose(joint, bone, ONE); write(hand);
+}
+
+/** How far out from straight down a leg stood on is, from the hip (rad). */
+const LEG_OUT = 3*Math.PI/180;
+/**
+ * Stand on the leg on `side` (0 the left, 1 the right) of the pose row at `dst` with it straight
+ * under the hip: thigh and shin aimed straight down, a little out, the foot flat and forward as at
+ * rest. Where the feet then are is for the caller to set on the floor.
+ */
+function standLeg(atlas: Float32Array, dst: number, side: 0|1, rest: readonly number[], restWorld: readonly Vector3[]): void {
+  const [thigh, shin, foot, toe] = side ? [18, 19, 20, 21] : [14, 15, 16, 17], outward = side ? -1 : 1;
+  const k0 = dst;
+  chest.set(atlas[k0],atlas[k0+1],atlas[k0+2],atlas[k0+3],atlas[k0+4],atlas[k0+5],atlas[k0+6],atlas[k0+7],atlas[k0+8],atlas[k0+9],atlas[k0+10],atlas[k0+11],0,0,0,1)
+    .multiply(shift.makeTranslation(restWorld[0].x,restWorld[0].y,restWorld[0].z));
+  joint.fromArray(rest, thigh*3).applyMatrix4(chest);
+  const write = (b: number) => {
+    const m = world.multiply(shift.makeTranslation(-restWorld[b].x,-restWorld[b].y,-restWorld[b].z)).elements, k = dst+b*12;
+    for (let row=0; row<3; row++) for (let col=0; col<4; col++) atlas[k+4*row+col]=m[4*col+row];
+  };
+  for (const [b, child, out] of [[thigh, shin, LEG_OUT], [shin, foot, 0]]) {
+    aim.set(outward*Math.sin(out), -Math.cos(out), 0);
+    along.fromArray(rest, child*3);
+    bone.setFromUnitVectors(unit.copy(along).normalize(), aim);
+    world.compose(joint, bone, ONE); write(b);
+    joint.add(along.applyQuaternion(bone));
+  }
+  bone.identity();
+  world.compose(joint, bone, ONE); write(foot);
+  joint.add(along.fromArray(rest, toe*3));
+  world.compose(joint, bone, ONE); write(toe);
 }
 
 /** Centre of the palm on the pose row submitted to Crowd's vertex shader. */
