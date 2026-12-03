@@ -247,8 +247,9 @@ const UNIFORM: Record<number, number> = { [ROLE.security]: 0, [ROLE.agent]: 1, [
 const FIRST_PLAIN = 9;
 const PLAIN = 18;
 
-/** Bins of the waits kept at security, check-in and passport control: twenty seconds each up to an hour, and one for longer. */
+/** The waits kept at security, check-in and passport control: in bins of twenty seconds up to an hour, and one for longer. */
 const WAIT_BINS = 181;
+const WAIT_BIN = 20;
 
 export interface TerminalStats {
   /** People, not parties. */
@@ -432,9 +433,9 @@ export class Terminals {
       arriving: { created: 0, left: 0, alreadyGone: 0 },
       connecting: { created: 0, boarded: 0, missed: 0 },
       bags: { checked: 0, transferAccepted: 0, pendingOutbound: 0, loaded: 0, leftBehind: 0, misrouted: 0, returned: 0, arrived: 0, delivered: 0, collected: 0, lost: 0 },
-      security: newWaits(WAIT_BINS),
-      checkin: newWaits(WAIT_BINS),
-      customs: newWaits(WAIT_BINS),
+      security: newWaits(WAIT_BINS, WAIT_BIN),
+      checkin: newWaits(WAIT_BINS, WAIT_BIN),
+      customs: newWaits(WAIT_BINS, WAIT_BIN),
       takings: {},
       byTrain: { off: 0, on: 0 },
     };
@@ -2342,7 +2343,7 @@ export class Terminals {
    */
   waitsWithLines(kind: 'checkpoint' | 'checkin' | 'customs'): WaitStats {
     const base = kind === 'checkpoint' ? this.stats.security : kind === 'checkin' ? this.stats.checkin : this.stats.customs;
-    const out: WaitStats = { served: base.served, histogram: Uint32Array.from(base.histogram), longest: base.longest };
+    const out: WaitStats = { served: base.served, width: base.width, histogram: Uint32Array.from(base.histogram), longest: base.longest };
     for (const [placeId, queue] of this.queues) {
       if (this.plan.places[placeId]?.kind !== kind) continue;
       for (const { person, waited } of queue.waiting(this.now)) recordWait(out, waited, this.people.size[person]);

@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { ServiceLine, counter } from '../src/sim/behaviour/lines/line.ts';
 import { meanService, serviceTime } from '../src/sim/behaviour/lines/service.ts';
 import { countersFor, openNext } from '../src/sim/behaviour/lines/staffing.ts';
-import { WAIT_BIN, newWaits, percentile, recordWait } from '../src/sim/behaviour/lines/waits.ts';
+import { newWaits, percentile, recordWait } from '../src/sim/behaviour/lines/waits.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { SITUATIONS, exploreServiceLine } from './helpers/service-line.ts';
 
@@ -173,30 +173,37 @@ describe('how long a service takes', () => {
 });
 
 describe('the waits kept for reporting', () => {
-  it('counts a party as its people, in bins of their wait, the longest beyond the last', () => {
-    const stats = newWaits(4);
-    recordWait(stats, 0, 2);
-    recordWait(stats, WAIT_BIN - 0.1, 1);
-    recordWait(stats, 10_000, 3);
-    recordWait(stats, WAIT_BIN, 1);
-    expect([...stats.histogram]).toEqual([3, 1, 0, 3]);
-    expect([stats.served, stats.longest]).toEqual([7, 10_000]);
+  // Bins as wide as the airport's, and wider: the width is the record's own.
+  const WIDTHS = [20, 30];
+
+  it('counts a party as its people, in bins of their wait as wide as it was given, the longest beyond the last', () => {
+    for (const width of WIDTHS) {
+      const stats = newWaits(4, width);
+      recordWait(stats, 0, 2);
+      recordWait(stats, width - 0.1, 1);
+      recordWait(stats, 10_000, 3);
+      recordWait(stats, width, 1);
+      expect([...stats.histogram]).toEqual([3, 1, 0, 3]);
+      expect([stats.served, stats.longest, stats.width]).toEqual([7, 10_000, width]);
+    }
   });
 
   it('gives the wait that a share of everyone waited no longer than, to the end of its bin', () => {
-    const stats = newWaits(4);
-    expect(percentile(stats, 0.5)).toBe(0);
-    recordWait(stats, 5, 3);
-    recordWait(stats, 25, 1);
-    recordWait(stats, 45, 4);
-    // Of eight, three within the first bin, four within the second, all within the third.
-    expect(percentile(stats, 0.375)).toBe(WAIT_BIN);
-    expect(percentile(stats, 0.5)).toBe(2 * WAIT_BIN);
-    expect(percentile(stats, 0.51)).toBe(3 * WAIT_BIN);
-    expect(percentile(stats, 1)).toBe(3 * WAIT_BIN);
-    // The last bin holds anything longer: a share that falls in it waited no longer than the longest.
-    recordWait(stats, 500, 2);
-    expect(percentile(stats, 0.8)).toBe(3 * WAIT_BIN);
-    expect(percentile(stats, 0.81)).toBe(500);
+    for (const width of WIDTHS) {
+      const stats = newWaits(4, width);
+      expect(percentile(stats, 0.5)).toBe(0);
+      recordWait(stats, 5, 3);
+      recordWait(stats, width + 5, 1);
+      recordWait(stats, 2 * width + 5, 4);
+      // Of eight, three within the first bin, four within the second, all within the third.
+      expect(percentile(stats, 0.375)).toBe(width);
+      expect(percentile(stats, 0.5)).toBe(2 * width);
+      expect(percentile(stats, 0.51)).toBe(3 * width);
+      expect(percentile(stats, 1)).toBe(3 * width);
+      // The last bin holds anything longer: a share that falls in it waited no longer than the longest.
+      recordWait(stats, 500, 2);
+      expect(percentile(stats, 0.8)).toBe(3 * width);
+      expect(percentile(stats, 0.81)).toBe(500);
+    }
   });
 });

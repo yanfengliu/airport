@@ -3,21 +3,20 @@
 
 export interface WaitStats {
   served: number;
-  /** Count of waits in bins of `WAIT_BIN` seconds; the last bin holds anything longer. */
+  /** Seconds of waiting each bin of the histogram holds. */
+  readonly width: number;
+  /** Count of waits in bins of `width` seconds; the last bin holds anything longer. */
   histogram: Uint32Array;
   longest: number;
 }
 
-/** Seconds of waiting each bin of the histogram holds. */
-export const WAIT_BIN = 20;
-
-/** No waits yet, in `bins` bins. */
-export const newWaits = (bins: number): WaitStats => ({ served: 0, histogram: new Uint32Array(bins), longest: 0 });
+/** No waits yet, in `bins` bins of `width` seconds. */
+export const newWaits = (bins: number, width: number): WaitStats => ({ served: 0, width, histogram: new Uint32Array(bins), longest: 0 });
 
 /** `count` people waited `waited` seconds. */
 export function recordWait(stats: WaitStats, waited: number, count: number): void {
   stats.served += count;
-  stats.histogram[Math.min(stats.histogram.length - 1, Math.floor(waited / WAIT_BIN))] += count;
+  stats.histogram[Math.min(stats.histogram.length - 1, Math.floor(waited / stats.width))] += count;
   stats.longest = Math.max(stats.longest, waited);
 }
 
@@ -31,7 +30,7 @@ export function percentile(stats: WaitStats, share: number): number {
   let seen = 0;
   for (let i = 0; i < stats.histogram.length - 1; i += 1) {
     seen += stats.histogram[i];
-    if (seen >= share * total) return (i + 1) * WAIT_BIN;
+    if (seen >= share * total) return (i + 1) * stats.width;
   }
   return stats.longest;
 }
