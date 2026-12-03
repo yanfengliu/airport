@@ -68,7 +68,9 @@ it('accepts the E4 scan completed a quarter second before cutoff while the party
   visit.boardingOpen = true;
   t['boarding'].add(visit.id);
   const first = queue.servers[0];
-  expect(Math.hypot(first.exitX - first.x, first.exitY - first.y)).toBeCloseTo(2.5);
+  // The readers face the door, the glass a metre ahead: the way out is half a metre, longer than a
+  // quarter second's walk, so the party is still on it at the cutoff.
+  expect(Math.hypot(first.exitX - first.x, first.exitY - first.y)).toBeCloseTo(0.5);
   const person = t['addParty'](1, FLOOR.airside, first.x, first.y, 1, visit);
   t['atGate'](person, visit);
   queue.setOpen(queue.servers.length);

@@ -1004,22 +1004,32 @@ const PODIUM_SPOTS = (() => {
   return spots.sort((p, q) => Math.hypot(p[0], p[1]) - Math.hypot(q[0], q[1]));
 })();
 
+/**
+ * Where the reader at one of a gate's servers stands, the gate's door at `door` and its readers
+ * facing `heading`: beside the lane, on the side of the door's middle the server is on, at the door
+ * or as near it as is inside the glass. At the angled E3 window (`wide`) it stands farther out and
+ * farther back, its whole base inside.
+ */
+export function readerAt(door: { x: number; y: number }, heading: number, s: { x: number; y: number }, wide: boolean, withinWalls: (x: number, y: number) => boolean): [number, number] {
+  const f = frameAt(door.x, door.y, heading);
+  const side = Math.sign((s.x - door.x) * -f.uy + (s.y - door.y) * f.ux) || 1;
+  const g = frameAt(s.x, s.y, heading);
+  const across = side * (wide ? 0.78 : 0.42);
+  const along = [0.35, 0, -0.35, -0.7, -1.05].find((a) => {
+    if (!wide) return withinWalls(...at(g, a, across));
+    // Its whole base plus 2 cm.
+    const half = SIZE.reader[0] / 2 + 0.02;
+    return [-half, half].every((u) => [-half, half].every((v) => withinWalls(...at(g, a + u, across + v))));
+  }) ?? -1.05;
+  return at(g, along, across);
+}
+
 /** The gate: a reader at each boarding lane, the podium beside them. */
 function podium(out: Layouter, place: Place, queue: ServiceQueue, wideReaderSpacing: boolean): void {
   const h = place.heading;
   const f = frameAt(place.x, place.y, h);
   for (const s of queue.servers) {
-    const side = Math.sign((s.x - place.x) * -f.uy + (s.y - place.y) * f.ux) || 1;
-    // Beside the lane, at the door or as near it as is inside the glass.
-    const g = frameAt(s.x, s.y, h);
-    const across = side * (wideReaderSpacing ? 0.78 : 0.42);
-    const along = [0.35, 0, -0.35, -0.7, -1.05].find((a) => {
-      if (!wideReaderSpacing) return out.withinWalls(...at(g, a, across));
-      // The reader at the angled E3 window fits farther back. Check its whole base plus 2 cm.
-      const half = SIZE.reader[0] / 2 + 0.02;
-      return [-half, half].every((u) => [-half, half].every((v) => out.withinWalls(...at(g, a + u, across + v))));
-    }) ?? -1.05;
-    const [x, y] = at(g, along, across);
+    const [x, y] = readerAt(place, h, s, wideReaderSpacing, (px, py) => out.withinWalls(px, py));
     out.put('reader', place.floor, x, y, h + Math.PI, 0, false);
   }
   // A metre into the hall from the door, on whichever side of the lanes there is floor for it.

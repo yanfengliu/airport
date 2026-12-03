@@ -31,6 +31,8 @@ export interface Floor {
   stand(x: number, y: number): boolean;
   /** A straight walk across nothing walkers go round: no wall, and at the airport no rope, room's wall or furniture but what the place's staff stand in. */
   clear(ax: number, ay: number, bx: number, by: number): boolean;
+  /** Whether a straight walk goes through a wall, however near its end. A post may stand against a wall, so the last steps to it are tested by this alone: on 3 December Gate C11's agent came to their post through a wall 0.35 m short of it. */
+  through(ax: number, ay: number, bx: number, by: number): boolean;
 }
 
 /** A point `along` the place's heading and `aside` to its left from a server's spot. */
@@ -89,8 +91,10 @@ const SHORT = 0.4;
 /** Metres beyond the end of a row its door may be, nearest first. */
 const BEYOND = [1.5, 3, 5, 8];
 
-/** Metres from a post that a door round it may be, when no other will do, nearest first. */
-const ROUND = [1.5, 3, 5];
+/** Metres from a post that a door round it may be, when no other will do, nearest first, half a
+ * metre apart near it: the one gap into the pocket Gate D10's agent stands in by the glass, between
+ * the podium and the reader, is 2.5 m off. */
+const ROUND = [1.5, 2, 2.5, 3, 4, 5];
 
 /** The points of a walk, each a little way from the last: the first kept, any as good as where the walk already is dropped. */
 function tidy(points: Point[]): Point[] {
@@ -137,9 +141,11 @@ export function staffWay(place: Place, servers: readonly { x: number; y: number 
     const way = tidy(end < 0 ? [door, posts[i]] : [door, aisle[end], aisle[i], posts[i]]);
     for (let k = 1; k < way.length; k += 1) {
       const [a, b] = [way[k - 1], way[k]];
-      // The last leg is tested to a little short of the post.
-      const reach = k === way.length - 1 ? Math.max(0, 1 - SHORT / (Math.hypot(b[0] - a[0], b[1] - a[1]) || 1)) : 1;
+      // The last leg is tested to a little short of the post, and the rest of the way for a wall gone through.
+      const last = k === way.length - 1;
+      const reach = last ? Math.max(0, 1 - SHORT / (Math.hypot(b[0] - a[0], b[1] - a[1]) || 1)) : 1;
       if (!floor.clear(a[0], a[1], a[0] + (b[0] - a[0]) * reach, a[1] + (b[1] - a[1]) * reach)) return null;
+      if (last && floor.through(a[0], a[1], b[0], b[1])) return null;
     }
     return way;
   };

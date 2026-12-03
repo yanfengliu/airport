@@ -43,6 +43,20 @@ export interface LineSpot {
 }
 
 export const LANE_WIDTH = 1.3;
+/**
+ * Metres that two lines' ropes keep apart at the least: a lane's width, room for someone to walk
+ * between the feet of their stanchions. On 3 December gate A15's line ended 9 cm from A12's, the
+ * feet of the two lines' stanchions over each other.
+ */
+export const LINE_GAP = LANE_WIDTH;
+/**
+ * Metres the feet of a rope's stanchions reach to either side of it: half the depth of the run of
+ * stanchions drawn along it. A line stands with them inside the building: on 3 December the ropes of
+ * gates E11 and F22, laid along the glass, ran 3 cm through it.
+ */
+export const ROPE_FOOT = 0.175;
+/** How many lanes a line of a width has between its ropes. */
+export const lanesFor = (width: number): number => Math.max(1, Math.floor(width / LANE_WIDTH));
 /** Metres of line each person takes up, on average. */
 export const SPACING = 0.85;
 /**
@@ -130,7 +144,7 @@ export class ServiceQueue extends ServiceLine<Server> {
     const uy = Math.sin(shape.heading);
     const nx = -uy;
     const ny = ux;
-    this.lanes = Math.max(1, Math.floor(shape.width / LANE_WIDTH));
+    this.lanes = lanesFor(shape.width);
     const halfL = shape.length / 2;
     for (let lane = 0; lane < this.lanes; lane += 1) {
       const across = (lane - (this.lanes - 1) / 2) * LANE_WIDTH;

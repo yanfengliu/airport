@@ -233,11 +233,22 @@ function doorSteps(t: NonNullable<Sim['terminals']>): { steps: number; across: s
  * agent within 0.7 m of another of the gate's lanes, half a passenger and half an agent and a little
  * between.
  */
-function staffWays(t: NonNullable<Sim['terminals']>): { places: number; legs: number; makeshift: string[]; crossing: string[]; through: string[]; inLane: string[]; inFurniture: string[]; outside: string[] } {
+/** Metres from a point to the nearest of some segments. */
+function fromWalls(walls: number[], x: number, y: number): number {
+  let nearest = Infinity;
+  for (let k = 0; k < walls.length; k += 4) {
+    const [wx, wy, dx, dy] = [walls[k], walls[k + 1], walls[k + 2] - walls[k], walls[k + 3] - walls[k + 1]];
+    const along = Math.max(0, Math.min(1, ((x - wx) * dx + (y - wy) * dy) / (dx * dx + dy * dy || 1)));
+    nearest = Math.min(nearest, Math.hypot(x - wx - dx * along, y - wy - dy * along));
+  }
+  return nearest;
+}
+
+function staffWays(t: NonNullable<Sim['terminals']>): { places: number; legs: number; makeshift: string[]; crossing: string[]; through: string[]; inLane: string[]; inFurniture: string[]; outside: string[]; onWall: string[] } {
   const walls = wallSegments(t);
   const lines = [obstacleSegments(t, 0, false), obstacleSegments(t, 1, false)];
   const posted = t.plan.places.filter((pl) => ['checkin', 'checkpoint', 'customs', 'holdroom', 'shop', 'food'].includes(pl.kind));
-  const out = { places: posted.length, legs: 0, makeshift: [] as string[], crossing: [] as string[], through: [] as string[], inLane: [] as string[], inFurniture: [] as string[], outside: [] as string[] };
+  const out = { places: posted.length, legs: 0, makeshift: [] as string[], crossing: [] as string[], through: [] as string[], inLane: [] as string[], inFurniture: [] as string[], outside: [] as string[], onWall: [] as string[] };
   for (const place of posted) {
     const way = t.staffWayOf(place);
     if (way.makeshift) out.makeshift.push(place.name);
@@ -262,6 +273,11 @@ function staffWays(t: NonNullable<Sim['terminals']>): { places: number; legs: nu
         if (Math.abs((x - item.x) * c + (y - item.y) * s) < item.length / 2 + 0.25 && Math.abs(-(x - item.x) * s + (y - item.y) * c) < item.width / 2 + 0.25) out.inFurniture.push(`${place.name}, post ${i}: door in a ${item.kind}`);
       }
       if (!layout.terminals.buildings.some((building) => insidePolygon(building.poly, x, y))) out.outside.push(`${place.name}, post ${i}: door at (${x.toFixed(1)}, ${y.toFixed(1)})`);
+      // A door, and a gate agent's spot, chosen on the floor, keep half a body's width off the walls.
+      for (const [what, [px, py]] of [['door', walk[0]], ...(place.kind === 'holdroom' ? [['spot', walk[walk.length - 1]]] : [])] as [string, number[]][]) {
+        const off = fromWalls(walls[level], px, py);
+        if (off < 0.25 - 1e-6) out.onWall.push(`${place.name}, post ${i}: ${what} ${off.toFixed(2)} m from a wall`);
+      }
     });
     if (place.kind === 'holdroom') {
       const lanes = t.queues.get(place.id)?.servers ?? [];
@@ -434,14 +450,17 @@ describe('staff through a change of shift', () => {
   it('finds every place with posts a staff door on its floor, with a walk to each post through no wall, rope, room or furniture but what its staff stand in', () => {
     // Once gate agents walked through the boarding pass readers, the podiums and the lines' ropes,
     // and baristas and shop assistants through counters, tables and gondolas.
-    const { places, legs, makeshift, crossing, through, inFurniture, outside } = handover();
-    expect(places).toBeGreaterThan(250);
-    expect(legs).toBeGreaterThan(1000);
-    expect(makeshift).toEqual([]);
-    expect(crossing).toEqual([]);
-    expect(through).toEqual([]);
-    expect(inFurniture).toEqual([]);
-    expect(outside).toEqual([]);
+    expect(handover().places).toBeGreaterThan(250);
+    expect(handover().legs).toBeGreaterThan(1000);
+    // The shift's seed, and the app's, whose shops are fitted out apart.
+    for (const { makeshift, crossing, through, inFurniture, outside, onWall } of [handover(), staffWays(seven())]) {
+      expect(makeshift).toEqual([]);
+      expect(crossing).toEqual([]);
+      expect(through).toEqual([]);
+      expect(inFurniture).toEqual([]);
+      expect(outside).toEqual([]);
+      expect(onWall).toEqual([]);
+    }
   });
 
   it('stands no gate agent in another of the gate\'s boarding lanes', () => {

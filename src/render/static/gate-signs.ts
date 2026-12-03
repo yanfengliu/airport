@@ -21,6 +21,11 @@ export interface GateSign {
   podium?: Fitting;
 }
 
+/** Metres to one side of a boarding line's middle that its sign may hang, nearest first: right over
+ * it where it can, a little to one side where a board across the line's middle would go through the
+ * glass of a line laid along it, or through a wall a line stands beside, as at gates C8, E6 and E13. */
+const ASIDE = [0, 0.4, -0.4, 0.8, -0.8];
+
 /** Each room uses its assigned boarding queue. Both ends and the middle of the overhead board
  * stay inside the building and clear of its interior walls. */
 export function gateSigns(t: Terminals): GateSign[] {
@@ -33,15 +38,11 @@ export function gateSigns(t: Terminals): GateSign[] {
     const q = queue.shape;
     const ux = Math.cos(q.heading);
     const uy = Math.sin(q.heading);
-    for (const part of [0.25, 0, -0.25]) {
-      const x = q.x + ux * q.length * part;
-      const y = q.y + uy * q.length * part;
-      if (walls.across(FLOOR.airside, x, y, q.heading + Math.PI / 2, 1.21, 0.17)) continue;
-      if (![-1.21, 0, 1.21].every((w) => indoors(x - uy * w, y + ux * w))) continue;
-      if (signs.some((s) => Math.hypot(s.x - x, s.y - y) < 2.5)) continue;
-      signs.push({ label, x, y, h: FLOOR_HEIGHT[FLOOR.airside], facing: q.heading + Math.PI });
-      break;
-    }
+    const spot = ASIDE.flatMap((aside) => [0.25, 0, -0.25].map((part): [number, number] => [q.x + ux * q.length * part - uy * aside, q.y + uy * q.length * part + ux * aside]))
+      .find(([x, y]) => !walls.across(FLOOR.airside, x, y, q.heading + Math.PI / 2, 1.21, 0.17)
+        && [-1.21, 0, 1.21].every((w) => indoors(x - uy * w, y + ux * w))
+        && !signs.some((s) => Math.hypot(s.x - x, s.y - y) < 2.5));
+    if (spot) signs.push({ label, x: spot[0], y: spot[1], h: FLOOR_HEIGHT[FLOOR.airside], facing: q.heading + Math.PI });
   }
   // Each gate's podium shows the gate on its screen.
   for (const sign of signs) sign.podium = t.fittings.podiums.get(t.plan.holdroom.get(sign.label)!.id);

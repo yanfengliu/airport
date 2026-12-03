@@ -299,6 +299,35 @@ export function squaredTo(heading: number, x: number, y: number, polylines: read
   return best;
 }
 
+/**
+ * The way out through a gate's door, square to the wall the map draws it in: the nearest edge of a
+ * building's outline within `reach` metres, turned to the side no building is on, or where that is
+ * not plain, to the side nearer `toward`; `toward` itself where no edge is near. Not the way the
+ * parked aircraft points: the stands fan out at the ends of the piers and stand at angles along
+ * them, and gates laid out by them had their lines at up to 90° to the wall, a quarter of them more
+ * than 30°, and at the ends of the piers running into the next gate's (3 December).
+ */
+export function doorFacing(polys: readonly PolygonData[], x: number, y: number, toward: number, reach = 6): number {
+  let [least, nx, ny] = [reach, NaN, NaN];
+  for (const poly of polys) {
+    for (const ring of [poly.outer, ...(poly.holes ?? [])]) {
+      for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+        const [ax, ay, dx, dy] = [ring[j], ring[j + 1], ring[i] - ring[j], ring[i + 1] - ring[j + 1]];
+        const l2 = dx * dx + dy * dy;
+        if (l2 < 1e-9) continue;
+        const u = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2));
+        const d = Math.hypot(x - ax - u * dx, y - ay - u * dy);
+        if (d < least) [least, nx, ny] = [d, -dy / Math.sqrt(l2), dx / Math.sqrt(l2)];
+      }
+    }
+  }
+  if (Number.isNaN(nx)) return toward;
+  const inside = (px: number, py: number): boolean => polys.some((p) => insidePolygon(p, px, py));
+  const [ahead, behind] = [inside(x + nx * 1.5, y + ny * 1.5), inside(x - nx * 1.5, y - ny * 1.5)];
+  const out = ahead !== behind ? (ahead ? -1 : 1) : nx * Math.cos(toward) + ny * Math.sin(toward) < 0 ? -1 : 1;
+  return Math.atan2(ny * out, nx * out);
+}
+
 /** The pockets each floor leaves out and the inside walls with their doorways cut, worked out once for each map. */
 interface FloorShape {
   /** Grid positions (row * cols + col) of each floor left out. */
@@ -484,8 +513,9 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
   const holdroom = new Map<string, Place>();
   for (const s of layout.airfield.stands) {
     if (!s.contact || !s.door) continue;
-    // People boarding face the jet bridge: away from the terminal, the way the aircraft's nose points back.
-    const place = add('holdroom', `Gate ${s.id}`, FLOOR.airside, s.door[0], s.door[1], { area: s.area, heading: s.heading + Math.PI });
+    // People boarding face the jet bridge: out of the door, square to the wall it is in, toward the
+    // aircraft, whose nose points back at the terminal.
+    const place = add('holdroom', `Gate ${s.id}`, FLOOR.airside, s.door[0], s.door[1], { area: s.area, heading: doorFacing(buildings, s.door[0], s.door[1], s.heading + Math.PI) });
     if (place) holdroom.set(s.id, place);
   }
 

@@ -13,8 +13,8 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { Sim } from '../src/sim/sim.ts';
 import { ACT } from '../src/sim/terminal/people.ts';
 import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
-import { squaredTo, type Place } from '../src/sim/terminal/plan.ts';
-import { wayToServer, wayFromServer, type ServiceQueue } from '../src/sim/terminal/queue.ts';
+import { doorFacing, squaredTo, type Place } from '../src/sim/terminal/plan.ts';
+import { LANE_WIDTH, wayToServer, wayFromServer, type ServiceQueue } from '../src/sim/terminal/queue.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 
 const layout = loadLayoutFromDisk();
@@ -42,6 +42,24 @@ function corners(queue: ServiceQueue): number[][] {
   const [ux, uy] = [Math.cos(s.heading), Math.sin(s.heading)];
   const [L, H] = [s.length / 2, s.width / 2];
   return [[L, H], [L, -H], [-L, -H], [-L, H]].map(([a, b]) => [s.x + ux * a - uy * b, s.y + uy * a + ux * b]);
+}
+
+/** The least distance between segment a–b and segment c–d. */
+function segmentGap(a: readonly number[], b: readonly number[], c: readonly number[], d: readonly number[]): number {
+  if (crosses(a, b, c, d)) return 0;
+  const toSegment = (p: readonly number[], q: readonly number[], r: readonly number[]): number => {
+    const [dx, dy] = [r[0] - q[0], r[1] - q[1]];
+    const k = Math.max(0, Math.min(1, ((p[0] - q[0]) * dx + (p[1] - q[1]) * dy) / (dx * dx + dy * dy || 1)));
+    return Math.hypot(p[0] - q[0] - k * dx, p[1] - q[1] - k * dy);
+  };
+  return Math.min(toSegment(a, c, d), toSegment(b, c, d), toSegment(c, a, b), toSegment(d, a, b));
+}
+
+/** The segments of a line's ropes, each x, y to x, y. */
+function ropeSegments(queue: ServiceQueue): number[][][] {
+  const out: number[][][] = [];
+  for (const rope of queue.ropes()) for (let i = 2; i < rope.length; i += 2) out.push([[rope[i - 2], rope[i - 1]], [rope[i], rope[i + 1]]]);
+  return out;
 }
 
 /** Whether two convex outlines share floor: an edge of one crosses an edge of the other, or one holds a corner of the other. */
@@ -72,6 +90,83 @@ describe('the service lines, as laid out', () => {
       }
     }
     expect(clashes).toEqual([]);
+  });
+
+  it('leaves room to walk between any two lines\' ropes on a level', () => {
+    // Clear of each other is not enough: on 3 December gate A15's line ended 9 cm from A12's, the
+    // feet of their stanchions over each other, and four other pairs of gates' lines stood under
+    // half a metre apart. Two lines' ropes are a lane's width apart at the least, as a line's own are.
+    const ropes = lines.map(({ queue }) => ropeSegments(queue));
+    const near: string[] = [];
+    let pairs = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (levelOf(lines[i].place) !== levelOf(lines[j].place)) continue;
+        pairs += 1;
+        let least = Infinity;
+        for (const [a, b] of ropes[i]) for (const [c, d] of ropes[j]) least = Math.min(least, segmentGap(a, b, c, d));
+        if (least < LANE_WIDTH - 1e-6) near.push(`${lines[i].place.name} and ${lines[j].place.name}: ${least.toFixed(2)} m`);
+      }
+    }
+    expect(pairs).toBeGreaterThan(5000);
+    expect(near).toEqual([]);
+  });
+
+  it('faces every gate\'s readers out of its door, square to the wall it is in', () => {
+    // Laid out by the way the parked aircraft points, a quarter of the gates' lines ran at more than
+    // 30° to their walls, gate A15's at 45° to A12's beside it (3 December); and once the readers
+    // faced the door, turning a line to the floor behind as other places' are turned eleven gates'
+    // lanes a quarter turn from their readers as drawn. The two lanes stand side by side across the
+    // way out, each scanned party walks on out of the door, where there is floor ahead to walk, and
+    // each lane's reader, as drawn, faces back into the room.
+    const polys = layout.terminals.buildings.map((b) => b.poly);
+    const readers = sim.terminals!.fittings.items.filter((f) => f.kind === 'reader');
+    const gates = lines.filter((l) => l.place.kind === 'holdroom');
+    const off: string[] = [];
+    const degrees = (a: number): string => ((a * 180) / Math.PI).toFixed(0);
+    let walkedOn = 0;
+    for (const { place, queue } of gates) {
+      const stand = layout.airfield.stands.find((s) => `Gate ${s.id}` === place.name)!;
+      const out = doorFacing(polys, stand.door![0], stand.door![1], stand.heading + Math.PI);
+      const [ux, uy] = [Math.cos(out), Math.sin(out)];
+      const [a, b] = queue.servers;
+      if (b && Math.abs(((b.x - a.x) * ux + (b.y - a.y) * uy) / Math.hypot(b.x - a.x, b.y - a.y)) > 0.02) off.push(`${place.name}: lanes side by side along the way out, ${degrees(out)}°`);
+      for (const s of queue.servers) {
+        if (Math.hypot(s.exitX - s.x, s.exitY - s.y) > 0.01) {
+          walkedOn += 1;
+          const exit = Math.atan2(s.exitY - s.y, s.exitX - s.x);
+          if (!(Math.cos(exit - out) > 0.9998)) off.push(`${place.name}: out of the readers at ${degrees(exit)}°, the wall's way out ${degrees(out)}°`);
+        }
+        // A fitting's heading runs along its length, a quarter turn from the way it faces.
+        const reader = readers.reduce((best, f) => (Math.hypot(f.x - s.x, f.y - s.y) < Math.hypot(best.x - s.x, best.y - s.y) ? f : best));
+        const faces = reader.heading - Math.PI / 2;
+        if (!(Math.hypot(reader.x - s.x, reader.y - s.y) < 1.5 && Math.cos(faces - out - Math.PI) > 0.9998)) off.push(`${place.name}: reader drawn facing ${degrees(faces)}°, the wall's way out ${degrees(out)}°`);
+      }
+    }
+    expect(gates.length).toBeGreaterThan(100);
+    expect(walkedOn).toBeGreaterThan(50);
+    expect(off).toEqual([]);
+  });
+
+  it('waits every gate\'s line at its own readers', () => {
+    // Moved aside to be longer, gate A14's line had its head 10.7 m from its readers and A15's 7 m,
+    // and F18's beside the readers of F17, the next gate, its people walking through them. A gate's
+    // line waits straight behind its readers, along the glass from beside them or fanned out between,
+    // back from them no more than a step and a half.
+    const spot = { x: 0, y: 0, dx: 0, dy: 0 };
+    const far: string[] = [];
+    let gates = 0;
+    for (const { place, queue } of lines) {
+      if (place.kind !== 'holdroom') continue;
+      gates += 1;
+      queue.spotAt(0, spot);
+      const mx = queue.servers.reduce((sum, s) => sum + s.x, 0) / queue.servers.length;
+      const my = queue.servers.reduce((sum, s) => sum + s.y, 0) / queue.servers.length;
+      const d = Math.hypot(spot.x - mx, spot.y - my);
+      if (d > 6) far.push(`${place.name}: ${d.toFixed(1)} m`);
+    }
+    expect(gates).toBeGreaterThan(100);
+    expect(far).toEqual([]);
   });
 
   it('stands the crowd past a line\'s ropes in no other line\'s waiting area', () => {
@@ -296,5 +391,37 @@ describe('the service lines, as laid out', () => {
     // along the way in (8 and 10), and G's line, square, would wait across a wall from its lanes;
     // those three stand along the way in, the four others square.
     expect(squared.length).toBeGreaterThanOrEqual(4);
+  });
+});
+
+describe('the way out through a gate\'s door, on a made-up building', () => {
+  // A building 40 m by 20 m turned 30°, and doors in its walls, near them and far from them.
+  const turn = Math.PI / 6;
+  const [c, s] = [Math.cos(turn), Math.sin(turn)];
+  const world = (a: number, b: number): [number, number] => [a * c - b * s, a * s + b * c];
+  const building = { outer: [[-20, -10], [20, -10], [20, 10], [-20, 10]].flatMap(([a, b]) => world(a, b)) };
+  const facing = (a: number, b: number, toward: number): number => doorFacing([building], ...world(a, b), toward);
+  const same = (h: number, want: number): boolean => Math.abs(Math.sin(h - want)) < 1e-9 && Math.cos(h - want) > 0;
+
+  it('faces a door in a wall out of the building, square to the wall, whichever way the aircraft points', () => {
+    for (const toward of [turn + 1.2, turn - 1.2, turn + Math.PI]) {
+      expect(same(facing(20, 3, toward), turn)).toBe(true);
+      expect(same(facing(-6, 10, toward), turn + Math.PI / 2)).toBe(true);
+      expect(same(facing(-20, -4, toward), turn + Math.PI)).toBe(true);
+      expect(same(facing(9, -10, toward), turn - Math.PI / 2)).toBe(true);
+    }
+  });
+
+  it('finds the wall a door stands a little in from, and faces it the aircraft\'s side of square', () => {
+    // 2 m in from the end wall: inside the building both ways, so the aircraft's side says which.
+    expect(same(facing(18, 0, turn + 0.5), turn)).toBe(true);
+    expect(same(facing(18, 0, turn + Math.PI - 0.5), turn + Math.PI)).toBe(true);
+    // Out beyond the wall the same.
+    expect(same(facing(22, 0, turn - 0.5), turn)).toBe(true);
+  });
+
+  it('keeps the aircraft\'s way where no wall is within reach', () => {
+    expect(facing(0, 0, 1.234)).toBe(1.234);
+    expect(facing(40, 0, -0.5)).toBe(-0.5);
   });
 });

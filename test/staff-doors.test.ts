@@ -14,7 +14,7 @@ const place = (kind: PlaceKind, heading = 0): Place => ({ id: 0, kind, name: kin
 /** Three counters a desk's width apart, northwards. */
 const row = [0, 2, 4].map((y) => ({ x: 0, y }));
 /** A made-up floor: where a door may stand, the walks across nothing, and where a post may stand, by default where a door may. */
-const floorOf = (open: Floor['open'], clear: Floor['clear'] = () => true, stand: Floor['stand'] = open): Floor => ({ open, stand, clear });
+const floorOf = (open: Floor['open'], clear: Floor['clear'] = () => true, stand: Floor['stand'] = open, through: Floor['through'] = () => false): Floor => ({ open, stand, clear, through });
 const open = floorOf(() => true);
 /** A floor with a wall along y = `at`, across everything. */
 const wallAcross = (at: number): Floor => floorOf((_x, y) => Math.abs(y - at) > 0.1, (_ax, ay, _bx, by) => !(Math.min(ay, by) < at && Math.max(ay, by) > at));
@@ -150,6 +150,19 @@ describe('a gate', () => {
     const way = staffWay(place('holdroom'), [lane], glass);
     expect(way.makeshift).toBe(false);
     expect(way.ways).toEqual([[[1.6, 1], postAt(place('holdroom'), lane, glass)]]);
+  });
+
+  it('never brings an agent to a spot against a wall through the wall, however near the spot it crosses', () => {
+    // A lane 1 m north of the middle, its agent's spot 1.55 m beyond it, a wall 0.3 m past the spot:
+    // floor for a door beyond the wall, and behind the readers 2.5 m west. The walk in from beyond
+    // the wall crosses it within the 0.4 m it is tested short of the spot, as at Gate C11.
+    const lane = { x: 0, y: 1 };
+    const crosses = (_ax: number, ay: number, _bx: number, by: number): boolean => Math.min(ay, by) < 2.85 && Math.max(ay, by) > 2.85;
+    const beyond = floorOf((x, y) => y > 2.95 || x < -2.5, (ax, ay, bx, by) => !crosses(ax, ay, bx, by), undefined, crosses);
+    const way = staffWay(place('holdroom'), [lane], beyond);
+    expect(way.makeshift).toBe(false);
+    expect(near(way.ways[0][0], [-3, 2.55])).toBe(true);
+    expect(way.ways[0].every(([, y]) => y < 2.85)).toBe(true);
   });
 
   it('brings the agent of a lane cut off from the doorway by a wall in by a door on its own side', () => {

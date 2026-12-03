@@ -14,13 +14,13 @@ import { describe, expect, it } from 'vitest';
 import { terminal3ClaimHall } from '../src/shared/terminal3-claim.ts';
 import { arrivalsFootprint } from '../src/render/static/arrivals-floor.ts';
 import { pointOnClaimRing } from '../src/shared/claim-track.ts';
-import { MODEL_OF } from '../src/render/static/interiors.ts';
+import { MODEL_OF, STANCHIONS } from '../src/render/static/interiors.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { EDGE, InnerWalls, SIZE, boothAcross, insidePolygon, type Fitting, type FittingKind } from '../src/sim/terminal/fittings.ts';
 import { ACT, POSE, ROLE } from '../src/sim/terminal/people.ts';
 import { FLOOR } from '../src/sim/terminal/plan.ts';
-import { ServiceQueue, type LineSpot } from '../src/sim/terminal/queue.ts';
+import { ROPE_FOOT, ServiceQueue, type LineSpot } from '../src/sim/terminal/queue.ts';
 import { loadLayoutFromDisk, repoRoot } from './helpers/layout.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 import { once } from './helpers/once.ts';
@@ -182,7 +182,15 @@ describe('the terminals, furnished', () => {
       for (let k = 0; k < spots.length; k += 3) judge('claim spot', spots[k], spots[k + 1], support);
     }
     for (const [, spots] of f.aisles) for (let k = 0; k < spots.length; k += 3) judge('shop spot', spots[k], spots[k + 1]);
-    for (const rope of f.ropes) for (let k = 0; k < rope.pts.length; k += 2) judge('rope', rope.pts[k], rope.pts[k + 1]);
+    // The feet of the stanchions along every rope, to either side of each run at both its ends.
+    for (const rope of f.ropes) {
+      for (let k = 2; k < rope.pts.length; k += 2) {
+        const [x0, y0, x1, y1] = rope.pts.slice(k - 2, k + 2);
+        const across = (ROPE_FOOT - 0.01) / (Math.hypot(x1 - x0, y1 - y0) || 1);
+        const [nx, ny] = [-(y1 - y0) * across, (x1 - x0) * across];
+        for (const [x, y] of [[x0, y0], [x1, y1]]) for (const side of [1, -1]) judge('stanchion foot', x + side * nx, y + side * ny);
+      }
+    }
     const spot: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
     for (const [id, queue] of t.queues) {
       const kind = t.plan.places[id].kind;
@@ -343,6 +351,8 @@ describe('the terminals, furnished', () => {
   it('is drawn with models of the sizes it is laid out at', () => {
     const index = JSON.parse(readFileSync(join(repoRoot, 'public', 'models', 'index.json'), 'utf8')) as { models: { id: string; size: [number, number, number] }[] };
     const sizeOf = new Map(index.models.map((m) => [m.id, m.size]));
+    // A run of stanchions is laid out as deep as its feet reach either side of its rope.
+    expect(sizeOf.get(STANCHIONS)![2]).toBeCloseTo(2 * ROPE_FOOT, 3);
     for (const [kind, id] of Object.entries(MODEL_OF) as [FittingKind, string | null][]) {
       if (!id || kind === 'gondola' || kind === 'trolleys') continue;
       const size = sizeOf.get(id);

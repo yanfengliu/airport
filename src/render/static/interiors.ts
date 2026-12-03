@@ -126,7 +126,7 @@ export const MODEL_OF: Record<FittingKind, string | null> = {
 const SEAT_ROW = 'gate-seating-row-cc0ff3';
 const TUB_CHAIR = 'velvet-tub-chair-b0b5f8';
 const CAROUSEL = 'baggage-reclaim-carousel-7ceef0';
-const STANCHIONS = 'queue-barrier-stanchion-run-1836c8';
+export const STANCHIONS = 'queue-barrier-stanchion-run-1836c8';
 /** Further than this, metres of camera distance, the furniture is too small to see and is not drawn. */
 const DETAIL_DISTANCE = 900;
 /** Size of the tiles the furniture is drawn in, metres. */
