@@ -1,13 +1,15 @@
 import * as THREE from 'three';
 import { beforeAll, expect, it, vi } from 'vitest';
 import { terminal2ClaimNumber } from '../src/shared/claim-track.ts';
-import { claimBeltPoint } from '../src/shared/claim-belt.ts';
+import { caseLie, claimBeltPoint } from '../src/shared/claim-belt.ts';
+import { SPINNER_BODY } from '../src/render/dynamic/claim-case.ts';
 import { buildInteriors } from '../src/render/static/interiors.ts';
 import { insidePolygon } from '../src/sim/terminal/fittings.ts';
 import { FLOOR, FLOOR_HEIGHT } from '../src/sim/terminal/plan.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
+import { undersideGap } from './helpers/surface-gap.ts';
 
 const layout = loadLayoutFromDisk(), t = new Sim(layout, { seed: 7, startTime: 8 * 3600, people: true }).terminals!;
 const f = t.fittings, hall = t.plan.claim.get('D')!.domestic, indices = f.carouselsOf.get(hall.id)!;
@@ -88,7 +90,6 @@ it('draws catalog plates and two readable sign faces per mapped belt only on arr
 it('keeps displayed delivered bags on the same physical plates through one loop per belt', () => {
   const mesh = scene.arrivals.getObjectByName('interior-down-mapped-claim-belts') as THREE.Mesh;
   const bags = scene.arrivals.getObjectByName('interior-claim-bags') as THREE.InstancedMesh;
-  const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0,-1,0));
   const matrix = new THREE.Matrix4(), placed = new THREE.Vector3();
   const spy = vi.spyOn(t, 'carouselCases');
   try {
@@ -99,15 +100,20 @@ it('keeps displayed delivered bags on the same physical plates through one loop 
         const d = (k + 0.17) * track.perimeter / 32;
         scene.update(t, 2*d, 50);
         expect(bags.count).toBe(1);
-        bags.getMatrixAt(0, matrix); placed.setFromMatrixPosition(matrix);
+        bags.getMatrixAt(0, matrix);
         const [bx,by,heading] = claimBeltPoint(f.carousels[index], d/track.perimeter);
-        // The suitcase is centred on the plates, with the extended handle facing passengers.
-        const x=bx-0.10*Math.sin(heading), y=by+0.10*Math.cos(heading);
-        expect(Math.hypot(x - placed.x, y + placed.z)).toBeLessThan(0.001);
-        ray.ray.origin.set(x, 4, -y);
-        const plate = ray.intersectObject(mesh)[0]!;
-        expect(placed.y - plate.point.y).toBeGreaterThan(0.10);
-        expect(placed.y - plate.point.y).toBeLessThan(0.19);
+        // The middle of the suitcase's underside rides with the plates, where it fell on them: as far
+        // ahead of its slot as it lies, on the plates between the rim and the island, and resting on them.
+        const b = SPINNER_BODY;
+        placed.set((b.left+b.right)/2, (b.bottom+b.top)/2, b.back).applyMatrix4(matrix);
+        const ahead = (placed.x-bx)*Math.cos(heading) + (-placed.z-by)*Math.sin(heading);
+        const inward = (placed.x-bx)*-Math.sin(heading) + (-placed.z-by)*Math.cos(heading);
+        expect(Math.abs(ahead - caseLie(91).ahead)).toBeLessThan(0.05);
+        expect(inward).toBeGreaterThan(-0.5);
+        expect(inward).toBeLessThan(0.3);
+        const gap = undersideGap(models.get('spinner-suitcase-1a55f1')!.geometry, matrix, mesh);
+        expect(gap).toBeGreaterThan(-0.012);
+        expect(gap).toBeLessThan(0.012);
       }
     }
   } finally { spy.mockRestore(); }

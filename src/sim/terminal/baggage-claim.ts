@@ -1,7 +1,8 @@
 // Individual cases keep their identity from unloading to the owner's hand. A feed can put a
-// case on the moving loop only when an empty physical slot passes the fixed inlet.
+// case on the moving loop only when an empty physical slot passes the fixed inlet; each case lies
+// in its slot as it fell (`caseLie`), and its owner takes it when its handle comes by.
 import type { Carousel } from './fittings.ts';
-import { claimBeltLength } from '../../shared/claim-belt.ts';
+import { caseLie, claimBeltLength, handleAhead } from '../../shared/claim-belt.ts';
 
 export interface BeltCase { id: number; party: number; fedAt: number; phase: number }
 export interface PassengerCase {
@@ -14,7 +15,7 @@ interface CheckedCase {
   hand?: PassengerCase;
 }
 interface Belt {
-  loop: number; tick: number; next: number; slots: (CheckedCase | undefined)[];
+  length: number; loop: number; tick: number; next: number; slots: (CheckedCase | undefined)[];
   waiting: CheckedCase[];
   retired: CheckedCase[];
 }
@@ -36,7 +37,7 @@ export class BaggageClaim {
     this.belts = carousels.map(c => {
       const length = claimBeltLength(c), loop = length / SPEED;
       const slots = Array<CheckedCase | undefined>(Math.max(1, Math.floor(length / 1.25)));
-      return {loop, tick:loop / slots.length, next:-Infinity, slots, waiting:[], retired:[]};
+      return {length, loop, tick:loop / slots.length, next:-Infinity, slots, waiting:[], retired:[]};
     });
   }
 
@@ -148,12 +149,12 @@ export class BaggageClaim {
       const hand = reaching.hand;
       next = reaching.settled ? hand.liftedAt : hand.contactAt;
     } else {
-      // The earliest owned case to pass this reachable edge is the next one lifted.
+      // The earliest owned case whose handle passes this reachable edge is the next one lifted.
       const belt = this.belts[carousel];
       let selected: CheckedCase | undefined, contact = Infinity;
       for (const c of list) {
         if (c.settled || !Number.isFinite(c.fedAt) || c.carousel !== carousel) continue;
-        const first = c.fedAt + phase * belt.loop;
+        const first = c.fedAt + (phase - handleAhead(caseLie(c.id)) / belt.length) * belt.loop;
         const at = first + Math.max(0, Math.ceil((now + REACH_SECONDS - first) / belt.loop)) * belt.loop;
         if (at < contact) { contact = at; selected = c; }
       }

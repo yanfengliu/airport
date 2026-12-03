@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 import { closestOnSegment } from '../src/shared/geo.ts';
 import { claimSeparation } from '../src/sim/terminal/claim-clearance.ts';
 import { ACT, STEP } from '../src/sim/terminal/people.ts';
-import { claimBeltLength, claimPickupSpot } from '../src/shared/claim-belt.ts';
+import { caseLie, claimBeltLength, claimPickupSpot, handleAhead } from '../src/shared/claim-belt.ts';
 import { FlightBook } from '../src/sim/airside/flights.ts';
 import type { Rotation } from '../src/sim/schedule.ts';
 import { Sim } from '../src/sim/sim.ts';
@@ -78,7 +78,8 @@ it('keeps each moving case in exactly one custody across the fractional handoff 
   claim.advance(handAt,party=>party===40);
   const hand=claim.passengerCases(40,handAt)[0];
   expect(hand).toMatchObject({carousel:0,contactPhase:phase,contactAt:handAt});
-  expect(claim.cases(0,handAt-0.25).find(b=>b.id===hand.id)!.phase).toBeCloseTo(phase-0.25/(claimBeltLength(belt)/0.5));
+  // A quarter of a second before the hand meets it, its handle is a quarter of a second short of the owner.
+  expect(claim.cases(0,handAt-0.25).find(b=>b.id===hand.id)!.phase).toBeCloseTo(phase-handleAhead(caseLie(hand.id))/claimBeltLength(belt)-0.25/(claimBeltLength(belt)/0.5),4);
   expect(claim.cases(0,handAt).some(b=>b.id===hand.id)).toBe(false);
   expect(claim.cases(0,handAt).some(b=>b.id===93)).toBe(true);
   expect(claim.pickup(40,0,phase,handAt).done).toBe(false);

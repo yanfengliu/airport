@@ -6,7 +6,7 @@ import { People, ROLE, STEP } from '../src/sim/terminal/people.ts';
 import { FLOOR, FLOOR_HEIGHT } from '../src/sim/terminal/plan.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { PeopleLayer } from '../src/render/dynamic/people-layer.ts';
-import { CASE_GRIP, caseColour } from '../src/render/dynamic/claim-case.ts';
+import { CASE_GRIP, caseColour, slotAtHandle, SPINNER_BODY } from '../src/render/dynamic/claim-case.ts';
 import { claimPalm } from '../src/render/models/claim-motion.ts';
 import { buildInteriors } from '../src/render/static/interiors.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
@@ -38,7 +38,8 @@ it.each([50,650])('shows a case emerging from a public feed, reaching its ownerâ
     return Math.hypot(p.x[id]-sx,p.y[id]-sy)<.05;
   };
   ledger.advance(0,atEdge);const first=ledger.cases(index,0)[0].id;
-  const loop=claimBeltLength(c)*2, contact=phase*loop;
+  // The hand meets the case when its handle, not the middle of its slot, comes to the owner.
+  const loop=claimBeltLength(c)*2, contact=slotAtHandle(c,phase,first)*loop;
   const render=(now:number,wall=now)=>{
     layer.update(p,1,camera,x,y,wall,now);scene.update(world,now,camera);
     return [scene.arrivals.getObjectByName('interior-claim-bags'),layer.group.getObjectByName('passenger-checked-cases')] as THREE.InstancedMesh[];
@@ -46,12 +47,18 @@ it.each([50,650])('shows a case emerging from a public feed, reaching its ownerâ
   const [feed]=render(0), portal=scene.arrivals.getObjectByName('interior-down-claim-feed-hoods') as THREE.Mesh;
   expect(portal.geometry.index!.count).toBeGreaterThan(30*f.carousels.length);
   const [fx,fy,along]=claimBeltPoint(c,0), nx=-Math.sin(along),ny=Math.cos(along);
+  // How far in from the belt's run the case's underside reaches, at its nearest and furthest corners.
   const [initial,middle,out]=[0,1.3,2.6].map(now=>{
     render(now);feed.getMatrixAt(feed.userData.caseIds.indexOf(first),matrix);
-    const at=new THREE.Vector3().setFromMatrixPosition(matrix);
-    return (at.x-fx)*nx+(-at.z-fy)*ny;
+    const b=SPINNER_BODY, corners=[[b.left,b.bottom],[b.right,b.bottom],[b.right,b.top],[b.left,b.top]].map(([u,v])=>{
+      const at=new THREE.Vector3(u,v,b.back).applyMatrix4(matrix);
+      return (at.x-fx)*nx+(-at.z-fy)*ny;
+    });
+    return [Math.min(...corners),Math.max(...corners)];
   });
-  expect(initial).toBeGreaterThan(1.4);expect(middle).toBeLessThan(initial-.4);expect(out).toBeLessThan(.15);
+  // Out of the hood over the island, and then all of it on the plates: in from the rim (0.6 m out) and short of the island (0.6 m in).
+  expect(initial[0]).toBeGreaterThan(1.0);expect(middle[1]).toBeLessThan(initial[1]-.4);
+  expect(out[0]).toBeGreaterThan(-.62);expect(out[1]).toBeLessThan(.45);
   const roofRay=new THREE.Raycaster(new THREE.Vector3(fx+nx*1.65,level+3,-fy-ny*1.65),new THREE.Vector3(0,-1,0));
   expect(roofRay.intersectObject(portal)[0]?.point.y).toBeGreaterThan(level+1.5);
   ledger.advance(contact-2,atEdge);ledger.pickup(person,index,phase,contact-1);

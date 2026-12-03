@@ -27,6 +27,39 @@ function columns(mesh:Mesh) {
   return bins;
 }
 
+/**
+ * How far above the drawn faces below it the lowest point of the underside of a shape is, sampled
+ * across every face of it that looks up or down (not only at its corners, which may all lie over
+ * the grooves between a belt's slats): negative where it sinks into them. Faces more than `reach`
+ * above a point are not under it.
+ */
+export function undersideGap(shape:BufferGeometry, transform:Matrix4, ground:Mesh, reach=0.05, steps=6):number {
+  const bins=columns(ground), attr=shape.getAttribute('position'), indices=shape.getIndex()!;
+  const a=new Vector3(), b=new Vector3(), c=new Vector3(), ab=new Vector3(), ac=new Vector3(), p=new Vector3(), hit=new Vector3();
+  const ray=new Ray(new Vector3(),new Vector3(0,-1,0));
+  let lowest=Infinity;
+  for (let i=0;i<indices.count;i+=3) {
+    a.fromBufferAttribute(attr,indices.getX(i)).applyMatrix4(transform);
+    b.fromBufferAttribute(attr,indices.getX(i+1)).applyMatrix4(transform);
+    c.fromBufferAttribute(attr,indices.getX(i+2)).applyMatrix4(transform);
+    ab.subVectors(b,a); ac.subVectors(c,a);
+    // Faces that look up or down: the top ones lie above the underside, so do not lower the result.
+    const normal=new Vector3().crossVectors(ab,ac);
+    if (Math.abs(normal.y) < 0.3*normal.length()) continue;
+    for (let s=0;s<=steps;s++) for (let t=0;s+t<=steps;t++) {
+      p.copy(a).addScaledVector(ab,s/steps).addScaledVector(ac,t/steps);
+      const faces=bins.get(key(bin(p.x),bin(p.z)));
+      if (!faces) continue;
+      ray.origin.set(p.x,p.y+reach,p.z);
+      for (const f of faces) {
+        if(p.x<f.minX || p.x>f.maxX || p.z<f.minZ || p.z>f.maxZ) continue;
+        if(ray.intersectTriangle(f.a,f.b,f.c,false,hit)) lowest=Math.min(lowest,p.y-hit.y);
+      }
+    }
+  }
+  return lowest;
+}
+
 export function surfaceGap(shape:BufferGeometry, transform:Matrix4, ground:Mesh, ceiling=1.55):number {
   const bins=columns(ground), attr=shape.getAttribute('position'), p=new Vector3(), hit=new Vector3();
   const ray=new Ray(new Vector3(),new Vector3(0,-1,0));

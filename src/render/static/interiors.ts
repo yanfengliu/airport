@@ -9,8 +9,9 @@
 import * as THREE from 'three';
 import { CheckinBelt } from '../dynamic/checkin-case.ts';
 import { beltCaseMatrix } from '../dynamic/claim-case.ts';
+import { caseLie } from '../../shared/claim-belt.ts';
 import { claimFeed } from './claim-feed.ts';
-import { mappedClaimBelt, claimSignFaces } from './arrival-claim.ts';
+import { claimBeltArc, mappedClaimBelt, claimSignFaces } from './arrival-claim.ts';
 import { bridgeLines } from '../../shared/jet-bridge.ts';
 import { splitGateWalls, GATE_DOOR_HEIGHT } from '../../shared/gate-openings.ts';
 import { courtyard3 } from '../../shared/courtyard3.ts';
@@ -19,7 +20,7 @@ import { CAROUSEL_STRAIGHT, CAROUSEL_WIDTH, EDGE, LANE, SIZE, type Carousel, typ
 import { FLOOR, FLOOR_HEIGHT } from '../../sim/terminal/plan.ts';
 import type { Terminals } from '../../sim/terminal/terminals.ts';
 import { MeshBuilder, box, fillPolygon, rgb, shade, type RGB } from '../builder.ts';
-import { checkedBack, checkedGeometry, LuggageBatches } from '../models/luggage.ts';
+import { checkedBody, checkedGeometry, LuggageBatches } from '../models/luggage.ts';
 import { flatMaterial, placement, propInstances, type Model, type Models } from '../models/library.ts';
 import { ORDER, solidMesh } from './common.ts';
 import { arrivalsFootprint } from './arrivals-floor.ts';
@@ -549,7 +550,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
         at(lv, CAROUSEL, { x: c.x + ux * along - uy * off * side, y: c.y + uy * along + ux * off * side, h, facing: c.heading + (side > 0 ? Math.PI / 2 : -Math.PI / 2) });
       }
     }
-    carouselEnds(own[lv], c, h, plate, base);
+    carouselEnds(own[lv], c, h, plate, base, carouselModel);
   }
 
   // Stanchions along every rope, stretched a little to fit each run.
@@ -643,8 +644,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
         claimBags.begin();
         world.fittings.carousels.forEach((belt, index) => {
           for (const item of world.carouselCases(index, time)) {
-            const back = checkedBack(models, item.id);
-            claimBags.add(item.id, beltCaseMatrix(matrix, belt, item.phase, time - item.fedAt, back));
+            claimBags.add(item.id, beltCaseMatrix(matrix, belt, item.phase, time - item.fedAt, checkedBody(models, item.id), caseLie(item.id)));
           }
         });
         claimBags.end();
@@ -697,7 +697,7 @@ function extreme(m: Model, sign: number): RGB {
 }
 
 /** The island between a carousel's two runs and the half circles of belt at its ends. */
-function carouselEnds(b: MeshBuilder, c: Carousel, h: number, plate: RGB, base: RGB): void {
+function carouselEnds(b: MeshBuilder, c: Carousel, h: number, plate: RGB, base: RGB, module: Model | null): void {
   const ux = Math.cos(c.heading);
   const uy = Math.sin(c.heading);
   const outer = CAROUSEL_WIDTH / 2;
@@ -709,12 +709,15 @@ function carouselEnds(b: MeshBuilder, c: Carousel, h: number, plate: RGB, base: 
   for (const end of [1, -1]) {
     const cx = c.x + (ux * (end * CAROUSEL_STRAIGHT)) / 2;
     const cy = c.y + (uy * (end * CAROUSEL_STRAIGHT)) / 2;
+    // The belt round the end, its plates sloping as on the straight runs, which the cases lie on.
+    const from = c.heading + (end > 0 ? 0 : Math.PI) - Math.PI / 2;
+    if (module) claimBeltArc(b, cx, cy, from, from + Math.PI, outer, inner, h, module);
     for (let i = 0; i < steps; i += 1) {
       // Round the end: from one side, through the way it points, to the other.
       const am = c.heading + (end > 0 ? 0 : Math.PI) - Math.PI / 2 + (Math.PI * (i + 0.5)) / steps;
       const half = Math.PI / steps / 2;
       // The belt's skirt and plates round the end, and the island inside them.
-      box(b, cx + (Math.cos(am) * (outer + inner)) / 2, cy + (Math.sin(am) * (outer + inner)) / 2, h, h + 0.48, 0.6, outer * Math.sin(half) + 0.05, am, base, plate);
+      if (!module) box(b, cx + (Math.cos(am) * (outer + inner)) / 2, cy + (Math.sin(am) * (outer + inner)) / 2, h, h + 0.48, 0.6, outer * Math.sin(half) + 0.05, am, base, plate);
       box(b, cx + (Math.cos(am) * inner) / 2, cy + (Math.sin(am) * inner) / 2, h, h + 0.8, inner / 2, inner * Math.sin(half) + 0.05, am, island, islandTop);
     }
   }

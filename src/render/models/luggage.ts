@@ -1,6 +1,6 @@
 import { BufferGeometry, Color, DynamicDrawUsage, Group, InstancedMesh, Matrix4, Vector3 } from 'three';
 import { distantLuggage } from './distant-luggage.ts';
-import { CASE_GRIP, caseColour } from '../dynamic/claim-case.ts';
+import { CASE_GRIP, caseColour, SPINNER_BODY, type CaseBody } from '../dynamic/claim-case.ts';
 import {flatMaterial, uploadInstances, type Model, type Models} from './library.ts';
 
 const spinner='spinner-suitcase-1a55f1';
@@ -62,6 +62,11 @@ export function checkedGeometry(models:Models|null,id:number):BufferGeometry|und
 export function checkedBack(models:Models|null,id:number):number {
   if(!luggageModel(models,checkedStyle(id))?.info.grip)return -.158;
   return checkedGeometry(models,id)?.boundingBox?.min.z??-.158;
+}
+/** The box round a checked case as it is held, to lay it on a belt by. */
+export function checkedBody(models:Models|null,id:number):CaseBody {
+  const box=luggageModel(models,checkedStyle(id))?.info.grip ? checkedGeometry(models,id)?.boundingBox : undefined;
+  return box ? {left:box.min.x,right:box.max.x,bottom:box.min.y,top:box.max.y,back:box.min.z} : SPINNER_BODY;
 }
 
 /** A draw call per occupied silhouette. Instance storage grows independently with demand. */

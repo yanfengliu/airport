@@ -6,6 +6,43 @@ interface Belt { x: number; y: number; heading: number; width: number; length: n
 type Location = [number, number, number];
 const feeds = new WeakMap<ClaimTrack, number>();
 
+/**
+ * How a case came to rest on the sloping plates after tumbling off the feed: how far ahead of the
+ * middle of its slot it lies (m), how far it is turned from lying square across the belt with its
+ * handle to the aisle (rad, towards the way the belt runs when positive), and how far up the plates
+ * from the lip it stopped (m). Most slide down until they meet the lip; a few are held higher.
+ */
+export interface CaseLie { ahead: number; turn: number; caught: number }
+
+/** How far either way of the middle of its slot a case lies: two cases, each at most 0.74 m long at any turn, keep apart on slots 1.25 m apart. */
+export const CASE_AHEAD = 0.2;
+/** Of cases, those turned less than 25° from square, and those less than 70° (the rest lie up to 100°, nearly along the belt). */
+const SQUARE = 0.3, ASKEW = 0.72;
+/** The share of cases held up the slope, and how far up at most. */
+const HELD = 0.25, HELD_UP = 0.08;
+/** Metres from the middle of a case lying on the belt to the top of its handle, as the checked cases are on average (from 0.18 m for a valise to 0.31 m for a suitcase). */
+export const HANDLE_FROM_MIDDLE = 0.28;
+
+/** Fixed numbers in [0, 1) for one case, independent of each other, from its id. */
+function draw(id: number, k: number): number {
+  let x = Math.imul((id ^ Math.imul(k + 1, 0x9e3779b9)) >>> 0, 0x85ebca6b);
+  x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35);
+  return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
+}
+
+/** How this case lies on any belt it rides, from its id, so the simulation and the drawing agree. */
+export function caseLie(id: number): CaseLie {
+  const kind = draw(id, 0), within = draw(id, 1);
+  const degrees = kind < SQUARE ? 25 * within : kind < ASKEW ? 25 + 45 * within : 70 + 30 * within;
+  const turn = (draw(id, 2) < 0.5 ? -1 : 1) * degrees * Math.PI / 180;
+  return { ahead: (draw(id, 3) * 2 - 1) * CASE_AHEAD, turn, caught: draw(id, 4) < HELD ? draw(id, 5) * HELD_UP : 0 };
+}
+
+/** Metres ahead of the middle of its slot at which the handle of a case lying so passes those at the belt. */
+export function handleAhead(lie: CaseLie): number {
+  return lie.ahead + HANDLE_FROM_MIDDLE * Math.sin(lie.turn);
+}
+
 function feedDistance(track: ClaimTrack): number {
   const cached = feeds.get(track);
   if (cached !== undefined) return cached;
@@ -44,7 +81,8 @@ export function claimBeltPoint(c: Belt, phase: number): Location {
   return [c.x+cx*u-cy*v,c.y+cy*u+cx*v,c.heading+heading];
 }
 
-export function claimPickupSpot(c: Belt, phase: number): Location {
+/** Where someone stands to take a case off the belt at `phase`, facing it: 0.46 m out from its rim, or `closer` than that to reach a handle lying further in. */
+export function claimPickupSpot(c: Belt, phase: number, closer = 0): Location {
   const [x,y,heading] = claimBeltPoint(c,phase);
   const nx=Math.sin(heading), ny=-Math.cos(heading);
   let rim=0.6;
@@ -59,5 +97,5 @@ export function claimPickupSpot(c: Belt, phase: number): Location {
     }
     if (Number.isFinite(nearest)) rim=nearest;
   }
-  return [x+(rim+0.46)*nx,y+(rim+0.46)*ny,heading+Math.PI/2];
+  return [x+(rim+0.46-closer)*nx,y+(rim+0.46-closer)*ny,heading+Math.PI/2];
 }

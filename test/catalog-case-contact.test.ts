@@ -5,7 +5,7 @@ import { buildInteriors } from '../src/render/static/interiors.ts';
 import { BaggageRoomScene, ROOM_MODELS } from '../src/render/baggage-room-scene.ts';
 import { CHECKED_STYLES, checkedStyle, checkedGeometry } from '../src/render/models/luggage.ts';
 import { claimPalm } from '../src/render/models/claim-motion.ts';
-import { CASE_GRIP, bendAtHip } from '../src/render/dynamic/claim-case.ts';
+import { CASE_GRIP, bendAtHip, slotAtHandle } from '../src/render/dynamic/claim-case.ts';
 import { PeopleLayer } from '../src/render/dynamic/people-layer.ts';
 import { placement } from '../src/render/models/library.ts';
 import { People, ROLE } from '../src/sim/terminal/people.ts';
@@ -68,8 +68,9 @@ it('keeps each receipt’s geometry through reclaim, hand contact, and walking a
   for (const id of receipts) {
     const item = {id, member:0, carousel:index, contactPhase:phase, reachAt:8, contactAt:9, liftedAt:10};
     layer.claims={passengerCases:()=>[item]};
+    // Until the hand meets it the case is in the slot that brings its handle to the owner.
     const world = Object.assign(Object.create(airport) as typeof airport,{carouselCases:(c:number,t:number)=>
-      c===index && t<9 ? [{id, phase, party:owner, fedAt:0}] : []});
+      c===index && t<9 ? [{id, phase:slotAtHandle(belt,phase,id), party:owner, fedAt:0}] : []});
     for (const camera of [50,650]) {
       scene.update(world,8.999,camera);
       const resting = submitted(scene.arrivals,'interior-claim-bags',id);

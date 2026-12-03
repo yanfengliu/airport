@@ -13,6 +13,8 @@ export function claimFeed(builder: MeshBuilder, c: Carousel, h: number) {
   for(const side of [-1,1]) box(builder,cx+side*.63*tx,cy+side*.63*ty,h+.79,h+1.64,.055,.48,along,steel,steel);
   box(builder,cx,cy,h+1.59,h+1.68,.685,.51,along,steel,top);
   box(builder,cx+nx*.47,cy+ny*.47,h+.77,h+1.61,.65,.035,along,dark,dark);
-  // The return value places the catalog belt module directly underneath the hood.
-  return {x:x+1.10*nx+.20*tx,y:y+1.10*ny+.20*ty,h:h+.76,facing:along,sx:.48,sy:.11,sz:1.08};
+  // The return value places the catalog belt module directly underneath the hood, from the back
+  // of the hood to just over the top of the plates: no further, so that the cases riding round,
+  // turned as they lie and some held up the slope, pass under its end.
+  return {x:x+1.23*nx+.20*tx,y:y+1.23*ny+.20*ty,h:h+.76,facing:along,sx:.44,sy:.11,sz:1.08};
 }

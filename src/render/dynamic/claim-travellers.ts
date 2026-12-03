@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { Fittings } from '../../sim/terminal/fittings.ts';
 import type { PassengerCase } from '../../sim/terminal/baggage-claim.ts';
 import { Crowd, type Models } from '../models/library.ts';
-import { checkedBack, LuggageBatches } from '../models/luggage.ts';
+import { checkedBody, LuggageBatches } from '../models/luggage.ts';
 import { claimActor, handCaseMatrix } from './claim-case.ts';
 
 /** The same family positions at both distances after any member collects a case. */
@@ -34,12 +34,12 @@ export class ClaimTravellers {
     if (!cases.length) return false;
     const current=cases[cases.length-1], hand=(cases.length-1)%2;
     [x,y]=place ?? carryingPlace(member,size,x,y,face,walking);
-    const actor=claimActor(crowd.model,current,fittings.carousels[current.carousel],now,x,y,h,face,tall,walked,hand,checkedBack(this.models,current.id));
+    const actor=claimActor(crowd.model,current,fittings.carousels[current.carousel],now,x,y,h,face,tall,walked,hand,checkedBody(this.models,current.id));
     if (!crowd.add(actor.x,actor.y,actor.h,actor.face,actor.frame,outfit,tall,actor.pitch,actor.hip,actor.ankle)) return false;
     for (const [slot,item] of cases.entries()) {
       if (now<item.contactAt) continue;
       const transform = handCaseMatrix(this.matrix, crowd.model, actor, item, fittings.carousels[item.carousel],
-        tall, now, slot % 2, checkedBack(this.models, item.id));
+        tall, now, slot % 2, checkedBody(this.models, item.id));
       this.batches.add(item.id, transform);
     }
     return true;
