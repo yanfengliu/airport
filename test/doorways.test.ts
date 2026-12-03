@@ -370,4 +370,65 @@ describe('a walker whose place in a cell lies on a rope or an edge', () => {
     const place = (people as unknown as { placeIn(id: number, grid: NavGrid, target: number, level: Obstacles): [number, number] }).placeIn(id, grid, cell, rope);
     expect(place).toEqual([gx, gy]);
   });
+
+  it('gets there when the way from the middle to its place runs through a rope\'s end, at the map\'s round points far from the origin', () => {
+    // On 3 December an arriving pair at the head of Customs G's line, in a pocket of ropes that hid
+    // every cell nearer their goal, made for their own cell, and was sent between its middle and
+    // their place in it at every step for 15 hours: the way from the middle to the place ran
+    // through the very end of a rope, at a round point as the map's are, and with the place and
+    // where they stood kept in single precision, 1,300 m from the origin, the rope was across that
+    // way from a step along it but not from the middle. Here a pocket of rope 2.4 m square round the
+    // middle of a cell there, a rope ending on the way from the middle to the place, at two points
+    // along it, out to either side, and the walker at the middle, with offsets the whole range
+    // over, at a slow pace and a brisk one: everyone gets out to the goal, two cells on.
+    const [x0, y0] = [-1305, -240];
+    const grid = new NavGrid([{ outer: [x0, y0, x0 + 15, y0, x0 + 15, y0 + 7.5, x0, y0 + 7.5] }], 2.5, CONFIG.walking.way);
+    const [mx, my] = [x0 + 6.25, y0 + 3.75];
+    const cell = grid.cellAt(mx, my);
+    const goal = grid.cellAt(mx + 5, my);
+    const field = grid.field([goal]);
+    const failures: string[] = [];
+    let walkers = 0;
+    for (let i = 0; i < 200; i += 7) {
+      for (let j = 0; j < 200; j += 7) {
+        // Offsets as People keeps them, from `jitter`, and as they are meant, in metres.
+        const [ox, oy] = [(i / 100 - 1) * 0.9, (j / 100 - 1) * 0.9];
+        if (Math.hypot(ox, oy) < 0.3) continue;
+        const jitter = (((i - 256 * j) % 200) + 200) % 200 | (j << 8);
+        for (const along of [0.6, 0.9]) {
+          for (const side of [1, -1]) {
+            const obstacles = new Obstacles();
+            const h = 1.2;
+            for (const [ax, ay, bx, by] of [[-h, -h, h, -h], [h, -h, h, h], [h, h, -h, h], [-h, h, -h, -h]]) obstacles.add(mx + ax, my + ay, mx + bx, my + by);
+            const [ex, ey] = [mx + along * ox, my + along * oy];
+            const r = Math.hypot(ox, oy);
+            obstacles.add(ex, ey, ex - (oy / r) * side, ey + (ox / r) * side);
+            for (const speed of [0.5, 1.3]) {
+              const people = new People(4, [grid], () => 0);
+              people.obstacles = [obstacles, obstacles];
+              const f = people.addField(0, field, grid.cx[goal], grid.cy[goal]);
+              const id = people.add(ROLE.passenger, 0, mx, my, speed, 0, jitter);
+              expect([people.ox[id], people.oy[id]]).toEqual([Math.fround(ox), Math.fround(oy)]);
+              people.setScript(id, [STEP.walk, f]);
+              walkers += 1;
+              // What the people benchmark watches for walkers making no way (tools/sim/people.ts): the
+              // cell made for while walking, first the walker's own, and none once there.
+              let makingFor = -1;
+              // Idle until its first step takes up the script; idle again once there.
+              for (let now = 0; now < 60; now += CONFIG.dt) {
+                people.step(now, CONFIG.dt, 0, 1);
+                if (makingFor < 0) makingFor = people.makingFor(id);
+                if (people.act[id] === ACT.idle) break;
+              }
+              const what = `offsets ${ox.toFixed(3)},${oy.toFixed(3)}, rope ${along} along, side ${side}, pace ${speed}`;
+              if (people.act[id] !== ACT.idle) failures.push(`${what}: at ${people.x[id].toFixed(3)},${people.y[id].toFixed(3)} after a minute`);
+              if (makingFor !== cell || people.makingFor(id) !== -1) failures.push(`${what}: making for ${makingFor} at first, ${people.makingFor(id)} at the end`);
+            }
+          }
+        }
+      }
+    }
+    expect(walkers).toBe(6160);
+    expect(failures.slice(0, 6)).toEqual([]);
+  });
 });

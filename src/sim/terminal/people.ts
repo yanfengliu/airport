@@ -130,6 +130,9 @@ export class People {
   private toward: Int32Array;
   /** The cell a walker last looked from at the way on to the cell it is stepping to; -1 for none. */
   private lookedFrom: Int32Array;
+  /** Where in the cell it is stepping to a walker makes for, settled as it chose the cell. */
+  private placeX: Float32Array;
+  private placeY: Float32Array;
   /** A point someone called to a server goes by on the way there: the mouth of a lane; NaN for none. */
   private viaX: Float32Array;
   private viaY: Float32Array;
@@ -198,6 +201,8 @@ export class People {
     this.aim = new Int32Array(capacity).fill(-1);
     this.toward = new Int32Array(capacity).fill(-1);
     this.lookedFrom = new Int32Array(capacity).fill(-1);
+    this.placeX = new Float32Array(capacity);
+    this.placeY = new Float32Array(capacity);
     this.viaX = new Float32Array(capacity).fill(NaN);
     this.viaY = new Float32Array(capacity).fill(NaN);
     this.script = new Int32Array(capacity * STEPS * 2);
@@ -234,6 +239,14 @@ export class People {
   /** The seat table: x, y and the way the sitter faces, three numbers per seat. */
   setSeats(seats: ArrayLike<number>): void {
     this.seats = seats;
+  }
+
+  /**
+   * The cell someone walking a distance field is stepping to, or -1 for anyone doing anything else.
+   * Each cell stepped to is nearer the goal than the last, so making for one long is being stuck.
+   */
+  makingFor(id: number): number {
+    return this.alive[id] === 1 && this.act[id] === ACT.walk ? this.toward[id] : -1;
   }
 
   /** The signal a person is standing or sitting waiting for, or -1 when that is not what they are doing. */
@@ -629,21 +642,28 @@ export class People {
     // A walker looks on coming into a cell and on getting to its place in the one it was making
     // for: which cell it then makes for, one it can see past the walls, ropes and furniture walkers
     // keep clear of (obstacles), is the library's `nextCell` (src/sim/behaviour/walking/steering.ts).
+    // Where in that cell it makes for is settled as it chooses the cell, and kept until it chooses
+    // another, so that it gets there. Settled afresh at every step from where it then stood, it
+    // could flip between the middle and its own place for ever: on 3 December an arriving pair at
+    // the head of Customs G's line did so for 15 hours, the way from the middle to their place
+    // running through the very end of a rope, which rounding put across that way from a step along
+    // it but not from the middle.
     const level = this.obstacles?.[this.floor[id] === 0 ? 0 : 1];
-    const choice = preference(id);
     let target = this.toward[id];
-    let place = target >= 0 ? this.placeIn(id, grid, target, level) : null;
-    const there = place !== null && Math.abs(this.x[id] - place[0]) < 0.01 && Math.abs(this.y[id] - place[1]) < 0.01;
+    const there = target >= 0 && Math.abs(this.x[id] - this.placeX[id]) < 0.01 && Math.abs(this.y[id] - this.placeY[id]) < 0.01;
     if (target < 0 || this.lookedFrom[id] !== cell || there) {
-      const next = nextCell(grid, field, this.x[id], this.y[id], cell, target, there, level, choice);
-      if (next !== target) place = null;
-      target = next;
-      this.toward[id] = target;
+      const next = nextCell(grid, field, this.x[id], this.y[id], cell, target, there, level, preference(id));
       this.lookedFrom[id] = cell;
+      if (next !== target) {
+        target = next;
+        this.toward[id] = target;
+        const [px, py] = this.placeIn(id, grid, target, level);
+        this.placeX[id] = px;
+        this.placeY[id] = py;
+      }
     }
     const pace = paceIn(CROWD, grid.occupancy[target]);
-    const [gx, gy] = place ?? this.placeIn(id, grid, target, level);
-    this.moveTowards(id, gx, gy, this.speed[id] * pace * dt);
+    this.moveTowards(id, this.placeX[id], this.placeY[id], this.speed[id] * pace * dt);
     const now = grid.cellAt(this.x[id], this.y[id]);
     if (now >= 0 && now !== cell) {
       if (grid.occupancy[cell] > 0) grid.occupancy[cell] -= 1;
@@ -710,9 +730,9 @@ export class People {
   }
 
   /**
-   * Where a walker makes for in a cell: a little off its middle, each their own way, unless
-   * something walkers keep clear of stands between the middle and there, or between the walker
-   * and there; then the middle.
+   * Where a walker makes for in a cell, as it chooses the cell: a little off its middle, each their
+   * own way, unless something walkers keep clear of stands between the middle and there, or between
+   * the walker and there; then the middle.
    */
   private placeIn(id: number, grid: NavGrid, target: number, level: Obstacles | undefined): [number, number] {
     const [mx, my] = [grid.cx[target], grid.cy[target]];

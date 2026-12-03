@@ -5,8 +5,9 @@
 //
 // Every `every` simulated seconds: parties and staff inside, people created, boarded, missed and
 // gone, security and check-in waits, bags, and the time a step takes. At the end, the books are
-// balanced: everyone created must have boarded, missed, left, or still be inside; and the run's
-// fingerprints, of the people and of the airside, at every hour (tools/sim/fingerprint.ts).
+// balanced: everyone created must have boarded, missed, left, or still be inside; nobody walking
+// may have made no way for ten minutes; and the run's fingerprints, of the people and of the
+// airside, at every hour (tools/sim/fingerprint.ts).
 
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -40,10 +41,32 @@ let lastSteps = 0;
 const prints: Record<string, Print> = {};
 const marks: Golden = {};
 const HOUR_STEPS = Math.round(3600 / CONFIG.dt);
+// Walkers who make no way. Someone walking a distance field steps to cells ever nearer its goal
+// (src/sim/behaviour/walking/steering.ts), and a cell is 2.5 m, which the slowest pace in a crowd
+// crosses in well under a minute: making for one cell ten minutes is being stuck, as an arriving
+// pair at the head of Customs G's line was for 15 hours on 3 December, sent between the middle of
+// a cell and their place in it at every step. Looked at every ten seconds.
+const LOOK_STEPS = Math.round(10 / CONFIG.dt);
+const NO_WAY = 600;
+const makingFor = new Map<number, { serial: number; cell: number; since: number }>();
+const madeNoWay = new Set<number>();
 while (sim.time < end) {
   sim.step();
   if (sim.steps % FOLD_STEPS === 0) printSim(prints, sim);
   if (sim.steps % HOUR_STEPS === 0) mark(marks, prints);
+  if (sim.steps % LOOK_STEPS === 0) {
+    const p = t.people;
+    for (let id = 0; id < p.high; id += 1) {
+      const cell = p.makingFor(id);
+      const was = makingFor.get(id);
+      if (cell < 0) makingFor.delete(id);
+      else if (!was || was.serial !== p.serial[id] || was.cell !== cell) makingFor.set(id, { serial: p.serial[id], cell, since: sim.time });
+      else if (sim.time - was.since >= NO_WAY && !madeNoWay.has(was.serial)) {
+        madeNoWay.add(was.serial);
+        console.log(`made no way: #${was.serial} at ${p.x[id].toFixed(1)}, ${p.y[id].toFixed(1)} on floor ${p.floor[id]}, making for cell ${cell} since ${formatClock(sim.secondsOfDay - NO_WAY)}`);
+      }
+    }
+  }
   if (sim.time >= nextReport) {
     nextReport += every;
     const s = t.stats;
@@ -92,11 +115,12 @@ const share = (part: number, whole: number): number => part / Math.max(1, whole)
 if (departingBalance !== 0) failures.push(`${departingBalance} departing unaccounted`);
 if (t.lingering() > 0) failures.push(`${t.lingering()} departing people still inside an hour after their flight left`);
 if (arrivingBalance !== 0) failures.push(`${arrivingBalance} arriving unaccounted`);
+if (madeNoWay.size) failures.push(`${madeNoWay.size} walking made no way for ten minutes`);
 if (b.pendingOutbound + b.loaded + b.leftBehind + b.misrouted + b.returned !== b.checked + b.transferAccepted) failures.push('checked bags without an outcome');
 if (b.collected + b.lost + t.arrivingBagsInside() !== b.arrived) failures.push('arriving bags without an outcome');
 if (share(s.departing.missed, s.departing.boarded + s.departing.missed) >= 0.02) failures.push('2% or more missed their flight');
 if (share(s.connecting.missed, s.connecting.boarded + s.connecting.missed) >= 0.02) failures.push('2% or more missed their connection');
 if (share(b.leftBehind + b.misrouted + b.lost, b.checked + b.transferAccepted + b.arrived) >= 0.01) failures.push('1% or more of bags mishandled');
 if (percentile(t.waitsWithLines('checkpoint'), 0.95) >= 30 * 60) failures.push('the 95th-percentile security wait, those still in line counted, is 30 minutes or more');
-console.log(failures.length ? `FAIL: ${failures.join('; ')}` : 'pass: everyone and every bag accounted for, misses, mishandling and security waits within their limits');
+console.log(failures.length ? `FAIL: ${failures.join('; ')}` : 'pass: everyone and every bag accounted for, nobody walking stuck, misses, mishandling and security waits within their limits');
 process.exit(failures.length ? 1 : 0);
