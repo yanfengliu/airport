@@ -193,5 +193,6 @@ Where the work falls short of the scope as written, or of what the reviewers ask
 - **Tuning numbers**: the tower's, the slots', the schedule's, the weather's and the staff's are in `src/sim/config.ts`, as `AGENTS.md` asks; about seventy in the ground traffic, roads, trains and terminals are still in their modules (F8).
 - **Road errands** at the curbs follow flight loads and actual gate arrival times. Individual cars and traveller parties still have separate identities. Garage trips retain their traffic profile.
 - **The edge of the map** shows in the widest views; the camera no longer looks past it.
+- **Customs flights** are parked at gates with no customs hall when the international terminal's are taken (31 of 130 a day on seed 7, at B, C, D and F), and their passengers walk off the bridge and are moved to the customs hall at A or G. The map has 24 contact stands at A and G, of which 17 are usable, against 42 customs aircraft on the ground at the evening peak: aircraft on long stays towed off the gates, or buses from remote stands to the customs halls, would settle it (found 2026-12-03).
 
 Follow-ups proposed to the owner: re-planning a departure to another runway when its runway closes; the remaining tuning numbers into the config, checked by unchanged checksums; crossing traffic inside road junctions.

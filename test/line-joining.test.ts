@@ -292,3 +292,74 @@ describe('joining a line from outside its ropes', () => {
     expect(through).toBe(0);
   });
 });
+
+describe('leaving a server once served', () => {
+  it('steps aside in front of a passport booth and walks on past its side, never through it', () => {
+    // On 3 December those stamped at passport control walked straight on from the window to the
+    // far side of the booth, through its front corner. Where a server's way out begins with a step
+    // aside, People takes it first (the ways out themselves are the layout's, held by
+    // test/line-layout.test.ts). A hall 40 m by 30 m, a line of three lanes, entered at its back,
+    // two windows 1.8 m apart at its head with a booth between them, 2.43 m deep and 2.74 m across,
+    // its middle 1.615 m ahead; each window's way out a step of 0.92 m aside, to 0.45 m clear of the
+    // booth's side, and 3.33 m on. People come one by one from all round, and go on past the booth
+    // once served.
+    const grid = new NavGrid([{ outer: [0, 0, 40, 0, 40, 30, 0, 30] }], 2.5, CONFIG.walking.way);
+    const [bx, by, halfDeep, halfWide] = [27 + 1.615, 15, 2.43 / 2, 2.74 / 2];
+    const windows = [-1, 1].map((side) => ({ x: 27, y: 15 + side * 0.9, exitViaX: 27, exitViaY: 15 + side * 1.82, exitX: 27 + 3.33, exitY: 15 + side * 1.82 }));
+    const queue = new ServiceQueue({ x: 20, y: 15, heading: 0, length: 10, width: 3 * LANE_WIDTH }, windows);
+    queue.setOpen(2);
+    const booth = new Obstacles();
+    const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => [bx + a * halfDeep, by + b * halfWide]);
+    for (let k = 0; k < 4; k += 1) {
+      const [[x0, y0], [x1, y1]] = [corners[k], corners[(k + 1) % 4]];
+      grid.addWall(x0, y0, x1, y1, WALL_THROUGH);
+      booth.add(x0, y0, x1, y1);
+    }
+    const people = new People(32, [grid], () => 0);
+    people.obstacles = [booth, booth];
+    queue.blocked = (x0, y0, x1, y1) => booth.crosses(x0, y0, x1, y1);
+    let served = 0;
+    people.events = { notify: () => {}, called: () => {}, served: () => (served += 1), left: () => {}, serviceTime: () => 5 };
+    const q = people.addQueue(queue);
+    // To a cell beside a point outside the entrance, its middle, and the point (Terminals.entryWay).
+    const { x: ex, y: ey } = queue.entrance;
+    const out = Math.sign(ex - 20) || -1;
+    expect(out).toBe(-1);
+    const cell = grid.cellAt(ex + out * 4.25, ey);
+    const way = [STEP.walk, people.addField(0, grid.field([cell]), grid.cx[cell], grid.cy[cell]), STEP.point, people.addPoint(grid.cx[cell], grid.cy[cell]), STEP.point, people.addPoint(ex + out * 3, ey)];
+    const away = grid.cellAt(38.75, 15);
+    const toAway = people.addField(0, grid.field([away]), grid.cx[away], grid.cy[away]);
+    const rng = new Rng(9);
+    // Each comer by the number they came in as: who leaves frees their slot for whoever comes next.
+    const comers = new Map<number, number>();
+    let came = 0;
+    const besideWindow = new Set<number>();
+    let through = 0;
+    const was = new Map<number, [number, number]>();
+    for (let now = 0, next = 0; now < 900; now += CONFIG.dt) {
+      if (now >= next && came < 16) {
+        let [x, y] = [0, 0];
+        do [x, y] = [rng.range(1, 39), rng.range(1, 29)];
+        while (Math.abs(x - 20) < 7 && Math.abs(y - 15) < 5 || Math.abs(x - bx) < 3 && Math.abs(y - by) < 3);
+        const id = people.add(ROLE.passenger, 0, x, y, rng.range(1.1, 1.5), 0, rng.int(200) | (rng.int(200) << 8));
+        people.setScript(id, [...way, STEP.queue, q, STEP.walk, toAway, STEP.leave, 0]);
+        comers.set(id, came);
+        came += 1;
+        was.delete(id);
+        next = now + rng.range(15, 30);
+      }
+      people.step(now, CONFIG.dt, 0, 1);
+      people.stepQueues(now);
+      for (const [id, comer] of comers) {
+        if (!people.alive[id]) continue;
+        const at = was.get(id);
+        if (at && booth.crosses(at[0], at[1], people.x[id], people.y[id])) through += 1;
+        if (people.act[id] === ACT.exit && windows.some((w) => Math.hypot(people.x[id] - w.exitViaX, people.y[id] - w.exitViaY) < 0.05)) besideWindow.add(comer);
+        was.set(id, [people.x[id], people.y[id]]);
+      }
+    }
+    expect(served).toBe(16);
+    expect(besideWindow.size).toBe(16);
+    expect(through).toBe(0);
+  });
+});

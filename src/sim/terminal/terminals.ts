@@ -20,7 +20,7 @@ import { CONFIG } from '../config.ts';
 import { AIRCRAFT, AIRLINES, AIRLINE_BY_CODE } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
 import { Concessions, tradingHours, type ConcessionSummary } from './concessions.ts';
-import { BOOTH_FROM_PASSENGER, BRANDS, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, orient, withinAny, type Fitting, type Fittings, type SeatKind } from './fittings.ts';
+import { BOOTH_FROM_PASSENGER, boothAcross, BRANDS, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, orient, withinAny, type Fitting, type Fittings, type SeatKind } from './fittings.ts';
 import { postAt, staffWay, type Floor, type Point, type StaffWay } from './staff-doors.ts';
 import { cellBeside, linkNear, type Link } from './staff-commutes.ts';
 import { UNREACHABLE } from '../behaviour/walking/grid.ts';
@@ -28,7 +28,7 @@ import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
 import { PassengerBridges, type ParkedAircraft, type Passage } from './passenger-bridges.ts';
 import { BRIDGE_FLOW, People, POSE, ROLE, STEP } from './people.ts';
 import { FLOOR, FLOOR_HEIGHT, WALL_THROUGH, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
-import { LANE_WIDTH, ServiceQueue, TURN_IN } from './queue.ts';
+import { LANE_WIDTH, ServiceQueue, TURN_IN, wayToServer, wayFromServer, type ServerAt } from './queue.ts';
 import { Obstacles } from '../behaviour/walking/obstacles.ts';
 import { Facility } from '../behaviour/lines/facility.ts';
 import { meanService, serviceTime } from '../behaviour/lines/service.ts';
@@ -88,16 +88,19 @@ const { staffing: STAFFING, service: SERVICE, night: NIGHT } = CONFIG.lines;
 const SHOW_UP = CONFIG.travellers.showUp;
 /** Metres from its gate within which a party can be boarding that gate's flight. */
 const GATE_REACH = 60;
+/** Metres between servers, by the kind of place: see queueAt. */
+const SPACING: Partial<Record<PlaceKind, number>> = { checkin: 2.0, checkpoint: 3.0, customs: 1.8, holdroom: 1.6 };
 /**
  * The room a server's desk, booth or reader takes up with whoever works it, from where the
  * passenger stands at it, metres: its middle along the line's heading and across it (to the left),
  * and half its length and width. A check-in desk stands from the passenger back to the airline's
  * wall behind its agent, half a metre to the passenger's right; a passport booth behind each pair
- * of windows; a gate's reader beside the lane, by the door.
+ * of windows, with the gaps either side of it to the next (across from the booth's middle, which
+ * stands beside its server: `boothAcross`); a gate's reader beside the lane, by the door.
  */
 const SERVER_ROOM: Partial<Record<PlaceKind, { along: number; across: number; halfL: number; halfW: number }>> = {
   checkin: { along: (DESK_FROM_PASSENGER + SIZE.desk[1] / 2 + 0.35 - 0.3) / 2, across: -0.5, halfL: (DESK_FROM_PASSENGER + SIZE.desk[1] / 2 + 0.35 + 0.3) / 2, halfW: SIZE.desk[0] / 2 },
-  customs: { along: (BOOTH_FROM_PASSENGER + SIZE.booth[1] / 2 - 0.3) / 2, across: 0, halfL: (BOOTH_FROM_PASSENGER + SIZE.booth[1] / 2 + 0.3) / 2, halfW: SIZE.booth[0] / 2 },
+  customs: { along: (BOOTH_FROM_PASSENGER + SIZE.booth[1] / 2 - 0.3) / 2, across: 0, halfL: (BOOTH_FROM_PASSENGER + SIZE.booth[1] / 2 + 0.3) / 2, halfW: SIZE.booth[0] / 2 + (SPACING.customs ?? 0) / 2 },
   holdroom: { along: -0.35, across: 0, halfL: 0.85, halfW: 0.95 },
 };
 /** How far from a checkpoint the screened may step across to the concourse's floor, metres: its widest bank of lanes and then some. */
@@ -122,8 +125,6 @@ const LUGGAGE_SHOWN = 4;
 const DROPS_KEPT = 150;
 /** A gate's travellers may sit at the seats of other gates this close, metres. */
 const NEAR_SEATS = 30;
-/** Metres between servers, by the kind of place: see queueAt. */
-const SPACING: Partial<Record<PlaceKind, number>> = { checkin: 2.0, checkpoint: 3.0, customs: 1.8, holdroom: 1.6 };
 
 /** Furniture a walker goes round, as round a wall: everything that stands on the floor but the seats, and the body scanners and arches a lane takes people through. */
 const WALKED_ROUND = new Set(['desk', 'kiosk', 'xray', 'bins', 'booth', 'podium', 'reader', 'shelf', 'gondola', 'till', 'newsstand', 'counter', 'kitchen', 'table', 'lowtable', 'plant', 'bin', 'trolleys', 'atm', 'bottlefiller', 'sink', 'stall']);
@@ -163,6 +164,27 @@ interface FloorRect {
 type Turned<T extends FloorRect = FloorRect> = T & { ux: number; uy: number };
 const turned = <T extends FloorRect>(r: T): Turned<T> => ({ ...r, ux: Math.cos(r.heading), uy: Math.sin(r.heading) });
 const holds = (r: Turned, x: number, y: number): boolean => Math.abs((x - r.x) * r.ux + (y - r.y) * r.uy) <= r.halfL && Math.abs(-(x - r.x) * r.uy + (y - r.y) * r.ux) <= r.halfW;
+/** Whether the straight way from (ax, ay) to (bx, by) runs into a rectangle, along its edges aside. */
+const runsInto = (r: Turned, ax: number, ay: number, bx: number, by: number): boolean => {
+  // In the rectangle's own frame, the part of the way between each pair of its sides.
+  const [pa, qa] = [(ax - r.x) * r.ux + (ay - r.y) * r.uy, -(ax - r.x) * r.uy + (ay - r.y) * r.ux];
+  const [pb, qb] = [(bx - r.x) * r.ux + (by - r.y) * r.uy, -(bx - r.x) * r.uy + (by - r.y) * r.ux];
+  let [t0, t1] = [0, 1];
+  for (const [start, run, half] of [[pa, pb - pa, r.halfL], [qa, qb - qa, r.halfW]]) {
+    if (Math.abs(run) < 1e-12) {
+      if (Math.abs(start) >= half - 1e-6) return false;
+      continue;
+    }
+    const [e0, e1] = [(-half - start) / run, (half - start) / run];
+    t0 = Math.max(t0, Math.min(e0, e1));
+    t1 = Math.min(t1, Math.max(e0, e1));
+    if (t1 - t0 <= 1e-9) return false;
+  }
+  return true;
+};
+
+/** The ways to a line's servers from its head, and from them once served, as legs x, y to x, y. */
+const servingWays = (queue: ServiceQueue): number[][] => queue.servers.flatMap((s) => [...wayToServer(queue, s), ...wayFromServer(s)]);
 
 /** A place's servers and the line waiting for them, as laid out (see Terminals.layOutLine). */
 interface LaidLine {
@@ -170,7 +192,7 @@ interface LaidLine {
   heading: number;
   /** Servers the place was to have; `front` has those that fit. */
   wanted: number;
-  front: { x: number; y: number; exitX?: number; exitY?: number; approachX?: number; approachY?: number }[];
+  front: ServerAt[];
   /** How many of `front` the head of the line reaches without passing a wall. */
   reached: number;
   area: { x: number; y: number; length: number; width: number; heading: number };
@@ -483,6 +505,8 @@ export class Terminals {
   private readonly deskRows: Turned<FloorRect & { owner: number }>[] = [];
   /** Where each line already laid out waits, between its ropes, as a rectangle like a desk row's; on the arrivals level (0) or the departures level (1). */
   private readonly lineAreas: Turned<FloorRect & { level: number }>[] = [];
+  /** The ways to and from the servers of each line laid out, as legs x, y to x, y (`wayToServer`, `wayFromServer`), on the arrivals level (0) or the departures level (1). */
+  private readonly lineWays: { level: number; legs: number[][] }[] = [];
   /** Seat groups each place's people may use, worked out the first time they are needed. */
   private readonly nearSeats = new Map<number, number[]>();
   /** Walks to where each queue is joined, by place id. */
@@ -986,6 +1010,7 @@ export class Terminals {
     this.deskRows.push(...laid.ownRows.map((r) => turned({ ...r, owner: place.id })));
     const queue = new ServiceQueue(laid.area, laid.front, laid.crowd);
     this.lineAreas[id] = turned({ x: laid.area.x, y: laid.area.y, heading: laid.area.heading, halfL: laid.area.length / 2, halfW: laid.area.width / 2, level: laid.level });
+    this.lineWays[id] = { level: laid.level, legs: servingWays(queue) };
     queue.setOpen(place.kind === 'holdroom' ? laid.front.length : Math.min(STAFFING.least, laid.front.length));
     this.queues.set(place.id, queue);
     return queue;
@@ -993,7 +1018,8 @@ export class Terminals {
 
   /**
    * Where the map draws a wall between the head of a line and one of its own desks, lanes, booths
-   * or readers (a counter's front, a booth's glass, a gate's screen), whoever is called there walks
+   * or readers (a counter's front, a booth's glass, a gate's screen), or across the way on past a
+   * passport booth (behind the row of booths at Customs G), whoever is called or served there walks
    * through it: there is a way through; and where it runs through the room a desk, booth or reader
    * and whoever works it take up, it is not there. Cut before anything else is put on the floor,
    * while the walking grid holds only the walls.
@@ -1001,23 +1027,19 @@ export class Terminals {
   private openServicePassages(): void {
     const steps: { floor: IndoorFloor; from: [number, number]; to: [number, number] }[] = [];
     const areas: FloorArea[] = [];
-    const head = { x: 0, y: 0, dx: 0, dy: 0 };
-    const out = { x: 0, y: 0, dx: 0, dy: 0 };
     for (const [placeId, queue] of this.queues) {
       const place = this.plan.places[placeId];
       const floor: IndoorFloor = place.floor === FLOOR.arrivals ? 'arrivals' : 'departures';
       const room = SERVER_ROOM[place.kind];
       const [ux, uy] = [Math.cos(place.heading), Math.sin(place.heading)];
-      queue.spotAt(0, head);
-      queue.headExit(out);
-      for (const s of queue.servers) {
-        // The way whoever is called takes (People.approachServer): along the line to its head, a
-        // step out past the ropes, then by the server's approach, if it has one, to it; a
-        // checkpoint's lane is reached at its mouth.
-        const approach = !Number.isNaN(s.approachX);
-        const legs: [number, number][] = [[head.x, head.y], [out.x, out.y], ...(approach ? [[s.approachX, s.approachY] as [number, number]] : []), ...(place.kind === 'checkpoint' && approach ? [] : [[s.x, s.y] as [number, number]])];
-        for (let i = 1; i < legs.length; i += 1) steps.push({ floor, from: legs[i - 1], to: legs[i] });
-        if (room) areas.push({ floor, x: s.x + ux * room.along - uy * room.across, y: s.y + uy * room.along + ux * room.across, heading: place.heading, halfL: room.halfL, halfW: room.halfW });
+      for (const [k, s] of queue.servers.entries()) {
+        // The way whoever is called takes from the line's head; and at passport control the way out
+        // whoever is served there takes, past the booth (a lane or a gate lets out short of a wall
+        // instead: layOutLine).
+        for (const [ax, ay, bx, by] of [...wayToServer(queue, s), ...(place.kind === 'customs' ? wayFromServer(s) : [])]) steps.push({ floor, from: [ax, ay], to: [bx, by] });
+        // A passport booth's room is round the booth, where it stands beside its server.
+        const across = place.kind === 'customs' ? boothAcross(k, queue.servers.length, SPACING.customs ?? 0) : room?.across ?? 0;
+        if (room) areas.push({ floor, x: s.x + ux * room.along - uy * across, y: s.y + uy * room.along + ux * across, heading: place.heading, halfL: room.halfL, halfW: room.halfW });
       }
     }
     const opened = openWhereCrossed(this.plan.walls, steps, areas);
@@ -1242,7 +1264,7 @@ export class Terminals {
     if (place.kind === 'checkpoint') {
       ownRows.push({ x: rowX + ux * LANE_MIDDLE[0], y: rowY + uy * LANE_MIDDLE[0], heading, halfL: LANE_HALF[0], halfW: ((servers - 1) / 2) * spacing + LANE_HALF[1] });
     }
-    const front: { x: number; y: number; exitX?: number; exitY?: number; approachX?: number; approachY?: number }[] = [];
+    const front: ServerAt[] = [];
     // A checkpoint keeps only the lanes that fit where its row stands (all of them, if none does).
     const keep = place.kind === 'checkpoint' ? Array.from({ length: servers }, (_, i) => laneFits(rowX, rowY, i)) : [];
     const keepAll = !keep.some(Boolean);
@@ -1255,8 +1277,21 @@ export class Terminals {
       // to the next; out of the door to the jet bridge.
       let along = NaN;
       let aside = 0;
-      if (place.kind === 'checkpoint') [along, aside] = [7.6, LANE.scanner];
-      else if (place.kind === 'holdroom') {
+      let stepAside = false;
+      // Whether the way straight from one point to another is clear of the walls inside, a body's
+      // width across and a little past its ends, and ends within the building's walls.
+      const clear = (ax: number, ay: number, bx: number, by: number): boolean => {
+        const [dx, dy] = [bx - ax, by - ay];
+        return withinWalls(bx, by) && !this.innerWalls.across(place.floor, (ax + bx) / 2, (ay + by) / 2, Math.atan2(dy, dx), Math.hypot(dx, dy) / 2 + 0.18, 0.25);
+      };
+      // A point `a` along the way the row faces and `c` across it from the server.
+      const from = (a: number, c: number): [number, number] => [x + ux * a - uy * c, y + uy * a + ux * c];
+      if (place.kind === 'checkpoint') {
+        // Past the belt's end, a metre on or short of a wall there: on 3 December the way out of
+        // Checkpoint C's last lane ended 0.2 m beyond one.
+        aside = LANE.scanner;
+        along = [7.6, 7.3, 7.0].find((a) => clear(x, y, ...from(a, aside))) ?? 7.6;
+      } else if (place.kind === 'holdroom') {
         // A reader beside a partition needs a shorter exit before passengers turn toward the bridge.
         along = [3, 2.5, 2, 1.5, 1, 0.5].find((a) =>
           withinWalls(x + ux * (a + 0.5), y + uy * (a + 0.5))
@@ -1264,14 +1299,19 @@ export class Terminals {
         ) ?? 0;
       }
       else if (place.kind === 'customs') {
-        // A booth stands between each pair of servers: each walks on past its own side of it.
-        const alone = i % 2 === 0 && i === servers - 1;
-        const side = i % 2 === 0 ? -1 : 1;
+        // A booth stands between each pair of servers (`boothAcross`): each steps aside in front of
+        // it, clear of its nearer side, and walks on past that side in the gap to the next. Straight
+        // on from the window, every customs server's way out ran through the booth's front corner
+        // (3 December). Where a wall the map draws stands across the gap, there is a way through it
+        // (openServicePassages).
+        const middle = boothAcross(i, servers, spacing);
         const beside = SIZE.booth[0] / 2 + 0.45;
         along = BOOTH_FROM_PASSENGER + SIZE.booth[1] / 2 + 0.5;
-        aside = alone ? beside : side * (beside - spacing / 2);
+        aside = middle > 0 ? middle - beside : middle + beside;
+        stepAside = true;
       }
-      const served: { x: number; y: number; exitX?: number; exitY?: number; approachX?: number; approachY?: number } = Number.isNaN(along) ? { x, y } : { x, y, exitX: x + ux * along - uy * aside, exitY: y + uy * along + ux * aside };
+      const served: ServerAt = Number.isNaN(along) ? { x, y } : { x, y, exitX: x + ux * along - uy * aside, exitY: y + uy * along + ux * aside };
+      if (stepAside) [served.exitViaX, served.exitViaY] = [x - uy * aside, y + ux * aside];
       // Into a security lane from its mouth, behind its bins, not across the lanes beside it.
       if (place.kind === 'checkpoint') [served.approachX, served.approachY] = [x - ux * LANE_MOUTH, y - uy * LANE_MOUTH];
       front.push(served);
@@ -1298,6 +1338,25 @@ export class Terminals {
       for (let k = 0; k < areas.length; k += 1) {
         const o = areas[k];
         if (k !== own && o && o.level === lineLevel && holds(o, x, y)) return true;
+      }
+      return false;
+    };
+    // Nor across the ways another line's people are called by to its servers and leave them by, nor
+    // with its own ways there through another line: on 3 December those boarding at gate B10 walked
+    // through B11's line, laid out between B10's and its readers, and those at A11 and A14 through
+    // A13's and A11's.
+    const crossesWays = (cx: number, cy: number, len: number, wide: number): boolean => {
+      const r = turned({ x: cx, y: cy, heading, halfL: len / 2, halfW: wide / 2 });
+      for (let k = 0; k < this.lineWays.length; k += 1) {
+        const w = this.lineWays[k];
+        if (k === own || !w || w.level !== lineLevel) continue;
+        for (const [ax, ay, bx, by] of w.legs) if (runsInto(r, ax, ay, bx, by)) return true;
+      }
+      const legs = servingWays(new ServiceQueue({ x: cx, y: cy, heading, length: len, width: wide }, front));
+      for (let k = 0; k < this.lineAreas.length; k += 1) {
+        const o = this.lineAreas[k];
+        if (k === own || !o || o.level !== lineLevel) continue;
+        for (const [ax, ay, bx, by] of legs) if (runsInto(o, ax, ay, bx, by)) return true;
       }
       return false;
     };
@@ -1335,7 +1394,7 @@ export class Terminals {
       share(cx, cy, len, wide) === 1 &&
       (!clearOfWalls || !this.innerWalls.across(place.floor, cx, cy, heading, len / 2, wide / 2)) &&
       (!reachingAll || reached(cx, cy, len, wide) === front.length) &&
-      (!clearOfLines || !overlapsLine(cx, cy, len, wide, heading));
+      (!clearOfLines || (!overlapsLine(cx, cy, len, wide, heading) && !crossesWays(cx, cy, len, wide)));
     // Between the row and the ropes' front, an aisle: at a checkpoint, the lanes' mouths stand in it,
     // clear of the ropes, for those called to cross it to their lane.
     const aisle = place.kind === 'checkpoint' ? LANE_MOUTH + 0.4 : 2;

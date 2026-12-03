@@ -14,7 +14,7 @@ import { claimTrack, pointOnClaimRing, ringLength, terminal2ClaimNumber, type Cl
 import type { AreaKind, ClosedRoom, IndoorWall, Layout, PolygonData } from '../../shared/layout.ts';
 import type { NavGrid } from '../behaviour/walking/grid.ts';
 import { FLOOR, type Place, type TerminalPlan } from './plan.ts';
-import type { ServiceQueue } from './queue.ts';
+import { wayToServer, type ServiceQueue } from './queue.ts';
 import { arrivalAmenities } from './arrival-amenities.ts';
 
 export type FittingKind =
@@ -175,6 +175,8 @@ export interface Fittings {
   restrooms: Map<number, RestroomFit>;
   /** At each station's ticket machines, by the place id of the way in from it: where people use each machine, and wait. */
   ticketMachines: Map<number, { spots: number[]; waits: number[] }>;
+  /** Each gate's podium, by the gate's place id: its screen shows the gate. */
+  podiums: Map<number, Fitting>;
 }
 
 /** Where people go in a restroom, each point x, y and the way they face there, three numbers each. */
@@ -385,6 +387,7 @@ class Layouter {
   readonly groupsOf = new Map<number, number[]>();
   readonly restrooms = new Map<number, RestroomFit>();
   readonly ticketMachines = new Map<number, { spots: number[]; waits: number[] }>();
+  readonly podiums = new Map<number, Fitting>();
   /** The mapped restrooms on each level (0 arrivals, 1 departures), which nobody puts seats in. */
   readonly restroomRooms: [PolygonData[], PolygonData[]] = [[], []];
   readonly carousels: Carousel[] = [];
@@ -596,6 +599,7 @@ class Layouter {
       rooms: this.rooms,
       restrooms: this.restrooms,
       ticketMachines: this.ticketMachines,
+      podiums: this.podiums,
     };
   }
 }
@@ -604,6 +608,9 @@ class Layouter {
 function at(f: { x: number; y: number; ux: number; uy: number }, along: number, across: number): [number, number] {
   return [f.x + f.ux * along - f.uy * across, f.y + f.uy * along + f.ux * across];
 }
+
+/** Half the width kept clear, metres, along the way from the head of a line to where someone is served. */
+const SERVED_HALF = 0.3;
 
 /** Everything inside the terminals, laid out from the plan, its queues and the mapped rooms. */
 export function buildFittings(layout: Layout, plan: TerminalPlan, queues: ReadonlyMap<number, ServiceQueue>, brandOf: (place: Place) => number, island: (place: Place) => boolean = () => false): Fittings {
@@ -617,6 +624,21 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
   for (const id of ids) {
     const { x, y, heading, length, width } = queues.get(id)!.shape;
     out.claim(plan.places[id].floor, x, y, heading, length / 2, width / 2, false);
+  }
+  // Nor on the way from a line's head to where its people are served, to the spot itself: on 3
+  // December a podium stood on a boarding lane's spot at gates D6 and F18, the next gate's, set out
+  // where there was room before the lane's own reader, and those boarding there scanned from inside
+  // it; kept off the spot, it stood between D6's line and its readers, and at 11 gates the podium
+  // stood on such a way. (The ways on from a server lead off through a lane, past a booth's side, out
+  // of the door: nothing set out where there is room is set out there.)
+  for (const id of ids) {
+    const place = plan.places[id];
+    const queue = queues.get(id)!;
+    for (const s of queue.servers) {
+      for (const [ax, ay, bx, by] of wayToServer(queue, s)) {
+        out.claim(place.floor, (ax + bx) / 2, (ay + by) / 2, Math.atan2(by - ay, bx - ax), Math.hypot(bx - ax, by - ay) / 2, SERVED_HALF, false);
+      }
+    }
   }
   // The counters, lanes, booths and gates: they are where the queues say.
   for (const id of ids) {
@@ -946,16 +968,41 @@ function checkpoint(out: Layouter, place: Place, queue: ServiceQueue): void {
 /** Passport control: a booth to each pair of servers, an officer at each of its windows. */
 function customs(out: Layouter, place: Place, queue: ServiceQueue): void {
   const h = place.heading;
-  for (let i = 0; i < queue.servers.length; i += 2) {
-    const a = queue.servers[i];
-    const b = queue.servers[Math.min(i + 1, queue.servers.length - 1)];
-    const [x, y] = at(frameAt((a.x + b.x) / 2, (a.y + b.y) / 2, h), BOOTH_FROM_PASSENGER, 0);
+  const servers = queue.servers;
+  // The way the row runs, server to server, and how far apart they stand.
+  const [rx, ry] = servers.length > 1 ? [servers[1].x - servers[0].x, servers[1].y - servers[0].y] : [0, 0];
+  const spacing = Math.hypot(rx, ry);
+  for (let i = 0; i < servers.length; i += 2) {
+    const a = servers[i];
+    const m = spacing > 0 ? boothAcross(i, servers.length, spacing) / spacing : 0;
+    const [x, y] = at(frameAt(a.x + rx * m, a.y + ry * m, h), BOOTH_FROM_PASSENGER, 0);
     out.put('booth', place.floor, x, y, h + Math.PI);
   }
 }
 
+/**
+ * Where the booth of passport control's server `i` of `count` stands across from it, metres, the
+ * way the next server stands: between each pair of servers; the last, alone, beside it as if a
+ * second stood beyond, so that a gap is left to the booth before it (centred on its server, it met
+ * that booth, and the one before had no way past); a booth for one server alone, on it.
+ */
+export function boothAcross(i: number, count: number, spacing: number): number {
+  if (count === 1) return 0;
+  return i % 2 === 0 ? spacing / 2 : -spacing / 2;
+}
+
 /** Metres from where a passenger stands at passport control to the middle of the booth. */
 export const BOOTH_FROM_PASSENGER = 0.4 + SIZE.booth[1] / 2;
+
+/**
+ * Where else a gate's podium may stand, nearest its door first, metres along the way the gate faces
+ * (back into the hall, from 0.6 m to 7 m) and across it (up to 6.8 m either side), every 0.4 m.
+ */
+const PODIUM_SPOTS = (() => {
+  const spots: [number, number][] = [];
+  for (let i = 0; i <= 16; i += 1) for (let j = -17; j <= 17; j += 1) spots.push([-0.6 - 0.4 * i, 0.4 * j]);
+  return spots.sort((p, q) => Math.hypot(p[0], p[1]) - Math.hypot(q[0], q[1]));
+})();
 
 /** The gate: a reader at each boarding lane, the podium beside them. */
 function podium(out: Layouter, place: Place, queue: ServiceQueue, wideReaderSpacing: boolean): void {
@@ -977,10 +1024,23 @@ function podium(out: Layouter, place: Place, queue: ServiceQueue, wideReaderSpac
   }
   // A metre into the hall from the door, on whichever side of the lanes there is floor for it.
   const [pl, pw] = SIZE.podium;
+  const fits = (x: number, y: number, heading: number, clearOfWalls: boolean): boolean => out.fits(place.floor, x, y, heading, pl / 2, pw / 2, false, undefined, clearOfWalls);
   const sides = [[-1.0, 3.4], [-1.0, -3.4], [-2.6, 3.4], [-2.6, -3.4], [-1.0, 5.2], [-1.0, -5.2], [-4.2, 3.4], [-4.2, -3.4], [-5.8, 3.4], [-5.8, -3.4], [-2.6, 6.5], [-2.6, -6.5]].map(([a, side]) => at(f, a, side));
-  // Two gates sharing a door share a desk: the second finds no room and has none of its own.
-  const side = sides.find(([x, y]) => out.fits(place.floor, x, y, h + Math.PI / 2, pl / 2, pw / 2, false)) ?? sides.find(([x, y]) => out.fits(place.floor, x, y, h + Math.PI / 2, pl / 2, pw / 2, false, undefined, false));
-  if (side) out.put('podium', place.floor, side[0], side[1], h + Math.PI);
+  const side = sides.find(([x, y]) => fits(x, y, h + Math.PI / 2, true)) ?? sides.find(([x, y]) => fits(x, y, h + Math.PI / 2, false));
+  if (side) {
+    out.podiums.set(place.id, out.put('podium', place.floor, side[0], side[1], h + Math.PI));
+    return;
+  }
+  // Otherwise on the floor nearest the door that there is room for it: at gate D10, in a recess of
+  // the building, the walk from the head of the line to the readers crosses the whole of one side,
+  // and the glass is close on the other; and at A7, two metres from A6's door, A6's desk stood where
+  // its own would, and its own stands beside it.
+  for (const [along, across] of PODIUM_SPOTS) {
+    const [x, y] = at(f, along, across);
+    if (!fits(x, y, h + Math.PI / 2, true)) continue;
+    out.podiums.set(place.id, out.put('podium', place.floor, x, y, h + Math.PI));
+    return;
+  }
 }
 
 /**

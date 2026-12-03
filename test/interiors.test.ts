@@ -17,7 +17,7 @@ import { pointOnClaimRing } from '../src/shared/claim-track.ts';
 import { MODEL_OF } from '../src/render/static/interiors.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
-import { EDGE, InnerWalls, SIZE, insidePolygon, type Fitting, type FittingKind } from '../src/sim/terminal/fittings.ts';
+import { EDGE, InnerWalls, SIZE, boothAcross, insidePolygon, type Fitting, type FittingKind } from '../src/sim/terminal/fittings.ts';
 import { ACT, POSE, ROLE } from '../src/sim/terminal/people.ts';
 import { FLOOR } from '../src/sim/terminal/plan.ts';
 import { ServiceQueue, type LineSpot } from '../src/sim/terminal/queue.ts';
@@ -89,10 +89,20 @@ describe('the terminals, furnished', () => {
         }
         if (place.kind === 'customs') expect(near(booths, s.x, s.y, 2.6), `${place.name}: a booth`).toBe(true);
       }
-      // Its own gate desk, or one it shares with the gate beside it.
       if (place.kind === 'holdroom') expect(near(podiums, place.x, place.y, 8), `${place.name}: a gate desk`).toBe(true);
     }
     expect(servers).toBeGreaterThan(500);
+    // Each its own: on 3 December gate A7, two metres from A6's door, had none.
+    expect(podiums.length).toBe([...t.queues.keys()].filter((id) => places[id].kind === 'holdroom').length);
+  });
+
+  it('stands a passport booth between each pair of windows, beside a last odd one and before a lone one', () => {
+    // Where it stands across from each window, metres, the way the next window stands: the ways out
+    // of passport control step aside from it (Terminals.layOutLine) as the booths are set out from
+    // it. A lone window has no next one to measure by: its booth stands before it, and its way out
+    // steps aside from there.
+    expect([0, 1, 2, 3, 4].map((i) => boothAcross(i, 5, 1.8))).toEqual([0.9, -0.9, 0.9, -0.9, 0.9]);
+    expect(boothAcross(0, 1, 1.8)).toBe(0);
   });
 
   it('gives nearly every gate seats of its own, and every gate seats within a short walk', () => {

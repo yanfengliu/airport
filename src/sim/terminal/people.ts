@@ -133,7 +133,7 @@ export class People {
   /** Where in the cell it is stepping to a walker makes for, settled as it chose the cell. */
   private placeX: Float32Array;
   private placeY: Float32Array;
-  /** A point someone called to a server goes by on the way there: the mouth of a lane; NaN for none. */
+  /** A point someone called to a server goes by on the way there, the mouth of a lane, or on the way out from it, beside a booth; NaN for none. */
   private viaX: Float32Array;
   private viaY: Float32Array;
   private script: Int32Array;
@@ -488,8 +488,11 @@ export class People {
           }
           break;
         case ACT.exit:
-          // Out through the lane or past the booth, then on with the script.
-          if (this.moveTowards(id, this.tx[id], this.ty[id], this.speed[id] * dt)) this.act[id] = ACT.idle;
+          // Out through the lane, past the reader, or aside in front of the booth and on past it;
+          // then on with the script.
+          if (!Number.isNaN(this.viaX[id])) {
+            if (this.moveTowards(id, this.viaX[id], this.viaY[id], this.speed[id] * dt)) this.viaX[id] = NaN;
+          } else if (this.moveTowards(id, this.tx[id], this.ty[id], this.speed[id] * dt)) this.act[id] = ACT.idle;
           break;
         case ACT.queued: {
           // Where to stand is set for the whole line at once, in stepQueues; the way there goes
@@ -843,6 +846,8 @@ export class People {
             this.act[person] = ACT.exit;
             this.tx[person] = s.exitX;
             this.ty[person] = s.exitY;
+            this.viaX[person] = s.exitViaX;
+            this.viaY[person] = s.exitViaY;
           }
           this.events?.served(person, q, server);
         },

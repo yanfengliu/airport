@@ -43,21 +43,8 @@ export function gateSigns(t: Terminals): GateSign[] {
       break;
     }
   }
-  // A podium faces into the hall beside its gate. Some shared boarding doors have one desk.
-  for (const podium of t.fittings.items) {
-    if (podium.kind !== 'podium') continue;
-    const facing = podium.heading - Math.PI / 2;
-    let nearest = Infinity;
-    let assigned: GateSign | undefined;
-    for (const sign of signs) {
-      const gate = t.plan.holdroom.get(sign.label)!;
-      const distance = Math.hypot(podium.x - gate.x, podium.y - gate.y);
-      if (distance >= nearest || distance > 8 || Math.cos(facing - gate.heading - Math.PI) < 0.9999) continue;
-      assigned = sign;
-      nearest = distance;
-    }
-    if (assigned) assigned.podium = podium;
-  }
+  // Each gate's podium shows the gate on its screen.
+  for (const sign of signs) sign.podium = t.fittings.podiums.get(t.plan.holdroom.get(sign.label)!.id);
   return signs;
 }
 

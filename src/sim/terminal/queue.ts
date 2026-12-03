@@ -23,10 +23,16 @@ export interface Server extends Counter {
   /** Where someone served here walks to before going on: through the lane, past the booth; NaN for nowhere. */
   exitX: number;
   exitY: number;
+  /** Where someone served here steps to first on the way out: aside, in front of the booth, to walk on past its side; NaN for straight out. */
+  exitViaX: number;
+  exitViaY: number;
   /** Where someone called here comes by on the way: the mouth of a lane, behind its bins; NaN for straight there. */
   approachX: number;
   approachY: number;
 }
+
+/** Where a server stands, and the ways to it and out from it that it has: what a line is laid out with. */
+export type ServerAt = { x: number; y: number } & Partial<Pick<Server, 'exitX' | 'exitY' | 'exitViaX' | 'exitViaY' | 'approachX' | 'approachY'>>;
 
 /** A point on the line, and which way the line runs there towards its head. */
 export interface LineSpot {
@@ -110,9 +116,9 @@ export class ServiceQueue extends ServiceLine<Server> {
   /** Whether the crowd has every place near enough that it may stand in. */
   private crowdFull = false;
 
-  constructor(shape: QueueShape, servers: readonly { x: number; y: number; exitX?: number; exitY?: number; approachX?: number; approachY?: number }[], standable: ((x: number, y: number) => boolean) | null = null) {
+  constructor(shape: QueueShape, servers: readonly ServerAt[], standable: ((x: number, y: number) => boolean) | null = null) {
     super(
-      servers.map((s) => ({ ...counter(), x: s.x, y: s.y, exitX: s.exitX ?? NaN, exitY: s.exitY ?? NaN, approachX: s.approachX ?? NaN, approachY: s.approachY ?? NaN })),
+      servers.map((s) => ({ ...counter(), x: s.x, y: s.y, exitX: s.exitX ?? NaN, exitY: s.exitY ?? NaN, exitViaX: s.exitViaX ?? NaN, exitViaY: s.exitViaY ?? NaN, approachX: s.approachX ?? NaN, approachY: s.approachY ?? NaN })),
       { recent: CONFIG.lines.recent, atDesk: CONFIG.lines.atDesk },
     );
     this.shape = shape;
@@ -551,4 +557,34 @@ export class ServiceQueue extends ServiceLine<Server> {
     const [back, from, to] = [-length / 2, -side, (1 - this.lanes / 2) * LANE_WIDTH];
     return [x + ux * back - uy * from, y + uy * back + ux * from, x + ux * back - uy * to, y + uy * back + ux * to];
   }
+}
+
+/** The legs of the way out from a server, each as x, y to x, y: by the step aside, if it has one, to the exit; none for no way out. */
+export function wayFromServer(s: Readonly<Server>): [number, number, number, number][] {
+  if (Number.isNaN(s.exitX)) return [];
+  if (Number.isNaN(s.exitViaX)) return [[s.x, s.y, s.exitX, s.exitY]];
+  return [[s.x, s.y, s.exitViaX, s.exitViaY], [s.exitViaX, s.exitViaY, s.exitX, s.exitY]];
+}
+
+/**
+ * The legs of the way whoever is called to a server takes from the head of the line
+ * (People.approachServer), each as x, y to x, y: a step out past the ropes, then by the server's
+ * approach, if it has one, to it. A security lane's mouth, its approach, is come to from behind the
+ * row of mouths, stepping back to it first from in front.
+ */
+export function wayToServer(queue: ServiceQueue, s: Readonly<Server>): [number, number, number, number][] {
+  const head = { x: 0, y: 0, dx: 0, dy: 0 };
+  const step = { x: 0, y: 0, dx: 0, dy: 0 };
+  queue.spotAt(0, head);
+  queue.headExit(step);
+  const pts: [number, number][] = [[head.x, head.y], [step.x, step.y]];
+  if (!Number.isNaN(s.approachX)) {
+    const [dx, dy] = [s.x - s.approachX, s.y - s.approachY];
+    const length2 = dx * dx + dy * dy;
+    const ahead = length2 ? ((step.x - s.approachX) * dx + (step.y - s.approachY) * dy) / length2 : 0;
+    if (ahead > 0.01) pts.push([step.x - ahead * dx, step.y - ahead * dy]);
+    pts.push([s.approachX, s.approachY]);
+  }
+  pts.push([s.x, s.y]);
+  return pts.slice(1).map(([bx, by], i) => [pts[i][0], pts[i][1], bx, by]);
 }

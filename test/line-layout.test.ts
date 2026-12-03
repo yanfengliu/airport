@@ -4,16 +4,17 @@
 // through the wall; a security lane on the far side of a wall from its line has its travellers
 // walk through the wall to reach it; a checkpoint laid out along a step of the walking grid stands
 // at an angle to the building. Each was seen in the app (seed 8, 07:00) before it was held here.
-// Bound: the layout as built, and from it the two ways people take that it alone decides: from a
-// line's head to the server that called, and into a line from where a walk to it ends. How people
-// use the lines otherwise, test/line-membership.test.ts and the studies in tools/studies/.
+// Bound: the layout as built, and from it the three ways people take that it alone decides: from a
+// line's head to the server that called, out from the server once served, and into a line from
+// where a walk to it ends. How people use the lines otherwise, test/line-membership.test.ts,
+// test/line-joining.test.ts and the studies in tools/studies/.
 
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Sim } from '../src/sim/sim.ts';
 import { ACT } from '../src/sim/terminal/people.ts';
 import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
 import { squaredTo, type Place } from '../src/sim/terminal/plan.ts';
-import type { ServiceQueue } from '../src/sim/terminal/queue.ts';
+import { wayToServer, wayFromServer, type ServiceQueue } from '../src/sim/terminal/queue.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 
 const layout = loadLayoutFromDisk();
@@ -230,6 +231,49 @@ describe('the service lines, as laid out', () => {
     }
     expect(joins).toBeGreaterThan(300);
     expect(bad.slice(0, 5)).toEqual([]);
+  });
+
+  it('serves nobody inside furniture, and walks those called there and on through nothing walkers keep clear of', () => {
+    // On 3 December, from 11:00 on seed 3, those stamped at passport control walked straight on
+    // from the window through the front corner of the booth: every one of 53 windows' ways out ran
+    // through a booth, and at Customs A the last booth, alone, stood against the one before it with
+    // no way between. A podium stood on a boarding lane's spot at gates D6 and F18, the next gate's,
+    // and those boarding there scanned from inside it and walked out through it; at 11 gates the
+    // podium stood on the way from the head of the line to a reader; and the way out of Checkpoint
+    // C's last lane ended beyond a wall. Now each steps aside in front of its booth and walks on past
+    // its side, a last booth alone stands beside its server, nothing is set out where people stand to
+    // be served or on their ways there and out, a lane lets out short of a wall, and where a wall the
+    // map draws stands across a way in or out there is a way through it.
+    const t = sim.terminals!;
+    const furniture = t.fittings.items.filter((f) => f.kind !== 'board');
+    const inside = (floor: number, x: number, y: number): string | null => {
+      for (const f of furniture) {
+        if ((f.floor === 0) !== (floor === 0) || Math.abs(f.x - x) > 6 || Math.abs(f.y - y) > 6) continue;
+        const [c, sn] = [Math.cos(f.heading), Math.sin(f.heading)];
+        if (Math.abs((x - f.x) * c + (y - f.y) * sn) < f.length / 2 && Math.abs(-(x - f.x) * sn + (y - f.y) * c) < f.width / 2) return f.kind;
+      }
+      return null;
+    };
+    const bad: string[] = [];
+    const ways: Record<string, number> = {};
+    let ins = 0;
+    for (const { place, queue } of lines) {
+      const level = t.people.obstacles![place.floor === 0 ? 0 : 1];
+      for (const [i, s] of queue.servers.entries()) {
+        const kind = inside(place.floor, s.x, s.y);
+        if (kind) bad.push(`${place.name} ${i + 1}: served inside a ${kind}`);
+        const legs = wayFromServer(s);
+        if (legs.length) ways[place.kind] = (ways[place.kind] ?? 0) + 1;
+        for (const [ax, ay, bx, by] of legs) if (level.crosses(ax, ay, bx, by)) bad.push(`${place.name} ${i + 1}: the way out from ${ax.toFixed(1)},${ay.toFixed(1)} to ${bx.toFixed(1)},${by.toFixed(1)} crosses something`);
+        ins += 1;
+        for (const [ax, ay, bx, by] of wayToServer(queue, s)) if (level.crosses(ax, ay, bx, by)) bad.push(`${place.name} ${i + 1}: the way in from ${ax.toFixed(1)},${ay.toFixed(1)} to ${bx.toFixed(1)},${by.toFixed(1)} crosses something`);
+      }
+    }
+    expect(ways.checkpoint).toBeGreaterThan(60);
+    expect(ways.customs).toBeGreaterThan(40);
+    expect(ways.holdroom).toBeGreaterThan(150);
+    expect(ins).toBeGreaterThan(500);
+    expect(bad).toEqual([]);
   });
 
   it('squares a checkpoint up to the walls around it, unless the lanes its busiest hour needs fit only the way its concourse is entered', () => {
