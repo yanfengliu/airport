@@ -26,7 +26,7 @@ import { cellBeside, linkNear, type Link } from './staff-commutes.ts';
 import { UNREACHABLE } from '../behaviour/walking/grid.ts';
 import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
 import { PassengerBridges, type ParkedAircraft, type Passage } from './passenger-bridges.ts';
-import { BRIDGE_FLOW, People, POSE, ROLE, STEP } from './people.ts';
+import { ACT, BRIDGE_FLOW, People, POSE, ROLE, STEP } from './people.ts';
 import { FLOOR, FLOOR_HEIGHT, WALL_THROUGH, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
 import { LANE_WIDTH, ServiceQueue, TURN_IN, wayToServer, wayFromServer, type ServerAt } from './queue.ts';
 import { Obstacles } from '../behaviour/walking/obstacles.ts';
@@ -36,7 +36,8 @@ import { countersFor, openNext } from '../behaviour/lines/staffing.ts';
 import { newWaits, recordWait, type WaitStats } from '../behaviour/lines/waits.ts';
 import { crewAt, resizeCrew } from '../behaviour/work/crews.ts';
 import { nearestFree } from '../behaviour/work/dispatch.ts';
-import { keepPosts, shiftCount, shiftDue, shiftStart, type Duty, type Held } from '../behaviour/work/shifts.ts';
+import { breaksOf } from '../behaviour/work/breaks.ts';
+import { keepPosts, shiftCount, shiftDue, shiftStart, worked, type Duty, type Held } from '../behaviour/work/shifts.ts';
 import { wanderTo } from '../behaviour/work/wander.ts';
 import { showUp } from '../behaviour/arrivals/show-up.ts';
 import { hourIndex, hourOfDay } from '../behaviour/time/day.ts';
@@ -80,6 +81,7 @@ const WARM_THROUGH = 2400;
 const { shiftsFrom: SHIFTS_FROM, shiftHours: SHIFT_HOURS, cleaners: CLEANERS, wander: WANDER, early: EARLY, pace: STAFF_PACE, longest: LONGEST_COMMUTE } = CONFIG.staff;
 /** The ways into the building staff come to work by, with their weights. */
 const COME_BY = CONFIG.staff.comeBy as [PlaceKind, number][];
+const BREAKS = CONFIG.staff.breaks;
 /** Metres from a door on the arrivals level within which staff go down to it from the departures level. */
 const STAIRS_REACH = 200;
 /** Metres from a staff door standing off its floor's walking grid within which a cell of the grid it is walked to from may be. */
@@ -483,6 +485,8 @@ export class Terminals {
   private readonly homeWay = new Int32Array(CAPACITY).fill(-1);
   /** Choices of how staff come to work, apart from the rest so that the rest stay as they were. */
   private readonly commuteRng: Rng;
+  /** When each holder's breaks come, apart from the rest so that the rest stay as they were. */
+  private readonly breakRng: Rng;
   /** The furniture: desks, lanes, seats, shelves, tables, carousels. */
   readonly fittings: Fittings;
   /** Who holds each seat, by person; a seat is free once its holder has gone or got up. */
@@ -543,6 +547,7 @@ export class Terminals {
     this.restroomRng = rng.fork('restrooms');
     this.ticketRng = rng.fork('tickets');
     this.commuteRng = rng.fork('commutes');
+    this.breakRng = rng.fork('breaks');
     this.now = now;
     this.startedAt = now;
     this.plan = buildTerminalPlan(layout, AIRLINES);
@@ -1542,8 +1547,7 @@ export class Terminals {
   }
 
   private staffedShop(id: number): boolean {
-    const held = this.posts.get(`shop:${id}`);
-    return !!held && this.atPost(held.holder);
+    return this.worked(`shop:${id}`);
   }
 
   private canVisitShop(shop: Place, size: number): boolean {
@@ -2724,12 +2728,11 @@ export class Terminals {
     for (const [key, post] of wanted) this.postOf.set(key, post);
     // At the start the staff on duty are at their posts already; after it, the next shift come by
     // the ways into the building, and others by their doors.
-    keepPosts(this.posts, wanted, first ? this.openingDuty : this.duty);
-    // A counter serves only while its holder is at it.
+    keepPosts(this.posts, wanted, first ? this.openingDuty : this.duty, now);
+    // A counter serves only while someone is at it to work it: its holder, or whoever covers a break.
     for (const [placeId, queue] of this.queues) {
       queue.servers.forEach((s, i) => {
-        const held = this.posts.get(`${placeId}:${i}`);
-        s.attended = !!held && this.atPost(held.holder);
+        s.attended = this.worked(`${placeId}:${i}`);
       });
     }
     this.manageCleaners(now);
@@ -2740,7 +2743,11 @@ export class Terminals {
    * building, each setting off to be at their post a few minutes before the shift, and walk in by
    * their post's staff door; those they relieve go back out by the door and home the way they came.
    * Those brought to fill a post during a shift come from behind its door, and go back behind it
-   * when it is no longer wanted.
+   * when it is no longer wanted. Each holder's breaks are those of the time from when they took the
+   * post up, or from the shift's start for those at their posts at the start, to the shift's end,
+   * all a little earlier or later as a supervisor staggers them; a gate's agents have none here. A
+   * break is spent behind the post's door; whoever covers it comes from behind the door, as many at
+   * a time as the place can spare, and goes back behind it.
    */
   private readonly duty = this.dutyFor(false);
   /** The same at the start of a run, when those on duty are at their posts already. */
@@ -2761,12 +2768,25 @@ export class Terminals {
         if (this.now < shiftStart(current + 1, SHIFTS_FROM, SHIFT_HOURS) - LONGEST_COMMUTE) return current;
         return shiftDue(this.now, this.commuteOf(key, post, current + 1).lead, SHIFTS_FROM, SHIFT_HOURS);
       },
+      breaks: (key, shift) => {
+        const post = this.postOf.get(key)!;
+        if (post.place.kind === 'holdroom') return [];
+        const [start, end] = [shiftStart(shift, SHIFTS_FROM, SHIFT_HOURS), shiftStart(shift + 1, SHIFTS_FROM, SHIFT_HOURS)];
+        // At work since the shift began, for those at their posts at the start, whose breaks gone by were taken before it.
+        const from = opening ? start : Math.max(this.now, start);
+        const offset = this.breakRng.range(-BREAKS.stagger, BREAKS.stagger);
+        return breaksOf((end - from) / 3600, BREAKS)
+          .map((b) => ({ at: from + b.at + offset, length: b.length, alone: from + b.at + offset + BREAKS.wait }))
+          .filter((b) => !opening || b.at > this.now);
+      },
       bring: (key, post, why) => {
+        if (why === 'cover' && this.coversOut(post.place) >= this.coversFor(post.place)) return null;
         const points = this.pointsOf(key, post);
         // The way into the building they came to work by, if their post has a way in: for the next
         // shift, the one drawn for their commute, walked in from; for those at their posts at the
-        // start or behind their doors already, one drawn as theirs would have been.
-        const route = this.routeOf(key, post);
+        // start or behind their doors already, one drawn as theirs would have been. A cover is at
+        // work behind the door already, and goes back behind it.
+        const route = why === 'cover' ? null : this.routeOf(key, post);
         const walksIn = !opening && why === 'relieve';
         const way = !route ? null : walksIn ? (this.commutes.get(key)?.way ?? null) : this.wayFor(route, this.commuteRng.weighted(COME_BY, (e) => e[1])[0]);
         const [floor, [x, y]]: [number, Point] = walksIn && way ? [way.floor, [way.x, way.y]] : [post.place.floor, opening ? points.post : points.door];
@@ -2796,14 +2816,44 @@ export class Terminals {
         const post = this.postOf.get(key);
         // Not yet in by their door: they go on in by it, and no further (onNotify, atDoor).
         if (!post || !(this.people.flags[id] & AT_DOOR)) return;
-        // Back along the way to the door; relieved, on home the way they came; otherwise behind the door.
-        const back = this.pointsOf(key, post).back.flatMap((point) => [STEP.point, point]);
+        // Back along the way to the door, unless behind it on a break; relieved, on home the way they
+        // came; otherwise behind the door.
+        const behind = this.people.act[id] === ACT.away;
+        const back = behind ? [] : this.pointsOf(key, post).back.flatMap((point) => [STEP.point, point]);
         const route = why === 'relieved' ? this.routeOf(key, post) : null;
         const way = route ? this.cameBy(id) : null;
         const home = route && way ? [...(route.floor !== post.place.floor ? [STEP.floor, route.floor] : []), ...this.stepsOut(route, way)] : [];
         this.people.setScript(id, [...back, ...home, STEP.leave, 0]);
       },
+      sendOnBreak: (hand, key, length) => {
+        const id = hand.id;
+        const points = this.pointsOf(key, this.postOf.get(key)!);
+        this.people.flags[id] &= ~AT_POST;
+        // Back along the way to the door, behind it for the break, and back along the way to the post.
+        const there = (list: readonly number[]): number[] => list.flatMap((point) => [STEP.point, point]);
+        this.people.setScript(id, [...there(points.back), STEP.away, length, ...there(points.to), STEP.notify, EVENT.atPost, STEP.wait, 1e8]);
+      },
     };
+  }
+
+  /** Whether someone is at a post to work it: its holder, or whoever covers the holder's break. */
+  private worked(key: string): boolean {
+    return worked(this.posts.get(key), key, (hand) => this.atPost(hand));
+  }
+
+  /** Covers out at a place now: at its posts, or on the way to them. */
+  private coversOut(place: Place): number {
+    let out = 0;
+    for (const [key, held] of this.posts) if (held.cover !== null && this.postOf.get(key)!.place === place) out += 1;
+    return out;
+  }
+
+  /** How many covers a place can have out at once: its share of its posts held, at least one; none at a place without breaks. */
+  private coversFor(place: Place): number {
+    const share = BREAKS.covers[place.kind] ?? 0;
+    let held = 0;
+    for (const key of this.posts.keys()) if (this.postOf.get(key)!.place === place) held += 1;
+    return share > 0 ? Math.max(1, Math.round(share * held)) : 0;
   }
 
   /**
@@ -3128,14 +3178,27 @@ export class Terminals {
 
   private cleaners: number[] = [];
 
-  /** Who is at the posts now, by person id: the staff on shift who have come to them. */
+  /** Who works the posts now, by person id: each post's holder at it, or whoever covers the holder's break. */
   onPosts(): number[] {
-    return [...this.posts.values()].filter((held) => this.atPost(held.holder)).map((held) => held.holder.id);
+    return [...this.posts].filter(([key]) => this.worked(key)).map(([, held]) => (held.onBreak === 'no' ? held.holder.id : held.cover!.id));
   }
 
-  /** Every post held, by key, with its holder and any relief on the way, as ids. */
-  postHolders(): { key: string; holder: number; relief: number; atPost: boolean }[] {
-    return [...this.posts].map(([key, held]) => ({ key, holder: held.holder.id, relief: held.relief ? held.relief.id : -1, atPost: this.atPost(held.holder) }));
+  /**
+   * Every post held, by key, with its holder, any relief on the way and any cover, as ids; whether
+   * the holder is at it, and on a break or closing for one; when their next break is due, -1 for
+   * none; and whether someone works it.
+   */
+  postHolders(): { key: string; holder: number; relief: number; cover: number; atPost: boolean; onBreak: 'no' | 'closing' | 'yes'; nextBreak: number; worked: boolean }[] {
+    return [...this.posts].map(([key, held]) => ({
+      key,
+      holder: held.holder.id,
+      relief: held.relief ? held.relief.id : -1,
+      cover: held.cover ? held.cover.id : -1,
+      atPost: this.atPost(held.holder),
+      onBreak: held.onBreak,
+      nextBreak: held.breaks[0]?.at ?? -1,
+      worked: this.worked(key),
+    }));
   }
 
   /** The way into the building a member of staff at a post came to work by, and goes home by once relieved: null for anyone else, and for one whose post has no way in. */

@@ -459,6 +459,24 @@ export const CONFIG = {
     early: [300, 900] as [number, number],
     pace: 1.3,
     longest: 2700,
+    /**
+     * Breaks (work unit 7, M3; src/sim/behaviour/work/breaks.ts), on California's terms: a rest for
+     * every four hours worked or the greater part of them from three and a half, here of 15 minutes,
+     * as is usual at an airport, and a meal of 30 for every five hours the day runs past. Each
+     * holder's breaks come up to `stagger` seconds earlier or later, as a supervisor staggers them,
+     * and a break waits up to `wait` seconds for someone to cover it before it is taken with the post
+     * shut. A place has out at most `covers` of its posts held, and at least one, in covers: as many
+     * as its lanes at a checkpoint, where a lane's crew covers its own; one for every two booths at
+     * passport control; one for every four desks at check-in; and a second hand at a shop or place
+     * to eat. A gate's agents take theirs between flights (M4), not here.
+     */
+    breaks: {
+      rest: { minutes: 15, every: 4, least: 3.5 },
+      meal: { minutes: 30, every: 5 },
+      stagger: 1800,
+      wait: 900,
+      covers: { checkpoint: 1, customs: 0.5, checkin: 0.25, shop: 1, food: 1 } as Partial<Record<string, number>>,
+    },
     /** Hours of the day the shops and places to eat are open, staffed and taking money. */
     shopsOpen: [5, 23.5] as [number, number],
     /** Cleaners at work in the terminals (src/sim/behaviour/work/crews.ts): `day` of them between the hours `from` and `to`, `night` otherwise. */

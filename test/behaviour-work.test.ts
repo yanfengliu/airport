@@ -1,7 +1,8 @@
 // The rules of work in the library of behaviour (src/sim/behaviour/work/), each on a made-up scene
 // of its own with made-up numbers, nothing of the airport: the shift an hour falls in and posts
-// handed over in person through a day; a crew brought to the size the hour wants; who of a pool of workers
-// takes a job; and wandering a beat. What the airport makes of them is held by its own tests
+// handed over in person through a day; the breaks of a working day, and a post's holder sent on
+// them, covered or with the post shut; a crew brought to the size the hour wants; who of a pool of
+// workers takes a job; and wandering a beat. What the airport makes of them is held by its own tests
 // (test/people.test.ts, test/restrooms.test.ts, test/sim.test.ts and others).
 // Bound: the rules' bookkeeping, not where workers walk.
 
@@ -9,7 +10,8 @@ import { describe, expect, it } from 'vitest';
 import { hourOfDay } from '../src/sim/behaviour/time/day.ts';
 import { crewAt, resizeCrew } from '../src/sim/behaviour/work/crews.ts';
 import { assignEarliest, nearestFree, type CrewJob } from '../src/sim/behaviour/work/dispatch.ts';
-import { keepPosts, shiftCount, shiftDue, shiftOf, shiftStart, type Duty, type Held } from '../src/sim/behaviour/work/shifts.ts';
+import { breaksOf, type BreakTerms } from '../src/sim/behaviour/work/breaks.ts';
+import { keepPosts, shiftCount, shiftDue, shiftOf, shiftStart, worked, type Duty, type Held, type PlannedBreak } from '../src/sim/behaviour/work/shifts.ts';
 import { wanderTo } from '../src/sim/behaviour/work/wander.ts';
 import { Rng } from '../src/sim/rng.ts';
 
@@ -49,8 +51,9 @@ describe('shifts and posts', () => {
 
   /**
    * A small world of posts: who is about, the post each has come to, the posts whose work is not
-   * done, the shift each is due for where it is not the one under way, and, in turn, who was
-   * brought to which post and who released from which, and why.
+   * done, the shift each is due for where it is not the one under way, the breaks planned for
+   * whoever takes up each post, and, in turn, who was brought to which post, who released from
+   * which, and why, and who sent on a break from which, for how long.
    */
   function staffing() {
     const posts = new Map<string, Held<number>>();
@@ -58,7 +61,9 @@ describe('shifts and posts', () => {
     const at = new Map<number, string>();
     const busy = new Set<string>();
     const nobodyFor = new Set<string>();
+    const noCover = new Set<string>();
     const dueFor = new Map<string, number>();
+    const plans = new Map<string, PlannedBreak[]>();
     const log: string[] = [];
     let next = 0;
     let shift = 0;
@@ -70,9 +75,10 @@ describe('shifts and posts', () => {
         expect(want.desk).toBe(post);
         return dueFor.get(post) ?? shift;
       },
+      breaks: (post) => (plans.get(post) ?? []).map((b) => ({ ...b })),
       bring: (post, want, why) => {
         expect(want.desk).toBe(post);
-        if (nobodyFor.has(post)) return null;
+        if (nobodyFor.has(post) || (why === 'cover' && noCover.has(post))) return null;
         about.add(next);
         log.push(`bring ${next} to ${post} to ${why}`);
         return next++;
@@ -82,17 +88,28 @@ describe('shifts and posts', () => {
         at.delete(person);
         log.push(`release ${person} from ${post}, ${why}`);
       },
+      sendOnBreak: (person, post, length) => {
+        expect(at.get(person)).toBe(post);
+        at.delete(person);
+        log.push(`break ${person} from ${post} for ${length}`);
+      },
     };
-    /** Keep the posts wanted, in shift `now`. */
-    const run = (wanted: string[], now: number): void => {
+    /** Keep the posts wanted, in shift `now`, at `clock` seconds. */
+    const run = (wanted: string[], now: number, clock = 0): void => {
       shift = now;
-      keepPosts(posts, new Map(wanted.map((desk) => [desk, { desk }])), duty);
+      keepPosts(posts, new Map(wanted.map((desk) => [desk, { desk }])), duty, clock);
     };
-    const held = (): string => [...posts].map(([post, h]) => `${post}:${h.holder}${h.relief === null ? '' : `<${h.relief}`}@${h.shift}`).join(' ');
+    /** Each post held: its holder, whether on a break or closing for one, any cover in brackets, any relief after `<`, and the shift. */
+    const held = (): string =>
+      [...posts]
+        .map(([post, h]) => `${post}:${h.holder}${h.onBreak === 'no' ? '' : h.onBreak === 'yes' ? '(away)' : '(closing)'}${h.cover === null ? '' : `[${h.cover}]`}${h.relief === null ? '' : `<${h.relief}`}@${h.shift}`)
+        .join(' ');
+    /** Whether someone is at a post to work it. */
+    const works = (post: string): boolean => worked(posts.get(post), post, duty.atPost);
     /** What was logged since the last look. */
     let seen = 0;
     const news = (): string[] => log.slice(seen, (seen = log.length));
-    return { posts, about, at, busy, nobodyFor, dueFor, run, held, news };
+    return { posts, about, at, busy, nobodyFor, noCover, dueFor, plans, run, held, works, news };
   }
 
   it('brings someone for each post wanted, in the order wanted, and holds it for them on their way and once there', () => {
@@ -200,6 +217,231 @@ describe('shifts and posts', () => {
     s.nobodyFor.clear();
     s.run(['a', 'b'], 1);
     expect(s.held()).toBe('a:0<1@0 b:2@1');
+  });
+
+  /** A break due at `at` seconds, `length` long, taken alone from `alone`. */
+  const rest = (at: number, length = 900, alone = at + 300): PlannedBreak => ({ at, length, alone });
+
+  it('sends a holder on a break once a cover is at the post, and the cover back once they are back', () => {
+    const s = staffing();
+    s.plans.set('a', [rest(100)]);
+    s.run(['a'], 0, 0);
+    s.at.set(0, 'a');
+    s.run(['a'], 0, 99);
+    expect(s.news()).toEqual(['bring 0 to a to fill']);
+    // Due: a cover is brought, the holder working on until the cover is at the post.
+    s.run(['a'], 0, 100);
+    expect(s.news()).toEqual(['bring 1 to a to cover']);
+    expect([s.held(), s.works('a')]).toEqual(['a:0[1]@0', true]);
+    s.run(['a'], 0, 150);
+    expect(s.news()).toEqual([]);
+    s.at.set(1, 'a');
+    s.run(['a'], 0, 160);
+    expect(s.news()).toEqual(['break 0 from a for 900']);
+    expect([s.held(), s.works('a')]).toEqual(['a:0(away)[1]@0', true]);
+    s.run(['a'], 0, 900);
+    expect(s.news()).toEqual([]);
+    // Back at the post: the cover goes; and with no more breaks planned, nothing more happens.
+    s.at.set(0, 'a');
+    s.run(['a'], 0, 1100);
+    expect(s.news()).toEqual(['release 1 from a, covered']);
+    expect([s.held(), s.works('a')]).toEqual(['a:0@0', true]);
+    s.run(['a'], 0, 20_000);
+    expect(s.news()).toEqual([]);
+  });
+
+  it('begins a break only once it is due, with the holder at the post and no relief on the way, and takes the breaks in turn', () => {
+    const s = staffing();
+    s.plans.set('a', [rest(100, 600), rest(2000, 1800)]);
+    s.run(['a'], 0, 0);
+    s.news();
+    // Due, but the holder is not yet at the post.
+    s.run(['a'], 0, 150);
+    expect(s.news()).toEqual([]);
+    // At it, but the next shift's relief is on the way: the break is not begun.
+    s.at.set(0, 'a');
+    s.dueFor.set('a', 1);
+    s.run(['a'], 0, 150);
+    expect(s.news()).toEqual(['bring 1 to a to relieve']);
+    s.run(['a'], 0, 200);
+    expect(s.news()).toEqual([]);
+    // The relief goes before getting there, and the shift is no longer due: the break begins.
+    s.about.delete(1);
+    s.dueFor.clear();
+    s.run(['a'], 0, 210);
+    expect(s.news()).toEqual(['bring 2 to a to cover']);
+    s.at.set(2, 'a');
+    s.run(['a'], 0, 220);
+    s.at.set(0, 'a');
+    s.run(['a'], 0, 900);
+    expect(s.news()).toEqual(['break 0 from a for 600', 'release 2 from a, covered']);
+    // The second, at its time.
+    s.run(['a'], 0, 1999);
+    expect(s.news()).toEqual([]);
+    s.run(['a'], 0, 2000);
+    s.at.set(3, 'a');
+    s.run(['a'], 0, 2010);
+    expect(s.news()).toEqual(['bring 3 to a to cover', 'break 0 from a for 1800']);
+  });
+
+  it('shuts a post for a break nobody comes to cover in time: the holder goes once its work is done, and opens it on coming back', () => {
+    const s = staffing();
+    s.plans.set('a', [rest(100, 900, 400)]);
+    s.noCover.add('a');
+    s.run(['a'], 0, 0);
+    s.at.set(0, 'a');
+    s.news();
+    // Nobody to cover it: the holder works on, and asks again, until the break says.
+    s.run(['a'], 0, 100);
+    s.run(['a'], 0, 399);
+    expect([s.news(), s.held(), s.works('a')]).toEqual([[], 'a:0@0', true]);
+    s.busy.add('a');
+    s.run(['a'], 0, 400);
+    expect([s.news(), s.held(), s.works('a')]).toEqual([[], 'a:0(closing)@0', false]);
+    s.busy.delete('a');
+    s.run(['a'], 0, 420);
+    expect([s.news(), s.held(), s.works('a')]).toEqual([['break 0 from a for 900'], 'a:0(away)@0', false]);
+    s.at.set(0, 'a');
+    s.run(['a'], 0, 1400);
+    expect([s.news(), s.held(), s.works('a')]).toEqual([[], 'a:0@0', true]);
+  });
+
+  it('takes a cover found while shutting a post: the holder goes when the cover comes or the work is done, whichever is first', () => {
+    const s = staffing();
+    s.plans.set('a', [rest(100, 900, 100)]).set('b', [rest(100, 900, 100)]);
+    s.noCover.add('a').add('b');
+    s.run(['a', 'b'], 0, 0);
+    s.at.set(0, 'a').set(1, 'b');
+    s.busy.add('a').add('b');
+    s.run(['a', 'b'], 0, 100);
+    s.news();
+    expect(s.held()).toBe('a:0(closing)@0 b:1(closing)@0');
+    s.noCover.clear();
+    s.run(['a', 'b'], 0, 110);
+    expect(s.news()).toEqual(['bring 2 to a to cover', 'bring 3 to b to cover']);
+    expect([s.held(), s.works('a')]).toEqual(['a:0(closing)[2]@0 b:1(closing)[3]@0', false]);
+    // At a, the cover comes first; at b, the work is done first, and the post is shut until the cover comes.
+    s.at.set(2, 'a');
+    // Come while the holder finishes up, the cover works the post only once the holder has gone.
+    expect(s.works('a')).toBe(false);
+    s.busy.delete('b');
+    s.run(['a', 'b'], 0, 120);
+    expect(s.news()).toEqual(['break 0 from a for 900', 'break 1 from b for 900']);
+    expect([s.works('a'), s.works('b')]).toEqual([true, false]);
+    s.at.set(3, 'b');
+    expect(s.works('b')).toBe(true);
+  });
+
+  it('hands a post over through a break: the relief at the post releases the holder away and the cover; a break begun goes on though a relief is brought', () => {
+    const s = staffing();
+    s.plans.set('a', [rest(100)]).set('b', [rest(100), rest(5000)]);
+    s.run(['a', 'b'], 0, 0);
+    s.at.set(0, 'a').set(1, 'b');
+    s.run(['a', 'b'], 0, 100);
+    s.at.set(2, 'a');
+    s.run(['a', 'b'], 0, 110);
+    expect(s.news()).toEqual(['bring 0 to a to fill', 'bring 1 to b to fill', 'bring 2 to a to cover', 'bring 3 to b to cover', 'break 0 from a for 900']);
+    // The next shift: reliefs brought for both. b's cover, on the way, still comes, and b's holder goes on the break.
+    s.run(['a', 'b'], 1, 200);
+    s.at.set(3, 'b');
+    s.run(['a', 'b'], 1, 210);
+    expect(s.news()).toEqual(['bring 4 to a to relieve', 'bring 5 to b to relieve', 'break 1 from b for 900']);
+    expect(s.held()).toBe('a:0(away)[2]<4@0 b:1(away)[3]<5@0');
+    s.at.set(4, 'a').set(5, 'b');
+    s.run(['a', 'b'], 1, 300);
+    expect(s.news()).toEqual(['release 0 from a, relieved', 'release 2 from a, covered', 'release 1 from b, relieved', 'release 3 from b, covered']);
+    // The reliefs hold the posts at work, with the breaks of their own shift to come.
+    expect(s.held()).toBe('a:4@1 b:5@1');
+    expect(s.posts.get('b')!.breaks.map((b) => b.at)).toEqual([100, 5000]);
+  });
+
+  it('leaves a post no longer wanted through a break: a cover on the way goes back at once, and whoever is at it, or away, once its work is done', () => {
+    const s = staffing();
+    s.plans.set('a', [rest(100)]).set('b', [rest(100)]);
+    s.run(['a', 'b'], 0, 0);
+    s.at.set(0, 'a').set(1, 'b');
+    s.run(['a', 'b'], 0, 100);
+    s.at.set(3, 'b');
+    s.run(['a', 'b'], 0, 110);
+    expect(s.news()).toEqual(['bring 0 to a to fill', 'bring 1 to b to fill', 'bring 2 to a to cover', 'bring 3 to b to cover', 'break 1 from b for 900']);
+    s.busy.add('a').add('b');
+    s.run([], 0, 120);
+    expect(s.news()).toEqual(['release 2 from a, unwanted']);
+    expect(s.held()).toBe('a:0@0 b:1(away)[3]@0');
+    s.busy.delete('b');
+    s.run([], 0, 130);
+    expect(s.news()).toEqual(['release 3 from b, unwanted', 'release 1 from b, unwanted']);
+    s.busy.delete('a');
+    s.run([], 0, 140);
+    expect(s.news()).toEqual(['release 0 from a, unwanted']);
+    expect(s.held()).toBe('');
+  });
+
+  it('gives a post whose holder has gone to the relief on the way, sending the cover back, or, with no relief, to the cover', () => {
+    const s = staffing();
+    s.plans.set('a', [rest(100)]).set('b', [rest(100)]);
+    s.run(['a', 'b'], 0, 0);
+    s.at.set(0, 'a').set(1, 'b');
+    s.run(['a', 'b'], 0, 100);
+    s.dueFor.set('a', 1);
+    s.run(['a', 'b'], 0, 110);
+    expect(s.news()).toEqual(['bring 0 to a to fill', 'bring 1 to b to fill', 'bring 2 to a to cover', 'bring 3 to b to cover', 'bring 4 to a to relieve']);
+    s.about.delete(0);
+    s.about.delete(1);
+    s.run(['a', 'b'], 0, 120);
+    expect(s.news()).toEqual(['release 2 from a, covered']);
+    // The cover holds b for the shift its holder came for, at work, with its breaks afresh.
+    expect(s.held()).toBe('a:4@1 b:3@0');
+    expect(s.posts.get('b')!.breaks.length).toBe(1);
+    // A cover who goes while covering leaves the post shut until its holder is back.
+    s.plans.set('c', [rest(100)]);
+    s.run(['a', 'b', 'c'], 0, 130);
+    s.at.set(5, 'c');
+    s.run(['a', 'b', 'c'], 0, 140);
+    s.at.set(6, 'c');
+    s.run(['a', 'b', 'c'], 0, 150);
+    expect(s.news()).toEqual(['bring 5 to c to fill', 'bring 6 to c to cover', 'break 5 from c for 900']);
+    s.about.delete(6);
+    s.run(['a', 'b', 'c'], 0, 160);
+    expect([s.held().split(' ')[2], s.works('c')]).toEqual(['c:5(away)@0', false]);
+    s.at.set(5, 'c');
+    s.run(['a', 'b', 'c'], 0, 1100);
+    expect([s.held().split(' ')[2], s.works('c'), s.news()]).toEqual(['c:5@0', true, []]);
+  });
+});
+
+describe('breaks in a working day', () => {
+  // California's terms, with rests of 15 minutes, as at an airport.
+  const terms: BreakTerms = { rest: { minutes: 15, every: 4, least: 3.5 }, meal: { minutes: 30, every: 5 } };
+  const plan = (hours: number, as = terms): string[] => breaksOf(hours, as).map((b) => `${(b.at / 3600).toFixed(2)}h ${b.meal ? 'meal' : 'rest'} ${b.length / 60}m`);
+
+  it('gives a rest for every four hours or the greater part of them from three and a half, and a meal for every five hours the day runs past, spread through the day', () => {
+    // An eight-hour shift: a rest, the meal and a rest, two hours apart.
+    expect(plan(8)).toEqual(['2.00h rest 15m', '4.00h meal 30m', '6.00h rest 15m']);
+    // Under three and a half hours, no rest; from it, one up to six hours, two up to ten, three up to fourteen.
+    expect(plan(3.49)).toEqual([]);
+    expect(plan(3.5)).toEqual(['1.75h rest 15m']);
+    expect(plan(5)).toEqual(['2.50h rest 15m']);
+    // Five hours is not past five: no meal; five and a half is. Of two breaks as near the middle, the later is the meal.
+    expect(plan(5.5)).toEqual(['1.83h rest 15m', '3.67h meal 30m']);
+    expect(plan(6)).toEqual(['2.00h rest 15m', '4.00h meal 30m']);
+    expect(plan(7)).toEqual(['1.75h rest 15m', '3.50h meal 30m', '5.25h rest 15m']);
+    expect(plan(10)).toEqual(['2.50h rest 15m', '5.00h meal 30m', '7.50h rest 15m']);
+    // Past ten hours a second meal, begun by the tenth hour: a rest and a meal by turns.
+    expect(plan(12)).toEqual(['2.00h rest 15m', '4.00h meal 30m', '6.00h rest 15m', '8.00h meal 30m', '10.00h rest 15m']);
+    expect(plan(14)).toEqual(['2.33h rest 15m', '4.67h meal 30m', '7.00h rest 15m', '9.33h meal 30m', '11.67h rest 15m']);
+  });
+
+  it('takes other terms as given', () => {
+    // A rest of 20 minutes for every three hours, from two, and a meal of 45 for every six.
+    const other: BreakTerms = { rest: { minutes: 20, every: 3, least: 2 }, meal: { minutes: 45, every: 6 } };
+    expect(plan(9, other)).toEqual(['1.80h rest 20m', '3.60h rest 20m', '5.40h meal 45m', '7.20h rest 20m']);
+    expect(plan(2, other)).toEqual(['1.00h rest 20m']);
+    expect(plan(1.9, other)).toEqual([]);
+    // A rest for every eight hours and a meal for every five: of an eight-hour day's two breaks, as
+    // near its middle, the later would begin past the fifth hour, so the meal is the earlier.
+    const sparse: BreakTerms = { rest: { minutes: 15, every: 8, least: 3.5 }, meal: { minutes: 30, every: 5 } };
+    expect(plan(8, sparse)).toEqual(['2.67h meal 30m', '5.33h rest 15m']);
   });
 });
 

@@ -14,7 +14,7 @@ export const ROLE = { passenger: 0, security: 1, agent: 2, gate: 3, shop: 4, cle
 export type RoleName = keyof typeof ROLE;
 
 /** What a person is doing this moment. */
-export const ACT = { idle: 0, walk: 1, toPoint: 2, queued: 3, served: 4, wait: 5, exit: 6, bridge: 7 } as const;
+export const ACT = { idle: 0, walk: 1, toPoint: 2, queued: 3, served: 4, wait: 5, exit: 6, bridge: 7, away: 8 } as const;
 
 /** How a person holds themselves: standing, or sitting in a seat. */
 export const POSE = { standing: 0, sitting: 1 } as const;
@@ -39,6 +39,8 @@ export const STEP = {
   leave: 8,
   /** Walk to seat `arg` in the seat table and sit down; the party takes it and the seats after it. */
   sit: 9,
+  /** Out of sight behind a door for `arg` seconds, as on a break: off the walking floor and not drawn; then back where they were. */
+  away: 10,
 } as const;
 
 const STEPS = 14;
@@ -346,6 +348,8 @@ export class People {
     for (let i = 0; i < n * 2; i += 1) this.script[id * STEPS * 2 + i] = steps[i];
     this.length[id] = n;
     this.pc[id] = 0;
+    // Called back from behind a door: back on the floor where they went through it.
+    if (this.act[id] === ACT.away) this.enterCell(id);
     this.act[id] = this.bridge[id] ? ACT.bridge : ACT.idle;
     if (this.queue[id] >= 0) {
       this.queues[this.queue[id]].leave(id);
@@ -509,6 +513,12 @@ export class People {
         case ACT.wait:
           if (now >= this.until[id]) this.next(id);
           break;
+        case ACT.away:
+          if (now >= this.until[id]) {
+            this.enterCell(id);
+            this.next(id);
+          }
+          break;
         default:
           break;
       }
@@ -600,6 +610,11 @@ export class People {
         this.act[id] = ACT.wait;
         // Come back to this same step when the short wait ends.
         this.pc[id] -= 1;
+        return false;
+      case STEP.away:
+        this.leaveCell(id);
+        this.until[id] = now + arg;
+        this.act[id] = ACT.away;
         return false;
       case STEP.floor:
         this.leaveCell(id);

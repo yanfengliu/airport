@@ -257,7 +257,7 @@ export class PeopleLayer {
     let drawn = 0;
     this.drawnNear.fill(0, 0, people.high);
     for (let id = 0; id < people.high && drawn < NEAR_MOST; id += 1) {
-      if (!people.alive[id] || (!this.floors[people.floor[id]] && !people.bridge[id])) continue;
+      if (!people.alive[id] || people.act[id] === ACT.away || (!this.floors[people.floor[id]] && !people.bridge[id])) continue;
       const x = people.px[id] + (people.x[id] - people.px[id]) * alpha;
       const y = people.py[id] + (people.y[id] - people.py[id]) * alpha;
       const fx = x - this.nearX;
@@ -377,7 +377,7 @@ export class PeopleLayer {
     if (show) {
       const matrices = this.bodies.instanceMatrix.array as Float32Array;
       for (let id = 0; id < people.high && count < this.capacity; id += 1) {
-        if (!people.alive[id] || this.drawnNear[id] || (!this.floors[people.floor[id]] && !people.bridge[id])) continue;
+        if (!people.alive[id] || people.act[id] === ACT.away || this.drawnNear[id] || (!this.floors[people.floor[id]] && !people.bridge[id])) continue;
         const x = people.px[id] + (people.x[id] - people.px[id]) * alpha;
         const y = people.py[id] + (people.y[id] - people.py[id]) * alpha;
         const h = people.ph[id] + (people.h[id] - people.ph[id]) * alpha;
