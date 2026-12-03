@@ -6,7 +6,7 @@ import type { ClaimAisles } from './claim-aisles.ts';
 import type { WalkwayPoint } from '../../shared/jet-bridge.ts';
 import { UNREACHABLE, type NavGrid } from '../behaviour/walking/grid.ts';
 import type { Obstacles } from '../behaviour/walking/obstacles.ts';
-import { nextCell, paceIn, preference } from '../behaviour/walking/steering.ts';
+import { byTheMiddle, nextCell, paceIn, preference } from '../behaviour/walking/steering.ts';
 import { CONFIG } from '../config.ts';
 import { SPACING, type LineSpot, type ServiceQueue } from './queue.ts';
 
@@ -647,7 +647,8 @@ export class People {
     // could flip between the middle and its own place for ever: on 3 December an arriving pair at
     // the head of Customs G's line did so for 15 hours, the way from the middle to their place
     // running through the very end of a rope, which rounding put across that way from a step along
-    // it but not from the middle.
+    // it but not from the middle. A cell it cannot see from where it stands it makes for by the
+    // middle of its own (`byTheMiddle`), which it then makes for, and from where it chooses again.
     const level = this.obstacles?.[this.floor[id] === 0 ? 0 : 1];
     let target = this.toward[id];
     const there = target >= 0 && Math.abs(this.x[id] - this.placeX[id]) < 0.01 && Math.abs(this.y[id] - this.placeY[id]) < 0.01;
@@ -655,11 +656,17 @@ export class People {
       const next = nextCell(grid, field, this.x[id], this.y[id], cell, target, there, level, preference(id));
       this.lookedFrom[id] = cell;
       if (next !== target) {
-        target = next;
+        if (byTheMiddle(grid, this.x[id], this.y[id], cell, next, level)) {
+          target = cell;
+          this.placeX[id] = grid.cx[cell];
+          this.placeY[id] = grid.cy[cell];
+        } else {
+          target = next;
+          const [px, py] = this.placeIn(id, grid, target, level);
+          this.placeX[id] = px;
+          this.placeY[id] = py;
+        }
         this.toward[id] = target;
-        const [px, py] = this.placeIn(id, grid, target, level);
-        this.placeX[id] = px;
-        this.placeY[id] = py;
       }
     }
     const pace = paceIn(CROWD, grid.occupancy[target]);

@@ -1,16 +1,17 @@
 // The rules of walking in the library of behaviour (src/sim/behaviour/walking/), on made-up floors
 // of their own, nothing of the airport: a floor as a grid of cells and how far each is from a goal
 // on foot, dearer along its edge, through a wall or into furniture; the step downhill; which cell a
-// walker makes for next; the pace a crowd allows; and a walker's own preference between ways
-// nearly as good. What a walker keeps clear of between cells is held by
-// test/behaviour-obstacles.test.ts; where the airport's walkers get to on its floors as furnished,
-// by its own tests (test/walking.test.ts, test/walking-clear.test.ts, test/doorways.test.ts).
+// walker makes for next, and when it goes by the middle of its own; the pace a crowd allows; and a
+// walker's own preference between ways nearly as good. What a walker keeps clear of between cells
+// is held by test/behaviour-obstacles.test.ts; where the airport's walkers get to on its floors as
+// furnished, by its own tests (test/walking.test.ts, test/walking-clear.test.ts,
+// test/doorways.test.ts).
 // Bound: the rules on floors of a few cells, 1 m each.
 
 import { describe, expect, it } from 'vitest';
 import { NavGrid, UNREACHABLE, type Wayfinding } from '../src/sim/behaviour/walking/grid.ts';
 import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
-import { nextCell, paceIn, preference } from '../src/sim/behaviour/walking/steering.ts';
+import { byTheMiddle, nextCell, paceIn, preference } from '../src/sim/behaviour/walking/steering.ts';
 
 /** Walkers here keep 0.7 of a cell off the walls, and two in five take the second of two ways within 0.4 of a cell of each other. */
 const TEST_WAY: Wayfinding = { edge: 7, within: 4, share: 0.4 };
@@ -208,6 +209,25 @@ describe('making for the next cell', () => {
     screen.add(3, 1.2, 3, 1.8);
     expect(nextCell(g, f, 3.5, 1.5, c(3.5, 1.5), -1, false, screen, 0.9)).toBe(c(3.5, 1.5));
     expect(nextCell(g, f, 3.5, 1.5, c(3.5, 1.5), -1, false, screen, 0.1)).toBe(c(2.5, 2.5));
+  });
+
+  it('goes by the middle of its own cell to a cell it cannot see from where it stands, if it can see the middle', () => {
+    // A wall's end, as a doorway's jamb, between a place off the middle of (2.5, 1.5) and the next
+    // cell's middle (1.5, 1.5), but not between the two middles.
+    const jamb = new Obstacles();
+    jamb.add(2, 1.6, 2, 3);
+    const [cell, next] = [c(2.5, 1.5), c(1.5, 1.5)];
+    expect(jamb.crosses(2.4, 1.85, 1.5, 1.5)).toBe(true);
+    expect(byTheMiddle(g, 2.4, 1.85, cell, next, jamb)).toBe(true);
+    // At the middle, from where the way is the field's; or the next cell in sight: as it chose.
+    expect(byTheMiddle(g, 2.5, 1.5, cell, next, jamb)).toBe(false);
+    expect(byTheMiddle(g, 2.4, 1.55, cell, next, jamb)).toBe(false);
+    // Nothing to keep clear of, or staying in its own cell: as it chose.
+    expect(byTheMiddle(g, 2.4, 1.85, cell, next, undefined)).toBe(false);
+    expect(byTheMiddle(g, 2.4, 1.85, cell, cell, jamb)).toBe(false);
+    // The middle out of sight too, behind a piece of wall across the cell: as it chose.
+    jamb.add(2.3, 1.7, 2.7, 1.7);
+    expect(byTheMiddle(g, 2.4, 1.85, cell, next, jamb)).toBe(false);
   });
 
   it('asks what it can see only of cells nearer the goal than the one it makes for, as every walker asks at every step', () => {

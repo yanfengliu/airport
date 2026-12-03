@@ -239,6 +239,79 @@ describe('a walker beside a wall', () => {
     expect(walkers).toBe(324);
     expect(failures.slice(0, 6)).toEqual([]);
   });
+
+  it('goes through a doorway in a wall at a slant, or at a corner where two walls meet, by the middle of its cell, never through the end of the wall', () => {
+    // On 3 December walkers went through a jamb of the Domestic Garage's door, a doorway at a
+    // corner where two walls meet at a slant: from their own place off the middle of the doorway's
+    // cell, the next cell lay round the end of a wall, out of sight, and they went straight for it.
+    // Here halls far from the origin, as the map's are, each with a doorway 0.9 to 1.6 m wide in a
+    // wall at a slant, or at a corner between two walls' ends, the field going through the doorway
+    // from every cell; walkers from every cell whose middle cannot see the goal, anywhere near that
+    // middle, at any offset and pace: none steps through a wall, and everyone gets to the goal.
+    const rng = new Rng(5);
+    const failures: string[] = [];
+    let [halls, walkers] = [0, 0];
+    while (halls < 24) {
+      const [x0, y0] = [-1200 + 2.5 * rng.int(40), -200 + 2.5 * rng.int(40)];
+      const grid = new NavGrid([{ outer: [x0, y0, x0 + 25, y0, x0 + 25, y0 + 25, x0, y0 + 25] }], 2.5, CONFIG.walking.way);
+      const obstacles = new Obstacles();
+      const [dx, dy] = [x0 + rng.range(8, 17), y0 + rng.range(8, 17)];
+      const [gap, a, corner] = [rng.range(0.9, 1.6), rng.range(0, Math.PI), rng.chance(0.5)];
+      // Along the wall either way from the doorway: straight on, or at a corner between 60° and 162°.
+      const turn = corner ? rng.range(Math.PI / 3, Math.PI * 0.9) : Math.PI;
+      const end = corner ? gap * 0.6 : gap / 2;
+      for (const b of [a, a + turn]) {
+        const [ux, uy] = [Math.cos(b), Math.sin(b)];
+        grid.addWall(dx + ux * end, dy + uy * end, dx + ux * 30, dy + uy * 30, WALL_THROUGH);
+        obstacles.add(dx + ux * end, dy + uy * end, dx + ux * 30, dy + uy * 30);
+      }
+      const goal = grid.cellAt(dx + (dx - x0 > 12.5 ? -10 : 10), dy + (dy - y0 > 12.5 ? -10 : 10));
+      const field = grid.field([goal]);
+      // From every cell the field's way is through the doorway, never through a wall.
+      const through = (c: number): boolean => [0.1, 0.9].some((choice) => {
+        for (let at = c, guard = 0; guard < 60 && field[at] > 0; guard += 1) {
+          const next = grid.downhill(field, at, choice);
+          if (grid.wallBetween(at, next) > 0) return true;
+          at = next;
+        }
+        return false;
+      });
+      const behind: number[] = [];
+      let throughAny = false;
+      for (let c = 0; c < grid.count && !throughAny; c += 1) {
+        if (field[c] === UNREACHABLE) continue;
+        throughAny = through(c);
+        if (field[c] > 12 && obstacles.crosses(grid.cx[c], grid.cy[c], grid.cx[goal], grid.cy[goal])) behind.push(c);
+      }
+      if (throughAny || behind.length < 5) continue;
+      halls += 1;
+      const people = new People(behind.length + 4, [grid], () => 0);
+      people.obstacles = [obstacles, obstacles];
+      const f = people.addField(0, field, grid.cx[goal], grid.cy[goal]);
+      const from = new Map<number, [number, number]>();
+      for (const c of behind) {
+        let [sx, sy] = [grid.cx[c] + rng.range(-1, 1), grid.cy[c] + rng.range(-1, 1)];
+        if (obstacles.crosses(grid.cx[c], grid.cy[c], sx, sy)) [sx, sy] = [grid.cx[c], grid.cy[c]];
+        const id = people.add(ROLE.passenger, 0, sx, sy, rng.range(0.5, 2), 0, rng.int(200) | (rng.int(200) << 8));
+        people.setScript(id, [STEP.walk, f]);
+        from.set(id, [people.x[id], people.y[id]]);
+      }
+      walkers += behind.length;
+      const what = `hall ${halls}, ${corner ? 'a corner' : 'a slant'}, doorway ${gap.toFixed(2)} m`;
+      // Idle until its first step takes up the script; idle again once there.
+      for (let now = 0; from.size && now < 300; now += CONFIG.dt) {
+        people.step(now, CONFIG.dt, 0, 1);
+        for (const [id, [px, py]] of from) {
+          if (obstacles.crosses(px, py, people.x[id], people.y[id])) failures.push(`${what}: ${id} stepped through the wall from ${(px - x0).toFixed(2)},${(py - y0).toFixed(2)}`);
+          if (people.act[id] === ACT.idle) from.delete(id);
+          else from.set(id, [people.x[id], people.y[id]]);
+        }
+      }
+      for (const id of from.keys()) failures.push(`${what}: ${id} not there after 300 s`);
+    }
+    expect(walkers).toBe(880);
+    expect(failures.slice(0, 6)).toEqual([]);
+  });
 });
 
 describe('a walker in small halls of short walls, gapped corners and furniture', () => {

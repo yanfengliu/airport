@@ -2,7 +2,8 @@
 // which cell to make for next. Thousands walk downhill on shared distance fields; asked, a walker
 // picks among the cells round it the nearest the goal that it can see past what stands in the way,
 // if that is nearer than the one it is making for, so that, told which that is, it never turns
-// back. When to ask, where in a cell a walker stands and how many stand in each cell are the
+// back; and, if it cannot see the cell it chose from where it stands, it goes by the middle of its
+// own first. When to ask, where in a cell a walker stands and how many stand in each cell are the
 // simulation's own (the airport's are in `People.walk`, src/sim/terminal/people.ts). Among cells
 // nearly as near, a preference of its own spreads a crowd across a hall instead of filing it down
 // one line of cells.
@@ -62,4 +63,23 @@ export function nextCell(grid: NavGrid, field: Uint16Array, x: number, y: number
   if (best >= 0) return second >= 0 && secondCost - bestCost <= grid.way.within && choice < grid.way.share ? second : best;
   if (target >= 0 && !there) return target;
   return grid.downhill(field, cell, choice);
+}
+
+/** Within this of a cell's middle each way, metres, a walker is at it: where it stands may be kept less finely than the middle. */
+const AT_MIDDLE = 0.01;
+
+/**
+ * Whether a walker at (x, y) in `cell`, choosing to make for `next`, goes by the middle of its own
+ * cell first: when from where it stands, off that middle, it cannot see `next`'s middle past the
+ * obstacles (any, with none given), but can see its own. The field's ways run from middle to
+ * middle, so from there the way on is the one the field was worked out on. Beside a doorway, at a
+ * place of its own off the middle of the doorway's cell, the cell beyond can lie round the end of
+ * the wall, and the straight way to it through the wall's end, as at the Domestic Garage's door on
+ * 3 December. At the middle already, or unable to see it, it goes on as it chose.
+ */
+export function byTheMiddle(grid: NavGrid, x: number, y: number, cell: number, next: number, level: Obstacles | undefined): boolean {
+  if (!level) return false;
+  const [mx, my] = [grid.cx[cell], grid.cy[cell]];
+  if (Math.abs(x - mx) < AT_MIDDLE && Math.abs(y - my) < AT_MIDDLE) return false;
+  return level.crosses(x, y, grid.cx[next], grid.cy[next]) && !level.crosses(x, y, mx, my);
 }
