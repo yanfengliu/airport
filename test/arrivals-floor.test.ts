@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { arrivalsFootprint } from '../src/render/static/arrivals-floor.ts';
 import { buildInteriors } from '../src/render/static/interiors.ts';
 import { pointOnClaimRing } from '../src/shared/claim-track.ts';
+import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { insidePolygon, withinAny } from '../src/sim/terminal/fittings.ts';
 import { NavGrid } from '../src/sim/behaviour/walking/grid.ts';
@@ -52,7 +53,7 @@ it('draws the real lower public halls, including claim extensions, while leaving
     }
     let wingShown = 0, totalWing = 0;
     for (const b of data.buildings.filter(b => b.name.startsWith('International Boarding Area'))) {
-      const samples = new NavGrid([b.poly], 10);
+      const samples = new NavGrid([b.poly], 10, CONFIG.walking.way);
       for (let i = 0; i < samples.count; i++) {
         const x = samples.cx[i], y = samples.cy[i];
         const supported = lower.contains(x, y);

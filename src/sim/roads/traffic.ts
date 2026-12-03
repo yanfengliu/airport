@@ -8,9 +8,9 @@
 // A driver who cannot get into the lane for a turn does what drivers do: carries on where the
 // lane leads and finds another way, rather than stopping in a moving lane.
 
-import { follow, freeRun, stopWithin, stoppingDistance } from '../behaviour/driving/following.ts';
+import { follow, freeRun, stopWithin } from '../behaviour/driving/following.ts';
 import { arriveIn, easeBehind, gapAhead, gapBehind, turnAfter } from '../behaviour/driving/lanes.ts';
-import { GREEN, RED, amberFor, comingToLine } from '../behaviour/driving/signals.ts';
+import { GREEN, amberFor, comingToLine, stopsForLight } from '../behaviour/driving/signals.ts';
 import { CONFIG } from '../config.ts';
 import type { Rng } from '../rng.ts';
 import { BEND_BEHIND, BEND_STEP, Bends, longSpan } from './bends.ts';
@@ -130,7 +130,7 @@ export interface Vehicle {
    * The link whose light it last met at amber, when, and whether it chose to go on through: what
    * it chose it keeps to while that amber shows. Less than nothing before it has met one.
    */
-  amberLink: number;
+  amberLine: number;
   amberAt: number;
   amberGo: boolean;
 }
@@ -161,8 +161,6 @@ const LINE_REACH = SIGNAL.zone + 36 * SIGNAL.gap;
 const AT_ITS_END: readonly number[] = [];
 /** Where what a driver stops for at a line is put, metres past the line: it comes to rest its standing gap short of that. */
 const PAST_LINE = FOLLOW.minGap - SIGNAL.short;
-/** A driver whose front is further over a line than this, metres, is in the junction and goes on out of it whatever the light shows. */
-const OVER_LINE = 1;
 /** The most links a vehicle moves on to in one step: a junction is mapped as several, each a few metres long. */
 const MOST_HOPS = 4;
 const MERGE = DRIVING.merge;
@@ -332,7 +330,7 @@ export class RoadTraffic {
       gaveUpOn: -1,
       slot: -1,
       sortAt: Infinity,
-      amberLink: -1,
+      amberLine: -1,
       amberAt: 0,
       amberGo: false,
     };
@@ -414,7 +412,7 @@ export class RoadTraffic {
         const toLine = link.len - v.s + beyond;
         if (toLine > LINE_REACH) break;
         // Not one over the line, who is in the junction; nor one standing at the kerb; nor one too far off yet.
-        if (toLine < -OVER_LINE || v.stoppedUntil >= 0 || !comingToLine(SIGNAL, toLine, v.v)) continue;
+        if (toLine < -SIGNAL.over || v.stoppedUntil >= 0 || !comingToLine(SIGNAL, toLine, v.v)) continue;
         // Nor one bound another way before the line.
         let bound = true;
         for (let k = 0; k < via.length && bound; k += 1) bound = v.route[v.routeAt + k] === via[k];
@@ -427,27 +425,11 @@ export class RoadTraffic {
     return false;
   }
 
-  /**
-   * Whether a driver stops for the light at the end of `link`, whose line is `toLine` metres ahead
-   * of its front. Not if it is over the line already: it is in the junction then, and goes on out
-   * of it. At amber, if it can stop short of the line braking no harder than it does for anything
-   * it sees coming. What it chooses then it keeps to, so that a driver braking for the line does
-   * not think again half way, and one who went on does not stand on its brakes if the light is
-   * red before it is over the line, as it may be for one slowing for its turn: for `SIGNAL.late`
-   * seconds past the amber, by when it is over the line or held up by something else. At red,
-   * otherwise, it stops.
-   */
+  /** Whether a driver stops for the light at the end of `link`, whose line is `toLine` metres ahead of its front (`stopsForLight`). */
   private stopsFor(vehicle: Vehicle, link: Link, toLine: number, now: number): boolean {
     const light = this.signals.light(link);
-    if (light === GREEN || toLine < -OVER_LINE) return false;
-    const chosen = vehicle.amberLink === link.id && now - vehicle.amberAt <= this.signals.amber(link) + SIGNAL.late;
-    if (light === RED) return !(chosen && vehicle.amberGo);
-    if (!chosen) {
-      vehicle.amberLink = link.id;
-      vehicle.amberAt = now;
-      vehicle.amberGo = toLine < stoppingDistance(FOLLOW, vehicle.v);
-    }
-    return !vehicle.amberGo;
+    // Only a link with lights has an amber.
+    return light !== GREEN && stopsForLight(FOLLOW, SIGNAL, vehicle, link.id, light, this.signals.amber(link), toLine, vehicle.v, now);
   }
 
   /** Still partly in the lane it is changing out of: not yet far enough across to be clear of it. */

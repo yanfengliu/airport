@@ -136,7 +136,7 @@ describe('doorways in the walls the map draws', () => {
     const floorsOf = (f: string): number[] => (f === 'arrivals' ? [0] : [1]);
     // Two halls with the walls in them, as the plan builds its floors before cutting doorways.
     const halls = (walls: readonly IndoorWall[]): NavGrid[] => {
-      const grids = [0, 1].map(() => new NavGrid([{ outer: [0, 0, 60, 0, 60, 40, 0, 40] }], 2.5));
+      const grids = [0, 1].map(() => new NavGrid([{ outer: [0, 0, 60, 0, 60, 40, 0, 40] }], 2.5, CONFIG.walking.way));
       for (const w of walls) for (const f of floorsOf(w.floor)) for (let i = 2; i < w.pts.length; i += 2) grids[f].addWall(w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1], WALL_THROUGH);
       return grids;
     };
@@ -177,7 +177,7 @@ describe('a walker beside a wall', () => {
   const hall = { outer: [0, 0, 25, 0, 25, 12.5, 0, 12.5] };
 
   it('steps round a wall the walking field goes round, never through it', () => {
-    const grid = new NavGrid([hall], 2.5);
+    const grid = new NavGrid([hall], 2.5, CONFIG.walking.way);
     grid.addWall(10, 0, 10, 10, WALL_THROUGH);
     const field = grid.field([grid.cellAt(13.75, 1.25)]);
     for (const [x, y] of [[8.75, 1.25], [8.75, 3.75], [6.25, 1.25]]) {
@@ -202,7 +202,7 @@ describe('a walker beside a wall', () => {
     const failures: string[] = [];
     let walkers = 0;
     for (const [wallX, side, goalX] of [[9, 1, 3.75], [11, -1, 16.25]]) {
-      const grid = new NavGrid([hall], 2.5);
+      const grid = new NavGrid([hall], 2.5, CONFIG.walking.way);
       grid.addWall(wallX, 0, wallX, 10, WALL_THROUGH);
       const obstacles = new Obstacles();
       obstacles.add(wallX, 0, wallX, 10);
@@ -254,7 +254,7 @@ describe('a walker in small halls of short walls, gapped corners and furniture',
     const failures: string[] = [];
     let walkers = 0;
     for (let hall = 0; hall < 60; hall += 1) {
-      const grid = new NavGrid([{ outer: [0, 0, 25, 0, 25, 17.5, 0, 17.5] }], 2.5);
+      const grid = new NavGrid([{ outer: [0, 0, 25, 0, 25, 17.5, 0, 17.5] }], 2.5, CONFIG.walking.way);
       const obstacles = new Obstacles();
       const pieces: number[][] = [];
       for (let i = 0; i < 6; i += 1) {
@@ -351,7 +351,7 @@ describe('a walker whose place in a cell lies on a rope or an edge', () => {
   it('stays at its place, not sent to the middle and back by where it stands being kept less finely than where it aims', () => {
     // A rope through the very point a walker's place in a cell is: from that place, the way to it
     // is a few micrometres long and may cross the rope; it must count as there.
-    const grid = new NavGrid([{ outer: [0, 0, 25, 0, 25, 12.5, 0, 12.5] }], 2.5);
+    const grid = new NavGrid([{ outer: [0, 0, 25, 0, 25, 12.5, 0, 12.5] }], 2.5, CONFIG.walking.way);
     const people = new People(4, [grid], () => 0);
     const id = people.add(ROLE.passenger, 0, 0, 0, 1.3, 0, 163 | (37 << 8));
     const cell = grid.cellAt(6.25, 6.25);

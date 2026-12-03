@@ -5,9 +5,9 @@
 // takes it. Between changes, a post no longer wanted, or whose holder has gone, is given up, and
 // a wanted post nobody holds is filled.
 
-/** Which shift of the day an hour falls in, for shifts of `hours` hours counted from `from` o'clock. */
+/** Which shift of the day an hour falls in, for shifts of `hours` hours counted from `from` o'clock. An hour outside 0 to 24 is taken round the clock. */
 export function shiftOf(hour: number, from: number, hours: number): number {
-  return Math.floor(((hour - from + 24) % 24) / hours);
+  return Math.floor(((((hour - from) % 24) + 24) % 24) / hours);
 }
 
 /** Who holds a post. */

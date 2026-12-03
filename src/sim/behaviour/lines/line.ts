@@ -26,12 +26,22 @@ export interface Counter {
 /** A counter, closed and idle. */
 export const counter = (): Counter => ({ open: false, serving: -1, until: 0, arrived: false, takes: 0, served: 0 });
 
+/** How a line keeps its account. */
+export interface LineTerms {
+  /** How many of the last people called the recent wait is the mean of. */
+  readonly recent: number;
+  /**
+   * The share of a service, timed from the call, that the person called is at the counter at the
+   * least: the service ends no sooner than this share of it after they reach it.
+   */
+  readonly atDesk: number;
+}
+
 export class ServiceLine<C extends Counter = Counter> {
   readonly servers: C[];
+  readonly terms: LineTerms;
   /** People in line, head first. */
   readonly line: number[] = [];
-  /** How many of the last people called the recent wait is the mean of. */
-  private readonly recent: number;
   /** Seconds waited by the last people called to a counter, for the measured wait. */
   private readonly recentWaits: number[] = [];
   private readonly joinedAt = new Map<number, number>();
@@ -40,9 +50,9 @@ export class ServiceLine<C extends Counter = Counter> {
   totalWait = 0;
   longestWait = 0;
 
-  constructor(servers: C[], recent: number) {
+  constructor(servers: C[], terms: LineTerms) {
     this.servers = servers;
-    this.recent = recent;
+    this.terms = terms;
   }
 
   get openServers(): number {
@@ -61,7 +71,9 @@ export class ServiceLine<C extends Counter = Counter> {
     return this.line.length + this.servers.reduce((n, s) => n + (s.serving >= 0 ? 1 : 0), 0);
   }
 
+  /** Someone joins at the back. Nobody joins a line they are in or being served at: they leave it first. */
   join(person: number, now: number): void {
+    if (this.joinedAt.has(person) || this.servers.some((s) => s.serving === person)) throw new Error(`ServiceLine.join: ${person} is in this line already`);
     this.line.push(person);
     this.joinedAt.set(person, now);
   }
@@ -106,7 +118,7 @@ export class ServiceLine<C extends Counter = Counter> {
         this.totalWait += waited;
         if (waited > this.longestWait) this.longestWait = waited;
         this.recentWaits.push(waited);
-        if (this.recentWaits.length > this.recent) this.recentWaits.shift();
+        if (this.recentWaits.length > this.terms.recent) this.recentWaits.shift();
         s.serving = person;
         s.takes = serviceTime(person);
         s.until = now + s.takes;
@@ -117,14 +129,14 @@ export class ServiceLine<C extends Counter = Counter> {
   }
 
   /**
-   * The person a counter called has reached it: their service ends no sooner than `atDesk` of it
-   * from now, however long they took to come. Said again, it changes nothing.
+   * The person a counter called has reached it: their service ends no sooner than the terms' share
+   * of it from now, however long they took to come. Said again, it changes nothing.
    */
-  arrive(person: number, now: number, atDesk: number): void {
+  arrive(person: number, now: number): void {
     for (const s of this.servers) {
       if (s.serving !== person || s.arrived) continue;
       s.arrived = true;
-      s.until = Math.max(s.until, now + s.takes * atDesk);
+      s.until = Math.max(s.until, now + s.takes * this.terms.atDesk);
     }
   }
 

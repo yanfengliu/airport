@@ -67,18 +67,20 @@ export interface Merging {
 
 /**
  * When a driver, coming at `arriving` m/s, means to be at the start of the file after someone who
- * means to be there at `theirs` doing `theirSpeed`, `theirLength` metres long: the headway, the
- * time they take to be their own length and a gap further on, and what it takes to slow to their
- * speed.
+ * means to be there at `theirs` doing `theirSpeed`, `theirLength` metres long: the headway; the
+ * time they take to be their own length and a standing gap further on; and the time it loses
+ * slowing to their speed at `brake`, against going on at its own (slower² / (2 brake arriving)).
+ * Speeds under the driver's slowest are reckoned as that.
  */
 export function turnAfter(f: Following, m: Merging, theirs: number, theirSpeed: number, theirLength: number, arriving: number): number {
   const slower = Math.max(0, arriving - theirSpeed);
-  return theirs + m.headway + (theirLength + f.minGap) / Math.max(theirSpeed, 1) + (slower * slower) / (2 * m.brake * Math.max(arriving, 1));
+  return theirs + m.headway + (theirLength + f.minGap) / Math.max(theirSpeed, f.slowest) + (slower * slower) / (2 * m.brake * Math.max(arriving, f.slowest));
 }
 
 /**
  * How a driver doing `v` changes speed, m/s², to be `d` metres on in `t` seconds: steadily, or,
- * if that would have it stop on the way, braking so as to stop there; never harder than `m.brake`.
+ * if that would have it stop on the way, braking so as to stop there, within a metre as for a
+ * metre; never harder than `m.brake`.
  */
 export function arriveIn(m: Merging, d: number, t: number, v: number): number {
   const steady = (2 * (d - v * t)) / (t * t);

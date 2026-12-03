@@ -16,9 +16,15 @@ interface Buckets {
 /** Segments in buckets of a few metres, on one level, to find quickly whether a short step crosses one. */
 export class Obstacles {
   private readonly segs: number[] = [];
-  private readonly size = 4;
+  /** The buckets' size, metres: how quickly it answers, not what. A step longer than a bucket is still answered in full. */
+  private readonly size: number;
   /** Made when first asked after a segment is added: every walker asks at every step, and a table by key was a fifth of a day's run. */
   private buckets: Buckets | null = null;
+
+  /** Kept in buckets of `size` metres. */
+  constructor(size = 4) {
+    this.size = size;
+  }
 
   add(x1: number, y1: number, x2: number, y2: number): void {
     this.segs.push(x1, y1, x2, y2);

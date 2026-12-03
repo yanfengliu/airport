@@ -21,7 +21,7 @@ Included, each rule moved as it is, with its numbers and the order of its arithm
 - Lines and service: the order a line is served in, a pool of servers or desks, how many are open for the load, the waits kept for reporting, and errands to a pooled facility (tickets, restrooms).
 - Work: rosters and shifts, sending the nearest free worker to a job, cleaning and patrol.
 - Walking: steering over the walking grid, the pace of a crowd.
-- Time of day and arrivals: the hour, windows of the day, and arrivals owed at a rate.
+- Time of day and arrivals: the hour and values that go by it, arrivals due at a rate and in a wave, and how early people come for a flight. The windows of the day were in scope too; they stay where they are used, each drawing its edges its own way (the M5 outcome).
 
 Excluded: changing what any rule does. A rule now written twice with different numbers keeps both until a later change made on purpose, with its own figures. Also excluded: the aircraft and the tower (rules of aviation, not of people), routing (four shortest-path searches whose ties are broken differently), and the renderer beyond following names that move.
 
@@ -31,7 +31,7 @@ Dependencies: the lights by each junction's own roads (unit 5) land first. Units
 
 Goldens first. Fingerprints of the exact state of each system (every driver's place, speed and lane, and the lights; every person's place, activity and line, and every server; every aircraft; every train), folded every simulated minute and read off at marks along a run, so that a difference that comes and goes still shows, are pinned for the two day-long runs the suite makes anyway (the roads; the people with the airside) and for minutes of the airport as the app opens it, all four systems at once. A milestone of this unit leaves them as they are; a change made to change behaviour writes them anew (`node tools/sim/goldens.ts --write`) and says so in its commit.
 
-A test in `test/repo.test.ts` holds the boundary, from the library's first file: `src/sim/behaviour/` imports nothing outside itself but the seeded random source and shared geometry, and no airport type.
+A test in `test/repo.test.ts` holds the boundary, from the library's first file: `src/sim/behaviour/` imports nothing outside itself but the seeded random source and shared geometry, and no airport type. After the first review it imports nothing outside itself at all: a seeded source of its own type, and geometry of its own.
 
 Each rule declares the parameters it takes as a type of its own. `src/sim/config.ts` keeps the airport's values and is checked against those types. Where a rule runs in a hot loop (300,000 drivers a day, tens of thousands of walkers) its parameters are copied once into fields or module constants, and it allocates nothing.
 

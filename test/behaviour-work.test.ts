@@ -6,6 +6,7 @@
 // Bound: the rules' bookkeeping, not where workers walk.
 
 import { describe, expect, it } from 'vitest';
+import { hourOfDay } from '../src/sim/behaviour/time/day.ts';
 import { crewAt, resizeCrew } from '../src/sim/behaviour/work/crews.ts';
 import { assignEarliest, nearestFree, type CrewJob } from '../src/sim/behaviour/work/dispatch.ts';
 import { shiftOf, staffPosts, type Held } from '../src/sim/behaviour/work/shifts.ts';
@@ -18,6 +19,8 @@ describe('shifts and posts', () => {
     expect([6, 13.99, 14, 21.99, 22, 23.5, 0, 5.99].map((h) => shiftOf(h, 6, 8))).toEqual([0, 0, 1, 1, 2, 2, 2, 2]);
     // Two of twelve from 7.
     expect([7, 18.99, 19, 6.99].map((h) => shiftOf(h, 7, 12))).toEqual([0, 0, 1, 1]);
+    // An hour outside the day is taken round the clock, as is one from a time before the clock's first midnight.
+    expect([-2, -20, -30, 30, 46, hourOfDay(-72000)].map((h) => shiftOf(h, 6, 8))).toEqual([2, 2, 1, 0, 2, 2]);
   });
 
   /** A small world of posts: who is present, who was sent off, and who was taken on, in turn. */
@@ -69,18 +72,29 @@ describe('shifts and posts', () => {
     s.run(['a', 'b']);
     expect(s.held()).toBe('b:3 a:4');
     expect(s.sent).toEqual([0, 1]);
+    // The holder of b has gone of themself before the next handover: only the holder still there is sent.
+    s.present.delete(3);
+    s.run(['a', 'b'], true);
+    expect(s.held()).toBe('a:5 b:6');
+    expect(s.sent).toEqual([0, 1, 4]);
   });
 
   it('leaves a post empty for want of anyone to take it, and tries again next time', () => {
-    const s = staffing(['b']);
+    const nobody = ['b'];
+    const s = staffing(nobody);
     s.run(['a', 'b']);
     expect(s.held()).toBe('a:0');
+    nobody.length = 0;
+    s.run(['a', 'b']);
+    expect(s.held()).toBe('a:0 b:1');
   });
 });
 
 describe('a crew sized by the hour', () => {
   it('works a day crew between the hours and a night crew outside them', () => {
-    expect([4, 5, 5.01, 12, 22.99, 23, 23.5].map((h) => crewAt(h, 5, 23, 30, 10))).toEqual([10, 10, 30, 30, 30, 10, 10]);
+    expect([4, 5, 5.01, 12, 22.99, 23, 23.5].map((h) => crewAt({ from: 5, to: 23, day: 30, night: 10 }, h))).toEqual([10, 10, 30, 30, 30, 10, 10]);
+    // Hours that run round midnight.
+    expect([21, 22, 22.5, 3, 5.99, 6, 12].map((h) => crewAt({ from: 22, to: 6, day: 8, night: 3 }, h))).toEqual([3, 3, 8, 8, 8, 3, 3]);
   });
 
   it('sends home the last taken on who is not busy, never one who is, and takes on until it has enough', () => {
@@ -118,6 +132,8 @@ describe('who takes a job', () => {
     // The first two to a crew each at once; the third waits for the first crew, free at 130 with its way on.
     expect(jobs.map((j) => [j.crew, j.startsAt, j.endsAt])).toEqual([[0, 0, 100], [1, 10, 110], [0, 130, 180], [1, 500, 510]]);
     expect(freeAt).toEqual([210, 540]);
+    // A pool of no crews is a mistake, not a job that waits for ever.
+    expect(() => assignEarliest([], job(0, 10), 30)).toThrow();
   });
 });
 
@@ -134,6 +150,9 @@ describe('wandering a beat', () => {
       seen.add(to);
     }
     expect(seen.size).toBe(4);
+    expect(rng.next()).toBe(twin.next());
+    // Nowhere to go is a mistake, not a draw.
+    expect(() => wanderTo([], [40, 200], rng)).toThrow();
     expect(rng.next()).toBe(twin.next());
   });
 });

@@ -64,6 +64,24 @@ describe('the obstacles walkers keep clear of, as an index', () => {
     expect(crossing).toBeLessThan(25_000);
   });
 
+  it('answers the same whatever the size of its buckets, which is how quickly it answers, not what', () => {
+    const rng = new Rng(12);
+    const indexes = [0.7, 4, 33].map((size) => new Obstacles(size));
+    for (let i = 0; i < 300; i += 1) {
+      const [x, y, turn, long] = [rng.range(-40, 40), rng.range(-40, 40), rng.range(0, 2 * Math.PI), rng.range(0.3, 12)];
+      for (const index of indexes) index.add(x, y, x + Math.cos(turn) * long, y + Math.sin(turn) * long);
+    }
+    let [crossing, differ] = [0, 0];
+    for (let i = 0; i < 5000; i += 1) {
+      const [x, y, turn, long] = [rng.range(-50, 50), rng.range(-50, 50), rng.range(0, 2 * Math.PI), rng.range(0.05, i % 2 ? 2 : 30)];
+      const answers = indexes.map((index) => index.crosses(x, y, x + Math.cos(turn) * long, y + Math.sin(turn) * long));
+      if (answers.some((a) => a !== answers[0])) differ += 1;
+      if (answers[0]) crossing += 1;
+    }
+    expect(differ).toBe(0);
+    expect(crossing).toBeGreaterThan(500);
+  });
+
   it('counts a way that ends on a segment or starts from one as not crossing it, and one through a corner where two meet as crossing', () => {
     const obstacles = new Obstacles();
     obstacles.add(0, 0, 4, 0);

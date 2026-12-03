@@ -692,7 +692,7 @@ export class People {
     const mx = this.viaX[id], my = this.viaY[id];
     if (Number.isNaN(mx)) {
       // There: the service, timed from the call, ends no sooner than its share at the desk from now.
-      if (this.moveTowards(id, this.tx[id], this.ty[id], distance) && line) line.arrive(id, now, CONFIG.travellers.atDesk);
+      if (this.moveTowards(id, this.tx[id], this.ty[id], distance) && line) line.arrive(id, now);
       return;
     }
     const dx = this.tx[id] - mx, dy = this.ty[id] - my;
@@ -799,7 +799,7 @@ export class People {
           this.viaX[person] = queue.servers[server].approachX;
           this.viaY[person] = queue.servers[server].approachY;
           // Called while already standing at the server: there from the call.
-          if (Math.hypot(this.x[person] - this.tx[person], this.y[person] - this.ty[person]) < 0.05) queue.arrive(person, now, CONFIG.travellers.atDesk);
+          if (Math.hypot(this.x[person] - this.tx[person], this.y[person] - this.ty[person]) < 0.05) queue.arrive(person, now);
           this.events?.called(person, q, server, waited);
         },
         (person, server) => {

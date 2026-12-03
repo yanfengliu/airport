@@ -1,4 +1,4 @@
-import { secondsOfDay } from '../behaviour/time/day.ts';
+import { hourOfDay, secondsOfDay } from '../behaviour/time/day.ts';
 import { CONFIG } from '../config.ts';
 import type { Rng } from '../rng.ts';
 import { DAY } from '../schedule.ts';
@@ -32,13 +32,13 @@ export interface ConcessionSummary {
 const settings = CONFIG.concessions;
 
 export function tradingHours(now: number): boolean {
-  const hour = secondsOfDay(now) / 3600;
+  const hour = hourOfDay(now);
   return hour >= CONFIG.staff.shopsOpen[0] && hour < CONFIG.staff.shopsOpen[1];
 }
 
 /** At startup a run due exactly now is still to unload. */
 function nextDelivery(now: number, starting = false): number {
-  const midnight = Math.floor(now / DAY) * DAY;
+  const midnight = now - secondsOfDay(now);
   for (const hour of settings.deliveryHours) {
     const at = midnight + hour * 3600;
     if (at > now || (starting && at === now)) return at;

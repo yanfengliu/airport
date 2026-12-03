@@ -69,7 +69,7 @@ describe('starting a walk', () => {
     // far from it, so the walk set off back toward the line. A hall 60 m by 30 m: a walker walks
     // to one end, is moved straight to the other (as a line, a desk or a point moves people), and
     // then walks to the middle of the far side.
-    const grid = new NavGrid([{ outer: [0, 0, 60, 0, 60, 30, 0, 30] }], 2.5);
+    const grid = new NavGrid([{ outer: [0, 0, 60, 0, 60, 30, 0, 30] }], 2.5, CONFIG.walking.way);
     const people = new People(8, [grid], () => 0);
     const cellNear = (x: number, y: number): number => grid.cellAt(x, y);
     const first = cellNear(3.75, 3.75);
@@ -104,7 +104,7 @@ describe('starting a walk off the walking grid', () => {
     // grid is in no cell: that is no sign they are beside it. A walker's walk ends in the corner
     // cell of a hall, they are taken just past its far side (as to a desk or a lane's end beyond
     // the floor), and then walk to the middle of the hall's far half.
-    const grid = new NavGrid([{ outer: [0, 0, 60, 0, 60, 30, 0, 30] }], 2.5);
+    const grid = new NavGrid([{ outer: [0, 0, 60, 0, 60, 30, 0, 30] }], 2.5, CONFIG.walking.way);
     const people = new People(8, [grid], () => 0);
     const corner = grid.cellAt(1.25, 1.25);
     const toCorner = people.addField(0, grid.field([corner]), grid.cx[corner], grid.cy[corner]);

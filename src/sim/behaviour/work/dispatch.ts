@@ -26,9 +26,10 @@ export interface CrewJob {
 /**
  * Give a job to the crew of a pool free soonest, the first of any as soon (`freeAt`, seconds, one
  * for each crew): it starts once both the job and the crew are ready, and the crew is free again
- * `between` seconds after it ends, the way to its next job included.
+ * `between` seconds after it ends, the way to its next job included. There must be a crew.
  */
 export function assignEarliest(freeAt: number[], job: CrewJob, between: number): void {
+  if (!freeAt.length) throw new Error('assignEarliest: no crews');
   let crew = 0;
   for (let i = 1; i < freeAt.length; i++) if (freeAt[i] < freeAt[crew]) crew = i;
   job.crew = crew;

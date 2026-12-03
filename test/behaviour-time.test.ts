@@ -20,12 +20,16 @@ describe('the time of day', () => {
 
   it('reckons the hour of the day with its fraction, and the whole hour a time falls in', () => {
     expect([0, 5400, DAY + 16200, 3 * DAY - 900].map(hourOfDay)).toEqual([0, 1.5, 4.5, 23.75]);
+    // A time before the clock's first midnight is an hour of the day before.
+    expect([-3600, -5400, -72000, -DAY].map(hourOfDay)).toEqual([23, 22.5, 4, 0]);
     expect([0, 3599, 3600, 86399, DAY + 7200, -1, -3601, -DAY].map(hourIndex)).toEqual([0, 0, 1, 23, 2, 23, 22, 0]);
   });
 
   it('reads a value given hour by hour in a straight line between the hours either side, round midnight', () => {
     const hourly = Array.from({ length: 24 }, (_, h) => h * 10);
     expect([0, 3, 3.25, 22.5, 23.5].map((h) => profileAt(hourly, h))).toEqual([0, 30, 32.5, 225, 115]);
+    // An hour outside the day is taken round the clock.
+    expect([-0.5, 24.25, -20.5].map((h) => profileAt(hourly, h))).toEqual([115, 2.5, 35]);
   });
 });
 

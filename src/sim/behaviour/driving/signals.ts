@@ -9,8 +9,8 @@
 // takes to reach it: the kinematic rule engineers use for the yellow, a reaction time and the
 // speed over twice a comfortable braking, on level ground.
 
-import { angleDiff } from '../../../shared/geo.ts';
-import type { Following } from './following.ts';
+import { angleDiff } from '../geometry.ts';
+import { stoppingDistance, type Following } from './following.ts';
 
 /** What a light shows. */
 export type Light = 0 | 1 | 2;
@@ -18,10 +18,8 @@ export const GREEN = 0;
 export const AMBER = 1;
 export const RED = 2;
 
-/** How a junction's lights are timed. */
+/** How a junction's lights are timed. How long each turn's amber lasts is the junction's own (`amberFor`). */
 export interface SignalTiming {
-  /** The shortest amber, seconds. */
-  readonly amber: number;
   /** The red for all between one turn's amber and the next's green, seconds. */
   readonly clear: number;
   /** The shortest green, seconds. */
@@ -46,15 +44,16 @@ export interface Lights {
   since: number;
   /** Whose turn is next, once the red for all is over. */
   next: number;
-  /** When someone first wanted another turn during this green, seconds; less than nothing if nobody has. */
+  /** When someone first wanted another turn during this green, seconds; -Infinity while nobody has. */
   asked: number;
   /** When someone was last at this green's lines or coming to them, seconds. */
   quiet: number;
 }
 
-/** A junction's lights, the first turn at green and green for long enough to pass on. */
+/** A junction's lights, the first turn at green and green for long enough to pass on. A junction has a turn at least, and an amber for each. */
 export function lightsFor(turns: readonly (readonly number[])[], amber: readonly number[]): Lights {
-  return { turns, amber, at: 0, shows: GREEN, since: -Infinity, next: 0, asked: -1, quiet: -Infinity };
+  if (!turns.length || amber.length !== turns.length) throw new Error('lightsFor: a junction needs a turn at least, and an amber for each');
+  return { turns, amber, at: 0, shows: GREEN, since: -Infinity, next: 0, asked: -Infinity, quiet: -Infinity };
 }
 
 /** What a line's light shows, by its turn. */
@@ -63,7 +62,7 @@ export function showing(j: Lights, turn: number): Light {
 }
 
 /** Move a junction's lights on to `now`. `wanted` says of a line whether anyone is at it or coming to it. */
-export function stepLights(j: Lights, now: number, wanted: (line: number) => boolean, t: SignalTiming): void {
+export function stepLights(t: SignalTiming, j: Lights, now: number, wanted: (line: number) => boolean): void {
   if (j.shows === AMBER) {
     if (now - j.since >= j.amber[j.at]) {
       j.shows = RED;
@@ -76,7 +75,7 @@ export function stepLights(j: Lights, now: number, wanted: (line: number) => boo
       j.at = j.next;
       j.shows = GREEN;
       j.since = now;
-      j.asked = -1;
+      j.asked = -Infinity;
       j.quiet = now;
     }
     return;
@@ -92,13 +91,13 @@ export function stepLights(j: Lights, now: number, wanted: (line: number) => boo
   // No green is shorter than the least.
   const young = now - j.since < t.least;
   if (next < 0) {
-    j.asked = -1;
+    j.asked = -Infinity;
     // Nobody is waiting anywhere. The first turn's green rests; another's goes back to the first
     // once nobody has come to it for a while.
     if (j.at === 0 || young || now - j.quiet < t.idle) return;
     next = 0;
   } else {
-    if (j.asked < 0) j.asked = now;
+    if (j.asked === -Infinity) j.asked = now;
     // It is held for those still coming to it, for no longer than the most since someone else
     // first asked.
     if (young || (coming && now - j.asked < t.most)) return;
@@ -124,10 +123,49 @@ export function comingToLine(d: Detection, toLine: number, v: number): boolean {
 /**
  * How long the amber lasts at the end of a road whose limit is `speed`, seconds: as long as a
  * driver at that speed takes to reach the line from where it can no longer stop for it, in whole
- * steps of `dt`, and no shorter than `least`.
+ * steps of `dt`, and no shorter than `least`. Such a driver goes on at the amber (`stopsForLight`).
  */
 export function amberFor(f: Following, least: number, speed: number, dt: number): number {
   return Math.max(least, Math.ceil((f.reaction + speed / (2 * f.brake)) / dt - 1e-6) * dt);
+}
+
+/** How long a driver holds to what it chose at an amber, and where the junction begins. */
+export interface AmberRule {
+  /** Seconds past the end of the amber a choice still stands: by then a driver is over the line, or held up by something else. */
+  readonly late: number;
+  /** Metres past its line a driver is in the junction, and goes on out of it whatever the light shows. */
+  readonly over: number;
+}
+
+/** What a driver chose at an amber, one for each driver: at which line, when, and whether it went on. */
+export interface AmberChoice {
+  /** The line it chose at, by whatever numbers them, or -1 before any. */
+  amberLine: number;
+  /** When it chose, seconds. */
+  amberAt: number;
+  /** Whether it went on. */
+  amberGo: boolean;
+}
+
+/**
+ * Whether a driver doing `v`, `toLine` metres short of a line (less than nothing past it), stops
+ * for its light, which shows `light`, its amber lasting `amber` seconds. At amber it goes on only
+ * if it cannot stop short of the line braking as it likes to, as the amber is timed for
+ * (`amberFor`), and it holds to what it chose until `late` seconds past the amber: a driver
+ * braking for the line does not think again half way, and one who went on does not stand on its
+ * brakes when the red comes before it is over the line, as it may for one slowing for its turn.
+ * At red, otherwise, it stops. What it chose is kept in `choice`.
+ */
+export function stopsForLight(f: Following, rule: AmberRule, choice: AmberChoice, line: number, light: Light, amber: number, toLine: number, v: number, now: number): boolean {
+  if (light === GREEN || toLine < -rule.over) return false;
+  const chosen = choice.amberLine === line && now - choice.amberAt <= amber + rule.late;
+  if (light === RED) return !(chosen && choice.amberGo);
+  if (!chosen) {
+    choice.amberLine = line;
+    choice.amberAt = now;
+    choice.amberGo = toLine < stoppingDistance(f, v);
+  }
+  return !choice.amberGo;
 }
 
 /**

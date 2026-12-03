@@ -117,7 +117,7 @@ describe('joining a line from outside its ropes', () => {
     // it and the walk round the ropes; someone called from outside goes round to the step beyond
     // the head. A hall 40 m by 30 m, a line of four lanes, a wall 0.4 m behind its back, one desk;
     // people every half minute or so, so the line is often empty when they come.
-    const grid = new NavGrid([{ outer: [0, 0, 40, 0, 40, 30, 0, 30] }], 2.5);
+    const grid = new NavGrid([{ outer: [0, 0, 40, 0, 40, 30, 0, 30] }], 2.5, CONFIG.walking.way);
     const head = 15 - 1.5 * LANE_WIDTH;
     const queue = new ServiceQueue({ x: 20, y: 15, heading: 0, length: 10, width: 4 * LANE_WIDTH }, [{ x: 27, y: head, approachX: 26, approachY: head }]);
     queue.setOpen(1);
@@ -200,7 +200,7 @@ describe('joining a line from outside its ropes', () => {
     // from anywhere in the hall about every half minute and take 25 s at the desk, so the line is
     // seldom more than a few people long: each walks on the walking grid to just outside the
     // entrance, as in the airport, joins, and goes to the desk.
-    const grid = new NavGrid([{ outer: [0, 0, 40, 0, 40, 30, 0, 30] }], 2.5);
+    const grid = new NavGrid([{ outer: [0, 0, 40, 0, 40, 30, 0, 30] }], 2.5, CONFIG.walking.way);
     const queue = new ServiceQueue({ x: 20, y: 15, heading: 0, length: 10, width: 4 * LANE_WIDTH }, [{ x: 27, y: 15 - 1.5 * LANE_WIDTH, approachX: 26, approachY: 15 - 1.5 * LANE_WIDTH }]);
     queue.setOpen(1);
     const ropes = new Obstacles();

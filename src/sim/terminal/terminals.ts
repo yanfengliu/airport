@@ -29,7 +29,7 @@ import { FLOOR, FLOOR_HEIGHT, WALL_THROUGH, buildTerminalPlan, type Place, type 
 import { LANE_WIDTH, ServiceQueue, TURN_IN } from './queue.ts';
 import { Obstacles } from '../behaviour/walking/obstacles.ts';
 import { Facility } from '../behaviour/lines/facility.ts';
-import { serviceTime } from '../behaviour/lines/service.ts';
+import { meanService, serviceTime } from '../behaviour/lines/service.ts';
 import { countersFor, openNext } from '../behaviour/lines/staffing.ts';
 import { newWaits, recordWait, type WaitStats } from '../behaviour/lines/waits.ts';
 import { crewAt, resizeCrew } from '../behaviour/work/crews.ts';
@@ -1641,9 +1641,9 @@ export class Terminals {
       const first = desk ?? checkpoint;
       const curb = this.nearestWay(first, 'curb');
       const landside = (curb ? Math.hypot(first.x - curb.x, first.y - curb.y) : 0) + Math.hypot(first.x - checkpoint.x, first.y - checkpoint.y);
-      checkedAt = this.now - late + (curb ? Math.hypot(first.x - curb.x, first.y - curb.y) / speed : 0) + (desk ? SERVICE.checkin.base + SERVICE.checkin.each * bags : 0);
+      checkedAt = this.now - late + (curb ? Math.hypot(first.x - curb.x, first.y - curb.y) / speed : 0) + (desk ? meanService(SERVICE.checkin, bags) : 0);
       const toGate = landside + Math.hypot(holdroom.x - checkpoint.x, holdroom.y - checkpoint.y);
-      gateAt = this.now - late + toGate / speed + (desk ? SERVICE.checkin.base + SERVICE.checkin.each * bags : 0) + SERVICE.checkpoint.base + SERVICE.checkpoint.each * size;
+      gateAt = this.now - late + toGate / speed + (desk ? meanService(SERVICE.checkin, bags) : 0) + meanService(SERVICE.checkpoint, size);
     }
     if (gateAt <= this.now) {
       const cleaned = visit.service?.jobs.cleaning;
@@ -2440,7 +2440,8 @@ export class Terminals {
       case 'holdroom':
         return serviceTime(SERVICE.holdroom, size, this.rng);
       default:
-        return 20;
+        // Only these four kinds of place have a line (`queueAt` is asked for no other).
+        throw new Error(`serviceTimeAt: no service at a line of ${place?.kind ?? 'no place'}`);
     }
   }
 
@@ -2531,7 +2532,7 @@ export class Terminals {
       const mean = place.kind === 'checkpoint' ? STAFFING.mean.checkpoint : place.kind === 'checkin' ? STAFFING.mean.checkin : STAFFING.mean.customs;
       // A closed checkpoint takes nobody new, but works through whoever is in line, then shuts.
       const least = this.closedCheckpoints.has(placeId) ? (people > 0 ? 1 : 0) : night ? STAFFING.leastAtNight : STAFFING.least;
-      queue.setOpen(openNext(queue.openServers, countersFor(people, mean, STAFFING.target, least, queue.servers.length)));
+      queue.setOpen(openNext(queue.openServers, countersFor({ target: STAFFING.target, least, most: queue.servers.length }, people, mean)));
     }
   }
 
@@ -2598,7 +2599,7 @@ export class Terminals {
   }
 
   private manageCleaners(now: number): void {
-    const want = crewAt(hourOfDay(now), CLEANERS.from, CLEANERS.to, CLEANERS.day, CLEANERS.night);
+    const want = crewAt(CLEANERS, hourOfDay(now));
     this.cleaners = this.cleaners.filter((id) => this.people.alive[id] && this.people.role[id] === ROLE.cleaner);
     // Fewer at night: those not needed go home by the garage, but none at work in a restroom. A new one starts at a shop.
     resizeCrew(
@@ -2822,7 +2823,7 @@ export class Terminals {
     const x = this.people.x[person];
     const y = this.people.y[person];
     const cell = this.plan.grids[floor].cellAt(x, y);
-    const options = this.shops.filter((s) => s.floor === floor && Math.hypot(s.x - x, s.y - y) < WANDER.reach && (cell < 0 || this.plan.field(s)[cell] !== 0xffff));
+    const options = this.shops.filter((s) => s.floor === floor && Math.hypot(s.x - x, s.y - y) < WANDER.reach && (cell < 0 || this.plan.field(s)[cell] !== UNREACHABLE));
     if (!options.length) {
       this.people.setScript(person, [STEP.leave, 0]);
       return;

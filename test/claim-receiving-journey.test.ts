@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import type { Terminals as TerminalData } from '../src/shared/layout.ts';
+import { CONFIG } from '../src/sim/config.ts';
 import { BaggageClaim } from '../src/sim/terminal/baggage-claim.ts';
 import { ClaimLine } from '../src/sim/terminal/baggage-stands.ts';
 import { ClaimAisles } from '../src/sim/terminal/claim-aisles.ts';
@@ -13,7 +14,7 @@ import { Terminals } from '../src/sim/terminal/terminals.ts';
 it('collects the circulating case after walking 462 metres through a narrow receiving hall', () => {
   const hall = { outer: [0,0,470,0,470,2.5,0,2.5] };
   const data: TerminalData = { buildings:[], pois:[], areas:[{kind:'hall',level:0,poly:hall}], closed:[] };
-  const grid = new NavGrid([hall],2.5);
+  const grid = new NavGrid([hall],2.5, CONFIG.walking.way);
   const plan = { grids:[grid], claimAisles:new ClaimAisles(data), mappedFloors:{rooms:['arrivals']} } as unknown as TerminalPlan;
   const people = new People(8,[grid],() => 0.6);
   const approach = {x:3.75,y:1.25};

@@ -7,8 +7,9 @@
 // 2000), with one change: over the speed it wants, as on coming to a road with a lower limit, the
 // model as written brakes as the fourth power of how far over, which from 65 mph onto a slip road
 // of 40 is as hard as a driver can; here a driver brakes for a lower limit as for anything else it
-// sees coming, no harder than `brake`, until it is within a quarter of the speed it wants, and
-// eases off from there as the model has it. Braking for whoever is ahead comes on top of that.
+// sees coming, no harder than `brake`, until the model as written would brake less (for the
+// airport's drivers, once within a quarter over the speed it wants), and eases off from there as
+// the model has it. Braking for whoever is ahead comes on top of that.
 
 /** How a driver follows. */
 export interface Following {
@@ -24,23 +25,31 @@ export interface Following {
   readonly hardest: number;
   /** How long it takes to begin braking for something it had not seen coming, seconds. */
   readonly reaction: number;
+  /**
+   * The slowest it means to go, m/s, more than nothing: wanting less, it makes for this, and
+   * whoever goes slower is reckoned as going this fast where the time to cover a length is asked.
+   * The model divides by the speed wanted; a stop is a stop line, a gap or a place to pull in to.
+   */
+  readonly slowest: number;
 }
 
 /**
  * How hard a driver doing `v` speeds up, m/s² (less than nothing to brake), wanting to do
- * `desired`, with a gap of `gap` metres to something doing `leadV`.
+ * `desired` (no less than its slowest), with a gap of `gap` metres to something doing `leadV`. A gap
+ * of a tenth of a metre or less is touching: it brakes as hard as it can.
  */
 export function follow(p: Following, v: number, desired: number, gap: number, leadV: number): number {
   const dv = v - leadV;
   const wanted = p.minGap + Math.max(0, v * p.headway + (v * dv) / (2 * Math.sqrt(p.accel * p.brake)));
-  const free = Math.max(1 - Math.pow(v / Math.max(1, desired), 4), -p.brake / p.accel);
+  const free = Math.max(1 - Math.pow(v / Math.max(p.slowest, desired), 4), -p.brake / p.accel);
   const interaction = gap > 0.1 ? (wanted / gap) * (wanted / gap) : 50;
   return Math.max(-p.hardest, p.accel * (free - interaction));
 }
 
 /**
- * How long a driver doing `v` takes over `d` metres with nothing in its way, speeding up as it
- * does from a stand until it is doing `desired`, and how fast it is going at the end: into `out`.
+ * How long a driver doing `v` takes over `d` metres with nothing in its way, speeding up at
+ * `accel` until it is doing `desired`, and how fast it is going at the end: into `out`. Following
+ * eases off as it nears the speed it wants, so this is on the quick side: a bound, not a forecast.
  */
 export function freeRun(p: Following, d: number, v: number, desired: number, out: { t: number; v: number }): void {
   if (v >= desired) {

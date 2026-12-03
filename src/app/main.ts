@@ -405,7 +405,7 @@ async function start(): Promise<void> {
     owed -= steps * CONFIG.dt;
     if (owed > CONFIG.dt) owed = CONFIG.dt;
     for (; steps > 0; steps -= 1) sim.step();
-    secondsOfDay = (sim.secondsOfDay + owed) % 86400;
+    secondsOfDay = (sim.secondsOfDay + owed) % DAY;
   };
 
   let last = performance.now();

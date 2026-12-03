@@ -8,14 +8,16 @@
 // Bound: the rules on floors of a few cells, 1 m each.
 
 import { describe, expect, it } from 'vitest';
-import { NavGrid, UNREACHABLE } from '../src/sim/behaviour/walking/grid.ts';
+import { NavGrid, UNREACHABLE, type Wayfinding } from '../src/sim/behaviour/walking/grid.ts';
 import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
 import { nextCell, paceIn, preference } from '../src/sim/behaviour/walking/steering.ts';
 
+/** Walkers here keep 0.7 of a cell off the walls, and two in five take the second of two ways within 0.4 of a cell of each other. */
+const TEST_WAY: Wayfinding = { edge: 7, within: 4, share: 0.4 };
 /** A rectangle from (x0, y0) to (x1, y1), as flat x, y pairs. */
 const rect = (x0: number, y0: number, x1: number, y1: number): number[] => [x0, y0, x1, y0, x1, y1, x0, y1];
 /** A room 5 m by 3 m in cells of 1 m: three rows of five. */
-const room = (): NavGrid => new NavGrid([{ outer: rect(0, 0, 5, 3) }], 1);
+const room = (): NavGrid => new NavGrid([{ outer: rect(0, 0, 5, 3) }], 1, TEST_WAY);
 const neighboursOf = (g: NavGrid, cell: number): number[] => [...g.neighbours.subarray(cell * 8, cell * 8 + 8)].filter((n) => n >= 0);
 const ACROSS = [0.5, 1.5, 2.5, 3.5, 4.5];
 
@@ -29,20 +31,20 @@ describe('a floor as a grid', () => {
     // Only the three in the middle touch no edge of the floor.
     expect(ACROSS.map((x) => g.edge[g.cellAt(x, 1.5)])).toEqual([1, 0, 0, 0, 1]);
     expect(ACROSS.map((x) => g.edge[g.cellAt(x, 0.5)])).toEqual([1, 1, 1, 1, 1]);
-    const pillar = new NavGrid([{ outer: rect(0, 0, 5, 3), holes: [rect(2, 1, 3, 2)] }], 1);
+    const pillar = new NavGrid([{ outer: rect(0, 0, 5, 3), holes: [rect(2, 1, 3, 2)] }], 1, TEST_WAY);
     expect(pillar.count).toBe(14);
     expect(pillar.cellAt(2.5, 1.5)).toBe(-1);
     // A cell that touches a pillar only at its corner is not along an edge.
-    const hall = new NavGrid([{ outer: rect(0, 0, 5, 5), holes: [rect(2, 2, 3, 3)] }], 1);
+    const hall = new NavGrid([{ outer: rect(0, 0, 5, 5), holes: [rect(2, 2, 3, 3)] }], 1, TEST_WAY);
     expect([hall.edge[hall.cellAt(1.5, 1.5)], hall.edge[hall.cellAt(2.5, 1.5)]]).toEqual([0, 1]);
     // An L: the cells either side of its inside corner touch only across it.
-    const l = new NavGrid([{ outer: [0, 0, 3, 0, 3, 1, 1, 1, 1, 3, 0, 3] }], 1);
+    const l = new NavGrid([{ outer: [0, 0, 3, 0, 3, 1, 1, 1, 1, 3, 0, 3] }], 1, TEST_WAY);
     expect(l.count).toBe(5);
     expect(neighboursOf(l, l.cellAt(1.5, 0.5)).sort()).toEqual([l.cellAt(0.5, 0.5), l.cellAt(2.5, 0.5)].sort());
     expect(neighboursOf(l, l.cellAt(0.5, 0.5)).length).toBe(2);
     // Cells left out by where their middles are, or by their place in the grid.
-    expect(new NavGrid([{ outer: rect(0, 0, 5, 3) }], 1, (x) => x < 3).count).toBe(9);
-    const left = new NavGrid([{ outer: rect(0, 0, 5, 3) }], 1, undefined, new Set([1 * g.cols + 1]));
+    expect(new NavGrid([{ outer: rect(0, 0, 5, 3) }], 1, TEST_WAY, (x) => x < 3).count).toBe(9);
+    const left = new NavGrid([{ outer: rect(0, 0, 5, 3) }], 1, TEST_WAY, undefined, new Set([1 * g.cols + 1]));
     expect([left.count, left.cellAt(0.5, 0.5)]).toEqual([14, -1]);
   });
 
@@ -55,14 +57,14 @@ describe('a floor as a grid', () => {
     const both = g.field([g.cellAt(0.5, 1.5), g.cellAt(4.5, 1.5)]);
     expect(ACROSS.map((x) => both[g.cellAt(x, 1.5)])).toEqual([0, 10, 20, 10, 0]);
     // Round a pillar, every cell now along an edge: the way across a corner of it is no way.
-    const pillar = new NavGrid([{ outer: rect(0, 0, 5, 3), holes: [rect(2, 1, 3, 2)] }], 1);
+    const pillar = new NavGrid([{ outer: rect(0, 0, 5, 3), holes: [rect(2, 1, 3, 2)] }], 1, TEST_WAY);
     const round = pillar.field([pillar.cellAt(0.5, 1.5)]);
     expect([0.5, 1.5, 3.5, 4.5].map((x) => round[pillar.cellAt(x, 1.5)])).toEqual([0, 17, 72, 76]);
     expect(ACROSS.map((x) => round[pillar.cellAt(x, 0.5)])).toEqual([17, 21, 38, 55, 72]);
   });
 
   it('cannot reach a floor apart, and knows which cells can be walked to', () => {
-    const apart = new NavGrid([{ outer: rect(0, 0, 2, 2) }, { outer: rect(4, 0, 6, 2) }], 1);
+    const apart = new NavGrid([{ outer: rect(0, 0, 2, 2) }, { outer: rect(4, 0, 6, 2) }], 1, TEST_WAY);
     const f = apart.field([apart.cellAt(0.5, 0.5)]);
     expect([f[apart.cellAt(1.5, 1.5)], f[apart.cellAt(4.5, 0.5)]]).toEqual([14 + 7, UNREACHABLE]);
     const seen = apart.reachable(apart.cellAt(1.5, 0.5));
@@ -89,6 +91,9 @@ describe('a floor as a grid', () => {
     // Through two, the dearer.
     end.addWall(1.9, 1, 2.1, 2, 30);
     expect(end.wallBetween(end.cellAt(1.5, 1.5), end.cellAt(2.5, 1.5))).toBe(60);
+    // No dearer than unreachable, however dear it is said to be: a way through it is not found.
+    end.addWall(1.9, 1, 2.1, 2, 70_000);
+    expect(end.wallBetween(end.cellAt(1.5, 1.5), end.cellAt(2.5, 1.5))).toBe(UNREACHABLE);
     // A seat in the middle: dearer to step into, so the way past goes round it.
     const seat = room();
     seat.extra[seat.cellAt(2.5, 1.5)] = 50;
@@ -98,10 +103,11 @@ describe('a floor as a grid', () => {
 
   it('finds the cell nearest a point off the floor, within reach', () => {
     const g = room();
-    expect(g.nearestCell(-0.7, 1.4)).toBe(g.cellAt(0.5, 1.5));
-    expect(g.nearestCell(2.2, 1.2)).toBe(g.cellAt(2.5, 1.5));
-    expect(g.nearestCell(5.8, 3.9)).toBe(g.cellAt(4.5, 2.5));
+    expect(g.nearestCell(-0.7, 1.4, 2)).toBe(g.cellAt(0.5, 1.5));
+    expect(g.nearestCell(2.2, 1.2, 2)).toBe(g.cellAt(2.5, 1.5));
+    expect(g.nearestCell(5.8, 3.9, 2)).toBe(g.cellAt(4.5, 2.5));
     expect(g.nearestCell(-30, 1.5, 10)).toBe(-1);
+    expect(g.nearestCell(-30, 1.5, 31)).toBe(g.cellAt(0.5, 1.5));
   });
 
   it('steps downhill, what a wall adds counted, a walker of its own preference under 0.4 taking a second way as good, and stays at the goal', () => {
@@ -125,9 +131,44 @@ describe('a floor as a grid', () => {
     const f = door.field([door.cellAt(0.5, 1.5)]);
     expect(f[door.cellAt(2.5, 1.5)]).toBe(48);
     expect(door.downhill(f, door.cellAt(2.5, 1.5), 0.9)).toBe(door.cellAt(2.5, 2.5));
-    const apart = new NavGrid([{ outer: rect(0, 0, 2, 2) }, { outer: rect(4, 0, 6, 2) }], 1);
+    const apart = new NavGrid([{ outer: rect(0, 0, 2, 2) }, { outer: rect(4, 0, 6, 2) }], 1, TEST_WAY);
     const far = apart.cellAt(4.5, 0.5);
     expect(apart.downhill(apart.field([apart.cellAt(0.5, 0.5)]), far, 0.1)).toBe(far);
+  });
+});
+
+describe('the numbers walkers find their way by', () => {
+  const made = (way: Wayfinding): NavGrid => new NavGrid([{ outer: rect(0, 0, 5, 3) }], 1, way);
+
+  it('adds what it was given for a cell along an edge, and keeps those numbers as given when the grid was made', () => {
+    const plain = made({ ...TEST_WAY, edge: 0 });
+    const f = plain.field([plain.cellAt(0.5, 1.5)]);
+    expect(ACROSS.map((x) => f[plain.cellAt(x, 1.5)])).toEqual([0, 10, 20, 30, 40]);
+    expect(ACROSS.map((x) => f[plain.cellAt(x, 0.5)])).toEqual([10, 14, 24, 34, 44]);
+    // A step east into the last cell of the middle row, along the edge, and one north-east into a corner.
+    const g = room();
+    expect([plain.stepCost(plain.cellAt(3.5, 1.5), 0), g.stepCost(g.cellAt(3.5, 1.5), 0), g.stepCost(g.cellAt(3.5, 1.5), 4)]).toEqual([10, 17, 21]);
+    const way = { edge: 7, within: 4, share: 0.4 };
+    const kept = made(way);
+    way.edge = 0;
+    expect(kept.field([kept.cellAt(0.5, 1.5)])[kept.cellAt(4.5, 1.5)]).toBe(47);
+  });
+
+  it('spreads a crowd by the share and the nearness it was given, stepping downhill and making for the next cell alike', () => {
+    const [all, none, close] = [made({ ...TEST_WAY, share: 1 }), made({ ...TEST_WAY, share: 0 }), made({ ...TEST_WAY, within: 3 })];
+    const g = room();
+    const ends = g.field([g.cellAt(0.5, 0.5), g.cellAt(0.5, 2.5)]);
+    const middle = g.cellAt(1.5, 1.5);
+    const [low, high] = [g.cellAt(0.5, 0.5), g.cellAt(0.5, 2.5)];
+    expect([all, none, g].map((grid) => grid.downhill(ends, middle, 0.9))).toEqual([low, high, high]);
+    expect([all, none, g].map((grid) => grid.downhill(ends, middle, 0.1))).toEqual([low, high, low]);
+    expect([all, none, g].map((grid) => nextCell(grid, ends, 1.5, 1.5, middle, -1, false, undefined, 0.9))).toEqual([low, high, high]);
+    expect([all, none, g].map((grid) => nextCell(grid, ends, 1.5, 1.5, middle, -1, false, undefined, 0.1))).toEqual([low, high, low]);
+    // Four apart is as good within 4, not within 3.
+    const near = ends.slice();
+    near[low] = 4;
+    expect([g, close].map((grid) => grid.downhill(near, middle, 0.1))).toEqual([low, high]);
+    expect([g, close].map((grid) => nextCell(grid, near, 1.5, 1.5, middle, -1, false, undefined, 0.1))).toEqual([low, high]);
   });
 });
 

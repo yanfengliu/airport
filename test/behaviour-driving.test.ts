@@ -8,9 +8,9 @@
 import { describe, expect, it } from 'vitest';
 import { type Following, follow, freeRun, stopWithin, stoppingDistance } from '../src/sim/behaviour/driving/following.ts';
 import { type DropBack, type LaneRoom, type Merging, arriveIn, easeBehind, gapAhead, gapBehind, turnAfter } from '../src/sim/behaviour/driving/lanes.ts';
-import { AMBER, GREEN, RED, type SignalTiming, amberFor, comingToLine, crosses, lightsFor, shareTurns, showing, stepLights } from '../src/sim/behaviour/driving/signals.ts';
+import { AMBER, GREEN, RED, type SignalTiming, amberFor, comingToLine, crosses, lightsFor, shareTurns, showing, stepLights, stopsForLight } from '../src/sim/behaviour/driving/signals.ts';
 
-const DRIVER: Following = { minGap: 2, headway: 1.5, accel: 1.5, brake: 2, hardest: 8, reaction: 0.6 };
+const DRIVER: Following = { minGap: 2, headway: 1.5, accel: 1.5, brake: 2, hardest: 8, reaction: 0.6, slowest: 1 };
 const DT = 0.5;
 const deg = (d: number): number => (d * Math.PI) / 180;
 
@@ -67,7 +67,21 @@ describe('following', () => {
     expect(follow(DRIVER, 30, 15, 40, 0)).toBeLessThan(-DRIVER.brake);
   });
 
-  it('reckons how long a free run takes, speeding up as it does', () => {
+  it('makes for its slowest when it wants less, and brakes as hard as it can on touching', () => {
+    // The model divides by the speed wanted: wanting less than its slowest, or nothing, a driver makes for its slowest.
+    for (const desired of [0, DRIVER.slowest / 2]) {
+      expect(follow(DRIVER, DRIVER.slowest, desired, Infinity, 0)).toBe(0);
+      expect(follow(DRIVER, DRIVER.slowest / 2, desired, Infinity, 0)).toBeGreaterThan(0);
+    }
+    const slow = { ...DRIVER, slowest: 0.3 };
+    expect(follow(slow, 0.3, 0, Infinity, 0)).toBe(0);
+    expect(follow(slow, 0.6, 0.3, Infinity, 0)).toBeLessThan(0);
+    // A gap of a tenth of a metre or less is touching, at a stand too.
+    expect(follow(DRIVER, 0, 10, 0.05, 0)).toBe(-DRIVER.hardest);
+    expect(follow(DRIVER, 0, 10, 0, 0)).toBe(-DRIVER.hardest);
+  });
+
+  it('reckons how long a free run takes, speeding up at its most until it does the speed it wants: sooner than following does', () => {
     const out = { t: 0, v: 0 };
     freeRun(DRIVER, 12, 0, 20, out);
     expect(out.t).toBeCloseTo(4, 9);
@@ -77,6 +91,18 @@ describe('following', () => {
     // Past where it reaches the speed it wants it goes on at that speed.
     freeRun(DRIVER, 200, 10, 20, out);
     expect(out.t).toBeCloseTo(10 / 1.5 + (200 - 100) / 20, 9);
+    // Following eases off as it nears the speed it wants, so it takes longer over the same run.
+    for (const d of [100, 200]) {
+      let [v, s, t] = [0, 0, 0];
+      while (s < d) {
+        const was = v;
+        v += follow(DRIVER, v, 20, Infinity, 0) * 0.01;
+        s += ((was + v) / 2) * 0.01;
+        t += 0.01;
+      }
+      freeRun(DRIVER, d, 0, 20, out);
+      expect(t).toBeGreaterThan(out.t);
+    }
   });
 
   it('knows how far it goes before it stands, and stops within the room it keeps to', () => {
@@ -152,11 +178,14 @@ describe('dropping back', () => {
 const MERGE: Merging = { headway: 1.2, brake: 3 };
 
 describe('taking turns where lanes run together', () => {
-  it('goes after whoever goes first by the headway, their length and a gap, and the time to slow to them', () => {
+  it('goes after whoever goes first by the headway, their length and a gap, and the time slowing to them loses', () => {
     expect(turnAfter(DRIVER, MERGE, 10, 10, 4, 10)).toBeCloseTo(10 + 1.2 + 0.6, 9);
-    expect(turnAfter(DRIVER, MERGE, 10, 10, 4, 16)).toBeCloseTo(10 + 1.2 + 0.6 + 36 / (2 * 3 * 16), 9);
-    // A standing one takes its length and a gap at a crawl.
+    // Slowing from 16 to 10 at 3 m/s² takes 2 s over 26 m, which at 16 m/s would take 1.625 s: 0.375 s lost.
+    expect(turnAfter(DRIVER, MERGE, 10, 10, 4, 16)).toBeCloseTo(10 + 1.2 + 0.6 + 0.375, 9);
+    // A standing one takes its length and a gap at the driver's slowest.
     expect(turnAfter(DRIVER, MERGE, 10, 0, 4, 0)).toBeCloseTo(10 + 1.2 + 6, 9);
+    expect(turnAfter({ ...DRIVER, slowest: 0.5 }, MERGE, 10, 0, 4, 0)).toBeCloseTo(10 + 1.2 + 12, 9);
+    expect(turnAfter({ ...DRIVER, slowest: 0.5 }, MERGE, 10, 0, 4, 0.5)).toBeCloseTo(10 + 1.2 + 12 + 0.25 / 3 / 2 / 0.5, 9);
   });
 
   it('is there when it means to be by changing speed steadily, or else stops there, braking no harder than it may', () => {
@@ -171,7 +200,7 @@ describe('taking turns where lanes run together', () => {
   });
 });
 
-const TIMING: SignalTiming = { amber: 3, clear: 1, least: 6, most: 30, idle: 4 };
+const TIMING: SignalTiming = { clear: 1, least: 6, most: 30, idle: 4 };
 
 describe('lights that go by who is waiting', () => {
   it('has roads that cross take turns, and the two ways along a road share one', () => {
@@ -207,6 +236,28 @@ describe('lights that go by who is waiting', () => {
     }
   });
 
+  it('at an amber goes on only from too near the line to stop as it likes to, and holds to that until a while past the amber', () => {
+    const rule = { late: 2, over: 1 };
+    const none = (): { amberLine: number; amberAt: number; amberGo: boolean } => ({ amberLine: -1, amberAt: 0, amberGo: false });
+    // At 10 m/s this driver stops in 31 m; at 8 m/s in 20.8 m. Lines 7, 8 and 9 have ambers of 4 s.
+    const near = none();
+    expect(stopsForLight(DRIVER, rule, near, 7, GREEN, 4, 5, 10, 0)).toBe(false);
+    expect(stopsForLight(DRIVER, rule, near, 7, AMBER, 4, 20, 10, 0)).toBe(false);
+    expect(near).toEqual({ amberLine: 7, amberAt: 0, amberGo: true });
+    // The red comes before it is over the line, slowing for its turn: it holds to going on until 2 s past the amber.
+    expect(stopsForLight(DRIVER, rule, near, 7, RED, 4, 3, 2, 6)).toBe(false);
+    expect(stopsForLight(DRIVER, rule, near, 7, RED, 4, 3, 2, 6.5)).toBe(true);
+    // More than a metre over the line it is in the junction, and goes on out whatever the light.
+    expect(stopsForLight(DRIVER, rule, near, 7, RED, 4, -1.5, 2, 7)).toBe(false);
+    // Far enough off to stop: it stops, and does not think again on coming nearer; at the next light it chooses afresh.
+    const far = none();
+    expect(stopsForLight(DRIVER, rule, far, 7, AMBER, 4, 40, 10, 0)).toBe(true);
+    expect(stopsForLight(DRIVER, rule, far, 7, AMBER, 4, 10, 8, 1)).toBe(true);
+    expect(stopsForLight(DRIVER, rule, far, 8, AMBER, 4, 10, 8, 2)).toBe(false);
+    // At a red with nothing chosen, it stops.
+    expect(stopsForLight(DRIVER, rule, none(), 9, RED, 4, 50, 10, 0)).toBe(true);
+  });
+
   /**
    * A junction of two turns, line 1 in the first and line 2 in the second, their ambers 4 s and
    * 5 s, run with who is at each line or coming to it, second by second: what each turn's lights
@@ -217,11 +268,16 @@ describe('lights that go by who is waiting', () => {
     const shows: string[] = [];
     for (let t = 0; t <= seconds; t += DT) {
       const here = waiting(t);
-      stepLights(j, t, (line) => here.includes(line), timing);
+      stepLights(timing, j, t, (line) => here.includes(line));
       shows.push(`${showing(j, 0)}${showing(j, 1)}`);
     }
     return { j, shows, green: shows.indexOf(`${RED}${GREEN}`) * DT, amber: shows.indexOf(`${RED}${AMBER}`) * DT };
   }
+
+  it('needs a turn at least, and an amber for each', () => {
+    expect(() => lightsFor([], [])).toThrow();
+    expect(() => lightsFor([[1], [2]], [4])).toThrow();
+  });
 
   it('rests at green for the first turn with nobody about', () => {
     const { shows } = run(60, () => []);
@@ -247,12 +303,29 @@ describe('lights that go by who is waiting', () => {
     expect(amberAt).toBe(10 + TIMING.most);
   });
 
+  it('counts the most from when someone last began to wait elsewhere, not from someone who has gone', () => {
+    // Someone always coming to the first turn; someone at the second's line from 10 s to 20 s, and again from 30 s.
+    const { shows } = run(100, (t) => ((t >= 10 && t < 20) || t >= 30 ? [1, 2] : [1]));
+    expect(shows.findIndex((s) => s === `${AMBER}${RED}`) * DT).toBe(30 + TIMING.most);
+  });
+
+  it('holds a green no longer than the most on a clock that reads less than nothing too', () => {
+    const j = lightsFor([[1], [2]], [4, 5]);
+    let amber = NaN;
+    // Someone always coming to the first turn, and someone always waiting at the second.
+    for (let t = -100; t <= 60 && Number.isNaN(amber); t += DT) {
+      stepLights(TIMING, j, t, () => true);
+      if (j.shows === AMBER) amber = t;
+    }
+    expect(amber).toBe(-100 + TIMING.most);
+  });
+
   it('passes the green round the turns, over those nobody wants', () => {
     const j = lightsFor([[1], [2], [3]], [3, 3, 3]);
     const order: number[] = [];
     // Someone always waiting at the first and third turns' lines; nobody ever at the second's.
     for (let t = 0; t <= 200; t += DT) {
-      stepLights(j, t, (line) => line !== 2, TIMING);
+      stepLights(TIMING, j, t, (line) => line !== 2);
       if (j.shows === GREEN && order.at(-1) !== j.at) order.push(j.at);
     }
     expect(order.slice(0, 5)).toEqual([0, 2, 0, 2, 0]);
@@ -270,5 +343,9 @@ describe('lights that go by who is waiting', () => {
     // Someone coming to it until 40 s keeps it until a while after.
     const kept = run(60, (t) => (t >= 10 && t < 40 ? [2] : []));
     expect(kept.amber).toBe(39.5 + TIMING.idle);
+    // Someone waiting at the first turn's line half a second into the second's green does not cut it short.
+    const young = run(40, (t) => (t >= 10 && t < 12 ? [2] : t >= 15.5 ? [1] : []));
+    expect(young.green).toBe(15);
+    expect(young.amber).toBe(15 + TIMING.least);
   });
 });

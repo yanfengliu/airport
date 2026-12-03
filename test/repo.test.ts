@@ -89,17 +89,23 @@ describe('simulation boundary', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('keeps the library of behaviour free of the airport: it loads only itself, the random source and shared geometry', () => {
-    // A rule here is for any simulation (docs/design/behaviour.md): the airport's numbers come in as parameters.
-    const library = sources.filter((f) => f.startsWith('src/sim/behaviour/'));
-    const allowed = new Set(['src/sim/rng.ts', 'src/shared/geo.ts']);
+  it('keeps the library of behaviour free of the airport: it loads nothing outside itself', () => {
+    // A rule here is for any simulation (docs/design/behaviour.md): the airport's numbers, and its
+    // random source, come in as parameters, so the folder can be lifted out whole.
+    const library = tracked.filter((f) => f.startsWith('src/sim/behaviour/'));
     const offenders: string[] = [];
     expect(library.length).toBeGreaterThan(0);
     for (const file of library) {
-      const code = readFileSync(join(repoRoot, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-      for (const match of code.matchAll(/(?:from\s+|import\s*\(\s*|import\s+|require\s*\(\s*)['"]([^'"]+)['"]/g)) {
+      // Only TypeScript, which the lines below read: a script or data file here would go unread.
+      if (!file.endsWith('.ts')) offenders.push(`${file}: is not TypeScript`);
+      const text = readFileSync(join(repoRoot, file), 'utf8');
+      if (/^\s*\/\/\/\s*<reference\b/m.test(text)) offenders.push(`${file}: has a reference directive`);
+      const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+      // A load at run time can name anything, so there is none, in whatever form it is written.
+      if (/\bimport\s*\(|\brequire\s*\(/.test(code)) offenders.push(`${file}: loads at run time`);
+      for (const match of code.matchAll(/\b(?:from|import)\s*['"`]([^'"`]+)['"`]/g)) {
         const target = match[1].startsWith('.') ? posix.normalize(posix.join(posix.dirname(file), match[1])) : match[1];
-        if (!target.startsWith('src/sim/behaviour/') && !allowed.has(target)) offenders.push(`${file}: loads ${target}`);
+        if (!target.startsWith('src/sim/behaviour/')) offenders.push(`${file}: loads ${target}`);
       }
     }
     expect(offenders).toEqual([]);

@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import type { Terminals } from '../src/shared/layout.ts';
+import { CONFIG } from '../src/sim/config.ts';
 import { ClaimAisles } from '../src/sim/terminal/claim-aisles.ts';
 import { claimSeparation } from '../src/sim/terminal/claim-clearance.ts';
 import { receivingCells } from '../src/sim/terminal/claim-vestibule.ts';
@@ -16,7 +17,7 @@ it('shares finite hall cells across two belts, preserving both pickup legs, wait
   const data: Terminals = {buildings:[],pois:[],closed:[{floor:'arrivals',poly:storeroom,doors:[]}],areas:[
     {kind:'hall',level:0,poly:hall}, {kind:'food',level:0,poly:coffee}, {kind:'room',level:0,poly:office},
   ]};
-  const grid = new NavGrid([rect(-15,-15,95,75)],2.5);
+  const grid = new NavGrid([rect(-15,-15,95,75)],2.5, CONFIG.walking.way);
   const wall = new InnerWalls([{floor:'arrivals',pts:[39,0,39,60]}],[]);
   const plan = {grids:[grid],claimAisles:new ClaimAisles(data),mappedFloors:{rooms:['arrivals','arrivals','arrivals']}} as unknown as TerminalPlan;
   const waits = [[21.25,26.25,0],[31.25,31.25,0]];

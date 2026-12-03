@@ -21,14 +21,17 @@ export function recordWait(stats: WaitStats, waited: number, count: number): voi
   stats.longest = Math.max(stats.longest, waited);
 }
 
-/** The wait that `share` of everyone served waited no longer than, seconds, to the end of its bin. */
+/**
+ * The wait that `share` of everyone served waited no longer than, seconds: to the end of its bin,
+ * or, in the last bin, which holds anything longer, the longest wait.
+ */
 export function percentile(stats: WaitStats, share: number): number {
   const total = stats.histogram.reduce((a, b) => a + b, 0);
   if (!total) return 0;
   let seen = 0;
-  for (let i = 0; i < stats.histogram.length; i += 1) {
+  for (let i = 0; i < stats.histogram.length - 1; i += 1) {
     seen += stats.histogram[i];
     if (seen >= share * total) return (i + 1) * WAIT_BIN;
   }
-  return stats.histogram.length * WAIT_BIN;
+  return stats.longest;
 }

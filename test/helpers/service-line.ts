@@ -19,7 +19,6 @@
 // that People keeps it through a busy hour of the real airport.
 
 import type { ServiceLine } from '../../src/sim/behaviour/lines/line.ts';
-import { CONFIG } from '../../src/sim/config.ts';
 import { explore, type Explored, type System } from './explore.ts';
 
 export interface LineSize {
@@ -44,8 +43,6 @@ export const SITUATIONS = [
 
 /** Ticks a service may take, timed from the call. */
 const TIMES = [1, 2] as const;
-/** The share of a service the person called must spend at the desk, as the simulation has it. */
-const AT_DESK = CONFIG.travellers.atDesk;
 
 type Action =
   | { kind: 'join'; person: number }
@@ -151,11 +148,11 @@ export function exploreServiceLine(size: LineSize, make: (desks: number) => Serv
       case 'arrive': {
         tell(w, `${name(a.person)} reaches their desk`);
         const d = w.desks.find((k) => k?.person === a.person);
-        w.queue.arrive(a.person, w.now, AT_DESK);
+        w.queue.arrive(a.person, w.now);
         if (d && !d.arrived) {
           d.arrived = true;
-          if (w.now + d.takes * AT_DESK > d.due) note(w, 'came late to the desk');
-          d.due = Math.max(d.due, w.now + d.takes * AT_DESK);
+          if (w.now + d.takes * w.queue.terms.atDesk > d.due) note(w, 'came late to the desk');
+          d.due = Math.max(d.due, w.now + d.takes * w.queue.terms.atDesk);
         }
         break;
       }

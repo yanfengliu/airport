@@ -7,7 +7,7 @@
 // building's edge, a closet) are not floor at all.
 
 import type { IndoorFloor, IndoorWall } from '../../shared/layout.ts';
-import type { NavGrid } from '../behaviour/walking/grid.ts';
+import { UNREACHABLE, type NavGrid } from '../behaviour/walking/grid.ts';
 
 /** Width of a doorway worked out from the floor, metres. */
 export const DOORWAY = 1.8;
@@ -18,9 +18,6 @@ const STRETCH = 3;
 /** Rounds of doorways at most: each round's halve what is left of a stretch. */
 const ROUNDS = 10;
 
-const STEP = [10, 10, 10, 10, 14, 14, 14, 14];
-const WALL_COST = 7;
-const FAR = 65535;
 
 /** The pieces of a grid's floor with its walls solid: a label for each cell, and each piece's size in cells. */
 export function wallPieces(grid: NavGrid): { label: Int32Array; sizes: number[] } {
@@ -164,15 +161,15 @@ export function cutDoorways(grids: readonly NavGrid[], walls: readonly IndoorWal
   // Each floor's distances, and the cells each search set, put back before the next on that floor
   // (one list for all floors once put back another floor's cells and left the last search's on
   // its own, which then barred later searches there and cut doorways nobody needed).
-  const scratch = grids.map((grid) => new Uint16Array(grid.count).fill(FAR));
+  const scratch = grids.map((grid) => new Uint16Array(grid.count).fill(UNREACHABLE));
   const touchedOn = grids.map((): number[] => []);
   const shorterThrough = (floor: number, a: number, k: number): boolean => {
     const grid = grids[floor];
     const dist = scratch[floor];
     const touched = touchedOn[floor];
     const b = grid.neighbours[a * 8 + k];
-    const limit = STEP[k] + (grid.edge[b] ? WALL_COST : 0) + grid.extra[b] + through;
-    for (const id of touched) dist[id] = FAR;
+    const limit = grid.stepCost(a, k) + through;
+    for (const id of touched) dist[id] = UNREACHABLE;
     touched.length = 0;
     const buckets: number[][] = [[a]];
     dist[a] = 0;
@@ -186,9 +183,9 @@ export function cutDoorways(grids: readonly NavGrid[], walls: readonly IndoorWal
         for (let j = 0; j < 8; j += 1) {
           const n = grid.neighbours[id * 8 + j];
           if (n < 0 || grid.through[id * 8 + j] > 0) continue;
-          const next = cost + STEP[j] + (grid.edge[n] ? WALL_COST : 0) + grid.extra[n];
+          const next = cost + grid.stepCost(id, j);
           if (next <= limit && next < dist[n]) {
-            if (dist[n] === FAR) touched.push(n);
+            if (dist[n] === UNREACHABLE) touched.push(n);
             dist[n] = next;
             (buckets[next] ??= []).push(n);
           }

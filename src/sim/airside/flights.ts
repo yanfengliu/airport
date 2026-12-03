@@ -68,8 +68,6 @@ export function closePassengerDoors(visit: Visit, now: number): void {
   visit.boardingOpen = false;
 }
 
-/** Seconds of the day of a simulation time, which may be negative. */
-
 /** Minutes a flight may run behind schedule before the board calls it delayed. */
 const DELAY_SHOWN = 10 * 60;
 /** Usual time from touchdown to the stand, used to aim landing times at scheduled gate times. */

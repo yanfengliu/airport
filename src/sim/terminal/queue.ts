@@ -4,7 +4,7 @@
 // (src/sim/behaviour/lines/line.ts); where each of them stands follows from how much line is ahead
 // of them, and is held here.
 
-import { ServiceLine, type Counter } from '../behaviour/lines/line.ts';
+import { ServiceLine, counter, type Counter } from '../behaviour/lines/line.ts';
 import { CONFIG } from '../config.ts';
 
 export interface QueueShape {
@@ -105,8 +105,8 @@ export class ServiceQueue extends ServiceLine<Server> {
 
   constructor(shape: QueueShape, servers: readonly { x: number; y: number; exitX?: number; exitY?: number; approachX?: number; approachY?: number }[], standable: ((x: number, y: number) => boolean) | null = null) {
     super(
-      servers.map((s) => ({ x: s.x, y: s.y, exitX: s.exitX ?? NaN, exitY: s.exitY ?? NaN, approachX: s.approachX ?? NaN, approachY: s.approachY ?? NaN, open: false, serving: -1, until: 0, arrived: false, takes: 0, served: 0 })),
-      CONFIG.lines.recent,
+      servers.map((s) => ({ ...counter(), x: s.x, y: s.y, exitX: s.exitX ?? NaN, exitY: s.exitY ?? NaN, approachX: s.approachX ?? NaN, approachY: s.approachY ?? NaN })),
+      { recent: CONFIG.lines.recent, atDesk: CONFIG.lines.atDesk },
     );
     this.shape = shape;
     this.ux = Math.cos(shape.heading);

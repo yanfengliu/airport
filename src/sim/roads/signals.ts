@@ -29,6 +29,6 @@ export class Signals {
 
   /** Move every junction's lights on to `now`; `wanted` says of a line, by the link that ends at it, whether anyone is at it or coming to it. */
   step(now: number, wanted: (line: number) => boolean): void {
-    for (const j of this.junctions) stepLights(j, now, wanted, SIGNAL);
+    for (const j of this.junctions) stepLights(SIGNAL, j, now, wanted);
   }
 }

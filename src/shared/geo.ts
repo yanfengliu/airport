@@ -134,13 +134,8 @@ export function heading(a: Vec2, b: Vec2): number {
   return Math.atan2(b[1] - a[1], b[0] - a[0]);
 }
 
-/** Smallest signed difference a - b, in (-pi, pi]. */
-export function angleDiff(a: number, b: number): number {
-  let d = (a - b) % (2 * Math.PI);
-  if (d > Math.PI) d -= 2 * Math.PI;
-  if (d <= -Math.PI) d += 2 * Math.PI;
-  return d;
-}
+/** Smallest signed difference a - b, in (-pi, pi]: the library of behaviour's, which its rules use without the map. */
+export { angleDiff } from '../sim/behaviour/geometry.ts';
 
 /** Compass bearing in degrees (0 = north, clockwise) of a heading given in radians from east. */
 export function compassDeg(headingRad: number): number {

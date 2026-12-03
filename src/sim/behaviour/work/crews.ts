@@ -2,9 +2,20 @@
 // an hour of the day, and bringing the crew to that many. Those no longer needed go home, the last
 // taken on first, but never one busy at a job; new ones are taken on until there are enough.
 
-/** How many of a crew are at work at an hour: `day` between the hours `from` and `to`, `night` otherwise. */
-export function crewAt(hour: number, from: number, to: number, day: number, night: number): number {
-  return hour > from && hour < to ? day : night;
+/** How big a crew is by the hour of the day. */
+export interface CrewHours {
+  /** The hours, 0 to 24, between which the crew is `day` strong, round midnight when `from` is the later. */
+  readonly from: number;
+  readonly to: number;
+  /** How many are at work between those hours, and how many at other hours. */
+  readonly day: number;
+  readonly night: number;
+}
+
+/** How many of a crew are at work at an hour of the day, 0 to 24. */
+export function crewAt(c: CrewHours, hour: number): number {
+  const between = c.from <= c.to ? hour > c.from && hour < c.to : hour > c.from || hour < c.to;
+  return between ? c.day : c.night;
 }
 
 /**

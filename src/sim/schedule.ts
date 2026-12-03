@@ -260,14 +260,3 @@ export function buildSchedule(rng: Rng, stands: readonly Stand[], options: Sched
   assignStands(rng, rotations, stands, options.conflicts ?? new Map());
   return rotations;
 }
-
-/** Hour-by-hour counts, for checking the shape of the day. */
-export function hourlyProfile(rotations: readonly Rotation[]): { arrivals: number[]; departures: number[] } {
-  const arrivals = new Array<number>(24).fill(0);
-  const departures = new Array<number>(24).fill(0);
-  for (const r of rotations) {
-    arrivals[Math.floor(r.arr / HOUR) % 24] += 1;
-    departures[Math.floor((r.dep % DAY) / HOUR) % 24] += 1;
-  }
-  return { arrivals, departures };
-}

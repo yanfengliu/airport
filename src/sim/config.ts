@@ -221,9 +221,9 @@ export const CONFIG = {
      * src/sim/behaviour/driving/following.ts): a gap of `minGap` metres kept standing and
      * `headway` seconds at speed; speeding up at `accel` and braking as a driver likes to at
      * `brake`, m/s², and at the hardest at `hardest`; `reaction` seconds before braking for what it
-     * had not seen coming.
+     * had not seen coming; and making for `slowest` m/s at the least, whatever slower it wants.
      */
-    follow: { minGap: 2.2, headway: 1.2, accel: 1.8, brake: 2.6, hardest: 7, reaction: 0.5 },
+    follow: { minGap: 2.2, headway: 1.2, accel: 1.8, brake: 2.6, hardest: 7, reaction: 0.5, slowest: 1 },
     /**
      * The room a driver moving into another lane wants there (`gapAhead` and `gapBehind` in
      * src/sim/behaviour/driving/lanes.ts): `ahead` seconds to whoever is ahead for each m/s they
@@ -323,9 +323,11 @@ export const CONFIG = {
      * back to the widest road's turn. Amber lasts `amber` seconds, and longer on a faster road;
      * then all show red for `clear` seconds before the next green. A driver stops with its front
      * `short` metres short of the line (`Link.hold`). One too near the line to stop when the amber
-     * came on goes through, for up to `late` seconds into the red if it is slowing for a turn.
+     * came on goes through, for up to `late` seconds into the red if it is slowing for a turn; one
+     * further over the line than `over` metres is in the junction, and goes on out of it whatever
+     * the light shows (src/sim/behaviour/driving/signals.ts).
      */
-    signal: { amber: 3, clear: 1, least: 7, most: 40, idle: 5, zone: 20, gap: 2.5, short: 0.6, late: 2 },
+    signal: { amber: 3, clear: 1, least: 7, most: 40, idle: 5, zone: 20, gap: 2.5, short: 0.6, late: 2, over: 1 },
   },
 
   roadDemand: {
@@ -357,11 +359,6 @@ export const CONFIG = {
       domestic: { withBags: 0.55, lead: [6300, 1500, 3000, 12000] as [number, number, number, number], lateShare: 0.12, late: [20, 45] as [number, number], lateBy: 1 },
       international: { withBags: 0.85, lead: [9600, 1800, 5400, 15000] as [number, number, number, number], lateShare: 0.12, late: [20, 45] as [number, number], lateBy: 1.5 },
     },
-    /**
-     * A service at a desk, lane, booth or gate reader is timed from the call, walking up included,
-     * but ends only once the person called has reached it and been there at least this share of it.
-     */
-    atDesk: 0.5,
   },
 
   lines: {
@@ -369,6 +366,11 @@ export const CONFIG = {
     blockedLeg: 30,
     /** The wait a line shows in the operations view: the mean of the last this many people called (src/sim/behaviour/lines/line.ts). */
     recent: 40,
+    /**
+     * A service at a desk, lane, booth or gate reader is timed from the call, walking up included,
+     * but ends only once the person called has reached it and been there at least this share of it.
+     */
+    atDesk: 0.5,
     /**
      * Counters open at a line (src/sim/behaviour/lines/staffing.ts): enough that those waiting are
      * called within `target` seconds, reckoning `mean` seconds of a counter for each person (not
@@ -399,7 +401,19 @@ export const CONFIG = {
      * through its door is the way in and out.
      */
     roomWallThrough: 600,
-    /** The pace a crowd allows (src/sim/behaviour/walking/steering.ts): more than `busy` people in the cell a walker makes for, `busyPace` of its own speed; more than `packed`, `packedPace`. */
+    /**
+     * How walkers find their way on the walking grid (`Wayfinding`, src/sim/behaviour/walking/grid.ts):
+     * a cell against a wall adds `edge` tenths of a cell to a way, so routes keep off the walls;
+     * of two next cells within `within` tenths of a cell of each other, `share` of walkers take the
+     * second, so a crowd spreads across a hall.
+     */
+    way: { edge: 7, within: 4, share: 0.4 },
+    /**
+     * The pace a crowd allows (src/sim/behaviour/walking/steering.ts): more than `busy` people in
+     * the cell a walker makes for, `busyPace` of its own speed; more than `packed`, `packedPace`.
+     * In cells of 2.5 m, more than 5 is more than 0.8 people a square metre, and more than 9 more
+     * than 1.44: the airport's own choice of where a crowd slows walkers, and by how much.
+     */
     crowd: { busy: 5, busyPace: 0.6, packed: 9, packedPace: 0.3 },
   },
 

@@ -354,7 +354,7 @@ function terminalFloors(layout: Layout, shape: FloorShape | null) {
   const halls = floorEvidence.publicArrivalAreas.filter(a => a.kind === 'hall' || a.kind === 'claim').map(a => a.poly);
   const withinHall = withinAny(halls);
   const floorPolygons = [[...buildings, ...halls], buildings, departures];
-  const whole = new NavGrid(departures, CELL);
+  const whole = new NavGrid(departures, CELL, CONFIG.walking.way);
   const doorsByArea = new Map<string, Vec[]>();
   for (const s of layout.airfield.stands) {
     if (!s.contact || !s.door || !/^[A-G]$/.test(s.area)) continue;
@@ -362,7 +362,7 @@ function terminalFloors(layout: Layout, shape: FloorShape | null) {
     list.push(s.door);
     doorsByArea.set(s.area, list);
   }
-  const connectors = postSecurityConnectors(whole, new NavGrid(departures, CELL, (x, y) => !landside(x, y)), doorsByArea);
+  const connectors = postSecurityConnectors(whole, new NavGrid(departures, CELL, CONFIG.walking.way, (x, y) => !landside(x, y)), doorsByArea);
   // The floors people walk: the halls as mapped, without the rooms closed to travellers in them.
   // A closed room at a gate's door is open after all, and so is one whose closing would split
   // floor that could be walked across without it, as a corridor mapped as a room would.
@@ -377,8 +377,8 @@ function terminalFloors(layout: Layout, shape: FloorShape | null) {
     for (const floor of [FLOOR.arrivals, FLOOR.landside, FLOOR.airside]) {
       const rooms = closed.filter((r) => r.floor === floorOf(floor));
       const inRoom = withinAny(rooms.map((r) => r.poly));
-      const grid = new NavGrid(floorPolygons[floor], CELL, (x, y) => keep[floor](x, y) && !inRoom(x, y));
-      const open = new NavGrid(floorPolygons[floor], CELL, keep[floor]);
+      const grid = new NavGrid(floorPolygons[floor], CELL, CONFIG.walking.way, (x, y) => keep[floor](x, y) && !inRoom(x, y));
+      const open = new NavGrid(floorPolygons[floor], CELL, CONFIG.walking.way, keep[floor]);
       const was = components(open);
       const is = components(grid);
       // Within each stretch of floor that was one, the parts it now falls into, by size.
@@ -405,7 +405,7 @@ function terminalFloors(layout: Layout, shape: FloorShape | null) {
   const grids: NavGrid[] = [];
   for (const floor of [FLOOR.arrivals, FLOOR.landside, FLOOR.airside]) {
     const inRoom = withinAny(closed.filter((r) => r.floor === floorOf(floor)).map((r) => r.poly));
-    grids[floor] = new NavGrid(floorPolygons[floor], CELL, (x, y) => keep[floor](x, y) && !inRoom(x, y), shape?.pockets[floor]);
+    grids[floor] = new NavGrid(floorPolygons[floor], CELL, CONFIG.walking.way, (x, y) => keep[floor](x, y) && !inRoom(x, y), shape?.pockets[floor]);
   }
   // The walls drawn inside, with their doorways: a step across one costs a long way round.
   const drawn = indoorGateWalls(layout.terminals.walls ?? [], bridgeLines(layout).map((line) => line.threshold));

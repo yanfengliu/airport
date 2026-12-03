@@ -9,12 +9,27 @@ export interface Outline {
   holes?: readonly (readonly number[])[];
 }
 
-/** Cost of a step to a side neighbour and to a diagonal one. */
-const STRAIGHT = 10;
-const DIAGONAL = 14;
-/** Extra cost of walking in a cell that touches a wall, so routes keep to the middle of a hall. */
-const WALL_COST = 7;
+/**
+ * What a step costs, in tenths of a cell: to a side neighbour, and to a diagonal one, so that a
+ * field measures the octile distance, as near the straight-line one as eight ways allow.
+ */
+export const STRAIGHT = 10;
+export const DIAGONAL = 14;
+/** What a field holds for a cell that reaches no goal; no way that costs as much is found. */
 export const UNREACHABLE = 65535;
+
+/** How walkers find their way on a grid: what keeps them off the walls, and what spreads a crowd. */
+export interface Wayfinding {
+  /** What walking in a cell that touches the edge of the floor adds, tenths of a cell, so routes keep to the middle of a hall. */
+  readonly edge: number;
+  /**
+   * Of two next cells within `within` tenths of a cell of each other on the way to a goal, the
+   * second is taken by a walker whose own preference is below `share`: a crowd spreads across a
+   * hall instead of filing down one line of cells.
+   */
+  readonly within: number;
+  readonly share: number;
+}
 
 /** Offsets of the eight neighbours: the four sides first, then the corners. */
 const DX = [1, 0, -1, 0, 1, -1, -1, 1];
@@ -36,26 +51,30 @@ export class NavGrid {
   readonly neighbours: Int32Array;
   /** 1 where a cell touches the edge of the floor. */
   readonly edge: Uint8Array;
+  /** How walkers find their way here, as given when the grid was made. */
+  readonly way: Wayfinding;
   /** People standing in each cell right now. */
   readonly occupancy: Uint16Array;
   /**
-   * Extra cost of stepping into each cell: furniture stands there (seats, counters, shelves), so
-   * walkers go round it where they can. It never cuts a way off, only makes it dearer.
+   * Extra cost of stepping into each cell, tenths of a cell, 0 to 255: furniture stands there
+   * (seats, counters, shelves), so walkers go round it where they can. It only makes a way dearer.
    */
   readonly extra: Uint8Array;
   /**
    * Extra cost of each step from a cell to each of its neighbours (cell * 8 + k) that crosses a
-   * wall: walkers go round a mapped wall where there is a way round, and through it only where
-   * the map left out its door. It never cuts a way off.
+   * wall, tenths of a cell: walkers go round a mapped wall where there is a way round, and through
+   * it only where the map left out its door. It only makes a way dearer, short of UNREACHABLE.
    */
   readonly through: Uint16Array;
 
   /**
+   * A grid of `cell` metres over the floor of `polygons`, its walkers finding their way by `way`.
    * `keep`, when given, leaves out cells whose centre it rejects, to cut one floor into parts;
    * `leaveOut` leaves out cells by grid position (row * cols + col).
    */
-  constructor(polygons: readonly Outline[], cell: number, keep?: (x: number, y: number) => boolean, leaveOut?: ReadonlySet<number>) {
+  constructor(polygons: readonly Outline[], cell: number, way: Wayfinding, keep?: (x: number, y: number) => boolean, leaveOut?: ReadonlySet<number>) {
     this.cell = cell;
+    this.way = { edge: way.edge, within: way.within, share: way.share };
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -132,7 +151,7 @@ export class NavGrid {
     }
   }
 
-  /** Make every step between neighbouring cells that crosses the wall from (ax, ay) to (bx, by) cost `cost` more, both ways. */
+  /** Make every step between neighbouring cells that crosses the wall from (ax, ay) to (bx, by) cost `cost` more, both ways, up to UNREACHABLE. */
   addWall(ax: number, ay: number, bx: number, by: number, cost: number): void {
     const [c0, c1] = [Math.floor((Math.min(ax, bx) - this.x0) / this.cell) - 1, Math.floor((Math.max(ax, bx) - this.x0) / this.cell) + 1];
     const [r0, r1] = [Math.floor((Math.min(ay, by) - this.y0) / this.cell) - 1, Math.floor((Math.max(ay, by) - this.y0) / this.cell) + 1];
@@ -152,7 +171,7 @@ export class NavGrid {
         for (let k = 0; k < 8; k += 1) {
           const n = this.neighbours[id * 8 + k];
           if (n < 0 || !crosses(this.cx[id], this.cy[id], this.cx[n], this.cy[n])) continue;
-          this.through[id * 8 + k] = Math.max(this.through[id * 8 + k], cost);
+          this.through[id * 8 + k] = Math.min(UNREACHABLE, Math.max(this.through[id * 8 + k], cost));
         }
       }
     }
@@ -185,8 +204,8 @@ export class NavGrid {
     return this.index[row * this.cols + col];
   }
 
-  /** The walkable cell nearest a point, searching outwards up to `reach` metres. */
-  nearestCell(x: number, y: number, reach = 40): number {
+  /** The walkable cell nearest a point, searching outwards up to `reach` metres, or -1. */
+  nearestCell(x: number, y: number, reach: number): number {
     const direct = this.cellAt(x, y);
     if (direct >= 0) return direct;
     const col = Math.floor((x - this.x0) / this.cell);
@@ -215,12 +234,23 @@ export class NavGrid {
   }
 
   /**
-   * Walking distance from every cell to the nearest of `goals`, in tenths of a cell. Cells that
-   * cannot reach any goal hold UNREACHABLE.
+   * What a field counts for the step from `cell` to its neighbour `k` (in DX/DY order), the walls
+   * between them aside, tenths of a cell: the step, the edge and the furniture of the cell stepped into.
+   */
+  stepCost(cell: number, k: number): number {
+    const n = this.neighbours[cell * 8 + k];
+    return (k < 4 ? STRAIGHT : DIAGONAL) + (this.edge[n] ? this.way.edge : 0) + this.extra[n];
+  }
+
+  /**
+   * Walking distance from every cell to the nearest of `goals`, in tenths of a cell: each step as
+   * `stepCost` counts it, and the walls it crosses. Cells that cannot reach any goal hold UNREACHABLE.
    */
   field(goals: readonly number[]): Uint16Array {
     const distance = new Uint16Array(this.count).fill(UNREACHABLE);
-    // Bucket queue: costs are small integers, so cells are kept in lists by cost.
+    const edge = this.way.edge;
+    // Dial's algorithm: Dijkstra's with costs that are small whole numbers, the cells kept in a
+    // list for each cost.
     const buckets: number[][] = [];
     const push = (cost: number, id: number): void => {
       (buckets[cost] ??= []).push(id);
@@ -239,7 +269,8 @@ export class NavGrid {
         for (let k = 0; k < 8; k += 1) {
           const n = this.neighbours[id * 8 + k];
           if (n < 0) continue;
-          const next = cost + (k < 4 ? STRAIGHT : DIAGONAL) + (this.edge[n] ? WALL_COST : 0) + this.extra[n] + this.through[id * 8 + k];
+          // stepCost, written out: this is the loop a field spends its time in.
+          const next = cost + (k < 4 ? STRAIGHT : DIAGONAL) + (this.edge[n] ? edge : 0) + this.extra[n] + this.through[id * 8 + k];
           if (next < distance[n] && next < UNREACHABLE) {
             distance[n] = next;
             push(next, n);
@@ -260,7 +291,7 @@ export class NavGrid {
 
   /**
    * The neighbour to step to from `cell` to get nearer the goal of `field`. `choice` in [0, 1)
-   * picks among neighbours that are nearly as good, so a crowd spreads across a hall. A step
+   * picks among neighbours that are nearly as good (`way`), so a crowd spreads across a hall. A step
    * through a wall counts what the wall adds to it: the far side is nearer the goal than the
    * near, but the way there is round the wall unless the field went through it.
    */
@@ -285,7 +316,7 @@ export class NavGrid {
         secondCost = cost;
       }
     }
-    if (second >= 0 && secondCost - bestCost <= 4 && choice < 0.4) return second;
+    if (second >= 0 && secondCost - bestCost <= this.way.within && choice < this.way.share) return second;
     return best;
   }
 }
