@@ -2695,7 +2695,7 @@ export class Terminals {
         // start or behind their doors already, one drawn as theirs would have been.
         const route = this.routeOf(key, post);
         const walksIn = !opening && why === 'relieve';
-        const way = !route ? null : walksIn ? (this.commutes.get(key)?.way ?? null) : this.wayFor(route, points.door, this.commuteRng.weighted(COME_BY, (e) => e[1])[0]);
+        const way = !route ? null : walksIn ? (this.commutes.get(key)?.way ?? null) : this.wayFor(route, this.commuteRng.weighted(COME_BY, (e) => e[1])[0]);
         const [floor, [x, y]]: [number, Point] = walksIn && way ? [way.floor, [way.x, way.y]] : [post.place.floor, opening ? points.post : points.door];
         const id = this.people.add(post.role, floor, x, y, STAFF_PACE, UNIFORM[post.role] ?? 0, this.rng.int(0x7fffffff), 1);
         if (id < 0) return null;
@@ -2735,7 +2735,7 @@ export class Terminals {
 
   /**
    * How the relief for a post's shift `shift` comes: by a way into the building drawn by the
-   * weights staff come by, the nearest of its kind from which the post's way in can be walked, and
+   * weights staff come by, the one of its kind with the shortest walk to the post's door, and
    * setting off long enough before the shift to walk in and be at the post a few minutes early.
    * Drawn once a post and shift.
    */
@@ -2745,21 +2745,26 @@ export class Terminals {
     const by = this.commuteRng.weighted(COME_BY, (e) => e[1])[0];
     const early = this.commuteRng.range(EARLY[0], EARLY[1]);
     const route = this.routeOf(key, post);
-    const way = route ? this.wayFor(route, this.pointsOf(key, post).door, by) : null;
+    const way = route ? this.wayFor(route, by) : null;
     const walk = route && way ? this.walkIn(way, route) + this.pointsOf(key, post).legs : 0;
     commute = { shift, way, lead: Math.min(LONGEST_COMMUTE, walk / STAFF_PACE + early) };
     this.commutes.set(key, commute);
     return commute;
   }
 
-  /** The way into the building of kind `by` nearest a post's door from which its way in can be walked; failing that, the nearest of any kind staff come by. */
-  private wayFor(route: StaffRoute, door: Point, by: PlaceKind): Place | null {
+  /**
+   * The way into the building of kind `by` with the shortest walk to a post's staff door; failing
+   * that, the one of any kind staff come by. The walk, not the distance as the crow flies: a station
+   * a stone's throw from a terminal may be a long walk round from it where the halls between do not
+   * join, and nobody comes to work by it then.
+   */
+  private wayFor(route: StaffRoute, by: PlaceKind): Place | null {
     const target = route.link ? route.link.cell : route.cell;
     let [best, any]: (Place | null)[] = [null, null];
     let [bestD, anyD] = [Infinity, Infinity];
     for (const way of this.plan.ways) {
       if (!COME_BY.some(([kind]) => kind === way.kind) || this.plan.field(way)[target] === UNREACHABLE) continue;
-      const d = Math.hypot(way.x - door[0], way.y - door[1]);
+      const d = this.walkIn(way, route);
       if (way.kind === by && d < bestD) [best, bestD] = [way, d];
       if (d < anyD) [any, anyD] = [way, d];
     }
@@ -2803,10 +2808,9 @@ export class Terminals {
     route = null;
     const place = post.place;
     const door = this.pointsOf(key, post).door;
-    const onAirside = place.kind === 'checkpoint' && this.plan.grids[place.floor].cellAt(door[0], door[1]) < 0 && this.plan.grids[FLOOR.airside].cellAt(door[0], door[1]) >= 0;
-    const floor = onAirside ? FLOOR.airside : place.floor;
+    const floor = this.doorFloor(place, door);
     const grid = this.plan.grids[floor];
-    const cell = cellBeside(grid, door, DOOR_REACH, (x, y) => this.clearWay(floor, x, y, door[0], door[1]));
+    const cell = this.doorCell(floor, door);
     if (cell >= 0) {
       const link = floor === FLOOR.airside ? this.crossingAt(this.plan.checkpoint.get(place.area || this.nearestArea(place))) : floor === FLOOR.arrivals ? this.stairsTo(door, cell) : null;
       const beside = grid.cellAt(door[0], door[1]) === cell ? -1 : this.people.addPoint(grid.cx[cell], grid.cy[cell]);
@@ -2814,6 +2818,17 @@ export class Terminals {
     }
     this.routes.set(key, route);
     return route;
+  }
+
+  /** The floor whose walking grid a staff door is reached on: its place's, or airside for a checkpoint's door that stands on airside's grid alone. */
+  private doorFloor(place: Place, door: Point): number {
+    const onAirside = place.kind === 'checkpoint' && this.plan.grids[place.floor].cellAt(door[0], door[1]) < 0 && this.plan.grids[FLOOR.airside].cellAt(door[0], door[1]) >= 0;
+    return onAirside ? FLOOR.airside : place.floor;
+  }
+
+  /** The cell of a floor's walking grid a staff door is walked to: the one it stands in, or the nearest beside it with nothing between (`clearWay`); -1 for none. */
+  private doorCell(floor: number, door: Point): number {
+    return cellBeside(this.plan.grids[floor], door, DOOR_REACH, (x, y) => this.clearWay(floor, x, y, door[0], door[1]));
   }
 
   /**
@@ -3012,6 +3027,20 @@ export class Terminals {
     if (!link) return null;
     const [land, air] = [this.plan.grids[FLOOR.landside], this.plan.grids[FLOOR.airside]];
     return { from: [land.cx[link.cell], land.cy[link.cell]], to: [air.cx[link.onCell], air.cy[link.onCell]] };
+  }
+
+  /**
+   * The step off the walking grid to the staff door of a place's post `index` (a shop's, 0), where
+   * the door stands off the grid: from the middle of the cell its staff are walked to, to the door,
+   * on that cell's floor. Null where the door stands in that cell, or no cell will do.
+   */
+  staffDoorStep(place: Place, index: number): { floor: number; from: Point; to: Point } | null {
+    const door = this.staffWayOf(place).ways[index][0];
+    const floor = this.doorFloor(place, door);
+    const cell = this.doorCell(floor, door);
+    const grid = this.plan.grids[floor];
+    if (cell < 0 || grid.cellAt(door[0], door[1]) === cell) return null;
+    return { floor, from: [grid.cx[cell], grid.cy[cell]], to: door };
   }
 
   private manageCleaners(now: number): void {

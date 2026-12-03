@@ -162,18 +162,19 @@ function crossesWall(walls: number[], ax: number, ay: number, bx: number, by: nu
   return false;
 }
 
-/** What else walkers do not walk through on the departures level, as plain segments: the ropes of the lines, the sides of every piece of furniture, and the walls of rooms but for their doors and open sides. */
-function obstacleSegments(t: NonNullable<Sim['terminals']>): number[] {
+/** What else walkers do not walk through on a level (0 arrivals, 1 departures), as plain segments: the ropes of the lines, the sides of every piece of furniture, and the walls of rooms but for their doors and open sides. */
+function obstacleSegments(t: NonNullable<Sim['terminals']>, level = 1): number[] {
   const segs: number[] = [];
-  for (const rope of t.fittings.ropes) if (rope.floor !== FLOOR.arrivals) for (let i = 2; i + 1 < rope.pts.length; i += 2) segs.push(rope.pts[i - 2], rope.pts[i - 1], rope.pts[i], rope.pts[i + 1]);
+  const onLevel = (floor: number): boolean => (floor === FLOOR.arrivals ? 0 : 1) === level;
+  for (const rope of t.fittings.ropes) if (onLevel(rope.floor)) for (let i = 2; i + 1 < rope.pts.length; i += 2) segs.push(rope.pts[i - 2], rope.pts[i - 1], rope.pts[i], rope.pts[i + 1]);
   for (const f of t.fittings.items) {
-    if (f.floor === FLOOR.arrivals) continue;
+    if (!onLevel(f.floor)) continue;
     const [c, sn, a, b] = [Math.cos(f.heading), Math.sin(f.heading), f.length / 2, f.width / 2];
     const corners = [[a, b], [a, -b], [-a, -b], [-a, b]].map(([u, v]) => [f.x + c * u - sn * v, f.y + sn * u + c * v]);
     corners.forEach(([x, y], i) => segs.push(x, y, ...corners[(i + 1) % 4]));
   }
   for (const r of t.fittings.rooms) {
-    if (r.floor === 0) continue;
+    if (!onLevel(r.floor)) continue;
     const ring = layout.terminals.areas[r.room].poly.outer;
     const n = ring.length / 2;
     for (let i = 0; i < n; i += 1) if (r.edges[i] !== EDGE.door && r.edges[i] !== EDGE.open) segs.push(ring[i * 2], ring[i * 2 + 1], ring[((i + 1) % n) * 2], ring[((i + 1) % n) * 2 + 1]);
@@ -191,6 +192,28 @@ function staffCrossings(t: NonNullable<Sim['terminals']>): { name: string; found
     const [[ax, ay], [bx, by]] = [crossing.from, crossing.to];
     return { name: c.name, found: true, across: crossesWall(walls, ax, ay, bx, by) || crossesWall(obstacles, ax, ay, bx, by), fromDoor: Math.hypot(ax - door[0], ay - door[1]) };
   });
+}
+
+/**
+ * The steps off the walking grid to the staff doors that stand off it, from the cell their staff are
+ * walked to: how many, and those across a wall or anything else walkers do not walk through on
+ * their level. Once two shops' doors were reached through a till and through a shop's glass.
+ */
+function doorSteps(t: NonNullable<Sim['terminals']>): { steps: number; across: string[] } {
+  const walls = wallSegments(t);
+  const obstacles = [obstacleSegments(t, 0), obstacleSegments(t, 1)];
+  const out = { steps: 0, across: [] as string[] };
+  for (const place of t.plan.places.filter((pl) => ['checkin', 'checkpoint', 'customs', 'holdroom', 'shop', 'food'].includes(pl.kind))) {
+    t.staffWayOf(place).ways.forEach((_, i) => {
+      const step = t.staffDoorStep(place, i);
+      if (!step) return;
+      out.steps += 1;
+      const level = step.floor === FLOOR.arrivals ? 0 : 1;
+      const [[ax, ay], [bx, by]] = [step.from, step.to];
+      if (crossesWall(walls[level], ax, ay, bx, by) || crossesWall(obstacles[level], ax, ay, bx, by)) out.across.push(`${place.name}, post ${i}: (${ax.toFixed(1)}, ${ay.toFixed(1)}) to (${bx.toFixed(1)}, ${by.toFixed(1)})`);
+    });
+  }
+  return out;
 }
 
 /**
@@ -248,10 +271,20 @@ describe('staff through a change of shift', () => {
     sim.run(10 * 60);
     let last = look();
     const first = last;
-    const seen = { handovers: 0, toOneAway: 0, leftByHolder: 0, afterShift: 0, firstHandover: Infinity, lastHandover: -Infinity, created: 0, fromWays: 0, earliest: Infinity, removed: 0, toWays: 0, crossed: 0, calls: 0, unattendedCalls: 0, opened: 0, closed: 0, closedServing: 0, atPosts: 0 };
-    // When each member of staff last held a post or was on the way to one; those who have held none for twenty minutes, still about.
-    const lastPosted = new Map<number, number>();
+    const seen = { handovers: 0, toOneAway: 0, leftByHolder: 0, afterShift: 0, firstHandover: Infinity, lastHandover: -Infinity, created: 0, fromWays: 0, earliest: Infinity, removed: 0, toWays: 0, crossed: 0, calls: 0, unattendedCalls: 0, opened: 0, closed: 0, closedServing: 0, atPosts: 0, walksIn: 0, walksHome: 0 };
+    // Where each member of staff holding no post was when they last moved 2 m, and when; those who have stood within 2 m of it for five minutes.
+    const still = new Map<number, { x: number; y: number; t: number }>();
     const lingering = new Set<number>();
+    // The walks to work, from a way into the building to the post, and home, from the post to the
+    // way: how far walked so far, and from where. Those much further than the way as the crow flies.
+    const walking = new Map<number, { walked: number; from: [number, number] }>();
+    const roundabout: string[] = [];
+    const walked = (serial: number, x: number, y: number, what: string): void => {
+      const walk = walking.get(serial)!;
+      walking.delete(serial);
+      const straight = Math.hypot(x - walk.from[0], y - walk.from[1]);
+      if (walk.walked > 3 * straight + 150) roundabout.push(`#${serial} walked ${walk.walked.toFixed(0)} m ${what}, ${straight.toFixed(0)} m as the crow flies`);
+    };
     // The kinds of way the next shift came in by, and how many by each.
     const cameByKind = new Map<string, number>();
     // Where and on which floor each member of staff was last seen, the post they last held or were coming to, and the way they came to work by.
@@ -279,12 +312,18 @@ describe('staff through a change of shift', () => {
           seen.atPosts += 1;
           if (p.floor[h.id] !== placeOf(key).floor) away.push(`#${h.holder} at ${key} on floor ${p.floor[h.id]}`);
         }
+        if (h.atPost && walking.has(h.holder)) {
+          seen.walksIn += 1;
+          walked(h.holder, p.x[h.id], p.y[h.id], 'to work');
+        }
         if (!before) seen.opened += 1;
         else if (before.holder !== h.holder) {
           seen.handovers += 1;
           seen.firstHandover = Math.min(seen.firstHandover, sim.time);
           seen.lastHandover = Math.max(seen.lastHandover, sim.time);
           relieved.add(before.holder);
+          const from = where.get(before.holder);
+          if (from?.came) walking.set(before.holder, { walked: 0, from: [from.x, from.y] });
           if (sim.time > SHIFT) seen.afterShift += 1;
           if (!h.atPost) seen.toOneAway += 1;
         } else if (before.atPost && !h.atPost) seen.leftByHolder += 1;
@@ -312,10 +351,13 @@ describe('staff through a change of shift', () => {
         alive.add(serial);
         const was = where.get(serial);
         const key = posts.get(serial) ?? was?.key;
-        // Nobody stays about long once they hold no post: walking out by a door or home by a way takes minutes.
-        if (posts.has(serial) || !lastPosted.has(serial)) lastPosted.set(serial, sim.time);
-        else if (sim.time - lastPosted.get(serial)! > 20 * 60) lingering.add(serial);
         const [x, y, floor] = [p.x[id], p.y[id], p.floor[id]];
+        // Nobody holding no post stands about: they walk out by a door, or home by a way.
+        const stood = still.get(serial);
+        if (posts.has(serial)) still.delete(serial);
+        else if (!stood || Math.hypot(x - stood.x, y - stood.y) > 2) still.set(serial, { x, y, t: sim.time });
+        else if (sim.time - stood.t > 5 * 60) lingering.add(serial);
+        if (was && walking.has(serial)) walking.get(serial)!.walked += Math.hypot(x - was.x, y - was.y);
         if (!was) {
           // New since the last look, half a second's walk at most from a way into the building as a
           // post's relief, or from the door of the post they come to.
@@ -325,6 +367,7 @@ describe('staff through a change of shift', () => {
             seen.fromWays += 1;
             seen.earliest = Math.min(seen.earliest, sim.time);
             cameByKind.set(came!.kind, (cameByKind.get(came!.kind) ?? 0) + 1);
+            walking.set(serial, { walked: 0, from: [x, y] });
           } else if (!key || !(fromDoor(x, y, key) < 0.7)) away.push(`#${serial} created for ${key} at ${x.toFixed(1)}, ${y.toFixed(1)}`);
         } else if (was.floor >= 0 && floor !== was.floor && floor !== FLOOR.arrivals && was.floor !== FLOOR.arrivals) {
           // A step between landside and airside: beside a checkpoint.
@@ -342,14 +385,21 @@ describe('staff through a change of shift', () => {
         if (relieved.has(serial) && was.came) {
           if (fromIts(was.came, was.x, was.y) < 4) seen.toWays += 1;
           else away.push(`#${serial}, relieved, removed after ${was.key} at ${was.x.toFixed(1)}, ${was.y.toFixed(1)}`);
+          if (walking.has(serial)) {
+            seen.walksHome += 1;
+            walked(serial, was.x, was.y, 'home');
+          }
         } else if (!(fromDoor(was.x, was.y, was.key) < 0.05)) away.push(`#${serial} removed after ${was.key} at ${was.x.toFixed(1)}, ${was.y.toFixed(1)}`);
         where.delete(serial);
       }
       last = now;
     }
     const kept = [...first].filter(([key]) => last.has(key));
-    return { seen, away, lingering: lingering.size, cameByKind, crossings: staffCrossings(t), kept: kept.length, rehanded: kept.filter(([key, h]) => last.get(key)!.holder !== h.holder).length, ...staffWays(t) };
+    return { seen, away, lingering: lingering.size, roundabout, cameByKind, crossings: staffCrossings(t), doorSteps: doorSteps(t), kept: kept.length, rehanded: kept.filter(([key, h]) => last.get(key)!.holder !== h.holder).length, ...staffWays(t) };
   });
+  // The app's seed: the doors stand clear of the furniture, which is each seed's own fit-out of the
+  // shops, so its crossings and doors are its own.
+  const seven = once(() => new Sim(layout, { seed: 7, startTime: 13 * 3600, people: true }).terminals!);
 
   it('finds every place with posts a staff door on its floor, with a walk to each post through no wall', () => {
     const { places, legs, makeshift, crossing, inFurniture, outside } = handover();
@@ -393,16 +443,21 @@ describe('staff through a change of shift', () => {
   });
 
   it('has staff step onto airside beside every checkpoint, through no wall, rope, furniture or room, near its own staff door', () => {
-    // The doors stand clear of the furniture, which is each seed's own fit-out of the shops: the
-    // app's seed, 7, has its own crossings, and once had one across a line's rope.
-    const seven = new Sim(layout, { seed: 7, startTime: 13 * 3600, people: true }).terminals!;
-    for (const crossings of [handover().crossings, staffCrossings(seven)]) {
+    // On the app's seed, 7, a crossing once ran across a line's rope.
+    for (const crossings of [handover().crossings, staffCrossings(seven())]) {
       expect(crossings.length).toBe(7);
       for (const c of crossings) {
         expect(c.found, c.name).toBe(true);
         expect(c.across, c.name).toBe(false);
         expect(c.fromDoor, c.name).toBeLessThan(40);
       }
+    }
+  });
+
+  it('reaches every staff door standing off the walking grid by a step through no wall, rope, furniture or room', () => {
+    for (const { steps, across } of [handover().doorSteps, doorSteps(seven())]) {
+      expect(steps).toBeGreaterThan(20);
+      expect(across).toEqual([]);
     }
   });
 
@@ -413,7 +468,16 @@ describe('staff through a change of shift', () => {
     expect(away).toEqual([]);
   });
 
-  it('leaves nobody about who holds no post: those let go are out of the building within twenty minutes', () => {
+  it('brings each to work, and takes them home, by a way a short walk from the post, not one near as the crow flies but a long way round', () => {
+    // Three times as far as the crow flies, and 150 m for the way round a row of desks or out of a
+    // hall: a station by a terminal whose halls do not join it on that level is no way in to it.
+    const { seen, roundabout } = handover();
+    expect(seen.walksIn).toBeGreaterThan(200);
+    expect(seen.walksHome).toBeGreaterThan(150);
+    expect(roundabout).toEqual([]);
+  });
+
+  it('leaves nobody standing about who holds no post: those let go walk out by a door, or home by a way', () => {
     const { lingering } = handover();
     expect(lingering).toBe(0);
   });
