@@ -1,11 +1,12 @@
-// Every state of a restroom's stalls or a station's ticket machines (src/sim/terminal/facility.ts),
+// Every state of a restroom's stalls or a station's ticket machines (src/sim/behaviour/lines/facility.ts),
 // each checked, with four people and two stalls: anyone may come, finish, or give up at any time,
 // and the place may close for cleaning and open again (test/helpers/explore.ts). Nobody uses two,
 // nor waits while using one; none stands free while the place is open and someone waits; they are
-// given out first come first served; a closed place gives none out.
+// given out first come first served; a closed place gives none out; someone who comes again keeps
+// their place, and someone who gives up neither waits nor uses one.
 
 import { describe, expect, it } from 'vitest';
-import { Facility, type Grant } from '../src/sim/terminal/facility.ts';
+import { Facility, type Grant } from '../src/sim/behaviour/lines/facility.ts';
 import { explore, type System } from './helpers/explore.ts';
 
 type Action = { kind: 'arrive' | 'release' | 'forget'; person: number } | { kind: 'close' | 'reopen' };
@@ -37,7 +38,8 @@ const system: System<World, Action> = {
     for (let person = 0; person < PEOPLE; person += 1) {
       const using = f.servers.includes(person);
       const waiting = f.line.includes(person);
-      if (!using && !waiting) out.push({ kind: 'arrive', person });
+      // Anyone may come, those already using one or waiting too, as a script can bring them twice.
+      out.push({ kind: 'arrive', person });
       if (using) out.push({ kind: 'release', person });
       if (using || waiting) out.push({ kind: 'forget', person });
     }
@@ -51,7 +53,11 @@ const system: System<World, Action> = {
     const given: Grant[] = [];
     if (action.kind === 'arrive') {
       const server = f.arrive(action.person);
-      if (server >= 0) given.push({ person: action.person, server });
+      const had = before.servers.indexOf(action.person);
+      if (had >= 0 || before.line.includes(action.person)) {
+        // Someone already using one, or waiting, keeps their place, and nothing else changes.
+        if (server !== had || f.servers.join() !== before.servers.join() || f.line.join() !== before.line.join()) throw new Error(`${action.person}, already ${had >= 0 ? 'using one' : 'waiting'}, came again and did not keep their place`);
+      } else if (server >= 0) given.push({ person: action.person, server });
     } else if (action.kind === 'release' || action.kind === 'forget') {
       const grant = action.kind === 'release' ? f.release(action.person) : f.forget(action.person);
       if (grant) given.push(grant);
@@ -66,6 +72,7 @@ const system: System<World, Action> = {
       if (before.servers[g.server] >= 0 && before.servers[g.server] !== (action as { person?: number }).person) throw new Error(`${g.person} was given one someone else was using`);
     });
     if (!f.open && given.length) throw new Error('a closed place gave one out');
+    if (action.kind === 'forget' && (f.line.includes(action.person) || f.servers.includes(action.person))) throw new Error(`${action.person} gave up but still ${f.line.includes(action.person) ? 'waits' : 'uses one'}`);
     if (action.kind === 'close' && (f.servers.join() !== before.servers.join() || f.line.join() !== before.line.join())) throw new Error('closing moved someone');
     rules(world);
   },

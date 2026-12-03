@@ -1,6 +1,6 @@
 // Places where one person at a time uses something, and others wait for the next to come free:
 // the stalls of a restroom, the ticket machines at a station. Who is where, and who is next; the
-// walking to and from them is the terminal's.
+// walking to and from them is the simulation's.
 //
 // Whoever comes while all are taken, or while the place is closed (a restroom being cleaned),
 // waits in line, first come first served. Whenever one comes free and the place is open, the first

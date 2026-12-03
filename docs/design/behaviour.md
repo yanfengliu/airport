@@ -30,3 +30,30 @@ Lights (`signals.ts`, parameters `SignalTiming` and `Detection`, the airport's i
 - `amberFor`: an amber as long as a driver at the road's limit, too near to stop, takes to reach the line, in whole steps and no shorter than 3 s: 3 s on a street of 13 m/s, 6.5 s on a road of 29.
 
 Still in the road traffic engine (`src/sim/roads/traffic.ts`), since they read its lanes and links: which lane a driver wants and when it moves (with `lane-choice.ts`), who eases back for whom, waiting to move over into a slow file, the scan of a merge, the speed for a bend (`bends.ts`), and pulling up at the kerb.
+
+## Lines and service (`lines/`)
+
+A line served at a row of counters (`line.ts`, `ServiceLine` over counters of the `Counter` type; the airport's lines, `ServiceQueue` in `src/sim/terminal/queue.ts`, add the ropes the line snakes between and where each person stands):
+
+- `step`: whoever has waited longest is called to the first free counter that is open, and told how long they waited; a counter finishes whoever it serves once their time is up and they have reached it. A service is timed from the call, walking up included.
+- `arrive`: someone called reaches their counter, and their service ends no sooner than a share of it from then, however long they took to come: half of it at the airport (`CONFIG.travellers.atDesk`).
+- `setOpen`: the first so many counters open; one that closes finishes whoever it serves and calls nobody new.
+- `leave`: someone gives up, or is called away, from the line or from a counter.
+- `recentWait`: the wait the line shows, the mean of the last few called: 40 at the airport (`CONFIG.lines.recent`).
+
+Every state four people at two counters, and three at three, can reach is explored, every order of joining, giving up, opening and closing, coming up late and finishing (`test/behaviour-lines.test.ts`, with `test/helpers/service-line.ts`): nobody in two places, nobody waiting beside a free open counter, the longest waiting called first, a closing counter still finishing its customer, and from anywhere, with a counter open and nobody else coming, everyone served.
+
+Places used one at a time (`facility.ts`, `Facility`): the stalls of a restroom, the ticket machines at a station. Whoever comes while all are taken, or while the place is closed for cleaning, waits, first come first served; whenever one comes free and the place is open, the first in line has it at once. A closed place gives nobody a new one; those using it finish. Every state of four people at two stalls is explored in `test/behaviour-facility.test.ts`.
+
+How many counters are open (`staffing.ts`, the airport's numbers in `CONFIG.lines.staffing`):
+
+- `countersFor`: enough that the last of those waiting is called within a target, reckoning a mean time of a counter for each, no fewer than a least and no more than there are. The airport's target is ten minutes; it reckons 24 s for each person at a security lane, 32 at check-in and 45 at a passport booth; at least two by day and one at night, and none at a closed checkpoint once its line is empty.
+- `openNext`: counters open at once when more are wanted, but close one at a time, so that a short lull does not empty them.
+
+How long a service takes (`service.ts`, parameters `ServiceTime`, the airport's in `CONFIG.lines.service`):
+
+- `serviceTime`: a fixed part and a part for each of what takes time, scattered by a factor drawn evenly between two bounds, one draw. At a security lane 10 s and 16 s a person, times 0.7 to 1.4 (about 150 people an hour through a lane); at check-in 35 s and 18 s a bag, times 0.7 to 1.6; at a passport booth 25 s and 15 s a person, times 0.6 to 1.6; at a gate's reader 4 s a person, times 0.8 to 1.4.
+
+The waits kept for reporting (`waits.ts`): `recordWait` counts a party as its people in a histogram of 20 s bins, with the longest; `percentile` gives the wait a share of everyone waited no longer than, to the end of its bin. The airport keeps them for its security lanes, check-in and passport control, an hour of bins and one for longer.
+
+Still in the terminals (`src/sim/terminal/terminals.ts`), since they read its places and people: which line someone joins and how they walk up to it (`people.ts`), the errands to the stalls and machines (which restroom, the place to wait, giving up after a while), a closed checkpoint working through its line, and how many lanes, desks and booths a place is built with.

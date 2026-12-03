@@ -2,13 +2,13 @@
 // machines in the hall where people come in from the BART station, a place in front of each to use
 // it and a place behind to wait. Half of those leaving by BART have no card and buy a ticket on
 // the way: at a free machine, or waiting behind the row for the next, first come first served
-// (src/sim/terminal/facility.ts); then on to the station. AirTrain is free, and has none.
+// (src/sim/behaviour/lines/facility.ts); then on to the station. AirTrain is free, and has none.
 //
 // Small first: the machines at the one BART station, with people sent to them directly.
 
 import { describe, expect, it } from 'vitest';
 import { Sim } from '../src/sim/sim.ts';
-import type { Facility } from '../src/sim/terminal/facility.ts';
+import type { Facility } from '../src/sim/behaviour/lines/facility.ts';
 import { ACT, ROLE, STEP } from '../src/sim/terminal/people.ts';
 import type { Place } from '../src/sim/terminal/plan.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';

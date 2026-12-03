@@ -1,0 +1,166 @@
+// The rules of lines and service in the library of behaviour (src/sim/behaviour/lines/), each on a
+// made-up scene of its own with made-up numbers, nothing of the airport: a line served at a row of
+// counters, in every state a few people at a few counters can reach (test/helpers/service-line.ts);
+// how many counters are open for the load; how long a service takes; and the waits kept for
+// reporting. The places used one at a time, stalls and machines, are explored in
+// test/behaviour-facility.test.ts. What the airport makes of them is held by its own tests
+// (test/service-line-states.test.ts, test/people.test.ts, test/restrooms.test.ts and others).
+// Bound: the line's bookkeeping, not where its people stand or how they walk up.
+
+import { describe, expect, it } from 'vitest';
+import { ServiceLine, counter } from '../src/sim/behaviour/lines/line.ts';
+import { serviceTime } from '../src/sim/behaviour/lines/service.ts';
+import { countersFor, openNext } from '../src/sim/behaviour/lines/staffing.ts';
+import { WAIT_BIN, newWaits, percentile, recordWait } from '../src/sim/behaviour/lines/waits.ts';
+import { Rng } from '../src/sim/rng.ts';
+import { SITUATIONS, exploreServiceLine } from './helpers/service-line.ts';
+
+/** A line at `desks` counters and nothing else: no ropes, no floor. */
+const bare = (desks: number): ServiceLine => new ServiceLine(Array.from({ length: desks }, counter), 3);
+
+describe('a line served at a row of counters', () => {
+  it('keeps every rule for four people at two counters, whatever they and the counters do in between', () => {
+    const { explored, reached } = exploreServiceLine({ people: 4, desks: 2 }, bare);
+    expect(reached).toEqual(SITUATIONS);
+    // Two counters, each closed or open, idle or serving one of four people who has or has not yet
+    // reached it, with their service's length and what is left of it, and the rest in line in
+    // every order: 18,231 states can be reached.
+    expect(explored.states).toBe(18_231);
+  });
+
+  it('keeps every rule for three people at three counters', () => {
+    const { explored, reached } = exploreServiceLine({ people: 3, desks: 3 }, bare);
+    // Three people cannot keep three counters busy and wait besides.
+    expect(reached).toEqual(SITUATIONS.filter((s) => s !== 'every desk busy with people waiting'));
+    expect(explored.states).toBe(30_844);
+  });
+
+  it('counts the states of the smallest line by hand: two people at one counter reach 82', () => {
+    // The counter open or closed and idle, with nobody, A, B, A then B or B then A in line: 10. Or
+    // serving A or B, the other in line or not, the counter open or closed (8 ways), in one of 9
+    // states of the service: not yet at the counter with a 1-tick service 1 or 0 ticks from its
+    // time or a 2-tick service 2, 1 or 0 from it (5); at the counter with 1 or half a tick left of
+    // a 1-tick service, or 2 or 1 of a 2-tick one (4). 10 + 8 × 9 = 82.
+    expect(exploreServiceLine({ people: 2, desks: 1 }, bare).explored.states).toBe(82);
+  });
+
+  it('shows the mean wait of the last few called, and keeps the books of everyone called', () => {
+    // Four join at once at one counter whose services take 10 s, each walking straight up: called at 0, 10, 20 and 30 s.
+    const line = bare(1);
+    line.setOpen(1);
+    for (let person = 0; person < 4; person += 1) line.join(person, 0);
+    for (let now = 0; now <= 30; now += 10) {
+      line.step(now, () => 10, (person) => line.arrive(person, now, 0.5), () => {});
+    }
+    // The last three waited 10, 20 and 30 s.
+    expect(line.recentWait).toBe(20);
+    expect([line.totalServed, line.totalWait, line.longestWait]).toEqual([4, 60, 30]);
+    // One who joins later and is called at once leaves the longest as it was.
+    line.join(4, 35);
+    line.step(40, () => 10, () => {}, () => {});
+    line.step(45, () => 10, () => {}, () => {});
+    expect([line.totalServed, line.longestWait]).toEqual([5, 30]);
+  });
+
+  it('ends a service no sooner than its share at the counter, however late the walk up, and only once', () => {
+    const line = bare(1);
+    line.setOpen(1);
+    line.join(0, 0);
+    line.step(0, () => 40, () => {}, () => {});
+    // Up at the counter after 30 s of a 40 s service: a half of it, 20 s, is still to be spent there.
+    line.arrive(0, 30, 0.5);
+    expect(line.servers[0].until).toBe(50);
+    line.arrive(0, 45, 0.5);
+    expect(line.servers[0].until).toBe(50);
+    // Up early, the call's own time stands.
+    line.leave(0);
+    line.join(1, 50);
+    line.step(50, () => 40, () => {}, () => {});
+    line.arrive(1, 55, 0.5);
+    expect(line.servers[0].until).toBe(90);
+  });
+
+  it('tells whatever keeps places in the line of everyone who leaves it, called or giving up', () => {
+    class Kept extends ServiceLine {
+      readonly forgotten: number[] = [];
+      protected override forget(person: number): void {
+        this.forgotten.push(person);
+      }
+    }
+    const line = new Kept([counter()], 3);
+    line.setOpen(1);
+    for (const person of [0, 1, 2]) line.join(person, 0);
+    line.leave(1);
+    line.step(1, () => 5, () => {}, () => {});
+    expect(line.forgotten).toEqual([1, 0]);
+  });
+});
+
+describe('counters open for the load', () => {
+  it('opens enough that the last of those waiting is called within the target, within the least and the most', () => {
+    // A target of 600 s, 30 s of a counter each: 20 people take one counter, 21 two; within 300 s, 20 take two.
+    expect(countersFor(20, 30, 600, 1, 4)).toBe(1);
+    expect(countersFor(21, 30, 600, 1, 4)).toBe(2);
+    expect(countersFor(20, 30, 300, 1, 4)).toBe(2);
+    expect(countersFor(0, 30, 600, 1, 4)).toBe(1);
+    expect(countersFor(0, 30, 600, 0, 4)).toBe(0);
+    expect(countersFor(500, 30, 600, 1, 4)).toBe(4);
+  });
+
+  it('opens them at once but closes them one at a time', () => {
+    expect(openNext(1, 3)).toBe(3);
+    expect(openNext(3, 3)).toBe(3);
+    expect(openNext(3, 0)).toBe(2);
+    // A rush that ends at once: open goes straight up and steps down.
+    let open = 1;
+    const seen: number[] = [];
+    for (const load of [80, 80, 0, 0, 0, 0]) {
+      open = openNext(open, countersFor(load, 30, 600, 1, 4));
+      seen.push(open);
+    }
+    expect(seen).toEqual([4, 4, 3, 2, 1, 1]);
+  });
+});
+
+describe('how long a service takes', () => {
+  it('is a fixed part and a part for each, scattered evenly between the bounds, with one draw', () => {
+    const t = { base: 10, each: 5, low: 0.5, high: 1.5 };
+    const [rng, twin] = [new Rng(11), new Rng(11)];
+    let [least, most, sum] = [Infinity, 0, 0];
+    for (let i = 0; i < 2000; i += 1) {
+      const took = serviceTime(t, 2, rng);
+      expect(took).toBe(20 * twin.range(0.5, 1.5));
+      [least, most, sum] = [Math.min(least, took), Math.max(most, took), sum + took];
+    }
+    expect(least).toBeGreaterThanOrEqual(10);
+    expect(most).toBeLessThan(30);
+    expect(sum / 2000).toBeCloseTo(20, 0);
+    // The two sources are still in step: one draw for each service.
+    expect(rng.next()).toBe(twin.next());
+  });
+});
+
+describe('the waits kept for reporting', () => {
+  it('counts a party as its people, in bins of their wait, the longest beyond the last', () => {
+    const stats = newWaits(4);
+    recordWait(stats, 0, 2);
+    recordWait(stats, WAIT_BIN - 0.1, 1);
+    recordWait(stats, 10_000, 3);
+    recordWait(stats, WAIT_BIN, 1);
+    expect([...stats.histogram]).toEqual([3, 1, 0, 3]);
+    expect([stats.served, stats.longest]).toEqual([7, 10_000]);
+  });
+
+  it('gives the wait that a share of everyone waited no longer than, to the end of its bin', () => {
+    const stats = newWaits(4);
+    expect(percentile(stats, 0.5)).toBe(0);
+    recordWait(stats, 5, 3);
+    recordWait(stats, 25, 1);
+    recordWait(stats, 45, 4);
+    // Of eight, three within the first bin, four within the second, all within the third.
+    expect(percentile(stats, 0.375)).toBe(WAIT_BIN);
+    expect(percentile(stats, 0.5)).toBe(2 * WAIT_BIN);
+    expect(percentile(stats, 0.51)).toBe(3 * WAIT_BIN);
+    expect(percentile(stats, 1)).toBe(3 * WAIT_BIN);
+  });
+});

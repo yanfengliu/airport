@@ -11,7 +11,7 @@
 import { describe, expect, it } from 'vitest';
 import { Sim } from '../src/sim/sim.ts';
 import { ROLE } from '../src/sim/terminal/people.ts';
-import { percentile } from '../src/sim/terminal/terminals.ts';
+import { percentile } from '../src/sim/behaviour/lines/waits.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { once } from './helpers/once.ts';
 

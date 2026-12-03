@@ -1,4 +1,4 @@
-// Restrooms (src/sim/terminal/fittings.ts restroom, src/sim/terminal/terminals.ts, facility.ts):
+// Restrooms (src/sim/terminal/fittings.ts restroom, src/sim/terminal/terminals.ts, src/sim/behaviour/lines/facility.ts):
 // stalls in a row against each mapped restroom's back wall, basins along one side, places to wait
 // along the other. A departing party through security sometimes goes to the nearest one first:
 // into a free stall, or waits by the way in for the next to come free, first come first served;
@@ -12,7 +12,7 @@ import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { insidePolygon, SIZE } from '../src/sim/terminal/fittings.ts';
 import { ACT, ROLE, STEP } from '../src/sim/terminal/people.ts';
-import type { Facility } from '../src/sim/terminal/facility.ts';
+import type { Facility } from '../src/sim/behaviour/lines/facility.ts';
 import type { Place } from '../src/sim/terminal/plan.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { once } from './helpers/once.ts';

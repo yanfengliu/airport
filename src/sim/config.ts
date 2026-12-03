@@ -358,6 +358,27 @@ export const CONFIG = {
   lines: {
     /** Metres the walk round a line's ropes counts as longer for each side or leg of it that goes through something standing by the line. */
     blockedLeg: 30,
+    /** The wait a line shows in the operations view: the mean of the last this many people called (src/sim/behaviour/lines/line.ts). */
+    recent: 40,
+    /**
+     * Counters open at a line (src/sim/behaviour/lines/staffing.ts): enough that those waiting are
+     * called within `target` seconds, reckoning `mean` seconds of a counter for each person (not
+     * the service drawn below); at least `least` by day and `leastAtNight` at night, and none at a
+     * closed checkpoint once its line is empty. Opened at once, closed one at a time.
+     */
+    staffing: { target: 600, mean: { checkpoint: 24, checkin: 32, customs: 45 }, least: 2, leastAtNight: 1 },
+    /**
+     * Seconds to serve someone (src/sim/behaviour/lines/service.ts): `base`, and `each` for each
+     * person of a party, or each bag at check-in, the whole times a factor drawn between `low` and
+     * `high`. About 150 people an hour through a security lane, as screening goes; most people at
+     * check-in have checked in online and only drop their bags; a gate reader scans a boarding pass.
+     */
+    service: {
+      checkpoint: { base: 10, each: 16, low: 0.7, high: 1.4 },
+      checkin: { base: 35, each: 18, low: 0.7, high: 1.6 },
+      customs: { base: 25, each: 15, low: 0.6, high: 1.6 },
+      holdroom: { base: 0, each: 4, low: 0.8, high: 1.4 },
+    },
   },
 
   walking: {

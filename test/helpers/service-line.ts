@@ -1,9 +1,11 @@
 // The rules a service line keeps (check-in desks, security lanes, passport booths, a gate's
-// podium), checked against the real ServiceQueue in every state a small one can reach. People
-// join, give up, are called away from a desk and come back; desks open and close; service takes
-// one tick or two; someone finishing may join the same line again from inside the queue's own
-// callback, as `People.next` can when a script's next step is that line. Every one of those, in
-// every order, until no state is left unseen.
+// podium), checked against a line in every state a small one can reach: the library's own
+// (src/sim/behaviour/lines/line.ts, test/behaviour-lines.test.ts) or the airport's, roped
+// (src/sim/terminal/queue.ts, test/service-line-states.test.ts). People join, give up, are called
+// away from a desk and come back; desks open and close; service takes one tick or two; someone
+// finishing may join the same line again from inside the line's own callback, as `People.next`
+// can when a script's next step is that line. Every one of those, in every order, until no state
+// is left unseen.
 //
 // The rules keep their own account of who should be where, written from what a line is for rather
 // than from how ServiceQueue does it, and the queue must agree with it after everything that
@@ -16,14 +18,29 @@
 // they are already in or being served at, is assumed here; test/line-membership.test.ts checks
 // that People keeps it through a busy hour of the real airport.
 
+import type { ServiceLine } from '../../src/sim/behaviour/lines/line.ts';
 import { CONFIG } from '../../src/sim/config.ts';
-import { ServiceQueue } from '../../src/sim/terminal/queue.ts';
 import { explore, type Explored, type System } from './explore.ts';
 
 export interface LineSize {
   people: number;
   desks: number;
 }
+
+/** What an exploration must reach, so that a rule cannot pass for want of the case that breaks it. */
+export const SITUATIONS = [
+  'a closed desk finished its last customer',
+  'a desk closed while serving',
+  'called away from a desk',
+  'called with others behind',
+  'came late to the desk',
+  'every desk busy with people waiting',
+  'everyone waiting at once',
+  'finished and joined again at once',
+  'left a line they were not in',
+  'someone behind gave up',
+  'the longest waiting gave up',
+];
 
 /** Ticks a service may take, timed from the call. */
 const TIMES = [1, 2] as const;
@@ -40,7 +57,7 @@ type Action =
   | { kind: 'tick'; times: readonly number[]; again: readonly boolean[] };
 
 interface World {
-  queue: ServiceQueue;
+  queue: ServiceLine;
   now: number;
   /** Who should be waiting, longest first, and since when. */
   waiting: number[];
@@ -62,8 +79,8 @@ function rule(holds: boolean, broken: () => string): void {
   if (!holds) throw new Error(broken());
 }
 
-/** Explore every state a line of `people` people at `desks` desks can reach; throws a Counterexample on a broken rule. */
-export function exploreServiceLine(size: LineSize): { explored: Explored; reached: string[] } {
+/** Explore every state a line of `people` people at `desks` desks, made by `make`, can reach; throws a Counterexample on a broken rule. */
+export function exploreServiceLine(size: LineSize, make: (desks: number) => ServiceLine): { explored: Explored; reached: string[] } {
   const reached = new Set<string>();
   const everyone = Array.from({ length: size.people }, (_, i) => i);
 
@@ -212,7 +229,7 @@ export function exploreServiceLine(size: LineSize): { explored: Explored; reache
 
   const system: System<World, Action> = {
     start: (telling) => ({
-      queue: new ServiceQueue({ x: 0, y: 0, heading: 0, length: 8, width: 4 }, Array.from({ length: size.desks }, (_, i) => ({ x: 6, y: (i - (size.desks - 1) / 2) * 2 }))),
+      queue: make(size.desks),
       now: 0,
       waiting: [],
       since: new Map(),

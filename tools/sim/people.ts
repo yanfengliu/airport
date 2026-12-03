@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { layoutFrom } from '../../src/shared/layout-from.ts';
 import { formatClock } from '../../src/shared/sun.ts';
 import { Sim } from '../../src/sim/sim.ts';
-import { percentile } from '../../src/sim/terminal/terminals.ts';
+import { percentile } from '../../src/sim/behaviour/lines/waits.ts';
 import { CONFIG } from '../../src/sim/config.ts';
 import { FOLD_STEPS, type Golden, type Print, fingerprintLine, mark, printSim } from './fingerprint.ts';
 

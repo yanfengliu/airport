@@ -28,7 +28,10 @@ import { BRIDGE_FLOW, People, POSE, ROLE, STEP } from './people.ts';
 import { FLOOR, FLOOR_HEIGHT, WALL_THROUGH, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
 import { LANE_WIDTH, ServiceQueue, TURN_IN } from './queue.ts';
 import { Obstacles } from './obstacles.ts';
-import { Facility } from './facility.ts';
+import { Facility } from '../behaviour/lines/facility.ts';
+import { serviceTime } from '../behaviour/lines/service.ts';
+import { countersFor, openNext } from '../behaviour/lines/staffing.ts';
+import { newWaits, recordWait, type WaitStats } from '../behaviour/lines/waits.ts';
 import { openWhereCrossed, type FloorArea } from './doorways.ts';
 import type { Transit } from '../transit/trains.ts';
 
@@ -67,6 +70,7 @@ const HOUSEKEEPING = 5;
 /** At a mid-day start, travellers who came more than this many seconds before are through security. */
 const WARM_THROUGH = 2400;
 const { shiftsFrom: SHIFTS_FROM, shiftHours: SHIFT_HOURS } = CONFIG.staff;
+const { staffing: STAFFING, service: SERVICE } = CONFIG.lines;
 const { lateShare: LATE_SHARE, lateLead: LATE_LEAD } = CONFIG.travellers;
 /** Metres from its gate within which a party can be boarding that gate's flight. */
 const GATE_REACH = 60;
@@ -237,26 +241,8 @@ const UNIFORM: Record<number, number> = { [ROLE.security]: 0, [ROLE.agent]: 1, [
 const FIRST_PLAIN = 9;
 const PLAIN = 18;
 
-export interface WaitStats {
-  served: number;
-  /** Count of waits in 20-second bins, up to an hour; the last bin holds anything longer. */
-  histogram: Uint32Array;
-  longest: number;
-}
-
-const newWaits = (): WaitStats => ({ served: 0, histogram: new Uint32Array(181), longest: 0 });
-
-/** The wait that `share` of everyone served waited no longer than, seconds. */
-export function percentile(stats: WaitStats, share: number): number {
-  const total = stats.histogram.reduce((a, b) => a + b, 0);
-  if (!total) return 0;
-  let seen = 0;
-  for (let i = 0; i < stats.histogram.length; i += 1) {
-    seen += stats.histogram[i];
-    if (seen >= share * total) return (i + 1) * 20;
-  }
-  return stats.histogram.length * 20;
-}
+/** Bins of the waits kept at security, check-in and passport control: twenty seconds each up to an hour, and one for longer. */
+const WAIT_BINS = 181;
 
 export interface TerminalStats {
   /** People, not parties. */
@@ -440,9 +426,9 @@ export class Terminals {
       arriving: { created: 0, left: 0, alreadyGone: 0 },
       connecting: { created: 0, boarded: 0, missed: 0 },
       bags: { checked: 0, transferAccepted: 0, pendingOutbound: 0, loaded: 0, leftBehind: 0, misrouted: 0, returned: 0, arrived: 0, delivered: 0, collected: 0, lost: 0 },
-      security: newWaits(),
-      checkin: newWaits(),
-      customs: newWaits(),
+      security: newWaits(WAIT_BINS),
+      checkin: newWaits(WAIT_BINS),
+      customs: newWaits(WAIT_BINS),
       takings: {},
       byTrain: { off: 0, on: 0 },
     };
@@ -467,7 +453,7 @@ export class Terminals {
         this.leaveRestroom(person);
         this.ticketWay[person] = -1;
       },
-      serviceTime: (person, queue) => this.serviceTime(person, queue),
+      serviceTime: (person, queue) => this.serviceTimeAt(person, queue),
     };
     // Every desk, lane, booth and gate exists from the start, so the place can be drawn whole.
     for (const place of this.plan.places) {
@@ -891,7 +877,7 @@ export class Terminals {
     this.deskRows.push(...laid.ownRows.map((r) => turned({ ...r, owner: place.id })));
     const queue = new ServiceQueue(laid.area, laid.front, laid.crowd);
     this.lineAreas[id] = turned({ x: laid.area.x, y: laid.area.y, heading: laid.area.heading, halfL: laid.area.length / 2, halfW: laid.area.width / 2, level: laid.level });
-    queue.setOpen(place.kind === 'holdroom' ? laid.front.length : Math.min(2, laid.front.length));
+    queue.setOpen(place.kind === 'holdroom' ? laid.front.length : Math.min(STAFFING.least, laid.front.length));
     this.queues.set(place.id, queue);
     return queue;
   }
@@ -1653,9 +1639,9 @@ export class Terminals {
       const first = desk ?? checkpoint;
       const curb = this.nearestWay(first, 'curb');
       const landside = (curb ? Math.hypot(first.x - curb.x, first.y - curb.y) : 0) + Math.hypot(first.x - checkpoint.x, first.y - checkpoint.y);
-      checkedAt = this.now - late + (curb ? Math.hypot(first.x - curb.x, first.y - curb.y) / speed : 0) + (desk ? 35 + 18 * bags : 0);
+      checkedAt = this.now - late + (curb ? Math.hypot(first.x - curb.x, first.y - curb.y) / speed : 0) + (desk ? SERVICE.checkin.base + SERVICE.checkin.each * bags : 0);
       const toGate = landside + Math.hypot(holdroom.x - checkpoint.x, holdroom.y - checkpoint.y);
-      gateAt = this.now - late + toGate / speed + (desk ? 35 + 18 * bags : 0) + 10 + 16 * size;
+      gateAt = this.now - late + toGate / speed + (desk ? SERVICE.checkin.base + SERVICE.checkin.each * bags : 0) + SERVICE.checkpoint.base + SERVICE.checkpoint.each * size;
     }
     if (gateAt <= this.now) {
       const cleaned = visit.service?.jobs.cleaning;
@@ -2357,11 +2343,7 @@ export class Terminals {
     const out: WaitStats = { served: base.served, histogram: Uint32Array.from(base.histogram), longest: base.longest };
     for (const [placeId, queue] of this.queues) {
       if (this.plan.places[placeId]?.kind !== kind) continue;
-      for (const { person, waited } of queue.waiting(this.now)) {
-        out.served += this.people.size[person];
-        out.histogram[Math.min(out.histogram.length - 1, Math.floor(waited / 20))] += this.people.size[person];
-        out.longest = Math.max(out.longest, waited);
-      }
+      for (const { person, waited } of queue.waiting(this.now)) recordWait(out, waited, this.people.size[person]);
     }
     return out;
   }
@@ -2371,9 +2353,7 @@ export class Terminals {
     if (!place) return;
     const stats = place.kind === 'checkpoint' ? this.stats.security : place.kind === 'checkin' ? this.stats.checkin : place.kind === 'customs' ? this.stats.customs : null;
     if (!stats) return;
-    stats.served += this.people.size[person];
-    stats.histogram[Math.min(stats.histogram.length - 1, Math.floor(waited / 20))] += this.people.size[person];
-    stats.longest = Math.max(stats.longest, waited);
+    recordWait(stats, waited, this.people.size[person]);
   }
 
   private onServed(person: number, queue: number, server: number): void {
@@ -2444,20 +2424,19 @@ export class Terminals {
     if (stale) this.checkinCases.splice(0,stale);
   }
 
-  private serviceTime(person: number, queue: number): number {
+  /** Seconds the person called at a line will take there: for each of their party, or each bag at check-in. */
+  private serviceTimeAt(person: number, queue: number): number {
     const size = this.people.size[person] || 1;
     const place = this.placeOfQueue(queue);
     switch (place?.kind) {
-      // About 150 people an hour through a lane, as screening goes.
       case 'checkpoint':
-        return (10 + 16 * size) * this.rng.range(0.7, 1.4);
-      // Most people have checked in online and only drop their bags.
+        return serviceTime(SERVICE.checkpoint, size, this.rng);
       case 'checkin':
-        return (35 + 18 * this.bags[person]) * this.rng.range(0.7, 1.6);
+        return serviceTime(SERVICE.checkin, this.bags[person], this.rng);
       case 'customs':
-        return (25 + 15 * size) * this.rng.range(0.6, 1.6);
+        return serviceTime(SERVICE.customs, size, this.rng);
       case 'holdroom':
-        return 4 * size * this.rng.range(0.8, 1.4);
+        return serviceTime(SERVICE.holdroom, size, this.rng);
       default:
         return 20;
     }
@@ -2547,16 +2526,10 @@ export class Terminals {
       if (place.kind === 'holdroom') continue;
       let people = 0;
       for (const p of queue.line) people += this.people.size[p] || 1;
-      // Mean seconds a server spends per person.
-      const mean = place.kind === 'checkpoint' ? 24 : place.kind === 'checkin' ? 32 : 45;
-      // Enough servers to bring the wait down to ten minutes, at least one, two by day. A closed
-      // checkpoint takes nobody new, but works through whoever is in line, then shuts.
-      const want = Math.ceil((people * mean) / 600);
-      const least = this.closedCheckpoints.has(placeId) ? (people > 0 ? 1 : 0) : night ? 1 : 2;
-      const open = Math.max(least, Math.min(queue.servers.length, want));
-      // Lanes open at once but close one at a time, so a short lull does not empty them.
-      const now0 = queue.openServers;
-      queue.setOpen(open >= now0 ? open : now0 - 1);
+      const mean = place.kind === 'checkpoint' ? STAFFING.mean.checkpoint : place.kind === 'checkin' ? STAFFING.mean.checkin : STAFFING.mean.customs;
+      // A closed checkpoint takes nobody new, but works through whoever is in line, then shuts.
+      const least = this.closedCheckpoints.has(placeId) ? (people > 0 ? 1 : 0) : night ? STAFFING.leastAtNight : STAFFING.least;
+      queue.setOpen(openNext(queue.openServers, countersFor(people, mean, STAFFING.target, least, queue.servers.length)));
     }
   }
 

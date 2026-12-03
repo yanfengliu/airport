@@ -1,8 +1,10 @@
 // A place where people wait in line to be served: check-in desks, security lanes, passport
 // booths, a gate. The line snakes back and forth between ropes inside a rectangle; the servers
-// stand at its head. Who is in the line is held here; where each of them stands follows from how
-// much line is ahead of them.
+// stand at its head. Who is in the line and who is called when are the library's
+// (src/sim/behaviour/lines/line.ts); where each of them stands follows from how much line is ahead
+// of them, and is held here.
 
+import { ServiceLine, type Counter } from '../behaviour/lines/line.ts';
 import { CONFIG } from '../config.ts';
 
 export interface QueueShape {
@@ -14,7 +16,8 @@ export interface QueueShape {
   width: number;
 }
 
-export interface Server {
+/** A desk, lane, booth or reader at the head of a line, and where it stands. */
+export interface Server extends Counter {
   x: number;
   y: number;
   /** Where someone served here walks to before going on: through the lane, past the booth; NaN for nowhere. */
@@ -23,15 +26,6 @@ export interface Server {
   /** Where someone called here comes by on the way: the mouth of a lane, behind its bins; NaN for straight there. */
   approachX: number;
   approachY: number;
-  open: boolean;
-  /** Person being served, or -1, and when their turn ends. */
-  serving: number;
-  until: number;
-  /** Whether the person being served has reached the server, and how long their service was to take, seconds. */
-  arrived: boolean;
-  takes: number;
-  /** People served since the facility opened, for throughput figures. */
-  served: number;
 }
 
 /** A point on the line, and which way the line runs there towards its head. */
@@ -63,24 +57,18 @@ const HEAD_OUT = 0.8;
 /** Metres out from the ropes that someone walks round them to the way in, and stands at it before stepping in. */
 const ROUND_OUT = 0.6;
 
-export class ServiceQueue {
+export class ServiceQueue extends ServiceLine<Server> {
   /** Where the line stands, which stays as given: the way it faces is worked out once from it, below. */
   readonly shape: QueueShape;
   /** The way the line faces, as a unit vector: asked for several times for everyone in every line, every step. */
   private readonly ux: number;
   private readonly uy: number;
-  readonly servers: Server[] = [];
-  /** People in line, head first. */
-  readonly line: number[] = [];
   /** Lanes the rope makes inside the rectangle. */
   readonly lanes: number;
   /** Corners of the snaking line, from the head back to the tail, as x, y pairs. */
   private readonly path: number[] = [];
   private readonly cum: number[] = [0];
   readonly capacity: number;
-  /** Seconds waited by the last people to reach a server, for the measured wait. */
-  private readonly recentWaits: number[] = [];
-  private readonly joinedAt = new Map<number, number>();
   /** The order each person in the line joined it in: their way out from the middle of the crowd past the ropes. */
   private readonly tickets = new Map<number, number>();
   private nextTicket = 0;
@@ -114,17 +102,16 @@ export class ServiceQueue {
   private readonly crowd: number[] = [];
   /** Whether the crowd has every place near enough that it may stand in. */
   private crowdFull = false;
-  totalServed = 0;
-  /** Seconds of waiting summed over everyone served. */
-  totalWait = 0;
-  longestWait = 0;
 
   constructor(shape: QueueShape, servers: readonly { x: number; y: number; exitX?: number; exitY?: number; approachX?: number; approachY?: number }[], standable: ((x: number, y: number) => boolean) | null = null) {
+    super(
+      servers.map((s) => ({ x: s.x, y: s.y, exitX: s.exitX ?? NaN, exitY: s.exitY ?? NaN, approachX: s.approachX ?? NaN, approachY: s.approachY ?? NaN, open: false, serving: -1, until: 0, arrived: false, takes: 0, served: 0 })),
+      CONFIG.lines.recent,
+    );
     this.shape = shape;
     this.ux = Math.cos(shape.heading);
     this.uy = Math.sin(shape.heading);
     this.standable = standable;
-    for (const s of servers) this.servers.push({ x: s.x, y: s.y, exitX: s.exitX ?? NaN, exitY: s.exitY ?? NaN, approachX: s.approachX ?? NaN, approachY: s.approachY ?? NaN, open: false, serving: -1, until: 0, arrived: false, takes: 0, served: 0 });
     // The head of the line is at the front edge; lanes run back and forth behind it.
     const ux = Math.cos(shape.heading);
     const uy = Math.sin(shape.heading);
@@ -152,45 +139,16 @@ export class ServiceQueue {
     this.path.push(x, y);
   }
 
-  get openServers(): number {
-    return this.servers.reduce((n, s) => n + (s.open ? 1 : 0), 0);
-  }
-
-  /** Open the first `count` servers and close the rest; a closing server finishes its customer. */
-  setOpen(count: number): void {
-    this.servers.forEach((s, i) => {
-      s.open = i < count;
-    });
-  }
-
-  /** People in line plus those being served. */
-  get size(): number {
-    return this.line.length + this.servers.reduce((n, s) => n + (s.serving >= 0 ? 1 : 0), 0);
-  }
-
-  join(person: number, now: number): void {
+  override join(person: number, now: number): void {
     this.tickets.set(person, this.nextTicket++);
-    this.line.push(person);
-    this.joinedAt.set(person, now);
+    super.join(person, now);
   }
 
-  /** Everyone still in line, with how long each has waited so far. */
-  waiting(now: number): { person: number; waited: number }[] {
-    return this.line.map((person) => ({ person, waited: now - (this.joinedAt.get(person) ?? now) }));
-  }
-
-  /**
-   * Take someone out of the line, or away from the server serving them, who has given up or been
-   * called away: a server still holding them would finish with whoever is given their place next.
-   */
-  leave(person: number): void {
-    const at = this.line.indexOf(person);
-    if (at >= 0) this.line.splice(at, 1);
-    this.joinedAt.delete(person);
+  /** Someone called, given up or called away: their way out of the crowd, and where it was found, go with them. */
+  protected override forget(person: number): void {
     this.crowdBend.delete(this.tickets.get(person) ?? -1);
     this.crowdSpot.delete(this.tickets.get(person) ?? -1);
     this.tickets.delete(person);
-    for (const server of this.servers) if (server.serving === person) server.serving = -1;
   }
 
   /** Metres of line between the ropes. */
@@ -580,64 +538,5 @@ export class ServiceQueue {
     const side = (this.lanes / 2) * LANE_WIDTH;
     const [back, from, to] = [-length / 2, -side, (1 - this.lanes / 2) * LANE_WIDTH];
     return [x + ux * back - uy * from, y + uy * back + ux * from, x + ux * back - uy * to, y + uy * back + ux * to];
-  }
-
-  /**
-   * Move the line on: finish anyone whose time is up and who has reached their server, and call
-   * the next person to each free open server. `serviceTime` gives how long a person will take,
-   * timed from the call; `done` is told who has finished and `called` who has gone to which server.
-   */
-  step(now: number, serviceTime: (person: number) => number, called: (person: number, server: number, waited: number) => void, done: (person: number, server: number) => void): void {
-    for (let i = 0; i < this.servers.length; i += 1) {
-      const s = this.servers[i];
-      if (s.serving >= 0 && s.arrived && now >= s.until) {
-        const person = s.serving;
-        s.serving = -1;
-        s.served += 1;
-        done(person, i);
-      }
-      if (s.serving < 0 && s.open && this.line.length) {
-        const person = this.line.shift()!;
-        this.crowdBend.delete(this.tickets.get(person) ?? -1);
-        this.crowdSpot.delete(this.tickets.get(person) ?? -1);
-        this.tickets.delete(person);
-        const waited = now - (this.joinedAt.get(person) ?? now);
-        this.joinedAt.delete(person);
-        this.totalServed += 1;
-        this.totalWait += waited;
-        if (waited > this.longestWait) this.longestWait = waited;
-        this.recentWaits.push(waited);
-        if (this.recentWaits.length > 40) this.recentWaits.shift();
-        s.serving = person;
-        s.takes = serviceTime(person);
-        s.until = now + s.takes;
-        s.arrived = false;
-        called(person, i, waited);
-      }
-    }
-  }
-
-  /**
-   * The person a server called has reached it: their service ends no sooner than `atDesk` of it
-   * from now, however long they took to come. Said again, it changes nothing.
-   */
-  arrive(person: number, now: number, atDesk: number): void {
-    for (const s of this.servers) {
-      if (s.serving !== person || s.arrived) continue;
-      s.arrived = true;
-      s.until = Math.max(s.until, now + s.takes * atDesk);
-    }
-  }
-
-  /** Average wait of the last few dozen people served, seconds. */
-  get recentWait(): number {
-    if (!this.recentWaits.length) return 0;
-    return this.recentWaits.reduce((a, b) => a + b, 0) / this.recentWaits.length;
-  }
-
-  /** How long someone joining now can expect to wait, from the line and the rate it is moving. */
-  expectedWait(meanService: number): number {
-    const open = Math.max(1, this.openServers);
-    return (this.line.length * meanService) / open;
   }
 }
