@@ -8,6 +8,9 @@
 //   the middle of the road, so its lanes would lie across that road's for a couple of hundred
 //   metres. It is kept alongside instead: no nearer than their lanes lie side by side, and on one
 //   side of the road all the way to the node, at whatever angle the map draws the two from it.
+//   Where the road lets go of it sooner than a gentle slope would bring it across from its place
+//   at the node, it is not held beside the road and then swerved out to the map's line, but led
+//   from the node to the first corner of that line by the curve of least bending (`ledAway`).
 // - Where a one-way road gains or loses lanes, its line is drawn through all the same, so every
 //   lane would step sideways by half the difference. The lanes that carry on run straight instead:
 //   the road is the wider or the narrower on the side the slip road is on, or on its right where
@@ -86,6 +89,17 @@ const SIDE_REACH = 60;
 const OPENING = 30;
 /** Two roads this near to as far apart as their lanes lie side by side, metres, lie against each other. */
 const AGAINST = 0.5;
+/** A slip road within this of as near the road it meets as their lanes lie side by side, metres, is held there by it: see `ledAway`. */
+const HELD = 0.05;
+/**
+ * The most a slip road's line is turned where it comes back to the line the map draws, as a slope:
+ * about five degrees, which is as much as a lane bends where it leaves a road. So a slip road that
+ * is put a distance from the map's line at its node is led across to that line over no less than
+ * that distance divided by this.
+ */
+const AWAY = 0.09;
+/** The map's own line turns at one of its points if it bends there by more than this, radians: less is a line the map draws straight. */
+const CORNER = 0.0175;
 /** A road wider than the one it meets by less than this, metres, is not tapered to it. */
 const LEAST_TAPER = 0.2;
 /** Times the roads are moved apart: a road pushed off one neighbour may land on another. */
@@ -125,6 +139,8 @@ interface Line {
    * which is where the lanes come from or go.
    */
   wider: [number, number, number, number];
+  /** Which of its points are corners of the line the map draws, set once it has points put in: see `ledAway`. */
+  corner?: Uint8Array;
 }
 
 /** The width of a road's lanes, all of them. */
@@ -193,6 +209,8 @@ interface Meet {
    * or the road they part from: the lanes that run together there, or spring from one lane.
    */
   shared: number;
+  /** The road the two join into, or part from. */
+  third: number;
 }
 
 /** How the one-way roads carry on into each other at the nodes nothing else comes to. */
@@ -276,7 +294,7 @@ function chains(lines: readonly Line[], nodeCount: number): Chains {
       const at = [lines[from].pts[lines[from].pts.length - 3], lines[from].pts[lines[from].pts.length - 2]];
       const right = side(at, directionAt(lines[from].pts, true), pointAlong(lines[slip].pts, 30, true));
       carryOn(from, outs[0], right * (on.half - lines[from].half));
-      meets.push({ main: from, slip, atEnd: true, right, shared: shared(lines[from], lines[slip], on) });
+      meets.push({ main: from, slip, atEnd: true, right, shared: shared(lines[from], lines[slip], on), third: outs[0] });
     } else if (ins.length === 1 && outs.length === 2) {
       const from = lines[ins[0]];
       const to = main(outs[0], outs[1], from);
@@ -285,7 +303,7 @@ function chains(lines: readonly Line[], nodeCount: number): Chains {
       const at = [lines[to].pts[0], lines[to].pts[1]];
       const right = side(at, directionAt(lines[to].pts, false), pointAlong(lines[slip].pts, 30, false));
       carryOn(ins[0], to, right * (lines[to].half - from.half));
-      meets.push({ main: to, slip, atEnd: false, right, shared: shared(lines[to], lines[slip], from) });
+      meets.push({ main: to, slip, atEnd: false, right, shared: shared(lines[to], lines[slip], from), third: ins[0] });
     }
   }
   return { next, prev, step, meets, plain };
@@ -336,6 +354,8 @@ interface Join {
   /** How far from the node the nearer end of the line is, along the road, and whether the node is beyond its end. */
   from: number;
   ahead: boolean;
+  /** The road the two join into at the node, or part from. */
+  third: number;
 }
 
 /**
@@ -365,8 +385,8 @@ function joins(lines: readonly Line[], { next, prev, meets }: Chains): Map<numbe
     for (const [slip, slipFrom] of pieces(meet.slip, meet.atEnd)) {
       for (const [main, mainFrom] of mains) {
         if (main === slip) continue;
-        add(slip, main, { right: meet.right, yields: true, shared: meet.shared, from: slipFrom, ahead: meet.atEnd });
-        add(main, slip, { right: -meet.right, yields: false, shared: meet.shared, from: mainFrom, ahead: meet.atEnd });
+        add(slip, main, { right: meet.right, yields: true, shared: meet.shared, from: slipFrom, ahead: meet.atEnd, third: meet.third });
+        add(main, slip, { right: -meet.right, yields: false, shared: meet.shared, from: mainFrom, ahead: meet.atEnd, third: meet.third });
       }
     }
   }
@@ -736,6 +756,10 @@ function apart(lines: Line[], sides: Map<number, number>, beside: Map<number, Jo
     const n = pts.length / 3;
     const cum = along[id];
     const wants: Want[][] = [];
+    // Where the road it is a slip road of holds it, and at its start and at its end which side of that road it is on and what the two part from or join into: see `ledAway`.
+    const held = new Uint8Array(n);
+    const slip = [0, 0];
+    const third = [-1, -1];
     for (let k = 0; k < n; k += 1) {
       const i = k * 3;
       const x = pts[i];
@@ -773,6 +797,8 @@ function apart(lines: Line[], sides: Map<number, number>, beside: Map<number, Jo
         // How far it is from the other line, on the side of it that it belongs.
         let off = near.distance;
         const joined = near.same ? meet : undefined;
+        // Whether the other road is on the same ground here: only then is this one moved off it in the pass that moves lines.
+        const level = near.dz <= LEVEL && near.beyond === 0;
         if ((together || joined) && near.same) {
           // Two roads that join at a node or part at one keep to one side of each other all the
           // way to it, wherever the lines the map draws for them cross.
@@ -786,6 +812,14 @@ function apart(lines: Line[], sides: Map<number, number>, beside: Map<number, Jo
           let less = 0;
           for (const j of joined ?? []) less = Math.max(less, j.shared * fade((j.from + (j.ahead ? cum[n - 1] - cum[k] : cum[k])) / SPREAD));
           need -= less;
+          if (joined?.[0].yields) {
+            for (const j of joined) {
+              if (j.from !== 0) continue;
+              slip[j.ahead ? 1 : 0] = j.right;
+              third[j.ahead ? 1 : 0] = j.third;
+            }
+            if (off < need + HELD) held[k] = 1;
+          }
         } else if (near.distance < 1) {
           // On top of the other line: away to the side its own line comes from. One that lies along
           // a road going the other way for all its length is that road's other side: on its left.
@@ -823,7 +857,7 @@ function apart(lines: Line[], sides: Map<number, number>, beside: Map<number, Jo
         }
         if (off >= need + lane - 1e-6) continue;
         const share = joined ? (joined[0].yields ? 1 : 0) : !near.same || line.rank === other.rank ? 0.5 : line.rank < other.rank ? 1 : 0;
-        wanted.push({ x: ax, y: ay, by: Math.max(0, need - off) * share, lead: lane > 0 ? (need + lane - off) * share : 0, row, level: near.dz <= LEVEL && near.beyond === 0 });
+        wanted.push({ x: ax, y: ay, by: Math.max(0, need - off) * share, lead: lane > 0 ? (need + lane - off) * share : 0, row, level });
       }
     }
     if (easing) {
@@ -845,6 +879,7 @@ function apart(lines: Line[], sides: Map<number, number>, beside: Map<number, Jo
         }
       });
     }
+    const moved = new Float64Array(2 * n);
     wants.forEach((wanted, k) => {
       // Each push in turn, the longest first, as far as the ones before it have not already gone.
       let px = 0;
@@ -857,8 +892,14 @@ function apart(lines: Line[], sides: Map<number, number>, beside: Map<number, Jo
           py += w.y * more;
         }
       }
-      if (px !== 0 || py !== 0) pushes.push({ line: id, k, x: px, y: py });
+      moved[k * 2] = px;
+      moved[k * 2 + 1] = py;
     });
+    if (!easing) {
+      if (slip[0]) ledAway(line, lines[third[0]], moved, cum, held, false, slip[0]);
+      if (slip[1]) ledAway(line, lines[third[1]], moved, cum, held, true, slip[1]);
+    }
+    for (let k = 0; k < n; k += 1) if (moved[k * 2] !== 0 || moved[k * 2 + 1] !== 0) pushes.push({ line: id, k, x: moved[k * 2], y: moved[k * 2 + 1] });
   });
   for (const p of pushes) {
     const line = lines[p.line];
@@ -868,6 +909,86 @@ function apart(lines: Line[], sides: Map<number, number>, beside: Map<number, Jo
     furthest = Math.max(furthest, Math.hypot(p.x, p.y));
   }
   return furthest;
+}
+
+/**
+ * Lead a slip road from its place beside the road it leaves to the line the map draws it on, or in
+ * from that line to its place beside the road it joins (`atEnd`), as a lane is led: with no swerve.
+ *
+ * The map draws a slip road from the middle of the road it leaves, and often steeply: in fifty
+ * metres to where the slip road has drawn clear. Kept no nearer that road than their lanes lie
+ * side by side and otherwise left on the map's line, it would run along the road until the map's
+ * line came out past it, turn out along that line, and turn back where the map's line does: ten or
+ * fifteen degrees each way within forty metres, where the road itself leads off at three or four.
+ * The map is not saying that. Its first corner after the node is where the slip road has got to,
+ * and its line from the node to there is drawn to the middle of the road only because that is
+ * where the node is.
+ *
+ * So from its place at the node to the first corner of the map's line at or past where the road
+ * stops holding it, the line is the one that bends least: it leaves the node the way the road
+ * `third` runs there, which is the road the lanes come from, and comes to that corner the way the
+ * line goes on from it. That is a straight lead where the map's line turns back at the corner to
+ * run beside the road, and a curve where it goes on bearing away. Nowhere is it nearer the road
+ * than it was. A slip road the road holds for as far as would bring it back to the map's line at
+ * no more than `AWAY` leaves it gently already, and is left as it is.
+ *
+ * `moved` is how far each of its points is to be moved this time, `held` which of them the road
+ * holds, and `right` the side of the road it is on.
+ */
+function ledAway(line: Line, third: Line, moved: Float64Array, cum: readonly number[], held: Uint8Array, atEnd: boolean, right: number): void {
+  const pts = line.pts;
+  const corner = line.corner;
+  const n = held.length;
+  if (!corner || n < 3) return;
+  /** The point `j` places out from the node, how far along the road it is from it, and where it will be. */
+  const at = (j: number): number => (atEnd ? n - 1 - j : j);
+  const out = (j: number): number => (atEnd ? cum[n - 1] - cum[at(j)] : cum[at(j)]);
+  const x = (j: number): number => pts[at(j) * 3] + moved[at(j) * 2];
+  const y = (j: number): number => pts[at(j) * 3 + 1] + moved[at(j) * 2 + 1];
+  let free = 1;
+  while (free < n && held[at(free)]) free += 1;
+  if (free === n) return;
+  const mapped = line.edge.pts;
+  const node = atEnd ? mapped.length - 3 : 0;
+  if (out(free) * AWAY >= Math.hypot(x(0) - mapped[node], y(0) - mapped[node + 1])) return;
+  let last = free;
+  while (last < n - 1 && !corner[at(last)] && out(last) < SPREAD) last += 1;
+  if (last < 2) return;
+  // Along the straight line from the one to the other, and across it away from the road.
+  const side = atEnd ? -right : right;
+  const length = Math.hypot(x(last) - x(0), y(last) - y(0));
+  if (length < 1) return;
+  const [ux, uy] = [(x(last) - x(0)) / length, (y(last) - y(0)) / length];
+  const [ox, oy] = [uy * side, -ux * side];
+  /** How fast a line running (`dx`, `dy`) on the way out from the node goes away from the road, for each metre along. */
+  const slope = (dx: number, dy: number): number => (dx * ox + dy * oy) / Math.max(1e-6, dx * ux + dy * uy);
+  // The way out from the node is the way the roads run where the slip road leaves, and against it where it joins.
+  const way = atEnd ? -1 : 1;
+  const from = directionAt(third.pts, !atEnd);
+  const on = last < n - 1 ? [x(last + 1) - x(last), y(last + 1) - y(last)] : directionAt(mapped, !atEnd).map((d) => d * way);
+  const [first, onward] = [slope(from[0] * way, from[1] * way), slope(on[0], on[1])];
+  const [x0, y0] = [x(0), y(0)];
+  for (let j = 1; j < last; j += 1) {
+    const along = (x(j) - x0) * ux + (y(j) - y0) * uy;
+    const t = Math.max(0, Math.min(1, along / length));
+    // The curve of least bending between two places, given the way it runs at each.
+    const across = Math.max((x(j) - x0) * ox + (y(j) - y0) * oy, length * (first * t * (1 - t) * (1 - t) - onward * t * t * (1 - t)));
+    const k = at(j);
+    moved[k * 2] = x0 + ux * along + ox * across - pts[k * 3];
+    moved[k * 2 + 1] = y0 + uy * along + oy * across - pts[k * 3 + 1];
+  }
+}
+
+/** Which points of a line are corners of it: where it turns by more than `CORNER`. */
+function cornersOf(pts: readonly number[]): Uint8Array {
+  const n = pts.length / 3;
+  const corner = new Uint8Array(n);
+  for (let k = 1; k + 1 < n; k += 1) {
+    const [ax, ay] = [pts[k * 3] - pts[k * 3 - 3], pts[k * 3 + 1] - pts[k * 3 - 2]];
+    const [bx, by] = [pts[k * 3 + 3] - pts[k * 3], pts[k * 3 + 4] - pts[k * 3 + 1]];
+    if (Math.abs(Math.atan2(ax * by - ay * bx, ax * bx + ay * by)) > CORNER) corner[k] = 1;
+  }
+  return corner;
 }
 
 /** The lines in the order each carries on as the next: every fitted line is in one row, alone if nothing carries on from it or as it. */
@@ -1302,7 +1423,8 @@ export function fitRoads(roads: Roads, level = true): Roads {
     lines[i].changed = true;
   }
   // A line that is moved needs points often enough to follow what it is moved away from.
-  const trial = lines.map((line) => ({ ...line, pts: line.fitted ? finer(line.pts) : line.pts, changed: false }));
+  const trial: Line[] = lines.map((line) => ({ ...line, pts: line.fitted ? finer(line.pts) : line.pts, changed: false }));
+  for (const line of trial) if (line.fitted) line.corner = cornersOf(line.pts);
   const sides = new Map<number, number>();
   const passing = passings(trial, rows(trial, chain), beside, roads.nodes.length);
   apart(trial, sides, beside, passing, true);

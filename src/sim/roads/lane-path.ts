@@ -194,8 +194,18 @@ export class LanePath {
    */
   rear(at: number, half: number, out: PathPoint, going: PathPoint): void {
     const along = this.along(at);
-    const rate = this.rate / (2 * half);
     this.middle(along - half, along + half, out);
+    this.moving(along, half, going);
+  }
+
+  /** How a rear axle `at` metres along the road moves as it goes on: what `rear` gives as `going`, for whoever wants no more than that. */
+  going(at: number, half: number, going: PathPoint): void {
+    this.moving(this.along(at), half, going);
+  }
+
+  /** How the middle of the stretch `half` either side of `along`, which `along` has just given, moves for each metre the vehicle drives. */
+  private moving(along: number, half: number, going: PathPoint): void {
+    const rate = this.rate / (2 * half);
     // The middle of a stretch moves as its far end gains what its near end loses.
     const behind = this.point;
     this.at(along - half, behind);

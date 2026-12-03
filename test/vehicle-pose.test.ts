@@ -3,9 +3,10 @@
 // wheels never sliding sideways, across to the next lane without a jump even where a link ends on
 // the way, up a slope with the road, and at every instant where the step before left it.
 // Bound: made-up roads of a few ways with one vehicle on them, and ten minutes of one morning's
-// real traffic for what no small scene has in it. Whether a long vehicle's body stays on the drawn
-// road at a tight corner is held only to how far off it is now: the corners of the drawn roads are
-// square, with no kerb returns yet (docs/work/5_realism/plan.md).
+// real traffic for what no small scene has in it: there too, how hard anything is drawn pushed
+// across round a bend. Whether a long vehicle's body stays on the drawn road at a tight corner is
+// held only to how far off it is now: the corners of the drawn roads are square, with no kerb
+// returns yet (docs/work/5_realism/plan.md).
 
 import { describe, expect, it } from 'vitest';
 import { laneOffset } from '../src/shared/road-spec.ts';
@@ -489,6 +490,9 @@ describe("the morning's traffic, drawn", () => {
     let turned = 0;
     let furthest = 0;
     let far = 0;
+    let hard = 0;
+    let harder = 0;
+    let hardest = 0;
     let time = 7.5 * 3600;
     const end = time + 10 * 60;
     while (time < end) {
@@ -511,6 +515,11 @@ describe("the morning's traffic, drawn", () => {
           const extra = Math.hypot(rx - before.rx, ry - before.ry) - (v.s - v.ps);
           furthest = Math.max(furthest, extra);
           if (extra > 1) far += 1;
+          // What pushed across it, m/s²: how fast its rear axle went times how fast it turned, over the step.
+          const pushed = (Math.abs(turnBetween(before.heading, pose.heading)) / CONFIG.dt) * (Math.hypot(rx - before.rx, ry - before.ry) / CONFIG.dt);
+          if (pushed >= 6) hard += 1;
+          if (pushed >= 8) harder += 1;
+          hardest = Math.max(hardest, pushed);
           steps += 1;
         }
         was.set(v.id, { rx, ry, x: pose.x, y: pose.y, z: pose.z, heading: pose.heading });
@@ -526,5 +535,14 @@ describe("the morning's traffic, drawn", () => {
     // wide junction from the far lane at speed: how they drive, not how they are drawn.
     expect(furthest).toBeLessThan(2);
     expect(far / steps).toBeLessThan(0.0001);
+    // Nobody is drawn round a bend faster than anything on wheels takes it. Before drivers slowed
+    // for bends (bends.test.ts), 33 of every 10,000 of these steps drew a vehicle pushed across at
+    // 6 m/s² or more, which is more than tyres hold in the wet, 20 at 8 or more, and the worst at
+    // 38. What is left is a car going two lanes over at once where a road opens from three lanes
+    // to six, and a kink of some degrees in a fast road's line, which slows nobody and is drawn
+    // over a few metres (docs/work/5_realism/plan.md).
+    expect(hard / steps).toBeLessThan(0.00015);
+    expect(harder / steps).toBeLessThan(0.00002);
+    expect(hardest).toBeLessThan(14);
   });
 });

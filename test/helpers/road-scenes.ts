@@ -69,11 +69,14 @@ export const SCENES = {
   taper: { speed: 29, ways: [{ pts: [[-600, 0], [0, 0]], lanes: 2, back: 0, cls: M }, { pts: slipIn(1), lanes: 1, back: 0, cls: L, speed: 22 }, { pts: [[0, 0], [600, 0]], lanes: 2, back: 0, cls: M }], streams: [{ way: 0, perHour: 2800, routes: [[[2], 1]] }, { way: 1, perHour: 800, routes: [[[2], 1]] }] },
   // The same, and the road after has a lane more.
   gain: { speed: 29, ways: [{ pts: [[-600, 0], [0, 0]], lanes: 2, back: 0, cls: M }, { pts: slipIn(1), lanes: 1, back: 0, cls: L, speed: 22 }, { pts: [[0, 0], [600, 0]], lanes: 3, back: 0, cls: M }], streams: [{ way: 0, perHour: 3200, routes: [[[2], 1]] }, { way: 1, perHour: 1200, routes: [[[2], 1]] }] },
-  // Five lanes and a ramp of two become six, and 161 m on five carry on and two leave.
+  // Five lanes and a ramp of two become six, and 161 m on five carry on and two leave. Of the
+  // ramp's lanes one runs into the road's last lane and the other into the lane that leaves, so
+  // what comes on to carry on comes by one lane and takes turns with the road's: the ramp carries
+  // about 1,100 an hour, and 1,000 is a busy one (`WEAVE_FULL` is one with more than it carries).
   weave: {
     speed: 29,
     ways: [{ pts: [[-600, 0], [0, 0]], lanes: 5, back: 0, cls: M }, { pts: slipIn(1), lanes: 2, back: 0, cls: L, speed: 22 }, { pts: [[0, 0], [161, 0]], lanes: 6, back: 0, cls: M }, { pts: [[161, 0], [800, 0]], lanes: 5, back: 0, cls: M }, { pts: slipOut(161, 1), lanes: 2, back: 0, cls: L, speed: 22 }],
-    streams: [{ way: 0, perHour: 5750, routes: [[[2, 3], 0.88], [[2, 4], 0.12]] }, { way: 1, perHour: 1500, routes: [[[2, 3], 0.9], [[2, 4], 0.1]] }],
+    streams: [{ way: 0, perHour: 5750, routes: [[[2, 3], 0.88], [[2, 4], 0.12]] }, { way: 1, perHour: 1000, routes: [[[2, 3], 0.9], [[2, 4], 0.1]] }],
   },
   // Three lanes and a ramp of two become three: two lanes too many.
   double: { speed: 29, ways: [{ pts: [[-600, 0], [0, 0]], lanes: 3, back: 0, cls: M }, { pts: slipIn(1), lanes: 2, back: 0, cls: L, speed: 22 }, { pts: [[0, 0], [600, 0]], lanes: 3, back: 0, cls: M }], streams: [{ way: 0, perHour: 3600, routes: [[[2], 1]] }, { way: 1, perHour: 900, routes: [[[2], 1]] }] },
@@ -98,6 +101,9 @@ export const SCENES = {
     streams: [{ way: 0, perHour: 600, routes: [[[2, 3], 0.5], [[2, 4], 0.5]] }, { way: 1, perHour: 600, routes: [[[2, 3], 0.5], [[2, 4], 0.5]] }],
   },
 } satisfies Record<string, Made>;
+
+/** The weave's streams with half as much again from its ramp as the ramp carries: the lane of it that leads on queues. */
+export const WEAVE_FULL: Stream[] = SCENES.weave.streams.map((stream, i) => (i === 1 ? { ...stream, perHour: 1500 } : stream));
 
 /** Scenes for a vehicle or two placed by hand, with no traffic of their own. */
 export const LONE = {
@@ -280,7 +286,9 @@ export function place(on: Scene, kind: VehicleKind, route: readonly number[], la
   vehicle.lane = vehicle.fromLane = lane;
   vehicle.s = vehicle.ps = s;
   vehicle.v = vehicle.pv = v;
+  // A driver who goes at the limit, and takes a bend as such a one does; a scene that then gives it another speed to hold leaves that be.
   vehicle.keenness = 1;
+  vehicle.sideways = CONFIG.driving.bend.sideways[kind];
   lanes[lane].push(vehicle);
   lanes[lane].sort((a, b) => a.s - b.s);
   return vehicle;

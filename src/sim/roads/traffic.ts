@@ -8,6 +8,7 @@
 
 import { CONFIG } from '../config.ts';
 import type { Rng } from '../rng.ts';
+import { BEND_BEHIND, BEND_STEP, Bends, longSpan } from './bends.ts';
 import { entryLane, lanesFor, lookDistance, type Lanes } from './lane-choice.ts';
 import { PATH_RANGE, axleBack, turnHalfSpan } from './lane-path.ts';
 import { JUNCTION_LENGTH, approachOf, type Connection, type Link, type RoadNet } from './net.ts';
@@ -39,6 +40,10 @@ export interface Vehicle {
   accel: number;
   /** How fast this driver likes to go relative to the limit. */
   keenness: number;
+  /** The most its driver lets a bend push across the vehicle, m/s²: what its kind takes, and more the keener the driver. */
+  sideways: number;
+  /** The radius of the bend its driver is slowing for at each place of its link, metres (`Bends.tableFor`). */
+  bends: Float32Array;
   /** Lane the vehicle is sliding from while it changes lane, and how far through the slide it is: done at 1 or more. */
   fromLane: number;
   slide: number;
@@ -127,6 +132,8 @@ const LANE_CHANGE_SECONDS = DRIVING.laneChangeSeconds;
 const CLEAR_OF_LANE = 0.6;
 /** A driver who has come to a stand this near to where it meant to pull up, metres, has pulled up: behind someone already there, as often as not. */
 export const STOP_REACH = 22;
+/** A driver in the kerb lane pulls up for its place until it is this far past it, metres; from there it has driven by. */
+const PAST_PLACE = 3;
 /** Times a driver who passed the curb, or missed a turn on the way to it, goes round to try again. */
 const STOP_TRIES = 2;
 const SIGNAL_CYCLE = 64;
@@ -135,6 +142,7 @@ const MOST_HOPS = 4;
 const MERGE = DRIVING.merge;
 const TUCK = DRIVING.tuck;
 const PULL_IN = DRIVING.pullIn;
+const BEND = DRIVING.bend;
 
 export interface TrafficStats {
   spawned: number;
@@ -164,6 +172,8 @@ export class RoadTraffic {
   private nextId = 1;
   /** Works out where a vehicle is on the ground, for a change of lane cut short (`carryOver`) or a turn not made (`carryFrom`). */
   private readonly poser: VehiclePoser;
+  /** How tight the bends of each road are, for whoever drives it. */
+  private readonly bends: Bends;
   /** The length of the step being made, seconds. */
   private dt: number = CONFIG.dt;
   onArrive: ((vehicle: Vehicle) => void) | null = null;
@@ -173,6 +183,7 @@ export class RoadTraffic {
   constructor(net: RoadNet) {
     this.net = net;
     this.poser = new VehiclePoser(net);
+    this.bends = new Bends(net);
     this.lanes = net.links.map((link) => Array.from({ length: link.lanes }, () => []));
     this.changing = net.links.map(() => []);
   }
@@ -238,6 +249,7 @@ export class RoadTraffic {
   spawn(rng: Rng, kind: VehicleKind, colour: number, link: number, route: number[], speed: number): Vehicle | null {
     const l = this.net.links[link];
     const length = VEHICLE_LENGTH[kind];
+    const keenness = kind === 'truck' || kind === 'bus' ? rng.range(0.82, 0.94) : rng.range(0.93, 1.12);
     const vehicle: Vehicle = {
       id: this.nextId,
       kind,
@@ -253,7 +265,9 @@ export class RoadTraffic {
       s: length,
       v: speed,
       accel: 0,
-      keenness: kind === 'truck' || kind === 'bus' ? rng.range(0.82, 0.94) : rng.range(0.93, 1.12),
+      keenness,
+      sideways: BEND.sideways[kind] * keenness * keenness,
+      bends: NO_BENDS,
       fromLane: 0,
       slide: 1,
       stopLink: -1,
@@ -303,6 +317,7 @@ export class RoadTraffic {
     if (best === -1 || bestGap < needed) return null;
     vehicle.lane = best;
     vehicle.fromLane = best;
+    this.readBends(vehicle);
     this.nextId += 1;
     this.lanes[link][best].unshift(vehicle);
     this.vehicles.push(vehicle);
@@ -352,11 +367,20 @@ export class RoadTraffic {
     return axis === 0 ? t < half - 4 : t >= half && t < SIGNAL_CYCLE - 4;
   }
 
-  /** Acceleration from the Intelligent Driver Model for a gap to something moving at `leadV`. */
+  /**
+   * Acceleration from the Intelligent Driver Model for a gap to something moving at `leadV`.
+   *
+   * Under the speed it wants, a vehicle speeds up less and less as it nears it. Over it, as it is
+   * on coming to a road with a lower limit, the model as written has it brake as the fourth power
+   * of how far over: from 65 mph onto a slip road of 40, as hard as a driver can. A driver brakes
+   * for a lower limit as for anything else it sees coming, no harder than `BRAKE`, until it is
+   * within a quarter of the speed it wants, and eases off from there as the model has it. Braking
+   * for whoever is ahead comes on top of that, as it always did.
+   */
   private follow(v: number, desired: number, gap: number, leadV: number): number {
     const dv = v - leadV;
     const wanted = MIN_GAP + Math.max(0, v * HEADWAY + (v * dv) / (2 * Math.sqrt(ACCEL * BRAKE)));
-    const free = 1 - Math.pow(v / Math.max(1, desired), 4);
+    const free = Math.max(1 - Math.pow(v / Math.max(1, desired), 4), -BRAKE / ACCEL);
     const interaction = gap > 0.1 ? (wanted / gap) * (wanted / gap) : 50;
     return Math.max(-HARDEST, ACCEL * (free - interaction));
   }
@@ -468,6 +492,18 @@ export class RoadTraffic {
   }
 
   /**
+   * Whether a vehicle has a place at the kerb of the link it is on still to pull up at: it is in
+   * the kerb lane and has not driven by the place. It will stand there before it comes to the end
+   * of the link, so it takes no turn where lanes run together there, and nobody waits for it to
+   * take one: a driver waiting behind others for its place at the kerb is not in the file for the
+   * road ahead. One in the lane beside may yet find no space and drive on, and is.
+   */
+  private kerbFirst(vehicle: Vehicle): boolean {
+    const stop = vehicle.stopLink;
+    return stop === vehicle.link && vehicle.lane === this.net.links[stop].lanes - 1 && vehicle.stopS - vehicle.s > -PAST_PLACE;
+  }
+
+  /**
    * The most a vehicle may speed up, m/s², for the lanes that run together with its own into one
    * lane, at the first place along its way where that happens, so that the streams take turns and
    * are one file by the time their lanes are one. The place may be at the end of a link further
@@ -508,6 +544,8 @@ export class RoadTraffic {
       from = next;
       lane = landed;
     }
+    // With a place at the kerb to pull up at before it is there, it takes no turn yet.
+    if (this.kerbFirst(vehicle)) return Infinity;
     // Its own place among the lanes that lead there. Its distance is counted as everyone else's
     // is, from the same entry: any two of them have to agree, to the last digit, on which could
     // be there sooner.
@@ -544,9 +582,9 @@ export class RoadTraffic {
         const other = list[k];
         const otherToEnd = a.offset + otherLink.len - other.s;
         if (otherToEnd > MERGE.zone) break;
-        // Someone standing at the kerb, or bound elsewhere, is not coming this way. Someone with
-        // no way of their own is: they go where their lane leads.
-        if (other === vehicle || other.stoppedUntil >= 0) continue;
+        // Someone standing at the kerb, or about to, or bound elsewhere, is not coming this way.
+        // Someone with no way of their own is: they go where their lane leads.
+        if (other === vehicle || other.stoppedUntil >= 0 || this.kerbFirst(other)) continue;
         let coming = true;
         for (let i = 0; i < bound.length; i += 1) {
           const theirWay = other.route[other.routeAt + i];
@@ -605,6 +643,43 @@ export class RoadTraffic {
       accel = Math.min(accel, Math.max(easing, -MERGE.brake));
     }
     return accel;
+  }
+
+  /** Have a vehicle that has just come onto a link, with its way on from there settled, read the bends ahead of it (`Bends.tableFor`). */
+  private readBends(vehicle: Vehicle): void {
+    const link = this.net.links[vehicle.link];
+    if (vehicle.routeAt < vehicle.route.length) {
+      vehicle.bends = this.bends.tableFor(longSpan(vehicle.halfSpan), link, vehicle.trail, vehicle.route, vehicle.routeAt);
+      return;
+    }
+    // With no way of its own it goes where its lane leads (`advance`).
+    const c = this.net.leadsTo(link, vehicle.lane, undefined);
+    WAY_ON.length = 0;
+    if (c) WAY_ON.push(c.link);
+    vehicle.bends = this.bends.tableFor(longSpan(vehicle.halfSpan), link, vehicle.trail, WAY_ON, 0);
+  }
+
+  /**
+   * The most a vehicle may speed up, m/s², for the bends ahead: so as to be going, through this
+   * step, no faster than its driver takes the bend it is slowing for, which is the root of what it
+   * lets a bend push across the vehicle times the bend's radius (`Vehicle.bends`). Where its rear
+   * axle is now and where the step will leave it, whichever asks less: into a bend that is the
+   * place ahead, and out of one the place it is still at, so that it speeds up as the bend opens
+   * and not before. Braking no harder than `BEND.hardest` for a bend it has come on late.
+   */
+  private cornering(vehicle: Vehicle): number {
+    const table = vehicle.bends;
+    const last = table.length - 2;
+    const here = Math.min(last, Math.max(0, (vehicle.s - vehicle.rearAxle + BEND_BEHIND) / BEND_STEP));
+    const there = Math.min(last, here + (vehicle.v * this.dt) / BEND_STEP);
+    const i = Math.floor(here);
+    const j = Math.floor(there);
+    const radius = Math.min(table[i] + (table[i + 1] - table[i]) * (here - i), table[j] + (table[j + 1] - table[j]) * (there - j));
+    const fastest2 = vehicle.sideways * radius;
+    // Most of the time there is nothing to slow for: no faster than that even speeding up all it can.
+    const could = vehicle.v + ACCEL * this.dt;
+    if (fastest2 >= could * could) return Infinity;
+    return Math.max((Math.sqrt(fastest2) - vehicle.v) / this.dt, -BEND.hardest);
   }
 
   step(dt: number, now: number): void {
@@ -673,12 +748,12 @@ export class RoadTraffic {
           if (vehicle.stopLink === linkId) {
             const gap = vehicle.stopS - vehicle.s;
             if (vehicle.lane === link.lanes - 1) {
-              if (gap > -3) accel = Math.min(accel, this.follow(vehicle.v, desired, Math.max(0.05, gap + MIN_GAP), 0));
+              if (gap > -PAST_PLACE) accel = Math.min(accel, this.follow(vehicle.v, desired, Math.max(0.05, gap + MIN_GAP), 0));
             } else if (gap < PULL_IN.from && gap > -STOP_REACH) {
               accel = Math.min(accel, Math.max(this.follow(vehicle.v, Math.min(desired, PULL_IN.speed), Infinity, 0), -BRAKE));
             }
           }
-          vehicle.accel = accel;
+          vehicle.accel = Math.min(accel, this.cornering(vehicle));
         }
       }
     }
@@ -829,6 +904,7 @@ export class RoadTraffic {
     vehicle.tuck = null;
     target.unshift(vehicle);
     this.routeFrom(vehicle, link, c, wanted);
+    this.readBends(vehicle);
     if (had) this.carryFrom(vehicle, had);
     return true;
   }
@@ -1149,6 +1225,10 @@ export class RoadTraffic {
 }
 
 const FREE = { gap: Infinity, v: 0 } as const;
+/** What a vehicle has for its bends until it is on the road. */
+const NO_BENDS = new Float32Array(2).fill(Infinity);
+/** Where a vehicle with no way of its own goes on to: scratch for `readBends`. */
+const WAY_ON: number[] = [];
 
 /**
  * The most a driver doing `v` speeds up, m/s², while dropping back from someone beside who is

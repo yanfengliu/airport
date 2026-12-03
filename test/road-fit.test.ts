@@ -235,6 +235,126 @@ describe('a road parting, and a road losing a lane', () => {
     for (const [x, y] of crossed) expect(y, `the road at ${x.toFixed(0)}`).toBe(0);
   });
 
+  /** A line from (0, 0) that runs `first` metres so many degrees left of east, then turns by `turn` degrees after each `piece` metres, `pieces` times. */
+  const bending = (degrees: number, first: number, turn: number, piece: number, pieces: number): number[][] => {
+    const line = [[0, 0], ray(degrees, first)];
+    for (let k = 1; k <= pieces; k += 1) {
+      const [x, y] = ray(degrees + turn * k, piece);
+      line.push([line[k][0] + x, line[k][1] + y]);
+    }
+    return line;
+  };
+  /** A line the other way about: joining at (0, 0) from the west what the line given leaves there to the east. */
+  const coming = (line: number[][]): number[][] => line.map(([x, y]) => [-x, y]).reverse();
+  // The map's line for a slip road that has drawn clear of the road in 50 m: out at 12 degrees to there, and on at 2.
+  const outAndBack = [[0, 0], [50, -11], [400, -25]];
+  // And for one that bears away from the node in a curve of 90 m: 12 degrees off the road at the node, and 8.9 more every 14 m.
+  const curve = bending(-12, 20, -8.9, 14, 8);
+  it.each([
+    ['leaves a road of three lanes: out to where it has drawn clear, and back to run on beside the road', [{ pts: [[-300, 0], [0, 0]], lanes: 3, back: 0, cls: M }, { pts: [[0, 0], [400, 0]], lanes: 2, back: 0, cls: M }, { pts: outAndBack, lanes: 1, back: 0, cls: L }], 1, 2, false, 0.1, 0.1],
+    ['joins a road of two lanes, drawn the same way about', [{ pts: [[-400, 0], [0, 0]], lanes: 2, back: 0, cls: M }, { pts: coming(outAndBack), lanes: 1, back: 0, cls: L }, { pts: [[0, 0], [300, 0]], lanes: 3, back: 0, cls: M }], 0, 1, true, 0.1, 0.1],
+    ['leaves a road of six lanes with two of its own, one of them a lane of the road', [{ pts: [[-300, 0], [0, 0]], lanes: 6, back: 0, cls: M }, { pts: [[0, 0], [400, 0]], lanes: 5, back: 0, cls: M }, { pts: outAndBack, lanes: 2, back: 0, cls: L }], 1, 2, false, 0.05, 0.05],
+    ['leaves a road that bears 6 degrees the other way, in a curve of its own from the node', [{ pts: [[-300, 0], [0, 0]], lanes: 2, back: 0, cls: M }, { pts: [[0, 0], [400, 42]], lanes: 1, back: 0, cls: M }, { pts: curve, lanes: 1, back: 0, cls: L }], 1, 2, false, 0.23, 0.04],
+    ['joins a road that comes in 6 degrees off, out of a curve of its own to the node', [{ pts: [[-400, 42], [0, 0]], lanes: 1, back: 0, cls: M }, { pts: coming(curve), lanes: 1, back: 0, cls: L }, { pts: [[0, 0], [300, 0]], lanes: 2, back: 0, cls: M }], 0, 1, true, 0.23, 0.04],
+  ] as [string, Way[], number, number, boolean, number, number][])('leads a slip road the map draws steeply out of the middle of the road as a lane is led, with no swerve: one that %s', (_, ways, mainAt, slipAt, atEnd, sharp, off) => {
+    // Held beside the road until the map's line came out past it, and left on the map's line from
+    // there, the first would run along the road for 25 m, turn out 9 degrees, and turn back 10
+    // where the map's line does: the second, with a lane of the road's to run in, 7 degrees out
+    // and 7 back; and the one that curves away would follow the other road for 10 m and turn
+    // 17 degrees at once. The curve itself turns 8.9 degrees at each of its points, so that
+    // one's line turns no less than that.
+    const { roads, mapped } = fittedScene(ways, 29);
+    const [main, slip] = [roads.edges[mainAt], roads.edges[slipAt]];
+    const line = points(slip.pts);
+    const was = points(mapped.edges[slipAt].pts);
+    // Nowhere does it turn as much as that, and it leaves the node the way the road runs there: due east, or comes to it so.
+    expect(sharpest(slip.pts)).toBeLessThan(sharp);
+    const [a, b] = atEnd ? [line[line.length - 2], line[line.length - 1]] : [line[0], line[1]];
+    expect(Math.abs(Math.atan2(b[1] - a[1], b[0] - a[0]))).toBeLessThan(off);
+    // At the node it is beside the road, in the lanes it leads from or to...
+    expect(line[atEnd ? line.length - 1 : 0][1]).toBeLessThan(-2.5);
+    // ...from the first corner of the map's line it is where the map has it...
+    const corner = was[atEnd ? was.length - 2 : 1];
+    const past = line.filter(([x]) => Math.abs(x) >= Math.abs(corner[0]) - 0.01);
+    expect(past.length).toBeGreaterThan(5);
+    for (const [x, y] of past) expect(offLine(x, y, was), `at ${x.toFixed(0)}, ${y.toFixed(0)}`).toBeLessThan(0.01);
+    // ...and between the two it is nowhere nearer the road than their lanes lie side by side, less the lane they share.
+    const shared = Math.max(0, half(main) + half(slip) - half(roads.edges[atEnd ? 2 : 0]));
+    const road = points(main.pts);
+    for (const [x, y] of line) expect(offLine(x, y, road), `at ${x.toFixed(0)}, ${y.toFixed(0)}`).toBeGreaterThan(half(main) + half(slip) - 2 * shared - 0.01);
+  });
+
+  it('leads a slip road the map draws straight for 600 m to a place on its line no more than 200 m from the node', () => {
+    // Out of the middle of the road at 7 degrees, with no corner to lead it to: the road holds it
+    // for 38 m. Led to the first of its points 150 m out or more (`SPREAD`), which is 164 m out,
+    // it turns a degree and a half at each of its points and is on the map's line 90 m out. Led
+    // to the line's far end, the curve of least bending runs nearer the road than the map's line
+    // does and is not taken, and the slip road turns its 7 degrees where the road lets go of it.
+    const ways: Way[] = [{ pts: [[-300, 0], [0, 0]], lanes: 3, back: 0, cls: M }, { pts: [[0, 0], [400, 0]], lanes: 2, back: 0, cls: M }, { pts: [[0, 0], ray(-7, 600)], lanes: 1, back: 0, cls: L }];
+    const { roads, mapped } = fittedScene(ways, 29);
+    const line = points(roads.edges[2].pts);
+    const was = points(mapped.edges[2].pts);
+    expect(sharpest(roads.edges[2].pts)).toBeLessThan(0.04);
+    // Led: 30 to 60 m out it is off the map's line still.
+    const led = line.filter(([x, y]) => Math.hypot(x, y) > 25 && Math.hypot(x, y) < 65);
+    expect(led.length).toBeGreaterThan(1);
+    for (const [x, y] of led) expect(offLine(x, y, was), `at ${x.toFixed(0)}, ${y.toFixed(0)}`).toBeGreaterThan(0.3);
+    // And from 200 m out it is where the map has it.
+    const past = line.filter(([x, y]) => Math.hypot(x, y) > 205);
+    expect(past.length).toBeGreaterThan(5);
+    for (const [x, y] of past) expect(offLine(x, y, was), `at ${x.toFixed(0)}, ${y.toFixed(0)}`).toBeLessThan(0.01);
+  });
+
+  it('leaves a slip road the map draws at 3 degrees as it is: beside the road as far as the road holds it, and on the map\'s line from there', () => {
+    // Out of the middle of the road to a corner 150 m out. Kept beside the road it is back on the
+    // map's line 109 m out, having turned a degree and a half to get there: it leaves gently
+    // already. Led to the corner as a steeper one is, it would be neither beside the road nor
+    // where the map has it for all that way: up to 2 m further from the road, and 4 m off the line.
+    const corner = ray(-3, 150);
+    const ways: Way[] = [{ pts: [[-300, 0], [0, 0]], lanes: 3, back: 0, cls: M }, { pts: [[0, 0], [500, 0]], lanes: 2, back: 0, cls: M }, { pts: [[0, 0], corner, [corner[0] + ray(-1, 300)[0], corner[1] + ray(-1, 300)[1]]], lanes: 1, back: 0, cls: L }];
+    const { roads, mapped } = fittedScene(ways, 29);
+    const [, on, slip] = roads.edges;
+    const road = points(on.pts);
+    const was = points(mapped.edges[2].pts);
+    const beside = half(on) + half(slip);
+    let held = 0;
+    let free = 0;
+    // Past the node, where it is beside the three lanes it springs from.
+    for (const [x, y] of points(slip.pts).slice(1)) {
+      const against = Math.abs(offLine(x, y, road) - beside) < 0.01;
+      expect(against || offLine(x, y, was) < 0.01, `at ${x.toFixed(0)}, ${y.toFixed(2)}`).toBe(true);
+      if (against) held += 1;
+      else free += 1;
+    }
+    expect(held).toBeGreaterThan(5);
+    expect(free).toBeGreaterThan(20);
+  });
+
+  it('leads only the piece of a slip road that is at the node: the pieces further on keep the line the map draws', () => {
+    // The road bears left from the node and the slip road follows it round on its right, in three
+    // ways: 91 m to a node, 32 m more to where it widens to three lanes, and on. The further two
+    // are straight on the map and stay so, moved over only for the lanes gained. Led as the piece
+    // at the node is, each from its own start as if it left the road there and the road ran there
+    // as it does before the node, the second would turn 16 degrees and the third 9, 13 m off its line.
+    const ways: Way[] = [
+      { pts: [[-300, 0], [0, 0]], lanes: 3, back: 0, cls: M },
+      { pts: [[0, 0], [40, 6], [80, 22], [120, 48], [300, 180]], lanes: 2, back: 0, cls: M },
+      { pts: [[0, 0], [50, -8], [90, -2]], lanes: 1, back: 0, cls: L },
+      { pts: [[90, -2], [120, 10]], lanes: 1, back: 0, cls: L },
+      { pts: [[120, 10], [300, 110]], lanes: 3, back: 0, cls: L },
+    ];
+    const { roads, mapped } = fittedScene(ways, 29);
+    // The piece at the node is led: the map's line turns 18 degrees at its one corner, and it no more than 9 at any point.
+    expect(sharpest(mapped.edges[2].pts)).toBeGreaterThan(0.3);
+    expect(sharpest(roads.edges[2].pts)).toBeLessThan(0.15);
+    for (const way of [3, 4]) {
+      const line = points(roads.edges[way].pts);
+      expect(line.length, `way ${way}`).toBeGreaterThan(3);
+      expect(sharpest(roads.edges[way].pts), `way ${way}`).toBeLessThan(0.01);
+      for (const [x, y] of line) expect(offLine(x, y, points(mapped.edges[way].pts)), `way ${way} at ${x.toFixed(0)}, ${y.toFixed(0)}`).toBeLessThan(LANE_WIDTH[L]);
+    }
+  });
+
   it('leaves a slip road where the map has it at a junction, where it leaves 50 degrees off the road that carries on', () => {
     // The same three roads at a node a street comes to as well: the legs of a junction, not a road parting.
     const mapped = roadsOf([{ pts: [[-300, 0], [0, 0]], lanes: 3, back: 0, cls: M }, { pts: [[0, 0], ray(20, 300)], lanes: 2, back: 0, cls: M }, { pts: [[0, 0], ray(-30, 300)], lanes: 1, back: 0, cls: L }, { pts: [[0, 0], [0, 200]] }], 22);

@@ -273,6 +273,19 @@ export const CONFIG = {
      * already standing there, which nobody finds at the speed of the road.
      */
     pullIn: { from: 70, speed: 6 },
+    /**
+     * How fast a bend is taken. A driver slows so that the bend pushes no more across the vehicle
+     * than `sideways`, m/s², for a vehicle of its kind and a driver who goes at the limit; a keener
+     * one takes more, as the square of how keen. A car's is what drivers take round a street corner
+     * or the loop of a slip road, some 0.3 g; a bus with people standing and a loaded lorry little
+     * more than half of that. For a bend ahead a driver brakes at `brake` times as much, 2 m/s² in
+     * a car, and no harder than `hardest` for one it comes on late. `room`, metres, is how far from
+     * the line of its lane a driver's own line through a bend may be: a bend mapped as corners is
+     * read over as long a stretch as a smooth curve through it keeps that near, so that a bend is
+     * one bend however the map cuts it up, and a kink of a few degrees in a fast road's line is
+     * nothing (bends.ts).
+     */
+    bend: { sideways: { car: 2.8, suv: 2.8, taxi: 2.8, van: 2.4, shuttle: 2, bus: 1.6, truck: 1.6 }, brake: 0.7, hardest: 4, room: 0.5 },
   },
 
   curbTraffic: {
