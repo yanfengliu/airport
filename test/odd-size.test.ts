@@ -3,10 +3,12 @@
 // with both coming by free, lists it once and frees both when it is taken; and a party with cases on
 // two belts takes its cases off one belt, then the other, giving up one that never came only at the
 // belt it should have come on. At the airport, over a morning of seed 7: Terminal 3's odd-size items
-// come out on United's odd-size claim and every other hall's on the party's own belt, and every
+// come out on United's odd-size claim and every other hall's on the party's own belt, minutes after
+// the party's bags, each given to one of the party's grown-ups for their first hand; and every
 // party with one takes its bags off its own belt first, then walks to the odd-size claim and takes
 // it off there, standing at that belt. The drawing's part (on the belt, in the hand) is held by
-// test/claim-belt-lie.test.ts; the models' sizes are held to the simulation's here.
+// test/claim-belt-lie.test.ts and test/claim-pull.test.ts; the models' sizes are held to the
+// simulation's here.
 // Bound: the ledger's places and the parties' order of belts, not the walk between them.
 
 import { describe, expect, it } from 'vitest';
@@ -162,13 +164,17 @@ describe('odd-size items at the airport, over a morning', () => {
     const sim = new Sim(loadLayoutFromDisk(), { seed: 7, startTime: 9 * 3600, people: true });
     const t = sim.terminals!, p = t.people;
     const claim = t['reclaim'] as BaggageClaim;
-    const ledger = claim as unknown as { parties: Map<number, { id: number; carousel: number; settled: boolean; lost: boolean }[]> };
+    const ledger = claim as unknown as { parties: Map<number, { id: number; carousel: number; settled: boolean; lost: boolean; member: number; side: number; ready: number }[]> };
     const carouselOf = t['carouselOf'] as Int16Array, stances = t['claimStances'] as { x: number; y: number; phase: number }[][];
     const pickupSpot = t['pickupSpot'] as Map<number, { person: number }>;
     const oddBelt = (t['oddBeltOf'] as Map<number, number>).get(333)!;
     const hallOf = (belt: number) => t.fittings.carousels[belt].place;
-    /** Each party with an odd-size item: its item, its other cases' belt, the belts its person stood at in turn, and each hand on a case: the belt, when, and how far its owner stood from that belt's nearest stance. */
-    const parties = new Map<number, { odd: number; kind: string; belt: number; others: number; visited: number[]; off: Set<number>; contacts: { carousel: number; at: number; near: number }[] }>();
+    /**
+     * Each party with an odd-size item: its item, its other cases' belt, the belts its person stood at in turn, and each hand on a case: the belt, when, and how far its owner stood from that belt's nearest stance;
+     * its size, who of it carries the item and in which hand, and when the item and the last of its bags are ready for their belts.
+     */
+    const parties = new Map<number, { odd: number; kind: string; belt: number; others: number; visited: number[]; off: Set<number>; contacts: { carousel: number; at: number; near: number }[];
+      size: number; member: number; side: number; oddReady: number; bagsReady: number }>();
     // Every hand that comes to a case as the ledger lets it, as it happens.
     const advance = claim.advance.bind(claim);
     claim.advance = (now, atEdge) => advance(now, (party, carousel, phase) => {
@@ -187,7 +193,8 @@ describe('odd-size items at the airport, over a morning', () => {
         const odd = list?.find((c) => oddKindOf(c.id));
         if (!list || !odd || list.some((c) => c.carousel < 0)) continue;
         let r = parties.get(p.serial[id]);
-        if (!r) parties.set(p.serial[id], r = { odd: odd.id, kind: oddKindOf(odd.id)!, belt: odd.carousel, others: list.find((c) => c !== odd)!.carousel, visited: [], off: new Set(), contacts: [] });
+        if (!r) parties.set(p.serial[id], r = { odd: odd.id, kind: oddKindOf(odd.id)!, belt: odd.carousel, others: list.find((c) => c !== odd)!.carousel, visited: [], off: new Set(), contacts: [],
+          size: p.size[id], member: odd.member, side: odd.side, oddReady: odd.ready, bagsReady: Math.max(...list.filter((c) => c !== odd).map((c) => c.ready)) });
         const at = carouselOf[id];
         if (at >= 0 && r.visited.at(-1) !== at && p.floor[id] === FLOOR.arrivals) r.visited.push(at);
         for (const c of list) if (c.settled && !c.lost) r.off.add(c.id);
@@ -207,6 +214,22 @@ describe('odd-size items at the airport, over a morning', () => {
     expect(new Set(parties.map((r) => r.kind))).toEqual(new Set(ODD_KINDS));
     // About the share of parties with bags have one: a check on the order of it, not the number.
     expect(CONFIG.oddSize.share).toBeGreaterThan(0);
+  });
+
+  it('go to a grown-up of the party, in their first hand, and come out minutes after its bags', () => {
+    const { parties } = morning();
+    for (const r of parties) {
+      // A party's first two are its grown-ups; a golf or ski bag goes in the first hand of one of them.
+      const what = `party of ${r.size} with ${r.kind}`;
+      expect(r.member, what).toBeLessThan(Math.min(2, r.size));
+      expect(r.side, what).toBe(0);
+    }
+    expect(parties.some((r) => r.size === 1)).toBe(true);
+    // Carried by hand from the ramp, 2 to 10 minutes after the bags: each bag's walk to its belt is
+    // its own, a few minutes either way, so the mean over the parties, not each.
+    const later = parties.map((r) => r.oddReady - r.bagsReady), mean = later.reduce((a, b) => a + b, 0) / later.length;
+    expect(mean).toBeGreaterThan(CONFIG.oddSize.later[0]);
+    expect(mean).toBeLessThan(CONFIG.oddSize.later[1]);
   });
 
   it('are taken off by their owners after their bags, at the odd-size claim\'s belt for Terminal 3, each where it came', () => {

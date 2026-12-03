@@ -2912,7 +2912,6 @@ export class Terminals {
         const caseId = oddCaseId(this.ramp.caseId(), odd), unloaded = this.ramp.unload(visit, this.now, caseId);
         const ready = unloaded + this.oddRng.range(wide ? 430 : 320, wide ? 620 : 475) + oddLater(this.oddRng, CONFIG.oddSize);
         this.reclaim.register(caseId, this.people.serial[id], size, this.oddBeltOf.get(claim.id) ?? carousel, ready, this.oddRng.chance(0.003));
-        this.bags[id] += 1;
       }
       // Bags whose owners did not fly with them, as a bag may on a flight within the US, come
       // round with the rest, nobody coming for them, where the hall has an office to see to them.

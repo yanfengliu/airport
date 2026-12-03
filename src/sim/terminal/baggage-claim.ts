@@ -153,7 +153,8 @@ export class BaggageClaim {
         belt.next = Math.max(belt.next, Math.ceil(belt.waiting[0].ready / belt.tick));
         if (belt.next * belt.tick > now) break;
         const n = belt.slots.length, feed = belt.next++, slot = ((feed % n) + n) % n, item = belt.waiting[0];
-        // The places that come by the feed now and next, as many as it takes, all free.
+        // The places that come by the feed now and next, as many as it takes, all free; the feed passes
+        // by any place something lies over, the rest of an odd-size item just put on among them.
         let free = true;
         for (let k = 0; k < item.places; k++) if (belt.slots[(slot + k) % n]) free = false;
         if (!free) continue;
@@ -161,7 +162,6 @@ export class BaggageClaim {
         item.slot = slot;
         item.fedAt = feed * belt.tick;
         for (let k = 0; k < item.places; k++) belt.slots[(slot + k) % n] = item;
-        belt.next += item.places - 1;
         belt.fed++;
         this.counts.delivered++;
       }

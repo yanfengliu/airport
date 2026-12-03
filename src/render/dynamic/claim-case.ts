@@ -179,14 +179,13 @@ export interface ClaimActor { x:number; y:number; h:number; face:number; frame:n
 /**
  * Someone taking `item` off belt `c` with `hand`, their party's place at `bodyX`, `bodyY`. Once it is
  * off they carry it in front of them by its handle; or, `pulling` a golf or ski bag on its wheels in
- * their left hand (this one or one they took before: 1; and a case in their right: 2), they walk and
- * stand with the arm that pulls held out and back, and the one that carries held out at their side.
+ * their left hand (this one or one they took before: 1; and a case in their right, this one or one
+ * they took before: 2), they walk and stand with the arm that pulls held out and back, and the one
+ * that carries held out at their side.
  */
 export function claimActor(model:Model, item:PassengerCase, c:Carousel, time:number, bodyX:number, bodyY:number,
   h:number, face:number, tall:number, walked:number, hand=0, body:CaseBody=SPINNER_BODY, walking=true, pulling=0): ClaimActor {
   const poses=model.info.poses!, pickup=hand?poses.pickupRight:poses.pickup, carry=poses.carry;
-  // Taking a case in the right hand while pulling with the left, the right then carries.
-  if (pulling && hand) pulling=2;
   const lift=pulling===2 ? (hand?poses.liftRightPullCarry:poses.liftPullCarry) : pulling ? poses.liftPull : hand?poses.liftRight:poses.lift;
   const moving=pulling===2 ? poses.pullCarry : poses.pull, still=pulling===2 ? poses.pullCarryStand : poses.pullStand;
   const grabFrame=pickup[0]+Math.round((pickup[1]-1)*0.32), scale=tall, hip=model.info.box[4]*0.55;
