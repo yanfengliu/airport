@@ -26,7 +26,7 @@ function apron(type = AIRCRAFT.B738, library = models) {
     deplaned:1, outboundCancelled:false, rotation:{...example.rotation,paxIn:1,type:type.id} };
   const a = new Aircraft(5, visit, type, AIRLINES[0]);
   a.phase='parked'; a.x=a.px=0; a.y=a.py=0; a.alt=a.palt=0; a.heading=a.pheading=0;
-  const counts = {checked:0,transferAccepted:0,pendingOutbound:0,loaded:0,returned:0,leftBehind:0,misrouted:0};
+  const counts = {checked:0,transferAccepted:0,pendingOutbound:0,loaded:0,returned:0,leftBehind:0,misrouted:0,offloaded:0};
   const ramp = new BaggageRamp(counts);
   const lookup = (id:number,time:number) => ramp.current(id,time);
   const gse = new GseLayer(new Set(),library);

@@ -360,6 +360,16 @@ export const CONFIG = {
       domestic: { errand: 0.55, lead: [6300, 1500, 3000, 12000] as [number, number, number, number], lateShare: 0.12, late: [1200, 2700] as [number, number] },
       international: { errand: 0.85, lead: [9600, 1800, 5400, 15000] as [number, number, number, number], lateShare: 0.12, late: [1800, 4050] as [number, number] },
     },
+    /**
+     * How long a departing party stays in a lounge or at a café table before its gate
+     * (src/sim/behaviour/time/keeping.ts): as long as it means to, drawn evenly between `stay`
+     * seconds, but leaving `margin` before boarding starts. The share `lose` lose track of the time
+     * and stay on past when they should have gone by a time drawn evenly between `over`, 5 to 80
+     * minutes; most of them still make it, running, and some miss their flight. The share is a
+     * guess, chosen so that a few parties a day of the twenty thousand flying abroad miss their
+     * flight with bags checked in, and their bags come off (work unit 8 M2): seed 7 has five.
+     */
+    keepTime: { stay: [600, 2400] as [number, number], margin: 900, lose: 0.02, over: [300, 4800] as [number, number] },
   },
 
   lines: {
@@ -454,6 +464,15 @@ export const CONFIG = {
     sweep: { after: 1500, carry: 2 },
     /** Seconds at the office's counter, between these at random, for someone whose bag did not come to report it and leave their address. */
     report: [300, 660] as [number, number],
+    /**
+     * Bags of a passenger not aboard a flight abroad, taken off it (work unit 8 M2,
+     * src/sim/behaviour/baggage/match.ts): seconds from the doors closing without them until a
+     * crew is at the hold to dig them out, the tags sent to the ramp and the loader brought back;
+     * seconds from their being off the aircraft until they are in the office's pen, by tug to the
+     * bag room and on to the claim hall; and seconds at its counter for their owner to show who
+     * they are and be handed them. Each drawn evenly between the two.
+     */
+    offload: { respond: [300, 720] as [number, number], toOffice: [900, 1500] as [number, number], handBack: [120, 300] as [number, number] },
   },
 
   tickets: {

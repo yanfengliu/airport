@@ -1,15 +1,17 @@
 // The rules of the time of day and of arrivals in the library of behaviour
 // (src/sim/behaviour/time/, src/sim/behaviour/arrivals/), on made-up clocks, profiles and waves,
 // nothing of the airport: the seconds and the hour of the day; a value given hour by hour;
-// arrivals falling due at a rate; the share of a wave come by a time; and how early a party comes
-// for a departure. What the airport makes of them over a day is held by its own tests and the
-// goldens (test/goldens.test.ts).
+// arrivals falling due at a rate; the share of a wave come by a time; how early a party comes for a
+// departure; and how long someone stays who must be somewhere by a time, a few losing track of it.
+// What the airport makes of them over a day is held by its own tests and the goldens
+// (test/goldens.test.ts).
 // Bound: the rules' arithmetic and the order of their draws.
 
 import { describe, expect, it } from 'vitest';
 import { dueIn, waveShare } from '../src/sim/behaviour/arrivals/rates.ts';
 import { showUp, type ShowUp } from '../src/sim/behaviour/arrivals/show-up.ts';
 import { DAY, hourIndex, hourOfDay, profileAt, secondsOfDay } from '../src/sim/behaviour/time/day.ts';
+import { stayFor, type KeepingTime } from '../src/sim/behaviour/time/keeping.ts';
 import { Rng } from '../src/sim/rng.ts';
 
 describe('the time of day', () => {
@@ -93,5 +95,54 @@ describe('how early a party comes for a departure', () => {
     expect(fine.every((f) => f.late && !f.errand && f.lead >= 1200 && f.lead <= 2400)).toBe(true);
     // Drawn evenly between: about as many each side of the middle.
     expect(Math.abs(fine.filter((f) => f.lead < 1800).length - 100)).toBeLessThan(30);
+  });
+});
+
+describe('keeping an eye on the time', () => {
+  const keep = (lose: number): KeepingTime => ({ margin: 900, lose, over: [300, 4800] });
+  // A made-up source whose draws are given in turn, to see which draws a rule makes.
+  const drawing = (values: number[]) => {
+    const drawn: string[] = [];
+    return {
+      drawn,
+      next: () => values.shift()!,
+      range(min: number, max: number) { drawn.push('range'); return min + (max - min) * values.shift()!; },
+      chance(p: number) { drawn.push('chance'); return values.shift()! < p; },
+      pick<T>(items: readonly T[]) { return items[0]; },
+      bounded(mean: number) { return mean; },
+    };
+  };
+
+  it('stays as long as one means, or leaves the margin before one must go, whichever comes first', () => {
+    // Twenty minutes meant, an hour to spare: twenty minutes. Forty meant, half an hour to spare: fifteen.
+    expect(stayFor(1200, 3600, keep(0), drawing([0.5]))).toEqual({ seconds: 1200, lost: false });
+    expect(stayFor(2400, 1800, keep(0), drawing([0.5]))).toEqual({ seconds: 900, lost: false });
+    // No time to spare: none, or less than none, as it is.
+    expect(stayFor(600, 600, keep(0), drawing([0.5])).seconds).toBe(-300);
+  });
+
+  it('on losing track of the time, stays on past when one should have gone by a time drawn from the overstay', () => {
+    const r = drawing([0, 0.5]);
+    // Should have gone at 2 700 s; stays 2 550 s on past it, halfway between 5 and 80 minutes.
+    expect(stayFor(1200, 3600, keep(1), r)).toEqual({ seconds: 2700 + 2550, lost: true });
+    expect(r.drawn).toEqual(['chance', 'range']);
+    // Not one who loses track: one draw only.
+    const kept = drawing([0.9]);
+    stayFor(1200, 3600, keep(0.5), kept);
+    expect(kept.drawn).toEqual(['chance']);
+    // Of many, about the share who lose track do.
+    const rng = new Rng(11);
+    let lost = 0;
+    for (let i = 0; i < 20000; i += 1) if (stayFor(1200, 3600, keep(0.1), rng).lost) lost += 1;
+    expect(lost / 20000).toBeGreaterThan(0.09);
+    expect(lost / 20000).toBeLessThan(0.11);
+  });
+
+  it('refuses a stay or margin below nothing, a share outside 0 to 1, or an overstay that runs backwards', () => {
+    const r = new Rng(1);
+    expect(() => stayFor(-1, 3600, keep(0), r)).toThrow();
+    expect(() => stayFor(600, 3600, { ...keep(0), margin: -1 }, r)).toThrow();
+    expect(() => stayFor(600, 3600, keep(1.5), r)).toThrow();
+    expect(() => stayFor(600, 3600, { ...keep(0), over: [600, 300] }, r)).toThrow();
   });
 });

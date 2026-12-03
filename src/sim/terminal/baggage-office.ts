@@ -37,6 +37,8 @@ export interface BaggageService {
   drops: number[];
   /** The rope round the pen's open sides, from the counter's front corner, as a polyline of x, y pairs. */
   rope: number[];
+  /** Where those wait in front of the pen, facing it, for bags of theirs still on the way: x, y and facing, in threes, the far end first. */
+  standby: number[];
 }
 
 /** The office's measures, metres, in its own frame. */
@@ -65,6 +67,10 @@ export const OFFICE = {
   customer: 0.6,
   step: 0.95,
   waits: 3,
+  /** Those waiting for bags on the way stand this far in front of the pen's rope, `standby` of them a metre apart from its far end, the first `standbyEnd` short of it. */
+  standbyOut: 0.7,
+  standby: 3,
+  standbyEnd: 0.6,
   /** A walk this deep kept clear in front of the office, and this much beyond its far end. */
   front: 1.5,
   end: 0.25,
@@ -135,6 +141,7 @@ export function officeAt(place: number, floor: number, x: number, y: number, ux:
     pen,
     drops,
     rope: [...at(penStart, face), ...at(penEnd, face), ...at(penEnd, OFFICE.offWall + 0.15)],
+    standby: Array.from({ length: OFFICE.standby }, (_, k) => [...at(penEnd - OFFICE.standbyEnd - k, face + OFFICE.standbyOut), toWall]).flat(),
   };
 }
 

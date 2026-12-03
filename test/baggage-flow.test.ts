@@ -16,7 +16,7 @@ import { loadLayoutFromDisk } from './helpers/layout.ts';
 const rotation:Rotation = { id:0, airline:'UA', type:'B738', tail:'N1', arrFlight:'UA 1', depFlight:'UA 2',
   from:'LAX', to:'SEA', arr:0,dep:3600,paxIn:45,paxOut:45,stand:'E2',customs:false,internationalOut:false };
 const belt = {x:0,y:0,length:22,width:6,heading:0,floor:FLOOR.arrivals,place:1};
-const counts = () => ({checked:0, transferAccepted:0,pendingOutbound:0,loaded:0,returned:0,leftBehind:0,misrouted:0});
+const counts = () => ({checked:0, transferAccepted:0,pendingOutbound:0,loaded:0,returned:0,leftBehind:0,misrouted:0,offloaded:0});
 function visits() {
   const book = new FlightBook([rotation,{...rotation,id:1,stand:'E4'}]);
   book.extendTo(0);
@@ -300,5 +300,5 @@ it('walks an arriving claimant to its real belt edge, then walks away and exits 
   expect(travelled).toBeGreaterThan(5);
   const b=t.stats.bags;
   expect(b.arrived).toBe(b.collected+b.lost+b.swept+t.arrivingBagsInside());
-  expect(b.loaded+b.pendingOutbound+b.returned+b.leftBehind+b.misrouted).toBe(b.checked+b.transferAccepted);
+  expect(b.loaded+b.pendingOutbound+b.returned+b.leftBehind+b.misrouted+b.offloaded).toBe(b.checked+b.transferAccepted);
 },120000);

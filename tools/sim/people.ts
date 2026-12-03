@@ -116,7 +116,8 @@ if (departingBalance !== 0) failures.push(`${departingBalance} departing unaccou
 if (t.lingering() > 0) failures.push(`${t.lingering()} departing people still inside an hour after their flight left`);
 if (arrivingBalance !== 0) failures.push(`${arrivingBalance} arriving unaccounted`);
 if (madeNoWay.size) failures.push(`${madeNoWay.size} walking made no way for ten minutes`);
-if (b.pendingOutbound + b.loaded + b.leftBehind + b.misrouted + b.returned !== b.checked + b.transferAccepted) failures.push('checked bags without an outcome');
+if (b.pendingOutbound + b.loaded + b.leftBehind + b.misrouted + b.returned + b.offloaded !== b.checked + b.transferAccepted) failures.push('checked bags without an outcome');
+if (b.offloaded !== b.handedBack + t.offloadedBagsOut()) failures.push('bags taken off a flight neither handed back nor on their way to their owner');
 if (b.collected + b.lost + b.swept + t.arrivingBagsInside() !== b.arrived) failures.push('arriving bags without an outcome');
 if (share(s.departing.missed, s.departing.boarded + s.departing.missed) >= 0.02) failures.push('2% or more missed their flight');
 if (share(s.connecting.missed, s.connecting.boarded + s.connecting.missed) >= 0.02) failures.push('2% or more missed their connection');

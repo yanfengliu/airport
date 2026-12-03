@@ -193,9 +193,10 @@ describe('the offices over a morning', () => {
     const faults: string[] = [];
     // Each office's runner as last seen, by serial, and what they were sent for; whoever its counter serves, and since when.
     const runners = services.map(() => ({ serial: -1, carrying: 0, heldBefore: 0 }));
-    const serving = services.map(() => ({ person: -1, since: 0 }));
+    const serving = services.map(() => ({ person: -1, since: 0, collecting: false }));
     const reports: number[] = [];
-    const held = () => services.map((_, i) => t.baggageServiceState(i)!).map((st) => st.held.filter((id) => id >= 0).length + st.behind);
+    // The bags each office holds that its runners took off belts: not those taken off flights for their owners.
+    const held = () => services.map((_, i) => t.baggageServiceState(i)!).map((st) => st.held.filter((id) => id >= 0).length + st.behind - st.forOwners);
     let sent = 0;
     for (let tick = 0; tick < (3 * 3600) / 5; tick += 1) {
       sim.run(5);
@@ -236,8 +237,8 @@ describe('the offices over a morning', () => {
         // Its counter: one at a time, the post worked while anyone is served, each as long as a report takes.
         const at = serving[i];
         if (st.serving !== at.person) {
-          if (at.person >= 0) reports.push(now - at.since);
-          Object.assign(at, { person: st.serving, since: now });
+          if (at.person >= 0 && !at.collecting) reports.push(now - at.since);
+          Object.assign(at, { person: st.serving, since: now, collecting: st.collectors.includes(st.serving) });
         }
         if (st.serving >= 0 && !t.postHolders().some((h) => h.key === `bso:${i}` && h.worked)) faults.push(`office ${i}: serving with nobody at the counter`);
         // The pen's spots each hold a different bag.
@@ -263,7 +264,7 @@ describe('the offices over a morning', () => {
     const b = t.stats.bags;
     expect(sent).toBeGreaterThan(5);
     expect(held.reduce((a, c) => a + c, 0)).toBe(b.swept);
-    expect(t.bagsHeldAtServices()).toBe(b.swept);
+    expect(t.bagsHeldAtServices()).toBe(b.swept + t.offloadedBagsHeld());
     // Every arriving bag is collected, lost, held, or still inside.
     expect(b.collected + b.lost + b.swept + t.arrivingBagsInside()).toBe(b.arrived);
   });

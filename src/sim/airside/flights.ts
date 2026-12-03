@@ -45,6 +45,11 @@ export interface Visit {
   baggagePending?: number;
   /** Last actual inbound hold batch must be clear of the aircraft. */
   baggageUnloadUntil?: number;
+  /**
+   * When the bags of passengers who did not board, taken off a flight abroad, are off and the hold
+   * closed again; Infinity while a dig is asked for and not yet planned. It does not leave before.
+   */
+  baggageOffloadUntil?: number;
   doorsClosed: boolean;
   /** Go-arounds flown on this arrival. */
   goArounds: number;
@@ -73,6 +78,10 @@ const DELAY_SHOWN = 10 * 60;
 /** Usual time from touchdown to the stand, used to aim landing times at scheduled gate times. */
 export const TAXI_IN_NOMINAL = 7.5 * 60;
 
+/** Every status the arrivals and departures boards show. */
+export const BOARD_STATUSES = ['On time', 'Delayed', 'On approach', 'Going around', 'Landed', 'At gate', 'Arrived', 'Boarding', 'Final call', 'Gate closed', 'Offloading bags', 'Taxiing', 'Departed', 'Cancelled'] as const;
+export type BoardStatus = (typeof BOARD_STATUSES)[number];
+
 export interface BoardRow {
   visit: number;
   flight: string;
@@ -82,7 +91,7 @@ export interface BoardRow {
   scheduled: number;
   estimated: number;
   gate: string;
-  status: string;
+  status: BoardStatus;
   tone: 'ok' | 'warn' | 'late' | 'done';
 }
 
@@ -163,7 +172,7 @@ export class FlightBook {
       if (now > shownUntil || eta > now + 3 * 3600 || v.sta < now - 6 * 3600) continue;
       if (v.state === 'scheduled' && eta < now - 3600) continue;
       const late = eta - v.sta;
-      let status = late > DELAY_SHOWN ? 'Delayed' : 'On time';
+      let status: BoardStatus = late > DELAY_SHOWN ? 'Delayed' : 'On time';
       let tone: BoardRow['tone'] = late > DELAY_SHOWN ? 'late' : 'ok';
       if (v.state === 'approach') status = v.goArounds ? 'Going around' : 'On approach';
       if (v.state === 'landed') status = 'Landed';
@@ -188,14 +197,20 @@ export class FlightBook {
       const shownUntil = v.airborneAt !== NOT_YET ? v.airborneAt + 10 * 60 : Infinity;
       if (now > shownUntil || v.etd > now + 3 * 3600 || v.std < now - 6 * 3600) continue;
       const late = v.etd - v.std;
-      let status = late > DELAY_SHOWN ? 'Delayed' : 'On time';
+      let status: BoardStatus = late > DELAY_SHOWN ? 'Delayed' : 'On time';
       let tone: BoardRow['tone'] = late > DELAY_SHOWN ? 'late' : 'ok';
       if (v.boardingOpen) {
         status = v.etd - now < 12 * 60 ? 'Final call' : 'Boarding';
         tone = 'warn';
       }
       if (v.doorsClosed) status = 'Gate closed';
-      if (v.state === 'pushback' || v.state === 'taxiOut') status = 'Taxiing';
+      // Bags of passengers who did not board coming off: the flight waits for them, and says so.
+      if (v.doorsClosed && v.state === 'atStand' && now < (v.baggageOffloadUntil ?? -Infinity)) {
+        status = 'Offloading bags';
+        tone = 'late';
+      }
+      // Off its stand and on its way, the take-off roll too: it is airborne only once off the ground.
+      if (v.state === 'pushback' || v.state === 'taxiOut' || v.state === 'airborne') status = 'Taxiing';
       if (v.airborneAt !== NOT_YET) {
         status = 'Departed';
         tone = 'done';

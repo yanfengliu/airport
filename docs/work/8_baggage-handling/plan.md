@@ -39,7 +39,7 @@ Small scenes first: one belt with a bag nobody takes; one aircraft with a passen
 
 - [ ] Every bag is accounted for at the end of the day, the ledgers' sums extended with the new outcomes (offloaded, held at baggage service, inspected, left behind at the make-up), and the people day's judged criteria pass.
 - [x] M1: bags nobody takes are lifted off the belts by an agent and held at the office; none goes round longer than the rule allows; the agent's walk, lift and carry are drawn.
-- [ ] M2: no flight abroad leaves with a bag of a passenger who did not board it; its pushback waits for the offload, and the passenger leaves with their bags from the office.
+- [x] M2: no flight abroad leaves with a bag of a passenger who did not board it; its pushback waits for the offload, and the passenger leaves with their bags from the office.
 - [ ] M3: odd-size items reach the odd-size claim and are fetched there by their owners, drawn as odd-size items.
 - [ ] M4: a share of international arrivals is referred to secondary, and their bags are inspected there before they leave.
 - [ ] M5: every outbound bag reaches its aircraft through its flight's make-up, or is left behind and counted; bags changing planes are sorted, or go straight across when the connection is tight.
@@ -48,7 +48,7 @@ Small scenes first: one belt with a bag nobody takes; one aircraft with a passen
 ## Implementation steps
 
 - [x] M1, baggage service and unclaimed bags: an office in each of the seven claim halls with belts of their own; one bag in two hundred off a flight within the US with no owner come for it, swept off after 25 minutes by the office's runner and held in its pen; those whose bags never came reporting at its counter (`test/baggage-service.test.ts`).
-- [ ] M2, bags matched to passengers on flights abroad.
+- [x] M2, bags matched to passengers on flights abroad: one party in fifty sat in a lounge or at a café table loses track of the time and stays on 5 to 80 minutes past when it should have gone, and some miss their flight; the ramp's ledger keeps each hold's loads in order, and when a flight abroad closes its doors without a party that checked bags on it, here or changing planes, those bags are pulled from their carts or dug out of the hold by a crew called to it, the last load in first; the pushback waits for the hold to be shut, the board says "Offloading bags", and the party waits at its claim hall's baggage service office for its bags and leaves with them (`test/bag-match.test.ts`, `test/flight-board.test.ts`; the day: seed 7's people day has bags taken off flights abroad, every one handed back).
 - [ ] M3, odd-size items.
 - [ ] M4, customs.
 - [ ] M5, sorting.

@@ -82,7 +82,7 @@ describe('people in the terminals, over a morning', () => {
     expect(bags.checked).toBeGreaterThan(2000);
     expect(bags.arrived).toBeGreaterThan(500);
     // Every checked bag has exactly one outcome, and every arriving one is collected, lost, taken off its belt by the baggage service, or still inside.
-    expect(bags.pendingOutbound + bags.loaded + bags.leftBehind + bags.misrouted + bags.returned).toBe(bags.checked + bags.transferAccepted);
+    expect(bags.pendingOutbound + bags.loaded + bags.leftBehind + bags.misrouted + bags.returned + bags.offloaded).toBe(bags.checked + bags.transferAccepted);
     expect(bags.collected + bags.lost + bags.swept + t.arrivingBagsInside()).toBe(bags.arrived);
     expect(bags.leftBehind + bags.misrouted + bags.lost).toBeLessThan(0.01 * (bags.checked + bags.transferAccepted + bags.arrived));
   });

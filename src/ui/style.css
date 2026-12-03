@@ -450,7 +450,7 @@ body {
 .board-row {
   appearance: none;
   display: grid;
-  grid-template-columns: 112px 74px 1fr 50px 100px;
+  grid-template-columns: 112px 74px 1fr 50px 124px;
   gap: 8px;
   width: 100%;
   border: 0;

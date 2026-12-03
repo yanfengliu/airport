@@ -609,7 +609,8 @@ export class Airside {
       const cleanFinish = jobs.cleaning.endsAt;
       const boardSeconds = v.rotation.paxOut * CONFIG.groundService.boardingSecondsPerPassengerPerDoor / type.doors;
       const afterCabin = v.outboundCancelled ? cleanFinish : cleanFinish + boardSeconds + CONFIG.turnaround.doorsClose * 60;
-      for (const [finish, reason] of [[jobs.fuel.endsAt, 'Fuel service'], [jobs.inspection.endsAt, 'Maintenance inspection'], [afterCabin, 'Cabin turnaround']] as const) {
+      // Bags taken off for passengers who did not board, on a flight abroad, hold it until the hold is shut again.
+      for (const [finish, reason] of [[jobs.fuel.endsAt, 'Fuel service'], [jobs.inspection.endsAt, 'Maintenance inspection'], [afterCabin, 'Cabin turnaround'], [v.baggageOffloadUntil ?? -Infinity, 'Offloading bags']] as const) {
         if (Number.isFinite(finish) && finish > v.etd) {
           v.etd = finish;
           v.delayNote = reason;
@@ -623,7 +624,7 @@ export class Airside {
       }
       if (!v.doorsClosed) continue;
       if (this.net.stands.get(v.stand)?.contact && this.now < v.doorsClosedAt + BRIDGE_TRAVEL_SECONDS) continue;
-      if (!v.baggagePending && this.now >= (v.baggageUnloadUntil ?? -Infinity) && jobs.fuel.status === 'done' && jobs.inspection.status === 'done' && jobs.cleaning.status === 'done' && this.now >= v.etd) a.tryPushback(this.svc);
+      if (!v.baggagePending && this.now >= (v.baggageUnloadUntil ?? -Infinity) && this.now >= (v.baggageOffloadUntil ?? -Infinity) && jobs.fuel.status === 'done' && jobs.inspection.status === 'done' && jobs.cleaning.status === 'done' && this.now >= v.etd) a.tryPushback(this.svc);
     }
   }
 

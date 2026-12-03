@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { cuttingsSeen } from './cuttings-seen.mjs';
 import { roadZoomCoverage } from './road-visibility.mjs';
+import { BOARD_STATUSES } from '../../src/sim/airside/flights.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const dist = join(root, 'dist');
@@ -154,6 +155,20 @@ try {
   await page.keyboard.press('KeyB');
   const shownRows = await page.locator('.board-row:not(.board-head)').evaluateAll((rows) => rows.filter((r) => getComputedStyle(r).visibility !== 'hidden' && r.dataset.visit).length);
   await check('B opens the flight board, with flights on it', (await page.isVisible('.board')) && shownRows > 4, `${shownRows} rows`);
+  // Every status either board can show fits its column on one line, tried in a row of the board as drawn.
+  const wrapped = await page.evaluate((statuses) => {
+    const cell = document.querySelector('.board-row[data-visit] .status');
+    if (!cell) return ['no row to try them in'];
+    const before = cell.textContent;
+    const line = parseFloat(getComputedStyle(cell).lineHeight);
+    const out = statuses.filter((status) => {
+      cell.textContent = status;
+      return cell.getBoundingClientRect().height > line * 1.5 || cell.scrollWidth > cell.clientWidth + 1;
+    });
+    cell.textContent = before;
+    return out;
+  }, [...BOARD_STATUSES]);
+  await check('every status the boards show fits its column on one line', wrapped.length === 0, wrapped.join(', '));
   await page.click('[data-tab="arrivals"]');
   await check('the Arrivals tab shows arrivals', (await page.textContent('.city-head')) === 'From');
 

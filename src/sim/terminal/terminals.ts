@@ -9,7 +9,7 @@
 // The terminals count people off and on each flight and close its doors; a party not at the gate
 // by then has missed the flight and goes home.
 
-import { BaggageRamp, type OutboundBagCounts } from './baggage-ramp.ts';
+import { BaggageRamp, type Offload, type OutboundBagCounts } from './baggage-ramp.ts';
 import { BaggageClaim } from './baggage-claim.ts';
 import { PICKUP_RADIUS } from './claim-clearance.ts';
 import { receivingCells } from './claim-vestibule.ts';
@@ -32,6 +32,8 @@ import { LANE_WIDTH, LINE_GAP, lanesFor, ROPE_FOOT, ServiceQueue, TURN_IN, wayTo
 import { Obstacles } from '../behaviour/walking/obstacles.ts';
 import { Facility } from '../behaviour/lines/facility.ts';
 import { sweep } from '../behaviour/baggage/unclaimed.ts';
+import { bagFliesAlone } from '../behaviour/baggage/match.ts';
+import { stayFor } from '../behaviour/time/keeping.ts';
 import type { BaggageService } from './baggage-office.ts';
 import { meanService, serviceTime } from '../behaviour/lines/service.ts';
 import { countersFor, openNext } from '../behaviour/lines/staffing.ts';
@@ -334,13 +336,31 @@ interface ServiceState {
   into: number[];
   /** Where a runner stands in the pen's aisle to set down each pair of bags. */
   drops: number[];
+  /** Where those wait in front of the pen for their bags to come, facing it. */
+  standby: number[];
   /** The runner out, by id and serial, and the bags handed to them; -1 for none. */
   runner: number;
   runnerSerial: number;
   carrying: number[];
-  /** The bags held, by spot in the pen, -1 for an empty one; and how many are behind its door, the pen full. */
+  /** The bags held, by spot in the pen, -1 for an empty one; and those behind its door, the pen full. */
   held: number[];
-  behind: number;
+  behind: number[];
+}
+
+/**
+ * Someone not aboard a flight abroad on which they checked bags, come to collect them at a baggage
+ * service office: the office, the bags asked off and when they are there (NaN until known), whether
+ * they are in its pen, and whether their owner stands waiting for them; their way out after; and
+ * their serial, as person ids are used again.
+ */
+interface Collecting {
+  office: ServiceState;
+  offload: Offload;
+  area: string;
+  due: number;
+  placed: boolean;
+  waiting: boolean;
+  serial: number;
 }
 
 /** A restroom with stalls: where people go in it (point ids), who uses and waits for its stalls, and its cleaning. */
@@ -402,7 +422,7 @@ export interface TerminalStats {
    * flight's loaded bags are returned. Arriving bags: every one that arrives is in time collected
    * or lost; delivered counts those put on a belt.
    */
-  bags: OutboundBagCounts & { arrived: number; delivered: number; collected: number; lost: number; swept: number; reported: number };
+  bags: OutboundBagCounts & { arrived: number; delivered: number; collected: number; lost: number; swept: number; reported: number; handedBack: number };
   security: WaitStats;
   checkin: WaitStats;
   customs: WaitStats;
@@ -597,6 +617,12 @@ export class Terminals {
   private readonly reportAt = new Map<number, ServiceState>();
   /** Choices about the baggage service, apart from the rest so that the rest stay as they were. */
   private readonly serviceRng: Rng;
+  /** Each departing party's checked bags, by flight and then party: their ids, and its serial, until the flight's doors close. */
+  private readonly checkedOf = new Map<number, Map<number, { serial: number; ids: number[] }>>();
+  /** Those come to an office for their bags taken off a flight abroad, by person, until they have them. */
+  private readonly collecting = new Map<number, Collecting>();
+  /** Who loses track of the time, apart from the rest so that the rest stay as they were. */
+  private readonly lingerRng: Rng;
   private readonly aislePoints = new Map<number, number[]>();
   /** Rows of check-in desks placed so far, for the next hall's to keep clear of. */
   private readonly deskRows: Turned<FloorRect & { owner: number }>[] = [];
@@ -652,6 +678,7 @@ export class Terminals {
     this.commuteRng = rng.fork('commutes');
     this.breakRng = rng.fork('breaks');
     this.serviceRng = rng.fork('baggage-service');
+    this.lingerRng = rng.fork('losing-track');
     this.now = now;
     this.startedAt = now;
     this.plan = buildTerminalPlan(layout, AIRLINES);
@@ -668,7 +695,7 @@ export class Terminals {
       departing: { created: 0, boarded: 0, missed: 0, cancelled: 0, placed: 0, hurried: 0 },
       arriving: { created: 0, left: 0, alreadyGone: 0 },
       connecting: { created: 0, boarded: 0, missed: 0 },
-      bags: { checked: 0, transferAccepted: 0, pendingOutbound: 0, loaded: 0, leftBehind: 0, misrouted: 0, returned: 0, arrived: 0, delivered: 0, collected: 0, lost: 0, swept: 0, reported: 0 },
+      bags: { checked: 0, transferAccepted: 0, pendingOutbound: 0, loaded: 0, leftBehind: 0, misrouted: 0, returned: 0, offloaded: 0, arrived: 0, delivered: 0, collected: 0, lost: 0, swept: 0, reported: 0, handedBack: 0 },
       security: newWaits(WAIT_BINS, WAIT_BIN),
       checkin: newWaits(WAIT_BINS, WAIT_BIN),
       customs: newWaits(WAIT_BINS, WAIT_BIN),
@@ -872,11 +899,12 @@ export class Terminals {
         frontField: fieldTo(service.into[0], service.into[1]),
         into,
         drops: triples(service.drops),
+        standby: triples(service.standby),
         runner: -1,
         runnerSerial: -1,
         carrying: [],
         held: new Array<number>(service.pen.length / 3).fill(-1),
-        behind: 0,
+        behind: [],
       };
       // Closed until its agent comes to the counter.
       state.facility.close();
@@ -2070,7 +2098,7 @@ export class Terminals {
         unseen();
         return;
       }
-      this.ramp.accept(visit, bags, checkedAt + 480, false);
+      this.checked(visit, id, this.ramp.accept(visit, bags, checkedAt + 480, false));
       // Somewhere about the gate already: in a seat if there is one.
       this.atGate(id, visit, true);
       return;
@@ -2211,7 +2239,9 @@ export class Terminals {
     const holdroom = this.holdroomOf(visit);
     if (!shop || !holdroom) return;
     const spare = this.boardingStarts(visit) - this.now;
-    const dwell = Math.round(Math.min(spare - 900, this.rng.range(600, 2400)));
+    const keep = CONFIG.travellers.keepTime;
+    const meant = this.rng.range(...keep.stay);
+    const dwell = Math.round(Math.min(spare - keep.margin, meant));
     const toGate = [STEP.walk, this.field(holdroom), STEP.notify, EVENT.atGate];
     if (dwell < 120 || visit.boardingOpen || !this.canVisitShop(shop, this.people.size[person])) {
       this.activityPlace[person] = -1;
@@ -2238,7 +2268,8 @@ export class Terminals {
       const seat = this.takeSeats(person, shop, 'lounge');
       const at = seat >= 0 ? [STEP.sit, seat] : [STEP.point, stand(here)];
       this.activityPlace[person] = -1;
-      this.people.setScript(person, [...at, STEP.wait, dwell, ...toGate]);
+      // Sat in comfort, with no calls for flights, a few lose track of the time.
+      this.people.setScript(person, [...at, STEP.wait, Math.round(stayFor(meant, spare, keep, this.lingerRng).seconds), ...toGate]);
       return;
     }
     if (shop.kind === 'food') {
@@ -2267,8 +2298,12 @@ export class Terminals {
     if (!sale) return;
     this.stats.takings[sale.area] = (this.stats.takings[sale.area] ?? 0) + sale.cents / 100;
     if (shop.kind === 'food') {
-      const dwell = Math.round(Math.min(this.boardingStarts(visit) - this.now - 900, this.rng.range(600, 2400)));
-      if (dwell < 120) return;
+      const keep = CONFIG.travellers.keepTime;
+      const spare = this.boardingStarts(visit) - this.now;
+      const meant = this.rng.range(...keep.stay);
+      if (Math.round(Math.min(spare - keep.margin, meant)) < 120) return;
+      // Over a meal or a drink, a few lose track of the time.
+      const dwell = Math.round(stayFor(meant, spare, keep, this.lingerRng).seconds);
       const seat = this.takeSeats(person, shop, 'food');
       // A customer with no table available takes the meal to the gate.
       if (seat >= 0) this.people.setScript(person, [STEP.sit, seat, STEP.wait, dwell, ...toGate]);
@@ -2285,7 +2320,58 @@ export class Terminals {
     else this.stats.departing.missed += people.size[person];
     if (!cancelled && people.flags[person] & CONNECTING) this.stats.connecting.missed += people.size[person];
     if (visit) this.partiesOf.get(visit.id)?.delete(person);
-    this.leaveBuilding(person, visit ? this.areaOf(visit) : 'B', 'pickup');
+    const area = visit ? this.areaOf(visit) : 'B';
+    if (!cancelled && visit && this.offloadBags(person, visit, area)) return;
+    this.leaveBuilding(person, area, 'pickup');
+  }
+
+  /** A departing party's checked bags, by their ids, on flight `visit`: kept until its doors close. */
+  private checked(visit: Visit, person: number, ids: number[]): void {
+    if (!ids.length) return;
+    let parties = this.checkedOf.get(visit.id);
+    if (!parties) this.checkedOf.set(visit.id, parties = new Map());
+    const known = parties.get(person);
+    if (known?.serial === this.people.serial[person]) known.ids.push(...ids);
+    else parties.set(person, { serial: this.people.serial[person], ids: [...ids] });
+  }
+
+  /**
+   * A party not aboard flight `visit`, on which it checked bags: on a flight abroad its bags are
+   * asked off, those bound for the hold or in it (src/sim/behaviour/baggage/match.ts), and it goes
+   * down to the baggage service office of its area's claim hall to collect them once they are
+   * there. Whether it goes; on a flight within the US its bags fly without it.
+   */
+  private offloadBags(person: number, visit: Visit, area: string): boolean {
+    const parties = this.checkedOf.get(visit.id);
+    const checked = parties?.get(person);
+    parties?.delete(person);
+    if (!checked || checked.serial !== this.people.serial[person] || bagFliesAlone(visit.rotation.internationalOut ? 'abroad' : 'domestic')) return false;
+    const offload = this.ramp.offload(visit, checked.ids, this.now, Math.round(this.serviceRng.range(...CONFIG.baggageService.offload.respond)));
+    if (!offload) return false;
+    const office = this.officeFor(area);
+    this.collecting.set(person, { office, offload, area, due: NaN, placed: false, waiting: false, serial: this.people.serial[person] });
+    this.reportAt.set(person, office);
+    const people = this.people;
+    const steps: number[] = [];
+    if (people.floor[person] === FLOOR.airside) {
+      const out = this.plan.exit.get(area) ?? [...this.plan.exit.values()][0];
+      if (out) steps.push(STEP.walk, this.field(out));
+    }
+    if (people.floor[person] !== office.service.floor) steps.push(STEP.floor, office.service.floor);
+    people.setScript(person, [...steps, STEP.walk, office.lineField, STEP.notify, EVENT.atService]);
+    return true;
+  }
+
+  /** The baggage service office of an area's claim hall for flights within the US, the one those leaving by the area come down to; else the nearest to its way out. */
+  private officeFor(area: string): ServiceState {
+    const hall = this.plan.claim.get(area)?.domestic;
+    const own = hall && this.serviceOfHall.get(hall.id);
+    if (own) return own;
+    const out = this.plan.exit.get(area) ?? [...this.plan.exit.values()][0];
+    let best = this.services[0];
+    for (const s of this.services) if (out && Math.hypot(s.service.x - out.x, s.service.y - out.y) < Math.hypot(best.service.x - out.x, best.service.y - out.y)) best = s;
+    if (!best) throw new Error('no baggage service office to send bags taken off a flight to');
+    return best;
   }
 
   /** Script the way out of the building from wherever the walker is. */
@@ -2410,6 +2496,40 @@ export class Terminals {
       }
       if (s.runner < 0) this.sendRunner(s, now);
     }
+    this.tendCollecting(now);
+  }
+
+  /**
+   * Bags taken off flights abroad for those not aboard: once off the aircraft, they come by the bag
+   * room to the office, into its pen; and whoever stands waiting for them is called to its counter.
+   * Someone whose bags did not come off at all goes on out without them.
+   */
+  private tendCollecting(now: number): void {
+    for (const [person, c] of this.collecting) {
+      const here = this.people.alive[person] && this.people.serial[person] === c.serial;
+      const off = c.offload;
+      if (!Number.isFinite(off.offAt)) continue;
+      if (!off.found.length) {
+        this.collecting.delete(person);
+        if (!here) continue;
+        this.reportAt.delete(person);
+        if (c.waiting) this.leaveBuilding(person, c.area, 'pickup');
+        continue;
+      }
+      if (Number.isNaN(c.due)) c.due = off.offAt + this.serviceRng.range(...CONFIG.baggageService.offload.toOffice);
+      if (!c.placed && now >= c.due) {
+        for (const id of off.found) {
+          const spot = c.office.held.indexOf(-1);
+          if (spot >= 0) c.office.held[spot] = id;
+          else c.office.behind.push(id);
+        }
+        c.placed = true;
+      }
+      if (c.placed && c.waiting && here) {
+        c.waiting = false;
+        this.people.setScript(person, [STEP.notify, EVENT.atService]);
+      }
+    }
   }
 
   /** A runner out from the office's door for the bags on one of its belts most overdue off it, if any are; round the end of the counter and to the belt, to take them as an owner would. */
@@ -2453,7 +2573,7 @@ export class Terminals {
     for (const id of s.carrying) {
       const spot = s.held.indexOf(-1);
       if (spot >= 0) s.held[spot] = id;
-      else s.behind += 1;
+      else s.behind.push(id);
     }
     s.carrying = [];
     this.reclaim.forget(this.people.serial[person]);
@@ -2473,10 +2593,27 @@ export class Terminals {
     return true;
   }
 
-  /** At the office: to the counter if it is free and open, or into its line. */
+  /**
+   * At the office: to the counter if it is free and open, or into its line; but someone come for
+   * bags taken off their flight that are not there yet waits in front of the pen, watching for them,
+   * or, if none came off, goes on out.
+   */
   private atService(person: number): void {
     const s = this.reportAt.get(person);
     if (!s) return;
+    const c = this.collecting.get(person);
+    if (c && !c.placed) {
+      if (Number.isFinite(c.offload.offAt) && !c.offload.found.length) {
+        this.collecting.delete(person);
+        this.reportAt.delete(person);
+        this.leaveBuilding(person, c.area, 'pickup');
+        return;
+      }
+      c.waiting = true;
+      const others = [...this.collecting.values()].filter((o) => o !== c && o.office === s && o.waiting).length;
+      this.people.setScript(person, [STEP.point, s.standby[others % s.standby.length], STEP.wait, 1e8]);
+      return;
+    }
     if (s.facility.arrive(person) >= 0) this.serveReport(s, person);
     else this.placeLine(s);
   }
@@ -2491,27 +2628,64 @@ export class Terminals {
     });
   }
 
-  /** Called to the counter: there, as long as a report takes, and done. */
+  /** Called to the counter: there, as long as a report takes, or handing back bags, and done. */
   private serveReport(s: ServiceState, person: number): void {
     s.waitingAt.delete(person);
-    this.people.setScript(person, [STEP.point, s.customer, STEP.wait, Math.round(this.serviceRng.range(...CONFIG.baggageService.report)), STEP.notify, EVENT.reported]);
+    const time = this.collecting.has(person) ? CONFIG.baggageService.offload.handBack : CONFIG.baggageService.report;
+    this.people.setScript(person, [STEP.point, s.customer, STEP.wait, Math.round(this.serviceRng.range(...time)), STEP.notify, EVENT.reported]);
     this.placeLine(s);
   }
 
-  /** Reported: the next called, and on out of the building. */
+  /** Done at the counter: the next called; and on out of the building, with their bags if they came for them. */
   private reported(person: number): void {
     const s = this.reportAt.get(person);
     if (!s) return;
     this.reportAt.delete(person);
     const next = s.facility.release(person);
     if (next) this.serveReport(s, next.person);
+    const c = this.collecting.get(person);
+    if (c) {
+      this.collecting.delete(person);
+      this.handBack(s, person, c);
+      return;
+    }
     this.stats.bags.reported += 1;
     this.people.setScript(person, [STEP.notify, EVENT.leave]);
   }
 
+  /** Their bags taken from the pen, or from behind the door, and handed over: pulled out of the building behind them. */
+  private handBack(s: ServiceState, person: number, c: Collecting): void {
+    const ids = c.offload.found;
+    for (const id of ids) {
+      const spot = s.held.indexOf(id);
+      const behind = s.behind.indexOf(id);
+      if (spot >= 0) s.held[spot] = -1;
+      else if (behind >= 0) s.behind.splice(behind, 1);
+      else throw new Error(`bag ${id} handed back from an office that does not hold it`);
+    }
+    this.stats.bags.handedBack += ids.length;
+    this.people.luggage[person] = Math.min(LUGGAGE_SHOWN, ids.length);
+    this.people.departureCases.set(person, [...ids]);
+    this.leaveBuilding(person, c.area, 'pickup');
+  }
+
   /** How many bags the baggage service offices hold, in their pens and behind their doors. */
   bagsHeldAtServices(): number {
-    return this.services.reduce((sum, s) => sum + s.held.filter((id) => id >= 0).length + s.behind, 0);
+    return this.services.reduce((sum, s) => sum + s.held.filter((id) => id >= 0).length + s.behind.length, 0);
+  }
+
+  /** Bags taken off flights abroad not yet handed back to their owners: on their way to an office, or held there. */
+  offloadedBagsOut(): number {
+    let n = 0;
+    for (const c of this.collecting.values()) n += c.offload.found.length;
+    return n;
+  }
+
+  /** Of those, the ones in an office's pen or behind its door. */
+  offloadedBagsHeld(): number {
+    let n = 0;
+    for (const c of this.collecting.values()) if (c.placed) n += c.offload.found.length;
+    return n;
   }
 
   /** The bags each office holds in its pen, by spot, -1 for an empty one: as the simulation has them, for drawing. */
@@ -2519,10 +2693,40 @@ export class Terminals {
     return this.services[index]?.held ?? [];
   }
 
-  /** Each office as it stands: its runner (-1 for none) and what they carry, who is at its counter (-1 for nobody) and waits, whether it is open, and the bags it holds in its pen and behind its door. */
-  baggageServiceState(index: number): { runner: number; carrying: readonly number[]; serving: number; line: readonly number[]; open: boolean; held: readonly number[]; behind: number } | null {
+  /**
+   * Each office as it stands: its runner (-1 for none) and what they carry, who is at its counter
+   * (-1 for nobody) and waits, whether it is open, and the bags it holds in its pen and behind its
+   * door; of those, how many are bags taken off flights for their owners; and those come for such
+   * bags, there or on their way.
+   */
+  baggageServiceState(index: number): { runner: number; carrying: readonly number[]; serving: number; line: readonly number[]; open: boolean; held: readonly number[]; behind: number; forOwners: number; collectors: number[] } | null {
     const s = this.services[index];
-    return s ? { runner: s.runner, carrying: s.carrying, serving: s.facility.servers[0], line: s.facility.line, open: s.facility.open, held: s.held, behind: s.behind } : null;
+    if (!s) return null;
+    let forOwners = 0;
+    const collectors: number[] = [];
+    for (const [person, c] of this.collecting) {
+      if (c.office !== s) continue;
+      if (c.placed) forOwners += c.offload.found.length;
+      collectors.push(person);
+    }
+    return { runner: s.runner, carrying: s.carrying, serving: s.facility.servers[0], line: s.facility.line, open: s.facility.open, held: s.held, behind: s.behind.length, forOwners, collectors };
+  }
+
+  /** The bags a departing party checked for its flight, by id, until the flight's doors close; none for a party that checked none. */
+  checkedBags(person: number): readonly number[] {
+    const known = this.checkedOf.get(this.people.visit[person])?.get(person);
+    return known && known.serial === this.people.serial[person] ? known.ids : [];
+  }
+
+  /** Whether a departing party is changing planes here, come off another flight. */
+  changingPlanes(person: number): boolean {
+    return Boolean(this.people.flags[person] & CONNECTING);
+  }
+
+  /** Someone come for bags taken off a flight they were not aboard: the bags, whether they are at the office yet, and whether they stand waiting for them; null for anyone else. */
+  collectingOf(person: number): { ids: readonly number[]; offAt: number; placed: boolean; waiting: boolean; office: number } | null {
+    const c = this.collecting.get(person);
+    return c && c.serial === this.people.serial[person] ? { ids: c.offload.found, offAt: c.offload.offAt, placed: c.placed, waiting: c.waiting, office: this.services.indexOf(c.office) } : null;
   }
 
   // ---- arrivals ------------------------------------------------------------------------------
@@ -2603,11 +2807,13 @@ export class Terminals {
     if (!international && this.rng.chance(AIRLINE_BY_CODE[visit.rotation.airline]?.connecting ?? 0)) {
       const onward = this.onwardFlight(visit, holdroom);
       if (onward) {
+        let through: number[] = [];
         if (this.transferRng.chance(0.5)) {
           const bags = Math.max(1, Math.round(size * this.transferRng.range(0.6, 1.2)));
-          this.ramp.transfer(visit, onward, this.now, bags, this.transferRng.range(320, 600), this.transferRng.chance(0.002));
+          through = this.ramp.transfer(visit, onward, this.now, bags, this.transferRng.range(320, 600), this.transferRng.chance(0.002));
         }
         const id = this.addParty(KIND.departing, FLOOR.airside, holdroom.x, holdroom.y, size, onward);
+        if (id >= 0 && through.length) this.checked(onward, id, through);
         this.stats.departing.created += size;
         this.stats.connecting.created += size;
         if (id < 0) {
@@ -2952,6 +3158,7 @@ export class Terminals {
     const ids = this.ramp.accept(visit, this.people.departureCases.get(person) ?? bags, ready,
       Boolean(visit && ready <= visit.etd - 900 && this.rng.chance(0.002)));
     this.people.departureCases.delete(person);
+    if (visit) this.checked(visit, person, ids);
     for (let i = 0; i < ids.length; i++)
       this.checkinCases.push({id:ids[i], at:this.now + i*1.2, place:place.id, server});
     this.bags[person] = 0;
@@ -2985,6 +3192,8 @@ export class Terminals {
 
   currentRampJob(visit: number, now: number) { return this.ramp.current(visit, now); }
   acceptedBagsFor(visit: number): number { return this.ramp.manifest(visit); }
+  /** The bags in a flight's hold, by id; none once it has gone. */
+  bagsInHold(visit: number): readonly number[] { return this.ramp.inHold(visit); }
   carouselCases(carousel: number, now: number) { return this.reclaim.cases(carousel, now); }
   passengerCases(person: number, now: number) { return this.reclaim.passengerCases(this.people.serial[person], now); }
 
@@ -3047,8 +3256,9 @@ export class Terminals {
           visit.outboundCancelled = true;
           for (const person of [...(this.partiesOf.get(visit.id) ?? [])]) this.missed(person, true);
           this.partiesOf.delete(visit.id);
+          this.checkedOf.delete(visit.id);
           // Their bags never flew: they go back to their owners.
-          this.ramp.cancel(visit);
+          this.ramp.cancel(visit, now);
         }
         continue;
       }
@@ -3069,6 +3279,7 @@ export class Terminals {
         this.people.setSignal(signal, false);
         for (const person of [...(remaining ?? [])]) this.missed(person);
         this.partiesOf.delete(visit.id);
+        this.checkedOf.delete(visit.id);
       }
     }
   }
