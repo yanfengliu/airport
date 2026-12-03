@@ -8,7 +8,7 @@ import { CONFIG } from '../../src/sim/config.ts';
 import { Rng } from '../../src/sim/rng.ts';
 import { RoadNet } from '../../src/sim/roads/net.ts';
 import { VehiclePoser } from '../../src/sim/roads/pose.ts';
-import { AMBER, GREEN, type Lights } from '../../src/sim/roads/signals.ts';
+import { AMBER, GREEN, type Lights } from '../../src/sim/behaviour/driving/signals.ts';
 import { RoadTraffic, type Vehicle, type VehicleKind } from '../../src/sim/roads/traffic.ts';
 import { drawnInside } from './road-scenes.ts';
 import { roadsOf, type Way } from './small-roads.ts';

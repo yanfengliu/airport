@@ -4,7 +4,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { repoRoot } from './helpers/layout.ts';
 
@@ -85,6 +85,22 @@ describe('simulation boundary', () => {
       if (/\bMath\.random\s*\(/.test(code) || /\bcrypto\s*\./.test(code)) offenders.push(`${file}: uses a random number not from the simulation's source`);
       if (/\bDate\.now\s*\(|\bnew Date\s*\(|\bDate\s*\(/.test(code)) offenders.push(`${file}: reads the wall clock`);
       if (/\b(setTimeout|setInterval|setImmediate|queueMicrotask)\s*\(/.test(code)) offenders.push(`${file}: uses a timer`);
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('keeps the library of behaviour free of the airport: it loads only itself, the random source and shared geometry', () => {
+    // A rule here is for any simulation (docs/design/behaviour.md): the airport's numbers come in as parameters.
+    const library = sources.filter((f) => f.startsWith('src/sim/behaviour/'));
+    const allowed = new Set(['src/sim/rng.ts', 'src/shared/geo.ts']);
+    const offenders: string[] = [];
+    expect(library.length).toBeGreaterThan(0);
+    for (const file of library) {
+      const code = readFileSync(join(repoRoot, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+      for (const match of code.matchAll(/(?:from\s+|import\s*\(\s*|import\s+|require\s*\(\s*)['"]([^'"]+)['"]/g)) {
+        const target = match[1].startsWith('.') ? posix.normalize(posix.join(posix.dirname(file), match[1])) : match[1];
+        if (!target.startsWith('src/sim/behaviour/') && !allowed.has(target)) offenders.push(`${file}: loads ${target}`);
+      }
     }
     expect(offenders).toEqual([]);
   });

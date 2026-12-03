@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { LANE_WIDTH } from '../src/shared/road-spec.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { RoadNet } from '../src/sim/roads/net.ts';
-import { AMBER, GREEN, RED, type Light } from '../src/sim/roads/signals.ts';
+import { AMBER, GREEN, RED, type Light } from '../src/sim/behaviour/driving/signals.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { RoadTraffic, type Vehicle } from '../src/sim/roads/traffic.ts';
 import { divided, giveGreen, junctionOf, lightsOf, meeting, put, runThrough, step, turnAmber, wayThrough, type Junction, type Movement } from './helpers/junction-scenes.ts';

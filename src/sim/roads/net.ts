@@ -4,6 +4,7 @@
 import { angleDiff } from '../../shared/geo.ts';
 import type { RoadClass, Roads } from '../../shared/layout.ts';
 import { JOIN_REACH, LANE_WIDTH, laneOffset } from '../../shared/road-spec.ts';
+import { crosses, shareTurns } from '../behaviour/driving/signals.ts';
 import { CONFIG } from '../config.ts';
 
 export { JOIN_REACH };
@@ -272,15 +273,6 @@ function signalJunctions(roads: Roads): Int32Array {
   return junction;
 }
 
-/**
- * Whether two roads that come to one place heading `a` and `b` cross there: they head neither the
- * same way nor opposite ways, within `RUNS_ON`.
- */
-function crosses(a: number, b: number): boolean {
-  const between = Math.abs(angleDiff(a, b));
-  return between >= RUNS_ON && between <= Math.PI - RUNS_ON;
-}
-
 export class RoadNet {
   readonly links: Link[] = [];
   readonly nodeCount: number;
@@ -382,7 +374,7 @@ export class RoadNet {
       const back = link.headOut + Math.PI;
       let hold = 0;
       for (const arm of arms[link.to]) {
-        if (!crosses(arm.heading, back)) continue;
+        if (!crosses(arm.heading, back, RUNS_ON)) continue;
         hold = Math.max(hold, arm.half / Math.sin(Math.abs(angleDiff(arm.heading, back))) + HOLD_SHORT);
       }
       // Not further back than the link is long: a piece of road a few metres long inside a junction.
@@ -407,19 +399,14 @@ export class RoadNet {
     const lights: number[][][] = [];
     for (const links of lines.values()) {
       links.sort((a, b) => b.lanes - a.lanes || a.id - b.id);
-      const turns: Link[][] = [];
-      for (const link of links) {
-        let turn = turns.find((members) => members.every((other) => !crosses(link.headOut, other.headOut)));
-        if (!turn) turns.push((turn = []));
-        turn.push(link);
-      }
+      const turns = shareTurns(links.map((link) => link.headOut), RUNS_ON);
       turns.forEach((members, k) => {
-        for (const link of members) {
-          link.lights = lights.length;
-          link.turn = k;
+        for (const i of members) {
+          links[i].lights = lights.length;
+          links[i].turn = k;
         }
       });
-      lights.push(turns.map((members) => members.map((link) => link.id)));
+      lights.push(turns.map((members) => members.map((i) => links[i].id)));
     }
     return lights;
   }

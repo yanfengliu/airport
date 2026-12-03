@@ -217,6 +217,23 @@ export const CONFIG = {
   /** How a road vehicle is laid along its lane. */
   driving: {
     /**
+     * How drivers follow whoever is ahead, the Intelligent Driver Model (`follow` in
+     * src/sim/behaviour/driving/following.ts): a gap of `minGap` metres kept standing and
+     * `headway` seconds at speed; speeding up at `accel` and braking as a driver likes to at
+     * `brake`, m/s², and at the hardest at `hardest`; `reaction` seconds before braking for what it
+     * had not seen coming.
+     */
+    follow: { minGap: 2.2, headway: 1.2, accel: 1.8, brake: 2.6, hardest: 7, reaction: 0.5 },
+    /**
+     * The room a driver moving into another lane wants there (`gapAhead` and `gapBehind` in
+     * src/sim/behaviour/driving/lanes.ts): `ahead` seconds to whoever is ahead for each m/s they
+     * are slower, `behind` seconds to whoever is behind for each m/s they are faster and
+     * `behindOwn` for each m/s of their own speed, all less the more the move presses, and never
+     * less than it takes to slow braking as hard as a driver can; one that has to move now gives up
+     * `squeeze` of its standing gap.
+     */
+    laneRoom: { ahead: 1.6, behind: 1.8, behindOwn: 0.25, squeeze: 0.5 },
+    /**
      * The tightest turn, metres, the rear axle of a car makes: its front wheels turned about 33
      * degrees. A longer vehicle's is its own wheelbase where that is more, its front wheels at 45
      * degrees: a bus needs twice the room. A lane's line turns a corner at a point and nothing on

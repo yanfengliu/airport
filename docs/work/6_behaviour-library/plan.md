@@ -2,8 +2,8 @@
 
 Status: active
 Owner: Claude, main session
-Created: 2026-12-03
-Updated: 2026-12-03
+Created: 2026-12-02
+Updated: 2026-12-02
 
 ## Problem and outcome
 
@@ -42,7 +42,9 @@ Milestones, each merged to main with the gates passing and the goldens unchanged
 - M2: lines and service.
 - M3: work: rosters, shifts, dispatch, cleaning and patrol.
 - M4: walking.
-- M5: time of day and arrivals, and the catalogue (`docs/design/behaviour.md`).
+- M5: time of day and arrivals.
+
+The catalogue (`docs/design/behaviour.md`) grows with each milestone.
 
 The survey this plan is drawn from mapped each rule, its file and lines, and what ties it to the airport; it was a read of the code at 5eb6395 by a subagent, not checked line by line.
 
@@ -56,7 +58,7 @@ The survey this plan is drawn from mapped each rule, its file and lines, and wha
 ## Implementation steps
 
 - [x] M0: goldens of every system (`tools/sim/fingerprint.ts`, `tools/sim/goldens.ts`, `test/goldens.json`, held by `test/day.test.ts` and `test/goldens.test.ts`).
-- [ ] M1: the boundary test, and the driving rules.
+- [x] M1: the boundary test, and the driving rules (`src/sim/behaviour/driving/`, `test/behaviour-driving.test.ts`, [the catalogue](../../design/behaviour.md)).
 - [ ] M2: lines and service.
 - [ ] M3: work.
 - [ ] M4: walking.
@@ -67,3 +69,5 @@ The survey this plan is drawn from mapped each rule, its file and lines, and wha
 Pending. Record the verified revision, checks and limitations at closure.
 
 M0, the goldens. A fingerprint of each system is folded every simulated minute: every driver's id, link, lane, place and speed to the last bit, its way, every junction's lights and the books of the roads; everyone in the terminals, where, on which floor, doing what, in which line and seat, every line's order and its servers, and the books of the people and the bags; every aircraft, where, how high and fast, in which phase, its passengers off and on, and the tower's books; every train, where, how fast, its doors and its load. They are read off every simulated hour of the two day-long runs of the suite (roads from 04:00 on seed 7; people with the airside from 04:00 on seed 7) and every minute of five after the airport opens as the app opens it (08:30 on seed 7, after its warm-up, all four systems). Folding them costs a fifth of a millisecond for the people of a busy morning, 0.3 s in a day; the app's run takes 7 s. Pinned values written twice in fresh processes are the same, and the roads day's checksum is as before (3807671991), so reading them changes nothing.
+
+M1, the driving rules. Into `src/sim/behaviour/driving/`: `following.ts` (`follow`, the Intelligent Driver Model with its braking for a lower limit capped; `freeRun`; `stoppingDistance`; `stopWithin`), `lanes.ts` (`gapAhead` and `gapBehind`, the room a change of lane wants; `easeBehind`, dropping back; `turnAfter` and `arriveIn`, taking turns where lanes run together) and `signals.ts` (`lightsFor`, `showing` and `stepLights`, lights that go by who is waiting; `comingToLine`; `amberFor`; `crosses` and `shareTurns`, whose turn is whose). The road traffic engine calls them; its lights (`src/sim/roads/signals.ts`) set the library's to the roads' junctions. The numbers that were written into the engine, the standing gap of 2.2 m, the headway of 1.2 s, 1.8 and 2.6 and 7 m/s², the half-second reaction, and the room for a change of lane (1.6 s, 1.8 s, a quarter of a second, a half), are in `CONFIG.driving.follow` and `laneRoom`. Every golden is as pinned, and the roads day's checksum as before. Each rule is held on made-up numbers by `test/behaviour-driving.test.ts` (19 tests in a fifth of a second): 44 breakages of the rules made one at a time are each red there, 6 of them only after a test was tightened, and 3 of the boundary are red in `test/repo.test.ts`. Still in the engine, since they read its lanes and links: which lane a driver wants and when it moves, who eases back for whom, waiting to move over into a slow file, the scan of a merge, the speed for a bend and pulling up at the kerb.
