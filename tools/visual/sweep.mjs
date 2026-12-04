@@ -22,12 +22,14 @@
 // GPU that drew it, and any console errors. Then measures the frame rate at the morning peak at
 // 1920×1080 with the clock running at 1× and 60× in the busiest views. Exits 1 if the page logged
 // an error, drew on a software renderer, or ran slower than 45 frames a second at 1× or 20 at 60×.
+// Last, deletes all but the newest 100 images under artifacts/, this run kept whole (prune.ts).
 
 import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { ARTIFACTS, prune, report, sweepFolder } from './prune.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const dist = join(root, 'dist');
@@ -44,9 +46,7 @@ const randomCount = Number(option('random', '12'));
 const seed = Number(option('seed', '7'));
 const settle = Number(option('settle', '1200'));
 const extraQuery = option('query', '');
-const now = new Date();
-const pad = (n) => String(n).padStart(2, '0');
-const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+const stamp = sweepFolder(new Date());
 const outDir = resolve(option('out', join(root, 'artifacts', 'visual', stamp)));
 mkdirSync(outDir, { recursive: true });
 
@@ -250,6 +250,11 @@ try {
 } finally {
   await browser?.close();
   server.close();
+}
+try {
+  console.log(report(prune(ARTIFACTS)));
+} catch (error) {
+  errors.push(`prune: ${error.message}`);
 }
 if (errors.length) {
   console.error(`errors (${errors.length}):\n  ${errors.join('\n  ')}`);

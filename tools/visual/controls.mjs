@@ -2,11 +2,13 @@
 // Drive the built app's controls through real mouse and keyboard input and check that each does
 // what it says: speed and pause, the panels, picking an aircraft on the map and following it,
 // picking one from the flight board, the weather, closing a runway and a checkpoint, the
-// cut-away view. Saves a capture after each step for looking at.
+// cut-away view. Saves a capture after each step for looking at, then deletes all but the newest
+// 100 images under artifacts/, this run kept whole (prune.ts).
 //
 //   npm run build && node tools/visual/controls.mjs [--size 1920x1080] [--out <dir>] [--query "t=14:00"]
 //
-// Exit code 1 if any check fails, the page logs an error, or it draws on a software renderer.
+// Exit code 1 if any check fails, the page logs an error, it draws on a software renderer, or the
+// pruning fails.
 
 import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -16,6 +18,7 @@ import { chromium } from 'playwright';
 import { cuttingsSeen } from './cuttings-seen.mjs';
 import { roadZoomCoverage } from './road-visibility.mjs';
 import { BOARD_STATUSES } from '../../src/sim/airside/flights.ts';
+import { ARTIFACTS, controlsFolder, prune, report } from './prune.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const dist = join(root, 'dist');
@@ -26,7 +29,7 @@ if (!existsSync(join(dist, 'index.html'))) {
 const argv = process.argv.slice(2);
 const option = (name, fallback) => (argv.includes(`--${name}`) ? argv[argv.indexOf(`--${name}`) + 1] : fallback);
 const [width, height] = option('size', '1920x1080').split('x').map(Number);
-const out = resolve(option('out', join(root, 'artifacts', 'visual', `controls-${new Date().toISOString().replace(/[:.]/g, '-')}`)));
+const out = resolve(option('out', join(root, 'artifacts', 'visual', controlsFolder(new Date()))));
 mkdirSync(out, { recursive: true });
 
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml' };
@@ -360,4 +363,11 @@ for (const e of errors) console.log(`[console] ${e}`);
 writeFileSync(join(out, 'results.json'), JSON.stringify({ results, errors }, null, 1));
 const failed = results.filter((r) => !r.ok).length;
 console.log(`${results.length - failed} of ${results.length} checks pass; captures in ${out}`);
-process.exit(failed || errors.length ? 1 : 0);
+let pruned = true;
+try {
+  console.log(report(prune(ARTIFACTS)));
+} catch (error) {
+  console.log(`FAIL  prune: ${error.message}`);
+  pruned = false;
+}
+process.exit(failed || errors.length || !pruned ? 1 : 0);

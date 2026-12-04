@@ -69,4 +69,4 @@ The designated coordinator reads `../fleet/docs/skills/coordinator.md` before pl
 ## Conventions
 
 - `docs/work/0_sfo-simulation/plan.md` is the status record; `git log --first-parent` is history; `docs/learning/lessons.md` is read at session start.
-- Task output (raw OSM, captures, logs, the progress gallery at `artifacts/gallery/index.html`) stays under ignored `artifacts/`.
+- Task output (raw OSM, captures, logs, the progress gallery at `artifacts/gallery/index.html`) stays under ignored `artifacts/`. Of its images only the newest 100 are kept (the owner's limit): each visual run deletes the older ones as it finishes, its own run kept whole and the gallery left alone (`tools/visual/prune.ts`).
