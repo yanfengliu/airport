@@ -47,7 +47,7 @@ Floors off the roads. A walkable cell whose middle lies on a road's paving is no
 ## Implementation steps
 
 - [x] M1, a floor's height where it is.
-- [ ] M2, the hall raised and its curbs on its west front.
+- [x] M2, the hall raised and its curbs on its west front.
 - [ ] M3, the floors kept off the roads.
 - [ ] Independent review of the three together, its findings fixed or recorded.
 

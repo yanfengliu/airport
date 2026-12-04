@@ -231,6 +231,21 @@ export interface RoadEdge {
    * kerb, is placed from the line the map draws, so that it does not move when the lanes do.
    */
   mapped?: { pts: number[]; len: number };
+  /** Not in the data either: the terminal floor whose curb the road is, where it is one (curbs.ts). */
+  curb?: Curb;
+}
+
+/** A road as a terminal's curb: the floor it serves, and where along it. */
+export interface Curb {
+  /** The floor people are set down for, `departures`, or picked up from, `arrivals`. */
+  floor: IndoorFloor;
+  /** The terminal building whose floor that is, by its place in the map's list of buildings. */
+  building: number;
+  /** From how far along the road to how far, metres, along the line the map draws: all of a road named for its curb. */
+  from: number;
+  to: number;
+  /** Where the people it serves come and go: the middle of a named road's points, or of its stretch beside the building. */
+  at: readonly [number, number];
 }
 
 export interface Roads {

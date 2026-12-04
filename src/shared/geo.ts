@@ -83,6 +83,28 @@ export function pointInPolygon(x: number, y: number, outer: readonly Vec2[], hol
   return true;
 }
 
+/** Whether a ring given as flat x, y pairs has a point inside it. */
+export function pointInFlatRing(x: number, y: number, ring: readonly number[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+    const yi = ring[i + 1];
+    const yj = ring[j + 1];
+    if (yi > y !== yj > y && x < ring[i] + ((y - yi) / (yj - yi)) * (ring[j] - ring[i])) inside = !inside;
+  }
+  return inside;
+}
+
+/** Distance from a point to the nearest edge of a ring given as flat x, y pairs. */
+export function flatRingDistance(x: number, y: number, ring: readonly number[]): number {
+  let least = Infinity;
+  for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+    const [ax, ay, dx, dy] = [ring[j], ring[j + 1], ring[i] - ring[j], ring[i + 1] - ring[j + 1]];
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+    least = Math.min(least, Math.hypot(x - ax - dx * t, y - ay - dy * t));
+  }
+  return least;
+}
+
 /** Closest point on segment ab to p, with its parameter t in [0, 1] and distance. */
 export function closestOnSegment(p: Vec2, a: Vec2, b: Vec2): { point: Vec2; t: number; distance: number } {
   const dx = b[0] - a[0];

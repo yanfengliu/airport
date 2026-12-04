@@ -29,8 +29,8 @@ const airport = new Sim(loadLayoutFromDisk(), { seed: 7, startTime: 8 * 3600, pe
 const carousels = airport.fittings.carousels;
 /** One belt of each kind: one drawn from the catalogue's module along a surveyed outline, one laid out with round ends. */
 const belts = [carousels.findIndex(c => c.track), carousels.findIndex(c => !c.track)];
-/** Those, and the odd-size claim's belt. */
-const oddBelts = [...belts, airport['oddBeltOf'].get(333)!];
+/** Those, and the belt of the odd-size claim for Terminal 3's claim hall (boarding areas E and F). */
+const oddBelts = [...belts, airport['oddBeltOf'].get(airport.plan.claim.get('F')!.domestic.id)!];
 /** An odd-size item of each kind in turn. */
 const oddId = (k: number) => oddCaseId(300 + k, ODD_KINDS[k % ODD_KINDS.length]);
 const degrees = (radians: number) => radians * 180 / Math.PI;

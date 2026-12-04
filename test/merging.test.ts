@@ -5,8 +5,8 @@
 
 import { describe, expect, it } from 'vitest';
 import { CONFIG } from '../src/sim/config.ts';
-import { curbStretch } from '../src/sim/roads/airport.ts';
-import { approachOf, type Approach } from '../src/sim/roads/net.ts';
+import { curbStretch, kerbAlong } from '../src/sim/roads/airport.ts';
+import { approachOf, type Approach, type Link } from '../src/sim/roads/net.ts';
 import { RoadSim } from '../src/sim/roads/roads.ts';
 import { VehiclePoser, type Pose } from '../src/sim/roads/pose.ts';
 import type { Vehicle, VehicleKind } from '../src/sim/roads/traffic.ts';
@@ -917,16 +917,19 @@ describe('the kerb', () => {
     expect(curbStretch(on.net, link)).toEqual([own + 22 + 12, 290]);
   });
 
-  it('on the map is 2.8 km on 28 links, each clear of every other road\'s lanes', () => {
+  it('on the map is 2.7 km on 23 links, each clear of every other road\'s lanes and beside its terminal', () => {
     const layout = loadLayoutFromDisk();
     const gates = layout.airfield.stands.filter((s) => s.contact);
     const centre: [number, number] = [gates.reduce((sum, s) => sum + s.x, 0) / gates.length, gates.reduce((sum, s) => sum + s.y, 0) / gates.length];
     const roads = new RoadSim(layout.roads, layout.land.bounds, centre, new Rng(1).fork('roads'));
     const { net } = roads;
-    const kerbs = net.links.filter((l) => (l.name === 'Departures' || l.name === 'Arrivals') && l.lanes >= 2).map((l) => ({ link: l, at: curbStretch(net, l) }));
+    // The roads the layout marks as curbs (curbs.ts), each along the stretch that runs beside its terminal.
+    const { edges } = layout.roads;
+    const kerbOf = (l: Link): readonly [number, number] => kerbAlong(l, edges[l.edge], edges[l.edge].curb!);
+    const kerbs = net.links.filter((l) => edges[l.edge].curb && l.lanes >= 2).map((l) => ({ link: l, at: curbStretch(net, l, kerbOf(l)) }));
     const used = kerbs.filter((k) => k.at !== null);
-    expect(used.length).toBeGreaterThanOrEqual(26);
-    expect(used.reduce((sum, k) => sum + k.at![1] - k.at![0], 0)).toBeGreaterThan(2700);
+    expect(used.length).toBeGreaterThanOrEqual(22);
+    expect(used.reduce((sum, k) => sum + k.at![1] - k.at![0], 0)).toBeGreaterThan(2600);
     // Some of them lose a part to a road that joins or leaves, and a few are lost whole.
     expect(used.filter((k) => k.at![0] > 14 || k.at![1] < k.link.len - 10).length).toBeGreaterThanOrEqual(5);
     expect(kerbs.length).toBeGreaterThan(used.length);
@@ -934,7 +937,11 @@ describe('the kerb', () => {
       const [own, until] = net.ownStretch(link, link.lanes - 1);
       expect(at![0], `link ${link.id}`).toBeGreaterThanOrEqual(own);
       expect(at![1], `link ${link.id}`).toBeLessThanOrEqual(until);
+      const [from, to] = kerbOf(link);
+      expect(at![0], `link ${link.id}`).toBeGreaterThanOrEqual(from);
+      expect(at![1], `link ${link.id}`).toBeLessThanOrEqual(to);
     }
+    expect(new Set([...roads.airport.departuresCurbs, ...roads.airport.arrivalsCurbs])).toEqual(new Set(used.map((k) => k.link)));
     // Every place a driver means to pull up at in the morning is on one of them.
     let planned = 0;
     let time = 7.5 * 3600;
@@ -946,7 +953,7 @@ describe('the kerb', () => {
         if (v.stopLink < 0 || seen.has(v.id)) continue;
         seen.add(v.id);
         planned += 1;
-        const at = curbStretch(net, net.links[v.stopLink]);
+        const at = curbStretch(net, net.links[v.stopLink], kerbOf(net.links[v.stopLink]));
         expect(at, `link ${v.stopLink}`).not.toBeNull();
         expect(v.stopS).toBeGreaterThanOrEqual(at![0]);
         expect(v.stopS).toBeLessThanOrEqual(at![1]);

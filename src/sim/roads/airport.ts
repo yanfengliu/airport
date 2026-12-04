@@ -2,7 +2,7 @@
 // someone down at Departures or pick someone up at Arrivals and then leave, and cars that go
 // into the garages or come out of them.
 
-import type { Stand } from '../../shared/layout.ts';
+import type { Curb, IndoorFloor, RoadEdge, Stand } from '../../shared/layout.ts';
 import type { FlightBook } from '../airside/flights.ts';
 import type { PassengerHalls } from '../terminal/passenger-halls.ts';
 import { FlightCurbDemand } from './flight-curbs.ts';
@@ -61,10 +61,11 @@ export class AirportTraffic {
   private readonly owed = { dropOff: 0, pickUp: 0, toGarage: 0, fromGarage: 0 };
 
   /**
-   * `atEdge` says whether a point is where the mapped area ends; `centre` is the middle of the
-   * terminal area, which the garages and curbs stand round.
+   * `edges` are the roads the network was made from, with their curbs (`RoadEdge.curb`); `atEdge`
+   * says whether a point is where the mapped area ends; `centre` is the middle of the terminal
+   * area, which the garages and curbs stand round.
    */
-  constructor(net: RoadNet, rng: Rng, atEdge: (x: number, y: number) => boolean, centre: readonly [number, number]) {
+  constructor(net: RoadNet, edges: readonly RoadEdge[], rng: Rng, atEdge: (x: number, y: number) => boolean, centre: readonly [number, number]) {
     this.net = net;
     this.rng = rng;
     const start = (l: Link): [number, number] => [l.pts[0], l.pts[1]];
@@ -75,15 +76,17 @@ export class AirportTraffic {
       .filter((l) => l.enters && atEdge(...start(l)) && (l.cls === 'motorway' || l.cls === 'primary'))
       .map((link) => ({ link, weight: link.lanes * (link.cls === 'motorway' ? 6 : 1) }));
     this.out = (l) => l.exits && atEdge(...end(l)) && (l.cls === 'motorway' || l.cls === 'primary' || l.cls === 'motorway_link');
-    const curbsOn = (name: string): Link[] =>
+    // The curbs the layout marks on the roads (curbs.ts), each in the direction it is driven.
+    const curbsOn = (floor: IndoorFloor): Link[] =>
       net.links.filter((l) => {
-        if (l.name !== name || l.lanes < 2) return false;
-        const stretch = curbStretch(net, l);
+        const curb = edges[l.edge].curb;
+        if (curb?.floor !== floor || l.lanes < 2) return false;
+        const stretch = curbStretch(net, l, kerbAlong(l, edges[l.edge], curb));
         if (stretch) this.curbs.set(l.id, stretch);
         return stretch !== null;
       });
-    this.departuresCurbs = curbsOn('Departures');
-    this.arrivalsCurbs = curbsOn('Arrivals');
+    this.departuresCurbs = curbsOn('departures');
+    this.arrivalsCurbs = curbsOn('arrivals');
     // A road that stops inside the airport stops at a car park: the map shows the way in, not the bays.
     this.garagesIn = net.links.filter((l) => l.exits && !atEdge(...end(l)) && near(end(l), 1500) && l.cls !== 'motorway');
     this.garagesOut = net.links.filter((l) => l.enters && !atEdge(...start(l)) && near(start(l), 1500) && l.cls !== 'motorway');
@@ -185,17 +188,32 @@ export class AirportTraffic {
 }
 
 /**
- * Where along a link named for a curb a vehicle may mean to pull up, from how far along it to how
- * far: null where there is too little of it to be worth pulling up at. There is no curb where the
- * curb lane lies under a lane of another road, one that has just parted from it or is about to run
- * into it: whoever stood there would stand in that road's way. A vehicle may pull up a little
- * short of where it meant to, behind another, and has to be wholly on the curb then too.
+ * Where along a curb link a vehicle may mean to pull up, from how far along it to how far: null
+ * where there is too little of it to be worth pulling up at. `kerb` is the stretch of the link
+ * that runs beside the terminal (`kerbAlong`), all of it for a road named for its curb. There is
+ * no curb where the curb lane lies under a lane of another road, one that has just parted from it
+ * or is about to run into it: whoever stood there would stand in that road's way. A vehicle may
+ * pull up a little short of where it meant to, behind another, and has to be wholly on the curb
+ * then too.
  */
-export function curbStretch(net: RoadNet, link: Link): readonly [number, number] | null {
+export function curbStretch(net: RoadNet, link: Link, kerb: readonly [number, number] = [0, link.len]): readonly [number, number] | null {
   const [own, until] = net.ownStretch(link, link.lanes - 1);
-  const from = own > 0 ? Math.max(CURB_IN, own + STOP_REACH + LONGEST) : CURB_IN;
-  const to = until < link.len ? Math.min(link.len - CURB_OUT, until - 3) : link.len - CURB_OUT;
+  const start = Math.max(own, kerb[0]);
+  const end = Math.min(until, kerb[1]);
+  const from = start > 0 ? Math.max(CURB_IN, start + STOP_REACH + LONGEST) : CURB_IN;
+  const to = end < link.len ? Math.min(link.len - CURB_OUT, end - 3) : link.len - CURB_OUT;
   return to - from >= CURB_LENGTH - CURB_IN - CURB_OUT ? [from, to] : null;
+}
+
+/**
+ * The stretch of a link that runs beside the terminal whose curb its road is, from how far along
+ * it to how far: the curb's stretch of the line the map draws (`Curb.from`, `Curb.to`), in step
+ * along the link's own line, which its lanes may have moved a little from the map's.
+ */
+export function kerbAlong(link: Link, edge: RoadEdge, curb: Curb): readonly [number, number] {
+  const mapped = (edge.mapped ?? edge).len || 1;
+  const [from, to] = [(curb.from / mapped) * link.len, (curb.to / mapped) * link.len];
+  return link.from === edge.a ? [from, to] : [link.len - to, link.len - from];
 }
 
 /** A vehicle stopped at a curb, for whoever puts people into and out of it. */

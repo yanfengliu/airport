@@ -167,7 +167,9 @@ describe('odd-size items at the airport, over a morning', () => {
     const ledger = claim as unknown as { parties: Map<number, { id: number; carousel: number; settled: boolean; lost: boolean; member: number; side: number; ready: number }[]> };
     const carouselOf = t['carouselOf'] as Int16Array, stances = t['claimStances'] as { x: number; y: number; phase: number }[][];
     const pickupSpot = t['pickupSpot'] as Map<number, { person: number }>;
-    const oddBelt = (t['oddBeltOf'] as Map<number, number>).get(333)!;
+    // Terminal 3's claim hall, where boarding areas E and F's arrivals collect their bags.
+    const t3 = t.plan.claim.get('F')!.domestic.id;
+    const oddBelt = (t['oddBeltOf'] as Map<number, number>).get(t3)!;
     const hallOf = (belt: number) => t.fittings.carousels[belt].place;
     /**
      * Each party with an odd-size item: its item, its other cases' belt, the belts its person stood at in turn, and each hand on a case: the belt, when, and how far its owner stood from that belt's nearest stance;
@@ -200,7 +202,7 @@ describe('odd-size items at the airport, over a morning', () => {
         for (const c of list) if (c.settled && !c.lost) r.off.add(c.id);
       }
     }
-    return { parties: [...parties.values()], oddBelt, hallOf, t3: 333 };
+    return { parties: [...parties.values()], oddBelt, hallOf, t3 };
   });
 
   it('come out at the odd-size claim for Terminal 3, and on the party\'s own belt elsewhere', () => {

@@ -9,7 +9,7 @@ import { CASE_GRIP, bendAtHip, slotAtHandle } from '../src/render/dynamic/claim-
 import { PeopleLayer } from '../src/render/dynamic/people-layer.ts';
 import { placement } from '../src/render/models/library.ts';
 import { People, ROLE } from '../src/sim/terminal/people.ts';
-import { FLOOR, FLOOR_HEIGHT } from '../src/sim/terminal/plan.ts';
+import { FLOOR } from '../src/sim/terminal/plan.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { standInCanvases } from './helpers/canvas.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
@@ -42,7 +42,7 @@ it('rests every checked model on the drawn scale, incline, and rear conveyor at 
   const nearest = airport.fittings.items.filter(f=>f.kind==='desk').reduce((a,b)=>
     Math.hypot(a.x-server.x,a.y-server.y)<Math.hypot(b.x-server.x,b.y-server.y)?a:b);
   const desk = new THREE.Mesh(library.get('check-in-desk-run-b96c12')!.geometry,new THREE.MeshBasicMaterial());
-  const inverse = placement(new THREE.Matrix4(),nearest.x,nearest.y,FLOOR_HEIGHT[place.floor],nearest.heading-Math.PI/2).invert();
+  const inverse = placement(new THREE.Matrix4(),nearest.x,nearest.y,airport.plan.heightAt(place.floor,nearest.x,nearest.y),nearest.heading-Math.PI/2).invert();
   const reported = receipts.map(id=>({id, at:100, place:place.id, server:0}));
   const world = Object.assign(Object.create(airport) as typeof airport, {recentCheckinCases:()=>reported});
   for (const age of [0,.425,2,3.625,4.075,5.2]) {
@@ -58,7 +58,7 @@ it('rests every checked model on the drawn scale, incline, and rear conveyor at 
 it('keeps each receipt’s geometry through reclaim, hand contact, and walking at both camera distances', () => {
   const index = airport.fittings.carouselsOf.get(airport.plan.claim.get('D')!.domestic.id)![0];
   const belt = airport.fittings.carousels[index], phase = .28;
-  const [x,y,face] = claimPickupSpot(belt,phase), level = FLOOR_HEIGHT[FLOOR.arrivals];
+  const [x,y,face] = claimPickupSpot(belt,phase), level = airport.plan.heightAt(FLOOR.arrivals, x, y);
   const people = new People(4,airport.plan.grids,()=>level);
   const owner = people.add(ROLE.passenger,FLOOR.arrivals,x,y,1.4,0,0);
   people.facing[owner]=face;

@@ -28,7 +28,8 @@ function halfPlane(points: Point[], axis: 0 | 1, limit: number, sign: number): P
   return result;
 }
 
-function fillWithin(builder: MeshBuilder, poly: PolygonData, rectangles: FloorRect[], h: number, colour: RGB, uv: number) {
+/** A polygon filled at height `h` only within the given rectangles: its triangles cut to each. */
+export function fillWithin(builder: MeshBuilder, poly: PolygonData, rectangles: FloorRect[], h: number, colour: RGB, uv: number) {
   const rings = [poly.outer, ...(poly.holes ?? [])].map(r => {
     const points: Vector2[] = [];
     for (let i = 0; i < r.length; i += 2) points.push(new Vector2(r[i], r[i + 1]));

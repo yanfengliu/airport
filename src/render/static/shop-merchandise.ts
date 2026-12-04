@@ -62,7 +62,9 @@ export function shopMerchandise(layout: Layout, places: readonly Place[], items:
 }
 
 function cafeStock(place: Place): readonly string[] {
-  if (/coffee|caffè|café|cafe|starbucks/i.test(place.name)) return [place.id % 2 ? pastry : coffee];
+  // By the map's room, not the plan's place: a café's counter keeps its stock when places
+  // elsewhere in the plan come or go.
+  if (/coffee|caffè|café|cafe|starbucks/i.test(place.name)) return [place.room % 2 ? pastry : coffee];
   if (/bakery|pronto|sweet maple/i.test(place.name)) return [pastry];
   return [];
 }

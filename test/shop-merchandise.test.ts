@@ -6,7 +6,6 @@ import { flatMaterial, placement } from '../src/render/models/library.ts';
 import { merchandiseGlass, merchandisePlacement, shopMerchandise } from '../src/render/static/shop-merchandise.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { insidePolygon } from '../src/sim/terminal/fittings.ts';
-import { FLOOR_HEIGHT } from '../src/sim/terminal/plan.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 
@@ -39,7 +38,7 @@ it('stocks real concessions with the matching catalog merchandise, clear of thei
   expect(displayIds.sort()).toEqual([...examples.keys()].sort());
   for (const [f, id] of stock) {
     const { info } = models.get(id)!;
-    const floor = FLOOR_HEIGHT[f.floor];
+    const floor = t.plan.heightAt(f.floor, f.x, f.y);
     const p = merchandisePlacement(f, info, floor);
     const matrix = placement(new Matrix4(), p.x, p.y, p.h, p.facing, p.sx, p.sy, p.sz);
     const center = new Vector3(...([0, 1, 2].map((axis) => info.box[axis] + info.size[axis] / 2) as [number, number, number])).applyMatrix4(

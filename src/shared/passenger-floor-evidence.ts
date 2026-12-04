@@ -1,14 +1,8 @@
 import { hasTerminal3ClaimLayout, terminal3ClaimHall } from './terminal3-claim.ts';
 import { pointInPolygon, closestOnSegment, ringCentroid, type Vec2 } from './geo.ts';
 import type { AreaKind, IndoorFloor, PolygonData, TerminalBuilding, Terminals } from './layout.ts';
+import { ARRIVALS_LEVEL } from './storeys.ts';
 
-// Domestic arrivals/claim halls are mapped at OSM 0, international arrivals at 1.
-// Their public signage reads Level 1 and Level 2 respectively.
-// https://www.flysfo.com/maps/static-maps
-const ARRIVALS_LEVEL = new Map([
-  ['Harvey Milk Terminal 1', 0], ['Boarding Area C', 0], ['Terminal 2', 0], ['Terminal 3', 0],
-  ['International Terminal Main Hall', 1], ['International Boarding Area A', 1], ['International Boarding Area G', 1],
-]);
 const PUBLIC_KINDS = new Set<AreaKind>(['claim', 'hall', 'corridor', 'toilets', 'shop', 'food']);
 
 function ring(values: number[]): Vec2[] {

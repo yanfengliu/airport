@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { courtyard3 } from '../src/shared/courtyard3.ts';
+import { withCurbs } from '../src/shared/curbs.ts';
 import { insidePolygon, withinAny } from '../src/sim/terminal/fittings.ts';
 import { AIRLINES } from '../src/sim/fleet.ts';
 import { UNREACHABLE } from '../src/sim/behaviour/walking/grid.ts';
@@ -16,10 +17,11 @@ const plan = buildTerminalPlan(layout, AIRLINES);
 
 describe('the floor plan of the terminals', () => {
   it('stands where the map draws the terminals’ roads, wherever their lanes are put', () => {
-    // The halls and the kerbs are told from the Departures and Arrivals roads, and the lanes of some of those are moved (road-fit.ts).
-    const moved = layout.roads.edges.filter((e) => (e.name === 'Departures' || e.name === 'Arrivals') && e.mapped);
+    // The halls are told from the Departures roads and the curbs from the map's lines (curbs.ts, marked as the layout is made), and the lanes of some of those roads are moved (road-fit.ts).
+    const moved = layout.roads.edges.filter((e) => (e.name === 'Departures' || e.name === 'Arrivals' || e.curb) && e.mapped);
     expect(moved.length).toBeGreaterThan(10);
-    const asMapped = buildTerminalPlan(loadMappedLayoutFromDisk(), AIRLINES);
+    const mapped = loadMappedLayoutFromDisk();
+    const asMapped = buildTerminalPlan({ ...mapped, roads: withCurbs(mapped.roads, mapped.terminals.buildings) }, AIRLINES);
     expect(plan.places).toEqual(asMapped.places);
     expect(plan.ways).toEqual(asMapped.ways);
     expect(plan.doorways).toEqual(asMapped.doorways);

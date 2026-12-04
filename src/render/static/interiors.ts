@@ -25,6 +25,7 @@ import { checkedBody, checkedGeometry, LuggageBatches } from '../models/luggage.
 import { flatMaterial, placement, propInstances, type Model, type Models } from '../models/library.ts';
 import { ORDER, solidMesh } from './common.ts';
 import { arrivalsFootprint } from './arrivals-floor.ts';
+import { fillSplit } from './split-floor.ts';
 import { terminalGlazing, type Wall } from './gallery-walls.ts';
 import { GATE_SIGN_MODEL, gateSignFaces, gateSigns } from './gate-signs.ts';
 import { baggageServiceFaces, baggageServicePanels } from './baggage-service.ts';
@@ -299,7 +300,10 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     const floor = new MeshBuilder();
     if (lv === 'down') lower.fill(floor, -0.05, UV);
     else layout.terminals.buildings.forEach((b, i) => {
-      fillPolygon(floor, b.poly, plan.storeys[i][FLOOR.landside] - 0.05, finishFor(b.name).slab, UV);
+      const [, checkIn, gates] = plan.storeys[i];
+      // Check-in and the gates on one floor, or check-in a storey up on the hall's landside.
+      if (checkIn === gates) fillPolygon(floor, b.poly, checkIn - 0.05, finishFor(b.name).slab, UV);
+      else fillSplit(floor, b.poly, plan.landside, checkIn - 0.05, gates - 0.05, finishFor(b.name).slab, UV);
     });
     // One continuous gallery floor, slightly above the adjoining slabs where their footprints overlap.
     if (lv === 'up' && gallery) fillPolygon(floor, gallery, levelAt('up', ...middle(gallery)) - 0.025, finishFor('Terminal 2').slab, UV);

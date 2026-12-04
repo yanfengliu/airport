@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { passengerFloorEvidence } from '../src/shared/passenger-floor-evidence.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { insidePolygon, orient } from '../src/sim/terminal/fittings.ts';
-import { FLOOR, FLOOR_HEIGHT } from '../src/sim/terminal/plan.ts';
+import { FLOOR } from '../src/sim/terminal/plan.ts';
 import { buildInteriors } from '../src/render/static/interiors.ts';
 import { standInCanvases } from './helpers/canvas.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
@@ -54,7 +54,9 @@ it('renders the arrivals-lobby café counters and shelves inside the mapped foot
             const origin = vertex.setFromMatrixPosition(matrix);
             if (!insidePolygon(cafe.poly, origin.x, -origin.z)) continue;
             expected[level]++;
-            expect(origin.y).toBeCloseTo(FLOOR_HEIGHT[FLOOR.arrivals]);
+            // On the arrivals floor where it stands: this café is in the International Terminal, whose arrivals are at the gates' height.
+            expect(origin.y).toBeCloseTo(terminal.plan.heightAt(FLOOR.arrivals, origin.x, -origin.z));
+            expect(origin.y).toBeLessThan(terminal.plan.heightAt(FLOOR.landside, origin.x, -origin.z));
             const points = mesh.geometry.getAttribute('position');
             for (let k = 0; k < points.count; k++) {
               vertex.fromBufferAttribute(points, k).applyMatrix4(matrix);
