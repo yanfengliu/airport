@@ -6,8 +6,9 @@
 // (docs/learning/defect-register.md, 2026-12-03).
 
 import { describe, expect, it } from 'vitest';
+import { curbsOf } from '../src/shared/curbs.ts';
 import { flatRingDistance } from '../src/shared/geo.ts';
-import type { IndoorFloor } from '../src/shared/layout.ts';
+import type { IndoorFloor, RoadEdge, TerminalBuilding } from '../src/shared/layout.ts';
 import { ARRIVALS_LEVEL, KERB_STEP } from '../src/shared/storeys.ts';
 import { insidePolygon } from '../src/sim/terminal/fittings.ts';
 import { AIRLINES } from '../src/sim/fleet.ts';
@@ -142,5 +143,43 @@ describe('the terminals’ curbs', () => {
     const floors = [...planned.values()];
     expect(floors.filter((f) => f === 'departures').length).toBeGreaterThan(10);
     expect(floors.filter((f) => f === 'arrivals').length).toBeGreaterThan(10);
+  });
+});
+
+describe('a road beside a made-up terminal', () => {
+  // Terminal 2's floors are the domestic ones: its departures kerb is at 6.5 m, its arrivals kerb at -0.1 m.
+  const box = (name: string, x0: number, y0: number, x1: number, y1: number): TerminalBuilding => ({ id: name, name, poly: { outer: [x0, y0, x1, y0, x1, y1, x0, y1] }, height: 20, minHeight: 0 });
+  const road = (pts: number[][], more: Partial<RoadEdge> = {}): RoadEdge => {
+    let len = 0;
+    for (let i = 1; i < pts.length; i += 1) len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    return { a: 0, b: 1, pts: pts.flat(), len, cls: 'primary', lanes: 2, back: 0, speed: 13, ...more };
+  };
+  const t2 = box('Terminal 2', 0, 0, 100, 200);
+  const curbOf = (edge: RoadEdge, terminals = [t2]) => curbsOf([edge], terminals)[0];
+  /** 10 m west of Terminal 2, all along it, at a height. */
+  const along = (z: number): number[][] => [[-10, 0, z], [-10, 200, z]];
+
+  it('is the curb of the floor whose kerb it runs at, if it is a public road of two lanes, along its longest stretch at the kerb', () => {
+    expect(curbOf(road(along(6.5)))).toEqual({ floor: 'departures', building: 0, from: 0, to: 200, at: [-10, 100] });
+    expect(curbOf(road(along(-0.1)))).toMatchObject({ floor: 'arrivals', building: 0, from: 0, to: 200 });
+    // Half a metre off the kerb is still at it; a metre off is a ramp to it, or a road past it.
+    expect(curbOf(road(along(7)))?.floor).toBe('departures');
+    for (const z of [7.5, 5.5]) expect(curbOf(road(along(z))), `${z} m`).toBeUndefined();
+    // Two lanes either way is a curb; a service road, an airside one or one of a lane each way is none.
+    expect(curbOf(road(along(6.5), { lanes: 0, back: 2 }))?.floor).toBe('departures');
+    for (const more of [{ cls: 'service' }, { cls: 'airside' }, { lanes: 1 }, { lanes: 1, back: 1 }] as const) expect(curbOf(road(along(6.5), more)), JSON.stringify(more)).toBeUndefined();
+    // Two stretches at the kerb with a hump between: the curb is the longer, whichever comes first.
+    const humped = [[-10, 0, 6.5], [-10, 120, 6.5], [-10, 124, 9], [-10, 136, 9], [-10, 140, 6.5], [-10, 200, 6.5]];
+    expect(curbOf(road(humped))).toMatchObject({ from: 0, to: 122 });
+    expect(curbOf(road([...humped].reverse()))).toMatchObject({ from: 78, to: 200 });
+  });
+
+  it('is beside the terminal it is nearest, and never through one', () => {
+    // Terminal 3 30 m west of the road and Terminal 2 10 m east of it, whichever is listed first.
+    const t3 = box('Terminal 3', -80, 0, -40, 200);
+    expect(curbOf(road(along(6.5)), [t2, t3])?.building).toBe(0);
+    expect(curbOf(road(along(6.5)), [t3, t2])?.building).toBe(1);
+    // A road through the building at its kerb's height runs under its floor, not beside it.
+    expect(curbOf(road([[50, -20, 6.5], [50, 220, 6.5]]))).toBeUndefined();
   });
 });

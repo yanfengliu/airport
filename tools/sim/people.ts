@@ -120,6 +120,10 @@ if (departingBalance !== 0) failures.push(`${departingBalance} departing unaccou
 if (t.lingering() > 0) failures.push(`${t.lingering()} departing people still inside an hour after their flight left`);
 if (arrivingBalance !== 0) failures.push(`${arrivingBalance} arriving unaccounted`);
 if (madeNoWay.size) failures.push(`${madeNoWay.size} walking made no way for ten minutes`);
+// Nobody is ever on floor cut off from where they walk to, and so sent straight there through
+// whatever is in the way: arrivals from C, E and F came down onto floor an airside road cut off
+// from their claim hall, and walked across the road, until 3 December.
+if (t.people.cutOff > 0) failures.push(`${t.people.cutOff} walks cut off from where they went`);
 if (b.pendingOutbound + b.loaded + b.leftBehind + b.misrouted + b.returned + b.offloaded !== b.checked + b.transferAccepted) failures.push('checked bags without an outcome');
 if (b.offloaded !== b.handedBack + t.offloadedBagsOut()) failures.push('bags taken off a flight neither handed back nor on their way to their owner');
 if (b.collected + b.lost + b.swept + t.arrivingBagsInside() !== b.arrived) failures.push('arriving bags without an outcome');
@@ -140,5 +144,5 @@ if (b.carted > b.carts * CONFIG.sorting.cart) failures.push('carts out of the ma
 // A bag sent on a later flight, having missed its own, reaches its owner late: mishandled too.
 if (share(b.leftBehind + b.misrouted + b.lost + b.sentOn, b.checked + b.transferAccepted + b.arrived) >= 0.01) failures.push('1% or more of bags mishandled');
 if (percentile(t.waitsWithLines('checkpoint'), 0.95) >= 30 * 60) failures.push('the 95th-percentile security wait, those still in line counted, is 30 minutes or more');
-console.log(failures.length ? `FAIL: ${failures.join('; ')}` : `pass: everyone and every bag accounted for${hours >= 24 ? ', every reclaim belt used, bags looked in at secondary, bags through the make-ups and changing planes both ways' : ''}, nobody walking stuck, misses, mishandling and security waits within their limits`);
+console.log(failures.length ? `FAIL: ${failures.join('; ')}` : `pass: everyone and every bag accounted for${hours >= 24 ? ', every reclaim belt used, bags looked in at secondary, bags through the make-ups and changing planes both ways' : ''}, nobody walking stuck or cut off, misses, mishandling and security waits within their limits`);
 process.exit(failures.length ? 1 : 0);

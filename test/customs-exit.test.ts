@@ -28,7 +28,7 @@ import { PeopleLayer, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
 import { CHECKED_STYLES, checkedBody, ODD_MODELS } from '../src/render/models/luggage.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
-import { CUSTOMS, lineBack, wallsWithDoors, type CustomsExit } from '../src/sim/terminal/customs-exit.ts';
+import { CUSTOMS, customsExitAt, lineBack, wallsWithDoors, type CustomsExit } from '../src/sim/terminal/customs-exit.ts';
 import { customsLineClear, insidePolygon, SIZE } from '../src/sim/terminal/fittings.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { ROLE } from '../src/sim/terminal/people.ts';
@@ -195,6 +195,52 @@ describe('the line for customs\' desks, on a made-up floor', () => {
     expect([at(26.7, 17), at(26, 17.7), clear(26.7, 17, 26, 17.7)]).toEqual([true, true, false]);
     // And nowhere the floor is not free.
     expect(customsLineClear(square(0, 0, 40, 30), square(40, 0, 50, 10), [], [], () => false)(30, 25, 30, 25)).toBe(false);
+  });
+});
+
+describe('the line inside a made-up secondary room', () => {
+  // A room 24 by 10 m, the desks beyond its east end and north side: its door in the east wall, the
+  // line along the north wall from by the door on west, the X-ray beyond it towards the middle.
+  const ring = [0, 0, 24, 0, 24, 10, 0, 10];
+  const frame = { x: 12, y: 5, ux: 1, uy: 0, halfL: 12, halfW: 5 };
+  const room = (roomClear?: (ax: number, ay: number, bx: number, by: number) => boolean): CustomsExit =>
+    customsExitAt(0, 0, FLOOR.arrivals, { x: 30, y: 12, dx: 1, dy: 0 }, frame, ring, 3, 4, () => true, roomClear);
+  // How far in from the north wall the line stands; and, across the room, how near the X-ray it may come.
+  const wall = 10, lane = wall - CUSTOMS.lineOff;
+
+  it('runs straight along the wall, a step a place, where nothing is in its way', () => {
+    const e = room();
+    expect(e.roomWaits.length / 3).toBe(CUSTOMS.roomWaits);
+    expectSingleFile(e.roomWaits, [-1, 0], CUSTOMS.step);
+    for (const [x, y, facing] of placesOf(e.roomWaits)) {
+      expect(y).toBeCloseTo(lane, 9);
+      expect(Math.cos(facing)).toBeCloseTo(1, 9);
+      expect(x).toBeLessThan(24 - CUSTOMS.lineFrom + 1e-9);
+    }
+  });
+
+  it('bends off the wall round floor it cannot stand on, never nearer the wall than its head nor nearer the X-ray than a step beyond where a party stands at it', () => {
+    const byXray = (e: CustomsExit): number => {
+      // Across the room from the X-ray's middle towards the wall, past where a party stands at it.
+      const [, y] = e.xray.at;
+      return y + CUSTOMS.xrayDepth / 2 + CUSTOMS.beside + CUSTOMS.step;
+    };
+    // A patch of floor gone on the line's way, and the room's north-west corner gone, as a road under
+    // the floor takes them (paving.ts).
+    for (const gone of [(x: number, y: number) => Math.hypot(x - 17, y - lane) < 1, (x: number, y: number) => x < 14 && y > 7.5]) {
+      const clear = (ax: number, ay: number, bx: number, by: number): boolean => !gone(bx, by) && !gone((ax + bx) / 2, (ay + by) / 2);
+      const e = room(clear);
+      expect(e.roomWaits.length / 3).toBe(CUSTOMS.roomWaits);
+      expectSingleFile(e.roomWaits, [-1, 0], CUSTOMS.step);
+      const places = placesOf(e.roomWaits);
+      for (const [k, [x, y]] of places.entries()) {
+        if (k > 0) expect(clear(places[k - 1][0], places[k - 1][1], x, y)).toBe(true);
+        expect(y).toBeLessThanOrEqual(lane + 1e-9);
+        expect(y).toBeGreaterThanOrEqual(byXray(e) - 1e-9);
+      }
+      // Off the wall, where the floor along it is gone.
+      expect(places.some(([, y]) => y < lane - 0.3)).toBe(true);
+    }
   });
 });
 
@@ -367,6 +413,8 @@ describe('customs at the airport, over a morning', () => {
     const customs = t['customsOf'] as Map<string, { exit: CustomsExit; desks: { line: number[] }; place: { area: string } }>;
     const fromAbroad = t['fromAbroad'] as Map<number, { serial: number; area: string }>;
     const worked = (key: string): boolean => (t['worked'] as (key: string) => boolean).call(t, key);
+    const posts = t['posts'] as Map<string, { holder: unknown; onBreak: 'no' | 'closing' | 'yes' }>;
+    const atPost = (hand: unknown): boolean => (t['atPost'] as (hand: unknown) => boolean).call(t, hand);
     const rooms = [...customs.values()].map((c) => (t['layout'] as Layout).terminals.areas[c.exit.room].poly);
     const through = new Map([...customs].map(([area, c]) => [area, Math.hypot(c.exit.xray.on[0] - c.exit.xray.off[0], c.exit.xray.on[1] - c.exit.xray.off[1]) / CONFIG.customs.belt]));
     type Seen = { area: string; look: string | null; bags: number; station: number; since: number; until: number; on: number[]; off: number[]; first: number; done: boolean };
@@ -399,11 +447,17 @@ describe('customs at the airport, over a morning', () => {
           seen.set(serial, { area: i.area, look: i.look, bags: i.bags, station: i.station, since: i.since, until: i.until, on: [...i.on], off: [...i.off], first: r?.first ?? now, done: false });
           if (!draws.bench && i.look === 'open' && i.station >= 0 && i.since <= now && now < i.until && i.bags >= 2) draws.bench = capture(id, now, i, i.area);
           if (!draws.xray && i.look === 'xray' && i.station >= 0 && i.on.some((on, b) => on <= now && !(now >= i.off[b]))) draws.xray = capture(id, now, i, i.area);
-          // Being looked at, at a desk, bench or X-ray: its officer is there.
+          // Being looked at, at a desk, bench or X-ray, or done with and still there gathering up:
+          // its officer is there. Working the post; or, with a break come and nobody free to cover
+          // it, finishing with the party as the post shuts, taking nobody more ('closing',
+          // src/sim/behaviour/work/shifts.ts), which may come in the middle of a look as well as
+          // after it: in the morning as it runs on 3 December, at a bench at A from 08:20:36.
           if (i.station >= 0 && i.since <= now) {
             const c = customs.get(i.area)!, desks = c.exit.desks.length, benches = c.exit.benches.length;
             const post = i.look === null ? i.station : i.look === 'open' ? desks + i.station : desks + benches;
-            if (!worked(`cbp:${i.area}:${post}`)) faults.push(`${serial} at ${i.look ?? 'desk'} ${i.station} of ${i.area} at ${now} with no officer`);
+            const key = `cbp:${i.area}:${post}`, held = posts.get(key);
+            const finishing = held?.onBreak === 'closing' && atPost(held.holder);
+            if (!worked(key) && !finishing) faults.push(`${serial} at ${i.look ?? 'desk'} ${i.station} of ${i.area} at ${now} with no officer`);
           }
         } else if (r && !r.done) {
           // Through customs: a party sent on is through only once its bags are looked at.

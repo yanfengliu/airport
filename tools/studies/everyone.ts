@@ -7,6 +7,7 @@
 //   furniture  a step through furniture: desks, lanes' belts and scanners, podiums, readers, shelves, tables
 //   inside     ending a step inside a piece of furniture (once a person, once a piece)
 //   jump       a step of more than 2.5 m on one floor, off the bridges
+//   road       a step through the glass along a floor's edge where a road runs through it, or onto a road's paving
 //
 //   node tools/studies/everyone.ts [--seed 8] [--at 07:00] [--minutes 20] [--out artifacts/studies/everyone]
 
@@ -18,7 +19,7 @@ import { ACT, ROLE } from '../../src/sim/terminal/people.ts';
 import type { Sim } from '../../src/sim/sim.ts';
 import { activityName, appSim, clockOf, hhmm, parseClock, SegmentIndex, STEP_SECONDS, type AppMoment } from './study.ts';
 
-export type Rule = 'wall' | 'room' | 'furniture' | 'inside' | 'jump';
+export type Rule = 'wall' | 'room' | 'furniture' | 'inside' | 'jump' | 'road';
 /** Furniture nobody walks through: everything but what is drawn on the floor or the wall's face, and the body scanners and arches a security lane walks people through. */
 const SOLID = new Set(['desk', 'kiosk', 'xray', 'bins', 'booth', 'podium', 'reader', 'shelf', 'gondola', 'till', 'newsstand', 'counter', 'kitchen', 'table', 'lowtable', 'plant', 'bin', 'trolleys', 'atm', 'bottlefiller']);
 /** No piece of furniture is this far from its middle to an edge, metres: a point is inside only pieces whose middle is within this of it each way. */
@@ -69,6 +70,8 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
   const level = (floor: number): number => (floor === 0 ? 0 : 1);
   const walls = [new SegmentIndex<number>(), new SegmentIndex<number>()];
   t.plan.walls.forEach((w, i) => walls[w.floor === 'arrivals' ? 0 : 1].addPolyline(w.pts, i));
+  const roadside = [new SegmentIndex<number>(), new SegmentIndex<number>()];
+  t.plan.roadside.forEach((w, i) => roadside[w.floor === 'arrivals' ? 0 : 1].addPolyline(w.pts, i));
   const rooms = [new SegmentIndex<string>(), new SegmentIndex<string>()];
   for (const r of t.fittings.rooms) {
     const ring = sim.layout.terminals.areas[r.room].poly.outer;
@@ -154,6 +157,8 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
         else if (d > 0.001) {
           const wall = walls[lv].crossing(x0, y0, x1, y1);
           if (wall) report({ rule: 'wall', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: `indoor wall ${wall.tag}` });
+          if (roadside[lv].crossing(x0, y0, x1, y1)) report({ rule: 'road', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: 'through the glass along a road' });
+          else if (!t.plan.paving.clear(x1, y1, people.h[p])) report({ rule: 'road', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: 'onto a road' });
           const room = rooms[lv].crossing(x0, y0, x1, y1);
           if (room) report({ rule: 'room', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: room.tag });
           const thing = furniture[lv].crossing(x0, y0, x1, y1);

@@ -10,7 +10,7 @@ import { approachOf, type Approach, type Link } from '../src/sim/roads/net.ts';
 import { RoadSim } from '../src/sim/roads/roads.ts';
 import { VehiclePoser, type Pose } from '../src/sim/roads/pose.ts';
 import type { Vehicle, VehicleKind } from '../src/sim/roads/traffic.ts';
-import type { Layout, RoadClass } from '../src/shared/layout.ts';
+import type { Curb, Layout, RoadClass } from '../src/shared/layout.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { loadLayoutFromDisk, loadMappedLayoutFromDisk } from './helpers/layout.ts';
 import { LONE, SCENES, WEAVE_FULL, drawnInside, fittedScene, flow, park, place, roomIn, run, slipIn, type FittedScene, type Made } from './helpers/road-scenes.ts';
@@ -915,6 +915,20 @@ describe('the kerb', () => {
     expect(own).toBeGreaterThan(50);
     // A stop is made within 22 m of where it was meant, and a bus is 12 m long.
     expect(curbStretch(on.net, link)).toEqual([own + 22 + 12, 290]);
+  });
+
+  it('beside a terminal is the curb’s stretch of the map’s line, in step along the link, and turned for the link driven the other way', () => {
+    const on = scene([{ ...road([[0, 0], [300, 0]]), back: 2 }], 13);
+    const edge = on.roads.edges[0];
+    const [ahead, back] = [edge.a, edge.b].map((from) => on.net.links.find((l) => l.edge === 0 && l.from === from)!);
+    const curb: Curb = { floor: 'departures', building: 0, from: 100, to: 160, at: [130, 0] };
+    expect(kerbAlong(ahead, edge, curb)).toEqual([100, 160]);
+    expect(kerbAlong(back, edge, curb)).toEqual([140, 200]);
+    // Where the lanes were moved and the map's line is 360 m to the link's 300, the same share of it.
+    const drawn = { ...edge, mapped: { pts: [0, 0, 0, 360, 0, 0], len: 360 } };
+    const onTheMap = (kerb: readonly [number, number]): number[] => kerb.map((s) => Math.round((s / 300) * 360));
+    expect(onTheMap(kerbAlong(ahead, drawn, curb))).toEqual([100, 160]);
+    expect(onTheMap(kerbAlong(back, drawn, curb))).toEqual([200, 260]);
   });
 
   it('on the map is 2.7 km on 23 links, each clear of every other road\'s lanes and beside its terminal', () => {

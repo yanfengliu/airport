@@ -2,7 +2,12 @@ import type { NavGrid } from '../behaviour/walking/grid.ts';
 
 export type FloorRect = [number, number, number, number];
 
-export function arrivalCells(grid: NavGrid, insideBuilding: (x: number, y: number) => boolean) {
+/**
+ * The arrivals floor drawn from the cells walked: each walked cell, and each cell beside one whose
+ * middle is outside the building or, given `byRoad`, not walked for a road running through the
+ * floor nearby, so the floor reaches the facade and the road's edge, where it is cut exactly.
+ */
+export function arrivalCells(grid: NavGrid, insideBuilding: (x: number, y: number) => boolean, byRoad?: (x: number, y: number) => boolean) {
   const { cols, rows, cell, x0, y0, index } = grid;
   const mask = new Uint8Array(index.length);
   const at = (c: number, r: number) => c >= 0 && r >= 0 && c < cols && r < rows && index[r * cols + c] >= 0;
@@ -15,7 +20,8 @@ export function arrivalCells(grid: NavGrid, insideBuilding: (x: number, y: numbe
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
       const col = c + dx, row = r + dy, j = row * cols + col;
       if (col < 0 || row < 0 || col >= cols || row >= rows || mask[j] || at(col, row)) continue;
-      if (!insideBuilding(x0 + (col + 0.5) * cell, y0 + (row + 0.5) * cell)) mask[j] = 1;
+      const [x, y] = [x0 + (col + 0.5) * cell, y0 + (row + 0.5) * cell];
+      if (!insideBuilding(x, y) || byRoad?.(x, y)) mask[j] = 1;
     }
   }
   // Merge identical occupied runs from consecutive rows. The floor needs no per-cell geometry.

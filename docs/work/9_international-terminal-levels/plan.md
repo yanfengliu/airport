@@ -35,11 +35,11 @@ The departures slab. A building whose check-in and gate floors are at one height
 
 Curbs. Which roads are curbs is worked out once, as the layout is made, and the passengers' ways in and out and the road traffic's stops both take it from there. A road named for the departures or the arrivals curb serves the floor it is named for of the terminal nearest it, if it is at that floor's kerb height, within 3 m. A terminal with no such road for a floor has the unnamed public roads that run beside it at that floor's kerb height instead, along the stretch that does. So the ramps under the hall, and the named roads beside it a storey below its floors, stop being its curbs, and its west-front roads become them.
 
-Floors off the roads. A walkable cell whose middle lies on a road's paving is no floor where the paving is less than 4.5 m under the floor (4.1 m for the tallest vehicle and 0.4 m of slab) or less than 3 m over it (2.4 m of headroom and a 0.6 m deck). The plan leaves such cells out as it makes the floors, with the cells' heights as the buildings' storeys have them.
+Floors off the roads. No floor is where a road's paving is less than 4.5 m under it (4.1 m for the tallest vehicle and 0.4 m of slab) or less than 3.7 m over it (2.4 m of headroom and the 1.3 m the deck is drawn deep), taking the paving where it is drawn and driven, all its width (`src/shared/paving.ts`). The plan leaves out a walkable cell whose middle is less than half a cell from such paving, as a walker stands up to a metre or so off its cell's middle. The floors drawn are cut exactly round each stretch of such road, with glass along the cut that walkers keep to their side of; walls and the buildings' glass stop at it. The hall's raised arrivals floor is drawn as a whole slab, as the departures level is, so walled pockets nobody walks into are not holes over the roads; the boarding areas' is the gates' floor, and their arrivals are drawn where people walk. The two re-check rooms by the ramps are not places of the simulation's; they stay where the map has them, cut back with their floor, rather than moved. What is moved: customs' line inside each secondary room bends round floor a ramp takes, and arrivals whose exit stands over ground floor an airside road cuts off from their claim hall (C, E and F) come down beyond the road, through the landside hall, as does anyone coming down from the landside floor over such floor. The design is in [storeys](../../design/storeys.md).
 
 ## Acceptance criteria
 
-- [ ] `test/roads-through-floors.test.ts` passes: no road's paving within 4.5 m under or 3 m over any walking floor, on every floor of every terminal.
+- [ ] `test/roads-through-floors.test.ts` passes: no road's paving within 4.5 m under or 3.7 m over any walking floor, on every floor of every terminal, and nothing drawn inside where a vehicle on a road or its deck would meet it.
 - [ ] The Main Hall's claim halls, customs and arrival hall stand at 7.2 m and its check-in hall at 12.2 m, held by a test on the plan; the visual sweep's International Terminal captures, with the roofs off, show both floors over the roads and nothing driving through them.
 - [ ] Passengers still come and go by every way they did: the people day's criteria pass, and the hall's drop-off and pick-up are on its west-front roads, for the passengers and the road traffic.
 - [ ] The gates pass, the goldens are re-pinned with the reason, and the defect is in `docs/learning/defect-register.md`.
@@ -48,7 +48,7 @@ Floors off the roads. A walkable cell whose middle lies on a road's paving is no
 
 - [x] M1, a floor's height where it is.
 - [x] M2, the hall raised and its curbs on its west front.
-- [ ] M3, the floors kept off the roads.
+- [x] M3, the floors kept off the roads.
 - [ ] Independent review of the three together, its findings fixed or recorded.
 
 ## Outcome

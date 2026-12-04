@@ -9,9 +9,10 @@ import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { MeshBuilder, rgb } from '../src/render/builder.ts';
 import { buildInteriors } from '../src/render/static/interiors.ts';
-import { fillSplit } from '../src/render/static/split-floor.ts';
+import { fillHeights, fillSplit } from '../src/render/static/split-floor.ts';
 import { flatRingDistance, pointInFlatRing } from '../src/shared/geo.ts';
 import type { PolygonData } from '../src/shared/layout.ts';
+import { FLOOR_EDGE, pavingOf } from '../src/shared/paving.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { FLOOR } from '../src/sim/terminal/plan.ts';
 import { standInCanvases } from './helpers/canvas.ts';
@@ -126,6 +127,29 @@ describe('a floor at two heights', () => {
       expect(new Set(t.h)).toEqual(new Set([1, 2]));
       for (let k = 0; k < 3; k += 1) expect(Math.abs(side(t.x[k], t.y[k]))).toBeLessThan(1.5);
     }
+  });
+
+  it('is cut where a road runs through it, at the height too near the road, and whole elsewhere', () => {
+    // A floor 40 m by 20 m, at 1 m west of the middle and 6 m east of it; a road at the ground
+    // crosses it at x = 10, under the lower part, and one at 6 m at x = 30, through the upper.
+    const poly: PolygonData = { outer: [0, 0, 40, 0, 40, 20, 0, 20] };
+    const road = (...pts: number[]) => ({ pts, cls: 'service' as const, lanes: 2, back: 0 });
+    const paving = pavingOf([road(10, -10, 0, 10, 30, 0), road(30, -10, 6, 30, 30, 6)]);
+    const heightAt = (x: number): number => (x < 20 ? 1 : 6);
+    const b = new MeshBuilder();
+    fillHeights(b, poly, heightAt, 0, rgb(0x808080), 1, paving);
+    const tris = trianglesOf(b.build());
+    const cut = [0, 0];
+    for (const [x, y] of samples(0, 0, 40, 20, 0.25)) {
+      const [h, at] = [heightAt(x), heightsAt(tris, x, y)];
+      if (!paving.clear(x, y, h, FLOOR_EDGE)) {
+        expect(at, `${x}, ${y}`).toEqual([]);
+        cut[h === 1 ? 0 : 1] += 1;
+      } else if (paving.clear(x, y, h, FLOOR_EDGE + 0.05) && Math.abs(x - 20) > 1.5) expect(at, `${x}, ${y}`).toEqual([h]);
+    }
+    // Each road cuts the part it runs too near, across the floor.
+    expect(cut[0]).toBeGreaterThan(400);
+    expect(cut[1]).toBeGreaterThan(400);
   });
 
   it('is the International Terminal’s departures slab: at check-in’s height on the hall’s landside, at the gates’ beyond', () => {

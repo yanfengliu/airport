@@ -101,3 +101,20 @@ describe('a script', () => {
     expect([people.alive[id], grid.occupancy[grid.cellAt(5, 5)]]).toEqual([0, 0]);
   });
 });
+
+describe('a walk', () => {
+  it('cut off on its floor from where it goes is counted once, and goes straight there', () => {
+    // Two rooms with 10 m between them and no floor there, as a road at the ground cuts a terminal's.
+    const grid = new NavGrid([{ outer: [0, 0, 10, 0, 10, 10, 0, 10] }, { outer: [20, 0, 30, 0, 30, 10, 20, 10] }], 2.5, CONFIG.walking.way);
+    const people = new People(4, [grid], () => 0);
+    const goal = grid.cellAt(25, 5);
+    const field = people.addField(0, grid.field([goal]), grid.cx[goal], grid.cy[goal]);
+    const near = people.add(ROLE.agent, 0, 28, 8, 1.3, 0, 0);
+    const far = people.add(ROLE.agent, 0, 2, 2, 1.3, 0, 0);
+    for (const id of [near, far]) people.setScript(id, [STEP.walk, field, STEP.wait, 1e8]);
+    for (let tick = 0; tick < 80; tick += 1) people.step(tick * 0.5, 0.5, 0, 1);
+    expect(people.cutOff).toBe(1);
+    expect(Math.hypot(people.x[far] - grid.cx[goal], people.y[far] - grid.cy[goal])).toBeLessThan(0.01);
+    expect(grid.cellAt(people.x[near], people.y[near])).toBeGreaterThanOrEqual(0);
+  });
+});

@@ -1306,7 +1306,9 @@ function customsExit(out: Layouter, layout: Layout, plan: TerminalPlan, hall: Pl
   });
   const clear = customsLineClear(hallPoly, roomPoly, out.carousels.filter((b) => b.floor === hall.floor), stances, (ax, ay, bx, by) =>
     out.fits(hall.floor, (ax + bx) / 2, (ay + by) / 2, Math.atan2(by - ay, bx - ax), Math.hypot(bx - ax, by - ay) / 2 + 0.3, 0.4, false));
-  const c = customsExitAt(hall.id, room.room, hall.floor, exit, orient(roomPoly), roomPoly.outer, CONFIG.customs.desks, CONFIG.customs.benches, clear);
+  // The line in the room stands on its walking floor: a road under it can take some (paving.ts).
+  const roomClear: Clear = (ax, ay, bx, by) => insidePolygon(roomPoly, bx, by) && out.walkable(hall.floor, bx, by) && out.walkable(hall.floor, (ax + bx) / 2, (ay + by) / 2);
+  const c = customsExitAt(hall.id, room.room, hall.floor, exit, orient(roomPoly), roomPoly.outer, CONFIG.customs.desks, CONFIG.customs.benches, clear, roomClear);
   if (c.waits.length / 3 < LEAST_WAITS) return;
   const floor = c.floor;
   const inRoom = (x: number, y: number): boolean => insidePolygon(roomPoly, x, y);

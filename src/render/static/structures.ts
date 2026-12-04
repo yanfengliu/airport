@@ -1,8 +1,9 @@
 // Elevated structures shared by roads and rail: the deck that carries them and its piers.
 
+import { DECK_THICKNESS } from '../../shared/paving.ts';
 import { MeshBuilder, box, shade, type RGB } from '../builder.ts';
 
-export const DECK_THICKNESS = 1.3;
+export { DECK_THICKNESS };
 /** Below this height a structure is drawn as a solid ramp down to the ground. */
 export const PIER_FROM = 3.6;
 /** A deck's parapet starts at this height and reaches its full height this much higher, metres. */

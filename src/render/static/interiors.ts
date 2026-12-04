@@ -25,7 +25,9 @@ import { checkedBody, checkedGeometry, LuggageBatches } from '../models/luggage.
 import { flatMaterial, placement, propInstances, type Model, type Models } from '../models/library.ts';
 import { ORDER, solidMesh } from './common.ts';
 import { arrivalsFootprint } from './arrivals-floor.ts';
-import { fillSplit } from './split-floor.ts';
+import { fillClear, fillHeights } from './split-floor.ts';
+import { roomUnder, wallsClear } from './clear-walls.ts';
+import type { Paving } from '../../shared/paving.ts';
 import { terminalGlazing, type Wall } from './gallery-walls.ts';
 import { GATE_SIGN_MODEL, gateSignFaces, gateSigns } from './gate-signs.ts';
 import { baggageServiceFaces, baggageServicePanels } from './baggage-service.ts';
@@ -232,19 +234,24 @@ function pane(b: MeshBuilder, x0: number, y0: number, x1: number, y1: number, h0
   }
 }
 
+/** How deep the cut line along the top of a building's glass is, metres. */
+const CUT_DEPTH = 0.28;
+
 /**
  * Glass from h0 to h1 along each edge of a ring that is an outside wall, mullions every `bay`
  * metres, a base and a cut line on top. An edge with floor on both sides is where two of the
  * map's building parts meet inside a hall: no wall stands there. Each stands on the floor beside
- * it, as high as `heightAt` its middle.
+ * it, as high as `heightAt` its middle, and is no taller than the room under a road's deck over it.
  */
-function glassWalls(glass: MeshBuilder, frame: MeshBuilder, walls: readonly Wall[], heightAt: (x: number, y: number) => number, height: number, bay: number): void {
-  for (const [x0, y0, x1, y1] of walls) {
+function glassWalls(glass: MeshBuilder, frame: MeshBuilder, walls: readonly Wall[], heightAt: (x: number, y: number) => number, tall: number, bay: number, paving: Paving): void {
+  for (const w of walls) {
+    const [x0, y0, x1, y1] = w;
     const h = heightAt((x0 + x1) / 2, (y0 + y1) / 2);
+    const height = roomUnder(w, h, tall + CUT_DEPTH, paving) - CUT_DEPTH;
     const len = Math.hypot(x1 - x0, y1 - y0);
     pane(glass, x0, y0, x1, y1, h + 0.25, h + height, rgb(0xffffff));
     wallAlong(frame, x0, y0, x1, y1, h - 0.05, h + 0.25, 0.22, MULLION, MULLION);
-    wallAlong(frame, x0, y0, x1, y1, h + height, h + height + 0.28, 0.3, CUT, CUT);
+    wallAlong(frame, x0, y0, x1, y1, h + height, h + height + CUT_DEPTH, 0.3, CUT, CUT);
     const bays = Math.max(1, Math.round(len / bay));
     for (let k = 0; k <= bays; k += 1) {
       const t = k / bays;
@@ -301,12 +308,16 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     if (lv === 'down') lower.fill(floor, -0.05, UV);
     else layout.terminals.buildings.forEach((b, i) => {
       const [, checkIn, gates] = plan.storeys[i];
-      // Check-in and the gates on one floor, or check-in a storey up on the hall's landside.
-      if (checkIn === gates) fillPolygon(floor, b.poly, checkIn - 0.05, finishFor(b.name).slab, UV);
-      else fillSplit(floor, b.poly, plan.landside, checkIn - 0.05, gates - 0.05, finishFor(b.name).slab, UV);
+      // Check-in and the gates on one floor, or check-in a storey up on the hall's landside; and
+      // none where a road runs through it.
+      const colour = finishFor(b.name).slab;
+      if (checkIn === gates) fillClear(floor, b.poly, plan.paving, checkIn, -0.05, colour, UV);
+      else {
+        fillHeights(floor, b.poly, (x, y) => (plan.landside(x, y) ? checkIn : gates), -0.05, colour, UV, plan.paving);
+      }
     });
     // One continuous gallery floor, slightly above the adjoining slabs where their footprints overlap.
-    if (lv === 'up' && gallery) fillPolygon(floor, gallery, levelAt('up', ...middle(gallery)) - 0.025, finishFor('Terminal 2').slab, UV);
+    if (lv === 'up' && gallery) fillClear(floor, gallery, plan.paving, levelAt('up', ...middle(gallery)), -0.025, finishFor('Terminal 2').slab, UV);
     const mesh = solidMesh(floor, tiles, `interior-${lv}-floor`, false);
     // Drawn after the paint on the ground: the paint is pulled towards the camera so the layers on
     // the ground do not fight, and from far off that is enough to cover a floor half a metre up.
@@ -325,7 +336,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       if (!entry) byLevel.set(key, (entry = { builder: new MeshBuilder(), rank: a.level ?? 0, carpet: Boolean(look.carpet) }));
       const finish = finishAt(a.poly.outer[0], a.poly.outer[1]);
       const colour = a.kind === 'gate' ? finish.carpet : a.kind === 'checkin' || a.kind === 'claim' ? finish.slab : look.colour;
-      fillPolygon(entry.builder, a.poly as PolygonData, levelAt(lv, ...middle(a.poly)) + 0.02, colour, UV);
+      fillClear(entry.builder, a.poly as PolygonData, plan.paving, levelAt(lv, ...middle(a.poly)), 0.02, colour, UV);
     }
     const ranks = [...new Set([...byLevel.values()].map((e) => e.rank))].sort((p, q) => p - q);
     for (const [key, e] of byLevel) {
@@ -367,17 +378,24 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     const glass = new MeshBuilder();
     const frame = new MeshBuilder();
     const at = (x: number, y: number): number => levelAt(lv, x, y);
+    // What stands on the floor stands only where the floor is: clear of the roads (clear-walls.ts).
+    const clear = (w: Wall, h = at((w[0] + w[2]) / 2, (w[1] + w[3]) / 2)): Wall[] => wallsClear(w, h, plan.paving);
+    const floorName = lv === 'up' ? 'departures' : 'arrivals';
     const grids = lv === 'up' ? [terminals.plan.grids[FLOOR.landside], terminals.plan.grids[FLOOR.airside]] : [terminals.plan.grids[FLOOR.arrivals]];
     const floorAt = (x: number, y: number): boolean => grids.some((g) => g.cellAt(x, y) >= 0);
-    const exterior = lv === 'down' ? lower.glazing() : terminalGlazing(layout.terminals.buildings.map((b) => b.poly), gallery, floorAt);
+    // The buildings' glass, and along the floor's edge where a road runs through it.
+    const exterior = (lv === 'down' ? lower.glazing() : terminalGlazing(layout.terminals.buildings.map((b) => b.poly), gallery, floorAt)).flatMap((w) => clear(w));
     const gateDoors = lv === 'up' ? bridgeLines(layout).map((line) => line.threshold) : [];
     const { panels, headers } = splitGateWalls(exterior, gateDoors);
-    glassWalls(glass, frame, panels, at, GLASS_HEIGHT, 3.0);
-    for (const [ax, ay, bx, by] of headers) {
+    glassWalls(glass, frame, panels, at, GLASS_HEIGHT, 3.0, plan.paving);
+    glassWalls(glass, frame, plan.roadside.filter((w) => w.floor === floorName).map((w): Wall => [w.pts[0], w.pts[1], w.pts[2], w.pts[3]]), at, GLASS_HEIGHT, 3.0, plan.paving);
+    for (const w of headers) {
+      const [ax, ay, bx, by] = w;
       const h = at((ax + bx) / 2, (ay + by) / 2);
-      pane(glass, ax, ay, bx, by, h + GATE_DOOR_HEIGHT, h + GLASS_HEIGHT, rgb(0xffffff));
+      const height = roomUnder(w, h, GLASS_HEIGHT + CUT_DEPTH, plan.paving) - CUT_DEPTH;
+      pane(glass, ax, ay, bx, by, h + GATE_DOOR_HEIGHT, h + height, rgb(0xffffff));
       wallAlong(frame, ax, ay, bx, by, h + GATE_DOOR_HEIGHT, h + GATE_DOOR_HEIGHT + 0.12, 0.16, MULLION, MULLION);
-      wallAlong(frame, ax, ay, bx, by, h + GLASS_HEIGHT, h + GLASS_HEIGHT + 0.28, 0.3, CUT, CUT);
+      wallAlong(frame, ax, ay, bx, by, h + height, h + height + CUT_DEPTH, 0.3, CUT, CUT);
     }
     const rooms = fittings.rooms.filter(room => room.kind === 'toilets'
       ? lower.roomFloors[room.room] === (lv === 'down' ? 'arrivals' : 'departures')
@@ -393,28 +411,29 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       const fascia = FASCIA[(room.room * 5) % FASCIA.length];
       for (let i = 0; i < n; i += 1) {
         const j = (i + 1) % n;
-        const [x0, y0, x1, y1] = [r[i * 2], r[i * 2 + 1], r[j * 2], r[j * 2 + 1]];
         const edge = room.edges[i];
-        if (edge === EDGE.solid) {
-          if (concession && finish.panel === 'limestone') panelledWall(frame, x0, y0, x1, y1, h, h + ROOM_WALL, 0.16, finish, CUT);
-          else wallAlong(frame, x0, y0, x1, y1, h, h + ROOM_WALL, 0.16, wall, CUT);
-          continue;
-        }
-        // A shop front: a fascia band over glass, or over the way in.
-        if (concession && finish.panel === 'timber') panelledWall(frame, x0, y0, x1, y1, h + ROOM_WALL - 0.45, h + ROOM_WALL, 0.2, finish, CUT);
-        else wallAlong(frame, x0, y0, x1, y1, h + ROOM_WALL - 0.45, h + ROOM_WALL, 0.2, room.kind === 'toilets' ? wall : fascia, CUT);
-        if (edge === EDGE.glass) {
-          pane(glass, x0, y0, x1, y1, h + 0.05, h + ROOM_WALL - 0.45, rgb(0xffffff));
-          const len = Math.hypot(x1 - x0, y1 - y0);
-          const bays = Math.max(1, Math.round(len / 1.6));
-          for (let k = 0; k <= bays; k += 1) box(frame, x0 + ((x1 - x0) * k) / bays, y0 + ((y1 - y0) * k) / bays, h, h + ROOM_WALL - 0.45, 0.04, 0.05, Math.atan2(y1 - y0, x1 - x0), MULLION, MULLION);
+        // None of a room's wall stands where its floor is not.
+        for (const [x0, y0, x1, y1] of clear([r[i * 2], r[i * 2 + 1], r[j * 2], r[j * 2 + 1]], h)) {
+          if (edge === EDGE.solid) {
+            if (concession && finish.panel === 'limestone') panelledWall(frame, x0, y0, x1, y1, h, h + ROOM_WALL, 0.16, finish, CUT);
+            else wallAlong(frame, x0, y0, x1, y1, h, h + ROOM_WALL, 0.16, wall, CUT);
+            continue;
+          }
+          // A shop front: a fascia band over glass, or over the way in.
+          if (concession && finish.panel === 'timber') panelledWall(frame, x0, y0, x1, y1, h + ROOM_WALL - 0.45, h + ROOM_WALL, 0.2, finish, CUT);
+          else wallAlong(frame, x0, y0, x1, y1, h + ROOM_WALL - 0.45, h + ROOM_WALL, 0.2, room.kind === 'toilets' ? wall : fascia, CUT);
+          if (edge === EDGE.glass) {
+            pane(glass, x0, y0, x1, y1, h + 0.05, h + ROOM_WALL - 0.45, rgb(0xffffff));
+            const len = Math.hypot(x1 - x0, y1 - y0);
+            const bays = Math.max(1, Math.round(len / 1.6));
+            for (let k = 0; k <= bays; k += 1) box(frame, x0 + ((x1 - x0) * k) / bays, y0 + ((y1 - y0) * k) / bays, h, h + ROOM_WALL - 0.45, 0.04, 0.05, Math.atan2(y1 - y0, x1 - x0), MULLION, MULLION);
+          }
         }
       }
     }
     // The walls the map draws inside, and the rooms closed to travellers: a plain floor in each and
     // walls round it, open where its doors are. Where a wall runs along a shop's own, or along
     // another of the map's, it is drawn once.
-    const floorName = lv === 'up' ? 'departures' : 'arrivals';
     const drawn: number[] = [];
     for (const room of rooms) {
       const r = layout.terminals.areas[room.room].poly.outer;
@@ -426,7 +445,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     };
     const wall = (x0: number, y0: number, x1: number, y1: number, colour: RGB, h = at((x0 + x1) / 2, (y0 + y1) / 2)): void => {
       if (Math.hypot(x1 - x0, y1 - y0) < 0.2 || alongDrawn(x0, y0, x1, y1)) return;
-      wallAlong(frame, x0, y0, x1, y1, h, h + ROOM_WALL, 0.16, colour, CUT);
+      for (const [ax, ay, bx, by] of clear([x0, y0, x1, y1], h)) wallAlong(frame, ax, ay, bx, by, h, h + ROOM_WALL, 0.16, colour, CUT);
       drawn.push(x0, y0, x1, y1);
     };
     for (const w of terminals.plan.walls) {
@@ -436,7 +455,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     for (const room of terminals.plan.closed) {
       if (room.floor !== floorName) continue;
       const h = at(...middle(room.poly));
-      fillPolygon(frame, room.poly, h + 0.02, BACK_OF_HOUSE);
+      fillClear(frame, room.poly, plan.paving, h, 0.02, BACK_OF_HOUSE, 0);
       const r = room.poly.outer;
       for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
         for (const [x0, y0, x1, y1] of withDoors(r[j], r[j + 1], r[i], r[i + 1], room.doors)) wall(x0, y0, x1, y1, BACK_WALL, h);

@@ -427,6 +427,13 @@ export const CONFIG = {
      * than 1.44: the airport's own choice of where a crowd slows walkers, and by how much.
      */
     crowd: { busy: 5, busyPace: 0.6, packed: 9, packedPace: 0.3 },
+    /**
+     * A walk ends within `arrived` tenths of a cell of its goal on the walking field; someone who
+     * comes onto another floor takes the walkable cell there nearest where they stand, within
+     * `enterReach` metres (src/sim/terminal/people.ts).
+     */
+    arrived: 12,
+    enterReach: 30,
   },
 
   restrooms: {

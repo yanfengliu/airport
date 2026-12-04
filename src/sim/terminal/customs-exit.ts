@@ -132,13 +132,13 @@ export type Clear = (ax: number, ay: number, bx: number, by: number) => boolean;
  * Customs at a hall's way out: `desks` desks across it where it crosses the hall's edge at `x`, `y`
  * running on out `dx`, `dy`, and the line for them back into the hall, where `clear` lets it stand;
  * and the room, as mapped by its outer `ring`, laid out in the frame of its smallest bounding
- * rectangle, with `benches` benches.
+ * rectangle, with `benches` benches, and the line inside its door where `roomClear` lets it stand.
  */
 export function customsExitAt(
   hall: number, room: number, floor: number,
   exit: { x: number; y: number; dx: number; dy: number },
   frame: { x: number; y: number; ux: number; uy: number; halfL: number; halfW: number }, ring: readonly number[],
-  desks: number, benches: number, clear: Clear = () => true,
+  desks: number, benches: number, clear: Clear = () => true, roomClear: Clear = () => true,
 ): CustomsExit {
   const C = CUSTOMS;
   const E: V = [exit.x, exit.y], d: V = [exit.dx, exit.dy], n: V = [-exit.dy, exit.dx];
@@ -176,14 +176,18 @@ export function customsExitAt(
   // The door in the end wall, in from the side.
   const doorB = side(frame.halfL - C.doorIn) - C.doorIn, doorA = end(doorB);
   const door = pt(doorA - C.doorOut, doorB), doorOut = pt(doorA + C.doorOut, doorB);
-  // The line along the wall on the desks' side, first first: its head by the door, facing it, the rest on into the room.
-  const roomWaits: number[] = [];
-  for (let j = 0; j < C.roomWaits; j += 1) {
-    const a = doorA - C.lineFrom - j * C.step;
-    roomWaits.push(...pt(a, side(a) - C.lineOff), angle(u));
-  }
   // The X-ray, its front and screen to the far side; its belt, a little towards the desks' side, from the door's end on in.
   const xa = doorA - C.xrayAlong, xb = side(xa) - C.xrayIn;
+  // The line along the wall on the desks' side, first first: its head by the door, facing it, the
+  // rest on into the room, in single file along the wall where the floor is clear (`roomClear`),
+  // bending off it round what is in the way: never nearer the wall than its head is, nor nearer
+  // the X-ray than a step beyond where a party stands at it.
+  const along = (x: number, y: number): number => (x - middle[0]) * u[0] + (y - middle[1]) * u[1];
+  const across = (x: number, y: number): number => (x - middle[0]) * w[0] + (y - middle[1]) * w[1];
+  const byXray = xb + C.xrayDepth / 2 + C.beside + C.step;
+  const inLane = (x: number, y: number): boolean => across(x, y) <= side(along(x, y)) - C.lineOff + 1e-9 && across(x, y) >= byXray;
+  const headA = doorA - C.lineFrom;
+  const roomWaits = lineBack(pt(headA, side(headA) - C.lineOff), [-u[0], -u[1]], (ax, ay, bx, by) => inLane(bx, by) && roomClear(ax, ay, bx, by), C.roomWaits, C.step);
   const beltB = xb + C.beltBack;
   const xray: CustomsXray = {
     at: [...pt(xa, xb), angle(back)],

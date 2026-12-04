@@ -901,7 +901,8 @@ export class Terminals {
       }
       for (const i of sides) obstacles[f.floor === FLOOR.arrivals ? 0 : 1].add(c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1]);
     }
-    for (const w of this.plan.walls) for (let i = 2; i + 1 < w.pts.length; i += 2) obstacles[w.floor === 'arrivals' ? 0 : 1].add(w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1]);
+    // The walls, and the glass along the floors' edges where a road runs through them.
+    for (const w of [...this.plan.walls, ...this.plan.roadside]) for (let i = 2; i + 1 < w.pts.length; i += 2) obstacles[w.floor === 'arrivals' ? 0 : 1].add(w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1]);
     // The walls and glass drawn round shops, cafés, lounges and restrooms are walls to walkers too,
     // who go in and out by their doors and open sides.
     for (const r of this.fittings.rooms) {
@@ -1103,6 +1104,32 @@ export class Terminals {
       this.fieldId.set(place.id, id);
     }
     return id;
+  }
+
+  /**
+   * The steps off the airside by an area's exit onto `floor`, and where they come out: the exit;
+   * down onto the arrivals floor, by the area's way down (`TerminalPlan.down`), on through the
+   * landside hall first where that is beyond the exit.
+   */
+  private outBy(area: string, floor: number): { steps: number[]; at: Place | undefined } {
+    const out = this.plan.exit.get(area) ?? [...this.plan.exit.values()][0];
+    if (!out) return { steps: [STEP.floor, floor], at: undefined };
+    const down = floor === FLOOR.arrivals ? this.plan.down.get(out.area) ?? out : out;
+    const via = down === out ? [] : [STEP.floor, down.floor, STEP.walk, this.field(down)];
+    return { steps: [STEP.walk, this.field(out), ...via, STEP.floor, floor], at: down };
+  }
+
+  /**
+   * The steps from where a walker stands, off the airside, onto `floor`, and where it comes onto
+   * it: where it stands; but coming down from the landside floor onto floor cut off from the claim
+   * halls, by the nearest way down on foot (`TerminalPlan.downFrom`).
+   */
+  private ontoFloor(person: number, floor: number): { steps: number[]; at: { x: number; y: number } } {
+    const people = this.people;
+    const here = { x: people.x[person], y: people.y[person] };
+    if (people.floor[person] === floor) return { steps: [], at: here };
+    const down = floor === FLOOR.arrivals && people.floor[person] === FLOOR.landside ? this.plan.downFrom(here.x, here.y) : null;
+    return down ? { steps: [STEP.walk, this.field(down), STEP.floor, floor], at: { x: down.x, y: down.y } } : { steps: [STEP.floor, floor], at: here };
   }
 
   /**
@@ -2568,11 +2595,7 @@ export class Terminals {
     this.reportAt.set(person, office);
     const people = this.people;
     const steps: number[] = [];
-    if (people.floor[person] === FLOOR.airside) {
-      const out = this.plan.exit.get(area) ?? [...this.plan.exit.values()][0];
-      if (out) steps.push(STEP.walk, this.field(out));
-    }
-    if (people.floor[person] !== office.service.floor) steps.push(STEP.floor, office.service.floor);
+    steps.push(...(people.floor[person] === FLOOR.airside ? this.outBy(area, office.service.floor) : this.ontoFloor(person, office.service.floor)).steps);
     people.setScript(person, [...steps, STEP.walk, office.lineField, STEP.notify, EVENT.atService]);
     return true;
   }
@@ -2592,20 +2615,10 @@ export class Terminals {
   /** Script the way out of the building from wherever the walker is. */
   private leaveBuilding(person: number, area: string, by: PlaceKind): void {
     const people = this.people;
-    const steps: number[] = [];
-    const here = { x: people.x[person], y: people.y[person] };
-    if (people.floor[person] === FLOOR.airside) {
-      const out = this.plan.exit.get(area) ?? [...this.plan.exit.values()][0];
-      if (out) steps.push(STEP.walk, this.field(out));
-      steps.push(STEP.floor, by === 'pickup' ? FLOOR.arrivals : FLOOR.landside);
-      if (out) {
-        here.x = out.x;
-        here.y = out.y;
-      }
-    } else {
-      const floor = by === 'pickup' ? FLOOR.arrivals : FLOOR.landside;
-      if (people.floor[person] !== floor) steps.push(STEP.floor, floor);
-    }
+    const floor = by === 'pickup' ? FLOOR.arrivals : FLOOR.landside;
+    const out = people.floor[person] === FLOOR.airside ? this.outBy(area, floor) : this.ontoFloor(person, floor);
+    const steps = [...out.steps];
+    const here = out.at ?? { x: people.x[person], y: people.y[person] };
     const way = this.nearestWay(here, by) ?? this.nearestWay(here, 'pickup');
     // A passenger with no BART ticket buys one at the machines on the way.
     const machines = way && people.role[person] === ROLE.passenger ? this.machines.get(way.id) : undefined;
@@ -3354,9 +3367,8 @@ export class Terminals {
     const steps: number[] = [];
     const customs = international ? this.plan.customs.get(area) ?? [...this.plan.customs.values()][0] : undefined;
     if (customs) steps.push(...this.entryWay(customs), STEP.queue, this.queueAt(customs));
-    const out = this.plan.exit.get(area) ?? [...this.plan.exit.values()][0];
-    if (out) steps.push(STEP.walk, this.field(out));
-    steps.push(STEP.floor, FLOOR.arrivals);
+    const out = this.outBy(area, FLOOR.arrivals);
+    steps.push(...out.steps);
     const claims = this.plan.claim.get(area);
     const claim = claims ? (international ? claims.international : claims.domestic) : undefined;
     if (bags) {
@@ -3389,7 +3401,9 @@ export class Terminals {
       }
     }
     if (bags && claim) {
-      this.activityPlace[id] = out?.id ?? -1;
+      // Where they came down to the arrivals floor, which a passenger at a shared hall's belt with no
+      // place to wait goes back towards (EVENT.atClaim).
+      this.activityPlace[id] = out.at?.id ?? -1;
       // Choose a reserved position from the arrivals entrance, before entering a crowded belt aisle.
       steps.push(STEP.notify, EVENT.atClaim);
     } else {

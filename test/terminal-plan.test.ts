@@ -9,23 +9,73 @@ import { withCurbs } from '../src/shared/curbs.ts';
 import { insidePolygon, withinAny } from '../src/sim/terminal/fittings.ts';
 import { AIRLINES } from '../src/sim/fleet.ts';
 import { UNREACHABLE } from '../src/sim/behaviour/walking/grid.ts';
-import { buildTerminalPlan, FLOOR } from '../src/sim/terminal/plan.ts';
+import { buildTerminalPlan, FLOOR, WALK_EDGE } from '../src/sim/terminal/plan.ts';
 import { loadLayoutFromDisk, loadMappedLayoutFromDisk } from './helpers/layout.ts';
 
 const layout = loadLayoutFromDisk();
 const plan = buildTerminalPlan(layout, AIRLINES);
 
 describe('the floor plan of the terminals', () => {
-  it('stands where the map draws the terminals’ roads, wherever their lanes are put', () => {
+  it('stands where the map draws the terminals’ roads, wherever their lanes are put, but for the floor their paving takes', () => {
     // The halls are told from the Departures roads and the curbs from the map's lines (curbs.ts, marked as the layout is made), and the lanes of some of those roads are moved (road-fit.ts).
     const moved = layout.roads.edges.filter((e) => (e.name === 'Departures' || e.name === 'Arrivals' || e.curb) && e.mapped);
     expect(moved.length).toBeGreaterThan(10);
     const mapped = loadMappedLayoutFromDisk();
     const asMapped = buildTerminalPlan({ ...mapped, roads: withCurbs(mapped.roads, mapped.terminals.buildings) }, AIRLINES);
-    expect(plan.places).toEqual(asMapped.places);
-    expect(plan.ways).toEqual(asMapped.ways);
-    expect(plan.doorways).toEqual(asMapped.doorways);
     expect(plan.grids.length).toBe(asMapped.grids.length);
+    // The halls are the same, cell for cell.
+    let cells = 0;
+    plan.grids.forEach((g) => {
+      for (let c = 0; c < g.count; c += 1, cells += 1) expect(plan.landside(g.cx[c], g.cy[c])).toBe(asMapped.landside(g.cx[c], g.cy[c]));
+    });
+    expect(cells).toBeGreaterThan(40_000);
+    // A floor is walked only half a cell clear of where a road's paving is drawn, and the lanes of
+    // some roads are moved (paving.ts), so the floors differ there. Every place and way is as it is
+    // from the map's lines, but one whose cell either paving takes, which is on a cell nearby.
+    const taken = (p: typeof plan, floor: number, x: number, y: number): boolean => p.grids[floor].cellAt(x, y) === -1 && !p.paving.clear(x, y, p.heightAt(floor, x, y), WALK_EDGE);
+    // But the ways down to the arrivals floor, last of all: one is where the paving cuts the floor
+    // below an exit off from its claim halls (test/standard-claim-halls.test.ts), so where the paving
+    // is decides which exits have one.
+    const placed = (p: typeof plan) => p.places.filter((q) => q.kind !== 'down');
+    for (const p of [plan, asMapped]) expect(p.places.slice(placed(p).length).every((q) => q.kind === 'down')).toBe(true);
+    let shifted = 0;
+    for (const [list, other] of [[placed(plan), placed(asMapped)], [plan.ways, asMapped.ways]] as const) {
+      expect(list.length).toBe(other.length);
+      list.forEach((p, i) => {
+        const q = other[i];
+        expect({ ...p, cell: 0, x: 0, y: 0 }).toEqual({ ...q, cell: 0, x: 0, y: 0 });
+        if (p.x === q.x && p.y === q.y) return;
+        expect(taken(plan, p.floor, q.x, q.y) || taken(asMapped, p.floor, p.x, p.y), `${p.name} at ${p.x}, ${p.y}, from the map's lines at ${q.x}, ${q.y}`).toBe(true);
+        expect(Math.hypot(p.x - q.x, p.y - q.y)).toBeLessThan(10);
+        shifted += 1;
+      });
+    }
+    expect(shifted).toBeLessThanOrEqual(6);
+    // And the doorways cut in the map's walls are where they are from the map's lines, or within a
+    // few metres; but for a few near the floor either paving takes: a doorway is cut where a wall
+    // leaves floor beside it cut off without one (doorways.ts), and which pieces those are changes
+    // for a few cells round floor that goes.
+    const byPaving = (floor: number, x: number, y: number): boolean => {
+      for (let dx = -15; dx <= 15; dx += 1.25) {
+        for (let dy = -15; dy <= 15; dy += 1.25) {
+          if ([plan, asMapped].some((p) => !p.paving.clear(x + dx, y + dy, p.heightAt(floor, x + dx, y + dy), WALK_EDGE))) return true;
+        }
+      }
+      return false;
+    };
+    let differ = 0;
+    for (const [one, other] of [[plan.doorways, asMapped.doorways], [asMapped.doorways, plan.doorways]]) {
+      for (let i = 0; i < one.length; i += 3) {
+        const [x, y, floor] = [one[i], one[i + 1], one[i + 2]];
+        let least = Infinity;
+        for (let k = 0; k < other.length; k += 3) if (other[k + 2] === floor) least = Math.min(least, Math.hypot(other[k] - x, other[k + 1] - y));
+        if (least < 3) continue;
+        expect(byPaving(floor, x, y), `doorway at ${x}, ${y}`).toBe(true);
+        differ += 1;
+      }
+    }
+    expect(differ).toBeLessThanOrEqual(8);
+    expect(plan.doorways.length).toBeGreaterThan(1000);
   });
 
   it('lets every gate be walked to from its own concourse after security', () => {

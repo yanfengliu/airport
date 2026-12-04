@@ -46,8 +46,8 @@ export const STEP = {
 const STEPS = 14;
 /** In `aim`: walking to the seat held, to sit down on arrival. */
 const SEAT = -2;
-/** Distance-field value below which a walk has arrived (tenths of a cell). */
-const ARRIVED = 12;
+/** Distance-field value below which a walk has arrived (tenths of a cell); how far, metres, from where someone comes onto a floor the cell they take there may be. */
+const { arrived: ARRIVED, enterReach: ENTER_REACH } = CONFIG.walking;
 const CROWD = CONFIG.walking.crowd;
 
 export const BRIDGE_FLOW = { boarding: 1, arriving: 2 } as const;
@@ -77,6 +77,8 @@ export class People {
   private readonly crossings = new Map<number, Crossing>();
   /** One past the highest index ever used. */
   high = 0;
+  /** How many walks have found the walker on floor cut off from where it was going, and sent it straight there instead, through whatever is between. */
+  cutOff = 0;
   alive: Uint8Array;
   role: Uint8Array;
   act: Uint8Array;
@@ -448,7 +450,7 @@ export class People {
       this.cell[id] = -1;
       return;
     }
-    const cell = grid.nearestCell(this.x[id], this.y[id], 30);
+    const cell = grid.nearestCell(this.x[id], this.y[id], ENTER_REACH);
     this.cell[id] = cell;
     if (cell >= 0) grid.occupancy[cell] += 1;
   }
@@ -616,13 +618,20 @@ export class People {
         this.until[id] = now + arg;
         this.act[id] = ACT.away;
         return false;
-      case STEP.floor:
+      case STEP.floor: {
         this.leaveCell(id);
         this.floor[id] = arg;
         this.enterCell(id);
-        if (this.cell[id] >= 0) this.h[id] = this.floorHeight(arg, this.cell[id]);
+        const [grid, cell] = [this.grids[arg], this.cell[id]];
+        if (cell >= 0) {
+          // No floor where they stand, as over a wall, a room or a road the floor stops short of:
+          // onto the nearest there is, the middle of the cell they take.
+          if (grid.cellAt(this.x[id], this.y[id]) !== cell) [this.x[id], this.y[id]] = [grid.cx[cell], grid.cy[cell]];
+          this.h[id] = this.floorHeight(arg, cell);
+        }
         this.next(id);
         return true;
+      }
       case STEP.notify:
         this.next(id);
         this.events?.notify(id, arg);
@@ -647,6 +656,7 @@ export class People {
     }
     if (field[cell] === UNREACHABLE) {
       // Cut off from the goal on this floor: walk straight for it.
+      this.cutOff += 1;
       const f = this.tx[id] | 0;
       this.tx[id] = this.fieldGoal[f * 2];
       this.ty[id] = this.fieldGoal[f * 2 + 1];

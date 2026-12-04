@@ -31,6 +31,12 @@
 // the ropes to the entrance, or to the open back of the first lane when their place is in it, and
 // someone bound for the crowd past the ropes from between them goes along the line to its entrance
 // and out (2). What remains is held below and lowered as it is fixed.
+//
+// On 3 December, with the floors kept off the roads that run through them (docs/design/storeys.md),
+// arrivals coming down at D's exit, over the edge of a road the ground floor stops short of, stepped
+// off the paving and through the glass along it onto the floor, 616 steps in ten minutes; now
+// someone who comes onto a floor where there is none under them steps onto the nearest of it, and
+// nobody steps through that glass or onto a road.
 
 import { describe, expect, it } from 'vitest';
 import { appSim } from '../tools/studies/study.ts';
@@ -63,6 +69,10 @@ describe('everyone walking in the terminals, ten minutes from 07:00', () => {
 
   it('moves nobody more than a step at a time on a floor', () => {
     expect(total('jump')).toBe(0);
+  });
+
+  it('keeps everyone off the roads that run through the floors, behind the glass along them', () => {
+    expect(total('road')).toBe(0);
   });
 });
 
