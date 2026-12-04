@@ -2,10 +2,12 @@
 // made-up scene of its own with made-up numbers, nothing of the airport: when a bag nobody takes is
 // swept off a belt, and which an agent goes for in one trip; which flights may carry a bag whose
 // owner is not aboard, and what comes off a hold to reach one; which parties have an odd-size item,
-// how much later it comes out, and how much of a belt it takes; and who customs sends to secondary,
-// and how long their bags are looked at there. What the airport makes of them is held by its own
-// tests (test/baggage-service.test.ts, test/bag-match.test.ts, test/odd-size.test.ts,
-// test/customs-exit.test.ts).
+// how much later it comes out, and how much of a belt it takes; who customs sends to secondary,
+// and how long their bags are looked at there; and how long a bag takes through the bag room, when
+// a flight's make-up is open, when its carts go out, which bags changing planes go straight
+// across, and which flight a bag that missed its own is sent on. What the airport makes of them is
+// held by its own tests (test/baggage-service.test.ts, test/bag-match.test.ts, test/odd-size.test.ts,
+// test/customs-exit.test.ts, test/bag-room.test.ts).
 // Bound: the rules' bookkeeping, not where agents walk.
 
 import { describe, expect, it } from 'vitest';
@@ -14,6 +16,7 @@ import { bagFliesAlone, dig } from '../src/sim/behaviour/baggage/match.ts';
 import { oddItem, oddLater, placesFor, type OddSizeTerms } from '../src/sim/behaviour/baggage/odd-size.ts';
 import { carriers } from '../src/sim/behaviour/baggage/carrying.ts';
 import { exitTime, liftedOff, liftTimes, referral, searchTime, type CustomsTerms } from '../src/sim/behaviour/baggage/customs.ts';
+import { atMakeUp, cartGoes, makeUpOpen, sendOn, sortTime, transferWay, type SortTerms } from '../src/sim/behaviour/baggage/sorting.ts';
 import { Rng } from '../src/sim/rng.ts';
 
 describe('bags nobody takes', () => {
@@ -281,5 +284,112 @@ describe('customs at the way out', () => {
     expect(() => liftTimes(new Rng(1), 2, { ...terms, lift: [0, 3] })).toThrow();
     expect(() => liftedOff([1, 2], 10, 0, [3])).toThrow();
     expect(() => liftedOff([1], -1, 0, [3])).toThrow();
+  });
+});
+
+describe('the bag room', () => {
+  const terms: SortTerms = {
+    open: 10800, close: 1800, belts: [200, 400], transferBelts: [100, 200],
+    onScreen: 0.2, screenFor: [30, 120], searched: 0.1, searchFor: [600, 1200],
+    unread: 0.03, keyFor: [60, 240], cart: 16, hot: 3000, shut: 600,
+  };
+
+  it('takes a bag from a desk along the belts through the screening machine, a look on a screen, a search and a tag keyed in each adding its time where drawn', () => {
+    // On the belts for 300 s, looked at on a screen for 75, searched for 900, its tag keyed in for 150: seven draws.
+    const all = drawing([0.5, 0.1, 0.5, 0.05, 0.5, 0.01, 0.5]);
+    expect(sortTime(all, 'desk', terms)).toEqual({ seconds: 300 + 75 + 900 + 150, onScreen: true, searched: true, keyed: true });
+    expect(all.drawn).toEqual(['range', 'chance', 'range', 'chance', 'range', 'chance', 'range']);
+    // Cleared by the machine and read: the belts alone, three draws.
+    const clear = drawing([0, 0.9, 0.9]);
+    expect(sortTime(clear, 'desk', terms)).toEqual({ seconds: 200, onScreen: false, searched: false, keyed: false });
+    expect(clear.drawn).toEqual(['range', 'chance', 'chance']);
+    // Looked at on a screen and cleared there.
+    const screened = drawing([1, 0.1, 1, 0.5, 0.9]);
+    expect(sortTime(screened, 'desk', terms)).toEqual({ seconds: 400 + 120, onScreen: true, searched: false, keyed: false });
+  });
+
+  it('takes a bag from the transfer input along its own belts with no screening, its tag keyed in where it is not read', () => {
+    const read = drawing([0.5, 0.9]);
+    expect(sortTime(read, 'transfer', terms)).toEqual({ seconds: 150, onScreen: false, searched: false, keyed: false });
+    expect(read.drawn).toEqual(['range', 'chance']);
+    const unread = drawing([0, 0.01, 1]);
+    expect(sortTime(unread, 'transfer', terms)).toEqual({ seconds: 100 + 240, onScreen: false, searched: false, keyed: true });
+  });
+
+  it('screens about the share it is to look at on a screen and search, over many bags', () => {
+    const random = new Rng(3);
+    let screen = 0, searched = 0, keyed = 0;
+    for (let i = 0; i < 20000; i += 1) {
+      const s = sortTime(random, 'desk', terms);
+      screen += Number(s.onScreen);
+      searched += Number(s.searched);
+      keyed += Number(s.keyed);
+      expect(s.seconds).toBeGreaterThanOrEqual(200);
+      expect(s.seconds).toBeLessThanOrEqual(400 + 120 + 1200 + 240);
+      if (!s.onScreen) expect(s.searched).toBe(false);
+    }
+    expect(screen / 20000).toBeCloseTo(0.2, 1);
+    expect(searched / 20000).toBeCloseTo(0.02, 2);
+    expect(keyed / 20000).toBeCloseTo(0.03, 2);
+  });
+
+  it('has a flight\'s make-up open from three hours before it leaves until half an hour before: a bag before then waits in the store, one after has missed its flight', () => {
+    const { opens, closes } = makeUpOpen(20000, terms);
+    expect([opens, closes]).toEqual([20000 - 10800, 20000 - 1800]);
+    expect(atMakeUp(opens - 1, opens, closes)).toBe('store');
+    expect(atMakeUp(opens, opens, closes)).toBe('cart');
+    expect(atMakeUp(closes - 1, opens, closes)).toBe('cart');
+    expect(atMakeUp(closes, opens, closes)).toBe('late');
+  });
+
+  it('sends a cart out to the aircraft once it is full, and the last once the make-up has closed, with whatever it has', () => {
+    expect(cartGoes(15, 100, 5000, terms)).toBe(false);
+    expect(cartGoes(16, 100, 5000, terms)).toBe(true);
+    expect(cartGoes(3, 4999, 5000, terms)).toBe(false);
+    expect(cartGoes(3, 5000, 5000, terms)).toBe(true);
+    // An empty cart goes nowhere.
+    expect(cartGoes(0, 9000, 5000, terms)).toBe(false);
+  });
+
+  it('sends bags changing planes straight across when their onward flight leaves soon, unless even that run is too late for its hold, and otherwise by the bag room', () => {
+    // Off at 1000, the onward flight leaving within 3000 s: across, a run of 300 s.
+    expect(transferWay(1000, 1000 + 2999, 300, terms)).toBe('across');
+    expect(transferWay(1000, 1000 + 3000, 300, terms)).toBe('sorter');
+    // Its hold shut 600 s before it leaves: a run there by then, and no later.
+    expect(transferWay(1000, 1900, 300, terms)).toBe('across');
+    expect(transferWay(1000, 1899, 300, terms)).toBe('late');
+  });
+
+  it('sends a bag that missed its flight on the first of its airline\'s later flights to the same place whose make-up is still open, or on none', () => {
+    const missed = { airline: 'UA', to: 'SEA', departs: 10000 };
+    const later = [
+      { airline: 'UA', to: 'SEA', departs: 30000 },
+      { airline: 'AS', to: 'SEA', departs: 12000 },
+      { airline: 'UA', to: 'LAX', departs: 13000 },
+      { airline: 'UA', to: 'SEA', departs: 20000 },
+      { airline: 'UA', to: 'SEA', departs: 12500 },
+      missed,
+    ];
+    // At 10000 the one at 12500 closes at 10700: open still, and the first.
+    expect(sendOn(later, missed, 10000, terms)).toBe(later[4]);
+    // At 10700 it has closed: the next, at 20000.
+    expect(sendOn(later, missed, 10700, terms)).toBe(later[3]);
+    expect(sendOn(later, missed, 28199, terms)).toBe(later[0]);
+    expect(sendOn(later, missed, 28200, terms)).toBeUndefined();
+  });
+
+  it('refuses terms that are no bag room\'s, and carts that are not', () => {
+    expect(() => makeUpOpen(0, { ...terms, open: 1000, close: 2000 })).toThrow();
+    expect(() => makeUpOpen(0, { ...terms, close: -1 })).toThrow();
+    expect(() => sortTime(new Rng(1), 'desk', { ...terms, belts: [400, 200] })).toThrow();
+    expect(() => sortTime(new Rng(1), 'desk', { ...terms, onScreen: 1.5 })).toThrow();
+    expect(() => sortTime(new Rng(1), 'desk', { ...terms, searchFor: [-1, 10] })).toThrow();
+    expect(() => cartGoes(1, 0, 10, { ...terms, cart: 0 })).toThrow();
+    expect(() => cartGoes(17, 0, 10, terms)).toThrow();
+    expect(() => cartGoes(1.5, 0, 10, terms)).toThrow();
+    expect(() => transferWay(0, 10, 5, { ...terms, hot: -1 })).toThrow();
+    expect(() => transferWay(0, 10, -5, terms)).toThrow();
+    expect(() => makeUpOpen(0, { ...terms, shut: 2000 })).toThrow();
+    expect(() => atMakeUp(0, 10, 10)).toThrow();
   });
 });

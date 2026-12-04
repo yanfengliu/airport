@@ -197,7 +197,9 @@ describe('the offices over a morning', () => {
     const reports: number[] = [];
     // The bags each office holds that its runners took off belts: not those taken off flights for their owners.
     const held = () => services.map((_, i) => t.baggageServiceState(i)!).map((st) => st.held.filter((id) => id >= 0).length + st.behind - st.forOwners);
-    let sent = 0;
+    // Looked at whenever no runner is out, as one walking back holds what they took off a belt until it is in the pen.
+    const balance: string[] = [];
+    let sent = 0, quiet = 0;
     for (let tick = 0; tick < (3 * 3600) / 5; tick += 1) {
       sim.run(5);
       const now = sim.time;
@@ -245,8 +247,13 @@ describe('the offices over a morning', () => {
         const ids = st.held.filter((id) => id >= 0);
         if (new Set(ids).size !== ids.length) faults.push(`office ${i}: a bag in two spots`);
       });
+      if (services.every((_, i) => t.baggageServiceState(i)!.runner < 0)) {
+        quiet += 1;
+        const b = t.stats.bags, swept = heldNow.reduce((a, c) => a + c, 0);
+        if (swept !== b.swept || t.bagsHeldAtServices() !== b.swept + t.offloadedBagsHeld()) balance.push(`at ${now}: ${swept} held of ${b.swept} swept, ${t.bagsHeldAtServices()} in all of ${b.swept + t.offloadedBagsHeld()}`);
+      }
     }
-    return { t, taken, faults, sent, reports, held: held(), stillLeft: [...left.values()].map((b) => sim.time - b.fedAt) };
+    return { t, taken, faults, sent, quiet, balance, reports, stillLeft: [...left.values()].map((b) => sim.time - b.fedAt) };
   });
 
   it('takes each bag nobody comes for off its belt once it has gone round for the time the sweep allows, and soon after', () => {
@@ -259,12 +266,13 @@ describe('the offices over a morning', () => {
     expect(stillLeft.filter((s) => s > after + 900)).toEqual([]);
   });
 
-  it('holds at each office every bag its runners took off, and sends one runner at a time', () => {
-    const { t, held, sent } = morning();
+  it('holds at each office every bag its runners took off, whenever no runner is out, and sends one runner at a time', () => {
+    const { t, sent, quiet, balance } = morning();
     const b = t.stats.bags;
     expect(sent).toBeGreaterThan(5);
-    expect(held.reduce((a, c) => a + c, 0)).toBe(b.swept);
-    expect(t.bagsHeldAtServices()).toBe(b.swept + t.offloadedBagsHeld());
+    // Not only at the morning's end, when a runner may be on the way back with a bag (it was, from 3 December).
+    expect(quiet).toBeGreaterThan(1000);
+    expect(balance).toEqual([]);
     // Every arriving bag is collected, lost, held, or still inside.
     expect(b.collected + b.lost + b.swept + t.arrivingBagsInside()).toBe(b.arrived);
   });

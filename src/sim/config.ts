@@ -476,6 +476,45 @@ export const CONFIG = {
     offload: { respond: [300, 720] as [number, number], toOffice: [900, 1500] as [number, number], handBack: [120, 300] as [number, number] },
   },
 
+  sorting: {
+    /**
+     * The bag room (work unit 8 M5, src/sim/behaviour/baggage/sorting.ts). A flight's make-up opens
+     * three hours before it leaves, when airlines start to take its bags at the desks, and closes
+     * half an hour before, the last cart then out to be loaded in time; a bag sorted earlier waits in
+     * the early bag store, and one sorted later has missed its flight.
+     */
+    open: 3 * 3600,
+    close: 30 * 60,
+    /**
+     * Seconds along the belts to the make-up: from a desk, down to the bag room through the screening
+     * machine, about 4 to 8 minutes; from the transfer input, 2 to 4. Of the bags screened, a fifth
+     * looked at again on a screen by an officer, for half a minute to 2 minutes; of those, one in
+     * eight searched by hand, 8 to 20 minutes with the wait for it; and three tags in a hundred missed
+     * by the readers and keyed in by hand, 1 to 4 minutes.
+     */
+    belts: [240, 480] as [number, number],
+    transferBelts: [120, 240] as [number, number],
+    onScreen: 0.2,
+    screenFor: [30, 120] as [number, number],
+    searched: 0.125,
+    searchFor: [480, 1200] as [number, number],
+    unread: 0.03,
+    keyFor: [60, 240] as [number, number],
+    /** Bags a cart takes from the make-up to the aircraft. */
+    cart: 16,
+    /** Bags changing planes whose onward flight leaves within an hour of their being off the inbound aircraft go straight across. */
+    hot: 3600,
+    /** Seconds before departure after which nothing more is loaded: a run straight across that comes later is too late. */
+    shut: 10 * 60,
+    /**
+     * The tugs pulling the carts on the apron's service roads: metres a second, the roads taken as
+     * this many times the way as the crow flies, and seconds to hitch the carts and unhitch them.
+     */
+    tug: 5,
+    road: 1.4,
+    hitch: 60,
+  },
+
   oddSize: {
     /**
      * Odd-size items (work unit 8 M3, src/sim/behaviour/baggage/odd-size.ts): of the parties

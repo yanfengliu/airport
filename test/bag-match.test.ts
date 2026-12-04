@@ -1,9 +1,9 @@
 // Bags whose owner is not aboard (work unit 8, M2). On a flight abroad no checked bag flies without
 // its owner: when the doors close without someone who checked bags, their bags come off before it
-// leaves. A bag not yet at the hold is pulled from its cart; one in it is dug out by a crew called
-// to the hold, everything loaded after it coming off first and going back after, once for every
-// bag asked off by the time the crew is there; the aircraft waits for the hold to be shut again,
-// and the departures board says why. The bags go by the bag room to the baggage service
+// leaves. A bag not yet in the hold is pulled from the bag room or its cart; one in it is dug out by
+// a crew called to the hold, everything loaded after it coming off first and going back after, once
+// for every bag asked off by the time the crew is there; the aircraft waits for the hold to be shut
+// again, and the departures board says why. The bags go by the bag room to the baggage service
 // office of the claim hall their owner comes down to, who waits there for them, is called to the
 // counter once they are in its pen, and goes home with them. On a flight within the US the bags fly.
 // Bound: the rules (which flights a bag may fly on alone, what comes off a hold) on made-up scenes
@@ -18,39 +18,40 @@ import { Sim } from '../src/sim/sim.ts';
 import { BaggageRamp } from '../src/sim/terminal/baggage-ramp.ts';
 import { STEP } from '../src/sim/terminal/people.ts';
 import { FLOOR } from '../src/sim/terminal/plan.ts';
+import { balanced, counts, plain, site as bagRoom } from './helpers/bag-room.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { once } from './helpers/once.ts';
 
 const rotation: Rotation = { id: 0, airline: 'UA', type: 'B738', tail: 'N1', arrFlight: 'UA 1', depFlight: 'UA 2',
-  from: 'LAX', to: 'NRT', arr: 0, dep: 7200, paxIn: 45, paxOut: 45, stand: 'G2', customs: false, internationalOut: true };
-const counts = () => ({ checked: 0, transferAccepted: 0, pendingOutbound: 0, loaded: 0, returned: 0, leftBehind: 0, misrouted: 0, offloaded: 0 });
-/** A flight at its stand since midnight, its passengers off, leaving at two. */
-function atStand(): Visit {
-  const book = new FlightBook([rotation]);
+  from: 'LAX', to: 'NRT', arr: 0, dep: 2400, paxIn: 45, paxOut: 45, stand: 'G2', customs: false, internationalOut: true };
+/** A flight at its stand since midnight, its passengers off, leaving at 2400, its make-up closing at 600; and another aircraft at its stand, whose passengers some change to it. */
+function scene(): { visit: Visit; arrival: Visit } {
+  const book = new FlightBook([rotation, { ...rotation, id: 1, arrFlight: 'UA 3', depFlight: 'UA 4', stand: 'G4', dep: 20000 }]);
   book.extendTo(0);
-  const visit = [...book.visits.values()].find((v) => v.sta === 0)!;
-  visit.onBlockAt = 0;
-  visit.deplaned = rotation.paxIn;
-  return visit;
+  const [visit, arrival] = [0, 1].map((id) => [...book.visits.values()].find((v) => v.rotation.id === id && v.sta === 0)!);
+  for (const v of [visit, arrival]) {
+    v.onBlockAt = 0;
+    v.deplaned = v.rotation.paxIn;
+  }
+  return { visit, arrival };
 }
+/** A bag room that takes no chances, every bag 240 s through it from a desk; a tug 60 s from it to a stand and 30 s from one stand to another; no later flight to send a bag on. */
+const site = bagRoom();
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
-const balanced = (c: ReturnType<typeof counts>) => c.pendingOutbound + c.loaded + c.returned + c.leftBehind + c.misrouted + c.offloaded === c.checked + c.transferAccepted;
 
 describe('bags whose owner is not aboard, in the ledger', () => {
-  /** A hold loaded with 1 and 2, then 3 to 18, then 19 to 23, a cart at a time. */
+  /** A hold loaded from the make-up: 1 to 16 and 17 to 32 on carts out full at 240, at the stand at 300, then 33 to 37 out at its close at 600. */
   function loaded() {
-    const c = counts(), ramp = new BaggageRamp(c), visit = atStand();
-    ramp.accept(visit, [1, 2], 100, false);
-    ramp.accept(visit, range(3, 18), 200, false);
-    ramp.accept(visit, range(19, 23), 300, false);
-    for (const t of [100, 200, 300, 400]) ramp.advance(t);
-    return { c, ramp, visit };
+    const c = counts(), { visit, arrival } = scene(), ramp = new BaggageRamp(c, plain, site);
+    ramp.accept(visit, 37, 0, false);
+    for (const t of [300, 600, 660, 800]) ramp.advance(t);
+    return { c, ramp, visit, arrival };
   }
 
   it('digs out a bag in the hold once a crew is there: everything loaded after it off, the last first, then back, before the aircraft may go', () => {
     const { c, ramp, visit } = loaded();
-    expect(ramp.inHold(visit.id)).toEqual(range(1, 23));
-    expect(c).toMatchObject({ loaded: 23, pendingOutbound: 0 });
+    expect(ramp.inHold(visit.id)).toEqual(range(1, 37));
+    expect(c).toMatchObject({ loaded: 37, pendingOutbound: 0, carts: 3 });
     // Asked at 1000 for the first two loaded, a crew at the hold 400 s after the call: the aircraft
     // is held meanwhile, for as long as it takes.
     const offload = ramp.offload(visit, [1, 2], 1000, 400)!;
@@ -62,74 +63,81 @@ describe('bags whose owner is not aboard, in the ledger', () => {
     expect(offload.found).toEqual([1, 2]);
     expect(offload.offAt).toBe(1400 + 3 * 64);
     expect(ramp.current(visit.id, 1399)).toBeUndefined();
-    expect(ramp.current(visit.id, 1400)).toMatchObject({ direction: 'unload', caseIds: range(19, 23) });
-    expect(ramp.current(visit.id, 1470)).toMatchObject({ direction: 'unload', caseIds: range(3, 18) });
-    expect(ramp.current(visit.id, 1530)).toMatchObject({ direction: 'unload', caseIds: [1, 2] });
-    // Then back, the deepest first, as long as loading takes; the emptied cart not at all.
-    expect(ramp.current(visit.id, 1600)).toMatchObject({ direction: 'load', caseIds: range(3, 18) });
-    const back = 1592 + (12 + 16 * 4) + (12 + 5 * 4);
-    expect(ramp.current(visit.id, back - 1)).toMatchObject({ direction: 'load', caseIds: range(19, 23) });
+    expect(ramp.current(visit.id, 1400)).toMatchObject({ direction: 'unload', caseIds: range(33, 37) });
+    expect(ramp.current(visit.id, 1470)).toMatchObject({ direction: 'unload', caseIds: range(17, 32) });
+    expect(ramp.current(visit.id, 1530)).toMatchObject({ direction: 'unload', caseIds: range(1, 16) });
+    // Then back, the deepest first, as long as loading takes.
+    expect(ramp.current(visit.id, 1600)).toMatchObject({ direction: 'load', caseIds: range(3, 16) });
+    const back = 1592 + (12 + 14 * 4) + (12 + 16 * 4) + (12 + 5 * 4);
+    expect(ramp.current(visit.id, back - 1)).toMatchObject({ direction: 'load', caseIds: range(33, 37) });
     expect(visit.baggageOffloadUntil).toBe(back);
     // Counted off at once, and never loaded twice.
-    expect(c).toMatchObject({ loaded: 21, offloaded: 2 });
+    expect(c).toMatchObject({ loaded: 35, offloaded: 2 });
     expect(balanced(c)).toBe(true);
     ramp.advance(back + 10);
-    expect(c).toMatchObject({ loaded: 21, offloaded: 2, pendingOutbound: 0 });
-    expect(ramp.manifest(visit.id)).toBe(21);
-    expect(ramp.inHold(visit.id)).toEqual(range(3, 23));
+    expect(c).toMatchObject({ loaded: 35, offloaded: 2, pendingOutbound: 0 });
+    expect(ramp.manifest(visit.id)).toBe(35);
+    expect(ramp.inHold(visit.id)).toEqual(range(3, 37));
     expect(ramp.current(visit.id, back + 10)).toBeUndefined();
   });
 
-  it('pulls a bag not yet in the hold from its cart, holding nothing up', () => {
-    const c = counts(), ramp = new BaggageRamp(c), visit = atStand();
-    ramp.accept(visit, [30, 31], 500, false);
-    ramp.advance(400);
-    const offload = ramp.offload(visit, [30], 450, 400)!;
-    expect(offload).toMatchObject({ found: [30], offAt: 450 });
+  it('pulls a bag not yet in the hold from the bag room, the make-up\'s cart or a load not yet begun, holding nothing up', () => {
+    const c = counts(), { visit, arrival } = scene(), ramp = new BaggageRamp(c, plain, site);
+    // Three bags checked at 0: in the bag room until 240, then on the make-up's cart until it closes at 600.
+    const [a, b, d] = ramp.accept(visit, 3, 0, false);
+    ramp.advance(100);
+    const one = ramp.offload(visit, [a], 100, 400)!;
+    expect(one).toMatchObject({ found: [a], offAt: 100 });
     expect(visit.baggageOffloadUntil).toBe(-Infinity);
-    expect(c).toMatchObject({ pendingOutbound: 1, offloaded: 1 });
+    expect(c).toMatchObject({ pendingOutbound: 2, offloaded: 1 });
+    expect(visit.baggagePending).toBe(2);
+    ramp.advance(300);
+    expect(ramp.inBagRoom(visit.id)).toEqual({ sorting: 0, cart: 2, late: 0 });
+    expect(ramp.offload(visit, [b], 300, 400)).toMatchObject({ found: [b], offAt: 300 });
     expect(visit.baggagePending).toBe(1);
-    // Its fellow goes in alone.
-    for (const t of [500, 600]) ramp.advance(t);
-    expect(ramp.inHold(visit.id)).toEqual([31]);
-    // A load not yet started gives up its bag too.
-    ramp.accept(visit, [32, 33, 34], 700, false);
-    ramp.advance(700);
-    expect(ramp.current(visit.id, 720)).toMatchObject({ direction: 'load', caseIds: [32, 33, 34] });
-    ramp.offload(visit, [33], 705, 400);
-    expect(ramp.current(visit.id, 720)).toMatchObject({ direction: 'load', caseIds: [32, 34], endsAt: 718 + 12 + 8 });
-    ramp.advance(800);
-    expect(ramp.inHold(visit.id)).toEqual([31, 32, 34]);
+    // The third goes in alone: out at the close at 600, at the stand at 660.
+    for (const t of [600, 660, 700]) ramp.advance(t);
+    expect(ramp.inHold(visit.id)).toEqual([d]);
+    // A load not yet begun, brought straight across from another aircraft, gives up its bag too:
+    // off that aircraft at 1076, at the stand at 1106, in from 1124.
+    const across = ramp.transfer(arrival, visit, 1000, 3, false);
+    ramp.advance(1106);
+    expect(ramp.current(visit.id, 1130)).toMatchObject({ direction: 'load', caseIds: across });
+    ramp.offload(visit, [across[1]], 1110, 400);
+    expect(ramp.current(visit.id, 1130)).toMatchObject({ direction: 'load', caseIds: [across[0], across[2]], endsAt: 1124 + 12 + 8 });
+    ramp.advance(1200);
+    expect(ramp.inHold(visit.id)).toEqual([d, across[0], across[2]]);
     // A load all of whose bags are pulled is not loaded at all.
-    ramp.accept(visit, [35], 900, false);
-    ramp.advance(900);
-    expect(ramp.current(visit.id, 920)).toMatchObject({ direction: 'load', caseIds: [35] });
-    ramp.offload(visit, [35], 905, 400);
-    expect(ramp.current(visit.id, 920)).toBeUndefined();
-    ramp.advance(1000);
-    expect(ramp.inHold(visit.id)).toEqual([31, 32, 34]);
-    expect(c).toMatchObject({ loaded: 3, offloaded: 3, pendingOutbound: 0 });
+    const last = ramp.transfer(arrival, visit, 1300, 1, false);
+    ramp.advance(1406);
+    expect(ramp.current(visit.id, 1430)).toMatchObject({ direction: 'load', caseIds: last });
+    ramp.offload(visit, last, 1410, 400);
+    expect(ramp.current(visit.id, 1430)).toBeUndefined();
+    ramp.advance(1500);
+    expect(ramp.inHold(visit.id)).toEqual([d, across[0], across[2]]);
+    expect(c).toMatchObject({ loaded: 3, offloaded: 4, pendingOutbound: 0, tailToTail: 4 });
     expect(balanced(c)).toBe(true);
   });
 
   it('lets a bag going in finish going in, holding the aircraft meanwhile, then digs it out from the top', () => {
-    const { c, ramp, visit } = loaded();
-    ramp.accept(visit, range(40, 43), 2000, false);
-    ramp.advance(2000);
-    const job = ramp.current(visit.id, 2020)!;
-    expect(job).toMatchObject({ direction: 'load', startsAt: 2018, caseIds: range(40, 43) });
-    const offload = ramp.offload(visit, [41], 2030, 300)!;
+    const { c, ramp, visit, arrival } = loaded();
+    // Four straight across from another aircraft: at the stand at 1106, going in from 1124.
+    const across = ramp.transfer(arrival, visit, 1000, 4, false);
+    ramp.advance(1106);
+    const job = ramp.current(visit.id, 1130)!;
+    expect(job).toMatchObject({ direction: 'load', startsAt: 1124, caseIds: across });
+    const offload = ramp.offload(visit, [across[1]], 1130, 300)!;
     expect(offload.found).toEqual([]);
     expect(Number.isNaN(offload.offAt)).toBe(true);
     expect(visit.baggageOffloadUntil).toBe(Infinity);
     ramp.advance(job.endsAt);
     expect(offload.found).toEqual([]);
     // In the hold on top: only its own load comes off, once a crew is there 300 s after the call.
-    ramp.advance(2330);
-    expect(offload).toMatchObject({ found: [41], offAt: 2330 + 64 });
-    expect(ramp.current(visit.id, 2340)).toMatchObject({ direction: 'unload', caseIds: range(40, 43) });
-    expect(ramp.current(visit.id, 2400)).toMatchObject({ direction: 'load', caseIds: [40, 42, 43] });
-    expect(visit.baggageOffloadUntil).toBe(2394 + 12 + 3 * 4);
+    ramp.advance(1430);
+    expect(offload).toMatchObject({ found: [across[1]], offAt: 1430 + 64 });
+    expect(ramp.current(visit.id, 1440)).toMatchObject({ direction: 'unload', caseIds: across });
+    expect(ramp.current(visit.id, 1500)).toMatchObject({ direction: 'load', caseIds: [across[0], across[2], across[3]] });
+    expect(visit.baggageOffloadUntil).toBe(1494 + 12 + 3 * 4);
     expect(balanced(c)).toBe(true);
   });
 
@@ -141,62 +149,63 @@ describe('bags whose owner is not aboard, in the ledger', () => {
     ramp.advance(1400);
     expect(one).toMatchObject({ found: [2], offAt: 1400 + 3 * 64 });
     expect(two).toMatchObject({ found: [10], offAt: 1400 + 3 * 64 });
-    // Back in, the deepest first: what is left of the first load, of the second, and the third.
-    const first = 1592 + (12 + 1 * 4) + (12 + 15 * 4) + (12 + 5 * 4);
+    // Back in, the deepest first: what is left of the first load, the second, and the third.
+    const first = 1592 + (12 + 14 * 4) + (12 + 16 * 4) + (12 + 5 * 4);
     expect(visit.baggageOffloadUntil).toBe(first);
     // A third called while the first dig is under way: dug out after it, from the top.
-    const three = ramp.offload(visit, [20], 1500, 100)!;
+    const three = ramp.offload(visit, [35], 1500, 100)!;
     expect(visit.baggageOffloadUntil).toBe(Infinity);
     ramp.advance(1600);
-    expect(three).toMatchObject({ found: [20], offAt: first + 64 });
-    expect(ramp.current(visit.id, first - 1)).toMatchObject({ direction: 'load', caseIds: range(19, 23) });
-    expect(ramp.current(visit.id, first)).toMatchObject({ direction: 'unload', caseIds: range(19, 23) });
+    expect(three).toMatchObject({ found: [35], offAt: first + 64 });
+    expect(ramp.current(visit.id, first - 1)).toMatchObject({ direction: 'load', caseIds: range(33, 37) });
+    expect(ramp.current(visit.id, first)).toMatchObject({ direction: 'unload', caseIds: range(33, 37) });
     expect(visit.baggageOffloadUntil).toBe(first + 64 + 12 + 4 * 4);
     ramp.advance(first + 200);
-    expect(ramp.inHold(visit.id)).toEqual([1, ...range(3, 9), ...range(11, 18), 19, 21, 22, 23]);
-    expect(c).toMatchObject({ loaded: 20, offloaded: 3 });
+    expect(ramp.inHold(visit.id)).toEqual([1, ...range(3, 9), ...range(11, 34), 36, 37]);
+    expect(c).toMatchObject({ loaded: 34, offloaded: 3 });
     expect(balanced(c)).toBe(true);
   });
 
   it('has the crew wait for a cart still to go in, and then dig from the top, that cart first', () => {
-    const { c, ramp, visit } = loaded();
-    // A late cart, at the hold at 1500; and a bag in the second load asked off at 1000, the crew there at 1300.
-    ramp.accept(visit, [50, 51], 1500, false);
-    const offload = ramp.offload(visit, [5], 1000, 300)!;
+    const { c, ramp, visit, arrival } = loaded();
+    // A bag in the second load asked off at 1000, the crew there at 1300; and a late cart straight
+    // across from another aircraft, off it at 1326 and at the stand at 1356.
+    const offload = ramp.offload(visit, [20], 1000, 300)!;
+    const late = ramp.transfer(arrival, visit, 1250, 2, false);
     ramp.advance(1300);
     expect(offload.found).toEqual([]);
     expect(visit.baggageOffloadUntil).toBe(Infinity);
-    ramp.advance(1500);
-    const late = ramp.current(visit.id, 1520)!;
-    expect(late).toMatchObject({ direction: 'load', caseIds: [50, 51] });
-    ramp.advance(late.endsAt);
-    expect(offload).toMatchObject({ found: [5], offAt: late.endsAt + 3 * 64 });
-    expect(ramp.current(visit.id, late.endsAt)).toMatchObject({ direction: 'unload', caseIds: [50, 51] });
+    ramp.advance(1356);
+    const going = ramp.current(visit.id, 1380)!;
+    expect(going).toMatchObject({ direction: 'load', caseIds: late });
+    ramp.advance(going.endsAt);
+    expect(offload).toMatchObject({ found: [20], offAt: going.endsAt + 3 * 64 });
+    expect(ramp.current(visit.id, going.endsAt)).toMatchObject({ direction: 'unload', caseIds: late });
     // A cart come while the crew digs goes in after the loads going back, a load of its own.
-    const dug = late.endsAt + 3 * 64 + (12 + 15 * 4) + (12 + 5 * 4) + (12 + 2 * 4);
+    const dug = going.endsAt + 3 * 64 + (12 + 15 * 4) + (12 + 5 * 4) + (12 + 2 * 4);
     expect(visit.baggageOffloadUntil).toBe(dug);
-    ramp.accept(visit, [70], 1600, false);
-    ramp.advance(1600);
-    expect(ramp.current(visit.id, dug)).toMatchObject({ direction: 'load', startsAt: dug, caseIds: [70] });
+    const more = ramp.transfer(arrival, visit, 1500, 1, false);
+    ramp.advance(1626);
+    expect(ramp.current(visit.id, dug)).toMatchObject({ direction: 'load', startsAt: dug, caseIds: more });
     ramp.advance(dug + 100);
-    expect(ramp.inHold(visit.id)).toEqual([1, 2, 3, 4, ...range(6, 23), 50, 51, 70]);
-    expect(c).toMatchObject({ loaded: 25, offloaded: 1, pendingOutbound: 0 });
+    expect(ramp.inHold(visit.id)).toEqual([...range(1, 19), ...range(21, 37), ...late, ...more]);
+    expect(c).toMatchObject({ loaded: 39, offloaded: 1, pendingOutbound: 0 });
     expect(balanced(c)).toBe(true);
   });
 
   it('asks nothing of a hold without the bags, and lets go of what it was asked when the flight will not go', () => {
-    const { c, ramp, visit } = loaded();
+    const { c, ramp, visit, arrival } = loaded();
     expect(ramp.offload(visit, [99], 1000, 400)).toBeUndefined();
     expect(visit.baggageOffloadUntil).toBeUndefined();
     // A bag in the hold asked for while more is still to go in waits for that; the flight called off, nothing is dug.
-    ramp.accept(visit, [50], 5000, false);
+    ramp.transfer(arrival, visit, 1000, 1, false);
     const offload = ramp.offload(visit, [5], 1000, 400)!;
     expect(visit.baggageOffloadUntil).toBe(Infinity);
     visit.outboundCancelled = true;
     ramp.advance(1100);
     expect(offload).toMatchObject({ found: [], offAt: 1100 });
     expect(visit.baggageOffloadUntil).toBeUndefined();
-    expect(c).toMatchObject({ returned: 24, loaded: 0, offloaded: 0 });
+    expect(c).toMatchObject({ returned: 38, loaded: 0, offloaded: 0 });
     expect(balanced(c)).toBe(true);
   });
 
@@ -204,12 +213,12 @@ describe('bags whose owner is not aboard, in the ledger', () => {
     const { c, ramp, visit } = loaded();
     const offload = ramp.offload(visit, [5], 1000, 300)!;
     ramp.advance(1300);
-    expect(ramp.current(visit.id, 1320)).toMatchObject({ direction: 'unload', caseIds: range(19, 23) });
+    expect(ramp.current(visit.id, 1320)).toMatchObject({ direction: 'unload', caseIds: range(33, 37) });
     visit.outboundCancelled = true;
     ramp.advance(1310);
     expect(ramp.current(visit.id, 1320)).toBeUndefined();
     expect(offload.found).toEqual([5]);
-    expect(c).toMatchObject({ returned: 22, loaded: 0, offloaded: 1 });
+    expect(c).toMatchObject({ returned: 36, loaded: 0, offloaded: 1 });
     expect(balanced(c)).toBe(true);
   });
 });

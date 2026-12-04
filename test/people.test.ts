@@ -1,7 +1,8 @@
 // People in the terminals over a busy morning: nobody goes missing from the books, security keeps
-// up, bags get where they are going, staff are at work, a closed checkpoint's travellers go round,
-// a shift hands over in person, the next shift coming to work by the ways into the building and
-// others by their staff doors, the trains carry people, and the same seed gives the same morning.
+// up, bags get where they are going, by the bag room's make-ups or straight across, staff are at
+// work, a closed checkpoint's travellers go round, a shift hands over in person, the next shift
+// coming to work by the ways into the building and others by their staff doors, the trains carry
+// people, and the same seed gives the same morning.
 // Bound: one morning, 07:00 to 08:30 on seed 4, serves most of this (it was three mornings and a
 // second pair for determinism until 1 December, 6.5 hours of simulation more for the same checks).
 // The whole day, on another seed, is `node tools/sim/people.ts --start 04:00 --hours 24` (some two
@@ -11,11 +12,13 @@
 
 import { describe, expect, it } from 'vitest';
 import { CONFIG } from '../src/sim/config.ts';
+import type { Visit } from '../src/sim/airside/flights.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { EDGE, insidePolygon, type Fitting } from '../src/sim/terminal/fittings.ts';
 import { ROLE } from '../src/sim/terminal/people.ts';
 import { FLOOR, type Place } from '../src/sim/terminal/plan.ts';
 import { percentile } from '../src/sim/behaviour/lines/waits.ts';
+import { makeUpOpen } from '../src/sim/behaviour/baggage/sorting.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { once } from './helpers/once.ts';
 
@@ -84,7 +87,51 @@ describe('people in the terminals, over a morning', () => {
     // Every checked bag has exactly one outcome, and every arriving one is collected, lost, taken off its belt by the baggage service, or still inside.
     expect(bags.pendingOutbound + bags.loaded + bags.leftBehind + bags.misrouted + bags.returned + bags.offloaded).toBe(bags.checked + bags.transferAccepted);
     expect(bags.collected + bags.lost + bags.swept + t.arrivingBagsInside()).toBe(bags.arrived);
-    expect(bags.leftBehind + bags.misrouted + bags.lost).toBeLessThan(0.01 * (bags.checked + bags.transferAccepted + bags.arrived));
+    // Sent on a later flight, having missed its own, a bag reaches its owner late: mishandled too.
+    expect(bags.leftBehind + bags.misrouted + bags.lost + bags.sentOn).toBeLessThan(0.01 * (bags.checked + bags.transferAccepted + bags.arrived));
+  });
+
+  it('loads no bag but from its own flight\'s make-up, out by its close, or straight across from another aircraft; and bags change planes both ways', () => {
+    const { sim, t, s } = morning();
+    const ramp = t['ramp'];
+    let inHolds = 0;
+    for (const v of sim.airside.book.visits.values()) {
+      const { closes } = makeUpOpen(v.etd, CONFIG.sorting);
+      for (const id of t.bagsInHold(v.id)) {
+        const route = ramp.routeOf(v.id, id);
+        expect(route, `bag ${id} in the hold of ${v.rotation.depFlight}`).toBeDefined();
+        expect(route!.at).toBeGreaterThan(route!.left);
+        if (route!.via === 'cart') expect(route!.left).toBeLessThanOrEqual(closes);
+        inHolds += 1;
+      }
+    }
+    expect(inHolds).toBeGreaterThan(500);
+    const bags = s.bags;
+    expect(bags.carts).toBeGreaterThan(100);
+    expect(bags.carted).toBeLessThanOrEqual(bags.carts * CONFIG.sorting.cart);
+    expect(bags.stored).toBeGreaterThan(0);
+    expect(bags.tailToTail).toBeGreaterThan(0);
+    expect(bags.sortedTransfers).toBeGreaterThan(bags.tailToTail);
+  });
+
+  it('makes up each flight under the nearest of its airline\'s check-in halls to its stand, a tug taking its carts there by road, and bags changing planes there or straight across from the inbound aircraft', () => {
+    const { sim, t } = morning();
+    const site = t['ramp']['site'], { tug, road, hitch } = CONFIG.sorting;
+    const stands = new Map(layout.airfield.stands.map((s) => [s.id, s])), every = [...t.plan.checkin.values()].flat();
+    const apart = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(b.x - a.x, b.y - a.y);
+    const run = (a: { x: number; y: number }, b: { x: number; y: number }) => hitch + apart(a, b) * road / tug;
+    const roomOf = (v: Visit) => {
+      const own = t.plan.checkin.get(v.rotation.airline), stand = stands.get(v.stand)!;
+      return (own?.length ? own : every).reduce((best, hall) => apart(hall, stand) < apart(best, stand) ? hall : best);
+    };
+    const visits = [...sim.airside.book.visits.values()];
+    for (const [k, v] of visits.entries()) {
+      const from = visits[(k * 7 + 3) % visits.length];
+      expect(site.drive(v)).toBeCloseTo(run(roomOf(v), stands.get(v.stand)!), 6);
+      expect(site.drive(v)).toBeLessThan(15 * 60);
+      expect(site.drive(v, from)).toBeCloseTo(run(roomOf(v), stands.get(from.stand)!), 6);
+      expect(site.across(from, v)).toBeCloseTo(run(stands.get(from.stand)!, stands.get(v.stand)!), 6);
+    }
   });
 
   it('has staff of each kind at work, and shops taking money', () => {

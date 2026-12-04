@@ -86,7 +86,7 @@ export function opsSnapshot(sim: Sim): OpsSnapshot {
     }
     const b = t.stats.bags;
     bags = { inSystem: t.bagsInSystem(), onBelts, loading, unloading, collected: b.collected, held: t.bagsHeldAtServices(),
-      mishandled: (b.leftBehind + b.misrouted + b.lost) / Math.max(1, b.checked + b.transferAccepted + b.arrived) };
+      mishandled: (b.leftBehind + b.misrouted + b.lost + b.sentOn) / Math.max(1, b.checked + b.transferAccepted + b.arrived) };
     const here = t.audit();
     people = here.departingHere + here.arrivingHere + here.staffHere;
   }

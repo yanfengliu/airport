@@ -11,53 +11,79 @@ import { BaggageRamp } from '../src/sim/terminal/baggage-ramp.ts';
 import { BaggageClaim } from '../src/sim/terminal/baggage-claim.ts';
 import { ClaimLine, type ClaimStance, type WaitingSpot } from '../src/sim/terminal/baggage-stands.ts';
 import { FLOOR } from '../src/sim/terminal/plan.ts';
+import { balanced, counts, plain, site } from './helpers/bag-room.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 
 const rotation:Rotation = { id:0, airline:'UA', type:'B738', tail:'N1', arrFlight:'UA 1', depFlight:'UA 2',
   from:'LAX', to:'SEA', arr:0,dep:3600,paxIn:45,paxOut:45,stand:'E2',customs:false,internationalOut:false };
 const belt = {x:0,y:0,length:22,width:6,heading:0,floor:FLOOR.arrivals,place:1};
-const counts = () => ({checked:0, transferAccepted:0,pendingOutbound:0,loaded:0,returned:0,leftBehind:0,misrouted:0,offloaded:0});
 function visits() {
   const book = new FlightBook([rotation,{...rotation,id:1,stand:'E4'}]);
   book.extendTo(0);
   return [...book.visits.values()].filter(v=>v.sta===0);
 }
 
-it('loads real desk and through-checked case IDs only after their cart, hold and sorting times, including warm and cancelled visits',()=>{
-  const c=counts(), ramp=new BaggageRamp(c), [arrival,onward]=visits();
-  arrival.onBlockAt=0;
-  const local=ramp.accept(onward,2,200,false), through=ramp.transfer(arrival,onward,0,2,160,false);
-  const incoming=ramp.current(arrival.id,100)!;
-  expect(incoming).toMatchObject({direction:'unload',bags:2,caseIds:through});
-  expect(c).toMatchObject({checked:2,transferAccepted:2,pendingOutbound:4,loaded:0});
+it('loads bags checked at a desk and bags changing planes by their ids once through the bag room or straight across, and gives them back when the flight is called off', () => {
+  const c = counts(), ramp = new BaggageRamp(c, plain, site()), [arrival, onward] = visits();
+  arrival.onBlockAt = 0;
+  // Two checked at 200 are through the bag room by 440 and on the make-up's cart; two changing
+  // planes are off the arrival at 154 and, the onward flight leaving within the hour, straight
+  // across to its stand by 184.
+  const local = ramp.accept(onward, 2, 200, false), through = ramp.transfer(arrival, onward, 0, 2, false);
+  expect(ramp.current(arrival.id, 100)).toMatchObject({ direction: 'unload', bags: 2, caseIds: through, endsAt: 154 });
+  expect(c).toMatchObject({ checked: 2, transferAccepted: 2, pendingOutbound: 4, loaded: 0, tailToTail: 2, sortedTransfers: 0 });
   ramp.advance(395);
-  expect(ramp.current(onward.id,395)).toBeUndefined();
-  onward.onBlockAt=400; onward.deplaned=onward.rotation.paxIn;
+  expect(ramp.inBagRoom(onward.id)).toEqual({ sorting: 2, cart: 0, late: 0 });
+  // Nothing goes into an aircraft not yet at its stand.
+  expect(ramp.current(onward.id, 395)).toBeUndefined();
+  onward.onBlockAt = 400; onward.deplaned = onward.rotation.paxIn;
   ramp.advance(400);
-  const job=ramp.current(onward.id,500)!;
-  expect(job.direction).toBe('load');
-  expect(job.caseIds).toEqual([...local,...through]);
-  expect(job.startsAt).toBeGreaterThan(incoming.endsAt+160);
-  ramp.advance(job.endsAt-0.1);
-  expect(c.loaded).toBe(0);
+  expect(ramp.current(onward.id, 510)).toMatchObject({ direction: 'load', startsAt: 500, endsAt: 520, caseIds: through });
+  ramp.advance(520);
+  expect(c).toMatchObject({ loaded: 2, pendingOutbound: 2 });
+  expect(ramp.inBagRoom(onward.id)).toEqual({ sorting: 0, cart: 2, late: 0 });
+  // The cart, not full, goes out when the make-up closes at 1800, a minute from the stand.
+  ramp.advance(1799);
+  expect(c.carts).toBe(0);
+  ramp.advance(1800);
+  expect(c).toMatchObject({ carts: 1, carted: 2 });
+  ramp.advance(1860);
+  const job = ramp.current(onward.id, 1880)!;
+  expect(job).toMatchObject({ direction: 'load', startsAt: 1878, caseIds: local });
+  ramp.advance(job.endsAt - 0.1);
+  expect(c.loaded).toBe(2);
   ramp.advance(job.endsAt);
-  expect(c).toMatchObject({loaded:4,pendingOutbound:0});
-  expect(ramp.current(onward.id,job.endsAt-0.25)?.caseIds).toEqual(job.caseIds);
-  ramp.accept(onward,1,600,false);
-  onward.outboundCancelled=true;
-  ramp.advance(600); ramp.advance(605);
-  expect(c).toMatchObject({checked:3,transferAccepted:2,returned:5,loaded:0,pendingOutbound:0});
+  expect(c).toMatchObject({ loaded: 4, pendingOutbound: 0 });
+  expect(ramp.inHold(onward.id)).toEqual([...through, ...local]);
+  expect(ramp.routeOf(onward.id, through[0])).toEqual({ via: 'across', left: 154, at: 184 });
+  expect(ramp.routeOf(onward.id, local[1])).toEqual({ via: 'cart', left: 1800, at: 1860 });
+  // One checked once the make-up has closed misses the flight; the flight called off, every bag goes back to its owner.
+  ramp.accept(onward, 1, 1900, false);
+  onward.outboundCancelled = true;
+  ramp.advance(1900); ramp.advance(1905);
+  expect(c).toMatchObject({ checked: 3, transferAccepted: 2, returned: 5, loaded: 0, pendingOutbound: 0 });
   expect(ramp.manifest(onward.id)).toBe(0);
+  expect(balanced(c)).toBe(true);
 
-  const cold=counts(), reconstructed=new BaggageRamp(cold);
-  arrival.deplaned=arrival.rotation.paxIn;
-  reconstructed.accept(arrival,4,120,false);
-  reconstructed.accept(arrival,1,610,false);
-  reconstructed.advance(600,true);
-  expect(cold).toMatchObject({checked:5,loaded:4,pendingOutbound:1});
-  reconstructed.accept(arrival,2,3500,false);
-  reconstructed.accept(arrival,1,500,true);
-  expect(cold.checked).toBe(cold.loaded+cold.pendingOutbound+cold.misrouted+cold.leftBehind);
+  // Begun warm, the ledger puts in at once what would have gone in already: a full cart out at 360,
+  // at the stand at 420, in from 438 to 514; one bag more still on the make-up's cart.
+  const cold = counts(), reconstructed = new BaggageRamp(cold, plain, site());
+  arrival.deplaned = arrival.rotation.paxIn;
+  reconstructed.accept(arrival, 16, 120, false);
+  reconstructed.accept(arrival, 1, 300, false);
+  reconstructed.advance(600, true);
+  expect(cold).toMatchObject({ checked: 17, loaded: 16, pendingOutbound: 1, carts: 1 });
+  expect(reconstructed.inBagRoom(arrival.id).cart).toBe(1);
+  reconstructed.accept(arrival, 2, 3500, false);
+  reconstructed.accept(arrival, 1, 500, true);
+  expect(cold).toMatchObject({ checked: 20, misrouted: 1, pendingOutbound: 3 });
+  expect(balanced(cold)).toBe(true);
+  // Begun cold, nothing goes in before the next step.
+  const fresh = new BaggageRamp(counts(), plain, site());
+  fresh.accept(arrival, 16, 120, false);
+  fresh.advance(600);
+  expect(fresh.current(arrival.id, 610)).toBeUndefined();
+  expect(fresh.current(arrival.id, 620)).toMatchObject({ direction: 'load', startsAt: 618 });
 });
 
 it('keeps each moving case in exactly one custody across the fractional handoff and reports separately lost cases',()=>{

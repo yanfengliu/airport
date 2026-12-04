@@ -1,8 +1,18 @@
-// Synthetic cart and hold service. Quantities are actual checked or arriving cases. A hold keeps its
-// loads in the order they went in, so a bag whose owner is not aboard a flight abroad can be found
-// and taken off before it leaves (src/sim/behaviour/baggage/match.ts).
+// The outbound ledger: bags from where they go in to the aircraft's hold, by their actual ids. A bag
+// checked at a desk, or changing planes by the bag room, goes through the bag room's sorter to its
+// flight's make-up (src/sim/behaviour/baggage/sorting.ts): it waits in the early bag store until the
+// make-up opens, is stacked on a cart there, and goes out to the aircraft when the cart is full or
+// the make-up closes. One that reaches the make-up after it has closed has missed its flight: it is
+// held in the bag room until the flight has gone, then sent on the next of its airline's flights to
+// the same place, or left behind. A bag changing planes on a tight connection is driven straight
+// across, tail to tail. At the stand a hold keeps its loads in the order they went in, so a bag
+// whose owner is not aboard a flight abroad can be found and taken off before it leaves
+// (src/sim/behaviour/baggage/match.ts).
 import type { Visit } from '../airside/flights.ts';
 import { dig } from '../behaviour/baggage/match.ts';
+import { cartGoes, makeUpOpen, sendOn, sortTime, transferWay, type Input, type Onward, type SortTerms } from '../behaviour/baggage/sorting.ts';
+import type { Random } from '../behaviour/random.ts';
+import { CONFIG } from '../config.ts';
 
 export interface RampBatch {
   direction: 'load' | 'unload';
@@ -16,19 +26,64 @@ export interface RampBatch {
 export interface OutboundBagCounts {
   checked: number;
   transferAccepted: number;
+  /** In the bag room, on a cart, at the stand or going into the hold: still to fly, or to be sent on. */
   pendingOutbound: number;
   loaded: number;
   returned: number;
+  /** Missed their flight at its make-up, with no later flight to send them on. */
   leftBehind: number;
   misrouted: number;
-  /** Taken off a flight abroad, or pulled from its cart before going on, their owner not aboard. */
+  /** Taken off a flight abroad, or pulled before going on, their owner not aboard. */
   offloaded: number;
+  /** Through the bag room: kept in the early bag store until their make-up opened; looked at on a screen; searched by hand; their tag keyed in. */
+  stored: number;
+  onScreen: number;
+  searched: number;
+  keyed: number;
+  /** Carts out from the make-ups to the aircraft, and the bags on them. */
+  carts: number;
+  carted: number;
+  /** Bags changing planes driven straight across, tail to tail; and those through the bag room. */
+  tailToTail: number;
+  sortedTransfers: number;
+  /** Missed their flight at its make-up and sent on a later one, counted pending again until loaded. */
+  sentOn: number;
 }
 /** Bags asked off a flight, their owner not aboard: those bound for its hold or in it when asked; those taken off, and when they were off the aircraft, once they are (NaN until then). */
 export interface Offload {
   readonly ids: readonly number[];
   found: number[];
   offAt: number;
+}
+/** How a bag reached its flight's stand: on a cart from the flight's make-up, or straight across from its inbound aircraft. */
+export interface Route {
+  via: 'cart' | 'across';
+  /** When it left the make-up or the inbound aircraft, and when it was at the stand. */
+  left: number;
+  at: number;
+}
+/** What the ledger asks of the airport: how long a tug takes, and which flight a bag that missed its own is sent on. */
+export interface BagRoomSite {
+  /** Seconds for a tug and its carts between the bag room that makes up flight `visit` and its stand, or the stand of flight `from`, hitching and unhitching too. */
+  drive(visit: Visit, from?: Visit): number;
+  /** Seconds for a tug from flight `from`'s stand straight to flight `to`'s. */
+  across(from: Visit, to: Visit): number;
+  /** The flight, not called off, that a bag that missed `visit` is sent on from the bag room at `at`, if any. */
+  sendOn(visit: Visit, at: number): Visit | undefined;
+}
+/**
+ * Of `visits`, the flight a bag that missed `missed` is sent on from the bag room at `at`: the first
+ * to leave of its airline's to the same place, not called off, whose make-up is still open (and so
+ * not yet gone); none when there is none.
+ */
+export function nextFlight(visits: Iterable<Visit>, missed: Visit, at: number, terms: SortTerms = CONFIG.sorting): Visit | undefined {
+  const { airline, to } = missed.rotation;
+  const flights: (Onward & { visit: Visit })[] = [];
+  for (const v of visits) {
+    if (v.id === missed.id || v.rotation.airline !== airline || v.rotation.to !== to || v.outboundCancelled) continue;
+    flights.push({ airline, to, departs: v.etd, visit: v });
+  }
+  return sendOn(flights, { airline, to, departs: missed.etd }, at, terms)?.visit;
 }
 interface Asked extends Offload {
   /** When the call came, and seconds from it until a crew is at the hold to dig. */
@@ -38,9 +93,17 @@ interface Asked extends Offload {
 interface Lot { ready: number; ids: number[] }
 interface Hold {
   visit: Visit;
+  /** In the bag room's sorter, each due at the make-up at `ready`. */
+  sorting: Lot[];
+  /** On the cart being filled at the make-up. */
+  cart: number[];
+  /** Reached the make-up after it had closed: held in the bag room until the flight has gone. */
+  late: number[];
+  /** Carts on their way to the stand, or there, at `ready`. */
   waiting: Lot[];
   jobs: RampBatch[];
   previous?: RampBatch;
+  /** Bags this flight is to wait for: in the sorter, on the cart, on the way to the stand or going in. */
   pending: number;
   loaded: number;
   /** The loads in the hold, the first loaded first, each the ids that went in together. */
@@ -48,7 +111,10 @@ interface Hold {
   /** Bags asked off, the first asked first; and when the last dig planned is done. */
   asked: Asked[];
   dugUntil: number;
+  /** How each bag delivered to the stand came to it. */
+  routes: Map<number, Route>;
 }
+/** Bags an inbound cart takes off a hold. */
 const CART = 16;
 /** Seconds to take a cart's bags, or a container, off a hold; and to put one in, and each bag more. */
 const UNLOAD = 64;
@@ -58,50 +124,103 @@ const PER_BAG = 4;
 export class BaggageRamp {
   private readonly holds = new Map<number, Hold>();
   private readonly counts: OutboundBagCounts;
+  private readonly random: Random;
+  private readonly site: BagRoomSite;
+  private readonly terms: SortTerms;
   private nextId = 0;
-  constructor(counts: OutboundBagCounts) { this.counts = counts; }
+  constructor(counts: OutboundBagCounts, random: Random, site: BagRoomSite, terms: SortTerms = CONFIG.sorting) {
+    this.counts = counts;
+    this.random = random;
+    this.site = site;
+    this.terms = terms;
+  }
 
   caseId(): number { return ++this.nextId; }
 
   private hold(visit: Visit): Hold {
     let hold = this.holds.get(visit.id);
     if (!hold) {
-      hold = {visit, waiting: [], jobs: [], pending: 0, loaded: 0, stowed: [], asked: [], dugUntil: -Infinity};
+      hold = { visit, sorting: [], cart: [], late: [], waiting: [], jobs: [], pending: 0, loaded: 0, stowed: [], asked: [], dugUntil: -Infinity, routes: new Map() };
       this.holds.set(visit.id, hold);
     }
     return hold;
   }
 
-  accept(visit: Visit | undefined, bags: number | number[], ready: number, misrouted: boolean): number[] {
-    const ids = typeof bags==='number' ? Array.from({length:bags}, () => this.caseId()) : bags;
+  /** Bags checked at a desk at `at` for flight `visit`, by count or by their ids: down to the bag room, and on through it. */
+  accept(visit: Visit | undefined, bags: number | number[], at: number, misrouted: boolean): number[] {
+    const ids = typeof bags === 'number' ? Array.from({ length: bags }, () => this.caseId()) : bags;
     this.counts.checked += ids.length;
-    this.dispatch(visit, ids, ready, misrouted);
+    this.induct(visit, ids, at, 'desk', misrouted);
     return ids;
   }
 
-  /** Already tagged on their inbound flight. They bypass the public bag drop and claim belt. */
-  transfer(arrival: Visit, onward: Visit, now: number, bags: number, cartSeconds: number, misrouted: boolean): number[] {
-    const ids = Array.from({length:bags}, () => this.caseId());
-    let ready = now;
-    for (const id of ids) ready = Math.max(ready, this.unload(arrival, now, id) + cartSeconds);
+  /**
+   * Bags changing planes, already tagged on their inbound flight: off the inbound aircraft on its
+   * carts, then straight across to the onward flight's aircraft when it leaves soon, or to the bag
+   * room's transfer input. They bypass the public bag drop and claim belt.
+   */
+  transfer(arrival: Visit, onward: Visit, now: number, bags: number, misrouted: boolean): number[] {
+    const ids = Array.from({ length: bags }, () => this.caseId());
+    let off = now;
+    for (const id of ids) off = Math.max(off, this.unload(arrival, now, id));
     this.counts.transferAccepted += bags;
-    this.dispatch(onward, ids, ready, misrouted);
+    if (!bags) return ids;
+    const across = this.site.across(arrival, onward);
+    const way = onward.outboundCancelled || misrouted ? 'sorter' : transferWay(off, onward.etd, across, this.terms);
+    if (way === 'sorter') {
+      if (!onward.outboundCancelled && !misrouted) this.counts.sortedTransfers += bags;
+      this.induct(onward, ids, off + this.site.drive(onward, arrival), 'transfer', misrouted);
+      return ids;
+    }
+    this.counts.pendingOutbound += bags;
+    const hold = this.hold(onward);
+    if (way === 'late') {
+      // Too late even straight across: to the bag room, held there for a later flight.
+      hold.late.push(...ids);
+      return ids;
+    }
+    this.counts.tailToTail += bags;
+    hold.pending += bags;
+    onward.baggagePending = hold.pending;
+    this.deliver(hold, ids, off, off + across, 'across');
     return ids;
   }
 
-  private dispatch(visit: Visit | undefined, ids: number[], ready: number, misrouted: boolean): void {
+  /** Into the bag room at `at`, at `input`, for flight `visit`: counted pending, on the sorter to its make-up. */
+  private induct(visit: Visit | undefined, ids: number[], at: number, input: Input, misrouted: boolean): void {
     const bags = ids.length;
     if (!bags) return;
     if (visit?.outboundCancelled) this.counts.returned += bags;
-    else if (!visit || Number.isFinite(visit.offBlockAt) || ready > visit.etd - 900) this.counts.leftBehind += bags;
+    else if (!visit) this.counts.leftBehind += bags;
     else if (misrouted) this.counts.misrouted += bags;
     else {
-      const hold = this.hold(visit);
-      hold.waiting.push({ready, ids});
-      hold.pending += bags;
-      visit.baggagePending = hold.pending;
       this.counts.pendingOutbound += bags;
+      this.sort(this.hold(visit), ids, at, input);
     }
+  }
+
+  /** Bags counted pending put on the sorter at `at`, at `input`, each due at `hold`'s make-up when its time through the bag room is up. */
+  private sort(hold: Hold, ids: readonly number[], at: number, input: Input): void {
+    for (const id of ids) {
+      const s = sortTime(this.random, input, this.terms);
+      this.counts.onScreen += Number(s.onScreen);
+      this.counts.searched += Number(s.searched);
+      this.counts.keyed += Number(s.keyed);
+      hold.sorting.push({ ready: at + s.seconds, ids: [id] });
+    }
+    hold.pending += ids.length;
+    hold.visit.baggagePending = hold.pending;
+  }
+
+  /** A cart of bags `ids`, left from the make-up or another aircraft at `left`, at `hold`'s stand at `ready`. */
+  private deliver(hold: Hold, ids: number[], left: number, ready: number, via: Route['via']): void {
+    hold.waiting.push({ ready, ids });
+    for (const id of ids) hold.routes.set(id, { via, left, at: ready });
+  }
+
+  /** How bag `id` reached flight `visit`'s stand, while the flight's hold is kept; none if it has not. */
+  routeOf(visit: number, id: number): Route | undefined {
+    return this.holds.get(visit)?.routes.get(id);
   }
 
   /** A partly filled inbound cart can receive more cases until work on it starts. */
@@ -110,7 +229,7 @@ export class BaggageRamp {
     let batch = hold.jobs.at(-1);
     if (!batch || batch.direction !== 'unload' || batch.bags === CART || batch.startsAt <= now) {
       const startsAt = Math.max(now + 12, visit.onBlockAt + 90, batch?.endsAt ?? -Infinity);
-      batch = { direction: 'unload', startsAt, endsAt: startsAt + UNLOAD, bags: 0, caseIds:[] };
+      batch = { direction: 'unload', startsAt, endsAt: startsAt + UNLOAD, bags: 0, caseIds: [] };
       hold.jobs.push(batch);
     }
     batch.bags++;
@@ -129,56 +248,70 @@ export class BaggageRamp {
     return hold ? hold.pending + hold.loaded : 0;
   }
 
+  /** Bags in the bag room for flight `visit`: in the sorter or the early bag store, on the make-up's cart, or held there having missed it. */
+  inBagRoom(visit: number): { sorting: number; cart: number; late: number } {
+    const hold = this.holds.get(visit);
+    return { sorting: hold?.sorting.reduce((n, lot) => n + lot.ids.length, 0) ?? 0, cart: hold?.cart.length ?? 0, late: hold?.late.length ?? 0 };
+  }
+
   /**
    * The bags `ids` asked off flight `visit` at `now`, their owner not aboard: of them, those bound
-   * for its hold or in it are pulled from their carts, or dug out of the hold by a crew there
-   * `respond` seconds after the call, with the bags of any other call come by then
-   * (src/sim/behaviour/baggage/match.ts); and the aircraft is held (`baggageOffloadUntil`) until the
-   * hold is closed again. Nothing when none of them is bound for the hold or in it, left behind or
-   * sent astray as they may be.
+   * for its hold or in it are pulled at once from the bag room or their carts, or dug out of the
+   * hold by a crew there `respond` seconds after the call, with the bags of any other call come by
+   * then (src/sim/behaviour/baggage/match.ts); and the aircraft is held (`baggageOffloadUntil`)
+   * until the hold is closed again. Nothing when none of them is bound for the hold or in it, sent
+   * astray as they may be.
    */
   offload(visit: Visit, ids: readonly number[], now: number, respond: number): Offload | undefined {
     const hold = this.holds.get(visit.id);
     if (!hold || visit.outboundCancelled) return undefined;
     const asked = new Set(ids);
-    const bound = [...hold.waiting.map((lot) => lot.ids), ...hold.jobs.filter((job) => job.direction === 'load' && !job.digging).map((job) => job.caseIds), ...hold.stowed]
-      .flatMap((load) => load.filter((id) => asked.has(id)));
+    const bound = [
+      ...hold.sorting.map((lot) => lot.ids), hold.cart, hold.late, ...hold.waiting.map((lot) => lot.ids),
+      ...hold.jobs.filter((job) => job.direction === 'load' && !job.digging).map((job) => job.caseIds), ...hold.stowed,
+    ].flatMap((load) => load.filter((id) => asked.has(id)));
     if (!bound.length) return undefined;
-    const offload: Asked = {ids: bound, found: [], offAt: NaN, at: now, respond};
+    const offload: Asked = { ids: bound, found: [], offAt: NaN, at: now, respond };
     hold.asked.push(offload);
     this.serveAsked(hold, now);
     return offload;
   }
 
   /**
-   * Bags asked off: each not yet in the hold pulled at once from its cart, or from a load not yet
-   * begun; and those in it, or going in, dug out once a crew is at the hold, `respond` after the
-   * first call still open, and all that is to go in has gone in: one dig for every bag asked off by
-   * then, after any dig before it. Those of a call none of whose bags is left in the hold, or going
-   * in, are off. The aircraft waits until every dig is done.
+   * Bags asked off: each not yet in the hold pulled at once, from the bag room, its cart, or a load
+   * not yet begun; and those in it, or going in, dug out once a crew is at the hold, `respond` after
+   * the first call still open, and all that is to go in has gone in: one dig for every bag asked off
+   * by then, after any dig before it. Those of a call none of whose bags is left in the hold, or
+   * going in, are off. The aircraft waits until every dig is done.
    */
   private serveAsked(hold: Hold, now: number): void {
     const v = hold.visit;
     const going = (job: RampBatch) => job.direction === 'load' && !job.digging;
     const wanted = new Set(hold.asked.flatMap((asked) => asked.ids));
     const pulled = new Set<number>();
-    for (const lot of hold.waiting) {
-      for (const id of lot.ids) if (wanted.has(id)) pulled.add(id);
-      lot.ids = lot.ids.filter((id) => !wanted.has(id));
-    }
+    const pull = (ids: number[]): number[] => ids.filter((id) => {
+      if (!wanted.has(id)) return true;
+      pulled.add(id);
+      return false;
+    });
+    for (const lot of [...hold.sorting, ...hold.waiting]) lot.ids = pull(lot.ids);
+    hold.sorting = hold.sorting.filter((lot) => lot.ids.length);
     hold.waiting = hold.waiting.filter((lot) => lot.ids.length);
+    hold.cart = pull(hold.cart);
     for (const job of hold.jobs) {
       if (!going(job) || job.startsAt <= now) continue;
-      const out = job.caseIds.filter((id) => wanted.has(id));
-      if (!out.length) continue;
-      for (const id of out) pulled.add(id);
-      job.caseIds = job.caseIds.filter((id) => !wanted.has(id));
-      job.bags -= out.length;
-      job.endsAt -= out.length * PER_BAG;
+      const before = job.caseIds.length;
+      job.caseIds = pull(job.caseIds);
+      job.bags = job.caseIds.length;
+      job.endsAt -= (before - job.bags) * PER_BAG;
     }
     hold.jobs = hold.jobs.filter((job) => !going(job) || job.bags > 0);
+    // Those held in the bag room, having missed the make-up, are not waited for.
+    const late = hold.late.length;
+    hold.late = pull(hold.late);
+    const unwaited = late - hold.late.length;
     if (pulled.size) {
-      hold.pending -= pulled.size;
+      hold.pending -= pulled.size - unwaited;
       this.counts.pendingOutbound -= pulled.size;
       this.counts.offloaded += pulled.size;
       v.baggagePending = hold.pending;
@@ -195,13 +328,13 @@ export class BaggageRamp {
       const plan = dig(hold.stowed, wanted);
       let t = Math.max(now, hold.jobs.at(-1)?.endsAt ?? -Infinity);
       for (const load of plan.off) {
-        hold.jobs.push({direction: 'unload', digging: true, startsAt: t, endsAt: t + UNLOAD, bags: load.length, caseIds: load});
+        hold.jobs.push({ direction: 'unload', digging: true, startsAt: t, endsAt: t + UNLOAD, bags: load.length, caseIds: load });
         t += UNLOAD;
       }
       const offAt = t;
       for (const load of plan.back) {
         const endsAt = t + LOAD + load.length * PER_BAG;
-        hold.jobs.push({direction: 'load', digging: true, startsAt: t, endsAt, bags: load.length, caseIds: [...load]});
+        hold.jobs.push({ direction: 'load', digging: true, startsAt: t, endsAt, bags: load.length, caseIds: [...load] });
         t = endsAt;
       }
       hold.stowed = [...hold.stowed.slice(0, hold.stowed.length - plan.off.length), ...plan.back];
@@ -221,10 +354,14 @@ export class BaggageRamp {
   cancel(visit: Visit, now: number): void {
     const hold = this.holds.get(visit.id);
     if (!hold) return;
-    this.counts.returned += hold.pending + hold.loaded;
+    const late = hold.late.length;
+    this.counts.returned += hold.pending + hold.loaded + late;
     this.counts.loaded -= hold.loaded;
-    this.counts.pendingOutbound -= hold.pending;
+    this.counts.pendingOutbound -= hold.pending + late;
     hold.pending = hold.loaded = 0;
+    hold.sorting.length = 0;
+    hold.cart.length = 0;
+    hold.late.length = 0;
     hold.waiting.length = 0;
     hold.stowed.length = 0;
     // Nothing is dug out of a flight that will not go: its bags go back to their owners with the rest.
@@ -240,36 +377,79 @@ export class BaggageRamp {
     return hold?.jobs.find(job => job.startsAt <= now && now < job.endsAt);
   }
 
+  /**
+   * The bag room up to `now`: each bag due at its flight's make-up by then, in the order they come,
+   * kept in the store until the make-up opens and put on its cart, a cart going out when full; once
+   * the make-up has closed, the last cart with what it has, and every bag still to come held as too
+   * late; and once the flight has gone, those held sent on or left behind.
+   */
+  private bagRoom(hold: Hold, now: number): void {
+    const v = hold.visit;
+    const { opens, closes } = makeUpOpen(v.etd, this.terms);
+    if (hold.sorting.length) {
+      hold.sorting.sort((a, b) => a.ready - b.ready);
+      let next = 0;
+      for (; next < hold.sorting.length; next += 1) {
+        const lot = hold.sorting[next], at = Math.max(lot.ready, opens);
+        if (lot.ready >= closes || at > now) break;
+        if (lot.ready < opens) this.counts.stored += lot.ids.length;
+        for (const id of lot.ids) {
+          hold.cart.push(id);
+          if (cartGoes(hold.cart.length, at, closes, this.terms)) this.cartOut(hold, at);
+        }
+      }
+      hold.sorting.splice(0, next);
+    }
+    if (now >= closes) {
+      if (cartGoes(hold.cart.length, now, closes, this.terms)) this.cartOut(hold, closes);
+      const late = hold.sorting.splice(0).flatMap((lot) => lot.ids);
+      if (late.length) {
+        hold.late.push(...late);
+        hold.pending -= late.length;
+        v.baggagePending = hold.pending;
+      }
+    }
+    if (hold.late.length && Number.isFinite(v.offBlockAt)) {
+      const ids = hold.late.splice(0);
+      const later = this.site.sendOn(v, now);
+      if (later) {
+        // Tagged again for the later flight, in at the transfer input.
+        this.counts.sentOn += ids.length;
+        this.sort(this.hold(later), ids, now, 'transfer');
+      } else {
+        this.counts.leftBehind += ids.length;
+        this.counts.pendingOutbound -= ids.length;
+      }
+    }
+  }
+
+  /** The cart at `hold`'s make-up out to the aircraft at `at`. */
+  private cartOut(hold: Hold, at: number): void {
+    const ids = hold.cart.splice(0);
+    this.counts.carts += 1;
+    this.counts.carted += ids.length;
+    this.deliver(hold, ids, at, at + this.site.drive(hold.visit), 'cart');
+  }
+
   advance(now: number, warm = false): void {
-    for (const [id, hold] of this.holds) {
+    // Bags sent on are put in a later flight's sorter, held perhaps among those already gone through: each hold once.
+    for (const [id, hold] of [...this.holds]) {
       const v = hold.visit;
-      if (v.outboundCancelled && (hold.loaded || hold.pending || hold.asked.length)) this.cancel(v, now);
+      if (v.outboundCancelled && (hold.loaded || hold.pending || hold.late.length || hold.asked.length)) this.cancel(v, now);
+      this.bagRoom(hold, now);
       if (!Number.isFinite(v.onBlockAt)) {
         if (hold.asked.length) this.serveAsked(hold, now);
-        if (!hold.pending && !hold.jobs.length && !hold.asked.length) this.holds.delete(id);
+        if (!hold.pending && !hold.jobs.length && !hold.asked.length && !hold.late.length) this.holds.delete(id);
         continue;
       }
-      // Only bags that completed the sort and cart journey are ready at the hold.
-      // Inbound carts get first access, and all batches use the same chronological job list.
+      // Each cart at the stand is a load into the hold once the inbound passengers are off; inbound carts first, all in one chronological list.
       if (hold.waiting.length && (v.deplaned >= v.rotation.paxIn || now - v.onBlockAt > 600)) {
-        hold.waiting.sort((a,b) => a.ready - b.ready);
+        hold.waiting.sort((a, b) => a.ready - b.ready);
         let next = 0;
         while (next < hold.waiting.length && hold.waiting[next].ready <= now) {
-          const lot = hold.waiting[next++];
-          let remaining = lot.ids.length;
-          while (remaining > 0) {
-            let job = hold.jobs.at(-1);
-            if (!job || job.direction !== 'load' || job.digging || job.bags >= CART || job.startsAt < lot.ready || (!warm && job.startsAt <= now)) {
-              const startsAt = Math.max(lot.ready + 18, warm ? -Infinity : now + 18, v.onBlockAt + 100, job?.endsAt ?? -Infinity);
-              job = {direction:'load', startsAt, endsAt:startsAt + LOAD, bags:0, caseIds:[]};
-              hold.jobs.push(job);
-            }
-            const count = Math.min(remaining, CART - job.bags);
-            job.caseIds.push(...lot.ids.slice(lot.ids.length - remaining, lot.ids.length - remaining + count));
-            job.bags += count;
-            job.endsAt += count * PER_BAG;
-            remaining -= count;
-          }
+          const { ready, ids } = hold.waiting[next++];
+          const startsAt = Math.max(ready + 18, warm ? -Infinity : now + 18, v.onBlockAt + 100, hold.jobs.at(-1)?.endsAt ?? -Infinity);
+          hold.jobs.push({ direction: 'load', startsAt, endsAt: startsAt + LOAD + ids.length * PER_BAG, bags: ids.length, caseIds: ids });
         }
         if (next) hold.waiting.splice(0, next);
       }
@@ -285,7 +465,7 @@ export class BaggageRamp {
         v.baggagePending = hold.pending;
       }
       if (hold.asked.length) this.serveAsked(hold, now);
-      if (!hold.pending && !hold.jobs.length && !hold.asked.length && (hold.previous?.endsAt ?? -Infinity) < now - 2 && (!hold.loaded || Number.isFinite(v.offBlockAt))) this.holds.delete(id);
+      if (!hold.pending && !hold.jobs.length && !hold.asked.length && !hold.late.length && (hold.previous?.endsAt ?? -Infinity) < now - 2 && (!hold.loaded || Number.isFinite(v.offBlockAt))) this.holds.delete(id);
     }
   }
 }

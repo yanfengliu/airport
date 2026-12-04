@@ -133,7 +133,12 @@ if (hours >= 24 && (c.xrayed === 0 || c.opened === 0)) failures.push('no bags lo
 if (c.xrayed + c.opened > c.referred || c.bags < c.xrayed + c.opened) failures.push('more parties through secondary than were sent, or fewer bags looked in than parties');
 if (share(s.departing.missed, s.departing.boarded + s.departing.missed) >= 0.02) failures.push('2% or more missed their flight');
 if (share(s.connecting.missed, s.connecting.boarded + s.connecting.missed) >= 0.02) failures.push('2% or more missed their connection');
-if (share(b.leftBehind + b.misrouted + b.lost, b.checked + b.transferAccepted + b.arrived) >= 0.01) failures.push('1% or more of bags mishandled');
+// Over a whole day bags go through the bag room's make-ups on carts, some through its early store,
+// and bags changing planes both ways, sorted and straight across: they only waited, until 3 December.
+if (hours >= 24 && (b.carts === 0 || b.stored === 0 || b.tailToTail === 0 || b.sortedTransfers === 0)) failures.push('no bags out of the make-ups on carts, kept in the early bag store, or changing planes both ways');
+if (b.carted > b.carts * CONFIG.sorting.cart) failures.push('carts out of the make-ups with more bags than they take');
+// A bag sent on a later flight, having missed its own, reaches its owner late: mishandled too.
+if (share(b.leftBehind + b.misrouted + b.lost + b.sentOn, b.checked + b.transferAccepted + b.arrived) >= 0.01) failures.push('1% or more of bags mishandled');
 if (percentile(t.waitsWithLines('checkpoint'), 0.95) >= 30 * 60) failures.push('the 95th-percentile security wait, those still in line counted, is 30 minutes or more');
-console.log(failures.length ? `FAIL: ${failures.join('; ')}` : `pass: everyone and every bag accounted for${hours >= 24 ? ', every reclaim belt used, bags looked in at secondary' : ''}, nobody walking stuck, misses, mishandling and security waits within their limits`);
+console.log(failures.length ? `FAIL: ${failures.join('; ')}` : `pass: everyone and every bag accounted for${hours >= 24 ? ', every reclaim belt used, bags looked in at secondary, bags through the make-ups and changing planes both ways' : ''}, nobody walking stuck, misses, mishandling and security waits within their limits`);
 process.exit(failures.length ? 1 : 0);

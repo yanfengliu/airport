@@ -14,6 +14,7 @@ import { Aircraft } from '../src/sim/airside/aircraft.ts';
 import { AIRCRAFT, AIRLINES } from '../src/sim/fleet.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { BaggageRamp } from '../src/sim/terminal/baggage-ramp.ts';
+import { counts as bagCounts, plain, site } from './helpers/bag-room.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { surfaceGap } from './helpers/surface-gap.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
@@ -26,8 +27,8 @@ function apron(type = AIRCRAFT.B738, library = models) {
     deplaned:1, outboundCancelled:false, rotation:{...example.rotation,paxIn:1,type:type.id} };
   const a = new Aircraft(5, visit, type, AIRLINES[0]);
   a.phase='parked'; a.x=a.px=0; a.y=a.py=0; a.alt=a.palt=0; a.heading=a.pheading=0;
-  const counts = {checked:0,transferAccepted:0,pendingOutbound:0,loaded:0,returned:0,leftBehind:0,misrouted:0,offloaded:0};
-  const ramp = new BaggageRamp(counts);
+  const counts = bagCounts();
+  const ramp = new BaggageRamp(counts, plain, site());
   const lookup = (id:number,time:number) => ramp.current(id,time);
   const gse = new GseLayer(new Set(),library);
   const mesh = (kind:string) => gse.group.getObjectByName('gse-'+kind) as THREE.InstancedMesh;
@@ -81,8 +82,10 @@ it('brings only accepted checked cases from cart to hold and clears them when th
   const {visit,counts,ramp,lookup,draw,mesh,matrix}=apron();
   ramp.accept(visit,0,10,false); ramp.advance(100);
   draw(100); expect(mesh('case').count).toBe(0);
-  ramp.accept(visit,3,100,false); ramp.advance(100);
-  const batch=lookup(visit.id,118)!;
+  // Three checked at 100: on the make-up's cart from 340 until it closes at 4200, at the stand a minute later.
+  ramp.accept(visit,3,100,false);
+  for (const t of [4200, 4260]) ramp.advance(t);
+  const batch=lookup(visit.id,4280)!;
   expect(batch.bags).toBe(3);
   const at=(p:number)=>batch.startsAt+p*(batch.endsAt-batch.startsAt);
   draw(at(0.01)); expect(mesh('case').count).toBe(3); expect(counts.loaded).toBe(0);

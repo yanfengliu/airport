@@ -9,12 +9,12 @@
 // The terminals count people off and on each flight and close its doors; a party not at the gate
 // by then has missed the flight and goes home.
 
-import { BaggageRamp, type Offload, type OutboundBagCounts } from './baggage-ramp.ts';
+import { BaggageRamp, nextFlight, type BagRoomSite, type Offload, type OutboundBagCounts } from './baggage-ramp.ts';
 import { BaggageClaim } from './baggage-claim.ts';
 import { PICKUP_RADIUS } from './claim-clearance.ts';
 import { receivingCells } from './claim-vestibule.ts';
 import { waitingStrip, ClaimLine, claimStances, type ClaimStance } from './baggage-stands.ts';
-import type { IndoorFloor, IndoorWall, Layout } from '../../shared/layout.ts';
+import type { IndoorFloor, IndoorWall, Layout, Stand } from '../../shared/layout.ts';
 import { closePassengerDoors, departureClosed, NOT_YET, type FlightBook, type Visit } from '../airside/flights.ts';
 import { CONFIG } from '../config.ts';
 import { AIRCRAFT, AIRLINES, AIRLINE_BY_CODE } from '../fleet.ts';
@@ -629,6 +629,7 @@ export class Terminals {
   private readonly fieldId = new Map<number, number>();
   private readonly pointsAround = new Map<number, number[]>();
   private readonly holdroomOfStand = new Map<string, Place>();
+  private readonly standAt = new Map<string, Stand>();
   /** Where someone can stand at each place clear of its furniture, by place id (see freeSpot). */
   private readonly freeSpots = new Map<number, [number, number]>();
   private readonly freePoints = new Map<number, number>();
@@ -786,7 +787,8 @@ export class Terminals {
       departing: { created: 0, boarded: 0, missed: 0, cancelled: 0, placed: 0, hurried: 0 },
       arriving: { created: 0, left: 0, alreadyGone: 0 },
       connecting: { created: 0, boarded: 0, missed: 0 },
-      bags: { checked: 0, transferAccepted: 0, pendingOutbound: 0, loaded: 0, leftBehind: 0, misrouted: 0, returned: 0, offloaded: 0, arrived: 0, delivered: 0, collected: 0, lost: 0, swept: 0, reported: 0, handedBack: 0 },
+      bags: { checked: 0, transferAccepted: 0, pendingOutbound: 0, loaded: 0, leftBehind: 0, misrouted: 0, returned: 0, offloaded: 0,
+        stored: 0, onScreen: 0, searched: 0, keyed: 0, carts: 0, carted: 0, tailToTail: 0, sortedTransfers: 0, sentOn: 0, arrived: 0, delivered: 0, collected: 0, lost: 0, swept: 0, reported: 0, handedBack: 0 },
       customsExit: { cleared: 0, referred: 0, xrayed: 0, opened: 0, bags: 0 },
       security: newWaits(WAIT_BINS, WAIT_BIN),
       checkin: newWaits(WAIT_BINS, WAIT_BIN),
@@ -799,6 +801,7 @@ export class Terminals {
     for (const s of layout.airfield.stands) {
       const holdroom = holdroomForStand(this.plan, s);
       if (holdroom) this.holdroomOfStand.set(s.id, holdroom);
+      this.standAt.set(s.id, s);
     }
     this.people.claimAisles = this.plan.claimAisles;
     this.people.events = {
@@ -965,7 +968,7 @@ export class Terminals {
       for (let i = 0; i < spots.length; i += 3) ids.push(this.people.addPoint(spots[i], spots[i + 1], spots[i + 2]));
       return ids;
     };
-    this.ramp = new BaggageRamp(this.stats.bags);
+    this.ramp = new BaggageRamp(this.stats.bags, rng.fork('bag-room'), this.bagRoomSite());
     this.reclaim = new BaggageClaim(this.fittings.carousels, this.stats.bags);
     this.claimStances = claimStances(this.fittings, this.plan, this.people, this.innerWalls);
     const receiving = receivingCells(this.plan, this.fittings, this.claimStances, this.innerWalls, layout.terminals);
@@ -1993,6 +1996,41 @@ export class Terminals {
     return this.holdroomOfStand.get(visit.stand) ?? null;
   }
 
+  /**
+   * What the bag room asks of the airport (`BagRoomSite`): a flight's make-up is in the bag room
+   * under its airline's check-in hall nearest its stand, or any hall's where its airline has none;
+   * a tug takes the carts from there to the stand by the apron's service roads, or straight from one
+   * stand to another (`CONFIG.sorting`); and a bag that missed its flight is sent on the next of the
+   * airline's flights to the same place in the book, not called off, whose make-up has not closed.
+   */
+  private bagRoomSite(): BagRoomSite {
+    const halls = [...this.plan.checkin.values()].flat();
+    const rooms = new Map<string, { x: number; y: number }>();
+    const room = (visit: Visit, stand: Stand): { x: number; y: number } | undefined => {
+      const key = `${visit.rotation.airline} ${stand.id}`;
+      let at = rooms.get(key);
+      if (!at) {
+        const own = this.plan.checkin.get(visit.rotation.airline);
+        const near = (own?.length ? own : halls).reduce<Place | undefined>((best, h) => !best || Math.hypot(h.x - stand.x, h.y - stand.y) < Math.hypot(best.x - stand.x, best.y - stand.y) ? h : best, undefined);
+        if (near) rooms.set(key, at = { x: near.x, y: near.y });
+      }
+      return at;
+    };
+    const { tug, road, hitch } = CONFIG.sorting;
+    const run = (ax: number, ay: number, bx: number, by: number): number => Math.hypot(bx - ax, by - ay) * road / tug + hitch;
+    return {
+      drive: (visit, from = visit) => {
+        const stand = this.standAt.get(visit.stand), at = stand && room(visit, stand), off = this.standAt.get(from.stand);
+        return at && off ? run(at.x, at.y, off.x, off.y) : hitch;
+      },
+      across: (from, to) => {
+        const a = this.standAt.get(from.stand), b = this.standAt.get(to.stand);
+        return a && b ? run(a.x, a.y, b.x, b.y) : hitch;
+      },
+      sendOn: (missed, at) => nextFlight(this.book.visits.values(), missed, at),
+    };
+  }
+
   private areaOf(visit: Visit): string {
     return this.holdroomOf(visit)?.area ?? 'B';
   }
@@ -2233,7 +2271,7 @@ export class Terminals {
     const unseen = (): void => {
       visit.boarded += size;
       this.stats.departing.boarded += size;
-      this.ramp.accept(visit, bags, checkedAt + 480, false);
+      this.ramp.accept(visit, bags, checkedAt, false);
     };
     // Reconstruct only stages that could already have finished before a mid-day start.
     // Use the nearest curb, typical party walking speed and service times at the desk and lane.
@@ -2275,7 +2313,7 @@ export class Terminals {
         unseen();
         return;
       }
-      this.checked(visit, id, this.ramp.accept(visit, bags, checkedAt + 480, false));
+      this.checked(visit, id, this.ramp.accept(visit, bags, checkedAt, false));
       // Somewhere about the gate already: in a seat if there is one.
       this.atGate(id, visit, true);
       return;
@@ -2307,7 +2345,7 @@ export class Terminals {
       // No room for another walker: taken to board unseen, bags and all, so the books still balance.
       visit.boarded += size;
       this.stats.departing.boarded += size;
-      this.ramp.accept(visit, bags, this.now + 480, false);
+      this.ramp.accept(visit, bags, this.now, false);
       return;
     }
     this.bags[id] = bags;
@@ -3275,7 +3313,7 @@ export class Terminals {
         let through: number[] = [];
         if (this.transferRng.chance(0.5)) {
           const bags = Math.max(1, Math.round(size * this.transferRng.range(0.6, 1.2)));
-          through = this.ramp.transfer(visit, onward, this.now, bags, this.transferRng.range(320, 600), this.transferRng.chance(0.002));
+          through = this.ramp.transfer(visit, onward, this.now, bags, this.transferRng.chance(0.002));
         }
         const id = this.addParty(KIND.departing, FLOOR.airside, holdroom.x, holdroom.y, size, onward);
         if (id >= 0 && through.length) this.checked(onward, id, through);
@@ -3642,15 +3680,13 @@ export class Terminals {
       return;
     }
     if (!place || place.kind !== 'checkin') return;
-    // Bags go into the system: sorted, screened and taken to the aircraft in time, or not.
+    // Bags go down to the bag room: screened, sorted to their flight's make-up and out to the aircraft in time, or not.
     const bags = this.bags[person];
     this.people.luggage[person] = 0;
     if (!bags) return;
     this.dropped.push(this.now, place.id, server, bags);
     const visit = this.book.visits.get(this.people.visit[person]);
-    const ready = this.now + this.rng.range(480, 1500);
-    const ids = this.ramp.accept(visit, this.people.departureCases.get(person) ?? bags, ready,
-      Boolean(visit && ready <= visit.etd - 900 && this.rng.chance(0.002)));
+    const ids = this.ramp.accept(visit, this.people.departureCases.get(person) ?? bags, this.now, this.rng.chance(0.002));
     this.people.departureCases.delete(person);
     if (visit) this.checked(visit, person, ids);
     for (let i = 0; i < ids.length; i++)
