@@ -258,6 +258,8 @@ export const CONFIG = {
     longestWheelbase: 6.5,
     /** How long a vehicle takes to move across from one lane to the next, seconds. */
     laneChangeSeconds: 2.4,
+    /** How long after it begins to move into another lane a driver may begin to move again, seconds. */
+    changeAgain: 4,
     /**
      * A vehicle changing lane points the way its rear axle is moving, along the road and across
      * it together; its speed along the road is taken as no less than this, m/s, so that one

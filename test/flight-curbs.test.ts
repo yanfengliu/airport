@@ -108,42 +108,96 @@ it('dispatches vehicles to the claim hall of the changed stand and completes the
   }
 });
 
-it('keeps the curbs clear at the midday peak of customs G, with the app opened at 11:30 on seed 3: drivers pull in at the spaces along each curb', () => {
-  // At the peak the flights clearing customs G send about 400 cars an hour to the curbs near it,
-  // the International Terminal's pick-up curb and Terminal 3's. While every driver for a curb kept
-  // to its kerb lane, waiting behind whoever stood there, the kerb lane was a queue as well as
-  // where vehicles stood (seed 7 from 11:30: 3 at the hall's curb on average, where its 115 m has
-  // room for 15, and 21 standing behind them). From the app's own start at 11:30 on seed 3, with
-  // the roads alone (looked at a minute apart), up to 27 stood waiting to pull up on the hall's
-  // pick-up road, up to 34 bound for Terminal 3's curb stood on the three roads before it, behind
-  // those pulled up at Terminal 1's and 2's, and 22 stops were given up. Drivers now come along a
-  // curb in the lane beside the kerb lane and pull in at a space near their place, and those going
-  // on go round anyone pulled up (docs/design/road-lanes.md, The kerb): 1, 2 and none.
-  const { seconds, roads } = CONFIG.warmUp;
-  const sim = new Sim(layout, { seed: 3, startTime: 11.5 * hour - seconds, roads: true });
-  sim.warmUp(seconds, roads);
+/**
+ * The curbs of the map over `minutes` looked at a minute apart, from where `sim` is: for each curb
+ * the most vehicles waiting to pull up on its road, and the most bound for it standing on the four
+ * roads before it on their way (the next road on, and the three after); the most standing on any
+ * one road and the longest anyone has stood, so that a queue moved off the curbs counts too; and
+ * the stops made, given up and turned away, and the turns missed.
+ */
+function curbsOver(sim: Sim, minutes: number) {
   const { traffic, airport } = sim.roads!;
   const curbs = new Set([...airport.departuresCurbs, ...airport.arrivalsCurbs].map((l) => l.id));
-  const missed = traffic.stats.stopsMissed;
-  const most = { waiting: 0, before: 0, waitingAt: '', beforeAt: '' };
-  for (let minute = 0; minute < 100; minute += 1) {
+  const [stats, served] = [{ ...traffic.stats }, { ...airport.stats }];
+  const most = { waiting: 0, before: 0, standing: 0, stood: 0, waitingAt: '', beforeAt: '', standingAt: '' };
+  for (let minute = 0; minute < minutes; minute += 1) {
     sim.run(60);
-    // For each curb: waiting to pull up on its road, and standing on one of the three roads before it on the way there.
     const waiting = new Map<number, number>();
     const before = new Map<number, number>();
+    const standing = new Map<number, number>();
     for (const v of traffic.vehicles) {
-      if (v.gone || !curbs.has(v.stopLink) || v.stoppedUntil >= 0 || v.v >= 0.4) continue;
+      if (v.gone) continue;
+      most.stood = Math.max(most.stood, v.stuck);
+      if (v.stoppedUntil >= 0 || v.v >= 0.4) continue;
+      standing.set(v.link, (standing.get(v.link) ?? 0) + 1);
+      if (!curbs.has(v.stopLink)) continue;
       const ahead = v.route.indexOf(v.stopLink, v.routeAt) - v.routeAt;
       if (v.link === v.stopLink) waiting.set(v.stopLink, (waiting.get(v.stopLink) ?? 0) + 1);
       else if (ahead >= 0 && ahead <= 3) before.set(v.stopLink, (before.get(v.stopLink) ?? 0) + 1);
     }
     for (const [link, n] of waiting) if (n > most.waiting) [most.waiting, most.waitingAt] = [n, `link ${link}, minute ${minute}`];
     for (const [link, n] of before) if (n > most.before) [most.before, most.beforeAt] = [n, `link ${link}, minute ${minute}`];
+    for (const [link, n] of standing) if (n > most.standing) [most.standing, most.standingAt] = [n, `link ${link}, minute ${minute}`];
   }
-  expect(most.waiting, most.waitingAt).toBeLessThanOrEqual(5);
-  expect(most.before, most.beforeAt).toBeLessThanOrEqual(5);
-  expect(traffic.stats.stopsMissed - missed).toBeLessThanOrEqual(5);
+  return {
+    ...most,
+    givenUp: traffic.stats.stopsMissed - stats.stopsMissed,
+    missedTurns: traffic.stats.missedTurns - stats.missedTurns,
+    pickUps: airport.stats.pickUps - served.pickUps,
+    dropOffs: airport.stats.dropOffs - served.dropOffs,
+    turnedAway: airport.stats.turnedAway - served.turnedAway,
+  };
+}
+
+it('keeps the curbs clear at the midday peak of customs G, with the app opened at 11:30 on seed 3: drivers pull in at the spaces along each curb', () => {
+  // At the peak the flights clearing customs G send about 400 cars an hour to the curbs near it,
+  // the International Terminal's pick-up curb and Terminal 3's. While every driver for a curb kept
+  // to its kerb lane, waiting behind whoever stood there, the kerb lane was a queue as well as
+  // where vehicles stood (seed 7 from 11:30: 3 at the hall's curb on average, where its 115 m has
+  // room for 15, and 21 standing behind them). From the app's own start at 11:30 on seed 3, with
+  // the roads alone, up to 27 stood waiting to pull up on the hall's pick-up road, up to 34 bound
+  // for Terminal 3's curb stood on the four roads before it, behind those pulled up at Terminal 1's
+  // and 2's, 56 stood on Arrivals road 1192, one vehicle stood 225 s, and 22 stops were given up.
+  // Drivers now come along a curb in the lane beside the kerb lane and pull in at a space near
+  // their place, and those going on go round anyone pulled up (docs/design/road-lanes.md, The
+  // kerb): 2, 4, 17 (at a signal), 66 s and one, with as many served as before: 1,158 pick-ups
+  // and 1,215 drop-offs where 1,120 and 1,215 were, and 200 errands turned away where 189 were.
+  const { seconds, roads } = CONFIG.warmUp;
+  const sim = new Sim(layout, { seed: 3, startTime: 11.5 * hour - seconds, roads: true });
+  sim.warmUp(seconds, roads);
+  const seen = curbsOver(sim, 100);
+  expect(seen.waiting, seen.waitingAt).toBeLessThanOrEqual(5);
+  expect(seen.before, seen.beforeAt).toBeLessThanOrEqual(5);
+  expect(seen.standing, seen.standingAt).toBeLessThanOrEqual(20);
+  expect(seen.stood).toBeLessThan(120);
+  expect(seen.givenUp).toBeLessThanOrEqual(5);
+  expect(seen.missedTurns).toBeLessThanOrEqual(5);
+  // Served as before: at least 97% of the pick-ups and drop-offs, and no more than a tenth and five more errands turned away.
+  expect(seen.pickUps).toBeGreaterThanOrEqual(1087);
+  expect(seen.dropOffs).toBeGreaterThanOrEqual(1179);
+  expect(seen.turnedAway).toBeLessThanOrEqual(212);
 }, 60_000);
+
+it('keeps every curb on the map clear from 10:00 to 13:00 on seed 7, serving as many as before', () => {
+  // The same over a longer stretch of the day on another seed, with the roads alone from 10:00.
+  // With every driver for a curb in its kerb lane behind whoever stood there, up to 19 stood
+  // waiting on a curb's road at once (with each driver making for a curb with room left, as now;
+  // 35 when the curbs were picked by their lengths alone), 26 bound for one on the four roads
+  // before it, 31 on Arrivals road 1192, one vehicle 155 s, and 11 stops were given up. Now 1,
+  // 6, 14 (at a signal), 101 s and none, with 1,772 pick-ups and 1,793 drop-offs where 1,754 and
+  // 1,784 were, and 361 errands turned away where 340 were.
+  const sim = new Sim(layout, { seed: 7, startTime: 10 * hour, roads: true });
+  const seen = curbsOver(sim, 180);
+  expect(seen.waiting, seen.waitingAt).toBeLessThanOrEqual(5);
+  expect(seen.before, seen.beforeAt).toBeLessThanOrEqual(10);
+  expect(seen.standing, seen.standingAt).toBeLessThanOrEqual(20);
+  expect(seen.stood).toBeLessThan(120);
+  expect(seen.givenUp).toBeLessThanOrEqual(5);
+  expect(seen.missedTurns).toBeLessThanOrEqual(5);
+  expect(seen.pickUps).toBeGreaterThanOrEqual(1702);
+  expect(seen.dropOffs).toBeGreaterThanOrEqual(1731);
+  expect(seen.turnedAway).toBeLessThanOrEqual(379);
+}, 90_000);
 
 it('uses the flight book on the normal simulation path while freeway traffic keeps its own demand', () => {
   const sim = new Sim(layout, { seed: 5, startTime: 8 * hour, roads: true });
