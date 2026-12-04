@@ -49,7 +49,8 @@ Floors off the roads. No floor is where a road's paving is less than 4.5 m under
 - [x] M1, a floor's height where it is.
 - [x] M2, the hall raised and its curbs on its west front.
 - [x] M3, the floors kept off the roads.
-- [ ] Independent review of the three together, its findings fixed or recorded.
+- [x] Independent review of the three together: [review 0](reviews/0_implementation.md), Codex and a Claude subagent, 28 findings, all accepted, one in part.
+- [ ] M4, the review's findings mended, in three commits: the paving and what is drawn (F0 to F9, F20, F22, F23, F27); the walkers (F10 to F14, F26); the curbs and their traffic (F15 to F19, F24, F25); and the wording (F21) with whichever touches it.
 
 ## Outcome
 
