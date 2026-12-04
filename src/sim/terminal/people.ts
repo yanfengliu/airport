@@ -6,7 +6,7 @@ import type { ClaimAisles } from './claim-aisles.ts';
 import type { WalkwayPoint } from '../../shared/jet-bridge.ts';
 import { UNREACHABLE, type NavGrid } from '../behaviour/walking/grid.ts';
 import type { Obstacles } from '../behaviour/walking/obstacles.ts';
-import { byTheMiddle, nextCell, paceIn, preference } from '../behaviour/walking/steering.ts';
+import { byTheMiddle, cellToTake, nextCell, paceIn, preference } from '../behaviour/walking/steering.ts';
 import { CONFIG } from '../config.ts';
 import { SPACING, type LineSpot, type ServiceQueue } from './queue.ts';
 
@@ -79,6 +79,14 @@ export class People {
   high = 0;
   /** How many walks have found the walker on floor cut off from where it was going, and sent it straight there instead, through whatever is between. */
   cutOff = 0;
+  /** How many walks were begun by someone on no cell of their floor, nowhere near its walkable floor: with nothing to walk by, left where they stood. */
+  noCell = 0;
+  /**
+   * The changes of floor (`STEP.floor`): how many there were; of those, how many put the walker at
+   * the middle of the cell it took on the new floor, another storey, how many of those more than a
+   * cell from where it stood, and the furthest; and how many found no cell of the new floor within reach.
+   */
+  readonly landings = { count: 0, moved: 0, far: 0, longest: 0, none: 0 };
   alive: Uint8Array;
   role: Uint8Array;
   act: Uint8Array;
@@ -450,7 +458,7 @@ export class People {
       this.cell[id] = -1;
       return;
     }
-    const cell = grid.nearestCell(this.x[id], this.y[id], ENTER_REACH);
+    const cell = cellToTake(grid, this.x[id], this.y[id], ENTER_REACH, this.obstacles?.[this.floor[id]]);
     this.cell[id] = cell;
     if (cell >= 0) grid.occupancy[cell] += 1;
   }
@@ -619,15 +627,42 @@ export class People {
         this.act[id] = ACT.away;
         return false;
       case STEP.floor: {
+        const [x0, y0, h0] = [this.x[id], this.y[id], this.h[id]];
         this.leaveCell(id);
         this.floor[id] = arg;
-        this.enterCell(id);
-        const [grid, cell] = [this.grids[arg], this.cell[id]];
-        if (cell >= 0) {
-          // No floor where they stand, as over a wall, a room or a road the floor stops short of:
-          // onto the nearest there is, the middle of the cell they take.
-          if (grid.cellAt(this.x[id], this.y[id]) !== cell) [this.x[id], this.y[id]] = [grid.cx[cell], grid.cy[cell]];
-          this.h[id] = this.floorHeight(arg, cell);
+        const grid = this.grids[arg];
+        const nearest = grid ? grid.nearestCell(x0, y0, ENTER_REACH) : -1;
+        this.landings.count += 1;
+        if (nearest < 0) {
+          this.cell[id] = -1;
+          if (grid) this.landings.none += 1;
+        } else if (Math.abs(this.floorHeight(arg, nearest) - h0) < 0.01) {
+          // On one slab with the floor they left, as past a checkpoint's lanes onto the gates' floor
+          // or out of Boarding Area A onto the claim halls' beside it: where they stand, from where
+          // they walk on to the cell they take, the nearest they can see (`enterCell`), or on by
+          // points of their own, as an officer from a checkpoint's door at the screened end of its
+          // lanes on the gates' floor goes to a lane on check-in's. With no cell in sight they keep
+          // where they stand too: put at the nearest's middle, such an officer was 38 m from the door.
+          this.enterCell(id);
+          this.h[id] = this.floorHeight(arg, this.cell[id]);
+        } else {
+          // To another storey, by stairs, an escalator or a lift: where they stand if that is in a
+          // cell of the new floor with nothing walkers keep clear of between there and its middle, as
+          // the glass along a road the floor stops short of is, which a point at a corner of a cell
+          // by the road may be beyond; else at the middle of the nearest cell (review 0 of work unit
+          // 9, F10: until 4 December anyone in a cell of the new floor stayed where they stood, beyond
+          // the glass or not, and anyone off its cells was put at the nearest's middle, on one slab
+          // too, 4 to 9 m on at the checkpoints and exits, through what was between).
+          if (grid.cellAt(x0, y0) !== nearest || this.obstacles?.[arg]?.crosses(grid.cx[nearest], grid.cy[nearest], x0, y0)) {
+            [this.x[id], this.y[id]] = [grid.cx[nearest], grid.cy[nearest]];
+            const moved = Math.hypot(this.x[id] - x0, this.y[id] - y0);
+            this.landings.moved += 1;
+            if (moved > grid.cell) this.landings.far += 1;
+            this.landings.longest = Math.max(this.landings.longest, moved);
+          }
+          this.cell[id] = nearest;
+          grid.occupancy[nearest] += 1;
+          this.h[id] = this.floorHeight(arg, nearest);
         }
         this.next(id);
         return true;
@@ -650,6 +685,7 @@ export class People {
     const grid = this.grids[this.floor[id]];
     const field = this.fields[this.tx[id] | 0];
     let cell = this.cell[id];
+    if (grid && cell < 0) this.noCell += 1;
     if (!grid || cell < 0 || field[cell] <= ARRIVED) {
       this.next(id);
       return;

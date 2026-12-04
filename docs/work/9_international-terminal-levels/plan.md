@@ -52,7 +52,7 @@ Floors off the roads. No floor is where a road's paving is less than 4.5 m under
 - [x] Independent review of the three together: [review 0](reviews/0_implementation.md), Codex and a Claude subagent, 28 findings, all accepted, one in part.
 - [ ] M4, the review's findings mended, in three steps, the wording (F21) with whichever touches it:
   - [x] M4a, the paving and what is drawn (F0 to F9, F20, F22, F23, F27), and the wording but the merging test's title.
-  - [ ] M4b, the walkers (F10 to F14, F26), in two commits: the storeys, heights and customs check (F11, F12, F26) first, done; then the landings, the ways down and the secondary rooms' routes (F10, F13, F14).
+  - [x] M4b, the walkers (F10 to F14, F26), in two commits: the storeys, heights and customs check (F11, F12, F26); then the landings, the ways down and the secondary rooms' routes (F10, F13, F14).
   - [ ] M4c, the curbs and their traffic (F15 to F19, F24, F25), and the merging test's title.
 
 ## Outcome

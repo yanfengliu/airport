@@ -119,6 +119,8 @@ const lines = [...t.queues.entries()].map(([id, q]) => ({ name: t.plan.places[id
 console.log(`longest waits by queue (min): ${lines.map((q) => `${q.name} ${q.longest} (${q.open}/${q.of} open, ${q.line} in line)`).join('; ')}`);
 const arrivingBalance = s.arriving.created - s.arriving.left - a.arrivingHere;
 console.log(`balance: departing ${departingBalance} unaccounted, arriving ${arrivingBalance} unaccounted; missed ${((100 * s.departing.missed) / Math.max(1, s.departing.boarded + s.departing.missed)).toFixed(2)}% of those whose flight left`);
+const landed = t.people.landings;
+console.log(`changes of floor: ${landed.count}, of them ${landed.moved} to another storey's cell (${landed.far} more than a cell on, the furthest ${landed.longest.toFixed(1)} m), ${landed.none} with no cell within reach; walks begun off every cell: ${t.people.noCell}; come down with no way to where they went: ${t.noWayDown}`);
 console.log(fingerprintLine(marks));
 console.log(`ran ${hours} h in ${((performance.now() - started) / 1000).toFixed(1)} s; checksum ${sim.checksum()}`);
 
@@ -135,6 +137,16 @@ if (madeNoWay.size) failures.push(`${madeNoWay.size} walking made no way for ten
 // from their claim hall, and walked across the road, until 3 December.
 if (t.people.cutOff > 0) failures.push(`${t.people.cutOff} walks cut off from where they went`);
 if (offHeight.size) failures.push(`${offHeight.size} on a floor at another height than its own where they stood`);
+// Nobody comes onto a floor with none of it within reach, nor sets off to walk from nowhere near
+// its cells, the walk then over at once (review 0 of work unit 9, F10).
+if (landed.none > 0) failures.push(`${landed.none} changes of floor with no cell of the new floor within reach`);
+if (t.people.noCell > 0) failures.push(`${t.people.noCell} walks begun off every cell of the floor`);
+// Those going to another storey come onto it at the nearest cell to where they change floor, by
+// stairs, an escalator or a lift: 19.3 m at the most over the day on 4 December, going up from the
+// gates' floor to check-in by Boarding Area A's exit.
+if (landed.longest > 25) failures.push(`someone put ${landed.longest.toFixed(1)} m from where they changed floor`);
+// Nobody comes down from the landside floor with no way down to where they are going (F14).
+if (t.noWayDown > 0) failures.push(`${t.noWayDown} came down to the arrivals floor with no way to where they went`);
 if (b.pendingOutbound + b.loaded + b.leftBehind + b.misrouted + b.returned + b.offloaded !== b.checked + b.transferAccepted) failures.push('checked bags without an outcome');
 if (b.offloaded !== b.handedBack + t.offloadedBagsOut()) failures.push('bags taken off a flight neither handed back nor on their way to their owner');
 if (b.collected + b.lost + b.swept + t.arrivingBagsInside() !== b.arrived) failures.push('arriving bags without an outcome');
@@ -155,5 +167,5 @@ if (b.carted > b.carts * CONFIG.sorting.cart) failures.push('carts out of the ma
 // A bag sent on a later flight, having missed its own, reaches its owner late: mishandled too.
 if (share(b.leftBehind + b.misrouted + b.lost + b.sentOn, b.checked + b.transferAccepted + b.arrived) >= 0.01) failures.push('1% or more of bags mishandled');
 if (percentile(t.waitsWithLines('checkpoint'), 0.95) >= 30 * 60) failures.push('the 95th-percentile security wait, those still in line counted, is 30 minutes or more');
-console.log(failures.length ? `FAIL: ${failures.join('; ')}` : `pass: everyone and every bag accounted for${hours >= 24 ? ', every reclaim belt used, bags looked in at secondary, bags through the make-ups and changing planes both ways' : ''}, nobody walking stuck or cut off or off the floor's height, misses, mishandling and security waits within their limits`);
+console.log(failures.length ? `FAIL: ${failures.join('; ')}` : `pass: everyone and every bag accounted for${hours >= 24 ? ', every reclaim belt used, bags looked in at secondary, bags through the make-ups and changing planes both ways' : ''}, nobody walking stuck or cut off or off the floor's height or coming onto a floor with none in reach, misses, mishandling and security waits within their limits`);
 process.exit(failures.length ? 1 : 0);

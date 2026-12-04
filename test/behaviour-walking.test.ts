@@ -1,8 +1,11 @@
 // The rules of walking in the library of behaviour (src/sim/behaviour/walking/), on made-up floors
 // of their own, nothing of the airport: a floor as a grid of cells and how far each is from a goal
-// on foot, dearer along its edge, through a wall or into furniture; the step downhill; which cell a
+// on foot, dearer along its edge, through a wall or into furniture; whether a stretch lies on its
+// cells all along; the step downhill; which cell a
 // walker makes for next, and when it goes by the middle of its own; the pace a crowd allows; and a
-// walker's own preference between ways nearly as good. What a walker keeps clear of between cells
+// walker's own preference between ways nearly as good; the cell a walker off the floor takes; how
+// one comes down to another floor on its way to a goal there; and the ways about a room between
+// places in it. What a walker keeps clear of between cells
 // is held by test/behaviour-obstacles.test.ts; where the airport's walkers get to on its floors as
 // furnished, by its own tests (test/walking.test.ts, test/walking-clear.test.ts,
 // test/doorways.test.ts).
@@ -11,7 +14,9 @@
 import { describe, expect, it } from 'vitest';
 import { NavGrid, UNREACHABLE, type Wayfinding } from '../src/sim/behaviour/walking/grid.ts';
 import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
-import { byTheMiddle, nextCell, paceIn, preference } from '../src/sim/behaviour/walking/steering.ts';
+import { byTheMiddle, cellToTake, nextCell, paceIn, preference } from '../src/sim/behaviour/walking/steering.ts';
+import { roomWays } from '../src/sim/behaviour/walking/room-ways.ts';
+import { wayDown } from '../src/sim/behaviour/walking/ways-down.ts';
 
 /** Walkers here keep 0.7 of a cell off the walls, and two in five take the second of two ways within 0.4 of a cell of each other. */
 const TEST_WAY: Wayfinding = { edge: 7, within: 4, share: 0.4 };
@@ -47,6 +52,21 @@ describe('a floor as a grid', () => {
     expect(new NavGrid([{ outer: rect(0, 0, 5, 3) }], 1, TEST_WAY, (x) => x < 3).count).toBe(9);
     const left = new NavGrid([{ outer: rect(0, 0, 5, 3) }], 1, TEST_WAY, undefined, new Set([1 * g.cols + 1]));
     expect([left.count, left.cellAt(0.5, 0.5)]).toEqual([14, -1]);
+  });
+
+  it('tells whether a stretch lies on the floor all along, past the corner of a square with none as through it', () => {
+    const g = room();
+    const pillar = new NavGrid([{ outer: rect(0, 0, 5, 3), holes: [rect(2, 1, 3, 2)] }], 1, TEST_WAY);
+    expect([g.alongFloor(0.5, 1.5, 4.5, 1.5), pillar.alongFloor(0.5, 0.5, 4.5, 0.5), pillar.alongFloor(0.5, 1.5, 4.5, 1.5)]).toEqual([true, true, false]);
+    // Past the pillar's corner, across it between the stretch's ends and its middle, which are all
+    // on the floor (review 0 of work unit 9, F13: a way about customs' secondary room at A did so
+    // on 4 December, looked at every eighth of a metre), either way.
+    expect([pillar.cellAt(1.5, 0.5), pillar.cellAt(3.5, 1.2), pillar.cellAt(2.5, 0.85)].every((c) => c >= 0)).toBe(true);
+    expect([pillar.alongFloor(1.5, 0.5, 3.5, 1.2), pillar.alongFloor(3.5, 1.2, 1.5, 0.5)]).toEqual([false, false]);
+    // Through a corner: on the floor where both squares beside it are, not where either is not.
+    expect([g.alongFloor(0.5, 0.5, 1.5, 1.5), pillar.alongFloor(1.5, 1.5, 2.5, 0.5)]).toEqual([true, false]);
+    // From or to off the floor; and standing still, on it and off it.
+    expect([pillar.alongFloor(-0.5, 0.5, 1, 0.5), pillar.alongFloor(1, 0.5, 5.5, 0.5), pillar.alongFloor(0.5, 0.5, 0.5, 0.5), pillar.alongFloor(2.5, 1.5, 2.5, 1.5)]).toEqual([false, false, true, false]);
   });
 
   it('reckons how far each cell is from the nearest goal on foot: ten a cell straight, 14 across, 7 more into a cell along an edge', () => {
@@ -276,3 +296,94 @@ describe('the pace of a crowd and a walker\'s own way', () => {
     expect(Math.abs(under / 10000 - 0.4)).toBeLessThan(0.002);
   });
 });
+
+describe('taking a cell, and coming down to another floor', () => {
+  it('takes the cell it stands in; off the floor, the nearest whose middle it can see, else the nearest, within reach', () => {
+    const g = room();
+    const wall = new Obstacles();
+    wall.add(1.9, 3.3, 3.1, 3.3);
+    expect(cellToTake(g, 2.2, 1.9, 5, wall)).toBe(g.cellAt(2.2, 1.9));
+    // A metre north of the floor, the nearest cell's middle behind the wall: the nearest in sight,
+    // along the edge east of it (review 0 of work unit 9, F10: until 4 December the nearest, walked
+    // to through the wall).
+    expect(cellToTake(g, 2.6, 4, 5, undefined)).toBe(g.cellAt(2.5, 2.5));
+    expect(cellToTake(g, 2.6, 4, 5, wall)).toBe(g.cellAt(4.5, 2.5));
+    // None in sight: the nearest; none within reach: none.
+    const shut = new Obstacles();
+    shut.add(-1, 3.2, 6, 3.2);
+    expect(cellToTake(g, 2.6, 4, 5, shut)).toBe(g.cellAt(2.5, 2.5));
+    expect(cellToTake(g, 2.6, 40, 5, wall)).toBe(-1);
+  });
+
+  it('comes down where it stands onto floor joined to the goal; else by the way down nearest on foot that lands on such floor; else none', () => {
+    // Below, two rooms 2 m apart, as a road at the ground cuts a terminal's ground floor in two, the
+    // goal in the east one; above, one floor over both, or two not joined, split over the gap.
+    const below = new NavGrid([{ outer: rect(0, 0, 4, 3) }, { outer: rect(6, 0, 10, 3) }], 1, TEST_WAY);
+    const above = new NavGrid([{ outer: rect(0, 0, 10, 3) }], 1, TEST_WAY);
+    const split = new NavGrid([{ outer: rect(0, 0, 5, 3) }, { outer: rect(7, 0, 10, 3) }], 1, TEST_WAY);
+    const toGoal = below.field([below.cellAt(9.5, 1.5)]);
+    const way = (on: NavGrid, x: number, y: number): readonly [{ x: number; y: number }, Uint16Array] => [{ x, y }, on.field([on.cellAt(x, y)])];
+    const [west, east, further] = [way(above, 0.5, 1.5), way(above, 6.8, 1.5), way(above, 9.5, 1.5)];
+    expect(wayDown(above, below, 5, toGoal, [west, east, further], 8.5, 1.5)).toBe('here');
+    // Over the west room, or over the gap nearer it: by the way down over the east room nearest on
+    // foot, however the ways are listed (review 0 of work unit 9, F14: until 4 December where they
+    // stood, the floor below reaching a claim hall, whichever).
+    expect(wayDown(above, below, 5, toGoal, [west, east, further], 2.5, 1.5)).toBe(east[0]);
+    expect(wayDown(above, below, 5, toGoal, [further, west, east], 2.5, 1.5)).toBe(east[0]);
+    expect(wayDown(above, below, 5, toGoal, [west, further], 2.5, 1.5)).toBe(further[0]);
+    expect(wayDown(above, below, 5, toGoal, [west, east], 4.8, 1.5)).toBe(east[0]);
+    // No way down that lands on floor joined to the goal, or none they can walk to: none (until 4
+    // December the same answer as coming down where they stood).
+    expect(wayDown(above, below, 5, toGoal, [west], 2.5, 1.5)).toBe('none');
+    expect(wayDown(split, below, 5, toGoal, [way(split, 0.5, 1.5), way(split, 8.5, 1.5)], 2.5, 1.5)).toBe('none');
+    expect(wayDown(split, below, 5, toGoal, [way(split, 0.5, 1.5), way(split, 8.5, 1.5)], 7.5, 1.5)).toBe('here');
+  });
+});
+
+describe('the ways about a room between places in it', () => {
+  // A room 10 m by 6 m, a pillar 2 m square in its middle; places either side of the pillar, one by
+  // a wall, and one in a corner.
+  const inRoom = (x: number, y: number): boolean => x > 0 && x < 10 && y > 0 && y < 6;
+  const inPillar = (x: number, y: number): boolean => x > 4 && x < 6 && y > 2 && y < 4;
+  /** Whether a stretch keeps out of the pillar, looked at every centimetre. */
+  const offPillar = (ax: number, ay: number, bx: number, by: number): boolean => {
+    const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / 0.01));
+    for (let k = 0; k <= n; k += 1) if (inPillar(ax + ((bx - ax) * k) / n, ay + ((by - ay) * k) / n)) return false;
+    return true;
+  };
+  const places: [number, number][] = [[2, 3], [8, 3], [5, 5.5], [0.5, 0.5]];
+  const box = [0, 0, 10, 6] as const;
+
+  it('goes straight between places with nothing between, and round what stands between, by the shortest way it can see', () => {
+    const open = roomWays(places, () => true, inRoom, box);
+    expect(open.places).toBe(4);
+    for (let i = 0; i < 4; i += 1) for (let j = 0; j < 4; j += 1) expect(open.via[i * 4 + j]).toEqual(i === j ? [] : places[j]);
+    const ways = roomWays(places, offPillar, inRoom, box);
+    // Round the pillar, every stretch off it, to the far side, turning at two points: what it can
+    // go straight past it leaves out.
+    const round = ways.via[0 * 4 + 1]!;
+    expect(round.slice(-2)).toEqual(places[1]);
+    expect(round.length / 2).toBe(3);
+    let [x, y] = places[0], length = 0;
+    for (let i = 0; i < round.length; i += 2) {
+      expect(offPillar(x, y, round[i], round[i + 1])).toBe(true);
+      length += Math.hypot(round[i] - x, round[i + 1] - y);
+      [x, y] = [round[i], round[i + 1]];
+    }
+    // Hardly longer than the way round the pillar's corners, 6.47 m: not by the other places.
+    expect(length).toBeGreaterThan(6.4);
+    expect(length).toBeLessThan(7);
+    // Places in sight of each other, still straight.
+    expect(ways.via[0 * 4 + 2]).toEqual(places[2]);
+    expect(ways.via[3 * 4 + 0]).toEqual(places[0]);
+  });
+
+  it('has no way between places a wall across the room parts', () => {
+    const walled = (ax: number, ay: number, bx: number, by: number): boolean => (ax < 7) === (bx < 7) && ax !== 7 && bx !== 7;
+    const ways = roomWays(places, walled, inRoom, box);
+    expect(ways.via[0 * 4 + 1]).toBeNull();
+    expect(ways.via[1 * 4 + 0]).toBeNull();
+    expect(ways.via[0 * 4 + 2]).toEqual(places[2]);
+  });
+});
+

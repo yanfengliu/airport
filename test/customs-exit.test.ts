@@ -2,17 +2,20 @@
 // the desks runs back from its head a step a place, bending round what stands in its way, never back
 // towards the desks and never over itself, on random floors too; it stands only inside the hall, off
 // the room, the belts and those waiting at them; a room's walls leave a gap at each door and nowhere
-// else; and in a made-up room, a party's bags lie on the X-ray's belt from when they are lifted on
+// else; the ways about a room between its places go round floor gone, the X-ray and the benches;
+// and in a made-up room, a party's bags lie on the X-ray's belt from when they are lifted on
 // until they are lifted off, stopping at its end and behind each other, and on a bench, three on
 // its top and the rest on the floor past its end, while they are gone through.
 // At the airport: both claim halls for arrivals from abroad, A and G, have desks across their way
 // out, the line for them on the hall's open floor clear of the belts and of those waiting at them,
-// and a walled secondary room with its X-ray and benches inside, walked into by its doors. Over a
+// and a walled secondary room with its X-ray and benches inside, walked into by its doors, with a
+// way from each of its places to each other on its floor and through nothing standing there. Over a
 // morning of seed 7: every party off a flight from abroad at those halls passes the desks before it
 // leaves; a few in a hundred are sent to secondary, about a third of them to a bench and the rest to
 // the X-ray, and none leaves before its bags have been looked at, each bag lifted off the X-ray's
 // belt no sooner than it came through; the line never runs past its last place; nobody is at a desk,
-// bench or X-ray without its officer there; and nobody not sent to a secondary room sets foot in it.
+// bench or X-ray without its officer there; nobody not sent to a secondary room sets foot in it, and
+// those sent keep to its ways.
 // As the people layer draws them, near and far: a party's bags at a bench lie on its top, three
 // across, the rest on the floor past its end; a bag on the X-ray's belt lies on it, along it between
 // its ends; and every case of the party is drawn once, before, during and after, with no bag of
@@ -29,7 +32,7 @@ import { CHECKED_STYLES, checkedBody, ODD_MODELS } from '../src/render/models/lu
 import type { Facility } from '../src/sim/behaviour/lines/facility.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
-import { CUSTOMS, customsExitAt, lineBack, wallsWithDoors, type CustomsExit } from '../src/sim/terminal/customs-exit.ts';
+import { CUSTOMS, customsExitAt, lineBack, ROOM_COLLECT, ROOM_DOOR, ROOM_LOAD, roomBench, roomPlacesOf, roomWait, wallsWithDoors, type CustomsExit } from '../src/sim/terminal/customs-exit.ts';
 import { customsLineClear, insidePolygon, SIZE } from '../src/sim/terminal/fittings.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { ROLE } from '../src/sim/terminal/people.ts';
@@ -243,6 +246,65 @@ describe('the line inside a made-up secondary room', () => {
       expect(places.some(([, y]) => y < lane - 0.3)).toBe(true);
     }
   });
+
+  it('walks those in it from place to place only along ways whose floor is clear all along, round floor gone between its door and its line, and round the X-ray and the benches', () => {
+    // Floor gone within 0.3 m of (22.2, 7.65), midway between the door, (22.8, 6.5), and the head of
+    // its line, (21.6, 8.8), and clear of the line itself (review 0 of work unit 9, F13: until 4
+    // December those sent in walked straight from the door to their place in the line, and on to the
+    // X-ray or a bench, though only the line itself had been looked at).
+    const [gx, gy, r] = [22.2, 7.65, 0.3];
+    const off = (ax: number, ay: number, bx: number, by: number): number => {
+      const [ux, uy] = [bx - ax, by - ay];
+      const t = Math.max(0, Math.min(1, ((gx - ax) * ux + (gy - ay) * uy) / (ux * ux + uy * uy || 1)));
+      return Math.hypot(gx - ax - ux * t, gy - ay - uy * t);
+    };
+    const e = room((ax, ay, bx, by) => off(ax, ay, bx, by) > r);
+    expect(e.roomWaits).toEqual(room().roomWaits);
+    expect(off(...e.door, e.roomWaits[0], e.roomWaits[1])).toBeLessThan(r);
+    // Each of the room's places, as `RoomWays` has them; and what stands on the floor: the X-ray and
+    // the benches, as boxes.
+    const places: [number, number][] = [e.door, [e.xray.load[0], e.xray.load[1]], [e.xray.collect[0], e.xray.collect[1]], ...e.benches.map((b): [number, number] => [b.party[0], b.party[1]]), ...placesOf(e.roomWaits).map(([x, y]): [number, number] => [x, y])];
+    expect(e.ways.places).toBe(places.length);
+    expect(roomWait(e, 0)).toBe(places.length - CUSTOMS.roomWaits);
+    expect([ROOM_DOOR, ROOM_LOAD, ROOM_COLLECT, roomBench(0)]).toEqual([0, 1, 2, 3]);
+    const boxes: [number, number, number, number, number][] = [[...e.xray.at, CUSTOMS.xrayLength, CUSTOMS.xrayDepth], ...e.benches.map((b): [number, number, number, number, number] => [...b.at, CUSTOMS.benchLength, CUSTOMS.benchDepth])];
+    const inBox = (x: number, y: number): boolean => boxes.some(([bx, by, facing, length, depth]) => {
+      const [c, s] = [Math.cos(facing), Math.sin(facing)];
+      return Math.abs((x - bx) * c + (y - by) * s) < depth / 2 && Math.abs(-(x - bx) * s + (y - by) * c) < length / 2;
+    });
+    // Every way from each place to each other, a centimetre at a time: in the room, off the floor gone, and through nothing.
+    const wrong: string[] = [];
+    for (let from = 0; from < places.length; from += 1) {
+      for (let to = 0; to < places.length; to += 1) {
+        const way = e.ways.via[from * places.length + to];
+        if (from === to) {
+          expect(way).toEqual([]);
+          continue;
+        }
+        if (!way) {
+          wrong.push(`no way from ${from} to ${to}`);
+          continue;
+        }
+        expect(way.slice(-2)).toEqual(places[to]);
+        let [ax, ay] = places[from];
+        for (let i = 0; i < way.length; i += 2) {
+          const [bx, by] = [way[i], way[i + 1]];
+          if (off(ax, ay, bx, by) <= r) wrong.push(`from ${from} to ${to}: across the floor gone`);
+          const n = Math.ceil(Math.hypot(bx - ax, by - ay) / 0.01);
+          for (let k = 0; k <= n; k += 1) {
+            const [x, y] = [ax + ((bx - ax) * k) / n, ay + ((by - ay) * k) / n];
+            if (inBox(x, y)) wrong.push(`from ${from} to ${to}: through the X-ray or a bench at ${x.toFixed(2)}, ${y.toFixed(2)}`);
+            if (!(x > 0 && x < 24 && y > 0 && y < 10)) wrong.push(`from ${from} to ${to}: out of the room at ${x.toFixed(2)}, ${y.toFixed(2)}`);
+          }
+          [ax, ay] = [bx, by];
+        }
+      }
+    }
+    expect([...new Set(wrong)].slice(0, 5)).toEqual([]);
+    // From the door to the head of the line, round the floor gone; straight where nothing is in the way.
+    expect(e.ways.via[ROOM_DOOR * places.length + roomWait(e, 0)]!.length).toBeGreaterThan(2);
+    expect(room().ways.via[ROOM_DOOR * places.length + roomWait(e, 0)]).toEqual([...places[roomWait(e, 0)]]);
+  });
 });
 
 describe('a room\'s walls, but for its doors', () => {
@@ -405,6 +467,52 @@ describe('customs at the airport\'s ways out', () => {
       expect(byDoor).toBeLessThan(grid.cell * 1.5);
     }
   });
+
+  it('has a way about its secondary room from each of its places to each other, in it, on its walking floor all along, and through nothing standing there', () => {
+    // Review 0 of work unit 9, F13: until 4 December those sent in walked straight from place to
+    // place, though only the line's own steps had been looked at, and so from the line to a bench
+    // through the X-ray between them; at A and G now round its end.
+    const t = sim().terminals!;
+    for (const e of exits()) {
+      const room = (t['layout'] as Layout).terminals.areas[e.room].poly, grid = t.plan.grids[e.floor];
+      const things = t.fittings.items.filter((f) => f.floor === e.floor && insidePolygon(room, f.x, f.y));
+      expect(things.map((f) => f.kind).sort()).toEqual([...e.benches.map(() => 'bench'), 'xray'].sort());
+      const inThing = (x: number, y: number): boolean => things.some((f) => {
+        const [c, s] = [Math.cos(f.heading), Math.sin(f.heading)];
+        return Math.abs((x - f.x) * c + (y - f.y) * s) < f.length / 2 && Math.abs(-(x - f.x) * s + (y - f.y) * c) < f.width / 2;
+      });
+      const places = roomPlacesOf(e), wrong: string[] = [];
+      let bent = 0, most = 0;
+      e.ways.via.forEach((way, k) => {
+        const [from, to] = [Math.floor(k / e.ways.places), k % e.ways.places];
+        if (!way || from === to) {
+          if (!way || way.length) wrong.push(`from ${from} to ${to}: ${way ? 'a way to itself' : 'none'}`);
+          return;
+        }
+        if (way[way.length - 2] !== places[to][0] || way[way.length - 1] !== places[to][1]) wrong.push(`from ${from} to ${to}: ends elsewhere`);
+        if (way.length > 2) bent += 1;
+        most = Math.max(most, way.length / 2);
+        // Five centimetres at a time.
+        let [ax, ay] = places[from];
+        for (let i = 0; i < way.length; i += 2) {
+          const [bx, by] = [way[i], way[i + 1]], n = Math.ceil(Math.hypot(bx - ax, by - ay) / 0.05);
+          for (let j = 0; j <= n; j += 1) {
+            const [x, y] = [ax + ((bx - ax) * j) / n, ay + ((by - ay) * j) / n], at = `from ${from} to ${to} at ${x.toFixed(2)}, ${y.toFixed(2)}`;
+            if (!insidePolygon(room, x, y)) wrong.push(`${at}: out of the room`);
+            if (grid.cellAt(x, y) < 0) wrong.push(`${at}: off the walking floor`);
+            if (inThing(x, y)) wrong.push(`${at}: through the X-ray or a bench`);
+          }
+          [ax, ay] = [bx, by];
+        }
+      });
+      expect(wrong.slice(0, 5)).toEqual([]);
+      // Round the X-ray from where a party lifts its bags on to the benches beyond it, and more: 192 of
+      // A's 529 and 248 of G's on 4 December; none turning more than three times, so a way and the
+      // steps walked with it fit in a script of 14 (src/sim/terminal/people.ts).
+      expect(bent).toBeGreaterThan(150);
+      expect(most).toBeLessThanOrEqual(6);
+    }
+  });
 });
 
 describe('customs at the airport, over a morning', () => {
@@ -417,6 +525,28 @@ describe('customs at the airport, over a morning', () => {
     const posts = t['posts'] as Map<string, { holder: unknown; onBreak: 'no' | 'closing' | 'yes' }>;
     const atPost = (hand: unknown): boolean => (t['atPost'] as (hand: unknown) => boolean).call(t, hand);
     const rooms = [...customs.values()].map((c) => (t['layout'] as Layout).terminals.areas[c.exit.room].poly);
+    // Each room's ways (`CustomsExit.ways`) as stretches, x0, y0, x1, y1 in fours, and the step in by its door.
+    const stretches = [...customs.values()].map(({ exit: e }) => {
+      const places = roomPlacesOf(e), list = [...e.doorOut, ...e.door];
+      e.ways.via.forEach((way, k) => {
+        let [x, y] = places[Math.floor(k / e.ways.places)];
+        for (let i = 0; way && i < way.length; i += 2) {
+          list.push(x, y, way[i], way[i + 1]);
+          [x, y] = [way[i], way[i + 1]];
+        }
+      });
+      return list;
+    });
+    const offWays = (list: readonly number[], x: number, y: number): number => {
+      let best = Infinity;
+      for (let i = 0; i < list.length && best > 0.01; i += 4) {
+        const [ax, ay, ux, uy] = [list[i], list[i + 1], list[i + 2] - list[i], list[i + 3] - list[i + 1]];
+        const k = Math.max(0, Math.min(1, ((x - ax) * ux + (y - ay) * uy) / (ux * ux + uy * uy || 1)));
+        best = Math.min(best, Math.hypot(x - ax - ux * k, y - ay - uy * k));
+      }
+      return best;
+    };
+    let roomed = 0;
     const through = new Map([...customs].map(([area, c]) => [area, Math.hypot(c.exit.xray.on[0] - c.exit.xray.off[0], c.exit.xray.on[1] - c.exit.xray.off[1]) / CONFIG.customs.belt]));
     type Seen = { area: string; look: string | null; bags: number; station: number; since: number; until: number; on: number[]; off: number[]; first: number; done: boolean };
     const due = new Set<number>(), seen = new Map<number, Seen>(), sent = new Set<number>(), left: number[] = [];
@@ -479,7 +609,14 @@ describe('customs at the airport, over a morning', () => {
           if (r.look && !(r.station >= 0 && r.until <= now)) faults.push(`${serial} out of customs at ${now} with its bags not looked at`);
           if (!draws.after && r.look && t.passengerCases(id, now).length) draws.after = capture(id, now, null, r.area);
         }
-        if (p.role[id] === ROLE.passenger && p.floor[id] === FLOOR.arrivals && !sent.has(serial) && rooms.some((room) => insidePolygon(room, p.x[id], p.y[id]))) faults.push(`${serial} in a secondary room at ${now}, not sent there`);
+        const inRoom = p.role[id] === ROLE.passenger && p.floor[id] === FLOOR.arrivals ? rooms.findIndex((room) => insidePolygon(room, p.x[id], p.y[id])) : -1;
+        if (inRoom >= 0 && !sent.has(serial)) faults.push(`${serial} in a secondary room at ${now}, not sent there`);
+        // In it, on its ways (review 0 of work unit 9, F13).
+        if (inRoom >= 0) {
+          roomed += 1;
+          const off = offWays(stretches[inRoom], p.x[id], p.y[id]);
+          if (off > 0.01) faults.push(`${serial} in a secondary room at ${now}, ${off.toFixed(2)} m off its ways at ${p.x[id].toFixed(1)}, ${p.y[id].toFixed(1)}`);
+        }
       }
       for (const [serial] of alive) {
         if (here.has(serial)) continue;
@@ -487,7 +624,7 @@ describe('customs at the airport, over a morning', () => {
         left.push(serial);
       }
     }
-    return { t, due, seen, sent, left, faults, longest, through, draws, stats: t.stats.customsExit };
+    return { t, due, seen, sent, left, faults, longest, through, draws, roomed, stats: t.stats.customsExit };
   });
 
   it('takes nobody more at a desk closing for a break with nobody to cover it, and finishes with the party at it', () => {
@@ -633,9 +770,11 @@ describe('customs at the airport, over a morning', () => {
     expect(stats.bags).toBeGreaterThanOrEqual(looked);
   });
 
-  it('lets nobody sent on leave before its bags are looked at, each bag off the X-ray\'s belt no sooner than it came through', () => {
-    const { seen, faults, through, stats } = morning();
+  it('lets nobody sent on leave before its bags are looked at, each bag off the X-ray\'s belt no sooner than it came through, and keeps everyone in a secondary room on its ways', () => {
+    const { seen, faults, through, stats, roomed } = morning();
     expect(faults).toEqual([]);
+    // Seen in a secondary room, every two seconds: 5,718 times on 4 December.
+    expect(roomed).toBeGreaterThan(4000);
     const xrayed = [...seen.values()].filter((r) => r.look === 'xray' && r.done);
     expect(xrayed.length).toBeGreaterThan(10);
     for (const r of xrayed) {

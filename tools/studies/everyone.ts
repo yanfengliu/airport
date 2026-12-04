@@ -9,6 +9,8 @@
 //   jump       a step of more than 2.5 m on one floor, off the bridges
 //   road       a step through the glass along a floor's edge where a road runs through it, or onto a road's paving
 //   height     standing, off the bridges, at another height than the floor's where they are (once a person)
+//   landing    come onto another floor, at the end of that step: over no walking floor at their height,
+//              over a road's paving, or beyond the glass along a road from the middle of the cell they take
 //
 //   node tools/studies/everyone.ts [--seed 8] [--at 07:00] [--minutes 20] [--out artifacts/studies/everyone]
 
@@ -21,7 +23,7 @@ import type { Sim } from '../../src/sim/sim.ts';
 import { eachInTheWay, floorsIn } from '../../src/shared/storeys.ts';
 import { activityName, appSim, clockOf, hhmm, parseClock, SegmentIndex, STEP_SECONDS, wallsByFloor, type AppMoment } from './study.ts';
 
-export type Rule = 'wall' | 'room' | 'furniture' | 'inside' | 'jump' | 'road' | 'height';
+export type Rule = 'wall' | 'room' | 'furniture' | 'inside' | 'jump' | 'road' | 'height' | 'landing';
 /** Furniture nobody walks through: everything but what is drawn on the floor or the wall's face, and the body scanners and arches a security lane walks people through. */
 const SOLID = new Set(['desk', 'kiosk', 'xray', 'bins', 'booth', 'podium', 'reader', 'shelf', 'gondola', 'till', 'newsstand', 'counter', 'kitchen', 'table', 'lowtable', 'plant', 'bin', 'trolleys', 'atm', 'bottlefiller']);
 /** No piece of furniture is this far from its middle to an edge, metres: a point is inside only pieces whose middle is within this of it each way. */
@@ -47,6 +49,8 @@ export interface EveryoneStudy {
   counts: Record<string, number>;
   /** Steps walked, by who and what they were doing, for rates. */
   steps: Record<string, number>;
+  /** How many changes of floor it looked at. */
+  landed: number;
 }
 
 /** Run `steps` steps watching everyone. Keeps the first `keep` findings of each rule and key. */
@@ -129,7 +133,7 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
   const py = new Float32Array(cap);
   const pf = new Int8Array(cap).fill(-1);
   const ps = new Float64Array(cap);
-  const study: EveryoneStudy = { findings: [], counts: {}, steps: {} };
+  const study: EveryoneStudy = { findings: [], counts: {}, steps: {}, landed: 0 };
   const kept = new Map<string, number>();
   const told = new Set<string>();
   const report = (f: Omit<Finding, 'time' | 'serial'>, once?: string): void => {
@@ -156,6 +160,27 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
       if (cell >= 0 && Math.abs(people.h[p] - t.plan.heights[people.floor[p]][cell]) > 0.01) {
         const role = ROLES[people.role[p]] ?? `role ${people.role[p]}`;
         report({ rule: 'height', step, person: p, x: people.x[p], y: people.y[p], floor: people.floor[p], key: `${role} · ${activityName(people.act[p])}`, note: `at ${people.h[p].toFixed(2)} m on floor at ${t.plan.heights[people.floor[p]][cell].toFixed(2)} m` }, `height ${people.serial[p]}`);
+      }
+      // Come onto another floor since the last step: over a walking floor at the height they are
+      // at, as on one slab with the floor they left, or down or up a storey; off the roads; and on
+      // the side of the glass along a road that the middle of the cell they take is (review 0 of work
+      // unit 9, F10). Where they stand at the end of the step, the walk on begun or not.
+      if (pf[p] >= 0 && pf[p] !== people.floor[p] && ps[p] === people.serial[p] && !onBridge) {
+        study.landed += 1;
+        const lv = people.floor[p];
+        const grid = t.plan.grids[lv];
+        const [x, y, h, at] = [people.x[p], people.y[p], people.h[p], people.cell[p]];
+        const floored = t.plan.grids.some((g, f) => {
+          const c = g.cellAt(x, y);
+          return c >= 0 && Math.abs(t.plan.heights[f][c] - h) < 0.01;
+        });
+        const note = !floored ? `over no floor at ${h.toFixed(1)} m`
+          : !t.plan.paving.clear(x, y, h) ? 'onto a road'
+          : at < 0 ? 'taking no cell'
+          : roadside[lv].crossing(grid.cx[at], grid.cy[at], x, y) ? 'beyond the glass along a road from the middle of the cell it takes'
+          : null;
+        const role = ROLES[people.role[p]] ?? `role ${people.role[p]}`;
+        if (note) report({ rule: 'landing', step, person: p, x, y, floor: lv, key: `${role} · from floor ${pf[p]}`, note });
       }
       if (same) {
         const [x0, y0, x1, y1] = [px[p], py[p], people.x[p], people.y[p]];

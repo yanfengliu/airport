@@ -3,7 +3,9 @@
 // other and their people in each other's lanes; an indoor wall through a waiting area puts ropes
 // through the wall; a security lane on the far side of a wall from its line has its travellers
 // walk through the wall to reach it; a checkpoint laid out along a step of the walking grid stands
-// at an angle to the building. Each was seen in the app (seed 8, 07:00) before it was held here.
+// at an angle to the building; an exit put by the plan before the lanes are laid can stand among
+// them, those leaving by it walking through a belt to it. Each was seen in the app (seed 8, 07:00)
+// or the walking study before it was held here.
 // Bound: the layout as built, and from it the three ways people take that it alone decides: from a
 // line's head to the server that called, out from the server once served, and into a line from
 // where a walk to it ends. How people use the lines otherwise, test/line-membership.test.ts,
@@ -13,7 +15,9 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { Sim } from '../src/sim/sim.ts';
 import { ACT } from '../src/sim/terminal/people.ts';
 import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
-import { doorFacing, squaredTo, type Place } from '../src/sim/terminal/plan.ts';
+import { cellToTake } from '../src/sim/behaviour/walking/steering.ts';
+import { CONFIG } from '../src/sim/config.ts';
+import { doorFacing, FLOOR, squaredTo, type Place } from '../src/sim/terminal/plan.ts';
 import { LANE_WIDTH, wayToServer, wayFromServer, type ServiceQueue } from '../src/sim/terminal/queue.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 
@@ -369,6 +373,41 @@ describe('the service lines, as laid out', () => {
     expect(ways.holdroom).toBeGreaterThan(150);
     expect(ins).toBeGreaterThan(500);
     expect(bad).toEqual([]);
+  });
+
+  it('stands every exit where those leaving by it walk to it from its gates through nothing, in sight of the landside floor on its slab', () => {
+    // On 4 December Exit D stood between the ends of two of Checkpoint D's lanes, by one's bins,
+    // and Exit F among F's, laid out after the plan put the exits: everyone leaving by them walked
+    // through a belt to it, 55 people in ten minutes at D.
+    const t = sim.terminals!;
+    const land = t.plan.grids[FLOOR.landside];
+    const faults: string[] = [];
+    for (const [area, exit] of t.plan.exit) {
+      const grid = t.plan.grids[exit.floor];
+      const stack = t.plan.places.filter((p) => p.kind === 'holdroom' && p.area === area && p.floor === exit.floor && p.cell >= 0).map((p) => p.cell);
+      expect(stack.length, exit.name).toBeGreaterThan(0);
+      // Step by step from the gates, never through a wall, a rope or the side of a piece of furniture.
+      const reached = new Uint8Array(grid.count);
+      for (const c of stack) reached[c] = 1;
+      while (stack.length) {
+        const c = stack.pop()!;
+        for (let k = 0; k < 8; k += 1) {
+          const n = grid.neighbours[c * 8 + k];
+          if (n < 0 || reached[n] || grid.through[c * 8 + k] > 0) continue;
+          reached[n] = 1;
+          stack.push(n);
+        }
+      }
+      if (!reached[exit.cell]) faults.push(`${exit.name}: not walked to through nothing`);
+      if ([exit.x, exit.y].join() !== [grid.cx[exit.cell], grid.cy[exit.cell]].join()) faults.push(`${exit.name}: off the middle of its cell`);
+      // Off the airside where the landside floor is on its slab, a landside cell in sight to walk on
+      // to, not one to be put at the middle of across the lanes (as at F, on 4 December).
+      const taken = cellToTake(land, exit.x, exit.y, CONFIG.walking.enterReach, t.people.obstacles![FLOOR.landside]);
+      if (taken < 0) faults.push(`${exit.name}: no landside floor within reach`);
+      else if (Math.abs(t.plan.heights[FLOOR.landside][taken] - t.plan.heights[exit.floor][exit.cell]) < 0.01 && t.people.obstacles![FLOOR.landside].crosses(exit.x, exit.y, land.cx[taken], land.cy[taken])) faults.push(`${exit.name}: no landside floor in sight`);
+    }
+    expect(t.plan.exit.size).toBe(7);
+    expect(faults).toEqual([]);
   });
 
   it('squares a checkpoint up to the walls around it, unless the lanes its busiest hour needs fit only the way its concourse is entered', () => {

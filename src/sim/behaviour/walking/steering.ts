@@ -83,3 +83,29 @@ export function byTheMiddle(grid: NavGrid, x: number, y: number, cell: number, n
   if (Math.abs(x - mx) < AT_MIDDLE && Math.abs(y - my) < AT_MIDDLE) return false;
   return level.crosses(x, y, grid.cx[next], grid.cy[next]) && !level.crosses(x, y, mx, my);
 }
+
+/**
+ * The cell a walker at (x, y) takes on coming onto a grid: the one it stands in; off the grid, the
+ * nearest within `reach` whose middle it can see past the obstacles (any, with none given), since
+ * from off the grid it makes for that middle straight; with none in sight, the nearest; -1 with
+ * none within reach. Taking the nearest, someone come out of Boarding Area A onto the claim halls'
+ * floor beside it, across a wall from that floor's nearest cell, walked through the wall to it.
+ */
+export function cellToTake(grid: NavGrid, x: number, y: number, reach: number, level: Obstacles | undefined): number {
+  const nearest = grid.nearestCell(x, y, reach);
+  if (nearest < 0 || !level || grid.cellAt(x, y) >= 0 || !level.crosses(x, y, grid.cx[nearest], grid.cy[nearest])) return nearest;
+  // Every cell within reach, nearest first, and the first of them in sight.
+  const far = (id: number): number => Math.hypot(grid.cx[id] - x, grid.cy[id] - y);
+  const within: number[] = [];
+  const [c0, c1] = [Math.max(0, Math.floor((x - reach - grid.x0) / grid.cell)), Math.min(grid.cols - 1, Math.floor((x + reach - grid.x0) / grid.cell))];
+  const [r0, r1] = [Math.max(0, Math.floor((y - reach - grid.y0) / grid.cell)), Math.min(grid.rows - 1, Math.floor((y + reach - grid.y0) / grid.cell))];
+  for (let r = r0; r <= r1; r += 1) {
+    for (let c = c0; c <= c1; c += 1) {
+      const id = grid.index[r * grid.cols + c];
+      if (id >= 0 && far(id) <= reach) within.push(id);
+    }
+  }
+  within.sort((a, b) => far(a) - far(b) || a - b);
+  for (const id of within) if (!level.crosses(x, y, grid.cx[id], grid.cy[id])) return id;
+  return nearest;
+}

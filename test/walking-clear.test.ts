@@ -41,6 +41,17 @@
 // On 4 December (review 0 of work unit 9, F12), someone moved straight to a point, along a line or
 // up to a desk, across the step between two buildings' storeys, kept the height they left; now
 // anyone standing on a floor is at its height where they stand.
+//
+// On 4 December too (F10), someone coming onto another floor stayed where they stood if that was in
+// a cell of it, though it might be beyond the glass along a road, and was put at the middle of the
+// nearest cell if it was not, on one slab too: past every checkpoint's lanes and at every exit,
+// 4 to 9 m on, through what was between, 260 of 362 changes of floor in ten minutes. Now on one
+// slab they stay where they stand and walk on to the nearest cell they can see, and only those
+// going to another storey are put on it: where they stand if that is in its nearest cell with
+// nothing between them and its middle, else at that middle. Exits D and F stood among their
+// checkpoints' lanes, and everyone leaving by them walked through a belt to it (at D, 55 steps
+// ending inside one in these ten minutes); now they stand where their gates walk to them through
+// nothing.
 
 import { describe, expect, it } from 'vitest';
 import { appSim } from '../tools/studies/study.ts';
@@ -81,6 +92,12 @@ describe('everyone walking in the terminals, ten minutes from 07:00', () => {
 
   it('keeps everyone at the height of the floor where they stand, however they moved there', () => {
     expect(total('height')).toBe(0);
+  });
+
+  it('lands everyone who comes onto another floor on it, off the roads, on their side of the glass along them', () => {
+    // 390 changes of floor on 4 December, as many again before the ten minutes.
+    expect(studies().everyone.landed).toBeGreaterThan(250);
+    expect(total('landing')).toBe(0);
   });
 });
 

@@ -6,11 +6,15 @@
 // on at the end nearer the door through to the far end, its officer at the screen on the far side;
 // and further across the room a row of benches, an officer behind each, the party in front.
 //
-// The room has walls round it as mapped, with its door and the staff's door in them.
+// The room has walls round it as mapped, with its door and the staff's door in them. Those in it
+// walk between its places only along ways whose floor has been looked at all along (`roomWays`).
 //
 // The desks are laid out from where the hall's way out crosses its edge, `d` the way it runs on out
 // and `n` across it; the room in a frame of its own, from its middle, `u` along it towards the end
 // nearer the desks and `w` across it towards the side nearer them.
+
+import { pointInFlatRing } from '../../shared/geo.ts';
+import { roomWays, type RoomWays } from '../behaviour/walking/room-ways.ts';
 
 /** A point, and the way someone standing there faces, radians from east. */
 export type Spot = [number, number, number];
@@ -71,6 +75,27 @@ export interface CustomsExit {
   benches: CustomsBench[];
   /** The room's walls, but for its two doors: x0, y0, x1, y1 in fours. */
   walls: number[];
+  /** The ways about the room between its places, each stretch of them clear all along. */
+  ways: RoomWays;
+}
+
+/**
+ * A secondary room's places, as its ways (`CustomsExit.ways`, `roomWays`) are kept by: the door's
+ * inside, the X-ray's load and collect, each bench's party, then each place of its line, in that
+ * order.
+ */
+export const ROOM_DOOR = 0;
+export const ROOM_LOAD = 1;
+export const ROOM_COLLECT = 2;
+/** A bench's party's place among a room's places (`RoomWays`), and the place of the `i`th in its line. */
+export const roomBench = (k: number): number => 3 + k;
+export const roomWait = (exit: { benches: readonly unknown[] }, i: number): number => 3 + exit.benches.length + i;
+
+/** The room's places, x and y, in the order its ways are kept by (`RoomWays`). */
+export function roomPlacesOf(e: Pick<CustomsExit, 'door' | 'xray' | 'benches' | 'roomWaits'>): [number, number][] {
+  const places: [number, number][] = [[e.door[0], e.door[1]], [e.xray.load[0], e.xray.load[1]], [e.xray.collect[0], e.xray.collect[1]], ...e.benches.map((b): [number, number] => [b.party[0], b.party[1]])];
+  for (let i = 0; i < e.roomWaits.length; i += 3) places.push([e.roomWaits[i], e.roomWaits[i + 1]]);
+  return places;
 }
 
 /** The measures of the desks and the room, metres. */
@@ -210,10 +235,46 @@ export function customsExitAt(
   // The staff door in the far wall, across from the aisle between the first two benches.
   const staffA = doorA - C.benchFrom - C.benchPitch / 2, staffDoor = pt(staffA, -(far(staffA) - C.staffIn)), aisle = pt(staffA, 0);
   const walls = wallsWithDoors(ring, [[...pt(doorA, doorB), C.doorWide], [...pt(staffA, -far(staffA)), C.staffWide]]);
+  // The ways about the room: on floor `roomClear` lets one walk, and not through the X-ray or a bench.
+  const things: [Spot, number, number][] = [[xray.at, C.xrayLength, C.xrayDepth], ...row2.map((b): [Spot, number, number] => [b.at, C.benchLength, C.benchDepth])];
+  const walk: Clear = (ax, ay, bx, by) => roomClear(ax, ay, bx, by) && !things.some(([at, length, depth]) => throughBox(at, length, depth, ax, ay, bx, by));
+  const places = roomPlacesOf({ door, xray, benches: row2, roomWaits });
+  const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < ring.length; i += 2) {
+    box[0] = Math.min(box[0], ring[i]);
+    box[1] = Math.min(box[1], ring[i + 1]);
+    box[2] = Math.max(box[2], ring[i]);
+    box[3] = Math.max(box[3], ring[i + 1]);
+  }
+  const ways = roomWays(places, walk, (x, y) => pointInFlatRing(x, y, ring), box);
   return {
     hall, room, floor, x: exit.x, y: exit.y, dx: exit.dx, dy: exit.dy,
-    desks: row, waits, beyond, doorOut, door, staffDoor, aisle, roomWaits, xray, benches: row2, walls,
+    desks: row, waits, beyond, doorOut, door, staffDoor, aisle, roomWaits, xray, benches: row2, walls, ways,
   };
+}
+
+/**
+ * Whether the stretch from (ax, ay) to (bx, by) passes through the box about `at`, `depth` deep
+ * along the way it faces and `length` long across it, as the X-ray and the benches stand.
+ */
+function throughBox([x, y, facing]: Spot, length: number, depth: number, ax: number, ay: number, bx: number, by: number): boolean {
+  const [fx, fy] = [Math.cos(facing), Math.sin(facing)];
+  const local = (px: number, py: number): V => [(px - x) * fx + (py - y) * fy, -(px - x) * fy + (py - y) * fx];
+  const [p, q] = [local(ax, ay), local(bx, by)];
+  const half = [depth / 2, length / 2];
+  let [t0, t1] = [0, 1];
+  for (let k = 0; k < 2; k += 1) {
+    const d = q[k] - p[k];
+    for (const s of [-1, 1]) {
+      // Inside on this side while s * (p + t d) <= half.
+      const [num, den] = [half[k] - s * p[k], s * d];
+      if (Math.abs(den) < 1e-12) {
+        if (num < 0) return false;
+      } else if (den > 0) t1 = Math.min(t1, num / den);
+      else t0 = Math.max(t0, num / den);
+    }
+  }
+  return t0 <= t1;
 }
 
 /** The ways a line may turn at each place, radians either way, least first; and how many steps on it looks for room. */

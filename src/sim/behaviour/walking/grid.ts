@@ -204,6 +204,40 @@ export class NavGrid {
     return this.index[row * this.cols + col];
   }
 
+  /**
+   * Whether the stretch from (ax, ay) to (bx, by) lies on walkable cells all along: every square of
+   * the grid it passes through, going from square to square by the edges it crosses (Amanatides and
+   * Woo), and through a corner the two squares beside it too. Asked at points along it instead, a
+   * stretch past the corner of a square with no floor can cut across it between them, as a way about
+   * customs' secondary room at A did on 4 December.
+   */
+  alongFloor(ax: number, ay: number, bx: number, by: number): boolean {
+    const g = this.cell;
+    const on = (c: number, r: number): boolean => c >= 0 && r >= 0 && c < this.cols && r < this.rows && this.index[r * this.cols + c] >= 0;
+    let [col, row] = [Math.floor((ax - this.x0) / g), Math.floor((ay - this.y0) / g)];
+    const [lastCol, lastRow] = [Math.floor((bx - this.x0) / g), Math.floor((by - this.y0) / g)];
+    if (!on(col, row) || !on(lastCol, lastRow)) return false;
+    const [dx, dy] = [bx - ax, by - ay];
+    const [stepC, stepR] = [Math.sign(dx), Math.sign(dy)];
+    // How far along the stretch, as a share of it, it crosses the next edge between columns and
+    // between rows, and how far apart such edges are.
+    const [eachC, eachR] = [stepC ? g / Math.abs(dx) : Infinity, stepR ? g / Math.abs(dy) : Infinity];
+    let nextC = stepC ? (stepC > 0 ? this.x0 + (col + 1) * g - ax : ax - (this.x0 + col * g)) / Math.abs(dx) : Infinity;
+    let nextR = stepR ? (stepR > 0 ? this.y0 + (row + 1) * g - ay : ay - (this.y0 + row * g)) / Math.abs(dy) : Infinity;
+    while ((col !== lastCol || row !== lastRow) && Math.min(nextC, nextR) <= 1) {
+      if (Math.abs(nextC - nextR) < 1e-12) {
+        if (!on(col + stepC, row) || !on(col, row + stepR)) return false;
+        [col, row, nextC, nextR] = [col + stepC, row + stepR, nextC + eachC, nextR + eachR];
+      } else if (nextC < nextR) {
+        [col, nextC] = [col + stepC, nextC + eachC];
+      } else {
+        [row, nextR] = [row + stepR, nextR + eachR];
+      }
+      if (!on(col, row)) return false;
+    }
+    return true;
+  }
+
   /** The walkable cell nearest a point, searching outwards up to `reach` metres, or -1. */
   nearestCell(x: number, y: number, reach: number): number {
     const direct = this.cellAt(x, y);

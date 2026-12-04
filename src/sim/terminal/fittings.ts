@@ -13,12 +13,13 @@ import { arrivalsCafeFittings } from './arrivals-cafe.ts';
 import { passengerFloorEvidence } from '../../shared/passenger-floor-evidence.ts';
 import { hasTerminal3ClaimLayout, terminal3ClaimBelts, terminal3ClaimHall } from '../../shared/terminal3-claim.ts';
 import { officeAt, officeRects, type BaggageService, type OfficeRect } from './baggage-office.ts';
-import { CUSTOMS, customsExitAt, squaredOut, type Clear, type CustomsExit } from './customs-exit.ts';
+import { CUSTOMS, customsExitAt, roomPlacesOf, squaredOut, type Clear, type CustomsExit } from './customs-exit.ts';
 import { CONFIG } from '../config.ts';
 import { claimTrack, pointOnClaimRing, ringLength, terminal2ClaimNumber, type ClaimTrack } from '../../shared/claim-track.ts';
 import type { AreaKind, ClosedRoom, IndoorFloor, IndoorWall, Layout, PolygonData } from '../../shared/layout.ts';
 import { eachInTheWay, floorsIn, type FloorBits, type StoreyFloors, type StoreyPiece } from '../../shared/storeys.ts';
 import { UNREACHABLE, type NavGrid } from '../behaviour/walking/grid.ts';
+import { Obstacles } from '../behaviour/walking/obstacles.ts';
 import { FLOOR, type Place, type TerminalPlan } from './plan.ts';
 import { wayToServer, type ServiceQueue } from './queue.ts';
 import { arrivalAmenities } from './arrival-amenities.ts';
@@ -521,6 +522,12 @@ class Layouter {
       if (cell >= 0 && (!inner || !grid.edge[cell])) return true;
     }
     return false;
+  }
+
+  /** Whether a stretch is on floor anyone can stand on all along, on one of the floors this floor's storey has at its ends (`NavGrid.alongFloor`). */
+  walkableAlong(floor: number, ax: number, ay: number, bx: number, by: number): boolean {
+    const floors = floorsIn(this.floorsAt(floor, ax, ay) | this.floorsAt(floor, bx, by));
+    return floors.some((f) => this.grids[f].alongFloor(ax, ay, bx, by));
   }
 
   /** The share of a room's floor already taken by what stands there. */
@@ -1329,8 +1336,11 @@ function customsExit(out: Layouter, layout: Layout, plan: TerminalPlan, hall: Pl
   });
   const clear = customsLineClear(hallPoly, roomPoly, out.carousels.filter((b) => b.floor === hall.floor), stances, (ax, ay, bx, by) =>
     out.fits(hall.floor, (ax + bx) / 2, (ay + by) / 2, Math.atan2(by - ay, bx - ax), Math.hypot(bx - ax, by - ay) / 2 + 0.3, 0.4, false));
-  // The line in the room stands on its walking floor: a road under it can take some (paving.ts).
-  const roomClear: Clear = (ax, ay, bx, by) => insidePolygon(roomPoly, bx, by) && out.walkable(hall.floor, bx, by) && out.walkable(hall.floor, (ax + bx) / 2, (ay + by) / 2);
+  // The line in the room, and the ways about it, on its walking floor all along, which a road under
+  // it can take some of (paving.ts), and in it all along.
+  const edges = new Obstacles();
+  for (const ring of [roomPoly.outer, ...(roomPoly.holes ?? [])]) for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) edges.add(ring[j], ring[j + 1], ring[i], ring[i + 1]);
+  const roomClear: Clear = (ax, ay, bx, by) => insidePolygon(roomPoly, bx, by) && !edges.crosses(ax, ay, bx, by) && out.walkableAlong(hall.floor, ax, ay, bx, by);
   const c = customsExitAt(hall.id, room.room, hall.floor, exit, orient(roomPoly), roomPoly.outer, CONFIG.customs.desks, CONFIG.customs.benches, clear, roomClear);
   if (c.waits.length / 3 < LEAST_WAITS) return;
   const floor = c.floor;
@@ -1351,17 +1361,24 @@ function customsExit(out: Layouter, layout: Layout, plan: TerminalPlan, hall: Pl
   for (let i = 0; i < c.roomWaits.length; i += 3) inside.push([c.roomWaits[i], c.roomWaits[i + 1]]);
   if (!c.desks.every((d) => fitting('exitdesk', d.at, false)) || !fitting('xray', c.xray.at, true) || !c.benches.every((b) => fitting('bench', b.at, true))) return;
   if (!spots.every(([x, y]) => out.walkable(floor, x, y)) || !inside.every(([x, y]) => inRoom(x, y))) return;
+  // And a way about the room from each of its places to each other (`roomWays`).
+  if (c.ways.via.some((way) => !way)) return;
   for (const d of c.desks) out.put('exitdesk', floor, d.at[0], d.at[1], d.at[2]);
   out.put('xray', floor, c.xray.at[0], c.xray.at[1], c.xray.at[2]);
   for (const b of c.benches) out.put('bench', floor, b.at[0], b.at[1], b.at[2]);
-  // Where people stand, and the lines, kept clear of whatever is laid out after.
+  // Where people stand, the lines and the ways about the room, kept clear of whatever is laid out after.
   for (const [x, y] of spots) out.claim(floor, x, y, 0, 0.3, 0.3, false);
-  for (const line of [c.waits, c.roomWaits]) {
-    for (let i = 3; i < line.length; i += 3) {
-      const [ax, ay, bx, by] = [line[i - 3], line[i - 2], line[i], line[i + 1]];
-      out.claim(floor, (ax + bx) / 2, (ay + by) / 2, Math.atan2(by - ay, bx - ax), Math.hypot(bx - ax, by - ay) / 2 + 0.3, 0.4, false);
+  const stretch = (ax: number, ay: number, bx: number, by: number): void =>
+    out.claim(floor, (ax + bx) / 2, (ay + by) / 2, Math.atan2(by - ay, bx - ax), Math.hypot(bx - ax, by - ay) / 2 + 0.3, 0.4, false);
+  for (const line of [c.waits, c.roomWaits]) for (let i = 3; i < line.length; i += 3) stretch(line[i - 3], line[i - 2], line[i], line[i + 1]);
+  const places = roomPlacesOf(c);
+  c.ways.via.forEach((way, k) => {
+    let [x, y] = places[Math.floor(k / c.ways.places)];
+    for (let i = 0; way && i < way.length; i += 2) {
+      stretch(x, y, way[i], way[i + 1]);
+      [x, y] = [way[i], way[i + 1]];
     }
-  }
+  });
   out.customsExits.push(c);
 }
 

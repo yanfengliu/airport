@@ -15,6 +15,7 @@ import { passengerFloorEvidence } from '../../shared/passenger-floor-evidence.ts
 import { pavingOf, type Paving } from '../../shared/paving.ts';
 import { buildingFinder, buildingStoreys, floorsIn, reachesArrivals, storeyFloors, type FloorBits, type StoreyPiece, type Storeys } from '../../shared/storeys.ts';
 import { hasTerminal3ClaimLayout, terminal3ClaimEntrance } from '../../shared/terminal3-claim.ts';
+import { wayDown } from '../behaviour/walking/ways-down.ts';
 import { ClaimAisles } from './claim-aisles.ts';
 import { mappedFloors } from './mapped-floors.ts';
 import { roadsideGlass, type RoadsideWall } from './roadside.ts';
@@ -176,12 +177,13 @@ export interface TerminalPlan {
    */
   down: Map<string, Place>;
   /**
-   * Where someone on the landside floor at a point comes down to the arrivals floor, as those who
-   * leave from there by a pick-up do: null for where they stand, if the floor below there is joined
-   * to the claim halls; else the way down (`down`) nearest on foot. Asked of the floors as
-   * furnished, as `field` is.
+   * How someone on the landside floor at a point comes down to the arrivals floor on their way to
+   * `goal` there, as those who leave from there by a pick-up do, or go down to a baggage service
+   * office: 'here', where they stand, if the floor below there is joined to the goal on foot; else
+   * by the way down (`down`) nearest on foot from which it is; else 'none', when there is no way
+   * down to it at all. Asked of the floors as furnished, as `field` is.
    */
-  downFrom(x: number, y: number): Place | null;
+  downFrom(x: number, y: number, goal: Place): Place | 'here' | 'none';
   customs: Map<string, Place>;
   /** Customs' secondary room beside each hall that takes arrivals from abroad, by the boarding area whose customs it is. */
   secondary: Map<string, Place>;
@@ -822,8 +824,8 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
     return f;
   };
   // Someone on the landside floor who comes down where they stand needs the floor below joined to
-  // the claim halls; where it is not, they go to the nearest of the ways down beyond the exits.
-  const halls = [...new Set([...claim.values()].flatMap((h) => [h.domestic, h.international]))].filter((h) => h.floor === FLOOR.arrivals);
+  // where they are going; where it is not, they go to the nearest of the ways down beyond the exits
+  // from which it is.
   const waysDown = [...down.values()].filter((p) => p.kind === 'down');
   return {
     walls,
@@ -862,13 +864,9 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
     ways,
     fields,
     field,
-    downFrom(x: number, y: number): Place | null {
-      const landing = below.nearestCell(x, y, enterReach);
-      if (landing >= 0 && halls.some((h) => field(h)[landing] !== UNREACHABLE)) return null;
-      const from = above.nearestCell(x, y, enterReach);
-      let best: Place | null = null;
-      for (const way of waysDown) if (from >= 0 && field(way)[from] < (best ? field(best)[from] : UNREACHABLE)) best = way;
-      return best;
+    downFrom(x: number, y: number, goal: Place): Place | 'here' | 'none' {
+      if (goal.floor !== FLOOR.arrivals) throw new Error(`coming down to the arrivals floor for ${goal.name ?? goal.kind}, on floor ${goal.floor}`);
+      return wayDown(above, below, enterReach, field(goal), waysDown.map((way) => [way, field(way)] as const), x, y);
     },
   };
 }

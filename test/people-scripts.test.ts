@@ -3,13 +3,17 @@
 // back to their door and told to leave there; with the leave step's argument missing, the script
 // came up half a step short, and they stood in the door for good. A script of more steps than a
 // person holds lost its last ones the same way, unseen, until it was refused. Someone on a break is
-// behind a door for its length (work unit 7, M3): off the walking floor and not drawn.
-// Bound: the script's bookkeeping, on one person with no floor to walk, or a bare floor; the walks
-// are the people's.
+// behind a door for its length (work unit 7, M3): off the walking floor and not drawn. Someone
+// changing floor keeps where they stand where the new floor is under them, on their side of what is
+// in the way, and walks on from there; else lands on the middle of the nearest cell, which is
+// counted, as is a walk begun on no floor (review 0 of work unit 9, F10).
+// Bound: the script's bookkeeping, on one person with no floor to walk, or a bare floor or three;
+// the walks are the people's.
 
 import { describe, expect, it } from 'vitest';
 import { PeopleLayer } from '../src/render/dynamic/people-layer.ts';
 import { NavGrid } from '../src/sim/behaviour/walking/grid.ts';
+import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { ACT, People, ROLE, STEP } from '../src/sim/terminal/people.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
@@ -123,6 +127,90 @@ describe('a height', () => {
     }
     expect([people.act[straight], people.act[walked]]).toEqual([ACT.wait, ACT.wait]);
     expect([people.h[straight], people.h[walked]]).toEqual([high, high]);
+  });
+});
+
+describe('a change of floor', () => {
+  // Floor 0 a room 20 by 10 m on the ground. Floor 1 a storey over it, 5 m up, stopping short of a
+  // road along its north side, at y = 7, glass along its edge there, as a road under a floor takes
+  // it (paving.ts): its 2.5 m cells along that edge reach past it to y = 7.5, their middles at
+  // y = 6.25. Floor 2 one slab with floor 1, east of x = 10, as the gates' floor is with check-in's
+  // past a checkpoint's lanes: the same glass along it, a wall on it at x = 9 from y = 4.5 to the
+  // glass, and a pen round x 2 to 4, y 1 to 3, as a checkpoint's door at the screened end of its
+  // lanes stands among them.
+  const setUp = (): { people: People; above: NavGrid; beside: NavGrid } => {
+    const below = new NavGrid([{ outer: [0, 0, 20, 0, 20, 10, 0, 10] }], 2.5, CONFIG.walking.way);
+    const above = new NavGrid([{ outer: [0, 0, 20, 0, 20, 7, 0, 7] }], 2.5, CONFIG.walking.way);
+    const beside = new NavGrid([{ outer: [10, 0, 20, 0, 20, 7, 10, 7] }], 2.5, CONFIG.walking.way);
+    const people = new People(8, [below, above, beside], (floor) => (floor === 0 ? 0 : 5));
+    const [glass, slab] = [new Obstacles(), new Obstacles()];
+    glass.add(0, 7, 20, 7);
+    slab.add(0, 7, 20, 7);
+    slab.add(9, 4.5, 9, 7);
+    for (const [ax, ay, bx, by] of [[2, 1, 4, 1], [4, 1, 4, 3], [4, 3, 2, 3], [2, 3, 2, 1]]) slab.add(ax, ay, bx, by);
+    people.obstacles = [new Obstacles(), glass, slab];
+    return { people, above, beside };
+  };
+
+  it('keeps where someone stands where the new floor is under them, on their side of all in the way there; else puts them at the middle of the cell they take, and counts how far', () => {
+    const { people, above, beside } = setUp();
+    // Up a storey: in a cell, on the floor; in the same cell, beyond the glass, over the road (review
+    // 0 of work unit 9, F10: on 4 December such a one stayed where they stood); over no cell at all,
+    // 3.3 m off the nearest; and nowhere near the floor. Across onto the floor on one slab, off its
+    // cells (on 4 December put at the nearest cell's middle, 5.3 m on, through the wall for one): in
+    // sight of the nearest cell; behind the wall from it; and in the pen, with no cell in sight.
+    const on = people.add(ROLE.agent, 0, 6, 6.6, 1.3, 0, 0);
+    const beyond = people.add(ROLE.agent, 0, 6, 7.3, 1.3, 0, 0);
+    const off = people.add(ROLE.agent, 0, 6, 9.5, 1.3, 0, 0);
+    const far = people.add(ROLE.agent, 0, 6, 60, 1.3, 0, 0);
+    const across = people.add(ROLE.agent, 1, 6, 3, 1.3, 0, 0);
+    const walled = people.add(ROLE.agent, 1, 6, 6, 1.3, 0, 0);
+    const penned = people.add(ROLE.agent, 1, 3, 2, 1.3, 0, 0);
+    for (const id of [on, beyond, off, far]) people.setScript(id, [STEP.floor, 1, STEP.wait, 1e8]);
+    for (const id of [across, walled, penned]) people.setScript(id, [STEP.floor, 2, STEP.wait, 1e8]);
+    people.step(0, 0.5, 0, 1);
+    const middle = above.cellAt(6, 6.6);
+    expect([above.cx[middle], above.cy[middle]]).toEqual([6.25, 6.25]);
+    expect([people.floor[on], people.x[on], people.y[on], people.cell[on], people.h[on]]).toEqual([1, 6, Math.fround(6.6), middle, 5]);
+    expect([people.x[beyond], people.y[beyond], people.cell[beyond]]).toEqual([6.25, 6.25, middle]);
+    expect([people.x[off], people.y[off], people.cell[off], people.h[off]]).toEqual([6.25, 6.25, middle, 5]);
+    expect([people.x[far], people.y[far], people.cell[far]]).toEqual([6, 60, -1]);
+    // On one slab, where they stood; the one behind the wall taking the nearest cell beyond its end,
+    // which it can see; the one in the pen too, taking the nearest, for a walk on by points of its
+    // own, as an officer's from a checkpoint's door to its lanes (put at the nearest cell's middle,
+    // such an officer was 38 m from the door on 4 December).
+    expect([people.floor[across], people.x[across], people.y[across], people.cell[across], people.h[across]]).toEqual([2, 6, 3, beside.nearestCell(6, 3, 30), 5]);
+    expect([people.floor[walled], people.x[walled], people.y[walled], people.cell[walled], people.h[walled]]).toEqual([2, 6, 6, beside.cellAt(11.25, 1.25), 5]);
+    expect([people.floor[penned], people.x[penned], people.y[penned], people.cell[penned], people.h[penned]]).toEqual([2, 3, 2, beside.cellAt(11.25, 1.25), 5]);
+    const { count, moved, far: farther, longest, none } = people.landings;
+    expect({ count, moved, farther, none }).toEqual({ count: 7, moved: 2, farther: 1, none: 1 });
+    expect(longest).toBeCloseTo(Math.hypot(0.25, 3.25), 5);
+  });
+
+  it('walks someone come onto a floor on one slab, off its cells, on from where they stood, round what is in the way', () => {
+    const { people, beside } = setUp();
+    // Behind the wall from the nearest cell of the floor they come onto, bound for its far corner.
+    const id = people.add(ROLE.agent, 1, 6, 6, 1.3, 0, 0);
+    const goal = beside.cellAt(18.75, 6.25);
+    people.setScript(id, [STEP.floor, 2, STEP.walk, people.addField(2, beside.field([goal]), beside.cx[goal], beside.cy[goal]), STEP.wait, 1e8]);
+    const wall = new Obstacles();
+    wall.add(9, 4.5, 9, 7);
+    for (let tick = 0; tick < 60; tick += 1) {
+      const [x0, y0] = [people.x[id], people.y[id]];
+      people.step(tick * 0.5, 0.5, 0, 1);
+      expect(wall.crosses(x0, y0, people.x[id], people.y[id]), `tick ${tick} from ${x0.toFixed(2)}, ${y0.toFixed(2)}`).toBe(false);
+      expect(Math.hypot(people.x[id] - x0, people.y[id] - y0)).toBeLessThanOrEqual(0.65 + 1e-6);
+    }
+    expect([people.act[id], people.cell[id]]).toEqual([ACT.wait, goal]);
+  });
+
+  it('counts a walk begun on no floor, and leaves the walker where it stood', () => {
+    const { people, above } = setUp();
+    const id = people.add(ROLE.agent, 1, 6, 60, 1.3, 0, 0);
+    const goal = above.cellAt(10, 3);
+    people.setScript(id, [STEP.walk, people.addField(1, above.field([goal]), above.cx[goal], above.cy[goal]), STEP.wait, 1e8]);
+    for (let tick = 0; tick < 4; tick += 1) people.step(tick * 0.5, 0.5, 0, 1);
+    expect([people.noCell, people.x[id], people.y[id], people.act[id]]).toEqual([1, 6, 60, ACT.wait]);
   });
 });
 
