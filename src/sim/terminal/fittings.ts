@@ -1,6 +1,8 @@
 // The furniture and equipment inside the terminals, as data: desks, bag belts and the walls
 // behind them at check-in; tables, x-ray machines, body scanners and rollers in the security
 // lanes; passport booths; podiums and banks of seats at the gates; carousels in the claim halls;
+// customs' desks at the way out of the halls arrivals from abroad leave by, and the X-ray and
+// benches in its secondary rooms;
 // and shelves, tills, tables, chairs and armchairs in the mapped shops, cafés and lounges.
 //
 // The simulation uses it: people sit in the seats, browse the aisles and wait round the
@@ -11,9 +13,11 @@ import { arrivalsCafeFittings } from './arrivals-cafe.ts';
 import { passengerFloorEvidence } from '../../shared/passenger-floor-evidence.ts';
 import { hasTerminal3ClaimLayout, terminal3ClaimBelts, terminal3ClaimHall } from '../../shared/terminal3-claim.ts';
 import { officeAt, officeRects, type BaggageService, type OfficeRect } from './baggage-office.ts';
+import { CUSTOMS, customsExitAt, squaredOut, type Clear, type CustomsExit } from './customs-exit.ts';
+import { CONFIG } from '../config.ts';
 import { claimTrack, pointOnClaimRing, ringLength, terminal2ClaimNumber, type ClaimTrack } from '../../shared/claim-track.ts';
 import type { AreaKind, ClosedRoom, IndoorWall, Layout, PolygonData } from '../../shared/layout.ts';
-import type { NavGrid } from '../behaviour/walking/grid.ts';
+import { UNREACHABLE, type NavGrid } from '../behaviour/walking/grid.ts';
 import { FLOOR, type Place, type TerminalPlan } from './plan.ts';
 import { wayToServer, type ServiceQueue } from './queue.ts';
 import { arrivalAmenities } from './arrival-amenities.ts';
@@ -46,7 +50,9 @@ export type FittingKind =
   | 'stall'
   | 'sink'
   | 'ticketmachine'
-  | 'servicedesk';
+  | 'servicedesk'
+  | 'exitdesk'
+  | 'bench';
 
 /**
  * A piece of furniture or equipment. Its length runs along `heading` and its front faces a
@@ -105,6 +111,10 @@ export const SIZE: Record<FittingKind, readonly [number, number, number]> = {
   ticketmachine: [0.6, 0.57, 1.6],
   /** A baggage service office's counter: the gates' desk. */
   servicedesk: [2.07, 1.17, 2.44],
+  /** A customs officer's desk at the way out of a claim hall: the gates' desk. */
+  exitdesk: [CUSTOMS.deskLength, CUSTOMS.deskDepth, 2.44],
+  /** A steel bench in customs' secondary room, where bags are opened: drawn here, not from a model. */
+  bench: [CUSTOMS.benchLength, CUSTOMS.benchDepth, 0.9],
 };
 
 /** Airlines with their own check-in halls, in the order the check-in walls' tints refer to. */
@@ -183,6 +193,8 @@ export interface Fittings {
   podiums: Map<number, Fitting>;
   /** A baggage service office in each claim hall with belts of its own, but the odd-size claim (`baggageService`). */
   baggageServices: BaggageService[];
+  /** Customs at the way out of each hall arrivals from abroad leave by, with its secondary room (`customsExit`). */
+  customsExits: CustomsExit[];
   /** The place ids of the claims for odd-size items, mapped as such ("Odd Size Baggage Claim"). */
   oddSizeClaims: number[];
 }
@@ -397,6 +409,7 @@ class Layouter {
   readonly ticketMachines = new Map<number, { spots: number[]; waits: number[] }>();
   readonly podiums = new Map<number, Fitting>();
   readonly baggageServices: BaggageService[] = [];
+  readonly customsExits: CustomsExit[] = [];
   readonly oddSizeClaims: number[] = [];
   /** The mapped restrooms on each level (0 arrivals, 1 departures), which nobody puts seats in. */
   readonly restroomRooms: [PolygonData[], PolygonData[]] = [[], []];
@@ -611,6 +624,7 @@ class Layouter {
       ticketMachines: this.ticketMachines,
       podiums: this.podiums,
       baggageServices: this.baggageServices,
+      customsExits: this.customsExits,
       oddSizeClaims: this.oddSizeClaims,
     };
   }
@@ -712,6 +726,12 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
       out.put(kind, FLOOR.arrivals, x, y, facing);
       break;
     }
+  }
+  // Customs at the way out of each hall arrivals from abroad leave by, before the hall's office
+  // looks for room against a wall.
+  for (const [letter, room] of plan.secondary) {
+    const hall = plan.claim.get(letter)?.international;
+    if (hall && hall.room >= 0) customsExit(out, layout, plan, hall, room);
   }
   // A baggage service office in each claim hall with belts of its own, where there is room for one
   // against a wall; the odd-size claim's bags are seen to at its own counter.
@@ -1210,6 +1230,109 @@ function gateSeats(out: Layouter, layout: Layout, place: Place, wanted: number):
       }
     }
   }
+}
+
+/** Metres the line for customs' desks keeps from a claim belt, from where anyone waits at one, and from the secondary room. */
+const BELT_CLEAR = 1.6;
+const STANCE_CLEAR = 1.0;
+const ROOM_CLEAR = 1.0;
+/** The fewest places the line for customs' desks is to have: a short line has nowhere for a busy hour's to wait. */
+const LEAST_WAITS = 12;
+
+/**
+ * Where the line for customs' desks may stand (customs-exit.ts's `Clear`): inside the hall, `hall`;
+ * `ROOM_CLEAR` off the secondary room, `room`, its door not to be stood in front of; `BELT_CLEAR` off
+ * each of `belts`, at its ends as at its sides, the step's middle too, so as not to cut a corner;
+ * `STANCE_CLEAR` off each place someone waits at one, x and y in pairs in `stances`; and where `fits`
+ * finds the floor free.
+ */
+export function customsLineClear(
+  hall: PolygonData, room: PolygonData, belts: readonly Pick<Carousel, 'x' | 'y' | 'heading' | 'length' | 'width'>[],
+  stances: readonly number[], fits: Clear,
+): Clear {
+  const offStances = (x: number, y: number): boolean => {
+    for (let k = 0; k < stances.length; k += 2) if (Math.hypot(stances[k] - x, stances[k + 1] - y) < STANCE_CLEAR) return false;
+    return true;
+  };
+  const offBelts = (x: number, y: number): boolean => belts.every((b) => {
+    const [cos, sin] = [Math.cos(b.heading), Math.sin(b.heading)];
+    return Math.abs((x - b.x) * cos + (y - b.y) * sin) > b.length / 2 + BELT_CLEAR || Math.abs(-(x - b.x) * sin + (y - b.y) * cos) > b.width / 2 + BELT_CLEAR;
+  });
+  const offRoom = (x: number, y: number): boolean => [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].every(([dx, dy]) => !insidePolygon(room, x + dx * ROOM_CLEAR, y + dy * ROOM_CLEAR));
+  return (ax, ay, bx, by) =>
+    insidePolygon(hall, bx, by) && offRoom(bx, by) && offBelts(bx, by) && offBelts((ax + bx) / 2, (ay + by) / 2) && offStances(bx, by) && fits(ax, ay, bx, by);
+}
+
+/**
+ * Customs at a hall's way out (src/sim/terminal/customs-exit.ts): its desks across the way, where
+ * the walk from the hall's middle to the nearest curb leaves the hall, squared up to the stretch of
+ * the hall's edge it crosses, and the line for them back into the hall, bending round the belts and
+ * whatever stands there; and in the secondary room, as mapped, the X-ray and the benches, and the
+ * line inside its door. Each on the walking floor with nothing there, the room's inside it; none
+ * where they will not all go.
+ */
+function customsExit(out: Layouter, layout: Layout, plan: TerminalPlan, hall: Place, room: Place): void {
+  const grid = plan.grids[hall.floor];
+  const hallPoly = layout.terminals.areas[hall.room].poly;
+  const roomPoly = layout.terminals.areas[room.room].poly;
+  // The walks to the curbs as the floor is now, kept by nobody: the plan's own are made once the
+  // lines' ropes and the furniture are walls to walkers too, and are not to be made before.
+  let field: Uint16Array | null = null;
+  for (const way of plan.ways) {
+    if (way.floor !== hall.floor || way.kind !== 'pickup') continue;
+    const to = grid.field([way.cell]);
+    if (to[hall.cell] < (field?.[hall.cell] ?? UNREACHABLE)) field = to;
+  }
+  if (!field) return;
+  let exit: ReturnType<typeof squaredOut> = null;
+  for (let cell = hall.cell, n = 0; n < grid.count && !exit; n += 1) {
+    const next = grid.downhill(field, cell, 0);
+    if (next === cell) break;
+    if (!insidePolygon(hallPoly, grid.cx[next], grid.cy[next])) exit = squaredOut(hallPoly.outer, grid.cx[cell], grid.cy[cell], grid.cx[next], grid.cy[next]);
+    cell = next;
+  }
+  if (!exit) return;
+  // The line stands in the hall, on its open floor with nothing there, off the room, and clear of
+  // the belts and of those waiting at them.
+  const stances: number[] = [];
+  out.carouselsOf.get(hall.id)?.forEach((i) => {
+    const spots = out.claimSpots[i] ?? [];
+    for (let k = 0; k < spots.length; k += 3) stances.push(spots[k], spots[k + 1]);
+  });
+  const clear = customsLineClear(hallPoly, roomPoly, out.carousels.filter((b) => b.floor === hall.floor), stances, (ax, ay, bx, by) =>
+    out.fits(hall.floor, (ax + bx) / 2, (ay + by) / 2, Math.atan2(by - ay, bx - ax), Math.hypot(bx - ax, by - ay) / 2 + 0.3, 0.4, false));
+  const c = customsExitAt(hall.id, room.room, hall.floor, exit, orient(roomPoly), roomPoly.outer, CONFIG.customs.desks, CONFIG.customs.benches, clear);
+  if (c.waits.length / 3 < LEAST_WAITS) return;
+  const floor = c.floor;
+  const inRoom = (x: number, y: number): boolean => insidePolygon(roomPoly, x, y);
+  const fitting = (kind: 'exitdesk' | 'xray' | 'bench', [x, y, facing]: readonly number[], room: boolean): boolean => {
+    const [length, depth] = SIZE[kind];
+    const [fx, fy] = [Math.cos(facing), Math.sin(facing)];
+    const corners = [[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([s, t]) => [x - fy * s * length / 2 + fx * t * depth / 2, y + fx * s * length / 2 + fy * t * depth / 2]);
+    return out.fits(floor, x, y, facing + Math.PI / 2, length / 2, depth / 2, false) && (!room || corners.every(([px, py]) => inRoom(px, py)));
+  };
+  const spots: (readonly number[])[] = [
+    ...c.desks.flatMap((d) => [d.officer, d.party, d.past]), c.beyond, c.door, c.doorOut, c.staffDoor, c.aisle,
+    c.xray.load, c.xray.collect, c.xray.officer, ...c.benches.flatMap((b) => [b.officer, b.party]),
+  ];
+  for (let i = 0; i < c.waits.length; i += 3) spots.push([c.waits[i], c.waits[i + 1]]);
+  for (let i = 0; i < c.roomWaits.length; i += 3) spots.push([c.roomWaits[i], c.roomWaits[i + 1]]);
+  const inside = [c.door, c.staffDoor, c.aisle, c.xray.load, c.xray.collect, c.xray.officer, ...c.benches.flatMap((b) => [b.officer, b.party])];
+  for (let i = 0; i < c.roomWaits.length; i += 3) inside.push([c.roomWaits[i], c.roomWaits[i + 1]]);
+  if (!c.desks.every((d) => fitting('exitdesk', d.at, false)) || !fitting('xray', c.xray.at, true) || !c.benches.every((b) => fitting('bench', b.at, true))) return;
+  if (!spots.every(([x, y]) => out.walkable(floor, x, y)) || !inside.every(([x, y]) => inRoom(x, y))) return;
+  for (const d of c.desks) out.put('exitdesk', floor, d.at[0], d.at[1], d.at[2]);
+  out.put('xray', floor, c.xray.at[0], c.xray.at[1], c.xray.at[2]);
+  for (const b of c.benches) out.put('bench', floor, b.at[0], b.at[1], b.at[2]);
+  // Where people stand, and the lines, kept clear of whatever is laid out after.
+  for (const [x, y] of spots) out.claim(floor, x, y, 0, 0.3, 0.3, false);
+  for (const line of [c.waits, c.roomWaits]) {
+    for (let i = 3; i < line.length; i += 3) {
+      const [ax, ay, bx, by] = [line[i - 3], line[i - 2], line[i], line[i + 1]];
+      out.claim(floor, (ax + bx) / 2, (ay + by) / 2, Math.atan2(by - ay, bx - ax), Math.hypot(bx - ax, by - ay) / 2 + 0.3, 0.4, false);
+    }
+  }
+  out.customsExits.push(c);
 }
 
 /**

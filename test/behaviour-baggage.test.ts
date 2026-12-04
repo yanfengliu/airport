@@ -202,23 +202,29 @@ describe('customs at the way out', () => {
   it('sends a share of parties to secondary, a share of those to have their bags opened and the rest X-rayed', () => {
     // Waved on: one draw, and nothing more.
     const on = drawing([0.05]);
-    expect(referral(on, terms)).toBeNull();
+    expect(referral(on, 2, terms)).toBeNull();
     expect(on.drawn).toEqual(['chance']);
     // Sent: a second draw for how their bags are looked at.
     const open = drawing([0.049, 0.39]);
-    expect(referral(open, terms)).toBe('open');
+    expect(referral(open, 2, terms)).toBe('open');
     expect(open.drawn).toEqual(['chance', 'chance']);
-    expect(referral(drawing([0.049, 0.4]), terms)).toBe('xray');
+    expect(referral(drawing([0.049, 0.4]), 1, terms)).toBe('xray');
     // Of many parties, about the share are sent, and about the share of those opened.
     const rng = new Rng(3), seen = { open: 0, xray: 0, on: 0 };
-    for (let i = 0; i < 40000; i += 1) seen[referral(rng, terms) ?? 'on'] += 1;
+    for (let i = 0; i < 40000; i += 1) seen[referral(rng, 1 + (i % 4), terms) ?? 'on'] += 1;
     expect((seen.open + seen.xray) / 40000).toBeGreaterThan(0.045);
     expect((seen.open + seen.xray) / 40000).toBeLessThan(0.055);
     expect(seen.open / (seen.open + seen.xray)).toBeGreaterThan(0.36);
     expect(seen.open / (seen.open + seen.xray)).toBeLessThan(0.44);
     // Nobody sent, or all of those sent opened.
-    expect(referral(drawing([0]), { ...terms, refer: 0 })).toBeNull();
-    expect(referral(drawing([0.5, 0.99]), { ...terms, refer: 1, open: 1 })).toBe('open');
+    expect(referral(drawing([0]), 1, { ...terms, refer: 0 })).toBeNull();
+    expect(referral(drawing([0.5, 0.99]), 1, { ...terms, refer: 1, open: 1 })).toBe('open');
+  });
+
+  it('waves on a party with no bag, with no draw: there is nothing for secondary to look in', () => {
+    const none = drawing([]);
+    expect(referral(none, 0, { ...terms, refer: 1 })).toBeNull();
+    expect(none.drawn).toEqual([]);
   });
 
   it('keeps a party at the bench for the questions and then each of their bags, a draw for each', () => {
@@ -262,8 +268,10 @@ describe('customs at the way out', () => {
   });
 
   it('refuses terms, parties or belts that are not', () => {
-    expect(() => referral(new Rng(1), { ...terms, refer: 1.2 })).toThrow();
-    expect(() => referral(new Rng(1), { ...terms, open: -0.1 })).toThrow();
+    expect(() => referral(new Rng(1), 1, { ...terms, refer: 1.2 })).toThrow();
+    expect(() => referral(new Rng(1), 1, { ...terms, open: -0.1 })).toThrow();
+    expect(() => referral(new Rng(1), -1, terms)).toThrow();
+    expect(() => referral(new Rng(1), 1.5, terms)).toThrow();
     expect(() => exitTime(new Rng(1), { ...terms, exit: [10, 4] })).toThrow();
     expect(() => exitTime(new Rng(1), { ...terms, exit: [0, 4] })).toThrow();
     expect(() => searchTime(new Rng(1), 0, terms)).toThrow();

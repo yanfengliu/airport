@@ -6,7 +6,9 @@ import { placement, type Model } from '../models/library.ts';
 import { claimPalm } from '../models/claim-motion.ts';
 
 import type { PassengerCase } from '../../sim/terminal/baggage-claim.ts';
-export interface ClaimProvider { passengerCases(person: number, now: number): readonly PassengerCase[] }
+import type { Inspection } from './customs-case.ts';
+/** A party's cases taken off the belts, and, where customs has them out of its hands, how it is looking at them. */
+export interface ClaimProvider { passengerCases(person: number, now: number): readonly PassengerCase[]; inspectionOf?(person: number): Inspection | null }
 export const FEED_SECONDS = 2.6;
 export const CASE_GRIP = new Vector3(0,0.915,-0.098);
 /**

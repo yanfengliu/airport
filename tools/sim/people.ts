@@ -99,6 +99,7 @@ while (sim.time < end) {
 const s = t.stats;
 const a = t.audit();
 console.log(`bags: ${JSON.stringify(s.bags)}`);
+console.log(`customs at the way out: ${JSON.stringify(s.customsExit)}`);
 const idle = t.idleBelts();
 console.log(`reclaim belts: ${t.fittings.carousels.length - idle.length} of ${t.fittings.carousels.length} brought bags round${idle.length ? `; none came onto ${idle.join(', ')}` : ''}`);
 console.log(`takings: ${Object.entries(s.takings).map(([k, v]) => `${k} $${Math.round(v)}`).join(', ')}`);
@@ -125,9 +126,14 @@ if (b.collected + b.lost + b.swept + t.arrivingBagsInside() !== b.arrived) failu
 // Over a whole day every belt the airport lays out is used, the odd-size claim's among them: it was
 // not, until 3 December, nothing checked being odd-size.
 if (hours >= 24 && idle.length) failures.push(`${idle.length} reclaim belts never used`);
+// Over a whole day customs at the way out sends parties to secondary and looks in their bags, at
+// the X-ray and on the benches: it never did, until 3 December.
+const c = s.customsExit;
+if (hours >= 24 && (c.xrayed === 0 || c.opened === 0)) failures.push('no bags looked in at secondary\'s X-ray or on its benches');
+if (c.xrayed + c.opened > c.referred || c.bags < c.xrayed + c.opened) failures.push('more parties through secondary than were sent, or fewer bags looked in than parties');
 if (share(s.departing.missed, s.departing.boarded + s.departing.missed) >= 0.02) failures.push('2% or more missed their flight');
 if (share(s.connecting.missed, s.connecting.boarded + s.connecting.missed) >= 0.02) failures.push('2% or more missed their connection');
 if (share(b.leftBehind + b.misrouted + b.lost, b.checked + b.transferAccepted + b.arrived) >= 0.01) failures.push('1% or more of bags mishandled');
 if (percentile(t.waitsWithLines('checkpoint'), 0.95) >= 30 * 60) failures.push('the 95th-percentile security wait, those still in line counted, is 30 minutes or more');
-console.log(failures.length ? `FAIL: ${failures.join('; ')}` : `pass: everyone and every bag accounted for${hours >= 24 ? ', every reclaim belt used' : ''}, nobody walking stuck, misses, mishandling and security waits within their limits`);
+console.log(failures.length ? `FAIL: ${failures.join('; ')}` : `pass: everyone and every bag accounted for${hours >= 24 ? ', every reclaim belt used, bags looked in at secondary' : ''}, nobody walking stuck, misses, mishandling and security waits within their limits`);
 process.exit(failures.length ? 1 : 0);

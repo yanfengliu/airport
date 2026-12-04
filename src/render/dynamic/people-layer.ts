@@ -10,6 +10,8 @@ import { withClaimMotions } from '../models/claim-motion.ts';
 import { ClaimRows, placeInClaimRow } from './claim-row.ts';
 import { carryingPlace, ClaimTravellers } from './claim-travellers.ts';
 import type { ClaimProvider } from './claim-case.ts';
+import { setDown } from './customs-case.ts';
+import type { PassengerCase } from '../../sim/terminal/baggage-claim.ts';
 import { FLOOR } from '../../sim/terminal/plan.ts';
 import { memberOnTurn, turningParty } from './bridge-formation.ts';
 import { CONFIG } from '../../sim/config.ts';
@@ -292,7 +294,8 @@ export class PeopleLayer {
       const door = people.bridge[id] ? people.boardingDoor(id) : undefined;
       const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
       const turn = turningParty(people, id, x, y, h);
-      const owned = this.claims?.passengerCases(id, this.claimTime);
+      const cases = this.claims?.passengerCases(id, this.claimTime);
+      const owned = this.inHand(id, cases, people.floor[id]);
       const row = !sitting && !queued && people.role[id]===ROLE.passenger && people.floor[id]===FLOOR.arrivals
         ? this.claimRows.at(this.fittings,people.claimAisles,id,serial,size,x,y,facing) : undefined;
       for (let member = 0; member < size; member += 1) {
@@ -305,10 +308,11 @@ export class PeopleLayer {
         let face = facing;
         let frame: number;
         // A bag of their own, as many members as the party has bags: a checked case until bag drop,
-        // then a cabin bag; none while the claim draws cases they have taken off a belt.
+        // then a cabin bag; none while the claim draws cases they have taken off a belt, in their
+        // hands or set down for customs.
         const checked = people.departureCases.get(id)?.[member];
         const key = checked ?? -(serial * 8 + member + 1);
-        const style = !owned?.length && this.bags.available && member < luggage
+        const style = !cases?.length && this.bags.available && member < luggage
           ? checked !== undefined ? checkedStyle(key) : personalStyle(key, people.role[id] === ROLE.crew) : undefined;
         /** The clip they are drawn in with their bag in hand, where their model has it; else `bare`. */
         const held = (bare: string, walk: boolean, run: boolean) => {
@@ -385,6 +389,25 @@ export class PeopleLayer {
     }
   }
 
+  /**
+   * Of a party's cases taken off the belts, those still in its hands: any customs has it set down,
+   * on the X-ray's belt or a bench in the secondary room, are laid there instead.
+   */
+  private inHand(id: number, owned: readonly PassengerCase[] | undefined, floor: number): readonly PassengerCase[] | undefined {
+    const inspection = owned?.length ? this.claims?.inspectionOf?.(id) ?? null : null;
+    if (!owned || !inspection || inspection.station < 0) return owned;
+    const order = [...owned].sort((a, b) => a.reachAt - b.reachAt || a.id - b.id);
+    const down = setDown(order.length, inspection, this.fittings?.customsExits.find((e) => e.room === inspection.room), floor, this.claimTime);
+    if (!down.some(Boolean)) return owned;
+    const kept: PassengerCase[] = [];
+    order.forEach((c, b) => {
+      const at = down[b];
+      if (at) this.checked.lay(c.id, at);
+      else kept.push(c);
+    });
+    return kept;
+  }
+
   private drawFar(people: People, alpha: number, show: boolean): void {
     this.farBags.begin();
     let count = 0;
@@ -411,7 +434,8 @@ export class PeopleLayer {
         const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
         const turn = turningParty(people, id, x, y, h);
         const grade = bridge && dx * dx + dy * dy > 0.0004 ? (people.h[id] - people.ph[id]) / Math.hypot(dx, dy) : 0;
-        const owned = this.claims?.passengerCases(id, this.claimTime);
+        const cases = this.claims?.passengerCases(id, this.claimTime);
+        const owned = this.inHand(id, cases, people.floor[id]);
         if (owned?.length) this.walkDistance(id, people.serial[id], x, y);
         const row = people.pose[id]!==POSE.sitting && people.act[id]!==ACT.queued && people.act[id]!==ACT.served &&
           people.role[id]===ROLE.passenger && people.floor[id]===FLOOR.arrivals
@@ -421,7 +445,7 @@ export class PeopleLayer {
           const across = bridge ? (member % 2 - (Math.min(size, 2) - 1) / 2) * 0.62 : (member - (size - 1) / 2) * 0.55;
           const back = bridge ? Math.floor(member / 2) * BRIDGE_ROW_DEPTH : (member % 2) * 0.35;
           const backInFile = member * BRIDGE_FILE_SPACING;
-          const hasBag = !owned?.length && member < luggage && this.farBags.available && previous < backInFile+TRAILING_BAG-.0001;
+          const hasBag = !cases?.length && member < luggage && this.farBags.available && previous < backInFile+TRAILING_BAG-.0001;
           if (previous >= backInFile - 0.0001 && !hasBag) continue;
           const at = entered >= backInFile - 0.0001 ? door : undefined;
           const corner = turn ? memberOnTurn(turn, member, size) : null;

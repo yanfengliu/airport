@@ -4,6 +4,7 @@ import type { PassengerCase } from '../../sim/terminal/baggage-claim.ts';
 import { Crowd, type Models } from '../models/library.ts';
 import { checkedBody, LuggageBatches } from '../models/luggage.ts';
 import { claimActor, handCaseMatrix } from './claim-case.ts';
+import { lyingCaseMatrix, type SetDown } from './customs-case.ts';
 import { oddKindOf } from '../../shared/odd-size.ts';
 
 /** The same family positions at both distances after any member collects a case. */
@@ -50,4 +51,8 @@ export class ClaimTravellers {
     return true;
   }
 
+  /** A case its owner has set down for customs to look at, lying where it is. */
+  lay(id: number, at: SetDown): void {
+    if (this.batches.available) this.batches.add(id, lyingCaseMatrix(this.matrix, at, checkedBody(this.models, id)));
+  }
 }

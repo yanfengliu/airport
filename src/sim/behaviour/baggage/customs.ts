@@ -46,10 +46,15 @@ export function exitTime(random: Random, terms: CustomsTerms): number {
   return random.range(terms.exit[0], terms.exit[1]);
 }
 
-/** Whether a party is sent to secondary, and how its bags are looked at there; null for waved on out: one draw, and a second when sent. */
-export function referral(random: Random, terms: CustomsTerms): Look | null {
+/**
+ * Whether a party with `bags` bags is sent to secondary, and how its bags are looked at there; null
+ * for waved on out: one draw, and a second when sent. A party with no bag is waved on with no draw,
+ * as there is nothing for secondary to look in.
+ */
+export function referral(random: Random, bags: number, terms: CustomsTerms): Look | null {
   check(terms);
-  if (!random.chance(terms.refer)) return null;
+  if (!(Number.isInteger(bags) && bags >= 0)) throw new Error(`${bags} bags: not a party's bags`);
+  if (bags === 0 || !random.chance(terms.refer)) return null;
   return random.chance(terms.open) ? 'open' : 'xray';
 }
 

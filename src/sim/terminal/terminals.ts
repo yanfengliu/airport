@@ -14,7 +14,7 @@ import { BaggageClaim } from './baggage-claim.ts';
 import { PICKUP_RADIUS } from './claim-clearance.ts';
 import { receivingCells } from './claim-vestibule.ts';
 import { waitingStrip, ClaimLine, claimStances, type ClaimStance } from './baggage-stands.ts';
-import type { IndoorFloor, Layout } from '../../shared/layout.ts';
+import type { IndoorFloor, IndoorWall, Layout } from '../../shared/layout.ts';
 import { closePassengerDoors, departureClosed, NOT_YET, type FlightBook, type Visit } from '../airside/flights.ts';
 import { CONFIG } from '../config.ts';
 import { AIRCRAFT, AIRLINES, AIRLINE_BY_CODE } from '../fleet.ts';
@@ -34,11 +34,13 @@ import { Facility } from '../behaviour/lines/facility.ts';
 import { sweep } from '../behaviour/baggage/unclaimed.ts';
 import { bagFliesAlone } from '../behaviour/baggage/match.ts';
 import { oddItem, oddLater } from '../behaviour/baggage/odd-size.ts';
+import { exitTime, liftedOff, liftTimes, referral, searchTime, type Look } from '../behaviour/baggage/customs.ts';
+import type { CustomsExit } from './customs-exit.ts';
 import { oddCaseId } from '../../shared/odd-size.ts';
 import { stayFor } from '../behaviour/time/keeping.ts';
 import type { BaggageService } from './baggage-office.ts';
 import { meanService, serviceTime } from '../behaviour/lines/service.ts';
-import { countersFor, openNext } from '../behaviour/lines/staffing.ts';
+import { countersFor, openHeld, openNext, type HeldOpen } from '../behaviour/lines/staffing.ts';
 import { newWaits, recordWait, type WaitStats } from '../behaviour/lines/waits.ts';
 import { crewAt, resizeCrew } from '../behaviour/work/crews.ts';
 import { nearestFree } from '../behaviour/work/dispatch.ts';
@@ -82,6 +84,8 @@ export const CAPACITY = 40_000;
 const LOOKAHEAD = 5 * 3600;
 /** Seconds between the slower decisions: who arrives, which lanes are open, whose doors close. */
 const HOUSEKEEPING = 5;
+/** Places of customs' line for its desks between those walked to: a party joining it walks to the first at or behind its end, and along it a few places at a time. */
+const LINE_STRIDE = 6;
 /** At a mid-day start, travellers who came more than this many seconds before are through security. */
 const WARM_THROUGH = 2400;
 const { shiftsFrom: SHIFTS_FROM, shiftHours: SHIFT_HOURS, cleaners: CLEANERS, wander: WANDER, early: EARLY, pace: STAFF_PACE, longest: LONGEST_COMMUTE } = CONFIG.staff;
@@ -129,7 +133,7 @@ const SERVER_ROOM: Partial<Record<PlaceKind, { along: number; across: number; ha
 /** How far from a checkpoint the screened may step across to the concourse's floor, metres: its widest bank of lanes and then some. */
 const CHECKPOINT_REACH = 80;
 
-const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11, atRestroom: 12, stallDone: 13, washed: 14, restroomGiveUp: 15, janitorAt: 16, janitorCheck: 17, janitorMore: 18, atMachines: 19, ticketDone: 20, ticketGiveUp: 21, outOfRestroom: 22, atPost: 23, atDoor: 24, atService: 25, reported: 26, penDrop: 27 } as const;
+const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11, atRestroom: 12, stallDone: 13, washed: 14, restroomGiveUp: 15, janitorAt: 16, janitorCheck: 17, janitorMore: 18, atMachines: 19, ticketDone: 20, ticketGiveUp: 21, outOfRestroom: 22, atPost: 23, atDoor: 24, atService: 25, reported: 26, penDrop: 27, atDesks: 28, deskDone: 29, atRoom: 30, atLoad: 31, atBeltEnd: 32, inspected: 33 } as const;
 /** Boarding is called in this many groups, over this share of the time from the start of boarding to the doors closing. */
 const BOARDING_GROUPS = 6;
 const GROUPS_OVER = 0.5;
@@ -150,7 +154,7 @@ const DROPS_KEPT = 150;
 const NEAR_SEATS = 30;
 
 /** Furniture a walker goes round, as round a wall: everything that stands on the floor but the seats, and the body scanners and arches a lane takes people through. */
-const WALKED_ROUND = new Set(['desk', 'kiosk', 'xray', 'bins', 'booth', 'podium', 'reader', 'shelf', 'gondola', 'till', 'newsstand', 'counter', 'kitchen', 'table', 'lowtable', 'plant', 'bin', 'trolleys', 'atm', 'bottlefiller', 'sink', 'stall', 'servicedesk']);
+const WALKED_ROUND = new Set(['desk', 'kiosk', 'xray', 'bins', 'booth', 'podium', 'reader', 'shelf', 'gondola', 'till', 'newsstand', 'counter', 'kitchen', 'table', 'lowtable', 'plant', 'bin', 'trolleys', 'atm', 'bottlefiller', 'sink', 'stall', 'servicedesk', 'exitdesk', 'bench']);
 /** Furniture with an open front, its sides and back walls to walkers but not its front: a toilet stall, whose door its user goes in by. */
 const OPEN_FRONT = new Set(['stall']);
 
@@ -365,6 +369,72 @@ interface Collecting {
   serial: number;
 }
 
+/**
+ * Customs at a hall's way out (src/sim/terminal/customs-exit.ts): its desks and their line, and
+ * its secondary room's X-ray and benches and the line for them. Points are by their numbers in the
+ * people's table; walks by their fields'.
+ */
+interface CustomsState {
+  exit: CustomsExit;
+  /** The secondary room, whose officers' posts these all are. */
+  place: Place;
+  desks: Facility;
+  benches: Facility;
+  xray: Facility;
+  /** Where the party at each desk stands, and the way on past it; where those waiting for one stand, first first; and where those waved on walk to. */
+  deskParty: number[];
+  deskPast: number[];
+  waits: number[];
+  beyond: number;
+  /**
+   * The walks to places along the desks' line, every few places from its head and its last, by the
+   * place each is to: a party walks to the first at or behind the end of the line as it sets off,
+   * not to a far end of the line, nor to its head past those waiting. And the walk to the room's door.
+   */
+  lineFields: { at: number; field: number }[];
+  roomField: number;
+  door: number;
+  doorOut: number;
+  /** Where those waiting in the room stand, first first; the party at each bench; and where a party lifts its bags onto the X-ray and off it. */
+  roomWaits: number[];
+  benchParty: number[];
+  load: number;
+  collect: number;
+  /** Seconds a bag takes on the X-ray's belt from where it goes on to where it stops. */
+  through: number;
+  /** Where each waits, by person: its place in the desks' line, or the room's. */
+  waitingAt: Map<number, number>;
+  roomAt: Map<number, number>;
+  /** When each waiting in the room came in, by person, as a count: the room has one line for the X-ray and the benches. */
+  came: Map<number, number>;
+  comeCount: number;
+  /** The desks in the order they are opened, nearest the head of the line first; and how many of them, and of the benches, are open, and since when as many have been needed. */
+  deskOrder: number[];
+  desksOpen: HeldOpen;
+  benchesOpen: HeldOpen;
+}
+
+/**
+ * A party from abroad passing customs on the way out: whether it was sent to secondary and how its
+ * bags are looked at there, and how many; the desk, bench or X-ray it is at, -1 for none yet, and
+ * from and until when; at the X-ray, when each bag went on its belt, and when it is lifted off the
+ * far end (NaN until its owner is there), and the lift each takes.
+ */
+interface Clearing {
+  customs: CustomsState;
+  serial: number;
+  /** The place in the desks' line it walked to. */
+  from: number;
+  look: Look | null;
+  bags: number;
+  station: number;
+  since: number;
+  until: number;
+  on: number[];
+  off: number[];
+  lifts: number[];
+}
+
 /** A restroom with stalls: where people go in it (point ids), who uses and waits for its stalls, and its cleaning. */
 interface RestroomState {
   place: Place;
@@ -425,6 +495,11 @@ export interface TerminalStats {
    * or lost; delivered counts those put on a belt.
    */
   bags: OutboundBagCounts & { arrived: number; delivered: number; collected: number; lost: number; swept: number; reported: number; handedBack: number };
+  /**
+   * Parties from abroad on the way out: through customs' exit, sent to secondary, of those through
+   * the X-ray and opened on a bench, and the bags looked at there; parties, not people.
+   */
+  customsExit: { cleared: number; referred: number; xrayed: number; opened: number; bags: number };
   security: WaitStats;
   checkin: WaitStats;
   customs: WaitStats;
@@ -622,6 +697,14 @@ export class Terminals {
   private readonly reportAt = new Map<number, ServiceState>();
   /** Choices about the baggage service, apart from the rest so that the rest stay as they were. */
   private readonly serviceRng: Rng;
+  /** Customs at the way out of each hall arrivals from abroad leave by, by the boarding area whose customs it is. */
+  private readonly customsOf = new Map<string, CustomsState>();
+  /** Parties from abroad still to pass customs on the way out, by person: their serial, and the boarding area whose customs took them in. */
+  private readonly fromAbroad = new Map<number, { serial: number; area: string }>();
+  /** Those passing customs on the way out, by person. */
+  private readonly clearing = new Map<number, Clearing>();
+  /** Choices at customs, apart from the rest so that the rest stay as they were. */
+  private readonly customsRng: Rng;
   /** Each departing party's checked bags, by flight and then party: their ids, and its serial, until the flight's doors close. */
   private readonly checkedOf = new Map<number, Map<number, { serial: number; ids: number[] }>>();
   /** Those come to an office for their bags taken off a flight abroad, by person, until they have them. */
@@ -686,6 +769,7 @@ export class Terminals {
     this.serviceRng = rng.fork('baggage-service');
     this.lingerRng = rng.fork('losing-track');
     this.oddRng = rng.fork('odd-size');
+    this.customsRng = rng.fork('customs');
     this.now = now;
     this.startedAt = now;
     this.plan = buildTerminalPlan(layout, AIRLINES);
@@ -703,6 +787,7 @@ export class Terminals {
       arriving: { created: 0, left: 0, alreadyGone: 0 },
       connecting: { created: 0, boarded: 0, missed: 0 },
       bags: { checked: 0, transferAccepted: 0, pendingOutbound: 0, loaded: 0, leftBehind: 0, misrouted: 0, returned: 0, offloaded: 0, arrived: 0, delivered: 0, collected: 0, lost: 0, swept: 0, reported: 0, handedBack: 0 },
+      customsExit: { cleared: 0, referred: 0, xrayed: 0, opened: 0, bags: 0 },
       security: newWaits(WAIT_BINS, WAIT_BIN),
       checkin: newWaits(WAIT_BINS, WAIT_BIN),
       customs: newWaits(WAIT_BINS, WAIT_BIN),
@@ -745,6 +830,10 @@ export class Terminals {
           out.runner = -1;
           out.carrying = [];
         }
+        // Out of customs' lines, desks, benches and X-ray.
+        this.fromAbroad.delete(person);
+        const c = this.clearing.get(person);
+        if (c) this.dropClearing(person, c);
       },
       serviceTime: (person, queue) => this.serviceTimeAt(person, queue),
     };
@@ -762,6 +851,21 @@ export class Terminals {
     this.openServicePassages();
     // The furniture goes where the queues and the rooms leave it room; walkers then keep clear of it.
     this.fittings = buildFittings(layout, this.plan, this.queues, (place) => this.brandOf(place), (place) => this.islandPartner(place) !== null);
+    // Customs' secondary rooms are walled, but for their doors: those passing go round them, and
+    // those sent there, and its officers, go in and out by the doors. Walls inside as the map's are,
+    // to be drawn and walked round with them, kept from as a shop's are.
+    const roomWalls = this.fittings.customsExits.flatMap((e) => {
+      const walls: IndoorWall[] = [];
+      for (let i = 0; i < e.walls.length; i += 4) walls.push({ floor: e.floor === FLOOR.arrivals ? 'arrivals' : 'departures', pts: e.walls.slice(i, i + 4) });
+      return walls;
+    });
+    for (const w of roomWalls) {
+      for (const floor of w.floor === 'arrivals' ? [FLOOR.arrivals] : [FLOOR.landside, FLOOR.airside]) this.plan.grids[floor].addWall(w.pts[0], w.pts[1], w.pts[2], w.pts[3], CONFIG.walking.roomWallThrough);
+    }
+    if (roomWalls.length) {
+      this.plan.walls = [...this.plan.walls, ...roomWalls];
+      this.innerWalls = new InnerWalls(this.plan.walls, this.plan.closed);
+    }
     // The lines' ropes are walls to walkers: someone passing goes round a line, and someone joining
     // it comes round the outside to its entrance rather than across its lanes.
     for (const rope of this.fittings.ropes) {
@@ -932,6 +1036,55 @@ export class Terminals {
       if (best < 0) continue;
       this.oddBeltOf.set(hall.id, best);
       this.hallOfOddClaim.set(this.fittings.carousels[best].place, hall.id);
+    }
+    // Customs at the way out of each hall arrivals from abroad leave by, its desks, X-ray and
+    // benches each out of use until its officer is at it.
+    for (const exit of this.fittings.customsExits) {
+      const place = [...this.plan.secondary.values()].find((p) => p.room === exit.room);
+      if (!place) continue;
+      const grid = this.plan.grids[exit.floor];
+      const fieldTo = ([x, y]: readonly number[]): number => {
+        let cell = grid.cellAt(x, y);
+        if (cell < 0) cell = grid.nearestCell(x, y, 5);
+        return this.people.addField(exit.floor, grid.field([Math.max(0, cell)]), x, y);
+      };
+      const point = ([x, y, facing]: readonly number[]): number => this.people.addPoint(x, y, facing ?? NaN);
+      const threes = (list: readonly number[]): number[] => {
+        const ids: number[] = [];
+        for (let i = 0; i < list.length; i += 3) ids.push(this.people.addPoint(list[i], list[i + 1], list[i + 2]));
+        return ids;
+      };
+      const state: CustomsState = {
+        exit,
+        place,
+        desks: new Facility(exit.desks.length),
+        benches: new Facility(exit.benches.length),
+        xray: new Facility(1),
+        deskParty: exit.desks.map((d) => point(d.party)),
+        deskPast: exit.desks.map((d) => point(d.past)),
+        waits: threes(exit.waits),
+        beyond: point(exit.beyond),
+        lineFields: [...Array.from({ length: Math.ceil(exit.waits.length / 3 / LINE_STRIDE) }, (_, k) => k * LINE_STRIDE), exit.waits.length / 3 - 1]
+          .filter((at, k, all) => all.indexOf(at) === k)
+          .map((at) => ({ at, field: fieldTo(exit.waits.slice(at * 3, at * 3 + 2)) })),
+        roomField: fieldTo(exit.doorOut),
+        door: point(exit.door),
+        doorOut: point(exit.doorOut),
+        roomWaits: threes(exit.roomWaits),
+        benchParty: exit.benches.map((b) => point(b.party)),
+        load: point(exit.xray.load),
+        collect: point(exit.xray.collect),
+        through: Math.hypot(exit.xray.on[0] - exit.xray.off[0], exit.xray.on[1] - exit.xray.off[1]) / CONFIG.customs.belt,
+        waitingAt: new Map(),
+        roomAt: new Map(),
+        came: new Map(),
+        comeCount: 0,
+        deskOrder: exit.desks.map((d, k) => [k, Math.hypot(d.party[0] - exit.waits[0], d.party[1] - exit.waits[1])]).sort((a, b) => a[1] - b[1] || a[0] - b[0]).map(([k]) => k),
+        desksOpen: { open: 0, since: now },
+        benchesOpen: { open: 0, since: now },
+      };
+      for (const f of [state.desks, state.benches, state.xray]) f.servers.forEach((_, k) => f.setInUse(k, false));
+      this.customsOf.set(place.area, state);
     }
     for (const [place, spots] of this.fittings.aisles) this.aislePoints.set(place, points(spots));
     this.housekeeping(true);
@@ -1950,10 +2103,12 @@ export class Terminals {
     this.startDeplaning(now, first);
     if (first) this.manageBoarding(now);
     this.manageLanes(now);
+    this.manageCustoms(now);
     this.manageStaff(now, first);
     this.tendRestrooms();
     this.tendMachines();
     this.tendServices(now);
+    this.tendCustoms();
     this.ramp.advance(now, first);
     for (const line of this.claimLines) line.clearVacated(this.people);
     this.pruneDrops();
@@ -2487,6 +2642,276 @@ export class Terminals {
     }
   }
 
+  // ---- customs at the way out ---------------------------------------------------------------
+
+  /** How many officers' posts customs at a hall's way out has: its desks, its benches, and its X-ray, numbered so. */
+  private customsPosts(c: CustomsState): number {
+    return c.exit.desks.length + c.exit.benches.length + 1;
+  }
+
+  /** The desk, bench or X-ray an officer's post `key` is at, if it is customs'. */
+  private customsStation(key: string): { customs: CustomsState; facility: Facility; server: number } | undefined {
+    const m = /^cbp:([A-Z]):(\d+)$/.exec(key);
+    const c = m ? this.customsOf.get(m[1]) : undefined;
+    if (!m || !c) return undefined;
+    const k = Number(m[2]), desks = c.exit.desks.length, benches = c.exit.benches.length;
+    return k < desks ? { customs: c, facility: c.desks, server: k } : k < desks + benches ? { customs: c, facility: c.benches, server: k - desks } : { customs: c, facility: c.xray, server: 0 };
+  }
+
+  /**
+   * How many of customs' desks at each hall's way out are open: as many as its line needs, by the
+   * lines' rule (`countersFor`), no fewer than the lines' least by day or at night; and of its room's
+   * benches, about one for each party sent to them, one at the least. More are opened at once, and
+   * held open through a lull (`openHeld`): an officer called out to one is not sent back as soon as
+   * they are there.
+   */
+  private manageCustoms(now: number): void {
+    const hour = hourOfDay(now);
+    const least = hour < NIGHT[1] || hour > NIGHT[0] ? STAFFING.leastAtNight : STAFFING.least;
+    const { desksFor, benchesFor } = CONFIG.customs;
+    for (const s of this.customsOf.values()) {
+      const desks = countersFor({ target: desksFor.target, least, most: s.exit.desks.length }, s.desks.line.length + s.desks.users, desksFor.mean);
+      s.desksOpen = openHeld(s.desksOpen, desks, now, desksFor.hold);
+      const benches = countersFor({ target: benchesFor.target, least: 1, most: s.exit.benches.length }, s.benches.line.length + s.benches.users, benchesFor.mean);
+      s.benchesOpen = openHeld(s.benchesOpen, benches, now, benchesFor.hold);
+    }
+  }
+
+  /** Whether customs' post `k` is wanted: a desk among those open, in the order they open; a bench among those open; the X-ray always. */
+  private customsWanted(s: CustomsState, k: number): boolean {
+    const desks = s.exit.desks.length;
+    if (k < desks) return s.deskOrder.indexOf(k) < s.desksOpen.open;
+    if (k < desks + s.exit.benches.length) return k - desks < s.benchesOpen.open;
+    return true;
+  }
+
+  /** Where the officer at a post of customs stands, and the way they face. */
+  private customsOfficer(post: PostOf): readonly number[] | undefined {
+    const c = post.place.kind === 'secondary' ? this.customsOf.get(post.place.area) : undefined;
+    if (!c) return undefined;
+    const e = c.exit, desks = e.desks.length, benches = e.benches.length;
+    return post.server < desks ? e.desks[post.server].officer : post.server < desks + benches ? e.benches[post.server - desks].officer : e.xray.officer;
+  }
+
+  /**
+   * A party from abroad ready to leave: to the line for customs' desks at its hall's way out, if it
+   * has still to pass them, as far along it as the end of the line is as it sets off; whether it goes.
+   */
+  private toCustoms(person: number): boolean {
+    const due = this.fromAbroad.get(person);
+    if (!due) return false;
+    this.fromAbroad.delete(person);
+    const s = this.customsOf.get(due.area);
+    if (!s || due.serial !== this.people.serial[person]) return false;
+    // The bags to look in if it is sent on: those it took off the belts, or failing them its own; with none it is not sent.
+    const owned = this.reclaim.passengerCases(this.people.serial[person], this.now).length;
+    const bags = owned || this.people.cabinLuggage[person];
+    const to = s.lineFields.find((f) => f.at >= s.desks.line.length) ?? s.lineFields[s.lineFields.length - 1];
+    this.clearing.set(person, { customs: s, serial: this.people.serial[person], from: to.at, look: null, bags, station: -1, since: NaN, until: NaN, on: [], off: [], lifts: [] });
+    this.people.setScript(person, [STEP.walk, to.field, STEP.notify, EVENT.atDesks]);
+    return true;
+  }
+
+  /** At the desks' line: to a desk if one is free and its officer at it, or along the line to its place in it. */
+  private atDesks(person: number): void {
+    const c = this.clearing.get(person);
+    if (!c) return;
+    const s = c.customs;
+    const k = s.desks.arrive(person);
+    if (k >= 0) {
+      this.toDesk(s, person, k);
+      return;
+    }
+    const at = Math.min(s.desks.line.indexOf(person), s.waits.length - 1);
+    s.waitingAt.set(person, at);
+    this.people.setScript(person, [...this.alongLine(s, c.from, at), STEP.point, s.waits[at], STEP.wait, 1e8]);
+  }
+
+  /** Called to a desk: there, along the line from where it stands in it, as long as the officer takes over the declaration. */
+  private toDesk(s: CustomsState, person: number, desk: number): void {
+    const c = this.clearing.get(person);
+    if (!c) return;
+    const from = s.waitingAt.get(person) ?? c.from;
+    s.waitingAt.delete(person);
+    c.station = desk;
+    c.since = this.now;
+    this.people.setScript(person, [...this.alongLine(s, from, 0), STEP.point, s.deskParty[desk], STEP.wait, Math.round(exitTime(this.customsRng, CONFIG.customs)), STEP.notify, EVENT.deskDone]);
+    this.placeDeskLine(s);
+  }
+
+  /**
+   * The steps from the desks' line's place `from` to its place `to`, along the line a few places at a
+   * time, so as to keep to it where it bends: every place `LINE_STRIDE` on, short of `to`.
+   */
+  private alongLine(s: CustomsState, from: number, to: number): number[] {
+    const steps: number[] = [];
+    const way = Math.sign(to - from);
+    for (let at = from + way * LINE_STRIDE; way !== 0 && (to - at) * way > 0; at += way * LINE_STRIDE) steps.push(STEP.point, s.waits[at]);
+    return steps;
+  }
+
+  /** Each of those waiting for a desk where their place in its line is, the place ahead as the line moves up: the last place for all beyond it. */
+  private placeDeskLine(s: CustomsState): void {
+    s.desks.line.forEach((person, i) => {
+      const at = Math.min(i, s.waits.length - 1);
+      const was = s.waitingAt.get(person);
+      // Not yet in the line: walking to it, and placed in it when there (atDesks).
+      if (was === undefined || was === at) return;
+      s.waitingAt.set(person, at);
+      this.people.setScript(person, [...this.alongLine(s, was, at), STEP.point, s.waits[at], STEP.wait, 1e8]);
+    });
+  }
+
+  /** Done at the desk: the next called; and on past it, out, or to secondary. */
+  private deskDone(person: number): void {
+    const c = this.clearing.get(person);
+    if (!c || c.station < 0) return;
+    const s = c.customs, desk = c.station;
+    const next = s.desks.release(person);
+    if (next) this.toDesk(s, next.person, next.server);
+    this.placeDeskLine(s);
+    this.stats.customsExit.cleared += 1;
+    c.look = referral(this.customsRng, c.bags, CONFIG.customs);
+    c.station = -1;
+    if (!c.look) {
+      this.clearing.delete(person);
+      this.people.setScript(person, [STEP.point, s.deskPast[desk], STEP.point, s.beyond, STEP.notify, EVENT.leave]);
+      return;
+    }
+    this.stats.customsExit.referred += 1;
+    this.people.setScript(person, [STEP.point, s.deskPast[desk], STEP.walk, s.roomField, STEP.point, s.doorOut, STEP.point, s.door, STEP.notify, EVENT.atRoom]);
+  }
+
+  /** In the room: to the X-ray or a bench, as the party was sent, if one is free and worked, or into the line. */
+  private atRoom(person: number): void {
+    const c = this.clearing.get(person);
+    if (!c?.look) return;
+    const s = c.customs;
+    const facility = c.look === 'xray' ? s.xray : s.benches;
+    if (!s.came.has(person)) s.came.set(person, (s.comeCount += 1));
+    const k = facility.arrive(person);
+    if (k >= 0) this.toStation(s, person, k);
+    else this.placeRoomLine(s);
+  }
+
+  /** Each of those waiting in the room where their place in its line is, in the order they came: the last place for all beyond it. */
+  private placeRoomLine(s: CustomsState): void {
+    const waiting = [...s.xray.line, ...s.benches.line].sort((a, b) => (s.came.get(a) ?? 0) - (s.came.get(b) ?? 0));
+    waiting.forEach((person, i) => {
+      const at = Math.min(i, s.roomWaits.length - 1);
+      if (s.roomAt.get(person) === at) return;
+      s.roomAt.set(person, at);
+      this.people.setScript(person, [STEP.point, s.roomWaits[at], STEP.wait, 1e8]);
+    });
+  }
+
+  /** Called to the X-ray or a bench: to lift the bags on at the X-ray's near end, or to stand at the bench while they are gone through. */
+  private toStation(s: CustomsState, person: number, k: number): void {
+    const c = this.clearing.get(person);
+    if (!c?.look) return;
+    s.roomAt.delete(person);
+    s.came.delete(person);
+    c.station = k;
+    if (c.look === 'xray') {
+      this.people.setScript(person, [STEP.point, s.load, STEP.notify, EVENT.atLoad]);
+    } else {
+      c.since = this.now;
+      c.until = this.now + Math.round(searchTime(this.customsRng, c.bags, CONFIG.customs));
+      this.people.setScript(person, [STEP.point, s.benchParty[k], STEP.wait, c.until - this.now, STEP.notify, EVENT.inspected]);
+    }
+    this.placeRoomLine(s);
+  }
+
+  /** At the X-ray's near end: each bag lifted onto the belt in turn, then along to its far end. */
+  private atLoad(person: number): void {
+    const c = this.clearing.get(person);
+    if (!c) return;
+    c.since = this.now;
+    c.lifts = liftTimes(this.customsRng, c.bags, CONFIG.customs);
+    let at = this.now;
+    c.on = c.lifts.map((lift) => (at += lift));
+    c.off = c.on.map(() => NaN);
+    this.people.setScript(person, [STEP.wait, Math.ceil(at - this.now), STEP.point, c.customs.collect, STEP.notify, EVENT.atBeltEnd]);
+  }
+
+  /** At the X-ray's far end: each bag lifted off once it has come through, in turn, and done. */
+  private atBeltEnd(person: number): void {
+    const c = this.clearing.get(person);
+    if (!c) return;
+    c.off = liftedOff(c.on, c.customs.through, this.now, liftTimes(this.customsRng, c.bags, CONFIG.customs));
+    c.until = c.off[c.off.length - 1];
+    this.people.setScript(person, [STEP.wait, Math.ceil(c.until - this.now), STEP.notify, EVENT.inspected]);
+  }
+
+  /** Bags looked at: the X-ray or bench given to the next, and out of the room by its door, and on out. */
+  private inspected(person: number): void {
+    const c = this.clearing.get(person);
+    if (!c?.look) return;
+    const s = c.customs;
+    const facility = c.look === 'xray' ? s.xray : s.benches;
+    const next = facility.release(person);
+    if (next) this.toStation(s, next.person, next.server);
+    this.stats.customsExit[c.look === 'xray' ? 'xrayed' : 'opened'] += 1;
+    this.stats.customsExit.bags += c.bags;
+    this.clearing.delete(person);
+    this.people.setScript(person, [STEP.point, s.door, STEP.point, s.doorOut, STEP.notify, EVENT.leave]);
+  }
+
+  /** Someone gone, or no longer passing customs: out of its lines, and off its desk, bench or X-ray, which the next is given. */
+  private dropClearing(person: number, c: Clearing): void {
+    if (this.clearing.get(person) === c) this.clearing.delete(person);
+    const s = c.customs;
+    s.waitingAt.delete(person);
+    s.roomAt.delete(person);
+    s.came.delete(person);
+    const desk = s.desks.forget(person);
+    if (desk) this.toDesk(s, desk.person, desk.server);
+    for (const facility of [s.benches, s.xray]) {
+      const next = facility.forget(person);
+      if (next) this.toStation(s, next.person, next.server);
+    }
+    this.placeDeskLine(s);
+    this.placeRoomLine(s);
+  }
+
+  /**
+   * Each desk, bench and X-ray in use while it is open and its officer is at it, and whoever waited
+   * given it; one closing takes nobody new, its officer done with whoever is there. Whoever is gone
+   * let go.
+   */
+  private tendCustoms(): void {
+    for (const [area, s] of this.customsOf) {
+      for (let k = 0; k < this.customsPosts(s); k += 1) {
+        const station = this.customsStation(`cbp:${area}:${k}`)!;
+        const open = this.customsWanted(s, k) && this.worked(`cbp:${area}:${k}`);
+        if (station.facility.inUse(station.server) === open) continue;
+        for (const grant of station.facility.setInUse(station.server, open)) {
+          if (station.facility === s.desks) this.toDesk(s, grant.person, grant.server);
+          else this.toStation(s, grant.person, grant.server);
+        }
+      }
+      for (const person of [...s.desks.servers, ...s.desks.line, ...s.benches.servers, ...s.benches.line, ...s.xray.servers, ...s.xray.line]) {
+        if (person < 0) continue;
+        const c = this.clearing.get(person);
+        if (c && this.people.alive[person] && c.serial === this.people.serial[person]) continue;
+        this.dropClearing(person, c ?? { customs: s, serial: -1, from: 0, look: null, bags: 1, station: -1, since: NaN, until: NaN, on: [], off: [], lifts: [] });
+      }
+    }
+  }
+
+  /**
+   * A party passing customs on the way out: how its bags are looked at, if it was sent to
+   * secondary; the boarding area whose customs it is, and its secondary room (by index into the
+   * layout's indoor areas); where it is (a desk, bench or the X-ray, -1
+   * for none yet), and from and until when; at the X-ray, when each bag went on its belt and is
+   * lifted off its far end. Null for anyone else.
+   */
+  inspectionOf(person: number): { area: string; room: number; look: Look | null; bags: number; station: number; since: number; until: number; on: readonly number[]; off: readonly number[] } | null {
+    const c = this.clearing.get(person);
+    if (!c || c.serial !== this.people.serial[person]) return null;
+    return { area: c.customs.place.area, room: c.customs.exit.room, look: c.look, bags: c.bags, station: c.station, since: c.since, until: c.until, on: c.on, off: c.off };
+  }
+
   // ---- baggage service ---------------------------------------------------------------------
 
   /** The office whose agent's post `key` is, if it is one. */
@@ -2886,6 +3311,8 @@ export class Terminals {
     const hasBags = this.rng.chance(international ? 0.85 : 0.5);
     const bags = hasBags ? Math.max(1, Math.round(size * this.rng.range(0.6, 1.2))) : 0;
     this.bags[id] = bags;
+    // From abroad, through customs on the way out where the hall has it.
+    if (international && this.customsOf.has(area)) this.fromAbroad.set(id, { serial: this.people.serial[id], area });
     const steps: number[] = [];
     const customs = international ? this.plan.customs.get(area) ?? [...this.plan.customs.values()][0] : undefined;
     if (customs) steps.push(...this.entryWay(customs), STEP.queue, this.queueAt(customs));
@@ -3112,6 +3539,24 @@ export class Terminals {
       case EVENT.reported:
         this.reported(person);
         return;
+      case EVENT.atDesks:
+        this.atDesks(person);
+        return;
+      case EVENT.deskDone:
+        this.deskDone(person);
+        return;
+      case EVENT.atRoom:
+        this.atRoom(person);
+        return;
+      case EVENT.atLoad:
+        this.atLoad(person);
+        return;
+      case EVENT.atBeltEnd:
+        this.atBeltEnd(person);
+        return;
+      case EVENT.inspected:
+        this.inspected(person);
+        return;
       case EVENT.leave: {
         // Arriving parties report twice: once ready to leave, to choose the way out, and once at it.
         if (this.kind(person) !== KIND.arriving) return;
@@ -3119,6 +3564,8 @@ export class Terminals {
           this.stats.arriving.left += people.size[person];
           return;
         }
+        // From abroad: through customs first.
+        if (this.toCustoms(person)) return;
         people.flags[person] |= LEAVING;
         this.activityPlace[person] = -1;
         this.carouselOf[person] = -1;
@@ -3388,6 +3835,10 @@ export class Terminals {
     }
     // Each claim hall's baggage service office, round the clock: arrivals come at all hours.
     for (const s of this.services) wanted.set(s.key, { place: s.place, server: -1, role: ROLE.agent });
+    // Customs' desks at each hall's way out, and its room's benches, as many as are open, and its X-ray.
+    for (const [area, c] of this.customsOf) {
+      for (let k = 0; k < this.customsPosts(c); k += 1) if (this.customsWanted(c, k)) wanted.set(`cbp:${area}:${k}`, { place: c.place, server: k, role: ROLE.officer });
+    }
     for (const [key, post] of wanted) this.postOf.set(key, post);
     // At the start the staff on duty are at their posts already; after it, the next shift come by
     // the ways into the building, and others by their doors.
@@ -3424,6 +3875,9 @@ export class Terminals {
         // An office's agent finishes with whoever is at the counter.
         const service = this.serviceOfPost(key);
         if (service) return service.facility.users === 0;
+        // A customs officer with whoever is at their desk, bench or X-ray.
+        const station = this.customsStation(key);
+        if (station) return station.facility.servers[station.server] < 0;
         const post = this.postOf.get(key);
         const server = post && post.server >= 0 ? this.queues.get(post.place.id)?.servers[post.server] : undefined;
         return !server || server.serving < 0;
@@ -3771,8 +4225,8 @@ export class Terminals {
     const back = [...walk.slice(0, -1).reverse(), door].map(([x, y]) => this.people.addPoint(x, y));
     let legs = 0;
     walk.forEach(([x, y], i) => (legs += Math.hypot(x - (walk[i - 1] ?? door)[0], y - (walk[i - 1] ?? door)[1])));
-    // At an office's counter, the agent faces the hall.
-    const facing = this.serviceOfHall.get(post.place.id)?.service.agent[2] ?? NaN;
+    // At an office's counter, the agent faces the hall; at customs, each officer as their spot is turned.
+    const facing = this.serviceOfHall.get(post.place.id)?.service.agent[2] ?? this.customsOfficer(post)?.[2] ?? NaN;
     points = { door, post: walk.at(-1) ?? door, to: walk.map(([x, y], i) => this.people.addPoint(x, y, i === walk.length - 1 ? facing : NaN)), back, doorAt: back[back.length - 1], legs };
     this.postPoints.set(key, points);
     return points;
@@ -3786,6 +4240,24 @@ export class Terminals {
     const office = this.serviceOfHall.get(place.id)?.service;
     if (office) {
       way = { ways: [[office.door, [office.agent[0], office.agent[1]]]], makeshift: false };
+      this.staffWays.set(place.id, way);
+      return way;
+    }
+    // Customs' officers come from the door in the far wall of its secondary room: to a bench
+    // straight, to the X-ray and the desks by the aisle between the first two benches, and out to
+    // the desks by the room's door.
+    const customs = place.kind === 'secondary' ? this.customsOf.get(place.area) : undefined;
+    if (customs) {
+      const e = customs.exit;
+      const two = (p: readonly number[]): Point => [p[0], p[1]];
+      way = {
+        ways: [
+          ...e.desks.map((d): Point[] => [e.staffDoor, e.aisle, e.door, e.doorOut, two(d.officer)]),
+          ...e.benches.map((b): Point[] => [e.staffDoor, two(b.officer)]),
+          [e.staffDoor, e.aisle, two(e.xray.officer)],
+        ],
+        makeshift: false,
+      };
       this.staffWays.set(place.id, way);
       return way;
     }

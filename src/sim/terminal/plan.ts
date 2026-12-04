@@ -76,7 +76,7 @@ const HALL_DEPTH = 95;
 /** A mapped room this close to where a rule would put something is used instead. */
 const SNAP = 70;
 
-export type PlaceKind = 'checkin' | 'checkpoint' | 'exit' | 'holdroom' | 'claim' | 'customs' | 'curb' | 'pickup' | 'airtrain' | 'bart' | 'garage' | 'shop' | 'food' | 'lounge' | 'restroom';
+export type PlaceKind = 'checkin' | 'checkpoint' | 'exit' | 'holdroom' | 'claim' | 'customs' | 'secondary' | 'curb' | 'pickup' | 'airtrain' | 'bart' | 'garage' | 'shop' | 'food' | 'lounge' | 'restroom';
 
 export interface Place {
   id: number;
@@ -114,6 +114,8 @@ export interface TerminalPlan {
   checkpoint: Map<string, Place>;
   exit: Map<string, Place>;
   customs: Map<string, Place>;
+  /** Customs' secondary room beside each hall that takes arrivals from abroad, by the boarding area whose customs it is. */
+  secondary: Map<string, Place>;
   holdroom: Map<string, Place>;
   /** Baggage claim by boarding area, for domestic and for international arrivals. */
   claim: Map<string, { domestic: Place; international: Place }>;
@@ -121,8 +123,14 @@ export interface TerminalPlan {
   checkin: Map<string, Place[]>;
   /** Ways in and out of the terminals by kind, with the terminal area each is nearest. */
   ways: Place[];
-  /** Walking distance field to a place, on its own floor; worked out the first time it is asked for. */
+  /**
+   * Walking distance field to a place, on its own floor; worked out the first time it is asked for,
+   * on the floor as it stands then, and kept. So none is to be asked for while the floors are still
+   * being furnished: one asked for before the ropes, furniture and walls are on its floor walks
+   * through them (`fields` holds every one kept, by place id, for that to be checked).
+   */
   field(place: Place): Uint16Array;
+  readonly fields: ReadonlyMap<number, Uint16Array>;
 }
 
 type Vec = [number, number];
@@ -635,6 +643,17 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
     add('restroom', layout.terminals.areas[room].name ?? 'Restroom', floor, at.x, at.y, { size: area(layout.terminals.areas[room].poly), room });
   }
 
+  // ---- customs' secondary rooms, mapped beside the halls arrivals from abroad leave by ------------
+  // After the rest, so that the places before them keep their numbers.
+  const secondary = new Map<string, Place>();
+  layout.terminals.areas.forEach((a, room) => {
+    const m = a.kind === 'customs' && a.name ? /Secondary processing area ([A-G])/i.exec(a.name) : null;
+    if (!m || !customs.has(m[1])) return;
+    const [x, y] = centroid(a.poly);
+    const place = add('secondary', `Secondary ${m[1]}`, FLOOR.arrivals, x, y, { area: m[1], size: area(a.poly), room });
+    if (place) secondary.set(m[1], place);
+  });
+
   const fields = new Map<number, Uint16Array>();
   return {
     walls,
@@ -647,10 +666,12 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
     checkpoint,
     exit,
     customs,
+    secondary,
     holdroom,
     claim,
     checkin,
     ways,
+    fields,
     field(place: Place): Uint16Array {
       let f = fields.get(place.id);
       if (!f) {

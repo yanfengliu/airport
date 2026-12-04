@@ -10,7 +10,7 @@
 import { describe, expect, it } from 'vitest';
 import { ServiceLine, counter } from '../src/sim/behaviour/lines/line.ts';
 import { meanService, serviceTime } from '../src/sim/behaviour/lines/service.ts';
-import { countersFor, openNext } from '../src/sim/behaviour/lines/staffing.ts';
+import { countersFor, openHeld, openNext, type HeldOpen } from '../src/sim/behaviour/lines/staffing.ts';
 import { newWaits, percentile, recordWait } from '../src/sim/behaviour/lines/waits.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { SITUATIONS, exploreServiceLine } from './helpers/service-line.ts';
@@ -175,6 +175,46 @@ describe('counters open for the load', () => {
       seen.push(open);
     }
     expect(seen).toEqual([4, 4, 3, 2, 1, 1]);
+  });
+
+  it('holds them open through a lull shorter than the hold, then closes them one a hold apart', () => {
+    // More wanted: open at once, the hold from now.
+    expect(openHeld({ open: 1, since: 0 }, 3, 50, 300)).toEqual({ open: 3, since: 50 });
+    // As many wanted as are open: still needed, the hold from now.
+    expect(openHeld({ open: 3, since: 50 }, 3, 80, 300)).toEqual({ open: 3, since: 80 });
+    // Fewer wanted within the hold: as they were.
+    expect(openHeld({ open: 3, since: 80 }, 1, 379, 300)).toEqual({ open: 3, since: 80 });
+    // A hold on: one closed, and the next a hold after that.
+    expect(openHeld({ open: 3, since: 80 }, 1, 380, 300)).toEqual({ open: 2, since: 380 });
+    // A wave, a lull of four minutes, a wave and then quiet, a check every 5 s: open with the first
+    // wave, kept through the lull, and closed one at a time five minutes apart once quiet.
+    let held: HeldOpen = { open: 1, since: 0 };
+    const changes: [number, number][] = [];
+    for (let now = 0; now <= 3600; now += 5) {
+      const load = now < 600 ? 4 : now < 840 ? 1 : now < 1200 ? 4 : 1;
+      const next = openHeld(held, load, now, 300);
+      if (next.open !== held.open) changes.push([now, next.open]);
+      held = next;
+    }
+    // Last needed at 1195 s: closed at 1495, 1795 and 2095.
+    expect(changes).toEqual([[0, 4], [1495, 3], [1795, 2], [2095, 1]]);
+  });
+
+  it('never has fewer open than wanted, nor closes more than one a hold', () => {
+    const rng = new Rng(5);
+    let held: HeldOpen = { open: 0, since: 0 };
+    let lastClose = -Infinity;
+    for (let now = 0; now < 20_000; now += 5) {
+      const wanted = rng.int(4);
+      const next = openHeld(held, wanted, now, 120);
+      expect(next.open).toBeGreaterThanOrEqual(wanted);
+      if (next.open < held.open) {
+        expect(held.open - next.open).toBe(1);
+        expect(now - lastClose).toBeGreaterThanOrEqual(120);
+        lastClose = now;
+      }
+      held = next;
+    }
   });
 });
 

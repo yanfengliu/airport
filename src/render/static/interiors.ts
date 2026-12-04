@@ -125,6 +125,8 @@ export const MODEL_OF: Record<FittingKind, string | null> = {
   sink: null,
   ticketmachine: 'self-check-in-kiosk-3fe1c1',
   servicedesk: 'gate-boarding-desk-8e0555',
+  exitdesk: 'gate-boarding-desk-8e0555',
+  bench: null,
 };
 const SEAT_ROW = 'gate-seating-row-cc0ff3';
 const TUB_CHAIR = 'velvet-tub-chair-b0b5f8';
@@ -490,6 +492,16 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       // A vanity with its basin.
       box(b, f.x, f.y, h, h + f.height, f.length / 2, f.width / 2, f.heading, rgb(0xf2f1ee), rgb(0xc9c7c2));
       box(b, f.x, f.y, h + f.height, h + f.height + 0.04, 0.2, 0.14, f.heading, rgb(0xd5dde3), rgb(0xb5bec5));
+    } else if (f.kind === 'bench') {
+      // A steel table: its top, a shelf low down, and a leg at each corner.
+      const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
+      const [fx, fy] = [uy, -ux];
+      box(b, f.x, f.y, h + f.height - 0.04, h + f.height, f.length / 2, f.width / 2, f.heading, rgb(0xc7ccd1), rgb(0x9aa1a8));
+      box(b, f.x, f.y, h + 0.18, h + 0.21, f.length / 2 - 0.05, f.width / 2 - 0.05, f.heading, rgb(0xb3b9bf), rgb(0x8c939a));
+      for (const [s, t] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        const [a, c] = [s * (f.length / 2 - 0.05), t * (f.width / 2 - 0.05)];
+        box(b, f.x + ux * a + fx * c, f.y + uy * a + fy * c, h, h + f.height - 0.04, 0.02, 0.02, f.heading, rgb(0xa7aeb5), rgb(0x8c939a));
+      }
     }
   };
   for (const f of fittings.items) fitting(f);

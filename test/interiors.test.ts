@@ -229,6 +229,18 @@ describe('the terminals, furnished', () => {
     expect(across.slice(0, 8)).toEqual([]);
   });
 
+  it('keeps no walking field worked out before its floor was furnished: each is the one the floor gives as it stands', () => {
+    // One asked for while the fittings are laid out, before the ropes, furniture and room walls are
+    // on the floor, is kept and walks through them (customs' room walls, 3 December).
+    const { t } = fitted();
+    expect(t.plan.fields.size).toBeGreaterThan(10);
+    const stale = [...t.plan.fields].filter(([id, kept]) => {
+      const place = t.plan.places[id], fresh = t.plan.grids[place.floor].field([place.cell]);
+      return kept.some((v, k) => v !== fresh[k]);
+    }).map(([id]) => t.plan.places[id].name);
+    expect(stale).toEqual([]);
+  });
+
   it("raises no room's wall or glass through a seat or a piece of furniture", () => {
     const { t, f } = fitted();
     const level = (floor: number): number => (floor === FLOOR.arrivals ? 0 : 1);

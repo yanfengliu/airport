@@ -6,8 +6,9 @@
 // to the post's door and is behind it, off the floor and not drawn, for the break's length; and walks
 // straight back, when the cover goes back behind the door. A covered post is worked throughout, and
 // nobody is called to a counter with nobody at it to work it. A place has out no more covers than its
-// share of its posts held, so that only where covers are shared, at check-in and passport control, is
-// a post ever shut for a break. At the start the breaks planned are those still to come, staggered.
+// share of its posts held, so that only where covers are shared, at check-in, passport control and
+// customs at the way out, is a post ever shut for a break. At the start the breaks planned are those
+// still to come, staggered.
 // Bound: the airport's breaks as kept by keepPosts (test/behaviour-work.test.ts holds the rules on
 // a made-up scene); a gate's agents have none here (M4).
 
@@ -218,12 +219,13 @@ describe('staff through their breaks', () => {
     expect(seen.covered).toBeGreaterThan(150);
     expect(seen.shut).toBeGreaterThanOrEqual(3);
     expect(seen.closing).toBeGreaterThanOrEqual(seen.shut);
-    // Shut only where covers are shared: a lane's crew covers its own, and a shop has a second hand.
+    // Shut only where covers are shared: a lane's crew covers its own, and a shop has a second hand;
+    // customs' officers at a hall's way out and in its secondary room have one for every four.
     const { shutAt } = watch();
-    expect([...shutAt].filter((kind) => kind !== 'checkin' && kind !== 'customs')).toEqual([]);
+    expect([...shutAt].filter((kind) => kind !== 'checkin' && kind !== 'customs' && kind !== 'secondary')).toEqual([]);
     expect(seen.mostCovers).toBeGreaterThan(1);
     // At every kind of post with breaks, some covered.
-    for (const kind of ['checkpoint', 'checkin', 'customs', 'shop', 'food']) expect(coveredAt.get(kind) ?? 0, kind).toBeGreaterThan(0);
+    for (const kind of ['checkpoint', 'checkin', 'customs', 'secondary', 'shop', 'food']) expect(coveredAt.get(kind) ?? 0, kind).toBeGreaterThan(0);
     expect(seen.back).toBeGreaterThan(100);
   });
 

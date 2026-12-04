@@ -5,7 +5,9 @@
 // Whoever comes while all are taken, or while the place is closed (a restroom being cleaned),
 // waits in line, first come first served. Whenever one comes free and the place is open, the first
 // in line gets it at once, so none stands free while someone waits. A closed place gives nobody a
-// new one; those using it finish, and it can be cleaned once nobody is.
+// new one; those using it finish, and it can be cleaned once nobody is. One of them can be out of
+// use on its own, as a desk is with nobody at it: it is given to nobody, whoever is using it
+// finishing with it, until it is in use again.
 
 /** Someone given one, and which. */
 export interface Grant {
@@ -19,9 +21,12 @@ export class Facility {
   /** Who waits, first first. */
   readonly line: number[] = [];
   private shut = false;
+  /** Each one out of use: given to nobody until it is in use again. */
+  private readonly down: boolean[];
 
   constructor(count: number) {
     this.servers = new Array<number>(count).fill(-1);
+    this.down = new Array<boolean>(count).fill(false);
   }
 
   get open(): boolean {
@@ -66,15 +71,31 @@ export class Facility {
   /** Open again: those waiting are given what is free, first first. */
   reopen(): Grant[] {
     this.shut = false;
+    return this.drain();
+  }
+
+  /** Whether one is in use: one out of use is given to nobody. */
+  inUse(server: number): boolean {
+    return !this.down[server];
+  }
+
+  /** One out of use, or in use again: out of use, whoever uses it finishes with it and nobody else is given it; in use again, the first waiting is given it if it is free and the place open. */
+  setInUse(server: number, inUse: boolean): Grant[] {
+    this.down[server] = !inUse;
+    return inUse ? this.drain() : [];
+  }
+
+  /** Those waiting given what is free and in use, first first, while open. */
+  private drain(): Grant[] {
     const grants: Grant[] = [];
     for (let grant = this.next(); grant; grant = this.next()) grants.push(grant);
     return grants;
   }
 
-  /** The first in line given a free one, while open. */
+  /** The first in line given a free one in use, while open. */
   private next(): Grant | null {
     if (this.shut || !this.line.length) return null;
-    const server = this.servers.indexOf(-1);
+    const server = this.servers.findIndex((p, k) => p === -1 && !this.down[k]);
     if (server < 0) return null;
     const person = this.line.shift()!;
     this.servers[server] = person;

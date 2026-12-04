@@ -495,22 +495,33 @@ export const CONFIG = {
   customs: {
     /**
      * Customs at the way out for arrivals from abroad (work unit 8 M4,
-     * src/sim/behaviour/baggage/customs.ts): seconds the exit officer takes over a party's
-     * declaration; the share of parties sent to secondary, a few in a hundred, and of those the share
-     * whose bags are opened on a bench, the rest X-rayed, as most are sent for food or plants an
-     * X-ray shows; seconds to lift a bag onto the X-ray's belt or off it; and at a bench, seconds of
-     * questions and the declaration, and of going through each bag.
+     * src/sim/behaviour/baggage/customs.ts): seconds the exit officer takes over a party, a look at
+     * a passport or a receipt and a word, as entry is mostly settled at the booths now; the share of
+     * parties sent to secondary, a few in a hundred, and of those the share whose bags are opened on
+     * a bench, the rest X-rayed, as most are sent for food or plants an X-ray shows; seconds to lift
+     * a bag onto the X-ray's belt or off it; and at a bench, seconds of questions and the
+     * declaration, and of going through each bag.
      */
-    exit: [3, 9] as [number, number],
+    exit: [2, 6] as [number, number],
     refer: 0.03,
     open: 0.35,
     lift: [5, 10] as [number, number],
     talk: [60, 180] as [number, number],
     search: [120, 360] as [number, number],
     /** Desks at each hall's exit, benches in each secondary room, and the X-ray's belt speed, metres a second. */
-    desks: 3,
+    desks: 4,
     benches: 6,
     belt: 0.25,
+    /**
+     * How many desks are open (`countersFor`, src/sim/behaviour/lines/staffing.ts): enough for those
+     * waiting to be called within `target` seconds, each reckoned `mean` seconds of a desk, the walk
+     * up to it and the look; no fewer than the lines' least by day and at night; each held open
+     * `hold` seconds after it was last needed (`openHeld`). And benches: one for about each party
+     * sent to them, a look in its bags reckoned at `mean` seconds, one at the least. The X-ray is
+     * worked round the clock.
+     */
+    desksFor: { target: 30, mean: 6, hold: 600 },
+    benchesFor: { target: 600, mean: 480, hold: 900 },
   },
 
   tickets: {
@@ -544,15 +555,16 @@ export const CONFIG = {
      * and a break waits up to `wait` seconds for someone to cover it before it is taken with the post
      * shut. A place has out at most `covers` of its posts held, and at least one, in covers: as many
      * as its lanes at a checkpoint, where a lane's crew covers its own; one for every two booths at
-     * passport control; one for every four desks at check-in; and a second hand at a shop or place
-     * to eat, and at a claim hall's baggage service office. A gate's agents take theirs between flights (M4), not here.
+     * passport control; one for every four desks at check-in; a second hand at a shop or place to
+     * eat, and at a claim hall's baggage service office; and one for every four of customs' officers
+     * at a hall's way out and in its secondary room. A gate's agents take theirs between flights (M4), not here.
      */
     breaks: {
       rest: { minutes: 15, every: 4, least: 3.5 },
       meal: { minutes: 30, every: 5 },
       stagger: 1800,
       wait: 900,
-      covers: { checkpoint: 1, customs: 0.5, checkin: 0.25, shop: 1, food: 1, claim: 1 } as Partial<Record<string, number>>,
+      covers: { checkpoint: 1, customs: 0.5, checkin: 0.25, shop: 1, food: 1, claim: 1, secondary: 0.25 } as Partial<Record<string, number>>,
     },
     /** Hours of the day the shops and places to eat are open, staffed and taking money. */
     shopsOpen: [5, 23.5] as [number, number],

@@ -2,7 +2,7 @@
 // on the 'Roads flow' criterion (nobody standing ten minutes, the freeways carrying their demand,
 // the curbs served) and on how many turns are missed (no more than one for five thousand drivers),
 // and a whole day of people judged on theirs (everyone and every bag accounted for, every reclaim
-// belt used, nobody walking stuck, misses, mishandled bags and security waits within their limits). Neither judges time, so
+// belt used, bags looked in at customs' secondary, nobody walking stuck, misses, mishandled bags and security waits within their limits). Neither judges time, so
 // the two run side by side, and from the start of the suite alongside the other tests
 // (vite.config.ts): the people day is the longest thing in it. Each run is also held to its golden (tools/sim/fingerprint.ts):
 // the fingerprints of everything it runs, hour by hour, exactly as pinned in test/goldens.json.
@@ -11,6 +11,7 @@
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { CONFIG } from '../src/sim/config.ts';
 import { DAY_RUNS, readFingerprints, readGoldens } from '../tools/sim/fingerprint.ts';
 import { repoRoot } from './helpers/layout.ts';
 
@@ -52,5 +53,13 @@ describe.concurrent('a day on the roads and a day of people', () => {
     // and every one is handed back to its owner at a baggage service office by the day's end.
     expect(bags.offloaded).toBeGreaterThan(0);
     expect(bags.handedBack).toBe(bags.offloaded);
+    // Customs at the way out sends a few in a hundred of those with bags off flights from abroad to
+    // secondary, and looks in their bags there, at the X-ray and on the benches.
+    const customs = JSON.parse(run.output.match(/^customs at the way out: (.+)$/m)![1]) as {cleared:number;referred:number;xrayed:number;opened:number;bags:number};
+    expect(customs.referred).toBeGreaterThan(customs.cleared * 0.01);
+    expect(customs.referred).toBeLessThan(customs.cleared * CONFIG.customs.refer);
+    expect(customs.xrayed).toBeGreaterThan(0);
+    expect(customs.opened).toBeGreaterThan(0);
+    expect(customs.bags).toBeGreaterThanOrEqual(customs.xrayed + customs.opened);
   }, 480_000);
 });
