@@ -102,6 +102,30 @@ describe('a script', () => {
   });
 });
 
+describe('a height', () => {
+  it('is the floor’s where someone stands, however they got there: walked by the field, or moved straight to a point and waiting there', () => {
+    // Two buildings side by side on one floor, the second a storey higher, as Boarding Area A is
+    // beside Terminal 1: a step between them where they meet, at x = 10.
+    const grid = new NavGrid([{ outer: [0, 0, 20, 0, 20, 10, 0, 10] }], 2.5, CONFIG.walking.way);
+    const people = new People(4, [grid], (_, cell) => (grid.cx[cell] < 10 ? 7.2 : 12.2));
+    // Heights are kept in single precision.
+    const [low, high] = [Math.fround(7.2), Math.fround(12.2)];
+    const straight = people.add(ROLE.agent, 0, 2, 5, 1.3, 0, 0);
+    const walked = people.add(ROLE.agent, 0, 2, 2, 1.3, 0, 0);
+    const goal = grid.cellAt(17, 5);
+    people.setScript(straight, [STEP.point, people.addPoint(17, 5), STEP.wait, 1e8]);
+    people.setScript(walked, [STEP.walk, people.addField(0, grid.field([goal]), grid.cx[goal], grid.cy[goal]), STEP.wait, 1e8]);
+    expect([people.h[straight], people.h[walked]]).toEqual([low, low]);
+    for (let tick = 0; tick < 60; tick += 1) {
+      people.step(tick * 0.5, 0.5, 0, 1);
+      // Each tick, at the height of the side they are on.
+      for (const id of [straight, walked]) expect(people.h[id], `tick ${tick} at x ${people.x[id].toFixed(2)}`).toBe(people.x[id] < 10 ? low : high);
+    }
+    expect([people.act[straight], people.act[walked]]).toEqual([ACT.wait, ACT.wait]);
+    expect([people.h[straight], people.h[walked]]).toEqual([high, high]);
+  });
+});
+
 describe('a walk', () => {
   it('cut off on its floor from where it goes is counted once, and goes straight there', () => {
     // Two rooms with 10 m between them and no floor there, as a road at the ground cuts a terminal's.

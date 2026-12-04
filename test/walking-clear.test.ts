@@ -37,6 +37,10 @@
 // off the paving and through the glass along it onto the floor, 616 steps in ten minutes; now
 // someone who comes onto a floor where there is none under them steps onto the nearest of it, and
 // nobody steps through that glass or onto a road.
+//
+// On 4 December (review 0 of work unit 9, F12), someone moved straight to a point, along a line or
+// up to a desk, across the step between two buildings' storeys, kept the height they left; now
+// anyone standing on a floor is at its height where they stand.
 
 import { describe, expect, it } from 'vitest';
 import { appSim } from '../tools/studies/study.ts';
@@ -73,6 +77,10 @@ describe('everyone walking in the terminals, ten minutes from 07:00', () => {
 
   it('keeps everyone off the roads that run through the floors, behind the glass along them', () => {
     expect(total('road')).toBe(0);
+  });
+
+  it('keeps everyone at the height of the floor where they stand, however they moved there', () => {
+    expect(total('height')).toBe(0);
   });
 });
 

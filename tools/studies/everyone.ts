@@ -8,6 +8,7 @@
 //   inside     ending a step inside a piece of furniture (once a person, once a piece)
 //   jump       a step of more than 2.5 m on one floor, off the bridges
 //   road       a step through the glass along a floor's edge where a road runs through it, or onto a road's paving
+//   height     standing, off the bridges, at another height than the floor's where they are (once a person)
 //
 //   node tools/studies/everyone.ts [--seed 8] [--at 07:00] [--minutes 20] [--out artifacts/studies/everyone]
 
@@ -17,9 +18,10 @@ import { loadLayoutFromDisk } from '../../test/helpers/layout.ts';
 import { EDGE, type Fitting } from '../../src/sim/terminal/fittings.ts';
 import { ACT, ROLE } from '../../src/sim/terminal/people.ts';
 import type { Sim } from '../../src/sim/sim.ts';
-import { activityName, appSim, clockOf, hhmm, parseClock, SegmentIndex, STEP_SECONDS, type AppMoment } from './study.ts';
+import { eachInTheWay, floorsIn } from '../../src/shared/storeys.ts';
+import { activityName, appSim, clockOf, hhmm, parseClock, SegmentIndex, STEP_SECONDS, wallsByFloor, type AppMoment } from './study.ts';
 
-export type Rule = 'wall' | 'room' | 'furniture' | 'inside' | 'jump' | 'road';
+export type Rule = 'wall' | 'room' | 'furniture' | 'inside' | 'jump' | 'road' | 'height';
 /** Furniture nobody walks through: everything but what is drawn on the floor or the wall's face, and the body scanners and arches a security lane walks people through. */
 const SOLID = new Set(['desk', 'kiosk', 'xray', 'bins', 'booth', 'podium', 'reader', 'shelf', 'gondola', 'till', 'newsstand', 'counter', 'kitchen', 'table', 'lowtable', 'plant', 'bin', 'trolleys', 'atm', 'bottlefiller']);
 /** No piece of furniture is this far from its middle to an edge, metres: a point is inside only pieces whose middle is within this of it each way. */
@@ -67,43 +69,46 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
   const activity = t['activityPlace'] as Int16Array;
   const queuePlace = new Map<number, string>();
   for (const [placeId, queue] of t.queues) queuePlace.set([...t.queues.values()].indexOf(queue), t.plan.places[placeId].kind);
-  const level = (floor: number): number => (floor === 0 ? 0 : 1);
-  const walls = [new SegmentIndex<number>(), new SegmentIndex<number>()];
-  t.plan.walls.forEach((w, i) => walls[w.floor === 'arrivals' ? 0 : 1].addPolyline(w.pts, i));
-  const roadside = [new SegmentIndex<number>(), new SegmentIndex<number>()];
-  t.plan.roadside.forEach((w, i) => roadside[w.floor === 'arrivals' ? 0 : 1].addPolyline(w.pts, i));
-  const rooms = [new SegmentIndex<string>(), new SegmentIndex<string>()];
+  // What is in the way, by the floors it is in the way on (0 arrivals, 1 check-in, 2 the gates):
+  // check-in's and the gates' both where the two are one slab, each their own a storey apart.
+  const walls = wallsByFloor(t.plan);
+  const roadside = [new SegmentIndex<number>(), new SegmentIndex<number>(), new SegmentIndex<number>()];
+  t.plan.roadside.forEach((w, i) => eachInTheWay(t.plan.piecesOn, w.floor, w.pts, (floor, ax, ay, bx, by) => roadside[floor].add(ax, ay, bx, by, i), w.h));
+  const rooms = [new SegmentIndex<string>(), new SegmentIndex<string>(), new SegmentIndex<string>()];
   for (const r of t.fittings.rooms) {
     const ring = sim.layout.terminals.areas[r.room].poly.outer;
     const n = ring.length / 2;
     for (let i = 0; i < n; i += 1) {
       if (r.edges[i] === EDGE.door || r.edges[i] === EDGE.open) continue;
       const j = (i + 1) % n;
-      rooms[r.floor === 0 ? 0 : 1].add(ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1], `${r.kind} ${r.edges[i] === EDGE.glass ? 'glass' : 'wall'}`);
+      const tag = `${r.kind} ${r.edges[i] === EDGE.glass ? 'glass' : 'wall'}`;
+      eachInTheWay(t.plan.piecesOn, r.floor, [ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1]], (floor, ax, ay, bx, by) => rooms[floor].add(ax, ay, bx, by, tag));
     }
   }
-  const furniture = [new SegmentIndex<Fitting>(4), new SegmentIndex<Fitting>(4)];
+  const furniture = [new SegmentIndex<Fitting>(4), new SegmentIndex<Fitting>(4), new SegmentIndex<Fitting>(4)];
   // The pieces by where their middles are, in squares twice BOX_REACH across: asking every piece
   // about every person at every step, there being thousands of each, was most of the study's time.
-  const boxes: Fitting[][] = [[], []];
-  const boxesAt: Map<number, number[]>[] = [new Map(), new Map()];
+  const boxes: Fitting[][] = [[], [], []];
+  const boxesAt: Map<number, number[]>[] = [new Map(), new Map(), new Map()];
   const square = (x: number, y: number): number => (Math.floor(x / (2 * BOX_REACH)) + 32768) * 65536 + (Math.floor(y / (2 * BOX_REACH)) + 32768);
   for (const f of t.fittings.items) {
     if (!SOLID.has(f.kind)) continue;
     const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
     const [a, b] = [f.length / 2 - 0.05, f.width / 2 - 0.05];
     const c = [[a, b], [a, -b], [-a, -b], [-a, b]].map(([p, q]) => [f.x + ux * p - uy * q, f.y + uy * p + ux * q]);
-    for (let i = 0; i < 4; i += 1) furniture[level(f.floor)].add(c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1], f);
-    const list = boxesAt[level(f.floor)].get(square(f.x, f.y));
-    if (list) list.push(boxes[level(f.floor)].length);
-    else boxesAt[level(f.floor)].set(square(f.x, f.y), [boxes[level(f.floor)].length]);
-    boxes[level(f.floor)].push(f);
+    for (let i = 0; i < 4; i += 1) eachInTheWay(t.plan.piecesOn, f.floor, [c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1]], (floor, ax, ay, bx, by) => furniture[floor].add(ax, ay, bx, by, f));
+    for (const floor of floorsIn(t.plan.floorsAt(f.floor, f.x, f.y))) {
+      const list = boxesAt[floor].get(square(f.x, f.y));
+      if (list) list.push(boxes[floor].length);
+      else boxesAt[floor].set(square(f.x, f.y), [boxes[floor].length]);
+      boxes[floor].push(f);
+    }
   }
   const inBox = (f: Fitting, x: number, y: number): boolean => {
     const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
     return Math.abs((x - f.x) * ux + (y - f.y) * uy) < f.length / 2 - 0.1 && Math.abs(-(x - f.x) * uy + (y - f.y) * ux) < f.width / 2 - 0.1;
   };
-  /** The first piece on a level, in the order they were laid out, that a point is inside: its middle is within BOX_REACH of the point each way. */
+  /** The first piece in the way on a floor, in the order they were laid out, that a point is inside: its middle is within BOX_REACH of the point each way. */
   const boxHolding = (lv: number, x: number, y: number): Fitting | null => {
     let first = Infinity;
     for (const sx of [x - BOX_REACH, x + BOX_REACH]) {
@@ -144,14 +149,21 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
         pf[p] = -1;
         continue;
       }
-      const same = pf[p] === people.floor[p] && ps[p] === people.serial[p] && people.act[p] !== ACT.bridge && !people.bridge[p];
+      const onBridge = people.act[p] === ACT.bridge || people.bridge[p] !== 0;
+      const same = pf[p] === people.floor[p] && ps[p] === people.serial[p] && !onBridge;
+      // Wherever they are on a floor, moving or not, at its height there: a bridge has its own grade.
+      const cell = onBridge ? -1 : (t.plan.grids[people.floor[p]]?.cellAt(people.x[p], people.y[p]) ?? -1);
+      if (cell >= 0 && Math.abs(people.h[p] - t.plan.heights[people.floor[p]][cell]) > 0.01) {
+        const role = ROLES[people.role[p]] ?? `role ${people.role[p]}`;
+        report({ rule: 'height', step, person: p, x: people.x[p], y: people.y[p], floor: people.floor[p], key: `${role} · ${activityName(people.act[p])}`, note: `at ${people.h[p].toFixed(2)} m on floor at ${t.plan.heights[people.floor[p]][cell].toFixed(2)} m` }, `height ${people.serial[p]}`);
+      }
       if (same) {
         const [x0, y0, x1, y1] = [px[p], py[p], people.x[p], people.y[p]];
         const d = Math.hypot(x1 - x0, y1 - y0);
         const role = ROLES[people.role[p]] ?? `role ${people.role[p]}`;
         const where = people.queue[p] >= 0 ? queuePlace.get(people.queue[p]) : activity[p] >= 0 ? t.plan.places[activity[p]].kind : 'about';
         const key = `${role} · ${activityName(people.act[p])} · ${where}`;
-        const lv = level(people.floor[p]);
+        const lv = people.floor[p];
         if (d > 0.001) study.steps[key] = (study.steps[key] ?? 0) + 1;
         if (d > 2.5) report({ rule: 'jump', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: `${d.toFixed(1)} m in one step` }, `jump ${people.serial[p]}`);
         else if (d > 0.001) {

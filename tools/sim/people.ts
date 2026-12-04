@@ -6,7 +6,7 @@
 // Every `every` simulated seconds: parties and staff inside, people created, boarded, missed and
 // gone, security and check-in waits, bags, and the time a step takes. At the end, the books are
 // balanced: everyone created must have boarded, missed, left, or still be inside; nobody walking
-// may have made no way for ten minutes; over a whole day, every reclaim belt must have brought bags
+// may have made no way for ten minutes, nor anyone stood at another height than the floor's; over a whole day, every reclaim belt must have brought bags
 // round; and the run's fingerprints, of the people and of the airside, at every hour
 // (tools/sim/fingerprint.ts).
 
@@ -18,6 +18,7 @@ import { formatClock } from '../../src/shared/sun.ts';
 import { Sim } from '../../src/sim/sim.ts';
 import { percentile } from '../../src/sim/behaviour/lines/waits.ts';
 import { CONFIG } from '../../src/sim/config.ts';
+import { ACT } from '../../src/sim/terminal/people.ts';
 import { FOLD_STEPS, type Golden, type Print, fingerprintLine, mark, printSim } from './fingerprint.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -51,6 +52,10 @@ const LOOK_STEPS = Math.round(10 / CONFIG.dt);
 const NO_WAY = 600;
 const makingFor = new Map<number, { serial: number; cell: number; since: number }>();
 const madeNoWay = new Set<number>();
+// And anyone on a floor, off the bridges, not at its height where they stand: moved straight across
+// the step between two buildings' storeys, someone kept the height they left (review 0 of work
+// unit 9, F12).
+const offHeight = new Set<number>();
 while (sim.time < end) {
   sim.step();
   if (sim.steps % FOLD_STEPS === 0) printSim(prints, sim);
@@ -65,6 +70,11 @@ while (sim.time < end) {
       else if (sim.time - was.since >= NO_WAY && !madeNoWay.has(was.serial)) {
         madeNoWay.add(was.serial);
         console.log(`made no way: #${was.serial} at ${p.x[id].toFixed(1)}, ${p.y[id].toFixed(1)} on floor ${p.floor[id]}, making for cell ${cell} since ${formatClock(sim.secondsOfDay - NO_WAY)}`);
+      }
+      const here = p.alive[id] && p.act[id] !== ACT.bridge && !p.bridge[id] ? (t.plan.grids[p.floor[id]]?.cellAt(p.x[id], p.y[id]) ?? -1) : -1;
+      if (here >= 0 && Math.abs(p.h[id] - t.plan.heights[p.floor[id]][here]) > 0.01 && !offHeight.has(p.serial[id])) {
+        offHeight.add(p.serial[id]);
+        if (offHeight.size <= 5) console.log(`off its floor's height: #${p.serial[id]} at ${p.x[id].toFixed(1)}, ${p.y[id].toFixed(1)} on floor ${p.floor[id]}, ${p.h[id].toFixed(2)} m where the floor is ${t.plan.heights[p.floor[id]][here].toFixed(2)} m, at ${formatClock(sim.secondsOfDay)}`);
       }
     }
   }
@@ -124,6 +134,7 @@ if (madeNoWay.size) failures.push(`${madeNoWay.size} walking made no way for ten
 // whatever is in the way: arrivals from C, E and F came down onto floor an airside road cut off
 // from their claim hall, and walked across the road, until 3 December.
 if (t.people.cutOff > 0) failures.push(`${t.people.cutOff} walks cut off from where they went`);
+if (offHeight.size) failures.push(`${offHeight.size} on a floor at another height than its own where they stood`);
 if (b.pendingOutbound + b.loaded + b.leftBehind + b.misrouted + b.returned + b.offloaded !== b.checked + b.transferAccepted) failures.push('checked bags without an outcome');
 if (b.offloaded !== b.handedBack + t.offloadedBagsOut()) failures.push('bags taken off a flight neither handed back nor on their way to their owner');
 if (b.collected + b.lost + b.swept + t.arrivingBagsInside() !== b.arrived) failures.push('arriving bags without an outcome');
@@ -144,5 +155,5 @@ if (b.carted > b.carts * CONFIG.sorting.cart) failures.push('carts out of the ma
 // A bag sent on a later flight, having missed its own, reaches its owner late: mishandled too.
 if (share(b.leftBehind + b.misrouted + b.lost + b.sentOn, b.checked + b.transferAccepted + b.arrived) >= 0.01) failures.push('1% or more of bags mishandled');
 if (percentile(t.waitsWithLines('checkpoint'), 0.95) >= 30 * 60) failures.push('the 95th-percentile security wait, those still in line counted, is 30 minutes or more');
-console.log(failures.length ? `FAIL: ${failures.join('; ')}` : `pass: everyone and every bag accounted for${hours >= 24 ? ', every reclaim belt used, bags looked in at secondary, bags through the make-ups and changing planes both ways' : ''}, nobody walking stuck or cut off, misses, mishandling and security waits within their limits`);
+console.log(failures.length ? `FAIL: ${failures.join('; ')}` : `pass: everyone and every bag accounted for${hours >= 24 ? ', every reclaim belt used, bags looked in at secondary, bags through the make-ups and changing planes both ways' : ''}, nobody walking stuck or cut off or off the floor's height, misses, mishandling and security waits within their limits`);
 process.exit(failures.length ? 1 : 0);

@@ -7,6 +7,8 @@ import { Sim } from '../../src/sim/sim.ts';
 import { WEATHER_PRESETS } from '../../src/sim/weather.ts';
 import type { Layout } from '../../src/shared/layout.ts';
 import { ACT } from '../../src/sim/terminal/people.ts';
+import type { TerminalPlan } from '../../src/sim/terminal/plan.ts';
+import { eachInTheWay } from '../../src/shared/storeys.ts';
 
 /** Seconds the app runs the airport before the clock time it is opened at (src/app/main.ts). */
 const WARM_UP = 30 * 60;
@@ -95,6 +97,17 @@ export class SegmentIndex<T> {
   within(x0: number, y0: number, x1: number, y1: number): { x1: number; y1: number; x2: number; y2: number; tag: T }[] {
     return this.segs.filter((s) => Math.max(s.x1, s.x2) >= x0 && Math.min(s.x1, s.x2) <= x1 && Math.max(s.y1, s.y2) >= y0 && Math.min(s.y1, s.y2) <= y1);
   }
+}
+
+/**
+ * A plan's indoor walls by the floors they are in the way on (0 arrivals, 1 check-in, 2 the gates;
+ * `TerminalPlan.piecesOn`), each tagged with its index in the plan's walls: check-in's and the
+ * gates' both where the two are one slab, each their own where one is a storey over the other.
+ */
+export function wallsByFloor(plan: Pick<TerminalPlan, 'walls' | 'piecesOn'>): SegmentIndex<number>[] {
+  const out = [new SegmentIndex<number>(), new SegmentIndex<number>(), new SegmentIndex<number>()];
+  plan.walls.forEach((w, i) => eachInTheWay(plan.piecesOn, w.floor, w.pts, (floor, ax, ay, bx, by) => out[floor].add(ax, ay, bx, by, i)));
+  return out;
 }
 
 /** A camera for the app looking down at a point at a slant: `window.__sfo.camera.setView(view, true)`. */

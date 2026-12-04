@@ -163,8 +163,8 @@ export class People {
   private readonly way: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
   events: PeopleEvents | null = null;
   claimAisles?: ClaimAisles;
-  /** What walkers keep their way between cells clear of, on the arrivals level and the departures level. */
-  obstacles?: [Obstacles, Obstacles];
+  /** What walkers keep their way between cells clear of, by floor: on check-in and the gates, the same where they are one slab, and each its own where check-in is a storey over the gates. */
+  obstacles?: Obstacles[];
 
   constructor(capacity: number, grids: NavGrid[], floorHeight: (floor: number, cell: number) => number, signals = 4096) {
     this.capacity = capacity;
@@ -677,7 +677,7 @@ export class People {
     // running through the very end of a rope, which rounding put across that way from a step along
     // it but not from the middle. A cell it cannot see from where it stands it makes for by the
     // middle of its own (`byTheMiddle`), which it then makes for, and from where it chooses again.
-    const level = this.obstacles?.[this.floor[id] === 0 ? 0 : 1];
+    const level = this.obstacles?.[this.floor[id]];
     let target = this.toward[id];
     const there = target >= 0 && Math.abs(this.x[id] - this.placeX[id]) < 0.01 && Math.abs(this.y[id] - this.placeY[id]) < 0.01;
     if (target < 0 || this.lookedFrom[id] !== cell || there) {
@@ -705,7 +705,6 @@ export class People {
       grid.occupancy[now] += 1;
       this.cell[id] = now;
       cell = now;
-      this.h[id] = this.floorHeight(this.floor[id], now);
     }
   }
 
@@ -796,11 +795,25 @@ export class People {
     if (d <= distance || d < 0.05) {
       this.x[id] = x;
       this.y[id] = y;
+      this.standOn(id);
       return final;
     }
     this.x[id] += (dx / d) * distance;
     this.y[id] += (dy / d) * distance;
+    this.standOn(id);
     return false;
+  }
+
+  /**
+   * At the height of the floor where they now stand, over a cell of it; off every cell, as where
+   * they last stood on one. However they move, by the field, straight to a point, along a line or
+   * up to a desk: moved straight across the step between two buildings' storeys, as from Terminal 1
+   * into Boarding Area A, someone kept the height they left (review 0 of work unit 9, F12).
+   */
+  private standOn(id: number): void {
+    const grid = this.grids[this.floor[id]];
+    const here = grid ? grid.cellAt(this.x[id], this.y[id]) : -1;
+    if (here >= 0) this.h[id] = this.floorHeight(this.floor[id], here);
   }
 
   /**

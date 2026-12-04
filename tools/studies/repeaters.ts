@@ -23,7 +23,7 @@ for (let s = 0; s < steps; s += 1) {
   sim.step();
   for (let id = 0; id < n; id += 1) {
     if (!people.alive[id] || before.serial[id] !== people.serial[id] || before.floor[id] !== people.floor[id] || people.bridge[id]) continue;
-    if (!obstacles[people.floor[id] === 0 ? 0 : 1].crosses(before.x[id], before.y[id], people.x[id], people.y[id])) continue;
+    if (!obstacles[people.floor[id]].crosses(before.x[id], before.y[id], people.x[id], people.y[id])) continue;
     total += 1;
     const c = counts.get(people.serial[id]) ?? { n: 0, act: before.act[id], role: people.role[id], x: people.x[id], y: people.y[id], first: sim.time };
     c.n += 1;

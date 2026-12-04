@@ -31,7 +31,7 @@ const ASIDE = [0, 0.4, -0.4, 0.8, -0.8];
 export function gateSigns(t: Terminals): GateSign[] {
   const signs: GateSign[] = [];
   const indoors = withinAny(t.map.terminals.buildings.map((b) => b.poly));
-  const walls = new InnerWalls(t.plan.walls, t.plan.closed);
+  const walls = new InnerWalls(t.plan.walls, t.plan.closed, t.plan.piecesOn);
   for (const [label, gate] of t.plan.holdroom) {
     const queue = t.queues.get(gate.id);
     if (!queue) continue;

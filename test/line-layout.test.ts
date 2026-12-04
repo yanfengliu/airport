@@ -353,7 +353,7 @@ describe('the service lines, as laid out', () => {
     const ways: Record<string, number> = {};
     let ins = 0;
     for (const { place, queue } of lines) {
-      const level = t.people.obstacles![place.floor === 0 ? 0 : 1];
+      const level = t.people.obstacles![place.floor];
       for (const [i, s] of queue.servers.entries()) {
         const kind = inside(place.floor, s.x, s.y);
         if (kind) bad.push(`${place.name} ${i + 1}: served inside a ${kind}`);

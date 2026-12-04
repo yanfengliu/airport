@@ -240,12 +240,18 @@ it('stands glass between the floor and every road it stops short of, and walkers
   // Whether the lines from a to b and from c to d cross.
   const side = (ax: number, ay: number, bx: number, by: number, x: number, y: number): number => Math.sign((bx - ax) * (y - ay) - (by - ay) * (x - ax));
   const cross = (a: number[], b: number[], c: number[], d: number[]): boolean => side(a[0], a[1], b[0], b[1], c[0], c[1]) * side(a[0], a[1], b[0], b[1], d[0], d[1]) < 0 && side(c[0], c[1], d[0], d[1], a[0], a[1]) * side(c[0], c[1], d[0], d[1], b[0], b[1]) < 0;
-  const glass = (['arrivals', 'departures'] as const).map((level) => plan.roadside.filter((w) => w.floor === level).flatMap((w) => w.pts.slice(0, -2).flatMap((_, k) => (k % 2 ? [] : [[w.pts[k], w.pts[k + 1], w.pts[k + 2], w.pts[k + 3]]]))));
+  // The glass of a level made for a floor at a height: what stands between that floor and a road.
+  const glassMade = new Map<string, number[][]>();
+  const glassFor = (level: 'arrivals' | 'departures', h: number): number[][] => {
+    const key = `${level} ${h}`;
+    if (!glassMade.has(key)) glassMade.set(key, plan.roadside.filter((w) => w.floor === level && Math.abs(w.h - h) < 0.01).flatMap((w) => w.pts.slice(0, -2).flatMap((_, k) => (k % 2 ? [] : [[w.pts[k], w.pts[k + 1], w.pts[k + 2], w.pts[k + 3]]]))));
+    return glassMade.get(key)!;
+  };
   const [noGlass, noObstacle] = [new Set<string>(), new Set<string>()];
   let looked = 0;
   plan.grids.forEach((grid, floor) => {
-    const level = floor === 0 ? 0 : 1;
-    const obstacles = terminals.people.obstacles![level];
+    const level = floor === 0 ? 'arrivals' : 'departures';
+    const obstacles = terminals.people.obstacles![floor];
     // Every walkable cell within two cells of the surface of a road too near its floor, from its middle to the nearest point of it.
     const reach = 2 * grid.cell;
     for (let id = 0; id < grid.count; id += 1) {
@@ -259,7 +265,7 @@ it('stands glass between the floor and every road it stops short of, and walkers
         if (named(px, py) === 'outside the buildings') continue;
         looked += 1;
         const key = `floor ${floor}, ${named(x, y)}: ${roadAt(px, py, heightIn(t, px, py, 1e-3) ?? undefined)}`;
-        if (!glass[level].some(([gx, gy, hx, hy]) => cross([x, y], [px, py], [gx, gy], [hx, hy]))) noGlass.add(key);
+        if (!glassFor(level, floorZ).some(([gx, gy, hx, hy]) => cross([x, y], [px, py], [gx, gy], [hx, hy]))) noGlass.add(key);
         if (!obstacles.crosses(x, y, px, py)) noObstacle.add(key);
       }
     }

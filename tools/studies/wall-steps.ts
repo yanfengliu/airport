@@ -6,7 +6,7 @@
 
 import { loadLayoutFromDisk } from '../../test/helpers/layout.ts';
 import { ACT } from '../../src/sim/terminal/people.ts';
-import { appSim, parseClock, SegmentIndex, STEP_SECONDS } from './study.ts';
+import { appSim, parseClock, STEP_SECONDS, wallsByFloor } from './study.ts';
 
 const argv = process.argv.slice(2);
 const option = (name: string, fallback: string): string => (argv.includes(`--${name}`) ? argv[argv.indexOf(`--${name}`) + 1] : fallback);
@@ -16,8 +16,7 @@ const steps = Math.round((Number(option('minutes', '10')) * 60) / STEP_SECONDS);
 const sim = appSim(loadLayoutFromDisk(), seed, clock);
 const t = sim.terminals!;
 const p = t.people as any;
-const walls = [new SegmentIndex<number>(), new SegmentIndex<number>()];
-t.plan.walls.forEach((w, i) => walls[w.floor === 'arrivals' ? 0 : 1].addPolyline(w.pts, i));
+const walls = wallsByFloor(t.plan);
 const kinds: Record<string, number> = {};
 // Each floor's pieces with the walls solid, and which of them have a place.
 const pieces = t.plan.grids.map((grid) => {
@@ -57,7 +56,7 @@ for (let s = 0; s < steps; s += 1) {
   sim.step();
   for (let id = 0; id < n; id += 1) {
     if (!before.alive[id] || !p.alive[id] || before.floor[id] !== p.floor[id] || before.floor[id] < 0) continue;
-    const hit = walls[before.floor[id] === 0 ? 0 : 1].crossing(before.x[id], before.y[id], p.x[id], p.y[id]);
+    const hit = walls[before.floor[id]].crossing(before.x[id], before.y[id], p.x[id], p.y[id]);
     if (!hit) continue;
     byWall.set(hit.tag, (byWall.get(hit.tag) ?? 0) + 1);
     const grid = t.plan.grids[before.floor[id]];

@@ -573,8 +573,12 @@ describe('staff through a change of shift', () => {
   });
 
   it('reaches every staff door standing off the walking grid by a step through no wall, rope, furniture or room', () => {
+    // Until 4 December 26 of these steps were Customs G's officers' to one door, which stood where
+    // only check-in's floor, 5 m over their own, was walked: what stood on either floor of the
+    // departures level was taken to stand on both (review 0 of work unit 9, F11). Its door is now on
+    // the gates' floor, in a cell, with no step.
     for (const { steps, across } of [handover().doorSteps, doorSteps(seven())]) {
-      expect(steps).toBeGreaterThan(20);
+      expect(steps).toBeGreaterThan(5);
       expect(across).toEqual([]);
     }
   });

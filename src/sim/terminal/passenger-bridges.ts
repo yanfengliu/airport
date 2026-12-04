@@ -44,7 +44,7 @@ export class PassengerBridges {
     // The mullions at both edges of a doorway still occupy space. A shallow diagonal
     // from the nearest cell can clip one even when its centre line remains inside the hall.
     const panels = splitGateWalls(facades, doors).panels;
-    this.approachWalls = new InnerWalls([...plan.walls, ...panels.map((pts) => ({ floor: 'departures' as const, pts }))], plan.closed);
+    this.approachWalls = new InnerWalls([...plan.walls, ...panels.map((pts) => ({ floor: 'departures' as const, pts }))], plan.closed, plan.piecesOn);
     this.people = people;
     this.parked = parked;
   }

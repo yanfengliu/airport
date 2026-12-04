@@ -16,7 +16,8 @@ import { officeAt, officeRects, type BaggageService, type OfficeRect } from './b
 import { CUSTOMS, customsExitAt, squaredOut, type Clear, type CustomsExit } from './customs-exit.ts';
 import { CONFIG } from '../config.ts';
 import { claimTrack, pointOnClaimRing, ringLength, terminal2ClaimNumber, type ClaimTrack } from '../../shared/claim-track.ts';
-import type { AreaKind, ClosedRoom, IndoorWall, Layout, PolygonData } from '../../shared/layout.ts';
+import type { AreaKind, ClosedRoom, IndoorFloor, IndoorWall, Layout, PolygonData } from '../../shared/layout.ts';
+import { eachInTheWay, floorsIn, type FloorBits, type StoreyFloors, type StoreyPiece } from '../../shared/storeys.ts';
 import { UNREACHABLE, type NavGrid } from '../behaviour/walking/grid.ts';
 import { FLOOR, type Place, type TerminalPlan } from './plan.ts';
 import { wayToServer, type ServiceQueue } from './queue.ts';
@@ -263,33 +264,36 @@ export function insidePolygon(p: PolygonData, x: number, y: number): boolean {
 }
 
 /**
- * The walls inside the terminals, by level (0 the arrivals floor, 1 the departures floor): those
- * the map draws, and round the rooms closed to travellers. Whether a rectangle, or a line, would
- * stand across one.
+ * A level's walls as one slab to a level, the departures level's in the way on both its floors:
+ * for floors made up with one storey to a level, with no plan to say where its storeys differ.
+ */
+export const oneSlab = (on: number | IndoorFloor, pts: readonly number[]): StoreyPiece[] => (pts.length >= 4 ? [{ floors: on === 'arrivals' || on === FLOOR.arrivals ? 1 << FLOOR.arrivals : (1 << FLOOR.landside) | (1 << FLOOR.airside), pts: [...pts] }] : []);
+
+/**
+ * The walls inside the terminals, by the floors they are in the way on (`TerminalPlan.piecesOn`):
+ * those the map draws, and round the rooms closed to travellers. Whether a rectangle, or a line,
+ * would stand across one.
  */
 export class InnerWalls {
   private readonly cells = new Map<string, number[]>();
 
-  constructor(walls: readonly IndoorWall[], closed: readonly ClosedRoom[]) {
-    const add = (level: number, ax: number, ay: number, bx: number, by: number): void => {
+  constructor(walls: readonly IndoorWall[], closed: readonly ClosedRoom[], piecesOn: StoreyFloors['piecesOn'] = oneSlab) {
+    const add = (floor: number, ax: number, ay: number, bx: number, by: number): void => {
       const [c0, c1, r0, r1] = [Math.floor(Math.min(ax, bx) / WALL_CELL), Math.floor(Math.max(ax, bx) / WALL_CELL), Math.floor(Math.min(ay, by) / WALL_CELL), Math.floor(Math.max(ay, by) / WALL_CELL)];
       for (let c = c0; c <= c1; c += 1) {
         for (let r = r0; r <= r1; r += 1) {
-          const key = `${level}:${c}:${r}`;
+          const key = `${floor}:${c}:${r}`;
           (this.cells.get(key) ?? this.cells.set(key, []).get(key)!).push(ax, ay, bx, by);
         }
       }
     };
-    for (const w of walls) for (let i = 2; i < w.pts.length; i += 2) add(w.floor === 'arrivals' ? 0 : 1, w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1]);
-    for (const room of closed) {
-      const r = room.poly.outer;
-      for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) add(room.floor === 'arrivals' ? 0 : 1, r[j], r[j + 1], r[i], r[i + 1]);
-    }
+    for (const w of walls) eachInTheWay(piecesOn, w.floor, w.pts, add);
+    for (const room of closed) eachInTheWay(piecesOn, room.floor, [...room.poly.outer, room.poly.outer[0], room.poly.outer[1]], add);
   }
 
-  /** Whether a wall on a floor's level crosses the rectangle about (x, y), `halfL` along `heading` and `halfW` across, or stands in it. */
+  /** Whether a wall in the way on a floor crosses the rectangle about (x, y), `halfL` along `heading` and `halfW` across, or stands in it. */
   across(floor: number, x: number, y: number, heading: number, halfL: number, halfW: number): boolean {
-    const level = floor === FLOOR.arrivals ? 0 : 1;
+    const level = floor;
     const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
     const reach = Math.hypot(halfL, halfW);
     const local = (px: number, py: number): [number, number] => [(px - x) * ux + (py - y) * uy, -(px - x) * uy + (py - y) * ux];
@@ -413,8 +417,8 @@ class Layouter {
   readonly baggageServices: BaggageService[] = [];
   readonly customsExits: CustomsExit[] = [];
   readonly oddSizeClaims: number[] = [];
-  /** The mapped restrooms on each level (0 arrivals, 1 departures), which nobody puts seats in. */
-  readonly restroomRooms: [PolygonData[], PolygonData[]] = [[], []];
+  /** The mapped restrooms in the way on each floor, which nobody puts seats in. */
+  readonly restroomRooms: PolygonData[][] = [[], [], []];
   readonly carousels: Carousel[] = [];
   readonly carouselsOf = new Map<number, number[]>();
   readonly claimSpots: number[][] = [];
@@ -428,10 +432,13 @@ class Layouter {
   private readonly inner: InnerWalls | null;
   /** Height of a floor where a point is (`TerminalPlan.heightAt`). */
   readonly heightAt: (floor: number, x: number, y: number) => number;
+  /** The floors what stands on a floor at a point is in the way on, and stands on (`TerminalPlan.floorsAt`). */
+  readonly floorsAt: (on: number | IndoorFloor, x: number, y: number) => FloorBits;
 
-  constructor(grids: NavGrid[], heightAt: (floor: number, x: number, y: number) => number, walls: readonly PolygonData[] = [], inner: InnerWalls | null = null) {
+  constructor(grids: NavGrid[], heightAt: (floor: number, x: number, y: number) => number, floorsAt: (on: number | IndoorFloor, x: number, y: number) => FloorBits, walls: readonly PolygonData[] = [], inner: InnerWalls | null = null) {
     this.grids = grids;
     this.heightAt = heightAt;
+    this.floorsAt = floorsAt;
     this.walls = walls.length ? withinAny(walls) : null;
     this.inner = inner;
   }
@@ -441,9 +448,13 @@ class Layouter {
     return !this.walls || this.walls(x, y);
   }
 
-  /** The grids of the level a floor is on: the arrivals level, or both halves of the departures level. */
-  private gridsOf(floor: number): NavGrid[] {
-    return floor === FLOOR.arrivals ? [this.grids[FLOOR.arrivals]] : [this.grids[FLOOR.landside], this.grids[FLOOR.airside]];
+  /**
+   * The grids of the floors what stands on a floor at a point stands on: its own, and on the
+   * departures level the other of check-in and the gates where they are one slab there, not where
+   * check-in is a storey over the gates.
+   */
+  private gridsAt(floor: number, x: number, y: number): NavGrid[] {
+    return floorsIn(this.floorsAt(floor, x, y)).map((f) => this.grids[f]);
   }
 
   /** Whether something already stands at a point. */
@@ -451,9 +462,19 @@ class Layouter {
     return this.taken.has(this.key(floor, x, y));
   }
 
+  /** The storey each square of the departures level is on, by floor and square, as `key` finds it: 1 check-in's, 2 the gates' where that is another. */
+  private readonly storeyKeys = new Map<number, number>();
+
+  /** A point's square of floor, on its storey: one for check-in and the gates where they are one slab. */
   private key(floor: number, x: number, y: number): number {
-    const level = floor === FLOOR.arrivals ? 0 : 1;
-    return level * 1e12 + (Math.floor(y / TAKEN_CELL) + 50_000) * 1e6 + (Math.floor(x / TAKEN_CELL) + 50_000);
+    const square = (Math.floor(y / TAKEN_CELL) + 50_000) * 1e6 + (Math.floor(x / TAKEN_CELL) + 50_000);
+    if (floor === FLOOR.arrivals) return square;
+    let storey = this.storeyKeys.get(floor * 1e12 + square);
+    if (storey === undefined) {
+      storey = this.floorsAt(floor, x, y) & (1 << FLOOR.landside) ? 1 : 2;
+      this.storeyKeys.set(floor * 1e12 + square, storey);
+    }
+    return storey * 1e12 + square;
   }
 
   /** Points over a rectangle, about `step` apart, corners and edges included. */
@@ -493,9 +514,9 @@ class Layouter {
     return inside ? on / inside : 0;
   }
 
-  /** Floor anyone can stand on, on this level; `inner` asks for a cell not against a wall. */
+  /** Floor anyone can stand on, on this floor's storey; `inner` asks for a cell not against a wall. */
   walkable(floor: number, x: number, y: number, inner = false): boolean {
-    for (const grid of this.gridsOf(floor)) {
+    for (const grid of this.gridsAt(floor, x, y)) {
       const cell = grid.cellAt(x, y);
       if (cell >= 0 && (!inner || !grid.edge[cell])) return true;
     }
@@ -531,9 +552,9 @@ class Layouter {
     return true;
   }
 
-  /** Whether any of a rectangle stands in a mapped restroom on a floor's level. */
+  /** Whether any of a rectangle stands in a mapped restroom in the way on a floor. */
   inRestroom(floor: number, x: number, y: number, heading: number, halfL: number, halfW: number): boolean {
-    const rooms = this.restroomRooms[floor === FLOOR.arrivals ? 0 : 1];
+    const rooms = this.restroomRooms[floor];
     if (!rooms.length) return false;
     const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
     // Points a quarter metre apart over it, its corners among them, and any corner of a room in it.
@@ -549,11 +570,9 @@ class Layouter {
     });
   }
 
-  /** Whether a rectangle is clear on its floor and, on the departures level, on both of that level's floors (the halls' and the concourses'), which are one floor in the building. */
+  /** Whether a rectangle is clear on its floor and on the other of check-in and the gates where they are one slab with it there, as in the domestic terminals. */
   fitsLevel(floor: number, x: number, y: number, heading: number, halfL: number, halfW: number, room: PolygonData): boolean {
-    if (!this.fits(floor, x, y, heading, halfL, halfW, false, room)) return false;
-    if (floor === FLOOR.arrivals) return true;
-    return this.fits(floor === FLOOR.landside ? FLOOR.airside : FLOOR.landside, x, y, heading, halfL, halfW, false, room);
+    return floorsIn(this.floorsAt(floor, x, y) | (1 << floor)).every((f) => this.fits(f, x, y, heading, halfL, halfW, false, room));
   }
 
   /** Mark a rectangle as taken, and the cells under it as furnished for walkers. */
@@ -566,7 +585,7 @@ class Layouter {
     const ux = Math.cos(heading);
     const uy = Math.sin(heading);
     const reach = Math.hypot(halfL, halfW) + 0.5;
-    for (const grid of this.gridsOf(floor)) {
+    for (const grid of this.gridsAt(floor, x, y)) {
       const c0 = Math.floor((x - reach - grid.x0) / grid.cell);
       const c1 = Math.floor((x + reach - grid.x0) / grid.cell);
       const r0 = Math.floor((y - reach - grid.y0) / grid.cell);
@@ -645,7 +664,7 @@ const SERVED_HALF = 0.3;
 
 /** Everything inside the terminals, laid out from the plan, its queues and the mapped rooms. */
 export function buildFittings(layout: Layout, plan: TerminalPlan, queues: ReadonlyMap<number, ServiceQueue>, brandOf: (place: Place) => number, island: (place: Place) => boolean = () => false): Fittings {
-  const out = new Layouter(plan.grids, plan.heightAt, layout.terminals.buildings.map((b) => b.poly), new InnerWalls(plan.walls, plan.closed));
+  const out = new Layouter(plan.grids, plan.heightAt, plan.floorsAt, layout.terminals.buildings.map((b) => b.poly), new InnerWalls(plan.walls, plan.closed, plan.piecesOn));
   const span = new Map(layout.airfield.stands.map((s) => [s.id, s.span] as const));
   const gateSpan = new Map<number, number>();
   for (const [stand, place] of plan.holdroom) gateSpan.set(place.id, Math.max(gateSpan.get(place.id) ?? 0, span.get(stand) ?? 36));
@@ -693,7 +712,11 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
   }
   // Nobody puts seats in a restroom.
   layout.terminals.areas.forEach((a, room) => {
-    if (a.kind === 'toilets') out.restroomRooms[plan.mappedFloors.rooms[room] === 'arrivals' ? 0 : 1].push(a.poly);
+    if (a.kind !== 'toilets') return;
+    const on = plan.mappedFloors.rooms[room];
+    const n = a.poly.outer.length / 2;
+    const [mx, my] = [a.poly.outer.reduce((m, v, k) => m + (k % 2 === 0 ? v / n : 0), 0), a.poly.outer.reduce((m, v, k) => m + (k % 2 === 1 ? v / n : 0), 0)];
+    for (const floor of floorsIn(plan.floorsAt(on, mx, my))) out.restroomRooms[floor].push(a.poly);
   });
   // Ticket machines where people come in from the BART station.
   for (const way of plan.ways) if (way.kind === 'bart') ticketMachines(out, way);

@@ -26,6 +26,7 @@ import { CASE_SCALE } from '../src/render/dynamic/claim-case.ts';
 import { setDown, XRAY_BELT } from '../src/render/dynamic/customs-case.ts';
 import { PeopleLayer, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
 import { CHECKED_STYLES, checkedBody, ODD_MODELS } from '../src/render/models/luggage.ts';
+import type { Facility } from '../src/sim/behaviour/lines/facility.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { CUSTOMS, customsExitAt, lineBack, wallsWithDoors, type CustomsExit } from '../src/sim/terminal/customs-exit.ts';
@@ -429,9 +430,17 @@ describe('customs at the airport, over a morning', () => {
     });
     let longest = 0;
     const alive = new Map<number, number>();
+    // When each post was first seen closing, while it is; and when each party was first seen given
+    // a post, by party and post. A post closing takes nobody more: a party first seen at it after it
+    // was seen closing was given it while it closed.
+    const closingFrom = new Map<string, number>(), givenAt = new Map<string, number>();
     for (let s = 0; s < 2.5 * 3600; s += 2) {
       sim.run(2);
       const now = sim.time;
+      for (const [key, held] of posts) {
+        if (held.onBreak !== 'closing') closingFrom.delete(key);
+        else if (!closingFrom.has(key)) closingFrom.set(key, now);
+      }
       for (const c of customs.values()) longest = Math.max(longest, c.desks.line.length - c.exit.waits.length / 3);
       const here = new Set<number>();
       for (let id = 0; id < p.high; id += 1) {
@@ -451,13 +460,18 @@ describe('customs at the airport, over a morning', () => {
           // its officer is there. Working the post; or, with a break come and nobody free to cover
           // it, finishing with the party as the post shuts, taking nobody more ('closing',
           // src/sim/behaviour/work/shifts.ts), which may come in the middle of a look as well as
-          // after it: in the morning as it runs on 3 December, at a bench at A from 08:20:36.
-          if (i.station >= 0 && i.since <= now) {
+          // after it: in the morning as it runs on 3 December, at a bench at A from 08:20:36. Only
+          // a party given the post before it began to close (review 0 of work unit 9, F26).
+          if (i.station >= 0) {
             const c = customs.get(i.area)!, desks = c.exit.desks.length, benches = c.exit.benches.length;
             const post = i.look === null ? i.station : i.look === 'open' ? desks + i.station : desks + benches;
             const key = `cbp:${i.area}:${post}`, held = posts.get(key);
-            const finishing = held?.onBreak === 'closing' && atPost(held.holder);
-            if (!worked(key) && !finishing) faults.push(`${serial} at ${i.look ?? 'desk'} ${i.station} of ${i.area} at ${now} with no officer`);
+            const given = givenAt.get(`${serial} ${key}`) ?? givenAt.set(`${serial} ${key}`, now).get(`${serial} ${key}`)!;
+            if (i.since <= now) {
+              const finishing = held?.onBreak === 'closing' && atPost(held.holder);
+              if (!worked(key) && !finishing) faults.push(`${serial} at ${i.look ?? 'desk'} ${i.station} of ${i.area} at ${now} with no officer`);
+              if (finishing && given > closingFrom.get(key)!) faults.push(`${serial} given ${i.look ?? 'desk'} ${i.station} of ${i.area} at ${given}, closing since ${closingFrom.get(key)}`);
+            }
           }
         } else if (r && !r.done) {
           // Through customs: a party sent on is through only once its bags are looked at.
@@ -474,6 +488,57 @@ describe('customs at the airport, over a morning', () => {
       }
     }
     return { t, due, seen, sent, left, faults, longest, through, draws, stats: t.stats.customsExit };
+  });
+
+  it('takes nobody more at a desk closing for a break with nobody to cover it, and finishes with the party at it', () => {
+    // The morning as it runs on 4 December has no post close (it had on 3 December, a bench at A
+    // from 08:20:36), so one is closed here: the first desk seen serving a party with others in
+    // its line, as `shifts.ts` closes one whose break is due with nobody come to cover it.
+    const sim = new Sim(loadLayoutFromDisk(), { seed: 7, startTime: 7.5 * 3600, people: true });
+    const t = sim.terminals!;
+    const customs = t['customsOf'] as Map<string, { desks: Facility }>;
+    const posts = t['posts'] as Map<string, { onBreak: 'no' | 'closing' | 'yes' }>;
+    let found: { area: string; desk: number; party: number } | null = null;
+    for (let s = 0; s < 3600 && !found; s += 2) {
+      sim.run(2);
+      for (const [area, c] of customs) {
+        const desk = c.desks.servers.findIndex((p, k) => p >= 0 && posts.get(`cbp:${area}:${k}`)?.onBreak === 'no');
+        if (desk >= 0 && c.desks.line.length >= 2) {
+          found = { area, desk, party: c.desks.servers[desk] };
+          break;
+        }
+      }
+    }
+    expect(found).not.toBeNull();
+    const { area, desk, party } = found!;
+    const key = `cbp:${area}:${desk}`;
+    // Closed as the shifts close a post, in the housekeeping that then tends customs: so the desk
+    // shuts before anyone else can be given it, even with the party at it finishing this moment.
+    posts.get(key)!.onBreak = 'closing';
+    t['tendCustoms']();
+    const desks = customs.get(area)!.desks;
+    const at = new Set<number>([party]);
+    let others = 0;
+    for (let s = 0; s < 900; s += 2) {
+      sim.run(2);
+      if (desks.servers[desk] >= 0) at.add(desks.servers[desk]);
+      others += desks.servers.filter((p, k) => k !== desk && p >= 0).length;
+    }
+    // The party at it finished, and nobody else given it while it closed; the line went on to the
+    // others.
+    expect([...at]).toEqual([party]);
+    expect(desks.servers[desk]).toBe(-1);
+    expect(t.inspectionOf(party)?.station ?? -1).not.toBe(desk);
+    expect(others).toBeGreaterThan(0);
+    // Open again, it takes the next.
+    posts.get(key)!.onBreak = 'no';
+    let next = -1;
+    for (let s = 0; s < 600 && next < 0; s += 2) {
+      sim.run(2);
+      next = desks.servers[desk];
+    }
+    expect(next).toBeGreaterThanOrEqual(0);
+    expect(next).not.toBe(party);
   });
 
   /** Each case of a capture drawn once, near and far, and no bag of the party's own drawn beside. */

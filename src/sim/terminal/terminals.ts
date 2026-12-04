@@ -15,6 +15,7 @@ import { PICKUP_RADIUS } from './claim-clearance.ts';
 import { receivingCells } from './claim-vestibule.ts';
 import { waitingStrip, ClaimLine, claimStances, type ClaimStance } from './baggage-stands.ts';
 import type { IndoorFloor, IndoorWall, Layout, Stand } from '../../shared/layout.ts';
+import { eachInTheWay } from '../../shared/storeys.ts';
 import { closePassengerDoors, departureClosed, NOT_YET, type FlightBook, type Visit } from '../airside/flights.ts';
 import { CONFIG } from '../config.ts';
 import { AIRCRAFT, AIRLINES, AIRLINE_BY_CODE } from '../fleet.ts';
@@ -225,8 +226,6 @@ interface LaidLine {
   area: { x: number; y: number; length: number; width: number; heading: number };
   /** The place's own desk rows or lanes, for other lines to keep out of. */
   ownRows: FloorRect[];
-  /** The arrivals level (0) or the departures level (1). */
-  level: number;
   /** Where the crowd past the ropes may stand. */
   crowd: (x: number, y: number) => boolean;
 }
@@ -718,18 +717,18 @@ export class Terminals {
   private readonly deskRows: Turned<FloorRect & { owner: number }>[] = [];
   /**
    * Where each line already laid out waits, as a rectangle like a desk row's, `ropeHalfW` from its
-   * middle to its outer ropes (its lanes may not fill it); on the arrivals level (0) or the departures level (1).
+   * middle to its outer ropes (its lanes may not fill it); on its place's floor.
    */
-  private readonly lineAreas: Turned<FloorRect & { level: number; ropeHalfW: number }>[] = [];
+  private readonly lineAreas: Turned<FloorRect & { floor: number; ropeHalfW: number }>[] = [];
   /**
    * The floor right behind each gate's door, kept for that gate's own line (`DOORSTEP`): no other
    * line stands on it, nor beside it with no way between. At the end of a pier, where gates' doors
    * are a few metres apart, lines laid out one by one took it: gate A11's ran across A14's door, and
    * A14's then into A11's (3 December).
    */
-  private readonly doorsteps: (FloorRect & { owner: number; level: number })[] = [];
-  /** The ways to and from the servers of each line laid out, as legs x, y to x, y (`wayToServer`, `wayFromServer`), on the arrivals level (0) or the departures level (1). */
-  private readonly lineWays: { level: number; legs: number[][] }[] = [];
+  private readonly doorsteps: (FloorRect & { owner: number; floor: number })[] = [];
+  /** The ways to and from the servers of each line laid out, as legs x, y to x, y (`wayToServer`, `wayFromServer`), on its place's floor. */
+  private readonly lineWays: { floor: number; legs: number[][] }[] = [];
   /** Seat groups each place's people may use, worked out the first time they are needed. */
   private readonly nearSeats = new Map<number, number[]>();
   /** Walks to where each queue is joined, by place id. */
@@ -774,7 +773,7 @@ export class Terminals {
     this.now = now;
     this.startedAt = now;
     this.plan = buildTerminalPlan(layout, AIRLINES);
-    this.innerWalls = new InnerWalls(this.plan.walls, this.plan.closed);
+    this.innerWalls = new InnerWalls(this.plan.walls, this.plan.closed, this.plan.piecesOn);
     for (const way of this.plan.ways) {
       if (way.kind !== 'airtrain' && way.kind !== 'bart') continue;
       const station: Station = { way, signal: STATION_SIGNALS + this.stationList.length, trains: [], coming: [], lastDoors: now };
@@ -847,7 +846,7 @@ export class Terminals {
       // Behind the door, the way the gate's readers face.
       const [ux, uy] = [Math.cos(place.heading), Math.sin(place.heading)];
       const half = DOORSTEP.depth / 2;
-      this.doorsteps.push({ x: place.x - ux * half, y: place.y - uy * half, heading: place.heading, halfL: half, halfW: DOORSTEP.halfW, owner: place.id, level: place.floor === FLOOR.arrivals ? 0 : 1 });
+      this.doorsteps.push({ x: place.x - ux * half, y: place.y - uy * half, heading: place.heading, halfL: half, halfW: DOORSTEP.halfW, owner: place.id, floor: place.floor });
     }
     for (const place of linesInOrder(this.plan.places)) this.queueAt(place);
     this.clearLinesOfDesks();
@@ -862,47 +861,39 @@ export class Terminals {
       for (let i = 0; i < e.walls.length; i += 4) walls.push({ floor: e.floor === FLOOR.arrivals ? 'arrivals' : 'departures', pts: e.walls.slice(i, i + 4) });
       return walls;
     });
-    for (const w of roomWalls) {
-      for (const floor of w.floor === 'arrivals' ? [FLOOR.arrivals] : [FLOOR.landside, FLOOR.airside]) this.plan.grids[floor].addWall(w.pts[0], w.pts[1], w.pts[2], w.pts[3], CONFIG.walking.roomWallThrough);
-    }
+    for (const w of roomWalls) this.eachPiece(w.floor, w.pts, (floor, ax, ay, bx, by) => this.plan.grids[floor].addWall(ax, ay, bx, by, CONFIG.walking.roomWallThrough));
     if (roomWalls.length) {
       this.plan.walls = [...this.plan.walls, ...roomWalls];
-      this.innerWalls = new InnerWalls(this.plan.walls, this.plan.closed);
+      this.innerWalls = new InnerWalls(this.plan.walls, this.plan.closed, this.plan.piecesOn);
     }
     // The lines' ropes are walls to walkers: someone passing goes round a line, and someone joining
-    // it comes round the outside to its entrance rather than across its lanes.
-    for (const rope of this.fittings.ropes) {
-      for (const floor of rope.floor === FLOOR.arrivals ? [FLOOR.arrivals] : [FLOOR.landside, FLOOR.airside]) {
-        for (let i = 2; i + 1 < rope.pts.length; i += 2) this.plan.grids[floor].addWall(rope.pts[i - 2], rope.pts[i - 1], rope.pts[i], rope.pts[i + 1], WALL_THROUGH);
-      }
-    }
-    // So are the sides of the furniture nobody walks through: a 2.5 m cell is counted furnished only
-    // when its middle is under a piece, and a belt, booth or gondola often covers no cell's middle.
-    // Walkers keep their way between cells clear of all of these, and of the walls, where they can.
-    const obstacles: [Obstacles, Obstacles] = [new Obstacles(), new Obstacles()];
-    for (const rope of this.fittings.ropes) {
-      for (let i = 2; i + 1 < rope.pts.length; i += 2) obstacles[rope.floor === FLOOR.arrivals ? 0 : 1].add(rope.pts[i - 2], rope.pts[i - 1], rope.pts[i], rope.pts[i + 1]);
-    }
+    // it comes round the outside to its entrance rather than across its lanes. So are the sides of
+    // the furniture nobody walks through: a 2.5 m cell is counted furnished only when its middle is
+    // under a piece, and a belt, booth or gondola often covers no cell's middle. Walkers keep their
+    // way between cells clear of all of these, and of the walls, where they can: each on the floors
+    // it is in the way on (`TerminalPlan.floorsAt`), both of check-in and the gates where they are
+    // one slab, and its own alone where check-in is a storey over the gates.
+    const obstacles = [new Obstacles(), new Obstacles(), new Obstacles()];
+    const wall = (through: number) => (floor: number, ax: number, ay: number, bx: number, by: number): void => {
+      this.plan.grids[floor].addWall(ax, ay, bx, by, through);
+      obstacles[floor].add(ax, ay, bx, by);
+    };
+    for (const rope of this.fittings.ropes) this.eachPiece(rope.floor, rope.pts, wall(WALL_THROUGH));
     // And the back of each line's first lane, open to those joining, is shut to those passing.
     for (const [placeId, queue] of this.queues) {
       const back = queue.firstLaneBack();
-      if (!back.length) continue;
-      const floor = this.plan.places[placeId].floor;
-      for (const f of floor === FLOOR.arrivals ? [FLOOR.arrivals] : [FLOOR.landside, FLOOR.airside]) this.plan.grids[f].addWall(back[0], back[1], back[2], back[3], WALL_THROUGH);
-      obstacles[floor === FLOOR.arrivals ? 0 : 1].add(back[0], back[1], back[2], back[3]);
+      if (back.length) this.eachPiece(this.plan.places[placeId].floor, back, wall(WALL_THROUGH));
     }
     for (const f of this.fittings.items) {
       if (!WALKED_ROUND.has(f.kind)) continue;
       const c = cornersOf(f);
       // The side from the second corner to the third is its front, which faces heading - PI / 2.
       const sides = OPEN_FRONT.has(f.kind) ? [0, 2, 3] : [0, 1, 2, 3];
-      for (const floor of f.floor === FLOOR.arrivals ? [FLOOR.arrivals] : [FLOOR.landside, FLOOR.airside]) {
-        for (const i of sides) this.plan.grids[floor].addWall(c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1], WALL_THROUGH);
-      }
-      for (const i of sides) obstacles[f.floor === FLOOR.arrivals ? 0 : 1].add(c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1]);
+      for (const i of sides) this.eachPiece(f.floor, [c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1]], wall(WALL_THROUGH));
     }
-    // The walls, and the glass along the floors' edges where a road runs through them.
-    for (const w of [...this.plan.walls, ...this.plan.roadside]) for (let i = 2; i + 1 < w.pts.length; i += 2) obstacles[w.floor === 'arrivals' ? 0 : 1].add(w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1]);
+    // The walls, and the glass along the floors' edges where a road runs through them, each at the height it was made for.
+    for (const w of this.plan.walls) this.eachPiece(w.floor, w.pts, (floor, ax, ay, bx, by) => obstacles[floor].add(ax, ay, bx, by));
+    for (const w of this.plan.roadside) this.eachPiece(w.floor, w.pts, (floor, ax, ay, bx, by) => obstacles[floor].add(ax, ay, bx, by), w.h);
     // The walls and glass drawn round shops, cafés, lounges and restrooms are walls to walkers too,
     // who go in and out by their doors and open sides.
     for (const r of this.fittings.rooms) {
@@ -911,15 +902,14 @@ export class Terminals {
       for (let i = 0; i < n; i += 1) {
         if (r.edges[i] === EDGE.door || r.edges[i] === EDGE.open) continue;
         const j = (i + 1) % n;
-        obstacles[r.floor === 0 ? 0 : 1].add(ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1]);
-        for (const floor of r.floor === 0 ? [FLOOR.arrivals] : [FLOOR.landside, FLOOR.airside]) this.plan.grids[floor].addWall(ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1], CONFIG.walking.roomWallThrough);
+        this.eachPiece(r.floor, [ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1]], wall(CONFIG.walking.roomWallThrough));
       }
     }
     this.people.obstacles = obstacles;
     // Those coming round a line's ropes to its way in or its crowd keep clear of the same.
     for (const [placeId, queue] of this.queues) {
-      const level = obstacles[this.plan.places[placeId].floor === FLOOR.arrivals ? 0 : 1];
-      queue.blocked = (x0, y0, x1, y1) => level.crosses(x0, y0, x1, y1);
+      const kept = obstacles[this.plan.places[placeId].floor];
+      queue.blocked = (x0, y0, x1, y1) => kept.crosses(x0, y0, x1, y1);
     }
     this.bridges = new PassengerBridges(layout, this.plan, this.people, this.fittings, parked);
     this.people.setSeats(this.fittings.seats);
@@ -944,7 +934,7 @@ export class Terminals {
       // room, past its glass, which walkers then went through (some 70 times in ten minutes).
       const [ox, oy] = fit.outside;
       const room = layout.terminals.areas[place.room].poly;
-      const level = obstacles[place.floor === FLOOR.arrivals ? 0 : 1];
+      const level = obstacles[place.floor];
       const [col, row] = [Math.floor((ox - grid.x0) / grid.cell), Math.floor((oy - grid.y0) / grid.cell)];
       let cell = -1;
       let nearest = Infinity;
@@ -1144,8 +1134,7 @@ export class Terminals {
   private freeSpot(place: Place): [number, number] {
     let spot = this.freeSpots.get(place.id);
     if (spot) return spot;
-    const level = (floor: number): number => (floor === FLOOR.arrivals ? 0 : 1);
-    const near = this.fittings.items.filter((i) => level(i.floor) === level(place.floor) && Math.hypot(i.x - place.x, i.y - place.y) < 14);
+    const near = this.fittings.items.filter((i) => this.inTheWay(i.floor, place.floor, i.x, i.y) && Math.hypot(i.x - place.x, i.y - place.y) < 14);
     const seats: number[] = [];
     for (let k = 0; k < this.fittings.seats.length; k += 3) {
       if (Math.hypot(this.fittings.seats[k] - place.x, this.fittings.seats[k + 1] - place.y) < 10) seats.push(this.fittings.seats[k], this.fittings.seats[k + 1]);
@@ -1249,11 +1238,11 @@ export class Terminals {
       const { x, y, heading } = queue.shape;
       const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
       const out = Math.sign((queue.entrance.x - x) * ux + (queue.entrance.y - y) * uy) || -1;
-      const level = this.people.obstacles?.[place.floor === FLOOR.arrivals ? 0 : 1];
+      const level = this.people.obstacles?.[place.floor];
       // A metre and a half out from the entrance, or the nearest point round about clear of
       // furniture by a body's width, on floor that can be walked, with nothing between it and the
       // entrance.
-      const furniture = this.fittings.items.filter((f) => (f.floor === FLOOR.arrivals) === (place.floor === FLOOR.arrivals) && f.kind !== 'board' && Math.hypot(f.x - queue.entrance.x, f.y - queue.entrance.y) < 12);
+      const furniture = this.fittings.items.filter((f) => this.inTheWay(f.floor, place.floor, f.x, f.y) && f.kind !== 'board' && Math.hypot(f.x - queue.entrance.x, f.y - queue.entrance.y) < 12);
       const clear = (px: number, py: number): boolean =>
         grid.cellAt(px, py) >= 0 &&
         !furniture.some((f) => {
@@ -1412,8 +1401,8 @@ export class Terminals {
   private lineOf(place: Place, laid: LaidLine, id: number): ServiceQueue {
     this.deskRows.push(...laid.ownRows.map((r) => turned({ ...r, owner: place.id })));
     const queue = new ServiceQueue(laid.area, laid.front, laid.crowd);
-    this.lineAreas[id] = turned({ x: laid.area.x, y: laid.area.y, heading: laid.area.heading, halfL: laid.area.length / 2, halfW: laid.area.width / 2, ropeHalfW: (lanesFor(laid.area.width) * LANE_WIDTH) / 2, level: laid.level });
-    this.lineWays[id] = { level: laid.level, legs: servingWays(queue) };
+    this.lineAreas[id] = turned({ x: laid.area.x, y: laid.area.y, heading: laid.area.heading, halfL: laid.area.length / 2, halfW: laid.area.width / 2, ropeHalfW: (lanesFor(laid.area.width) * LANE_WIDTH) / 2, floor: place.floor });
+    this.lineWays[id] = { floor: place.floor, legs: servingWays(queue) };
     queue.setOpen(place.kind === 'holdroom' ? laid.front.length : Math.min(STAFFING.least, laid.front.length));
     this.queues.set(place.id, queue);
     return queue;
@@ -1449,12 +1438,8 @@ export class Terminals {
     if (!opened.doors.length) return;
     this.plan.walls = opened.walls;
     for (const grid of this.plan.grids) grid.through.fill(0);
-    for (const w of this.plan.walls) {
-      for (const floor of w.floor === 'arrivals' ? [FLOOR.arrivals] : [FLOOR.landside, FLOOR.airside]) {
-        for (let i = 2; i + 1 < w.pts.length; i += 2) this.plan.grids[floor].addWall(w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1], WALL_THROUGH);
-      }
-    }
-    this.innerWalls = new InnerWalls(this.plan.walls, this.plan.closed);
+    for (const w of this.plan.walls) this.eachPiece(w.floor, w.pts, (floor, ax, ay, bx, by) => this.plan.grids[floor].addWall(ax, ay, bx, by, WALL_THROUGH));
+    this.innerWalls = new InnerWalls(this.plan.walls, this.plan.closed, this.plan.piecesOn);
   }
 
   /**
@@ -1643,8 +1628,8 @@ export class Terminals {
       if (Math.abs(across) < 0.01) return true;
       return !this.innerWalls.across(place.floor, cx - ux * LANE_MOUTH - (uy * across) / 2, cy - uy * LANE_MOUTH + (ux * across) / 2, heading + Math.PI / 2, Math.abs(across) / 2, 0.3);
     };
-    const floors = [this.plan.grids[FLOOR.landside], this.plan.grids[FLOOR.airside]];
-    const onFloor = (x: number, y: number): boolean => floors.some((g) => g.cellAt(x, y) >= 0);
+    // On floor of the storey the line stands on: either of check-in and the gates where they are one slab.
+    const onFloor = (x: number, y: number): boolean => this.onStoreyOf(place.floor, x, y);
     const withinWalls = this.withinWalls;
     if (place.kind === 'checkpoint') {
       const lanesOn = (cx: number, cy: number): number => {
@@ -1744,9 +1729,8 @@ export class Terminals {
     // The waiting area, and the crowd past its ropes, stand on the floor, within the walls and clear
     // of other halls' desks: where the area behind the row does not, the nearest that does, back
     // from the row or to one side of it, as large as may be.
-    // The departures level is one floor, landside and airside, as people see it.
-    const level = place.floor === FLOOR.arrivals ? [this.plan.grids[FLOOR.arrivals]] : floors;
-    const standable = (x: number, y: number): boolean => level.some((g) => g.cellAt(x, y) >= 0) && withinWalls(x, y);
+    // Check-in and the gates are one floor as people see it where they are one slab.
+    const standable = (x: number, y: number): boolean => onFloor(x, y) && withinWalls(x, y);
     // Nor in a row of another hall's check-in desks.
     const ownTurned = ownRows.map(turned);
     const inDesks = (x: number, y: number): boolean => {
@@ -1757,17 +1741,17 @@ export class Terminals {
     // Nor in another line: two lines' ropes on one floor would cross, and their people stand in each
     // other's lanes. Nor beside one with no way between: their ropes `LINE_GAP` apart at the least.
     // Nor on another gate's doorstep, kept for that gate's own line, nor with no way between.
-    const lineLevel = place.floor === FLOOR.arrivals ? 0 : 1;
     const overlapsLine = (cx: number, cy: number, len: number, wide: number, h: number): boolean => {
       const ropes = { x: cx, y: cy, heading: h, halfL: len / 2 + LINE_GAP, halfW: (lanesFor(wide) * LANE_WIDTH) / 2 + LINE_GAP };
-      return this.lineAreas.some((o, k) => k !== own && o.level === lineLevel && (rectsOverlap({ x: cx, y: cy, heading: h, halfL: len / 2, halfW: wide / 2 }, o) || rectsOverlap(ropes, { ...o, halfW: o.ropeHalfW })))
-        || this.doorsteps.some((d) => d.owner !== place.id && d.level === lineLevel && rectsOverlap({ x: cx, y: cy, heading: h, halfL: len / 2, halfW: wide / 2 }, d));
+      return this.lineAreas.some((o, k) => k !== own && (rectsOverlap({ x: cx, y: cy, heading: h, halfL: len / 2, halfW: wide / 2 }, o) || rectsOverlap(ropes, { ...o, halfW: o.ropeHalfW })) && this.inTheWay(o.floor, place.floor, cx, cy))
+        || this.doorsteps.some((d) => d.owner !== place.id && rectsOverlap({ x: cx, y: cy, heading: h, halfL: len / 2, halfW: wide / 2 }, d) && this.inTheWay(d.floor, place.floor, cx, cy));
     };
     const inOtherLine = (x: number, y: number): boolean => {
       const areas = this.lineAreas;
       for (let k = 0; k < areas.length; k += 1) {
         const o = areas[k];
-        if (k !== own && o && o.level === lineLevel && holds(o, x, y)) return true;
+        // Whether it is in the way there, asked of the buildings' storeys, only where it would be.
+        if (k !== own && o && holds(o, x, y) && this.inTheWay(o.floor, place.floor, x, y)) return true;
       }
       return false;
     };
@@ -1779,14 +1763,14 @@ export class Terminals {
       const r = turned({ x: cx, y: cy, heading: h, halfL: len / 2, halfW: wide / 2 });
       for (let k = 0; k < this.lineWays.length; k += 1) {
         const w = this.lineWays[k];
-        if (k === own || !w || w.level !== lineLevel) continue;
-        for (const [ax, ay, bx, by] of w.legs) if (runsInto(r, ax, ay, bx, by)) return true;
+        if (k === own || !w) continue;
+        if (w.legs.some(([ax, ay, bx, by]) => runsInto(r, ax, ay, bx, by)) && this.inTheWay(w.floor, place.floor, cx, cy)) return true;
       }
       const legs = servingWays(new ServiceQueue({ x: cx, y: cy, heading: h, length: len, width: wide }, front));
       for (let k = 0; k < this.lineAreas.length; k += 1) {
         const o = this.lineAreas[k];
-        if (k === own || !o || o.level !== lineLevel) continue;
-        for (const [ax, ay, bx, by] of legs) if (runsInto(o, ax, ay, bx, by)) return true;
+        if (k === own || !o) continue;
+        if (legs.some(([ax, ay, bx, by]) => runsInto(o, ax, ay, bx, by)) && this.inTheWay(o.floor, place.floor, cx, cy)) return true;
       }
       return false;
     };
@@ -1936,7 +1920,7 @@ export class Terminals {
         }
       }
     }
-    return { heading, wanted, front, reached: reached(area.x, area.y, area.length, area.width), area, ownRows, level: lineLevel, crowd: (x, y) => standable(x, y) && !inDesks(x, y) && !inOtherLine(x, y) };
+    return { heading, wanted, front, reached: reached(area.x, area.y, area.length, area.width), area, ownRows, crowd: (x, y) => standable(x, y) && !inDesks(x, y) && !inOtherLine(x, y) };
   }
 
   /**
@@ -2470,7 +2454,7 @@ export class Terminals {
     // No seat: a place to stand near the gate, one walked to straight without passing a wall, a
     // piece of furniture or a rope, if there is one.
     const spots = this.around(holdroom, 16, 30, holdroom.heading);
-    const level = this.people.obstacles?.[holdroom.floor === FLOOR.arrivals ? 0 : 1];
+    const level = this.people.obstacles?.[holdroom.floor];
     const clear = level ? spots.filter((p) => !level.crosses(this.people.x[person], this.people.y[person], ...this.people.pointAt(p))) : spots;
     this.people.setScript(person, [STEP.point, this.rng.pick(clear.length ? clear : spots), ...until, ...board]);
   }
@@ -2495,7 +2479,7 @@ export class Terminals {
     // A customer walks straight from one spot to the next: of the spots, one reached from where
     // they are without passing a shelf, a wall or a rope, if there is one; and, when they go on to
     // the till after, one from which the till is in reach too.
-    const level = this.people.obstacles?.[shop.floor === FLOOR.arrivals ? 0 : 1];
+    const level = this.people.obstacles?.[shop.floor];
     const clear = (from: number | [number, number], to: number): boolean => {
       const [ax, ay] = typeof from === 'number' ? this.people.pointAt(from) : from;
       const [bx, by] = this.people.pointAt(to);
@@ -4210,36 +4194,35 @@ export class Terminals {
    * between grids, or from a cell to a door off it, is checked against them here.
    */
   private clearWay(floor: number, ax: number, ay: number, bx: number, by: number): boolean {
-    const level = floor === FLOOR.arrivals ? 0 : 1;
-    if (!this.clearStep(floor, ax, ay, bx, by) || this.people.obstacles?.[level].crosses(ax, ay, bx, by)) return false;
+    if (!this.clearStep(floor, ax, ay, bx, by) || this.people.obstacles?.[floor].crosses(ax, ay, bx, by)) return false;
     // Nor through any piece of furniture, those walked through on the grids too: a lane's scanner.
     if (!this.furnitureSides) {
-      this.furnitureSides = [new Obstacles(), new Obstacles()];
+      const sides = [new Obstacles(), new Obstacles(), new Obstacles()];
       for (const f of this.fittings.items) {
         const c = cornersOf(f);
-        for (let i = 0; i < 4; i += 1) this.furnitureSides[f.floor === FLOOR.arrivals ? 0 : 1].add(c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1]);
+        for (let i = 0; i < 4; i += 1) this.eachPiece(f.floor, [c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1]], (on, px, py, qx, qy) => sides[on].add(px, py, qx, qy));
       }
+      this.furnitureSides = sides;
     }
-    return !this.furnitureSides[level].crosses(ax, ay, bx, by);
+    return !this.furnitureSides[floor].crosses(ax, ay, bx, by);
   }
 
-  /** Every side of every piece of furniture, by level (arrivals, departures), for steps walked straight off the grids: made when first asked for. */
-  private furnitureSides: [Obstacles, Obstacles] | null = null;
+  /** Every side of every piece of furniture, by the floors it is in the way on, for steps walked straight off the grids: made when first asked for. */
+  private furnitureSides: Obstacles[] | null = null;
 
   /**
    * The lines' ropes and the backs of their first lanes, and the walls of the rooms but for their
-   * doors and open sides, by level (arrivals, departures): what staff walking straight from a door to
-   * a post go round besides the walls and the furniture. Made when first asked for.
+   * doors and open sides, by the floors they are in the way on: what staff walking straight from a
+   * door to a post go round besides the walls and the furniture. Made when first asked for.
    */
-  private linesAndRooms(): [Obstacles, Obstacles] {
+  private linesAndRooms(): Obstacles[] {
     if (this.lineAndRoomSides) return this.lineAndRoomSides;
-    const sides: [Obstacles, Obstacles] = [new Obstacles(), new Obstacles()];
-    for (const rope of this.fittings.ropes) {
-      for (let i = 2; i + 1 < rope.pts.length; i += 2) sides[rope.floor === FLOOR.arrivals ? 0 : 1].add(rope.pts[i - 2], rope.pts[i - 1], rope.pts[i], rope.pts[i + 1]);
-    }
+    const sides = [new Obstacles(), new Obstacles(), new Obstacles()];
+    const add = (floor: number, ax: number, ay: number, bx: number, by: number): void => sides[floor].add(ax, ay, bx, by);
+    for (const rope of this.fittings.ropes) this.eachPiece(rope.floor, rope.pts, add);
     for (const [placeId, queue] of this.queues) {
       const back = queue.firstLaneBack();
-      if (back.length) sides[this.plan.places[placeId].floor === FLOOR.arrivals ? 0 : 1].add(back[0], back[1], back[2], back[3]);
+      if (back.length) this.eachPiece(this.plan.places[placeId].floor, back, add);
     }
     for (const r of this.fittings.rooms) {
       const ring = this.layout.terminals.areas[r.room].poly.outer;
@@ -4247,14 +4230,40 @@ export class Terminals {
       for (let i = 0; i < n; i += 1) {
         if (r.edges[i] === EDGE.door || r.edges[i] === EDGE.open) continue;
         const j = (i + 1) % n;
-        sides[r.floor === FLOOR.arrivals ? 0 : 1].add(ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1]);
+        this.eachPiece(r.floor, [ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1]], add);
       }
     }
     this.lineAndRoomSides = sides;
     return sides;
   }
 
-  private lineAndRoomSides: [Obstacles, Obstacles] | null = null;
+  private lineAndRoomSides: Obstacles[] | null = null;
+
+  /**
+   * Each piece of a line of x, y pairs standing on floor `on` (or a wall of a level, or glass made
+   * for `height`), on each floor it is in the way on (`TerminalPlan.piecesOn`), segment by segment.
+   */
+  private eachPiece(on: number | IndoorFloor, pts: readonly number[], each: (floor: number, ax: number, ay: number, bx: number, by: number) => void, height?: number): void {
+    eachInTheWay(this.plan.piecesOn, on, pts, each, height);
+  }
+
+  /** Whether what stands on floor `a` at (x, y) is in the way on floor `b` there: the one floor, or check-in and the gates where they are one slab. */
+  private inTheWay(a: number, b: number, x: number, y: number): boolean {
+    return a === b || (this.plan.floorsAt(a, x, y) & (1 << b)) !== 0;
+  }
+
+  /**
+   * Whether (x, y) is on a walkable cell of the storey `floor` is on there: of `floor` itself, or of
+   * the other of check-in and the gates where the two are one slab. The storeys, which are asked of
+   * the buildings' outlines, only where the other floor has a cell: this is asked of every spot a
+   * crowd might stand on.
+   */
+  private onStoreyOf(floor: number, x: number, y: number): boolean {
+    const grids = this.plan.grids;
+    if (grids[floor].cellAt(x, y) >= 0) return true;
+    const other = floor === FLOOR.landside ? FLOOR.airside : floor === FLOOR.airside ? FLOOR.landside : -1;
+    return other >= 0 && grids[other].cellAt(x, y) >= 0 && this.inTheWay(floor, other, x, y);
+  }
 
   /** Whether a member of staff is still about: alive, and not someone else given their id. */
   private present(hand: Hand): boolean {
@@ -4311,11 +4320,10 @@ export class Terminals {
       this.staffWays.set(place.id, way);
       return way;
     }
-    // The departures level is one floor, landside and airside, as staff walk it.
-    const arrivals = place.floor === FLOOR.arrivals;
-    const level = arrivals ? [this.plan.grids[FLOOR.arrivals]] : [this.plan.grids[FLOOR.landside], this.plan.grids[FLOOR.airside]];
+    // Check-in and the gates are one floor as staff walk it where they are one slab.
+    const onStorey = (x: number, y: number): boolean => this.onStoreyOf(place.floor, x, y);
     // A door stands clear of the furniture about, by a body's width.
-    const near = this.fittings.items.filter((i) => (i.floor === FLOOR.arrivals) === arrivals && Math.hypot(i.x - place.x, i.y - place.y) < 80);
+    const near = this.fittings.items.filter((i) => this.inTheWay(i.floor, place.floor, i.x, i.y) && Math.hypot(i.x - place.x, i.y - place.y) < 80);
     const clearOfFurniture = (x: number, y: number): boolean =>
       near.every((i) => {
         const [c, sn] = [Math.cos(i.heading), Math.sin(i.heading)];
@@ -4324,7 +4332,7 @@ export class Terminals {
     // Nor in a wall drawn inside, by half a body's width: a walking grid's cell may run up to one, and
     // on 3 December Gate E10's agent stood on one's line.
     const offWalls = (x: number, y: number): boolean => !this.innerWalls.across(place.floor, x, y, 0, BODY, BODY);
-    const open = (x: number, y: number): boolean => level.some((grid) => grid.cellAt(x, y) >= 0) && this.withinWalls(x, y) && offWalls(x, y) && clearOfFurniture(x, y);
+    const open = (x: number, y: number): boolean => onStorey(x, y) && this.withinWalls(x, y) && offWalls(x, y) && clearOfFurniture(x, y);
     // A body fits: inside the building and off its inner walls by half a body's width, clear of the furniture.
     const stand = (x: number, y: number): boolean =>
       [[0, 0], [BODY, 0], [-BODY, 0], [0, BODY], [0, -BODY]].every(([dx, dy]) => this.withinWalls(x + dx, y + dy)) && offWalls(x, y) && clearOfFurniture(x, y);
@@ -4339,7 +4347,7 @@ export class Terminals {
       const c = cornersOf(item);
       for (let i = 0; i < 4; i += 1) round.add(c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1]);
     }
-    const lines = this.linesAndRooms()[arrivals ? 0 : 1];
+    const lines = this.linesAndRooms()[place.floor];
     const floor: Floor = {
       open,
       stand,

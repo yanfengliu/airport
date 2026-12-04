@@ -16,6 +16,7 @@ import { join, resolve } from 'node:path';
 import { loadLayoutFromDisk } from '../../test/helpers/layout.ts';
 import { EDGE } from '../../src/sim/terminal/fittings.ts';
 import type { Sim } from '../../src/sim/sim.ts';
+import { eachInTheWay } from '../../src/shared/storeys.ts';
 import { activityName, appSim, clockOf, Drawing, hhmm, parseClock, SegmentIndex, STEP_SECONDS } from './study.ts';
 
 export type ShopKind = 'wall' | 'furniture' | 'stacked';
@@ -52,15 +53,17 @@ export function studyShops(sim: Sim, steps: number, keep = 40): ShopStudy {
   const areas = sim.layout.terminals.areas;
   const people = t.people;
   const activity = t['activityPlace'] as Int16Array;
-  // Walls and glass of the walled rooms, by level (0 arrivals, 1 departures), and the furniture's outlines.
-  const walls = [new SegmentIndex<string>(), new SegmentIndex<string>()];
+  // Walls and glass of the walled rooms, and the furniture's outlines, by the floors they are in the
+  // way on (0 arrivals, 1 check-in, 2 the gates; both of the last where they are one slab).
+  const walls = [new SegmentIndex<string>(), new SegmentIndex<string>(), new SegmentIndex<string>()];
   for (const r of t.fittings.rooms) {
     const ring = areas[r.room].poly.outer;
     const n = ring.length / 2;
     for (let i = 0; i < n; i += 1) {
       if (r.edges[i] === EDGE.door || r.edges[i] === EDGE.open) continue;
       const j = (i + 1) % n;
-      walls[r.floor === 0 ? 0 : 1].add(ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1], `${r.kind} ${r.edges[i] === EDGE.glass ? 'glass' : 'wall'}`);
+      const tag = `${r.kind} ${r.edges[i] === EDGE.glass ? 'glass' : 'wall'}`;
+      eachInTheWay(t.plan.piecesOn, r.floor, [ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1]], (floor, ax, ay, bx, by) => walls[floor].add(ax, ay, bx, by, tag));
     }
   }
   // The furniture standing in those rooms.
@@ -73,13 +76,13 @@ export function studyShops(sim: Sim, steps: number, keep = 40): ShopStudy {
     return c;
   };
   const shopRooms = t.fittings.rooms.filter((r) => r.kind !== 'toilets');
-  const furniture = [new SegmentIndex<string>(), new SegmentIndex<string>()];
+  const furniture = [new SegmentIndex<string>(), new SegmentIndex<string>(), new SegmentIndex<string>()];
   for (const f of t.fittings.items) {
     if (!SOLID.has(f.kind) || !shopRooms.some((r) => (r.floor === 0) === (f.floor === 0) && inside(areas[r.room].poly.outer, f.x, f.y))) continue;
     const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
     const [a, b] = [f.length / 2 - 0.05, f.width / 2 - 0.05];
     const c = [[a, b], [a, -b], [-a, -b], [-a, b]].map(([p, q]) => [f.x + ux * p - uy * q, f.y + uy * p + ux * q]);
-    for (let i = 0; i < 4; i += 1) furniture[f.floor === 0 ? 0 : 1].add(c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1], f.kind);
+    for (let i = 0; i < 4; i += 1) eachInTheWay(t.plan.piecesOn, f.floor, [c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1]], (floor, ax, ay, bx, by) => furniture[floor].add(ax, ay, bx, by, f.kind));
   }
   const cap = people.capacity;
   const px = new Float32Array(cap);
@@ -108,7 +111,7 @@ export function studyShops(sim: Sim, steps: number, keep = 40): ShopStudy {
       }
       const shop = activity[p] >= 0 && SHOPPING.has(t.plan.places[activity[p]].kind) ? activity[p] : -1;
       if (shop >= 0) study.shopping += 1;
-      const level = people.floor[p] === 0 ? 0 : 1;
+      const level = people.floor[p];
       if (pf[p] === people.floor[p] && ps[p] === people.serial[p] && people.act[p] !== 7 && !people.bridge[p]) {
         const [x0, y0, x1, y1] = [px[p], py[p], people.x[p], people.y[p]];
         const d = Math.hypot(x1 - x0, y1 - y0);

@@ -23,7 +23,7 @@ import { ACT } from '../../src/sim/terminal/people.ts';
 import type { ServiceQueue } from '../../src/sim/terminal/queue.ts';
 import type { Place } from '../../src/sim/terminal/plan.ts';
 import type { Sim } from '../../src/sim/sim.ts';
-import { activityName, appSim, clockOf, Drawing, hhmm, parseClock, SegmentIndex, STEP_SECONDS, type AppMoment } from './study.ts';
+import { activityName, appSim, clockOf, Drawing, hhmm, parseClock, SegmentIndex, STEP_SECONDS, wallsByFloor, type AppMoment } from './study.ts';
 
 export type Kind = 'rope' | 'wall' | 'jump' | 'overlap' | 'stuck' | 'far';
 
@@ -75,14 +75,11 @@ export function linesOf(sim: Sim): LineInfo[] {
   return out;
 }
 
-/** Ropes by floor, tagged with their line; indoor walls by floor (0 arrivals, 1 and 2 the departures level). */
+/** Ropes by floor, tagged with their line; indoor walls by the floors they are in the way on (`wallsByFloor`). */
 export function plans(sim: Sim, lines: readonly LineInfo[]): { ropes: SegmentIndex<number>[]; walls: SegmentIndex<number>[] } {
   const ropes = [new SegmentIndex<number>(), new SegmentIndex<number>(), new SegmentIndex<number>()];
   for (const { q, queue, place } of lines) for (const pts of queue.ropes()) ropes[place.floor].addPolyline(pts, q);
-  const arrivals = new SegmentIndex<number>();
-  const departures = new SegmentIndex<number>();
-  sim.terminals!.plan.walls.forEach((w, i) => (w.floor === 'arrivals' ? arrivals : departures).addPolyline(w.pts, i));
-  return { ropes, walls: [arrivals, departures, departures] };
+  return { ropes, walls: wallsByFloor(sim.terminals!.plan) };
 }
 
 const KINDS: Kind[] = ['rope', 'wall', 'jump', 'overlap', 'stuck', 'far'];

@@ -72,6 +72,8 @@ export function pockets(grids: readonly NavGrid[], held: readonly (readonly numb
 
 interface Segment {
   floor: IndoorFloor;
+  /** The grids it stands in (`floorsOf` at its middle). */
+  floors: readonly number[];
   ax: number;
   ay: number;
   bx: number;
@@ -109,12 +111,16 @@ function crossing(px: number, py: number, qx: number, qy: number, s: Segment): n
  * The walls with doorways cut wherever the way round them is longer than the way through, which
  * costs `through` more than a step. The grids, which have the walls in them at that cost and
  * nothing else that costs a step through, are left with the doorways open. `floorsOf` gives the
- * grids a wall's floor is on.
+ * grids a wall of a level stands in where a segment of it has its middle: the walls are given cut
+ * where those change along them (`StoreyFloors.piecesOn`).
  */
-export function cutDoorways(grids: readonly NavGrid[], walls: readonly IndoorWall[], floorsOf: (floor: IndoorFloor) => readonly number[], through: number): { walls: IndoorWall[]; doors: number[] } {
+export function cutDoorways(grids: readonly NavGrid[], walls: readonly IndoorWall[], floorsOf: (floor: IndoorFloor, x: number, y: number) => readonly number[], through: number): { walls: IndoorWall[]; doors: number[] } {
   const segments: Segment[] = [];
   for (const w of walls) {
-    for (let i = 2; i < w.pts.length; i += 2) segments.push({ floor: w.floor, ax: w.pts[i - 2], ay: w.pts[i - 1], bx: w.pts[i], by: w.pts[i + 1], cuts: [] });
+    for (let i = 2; i < w.pts.length; i += 2) {
+      const [ax, ay, bx, by] = [w.pts[i - 2], w.pts[i - 1], w.pts[i], w.pts[i + 1]];
+      segments.push({ floor: w.floor, floors: floorsOf(w.floor, (ax + bx) / 2, (ay + by) / 2), ax, ay, bx, by, cuts: [] });
+    }
   }
   // The segments by where they are, to find those a step crosses.
   const BUCKET = 4;
@@ -138,7 +144,7 @@ export function cutDoorways(grids: readonly NavGrid[], walls: readonly IndoorWal
           if (seen.has(index)) continue;
           seen.add(index);
           const s = segments[index];
-          if (!floorsOf(s.floor).includes(floor)) continue;
+          if (!s.floors.includes(floor)) continue;
           const u = crossing(px, py, qx, qy, s);
           if (u >= 0 && pieces(s).some(([from, to]) => u >= from && u <= to)) out.push({ s, u });
         }
@@ -151,7 +157,7 @@ export function cutDoorways(grids: readonly NavGrid[], walls: readonly IndoorWal
     for (const s of segments) {
       for (const [from, to] of pieces(s)) {
         const [x0, y0, x1, y1] = [s.ax + (s.bx - s.ax) * from, s.ay + (s.by - s.ay) * from, s.ax + (s.bx - s.ax) * to, s.ay + (s.by - s.ay) * to];
-        for (const floor of floorsOf(s.floor)) grids[floor].addWall(x0, y0, x1, y1, through);
+        for (const floor of s.floors) grids[floor].addWall(x0, y0, x1, y1, through);
       }
     }
   };
@@ -301,9 +307,10 @@ function insideArea(s: Segment, area: FloorArea): [number, number] | null {
  * the map draws as a wall, and room for the desk itself and whoever works at it.
  */
 export function openWhereCrossed(walls: readonly IndoorWall[], steps: readonly { floor: IndoorFloor; from: readonly [number, number]; to: readonly [number, number] }[], areas: readonly FloorArea[] = []): { walls: IndoorWall[]; doors: number[] } {
+  // Opened on the level a step is on, whichever of its floors the wall is in the way on.
   const segments: Segment[] = [];
   for (const w of walls) {
-    for (let i = 2; i < w.pts.length; i += 2) segments.push({ floor: w.floor, ax: w.pts[i - 2], ay: w.pts[i - 1], bx: w.pts[i], by: w.pts[i + 1], cuts: [] });
+    for (let i = 2; i < w.pts.length; i += 2) segments.push({ floor: w.floor, floors: [], ax: w.pts[i - 2], ay: w.pts[i - 1], bx: w.pts[i], by: w.pts[i + 1], cuts: [] });
   }
   const doors: number[] = [];
   for (const { floor, from, to } of steps) {

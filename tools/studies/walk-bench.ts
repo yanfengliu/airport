@@ -12,7 +12,7 @@ import { loadLayoutFromDisk } from '../../test/helpers/layout.ts';
 import { CONFIG } from '../../src/sim/config.ts';
 import { UNREACHABLE } from '../../src/sim/behaviour/walking/grid.ts';
 import { ACT, People, ROLE, STEP } from '../../src/sim/terminal/people.ts';
-import { appSim, SegmentIndex } from './study.ts';
+import { appSim, wallsByFloor } from './study.ts';
 
 const argv = process.argv.slice(2);
 const option = (name: string, fallback: string): string => (argv.includes(`--${name}`) ? argv[argv.indexOf(`--${name}`) + 1] : fallback);
@@ -21,8 +21,7 @@ const goalCount = Number(option('goals', '60'));
 const started = performance.now();
 const sim = appSim(loadLayoutFromDisk(), 8, 7 * 3600);
 const t = sim.terminals!;
-const walls = [new SegmentIndex<number>(), new SegmentIndex<number>()];
-t.plan.walls.forEach((w, i) => walls[w.floor === 'arrivals' ? 0 : 1].addPolyline(w.pts, i));
+const walls = wallsByFloor(t.plan);
 const obstacles = t.people.obstacles!;
 const kinds = ['holdroom', 'checkpoint', 'shop', 'food', 'checkin', 'claim', 'customs', 'exit'];
 const places = t.plan.places.filter((p) => kinds.includes(p.kind));
@@ -63,9 +62,8 @@ for (const goal of goals) {
         return false;
       }
       steps += 1;
-      const level = goal.floor === 0 ? 0 : 1;
-      if (walls[level].crossing(x0[id], y0[id], people.x[id], people.y[id])) wallSteps += 1;
-      if (obstacles[level].crosses(x0[id], y0[id], people.x[id], people.y[id])) obstacleSteps += 1;
+      if (walls[goal.floor].crossing(x0[id], y0[id], people.x[id], people.y[id])) wallSteps += 1;
+      if (obstacles[goal.floor].crosses(x0[id], y0[id], people.x[id], people.y[id])) obstacleSteps += 1;
       x0[id] = people.x[id];
       y0[id] = people.y[id];
       if (people.act[id] === ACT.idle) {
