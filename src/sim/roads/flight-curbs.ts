@@ -39,15 +39,27 @@ function frontage(at: Location, building: number, curbs: readonly CurbLink[], mi
 export class FlightCurbDemand {
   readonly perHour = { dropOff: 0, pickUp: 0 };
   private readonly book: FlightBook;
-  private readonly links: Record<Direction, readonly Link[]>;
-  private readonly weights: Record<Direction, number[]>;
-  private readonly byStand = new Map<string, { departures: Frontage; domestic: Frontage; international: Frontage }>();
+  private readonly curbs: Record<Direction, readonly CurbLink[]>;
+  /** The frontages the stands' flights send cars to, each once, and the cars an hour each is sent now. */
+  private readonly frontages: Record<Direction, Frontage[]> = { dropOff: [], pickUp: [] };
+  private readonly weights: Record<Direction, number[]> = { dropOff: [], pickUp: [] };
+  private readonly byStand = new Map<string, { departures: number; domestic: number; international: number }>();
   private minute = -Infinity;
 
   constructor(book: FlightBook, stands: readonly Stand[], net: RoadNet, departures: readonly CurbLink[], arrivals: readonly CurbLink[], plan: PassengerHalls) {
     this.book = book;
-    this.links = { dropOff: departures.map((c) => c.link), pickUp: arrivals.map((c) => c.link) };
-    this.weights = { dropOff: new Array<number>(departures.length).fill(0), pickUp: new Array<number>(arrivals.length).fill(0) };
+    this.curbs = { dropOff: departures, pickUp: arrivals };
+    const known: Record<Direction, Map<string, number>> = { dropOff: new Map(), pickUp: new Map() };
+    const once = (direction: Direction, frontage: Frontage): number => {
+      const key = frontage.map((e) => `${e.index} ${e.share}`).join(',');
+      let id = known[direction].get(key);
+      if (id === undefined) {
+        id = this.frontages[direction].push(frontage) - 1;
+        known[direction].set(key, id);
+        this.weights[direction].push(0);
+      }
+      return id;
+    };
     // The middle of where vehicles pull up along each curb link.
     const middles = (curbs: readonly CurbLink[]): Location[] => curbs.map((c) => net.point(c.link, (c.from + c.to) / 2, 0, { x: 0, y: 0, z: 0, heading: 0 }));
     const upper = middles(departures);
@@ -73,9 +85,9 @@ export class FlightCurbDemand {
       const domestic = plan.claim.get(area)?.domestic ?? hall;
       const international = plan.claim.get(customsArea)?.international ?? plan.checkpoint.get(customsArea) ?? hall;
       this.byStand.set(stand.id, {
-        departures: frontage(hall, served(hall, 'curb'), departures, upper),
-        domestic: frontage(domestic, served(domestic, 'pickup'), arrivals, lower),
-        international: frontage(international, served(international, 'pickup'), arrivals, lower),
+        departures: once('dropOff', frontage(hall, served(hall, 'curb'), departures, upper)),
+        domestic: once('pickUp', frontage(domestic, served(domestic, 'pickup'), arrivals, lower)),
+        international: once('pickUp', frontage(international, served(international, 'pickup'), arrivals, lower)),
       });
     }
   }
@@ -107,13 +119,25 @@ export class FlightCurbDemand {
     }
   }
 
-  private add(direction: Direction, curb: Frontage, perHour: number): void {
-    if (!curb.length) return;
+  private add(direction: Direction, frontage: number, perHour: number): void {
+    if (!this.frontages[direction][frontage].length) return;
     this.perHour[direction] += perHour;
-    for (const { index, share } of curb) this.weights[direction][index] += perHour * share;
+    this.weights[direction][frontage] += perHour;
   }
 
-  pick(direction: Direction, rng: Rng): Link {
-    return this.links[direction][rng.weightedIndex(this.weights[direction])];
+  /**
+   * The curb a driver makes for: first the curbs near one hall, drawn by the cars an hour its
+   * flights send now; then one of those curbs, in proportion to its length and to the room left at
+   * it, counting every vehicle on its way to it or standing there (`bound`), as a driver goes where
+   * their traveller can be met and the curb's officers wave them on to. So a curb near several
+   * halls, each of which would send it a share of its cars, is sent no more than it has room for.
+   * By length alone where every one is full, or with nothing bound for any.
+   */
+  pick(direction: Direction, rng: Rng, bound: (link: Link) => number = () => 0): Link {
+    const curbs = this.curbs[direction];
+    const frontage = this.frontages[direction][rng.weightedIndex(this.weights[direction])];
+    const room = frontage.map(({ index, share }) => share * Math.max(0, 1 - (bound(curbs[index].link) * settings.vehicleSpace) / (curbs[index].hi - curbs[index].lo)));
+    const k = room.some((r) => r > 0) ? rng.weightedIndex(room) : rng.weightedIndex(frontage.map((e) => e.share));
+    return curbs[frontage[k].index].link;
   }
 }

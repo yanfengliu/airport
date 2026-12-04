@@ -8,8 +8,11 @@
 // that climb to a departures road, and to the roads that pass under the International Terminal's
 // hall and beside it a storey below its floors, and those are no terminal's curb. The hall's own
 // curb roads along its west front have no name in the map. So a terminal with no named curb for a
-// floor has the public roads that run beside it at that floor's kerb height instead, along the
-// stretch that does.
+// floor has the unnamed public roads that run beside it at that floor's kerb height instead.
+// Either way a road is followed a couple of metres at a time, judged where it runs and not at one
+// point of it, and its curb is its longest stretch beside one terminal at the kerb, if that is
+// long enough to pull up along; and a curb is a public road with two lanes or more one way, one
+// to pull up in and one to drive on in, so that vehicles stop wherever passengers come and go.
 
 import { flatRingDistance, pointInFlatRing } from './geo.ts';
 import type { Curb, IndoorFloor, RoadEdge, Roads, TerminalBuilding } from './layout.ts';
@@ -19,7 +22,7 @@ import { ARRIVALS_LEVEL, KERB_STEP, buildingStoreys } from './storeys.ts';
 const NAMED_SLACK = 3;
 /** How near its floor's kerb height an unnamed road runs where it is the curb, metres. */
 const LEVEL = 0.8;
-/** How far from a building's outline a road runs and is still beside it, metres. */
+/** How far from a building's outline an unnamed road runs and is still beside it, metres. */
 const BESIDE = 45;
 /** The shortest stretch of road that is a curb, metres. */
 const LENGTH = 45;
@@ -27,6 +30,16 @@ const LENGTH = 45;
 const STEP = 2;
 
 const FLOORS: readonly IndoorFloor[] = ['departures', 'arrivals'];
+
+/** A short piece of a road: how far along the road it starts and how long it is, its middle and how high that is, and the terminal it is beside, or -1. */
+interface Piece {
+  s: number;
+  long: number;
+  x: number;
+  y: number;
+  z: number;
+  by: number;
+}
 
 /** Each road's curb, by its place in the list of roads: undefined for a road that is none. */
 export function curbsOf(edges: readonly RoadEdge[], buildings: readonly TerminalBuilding[]): (Curb | undefined)[] {
@@ -37,50 +50,34 @@ export function curbsOf(edges: readonly RoadEdge[], buildings: readonly Terminal
     const p = buildings[i].poly;
     return pointInFlatRing(x, y, p.outer) && !(p.holes ?? []).some((h) => pointInFlatRing(x, y, h));
   };
-  const nearest = (x: number, y: number): number => {
-    let best = -1;
-    let least = Infinity;
-    for (const i of terminals) {
-      const d = inside(i, x, y) ? 0 : flatRingDistance(x, y, buildings[i].poly.outer);
-      if (d < least) [best, least] = [i, d];
-    }
-    return best;
-  };
-  const curbs: (Curb | undefined)[] = edges.map(() => undefined);
-  const named = new Set<string>();
-  edges.forEach((e, k) => {
-    const floor: IndoorFloor | null = e.name === 'Departures' ? 'departures' : e.name === 'Arrivals' ? 'arrivals' : null;
-    if (!floor) return;
-    const { pts, len } = e.mapped ?? e;
-    const mid = Math.floor(pts.length / 6) * 3;
-    const [x, y, z] = [pts[mid], pts[mid + 1], pts[mid + 2]];
-    const building = nearest(x, y);
-    if (building < 0 || Math.abs(z - kerb(building, floor)) > NAMED_SLACK) return;
-    curbs[k] = { floor, building, from: 0, to: len, at: [x, y] };
-    named.add(`${building} ${floor}`);
-  });
-  // A terminal's floor with no named curb: the public roads beside it at its kerb height, each the
-  // curb of the floor it runs beside the longest. Beside a terminal is outside every one, within
-  // reach of its outline and nearer it than any other: a road that runs past one terminal's
-  // corner to the next is beside the next.
+  // Each terminal's outline's box, grown by BESIDE: no road outside it runs beside the terminal.
   const boxes = terminals.map((i) => {
     const o = buildings[i].poly.outer;
     let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
     for (let j = 0; j < o.length; j += 2) [x0, y0, x1, y1] = [Math.min(x0, o[j]), Math.min(y0, o[j + 1]), Math.max(x1, o[j]), Math.max(y1, o[j + 1])];
     return [x0 - BESIDE, y0 - BESIDE, x1 + BESIDE, y1 + BESIDE];
   });
-  const near = (box: number[], x: number, y: number): boolean => x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3];
-  edges.forEach((e, k) => {
-    if (e.name === 'Departures' || e.name === 'Arrivals' || e.cls === 'service' || e.cls === 'airside' || Math.max(e.lanes, e.back) < 2) return;
-    const { pts } = e.mapped ?? e;
-    const reached = terminals.flatMap((_, t) => {
-      for (let i = 0; i < pts.length; i += 3) if (near(boxes[t], pts[i], pts[i + 1])) return [t];
-      return [];
-    });
-    if (!reached.length) return;
-    // The middle of each short piece of the road, how far along it is, how high, and the terminal
-    // it is beside, if any.
-    const pieces: { s: number; x: number; y: number; z: number; long: number; by: number }[] = [];
+  /**
+   * The terminal a point of a road is beside: outside every one, and nearer this one's outline
+   * than any other's, within `reach` of it; -1 for none. A road that runs past one terminal's
+   * corner to the next is beside the next.
+   */
+  const besideOf = (x: number, y: number, reach: number): number => {
+    let by = -1;
+    let least = reach;
+    for (let t = 0; t < terminals.length; t += 1) {
+      const [x0, y0, x1, y1] = boxes[t];
+      if (reach <= BESIDE && (x < x0 || x > x1 || y < y0 || y > y1)) continue;
+      const building = terminals[t];
+      if (inside(building, x, y)) return -1;
+      const d = flatRingDistance(x, y, buildings[building].poly.outer);
+      if (d <= least) [by, least] = [building, d];
+    }
+    return by;
+  };
+  /** A road's line followed along in pieces of about STEP metres, each with the terminal it is beside within `reach`. */
+  const piecesOf = (pts: readonly number[], reach: number): Piece[] => {
+    const pieces: Piece[] = [];
     let along = 0;
     for (let i = 3; i < pts.length; i += 3) {
       const length = Math.hypot(pts[i] - pts[i - 3], pts[i + 1] - pts[i - 2]);
@@ -88,41 +85,62 @@ export function curbsOf(edges: readonly RoadEdge[], buildings: readonly Terminal
       for (let j = 0; j < n; j += 1) {
         const t = (j + 0.5) / n;
         const [x, y] = [pts[i - 3] + (pts[i] - pts[i - 3]) * t, pts[i - 2] + (pts[i + 1] - pts[i - 2]) * t];
-        let by = -1;
-        let least = BESIDE;
-        for (const r of reached) {
-          if (!near(boxes[r], x, y)) continue;
-          const building = terminals[r];
-          if (inside(building, x, y)) {
-            by = -1;
-            break;
-          }
-          const d = flatRingDistance(x, y, buildings[building].poly.outer);
-          if (d <= least) [by, least] = [building, d];
-        }
-        pieces.push({ s: along + (length * j) / n, x, y, z: pts[i - 1] + (pts[i + 2] - pts[i - 1]) * t, long: length / n, by });
+        pieces.push({ s: along + (length * j) / n, long: length / n, x, y, z: pts[i - 1] + (pts[i + 2] - pts[i - 1]) * t, by: besideOf(x, y, reach) });
       }
       along += length;
     }
-    let best: Curb | undefined;
-    for (const building of reached.map((r) => terminals[r])) {
-      for (const floor of FLOORS) {
-        if (named.has(`${building} ${floor}`)) continue;
-        const level = kerb(building, floor);
-        let start = -1;
-        for (let j = 0; j <= pieces.length; j += 1) {
-          const p = pieces[j];
-          const by = p !== undefined && p.by === building && Math.abs(p.z - level) <= LEVEL;
-          if (by && start < 0) start = j;
-          if (by || start < 0) continue;
-          const from = pieces[start].s;
-          const to = pieces[j - 1].s + pieces[j - 1].long;
-          start = -1;
-          if (to - from < LENGTH || (best && to - from <= best.to - best.from)) continue;
-          best = { floor, building, from, to, at: pointAlong(pts, (from + to) / 2) };
-        }
-      }
+    return pieces;
+  };
+  /**
+   * The longest stretch of a road whose pieces are beside one terminal and `fit` that terminal's
+   * curb of `floor`, as that curb, if it is at least LENGTH long and longer than `best`; else `best`.
+   */
+  const longest = (pts: readonly number[], pieces: readonly Piece[], floor: IndoorFloor, fits: (p: Piece) => boolean, best: Curb | undefined): Curb | undefined => {
+    const keys = pieces.map((p) => (p.by >= 0 && fits(p) ? p.by : -1));
+    for (let start = 0, j = 1; j <= pieces.length; j += 1) {
+      if (j < pieces.length && keys[j] === keys[start]) continue;
+      const from = pieces[start].s;
+      const to = pieces[j - 1].s + pieces[j - 1].long;
+      if (keys[start] >= 0 && to - from >= LENGTH && !(best && to - from <= best.to - best.from)) best = { floor, building: keys[start], from, to, at: pointAlong(pts, (from + to) / 2) };
+      start = j;
     }
+    return best;
+  };
+  /** A public road with a lane to pull up in and another to drive on in, one way at least. */
+  const public2 = (e: RoadEdge): boolean => e.cls !== 'service' && e.cls !== 'airside' && Math.max(e.lanes, e.back) >= 2;
+
+  const curbs: (Curb | undefined)[] = edges.map(() => undefined);
+  // The roads named for a curb, each the curb of the floor it is named for in the terminal nearest
+  // it, along its longest stretch at that floor's kerb.
+  const named = new Set<string>();
+  edges.forEach((e, k) => {
+    const floor: IndoorFloor | null = e.name === 'Departures' ? 'departures' : e.name === 'Arrivals' ? 'arrivals' : null;
+    if (!floor || !public2(e)) return;
+    const { pts } = e.mapped ?? e;
+    const curb = longest(pts, piecesOf(pts, Infinity), floor, (p) => Math.abs(p.z - kerb(p.by, floor)) <= NAMED_SLACK, undefined);
+    if (!curb) return;
+    curbs[k] = curb;
+    named.add(`${curb.building} ${floor}`);
+  });
+  // A terminal's floor with no named curb: the unnamed public roads beside it at its kerb height,
+  // within BESIDE of its outline, each the curb of the floor it runs beside the longest. A road is
+  // looked at where any piece of it comes within the box of a terminal's outline grown by BESIDE,
+  // not only where one of its points does.
+  const reaches = (pts: readonly number[]): boolean => {
+    for (let i = 3; i < pts.length; i += 3) {
+      const [x0, x1] = [Math.min(pts[i - 3], pts[i]), Math.max(pts[i - 3], pts[i])];
+      const [y0, y1] = [Math.min(pts[i - 2], pts[i + 1]), Math.max(pts[i - 2], pts[i + 1])];
+      if (boxes.some((b) => x0 <= b[2] && x1 >= b[0] && y0 <= b[3] && y1 >= b[1])) return true;
+    }
+    return false;
+  };
+  edges.forEach((e, k) => {
+    if (e.name || !public2(e)) return;
+    const { pts } = e.mapped ?? e;
+    if (!reaches(pts)) return;
+    const pieces = piecesOf(pts, BESIDE);
+    let best: Curb | undefined;
+    for (const floor of FLOORS) best = longest(pts, pieces, floor, (p) => !named.has(`${p.by} ${floor}`) && Math.abs(p.z - kerb(p.by, floor)) <= LEVEL, best);
     curbs[k] = best;
   });
   return curbs;

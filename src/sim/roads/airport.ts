@@ -139,7 +139,7 @@ export class AirportTraffic {
       const curbs = errand === 'dropOff' ? this.departuresCurbs : this.arrivalsCurbs;
       if (!curbs.length || !this.ways.length) return false;
       const way = this.pickWay();
-      const curb = this.flights?.pick(errand, rng) ?? rng.pick(curbs);
+      const curb = this.flights ? this.flights.pick(errand, rng, boundFor(traffic)) : rng.pick(curbs);
       const inbound = this.route(way.id, curb.id);
       const outbound = inbound && this.route(curb.id, this.out);
       if (!inbound || !outbound) return false;
@@ -235,6 +235,13 @@ export function kerbAlong(link: Link, edge: RoadEdge, curb: Curb): readonly [num
   const { pts } = edge.mapped ?? edge;
   const [a, b] = [curb.from, curb.to].map((s) => alongLine(link.pts, ...pointAlong(pts, s)));
   return [Math.min(a, b), Math.max(a, b)];
+}
+
+/** How many vehicles are on their way to pull up at a link, or standing there: by link. */
+function boundFor(traffic: RoadTraffic): (link: Link) => number {
+  const bound = new Map<number, number>();
+  for (const v of traffic.vehicles) if (v.stopLink >= 0 && !v.gone) bound.set(v.stopLink, (bound.get(v.stopLink) ?? 0) + 1);
+  return (link) => bound.get(link.id) ?? 0;
 }
 
 /** A vehicle stopped at a curb, for whoever puts people into and out of it. */

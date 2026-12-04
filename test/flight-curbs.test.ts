@@ -108,6 +108,33 @@ it('dispatches vehicles to the claim hall of the changed stand and completes the
   }
 });
 
+it('keeps every curb on the map below 25 waiting at once from 10:00 to 13:00 on seed 7: drivers make for the curbs with room left', () => {
+  // The International Terminal's pick-up curb, 115 m of a single lane to pull up in, is near both
+  // its customs halls and the claim halls of Boarding Areas A and G, and each sends it a share of
+  // its cars. Spread by the curbs' lengths alone, once Terminal 3's Arrivals road 1257, which dips
+  // under its kerb, was no curb, up to 35 stood waiting on its road at once from 10:00 to 13:00 on
+  // seed 7 with the roads alone (a minute apart); with each driver making for a curb with room
+  // left, 19. That holds while some curb near the hall has room. Not always: with the app opened at
+  // 11:30 on seed 7 every curb near customs G is full at its peak, drivers go by length, and up to
+  // 36 wait on the hall's road, where 32 did before road 1257 stopped being a curb; it is clear by
+  // 12:50 (docs/design/road-lanes.md, Tried and dropped).
+  const sim = new Sim(layout, { seed: 7, startTime: 10 * hour, roads: true });
+  const { traffic, airport } = sim.roads!;
+  const curbs = new Set([...airport.departuresCurbs, ...airport.arrivalsCurbs].map((l) => l.id));
+  let most = 0;
+  let where = -1;
+  for (let minute = 0; minute < 180; minute += 1) {
+    sim.run(60);
+    const waiting = new Map<number, number>();
+    for (const v of traffic.vehicles) {
+      if (v.stopLink < 0 || v.link !== v.stopLink || v.stoppedUntil >= 0 || v.v >= 0.4) continue;
+      waiting.set(v.link, (waiting.get(v.link) ?? 0) + 1);
+    }
+    for (const [link, n] of waiting) if (curbs.has(link) && n > most) [most, where] = [n, link];
+  }
+  expect(most, `link ${where}`).toBeLessThanOrEqual(25);
+}, 60_000);
+
 it('uses the flight book on the normal simulation path while freeway traffic keeps its own demand', () => {
   const sim = new Sim(layout, { seed: 5, startTime: 8 * hour, roads: true });
   sim.step();
@@ -123,8 +150,10 @@ it('uses the flight book on the normal simulation path while freeway traffic kee
  * bags at `claim` and coming out by the nearest of `ways`. Terminal 0's curb is the first 300 m of
  * a road of 1 km along y = 0; terminal 1's are the whole of a road of 150 m along y = 200 and the far
  * 90 m of a road of 800 m along y = 240, whose own middle is at (150, 240) and the 90 m's at (505, 240).
+ * The curbs are 324, 174 and 114 m long, a vehicle's length past where vehicles pull up at each end;
+ * `bound` says how many vehicles are on their way to each road's curb or standing there.
  */
-function pickUpShares(claim: [number, number], ways: [number, number][], buildingAt: (x: number, y: number) => number): number[] {
+function pickUpShares(claim: [number, number], ways: [number, number][], buildingAt: (x: number, y: number) => number, bound: (road: number) => number = () => 0): number[] {
   const { book, visit } = flight();
   visit.onBlockAt = visit.sta;
   const on = scene([
@@ -148,9 +177,26 @@ function pickUpShares(claim: [number, number], ways: [number, number][], buildin
   expect(demand.perHour.pickUp).toBeGreaterThan(0);
   const rng = new Rng(3);
   const count = [0, 0, 0];
-  for (let i = 0; i < 4000; i += 1) count[demand.pick('pickUp', rng).edge] += 1;
+  for (let i = 0; i < 4000; i += 1) count[demand.pick('pickUp', rng, (link) => bound(link.edge)).edge] += 1;
   return count.map((n) => n / 4000);
 }
+
+it('sends each driver to the curbs near the hall in proportion to the room left at each, counting the vehicles on their way to it, and by length alone where every one is full', () => {
+  // The hall of the first case below: terminal 0's curb of 324 m and terminal 1's first of 174 m,
+  // a vehicle taking 7 m of one. With the first full the cars go to the second, and the other way
+  // round; with the first half full, as much room is left at each.
+  const near = (bound: (road: number) => number): number[] => pickUpShares([150, 100], [[150, 10], [150, 195]], (_x, y) => (y < 100 ? 0 : 1), bound);
+  expect(CONFIG.curbTraffic.vehicleSpace).toBe(7);
+  expect(near((road) => (road === 0 ? 47 : 0))).toEqual([0, 1, 0]);
+  expect(near((road) => (road === 1 ? 25 : 0))).toEqual([1, 0, 0]);
+  const half = near((road) => (road === 0 ? 23 : 0));
+  expect(half[0]).toBeCloseTo(0.5, 1);
+  expect(half[1]).toBeCloseTo(0.5, 1);
+  const full = near((road) => (road === 0 ? 47 : road === 1 ? 25 : 0));
+  expect(full[0]).toBeCloseTo(300 / 450, 1);
+  expect(full[1]).toBeCloseTo(150 / 450, 1);
+  expect(full[2]).toBe(0);
+});
 
 it('spreads a flight’s cars over the curbs near the hall its passengers come and go from, whichever terminal’s, by the middle of where vehicles pull up along each and in proportion to how long that is', () => {
   // The passengers claim their bags at (150, 100), 100 m from the middle of terminal 0's curb and
@@ -198,10 +244,10 @@ it('collects the full customs arrival at the curbs near the claim hall its passe
   expect(pickups).toBeCloseTo(100 * CONFIG.curbTraffic.tripsPerPassenger, 9);
   expect(dropoffs).toBeCloseTo(150 * CONFIG.curbTraffic.tripsPerPassenger * (1 - AIRLINE_BY_CODE.UA.connecting), 9);
   // Its passengers come out of customs G into the International Terminal's hall, whose pick-up
-  // curb, on the lower road along its west front, is the nearest to their claim hall at the middle
+  // curb, on the lower road along its west front, is as near their claim hall as any at the middle
   // of where vehicles pull up along it, 154 m, though the middle of its road is 247 m; Terminal 3's
-  // three curbs from 159 to 203 m take the rest, by how long each is. By the roads' middles, and
-  // with no thought of the terminal they come out into, none went to the hall's curb.
+  // two curbs at 153 and 184 m take the rest, by how long each is. By the roads' middles, and with
+  // no thought of the terminal they come out into, none went to the hall's curb.
   const all = [...picks.values()].reduce((sum, n) => sum + n, 0);
   expect(new Set(picks.keys())).toEqual(new Set(['International Terminal Main Hall', 'Terminal 3']));
   expect(picks.get('International Terminal Main Hall')! / all).toBeGreaterThan(0.2);

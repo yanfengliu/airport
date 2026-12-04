@@ -697,12 +697,12 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
   // serves of the building it serves, where it is nearest them.
   for (const e of layout.roads.edges) {
     const curb = e.curb;
-    if (!curb || curb.to - curb.from < 45) continue;
+    if (!curb) continue;
     const floor = curb.floor === 'departures' ? FLOOR.landside : FLOOR.arrivals;
     const grid = grids[floor];
     const [x, y] = curb.at;
     let cell = grid.nearestCell(x, y, 60);
-    if (cell >= 0 && cellBuilding[floor][cell] !== curb.building) {
+    if (cell < 0 || cellBuilding[floor][cell] !== curb.building) {
       cell = -1;
       let least = CURB_REACH;
       for (let c = 0; c < grid.count; c += 1) {

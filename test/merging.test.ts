@@ -970,7 +970,7 @@ describe('the kerb', () => {
     expect(heldUp(150, 160)).toMatchObject({ held: true, stopped: [expect.closeTo(150, 0)] });
   });
 
-  it('on the map is 2.7 km on 23 links, each clear of every other road\'s lanes and beside its terminal', () => {
+  it('on the map is on every curb’s link, along more than three quarters of the curbs in all, each stretch clear of every other road’s lanes and beside its terminal, and every place a driver means to pull up at is on one', () => {
     const layout = loadLayoutFromDisk();
     const gates = layout.airfield.stands.filter((s) => s.contact);
     const centre: [number, number] = [gates.reduce((sum, s) => sum + s.x, 0) / gates.length, gates.reduce((sum, s) => sum + s.y, 0) / gates.length];
@@ -982,10 +982,13 @@ describe('the kerb', () => {
     const kerbs = net.links.filter((l) => edges[l.edge].curb && l.lanes >= 2).map((l) => ({ link: l, at: curbStretch(net, l, kerbOf(l)) }));
     const used = kerbs.filter((k) => k.at !== null);
     expect(used.length).toBeGreaterThanOrEqual(22);
-    expect(used.reduce((sum, k) => sum + k.at!.to - k.at!.from, 0)).toBeGreaterThan(2600);
-    // Some of them lose a part to a road that joins or leaves, and a few are lost whole.
+    // None is lost whole: every curb is 45 m or more of a public road with two lanes one way (curbs.ts).
+    expect(used.length).toBe(net.links.filter((l) => edges[l.edge].curb).length);
+    // Many lose a part to a road that joins or leaves, or to where the longest vehicle stands short
+    // of its place, but no more than a quarter of the kerb is lost in all: 2,613 m of 3,243 m.
     expect(used.filter((k) => k.at!.lo > 0 || k.at!.hi < k.link.len).length).toBeGreaterThanOrEqual(5);
-    expect(kerbs.length).toBeGreaterThan(used.length);
+    const kerb = kerbs.reduce((sum, k) => sum + kerbOf(k.link)[1] - kerbOf(k.link)[0], 0);
+    expect(used.reduce((sum, k) => sum + k.at!.to - k.at!.from, 0)).toBeGreaterThan(0.75 * kerb);
     for (const { link, at } of used) {
       const [own, until] = net.ownStretch(link, link.lanes - 1);
       const [from, to] = kerbOf(link);

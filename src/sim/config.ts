@@ -346,6 +346,8 @@ export const CONFIG = {
     customsArrival: [18, 45, 90],
     /** Eligible curb frontages extend up to this far beyond the one closest to the hall, metres. */
     frontageSpread: 65,
+    /** How much of a curb a vehicle on its way to it or standing at it takes up, with the gap to the next, metres: what a driver choosing among the curbs near their travellers counts as room gone. */
+    vehicleSpace: 7,
   },
 
   travellers: {
