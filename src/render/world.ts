@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { bridgeLines } from '../shared/jet-bridge.ts';
 import { courtyard3 } from '../shared/courtyard3.ts';
 import type { Building, Layout, TerminalBuilding } from '../shared/layout.ts';
+import { pavingOf } from '../shared/paving.ts';
 import { cuttingFloors, cuttings } from '../shared/road-cuttings.ts';
 import { insidePolygon, withinAny } from '../sim/terminal/fittings.ts';
 import { Lights } from './lights.ts';
@@ -116,7 +117,7 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map()): St
   glows.push(...buildings.glows);
 
   const lines = bridgeLines(layout);
-  const terminals = buildTerminalShells(layout.terminals, facades, drawn.mainHallParts, lines);
+  const terminals = buildTerminalShells(layout.terminals, facades, drawn.mainHallParts, lines, pavingOf(layout.roads.edges));
   // The parts of the terminals above their roofs only: the houses are in the buildings above already.
   const roofParts = buildBuildings({ buildings: drawn.aboveRoofs, boxes: [] }, facades, () => false, false);
   terminals.shell.add(roofParts.group);

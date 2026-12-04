@@ -2,8 +2,9 @@
 
 import * as THREE from 'three';
 import type { RoadClass, RoadEdge, Roads } from '../../shared/layout.ts';
+import { passageOnTheGround } from '../../shared/apron-roads.ts';
 import type { Cuttings } from '../../shared/road-cuttings.ts';
-import { LANE_WIDTH, SHOULDER, pavedSides } from '../../shared/road-spec.ts';
+import { DECK_LIFT, ELEVATED_FROM, LANE_WIDTH, SHOULDER, pavedSides, surfaceHeight } from '../../shared/road-spec.ts';
 import { MeshBuilder, disc, ribbon, shade, type RGB } from '../builder.ts';
 import { LANE_PERIOD, laneRibbonWidth, laneTexture, type LaneSpec } from '../textures.ts';
 import { ORDER, PALETTE, decalMaterial, decalMesh, grainTexture, solidMesh } from './common.ts';
@@ -12,12 +13,11 @@ import { deck, piers } from './structures.ts';
 
 /** Classes drawn as plain asphalt, without lane paint. */
 const PLAIN = new Set<RoadClass>(['local', 'service', 'airside']);
-/** A road higher than this, metres, is on a deck there; lower, it is painted on the ground. */
-export const ELEVATED_FROM = 0.6;
 /** Above this height a road on the ground has sides down to it. */
 const RAISED_FROM = 0.05;
-/** How far above a deck's own height its running surface is laid, metres. */
-export const DECK_LIFT = 0.12;
+// Where a road is on a deck and how high its running surface is laid on it: shared with the
+// paving the terminals' floors keep off (src/shared/paving.ts).
+export { DECK_LIFT, ELEVATED_FROM };
 
 export function laneSpec(e: RoadEdge): LaneSpec {
   return { forward: e.lanes, back: e.back, laneWidth: LANE_WIDTH[e.cls], shoulder: SHOULDER[e.cls] };
@@ -129,7 +129,7 @@ export function heightRuns(e: RoadEdge, from = 0, to = e.pts.length / 3 - 1): He
  */
 export function deckSurface(e: RoadEdge): number[] {
   const pts = e.pts.slice();
-  for (let i = 2; i < pts.length; i += 3) if (pts[i] > ELEVATED_FROM) pts[i] += DECK_LIFT;
+  for (let i = 2; i < pts.length; i += 3) pts[i] = surfaceHeight(pts[i]);
   return pts;
 }
 
@@ -162,7 +162,8 @@ export function junctionDiscs(roads: Roads): { x: number; y: number; z: number; 
 /**
  * The roads. `carried` says where a deck needs no pier under it, as where a building carries it,
  * and `open` gives the ends of the tunnels that are in the open (shared/road-cuttings.ts): the rest
- * of a tunnel is not drawn.
+ * of a tunnel is not drawn, but for the airside passages through the terminals' ground floors,
+ * which are on the ground (shared/apron-roads.ts).
  */
 export function buildRoads(roads: Roads, carried: (x: number, y: number) => boolean = () => false, open: Cuttings['ends'] = []): THREE.Group {
   const group = new THREE.Group();
@@ -227,7 +228,7 @@ export function buildRoads(roads: Roads, carried: (x: number, y: number) => bool
       }
     }
   };
-  for (const e of roads.edges) if (!e.tunnel) lay(e);
+  for (const e of roads.edges) if (!e.tunnel || passageOnTheGround(e)) lay(e);
   // The open end of a tunnel is the tunnel's road for as far as it is open, with its own edge lines.
   for (const end of open) {
     const e = roads.edges[end.edge];

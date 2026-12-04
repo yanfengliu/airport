@@ -3,6 +3,18 @@
 
 import type { RoadClass, RoadEdge } from './layout.ts';
 
+/** A road higher than this, metres, is on a deck there; lower, it is laid on the ground. */
+export const ELEVATED_FROM = 0.6;
+/** How far above a deck's own height its running surface is laid, metres. */
+export const DECK_LIFT = 0.12;
+
+/**
+ * How high a road's running surface is drawn where its line is `z` metres up: lifted onto its deck
+ * where it is up, and where it is down not, so that the surface comes down to the ground where the
+ * deck does. Between two points of the line it is drawn straight from the one to the other.
+ */
+export const surfaceHeight = (z: number): number => (z > ELEVATED_FROM ? z + DECK_LIFT : z);
+
 export const LANE_WIDTH: Record<RoadClass, number> = {
   motorway: 3.7,
   motorway_link: 3.9,

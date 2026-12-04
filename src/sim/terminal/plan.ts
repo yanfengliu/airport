@@ -13,11 +13,11 @@ import { indoorGateWalls } from '../../shared/gate-openings.ts';
 import { bridgeLines, DEPARTURES_FLOOR_HEIGHT } from '../../shared/jet-bridge.ts';
 import { passengerFloorEvidence } from '../../shared/passenger-floor-evidence.ts';
 import { pavingOf, type Paving } from '../../shared/paving.ts';
-import { buildingFinder, buildingStoreys, type Storeys } from '../../shared/storeys.ts';
+import { buildingFinder, buildingStoreys, reachesArrivals, type Storeys } from '../../shared/storeys.ts';
 import { hasTerminal3ClaimLayout, terminal3ClaimEntrance } from '../../shared/terminal3-claim.ts';
 import { ClaimAisles } from './claim-aisles.ts';
 import { mappedFloors } from './mapped-floors.ts';
-import { roadsideGlass } from './roadside.ts';
+import { roadsideGlass, type RoadsideWall } from './roadside.ts';
 import { courtyard3 } from '../../shared/courtyard3.ts';
 import type { ClosedRoom, IndoorFloor, IndoorWall, Layout, PolygonData } from '../../shared/layout.ts';
 import { cutDoorways, pockets } from './doorways.ts';
@@ -127,6 +127,8 @@ export interface TerminalPlan {
   claimAisles: ClaimAisles;
   /** Heights of each terminal building's floors above the ground (`Storeys`), by its place in the map's list of buildings. */
   storeys: readonly Storeys[];
+  /** The terminal building a point is in, or else the one whose outline is nearest: its place in the map's list. */
+  buildingAt(x: number, y: number): number;
   /**
    * By building, whether its arrivals floor is one slab all over it: a storey up, over the roads,
    * in a building with no gates, as the International Terminal's hall's is. Elsewhere that floor is
@@ -149,7 +151,7 @@ export interface TerminalPlan {
   /** The roads' paving, where it is drawn and driven: no floor is where a road runs through it (src/shared/paving.ts), walked or drawn. */
   paving: Paving;
   /** The glass along the floors' edges where a road runs through them (roadside.ts): walkers keep to their side of it. */
-  roadside: IndoorWall[];
+  roadside: RoadsideWall[];
   /** The rooms closed to travellers that stay closed: none of them cuts off floor that could be walked to without it. */
   closed: ClosedRoom[];
   places: Place[];
@@ -402,6 +404,8 @@ interface FloorShape {
   doors: number[];
 }
 const SHAPES = new WeakMap<Layout, FloorShape>();
+/** The glass along the floors' edges where a road runs through them, by map. */
+const GLASS = new WeakMap<Layout, RoadsideWall[]>();
 /** The grids a wall on each of the map's floors stands in. */
 const WALL_FLOORS: Record<IndoorFloor, readonly number[]> = { arrivals: [FLOOR.arrivals], departures: [FLOOR.landside, FLOOR.airside] };
 
@@ -446,9 +450,10 @@ function terminalFloors(layout: Layout, shape: FloorShape | null) {
   const floorEvidence = passengerFloorEvidence(layout.terminals);
   const halls = floorEvidence.publicArrivalAreas.filter(a => a.kind === 'hall' || a.kind === 'claim').map(a => a.poly);
   const withinHall = withinAny(halls);
-  const floorPolygons = [[...buildings, ...halls], buildings, departures];
   // Each floor where it is: as high as that floor of the building a point is in, or of the nearest.
   const storeysOf = buildingStoreys(layout.terminals.buildings);
+  // The arrivals floor is in the buildings that reach down to it, and the halls.
+  const floorPolygons = [[...buildings.filter((_, i) => reachesArrivals(layout.terminals.buildings[i], storeysOf[i])), ...halls], buildings, departures];
   const buildingAt = buildingFinder(buildings);
   const storeyAt = (x: number, y: number): Storeys => storeysOf[buildingAt(x, y)] ?? FLOOR_HEIGHT;
   // And none of it where a road runs through it: where the paving under it leaves no room for a
@@ -534,10 +539,12 @@ function terminalFloors(layout: Layout, shape: FloorShape | null) {
   // all over each building.
   const distinct = (floors: number[]): number[] => [...new Set(storeysOf.flatMap((s) => floors.map((f) => s[f])))];
   const arrivalsDrawn = (x: number, y: number): boolean => arrivalsSlab[buildingAt(x, y)] === true || arrivalsFloor(x, y);
-  const roadside = roadsideGlass(paving, [
+  // The same for every plan of a map, whatever its floors' shape: made for its first.
+  const roadside = GLASS.get(layout) ?? roadsideGlass(paving, [
     { floor: 'arrivals', outlines: floorPolygons[FLOOR.arrivals], heights: distinct([FLOOR.arrivals]), heightAt: (x, y) => storeyAt(x, y)[FLOOR.arrivals], floorAt: arrivalsDrawn },
     { floor: 'departures', outlines: departures, heights: distinct([FLOOR.landside, FLOOR.airside]), heightAt: (x, y) => storeyAt(x, y)[landside(x, y) ? FLOOR.landside : FLOOR.airside], floorAt: () => true },
   ]);
+  GLASS.set(layout, roadside);
   return { buildings, landside, claimAisles, floorEvidence, whole, doorsByArea, closed, grids, walls, drawn, storeysOf, buildingAt, storeyAt, paving, roadside, arrivalsSlab };
 }
 
@@ -812,6 +819,7 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
     mappedFloors: mappedFloors(layout.terminals, places, floorEvidence),
     grids,
     storeys: storeysOf,
+    buildingAt,
     arrivalsSlab,
     heights,
     heightAt(floor: number, x: number, y: number): number {

@@ -6,7 +6,7 @@
 // under the edge of their check-in floors. Walkers keep to their side of it (terminals.ts adds it
 // to what they do not walk through), and it is drawn (src/render/static/interiors.ts).
 
-import { insidePolygonRuns, outsideConvex } from '../../shared/convex.ts';
+import { boxesOverlap, boxFile, boxOf, insidePolygonRuns, unionSide } from '../../shared/convex.ts';
 import type { IndoorFloor, IndoorWall } from '../../shared/layout.ts';
 import { EDGE_GLASS, type Paving } from '../../shared/paving.ts';
 import type { Outline } from '../behaviour/walking/grid.ts';
@@ -27,6 +27,11 @@ export interface RoadsideLevel {
   floorAt(x: number, y: number): boolean;
 }
 
+/** A piece of the glass along a floor's edge, and how high the floor it stands on is: it is drawn there. */
+export interface RoadsideWall extends IndoorWall {
+  h: number;
+}
+
 /** Where two of a level's outlines meet along a cut, a gap between them narrower than this is glazed over, metres: the slivers the map leaves between two buildings. */
 const BRIDGE = 0.5;
 
@@ -37,27 +42,38 @@ const BRIDGE = 0.5;
  * and outside the other outlines, and where the level has floor at that height, one piece for each
  * stretch of it.
  */
-export function roadsideGlass(paving: Paving, levels: readonly RoadsideLevel[]): IndoorWall[] {
-  const out: IndoorWall[] = [];
+export function roadsideGlass(paving: Paving, levels: readonly RoadsideLevel[]): RoadsideWall[] {
+  const out: RoadsideWall[] = [];
   for (const level of levels) {
-    const rings = level.outlines.map((o) => [o.outer, ...(o.holes ?? [])]);
+    const outlines = level.outlines.map((o) => ({ rings: [o.outer, ...(o.holes ?? [])], box: boxOf(o.outer) }));
     let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
-    for (const { outer } of level.outlines) for (let i = 0; i < outer.length; i += 2) [x0, y0, x1, y1] = [Math.min(x0, outer[i]), Math.min(y0, outer[i + 1]), Math.max(x1, outer[i]), Math.max(y1, outer[i + 1])];
+    for (const { box } of outlines) [x0, y0, x1, y1] = [Math.min(x0, box[0]), Math.min(y0, box[1]), Math.max(x1, box[2]), Math.max(y1, box[3])];
     for (const h of level.heights) {
       const cuts = paving.cuts(x0, y0, x1, y1, h, h, EDGE_GLASS);
+      const boxes = cuts.map(boxOf);
+      const near = boxFile(boxes);
       cuts.forEach((cut, c) => {
-        const others = cuts.filter((_, k) => k !== c);
+        // Only a cut that reaches into the level's outlines, and the other cuts it may meet.
+        const within = outlines.filter((o) => boxesOverlap(o.box, boxes[c]));
+        if (!within.length) return;
+        const others = near(boxes[c]);
         const n = cut.length / 2;
         for (let i = 0; i < n; i += 1) {
           const j = (i + 1) % n;
           const [ax, ay, bx, by] = [cut[i * 2], cut[i * 2 + 1], cut[j * 2], cut[j * 2 + 1]];
           const len = Math.hypot(bx - ax, by - ay);
           if (len < 1e-6) continue;
-          for (const [s0, s1] of joined(rings.flatMap((r) => insidePolygonRuns(ax, ay, bx, by, r)), BRIDGE / len)) {
-            const [px, py, qx, qy] = [ax + (bx - ax) * s0, ay + (by - ay) * s0, ax + (bx - ax) * s1, ay + (by - ay) * s1];
-            for (const [t0, t1] of outsideConvex(px, py, qx, qy, others)) {
-              const [ux, uy, vx, vy] = [px + (qx - px) * t0, py + (qy - py) * t0, px + (qx - px) * t1, py + (qy - py) * t1];
-              for (const piece of runs(ux, uy, vx, vy, (x, y) => level.heightAt(x, y) === h && level.floorAt(x, y))) out.push({ floor: level.floor, pts: piece });
+          // Where the side is within the level's outlines, and the edge of all the cuts together.
+          const side = [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)];
+          const inside = joined(within.filter((o) => boxesOverlap(o.box, side)).flatMap((o) => insidePolygonRuns(ax, ay, bx, by, o.rings)), BRIDGE / len);
+          if (!inside.length) continue;
+          const edge = unionSide(cuts, c, i, boxes, others);
+          for (const [s0, s1] of inside) {
+            for (const [e0, e1] of edge) {
+              const [t0, t1] = [Math.max(s0, e0), Math.min(s1, e1)];
+              if (t1 <= t0) continue;
+              const [ux, uy, vx, vy] = [ax + (bx - ax) * t0, ay + (by - ay) * t0, ax + (bx - ax) * t1, ay + (by - ay) * t1];
+              for (const piece of runs(ux, uy, vx, vy, (x, y) => level.heightAt(x, y) === h && level.floorAt(x, y))) out.push({ floor: level.floor, h, pts: piece });
             }
           }
         }

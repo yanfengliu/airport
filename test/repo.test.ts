@@ -71,7 +71,10 @@ describe('floor heights', () => {
   // Each terminal building's floors stand as high as that building has them: the International
   // Terminal's a storey higher than the domestic terminals'. So the plan alone turns a floor into a
   // height (its `storeys`, `heights` and `heightAt`), and whatever stands on a floor asks it where.
-  it('come from the plan alone: nothing in the app or its tools takes one height for a floor everywhere', () => {
+  // This holds only that nothing else reads the table of a floor's one height: a height written
+  // out would pass it. What holds the drawing to the heights the floors are walked at, where the
+  // buildings' storeys differ, is test/split-floor.test.ts.
+  it('come from the plan alone: nothing in the app or its tools but the plan reads the table of floor heights', () => {
     const readers = tracked.filter((f) => /^(src|tools)\/.*\.(ts|mjs)$/.test(f) && f !== 'src/sim/terminal/plan.ts');
     expect(readers.length).toBeGreaterThan(100);
     expect(readers.filter((f) => /\bFLOOR_HEIGHT\b/.test(code(f)))).toEqual([]);

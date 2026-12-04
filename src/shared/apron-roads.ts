@@ -13,6 +13,18 @@
 
 import type { RoadEdge, Roads } from './layout.ts';
 
+/**
+ * Whether a road the map has in a tunnel is one that is laid on the ground: an airside passage
+ * through a terminal's ground floor, put at the apron's level here. It is drawn as a road in the
+ * open is, and the floor it passes through is cut round it; a tunnel any of which is under the
+ * ground is drawn only where it opens to a cutting.
+ */
+export function passageOnTheGround(e: Pick<RoadEdge, 'tunnel' | 'pts'>): boolean {
+  if (!e.tunnel) return false;
+  for (let k = 2; k < e.pts.length; k += 3) if (e.pts[k] < 0) return false;
+  return true;
+}
+
 /** Roads this has made: done once, they are not to be done again. */
 const DONE = new WeakSet<Roads>();
 

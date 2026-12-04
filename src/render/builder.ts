@@ -3,6 +3,7 @@
 
 import * as THREE from 'three';
 import type { Flat, PolygonData } from '../shared/layout.ts';
+import { mitredNormal } from '../shared/strip.ts';
 
 export type RGB = readonly [number, number, number];
 
@@ -104,10 +105,26 @@ export function fillPolygon(b: MeshBuilder, poly: PolygonData, h: number, c: RGB
   }
 }
 
-interface WallApertures {
+/** An opening in a wall along an edge: a stretch of it, as fractions from the edge's start, open from `bottom` to `top`. */
+export interface Opening {
+  from: number;
+  to: number;
   bottom: number;
   top: number;
-  ranges: (edge: [number, number, number, number]) => [number, number][];
+}
+
+/** The openings in the walls along a polygon's edges: for each edge, in order along it and apart. */
+export type WallApertures = (edge: [number, number, number, number]) => Opening[];
+
+/** Openings made one where they overlap along an edge, open from the lowest bottom to the highest top among them, in order. */
+export function mergeOpenings(openings: readonly Opening[]): Opening[] {
+  const out: Opening[] = [];
+  for (const o of [...openings].sort((p, q) => p.from - q.from)) {
+    const last = out[out.length - 1];
+    if (last && o.from <= last.to) Object.assign(last, { to: Math.max(last.to, o.to), bottom: Math.min(last.bottom, o.bottom), top: Math.max(last.top, o.top) });
+    else out.push({ ...o });
+  }
+  return out;
 }
 
 /** Vertical walls around every ring of a polygon, from h0 up to h1, facing away from the solid. */
@@ -142,13 +159,13 @@ export function wallPolygon(b: MeshBuilder, poly: PolygonData, h0: number, h1: n
         b.quad(a, bb, cc, d);
       };
       let at = 0;
-      if (openings && h1 > openings.bottom && h0 < openings.top) {
-        for (const [from, to] of openings.ranges([x0, y0, x1, y1])) {
-          panel(at, from, h0, h1);
-          panel(from, to, h0, openings.bottom);
-          panel(from, to, openings.top, h1);
-          at = to;
-        }
+      for (const { from, to, bottom, top } of openings ? openings([x0, y0, x1, y1]) : []) {
+        // An opening outside this wall's span leaves it whole.
+        if (bottom >= h1 || top <= h0) continue;
+        panel(at, from, h0, h1);
+        panel(from, to, h0, bottom);
+        panel(from, to, top, h1);
+        at = to;
       }
       panel(at, 1, h0, h1);
       run += len;
@@ -205,44 +222,10 @@ export function ribbon(b: MeshBuilder, pts: readonly number[], stride: 2 | 3, wi
     const x = pts[i * stride];
     const y = pts[i * stride + 1];
     const h = (stride === 3 ? pts[i * stride + 2] : 0) + lift;
-    const p = Math.max(0, i - 1);
-    const q = Math.min(n - 1, i + 1);
-    // Unit directions of the segments before and after this point.
-    let ax = x - pts[p * stride];
-    let ay = y - pts[p * stride + 1];
-    let bx = pts[q * stride] - x;
-    let by = pts[q * stride + 1] - y;
-    const al = Math.hypot(ax, ay);
-    const bl = Math.hypot(bx, by);
-    if (al > 1e-6) {
-      ax /= al;
-      ay /= al;
-    } else {
-      ax = bx / (bl || 1);
-      ay = by / (bl || 1);
-    }
-    if (bl > 1e-6) {
-      bx /= bl;
-      by /= bl;
-    } else {
-      bx = ax;
-      by = ay;
-    }
-    let tx = ax + bx;
-    let ty = ay + by;
-    const tl = Math.hypot(tx, ty);
-    if (tl < 1e-6) {
-      tx = ax;
-      ty = ay;
-    } else {
-      tx /= tl;
-      ty /= tl;
-    }
-    // Left normal of the averaged tangent, lengthened so the strip keeps its width round the bend.
-    const cos = Math.max(options.mitre ?? 0.5, tx * ax + ty * ay);
-    const lx = -ty / cos;
-    const ly = tx / cos;
-    if (i > 0) run += al;
+    // Left normal of the averaged tangent, lengthened so the strip keeps its width round the bend:
+    // the paving is reckoned with the same (src/shared/paving.ts).
+    const [lx, ly] = mitredNormal(pts, stride, i, options.mitre);
+    if (i > 0) run += Math.hypot(x - pts[(i - 1) * stride], y - pts[(i - 1) * stride + 1]);
     if (i < from) continue;
     const v = vLength ? run / vLength : 0;
     const w = options.widths ? options.widths[i] / 2 : half;

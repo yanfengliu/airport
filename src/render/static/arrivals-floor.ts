@@ -3,6 +3,7 @@
 import { ShapeUtils, Vector2 } from 'three';
 import type { PolygonData, Terminals as TerminalData } from '../../shared/layout.ts';
 import { passengerFloorEvidence } from '../../shared/passenger-floor-evidence.ts';
+import { reachesArrivals } from '../../shared/storeys.ts';
 import { withinAny } from '../../sim/terminal/fittings.ts';
 import { FLOOR, type TerminalPlan } from '../../sim/terminal/plan.ts';
 import { arrivalCells, type FloorRect } from '../../sim/terminal/arrival-cells.ts';
@@ -105,7 +106,7 @@ function facade(polys: PolygonData[], contains: Contains, doorPoints: Point[]): 
   return spans;
 }
 
-type FloorPlan = Pick<TerminalPlan, 'grids' | 'mappedFloors' | 'storeys' | 'arrivalsSlab' | 'levelHeightAt' | 'paving'>;
+type FloorPlan = Pick<TerminalPlan, 'grids' | 'mappedFloors' | 'storeys' | 'buildingAt' | 'arrivalsSlab' | 'levelHeightAt' | 'paving'>;
 
 /** The middle of a polygon's outer ring, as the mean of its corners. */
 function middle(poly: PolygonData): Point {
@@ -116,8 +117,8 @@ function middle(poly: PolygonData): Point {
 }
 
 export function arrivalsFootprint(data: TerminalData, plan: FloorPlan) {
-  // The buildings their arrivals floor is in: not a bridge whose underside is higher than that.
-  const lowerAt = data.buildings.flatMap((b, i) => (b.minHeight <= plan.storeys[i][FLOOR.arrivals] ? [i] : []));
+  // The buildings their arrivals floor is in, as the plan has it: not a bridge whose underside is higher than that.
+  const lowerAt = data.buildings.flatMap((b, i) => (reachesArrivals(b, plan.storeys[i]) ? [i] : []));
   const buildings = lowerAt.map(i => data.buildings[i]);
   const evidence = passengerFloorEvidence(data);
   const publicKinds = new Set(['claim', 'hall', 'corridor', 'toilets', 'shop', 'food']);
@@ -155,8 +156,9 @@ export function arrivalsFootprint(data: TerminalData, plan: FloorPlan) {
       }
       // Several mapped claim halls extend beyond the generalized building footprint. The
       // measured room boundary is stronger evidence there. Raising this base 5 mm avoids seams.
+      // Each is on the arrivals floor of the building it is in, as that building's slab is.
       const hallColour = shade(finishFor('').slab, 0.9);
-      for (const room of rooms) fillClear(b, room, plan.paving, plan.levelHeightAt('arrivals', ...middle(room)), lift + 0.005, hallColour, uv);
+      for (const room of rooms) fillClear(b, room, plan.paving, plan.storeys[plan.buildingAt(...middle(room))][FLOOR.arrivals], lift + 0.005, hallColour, uv);
     },
     glazing() {
       const doors: Point[] = data.pois.filter(p => p.kind === 'door' &&

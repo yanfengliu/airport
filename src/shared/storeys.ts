@@ -44,6 +44,15 @@ export function buildingStoreys(buildings: readonly Pick<TerminalBuilding, 'name
   return buildings.map((b) => storeys(ARRIVALS_LEVEL.get(b.name) ?? 0));
 }
 
+/**
+ * Whether a building has an arrivals floor: not if its underside is over that floor's height, as a
+ * bridge between two buildings is, such as the connector from Terminal 2 to Boarding Area C, 5 m
+ * over the ground. Nobody walks there at that height, and no floor is drawn there.
+ */
+export function reachesArrivals(b: Pick<TerminalBuilding, 'minHeight'>, s: Storeys): boolean {
+  return b.minHeight <= s[0];
+}
+
 /** The building a point is in, or else the one whose outline is nearest: its place in the list, -1 when the list is empty. */
 export function buildingFinder(polys: readonly PolygonData[]): (x: number, y: number) => number {
   const boxes = polys.map((p) => {
