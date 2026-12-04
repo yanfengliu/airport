@@ -5,11 +5,11 @@
 
 import { describe, expect, it } from 'vitest';
 import { CONFIG } from '../src/sim/config.ts';
-import { curbStretch, kerbAlong } from '../src/sim/roads/airport.ts';
+import { curbStretch, kerbAlong, type CurbStretch } from '../src/sim/roads/airport.ts';
 import { approachOf, type Approach, type Link } from '../src/sim/roads/net.ts';
 import { RoadSim } from '../src/sim/roads/roads.ts';
 import { VehiclePoser, type Pose } from '../src/sim/roads/pose.ts';
-import type { Vehicle, VehicleKind } from '../src/sim/roads/traffic.ts';
+import { VEHICLE_LENGTH, type Vehicle, type VehicleKind } from '../src/sim/roads/traffic.ts';
 import type { Curb, Layout, RoadClass } from '../src/shared/layout.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { loadLayoutFromDisk, loadMappedLayoutFromDisk } from './helpers/layout.ts';
@@ -888,14 +888,14 @@ describe('past a fork, in a lane that another road springs from too', () => {
 });
 
 describe('the kerb', () => {
-  const stretch = (ways: readonly Way[], way: number): readonly [number, number] | null => {
+  const stretch = (ways: readonly Way[], way: number): CurbStretch | null => {
     const on = fittedScene(ways, 13);
     return curbStretch(on.net, on.net.links[on.link(way)]);
   };
   const road = (pts: number[][], lanes = 2): Way => ({ pts, lanes, back: 0, cls: P });
 
   it('is all of a road that keeps its kerb lane to itself, but for its ends', () => {
-    expect(stretch([road([[0, 0], [300, 0]])], 0)).toEqual([14, 290]);
+    expect(stretch([road([[0, 0], [300, 0]])], 0)).toEqual({ from: 14, to: 290, lo: 0, hi: 300 });
     // And none of one too short to pull up on.
     expect(stretch([road([[0, 0], [40, 0]])], 0)).toBeNull();
   });
@@ -905,7 +905,7 @@ describe('the kerb', () => {
     const link = on.net.links[on.link(0)];
     const [, until] = on.net.ownStretch(link, 1);
     expect(until).toBeLessThan(link.len - 50);
-    expect(curbStretch(on.net, link)).toEqual([14, until - 3]);
+    expect(curbStretch(on.net, link)).toEqual({ from: 14, to: until - 3, lo: 0, hi: until });
   });
 
   it('begins where the kerb lane is clear of a lane that parted from it, with room for the longest vehicle to stand', () => {
@@ -913,22 +913,61 @@ describe('the kerb', () => {
     const link = on.net.links[on.link(1)];
     const [own] = on.net.ownStretch(link, 1);
     expect(own).toBeGreaterThan(50);
-    // A stop is made within 22 m of where it was meant, and a bus is 12 m long.
-    expect(curbStretch(on.net, link)).toEqual([own + 22 + 12, 290]);
+    // A vehicle pulls up only with the whole of it on the curb, and a bus is 12 m long.
+    expect(curbStretch(on.net, link)).toEqual({ from: own + 14, to: 290, lo: own, hi: 300 });
   });
 
-  it('beside a terminal is the curb’s stretch of the map’s line, in step along the link, and turned for the link driven the other way', () => {
+  it('beside a terminal is the curb’s stretch of the map’s line, each end where the link passes it, and turned for the link driven the other way', () => {
     const on = scene([{ ...road([[0, 0], [300, 0]]), back: 2 }], 13);
     const edge = on.roads.edges[0];
     const [ahead, back] = [edge.a, edge.b].map((from) => on.net.links.find((l) => l.edge === 0 && l.from === from)!);
     const curb: Curb = { floor: 'departures', building: 0, from: 100, to: 160, at: [130, 0] };
     expect(kerbAlong(ahead, edge, curb)).toEqual([100, 160]);
     expect(kerbAlong(back, edge, curb)).toEqual([140, 200]);
-    // Where the lanes were moved and the map's line is 360 m to the link's 300, the same share of it.
-    const drawn = { ...edge, mapped: { pts: [0, 0, 0, 360, 0, 0], len: 360 } };
-    const onTheMap = (kerb: readonly [number, number]): number[] => kerb.map((s) => Math.round((s / 300) * 360));
-    expect(onTheMap(kerbAlong(ahead, drawn, curb))).toEqual([100, 160]);
-    expect(onTheMap(kerbAlong(back, drawn, curb))).toEqual([200, 260]);
+    // Where the lanes were moved and the line made 28 m longer, all of it in its second half: the
+    // curb in its first half is where the map has it, not 14% further on.
+    const bent = scene([{ ...road([[0, 0], [100, 0], [150, 40], [200, 0]]), back: 2 }], 13);
+    const line = { ...bent.roads.edges[0], mapped: { pts: [0, 0, 0, 200, 0, 0], len: 200 } };
+    const [on2, off2] = [line.a, line.b].map((from) => bent.net.links.find((l) => l.edge === 0 && l.from === from)!);
+    expect(on2.len).toBeCloseTo(100 + 2 * Math.hypot(50, 40), 9);
+    const early: Curb = { ...curb, from: 50, to: 100, at: [75, 0] };
+    expect(kerbAlong(on2, line, early)).toEqual([50, 100]);
+    const [b0, b1] = kerbAlong(off2, line, early);
+    expect([b0, b1].map((s) => off2.len - s)).toEqual([100, 50].map((s) => expect.closeTo(s, 9)));
+  });
+
+  it('is pulled up at only with the whole of a vehicle on it, however near where it meant to the vehicle is held up', () => {
+    // A car in the kerb lane held up at `s` behind one standing just ahead, meaning to pull up at
+    // `meant` on a curb from 100 m to 200 m along its road; then the one ahead drives off.
+    const heldUp = (s: number, meant: number): { held: boolean; stopped: number[] } => {
+      const on = fittedScene([road([[0, 0], [500, 0]])], 13);
+      const ahead = park(place(on, 'car', [0], 1, s + 0.5 + 4.6, 0));
+      const car = place(on, 'car', [0], 1, s, 0);
+      on.traffic.planStop(car, on.link(0), meant, 60, [100, 200]);
+      const stopped: number[] = [];
+      let time = run(on, 5, () => {
+        if (car.stoppedUntil >= 0 && !stopped.length) stopped.push(car.s);
+      });
+      const held = stopped.length > 0;
+      ahead.stoppedUntil = -1;
+      on.traffic.release(ahead);
+      time = run(on, 60, () => {
+        if (car.stoppedUntil >= 0 && !stopped.length) stopped.push(car.s);
+      }, time);
+      expect(on.traffic.stats.stopsMade).toBe(stopped.length);
+      return { held, stopped };
+    };
+    // Its front 5 m past the curb's end, 8 m past where it meant to: it does not pull up there, nor
+    // anywhere further on.
+    expect(heldUp(205, 197)).toEqual({ held: false, stopped: [] });
+    // Its rear 2.6 m short of the curb's start, 8 m short of where it meant to: not there, but at its place once it can get there.
+    const short = heldUp(102, 110);
+    expect(short.held).toBe(false);
+    expect(short.stopped).toHaveLength(1);
+    expect(short.stopped[0] - VEHICLE_LENGTH.car).toBeGreaterThanOrEqual(100);
+    expect(Math.abs(short.stopped[0] - 110)).toBeLessThan(3);
+    // Wholly on the curb, 10 m short of where it meant to: there, behind the one ahead.
+    expect(heldUp(150, 160)).toMatchObject({ held: true, stopped: [expect.closeTo(150, 0)] });
   });
 
   it('on the map is 2.7 km on 23 links, each clear of every other road\'s lanes and beside its terminal', () => {
@@ -943,20 +982,21 @@ describe('the kerb', () => {
     const kerbs = net.links.filter((l) => edges[l.edge].curb && l.lanes >= 2).map((l) => ({ link: l, at: curbStretch(net, l, kerbOf(l)) }));
     const used = kerbs.filter((k) => k.at !== null);
     expect(used.length).toBeGreaterThanOrEqual(22);
-    expect(used.reduce((sum, k) => sum + k.at![1] - k.at![0], 0)).toBeGreaterThan(2600);
+    expect(used.reduce((sum, k) => sum + k.at!.to - k.at!.from, 0)).toBeGreaterThan(2600);
     // Some of them lose a part to a road that joins or leaves, and a few are lost whole.
-    expect(used.filter((k) => k.at![0] > 14 || k.at![1] < k.link.len - 10).length).toBeGreaterThanOrEqual(5);
+    expect(used.filter((k) => k.at!.lo > 0 || k.at!.hi < k.link.len).length).toBeGreaterThanOrEqual(5);
     expect(kerbs.length).toBeGreaterThan(used.length);
     for (const { link, at } of used) {
       const [own, until] = net.ownStretch(link, link.lanes - 1);
-      expect(at![0], `link ${link.id}`).toBeGreaterThanOrEqual(own);
-      expect(at![1], `link ${link.id}`).toBeLessThanOrEqual(until);
       const [from, to] = kerbOf(link);
-      expect(at![0], `link ${link.id}`).toBeGreaterThanOrEqual(from);
-      expect(at![1], `link ${link.id}`).toBeLessThanOrEqual(to);
+      expect(at!.lo, `link ${link.id}`).toBeGreaterThanOrEqual(Math.max(own, from));
+      expect(at!.hi, `link ${link.id}`).toBeLessThanOrEqual(Math.min(until, to));
+      // Where a driver means to pull up, the longest vehicle is wholly on the curb.
+      expect(at!.from, `link ${link.id}`).toBeGreaterThanOrEqual(at!.lo + VEHICLE_LENGTH.bus);
+      expect(at!.to, `link ${link.id}`).toBeLessThanOrEqual(at!.hi);
     }
     expect(new Set([...roads.airport.departuresCurbs, ...roads.airport.arrivalsCurbs])).toEqual(new Set(used.map((k) => k.link)));
-    // Every place a driver means to pull up at in the morning is on one of them.
+    // Every place a driver means to pull up at in the morning is on one of them, and the curb it is to stand on with it.
     let planned = 0;
     let time = 7.5 * 3600;
     const seen = new Set<number>();
@@ -969,8 +1009,9 @@ describe('the kerb', () => {
         planned += 1;
         const at = curbStretch(net, net.links[v.stopLink], kerbOf(net.links[v.stopLink]));
         expect(at, `link ${v.stopLink}`).not.toBeNull();
-        expect(v.stopS).toBeGreaterThanOrEqual(at![0]);
-        expect(v.stopS).toBeLessThanOrEqual(at![1]);
+        expect(v.stopS).toBeGreaterThanOrEqual(at!.from);
+        expect(v.stopS).toBeLessThanOrEqual(at!.to);
+        expect([v.stopFrom, v.stopTo]).toEqual([at!.lo, at!.hi]);
       }
     }
     expect(planned).toBeGreaterThan(60);

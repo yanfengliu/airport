@@ -128,8 +128,24 @@ export function curbsOf(edges: readonly RoadEdge[], buildings: readonly Terminal
   return curbs;
 }
 
+/** How far along a line of x, y, z triples the point of it nearest a place is, metres: the first such, where two are as near. */
+export function alongLine(pts: readonly number[], x: number, y: number): number {
+  let along = 0;
+  let best = 0;
+  let least = Infinity;
+  for (let i = 3; i < pts.length; i += 3) {
+    const [ax, ay, dx, dy] = [pts[i - 3], pts[i - 2], pts[i] - pts[i - 3], pts[i + 1] - pts[i - 2]];
+    const length = Math.hypot(dx, dy);
+    const t = length > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (length * length))) : 0;
+    const d = Math.hypot(x - ax - dx * t, y - ay - dy * t);
+    if (d < least) [least, best] = [d, along + length * t];
+    along += length;
+  }
+  return best;
+}
+
 /** The point `s` metres along a line of x, y, z triples. */
-function pointAlong(pts: readonly number[], s: number): [number, number] {
+export function pointAlong(pts: readonly number[], s: number): [number, number] {
   let along = 0;
   for (let i = 3; i < pts.length; i += 3) {
     const length = Math.hypot(pts[i] - pts[i - 3], pts[i + 1] - pts[i - 2]);

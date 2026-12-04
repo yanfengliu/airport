@@ -57,6 +57,9 @@ export interface Vehicle {
   stopLink: number;
   stopS: number;
   stopFor: number;
+  /** Where along that link the whole of the vehicle has to be for it to pull up, from its rear to its front: the curb. */
+  stopFrom: number;
+  stopTo: number;
   /** Times it has gone round again for its stop, after driving past it or missing a turn on the way. */
   stopTries: number;
   /** While stopped: when the stop ends. Negative when not stopped. */
@@ -146,8 +149,8 @@ const LANE_CHANGE_SECONDS = DRIVING.laneChangeSeconds;
  * lane it is leaving: two vehicles side by side closer than this would be inside each other.
  */
 const CLEAR_OF_LANE = 0.6;
-/** A driver who has come to a stand this near to where it meant to pull up, metres, has pulled up: behind someone already there, as often as not. */
-export const STOP_REACH = 22;
+/** A driver who has come to a stand this near to where it meant to pull up, metres, with the whole of the vehicle at the curb, has pulled up: behind someone already there, as often as not. */
+const STOP_REACH = 22;
 /** A driver in the kerb lane pulls up for its place until it is this far past it, metres; from there it has driven by. */
 const PAST_PLACE = 3;
 /** Times a driver who passed the curb, or missed a turn on the way to it, goes round to try again. */
@@ -301,6 +304,8 @@ export class RoadTraffic {
       stopLink: -1,
       stopS: 0,
       stopFor: 0,
+      stopFrom: 0,
+      stopTo: Infinity,
       stopTries: 0,
       stoppedUntil: -1,
       purpose: 0,
@@ -376,11 +381,15 @@ export class RoadTraffic {
     return entryLane(this.net, c, lane, vehicle.route, vehicle.routeAt + k + 1, vehicle.stopLink);
   }
 
-  /** Give a vehicle somewhere to pull up: at `s` on `link`, at the curb, for `seconds`. */
-  planStop(vehicle: Vehicle, link: number, s: number, seconds: number): void {
+  /**
+   * Give a vehicle somewhere to pull up: at `s` on `link`, at the curb, for `seconds`, with the
+   * whole of it `within` that stretch of the link when it does, wherever that is.
+   */
+  planStop(vehicle: Vehicle, link: number, s: number, seconds: number, within: readonly [number, number] = [0, Infinity]): void {
     vehicle.stopLink = link;
     vehicle.stopS = s;
     vehicle.stopFor = seconds;
+    [vehicle.stopFrom, vehicle.stopTo] = within;
     if (vehicle.link === link) this.setLaneRange(vehicle);
   }
 
@@ -876,8 +885,10 @@ export class RoadTraffic {
       // Close enough to another junction ahead now to choose a lane for it.
       if (vehicle.s >= vehicle.sortAt) this.setLaneRange(vehicle);
 
-      // Arrived at a planned stop?
-      if (vehicle.stopLink === vehicle.link && vehicle.v < 0.4 && Math.abs(vehicle.stopS - vehicle.s) < STOP_REACH && vehicle.lane === link.lanes - 1) {
+      // Arrived at a planned stop? Near where it meant to, in the kerb lane, and all of it at the
+      // curb: one held up short of the curb or past its end waits, or drives on round again.
+      const atCurb = vehicle.s - vehicle.length >= vehicle.stopFrom && vehicle.s <= vehicle.stopTo;
+      if (vehicle.stopLink === vehicle.link && vehicle.v < 0.4 && Math.abs(vehicle.stopS - vehicle.s) < STOP_REACH && vehicle.lane === link.lanes - 1 && atCurb) {
         vehicle.v = 0;
         vehicle.stuck = 0;
         vehicle.stoppedUntil = now + vehicle.stopFor;

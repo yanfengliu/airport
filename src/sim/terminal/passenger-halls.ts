@@ -2,7 +2,8 @@
 import type { Layout, Stand } from '../../shared/layout.ts';
 import { buildTerminalPlan, type Place, type TerminalPlan } from './plan.ts';
 
-export type PassengerHalls = Pick<TerminalPlan, 'holdroom' | 'claim' | 'customs' | 'checkpoint'>;
+/** What the road traffic needs of the terminals: where each flight's passengers check in, are screened and claim their bags, the ways they come and go by, and which building a place is in. */
+export type PassengerHalls = Pick<TerminalPlan, 'holdroom' | 'claim' | 'customs' | 'checkpoint' | 'ways' | 'buildingAt'>;
 
 function nearestPlace(at: { x: number; y: number }, choices: Iterable<Place>): Place | undefined {
   let nearest: Place | undefined;
@@ -31,8 +32,8 @@ const hallsForLayout = new WeakMap<Layout, PassengerHalls>();
 export function passengerHalls(layout: Layout): PassengerHalls {
   let halls = hallsForLayout.get(layout);
   if (!halls) {
-    const { holdroom, claim, customs, checkpoint } = buildTerminalPlan(layout);
-    halls = { holdroom, claim, customs, checkpoint };
+    const { holdroom, claim, customs, checkpoint, ways, buildingAt } = buildTerminalPlan(layout);
+    halls = { holdroom, claim, customs, checkpoint, ways, buildingAt };
     hallsForLayout.set(layout, halls);
   }
   return halls;

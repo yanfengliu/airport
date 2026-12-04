@@ -5,13 +5,14 @@ import { FlightBook } from '../src/sim/airside/flights.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { AIRLINE_BY_CODE } from '../src/sim/fleet.ts';
 import { Rng } from '../src/sim/rng.ts';
-import { PURPOSE } from '../src/sim/roads/airport.ts';
+import { PURPOSE, type CurbLink } from '../src/sim/roads/airport.ts';
 import { FlightCurbDemand } from '../src/sim/roads/flight-curbs.ts';
 import { RoadSim } from '../src/sim/roads/roads.ts';
 import type { Rotation } from '../src/sim/schedule.ts';
 import { Sim } from '../src/sim/sim.ts';
-import { arrivalStart } from '../src/sim/terminal/passenger-halls.ts';
-import { buildTerminalPlan } from '../src/sim/terminal/plan.ts';
+import { arrivalStart, type PassengerHalls } from '../src/sim/terminal/passenger-halls.ts';
+import { buildTerminalPlan, type Place, type PlaceKind } from '../src/sim/terminal/plan.ts';
+import { scene } from './helpers/small-roads.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 
 const layout = loadLayoutFromDisk();
@@ -23,14 +24,20 @@ const base: Rotation = {
   stand: 'B2', customs: false, internationalOut: false,
 };
 
-function scenario() {
+/** A book of one flight, at stand B2. */
+function flight() {
   const book = new FlightBook([base]);
   book.extendTo(0);
   const visit = [...book.visits.values()].find((v) => v.sta === base.arr)!;
   book.visits.clear();
   book.visits.set(visit.id, visit);
+  return { book, visit };
+}
+
+function scenario() {
+  const { book, visit } = flight();
   const road = new RoadSim(layout.roads, layout.land.bounds, [-975, -280], new Rng(42));
-  const demand = new FlightCurbDemand(book, layout.airfield.stands, road.net, road.airport.departuresCurbs, road.airport.arrivalsCurbs, plan);
+  const demand = new FlightCurbDemand(book, layout.airfield.stands, road.net, road.airport.curbLinks('departures'), road.airport.curbLinks('arrivals'), plan);
   return { book, visit, road, demand };
 }
 
@@ -111,30 +118,91 @@ it('uses the flight book on the normal simulation path while freeway traffic kee
   expect(sim.roads!.through.roads.get('US 101')!.admitted).toBeGreaterThan(0);
 });
 
-it('collects the full customs arrival at its international claim while departures keep their local share', () => {
-  const { visit, demand, road } = scenario();
+/**
+ * The share of a flight's pick-ups each of three made-up curbs gets, its passengers claiming their
+ * bags at `claim` and coming out by the nearest of `ways`. Terminal 0's curb is the first 300 m of
+ * a road of 1 km along y = 0; terminal 1's are the whole of a road of 150 m along y = 200 and the far
+ * 90 m of a road of 800 m along y = 240, whose own middle is at (150, 240) and the 90 m's at (505, 240).
+ */
+function pickUpShares(claim: [number, number], ways: [number, number][], buildingAt: (x: number, y: number) => number): number[] {
+  const { book, visit } = flight();
+  visit.onBlockAt = visit.sta;
+  const on = scene([
+    { pts: [[0, 0], [1000, 0]], lanes: 2, back: 0 },
+    { pts: [[75, 200], [225, 200]], lanes: 2, back: 0 },
+    { pts: [[-250, 240], [550, 240]], lanes: 2, back: 0 },
+  ], 13);
+  const curb = (way: number, building: number, from: number, to: number): CurbLink => ({ link: on.net.links[on.link(way)], building, from, to, lo: from - 14, hi: to + 10 });
+  const at = (kind: PlaceKind, [x, y]: [number, number]): Place => ({ id: 0, kind, name: kind, floor: 0, x, y, cell: 0, area: 'X', size: 0, room: -1, heading: 0 });
+  const halls: PassengerHalls = {
+    holdroom: new Map([[visit.stand, at('holdroom', claim)]]),
+    claim: new Map([['X', { domestic: at('claim', claim), international: at('claim', claim) }]]),
+    customs: new Map(),
+    checkpoint: new Map([['X', at('checkpoint', claim)]]),
+    ways: ways.map((w) => at('pickup', w)),
+    buildingAt,
+  };
+  const stands = layout.airfield.stands.filter((s) => s.id === visit.stand);
+  const demand = new FlightCurbDemand(book, stands, on.net, [], [curb(0, 0, 0, 300), curb(1, 1, 0, 150), curb(2, 1, 710, 800)], halls);
+  demand.update(visit.onBlockAt + 20 * 60);
+  expect(demand.perHour.pickUp).toBeGreaterThan(0);
+  const rng = new Rng(3);
+  const count = [0, 0, 0];
+  for (let i = 0; i < 4000; i += 1) count[demand.pick('pickUp', rng).edge] += 1;
+  return count.map((n) => n / 4000);
+}
+
+it('spreads a flight’s cars over the curbs near the hall its passengers come and go from, whichever terminal’s, by the middle of where vehicles pull up along each and in proportion to how long that is', () => {
+  // The passengers claim their bags at (150, 100), 100 m from the middle of terminal 0's curb and
+  // of terminal 1's first, and 382 m from that of its second, whose road's middle is 140 m off.
+  // They come out into terminal 0 by its door at (150, 10), 90 m off, near its curb; terminal 1's
+  // door is 95 m off. So both curbs near the hall, by their lengths, and not only the one near the
+  // door: the hall's cars are not all sent to one terminal's curb.
+  const shares = pickUpShares([150, 100], [[150, 10], [150, 195]], (_x, y) => (y < 100 ? 0 : 1));
+  expect(shares[0]).toBeCloseTo(300 / 450, 1);
+  expect(shares[1]).toBeCloseTo(150 / 450, 1);
+  expect(shares[2]).toBe(0);
+});
+
+it('sends some of a flight’s cars to the nearest curb of the terminal its passengers come out into, however far it is from their hall', () => {
+  // A boarding area's claim hall at (150, 330), whose passengers come out into terminal 0 by its
+  // door 10 m off: terminal 0's curb is 330 m from the hall, 200 m further than terminal 1's first.
+  const shares = pickUpShares([150, 330], [[150, 320]], (_x, y) => (y > 325 ? 2 : 0));
+  expect(shares[0]).toBeCloseTo(300 / 450, 1);
+  expect(shares[1]).toBeCloseTo(150 / 450, 1);
+  expect(shares[2]).toBe(0);
+});
+
+it('collects the full customs arrival at the curbs near the claim hall its passengers come out of, the curb of the terminal they come out into among them, while departures keep their local share', () => {
+  const { visit, demand } = scenario();
   visit.stand = 'F5';
   visit.rotation = { ...base, from: 'MEX', customs: true };
   visit.onBlockAt = visit.sta;
   const holdroom = plan.holdroom.get('F5')!;
   expect(arrivalStart(plan, holdroom, true).area).toBe('G');
-  const claim = plan.claim.get('G')!.international;
-  const links = road.airport.arrivalsCurbs;
-  const distances = links.map((l) => {
-    const p = road.net.point(l, l.len / 2, 0, { x: 0, y: 0, z: 0, heading: 0 });
-    return Math.hypot(claim.x - p.x, claim.y - p.y);
-  });
-  const allowed = new Set(links.filter((_, i) => distances[i] <= Math.min(...distances) + CONFIG.curbTraffic.frontageSpread));
-  const taken = new Set();
+  const { buildings } = layout.terminals;
+  const picks = new Map<string, number>();
   const rng = new Rng(42);
   let pickups = 0, dropoffs = 0;
   for (let t = visit.std - 5 * hour; t <= visit.std; t += 60) {
     demand.update(t);
-    if (demand.perHour.pickUp > 0) taken.add(demand.pick('pickUp', rng));
+    if (demand.perHour.pickUp > 0) {
+      for (let i = 0; i < 20; i += 1) {
+        const { name } = buildings[layout.roads.edges[demand.pick('pickUp', rng).edge].curb!.building];
+        picks.set(name, (picks.get(name) ?? 0) + 1);
+      }
+    }
     pickups += demand.perHour.pickUp / 60;
     dropoffs += demand.perHour.dropOff / 60;
   }
   expect(pickups).toBeCloseTo(100 * CONFIG.curbTraffic.tripsPerPassenger, 9);
   expect(dropoffs).toBeCloseTo(150 * CONFIG.curbTraffic.tripsPerPassenger * (1 - AIRLINE_BY_CODE.UA.connecting), 9);
-  expect(taken).toEqual(allowed);
+  // Its passengers come out of customs G into the International Terminal's hall, whose pick-up
+  // curb, on the lower road along its west front, is the nearest to their claim hall at the middle
+  // of where vehicles pull up along it, 154 m, though the middle of its road is 247 m; Terminal 3's
+  // three curbs from 159 to 203 m take the rest, by how long each is. By the roads' middles, and
+  // with no thought of the terminal they come out into, none went to the hall's curb.
+  const all = [...picks.values()].reduce((sum, n) => sum + n, 0);
+  expect(new Set(picks.keys())).toEqual(new Set(['International Terminal Main Hall', 'Terminal 3']));
+  expect(picks.get('International Terminal Main Hall')! / all).toBeGreaterThan(0.2);
 });

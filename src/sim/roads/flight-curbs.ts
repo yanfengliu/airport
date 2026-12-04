@@ -6,7 +6,9 @@ import { waveShare } from '../behaviour/arrivals/rates.ts';
 import { CONFIG } from '../config.ts';
 import { AIRLINE_BY_CODE } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
+import type { Place } from '../terminal/plan.ts';
 import { arrivalStart, holdroomForStand, type PassengerHalls } from '../terminal/passenger-halls.ts';
+import type { CurbLink } from './airport.ts';
 import type { Link, RoadNet } from './net.ts';
 
 type Direction = 'dropOff' | 'pickUp';
@@ -14,11 +16,21 @@ type Location = { x: number; y: number };
 type Frontage = { index: number; share: number }[];
 const settings = CONFIG.curbTraffic;
 
-/** Spread vehicles over the nearby curb segments in proportion to their available frontage. */
-function frontage(at: Location, links: readonly Link[], positions: Location[]): Frontage {
-  const distances = positions.map((p) => Math.hypot(p.x - at.x, p.y - at.y));
+/**
+ * Spread vehicles over the curbs near the hall where a flight's passengers come and go, `at`: the
+ * curb whose stretch where vehicles pull up has its middle nearest the hall, those within a little
+ * of that, and however far it is the nearest curb of the terminal whose way the passengers take,
+ * `building`; each in proportion to how long its stretch is. Not that terminal's curbs alone: the
+ * International Terminal has one pick-up curb, 115 m of a single lane to pull up in, and with all
+ * the cars for its customs halls sent there more came to its road than left it
+ * (docs/design/road-lanes.md, Tried and dropped).
+ */
+function frontage(at: Location, building: number, curbs: readonly CurbLink[], middles: readonly Location[]): Frontage {
+  const distances = middles.map((p) => Math.hypot(p.x - at.x, p.y - at.y));
   const limit = Math.min(...distances) + settings.frontageSpread;
-  const eligible = distances.flatMap((d, index) => d <= limit ? [{ index, share: links[index].len }] : []);
+  let own = -1;
+  for (let i = 0; i < curbs.length; i += 1) if (curbs[i].building === building && (own < 0 || distances[i] < distances[own])) own = i;
+  const eligible = distances.flatMap((d, index) => (d <= limit || index === own ? [{ index, share: curbs[index].to - curbs[index].from }] : []));
   const length = eligible.reduce((sum, l) => sum + l.share, 0);
   for (const l of eligible) l.share /= length;
   return eligible;
@@ -32,13 +44,25 @@ export class FlightCurbDemand {
   private readonly byStand = new Map<string, { departures: Frontage; domestic: Frontage; international: Frontage }>();
   private minute = -Infinity;
 
-  constructor(book: FlightBook, stands: readonly Stand[], net: RoadNet, departures: readonly Link[], arrivals: readonly Link[], plan: PassengerHalls) {
+  constructor(book: FlightBook, stands: readonly Stand[], net: RoadNet, departures: readonly CurbLink[], arrivals: readonly CurbLink[], plan: PassengerHalls) {
     this.book = book;
-    this.links = { dropOff: departures, pickUp: arrivals };
+    this.links = { dropOff: departures.map((c) => c.link), pickUp: arrivals.map((c) => c.link) };
     this.weights = { dropOff: new Array<number>(departures.length).fill(0), pickUp: new Array<number>(arrivals.length).fill(0) };
-    const midpoints = (links: readonly Link[]): Location[] => links.map((l) => net.point(l, l.len / 2, 0, { x: 0, y: 0, z: 0, heading: 0 }));
-    const upper = midpoints(departures);
-    const lower = midpoints(arrivals);
+    // The middle of where vehicles pull up along each curb link.
+    const middles = (curbs: readonly CurbLink[]): Location[] => curbs.map((c) => net.point(c.link, (c.from + c.to) / 2, 0, { x: 0, y: 0, z: 0, heading: 0 }));
+    const upper = middles(departures);
+    const lower = middles(arrivals);
+    // The terminal whose curb a hall's passengers go out to or come in from: that of the way of the
+    // kind nearest the hall, which they take (`Terminals.nearestWay`).
+    const served = (place: Place, kind: 'curb' | 'pickup'): number => {
+      let way: Location = place;
+      let least = Infinity;
+      for (const w of plan.ways) {
+        const d = Math.hypot(w.x - place.x, w.y - place.y);
+        if (w.kind === kind && d < least) [way, least] = [w, d];
+      }
+      return plan.buildingAt(way.x, way.y);
+    };
     for (const stand of stands) {
       // Remote stands bus to the nearest holdroom, just as the people simulation does.
       const holdroom = holdroomForStand(plan, stand);
@@ -49,9 +73,9 @@ export class FlightCurbDemand {
       const domestic = plan.claim.get(area)?.domestic ?? hall;
       const international = plan.claim.get(customsArea)?.international ?? plan.checkpoint.get(customsArea) ?? hall;
       this.byStand.set(stand.id, {
-        departures: frontage(hall, departures, upper),
-        domestic: frontage(domestic, arrivals, lower),
-        international: frontage(international, arrivals, lower),
+        departures: frontage(hall, served(hall, 'curb'), departures, upper),
+        domestic: frontage(domestic, served(domestic, 'pickup'), arrivals, lower),
+        international: frontage(international, served(international, 'pickup'), arrivals, lower),
       });
     }
   }

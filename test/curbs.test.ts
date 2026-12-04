@@ -13,6 +13,7 @@ import { ARRIVALS_LEVEL, KERB_STEP } from '../src/shared/storeys.ts';
 import { insidePolygon } from '../src/sim/terminal/fittings.ts';
 import { AIRLINES } from '../src/sim/fleet.ts';
 import { Rng } from '../src/sim/rng.ts';
+import { atCurb } from '../src/sim/roads/airport.ts';
 import { RoadSim } from '../src/sim/roads/roads.ts';
 import { buildTerminalPlan, FLOOR } from '../src/sim/terminal/plan.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
@@ -114,33 +115,43 @@ describe('the terminals’ curbs', () => {
     expect(new Set(ownWays.map((w) => w.kind))).toEqual(new Set(['curb', 'pickup']));
   });
 
-  it('has the road traffic stop at the same curbs, and at the hall’s only along its front', () => {
+  it('has the road traffic stop at the same curbs, and at the hall’s only along its front, each vehicle wholly at the curb in its kerb lane', () => {
     const roads = new RoadSim(layout.roads, layout.land.bounds, [-975, -280], new Rng(1).fork('roads'));
     const { net, airport } = roads;
     const marked = new Set(curbs.map(({ k }) => k));
     for (const link of [...airport.departuresCurbs, ...airport.arrivalsCurbs]) expect(marked.has(link.edge), `link ${link.id}`).toBe(true);
     expect(new Set(airport.departuresCurbs.map((l) => edges[l.edge].curb!.floor))).toEqual(new Set(['departures']));
     expect(new Set(airport.arrivalsCurbs.map((l) => edges[l.edge].curb!.floor))).toEqual(new Set(['arrivals']));
-    const own = [...airport.departuresCurbs, ...airport.arrivalsCurbs].filter((l) => edges[l.edge].curb!.building === hall);
+    const stretches = new Map([...airport.curbLinks('departures'), ...airport.curbLinks('arrivals')].map((c) => [c.link.id, c]));
+    const own = [...stretches.values()].filter((c) => edges[c.link.edge].curb!.building === hall);
     expect(own.length).toBeGreaterThanOrEqual(2);
-    // Every stop planned on the hall's curbs over an hour is where its road runs beside the hall at its kerb.
-    const planned = new Map<number, IndoorFloor>();
+    // Every vehicle that pulls up at a curb over an hour stands wholly on it, in its kerb lane; at
+    // the hall's, all of it where its road runs beside the hall at its kerb.
+    const stopped = new Map<number, IndoorFloor | null>();
     let time = 10 * 3600;
     for (let step = 0; step < 3600 / 0.5; step += 1) {
       time += 0.5;
       roads.step(0.5, time, time);
       for (const v of roads.traffic.vehicles) {
-        const link = net.links[v.stopLink];
-        if (!link || edges[link.edge].curb?.building !== hall || planned.has(v.id)) continue;
+        if (!atCurb(v) || stopped.has(v.id)) continue;
+        const link = net.links[v.link];
+        const at = stretches.get(link.id);
+        expect(at, `vehicle ${v.id} on link ${link.id}`).toBeDefined();
+        expect(v.lane).toBe(link.lanes - 1);
+        expect(v.s - v.length, `link ${link.id}`).toBeGreaterThanOrEqual(at!.lo);
+        expect(v.s, `link ${link.id}`).toBeLessThanOrEqual(at!.hi);
         const curb = edges[link.edge].curb!;
-        const p = net.point(link, v.stopS, 0, { x: 0, y: 0, z: 0, heading: 0 });
-        expect(Math.abs(p.z - kerbOf(hall, curb.floor)), `link ${link.id} at ${v.stopS.toFixed(0)}`).toBeLessThanOrEqual(0.8);
-        expect(flatRingDistance(p.x, p.y, buildings[hall].poly.outer)).toBeLessThanOrEqual(46);
-        planned.set(v.id, curb.floor);
+        stopped.set(v.id, curb.building === hall ? curb.floor : null);
+        if (curb.building !== hall) continue;
+        for (const s of [v.s - v.length, v.s]) {
+          const p = net.point(link, s, link.lanes - 1, { x: 0, y: 0, z: 0, heading: 0 });
+          expect(Math.abs(p.z - kerbOf(hall, curb.floor)), `link ${link.id} at ${s.toFixed(0)}`).toBeLessThanOrEqual(0.8);
+          expect(flatRingDistance(p.x, p.y, buildings[hall].poly.outer)).toBeLessThanOrEqual(46);
+        }
       }
     }
     // Vehicles set down at the upper road and pick up at the lower one.
-    const floors = [...planned.values()];
+    const floors = [...stopped.values()];
     expect(floors.filter((f) => f === 'departures').length).toBeGreaterThan(10);
     expect(floors.filter((f) => f === 'arrivals').length).toBeGreaterThan(10);
   });
