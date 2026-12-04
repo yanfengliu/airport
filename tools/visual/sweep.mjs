@@ -173,12 +173,12 @@ try {
         if (kind === 'claim') {
           t.fittings.carousels.forEach((c, i) => {
             const n = t.bagsOnCarousel(i);
-            if (!best || n > best.n) best = { x: c.x, y: c.y, h: 0.6, n };
+            if (!best || n > best.n) best = { x: c.x, y: c.y, h: c.level, n };
           });
         } else {
           for (const [id, q] of t.queues) {
             const p = t.plan.places[id];
-            if (p.kind === kind && (!best || q.line.length > best.n)) best = { x: p.x, y: p.y, h: 7.2, n: q.line.length };
+            if (p.kind === kind && (!best || q.line.length > best.n)) best = { x: p.x, y: p.y, h: t.plan.heightAt(p.floor, p.x, p.y), n: q.line.length };
           }
         }
         window.__sfo.camera.setView({ x: best.x, y: best.y, h: best.h, distance, tilt: 50, bearing: 30 }, true);

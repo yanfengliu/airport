@@ -27,7 +27,7 @@ import { UNREACHABLE } from '../behaviour/walking/grid.ts';
 import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
 import { PassengerBridges, type ParkedAircraft, type Passage } from './passenger-bridges.ts';
 import { ACT, BRIDGE_FLOW, People, POSE, ROLE, STEP } from './people.ts';
-import { FLOOR, FLOOR_HEIGHT, WALL_THROUGH, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
+import { FLOOR, WALL_THROUGH, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
 import { LANE_WIDTH, LINE_GAP, lanesFor, ROPE_FOOT, ServiceQueue, TURN_IN, wayToServer, wayFromServer, type ServerAt } from './queue.ts';
 import { Obstacles } from '../behaviour/walking/obstacles.ts';
 import { Facility } from '../behaviour/lines/facility.ts';
@@ -782,7 +782,7 @@ export class Terminals {
       this.stations.set(`${way.kind}:${way.name}`, station);
       this.stationOfWay.set(way.id, station);
     }
-    this.people = new People(CAPACITY, this.plan.grids, (floor) => FLOOR_HEIGHT[floor] ?? 0, STATION_SIGNALS + this.stationList.length);
+    this.people = new People(CAPACITY, this.plan.grids, (floor, cell) => this.plan.heights[floor][cell], STATION_SIGNALS + this.stationList.length);
     this.stats = {
       departing: { created: 0, boarded: 0, missed: 0, cancelled: 0, placed: 0, hurried: 0 },
       arriving: { created: 0, left: 0, alreadyGone: 0 },

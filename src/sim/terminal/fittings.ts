@@ -148,6 +148,8 @@ export interface Carousel {
   /** The claim hall it stands in, by place id. */
   place: number;
   floor: number;
+  /** Height above the ground of the floor it stands on, metres. */
+  level: number;
   x: number;
   y: number;
   heading: number;
@@ -424,9 +426,12 @@ class Layouter {
   /** The terminals' outside walls, as drawn: nothing stands beyond them. */
   private readonly walls: ((x: number, y: number) => boolean) | null;
   private readonly inner: InnerWalls | null;
+  /** Height of a floor where a point is (`TerminalPlan.heightAt`). */
+  readonly heightAt: (floor: number, x: number, y: number) => number;
 
-  constructor(grids: NavGrid[], walls: readonly PolygonData[] = [], inner: InnerWalls | null = null) {
+  constructor(grids: NavGrid[], heightAt: (floor: number, x: number, y: number) => number, walls: readonly PolygonData[] = [], inner: InnerWalls | null = null) {
     this.grids = grids;
+    this.heightAt = heightAt;
     this.walls = walls.length ? withinAny(walls) : null;
     this.inner = inner;
   }
@@ -640,7 +645,7 @@ const SERVED_HALF = 0.3;
 
 /** Everything inside the terminals, laid out from the plan, its queues and the mapped rooms. */
 export function buildFittings(layout: Layout, plan: TerminalPlan, queues: ReadonlyMap<number, ServiceQueue>, brandOf: (place: Place) => number, island: (place: Place) => boolean = () => false): Fittings {
-  const out = new Layouter(plan.grids, layout.terminals.buildings.map((b) => b.poly), new InnerWalls(plan.walls, plan.closed));
+  const out = new Layouter(plan.grids, plan.heightAt, layout.terminals.buildings.map((b) => b.poly), new InnerWalls(plan.walls, plan.closed));
   const span = new Map(layout.airfield.stands.map((s) => [s.id, s.span] as const));
   const gateSpan = new Map<number, number>();
   for (const [stand, place] of plan.holdroom) gateSpan.set(place.id, Math.max(gateSpan.get(place.id) ?? 0, span.get(stand) ?? 36));
@@ -1473,7 +1478,7 @@ function mappedClaimBelts(out: Layouter, layout: Layout, hall: Place, claims: Pl
 function putPublicCarousel(out:Layouter, hall:Place, room:PolygonData, island:PolygonData,
   shape:Pick<Carousel,'x'|'y'|'length'|'width'|'heading'|'publicNumber'|'publicTerminal'>):number {
   const track=claimTrack(island.outer), index=out.carousels.length;
-  out.carousels.push({...shape,track,floor:hall.floor,place:hall.id});
+  out.carousels.push({...shape,track,floor:hall.floor,level:out.heightAt(hall.floor,shape.x,shape.y),place:hall.id});
   out.claim(hall.floor,shape.x,shape.y,shape.heading,shape.length/2,shape.width/2,true,island);
   const spots:number[]=[];
   const length=ringLength(track.outline), count=Math.floor(length/1.15);
@@ -1500,7 +1505,7 @@ function carousels(out: Layouter, layout: Layout, claim: Place): void {
   const list: number[] = [];
   const put = (x: number, y: number, heading: number, length: number, width: number): void => {
     const index = out.carousels.length;
-    out.carousels.push({ place: claim.id, floor, x, y, heading, length, width });
+    out.carousels.push({ place: claim.id, floor, level: out.heightAt(floor, x, y), x, y, heading, length, width });
     out.claim(floor, x, y, heading, length / 2, width / 2, true);
     list.push(index);
   };

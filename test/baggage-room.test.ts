@@ -9,7 +9,7 @@ import { CASE_GRIP, bendAtHip, caseColour } from '../src/render/dynamic/claim-ca
 import { claimPalm } from '../src/render/models/claim-motion.ts';
 
 const models=loadModelsFromDisk(ROOM_MODELS);
-const carousels=[0,1].map(i=>({x:0,y:0,heading:0,width:6,length:20,place:i,floor:0}));
+const carousels=[0,1].map(i=>({x:0,y:0,heading:0,width:6,length:20,place:i,floor:0,level:0.6}));
 const counts=()=>({arrived:0,delivered:0,collected:0,lost:0, swept: 0});
 const cases:RoomCase[]=[{id:37,fedAt:102},{id:42,fedAt:106}];
 const r=(left:number,top:number,width:number,height:number)=>({left,top,width,height,right:left+width,bottom:top+height}) as DOMRectReadOnly;

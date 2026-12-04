@@ -14,7 +14,6 @@ import { Sim } from '../src/sim/sim.ts';
 import { NavGrid, UNREACHABLE } from '../src/sim/behaviour/walking/grid.ts';
 import { preference } from '../src/sim/behaviour/walking/steering.ts';
 import { ACT, People, ROLE, STEP } from '../src/sim/terminal/people.ts';
-import { FLOOR_HEIGHT } from '../src/sim/terminal/plan.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { once } from './helpers/once.ts';
 
@@ -133,7 +132,7 @@ describe('walking in the terminals', () => {
   it('brings every walker to where they are going, from anywhere round it, at any pace and with any offset', () => {
     const t = terminals();
     const grids = t.plan.grids;
-    const people = new People(120_000, grids, (floor) => FLOOR_HEIGHT[floor] ?? 0);
+    const people = new People(120_000, grids, (floor, cell) => t.plan.heights[floor][cell]);
     const walkers: { id: number; field: Uint16Array; cap: number; what: string }[] = [];
     let n = 0;
     const gates = t.plan.places.filter((p) => p.kind === 'holdroom');
@@ -179,7 +178,7 @@ describe('walking in the terminals', () => {
   it('turns nobody back and forth between two cells where each has two ways on as good as each other', () => {
     const t = terminals();
     const grids = t.plan.grids;
-    const people = new People(150_000, grids, (floor) => FLOOR_HEIGHT[floor] ?? 0);
+    const people = new People(150_000, grids, (floor, cell) => t.plan.heights[floor][cell]);
     const fieldOf = new Map<number, Uint16Array>();
     const traps: number[] = [];
     // To every gate: for each cell and each neighbour beside it, the cells each of them steps on

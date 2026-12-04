@@ -16,7 +16,7 @@ import { loadLayoutFromDisk } from './helpers/layout.ts';
 
 const rotation:Rotation = { id:0, airline:'UA', type:'B738', tail:'N1', arrFlight:'UA 1', depFlight:'UA 2',
   from:'LAX', to:'SEA', arr:0,dep:3600,paxIn:45,paxOut:45,stand:'E2',customs:false,internationalOut:false };
-const belt = {x:0,y:0,length:22,width:6,heading:0,floor:FLOOR.arrivals,place:1};
+const belt = {x:0,y:0,length:22,width:6,heading:0,floor:FLOOR.arrivals,level:0.6,place:1};
 function visits() {
   const book = new FlightBook([rotation,{...rotation,id:1,stand:'E4'}]);
   book.extendTo(0);

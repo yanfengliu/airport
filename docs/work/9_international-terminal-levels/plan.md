@@ -1,0 +1,56 @@
+# Raise the International Terminal to its real levels
+
+Status: active
+Owner: Claude, main session
+Created: 2026-12-03
+Updated: 2026-12-03
+
+## Problem and outcome
+
+The simulation puts every terminal's floors at one height each: the arrivals floor at 0.6 m, check-in and the gates at 7.2 m. The International Terminal's Main Hall is not built like the domestic terminals. It stands over the airport's access roads, which cross under it at the ground, and its levels are a storey higher: SFO calls its arrivals (customs, immigration, baggage claim) Level 2 and its check-in Level 3, against Levels 1 and 2 in the domestic terminals. The map says the same three ways. Its indoor levels put the hall's claim halls, customs and arrival hall on the same level number as the gates of Boarding Areas A and G, and check-in one above. Its roads put the two curbs on the hall's west front a storey apart, at 6.5 m and 11.5 m. And it has the access roads at the ground under the hall.
+
+So with the hall's arrivals floor at 0.6 m, 870 m of road runs through it: cars drive through the arrival hall, customs' secondary rooms and the claim halls' ends, and an X-ray machine stands on the Arrivals road. The two departures ramps that climb under the hall to the 6.5 m roadway run up through its check-in floor too. The hall's curbs are laid at the middle of those ramps, inside the building, and not on the curb roads at its front.
+
+The outcome: the hall's arrivals level at the gates' height, 7.2 m, and its check-in a storey above, over the roads that cross under it, each opening onto its own curb road on the west front, where its drop-off and pick-up are. Nothing anywhere in the simulation drives through a floor people walk on.
+
+The test that holds it, `test/roads-through-floors.test.ts`, was written first and fails on the tree this unit starts from (4b7c4ba). Besides the hall it finds airside service roads running through the ground floors of Terminals 1, 2 and 3 and Boarding Area C, where the map has them pass through the buildings at the apron's level, and the outer metre or two of the departures roads at Terminals 1 and 3 and Boarding Area C under the edge of the check-in floor. Those are the same fault and are mended here too. The test joins the suite in the milestone that makes it pass.
+
+## Scope
+
+Included, each milestone merged to main on its own:
+
+- M1, a floor's height where it is. Each floor keeps one walking grid across the terminals, and gets a height for each of its cells. Everything that put a person, a fitting, a wall, a slab, a stair or a sign at a floor's one height asks the plan for the height where it is. No height changes yet, so the simulation runs as it did and the goldens stay as they are.
+- M2, the hall raised. The International Terminal's floors at their levels, with what stands on them; the hall's drop-off on the 11.5 m road along its west front and its pick-up on the 6.5 m road there, for the passengers and the road traffic alike. The goldens are written anew and the commit says why.
+- M3, the floors kept off the roads. No walking floor anywhere over a road's paving at a height a vehicle would hit, or under it without headroom: the tops of the two ramps under the hall, the airside passages through the domestic ground floors and the edges of the domestic curbs. What stood on the floor that goes moves. `test/roads-through-floors.test.ts` joins the suite.
+
+Excluded: Boarding Areas A and G keep their gates and their shops on one level, the gates' (the map has their shops and checkpoints a level up; that is a change of its own). The roads keep the heights the map build gives them: the raw extract is not on this machine and is not fetched again without the owner's leave. Stairs, escalators and lifts are not modelled anywhere yet; a person still changes level where they change floor, as before.
+
+## Approach
+
+Heights by building. Each terminal building has three storeys, the heights of its arrivals, check-in and gate floors (`src/shared/storeys.ts`). They follow from the map's level for its arrivals floor: 0 in the domestic terminals, so 0.6, 7.2 and 7.2 m; 1 in the International Terminal's hall and its two boarding areas, so 7.2, 12.2 and 7.2 m. The check-in floor's height is its curb road's, 11.5 m, and the kerb step, 0.7 m, as the domestic check-in floor's 7.2 m is its 6.5 m road's and the step. The gates stay at the jet bridges' 7.2 m everywhere. The plan gives every walkable cell the storey of the building it is in, or of the nearest, and answers the height of a floor at any point (`heightAt`, `levelHeightAt`); nothing else turns a floor into a height, which `test/repo.test.ts` holds.
+
+Where people change level. With the gates at one height everywhere, a traveller in the International Terminal changes level where they change floor, as in the domestic terminals: at the checkpoint, from check-in at 12.2 m to the gates at 7.2 m, and at customs not at all, since the hall's arrivals level is the gates'. On one floor the height changes only where two buildings of different storeys meet: where the International Terminal's arrivals and check-in floors join those of Terminals 1 and 3. There a person steps up or down a storey from one cell to the next, as at a change of floor; a test holds that no step is anywhere else.
+
+The departures slab. A building whose check-in and gate floors are at one height has one slab under them, as before. In the International Terminal they are not: its slab is at check-in's height where the floor is landside (within reach of the departures road, the same line the plan divides the floors by) and at the gates' height beyond it, each part clipped to the building's outline.
+
+Curbs. Which roads are curbs is worked out once, as the layout is made, and the passengers' ways in and out and the road traffic's stops both take it from there. A road named for the departures or the arrivals curb serves the floor it is named for of the terminal nearest it, if it is at that floor's kerb height, within 3 m. A terminal with no such road for a floor has the unnamed public roads that run beside it at that floor's kerb height instead, along the stretch that does. So the ramps under the hall, and the named roads beside it a storey below its floors, stop being its curbs, and its west-front roads become them.
+
+Floors off the roads. A walkable cell whose middle lies on a road's paving is no floor where the paving is less than 4.5 m under the floor (4.1 m for the tallest vehicle and 0.4 m of slab) or less than 3 m over it (2.4 m of headroom and a 0.6 m deck). The plan leaves such cells out as it makes the floors, with the cells' heights as the buildings' storeys have them.
+
+## Acceptance criteria
+
+- [ ] `test/roads-through-floors.test.ts` passes: no road's paving within 4.5 m under or 3 m over any walking floor, on every floor of every terminal.
+- [ ] The Main Hall's claim halls, customs and arrival hall stand at 7.2 m and its check-in hall at 12.2 m, held by a test on the plan; the visual sweep's International Terminal captures, with the roofs off, show both floors over the roads and nothing driving through them.
+- [ ] Passengers still come and go by every way they did: the people day's criteria pass, and the hall's drop-off and pick-up are on its west-front roads, for the passengers and the road traffic.
+- [ ] The gates pass, the goldens are re-pinned with the reason, and the defect is in `docs/learning/defect-register.md`.
+
+## Implementation steps
+
+- [x] M1, a floor's height where it is.
+- [ ] M2, the hall raised and its curbs on its west front.
+- [ ] M3, the floors kept off the roads.
+- [ ] Independent review of the three together, its findings fixed or recorded.
+
+## Outcome
+
+Pending.

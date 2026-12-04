@@ -25,7 +25,7 @@ it.each(['D', 'E', 'F'])('walks from the %s exit to every assigned public claim 
   expect(rings).toHaveLength(11);
   expect(t.fittings.carouselsOf.get(hall.id)).toHaveLength(letter === 'D' ? 4 : 7);
   const capacity = t.fittings.carouselsOf.get(hall.id)!.reduce((n,i) => n + t.fittings.claimSpots[i].length/3, 0);
-  const people = new People(capacity, t.plan.grids, () => 0.6);
+  const people = new People(capacity, t.plan.grids, (floor, cell) => t.plan.heights[floor][cell]);
   people.claimAisles = t.plan.claimAisles;
   const toHall = people.addField(FLOOR.arrivals, field, hall.x, hall.y);
   const goals: [number,number][] = [];

@@ -52,7 +52,7 @@ const moments: AppMoment[] = views.map((v) => ({
   seed: 8,
   steps: 1,
   inside: v.floor === 0 ? 'arrivals' : 'departures',
-  view: { x: v.x, y: v.y, h: v.floor === 0 ? 0.6 : 7.2, distance: 22, bearing: v.bearing, tilt: 42 },
+  view: { x: v.x, y: v.y, h: t.plan.heightAt(v.floor, v.x, v.y), distance: 22, bearing: v.bearing, tilt: 42 },
   checksum: 0,
   person: -1,
   serial: -1,

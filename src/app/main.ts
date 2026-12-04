@@ -31,7 +31,6 @@ import { INSIDE, SPEEDS, createHud, type Inside, type PanelId } from '../ui/hud.
 import { createInspector } from '../ui/inspector.ts';
 import { passengerMaps } from '../ui/terminal-map-data.ts';
 import { createTerminalMap } from '../ui/terminal-map.ts';
-import { FLOOR, FLOOR_HEIGHT } from '../sim/terminal/plan.ts';
 import { createBaggageRoom } from '../render/baggage-room.ts';
 import { createOpsPanel } from '../ui/ops.ts';
 import { describeAircraft, pickAircraft } from './inspect.ts';
@@ -254,7 +253,7 @@ async function start(): Promise<void> {
     select(null);
     presetId = null;
     setInside(p.floor);
-    const h = FLOOR_HEIGHT[p.floor === 'arrivals' ? FLOOR.arrivals : FLOOR.landside];
+    const h = sim.terminals!.plan.levelHeightAt(p.floor, p.x, p.y);
     camera.setView({ x: p.x, y: p.y, h, distance: p.distance, bearing: 0, tilt: 12 });
   }, () => togglePanel('map'));
   const refreshPanels = (): void => {

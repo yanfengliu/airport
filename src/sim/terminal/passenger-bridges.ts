@@ -8,7 +8,7 @@ import type { Visit } from '../airside/flights.ts';
 import { insidePolygon, InnerWalls, type Fittings } from './fittings.ts';
 import { UNREACHABLE } from '../behaviour/walking/grid.ts';
 import { BRIDGE_FLOW, STEP, type People } from './people.ts';
-import { FLOOR, FLOOR_HEIGHT, type TerminalPlan } from './plan.ts';
+import { FLOOR, type TerminalPlan } from './plan.ts';
 
 export type ParkedAircraft = (visit: Visit) => Aircraft | undefined;
 export interface Passage { field: number; anchor: number; points: readonly WalkwayPoint[] }
@@ -69,7 +69,7 @@ export class PassengerBridges {
       const approach = this.thresholdApproach(threshold, reach);
       if (!approach) return;
       const { cell, landing } = approach;
-      const position = { x: grid.cx[cell], y: grid.cy[cell], height: FLOOR_HEIGHT[FLOOR.airside] };
+      const position = { x: grid.cx[cell], y: grid.cy[cell], height: this.plan.heights[FLOOR.airside][cell] };
       door = {
         approach: landing ? [position, landing] : [position],
         field: this.people.addField(FLOOR.airside, grid.field([cell]), position.x, position.y),

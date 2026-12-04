@@ -12,7 +12,6 @@ import { loadLayoutFromDisk } from '../../test/helpers/layout.ts';
 import { CONFIG } from '../../src/sim/config.ts';
 import { UNREACHABLE } from '../../src/sim/behaviour/walking/grid.ts';
 import { ACT, People, ROLE, STEP } from '../../src/sim/terminal/people.ts';
-import { FLOOR_HEIGHT } from '../../src/sim/terminal/plan.ts';
 import { appSim, SegmentIndex } from './study.ts';
 
 const argv = process.argv.slice(2);
@@ -34,7 +33,7 @@ const stuckAt: string[] = [];
 for (const goal of goals) {
   const grid = t.plan.grids[goal.floor];
   const field = t.plan.field(goal);
-  const people = new People(4096, t.plan.grids, (floor) => FLOOR_HEIGHT[floor] ?? 0);
+  const people = new People(4096, t.plan.grids, (floor, cell) => t.plan.heights[floor][cell]);
   people.obstacles = obstacles;
   const f = people.addField(goal.floor, field, goal.x, goal.y);
   const ids: number[] = [];

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { InnerWalls, withinAny } from '../../sim/terminal/fittings.ts';
 import type { Fitting } from '../../sim/terminal/fittings.ts';
-import { FLOOR, FLOOR_HEIGHT } from '../../sim/terminal/plan.ts';
+import { FLOOR } from '../../sim/terminal/plan.ts';
 import type { Terminals } from '../../sim/terminal/terminals.ts';
 import { MeshBuilder, rgb } from '../builder.ts';
 
@@ -42,7 +42,7 @@ export function gateSigns(t: Terminals): GateSign[] {
       .find(([x, y]) => !walls.across(FLOOR.airside, x, y, q.heading + Math.PI / 2, 1.21, 0.17)
         && [-1.21, 0, 1.21].every((w) => indoors(x - uy * w, y + ux * w))
         && !signs.some((s) => Math.hypot(s.x - x, s.y - y) < 2.5));
-    if (spot) signs.push({ label, x: spot[0], y: spot[1], h: FLOOR_HEIGHT[FLOOR.airside], facing: q.heading + Math.PI });
+    if (spot) signs.push({ label, x: spot[0], y: spot[1], h: t.plan.heightAt(FLOOR.airside, spot[0], spot[1]), facing: q.heading + Math.PI });
   }
   // Each gate's podium shows the gate on its screen.
   for (const sign of signs) sign.podium = t.fittings.podiums.get(t.plan.holdroom.get(sign.label)!.id);

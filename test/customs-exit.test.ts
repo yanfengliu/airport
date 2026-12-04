@@ -232,30 +232,30 @@ describe('where customs has a party\'s bags, in a made-up room', () => {
   it('lies each bag on the X-ray\'s belt from when it is lifted on until it is lifted off, carried along at the belt\'s speed', () => {
     // Lifted on at 0 and 6 s, the first lifted off at 31 s and the second not yet known.
     const i = xray([0, 6], [31, NaN]);
-    expect(setDown(2, i, exit, FLOOR.arrivals, -1)).toEqual([null, null]);
-    const at10 = setDown(2, i, exit, FLOOR.arrivals, 10);
+    expect(setDown(2, i, exit, floor, -1)).toEqual([null, null]);
+    const at10 = setDown(2, i, exit, floor, 10);
     expect(at10[0]).toEqual({ x: 10 * speed, y: 0, top: floor + XRAY_BELT, heading: 0 });
     expect(at10[1]!.x).toBeCloseTo(4 * speed, 9);
   });
 
   it('stops a bag at the belt\'s end, and the one behind it short of it until it is lifted off', () => {
     const i = xray([0, 6], [31, NaN]);
-    const at30 = setDown(2, i, exit, FLOOR.arrivals, 30);
+    const at30 = setDown(2, i, exit, floor, 30);
     expect(at30[0]!.x).toBeCloseTo(6.6, 9);
     // Short of the first by a bag's length lying down and a little room, not on it.
     expect(at30[1]!.x).toBeLessThan(6.6 - 0.8);
     expect(at30[1]!.x).toBeGreaterThan(6.6 - 1);
     // The first lifted off: in its owner's hands, and the second on along the belt.
-    const at32 = setDown(2, i, exit, FLOOR.arrivals, 32);
+    const at32 = setDown(2, i, exit, floor, 32);
     expect(at32[0]).toBeNull();
     expect(at32[1]!.x).toBeCloseTo(Math.min(6.6, 26 * speed), 9);
   });
 
   it('lies a party\'s bags across a bench while they are gone through, three on its top and the rest on the floor past its end', () => {
     const i = { room: 0, look: 'open' as const, station: 0, since: 100, until: 400, on: [], off: [] };
-    expect(setDown(5, i, exit, FLOOR.arrivals, 99)).toEqual([null, null, null, null, null]);
-    expect(setDown(5, i, exit, FLOOR.arrivals, 400)).toEqual([null, null, null, null, null]);
-    const down = setDown(5, i, exit, FLOOR.arrivals, 200).map((d) => d!);
+    expect(setDown(5, i, exit, floor, 99)).toEqual([null, null, null, null, null]);
+    expect(setDown(5, i, exit, floor, 400)).toEqual([null, null, null, null, null]);
+    const down = setDown(5, i, exit, floor, 200).map((d) => d!);
     // The bench's length runs east–west, as it faces north: the three on top side by side about its middle.
     const [length, , height] = SIZE.bench;
     expect(down.slice(0, 3).map((d) => d.top)).toEqual([floor + height, floor + height, floor + height]);
@@ -268,9 +268,9 @@ describe('where customs has a party\'s bags, in a made-up room', () => {
   });
 
   it('has none set down for a party not yet at a station, or waved on', () => {
-    expect(setDown(2, { ...xray([0, 6], [31, NaN]), station: -1 }, exit, FLOOR.arrivals, 10)).toEqual([null, null]);
-    expect(setDown(2, { room: 0, look: null, station: 1, since: 0, until: 50, on: [], off: [] }, exit, FLOOR.arrivals, 10)).toEqual([null, null]);
-    expect(setDown(2, null, exit, FLOOR.arrivals, 10)).toEqual([null, null]);
+    expect(setDown(2, { ...xray([0, 6], [31, NaN]), station: -1 }, exit, floor, 10)).toEqual([null, null]);
+    expect(setDown(2, { room: 0, look: null, station: 1, since: 0, until: 50, on: [], off: [] }, exit, floor, 10)).toEqual([null, null]);
+    expect(setDown(2, null, exit, floor, 10)).toEqual([null, null]);
   });
 });
 
@@ -375,7 +375,7 @@ describe('customs at the airport, over a morning', () => {
     // The party drawn at the first bench search with two bags or more, the first bag on an X-ray's belt, and the first party through with its bags given back.
     const draws: { bench?: Capture; xray?: Capture; after?: Capture } = {};
     const capture = (id: number, now: number, i: ReturnType<Terminals['inspectionOf']>, area: string): Capture => ({
-      now, i, exit: customs.get(area)!.exit, floor: FLOOR_HEIGHT[p.floor[id]],
+      now, i, exit: customs.get(area)!.exit, floor: p.h[id],
       cases: [...t.passengerCases(id, now)].sort((a, b) => a.reachAt - b.reachAt || a.id - b.id).map((c) => c.id),
       near: drawnBags(t, id, now, 12), far: drawnBags(t, id, now, 650),
     });

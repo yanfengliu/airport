@@ -17,7 +17,8 @@ import { splitGateWalls, GATE_DOOR_HEIGHT } from '../../shared/gate-openings.ts'
 import { courtyard3 } from '../../shared/courtyard3.ts';
 import type { AreaKind, Layout, PolygonData } from '../../shared/layout.ts';
 import { CAROUSEL_STRAIGHT, CAROUSEL_WIDTH, EDGE, LANE, SIZE, type Carousel, type Fitting, type FittingKind } from '../../sim/terminal/fittings.ts';
-import { FLOOR, FLOOR_HEIGHT } from '../../sim/terminal/plan.ts';
+import type { BaggageService } from '../../sim/terminal/baggage-office.ts';
+import { FLOOR } from '../../sim/terminal/plan.ts';
 import type { Terminals } from '../../sim/terminal/terminals.ts';
 import { MeshBuilder, box, fillPolygon, rgb, shade, type RGB } from '../builder.ts';
 import { checkedBody, checkedGeometry, LuggageBatches } from '../models/luggage.ts';
@@ -233,10 +234,12 @@ function pane(b: MeshBuilder, x0: number, y0: number, x1: number, y1: number, h0
 /**
  * Glass from h0 to h1 along each edge of a ring that is an outside wall, mullions every `bay`
  * metres, a base and a cut line on top. An edge with floor on both sides is where two of the
- * map's building parts meet inside a hall: no wall stands there.
+ * map's building parts meet inside a hall: no wall stands there. Each stands on the floor beside
+ * it, as high as `heightAt` its middle.
  */
-function glassWalls(glass: MeshBuilder, frame: MeshBuilder, walls: readonly Wall[], h: number, height: number, bay: number): void {
+function glassWalls(glass: MeshBuilder, frame: MeshBuilder, walls: readonly Wall[], heightAt: (x: number, y: number) => number, height: number, bay: number): void {
   for (const [x0, y0, x1, y1] of walls) {
+    const h = heightAt((x0 + x1) / 2, (y0 + y1) / 2);
     const len = Math.hypot(x1 - x0, y1 - y0);
     pane(glass, x0, y0, x1, y1, h + 0.25, h + height, rgb(0xffffff));
     wallAlong(frame, x0, y0, x1, y1, h - 0.05, h + 0.25, 0.22, MULLION, MULLION);
@@ -251,13 +254,27 @@ function glassWalls(glass: MeshBuilder, frame: MeshBuilder, walls: readonly Wall
 
 type Placed = { x: number; y: number; h: number; facing: number; sx?: number; sy?: number; sz?: number; tilt?: number };
 
+/** The middle of a polygon's outer ring, as the mean of its corners: where to ask which floor it is on. */
+function middle(poly: PolygonData): [number, number] {
+  let x = 0;
+  let y = 0;
+  const n = poly.outer.length / 2;
+  for (let i = 0; i < poly.outer.length; i += 2) {
+    x += poly.outer[i];
+    y += poly.outer[i + 1];
+  }
+  return [x / n, y / n];
+}
+
 export function buildInteriors(layout: Layout, terminals: Terminals, models: Models): Interiors {
   const fittings = terminals.fittings;
+  const plan = terminals.plan;
   const finishAt = buildingFinishes(layout.terminals.buildings);
-  const upstairs = FLOOR_HEIGHT[FLOOR.landside];
-  const downstairs = FLOOR_HEIGHT[FLOOR.arrivals];
-  const heightOf = (floor: number): number => FLOOR_HEIGHT[floor] ?? upstairs;
   const level = (floor: number): 'up' | 'down' => (floor === FLOOR.arrivals ? 'down' : 'up');
+  // Everything stands on the floor where it is, as high as the plan has that floor there.
+  const INDOOR = { up: 'departures', down: 'arrivals' } as const;
+  const levelAt = (lv: 'up' | 'down', x: number, y: number): number => plan.levelHeightAt(INDOOR[lv], x, y);
+  const serviceLevel = (s: BaggageService): number => plan.heightAt(s.floor, s.x, s.y);
   const material = new THREE.MeshLambertMaterial({ vertexColors: true });
   const tiles = new THREE.MeshLambertMaterial({ vertexColors: true, map: floorTexture(false) });
   const carpetMap = floorTexture(true);
@@ -278,14 +295,14 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
 
   // ---- floors -----------------------------------------------------------------------------
   const UV = 1 / 4.8;
-  for (const [lv, h] of [['up', upstairs], ['down', downstairs]] as const) {
+  for (const lv of ['up', 'down'] as const) {
     const floor = new MeshBuilder();
-    if (lv === 'down') lower.fill(floor, h - 0.05, UV);
-    else for (const b of layout.terminals.buildings) {
-      fillPolygon(floor, b.poly, h - 0.05, finishFor(b.name).slab, UV);
-    }
+    if (lv === 'down') lower.fill(floor, -0.05, UV);
+    else layout.terminals.buildings.forEach((b, i) => {
+      fillPolygon(floor, b.poly, plan.storeys[i][FLOOR.landside] - 0.05, finishFor(b.name).slab, UV);
+    });
     // One continuous gallery floor, slightly above the adjoining slabs where their footprints overlap.
-    if (lv === 'up' && gallery) fillPolygon(floor, gallery, h - 0.025, finishFor('Terminal 2').slab, UV);
+    if (lv === 'up' && gallery) fillPolygon(floor, gallery, levelAt('up', ...middle(gallery)) - 0.025, finishFor('Terminal 2').slab, UV);
     const mesh = solidMesh(floor, tiles, `interior-${lv}-floor`, false);
     // Drawn after the paint on the ground: the paint is pulled towards the camera so the layers on
     // the ground do not fight, and from far off that is enough to cover a floor half a metre up.
@@ -304,7 +321,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       if (!entry) byLevel.set(key, (entry = { builder: new MeshBuilder(), rank: a.level ?? 0, carpet: Boolean(look.carpet) }));
       const finish = finishAt(a.poly.outer[0], a.poly.outer[1]);
       const colour = a.kind === 'gate' ? finish.carpet : a.kind === 'checkin' || a.kind === 'claim' ? finish.slab : look.colour;
-      fillPolygon(entry.builder, a.poly as PolygonData, h + 0.02, colour, UV);
+      fillPolygon(entry.builder, a.poly as PolygonData, levelAt(lv, ...middle(a.poly)) + 0.02, colour, UV);
     }
     const ranks = [...new Set([...byLevel.values()].map((e) => e.rank))].sort((p, q) => p - q);
     for (const [key, e] of byLevel) {
@@ -325,7 +342,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       const z = row.first + row.count - 1;
       const [x0, y0, x1, y1] = [seats[a * 3], seats[a * 3 + 1], seats[z * 3], seats[z * 3 + 1]];
       const facing = seats[a * 3 + 2];
-      const h = heightOf(row.floor);
+      const h = plan.heightAt(row.floor, x0, y0);
       const cx = (x0 + x1) / 2 + Math.cos(facing) * 0.2;
       const cy = (y0 + y1) / 2 + Math.sin(facing) * 0.2;
       const along = Math.atan2(y1 - y0, x1 - x0);
@@ -342,16 +359,18 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   }
 
   // ---- walls ------------------------------------------------------------------------------
-  for (const [lv, h] of [['up', upstairs], ['down', downstairs]] as const) {
+  for (const lv of ['up', 'down'] as const) {
     const glass = new MeshBuilder();
     const frame = new MeshBuilder();
+    const at = (x: number, y: number): number => levelAt(lv, x, y);
     const grids = lv === 'up' ? [terminals.plan.grids[FLOOR.landside], terminals.plan.grids[FLOOR.airside]] : [terminals.plan.grids[FLOOR.arrivals]];
     const floorAt = (x: number, y: number): boolean => grids.some((g) => g.cellAt(x, y) >= 0);
     const exterior = lv === 'down' ? lower.glazing() : terminalGlazing(layout.terminals.buildings.map((b) => b.poly), gallery, floorAt);
     const gateDoors = lv === 'up' ? bridgeLines(layout).map((line) => line.threshold) : [];
     const { panels, headers } = splitGateWalls(exterior, gateDoors);
-    glassWalls(glass, frame, panels, h, GLASS_HEIGHT, 3.0);
+    glassWalls(glass, frame, panels, at, GLASS_HEIGHT, 3.0);
     for (const [ax, ay, bx, by] of headers) {
+      const h = at((ax + bx) / 2, (ay + by) / 2);
       pane(glass, ax, ay, bx, by, h + GATE_DOOR_HEIGHT, h + GLASS_HEIGHT, rgb(0xffffff));
       wallAlong(frame, ax, ay, bx, by, h + GATE_DOOR_HEIGHT, h + GATE_DOOR_HEIGHT + 0.12, 0.16, MULLION, MULLION);
       wallAlong(frame, ax, ay, bx, by, h + GLASS_HEIGHT, h + GLASS_HEIGHT + 0.28, 0.3, CUT, CUT);
@@ -361,6 +380,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       : level(room.floor) === lv);
     for (const room of rooms) {
       const area = layout.terminals.areas[room.room];
+      const h = at(...middle(area.poly));
       const r = area.poly.outer;
       const n = r.length / 2;
       const wall = WALL[room.kind] ?? WALL.shop!;
@@ -400,7 +420,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       for (let k = 0; k < drawn.length; k += 4) if (nearSegment(x0, y0, drawn, k) < 0.35 && nearSegment(x1, y1, drawn, k) < 0.35) return true;
       return false;
     };
-    const wall = (x0: number, y0: number, x1: number, y1: number, colour: RGB): void => {
+    const wall = (x0: number, y0: number, x1: number, y1: number, colour: RGB, h = at((x0 + x1) / 2, (y0 + y1) / 2)): void => {
       if (Math.hypot(x1 - x0, y1 - y0) < 0.2 || alongDrawn(x0, y0, x1, y1)) return;
       wallAlong(frame, x0, y0, x1, y1, h, h + ROOM_WALL, 0.16, colour, CUT);
       drawn.push(x0, y0, x1, y1);
@@ -411,10 +431,11 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     }
     for (const room of terminals.plan.closed) {
       if (room.floor !== floorName) continue;
+      const h = at(...middle(room.poly));
       fillPolygon(frame, room.poly, h + 0.02, BACK_OF_HOUSE);
       const r = room.poly.outer;
       for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
-        for (const [x0, y0, x1, y1] of withDoors(r[j], r[j + 1], r[i], r[i + 1], room.doors)) wall(x0, y0, x1, y1, BACK_WALL);
+        for (const [x0, y0, x1, y1] of withDoors(r[j], r[j + 1], r[i], r[i + 1], room.doors)) wall(x0, y0, x1, y1, BACK_WALL, h);
       }
     }
     groups[lv].add(solidMesh(frame, material, `interior-${lv}-walls`, false));
@@ -436,7 +457,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   const merchandise = shopMerchandise(layout, terminals.plan.places, fittings.items);
   const fitting = (f: Fitting): void => {
     const lv = level(f.floor);
-    const h = heightOf(f.floor);
+    const h = plan.heightAt(f.floor, f.x, f.y);
     const facing = f.heading - Math.PI / 2;
     const display = merchandise.get(f);
     const stocked = display ? model(display) : null;
@@ -513,7 +534,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   const seats = fittings.seats;
   for (const g of fittings.groups) {
     const lv = level(g.floor);
-    const h = heightOf(g.floor);
+    const h = plan.heightAt(g.floor, seats[g.first * 3], seats[g.first * 3 + 1]);
     if (g.kind === 'gate') {
       // T1 B and T2 D mix individual lounge chairs with beam seating. Keep every simulated
       // seat centre, its pitch and the back-to-back clearance of the original bank.
@@ -546,7 +567,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   const claimSigns: Record<2 | 3, Carousel[]> = { 2: [], 3: [] };
   for (const c of fittings.carousels) {
     const lv = level(c.floor);
-    const h = heightOf(c.floor);
+    const h = c.level;
     const inlet = claimFeed(feeds, c, h);
     at(lv, CAROUSEL, inlet);
     if ((c.track || c.publicNumber !== undefined) && model(GATE_SIGN_MODEL)) {
@@ -570,7 +591,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   }
 
   // The baggage service offices' panels and doors.
-  baggageServicePanels(own.down, fittings.baggageServices, heightOf(FLOOR.arrivals));
+  baggageServicePanels(own.down, fittings.baggageServices, serviceLevel);
 
   // Stanchions along every rope, stretched a little to fit each run.
   const stanchion = model(STANCHIONS);
@@ -578,7 +599,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     const length = stanchion.info.size[0];
     for (const rope of fittings.ropes) {
       const lv = level(rope.floor);
-      const h = heightOf(rope.floor);
+      const h = plan.heightAt(rope.floor, rope.pts[0], rope.pts[1]);
       for (let i = 2; i < rope.pts.length; i += 2) {
         const [x0, y0, x1, y1] = [rope.pts[i - 2], rope.pts[i - 1], rope.pts[i], rope.pts[i + 1]];
         const len = Math.hypot(x1 - x0, y1 - y0);
@@ -597,10 +618,10 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   if (feeds.vertexCount) groups.down.add(solidMesh(feeds, flat, 'interior-down-claim-feed-hoods', false));
   if (mappedBelts.vertexCount) groups.down.add(solidMesh(mappedBelts, flat, 'interior-down-mapped-claim-belts', false));
   for (const terminal of [2, 3] as const) {
-    const faces = claimSignFaces(claimSigns[terminal], heightOf(FLOOR.arrivals), terminal);
+    const faces = claimSignFaces(claimSigns[terminal], terminal);
     if (faces) { groups.down.add(faces); detail.push(faces); }
   }
-  const officeFaces = baggageServiceFaces(fittings.baggageServices, heightOf(FLOOR.arrivals));
+  const officeFaces = baggageServiceFaces(fittings.baggageServices, serviceLevel);
   if (officeFaces) { groups.down.add(officeFaces); detail.push(officeFaces); }
   const faces = gateSignFaces(signLocations);
   if (faces) {
@@ -674,7 +695,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
             if (id < 0) return;
             const body = checkedBody(models, id);
             const [x, y, facing] = service.pen.slice(spot * 3, spot * 3 + 3);
-            claimBags.add(id, placement(matrix, x, y, heightOf(service.floor) - body.bottom * PEN_CASE_SCALE, facing, PEN_CASE_SCALE, PEN_CASE_SCALE, PEN_CASE_SCALE));
+            claimBags.add(id, placement(matrix, x, y, serviceLevel(service) - body.bottom * PEN_CASE_SCALE, facing, PEN_CASE_SCALE, PEN_CASE_SCALE, PEN_CASE_SCALE));
           });
         });
         claimBags.end();
@@ -690,7 +711,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
           const server = world.queues.get(place.id)?.servers[item.server];
           if (!server) continue;
           const shape = checkedGeometry(models, item.id);
-          if (shape) checkinBags.add(item.id, checkinBelt.caseMatrix(matrix, shape, age, server.x, server.y, upstairs, place.heading));
+          if (shape) checkinBags.add(item.id, checkinBelt.caseMatrix(matrix, shape, age, server.x, server.y, world.plan.heightAt(place.floor, server.x, server.y), place.heading));
         }
         checkinBags.end();
       }
@@ -702,12 +723,13 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
         const v = Math.sin(place.heading);
         for (const s of queue.servers) {
           if (s.serving < 0 || t + 2 > trays.instanceMatrix.count) continue;
+          const belt = world.plan.heightAt(place.floor, s.x, s.y) + 0.8;
           const left = Math.max(0, Math.min(40, s.until - time));
           for (let k = 0; k < 2; k += 1) {
             const along = LANE.beltAlong - 3.3 + (1 - left / 40) * 6.2 - k * 0.8;
             const x = s.x + u * along - v * LANE.belt;
             const y = s.y + v * along + u * LANE.belt;
-            trays.setMatrixAt(t, placement(matrix, x, y, upstairs + 0.8, place.heading - Math.PI / 2));
+            trays.setMatrixAt(t, placement(matrix, x, y, belt, place.heading - Math.PI / 2));
             t += 1;
           }
         }

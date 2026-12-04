@@ -45,14 +45,16 @@ describe('tracked files', () => {
   });
 });
 
+/** A file's code without its comments. */
+const code = (file: string): string =>
+  readFileSync(join(repoRoot, file), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/.*$/gm, '');
+
 describe('the layout', () => {
   // Every road in the generated sections is the line the map draws it as; what is driven on and drawn has the
   // lanes put where they lie. A reader that makes the layout out of the sections for itself sees other roads.
   const readers = tracked.filter((f) => /^(src|tools|test)\/.*\.ts$/.test(f) && !f.startsWith('tools/osm/'));
-  const code = (file: string): string =>
-    readFileSync(join(repoRoot, file), 'utf8')
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/\/\/.*$/gm, '');
 
   it('is made from its sections in one place, by every tool and test that reads them', () => {
     const fromDisk = readers.filter((f) => /public\W{1,8}data\b/.test(code(f)));
@@ -62,6 +64,17 @@ describe('the layout', () => {
     expect(readers.filter((f) => /Object\.fromEntries\(\s*LAYOUT_FILES/.test(code(f)))).toEqual(['src/shared/layout-from.ts']);
     // A made-up layout in a test is cast to one; nothing else is.
     expect(readers.filter((f) => !f.startsWith('test/') && /\bas\s+(unknown\s+as\s+)?Layout\b/.test(code(f)))).toEqual(['src/shared/layout-from.ts']);
+  });
+});
+
+describe('floor heights', () => {
+  // Each terminal building's floors stand as high as that building has them: the International
+  // Terminal's a storey higher than the domestic terminals'. So the plan alone turns a floor into a
+  // height (its `storeys`, `heights` and `heightAt`), and whatever stands on a floor asks it where.
+  it('come from the plan alone: nothing in the app or its tools takes one height for a floor everywhere', () => {
+    const readers = tracked.filter((f) => /^(src|tools)\/.*\.(ts|mjs)$/.test(f) && f !== 'src/sim/terminal/plan.ts');
+    expect(readers.length).toBeGreaterThan(100);
+    expect(readers.filter((f) => /\bFLOOR_HEIGHT\b/.test(code(f)))).toEqual([]);
   });
 });
 

@@ -286,7 +286,7 @@ function main(): void {
     seed,
     steps: c.step + 1,
     inside: c.floor === 0 ? 'arrivals' : 'departures',
-    view: { x: c.x, y: c.y, h: c.floor === 0 ? 0 : 5, distance: 24, bearing: 0, tilt: 22 },
+    view: { x: c.x, y: c.y, h: sim.terminals!.plan.heightAt(c.floor, c.x, c.y), distance: 24, bearing: 0, tilt: 22 },
     checksum: checksums.get(c)!,
     person: c.person,
     serial: c.serial,

@@ -1,7 +1,6 @@
 import { Matrix4, Quaternion, Vector3, Color } from 'three';
 import { caseLie, claimBeltIn, claimBeltLength, claimBeltPoint, claimPickupSpot, handleAhead, type CaseLie } from '../../shared/claim-belt.ts';
 import type { Carousel } from '../../sim/terminal/fittings.ts';
-import { FLOOR, FLOOR_HEIGHT } from '../../sim/terminal/plan.ts';
 import { placement, type Model } from '../models/library.ts';
 import { claimPalm } from '../models/claim-motion.ts';
 
@@ -64,7 +63,7 @@ export function beltCaseMatrix(out: Matrix4, c: Carousel, phase: number, age = I
   const ux=Math.cos(heading), uy=Math.sin(heading), nx=-uy, ny=ux;
   // The low wheel end is inboard, the accessible telescoping handle faces the aisle.
   const inset=0.10+feed;
-  const h=FLOOR_HEIGHT[FLOOR.arrivals]+PLATES-body.back*S/Math.cos(SLOPE)+0.10*Math.tan(SLOPE)+feed*0.10;
+  const h=c.level+PLATES-body.back*S/Math.cos(SLOPE)+0.10*Math.tan(SLOPE)+feed*0.10;
   // On the plates, along the belt (u) and in across it (n), from where it would lie square.
   let du=0, dn=0, turn=0;
   if (lie) {
@@ -131,7 +130,7 @@ function oddBeltMatrix(out: Matrix4, c: Carousel, adjusted: number, progress: nu
   // the plates: so resting on them either side of its middle, not on one end with the other in the
   // air. How high each point would have to be raised to clear them, and how far along it is from
   // the middle; tipping by `pitch` lowers a point that far ahead by `along * pitch`.
-  const under=body.under!, rising=Math.tan(SLOPE), plates=FLOOR_HEIGHT[FLOOR.arrivals]+PLATES;
+  const under=body.under!, rising=Math.tan(SLOPE), plates=c.level+PLATES;
   point.set((body.left+body.right)/2,(body.bottom+body.top)/2,body.back).applyMatrix4(out);
   const mx=point.x, mz=point.z;
   length3.set(0,1,0).transformDirection(out);

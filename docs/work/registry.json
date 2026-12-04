@@ -36,6 +36,10 @@
     {
       "id": 8,
       "theme": "baggage-handling"
+    },
+    {
+      "id": 9,
+      "theme": "international-terminal-levels"
     }
   ]
 }

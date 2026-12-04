@@ -12,6 +12,7 @@
 import { indoorGateWalls } from '../../shared/gate-openings.ts';
 import { bridgeLines, DEPARTURES_FLOOR_HEIGHT } from '../../shared/jet-bridge.ts';
 import { passengerFloorEvidence } from '../../shared/passenger-floor-evidence.ts';
+import { storeys, type Storeys } from '../../shared/storeys.ts';
 import { hasTerminal3ClaimLayout, terminal3ClaimEntrance } from '../../shared/terminal3-claim.ts';
 import { ClaimAisles } from './claim-aisles.ts';
 import { mappedFloors } from './mapped-floors.ts';
@@ -24,11 +25,17 @@ import { NavGrid, UNREACHABLE } from '../behaviour/walking/grid.ts';
 
 /** The walkable floors, by index into `grids`. */
 export const FLOOR = { arrivals: 0, landside: 1, airside: 2 } as const;
-/** Height of each floor above the ground, metres: the arrivals level, then the departures level. */
+/**
+ * Height of each floor above the ground in the domestic terminals, metres: the arrivals level, then
+ * the departures level. Each building's own are the plan's `storeys`, and where a floor is, it is
+ * the plan's `heightAt` that says how high: nothing else turns a floor into a height.
+ */
 export const FLOOR_HEIGHT = [0.6, DEPARTURES_FLOOR_HEIGHT, DEPARTURES_FLOOR_HEIGHT] as const;
 
 /** Size of a grid cell, metres. */
 const CELL = 2.5;
+/** How far from a walkable cell a point still takes that cell's floor height, metres: a desk, a wall or a doorway's width. */
+const HEIGHT_REACH = 8;
 /**
  * What a step through a mapped wall adds to the way, in tenths of a cell: going round a wall up
  * to 30 m is shorter. Kept small enough that a long way through many walls drawn without their
@@ -71,6 +78,49 @@ function nearRing(ring: readonly number[], x: number, y: number, reach: number):
   }
   return false;
 }
+/** Distance from a point to the nearest of a ring's edges. */
+function ringDistance(ring: readonly number[], x: number, y: number): number {
+  let least = Infinity;
+  for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+    const [ax, ay, dx, dy] = [ring[j], ring[j + 1], ring[i] - ring[j], ring[i + 1] - ring[j + 1]];
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+    least = Math.min(least, Math.hypot(x - ax - dx * t, y - ay - dy * t));
+  }
+  return least;
+}
+
+/** The building a point is in, or else the one whose outline is nearest: its place in the list, -1 when the list is empty. */
+function buildingFinder(polys: readonly PolygonData[]): (x: number, y: number) => number {
+  const boxes = polys.map((p) => {
+    const box = [Infinity, Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < p.outer.length; i += 2) {
+      box[0] = Math.min(box[0], p.outer[i]);
+      box[1] = Math.min(box[1], p.outer[i + 1]);
+      box[2] = Math.max(box[2], p.outer[i]);
+      box[3] = Math.max(box[3], p.outer[i + 1]);
+    }
+    return box;
+  });
+  return (x, y) => {
+    for (let i = 0; i < polys.length; i += 1) {
+      const [x0, y0, x1, y1] = boxes[i];
+      if (x >= x0 && x <= x1 && y >= y0 && y <= y1 && insidePolygon(polys[i], x, y)) return i;
+    }
+    let best = -1;
+    let least = Infinity;
+    for (let i = 0; i < polys.length; i += 1) {
+      const d = ringDistance(polys[i].outer, x, y);
+      if (d < least) [best, least] = [i, d];
+    }
+    return best;
+  };
+}
+
+/** Each terminal building's storeys, by its place in the map's list of buildings. */
+function buildingStoreys(layout: Layout): Storeys[] {
+  return layout.terminals.buildings.map(() => storeys(0));
+}
+
 /** How far into a building from the departures road the landside hall reaches, metres. */
 const HALL_DEPTH = 95;
 /** A mapped room this close to where a rule would put something is used instead. */
@@ -107,6 +157,14 @@ export interface TerminalPlan {
   mappedFloors: ReturnType<typeof mappedFloors>;
   grids: NavGrid[];
   claimAisles: ClaimAisles;
+  /** Heights of each terminal building's floors above the ground (`Storeys`), by its place in the map's list of buildings. */
+  storeys: readonly Storeys[];
+  /** Height above the ground of each walkable cell, metres, by floor and then cell: the storey of the building it is in, or else of the nearest. */
+  heights: Float64Array[];
+  /** Height of a floor where a point is: of its walkable cell there, or the nearest within a few metres, or else the storey of the building the point is in. */
+  heightAt(floor: number, x: number, y: number): number;
+  /** Height of a level of the map where a point is: of the nearest walkable cell within a few metres on the floors of that level, or else the storey of the building the point is in. */
+  levelHeightAt(level: IndoorFloor, x: number, y: number): number;
   /** The rooms closed to travellers that stay closed: none of them cuts off floor that could be walked to without it. */
   closed: ClosedRoom[];
   places: Place[];
@@ -655,12 +713,36 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
   });
 
   const fields = new Map<number, Uint16Array>();
+  // Each floor where it is: a walkable cell is as high as that floor of the building it is in.
+  const storeysOf = buildingStoreys(layout);
+  const buildingAt = buildingFinder(buildings);
+  const storeyAt = (x: number, y: number): Storeys => storeysOf[buildingAt(x, y)] ?? FLOOR_HEIGHT;
+  const heights = grids.map((grid, floor) => Float64Array.from({ length: grid.count }, (_, c) => storeyAt(grid.cx[c], grid.cy[c])[floor]));
   return {
     walls,
     doorways: shape?.doors ?? [],
     claimAisles,
     mappedFloors: mappedFloors(layout.terminals, places, floorEvidence),
     grids,
+    storeys: storeysOf,
+    heights,
+    heightAt(floor: number, x: number, y: number): number {
+      const cell = grids[floor].nearestCell(x, y, HEIGHT_REACH);
+      return cell >= 0 ? heights[floor][cell] : storeyAt(x, y)[floor];
+    },
+    levelHeightAt(level: IndoorFloor, x: number, y: number): number {
+      let best = -1;
+      let on = WALL_FLOORS[level][0];
+      let least = Infinity;
+      for (const floor of WALL_FLOORS[level]) {
+        const grid = grids[floor];
+        const cell = grid.nearestCell(x, y, HEIGHT_REACH);
+        if (cell < 0) continue;
+        const d = Math.hypot(grid.cx[cell] - x, grid.cy[cell] - y);
+        if (d < least) [best, on, least] = [cell, floor, d];
+      }
+      return best >= 0 ? heights[on][best] : storeyAt(x, y)[on];
+    },
     closed,
     places,
     checkpoint,

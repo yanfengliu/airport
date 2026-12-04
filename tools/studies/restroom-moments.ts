@@ -28,7 +28,7 @@ for (let step = 1; step <= steps && (want.busy || want.cleaning); step += 1) {
     // Over the middle of its stalls.
     const n = r.stalls.length;
     const [sx, sy] = r.stalls.reduce(([x, y], p) => { const [px, py] = t.people.pointAt(p); return [x + px / n, y + py / n]; }, [0, 0]);
-    const view = { x: sx, y: sy, h: r.place.floor === 0 ? 0.6 : 7.2, distance: 16, bearing: 20, tilt: 15 };
+    const view = { x: sx, y: sy, h: t.plan.heightAt(r.place.floor, sx, sy), distance: 16, bearing: 20, tilt: 15 };
     const base = { clock: hhmm(clock), seed: 8, steps: step, inside: r.place.floor === 0 ? 'arrivals' : 'departures', view, checksum: sim.checksum(), person: -1, serial: -1 } as const;
     if (want.busy && r.facility.users >= 2 && r.facility.line.length >= 1) {
       want.busy = false;

@@ -27,6 +27,6 @@ for (; step <= steps; step += 1) {
   if (machines.facility.users >= 2) break;
 }
 const [x, y] = centre();
-const moment: AppMoment = { name: 'ticket-machines', clock: hhmm(clock), seed: 8, steps: Math.min(step, steps), inside: 'departures', view: { x, y, h: 7.2, distance: 12, bearing: 30, tilt: 35 }, checksum: sim.checksum(), person: -1, serial: -1, caption: `BART ticket machines at ${clockOf(sim.time)}: ${machines.facility.users} of ${machines.spots.length} in use, ${machines.facility.line.length} waiting` };
+const moment: AppMoment = { name: 'ticket-machines', clock: hhmm(clock), seed: 8, steps: Math.min(step, steps), inside: 'departures', view: { x, y, h: t.plan.levelHeightAt('departures', x, y), distance: 12, bearing: 30, tilt: 35 }, checksum: sim.checksum(), person: -1, serial: -1, caption: `BART ticket machines at ${clockOf(sim.time)}: ${machines.facility.users} of ${machines.spots.length} in use, ${machines.facility.line.length} waiting` };
 writeFileSync(join(out, 'moments.json'), `${JSON.stringify([moment], null, 1)}\n`);
 console.log(moment.caption);

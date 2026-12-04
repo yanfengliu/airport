@@ -25,7 +25,7 @@ import { once } from './helpers/once.ts';
 
 const counts = () => ({ arrived: 0, delivered: 0, collected: 0, lost: 0, swept: 0 });
 /** Two made-up belts of 22 m by 6 m, of 32 places each. */
-const belts = [0, 1].map((k) => ({ x: k * 40, y: 0, length: 22, width: 6, heading: 0, floor: FLOOR.arrivals, place: 1 + k }));
+const belts = [0, 1].map((k) => ({ x: k * 40, y: 0, length: 22, width: 6, heading: 0, floor: FLOOR.arrivals, level: 0.6, place: 1 + k }));
 
 describe('odd-size items, what they are', () => {
   it('say their kind by their id, kept apart from every other case and within what an id may be', () => {

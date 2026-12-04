@@ -1,8 +1,7 @@
 // Terminal buildings from outside: curtain walls and roofs. The jet bridges are in bridges.ts.
 
 import * as THREE from 'three';
-import type { BridgeLine } from '../../shared/jet-bridge.ts';
-import { FLOOR, FLOOR_HEIGHT } from '../../sim/terminal/plan.ts';
+import { DEPARTURES_FLOOR_HEIGHT, type BridgeLine } from '../../shared/jet-bridge.ts';
 import { gateOpenings, GATE_DOOR_HEIGHT } from '../../shared/gate-openings.ts';
 import type { Building, Terminals } from '../../shared/layout.ts';
 import { MeshBuilder, fillPolygon, rgb, wallPolygon } from '../builder.ts';
@@ -46,7 +45,8 @@ export function buildTerminalShells(terminals: Terminals, facades: FacadeTexture
   const white = rgb(0xd6d9dc);
   const roofTone = rgb(0xb4b9bf);
   const glassTone = rgb(0xffffff);
-  const doorHeight = FLOOR_HEIGHT[FLOOR.airside];
+  // The doors the jet bridges dock at, cut at their thresholds' height.
+  const doorHeight = DEPARTURES_FLOOR_HEIGHT;
   const doors = bridges.map((line) => line.threshold);
   const openings = { bottom: doorHeight, top: doorHeight + GATE_DOOR_HEIGHT, ranges: (edge: [number, number, number, number]) => gateOpenings(edge, doors) };
   const drawShell = (b: Pick<Building, 'poly' | 'minHeight' | 'height'>): void => {

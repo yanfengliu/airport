@@ -186,7 +186,7 @@ it.each([50,650])('keeps a collected case in its ownerâ€™s hand through the L1â€
   const common=Array.from(upper.cx.keys()).filter(i=>ground.cellAt(upper.cx[i],upper.cy[i])>=0)
     .reduce((best,i)=>Math.hypot(upper.cx[i]-sx,upper.cy[i]-sy)<Math.hypot(upper.cx[best]-sx,upper.cy[best]-sy)?i:best);
   const x=upper.cx[common], y=upper.cy[common];
-  const people=new People(2,t.plan.grids,floor=>FLOOR_HEIGHT[floor]);
+  const people=new People(2,t.plan.grids,(floor,cell)=>t.plan.heights[floor][cell]);
   const person=people.add(ROLE.passenger,FLOOR.arrivals,sx,sy,1.4,0,0), party=people.serial[person];
   const ledger=new BaggageClaim(f.carousels,{arrived:0,delivered:0,collected:0,lost:0, swept: 0});
   const atEdge=()=>Math.hypot(people.x[person]-sx,people.y[person]-sy)<.01;
@@ -222,6 +222,6 @@ it.each([50,650])('keeps a collected case in its ownerâ€™s hand through the L1â€
       changed=true; walked=Math.hypot(people.x[person]-x,people.y[person]-y);
     }
   }
-  expect(changed).toBe(true); expect(people.h[person]).toBeCloseTo(FLOOR_HEIGHT[FLOOR.landside],4);
+  expect(changed).toBe(true); expect(people.h[person]).toBeCloseTo(t.plan.heightAt(FLOOR.landside,people.x[person],people.y[person]),4);
   expect(walked).toBeGreaterThanOrEqual(1.5);
 });

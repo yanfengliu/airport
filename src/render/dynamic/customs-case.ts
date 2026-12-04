@@ -8,7 +8,6 @@ import { Matrix4 } from 'three';
 import { CONFIG } from '../../sim/config.ts';
 import type { CustomsExit } from '../../sim/terminal/customs-exit.ts';
 import { SIZE } from '../../sim/terminal/fittings.ts';
-import { FLOOR_HEIGHT } from '../../sim/terminal/plan.ts';
 import { placement } from '../models/library.ts';
 import { CASE_SCALE, type CaseBody } from './claim-case.ts';
 
@@ -40,12 +39,12 @@ const GAP = 0.85;
 
 /**
  * Where each of `bags` cases of a party lies at `now`, in the order its cases went to customs, null
- * for one in hand: on the X-ray's belt or the bench of `exit`, as `inspection` says.
+ * for one in hand: on the X-ray's belt or the bench of `exit`, as `inspection` says, the floor they
+ * stand on `ground` metres up.
  */
-export function setDown(bags: number, inspection: Inspection | null, exit: CustomsExit | undefined, floor: number, now: number): (SetDown | null)[] {
+export function setDown(bags: number, inspection: Inspection | null, exit: CustomsExit | undefined, ground: number, now: number): (SetDown | null)[] {
   const out: (SetDown | null)[] = Array.from({ length: bags }, () => null);
   if (!inspection || !exit || inspection.station < 0) return out;
-  const ground = FLOOR_HEIGHT[floor] ?? 0;
   if (inspection.look === 'xray') {
     const [ax, ay] = exit.xray.on, [bx, by] = exit.xray.off;
     const run = Math.hypot(bx - ax, by - ay), [ux, uy] = [(bx - ax) / run, (by - ay) / run];

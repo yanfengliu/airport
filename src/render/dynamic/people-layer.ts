@@ -295,7 +295,7 @@ export class PeopleLayer {
       const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
       const turn = turningParty(people, id, x, y, h);
       const cases = this.claims?.passengerCases(id, this.claimTime);
-      const owned = this.inHand(id, cases, people.floor[id]);
+      const owned = this.inHand(id, cases, people.h[id]);
       const row = !sitting && !queued && people.role[id]===ROLE.passenger && people.floor[id]===FLOOR.arrivals
         ? this.claimRows.at(this.fittings,people.claimAisles,id,serial,size,x,y,facing) : undefined;
       for (let member = 0; member < size; member += 1) {
@@ -391,13 +391,14 @@ export class PeopleLayer {
 
   /**
    * Of a party's cases taken off the belts, those still in its hands: any customs has it set down,
-   * on the X-ray's belt or a bench in the secondary room, are laid there instead.
+   * on the X-ray's belt or a bench in the secondary room, are laid there instead, on the floor the
+   * party stands on, `ground` metres up.
    */
-  private inHand(id: number, owned: readonly PassengerCase[] | undefined, floor: number): readonly PassengerCase[] | undefined {
+  private inHand(id: number, owned: readonly PassengerCase[] | undefined, ground: number): readonly PassengerCase[] | undefined {
     const inspection = owned?.length ? this.claims?.inspectionOf?.(id) ?? null : null;
     if (!owned || !inspection || inspection.station < 0) return owned;
     const order = [...owned].sort((a, b) => a.reachAt - b.reachAt || a.id - b.id);
-    const down = setDown(order.length, inspection, this.fittings?.customsExits.find((e) => e.room === inspection.room), floor, this.claimTime);
+    const down = setDown(order.length, inspection, this.fittings?.customsExits.find((e) => e.room === inspection.room), ground, this.claimTime);
     if (!down.some(Boolean)) return owned;
     const kept: PassengerCase[] = [];
     order.forEach((c, b) => {
@@ -435,7 +436,7 @@ export class PeopleLayer {
         const turn = turningParty(people, id, x, y, h);
         const grade = bridge && dx * dx + dy * dy > 0.0004 ? (people.h[id] - people.ph[id]) / Math.hypot(dx, dy) : 0;
         const cases = this.claims?.passengerCases(id, this.claimTime);
-        const owned = this.inHand(id, cases, people.floor[id]);
+        const owned = this.inHand(id, cases, people.h[id]);
         if (owned?.length) this.walkDistance(id, people.serial[id], x, y);
         const row = people.pose[id]!==POSE.sitting && people.act[id]!==ACT.queued && people.act[id]!==ACT.served &&
           people.role[id]===ROLE.passenger && people.floor[id]===FLOOR.arrivals

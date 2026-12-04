@@ -4,7 +4,7 @@ import { ShapeUtils, Vector2 } from 'three';
 import type { PolygonData, Terminals as TerminalData } from '../../shared/layout.ts';
 import { passengerFloorEvidence } from '../../shared/passenger-floor-evidence.ts';
 import { withinAny } from '../../sim/terminal/fittings.ts';
-import { FLOOR, FLOOR_HEIGHT, type TerminalPlan } from '../../sim/terminal/plan.ts';
+import { FLOOR, type TerminalPlan } from '../../sim/terminal/plan.ts';
 import { arrivalCells, type FloorRect } from '../../sim/terminal/arrival-cells.ts';
 import { fillPolygon, shade, type MeshBuilder, type RGB } from '../builder.ts';
 import type { Wall } from './gallery-walls.ts';
@@ -95,10 +95,20 @@ function facade(polys: PolygonData[], contains: Contains, doorPoints: Point[]): 
   return spans;
 }
 
-type FloorPlan = Pick<TerminalPlan, 'grids' | 'mappedFloors'>;
+type FloorPlan = Pick<TerminalPlan, 'grids' | 'mappedFloors' | 'storeys' | 'levelHeightAt'>;
+
+/** The middle of a polygon's outer ring, as the mean of its corners. */
+function middle(poly: PolygonData): Point {
+  let x = 0, y = 0;
+  const n = poly.outer.length / 2;
+  for (let i = 0; i < poly.outer.length; i += 2) { x += poly.outer[i]; y += poly.outer[i + 1]; }
+  return [x / n, y / n];
+}
 
 export function arrivalsFootprint(data: TerminalData, plan: FloorPlan) {
-  const buildings = data.buildings.filter(b => b.minHeight <= FLOOR_HEIGHT[FLOOR.arrivals]);
+  // The buildings their arrivals floor is in: not a bridge whose underside is higher than that.
+  const lowerAt = data.buildings.flatMap((b, i) => (b.minHeight <= plan.storeys[i][FLOOR.arrivals] ? [i] : []));
+  const buildings = lowerAt.map(i => data.buildings[i]);
   const evidence = passengerFloorEvidence(data);
   const publicKinds = new Set(['claim', 'hall', 'corridor', 'toilets', 'shop', 'food']);
   // The operating floor is authoritative at gates, lounges and staffed facilities. A
@@ -116,12 +126,16 @@ export function arrivalsFootprint(data: TerminalData, plan: FloorPlan) {
     roomFloors,
     rooms,
     contains,
-    fill(b: MeshBuilder, h: number, uv: number) {
-      for (const building of buildings) fillWithin(b, building.poly, cells.rectangles, h, shade(finishFor(building.name).slab, 0.9), uv);
+    /** The floor, `lift` metres off the arrivals floor of each building and hall where it is. */
+    fill(b: MeshBuilder, lift: number, uv: number) {
+      for (const i of lowerAt) {
+        const building = data.buildings[i];
+        fillWithin(b, building.poly, cells.rectangles, plan.storeys[i][FLOOR.arrivals] + lift, shade(finishFor(building.name).slab, 0.9), uv);
+      }
       // Several mapped claim halls extend beyond the generalized building footprint. The
       // measured room boundary is stronger evidence there. Raising this base 5 mm avoids seams.
       const hallColour = shade(finishFor('').slab, 0.9);
-      for (const room of rooms) fillPolygon(b, room, h + 0.005, hallColour, uv);
+      for (const room of rooms) fillPolygon(b, room, plan.levelHeightAt('arrivals', ...middle(room)) + lift + 0.005, hallColour, uv);
     },
     glazing() {
       const doors: Point[] = data.pois.filter(p => p.kind === 'door' &&

@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { claimSignFaces } from '../src/render/static/arrival-claim.ts';
 import { buildFittings, insidePolygon } from '../src/sim/terminal/fittings.ts';
-import { buildTerminalPlan, FLOOR, FLOOR_HEIGHT } from '../src/sim/terminal/plan.ts';
+import { buildTerminalPlan } from '../src/sim/terminal/plan.ts';
 import { passengerMaps } from '../src/ui/terminal-map-data.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 
@@ -20,7 +20,7 @@ it('displays the public number on both faces of each T3 belt at its arrivals dir
   const ctx = {fillRect() {}, fillText(text: string, _x: number, y: number) { rows.set(Math.floor(y / 80), text); }};
   vi.stubGlobal('document', {createElement: () => ({getContext: () => ctx})});
   try {
-    const faces = claimSignFaces(belts, FLOOR_HEIGHT[FLOOR.arrivals], 3)!;
+    const faces = claimSignFaces(belts, 3)!;
     expect(faces.name).toBe('interior-down-t3-claim-sign-faces');
     const {position, uv} = faces.geometry.attributes;
     expect(position.count).toBe(8 * belts.length);

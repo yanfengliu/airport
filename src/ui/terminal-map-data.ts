@@ -5,7 +5,7 @@ import { ringCentroid, type Vec2 } from '../shared/geo.ts';
 import type { IndoorFloor, Layout, PolygonData } from '../shared/layout.ts';
 import { arrivalCells, type FloorRect } from '../sim/terminal/arrival-cells.ts';
 import { insidePolygon, withinAny } from '../sim/terminal/fittings.ts';
-import { FLOOR, FLOOR_HEIGHT, type Place, type TerminalPlan } from '../sim/terminal/plan.ts';
+import { FLOOR, type Place, type TerminalPlan } from '../sim/terminal/plan.ts';
 import { terminal2ClaimNumber } from '../shared/claim-track.ts';
 import { hasTerminal3ClaimLayout, terminal3ClaimBelts, terminal3ClaimHall } from '../shared/terminal3-claim.ts';
 import { passengerFloorEvidence } from '../shared/passenger-floor-evidence.ts';
@@ -43,7 +43,8 @@ const GROUP: Partial<Record<Place['kind'], string>> = {
 
 export function passengerMaps(layout: Layout, plan: TerminalPlan): PassengerMap[] {
   const evidence = passengerFloorEvidence(layout.terminals);
-  const lowerBuildings = layout.terminals.buildings.filter(b => b.minHeight <= FLOOR_HEIGHT[FLOOR.arrivals]);
+  // The buildings their arrivals floor is in: not a bridge whose underside is higher than that.
+  const lowerBuildings = layout.terminals.buildings.filter((b, i) => b.minHeight <= plan.storeys[i][FLOOR.arrivals]);
   const { rectangles } = arrivalCells(plan.grids[FLOOR.arrivals], withinAny(lowerBuildings.map(b => b.poly)));
   const maps: PassengerMap[] = PASSENGER_TERMINALS.map((t) => ({
     outline: layout.terminals.buildings.filter((b) => t.buildings.includes(b.name)).map((b) => b.poly),

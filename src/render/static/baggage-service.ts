@@ -28,9 +28,10 @@ function officeLength(): number {
   return OFFICE.gap + SIZE.servicedesk[0] + OFFICE.pen + OFFICE.end;
 }
 
-/** Each office's panel and door, on a floor `h` metres up. */
-export function baggageServicePanels(b: MeshBuilder, services: readonly BaggageService[], h: number): void {
+/** Each office's panel and door, on its floor, `levelOf` it metres up. */
+export function baggageServicePanels(b: MeshBuilder, services: readonly BaggageService[], levelOf: (s: BaggageService) => number): void {
   for (const s of services) {
+    const h = levelOf(s);
     const length = officeLength();
     const heading = Math.atan2(s.uy, s.ux);
     const [px, py] = officePoint(s, length / 2, 0);
@@ -43,8 +44,8 @@ export function baggageServicePanels(b: MeshBuilder, services: readonly BaggageS
   }
 }
 
-/** "Baggage Service" on each office's panel and its counter's screen, on a floor `h` metres up: one printed face atlas, one draw call. */
-export function baggageServiceFaces(services: readonly BaggageService[], h: number): THREE.Mesh | null {
+/** "Baggage Service" on each office's panel and its counter's screen, on its floor, `levelOf` it metres up: one printed face atlas, one draw call. */
+export function baggageServiceFaces(services: readonly BaggageService[], levelOf: (s: BaggageService) => number): THREE.Mesh | null {
   if (!services.length) return null;
   // The panel's sign above, the screen's below.
   const [width, signHeight, screenWidth, screenHeight] = [512, 72, 256, 88];
@@ -79,6 +80,7 @@ export function baggageServiceFaces(services: readonly BaggageService[], h: numb
     b.quad(vertex(-1, -1), vertex(1, -1), vertex(1, 1), vertex(-1, 1));
   };
   for (const s of services) {
+    const h = levelOf(s);
     const facing = Math.atan2(s.ny, s.nx);
     const [sx, sy] = officePoint(s, OFFICE.gap + SIZE.servicedesk[0] / 2, 0);
     face(sx, sy, h + SIGN_HEIGHT, facing, PANEL_HALF + 0.005, SIGN_HALF_WIDTH, SIGN_HALF_HEIGHT, 0, 1, 0, signHeight);
