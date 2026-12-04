@@ -98,8 +98,7 @@ async function start(): Promise<void> {
   const weatherOf = (id: string): Weather => (WEATHER_PRESETS.find((p) => p.id === id) ?? WEATHER_PRESETS[0]).weather;
   // The simulation is started some minutes early and run up to the clock time, so the first
   // frame already has aircraft on approach, taxiing and at the gates.
-  const WARM_UP = 30 * 60;
-  const ROAD_WARM_UP = 7 * 60;
+  const { seconds: WARM_UP, roads: ROAD_WARM_UP } = CONFIG.warmUp;
   const startSim = (at: number): Sim => {
     // Half an hour before a time just after midnight is the evening before: run it on the next day
     // rather than at a negative time, which the roads and the trains cannot take.

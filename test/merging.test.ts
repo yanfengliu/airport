@@ -13,7 +13,7 @@ import { VEHICLE_LENGTH, type Vehicle, type VehicleKind } from '../src/sim/roads
 import type { Curb, Layout, RoadClass } from '../src/shared/layout.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { loadLayoutFromDisk, loadMappedLayoutFromDisk } from './helpers/layout.ts';
-import { LONE, SCENES, WEAVE_FULL, drawnInside, fittedScene, flow, park, place, roomIn, run, slipIn, type FittedScene, type Made } from './helpers/road-scenes.ts';
+import { LONE, SCENES, WEAVE_FULL, drawnInside, fittedScene, flow, park, place, roomIn, run, slipIn, slipOut, type FittedScene, type Made } from './helpers/road-scenes.ts';
 import { scene, turnBetween, type Way } from './helpers/small-roads.ts';
 
 const M = 'motorway' as const;
@@ -1153,6 +1153,142 @@ describe('the kerb', () => {
     expect(seen.slowest).toBeLessThan(8);
     expect(seen.hardest).toBeGreaterThan(-CONFIG.driving.merge.brake - 0.01);
     expect(on.traffic.stats.stopsMade).toBe(0);
+  });
+
+  /**
+   * A curb 115 m long on a road of two lanes one way, 300 m on from where its cars come on, and
+   * `perHour` cars for it, each with a place along it at random and a stop of `dwell` seconds:
+   * over twenty minutes after the first five, the stops made and given up an hour, how many stand
+   * at the curb at once on average, the most standing on its road at once waiting to pull up, and
+   * whether anyone is ever drawn inside anyone.
+   */
+  const curbAt = (perHour: number, dwell: number): { made: number; givenUp: number; atCurb: number; waiting: number; inside: number } => {
+    const on = fittedScene([road([[-300, 0], [0, 0]]), road([[0, 0], [400, 0]])], 13);
+    const [from, link] = [on.link(0), on.link(1)];
+    const curb = [100, 215] as const;
+    const rng = new Rng(5);
+    const { stats } = on.traffic;
+    const seen = { made: 0, givenUp: 0, atCurb: 0, waiting: 0, inside: 0 };
+    let owed = 0;
+    let steps = 0;
+    run(on, 25 * 60, (time) => {
+      seen.inside += inside(on);
+      if (time === 300) [seen.made, seen.givenUp] = [-stats.stopsMade, -stats.stopsMissed];
+      if (time > 300) {
+        steps += 1;
+        let waiting = 0;
+        for (const v of on.traffic.vehicles) {
+          if (v.stoppedUntil >= 0) seen.atCurb += 1;
+          else if (v.link === link && v.stopLink === link && v.v < 0.4) waiting += 1;
+        }
+        seen.waiting = Math.max(seen.waiting, waiting);
+      }
+      owed += (perHour * CONFIG.dt) / 3600;
+      if (owed < 1) return;
+      const car = on.traffic.spawn(rng, 'car', 0x336699, from, [link], 12);
+      if (!car) return;
+      owed -= 1;
+      on.traffic.planStop(car, link, curb[0] + car.length + rng.next() * (curb[1] - curb[0] - car.length), dwell, curb);
+    });
+    seen.made = (seen.made + stats.stopsMade) * 3;
+    seen.givenUp = (seen.givenUp + stats.stopsMissed) * 3;
+    seen.atCurb /= steps;
+    return seen;
+  };
+
+  it('turns over about as a real one of its length does: those looking for a space keep to the lane beside, out of the way of those pulling out', () => {
+    // A curb lane where nobody may stand two deep takes as many at once as it is long over the
+    // length each needs (ACRP Research Report 266), about 7.6 m (25 ft) a car, the slot the FAA's
+    // guide to planning terminals gives a private car (AC 150/5360-13); each in turn for its stop.
+    // That is 15 on 115 m, so 900 stops an hour of 60 s at the most, and 450 of 120 s. Two thirds of that is
+    // asked of it, at either length of stop. More than half of it is in use on average, four in
+    // five of the cars stop, and the rest find no space near their place and drive on, with never
+    // more than a few standing on the road to pull up: where those looking for a space queued in
+    // the kerb lane behind whoever stood there, it made 282 of 600 an hour, with 4.6 at the curb
+    // on average and up to 31 standing waiting.
+    for (const [perHour, dwell] of [[600, 60], [300, 120]]) {
+      const seen = curbAt(perHour, dwell);
+      expect(seen.atCurb, `${dwell} s`).toBeGreaterThan(115 / 7.6 / 2);
+      expect(seen.made, `${dwell} s`).toBeGreaterThanOrEqual(0.8 * perHour);
+      expect(seen.givenUp, `${dwell} s`).toBeLessThanOrEqual(0.2 * perHour);
+      expect(seen.waiting, `${dwell} s`).toBeLessThanOrEqual(5);
+      expect(seen.inside).toBe(0);
+    }
+  });
+
+  it('is looked along from the road before where the place is near the curb’s start', () => {
+    // The kerb lane full for its first 120 m but for a space of 14 m whose far end is 22 m along,
+    // and a car on the road before, 150 m short of it at 13 m/s, whose place is in that space. It
+    // slows from 70 m short of its place, on the road before, as it would on the curb's own road,
+    // and is slow enough to see the space and stop for it: one that came onto the curb's road at
+    // 13 m/s and only then slowed would be past it before it could.
+    const on = fittedScene([road([[-300, 0], [0, 0]]), road([[0, 0], [400, 0]])], 13);
+    park(place(on, 'car', [1], 1, 8, 0));
+    for (let s = 22 + VEHICLE_LENGTH.car; s <= 120; s += 6) park(place(on, 'car', [1], 1, s, 0));
+    const car = place(on, 'car', [0, 1], 0, on.net.links[on.link(0)].len - 150, 13);
+    on.traffic.planStop(car, on.link(1), 18, 60);
+    let onCurbRoad = -1;
+    const stood: number[] = [];
+    run(on, 40, () => {
+      expect(inside(on)).toBe(0);
+      if (onCurbRoad < 0 && wayOf(on, car) === 1) onCurbRoad = car.v;
+      if (car.stoppedUntil >= 0 && !stood.length) stood.push(car.s);
+    });
+    expect(onCurbRoad).toBeLessThan(6.5);
+    expect([on.traffic.stats.stopsMade, on.traffic.stats.stopsMissed]).toEqual([1, 0]);
+    expect(stood[0] - VEHICLE_LENGTH.car).toBeGreaterThan(8);
+    expect(stood[0]).toBeLessThan(22);
+  });
+
+  it('is gone by in the lane beside by a driver whose way keeps it in the kerb lane, not waited behind', () => {
+    // Its kerb lane leads off to the right at the end, the other lane straight on; a car pulled up
+    // at the kerb 200 m along for two minutes, and one in the kerb lane 100 m behind it, bound right.
+    const on = fittedScene([road([[0, 0], [400, 0]]), road([[400, 0], [800, 0]], 1), road(slipOut(400, 1).map(([x, y]) => [400 + (x - 400) / 2, y / 2]), 1)], 13);
+    expect(on.net.links[on.link(0)].next.map((c) => [on.net.links[c.link].edge, c.lo, c.hi])).toEqual([[1, 0, 0], [2, 1, 1]]);
+    const standing = place(on, 'car', [0, 1], 1, 199, 0);
+    on.traffic.planStop(standing, on.link(0), 200, 120);
+    const car = place(on, 'car', [0, 2], 1, 100, 13);
+    let off = -1;
+    let slowest = 13;
+    run(on, 60, (time) => {
+      expect(inside(on)).toBe(0);
+      if (off >= 0) return;
+      slowest = Math.min(slowest, car.v);
+      if (wayOf(on, car) === 2) off = time;
+    });
+    // By in about the time the road takes at its speed (23 s), never held up to less than 8 m/s,
+    // and off by its turn while the other still stands there: waited behind, it was off at 142.5 s.
+    expect(off).toBeGreaterThan(0);
+    expect(off).toBeLessThan(27);
+    expect(slowest).toBeGreaterThan(8);
+    expect(standing.stoppedUntil).toBeGreaterThan(off);
+    expect(on.traffic.stats.missedTurns).toBe(0);
+  });
+
+  it('is waited behind by a driver whose way keeps it in the kerb lane where there is no room past it to come back in before the turn', () => {
+    // As above, but the car pulled up at the very end of the kerb lane, 395 m along, for a minute:
+    // gone round in the lane beside, the driver behind would have nowhere to come back in before
+    // its turn, and would stand at the end of the lane beside or miss the turn. It waits, and turns
+    // once the other has gone.
+    const on = fittedScene([road([[0, 0], [400, 0]]), road([[400, 0], [800, 0]], 1), road(slipOut(400, 1).map(([x, y]) => [400 + (x - 400) / 2, y / 2]), 1)], 13);
+    const standing = place(on, 'car', [0, 1], 1, 394, 0);
+    on.traffic.planStop(standing, on.link(0), 395, 60);
+    const car = place(on, 'car', [0, 2], 1, 300, 13);
+    let off = -1;
+    let left = -1;
+    let lanes = 0;
+    run(on, 120, (time) => {
+      expect(inside(on)).toBe(0);
+      if (left < 0 && standing.stoppedUntil < 0 && on.traffic.stats.stopsMade === 1) left = time;
+      if (off >= 0) return;
+      if (wayOf(on, car) === 2) off = time;
+      else if (car.lane !== 1) lanes += 1;
+    });
+    expect(on.traffic.stats.stopsMade).toBe(1);
+    expect(lanes, 'steps out of the kerb lane before the turn').toBe(0);
+    expect(off).toBeGreaterThan(left);
+    expect(left).toBeGreaterThan(0);
+    expect(on.traffic.stats.missedTurns).toBe(0);
   });
 });
 

@@ -112,10 +112,22 @@ describe('a turning lane that opens at a node', () => {
 
   it('is gone into by a driver with a place to pull up at its curb', () => {
     const on = pocket(70);
-    // The curb lane of the piece is the one that opens: it is reached from the lane beside it, before.
+    // The curb lane of the piece is the one that opens: it is reached from the lane beside it,
+    // before, and on the piece too the driver keeps to the lane beside it, out of the way of
+    // whoever stands at the kerb, with the kerb lane good as well (`RoadTraffic.pullIn`).
     expect(lanes(on, 0, 100, [1, 2], 1)).toEqual([1, 1]);
-    expect(into(on, 0, 1, 1, [2], 1)).toBe(2);
+    expect(into(on, 0, 1, 1, [2], 1)).toBe(1);
     expect(into(on, 0, 1, 1, [2])).toBe(1);
+    expect(lanes(on, 1, 10, [2], 1)).toEqual([1, 2]);
+    // And it goes into it: driven so, a car pulls up in the curb lane, at its place.
+    const car = place(on, 'car', [0, 1, 2], 1, linkOf(on, 0).len - 60, SPEED);
+    on.traffic.planStop(car, on.link(1), 40, 30);
+    const stood: { lane: number; s: number }[] = [];
+    run(on, 30, () => {
+      if (car.stoppedUntil >= 0 && !stood.length) stood.push({ lane: car.lane, s: car.s });
+    });
+    expect(on.traffic.stats.stopsMade).toBe(1);
+    expect(stood).toEqual([{ lane: 2, s: expect.closeTo(40, 0) }]);
   });
 
   it('takes a car straight in, on a path with no jump in it, and on the paving', () => {

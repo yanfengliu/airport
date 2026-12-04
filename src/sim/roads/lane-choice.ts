@@ -35,7 +35,9 @@ const SOURCES: Link[] = [];
  * Which lanes of `link` keep a driver `s` metres along it on its way, which is `route[at]` and
  * the links after: looking several junctions ahead, so that the lane for a turn two junctions on
  * is taken in good time. A driver with a place to pull up at on `stopLink` plans no further than
- * that, and has to be in the curb lane there.
+ * that, and comes to it in the lane beside the kerb lane, out of the way of whoever stands at the
+ * kerb: on that link itself the kerb lane is good as well, which it pulls in to where there is a
+ * space (`RoadTraffic.pullIn`).
  */
 export function lanesFor(net: RoadNet, link: Link, s: number, route: readonly number[], at: number, stopLink: number, out: Lanes): Lanes {
   // The connections the route takes from here, as far as the driver is thinking: the junctions
@@ -46,7 +48,7 @@ export function lanesFor(net: RoadNet, link: Link, s: number, route: readonly nu
   let reach = link.len - s;
   const look = lookDistance(link);
   out.again = Infinity;
-  // A curb stop ahead is as far as the driver plans: it has to be reached in the curb lane.
+  // A curb stop ahead is as far as the driver plans: it is come to in the lane beside the kerb lane.
   let curbLane = -1;
   for (let k = 0; k < LOOK_AHEAD; k += 1) {
     const nextId = route[at + k];
@@ -64,7 +66,7 @@ export function lanesFor(net: RoadNet, link: Link, s: number, route: readonly nu
     from = nextId;
     reach += net.links[nextId].len;
     if (nextId === stopLink) {
-      curbLane = net.links[nextId].lanes - 1;
+      curbLane = kerbBeside(net.links[nextId]);
       break;
     }
   }
@@ -106,11 +108,17 @@ export function lanesFor(net: RoadNet, link: Link, s: number, route: readonly nu
     lo = goodLo;
     hi = goodHi;
   }
-  if (stopLink === link.id) lo = hi = link.lanes - 1;
+  if (stopLink === link.id) {
+    lo = kerbBeside(link);
+    hi = link.lanes - 1;
+  }
   out.lo = lo;
   out.hi = Math.min(hi, link.lanes - 1);
   return out;
 }
+
+/** The lane beside a link's kerb lane, in which a driver goes along the kerb to a space at it: the kerb lane itself on a road of one lane. */
+export const kerbBeside = (link: Link): number => Math.max(0, link.lanes - 2);
 
 const AHEAD: Lanes = { lo: 0, hi: 0, again: Infinity };
 

@@ -28,6 +28,13 @@ export const CONFIG = {
   },
   /** Fixed step of the simulation. */
   dt: 0.5,
+  /**
+   * How the app starts the airport (`Sim.warmUp`): run for `seconds` before the clock time it is
+   * opened at, so that the first frame already has aircraft on approach, taxiing and at the gates,
+   * the roads only for the last `roads` of them. A test or tool that looks at the airport as the
+   * app opens it starts it so too.
+   */
+  warmUp: { seconds: 30 * 60, roads: 7 * 60 },
   /** Aircraft visits per day: each is one arrival and one departure. */
   visitsPerDay: 600,
 
@@ -296,11 +303,15 @@ export const CONFIG = {
      */
     moveOver: { short: 4, brake: 1.5, patience: 30 },
     /**
-     * A driver with a place at the curb to pull up at who is not in the curb lane yet slows to
-     * `speed`, m/s, from `from` metres before the place: looking for a way in between those
-     * already standing there, which nobody finds at the speed of the road.
+     * A driver with a place at the curb to pull up at comes to it in the lane beside the kerb lane
+     * and slows to `speed`, m/s, from `from` metres before the place: looking for a space between
+     * those already standing there, which nobody finds at the speed of the road. A space it fits,
+     * with `spare` metres more than the gap kept standing at either end, it sees from `see` metres
+     * short of it, and slows to stand level with it and pull in, standing there no more than
+     * `wait` seconds for room to. A driver in the kerb lane whose way is past someone standing at
+     * the kerb moves out to pass them from `pass` metres short of them.
      */
-    pullIn: { from: 70, speed: 6 },
+    pullIn: { from: 70, speed: 6, see: 20, spare: 0.3, wait: 8, pass: 30 },
     /**
      * How fast a bend is taken. A driver slows so that the bend pushes no more across the vehicle
      * than `sideways`, m/s², for a vehicle of its kind and a driver who goes at the limit; a keener

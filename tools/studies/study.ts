@@ -3,6 +3,7 @@
 // test paths against (ropes, walls, furniture); and drawing a place from above with the paths of
 // the people a study reports, as SVG.
 
+import { CONFIG } from '../../src/sim/config.ts';
 import { Sim } from '../../src/sim/sim.ts';
 import { WEATHER_PRESETS } from '../../src/sim/weather.ts';
 import type { Layout } from '../../src/shared/layout.ts';
@@ -10,9 +11,8 @@ import { ACT } from '../../src/sim/terminal/people.ts';
 import type { TerminalPlan } from '../../src/sim/terminal/plan.ts';
 import { eachInTheWay } from '../../src/shared/storeys.ts';
 
-/** Seconds the app runs the airport before the clock time it is opened at (src/app/main.ts). */
-const WARM_UP = 30 * 60;
-const ROAD_WARM_UP = 7 * 60;
+/** Seconds the app runs the airport before the clock time it is opened at, the roads only for the last of them (src/app/main.ts). */
+const { seconds: WARM_UP, roads: ROAD_WARM_UP } = CONFIG.warmUp;
 export const STEP_SECONDS = 0.5;
 
 /** The airport as the app has it when opened at `?t=<clock>&seed=<seed>`: same start, same warm-up, same weather. */

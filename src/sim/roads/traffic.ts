@@ -153,6 +153,12 @@ const CLEAR_OF_LANE = 0.6;
 const STOP_REACH = 22;
 /** A driver in the kerb lane pulls up for its place until it is this far past it, metres; from there it has driven by. */
 const PAST_PLACE = 3;
+/**
+ * Nobody starts a change of lane within `end` metres of the end of a link, a dive past whoever is
+ * waiting there, nor before its rear is `start` metres onto the link, where those coming on behind
+ * cannot see it (`considerLaneChange`).
+ */
+const NO_CHANGE = { end: 3, start: 1 } as const;
 /** Times a driver who passed the curb, or missed a turn on the way to it, goes round to try again. */
 const STOP_TRIES = 2;
 const SIGNAL = DRIVING.signal;
@@ -808,13 +814,18 @@ export class RoadTraffic {
             else accel = Math.min(accel, stopWithin(FOLLOW, MOVE_OVER.brake, vehicle.v, this.toLastPlace(vehicle, link) - MOVE_OVER.short, dt));
           }
           // A planned stop at the curb: in the curb lane, up to the place; not there yet, slowly
-          // past it, looking for a way in.
-          if (vehicle.stopLink === linkId) {
-            const gap = vehicle.stopS - vehicle.s;
-            if (vehicle.lane === link.lanes - 1) {
+          // past it, looking for a space to pull in to (`pullIn`), from `PULL_IN.from` short of it
+          // along its way, on the links before the curb's own where the place is near its start.
+          if (vehicle.stopLink >= 0) {
+            const gap = this.toPlace(vehicle, link);
+            if (vehicle.stopLink === linkId && vehicle.lane === link.lanes - 1) {
               if (gap > -PAST_PLACE) accel = Math.min(accel, follow(FOLLOW, vehicle.v, desired, Math.max(0.05, gap + FOLLOW.minGap), 0));
             } else if (gap < PULL_IN.from && gap > -STOP_REACH) {
               accel = Math.min(accel, Math.max(follow(FOLLOW, vehicle.v, Math.min(desired, PULL_IN.speed), Infinity, 0), -FOLLOW.brake));
+              // A space seen at the kerb that it fits: slow to stand level with it, to pull in; but
+              // not stand there for ever, holding up the lane, if it cannot (`PULL_IN.wait`).
+              const space = vehicle.stopLink === linkId && vehicle.lane === link.lanes - 2 && vehicle.stuck < PULL_IN.wait ? this.spaceAhead(vehicle, link) : Infinity;
+              if (space < Infinity) accel = Math.min(accel, follow(FOLLOW, vehicle.v, Math.min(desired, PULL_IN.speed), space + FOLLOW.minGap, 0));
             }
           }
           vehicle.accel = Math.min(accel, this.cornering(vehicle));
@@ -886,9 +897,10 @@ export class RoadTraffic {
       if (vehicle.s >= vehicle.sortAt) this.setLaneRange(vehicle);
 
       // Arrived at a planned stop? Near where it meant to, in the kerb lane, and all of it at the
-      // curb: one held up short of the curb or past its end waits, or drives on round again.
+      // curb: one held up short of the curb or past its end waits, or drives on round again. One
+      // still pulling in from the lane beside is not there until it is across, out of that lane.
       const atCurb = vehicle.s - vehicle.length >= vehicle.stopFrom && vehicle.s <= vehicle.stopTo;
-      if (vehicle.stopLink === vehicle.link && vehicle.v < 0.4 && Math.abs(vehicle.stopS - vehicle.s) < STOP_REACH && vehicle.lane === link.lanes - 1 && atCurb) {
+      if (vehicle.stopLink === vehicle.link && vehicle.v < 0.4 && Math.abs(vehicle.stopS - vehicle.s) < STOP_REACH && vehicle.lane === link.lanes - 1 && vehicle.slide >= 1 && atCurb) {
         vehicle.v = 0;
         vehicle.stuck = 0;
         vehicle.stoppedUntil = now + vehicle.stopFor;
@@ -1185,7 +1197,8 @@ export class RoadTraffic {
     if (link.lanes > 1 && (vehicle.lane < vehicle.laneLo || vehicle.lane > vehicle.laneHi)) vehicle.movingOver = now + 1;
     // Not at the very end of the link: a move there would be a dive past whoever is waiting. Nor
     // before the whole vehicle is on it, where those coming on behind cannot see it.
-    if (link.lanes < 2 || vehicle.s > link.len - 3 || vehicle.s - vehicle.length < 1) return;
+    if (link.lanes < 2 || vehicle.s > link.len - NO_CHANGE.end || vehicle.s - vehicle.length < NO_CHANGE.start) return;
+    if (this.pullIn(vehicle, link, now) || this.passStanding(vehicle, link, now)) return;
     // Must: towards a lane that continues on the route.
     if (vehicle.lane < vehicle.laneLo || vehicle.lane > vehicle.laneHi) {
       const step = vehicle.lane < vehicle.laneLo ? 1 : -1;
@@ -1220,6 +1233,9 @@ export class RoadTraffic {
     if (vehicle.v > desired * 0.86) return;
     const list = this.lanes[vehicle.link][vehicle.lane];
     const mine = list[this.firstBeyond(list, vehicle.s)];
+    // In the kerb lane on the way to its place, it stays there while nothing stands between it and
+    // where it may pull up: from a little short of the place.
+    if (vehicle.stopLink === link.id && vehicle.lane === link.lanes - 1 && (!mine || mine.s - mine.length - FOLLOW.minGap >= vehicle.stopS - STOP_REACH)) return;
     // Whoever it is held behind counts, in its own lane or in one that sprang from the same lane as its own.
     const here = Math.min(mine ? follow(FOLLOW, vehicle.v, desired, mine.s - mine.length - vehicle.s, mine.v) : follow(FOLLOW, vehicle.v, desired, Infinity, 0), this.parting(vehicle, link, vehicle.lane, desired));
     let best = -1;
@@ -1236,6 +1252,108 @@ export class RoadTraffic {
       }
     }
     if (best >= 0) this.moveToLane(vehicle, best, now);
+  }
+
+  /**
+   * How far a driver with a place to pull up at has still to go to it along its way: on the link
+   * of its stop, or on one before it where the place is within `PULL_IN.from` of where it is.
+   * Infinity where it is further on than that.
+   */
+  private toPlace(vehicle: Vehicle, link: Link): number {
+    if (vehicle.stopLink === link.id) return vehicle.stopS - vehicle.s;
+    let gap = link.len - vehicle.s;
+    for (let k = vehicle.routeAt; gap < PULL_IN.from && k < vehicle.route.length; k += 1) {
+      const id = vehicle.route[k];
+      if (id === vehicle.stopLink) return gap + vehicle.stopS;
+      gap += this.net.links[id].len;
+    }
+    return Infinity;
+  }
+
+  /**
+   * How far on a driver looking for a space at the kerb from the lane beside would stand level with
+   * the first one it sees that it fits: between two standing at the kerb, or one of them and an end
+   * of the curb, with the gap kept standing at a squeeze (`ROOM.squeeze`) either end; near where it
+   * meant to pull up (`STOP_REACH`), within `PULL_IN.see` of its front, far enough on to slow to a
+   * stand there, and where a driver may change lane (`NO_CHANGE`). Infinity if none: a space behind
+   * someone moving in the kerb lane is theirs to take.
+   */
+  private spaceAhead(vehicle: Vehicle, link: Link): number {
+    const list = this.lanes[link.id][link.lanes - 1];
+    const end = Math.min(vehicle.stopTo, link.len);
+    const lo = Math.max(vehicle.stopS - STOP_REACH + 1, Math.max(vehicle.stopFrom, NO_CHANGE.start) + vehicle.length, vehicle.s + (vehicle.v * vehicle.v) / (2 * FOLLOW.brake));
+    const hi = Math.min(vehicle.stopS + STOP_REACH - 1, end, link.len - NO_CHANGE.end - 0.5, vehicle.s + PULL_IN.see);
+    if (hi < lo) return Infinity;
+    const keep = FOLLOW.minGap * (1 - ROOM.squeeze) + PULL_IN.spare;
+    let back = -Infinity;
+    let open = true;
+    for (let k = this.firstBeyond(list, lo - vehicle.length - keep); k <= list.length; k += 1) {
+      const other = list[k];
+      const front = other ? other.s - other.length - keep : end;
+      if (open) {
+        const at = Math.min(front, hi);
+        if (at >= lo && at - vehicle.length >= back) return at - vehicle.s;
+      }
+      if (!other || front > hi) return Infinity;
+      back = other.s + keep;
+      open = other.v < 0.4;
+    }
+    return Infinity;
+  }
+
+  /**
+   * Pull in to the kerb from the lane beside it, on the link of its stop, near where it meant to
+   * (`STOP_REACH`): at the first space it is level with, which is where the kerb lane beside it has
+   * room for it as for a move that has to be made now, with all of it at the curb and room to stop
+   * before the curb's end. Its place is then that space, as far on as it takes to stop at the
+   * speed it is looking at. Whether it did.
+   */
+  private pullIn(vehicle: Vehicle, link: Link, now: number): boolean {
+    const kerb = link.lanes - 1;
+    if (vehicle.stopLink !== link.id || vehicle.lane !== kerb - 1) return false;
+    if (vehicle.s < vehicle.stopS - STOP_REACH || vehicle.s - vehicle.length < vehicle.stopFrom) return false;
+    const stop = Math.max(vehicle.stopS, vehicle.s + (vehicle.v * vehicle.v) / (2 * FOLLOW.brake));
+    if (stop - vehicle.stopS >= STOP_REACH || stop > Math.min(vehicle.stopTo, link.len) || !this.roomIn(vehicle, kerb, 1).ok) return false;
+    this.moveToLane(vehicle, kerb, now);
+    vehicle.stopS = stop;
+    return true;
+  }
+
+  /**
+   * Go by someone standing at the kerb: a driver in the kerb lane whose way keeps it there, held up
+   * behind one pulled up at the kerb that it will not pull up behind itself, moves out to the lane
+   * beside to pass, as drivers go round a car stopped at the kerb, where there is room to come back
+   * in past them (`standingToPass`). It comes back as its way has it (`considerLaneChange`).
+   * Whether it moved.
+   */
+  private passStanding(vehicle: Vehicle, link: Link, now: number): boolean {
+    const kerb = link.lanes - 1;
+    if (vehicle.lane !== kerb || vehicle.laneLo < kerb || vehicle.stopLink === link.id) return false;
+    if (!this.standingToPass(vehicle, link) || !this.roomIn(vehicle, kerb - 1, 0).ok) return false;
+    this.moveToLane(vehicle, kerb - 1, now);
+    return true;
+  }
+
+  /**
+   * Whether the next one at the kerb ahead of a driver, within `PULL_IN.pass` of its front or
+   * beside it, is pulled up there, with a stretch of kerb lane past it and any pulled up beyond it
+   * to come back in to before the end of the link: as long as the vehicle and a standing gap
+   * either end.
+   */
+  private standingToPass(vehicle: Vehicle, link: Link): boolean {
+    const list = this.lanes[link.id][link.lanes - 1];
+    const at = this.firstBeyond(list, vehicle.s);
+    const ahead = list[at];
+    if (!ahead || !pulledUp(ahead) || ahead.s - ahead.length - vehicle.s > PULL_IN.pass) return false;
+    const need = vehicle.length + 2 * FOLLOW.minGap;
+    let free = ahead.s;
+    for (let k = at + 1; k < list.length; k += 1) {
+      const other = list[k];
+      if (!pulledUp(other)) continue;
+      if (other.s - other.length - free >= need) return true;
+      free = Math.max(free, other.s);
+    }
+    return link.len - MOVE_OVER.short - free >= need;
   }
 
   /**
@@ -1333,6 +1451,9 @@ export class RoadTraffic {
     vehicle.carrySlide = this.dt / LANE_CHANGE_SECONDS;
   }
 }
+
+/** Standing at the kerb where it planned to pull up, making its stop. */
+const pulledUp = (vehicle: Vehicle): boolean => vehicle.stoppedUntil >= 0 && vehicle.stopLink === vehicle.link;
 
 const FREE = { gap: Infinity, v: 0 } as const;
 /** What a vehicle has for its bends until it is on the road. */
