@@ -1,9 +1,9 @@
 # Raise the International Terminal to its real levels
 
-Status: active
+Status: complete
 Owner: Claude, main session
 Created: 2026-12-03
-Updated: 2026-12-03
+Updated: 2026-12-04
 
 ## Problem and outcome
 
@@ -39,10 +39,10 @@ Floors off the roads. No floor is where a road's paving is less than 4.5 m under
 
 ## Acceptance criteria
 
-- [ ] `test/roads-through-floors.test.ts` passes: no road's paving within 4.5 m under or 3.7 m over any walking floor, on every floor of every terminal, and nothing drawn inside where a vehicle on a road or its deck would meet it.
-- [ ] The Main Hall's claim halls, customs and arrival hall stand at 7.2 m and its check-in hall at 12.2 m, held by a test on the plan; the visual sweep's International Terminal captures, with the roofs off, show both floors over the roads and nothing driving through them.
-- [ ] Passengers still come and go by every way they did: the people day's criteria pass, and the hall's drop-off and pick-up are on its west-front roads, for the passengers and the road traffic.
-- [ ] The gates pass, the goldens are re-pinned with the reason, and the defect is in `docs/learning/defect-register.md`.
+- [x] `test/roads-through-floors.test.ts` passes: no road's paving within 4.5 m under or 3.7 m over any walking floor, on every floor of every terminal, and nothing drawn inside where a vehicle on a road or its deck would meet it.
+- [x] The Main Hall's claim halls, customs and arrival hall stand at 7.2 m and its check-in hall at 12.2 m, held by a test on the plan; the visual sweep's International Terminal captures, with the roofs off, show both floors over the roads and nothing driving through them.
+- [x] Passengers still come and go by every way they did: the people day's criteria pass, and the hall's drop-off and pick-up are on its west-front roads, for the passengers and the road traffic.
+- [x] The gates pass, the goldens are re-pinned with the reason, and the defect is in `docs/learning/defect-register.md`.
 
 ## Implementation steps
 
@@ -50,11 +50,11 @@ Floors off the roads. No floor is where a road's paving is less than 4.5 m under
 - [x] M2, the hall raised and its curbs on its west front.
 - [x] M3, the floors kept off the roads.
 - [x] Independent review of the three together: [review 0](reviews/0_implementation.md), Codex and a Claude subagent, 28 findings, all accepted, two in part.
-- [ ] M4, the review's findings mended, in three steps, the wording (F21) with whichever touches it:
+- [x] M4, the review's findings mended, in three steps, the wording (F21) with whichever touches it:
   - [x] M4a, the paving and what is drawn (F0 to F9, F20, F22, F23, F27), and the wording but the merging test's title.
   - [x] M4b, the walkers (F10 to F14, F26), in two commits: the storeys, heights and customs check (F11, F12, F26); then the landings, the ways down and the secondary rooms' routes (F10, F13, F14).
-  - [ ] M4c, the curbs and their traffic (F15 to F19, F24, F25), and the merging test's title.
+  - [x] M4c, the curbs and their traffic (F15 to F19, F24, F25), and the merging test's title, in two commits: the stops at the curbs and where the flights' cars go (F15, F18, F19); then which roads are curbs, the passengers' ways at them and the curbs drivers make for (F16, F17, F24, F25).
 
 ## Outcome
 
-Pending.
+Done, at `bd639db` on main. The International Terminal's hall stands at its levels: its claim halls, customs and arrival hall at 7.2 m, the gates' height, and its check-in at 12.2 m over the roads that cross under it, each opening onto its own curb road on its west front, the drop-off on the 11.5 m road and the pick-up on the 6.5 m road, for the passengers and the road traffic alike. No road's paving runs through a floor people walk on, or under one without headroom, anywhere in the airport; the floors are cut round the roads, with glass along the cuts that walkers keep to their side of. Checked on each milestone's commit: `npm run typecheck`, `npm test` with the day-long runs, `npm run build` and `npm run audit`; `npm run visual`, its captures looked at, the International Terminal with the roofs off among them; the goldens re-pinned with the reason in each commit that moved them; and the breakages made to show the tests catch each repair, in `docs/learning/gate-proofs.md`. Review: [round 0](reviews/0_implementation.md), Codex and a Claude subagent on M1 to M3 together (the Claude CLI abstained, not logged in): 28 findings, all accepted, F15 and F24 in part, and mended in M4, each repair to what the code does held by a test (but a curb's way looked for beyond 60 m, which nothing on this map needs); M4's repairs were not reviewed again. Limitations: the roads keep the heights the map build gives them, as the raw extract is not on this machine; Boarding Areas A and G keep their shops and checkpoints on the gates' level; stairs, escalators and lifts are not modelled, and people change level where they change floor; and the hall's pick-up curb is 115 m of a single lane, so the cars for its customs halls are shared with the curbs of Terminals 1 and 3 near them, each driver going to one with room left (F15, in part); at the peak of customs G every one of those is full, and the hall's road still fills, up to 36 waiting with the app opened at 11:30 on seed 7, clear by 12:50.
