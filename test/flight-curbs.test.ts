@@ -109,26 +109,27 @@ it('dispatches vehicles to the claim hall of the changed stand and completes the
 });
 
 /**
- * The curbs of the map over `minutes` looked at a minute apart, from where `sim` is: for each curb
- * the most vehicles waiting to pull up on its road, and the most bound for it standing on the four
- * roads before it on their way (the next road on, and the three after); the most standing on any
- * one road and the longest anyone has stood, so that a queue moved off the curbs counts too; and
- * the stops made, given up and turned away, and the turns missed.
+ * The curbs of the map over `minutes`, from where `sim` is, looked at a minute apart as the curb
+ * benchmark looks at them: for each curb the most vehicles waiting to pull up on its road, and the
+ * most bound for it standing on the four roads before it on their way (the next road on, and the
+ * three after); and the most standing on any one road, so that a queue moved off the curbs counts
+ * too. With them, over every step, the longest anyone stood (`TrafficStats.longestStuck`, from
+ * now: a stand between two looks would slip through them); and the stops made, given up and
+ * turned away, and the turns missed.
  */
 function curbsOver(sim: Sim, minutes: number) {
   const { traffic, airport } = sim.roads!;
   const curbs = new Set([...airport.departuresCurbs, ...airport.arrivalsCurbs].map((l) => l.id));
   const [stats, served] = [{ ...traffic.stats }, { ...airport.stats }];
-  const most = { waiting: 0, before: 0, standing: 0, stood: 0, waitingAt: '', beforeAt: '', standingAt: '' };
+  traffic.stats.longestStuck = 0;
+  const most = { waiting: 0, before: 0, standing: 0, waitingAt: '', beforeAt: '', standingAt: '' };
   for (let minute = 0; minute < minutes; minute += 1) {
     sim.run(60);
     const waiting = new Map<number, number>();
     const before = new Map<number, number>();
     const standing = new Map<number, number>();
     for (const v of traffic.vehicles) {
-      if (v.gone) continue;
-      most.stood = Math.max(most.stood, v.stuck);
-      if (v.stoppedUntil >= 0 || v.v >= 0.4) continue;
+      if (v.gone || v.stoppedUntil >= 0 || v.v >= 0.4) continue;
       standing.set(v.link, (standing.get(v.link) ?? 0) + 1);
       if (!curbs.has(v.stopLink)) continue;
       const ahead = v.route.indexOf(v.stopLink, v.routeAt) - v.routeAt;
@@ -141,6 +142,7 @@ function curbsOver(sim: Sim, minutes: number) {
   }
   return {
     ...most,
+    stood: traffic.stats.longestStuck,
     givenUp: traffic.stats.stopsMissed - stats.stopsMissed,
     missedTurns: traffic.stats.missedTurns - stats.missedTurns,
     pickUps: airport.stats.pickUps - served.pickUps,
@@ -160,8 +162,10 @@ it('keeps the curbs clear at the midday peak of customs G, with the app opened a
   // and 2's, 56 stood on Arrivals road 1192, one vehicle stood 225 s, and 22 stops were given up.
   // Drivers now come along a curb in the lane beside the kerb lane and pull in at a space near
   // their place, and those going on go round anyone pulled up (docs/design/road-lanes.md, The
-  // kerb): 2, 4, 17 (at a signal), 66 s and one, with as many served as before: 1,158 pick-ups
-  // and 1,215 drop-offs where 1,120 and 1,215 were, and 200 errands turned away where 189 were.
+  // kerb): 1, 4, 13 (at a signal on East Millbrae Avenue), 96.5 s, none given up and no turn missed,
+  // with 1,158 pick-ups and 1,211 drop-offs where 1,120 and 1,215 were, and 197 errands turned away
+  // where 189 were. The 96.5 s stood behind one pulled up at the very end of Arrivals road 1191,
+  // whose kerb lane is the only way on, a limit the design records.
   const { seconds, roads } = CONFIG.warmUp;
   const sim = new Sim(layout, { seed: 3, startTime: 11.5 * hour - seconds, roads: true });
   sim.warmUp(seconds, roads);
@@ -183,9 +187,12 @@ it('keeps every curb on the map clear from 10:00 to 13:00 on seed 7, serving as 
   // With every driver for a curb in its kerb lane behind whoever stood there, up to 19 stood
   // waiting on a curb's road at once (with each driver making for a curb with room left, as now;
   // 35 when the curbs were picked by their lengths alone), 26 bound for one on the four roads
-  // before it, 31 on Arrivals road 1192, one vehicle 155 s, and 11 stops were given up. Now 1,
-  // 6, 14 (at a signal), 101 s and none, with 1,772 pick-ups and 1,793 drop-offs where 1,754 and
-  // 1,784 were, and 361 errands turned away where 340 were.
+  // before it, 31 on Arrivals road 1192, one vehicle 155 s, and 11 stops were given up. Now 1, 6, 19
+  // (at a signal), 106 s, none given up and 1 turn missed, with 1,775 pick-ups and 1,795 drop-offs
+  // where 1,754 and 1,784 were, and 351 errands turned away where 340 were. The 106 s stood behind
+  // one pulled up at the very end of Terminal 3's Arrivals road 2839, whose kerb lane is the only
+  // way on, a limit the design records; looked at a minute apart, as this test first was, a stand of
+  // 136.5 s there on the code before the second review's mends went unseen.
   const sim = new Sim(layout, { seed: 7, startTime: 10 * hour, roads: true });
   const seen = curbsOver(sim, 180);
   expect(seen.waiting, seen.waitingAt).toBeLessThanOrEqual(5);

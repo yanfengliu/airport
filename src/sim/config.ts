@@ -311,7 +311,10 @@ export const CONFIG = {
      * with `spare` metres more than the gap kept standing at either end, it sees from `see` metres
      * short of it, and slows to stand level with it and pull in, standing there no more than
      * `wait` seconds for room to. A driver in the kerb lane whose way is past someone standing at
-     * the kerb moves out to pass them from `pass` metres short of them.
+     * the kerb moves out to pass them from `pass` metres short of them, to come back in at a space
+     * past them as it would pull in at one, at `speed` with `spare` before it; and out there it
+     * does not come back in behind one pulled up within `pass` metres ahead while there is such a
+     * space past them.
      */
     pullIn: { from: 70, speed: 6, see: 20, spare: 0.3, wait: 8, pass: 30 },
     /**
