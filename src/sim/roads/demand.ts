@@ -12,6 +12,9 @@ import type { RoadTraffic, Vehicle, VehicleKind } from './traffic.ts';
 /** Share of the daily peak flowing in each hour of the day. */
 const HOURLY = CONFIG.roadDemand.hourly;
 
+/** The most that wait to come on at one way onto the map. */
+const QUEUE_BEYOND = CONFIG.roadDemand.queueBeyond;
+
 /** Vehicles an hour that one lane brings in at the peak, by the kind of road. */
 const LANE_FLOW: Record<string, number> = { motorway: 1150, trunk: 700, primary: 380, secondary: 240, tertiary: 150 };
 
@@ -136,9 +139,9 @@ export class ThroughTraffic {
         this.onMap.set(vehicle.id, road);
       }
       // What cannot get in is the tail of a queue beyond the map; do not let it grow without end.
-      if (entry.owed > 40) {
-        this.backlog += entry.owed - 40;
-        entry.owed = 40;
+      if (entry.owed > QUEUE_BEYOND) {
+        this.backlog += entry.owed - QUEUE_BEYOND;
+        entry.owed = QUEUE_BEYOND;
       }
     }
   }

@@ -350,6 +350,12 @@ export const CONFIG = {
   roadDemand: {
     /** The share of the peak hour's traffic in each hour of the day, at the hour from midnight, through traffic and the airport's errands alike (src/sim/behaviour/time/day.ts, `profileAt`). */
     hourly: [0.12, 0.08, 0.07, 0.08, 0.15, 0.36, 0.7, 0.95, 1, 0.86, 0.76, 0.75, 0.78, 0.8, 0.86, 0.95, 1, 1, 0.9, 0.7, 0.55, 0.45, 0.32, 0.2],
+    /**
+     * The most vehicles waiting for room where they come onto the roads, at one way onto the map
+     * (the tail of a queue beyond it) or one way out of a car park (inside it): one more than that
+     * is given up, and counted.
+     */
+    queueBeyond: 40,
   },
 
   curbTraffic: {

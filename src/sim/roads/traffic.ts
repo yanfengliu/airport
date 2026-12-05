@@ -288,15 +288,25 @@ export class RoadTraffic {
   }
 
   /**
-   * Put a vehicle at the start of a link if there is room. `route` lists the links after it.
-   * Returns null when the entry is blocked.
+   * Put a vehicle at the start of a link if there is room (`make`, `enter`). `route` lists the
+   * links after it. Returns null when the entry is blocked.
    */
   spawn(rng: Rng, kind: VehicleKind, colour: number, link: number, route: number[], speed: number): Vehicle | null {
+    const vehicle = this.make(rng, kind, colour, link, route, speed);
+    return this.enter(vehicle) ? vehicle : null;
+  }
+
+  /**
+   * A vehicle for the roads, not on them yet: of `kind`, painted `colour`, to start at the start of
+   * `link` going `speed` and drive the links of `route` after it, its driver's keenness drawn now.
+   * It comes onto the roads with `enter`, when there is room.
+   */
+  make(rng: Rng, kind: VehicleKind, colour: number, link: number, route: number[], speed: number): Vehicle {
     const l = this.net.links[link];
     const length = VEHICLE_LENGTH[kind];
     const keenness = kind === 'truck' || kind === 'bus' ? rng.range(0.82, 0.94) : rng.range(0.93, 1.12);
     const vehicle: Vehicle = {
-      id: this.nextId,
+      id: 0,
       kind,
       length,
       rearAxle: axleBack(length, false),
@@ -357,7 +367,15 @@ export class RoadTraffic {
       amberGo: false,
     };
     this.setLaneRange(vehicle);
-    // Enter in the allowed lane with the most room.
+    return vehicle;
+  }
+
+  /**
+   * Put a vehicle made with `make` on the roads, at the start of its link, in the lane its way
+   * allows with the most room, if there is room there for it at its speed: whether there was.
+   */
+  enter(vehicle: Vehicle): boolean {
+    const link = vehicle.link;
     let best = -1;
     let bestGap = 0;
     for (let lane = vehicle.laneLo; lane <= vehicle.laneHi; lane += 1) {
@@ -368,8 +386,9 @@ export class RoadTraffic {
         best = lane;
       }
     }
-    const needed = FOLLOW.minGap + speed * 0.9;
-    if (best === -1 || bestGap < needed) return null;
+    const needed = FOLLOW.minGap + vehicle.v * 0.9;
+    if (best === -1 || bestGap < needed) return false;
+    vehicle.id = this.nextId;
     vehicle.lane = best;
     vehicle.fromLane = best;
     vehicle.entered = best;
@@ -378,7 +397,7 @@ export class RoadTraffic {
     this.lanes[link][best].unshift(vehicle);
     this.vehicles.push(vehicle);
     this.stats.spawned += 1;
-    return vehicle;
+    return true;
   }
 
   /**

@@ -74,7 +74,7 @@ describe('road traffic at the morning peak', () => {
     const drawn: { park: CarPark; into: boolean }[] = [];
     /**
      * Every vehicle let onto the roads, as it was let on, before it moved: the car park drawn for it
-     * just before, if any, the road it starts on and its way from there. Looked for once on the
+     * as it was made, if any, the road it starts on and its way from there. Looked for once on the
      * road, a car out of a car park was missed where it left the way out it started on in its first
      * step: the Domestic Garage's is 5.4 m long (review 3's F38).
      */
@@ -82,6 +82,7 @@ describe('road traffic at the morning peak', () => {
     const watch = (r: RoadSim): void => {
       const { airport, traffic } = r;
       let last: CarPark | null = null;
+      const parkOf = new Map<Vehicle, CarPark>();
       const pick = airport.pickPark.bind(airport);
       airport.pickPark = (list: readonly CarParkWays[]): CarParkWays => {
         const got = pick(list);
@@ -89,12 +90,18 @@ describe('road traffic at the morning peak', () => {
         last = got.park;
         return got;
       };
-      const spawn = traffic.spawn.bind(traffic);
-      traffic.spawn = (...args: Parameters<RoadTraffic['spawn']>): Vehicle | null => {
-        const vehicle = spawn(...args);
-        if (vehicle) admitted.push({ vehicle, park: last, from: vehicle.link, route: [...vehicle.route] });
+      const make = traffic.make.bind(traffic);
+      traffic.make = (...args: Parameters<RoadTraffic['make']>): Vehicle => {
+        const vehicle = make(...args);
+        if (last) parkOf.set(vehicle, last);
         last = null;
         return vehicle;
+      };
+      const enter = traffic.enter.bind(traffic);
+      traffic.enter = (vehicle: Vehicle): boolean => {
+        const on = enter(vehicle);
+        if (on) admitted.push({ vehicle, park: parkOf.get(vehicle) ?? null, from: vehicle.link, route: [...vehicle.route] });
+        return on;
       };
     };
     const roads = run(7, 40, (r, time) => {
@@ -145,6 +152,8 @@ describe('road traffic at the morning peak', () => {
     const { roads, drawn, admitted } = peak();
     const { airport, net } = roads;
     expect(airport.stats.noWay).toBe(0);
+    expect(airport.stats.turnedAway).toBe(0);
+    expect(airport.stats.longestWait).toBeLessThan(10);
     const intoPark = new Map(airport.parksIn.flatMap((p) => p.ways.map((l) => [l.id, p.park] as const)));
     const outOfPark = new Map(airport.parksOut.flatMap((p) => p.ways.map((l) => [l.id, p.park] as const)));
     let into = 0;
@@ -170,14 +179,14 @@ describe('road traffic at the morning peak', () => {
     // and one in twelve, eight standard errors and more off on the draws of a morning. Each draw is
     // its own, so its share of them is its floor's within four standard errors; how near, to a
     // hundredth or so, is the pick's own test below.
-    // And those let on are the draws less those turned away for want of room where they would
-    // start. Where that falls on every car park alike, those let on are a sample of the draws
-    // taken without putting back, and the Domestic Garage's share of them is its share of the
-    // draws within four standard errors of such a sample: exactly its share where nobody is turned
-    // away, as nobody coming out of a car park is on this morning. A change that turned away a
-    // quarter of its drivers in and nobody else's is red, where the band of four standard errors
-    // about its floor that this test had at 5dbd869 let half of them go, and the fixed band before
-    // that, 0.28 to 0.48, a third (review 3's F38).
+    // And those let on are the draws less those still waiting for room where they start, or given
+    // up. Where that falls on every car park alike, those let on are a sample of the draws taken
+    // without putting back, and the Domestic Garage's share of them is its share of the draws
+    // within four standard errors of such a sample: exactly its share where all have come on. A
+    // change that turned away a quarter of its drivers in and nobody else's is red, where the band
+    // of four standard errors about its floor that this test had at 5dbd869 let half of them go,
+    // and the fixed band before that, 0.28 to 0.48, a third (review 3's F38). On this morning a
+    // few dozen errands wait a second or so where they start, and none is given up.
     const domestic = parks.find((p) => p.name === 'Domestic Garage')!;
     for (const [list, mapped] of [[airport.parksIn, 0.369], [airport.parksOut, 0.446]] as const) {
       const floor = domestic.size / list.reduce((sum, p) => sum + p.park.size, 0);
@@ -223,6 +232,81 @@ describe('the car park drawn for a trip into one or out of one', () => {
         expect(Math.abs((counts.get(p) ?? 0) / draws - floor), p.park.name).toBeLessThan(4 * Math.sqrt((floor * (1 - floor)) / draws));
       }
     }
+  });
+});
+
+describe('errands whose start has no room', () => {
+  // Every way onto the map and every car park's way out shut by a lorry standing at its start in
+  // each lane, and errands drawn at twenty times the peak's rate for a minute; then the lorries go,
+  // and no more are drawn. Until then each errand waits where it starts, behind any there first,
+  // as a driver joins a queue: on the freeway beyond the map, or in the car park. As many as
+  // `queueBeyond` wait at one place, and more are given up, counted. Turned away at once, errands
+  // came and went with how the random draws fell (review 3).
+  const seen = once(() => {
+    const roads = new RoadSim(layout.roads, layout.land.bounds, parks, new Rng(5).fork('roads'));
+    const { airport, traffic } = roads;
+    const starts = new Set([...airport.ways.map((w) => w.link.id), ...airport.parksOut.flatMap((p) => p.ways.map((l) => l.id))]);
+    const lorries: Vehicle[] = [];
+    for (const id of starts) {
+      for (let lane = 0; lane < roads.net.links[id].lanes; lane += 1) {
+        const lorry = traffic.spawn(new Rng(1), 'truck', 0xffffff, id, [], 0)!;
+        lorry.stopFor = lorry.stoppedUntil = 1e9;
+        lorries.push(lorry);
+      }
+    }
+    /** Errands' vehicles as they were drawn, and as they came on, by where they start. */
+    const drawn = new Map<number, Vehicle[]>();
+    const cameOn = new Map<number, Vehicle[]>();
+    const note = (list: Map<number, Vehicle[]>, vehicle: Vehicle): void => {
+      if (!list.has(vehicle.link)) list.set(vehicle.link, []);
+      list.get(vehicle.link)!.push(vehicle);
+    };
+    const made: Vehicle[] = [];
+    const make = traffic.make.bind(traffic);
+    traffic.make = (...args: Parameters<RoadTraffic['make']>): Vehicle => {
+      const vehicle = make(...args);
+      made.push(vehicle);
+      return vehicle;
+    };
+    const enter = traffic.enter.bind(traffic);
+    traffic.enter = (vehicle: Vehicle): boolean => {
+      const on = enter(vehicle);
+      if (on && vehicle.purpose !== PURPOSE.through) note(cameOn, vehicle);
+      return on;
+    };
+    let time = 8 * 3600;
+    const run = (seconds: number): void => {
+      for (const end = time + seconds; time < end; ) {
+        time += CONFIG.dt;
+        roads.step(CONFIG.dt, time, time);
+      }
+    };
+    airport.scale = 20;
+    run(60);
+    const errands = made.filter((v) => v.purpose !== PURPOSE.through && !lorries.includes(v));
+    for (const vehicle of errands) note(drawn, vehicle);
+    const shut = { cameOn: [...cameOn.values()].flat().length, waiting: airport.waitingNow, turnedAway: airport.stats.turnedAway, mostWaiting: airport.stats.mostWaiting };
+    airport.scale = 0;
+    for (const lorry of lorries) traffic.release(lorry);
+    run(240);
+    return { airport, starts, errands, drawn, cameOn, shut };
+  });
+
+  it('wait where they start, as many as the most that queue at one place, and more are turned away', () => {
+    const { starts, errands, drawn, shut } = seen();
+    expect([...drawn.keys()].every((link) => starts.has(link))).toBe(true);
+    expect(shut.cameOn).toBe(0);
+    expect(shut.mostWaiting).toBe(CONFIG.roadDemand.queueBeyond);
+    expect(shut.turnedAway).toBeGreaterThan(0);
+    expect(shut.waiting + shut.turnedAway).toBe(errands.length);
+  });
+
+  it('come on once there is room, first come first, none lost', () => {
+    const { airport, drawn, cameOn, shut } = seen();
+    expect(airport.waitingNow).toBe(0);
+    expect([...cameOn.values()].flat()).toHaveLength(shut.waiting);
+    for (const [link, came] of cameOn) expect(came, `link ${link}`).toEqual(drawn.get(link)!.filter((v) => came.includes(v)));
+    expect(airport.stats.longestWait).toBeGreaterThan(60);
   });
 });
 

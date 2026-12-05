@@ -116,14 +116,17 @@ it('dispatches vehicles to the claim hall of the changed stand and completes the
  * three after); and the most standing on any one road, so that a queue moved off the curbs counts
  * too. With them, over every step, the longest anyone stood (`TrafficStats.longestStuck`, from
  * now: a stand between two looks would slip through them); the stops made and given up, and the
- * turns missed; and the errands turned away for want of room on the road where they would start,
- * and those that had no way to go.
+ * turns missed; and the errands that waited for room on the road where they would start, the
+ * longest any waited and the most waiting at one place, those given up, and those that had no way
+ * to go.
  */
 function curbsOver(sim: Sim, minutes: number) {
   const { traffic, airport } = sim.roads!;
   const curbs = new Set([...airport.departuresCurbs, ...airport.arrivalsCurbs].map((l) => l.id));
   const [stats, served] = [{ ...traffic.stats }, { ...airport.stats }];
   traffic.stats.longestStuck = 0;
+  airport.stats.longestWait = 0;
+  airport.stats.mostWaiting = 0;
   const most = { waiting: 0, before: 0, standing: 0, waitingAt: '', beforeAt: '', standingAt: '' };
   for (let minute = 0; minute < minutes; minute += 1) {
     sim.run(60);
@@ -149,9 +152,25 @@ function curbsOver(sim: Sim, minutes: number) {
     missedTurns: traffic.stats.missedTurns - stats.missedTurns,
     pickUps: airport.stats.pickUps - served.pickUps,
     dropOffs: airport.stats.dropOffs - served.dropOffs,
+    waited: airport.stats.waited - served.waited,
+    longestWait: airport.stats.longestWait,
+    mostWaiting: airport.stats.mostWaiting,
     turnedAway: airport.stats.turnedAway - served.turnedAway,
     noWay: airport.stats.noWay - served.noWay,
   };
+}
+
+/**
+ * Errands whose start had no room waited there a moment, as a driver joins a moment after one
+ * that has just come on: none for long, never more than a few at one place, and none given up.
+ * Until they waited, they were turned away, as many as 25 and 34 on these runs, how many going by
+ * how the random draws fell (review 3).
+ */
+function expectShortWaits(seen: { waited: number; longestWait: number; mostWaiting: number; turnedAway: number }): void {
+  expect(seen.waited).toBeGreaterThan(0);
+  expect(seen.longestWait).toBeLessThan(10);
+  expect(seen.mostWaiting).toBeLessThanOrEqual(5);
+  expect(seen.turnedAway).toBe(0);
 }
 
 it('keeps the curbs clear at the midday peak of customs G, with the app opened at 11:30 on seed 3: drivers pull in at the spaces along each curb', () => {
@@ -185,7 +204,9 @@ it('keeps the curbs clear at the midday peak of customs G, with the app opened a
   // 19 errands turned away; the bound is back at 120 s. With review 3's mends (a space past those
   // standing made for only where a driver can stop for it braking as it likes to, and the rest):
   // 1, 1, 14, 46 s there too, none given up and no turn missed, with 1,151 pick-ups and 1,209
-  // drop-offs and 25 errands turned away.
+  // drop-offs and 25 errands turned away. With an errand whose start has no room waiting there for
+  // it (`comeOn`): 1, 1, 14, 49 s, none given up and no turn missed, with 1,159 pick-ups and 1,219
+  // drop-offs; 23 waited, none for more than 1 s, and none was turned away.
   const { seconds, roads } = CONFIG.warmUp;
   const sim = new Sim(layout, { seed: 3, startTime: 11.5 * hour - seconds, roads: true });
   sim.warmUp(seconds, roads);
@@ -196,10 +217,11 @@ it('keeps the curbs clear at the midday peak of customs G, with the app opened a
   expect(seen.stood).toBeLessThan(120);
   expect(seen.givenUp).toBeLessThanOrEqual(5);
   expect(seen.missedTurns).toBeLessThanOrEqual(5);
-  // Served as before: at least 97% of the pick-ups and drop-offs, and no more than a tenth and five more errands turned away.
+  // Served as before: at least 97% of the pick-ups and drop-offs. Every errand comes on: one whose
+  // start has no room waits there a moment, and none waits long (`AirportTraffic.comeOn`).
   expect(seen.pickUps).toBeGreaterThanOrEqual(1087);
   expect(seen.dropOffs).toBeGreaterThanOrEqual(1179);
-  expect(seen.turnedAway).toBeLessThanOrEqual(28);
+  expectShortWaits(seen);
   expect(seen.noWay).toBe(0);
 });
 
@@ -224,7 +246,9 @@ it('keeps every curb on the map clear from 10:00 to 13:00 on seed 7, serving as 
   // 1,772 pick-ups and 1,793 drop-offs and 34 errands turned away. Before a driver out in the lane
   // beside stopped making for a space it had passed (`spaceLevel`), 100.5 s on Arrivals road 1192.
   // With review 3's mends: 1, 1, 14, 47 s there too, none given up and no turn missed, with 1,772
-  // pick-ups and 1,784 drop-offs and 34 errands turned away.
+  // pick-ups and 1,784 drop-offs and 34 errands turned away. With an errand whose start has no room
+  // waiting there for it (`comeOn`): 1, 1, 14, 51 s, none given up and no turn missed, with 1,787
+  // pick-ups and 1,797 drop-offs; 35 waited, none for more than 1.5 s, at most 2 at one place.
   const sim = new Sim(layout, { seed: 7, startTime: 10 * hour, roads: true });
   const seen = curbsOver(sim, 180);
   expect(seen.waiting, seen.waitingAt).toBeLessThanOrEqual(5);
@@ -235,7 +259,7 @@ it('keeps every curb on the map clear from 10:00 to 13:00 on seed 7, serving as 
   expect(seen.missedTurns).toBeLessThanOrEqual(5);
   expect(seen.pickUps).toBeGreaterThanOrEqual(1702);
   expect(seen.dropOffs).toBeGreaterThanOrEqual(1731);
-  expect(seen.turnedAway).toBeLessThanOrEqual(38);
+  expectShortWaits(seen);
   expect(seen.noWay).toBe(0);
 });
 
