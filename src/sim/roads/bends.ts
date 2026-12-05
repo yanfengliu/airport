@@ -206,7 +206,7 @@ export class Bends {
   private measure(known: Known, long: boolean, on: readonly number[], own: number): void {
     const net = this.net;
     const link = net.links[on[own]];
-    lanesFor(net, link, link.len, on, own + 1, -1, LANES, false);
+    lanesFor(net, link, link.len, on, own + 1, -1, LANES, 0, false);
     const before = own > 0 ? net.connection(on[own - 1], on[own]) : undefined;
     const came = before ? net.landingLane(before, (before.lo + before.hi) >> 1) : (LANES.lo + LANES.hi) >> 1;
     const leaves = Math.max(LANES.lo, Math.min(LANES.hi, came));
@@ -245,7 +245,7 @@ export class Bends {
     lanes[own] = lane;
     for (let k = own + 1; k < on.length; k += 1) {
       const c = net.connection(on[k - 1], on[k]);
-      lanes[k] = c ? entryLane(net, c, lanes[k - 1], on, k + 1, -1) : 0;
+      lanes[k] = c ? entryLane(net, c, lanes[k - 1], on, k + 1, -1, 0, false) : 0;
     }
     for (let k = own - 1; k >= 0; k -= 1) {
       const c = net.connection(on[k], on[k + 1]);

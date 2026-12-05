@@ -15,6 +15,7 @@
 import { describe, expect, it } from 'vitest';
 import { laneOffset } from '../src/shared/road-spec.ts';
 import { CONFIG } from '../src/sim/config.ts';
+import { CLEAR_START } from '../src/sim/roads/airport.ts';
 import { BEND_BEHIND, Bends, longSpan, SLOPE, WIDEST } from '../src/sim/roads/bends.ts';
 import { axleBack } from '../src/sim/roads/lane-path.ts';
 import { VEHICLE_LENGTH, type Vehicle, type VehicleKind } from '../src/sim/roads/traffic.ts';
@@ -356,6 +357,27 @@ describe('what is read of a road', () => {
     expect(round[0] - round[100]).toBeCloseTo(SLOPE * 100, 2);
     const onward = bends.tableFor(false, on.net.links[on.link(2)], [short.id], [], 0);
     expect(onward[BEND_BEHIND + 100]).toBe(WIDEST);
+  });
+
+  it('is read the same whether the curbs ahead are known or not: along the lanes a way needs, as though there were none', () => {
+    // A road of one lane runs on into the third of three, the two on its left opening at the node,
+    // and on (way 3) from the second and third. Kept for the way whenever it is first read, what is
+    // read must not hang on whether the curbs have been marked yet: way 1 signed a curb from near its
+    // start, the lane a driver going on comes into it in is the second, not the third (`entryLane`),
+    // and the path into it swerves. The reading of the lanes came to that for the road ahead though
+    // not for the road it is read for (review 3's F37).
+    const ways: Way[] = [
+      { pts: [[-300, 0], [0, 0]], lanes: 1, back: 2, cls: 'secondary' },
+      { pts: [[0, 0], [300, 0]], lanes: 3, back: 0, cls: 'secondary' },
+      { pts: [[300, 0], [300, 200]], lanes: 2, back: 0, cls: 'secondary' },
+      { pts: [[300, 0], [600, 0]], lanes: 1, back: 0, cls: 'secondary' },
+    ];
+    const tables = [false, true].map((signed) => {
+      const on = scene(ways, 13);
+      if (signed) on.net.markCurb(on.link(1), CLEAR_START);
+      return [...new Bends(on.net).tableFor(false, on.net.links[on.link(0)], [], [on.link(1), on.link(3)], 0)];
+    });
+    expect(tables[1]).toEqual(tables[0]);
   });
 
   it('is read again for those who come onto a road round a corner: their rear axle is in it still', () => {

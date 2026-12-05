@@ -7,7 +7,9 @@
 
 import { describe, expect, it } from 'vitest';
 import { LANE_WIDTH } from '../src/shared/road-spec.ts';
+import { CLEAR_START } from '../src/sim/roads/airport.ts';
 import { entryLane, lanesFor, type Lanes } from '../src/sim/roads/lane-choice.ts';
+import { VEHICLE_LENGTH } from '../src/sim/roads/traffic.ts';
 import { LanePath, type PathPoint } from '../src/sim/roads/lane-path.ts';
 import { JOIN_REACH, RoadNet, type Connection, type Link } from '../src/sim/roads/net.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
@@ -45,12 +47,12 @@ function opening(on: Scene): Record<string, [number, number]> {
   return out;
 }
 const lanes = (on: Scene, way: number, s: number, route: readonly number[], stop = -1): [number, number] => {
-  const got = lanesFor(on.net, linkOf(on, way), s, route.map(on.link), 0, stop >= 0 ? on.link(stop) : -1, { lo: 0, hi: 0, again: Infinity } satisfies Lanes);
+  const got = lanesFor(on.net, linkOf(on, way), s, route.map(on.link), 0, stop >= 0 ? on.link(stop) : -1, { lo: 0, hi: 0, again: Infinity } satisfies Lanes, VEHICLE_LENGTH.car);
   return [got.lo, got.hi];
 };
-/** The lane of way `to` that a driver in `lane` of way `from` goes into, bound on by the ways in `then`. */
+/** The lane of way `to` that a driver of a car in `lane` of way `from` goes into, bound on by the ways in `then`. */
 const into = (on: Scene, from: number, to: number, lane: number, then: readonly number[], stop = -1): number =>
-  entryLane(on.net, connection(on, from, to), lane, [to, ...then].map(on.link), 1, stop >= 0 ? on.link(stop) : -1);
+  entryLane(on.net, connection(on, from, to), lane, [to, ...then].map(on.link), 1, stop >= 0 ? on.link(stop) : -1, VEHICLE_LENGTH.car);
 
 describe('a turning lane that opens at a node', () => {
   it('is known to the lane beside it on the road before, and to no other', () => {
@@ -400,6 +402,31 @@ describe('lanes that open, and which lane each is entered from', () => {
     expect(lanes(left, 1, 5, [3])).toEqual([1, 2]);
     expect(into(left, 0, 1, 0, [2])).toBe(1);
     expect(into(left, 0, 1, 0, [3])).toBe(2);
+  });
+
+  it('are not gone into at the kerb lane of a road where those loading stand near its start, by a driver going on whose way another of them keeps it on', () => {
+    // The road of one lane that runs on into the third of three, the two on its left opening at the
+    // node: lanes 1 and 2 go straight on (way 3). Signed a curb from where the map's begin, way 1's
+    // kerb lane is where vehicles stand to load: the lanes on the road before were chosen for lane
+    // 1 (`lanesFor`), but left to where its lane ran, a driver went into lane 2, among those loading
+    // (review 3's F36). It goes into lane 1.
+    const left = scene([
+      { pts: [[-300, 0], [0, 0]], lanes: 1, back: 2, cls: S },
+      { pts: [[0, 0], [300, 0]], lanes: 3, back: 0, cls: S },
+      { pts: [[300, 0], [300, 200]], lanes: 2, back: 0, cls: S },
+      { pts: [[300, 0], [600, 0]], lanes: 1, back: 0, cls: S },
+    ], SPEED);
+    expect(into(left, 0, 1, 0, [3])).toBe(2);
+    left.net.markCurb(left.link(1), CLEAR_START);
+    expect(into(left, 0, 1, 0, [3])).toBe(1);
+    // Bound off to the left, lanes 0 and 1 go there: into lane 1, where its lane runs nearest, as before.
+    expect(into(left, 0, 1, 0, [2])).toBe(1);
+    const car = place(left, 'car', [0, 1, 3], 0, 250, SPEED);
+    let entered = -1;
+    run(left, 10, () => {
+      if (entered < 0 && car.link === left.link(1)) entered = car.entered;
+    });
+    expect(entered).toBe(1);
   });
 
   it('are entered only from the road that comes in beside them, not from one that turns in across the road', () => {

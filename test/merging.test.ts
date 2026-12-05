@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { CONFIG } from '../src/sim/config.ts';
-import { CLEAR_END, CLEAR_START, curbStretch, kerbAlong, kerbWayOn, type CurbStretch } from '../src/sim/roads/airport.ts';
+import { CLEAR_END, CLEAR_START, curbRoads, curbStretch, kerbAlong, kerbWayOn, type CurbStretch } from '../src/sim/roads/airport.ts';
 import { carParks } from '../src/sim/roads/car-parks.ts';
 import { approachOf, type Approach, type Link } from '../src/sim/roads/net.ts';
 import { RoadSim } from '../src/sim/roads/roads.ts';
@@ -954,6 +954,36 @@ describe('the kerb', () => {
     }
   });
 
+  it('keeps clear the end of a road whose kerb lane is the only way to a place at the kerb of the next: room to get by the last one pulled up there and on to it', () => {
+    // Way 1, a curb road of two lanes (200 m), runs into way 2, a curb road of three (200 m): its
+    // other lane into the first, its kerb lane into the second and the new kerb lane that opens
+    // beside it, and all three go on (way 3); at 15.6 m/s, way 2's curb from 30 m on. Going on,
+    // either lane of way 1 will do; for a place at way 2's kerb, which a driver comes to in the lane
+    // beside the kerb lane there (`lanesFor`), only way 1's kerb lane, and on way 2 it could not have
+    // moved over by its curb. Counting only those going on, way 1's curb ran to its end, where a
+    // shuttle loading as near that as it may stand left a driver for way 2's curb no room to get by
+    // and back in: it stood behind the shuttle for all its stop (review 3's F34).
+    const on = fittedScene([road([[-400, 0], [0, 0]]), road([[0, 0], [200, 0]]), road([[200, 0], [400, 0]], 3), road([[400, 0], [800, 0]], 3)], 15.6);
+    const [a, b] = [1, 2].map((way) => on.net.links[on.link(way)]);
+    const stops = (l: Link): boolean => l === a || l === b;
+    expect(kerbWayOn(on.net, a)).toBe(false);
+    expect(kerbWayOn(on.net, a, stops)).toBe(true);
+    const at = curbStretch(on.net, a, [0, a.len], { stops })!;
+    expect(at.hi).toBeCloseTo(a.len - CLEAR_END, 9);
+    on.net.markCurb(a.id, at.lo);
+    on.net.markCurb(b.id, 30);
+    const shuttle = park(place(on, 'shuttle', [1, 2, 3], 1, at.hi, 0));
+    shuttle.stopLink = a.id;
+    shuttle.stopS = at.hi;
+    shuttle.stoppedUntil = shuttle.stopFor = 156;
+    const there = curbStretch(on.net, b, [0, b.len], { stops })!;
+    const driver = on.traffic.spawn(new Rng(1), 'car', 0x3366aa, on.link(0), [1, 2, 3].map(on.link), 14)!;
+    on.traffic.planStop(driver, b.id, there.from + 20, 30, [there.lo, there.hi]);
+    run(on, 60, () => expect(inside(on)).toBe(0));
+    expect(on.traffic.stats.stopsMade).toBe(1);
+    expect(on.traffic.stats.longestStuck).toBeLessThan(5);
+  });
+
   /**
    * A shuttle loading 156 s on way 1 of the corridor as near the start of its curb as it may stand
    * (its rear at `lo`), half way along it, or as near the end (its front at `hi`), and five cars
@@ -1069,32 +1099,37 @@ describe('the kerb', () => {
     expect(heldUp(150, 160)).toMatchObject({ held: true, stopped: [expect.closeTo(150, 0)] });
   });
 
-  it('on the map is on every curb’s link, along more than two thirds of the curbs in all, each stretch clear of every other road’s lanes and beside its terminal, its ends kept clear, and every place a driver means to pull up at is on one', () => {
+  it('on the map is on every curb’s link, along more than three quarters of the curbs in all but for their ends kept clear, each stretch clear of every other road’s lanes and beside its terminal, and every place a driver means to pull up at is on one', () => {
     const layout = loadLayoutFromDisk();
     const roads = new RoadSim(layout.roads, layout.land.bounds, carParks(layout), new Rng(1).fork('roads'));
     const { net } = roads;
-    // The roads the layout marks as curbs (curbs.ts), each along the stretch that runs beside its terminal.
+    // The roads the layout marks as curbs (curbs.ts), each along the stretch that runs beside its
+    // terminal, with its ends kept clear and (`was`) without.
     const { edges } = layout.roads;
+    const stops = curbRoads(edges);
     const kerbOf = (l: Link): readonly [number, number] => kerbAlong(l, edges[l.edge], edges[l.edge].curb!);
-    const kerbs = net.links.filter((l) => edges[l.edge].curb && l.lanes >= 2).map((l) => ({ link: l, at: curbStretch(net, l, kerbOf(l)) }));
+    const kerbs = net.links.filter(stops).map((l) => ({ link: l, at: curbStretch(net, l, kerbOf(l), { stops }), was: curbStretch(net, l, kerbOf(l), { clear: false }) }));
     const used = kerbs.filter((k) => k.at !== null);
     expect(used.length).toBeGreaterThanOrEqual(22);
     // None is lost whole: every curb is 45 m or more of a public road with two lanes one way (curbs.ts).
     expect(used.length).toBe(net.links.filter((l) => edges[l.edge].curb).length);
-    // Many lose a part to a road that joins or leaves, to where the longest vehicle stands short of
-    // its place, or to its ends kept clear: the start of each, and the end of each whose kerb lane is
-    // the way on (10 of the 23). Before the ends were kept clear no more than a quarter of the kerb was
-    // lost in all (2,613 m of 3,243 m); keeping them clear takes 345 m more, and no more than a third
-    // is lost: 2,268 m.
-    expect(used.filter((k) => k.at!.lo > CLEAR_START || k.at!.hi < k.link.len).length).toBeGreaterThanOrEqual(5);
-    expect(used.filter((k) => kerbWayOn(net, k.link)).length).toBeGreaterThanOrEqual(5);
+    // Many lose a part to a road that joins or leaves, or to where the longest vehicle stands short
+    // of its place, but no more than a quarter of the kerb is lost in all: 2,613 m of 3,243 m. And
+    // keeping their ends clear takes from each no more than its ends: its start to `CLEAR_START`,
+    // and its end to `CLEAR_END` short of the road's end where its kerb lane is the way on (10 of
+    // the 23): 345 m more in all, and no more than a third is lost: 2,268 m. (Checked in all alone,
+    // at two thirds, the whole of the curbs could have lost another 100 m to anything; review 3's F39.)
+    expect(used.filter((k) => k.was!.lo > 0 || k.was!.hi < k.link.len).length).toBeGreaterThanOrEqual(5);
+    expect(used.filter((k) => kerbWayOn(net, k.link, stops)).length).toBeGreaterThanOrEqual(5);
     const kerb = kerbs.reduce((sum, k) => sum + kerbOf(k.link)[1] - kerbOf(k.link)[0], 0);
+    expect(used.reduce((sum, k) => sum + k.was!.to - k.was!.from, 0)).toBeGreaterThan(0.75 * kerb);
     expect(used.reduce((sum, k) => sum + k.at!.to - k.at!.from, 0)).toBeGreaterThan((2 / 3) * kerb);
-    for (const { link, at } of used) {
+    for (const { link, at, was } of used) {
       const [own, until] = net.ownStretch(link, link.lanes - 1);
       const [from, to] = kerbOf(link);
-      expect(at!.lo, `link ${link.id}`).toBeGreaterThanOrEqual(Math.max(own, from, CLEAR_START));
-      expect(at!.hi, `link ${link.id}`).toBeLessThanOrEqual(Math.min(until, to, kerbWayOn(net, link) ? link.len - CLEAR_END : Infinity));
+      expect(was!.lo, `link ${link.id}`).toBeGreaterThanOrEqual(Math.max(own, from));
+      expect(was!.hi, `link ${link.id}`).toBeLessThanOrEqual(Math.min(until, to));
+      expect([at!.lo, at!.hi], `link ${link.id}`).toEqual([Math.max(was!.lo, CLEAR_START), Math.min(was!.hi, kerbWayOn(net, link, stops) ? link.len - CLEAR_END : Infinity)]);
       // Where a driver means to pull up, the longest vehicle is wholly on the curb.
       expect(at!.from, `link ${link.id}`).toBeGreaterThanOrEqual(at!.lo + VEHICLE_LENGTH.bus);
       expect(at!.to, `link ${link.id}`).toBeLessThanOrEqual(at!.hi);
@@ -1347,8 +1382,8 @@ describe('the kerb', () => {
     expect(stood[0]).toBeLessThan(22);
   });
 
-  /** A kerb road (way 0) 400 m long whose kerb lane leads off to the right at its end (way 2), and its other lane straight on (way 1). */
-  const turnOff = (): FittedScene => fittedScene([road([[0, 0], [400, 0]]), road([[400, 0], [800, 0]], 1), road(slipOut(400, 1).map(([x, y]) => [400 + (x - 400) / 2, y / 2]), 1)], 13);
+  /** A kerb road (way 0) 400 m long whose kerb lane leads off to the right at its end (way 2), and its other lane straight on (way 1), all at `speed`. */
+  const turnOff = (speed = 13): FittedScene => fittedScene([road([[0, 0], [400, 0]]), road([[400, 0], [800, 0]], 1), road(slipOut(400, 1).map(([x, y]) => [400 + (x - 400) / 2, y / 2]), 1)], speed);
 
   it('is gone by in the lane beside by a driver whose way keeps it in the kerb lane, not waited behind', () => {
     // A car pulled up at the kerb 200 m along for two minutes, and one in the kerb lane 100 m behind it, bound right.
@@ -1523,25 +1558,31 @@ describe('the kerb', () => {
     return fronts;
   };
   /**
-   * A driver bound right on `turnOff()` over `seconds`: when it first went out to the lane beside
-   * and where it first came back in to the kerb lane, the longest it stood in the lane beside at a
-   * time, when it turned, and the hardest it braked before it did, m/s².
+   * A driver bound right on `turnOff()` over `seconds`: when it first went out to the lane beside,
+   * and where its front was when it first came back in to the kerb lane and when, the longest it
+   * stood in the lane beside at a time, when it turned, and the hardest it braked before it did,
+   * and out in the lane beside, m/s².
    */
-  const goingRound = (on: FittedScene, car: Vehicle, seconds: number): { outAt: number; backAt: number; stoodBeside: number; off: number; braked: number } => {
-    const seen = { outAt: -1, backAt: -1, stoodBeside: 0, off: -1, braked: 0 };
+  const goingRound = (on: FittedScene, car: Vehicle, seconds: number): { outAt: number; backAt: number; backTime: number; stoodBeside: number; off: number; braked: number; brakedOut: number } => {
+    const seen = { outAt: -1, backAt: -1, backTime: -1, stoodBeside: 0, off: -1, braked: 0, brakedOut: 0 };
     let standing = 0;
     let was = car.v;
     run(on, seconds, (time) => {
       expect(inside(on)).toBe(0);
       if (seen.off >= 0) return;
-      seen.braked = Math.max(seen.braked, (was - car.v) / CONFIG.dt);
+      const braking = (was - car.v) / CONFIG.dt;
+      seen.braked = Math.max(seen.braked, braking);
       was = car.v;
       if (wayOf(on, car) === 2) seen.off = time;
       else if (car.lane === 0) {
         if (seen.outAt < 0) seen.outAt = time;
+        seen.brakedOut = Math.max(seen.brakedOut, braking);
         standing = car.v < 0.3 ? standing + CONFIG.dt : 0;
         seen.stoodBeside = Math.max(seen.stoodBeside, standing);
-      } else if (seen.outAt >= 0 && seen.backAt < 0) seen.backAt = car.s;
+      } else if (seen.outAt >= 0 && seen.backAt < 0) {
+        seen.backAt = car.s;
+        seen.backTime = time;
+      }
     });
     return seen;
   };
@@ -1581,6 +1622,8 @@ describe('the kerb', () => {
       expect(seen.off, name).toBeGreaterThan(120);
       // A second or so pulling out from close behind one standing: never the half minute at the end.
       expect(seen.stoodBeside, name).toBeLessThan(3);
+      // Slowing for the space firmly at most, never braking its hardest (`canStopFor`).
+      expect(seen.brakedOut, name).toBeLessThan(0.6 * CONFIG.driving.follow.hardest);
       // Back in within the space it went out for, wholly past the one before it; or not out at all
       // while the others stand there.
       if (from < 0) expect(seen.outAt < 0 || seen.outAt > 120, name).toBe(true);
@@ -1603,31 +1646,38 @@ describe('the kerb', () => {
     // comes back in at the first space past them all that it can still stop short of, slowing for it
     // as for one standing there, never braking its hardest; and turns.
     const car = VEHICLE_LENGTH.car;
-    const scenes: [string, (on: FittedScene) => Vehicle, number, number][] = [
+    /** Each scene, its driver, the space it comes back in to, from its rear to its front, and by when it comes back in and turns. */
+    const scenes: [string, (on: FittedScene) => Vehicle, [number, number], number, number][] = [
       // A bus standing for good from 128 to 140 m, not pulled up, and a driver in the lane beside at
       // 1 m/s with its front 2 m past the bus's rear: back in past the bus.
       ['level with a bus standing', (on) => {
         park(place(on, 'bus', [0, 2], 1, 140, 0));
         return place(on, 'car', [0, 2], 0, 130, 1);
-      }, 140, 60],
-      // A row standing for good from the one loading to 249.6 m, a space of 19 m, then others
-      // pulled up to the end, and the driver behind the one loading, from a stand: back in at the space.
-      ['past a row standing', (on) => {
-        for (const s of row(106.8, 250)) park(place(on, 'car', [0, 1], 1, s, 0));
-        pulledUpAt(on, row(249.6 + 19 + car, 396.5));
+      }, [140, Infinity], 60, 60],
+      // A queue standing for good from the one loading to one pulled up with its front at 249.6 m, a
+      // space of 19 m, then others pulled up to the end, and the driver behind the one loading, from
+      // a stand: back in at the space, while those past it still stand there (to 120 s), its front
+      // short of the rear of the first of them (268.6 m). (Until a row with nobody there for the curb
+      // in it was taken for a queue at a light, joined and not gone round, those in this one all
+      // stood for good, with nobody pulled up at its front; review 3's F33.)
+      ['past a queue standing', (on) => {
+        for (const s of row(106.8, 243)) park(place(on, 'car', [0, 1], 1, s, 0));
+        pulledUpAt(on, [249.6, ...row(249.6 + 19 + car, 396.5)]);
         return place(on, 'car', [0, 2], 1, 100 - car - CONFIG.driving.follow.minGap, 0);
-      }, 249.6, 140],
+      }, [249.6, 249.6 + 19], 120, 140],
       // The bus, and beyond it a row pulled up to the end of the road for 15 s more, bound right too;
       // the driver at 9 or 12 m/s in the lane beside, 10 m short of the bus: too near to stop short of
-      // the space behind it, and with none past it until the row goes. On, and back in past them once
-      // they go, not standing beside the bus until then.
-      ...[9, 12].map((v): [string, (on: FittedScene) => Vehicle, number, number] => [`too near the space behind a bus to stop for it at ${v} m/s`, (on) => {
+      // the space behind it braking as it likes to (15.6 m at 9 m/s, 6.7 m braking its hardest), and
+      // with none past it until the row goes. On, and back in past them once they go, not standing
+      // beside the bus until then. (Braking its hardest, it could stop for it at 9 m/s from 118 m,
+      // where the scene starts; review 3's F32.)
+      ...[9, 12].map((v): [string, (on: FittedScene) => Vehicle, [number, number], number, number] => [`too near the space behind a bus to stop for it at ${v} m/s`, (on) => {
         park(place(on, 'bus', [0, 2], 1, 140, 0));
         for (const s of row(147 + car, 392)) on.traffic.planStop(place(on, 'car', [0, 2], 1, s, 0), on.link(0), s, 15);
         return place(on, 'car', [0, 2], 0, 118, v);
-      }, 140, 35]),
+      }, [140, Infinity], 35, 35]),
     ];
-    for (const [name, made, from, by] of scenes) {
+    for (const [name, made, [from, to], backBy, by] of scenes) {
       const on = turnOff();
       pulledUpAt(on, [100]);
       const driver = made(on);
@@ -1635,9 +1685,116 @@ describe('the kerb', () => {
       expect(on.traffic.stats.missedTurns, name).toBe(0);
       expect(seen.stoodBeside, name).toBeLessThan(3);
       expect(seen.backAt - car, name).toBeGreaterThan(from);
+      expect(seen.backAt, name).toBeLessThanOrEqual(to);
+      expect(seen.backTime, name).toBeGreaterThan(0);
+      expect(seen.backTime, name).toBeLessThan(backBy);
       expect(seen.off, name).toBeGreaterThan(0);
       expect(seen.off, name).toBeLessThan(by);
-      if (name === 'past a row standing') expect(seen.braked, name).toBeLessThan(CONFIG.driving.follow.hardest);
+      expect(seen.brakedOut, name).toBeLessThan(0.6 * CONFIG.driving.follow.hardest);
+    }
+  });
+
+  it('is come back in to at once by a driver out in the lane beside, standing level with a space, however near its end it has come to stand', () => {
+    // A car loading at the kerb 100 m along, a bus with its rear at 128 m and cars beyond it to the
+    // end of the road, all pulled up for two minutes; a driver bound right in the lane beside,
+    // slowing for the end of the space between the car and the bus as if behind one standing there,
+    // has come to stand 1.2 or 1.5 m short of it: less than the gap it keeps standing (2.2 m), as a
+    // driver stands that has had to brake for one that has just stood, the bus pulling up as it
+    // came. Moving over only into the gap it would take as far from the junction as it was, 1.75 m
+    // there, it stood beside the space for all the minute it was watched (review 3's F31). It comes in
+    // as one pulling in to a space does (`pullIn`), into the least gap it ever moves over into, 1.1 m.
+    // So too one brought to a stand 1.4 m short of the end of a space by one ahead of it in the lane
+    // beside, which goes after 10 s: it stood there for all the two minutes those at the kerb did.
+    const car = VEHICLE_LENGTH.car;
+    {
+      const on = turnOff();
+      pulledUpAt(on, [100, 134.6, ...row(141.4, 393)]);
+      const ahead = park(place(on, 'car', [0, 1], 0, 130.8 + car, 0));
+      ahead.stoppedUntil = ahead.stopFor = 10;
+      const driver = place(on, 'car', [0, 2], 0, 128.6, 0);
+      run(on, 1, () => expect(inside(on)).toBe(0));
+      expect(driver.lane, 'held by one ahead').toBe(1);
+      expect(driver.s, 'held by one ahead').toBeLessThanOrEqual(130);
+      expect(driver.s - car, 'held by one ahead').toBeGreaterThan(100);
+    }
+    for (const short of [1.2, 1.5]) {
+      const on = turnOff();
+      on.traffic.planStop(place(on, 'bus', [0, 1], 1, 128 + VEHICLE_LENGTH.bus, 0), on.link(0), 128 + VEHICLE_LENGTH.bus, 120);
+      pulledUpAt(on, [100, ...row(128 + VEHICLE_LENGTH.bus + CONFIG.driving.follow.minGap + car, 396.5)]);
+      const driver = place(on, 'car', [0, 2], 0, 128 - short, 0);
+      driver.backIn = 128;
+      run(on, 1, () => expect(inside(on)).toBe(0));
+      expect(driver.lane, `${short} m short`).toBe(1);
+      expect(driver.s, `${short} m short`).toBeLessThanOrEqual(128);
+      expect(driver.s - car, `${short} m short`).toBeGreaterThan(100);
+    }
+  });
+
+  it('is not gone round where those standing in its kerb lane are a queue with nobody there for the curb, as at a light: a driver whose way needs the kerb lane comes in behind the last of them', () => {
+    // On the turn-off road, with nobody pulled up: one standing in the kerb lane 20 m short of the
+    // turn, as at the front of a queue at a light or as one waits to turn, and two in the lane
+    // beside; a driver bound right standing behind those in the lane beside, 15.8 m behind the one
+    // in the kerb lane. Taken for one pulled up at a curb with room past it to come back in to, the
+    // one standing in the kerb lane held the driver out in the lane beside, to wait there for as long
+    // as it stood: 25 s and more, for good at a light that stayed red (review 3's F33). It comes in
+    // behind them as into any gap, at once.
+    const car = VEHICLE_LENGTH.car;
+    const on = turnOff();
+    park(place(on, 'car', [0, 2], 1, 380, 0));
+    park(place(on, 'car', [0, 1], 0, 380, 0));
+    park(place(on, 'car', [0, 1], 0, 380 - car - CONFIG.driving.follow.minGap, 0));
+    const driver = place(on, 'car', [0, 2], 0, 359.6, 0);
+    run(on, 1, () => expect(inside(on)).toBe(0));
+    expect(driver.lane).toBe(1);
+    expect(driver.s).toBeLessThan(380 - car);
+  });
+
+  it('is not come back in to by a driver going round where it cannot stop short of the space: it makes for the next', () => {
+    // On a road faster than any curb's on the map, 22 m/s, a car pulled up with its front at 200 m,
+    // a space of 19 m, others pulled up from there to 300 m, all for two minutes; a driver bound
+    // right comes up beside the first at the road's speed, from 185 m or from 150 m. A space past the
+    // one beside it ends 23 m ahead of where it first looks for one from 185 m, short of the 35.7 m
+    // it takes to stop at that speed braking its hardest, and 47 m ahead from 150 m, short of the
+    // 94.2 m it takes braking as it likes to (`canStopFor`, `FOLLOW.brake`): made for, it braked its
+    // hardest and came to it too fast to come in (review 3's F32), and with the space counted for
+    // braking its hardest, from 150 m it braked its hardest for it all the same. It makes for the room past the row,
+    // slowing only for the end of that room (`spacePast`), comes back in there, wholly past the
+    // last of the row, and turns.
+    const car = VEHICLE_LENGTH.car;
+    for (const from of [185, 150]) {
+      const on = turnOff(22);
+      const fronts = [200, ...row(200 + 19 + car, 300)];
+      pulledUpAt(on, fronts);
+      const driver = place(on, 'car', [0, 2], 0, from, 22);
+      const seen = goingRound(on, driver, 30);
+      expect(seen.braked, `from ${from} m`).toBeLessThan(CONFIG.driving.follow.brake);
+      expect(seen.backAt - car, `from ${from} m`).toBeGreaterThan(fronts.at(-1)!);
+      expect(seen.off, `from ${from} m`).toBeGreaterThan(0);
+      expect(on.traffic.stats.missedTurns, `from ${from} m`).toBe(0);
+    }
+  });
+
+  it('is gone round near the end of the road by a driver slowing for the end of the room past it as for one standing there, back in before the end without braking hard', () => {
+    // A car pulled up at the kerb for two minutes, its front 45, 35 or 25 m short of the turn, the
+    // kerb lane clear past it to the end; a car, a bus or a truck bound right comes up behind it at
+    // the road's speed and goes round. Given no end to the room past the car (`spacePast`), a
+    // driver had nothing to slow for until it could change lane again, 4 s on: a truck ran up to
+    // 12.5 m/s beside the car, its rear not yet past it, and braked its hardest, 7 m/s², to come
+    // back in before the turn. It slows for the end of that room as for one standing there, comes
+    // back in once past the car, and turns, braking no harder than it likes to.
+    for (const kind of ['car', 'bus', 'truck'] as const) {
+      for (const short of [45, 35, 25]) {
+        const name = `a ${kind}, the car ${short} m short of the turn`;
+        const on = turnOff();
+        pulledUpAt(on, [400 - short]);
+        const driver = place(on, kind, [0, 2], 1, 300 - short, 13);
+        const seen = goingRound(on, driver, 30);
+        expect(seen.outAt, name).toBeGreaterThan(0);
+        expect(seen.backAt, name).toBeGreaterThan(400 - short + VEHICLE_LENGTH[kind]);
+        expect(seen.off, name).toBeGreaterThan(0);
+        expect(seen.braked, name).toBeLessThan(CONFIG.driving.follow.brake);
+        expect(on.traffic.stats.missedTurns, name).toBe(0);
+      }
     }
   });
 

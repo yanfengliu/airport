@@ -17,8 +17,8 @@ import { describe, expect, it } from 'vitest';
 import type { RoadClass } from '../src/shared/layout.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { CLEAR_START } from '../src/sim/roads/airport.ts';
-import { drivable, lanesFor, lookDistance } from '../src/sim/roads/lane-choice.ts';
-import type { Vehicle, VehicleKind } from '../src/sim/roads/traffic.ts';
+import { drivable, lanesFor, lookDistance, movedOverBy } from '../src/sim/roads/lane-choice.ts';
+import { VEHICLE_LENGTH, type Vehicle, type VehicleKind } from '../src/sim/roads/traffic.ts';
 import { fittedScene, flow, park, place, run, turningLane, type FittedScene } from './helpers/road-scenes.ts';
 import { drive, enter, scene, type Scene, type Way } from './helpers/small-roads.ts';
 
@@ -26,12 +26,12 @@ const S = 'secondary' as const;
 /** The limit on the made-up streets, m/s: a driver on them looks 520 m ahead. */
 const SPEED = 13;
 
-/** The lanes of `way` that keep a driver `s` metres along it on its way by the ways in `route`, and how far along it works them out again. */
-function choice(on: Scene, way: number, s: number, route: readonly number[]): { lanes: [number, number]; again: number } {
-  const got = lanesFor(on.net, on.net.links[on.link(way)], s, route.map(on.link), 0, -1, { lo: 0, hi: 0, again: 0 });
+/** The lanes of `way` that keep a driver in a vehicle `length` metres long, a car's unless said, `s` metres along it on its way by the ways in `route`, and how far along it works them out again. */
+function choice(on: Scene, way: number, s: number, route: readonly number[], length = VEHICLE_LENGTH.car): { lanes: [number, number]; again: number } {
+  const got = lanesFor(on.net, on.net.links[on.link(way)], s, route.map(on.link), 0, -1, { lo: 0, hi: 0, again: 0 }, length);
   return { lanes: [got.lo, got.hi], again: got.again };
 }
-const lanes = (on: Scene, way: number, s: number, route: readonly number[]): [number, number] => choice(on, way, s, route).lanes;
+const lanes = (on: Scene, way: number, s: number, route: readonly number[], length = VEHICLE_LENGTH.car): [number, number] => choice(on, way, s, route, length).lanes;
 
 /** The street with a turning lane 19 m long (`turningLane`), the road before it cut into `pieces` of `each` metres: ways 0 to `pieces` - 1, then the piece with the turning lane, the road on and the road off. */
 function cut(pieces: number, each: number): { on: FittedScene; turning: number[]; straight: number[] } {
@@ -346,19 +346,25 @@ describe('the lanes a driver going on plans past a curb', () => {
   // Roads of two lanes at 15.6 m/s, as Arrivals road 1191. A curb is where vehicles stand in the
   // kerb lane to load, from some way along a road on (`RoadNet.markCurb`): the map's are marked from
   // their stretches, as a driver knows them from the signs, and a made-up road where a stop is
-  // planned along it. Moving over a lane takes `laneChangeSeconds`: 37.4 m at this speed.
+  // planned along it. Moving over a lane takes `laneChangeSeconds`, 37.4 m at this speed, begun
+  // once all of the vehicle is on the road and a metre more (`NO_CHANGE`): a car has moved over
+  // 43.0 m onto a road at the soonest, a bus 50.4 m (`movedOverBy`); it may begin no nearer than 3 m
+  // to the road's end (`canBeginOn`).
   const road = (pts: number[][], lanes = 2): Way => ({ pts, lanes, back: 0, cls: 'primary' });
-  const move = CONFIG.driving.laneChangeSeconds * 15.6;
 
-  it('come onto a curb road outside its kerb lane where those loading stand nearer its start than it takes to move out of it, if another lane keeps it on its way', () => {
+  it('come onto a curb road outside its kerb lane where those loading stand nearer its start than it could move out of it by, if another lane keeps it on its way', () => {
     // Way 0, then way 1 (200 m), then on: both lanes all the way; or, at way 1's end, its kerb lane
     // alone bears right (way 2) and the other lane turns left (way 3).
     const straight = fittedScene([road([[-400, 0], [0, 0]]), road([[0, 0], [200, 0]]), road([[200, 0], [600, 0]])], 15.6);
     const fork = fittedScene([road([[-400, 0], [0, 0]]), road([[0, 0], [200, 0]]), road([[200, 0], [260, -5], [330, -20], [600, -40]], 1), road([[200, 0], [240, 8], [280, 30], [320, 200]], 1)], 15.6);
     expect(lanes(straight, 0, 350, [1, 2])).toEqual([0, 1]);
-    // A curb that begins further on than it takes to move out of the kerb lane: either lane will do.
-    straight.net.markCurb(straight.link(1), move + 1);
+    // A curb that begins where a car would have moved out of the kerb lane: either lane will do for
+    // a car; not for a bus, longer to come wholly onto the road before it may begin to.
+    const moved = movedOverBy(straight.net.links[straight.link(1)], VEHICLE_LENGTH.car);
+    expect(moved).toBeCloseTo(4.6 + 1 + CONFIG.driving.laneChangeSeconds * 15.6, 9);
+    straight.net.markCurb(straight.link(1), moved);
     expect(lanes(straight, 0, 350, [1, 2])).toEqual([0, 1]);
+    expect(lanes(straight, 0, 350, [1, 2], VEHICLE_LENGTH.bus)).toEqual([0, 0]);
     // One that begins where the map's do: come on in the kerb lane, a driver would stand behind the
     // first one loading, its rear across the node, where no lane is changed.
     straight.net.markCurb(straight.link(1), CLEAR_START);
@@ -377,9 +383,41 @@ describe('the lanes a driver going on plans past a curb', () => {
     // Along a curb, it moves over on the road it needs the kerb lane on.
     corridor.net.markCurb(corridor.link(1), CLEAR_START);
     expect(lanes(corridor, 1, 20, [2, 3])).toEqual([0, 1]);
-    // Not if that road's own curb begins before it could.
-    corridor.net.markCurb(corridor.link(2), move - 1);
+    // A bus as well, which may begin to move over on that road (`canBeginOn`): it is in the kerb
+    // lane from the moment it begins, and comes in behind whoever stands at that road's curb as
+    // anyone moving over does.
+    const move = CONFIG.driving.laneChangeSeconds * 15.6;
+    corridor.net.markCurb(corridor.link(2), move);
+    expect(lanes(corridor, 1, 20, [2, 3])).toEqual([0, 1]);
+    expect(lanes(corridor, 1, 20, [2, 3], VEHICLE_LENGTH.bus)).toEqual([0, 1]);
+    // Not if that road's own curb begins before it could move over there at its speed.
+    corridor.net.markCurb(corridor.link(2), move - 0.1);
     expect(lanes(corridor, 1, 20, [2, 3])).toEqual([1, 1]);
+    expect(lanes(corridor, 1, 20, [2, 3], VEHICLE_LENGTH.bus)).toEqual([1, 1]);
+  });
+
+  it('send no vehicle along a curb in the lane beside to a road too short for it to begin to move over on, all of it on that road, before the last place a change may begin: a truck takes the kerb lane before it, and makes its turn', () => {
+    // Way 1, a curb road of 200 m, then way 2, 16 or 20 m, at whose end its kerb lane alone bears
+    // right (way 3) and its other lane alone left (way 4); all at 5 m/s, where moving over takes
+    // 12 m. A vehicle bound right comes along the curb in the lane beside, with nobody else about.
+    // With 12 m of 16 counted as room enough, a truck, 13.5 m long, kept to the lane beside along
+    // the curb, could not begin to move over on way 2 until 14.5 m along it nor after 13 m, and
+    // went left (review 3's F35). It takes the kerb lane before way 2. One that can begin to move
+    // over there, a car on either or a truck on 20 m (from 14.5 m to 17 m), keeps out of the kerb
+    // lane along the curb and moves over on way 2, and turns.
+    for (const [short, kind, along] of [[16, 'truck', 1], [16, 'car', 0], [20, 'truck', 0], [20, 'car', 0]] as const) {
+      const on = fittedScene([road([[-400, 0], [0, 0]]), road([[0, 0], [200, 0]]), road([[200, 0], [200 + short, 0]]), road([[200 + short, 0], [260 + short, -5], [330 + short, -20], [600 + short, -40]], 1), road([[200 + short, 0], [240 + short, 8], [280 + short, 30], [320 + short, 200]], 1)], 5);
+      expect(on.net.links[on.link(2)].pointed, `${kind} on ${short} m`).toBe(true);
+      on.net.markCurb(on.link(1), CLEAR_START);
+      const vehicle = place(on, kind, [1, 2, 3], 0, 20, 5);
+      let laneOff = -1;
+      run(on, 80, () => {
+        if (laneOff < 0 && vehicle.link === on.link(2)) laneOff = vehicle.entered;
+      });
+      expect(laneOff, `${kind} on ${short} m`).toBe(along);
+      expect(on.net.links[vehicle.link].edge, `${kind} on ${short} m`).toBe(3);
+      expect(on.traffic.stats.missedTurns, `${kind} on ${short} m`).toBe(0);
+    }
   });
 });
 

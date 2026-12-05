@@ -7,12 +7,12 @@
 import { describe, expect, it } from 'vitest';
 import type { Roads } from '../src/shared/layout.ts';
 import { CONFIG } from '../src/sim/config.ts';
-import { PURPOSE } from '../src/sim/roads/airport.ts';
+import { PURPOSE, type CarParkWays } from '../src/sim/roads/airport.ts';
 import { carParks, type CarPark } from '../src/sim/roads/car-parks.ts';
 import { drivable } from '../src/sim/roads/lane-choice.ts';
 import { RoadNet } from '../src/sim/roads/net.ts';
 import { RoadSim } from '../src/sim/roads/roads.ts';
-import { RoadTraffic } from '../src/sim/roads/traffic.ts';
+import { RoadTraffic, type Vehicle } from '../src/sim/roads/traffic.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { once } from './helpers/once.ts';
@@ -20,8 +20,9 @@ import { once } from './helpers/once.ts';
 const layout = loadLayoutFromDisk();
 const parks = carParks(layout);
 
-function run(seed: number, minutes: number, each?: (roads: RoadSim, time: number) => void): RoadSim {
+function run(seed: number, minutes: number, each?: (roads: RoadSim, time: number) => void, setup?: (roads: RoadSim) => void): RoadSim {
   const roads = new RoadSim(layout.roads, layout.land.bounds, parks, new Rng(seed).fork('roads'));
+  setup?.(roads);
   let time = 7.5 * 3600;
   const end = time + minutes * 60;
   while (time < end) {
@@ -69,11 +70,35 @@ describe('road traffic at the morning peak', () => {
     /** Every vehicle out to set down or pick up, each with a stop planned; and those that were going a way that missed it. */
     const errands = new Set<number>();
     const astray = new Set<number>();
-    /** Every vehicle going into a car park or coming out of one, as it set out: the road it started on and its way from there. */
-    const parking = new Map<number, { purpose: number; from: number; route: number[] }>();
+    /** Every car park drawn for a trip into one or out of one, as it was drawn, and whether for one into it. */
+    const drawn: { park: CarPark; into: boolean }[] = [];
+    /**
+     * Every vehicle let onto the roads, as it was let on, before it moved: the car park drawn for it
+     * just before, if any, the road it starts on and its way from there. Looked for once on the
+     * road, a car out of a car park was missed where it left the way out it started on in its first
+     * step: the Domestic Garage's is 5.4 m long (review 3's F38).
+     */
+    const admitted: { vehicle: Vehicle; park: CarPark | null; from: number; route: number[] }[] = [];
+    const watch = (r: RoadSim): void => {
+      const { airport, traffic } = r;
+      let last: CarPark | null = null;
+      const pick = airport.pickPark.bind(airport);
+      airport.pickPark = (list: readonly CarParkWays[]): CarParkWays => {
+        const got = pick(list);
+        drawn.push({ park: got.park, into: list === airport.parksIn });
+        last = got.park;
+        return got;
+      };
+      const spawn = traffic.spawn.bind(traffic);
+      traffic.spawn = (...args: Parameters<RoadTraffic['spawn']>): Vehicle | null => {
+        const vehicle = spawn(...args);
+        if (vehicle) admitted.push({ vehicle, park: last, from: vehicle.link, route: [...vehicle.route] });
+        last = null;
+        return vehicle;
+      };
+    };
     const roads = run(7, 40, (r, time) => {
       for (const v of r.traffic.vehicles) {
-        if ((v.purpose === PURPOSE.toGarage || v.purpose === PURPOSE.fromGarage) && v.routeAt === 0 && !parking.has(v.id)) parking.set(v.id, { purpose: v.purpose, from: v.link, route: [...v.route] });
         if (v.purpose !== PURPOSE.dropOff && v.purpose !== PURPOSE.pickUp) continue;
         errands.add(v.id);
         if (v.stopLink >= 0 && v.stoppedUntil < 0 && v.link !== v.stopLink && v.route.indexOf(v.stopLink, v.routeAt) < 0) astray.add(v.id);
@@ -81,8 +106,8 @@ describe('road traffic at the morning peak', () => {
       if (Math.round(time / CONFIG.dt) % 20) return;
       overlaps += r.traffic.overlaps();
       curbStops = Math.max(curbStops, r.traffic.vehicles.filter((v) => v.stoppedUntil >= 0 && (v.purpose === PURPOSE.dropOff || v.purpose === PURPOSE.pickUp)).length);
-    });
-    return { roads, overlaps, curbStops, errands, astray, parking };
+    }, watch);
+    return { roads, overlaps, curbStops, errands, astray, drawn, admitted };
   });
 
   it('keeps the freeways moving', () => {
@@ -117,41 +142,42 @@ describe('road traffic at the morning peak', () => {
   });
 
   it('parks cars in the car parks by their floor, each by an entrance its driver can drive to, and turns none away for want of a way', () => {
-    const { roads, parking } = peak();
+    const { roads, drawn, admitted } = peak();
     const { airport, net } = roads;
     expect(airport.stats.noWay).toBe(0);
     const intoPark = new Map(airport.parksIn.flatMap((p) => p.ways.map((l) => [l.id, p.park] as const)));
     const outOfPark = new Map(airport.parksOut.flatMap((p) => p.ways.map((l) => [l.id, p.park] as const)));
-    const into = new Map<CarPark, number>();
-    const outOf = new Map<CarPark, number>();
-    for (const [id, trip] of parking) {
-      if (trip.purpose === PURPOSE.toGarage) {
-        const park = intoPark.get(trip.route[trip.route.length - 1]);
-        expect(park, `vehicle ${id} goes to a car park`).toBeDefined();
-        expect(drivable(net, trip.from, trip.route), `vehicle ${id}'s way in`).toBe(true);
-        into.set(park!, (into.get(park!) ?? 0) + 1);
-      } else {
-        const park = outOfPark.get(trip.from);
-        expect(park, `vehicle ${id} comes out of a car park`).toBeDefined();
-        outOf.set(park!, (outOf.get(park!) ?? 0) + 1);
+    let into = 0;
+    let out = 0;
+    for (const { vehicle, park, from, route } of admitted) {
+      if (vehicle.purpose === PURPOSE.toGarage) {
+        into += 1;
+        expect(intoPark.get(route[route.length - 1]), `vehicle ${vehicle.id} goes to the car park drawn for it`).toBe(park);
+        expect(drivable(net, from, route), `vehicle ${vehicle.id}'s way in`).toBe(true);
+      } else if (vehicle.purpose === PURPOSE.fromGarage) {
+        out += 1;
+        expect(outOfPark.get(from), `vehicle ${vehicle.id} comes out of the car park drawn for it`).toBe(park);
       }
     }
-    // By floor, the Domestic Garage is 37% of the car parks drivers go into and 45% of those they
-    // come out of; picked by car park alone, it would be one in fourteen and one in twelve, 8.5
-    // standard errors off. Each trip is a draw, so its share of the trips is its share of the floor
-    // within four standard errors of a share of so few, and any change to the traffic draws other
-    // trips: over seeds 1 to 19 but 6, the share in has been 0.26 to 0.44 of some 190, 0.36 on
-    // average (one standard error 0.035; 0.26 on seed 7 once drivers going on kept out of the curbs'
-    // kerb lanes), and the share out 0.32 to 0.48 of some 168, 0.39 on average, under the floor's
-    // 0.446 as a driver whose way out is full is turned away, not queued in the car park.
+    // Every car out of a car park is counted as it is let onto the roads, and every one let on is
+    // seen; none goes into one but for a car park drawn for it.
+    expect(out).toBe(airport.stats.outOfGarages);
+    expect(out).toBeGreaterThan(100);
+    expect(into).toBeGreaterThan(100);
+    expect(into).toBeLessThanOrEqual(drawn.filter((d) => d.into).length);
+    // By floor, the Domestic Garage is 36.9% of the car parks drivers go into and 44.6% of those
+    // they come out of, as the map has them; picked by car park alone, it would be one in fourteen
+    // and one in twelve, eight standard errors and more off on the draws of a morning. Each draw is
+    // its own, so its share of them is its floor's within four standard errors; how near, to a
+    // hundredth or so, is the pick's own test below.
     const domestic = parks.find((p) => p.name === 'Domestic Garage')!;
-    for (const [counts, list] of [[into, airport.parksIn], [outOf, airport.parksOut]] as const) {
-      const trips = [...counts.values()].reduce((a, b) => a + b, 0);
-      expect(trips).toBeGreaterThan(100);
+    for (const [list, mapped] of [[airport.parksIn, 0.369], [airport.parksOut, 0.446]] as const) {
       const floor = domestic.size / list.reduce((sum, p) => sum + p.park.size, 0);
-      expect(floor).toBeGreaterThan(4 / list.length);
-      const share = (counts.get(domestic) ?? 0) / trips;
-      expect(Math.abs(share - floor), `${share} of ${trips} trips, where its floor is ${floor}`).toBeLessThan(4 * Math.sqrt((floor * (1 - floor)) / trips));
+      expect(floor).toBeCloseTo(mapped, 3);
+      const draws = drawn.filter((d) => d.into === (list === airport.parksIn));
+      expect(draws.length).toBeGreaterThan(100);
+      const share = draws.filter((d) => d.park === domestic).length / draws.length;
+      expect(Math.abs(share - floor), `${share} of ${draws.length} draws, where its floor is ${floor}`).toBeLessThan(4 * Math.sqrt((floor * (1 - floor)) / draws.length));
     }
   });
 
@@ -162,6 +188,28 @@ describe('road traffic at the morning peak', () => {
     expect(t.stopsMade + t.stopsMissed + toCome).toBe(errands.size);
     // A driver who misses a turn on the way to the curb finds another way to it, not straight off the map.
     expect([...astray], 'vehicles going a way that does not pass their stop').toEqual([]);
+  });
+});
+
+describe('the car park drawn for a trip into one or out of one', () => {
+  it('is drawn by its floor: over 20,000 draws each car park has its share of the floor to within four standard errors', () => {
+    // Sensitive where the morning's draws are not: four standard errors of 20,000 draws are 0.014
+    // of the Domestic Garage's 0.369, and 0.003 of a car park with one draw in a hundred.
+    const { airport } = new RoadSim(layout.roads, layout.land.bounds, parks, new Rng(5).fork('roads'));
+    const draws = 20000;
+    for (const list of [airport.parksIn, airport.parksOut]) {
+      const total = list.reduce((sum, p) => sum + p.park.size, 0);
+      const counts = new Map<CarParkWays, number>();
+      for (let i = 0; i < draws; i += 1) {
+        const got = airport.pickPark(list);
+        counts.set(got, (counts.get(got) ?? 0) + 1);
+      }
+      expect([...counts.keys()].every((p) => list.includes(p))).toBe(true);
+      for (const p of list) {
+        const floor = p.park.size / total;
+        expect(Math.abs((counts.get(p) ?? 0) / draws - floor), p.park.name).toBeLessThan(4 * Math.sqrt((floor * (1 - floor)) / draws));
+      }
+    }
   });
 });
 

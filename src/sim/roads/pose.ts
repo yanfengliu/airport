@@ -224,7 +224,7 @@ export class VehiclePoser {
       const c = this.net.leadsTo(from, onLane, wanted);
       if (!c) break;
       // By its route, into the lane its way wants where one opens there, as the traffic will take it.
-      onLane = c.link === wanted ? entryLane(this.net, c, onLane, vehicle.route, vehicle.routeAt + k + 1, vehicle.stopLink) : this.net.landingLane(c, onLane);
+      onLane = c.link === wanted ? entryLane(this.net, c, onLane, vehicle.route, vehicle.routeAt + k + 1, vehicle.stopLink, vehicle.length) : this.net.landingLane(c, onLane);
       from = links[c.link];
       path.add(from, onLane, path.end);
       // Off its route from here: where it goes after that is not yet settled.
