@@ -70,10 +70,14 @@ export interface Vehicle {
   stuck: number;
   /**
    * The links it has come along, the last first, and the lane it held on each as it left: its
-   * rear is still on them for a while after its front has left.
+   * rear is still on them for a while after its front has left. And the lane it came onto each of
+   * them in, and onto the one it is on now (`entered`): once it has moved over from that one, its
+   * lane's path behind it is laid along the lanes that lead into the one it is in (`VehiclePoser`).
    */
   trail: number[];
   trailLanes: number[];
+  trailEntered: number[];
+  entered: number;
   /**
    * What is left of a change of lane that the end of a link cut short: how far, metres east,
    * north and up, the vehicle stood from its lane's line when it began; how much more to the east,
@@ -326,6 +330,8 @@ export class RoadTraffic {
       stuck: 0,
       trail: [],
       trailLanes: [],
+      trailEntered: [],
+      entered: 0,
       carryX: 0,
       carryY: 0,
       carryZ: 0,
@@ -370,6 +376,7 @@ export class RoadTraffic {
     if (best === -1 || bestGap < needed) return null;
     vehicle.lane = best;
     vehicle.fromLane = best;
+    vehicle.entered = best;
     this.readBends(vehicle);
     this.nextId += 1;
     this.lanes[link][best].unshift(vehicle);
@@ -1003,6 +1010,7 @@ export class RoadTraffic {
     vehicle.link = c.link;
     vehicle.lane = landed;
     vehicle.fromLane = landed;
+    vehicle.entered = landed;
     vehicle.slide = 1;
     vehicle.pslide = 1;
     vehicle.letIn = null;
@@ -1488,14 +1496,15 @@ export class RoadTraffic {
   }
 
   /**
-   * As a vehicle leaves a link: keep it, and the lane held on it, for as long as the lane's path
-   * where the vehicle's rear is can depend on it.
+   * As a vehicle leaves a link: keep it, the lane held on it and the lane it came onto it in, for
+   * as long as the lane's path where the vehicle's rear is can depend on them.
    */
   private remember(vehicle: Vehicle, link: Link): void {
     const links = this.net.links;
     const trail = vehicle.trail;
     trail.unshift(link.id);
     vehicle.trailLanes.unshift(vehicle.lane);
+    vehicle.trailEntered.unshift(vehicle.entered);
     // How far behind its front bumper that is.
     const reach = vehicle.rearAxle + vehicle.halfSpan + PATH_RANGE;
     let keep = 0;
@@ -1508,6 +1517,7 @@ export class RoadTraffic {
     if (trail.length > keep) {
       trail.length = keep;
       vehicle.trailLanes.length = keep;
+      vehicle.trailEntered.length = keep;
     }
   }
 

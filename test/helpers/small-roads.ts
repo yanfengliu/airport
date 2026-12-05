@@ -65,7 +65,7 @@ export function enter(on: Scene, kind: VehicleKind, route: readonly number[], la
     const lanes = (on.traffic as unknown as { lanes: Vehicle[][][] }).lanes[links[0]];
     lanes[vehicle.lane].splice(lanes[vehicle.lane].indexOf(vehicle), 1);
     lanes[lane].push(vehicle);
-    vehicle.lane = vehicle.fromLane = lane;
+    vehicle.lane = vehicle.fromLane = vehicle.entered = lane;
   }
   return vehicle;
 }

@@ -262,7 +262,7 @@ export function put(j: Junction, kind: VehicleKind, from: string, to: string, la
   if (!vehicle) throw new Error('no room to enter the scene');
   const lanes = (j.traffic as unknown as { lanes: Vehicle[][][] }).lanes[first];
   lanes[vehicle.lane].splice(lanes[vehicle.lane].indexOf(vehicle), 1);
-  vehicle.lane = vehicle.fromLane = lane;
+  vehicle.lane = vehicle.fromLane = vehicle.entered = lane;
   vehicle.s = vehicle.ps = link.len - link.hold - short;
   vehicle.v = vehicle.pv = v;
   vehicle.keenness = 1;

@@ -322,25 +322,47 @@ describe('a vehicle changing lane', () => {
     expect(seams(run).turned).toBeLessThan(1e-6);
   });
 
-  it('carries on across the end of a link as it would along one', () => {
-    const along = change(2, 10, [[3, 1]]);
-    const across = change(2, 10, [[8.5, 1]]);
-    // The link ends part of the way through the change.
-    const ended = across.samples.find((s) => s.link !== across.samples[0].link)!.time;
-    expect(ended).toBeGreaterThan(8.5 + 0.4);
-    expect(ended).toBeLessThan(8.5 + DRIVING.laneChangeSeconds - 0.4);
-    let compared = 0;
-    for (const s of across.samples) {
-      const same = along.samples.find((a) => Math.abs(a.time - 3 - (s.time - 8.5)) < 1e-6);
-      if (!same || s.time < 8.5 || s.time > 12) continue;
-      compared += 1;
-      expect(Math.abs(s.rx - same.rx)).toBeLessThan(1e-6);
-      expect(Math.abs(turnBetween(s.heading, same.heading))).toBeLessThan(0.1 * DEGREE);
+  it('is drawn as along one link however the road is cut: moving over across a node, just past one, or on a short link', () => {
+    // A straight road north cut nowhere, at 100 m, and at 100 m and 125 m. The car makes for the
+    // other lane at 8 s, with the node 17 m ahead of its rear, and every half second on to 12 s,
+    // with the node 25 m behind it.
+    const road = (cuts: readonly number[]): Way[] => [0, ...cuts].map((y, i, ys) => ({ pts: [[0, y], [0, ys[i + 1] ?? 300]], lanes: 2, back: 0 }));
+    const moveOver = (cuts: readonly number[], at: number): Drive & { rear: number } => {
+      const on = scene(road(cuts), 10);
+      const vehicle = enter(on, 'car', [0, ...cuts.map((_, i) => i + 1)], 0);
+      // How far past the node at 100 m its rear is as it begins: less than nothing before.
+      let rear = 0;
+      const run = drive(on, vehicle, { poses: 5, seconds: 22, before: (time) => {
+        if (time !== at) return;
+        changeLane(on, vehicle, 1, time);
+        rear = on.net.links[vehicle.link].pts[1] + vehicle.s - vehicle.length - 100;
+      } });
+      return { ...run, rear };
+    };
+    const begun: number[] = [];
+    for (let at = 8; at <= 12; at += 0.5) {
+      const along = moveOver([], at);
+      for (const cuts of [[100], [100, 125]]) {
+        const cut = moveOver(cuts, at);
+        begun.push(cut.rear);
+        expect(cut.samples.length).toBe(along.samples.length);
+        let apart = 0;
+        let turned = 0;
+        cut.samples.forEach((s, i) => {
+          apart = Math.max(apart, Math.hypot(s.rx - along.samples[i].rx, s.ry - along.samples[i].ry));
+          turned = Math.max(turned, Math.abs(turnBetween(s.heading, along.samples[i].heading)));
+        });
+        // Laid along the lane it held on the link before, the lane it moved into just past a node
+        // was drawn coming across from the one it left over 30 m, and the car with it: 1.07 m off.
+        expect(apart, `cut at ${cuts.join(' and ')} m, moving over at ${at} s`).toBeLessThan(1e-6);
+        expect(turned).toBeLessThan(0.1 * DEGREE);
+        expect(seams(cut).apart).toBeLessThan(1e-6);
+        expect(seams(cut).turned).toBeLessThan(1e-6);
+      }
     }
-    expect(compared).toBeGreaterThan(30);
-    expect(motion(across.samples).slip).toBeLessThan(0.002);
-    expect(seams(across).apart).toBeLessThan(1e-6);
-    expect(seams(across).turned).toBeLessThan(1e-6);
+    // Begun with its front reaching the node part of the way across, and with all of it 15 m past.
+    expect(begun.some((rear) => rear < -VEHICLE_LENGTH.car && rear > -VEHICLE_LENGTH.car - 10 * DRIVING.laneChangeSeconds)).toBe(true);
+    expect(Math.max(...begun)).toBeGreaterThan(15);
   });
 
   it('carries on round a corner where a link ends', () => {

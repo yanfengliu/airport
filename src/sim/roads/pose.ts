@@ -15,7 +15,7 @@
 import { CONFIG } from '../config.ts';
 import { entryLane } from './lane-choice.ts';
 import { LanePath, PATH_RANGE, type PathPoint } from './lane-path.ts';
-import type { LanePoint, RoadNet } from './net.ts';
+import type { LanePoint, Link, RoadNet } from './net.ts';
 import type { Vehicle } from './traffic.ts';
 
 const DRIVING = CONFIG.driving;
@@ -48,6 +48,8 @@ export class VehiclePoser {
   private readonly points: PathPoint[] = [0, 1, 2, 3].map(() => ({ x: 0, y: 0, z: 0 }));
   private readonly point: LanePoint = { x: 0, y: 0, z: 0, heading: 0 };
   private readonly gap = { x: 0, y: 0, z: 0, goingX: 0, goingY: 0, goingZ: 0 };
+  /** The lane a path is laid in along each link of a vehicle's trail; see `layPath`. */
+  private readonly laid: number[] = [];
 
   constructor(net: RoadNet) {
     this.net = net;
@@ -192,9 +194,25 @@ export class VehiclePoser {
       start -= links[vehicle.trail[count]].len;
       count += 1;
     }
+    // Behind: the lane it held as it left each link; but where the lane laid on the link after is
+    // not the one it came onto that link in, it has moved over since, and then the lane that leads
+    // into the one laid there, as if it had come in that one. Laid along the lanes it held, the
+    // line of the lane it moved into would be drawn across from the lane it left over the 30 m
+    // after the node (`RoadNet.corner`), and so would the vehicle, long after it had moved over.
+    const laid = this.laid;
+    let next = lane;
+    let came = vehicle.entered;
+    let into = vehicle.link;
+    for (let i = 0; i < count; i += 1) {
+      const held = vehicle.trailLanes[i];
+      laid[i] = next === came ? held : this.leadingInto(links[vehicle.trail[i]], into, next, held);
+      next = laid[i];
+      came = vehicle.trailEntered[i];
+      into = vehicle.trail[i];
+    }
     for (let i = count - 1; i >= 0; i -= 1) {
       const link = links[vehicle.trail[i]];
-      path.add(link, vehicle.trailLanes[i], start);
+      path.add(link, laid[i], start);
       start += link.len;
     }
     let from = links[vehicle.link];
@@ -213,6 +231,22 @@ export class VehiclePoser {
       if (c.link !== wanted) break;
     }
     path.close();
+  }
+
+  /** The lane of `from` that runs into `lane` of link `to`, the nearest of those to `held`: `held` if none does. */
+  private leadingInto(from: Link, to: number, lane: number, held: number): number {
+    let best = held;
+    let off = Infinity;
+    for (const c of from.next) {
+      if (c.link !== to) continue;
+      for (let l = c.lo; l <= c.hi; l += 1) {
+        if (this.net.landingLane(c, l) === lane && Math.abs(l - held) < off) {
+          best = l;
+          off = Math.abs(l - held);
+        }
+      }
+    }
+    return best;
   }
 }
 

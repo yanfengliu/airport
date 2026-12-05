@@ -283,7 +283,7 @@ export function place(on: Scene, kind: VehicleKind, route: readonly number[], la
   if (!vehicle) throw new Error('no room to enter the scene');
   const lanes = lanesOf(on)[links[0]];
   lanes[vehicle.lane].splice(lanes[vehicle.lane].indexOf(vehicle), 1);
-  vehicle.lane = vehicle.fromLane = lane;
+  vehicle.lane = vehicle.fromLane = vehicle.entered = lane;
   vehicle.s = vehicle.ps = s;
   vehicle.v = vehicle.pv = v;
   // A driver who goes at the limit, and takes a bend as such a one does; a scene that then gives it another speed to hold leaves that be.
