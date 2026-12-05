@@ -176,8 +176,10 @@ try {
   await check('the Arrivals tab shows arrivals', (await page.textContent('.city-head')) === 'From');
 
   // Picking an aircraft on the map: one taxiing in view, brought close, and clicked on its wing,
-  // well away from its middle.
-  const target = await sfo(`(() => {
+  // well away from its middle. Which are taxiing where the drive gets to this hangs on how long the
+  // checks before it took on the machine, so it looks again each second for up to half a minute:
+  // looked for once, with the machine busy, none was in view (2026-12-05).
+  const taxiing = `(() => {
     const sim = window.__sfo.sim();
     for (const a of sim.airside.aircraft) {
       if (a.alt > 1 || (a.phase !== 'taxiIn' && a.phase !== 'taxiOut') || a.speed < 3) continue;
@@ -185,7 +187,12 @@ try {
       if (s && s.onScreen && s.x > 650 && s.x < ${width} - 420 && s.y > 160 && s.y < ${height} - 160) return { id: a.id, x: s.x, y: s.y, span: a.type.span };
     }
     return null;
-  })()`);
+  })()`;
+  let target = await sfo(taxiing);
+  for (let k = 0; k < 30 && !target; k += 1) {
+    await run(1000);
+    target = await sfo(taxiing);
+  }
   if (target) {
     await page.keyboard.press('Space');
     // Close enough that the wing is well clear of the middle on screen, further than the old pick reached.
@@ -207,16 +214,25 @@ try {
     await page.keyboard.press('KeyF');
     await page.click('[data-speed="5"]');
     const before = await sfo(`(() => { const a = window.__sfo.sim().airside.byIdMap.get(${target.id}); return { x: a.x, y: a.y }; })()`);
+    // Followed as it moves, which a taxiing aircraft may stop doing for a while at a hold: watched
+    // 2.5 s, it had moved 5 m once (2026-12-05), so the drive watches on, half a second at a time,
+    // until it has moved or 20 s have gone (100 s of the airport's time at 5x).
+    const where = `(() => { const a = window.__sfo.sim().airside.byIdMap.get(${target.id}); const v = window.__sfo.view(); return { x: a.x, y: a.y, cx: v.x, cy: v.y }; })()`;
     await run(2500);
-    const after = await sfo(`(() => { const a = window.__sfo.sim().airside.byIdMap.get(${target.id}); const v = window.__sfo.view(); return { x: a.x, y: a.y, cx: v.x, cy: v.y }; })()`);
-    const moved = Math.hypot(after.x - before.x, after.y - before.y);
+    let after = await sfo(where);
+    let moved = Math.hypot(after.x - before.x, after.y - before.y);
+    for (let k = 0; k < 35 && moved <= 10; k += 1) {
+      await run(500);
+      after = await sfo(where);
+      moved = Math.hypot(after.x - before.x, after.y - before.y);
+    }
     const off = Math.hypot(after.cx - after.x, after.cy - after.y);
     await check('F follows it: the camera stays on it as it moves', (await sfo('window.__sfo.following()')) === target.id && moved > 10 && off < 25, `it moved ${Math.round(moved)} m; the view is ${Math.round(off)} m from it`);
     await page.click('[data-speed="1"]');
     await page.keyboard.press('Escape');
     await check('Escape closes the card', !(await page.isVisible('.inspector')));
   } else {
-    await check('clicking an aircraft on its wing opens its own card', false, 'no aircraft taxiing in view');
+    await check('clicking an aircraft on its wing opens its own card', false, 'no aircraft taxiing in view for half a minute');
   }
 
   // Picking from the board: a departure that is taxiing or at its gate, and the camera on that one.

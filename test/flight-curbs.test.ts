@@ -182,7 +182,10 @@ it('keeps the curbs clear at the midday peak of customs G, with the app opened a
   // come along 1191 in the lane beside, out of the way of those loading, and move over on 1192
   // (`lanesFor`). Then 1, 1, 13 (at the signal where a freeway ramp meets East Millbrae Avenue),
   // 54 s there too, none given up and no turn missed, with 1,157 pick-ups and 1,211 drop-offs and
-  // 19 errands turned away; the bound is back at 120 s.
+  // 19 errands turned away; the bound is back at 120 s. With review 3's mends (a space past those
+  // standing made for only where a driver can stop for it braking as it likes to, and the rest):
+  // 1, 1, 14, 46 s there too, none given up and no turn missed, with 1,151 pick-ups and 1,209
+  // drop-offs and 25 errands turned away.
   const { seconds, roads } = CONFIG.warmUp;
   const sim = new Sim(layout, { seed: 3, startTime: 11.5 * hour - seconds, roads: true });
   sim.warmUp(seconds, roads);
@@ -220,6 +223,8 @@ it('keeps every curb on the map clear from 10:00 to 13:00 on seed 7, serving as 
   // signal where a freeway ramp meets East Millbrae Avenue), none given up and no turn missed, with
   // 1,772 pick-ups and 1,793 drop-offs and 34 errands turned away. Before a driver out in the lane
   // beside stopped making for a space it had passed (`spaceLevel`), 100.5 s on Arrivals road 1192.
+  // With review 3's mends: 1, 1, 14, 47 s there too, none given up and no turn missed, with 1,772
+  // pick-ups and 1,784 drop-offs and 34 errands turned away.
   const sim = new Sim(layout, { seed: 7, startTime: 10 * hour, roads: true });
   const seen = curbsOver(sim, 180);
   expect(seen.waiting, seen.waitingAt).toBeLessThanOrEqual(5);

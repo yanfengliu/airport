@@ -170,14 +170,27 @@ describe('road traffic at the morning peak', () => {
     // and one in twelve, eight standard errors and more off on the draws of a morning. Each draw is
     // its own, so its share of them is its floor's within four standard errors; how near, to a
     // hundredth or so, is the pick's own test below.
+    // And those let on are the draws less those turned away for want of room where they would
+    // start. Where that falls on every car park alike, those let on are a sample of the draws
+    // taken without putting back, and the Domestic Garage's share of them is its share of the
+    // draws within four standard errors of such a sample: exactly its share where nobody is turned
+    // away, as nobody coming out of a car park is on this morning. A change that turned away a
+    // quarter of its drivers in and nobody else's is red, where the band of four standard errors
+    // about its floor that this test had at 5dbd869 let half of them go, and the fixed band before
+    // that, 0.28 to 0.48, a third (review 3's F38).
     const domestic = parks.find((p) => p.name === 'Domestic Garage')!;
     for (const [list, mapped] of [[airport.parksIn, 0.369], [airport.parksOut, 0.446]] as const) {
       const floor = domestic.size / list.reduce((sum, p) => sum + p.park.size, 0);
       expect(floor).toBeCloseTo(mapped, 3);
-      const draws = drawn.filter((d) => d.into === (list === airport.parksIn));
+      const goingIn = list === airport.parksIn;
+      const draws = drawn.filter((d) => d.into === goingIn);
       expect(draws.length).toBeGreaterThan(100);
       const share = draws.filter((d) => d.park === domestic).length / draws.length;
       expect(Math.abs(share - floor), `${share} of ${draws.length} draws, where its floor is ${floor}`).toBeLessThan(4 * Math.sqrt((floor * (1 - floor)) / draws.length));
+      const letOn = admitted.filter((a) => a.vehicle.purpose === (goingIn ? PURPOSE.toGarage : PURPOSE.fromGarage));
+      const shareOn = letOn.filter((a) => a.park === domestic).length / letOn.length;
+      const spread = Math.sqrt((share * (1 - share) * (draws.length - letOn.length)) / ((draws.length - 1) * letOn.length));
+      expect(Math.abs(shareOn - share), `${shareOn} of ${letOn.length} let on, where ${share} of ${draws.length} drawn`).toBeLessThanOrEqual(4 * spread);
     }
   });
 
