@@ -6,7 +6,7 @@
 // Bound: one driver, or two, a step at a time; a junction's lights with made-up callers.
 
 import { describe, expect, it } from 'vitest';
-import { type Following, follow, freeRun, stopWithin, stoppingDistance } from '../src/sim/behaviour/driving/following.ts';
+import { type Following, fallsInBehind, follow, freeRun, stopWithin, stoppingDistance } from '../src/sim/behaviour/driving/following.ts';
 import { type DropBack, type LaneRoom, type Merging, arriveIn, easeBehind, gapAhead, gapBehind, turnAfter } from '../src/sim/behaviour/driving/lanes.ts';
 import { AMBER, GREEN, RED, type SignalTiming, amberFor, comingToLine, crosses, lightsFor, shareTurns, showing, stepLights, stopsForLight } from '../src/sim/behaviour/driving/signals.ts';
 
@@ -129,6 +129,25 @@ describe('following', () => {
     }
     // Too near to stop braking so, it brakes as hard as it can.
     expect(stopWithin(DRIVER, 1.5, 14, 5, DT)).toBe(-DRIVER.hardest);
+  });
+
+  it('knows whether it can fall in behind one that comes in ahead of it braking no harder than it likes to, and does so all the way', () => {
+    // At 10 m/s wanting 12, behind one standing: from 33.8 m it brakes at 2 m/s² at the most, and
+    // never harder as it closes; from 30 m it would brake harder. Behind one doing 3 m/s, from 27.4 m.
+    // Holding back for one, as a driver letting another in does, 0.4 m/s² easier, from 31.5 m.
+    expect(fallsInBehind(DRIVER, 10, 12, 33, 0)).toBe(false);
+    expect(fallsInBehind(DRIVER, 10, 12, 34, 0)).toBe(true);
+    expect(fallsInBehind(DRIVER, 10, 12, 27, 3)).toBe(false);
+    expect(fallsInBehind(DRIVER, 10, 12, 28, 3)).toBe(true);
+    expect(fallsInBehind(DRIVER, 10, 12, 32, 0, 0.4)).toBe(true);
+    expect(fallsInBehind(DRIVER, 10, 12, 31, 0, 0.4)).toBe(false);
+    // With no gap at all, not even from a stand.
+    expect(fallsInBehind(DRIVER, 0, 12, 0, 0)).toBe(false);
+    for (const [gap, leadV] of [[34, 0], [28, 3]]) {
+      const run = file(60, { gap, v: 10 }, () => leadV, 12);
+      expect(run.hardest).toBeGreaterThanOrEqual(-DRIVER.brake);
+      expect(run.least).toBeGreaterThan(DRIVER.minGap * 0.9);
+    }
   });
 });
 

@@ -8,7 +8,7 @@
 // A driver who cannot get into the lane for a turn does what drivers do: carries on where the
 // lane leads and finds another way, rather than stopping in a moving lane.
 
-import { follow, freeRun, stoppingDistance, stopWithin } from '../behaviour/driving/following.ts';
+import { fallsInBehind, follow, freeRun, stoppingDistance, stopWithin } from '../behaviour/driving/following.ts';
 import { arriveIn, easeBehind, gapAhead, gapBehind, turnAfter } from '../behaviour/driving/lanes.ts';
 import { GREEN, amberFor, comingToLine, stopsForLight } from '../behaviour/driving/signals.ts';
 import { CONFIG } from '../config.ts';
@@ -184,6 +184,9 @@ const MERGE = DRIVING.merge;
 const TUCK = DRIVING.tuck;
 const MOVE_OVER = DRIVING.moveOver;
 const PULL_IN = DRIVING.pullIn;
+const PULL_OUT = DRIVING.pullOut;
+/** How much easier, m/s², one holding back for a driver to come in ahead of it follows that driver than one ahead in its own lane. */
+const HOLD_BACK = 0.4;
 const BEND = DRIVING.bend;
 
 export interface TrafficStats {
@@ -841,7 +844,7 @@ export class RoadTraffic {
             // ahead; then it follows them, a little closer than it would one in its own lane.
             const gap = guest.s - guest.length - vehicle.s;
             if (guest.gone || guest.link !== vehicle.link || guest.lane === vehicle.lane || guest.s < vehicle.s || now > vehicle.letInUntil) vehicle.letIn = null;
-            else if (gap >= 1) accel = Math.min(accel, follow(FOLLOW, vehicle.v, desired, gap, guest.v) + 0.4);
+            else if (gap >= 1) accel = Math.min(accel, follow(FOLLOW, vehicle.v, desired, gap, guest.v) + HOLD_BACK);
             else if (guest.v > vehicle.v - TUCK.slower) accel = Math.min(accel, easeBehind(TUCK, vehicle.v, guest.v, link.speed));
           }
           // And drop back for someone in the way in the lane it has to move to: a driver who must
@@ -1108,7 +1111,7 @@ export class RoadTraffic {
    * to 1 for one that has to be made now. Returns the vehicle that would be behind, if any, so it
    * can be asked to ease off.
    */
-  private roomIn(vehicle: Vehicle, lane: number, keen: number): { ok: boolean; behind: Vehicle | null; blocker: Vehicle | null } {
+  private roomIn(vehicle: Vehicle, lane: number, keen: number): Room {
     const list = this.lanes[vehicle.link][lane];
     const index = this.firstBeyond(list, vehicle.s);
     const front = list[index];
@@ -1280,7 +1283,7 @@ export class RoadTraffic {
       // further from the junction, and waited there, beside the space, until someone went.
       const keen = Math.max(0, Math.min(1, 1 - (toEnd - 60) / (lookDistance(link) * 0.7)));
       const room = this.roomIn(vehicle, vehicle.lane + step, level === null ? keen : 1);
-      if (room.ok) {
+      if (step < 0 && this.boxedIn(vehicle, link) ? this.outFromKerb(vehicle, link, now) : room.ok) {
         this.moveToLane(vehicle, vehicle.lane + step, now);
         // With more lanes still to cross, the next move follows as soon as this one is made.
         vehicle.nextChange = now + LANE_CHANGE_SECONDS + 0.2;
@@ -1290,7 +1293,8 @@ export class RoadTraffic {
         // as beside a slow file, by the first wholly behind it, who can hold back.
         const alongside = room.behind && room.behind.s > vehicle.s - vehicle.length && room.behind.v >= vehicle.v + TUCK.slower;
         const asked = alongside ? this.whollyBehind(vehicle, vehicle.lane + step) : room.behind;
-        if (asked && asked.letIn === null && keen > 0.55 && vehicle.v - asked.v < 4) {
+        // Not one boxed in at the kerb: that asks for itself, of one that can hold back for it (`outFromKerb`).
+        if (asked && asked.letIn === null && keen > 0.55 && vehicle.v - asked.v < 4 && !this.boxedIn(vehicle, link)) {
           asked.letIn = vehicle;
           asked.letInUntil = now + 10;
         }
@@ -1327,7 +1331,8 @@ export class RoadTraffic {
       const other = this.lanes[vehicle.link][lane];
       const front = other[this.firstBeyond(other, vehicle.s)];
       const there = Math.min(front ? follow(FOLLOW, vehicle.v, desired, front.s - front.length - vehicle.s, front.v) : follow(FOLLOW, vehicle.v, desired, Infinity, 0), this.parting(vehicle, link, lane, desired));
-      if (there - here > bestGain && this.roomIn(vehicle, lane, 0).ok) {
+      if (there - here <= bestGain) continue;
+      if (step < 0 && this.boxedIn(vehicle, link) ? this.outFromKerb(vehicle, link, now) : this.roomIn(vehicle, lane, 0).ok) {
         bestGain = there - here;
         best = lane;
       }
@@ -1416,7 +1421,8 @@ export class RoadTraffic {
     if (vehicle.lane !== kerb || vehicle.laneLo < kerb || this.stopAhead(vehicle, link)) return false;
     const standing = this.standingAhead(vehicle, link, true);
     const to = standing ? this.spacePast(vehicle, link, standing) : null;
-    if (to === null || !this.besideClear(vehicle, link, standing!) || !this.roomIn(vehicle, kerb - 1, 0).ok) return false;
+    if (to === null || !this.besideClear(vehicle, link, standing!)) return false;
+    if (!(this.boxedIn(vehicle, link) ? this.outFromKerb(vehicle, link, now) : this.roomIn(vehicle, kerb - 1, 0).ok)) return false;
     this.moveToLane(vehicle, kerb - 1, now);
     vehicle.backIn = to;
     return true;
@@ -1525,6 +1531,62 @@ export class RoadTraffic {
     const list = this.lanes[link.id][link.lanes - 2];
     const next = list[this.firstBeyond(list, vehicle.s - vehicle.length)];
     return !next || next.v >= STANDING || next.s - next.length - FOLLOW.minGap >= standing.s + FOLLOW.minGap + vehicle.length;
+  }
+
+  /**
+   * Whether a driver is boxed in at the kerb: standing in the kerb lane, not pulled up itself, close
+   * behind the next one there, who stands there for the curb (`forCurb`). It goes on only out into
+   * the lane beside.
+   */
+  private boxedIn(vehicle: Vehicle, link: Link): boolean {
+    if (vehicle.lane !== link.lanes - 1 || vehicle.v >= STANDING || vehicle.stoppedUntil >= 0) return false;
+    const list = this.lanes[link.id][vehicle.lane];
+    const ahead = list[this.firstBeyond(list, vehicle.s)];
+    return !!ahead && ahead.v < STANDING && ahead.s - ahead.length - vehicle.s < PULL_IN.pass && forCurb(ahead, link.id);
+  }
+
+  /**
+   * Whether a driver boxed in at the kerb (`boxedIn`) may pull out into the lane beside now.
+   * Standing, it is in no hurry, however near the end of the road: it goes where there is room there
+   * for a move it need not make yet (`roomIn`) and the one coming up behind can fall in behind it
+   * braking no harder than it likes to (`canHoldBack`), as a driver pulling out from a kerb waits
+   * for; or, once the one right behind holds back for it, into the gap that one makes, as for a move
+   * made now: already slowing for it, that one falls in behind it calmly. If neither, once it has
+   * stood `PULL_OUT.ask` seconds it asks the first driver coming up wholly behind it that can hold
+   * back for it a little easier than that (`HOLD_BACK`), and is doing no more than `PULL_OUT.slow`,
+   * to let it out, as drivers let one out from a kerb in slow traffic; past one doing more, nobody is
+   * asked. With nobody letting it out, a driver done loading behind another still loading pulled out
+   * only into a gap in a slow stream, which a close one never had: in a made-up corridor of two short
+   * curbs, it stood up to 178.5 s. And taking the room of a move as pressing as its distance from the
+   * road's end made it, it pulled out in front of one coming up at 11 m/s, which braked at up to
+   * 7 m/s².
+   */
+  private outFromKerb(vehicle: Vehicle, link: Link, now: number): boolean {
+    const lane = link.lanes - 2;
+    const room = this.roomIn(vehicle, lane, 0);
+    const holder = room.behind;
+    if (holder?.letIn === vehicle) return this.roomIn(vehicle, lane, 1).ok;
+    if (room.ok && (!holder || this.canHoldBack(holder, vehicle, link, 0))) return true;
+    if (vehicle.stuck < PULL_OUT.ask) return false;
+    const list = this.lanes[link.id][lane];
+    for (let k = this.firstBeyond(list, vehicle.s - vehicle.length) - 1; k >= 0; k -= 1) {
+      const other = list[k];
+      if (other.letIn === vehicle || other.v > PULL_OUT.slow) break;
+      if (other.letIn !== null || !this.canHoldBack(other, vehicle, link, HOLD_BACK)) continue;
+      other.letIn = vehicle;
+      other.letInUntil = now + PULL_OUT.hold;
+      break;
+    }
+    return false;
+  }
+
+  /**
+   * Whether `other`, wholly behind `guest` in the lane beside it, can fall in behind it braking no
+   * harder than it likes to (`fallsInBehind`), following it as though it were ahead in its own lane,
+   * `easier` m/s² easier than that, as one holding back for it does (`letIn`).
+   */
+  private canHoldBack(other: Vehicle, guest: Vehicle, link: Link, easier: number): boolean {
+    return fallsInBehind(FOLLOW, other.v, link.speed * other.keenness, guest.s - guest.length - other.s, guest.v, easier);
   }
 
   /**
@@ -1650,6 +1712,13 @@ const forCurb = (vehicle: Vehicle, link: number): boolean => vehicle.stopLink ==
  * drivers look for a space at (`PULL_IN.speed`), which it slows to for the space (`backIn`).
  */
 const roomToComeIn = (vehicle: Vehicle): number => FOLLOW.minGap * (1 - ROOM.squeeze) + PULL_IN.spare + vehicle.length + stoppingDistance(FOLLOW, PULL_IN.speed) + FOLLOW.minGap;
+
+/** Whether a vehicle has room to move into a lane (`roomIn`), and who would be behind it there and in its way ahead. */
+interface Room {
+  ok: boolean;
+  behind: Vehicle | null;
+  blocker: Vehicle | null;
+}
 
 const FREE = { gap: Infinity, v: 0 } as const;
 /** What a vehicle has for its bends until it is on the road. */

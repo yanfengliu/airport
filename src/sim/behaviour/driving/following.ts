@@ -67,6 +67,19 @@ export function freeRun(p: Following, d: number, v: number, desired: number, out
   }
 }
 
+/**
+ * Whether a driver doing `v`, wanting `desired`, can fall in behind one doing `leadV` whose rear is
+ * `gap` metres ahead, or comes in there, braking no harder than it likes to (`brake`), following it
+ * `easier` m/s² easier than it otherwise would: so it can let them in ahead of it, or they can pull
+ * out in front of it, without it braking hard. This is the safety rule of the lane-changing model
+ * MOBIL (Kesting, Treiber and Helbing, 2007), with the braking a driver likes for its safe limit.
+ * Behind one standing or slower, from such a gap the model brakes hardest at the start and less as
+ * it closes, so that is the hardest it brakes on the way.
+ */
+export function fallsInBehind(p: Following, v: number, desired: number, gap: number, leadV: number, easier = 0): boolean {
+  return follow(p, v, desired, gap, leadV) + easier >= -p.brake;
+}
+
 /** How far a driver doing `v` goes before it stands, braking as it likes to once it has seen it must, metres. */
 export function stoppingDistance(p: Following, v: number): number {
   return v * p.reaction + (v * v) / (2 * p.brake);

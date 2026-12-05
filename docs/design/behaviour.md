@@ -18,6 +18,7 @@ Following (`following.ts`, parameters `Following`, the airport's in `CONFIG.driv
 - `freeRun`: how long a run takes with nothing in the way, speeding up at the driver's most until it does the speed it wants: sooner than `follow` has it, which eases off near that speed, so a bound on the quick side. Whoever could be at a merge first goes first by it.
 - `stoppingDistance`: how far a driver goes before it stands, with its reaction time (0.5 s) and the braking it likes.
 - `stopWithin`: how hard a driver brakes to be able to stop within some room: one that has to move over and has found no room keeps to it for the last place it can.
+- `fallsInBehind`: whether a driver can fall in behind one coming in ahead of it, at the gap they leave it, braking no harder than it likes to (a little easier where it holds back for them): whether it can let them in, or they can pull out in front of it, without it braking hard. From that gap the model brakes hardest at the start and less as it closes. A driver standing at the kerb that wants out takes only such a gap, and asks one coming up slowly that can to let it out (`CONFIG.driving.pullOut`).
 
 Changing lane (`lanes.ts`, parameters `LaneRoom`, `DropBack` and `Merging`, the airport's in `CONFIG.driving.laneRoom`, `tuck` and `merge`):
 
@@ -34,7 +35,7 @@ Lights (`signals.ts`, parameters `SignalTiming`, `Detection` and `AmberRule`, th
 - `amberFor`: an amber as long as a driver at the road's limit, too near to stop, takes to reach the line, in whole steps and no shorter than 3 s: 3 s on a street of 13 m/s, 6.5 s on a road of 29.
 - `stopsForLight`: whether a driver stops for a light. At amber it goes on only from nearer the line than its stopping distance, as the amber is timed for, and it holds to what it chose until 2 s past the amber (`late`): a driver braking for the line does not think again half way, and one slowing for its turn is not caught by the red. More than 1 m over the line (`over`) it is in the junction and goes on out of it; at red, otherwise, it stops. Each driver keeps what it chose (`AmberChoice`).
 
-Still in the road traffic engine (`src/sim/roads/traffic.ts`), since they read its lanes and links: which lane a driver wants and when it moves (with `lane-choice.ts`), who eases back for whom, waiting to move over into a slow file, the scan of a merge, the speed for a bend (`bends.ts`), and pulling up at the kerb. A train's braking for the stop or the block ahead is the trains' own (`src/sim/transit/trains.ts`): its arithmetic differs from `stopWithin`'s, so moving it would be a change to the trains, not a move.
+Still in the road traffic engine (`src/sim/roads/traffic.ts`), since they read its lanes and links: which lane a driver wants and when it moves (with `lane-choice.ts`), who eases back for whom, waiting to move over into a slow file, the scan of a merge, the speed for a bend (`bends.ts`), and pulling up at the kerb and out from it. A train's braking for the stop or the block ahead is the trains' own (`src/sim/transit/trains.ts`): its arithmetic differs from `stopWithin`'s, so moving it would be a change to the trains, not a move.
 
 ## Lines and service (`lines/`)
 

@@ -318,6 +318,19 @@ export const CONFIG = {
      */
     pullIn: { from: 70, speed: 6, see: 20, spare: 0.3, wait: 8, pass: 30 },
     /**
+     * Letting a driver out from the kerb. One standing in the kerb lane close behind another
+     * standing there for the curb, that wants out to the lane beside, pulls out only into a gap the
+     * driver coming up there can fall in behind it in braking as it likes to (`follow.brake`): from
+     * a stand there is no hurry, and it does not take the tight gap a moving driver near its turn
+     * does. Having found none for `ask` seconds it asks the first driver coming up that can fall in
+     * behind it a little easier than that to let it out. One doing no more than `slow` m/s does,
+     * holding back for it for up to `hold` seconds, and once it holds back the driver goes. So
+     * drivers let one out from a kerb in slow traffic, and nobody stops for one at speed. `slow`
+     * is the speed drivers look for a space at the curb at (`pullIn.speed`), the sim's own, from
+     * no source.
+     */
+    pullOut: { ask: 2, slow: 6, hold: 10 },
+    /**
      * How fast a bend is taken. A driver slows so that the bend pushes no more across the vehicle
      * than `sideways`, m/s², for a vehicle of its kind and a driver who goes at the limit; a keener
      * one takes more, as the square of how keen. A car's is what drivers take round a street corner

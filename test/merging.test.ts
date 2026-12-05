@@ -2006,6 +2006,94 @@ describe('the kerb', () => {
     expect([on.traffic.stats.stopsMade, on.traffic.stats.stopsMissed]).toEqual([0, 1]);
   });
 
+  /**
+   * On `turnOff()`, a car loading at the kerb with its front at 200 m for two minutes, and pulled up
+   * close behind it one bound for `way` whose stop ends at 5 s; in the lane beside, a stream bound
+   * straight on at `speed`, led by one that wants no more and followed by drivers that want `wants`,
+   * as far apart as such drivers keep at `speed` (`follow` at rest), from 300 m and `phase` of that
+   * apart back to the start of the road and coming on there. When one in the stream first held back
+   * for the one done loading (`letIn`), and when that one was out in the lane beside; the hardest
+   * any of the stream braked, m/s², and the slowest any went from 100 m on, over `seconds`.
+   */
+  const pullingOut = (way: 1 | 2, speed: number, wants: number, phase: number, seconds: number): { asked: number; out: number; braked: number; slowest: number } => {
+    const on = turnOff();
+    const car = VEHICLE_LENGTH.car;
+    const { minGap, headway } = CONFIG.driving.follow;
+    on.traffic.planStop(place(on, 'car', [0, 1], 1, 200, 0), on.link(0), 200, 120);
+    const done = place(on, 'car', [0, way], 1, 200 - car - minGap, 0);
+    on.traffic.planStop(done, on.link(0), done.s, 5);
+    const spacing = car + (minGap + speed * headway) / Math.sqrt(1 - (speed / wants) ** 4);
+    const stream: Vehicle[] = [];
+    const join = (s: number, keen: number): Vehicle => {
+      const v = place(on, 'car', [0, 1], 0, s, speed);
+      v.keenness = keen;
+      stream.push(v);
+      return v;
+    };
+    let last = join(300 + phase * spacing, speed / 13);
+    const fill = (): void => {
+      while (last.s - spacing >= car) last = join(last.s - spacing, wants / 13);
+    };
+    fill();
+    const seen = { asked: -1, out: -1, braked: 0, slowest: speed };
+    run(on, seconds, (time) => {
+      expect(inside(on)).toBe(0);
+      for (const v of stream) {
+        if (v.gone || wayOf(on, v) !== 0) continue;
+        seen.braked = Math.max(seen.braked, (v.pv - v.v) / CONFIG.dt);
+        if (v.s > 100) seen.slowest = Math.min(seen.slowest, v.v);
+        if (seen.asked < 0 && v.letIn === done) seen.asked = time;
+      }
+      if (seen.out < 0 && wayOf(on, done) === 0 && done.lane === 0) seen.out = time;
+      fill();
+    });
+    return seen;
+  };
+
+  it('is pulled out from into a slow stream in the lane beside by a driver done loading behind one still loading there: a driver coming up in the stream lets it out', () => {
+    // A stream at 5 m/s, its drivers wanting 6.5 (a curb road's 15 mph), a car every 3 s, 10.2 m
+    // apart, where a driver pulling out from a stand in no hurry wants 12.5 m behind it. Nobody let
+    // it out: bound right off the kerb lane, out round the one loading to come back in past them, it
+    // stood as long as the stream ran (in the held-out corridor of two short curbs of work unit 10's
+    // search, for up to 178.5 s); bound straight on, it took the room of a move that has to be made
+    // now, and the one coming up braked at up to 6.6 m/s², at 5 of 10 places in a gap. Having looked
+    // for a gap for 2 s it asks the first coming up in the stream that can hold back for it braking
+    // as it likes to, who does, as drivers let one out from a kerb in slow traffic: it is out 3 to
+    // 6 s after its stop's end, and nobody in the stream brakes harder than drivers like to, wherever
+    // the gaps fall.
+    for (const way of [1, 2] as const) {
+      for (let k = 0; k < 50; k += 1) {
+        const seen = pullingOut(way, 5, 6.5, k / 50, 40);
+        const name = `bound for way ${way}, the stream ${k / 50} of a gap on`;
+        expect(seen.asked, name).toBeGreaterThanOrEqual(5 + CONFIG.driving.pullOut.ask);
+        expect(seen.out, name).toBeGreaterThan(seen.asked);
+        expect(seen.out, name).toBeLessThan(15);
+        expect(seen.braked, name).toBeLessThanOrEqual(CONFIG.driving.follow.brake);
+      }
+    }
+  });
+
+  it('is not pulled out from into a stream at speed by a driver done loading behind one still loading there: nobody stops for it, and it waits for a gap the one coming up can fall in behind it in braking as it likes to', () => {
+    // As above, the stream at 11 m/s. Its drivers wanting the road's 13, 22 m apart: bound straight
+    // on, with the turn its lane leads to 200 m on, it took the room of a move that pressing, and the
+    // one coming up braked at 4 to 7 m/s², at 6.6 or more at 8 of 10 places in a gap. Wanting 11.6,
+    // 35 m apart: pulling out from a stand in no hurry a driver wants 24.8 m behind it, and taking
+    // that with no thought of how hard the one coming up would brake, it pulled out at every place in
+    // a gap, and that one braked at up to 5.2 m/s². Nobody in the stream slows for the one at the
+    // kerb, and it waits, wherever the gaps fall.
+    for (const [wants, apart] of [[13, 22], [11.6, 35]] as const) {
+      for (const way of [1, 2] as const) {
+        for (let k = 0; k < 10; k += 1) {
+          const seen = pullingOut(way, 11, wants, k / 10, 30);
+          const name = `${apart} m apart, bound for way ${way}, the stream ${k / 10} of a gap on`;
+          expect(seen.asked, name).toBe(-1);
+          expect(seen.out, name).toBe(-1);
+          expect(seen.slowest, name).toBeGreaterThan(10.9);
+        }
+      }
+    }
+  });
+
   it('of three lanes is come to in the middle lane and pulled in to from it, out of the way of the far lane', () => {
     // A driver in the far lane of a road of three, its place 250 m on, and a car going straight on
     // 50 m behind it in that lane: the driver moves to the middle lane, beside the kerb lane, looks
