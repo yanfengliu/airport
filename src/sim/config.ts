@@ -3,6 +3,7 @@
 
 import { CONCESSION_CONFIG } from './terminal/concession-config.ts';
 import type { OddKind } from '../shared/odd-size.ts';
+import type { VehicleKind } from './roads/traffic.ts';
 
 export const CONFIG = {
   concessions: CONCESSION_CONFIG,
@@ -325,11 +326,17 @@ export const CONFIG = {
      * does. Having found none for `ask` seconds it asks the first driver coming up that can fall in
      * behind it a little easier than that to let it out. One doing no more than `slow` m/s does,
      * holding back for it for up to `hold` seconds, and once it holds back the driver goes. So
-     * drivers let one out from a kerb in slow traffic, and nobody stops for one at speed. `slow`
-     * is the speed drivers look for a space at the curb at (`pullIn.speed`), the sim's own, from
-     * no source.
+     * drivers let one out from a kerb in slow traffic, and nobody stops for one at speed: but for
+     * one boxed in behind one of the `longStands`, a bus or shuttle loading, which stands there
+     * 40 s longer than a car, some do. Of those doing more than `slow`, a driver whose `courtesy`
+     * is less than `atSpeed` lets it out as one in slow traffic does, and the rest go by. On
+     * Florida's arterials a third of the buses pulling out of a bay into traffic were let out by a
+     * driver who yielded to them, and the rest waited for a gap (FDOT report BDK85 977-33, 2013);
+     * how many drivers went by first was not counted, and the share of drivers who do, taken as
+     * that third, is the sim's own. `slow` is the speed drivers look for a space at the curb at
+     * (`pullIn.speed`), the sim's own, from no source.
      */
-    pullOut: { ask: 2, slow: 6, hold: 10 },
+    pullOut: { ask: 2, slow: 6, hold: 10, longStands: ['bus', 'shuttle'] as readonly VehicleKind[], atSpeed: 1 / 3 },
     /**
      * How much easier, m/s², a driver holding back for another to come in ahead of it follows them
      * than one ahead in its own lane: letting a driver in from beside it, or out from the kerb, it

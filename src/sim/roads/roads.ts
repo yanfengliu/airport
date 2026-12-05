@@ -24,7 +24,7 @@ export class RoadSim {
   /** `bounds` is the mapped area: west, south, east, north, in metres; `parks` the car parks (`carParks`). */
   constructor(roads: Roads, bounds: readonly [number, number, number, number], parks: readonly CarPark[], rng: Rng) {
     this.net = new RoadNet(roads);
-    this.traffic = new RoadTraffic(this.net);
+    this.traffic = new RoadTraffic(this.net, rng.fork('drivers'));
     const [west, south, east, north] = bounds;
     const atEdge = (x: number, y: number): boolean => x < west + EDGE_MARGIN || x > east - EDGE_MARGIN || y < south + EDGE_MARGIN || y > north - EDGE_MARGIN;
     this.through = new ThroughTraffic(this.net, rng.fork('through'), atEdge, this.starts);

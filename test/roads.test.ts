@@ -395,6 +395,27 @@ describe('three streams merging into one lane at once', () => {
   });
 });
 
+describe('the drivers made', () => {
+  it('are each as ready to let one out at speed as a draw from a stream of their own: about a third would, and the draws that bring them are as they were', () => {
+    // Drawn from the stream that brings them, each driver's courtesy would shift every draw after it:
+    // the kinds, ways and times of all who come after, on every run.
+    const roads: Roads = { nodes: [{ x: 0, y: 0, z: 0 }, { x: 100, y: 0, z: 0 }], edges: [{ a: 0, b: 1, pts: [0, 0, 0, 100, 0, 0], len: 100, cls: 'primary', lanes: 1, back: 0, speed: 15 }] };
+    const made = [1, 2].map((seed) => {
+      const traffic = new RoadTraffic(new RoadNet(roads), new Rng(seed).fork('drivers'));
+      const rng = new Rng(3);
+      return Array.from({ length: 3000 }, () => traffic.make(rng, 'car', 0, 0, [], 0));
+    });
+    expect(made[1].map((v) => v.keenness)).toEqual(made[0].map((v) => v.keenness));
+    expect(made[1].map((v) => v.courtesy)).not.toEqual(made[0].map((v) => v.courtesy));
+    const { atSpeed } = CONFIG.driving.pullOut;
+    for (const drivers of made) {
+      // Within four standard errors of the share.
+      const share = drivers.filter((v) => v.courtesy < atSpeed).length / drivers.length;
+      expect(Math.abs(share - atSpeed)).toBeLessThan(4 * Math.sqrt((atSpeed * (1 - atSpeed)) / drivers.length));
+    }
+  });
+});
+
 describe('road determinism', () => {
   it('gives the same traffic for the same seed, and different traffic for another', () => {
     const a = run(11, 10).checksum();

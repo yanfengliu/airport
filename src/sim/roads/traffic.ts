@@ -12,7 +12,7 @@ import { fallInSpeed, fallsInBehind, follow, freeRun, stoppingDistance, stopWith
 import { arriveIn, easeBehind, gapAhead, gapBehind, turnAfter } from '../behaviour/driving/lanes.ts';
 import { GREEN, amberFor, comingToLine, stopsForLight } from '../behaviour/driving/signals.ts';
 import { CONFIG } from '../config.ts';
-import type { Rng } from '../rng.ts';
+import { Rng } from '../rng.ts';
 import { BEND_BEHIND, BEND_STEP, Bends, longSpan } from './bends.ts';
 import { NO_CHANGE, entryLane, lanesFor, lookDistance, type Lanes } from './lane-choice.ts';
 import { PATH_RANGE, axleBack, turnHalfSpan } from './lane-path.ts';
@@ -46,6 +46,12 @@ export interface Vehicle {
   accel: number;
   /** How fast this driver likes to go relative to the limit. */
   keenness: number;
+  /**
+   * How ready its driver is to let another in at speed, from 0, the readiest, to 1: drawn for
+   * each driver, it does where this is less than the share of drivers who do
+   * (`CONFIG.driving.pullOut.atSpeed`).
+   */
+  courtesy: number;
   /** The most its driver lets a bend push across the vehicle, m/s²: what its kind takes, and more the keener the driver. */
   sideways: number;
   /** The radius of the bend its driver is slowing for at each place of its link, metres (`Bends.tableFor`). */
@@ -225,9 +231,12 @@ export class RoadTraffic {
   onArrive: ((vehicle: Vehicle) => void) | null = null;
   onLeave: ((vehicle: Vehicle) => void) | null = null;
   readonly net: RoadNet;
+  /** Where the traits of each driver made are drawn from (`make`), a stream of its own, so that drawing them changes no other draw. */
+  private readonly drivers: Rng;
 
-  constructor(net: RoadNet) {
+  constructor(net: RoadNet, drivers: Rng = new Rng(1)) {
     this.net = net;
+    this.drivers = drivers;
     this.poser = new VehiclePoser(net);
     this.bends = new Bends(net);
     this.lanes = net.links.map((link) => Array.from({ length: link.lanes }, () => []));
@@ -300,7 +309,8 @@ export class RoadTraffic {
 
   /**
    * A vehicle for the roads, not on them yet: of `kind`, painted `colour`, to start at the start of
-   * `link` going `speed` and drive the links of `route` after it, its driver's keenness drawn now.
+   * `link` going `speed` and drive the links of `route` after it, its driver's keenness drawn now
+   * from `rng`, and its courtesy from the traffic's own stream of drivers.
    * It comes onto the roads with `enter`, when there is room.
    */
   make(rng: Rng, kind: VehicleKind, colour: number, link: number, route: number[], speed: number): Vehicle {
@@ -323,6 +333,7 @@ export class RoadTraffic {
       v: speed,
       accel: 0,
       keenness,
+      courtesy: this.drivers.next(),
       sideways: BEND.sideways[kind] * keenness * keenness,
       bends: NO_BENDS,
       fromLane: 0,
@@ -1681,11 +1692,15 @@ export class RoadTraffic {
    * behind it so. If neither, once it has stood `PULL_OUT.ask` seconds, it asks the first driver
    * coming up wholly behind it that can hold back for it a little easier than that (`HOLD_BACK`)
    * and is doing no more than `PULL_OUT.slow` to let it out, as drivers let one out from a kerb in
-   * slow traffic; past one doing more, nobody is asked. With nobody letting it out, a driver done
-   * loading behind another still loading pulled out only into a gap in a slow stream, which a close
-   * one never had: in a made-up corridor of two short curbs, it stood up to 178.5 s. And taking the
-   * room of a move as pressing as its distance from the road's end made it, it pulled out in front
-   * of one coming up at 11 m/s, which braked at up to 7 m/s².
+   * slow traffic; past one doing more, nobody is asked. But boxed in behind a bus or shuttle
+   * loading (`PULL_OUT.longStands`), it asks those doing more too, and the first of them whose
+   * driver would (`courtesy`) lets it out as one in slow traffic does. With nobody letting it out,
+   * a driver done loading behind another still loading pulled out only into a gap in a slow
+   * stream, which a close one never had: in a made-up corridor of two short curbs, it stood up to
+   * 178.5 s. And taking the room of a move as pressing as its distance from the road's end made
+   * it, it pulled out in front of one coming up at 11 m/s, which braked at up to 7 m/s². With only
+   * a slow driver letting it out, one behind a bus loading for two minutes beside a stream at
+   * 11 m/s, too close for a gap it could take calmly, stood till the bus went.
    */
   private outFromKerb(vehicle: Vehicle, link: Link, now: number): boolean {
     const lane = link.lanes - 2;
@@ -1694,11 +1709,14 @@ export class RoadTraffic {
     if (holder?.letIn === vehicle) return this.roomIn(vehicle, lane, 1).ok && this.fallInFor(vehicle, link, lane, holder);
     if (room.ok && this.fallInFor(vehicle, link, lane, holder)) return true;
     if (vehicle.stuck < PULL_OUT.ask) return false;
+    const kerb = this.lanes[link.id][link.lanes - 1];
+    const long = PULL_OUT.longStands.includes(kerb[this.firstBeyond(kerb, vehicle.s)].kind);
     const list = this.lanes[link.id][lane];
     for (let k = this.firstBeyond(list, vehicle.s - vehicle.length) - 1; k >= 0; k -= 1) {
       const other = list[k];
-      if (other.letIn === vehicle || other.v > PULL_OUT.slow) break;
-      if (other.letIn !== null || !this.canHoldBack(other, vehicle, link, HOLD_BACK)) continue;
+      const atSpeed = other.v > PULL_OUT.slow;
+      if (other.letIn === vehicle || (atSpeed && !long)) break;
+      if (other.letIn !== null || (atSpeed && other.courtesy >= PULL_OUT.atSpeed) || !this.canHoldBack(other, vehicle, link, HOLD_BACK)) continue;
       other.letIn = vehicle;
       other.letInUntil = now + PULL_OUT.hold;
       break;

@@ -2358,26 +2358,29 @@ describe('the kerb', () => {
   });
 
   /**
-   * On `turnOff()`, a car loading at the kerb with its front at 200 m for two minutes, and pulled up
-   * close behind it one bound for `way` whose stop ends at 5 s; in the lane beside, a stream bound
-   * straight on at `speed`, led by one that wants no more and followed by drivers that want `wants`,
-   * as far apart as such drivers keep at `speed` (`follow` at rest), from 300 m and `phase` of that
-   * apart back to the start of the road and coming on there. When one in the stream first held back
-   * for the one done loading (`letIn`), and when that one was out in the lane beside; the hardest
-   * any of the stream braked, m/s², and the slowest any went from 100 m on, over `seconds`.
+   * On `turnOff()`, a vehicle of kind `ahead` loading at the kerb with its front at 200 m for two
+   * minutes, and pulled up close behind it a car bound for `way` whose stop ends at 5 s; in the lane
+   * beside, a stream bound straight on at `speed`, led by one that wants no more and followed by
+   * drivers that want `wants`, as far apart as such drivers keep at `speed` (`follow` at rest), from
+   * 300 m and `phase` of that apart back to the start of the road and coming on there, the `n`th of
+   * them, from 0, as ready to let one in at speed as `courtesy(n)` (`Vehicle.courtesy`). When one in
+   * the stream first held back for the one done loading (`letIn`), and how ready that one was, and
+   * when the one done loading was out in the lane beside; the hardest any of the stream braked,
+   * m/s², and the slowest any went from 100 m on, over `seconds`.
    */
-  const pullingOut = (way: 1 | 2, speed: number, wants: number, phase: number, seconds: number): { asked: number; out: number; braked: number; slowest: number } => {
+  const pullingOut = (way: 1 | 2, speed: number, wants: number, phase: number, seconds: number, ahead: VehicleKind = 'car', courtesy: (n: number) => number = () => 1): { asked: number; courtesy: number; out: number; braked: number; slowest: number } => {
     const on = turnOff();
     const car = VEHICLE_LENGTH.car;
     const { minGap, headway } = CONFIG.driving.follow;
-    on.traffic.planStop(place(on, 'car', [0, 1], 1, 200, 0), on.link(0), 200, 120);
-    const done = place(on, 'car', [0, way], 1, 200 - car - minGap, 0);
+    on.traffic.planStop(place(on, ahead, [0, 1], 1, 200, 0), on.link(0), 200, 120);
+    const done = place(on, 'car', [0, way], 1, 200 - VEHICLE_LENGTH[ahead] - minGap, 0);
     on.traffic.planStop(done, on.link(0), done.s, 5);
     const spacing = car + (minGap + speed * headway) / Math.sqrt(1 - (speed / wants) ** 4);
     const stream: Vehicle[] = [];
     const join = (s: number, keen: number): Vehicle => {
       const v = place(on, 'car', [0, 1], 0, s, speed);
       v.keenness = keen;
+      v.courtesy = courtesy(stream.length);
       stream.push(v);
       return v;
     };
@@ -2386,14 +2389,14 @@ describe('the kerb', () => {
       while (last.s - spacing >= car) last = join(last.s - spacing, wants / 13);
     };
     fill();
-    const seen = { asked: -1, out: -1, braked: 0, slowest: speed };
+    const seen = { asked: -1, courtesy: -1, out: -1, braked: 0, slowest: speed };
     run(on, seconds, (time) => {
       expect(inside(on)).toBe(0);
       for (const v of stream) {
         if (v.gone || wayOf(on, v) !== 0) continue;
         seen.braked = Math.max(seen.braked, (v.pv - v.v) / CONFIG.dt);
         if (v.s > 100) seen.slowest = Math.min(seen.slowest, v.v);
-        if (seen.asked < 0 && v.letIn === done) seen.asked = time;
+        if (seen.asked < 0 && v.letIn === done) [seen.asked, seen.courtesy] = [time, v.courtesy];
       }
       if (seen.out < 0 && wayOf(on, done) === 0 && done.lane === 0) seen.out = time;
       fill();
@@ -2431,15 +2434,43 @@ describe('the kerb', () => {
     // 35 m apart: pulling out from a stand in no hurry a driver wants 24.8 m behind it, and taking
     // that with no thought of how hard the one coming up would brake, it pulled out at every place in
     // a gap, and that one braked at up to 5.2 m/s². Nobody in the stream slows for the one at the
-    // kerb, and it waits, wherever the gaps fall.
-    for (const [wants, apart] of [[13, 22], [11.6, 35]] as const) {
-      for (const way of [1, 2] as const) {
-        for (let k = 0; k < 10; k += 1) {
-          const seen = pullingOut(way, 11, wants, k / 10, 30);
-          const name = `${apart} m apart, bound for way ${way}, the stream ${k / 10} of a gap on`;
-          expect(seen.asked, name).toBe(-1);
-          expect(seen.out, name).toBe(-1);
-          expect(seen.slowest, name).toBeGreaterThan(10.9);
+    // kerb, and it waits, wherever the gaps fall: behind a car, though every driver in the stream
+    // would let one out from behind a bus (`courtesy` 0), and behind a bus, where none would.
+    for (const [ahead, ready] of [['car', 0], ['bus', CONFIG.driving.pullOut.atSpeed]] as const) {
+      for (const [wants, apart] of [[13, 22], [11.6, 35]] as const) {
+        for (const way of [1, 2] as const) {
+          for (let k = 0; k < 10; k += 1) {
+            const seen = pullingOut(way, 11, wants, k / 10, 30, ahead, () => ready);
+            const name = `behind a ${ahead}, ${apart} m apart, bound for way ${way}, the stream ${k / 10} of a gap on`;
+            expect(seen.asked, name).toBe(-1);
+            expect(seen.out, name).toBe(-1);
+            expect(seen.slowest, name).toBeGreaterThan(10.9);
+          }
+        }
+      }
+    }
+  });
+
+  it('is pulled out from into a stream at speed by a driver done loading behind a bus or shuttle still loading there: the first coming up whose driver would let it out does, and nobody brakes harder than they like to', () => {
+    // As above, behind a bus or a shuttle, which stands at the curb 40 s longer than a car, and of
+    // the stream only every third driver would let one out at speed (`courtesy` under `atSpeed`).
+    // With only drivers at no more than 6 m/s asked, nobody let it out, and it stood till the bus
+    // went. The first coming up whose driver would, and can hold back for it braking a little easier
+    // than drivers like to, does, slowing to as little as 3.3 m/s: it is out 7.5 to 11 s after its
+    // stop's end wherever the gaps fall, and nobody in the stream brakes harder than drivers like to.
+    const { atSpeed, ask } = CONFIG.driving.pullOut;
+    for (const ahead of ['bus', 'shuttle'] as const) {
+      for (const [wants, apart] of [[13, 22], [11.6, 35]] as const) {
+        for (const way of [1, 2] as const) {
+          for (let k = 0; k < 10; k += 1) {
+            const seen = pullingOut(way, 11, wants, k / 10, 40, ahead, (n) => (n % 3 === 2 ? atSpeed - 0.01 : atSpeed));
+            const name = `behind a ${ahead}, ${apart} m apart, bound for way ${way}, the stream ${k / 10} of a gap on`;
+            expect(seen.asked, name).toBeGreaterThanOrEqual(5 + ask);
+            expect(seen.courtesy, name).toBeLessThan(atSpeed);
+            expect(seen.out, name).toBeGreaterThan(seen.asked);
+            expect(seen.out, name).toBeLessThanOrEqual(5 + 12);
+            expect(seen.braked, name).toBeLessThanOrEqual(CONFIG.driving.follow.brake);
+          }
         }
       }
     }
