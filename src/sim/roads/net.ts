@@ -283,6 +283,12 @@ export class RoadNet {
    * shared out into the turns they have at the green (`Link.lights`, `Link.turn`).
    */
   readonly lights: number[][][];
+  /**
+   * For each link, how far along it vehicles may stand at its kerb to load, a curb: where its curb
+   * begins (`markCurb`), Infinity where it has none. Whoever chooses a lane knows the curbs as a
+   * driver does from the signs, before anyone stands there (lane-choice.ts).
+   */
+  readonly kerbFrom: number[] = [];
 
   constructor(roads: Roads) {
     this.nodeCount = roads.nodes.length;
@@ -337,6 +343,7 @@ export class RoadNet {
           enters: degree[from] === 1,
         };
         this.links.push(link);
+        this.kerbFrom.push(Infinity);
         this.outOf[from].push(link.id);
       };
       add(false);
@@ -758,6 +765,11 @@ export class RoadNet {
    */
   carriesOn(from: Link, c: Connection): boolean {
     return Math.abs(c.turn) < RUNS_ON && FREEWAY[from.cls] === true && FREEWAY[this.links[c.link].cls] === true;
+  }
+
+  /** Vehicles may stand at the kerb of link `link` from `from` metres along it on: a curb (`kerbFrom`). */
+  markCurb(link: number, from: number): void {
+    this.kerbFrom[link] = Math.min(this.kerbFrom[link], Math.max(0, from));
   }
 
   connection(from: number, to: number): Connection | undefined {

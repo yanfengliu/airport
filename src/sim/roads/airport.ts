@@ -8,12 +8,13 @@ import type { FlightBook } from '../airside/flights.ts';
 import type { PassengerHalls } from '../terminal/passenger-halls.ts';
 import { type CarPark, roadsAt } from './car-parks.ts';
 import { FlightCurbDemand } from './flight-curbs.ts';
-import { drivable } from './lane-choice.ts';
+import { drivable, lanesFor, lookDistance, type Lanes } from './lane-choice.ts';
 import { dueIn } from '../behaviour/arrivals/rates.ts';
+import { CONFIG } from '../config.ts';
 import type { Rng } from '../rng.ts';
 import { hourlyShare, paintFor } from './demand.ts';
 import type { Link, RoadNet } from './net.ts';
-import type { RoadTraffic, Vehicle, VehicleKind } from './traffic.ts';
+import { NO_CHANGE, VEHICLE_LENGTH, type RoadTraffic, type Vehicle, type VehicleKind } from './traffic.ts';
 
 /** What a vehicle on an airport errand is doing; kept in `vehicle.purpose`. */
 export const PURPOSE = { through: 0, dropOff: 1, pickUp: 2, toGarage: 3, fromGarage: 4 } as const;
@@ -29,6 +30,19 @@ const CURB_LENGTH = 45;
 /** Nobody means to pull up within this much of the start of a stretch of curb, metres, or of its end: at the start the longest vehicle that pulls up at one, 12 m, and a little more. */
 const CURB_IN = 14;
 const CURB_OUT = 10;
+/**
+ * How far short of its road's end a curb stops where its kerb lane is the way on (`kerbWayOn`), metres: room for the
+ * longest vehicle on the roads, going on in the kerb lane, to get by the last one pulled up there and back into the
+ * lane before the road ends, as a driver goes round one stopped at the kerb: its own length with the gap kept standing
+ * either side of it, short of where the last change of lane before a road's end is made.
+ */
+export const CLEAR_END = Math.max(...Object.values(VEHICLE_LENGTH)) + 2 * CONFIG.driving.follow.minGap + CONFIG.driving.moveOver.short;
+/**
+ * How far past its road's start a curb begins, metres: far enough for whoever comes on in the kerb lane behind the
+ * first one pulled up there to stand wholly on the road, clear of the junction behind it, and as far again as a
+ * driver's rear must be onto a road before it steers out round someone (`NO_CHANGE`).
+ */
+export const CLEAR_START = Math.max(...Object.values(VEHICLE_LENGTH)) + CONFIG.driving.follow.minGap + NO_CHANGE.start;
 
 /** Where along a curb link vehicles pull up (`curbStretch`). */
 export interface CurbStretch {
@@ -117,6 +131,10 @@ export class AirportTraffic {
       });
     this.departuresCurbs = curbsOn('departures');
     this.arrivalsCurbs = curbsOn('arrivals');
+    // Signed as curbs: drivers going on choose their lanes knowing where vehicles stand to load
+    // (lane-choice.ts). Marked once all are found, as where a curb may be is a matter of the
+    // roads' lanes alone, not of the curbs found before it (`kerbWayOn`).
+    for (const { link, lo } of this.curbs.values()) net.markCurb(link.id, lo);
     // A car park is parked in where every way onto the map leads to one of its ways in, and come
     // out of where one of its ways out leads to a way off the map.
     const fromEach = this.ways.map((w) => reached(net, [w.link.id], (l) => l.next.map((c) => c.link)));
@@ -263,17 +281,28 @@ export class AirportTraffic {
  * pulling up at. `kerb` is the stretch of the link that runs beside the terminal (`kerbAlong`).
  * There is no curb where the curb lane lies under a lane of another road, one that has just
  * parted from it or is about to run into it: whoever stood there would stand in that road's way.
+ * Of what is left, the ends of the road are kept clear, as a real curb's are at a junction: its
+ * start (`CLEAR_START`), and its end where the kerb lane is the way on (`CLEAR_END`).
  * A vehicle pulls up only with the whole of it on the curb (`Vehicle.stopFrom`, `Vehicle.stopTo`),
  * a little short of where it meant to behind another as often as not, or a little past it, and
  * nobody means to pull up nearer the curb's start than the longest vehicle is long.
  */
 export function curbStretch(net: RoadNet, link: Link, kerb: readonly [number, number] = [0, link.len]): CurbStretch | null {
   const [own, until] = net.ownStretch(link, link.lanes - 1);
-  const lo = Math.max(0, own, kerb[0]);
-  const hi = Math.min(link.len, until, kerb[1]);
+  const start = Math.max(0, own, kerb[0]);
+  const end = Math.min(link.len, until, kerb[1]);
+  if (places(link, start, end).length < CURB_LENGTH - CURB_IN - CURB_OUT) return null;
+  const lo = Math.max(start, CLEAR_START);
+  const hi = Math.min(end, kerbWayOn(net, link) ? link.len - CLEAR_END : Infinity);
+  const { from, to } = places(link, lo, hi);
+  return to >= from ? { from, to, lo, hi } : null;
+}
+
+/** Where along a link vehicles may mean to pull up at a curb from `lo` to `hi` along it, and how long a stretch that is. */
+function places(link: Link, lo: number, hi: number): { from: number; to: number; length: number } {
   const from = lo + CURB_IN;
   const to = hi < link.len ? Math.min(link.len - CURB_OUT, hi - 3) : link.len - CURB_OUT;
-  return to - from >= CURB_LENGTH - CURB_IN - CURB_OUT ? { from, to, lo, hi } : null;
+  return { from, to, length: to - from };
 }
 
 /**
@@ -286,6 +315,31 @@ export function kerbAlong(link: Link, edge: RoadEdge, curb: Curb): readonly [num
   const { pts } = edge.mapped ?? edge;
   const [a, b] = [curb.from, curb.to].map((s) => alongLine(link.pts, ...pointAlong(pts, s)));
   return [Math.min(a, b), Math.max(a, b)];
+}
+
+/**
+ * Whether a link's kerb lane is the way on from it: at its end the only one of its lanes that keeps a driver on some
+ * way from there (`lanesFor`), to a road that leaves from that lane, or to a lane further on that alone leads to one,
+ * as far ahead as drivers sort into lane (`lookDistance`). A matter of the roads' lanes alone, not of where drivers
+ * keep out of a curb's kerb lane, which needs to know where the curbs are.
+ */
+export function kerbWayOn(net: RoadNet, link: Link): boolean {
+  const kerb = link.lanes - 1;
+  const look = lookDistance(link);
+  const way: number[] = [];
+  const lanes: Lanes = { lo: 0, hi: 0, again: Infinity };
+  const search = (from: Link, reach: number): boolean => {
+    for (const c of from.next) {
+      if (way.includes(c.link)) continue;
+      way.push(c.link);
+      lanesFor(net, link, link.len, way, 0, -1, lanes, false);
+      const next = net.links[c.link];
+      if ((lanes.lo === kerb && lanes.hi === kerb) || (reach + next.len <= look && search(next, reach + next.len))) return true;
+      way.pop();
+    }
+    return false;
+  };
+  return search(link, 0);
 }
 
 /** The links reached from `starts`, the starts among them, going from each to those `step` gives. */

@@ -170,7 +170,7 @@ const PAST_PLACE = 3;
  * waiting there, nor before its rear is `start` metres onto the link, where those coming on behind
  * cannot see it (`considerLaneChange`).
  */
-const NO_CHANGE = { end: 3, start: 1 } as const;
+export const NO_CHANGE = { end: 3, start: 1 } as const;
 /** Times a driver who passed the curb, or missed a turn on the way to it, goes round to try again. */
 const STOP_TRIES = 2;
 const SIGNAL = DRIVING.signal;
@@ -1238,13 +1238,16 @@ export class RoadTraffic {
     if (this.pullIn(vehicle, link, now) || this.passStanding(vehicle, link, now)) return;
     // Must: towards a lane that continues on the route.
     if (vehicle.lane < vehicle.laneLo || vehicle.lane > vehicle.laneHi) {
-      // Going round those pulled up at the kerb: not in behind the next one, where it would only go
+      // Going round those standing at the kerb: not in behind the next one, where it would only go
       // round them again, while there is a space past them it can come back in to, but on, to that
       // space, slowing for it (`backIn`); with none past the next one, level with a space past one
       // it has gone round, in, slowing for it. Level with any space whatever, a driver that went
       // out to go round the next one came straight back in behind them, three or four times over.
+      // Those standing ahead are any standing there, pulled up or queued behind someone who is: a
+      // driver that made only for a space past the next one pulled up lost sight of a space past a
+      // queue, drove by it and missed its turn.
       if (vehicle.laneLo === link.lanes - 1 && vehicle.lane === link.lanes - 2) {
-        const ahead = this.pulledUpAhead(vehicle, link);
+        const ahead = this.standingAhead(vehicle, link, false);
         const to = ahead ? this.spacePast(vehicle, link, ahead) : null;
         if (to !== null) {
           vehicle.backIn = to;
@@ -1392,7 +1395,7 @@ export class RoadTraffic {
   private passStanding(vehicle: Vehicle, link: Link, now: number): boolean {
     const kerb = link.lanes - 1;
     if (vehicle.lane !== kerb || vehicle.laneLo < kerb || this.stopAhead(vehicle, link)) return false;
-    const standing = this.pulledUpAhead(vehicle, link);
+    const standing = this.standingAhead(vehicle, link, true);
     const to = standing ? this.spacePast(vehicle, link, standing) : null;
     if (to === null || !this.besideClear(vehicle, link, standing!) || !this.roomIn(vehicle, kerb - 1, 0).ok) return false;
     this.moveToLane(vehicle, kerb - 1, now);
@@ -1400,15 +1403,19 @@ export class RoadTraffic {
     return true;
   }
 
-  /** The next one in the kerb lane ahead of a driver, within `PULL_IN.pass` of its front or beside it, if pulled up there: one it may go round. */
-  private pulledUpAhead(vehicle: Vehicle, link: Link): Vehicle | null {
+  /**
+   * The next one in the kerb lane ahead of a driver, within `PULL_IN.pass` of its front or beside
+   * it, if standing there: one it may go round. Only one pulled up there, with `pulled`: one in the
+   * queue behind them will move up when they go.
+   */
+  private standingAhead(vehicle: Vehicle, link: Link, pulled: boolean): Vehicle | null {
     const list = this.lanes[link.id][link.lanes - 1];
     const ahead = list[this.firstBeyond(list, vehicle.s)];
-    return ahead && pulledUp(ahead) && ahead.s - ahead.length - vehicle.s <= PULL_IN.pass ? ahead : null;
+    return ahead && (pulled ? pulledUp(ahead) : ahead.v < 0.4) && ahead.s - ahead.length - vehicle.s <= PULL_IN.pass ? ahead : null;
   }
 
   /**
-   * Where the first space past `ahead`, pulled up at the kerb, ends that a driver going round them
+   * Where the first space past `ahead`, standing at the kerb, ends that a driver going round them
    * can come back in to (`roomToComeIn`): the rear of the next one standing in the kerb lane beyond
    * (`standsOn`). Or Infinity where there is room for it before the end of the link, short of the
    * rear of anyone standing across the node in a lane the kerb lane runs into, where it must be
@@ -1438,19 +1445,24 @@ export class RoadTraffic {
   }
 
   /**
-   * Where the space ends that a driver going round those pulled up at the kerb is level with, its
-   * front past one pulled up there, if it can come back in to it (`roomToComeIn`): the rear of the
-   * next one standing beyond (`standsOn`). Null if not, or where the kerb lane is clear on to the
-   * end of the link.
+   * Where the space ends that a driver going round those standing at the kerb is level with, its
+   * front past one standing there, if it can come back in to it (`roomToComeIn`) and still stop
+   * short of its end: the rear of the next one standing beyond (`standsOn`). Null if not, or where
+   * the kerb lane is clear on to the end of the link. A space whose end it cannot stop short of,
+   * with the least gap it ever moves over with and braking its hardest, it has passed: following
+   * that end as if behind one standing there, it stood beside the one beyond until someone went.
    */
   private spaceLevel(vehicle: Vehicle, link: Link): number | null {
     const list = this.lanes[link.id][link.lanes - 1];
     const at = this.firstBeyond(list, vehicle.s);
     const past = list[at - 1];
-    if (!past || !pulledUp(past)) return null;
+    if (!past || past.v >= 0.4) return null;
     for (let k = at; k < list.length; k += 1) {
       const next = list[k];
-      if (standsOn(next, link.id)) return next.s - next.length - past.s >= roomToComeIn(vehicle) ? next.s - next.length : null;
+      if (!standsOn(next, link.id)) continue;
+      const end = next.s - next.length;
+      const passed = end - gapAhead(FOLLOW, ROOM, 1, 0) - vehicle.s < (vehicle.v * vehicle.v) / (2 * FOLLOW.hardest);
+      return end - past.s >= roomToComeIn(vehicle) && !passed ? end : null;
     }
     return null;
   }

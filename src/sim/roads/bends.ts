@@ -197,7 +197,8 @@ export class Bends {
   /**
    * Read the bends of the link `on[own]` for those who drive `on`, from the path such a vehicle is
    * drawn along (`Known.radius`). It comes onto the link in the lane the road before leads it
-   * into, and leaves it by the nearest lane to that from which its way on can be followed. Where
+   * into, and leaves it by the nearest lane to that from which its way on can be followed, as
+   * though there were no curbs: what is read is kept for the way, whenever it is first driven. Where
    * those are two lanes it changes from the one to the other somewhere along the link, which is
    * no bend: the first half of the link is read in the one and the second in the other. Not on a
    * link too short for that, the inside of a junction, which it crosses as its lane lies.
@@ -205,7 +206,7 @@ export class Bends {
   private measure(known: Known, long: boolean, on: readonly number[], own: number): void {
     const net = this.net;
     const link = net.links[on[own]];
-    lanesFor(net, link, link.len, on, own + 1, -1, LANES);
+    lanesFor(net, link, link.len, on, own + 1, -1, LANES, false);
     const before = own > 0 ? net.connection(on[own - 1], on[own]) : undefined;
     const came = before ? net.landingLane(before, (before.lo + before.hi) >> 1) : (LANES.lo + LANES.hi) >> 1;
     const leaves = Math.max(LANES.lo, Math.min(LANES.hi, came));

@@ -7,12 +7,16 @@
 // who has to join a slow file slows to its speed in time, waits at the last place it can move over
 // if it must, and is let in there. A way a driver plans asks no more changes of lane on a road
 // than the road gives room for at its speed, which is where drivers in traffic stop missing turns.
+// A driver going on past a curb keeps out of its kerb lane where its way lets it: it comes onto a
+// curb road in another lane where those loading stand near its start, and where its way needs the
+// kerb lane only on the next road it moves over there.
 // Bound: made-up streets of a few ways. What a driver does inside a junction itself is not held:
 // there a turn is still made from any lane.
 
 import { describe, expect, it } from 'vitest';
 import type { RoadClass } from '../src/shared/layout.ts';
 import { CONFIG } from '../src/sim/config.ts';
+import { CLEAR_START } from '../src/sim/roads/airport.ts';
 import { drivable, lanesFor, lookDistance } from '../src/sim/roads/lane-choice.ts';
 import type { Vehicle, VehicleKind } from '../src/sim/roads/traffic.ts';
 import { fittedScene, flow, park, place, run, turningLane, type FittedScene } from './helpers/road-scenes.ts';
@@ -335,6 +339,47 @@ describe('a driver who has to move into a slow file to stay on its way', () => {
     expect(stood).toBeLessThan(MOVE_OVER.patience + 1.5);
     expect(on.traffic.stats.missedTurns).toBe(1);
     expect(on.net.links[mover.link].edge).toBe(1);
+  });
+});
+
+describe('the lanes a driver going on plans past a curb', () => {
+  // Roads of two lanes at 15.6 m/s, as Arrivals road 1191. A curb is where vehicles stand in the
+  // kerb lane to load, from some way along a road on (`RoadNet.markCurb`): the map's are marked from
+  // their stretches, as a driver knows them from the signs, and a made-up road where a stop is
+  // planned along it. Moving over a lane takes `laneChangeSeconds`: 37.4 m at this speed.
+  const road = (pts: number[][], lanes = 2): Way => ({ pts, lanes, back: 0, cls: 'primary' });
+  const move = CONFIG.driving.laneChangeSeconds * 15.6;
+
+  it('come onto a curb road outside its kerb lane where those loading stand nearer its start than it takes to move out of it, if another lane keeps it on its way', () => {
+    // Way 0, then way 1 (200 m), then on: both lanes all the way; or, at way 1's end, its kerb lane
+    // alone bears right (way 2) and the other lane turns left (way 3).
+    const straight = fittedScene([road([[-400, 0], [0, 0]]), road([[0, 0], [200, 0]]), road([[200, 0], [600, 0]])], 15.6);
+    const fork = fittedScene([road([[-400, 0], [0, 0]]), road([[0, 0], [200, 0]]), road([[200, 0], [260, -5], [330, -20], [600, -40]], 1), road([[200, 0], [240, 8], [280, 30], [320, 200]], 1)], 15.6);
+    expect(lanes(straight, 0, 350, [1, 2])).toEqual([0, 1]);
+    // A curb that begins further on than it takes to move out of the kerb lane: either lane will do.
+    straight.net.markCurb(straight.link(1), move + 1);
+    expect(lanes(straight, 0, 350, [1, 2])).toEqual([0, 1]);
+    // One that begins where the map's do: come on in the kerb lane, a driver would stand behind the
+    // first one loading, its rear across the node, where no lane is changed.
+    straight.net.markCurb(straight.link(1), CLEAR_START);
+    expect(lanes(straight, 0, 350, [1, 2])).toEqual([0, 0]);
+    // Unless its way needs the kerb lane there.
+    fork.net.markCurb(fork.link(1), CLEAR_START);
+    expect(lanes(fork, 0, 350, [1, 2])).toEqual([1, 1]);
+  });
+
+  it('keep along a curb road to the lane beside its kerb lane where the way needs the kerb lane only on the next road, if that road has room to move over before its own curb', () => {
+    // Way 1 (185 m) and on from it way 2 (203 m), at whose end the kerb lane alone turns off to the
+    // right (way 3) and both lanes go on (way 4): Arrivals road 1191 and the way along 1192 to
+    // Terminal 3.
+    const corridor = fittedScene([road([[-500, 0], [0, 0]]), road([[0, 0], [185, 0]]), road([[185, 0], [388, 0]]), road([[388, 0], [418, -12], [470, -60], [520, -160]], 1), road([[388, 0], [800, 0]])], 15.6);
+    expect(lanes(corridor, 1, 20, [2, 3])).toEqual([1, 1]);
+    // Along a curb, it moves over on the road it needs the kerb lane on.
+    corridor.net.markCurb(corridor.link(1), CLEAR_START);
+    expect(lanes(corridor, 1, 20, [2, 3])).toEqual([0, 1]);
+    // Not if that road's own curb begins before it could.
+    corridor.net.markCurb(corridor.link(2), move - 1);
+    expect(lanes(corridor, 1, 20, [2, 3])).toEqual([1, 1]);
   });
 });
 

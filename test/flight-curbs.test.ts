@@ -171,13 +171,18 @@ it('keeps the curbs clear at the midday peak of customs G, with the app opened a
   // for a car park, as one in four of the road ends taken for car parks could not be reached or led
   // nowhere; with the car parks the map draws (docs/design/car-parks.md) 21 are, all for want of room
   // where they would start, and none has no way to go, with 1,148 pick-ups and 1,212 drop-offs. The
-  // longest stand is then 135 s, there again, and it is not how real drivers do: 11 bound for Terminal
-  // 3 stand in the kerb lane behind a shuttle loading 156 s at the road's end, the lane beside them
+  // longest stand was then 135 s, there again, and it is not how real drivers do: 11 bound for Terminal
+  // 3 stood in the kerb lane behind a shuttle loading 156 s at the road's end, the lane beside them
   // empty, though both lanes lead on to road 1192. Their way needs the kerb lane further on, and a
   // driver goes round one pulled up only where it can come back in before the road's end
-  // (`spacePast`); a real one pulls round and moves back over on 1192. Going round is the open limit
-  // of work unit 10 (review 2): the owner set this run's bound at 150 s for it on 2026-12-04, as a
-  // limit to be mended, not as the measure of a curb that clears.
+  // (`spacePast`). The owner set this run's bound at 150 s for it on 2026-12-04, as a limit to be
+  // mended. A real curb keeps its end clear where its kerb lane is the way on, and its start past
+  // the junction (`curbStretch`): nobody now pulls up within 21.9 m of the end of 1191, room for the
+  // longest vehicle to get by the last one pulled up and back in; and those bound for Terminal 3
+  // come along 1191 in the lane beside, out of the way of those loading, and move over on 1192
+  // (`lanesFor`). Then 1, 1, 13 (at the signal where a freeway ramp meets East Millbrae Avenue),
+  // 54 s there too, none given up and no turn missed, with 1,157 pick-ups and 1,211 drop-offs and
+  // 19 errands turned away; the bound is back at 120 s.
   const { seconds, roads } = CONFIG.warmUp;
   const sim = new Sim(layout, { seed: 3, startTime: 11.5 * hour - seconds, roads: true });
   sim.warmUp(seconds, roads);
@@ -185,7 +190,7 @@ it('keeps the curbs clear at the midday peak of customs G, with the app opened a
   expect(seen.waiting, seen.waitingAt).toBeLessThanOrEqual(5);
   expect(seen.before, seen.beforeAt).toBeLessThanOrEqual(5);
   expect(seen.standing, seen.standingAt).toBeLessThanOrEqual(20);
-  expect(seen.stood).toBeLessThan(150);
+  expect(seen.stood).toBeLessThan(120);
   expect(seen.givenUp).toBeLessThanOrEqual(5);
   expect(seen.missedTurns).toBeLessThanOrEqual(5);
   // Served as before: at least 97% of the pick-ups and drop-offs, and no more than a tenth and five more errands turned away.
@@ -209,7 +214,12 @@ it('keeps every curb on the map clear from 10:00 to 13:00 on seed 7, serving as 
   // park or out of one; with the car parks the map draws 30 are, none for want of a way: 1, 3, 15,
   // 112 s, none given up and no turn missed, with 1,772 pick-ups and 1,792 drop-offs. The turn
   // missed was a driver for a car park on Airport Access Road, two lanes or more from its turn into
-  // the Terminal 2 Turnaround 72 m on, a way drivers for a car park no longer plan (`drivable`).
+  // the Terminal 2 Turnaround 72 m on, a way drivers for a car park no longer plan (`drivable`). With
+  // the curbs' ends kept clear (`curbStretch`), nobody pulls up at the very end of 2839 or 1191, and
+  // with drivers going on kept out of the curbs' kerb lanes (`lanesFor`): 1, 0, 16, 49 s (at the
+  // signal where a freeway ramp meets East Millbrae Avenue), none given up and no turn missed, with
+  // 1,772 pick-ups and 1,793 drop-offs and 34 errands turned away. Before a driver out in the lane
+  // beside stopped making for a space it had passed (`spaceLevel`), 100.5 s on Arrivals road 1192.
   const sim = new Sim(layout, { seed: 7, startTime: 10 * hour, roads: true });
   const seen = curbsOver(sim, 180);
   expect(seen.waiting, seen.waitingAt).toBeLessThanOrEqual(5);

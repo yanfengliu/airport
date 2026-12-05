@@ -39,9 +39,11 @@ const SOURCES: Link[] = [];
  * is taken in good time. A driver with a place to pull up at on `stopLink` plans no further than
  * that, and comes to it in the lane beside the kerb lane, out of the way of whoever stands at the
  * kerb: on that link itself the kerb lane is good as well, which it pulls in to where there is a
- * space (`RoadTraffic.pullIn`).
+ * space (`RoadTraffic.pullIn`). A driver going on past a curb keeps out of its kerb lane where its
+ * way lets it (`RoadNet.kerbFrom`); with `pastCurbs` false, the lanes are those its way needs, as
+ * though there were no curbs.
  */
-export function lanesFor(net: RoadNet, link: Link, s: number, route: readonly number[], at: number, stopLink: number, out: Lanes): Lanes {
+export function lanesFor(net: RoadNet, link: Link, s: number, route: readonly number[], at: number, stopLink: number, out: Lanes, pastCurbs = true): Lanes {
   // The connections the route takes from here, as far as the driver is thinking: the junctions
   // within the next few hundred metres. Sorting into lane any earlier wastes the other lanes.
   CHAIN.length = 0;
@@ -83,6 +85,14 @@ export function lanesFor(net: RoadNet, link: Link, s: number, route: readonly nu
     let goodHi = curbLane >= 0 ? curbLane : Infinity;
     for (let k = CHAIN.length - 1; k >= 0; k -= 1) {
       const c = CHAIN[k];
+      const into = net.links[c.link];
+      // A curb's kerb lane is where vehicles stand to load, and a driver going on past them keeps
+      // out of it where its way lets it. Onto a road whose kerb they stand at from nearer its start
+      // than it takes to move over at its speed (`RoadNet.kerbFrom`), it comes in another lane, if
+      // one keeps it on its way: come in the kerb lane, it would find them standing in its lane
+      // before it could move out round them.
+      const intoKerb = into.lanes - 1;
+      if (pastCurbs && intoKerb > 0 && goodLo < intoKerb && goodHi >= intoKerb && net.kerbFrom[into.id] < CONFIG.driving.laneChangeSeconds * into.speed) goodHi = intoKerb - 1;
       // Inside a junction the turn is made from any lane (`RoadNet.leadsTo`), and one that the
       // turn is not marked from goes where the nearest that is does. A short piece of a road
       // whose lanes each lead somewhere of their own is not that.
@@ -103,6 +113,16 @@ export function lanesFor(net: RoadNet, link: Link, s: number, route: readonly nu
           newLo = lane;
         }
         if (off === least) newHi = lane;
+      }
+      // And where its way needs the kerb lane further on, it sorts into it on the road it needs it
+      // on, not along a curb before: where only the kerb lane is good on a road whose kerb vehicles
+      // stand at, the lane beside it is too, if it comes onto the next road one lane short of a good
+      // lane there and that road has room to move over on at its speed before anyone stands at its
+      // own kerb.
+      const kerb = source.lanes - 1;
+      if (pastCurbs && newLo === kerb && least === 0 && kerb > 0 && !any && kerb - 1 >= first && net.kerbFrom[source.id] < Infinity) {
+        const short = Math.max(0, goodLo - net.entryLast(c, kerb - 1), net.entryFirst(c, kerb - 1) - goodHi);
+        if (short === 1 && goodLo > net.entryLast(c, kerb - 1) && CONFIG.driving.laneChangeSeconds * into.speed <= Math.min(into.len, net.kerbFrom[into.id])) newLo = kerb - 1;
       }
       goodLo = newLo;
       goodHi = newHi;
