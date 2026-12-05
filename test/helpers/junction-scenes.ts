@@ -11,7 +11,7 @@ import { VehiclePoser } from '../../src/sim/roads/pose.ts';
 import { AMBER, GREEN, type Lights } from '../../src/sim/behaviour/driving/signals.ts';
 import { RoadTraffic, type Vehicle, type VehicleKind } from '../../src/sim/roads/traffic.ts';
 import { drawnInside } from './road-scenes.ts';
-import { roadsOf, type Way } from './small-roads.ts';
+import { lightsAt, roadsOf, type Way } from './small-roads.ts';
 
 export interface Arm {
   /** The link that comes in to the junction along this arm, and the one that goes out. */
@@ -46,11 +46,7 @@ const BEARING: Record<string, number> = { E: 0, N: 90, W: 180, S: 270 };
  */
 export function junctionOf(ways: Way[], speed: number, lights: readonly (readonly number[])[], arms: Record<string, number>): Junction {
   const mapped = roadsOf(ways, speed);
-  for (const [x, y] of lights) {
-    const node = mapped.nodes.find((n) => Math.hypot(n.x - x, n.y - y) < 0.01);
-    if (!node) throw new Error(`no node at ${x}, ${y}`);
-    node.signal = 1;
-  }
+  lightsAt(mapped, lights);
   const roads = fitRoads(mapped);
   const net = new RoadNet(roads);
   const out: Record<string, Arm> = {};

@@ -6,7 +6,7 @@
 // Bound: one driver, or two, a step at a time; a junction's lights with made-up callers.
 
 import { describe, expect, it } from 'vitest';
-import { type Following, fallsInBehind, follow, freeRun, stopWithin, stoppingDistance } from '../src/sim/behaviour/driving/following.ts';
+import { type Following, fallInSpeed, fallsInBehind, follow, freeRun, stopWithin, stoppingDistance } from '../src/sim/behaviour/driving/following.ts';
 import { type DropBack, type LaneRoom, type Merging, arriveIn, easeBehind, gapAhead, gapBehind, turnAfter } from '../src/sim/behaviour/driving/lanes.ts';
 import { AMBER, GREEN, RED, type SignalTiming, amberFor, comingToLine, crosses, lightsFor, shareTurns, showing, stepLights, stopsForLight } from '../src/sim/behaviour/driving/signals.ts';
 
@@ -148,6 +148,20 @@ describe('following', () => {
       expect(run.hardest).toBeGreaterThanOrEqual(-DRIVER.brake);
       expect(run.least).toBeGreaterThan(DRIVER.minGap * 0.9);
     }
+  });
+
+  it('knows the fastest it can come in at behind one ahead and still fall in behind them braking no harder than it likes to', () => {
+    // Wanting 12 m/s, behind one standing 34 m on, 10.04 m/s (from 33.8 m it can at 10, above); behind
+    // one doing 3 m/s 28 m on, 10.1. To a hundredth: a hundredth faster, it would brake harder.
+    for (const [gap, leadV, fastest] of [[34, 0, 10.04], [28, 3, 10.1]] as const) {
+      const v = fallInSpeed(DRIVER, 12, gap, leadV, 20);
+      expect(v).toBeCloseTo(fastest, 1);
+      expect(fallsInBehind(DRIVER, v, 12, gap, leadV)).toBe(true);
+      expect(fallsInBehind(DRIVER, v + 0.01, 12, gap, leadV)).toBe(false);
+    }
+    // No faster than it is going; and less than nothing where it cannot even from a stand.
+    expect(fallInSpeed(DRIVER, 12, 1000, 0, 11)).toBe(11);
+    expect(fallInSpeed(DRIVER, 12, 1, 0, 11)).toBeLessThan(0);
   });
 });
 

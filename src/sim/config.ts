@@ -331,6 +331,14 @@ export const CONFIG = {
      */
     pullOut: { ask: 2, slow: 6, hold: 10 },
     /**
+     * How much easier, m/s², a driver holding back for another to come in ahead of it follows them
+     * than one ahead in its own lane: letting a driver in from beside it, or out from the kerb, it
+     * eases off for them a little sooner than it would for one in its own lane. Asked to let one out
+     * from the kerb, it is asked only where it can follow them so braking no harder than it likes to
+     * (`pullOut`). The sim's own, from no source.
+     */
+    holdBack: 0.4,
+    /**
      * How fast a bend is taken. A driver slows so that the bend pushes no more across the vehicle
      * than `sideways`, m/s², for a vehicle of its kind and a driver who goes at the limit; a keener
      * one takes more, as the square of how keen. A car's is what drivers take round a street corner

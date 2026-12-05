@@ -9,15 +9,17 @@ import { RoadNet } from '../../src/sim/roads/net.ts';
 import { VehiclePoser, type Pose } from '../../src/sim/roads/pose.ts';
 import { RoadTraffic, type Vehicle, type VehicleKind } from '../../src/sim/roads/traffic.ts';
 import { Rng } from '../../src/sim/rng.ts';
-import { roadsOf, type Scene, type Way } from './small-roads.ts';
+import { lightsAt, roadsOf, type Scene, type Way } from './small-roads.ts';
 
 /** A scene whose one-way roads have had their lanes put where they lie, and the roads as they were given. */
 export interface FittedScene extends Scene {
   mapped: Roads;
 }
 
-export function fittedScene(ways: readonly Way[], speed: number): FittedScene {
+/** The roads of `ways`, their lanes fitted, with lights at the nodes at `lights`. */
+export function fittedScene(ways: readonly Way[], speed: number, lights: readonly (readonly number[])[] = []): FittedScene {
   const mapped = roadsOf(ways, speed);
+  lightsAt(mapped, lights);
   const roads = fitRoads(mapped);
   const net = new RoadNet(roads);
   return { mapped, roads, net, traffic: new RoadTraffic(net), poser: new VehiclePoser(net), link: (way) => net.links.find((l) => l.edge === way && l.from === roads.edges[way].a)!.id };

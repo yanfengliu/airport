@@ -235,16 +235,19 @@ describe('the car park drawn for a trip into one or out of one', () => {
   });
 });
 
-describe('errands whose start has no room', () => {
-  // Every way onto the map and every car park's way out shut by a lorry standing at its start in
-  // each lane, and errands drawn at twenty times the peak's rate for a minute; then the lorries go,
-  // and no more are drawn. Until then each errand waits where it starts, behind any there first,
-  // as a driver joins a queue: on the freeway beyond the map, or in the car park. As many as
-  // `queueBeyond` wait at one place, and more are given up, counted. Turned away at once, errands
-  // came and went with how the random draws fell (review 3).
+describe('vehicles whose start has no room', () => {
+  // Every way onto the map the airport's errands come by, and every car park's way out, shut by a
+  // lorry standing at its start in each lane, through traffic coming as it would and errands drawn
+  // at twenty times the peak's rate for a minute; then the lorries go, and no more errands are
+  // drawn. Until then each vehicle waits where it starts, behind any there first, as a driver joins
+  // a queue: on the road beyond the map, or in the car park, through traffic and errands in the one
+  // queue. As many as `queueBeyond` wait at one place, and more are let go, counted. Turned away at
+  // once, errands came and went with how the random draws fell (review 3); and with a queue each,
+  // through traffic, let on first every step, took the openings ahead of errands waiting longer,
+  // and as many again waited at one start (review 4's F44).
   const seen = once(() => {
     const roads = new RoadSim(layout.roads, layout.land.bounds, parks, new Rng(5).fork('roads'));
-    const { airport, traffic } = roads;
+    const { airport, through, traffic } = roads;
     const starts = new Set([...airport.ways.map((w) => w.link.id), ...airport.parksOut.flatMap((p) => p.ways.map((l) => l.id))]);
     const lorries: Vehicle[] = [];
     for (const id of starts) {
@@ -254,24 +257,26 @@ describe('errands whose start has no room', () => {
         lorries.push(lorry);
       }
     }
-    /** Errands' vehicles as they were drawn, and as they came on, by where they start. */
-    const drawn = new Map<number, Vehicle[]>();
+    /** Vehicles as they were made to start at the starts shut, and as they came on there, by where they start; errands made anywhere else. */
+    const made = new Map<number, Vehicle[]>();
     const cameOn = new Map<number, Vehicle[]>();
+    let strays = 0;
     const note = (list: Map<number, Vehicle[]>, vehicle: Vehicle): void => {
+      if (!starts.has(vehicle.link)) return;
       if (!list.has(vehicle.link)) list.set(vehicle.link, []);
       list.get(vehicle.link)!.push(vehicle);
     };
-    const made: Vehicle[] = [];
     const make = traffic.make.bind(traffic);
     traffic.make = (...args: Parameters<RoadTraffic['make']>): Vehicle => {
       const vehicle = make(...args);
-      made.push(vehicle);
+      note(made, vehicle);
       return vehicle;
     };
     const enter = traffic.enter.bind(traffic);
     traffic.enter = (vehicle: Vehicle): boolean => {
       const on = enter(vehicle);
-      if (on && vehicle.purpose !== PURPOSE.through) note(cameOn, vehicle);
+      if (on) note(cameOn, vehicle);
+      if (on && vehicle.purpose !== PURPOSE.through && !starts.has(vehicle.link)) strays += 1;
       return on;
     };
     let time = 8 * 3600;
@@ -283,29 +288,41 @@ describe('errands whose start has no room', () => {
     };
     airport.scale = 20;
     run(60);
-    const errands = made.filter((v) => v.purpose !== PURPOSE.through && !lorries.includes(v));
-    for (const vehicle of errands) note(drawn, vehicle);
-    const shut = { cameOn: [...cameOn.values()].flat().length, waiting: airport.waitingNow, turnedAway: airport.stats.turnedAway, mostWaiting: airport.stats.mostWaiting };
+    const shut = {
+      made: new Map([...made].map(([link, list]) => [link, [...list]])),
+      cameOn: [...cameOn.values()].flat().length,
+      waiting: [...starts].map((id) => roads.starts.at(id)),
+      letGo: airport.stats.turnedAway + through.backlog,
+    };
     airport.scale = 0;
     for (const lorry of lorries) traffic.release(lorry);
     run(240);
-    return { airport, starts, errands, drawn, cameOn, shut };
+    return { airport, shut, cameOn, strays: () => strays };
   });
 
-  it('wait where they start, as many as the most that queue at one place, and more are turned away', () => {
-    const { starts, errands, drawn, shut } = seen();
-    expect([...drawn.keys()].every((link) => starts.has(link))).toBe(true);
+  it('wait where they start, through traffic and errands in one queue, as many as the most that queue at one place, and the rest are let go', () => {
+    const { shut, strays } = seen();
+    const most = CONFIG.roadDemand.queueBeyond;
+    const madeAt = [...shut.made.values()].map((list) => list.length);
     expect(shut.cameOn).toBe(0);
-    expect(shut.mostWaiting).toBe(CONFIG.roadDemand.queueBeyond);
-    expect(shut.turnedAway).toBeGreaterThan(0);
-    expect(shut.waiting + shut.turnedAway).toBe(errands.length);
+    expect(Math.max(...madeAt)).toBeGreaterThan(most);
+    expect(Math.max(...shut.waiting)).toBe(most);
+    expect(shut.waiting.reduce((a, n) => a + n, 0)).toBe(madeAt.reduce((a, n) => a + Math.min(n, most), 0));
+    expect(shut.letGo).toBe(madeAt.reduce((a, n) => a + Math.max(0, n - most), 0));
+    // Through traffic and errands among the first to wait at one start.
+    const mixed = (list: Vehicle[]): boolean => list.slice(0, most).some((v) => v.purpose === PURPOSE.through) && list.slice(0, most).some((v) => v.purpose !== PURPOSE.through);
+    expect([...shut.made.values()].some(mixed)).toBe(true);
+    expect(strays()).toBe(0);
   });
 
-  it('come on once there is room, first come first, none lost', () => {
-    const { airport, drawn, cameOn, shut } = seen();
+  it('come on once there is room, the first come first whatever brought them: those that came first while it was shut', () => {
+    const { airport, shut, cameOn } = seen();
     expect(airport.waitingNow).toBe(0);
-    expect([...cameOn.values()].flat()).toHaveLength(shut.waiting);
-    for (const [link, came] of cameOn) expect(came, `link ${link}`).toEqual(drawn.get(link)!.filter((v) => came.includes(v)));
+    for (const [link, list] of shut.made) {
+      const first = list.slice(0, CONFIG.roadDemand.queueBeyond);
+      const came = cameOn.get(link)!.slice(0, first.length);
+      expect(came.every((v, i) => v === first[i]), `link ${link}: the first ${first.length} to come on are the first to come`).toBe(true);
+    }
     expect(airport.stats.longestWait).toBeGreaterThan(60);
   });
 });

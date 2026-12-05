@@ -7,6 +7,7 @@ import { AirportTraffic } from './airport.ts';
 import type { CarPark } from './car-parks.ts';
 import { ThroughTraffic } from './demand.ts';
 import { RoadNet } from './net.ts';
+import { Starts } from './starts.ts';
 import { RoadTraffic } from './traffic.ts';
 
 /** A road that ends within this distance of the edge of the mapped area leaves the map there. */
@@ -17,6 +18,8 @@ export class RoadSim {
   readonly traffic: RoadTraffic;
   readonly through: ThroughTraffic;
   readonly airport: AirportTraffic;
+  /** Where vehicles wait to come onto the roads, through traffic and the airport's together. */
+  readonly starts = new Starts();
 
   /** `bounds` is the mapped area: west, south, east, north, in metres; `parks` the car parks (`carParks`). */
   constructor(roads: Roads, bounds: readonly [number, number, number, number], parks: readonly CarPark[], rng: Rng) {
@@ -24,8 +27,8 @@ export class RoadSim {
     this.traffic = new RoadTraffic(this.net);
     const [west, south, east, north] = bounds;
     const atEdge = (x: number, y: number): boolean => x < west + EDGE_MARGIN || x > east - EDGE_MARGIN || y < south + EDGE_MARGIN || y > north - EDGE_MARGIN;
-    this.through = new ThroughTraffic(this.net, rng.fork('through'), atEdge);
-    this.airport = new AirportTraffic(this.net, roads.edges, rng.fork('airport'), atEdge, parks);
+    this.through = new ThroughTraffic(this.net, rng.fork('through'), atEdge, this.starts);
+    this.airport = new AirportTraffic(this.net, roads.edges, rng.fork('airport'), atEdge, parks, this.starts);
     this.traffic.onArrive = (vehicle) => this.airport.arrived(vehicle);
     this.traffic.onLeave = (vehicle) => {
       this.through.left(vehicle);
@@ -33,9 +36,11 @@ export class RoadSim {
     };
   }
 
+  /** Who is due comes, and waits where it comes on; those waiting come on while there is room; then everybody drives. */
   step(dt: number, now: number, secondsOfDay: number): void {
-    this.through.step(this.traffic, dt, secondsOfDay);
+    this.through.step(this.traffic, dt, now, secondsOfDay);
     this.airport.step(this.traffic, dt, now, secondsOfDay);
+    this.starts.letOn(this.traffic, now);
     this.traffic.step(dt, now);
   }
 

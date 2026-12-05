@@ -7,13 +7,11 @@ import { hourOfDay, profileAt } from '../behaviour/time/day.ts';
 import { CONFIG } from '../config.ts';
 import type { Rng } from '../rng.ts';
 import type { Link, RoadNet } from './net.ts';
+import type { Starts } from './starts.ts';
 import type { RoadTraffic, Vehicle, VehicleKind } from './traffic.ts';
 
 /** Share of the daily peak flowing in each hour of the day. */
 const HOURLY = CONFIG.roadDemand.hourly;
-
-/** The most that wait to come on at one way onto the map. */
-const QUEUE_BEYOND = CONFIG.roadDemand.queueBeyond;
 
 /** Vehicles an hour that one lane brings in at the peak, by the kind of road. */
 const LANE_FLOW: Record<string, number> = { motorway: 1150, trunk: 700, primary: 380, secondary: 240, tertiary: 150 };
@@ -41,14 +39,19 @@ interface Entry {
   peak: number;
   /** Exits it sends traffic to, with cumulative shares, and the route to each. */
   exits: { link: number; share: number; route: number[] }[];
+  /** Vehicles due that have yet to join the queue where it starts; fractions build up. */
   owed: number;
+  /** Counts one that came on here. */
+  on: (vehicle: Vehicle) => void;
 }
 
 export class ThroughTraffic {
   private readonly entries: Entry[] = [];
   private readonly rng: Rng;
+  private readonly starts: Starts;
   /** Multiplies every volume; 1 is a normal weekday. */
   scale = 1;
+  /** Vehicles not let wait where they would come on, as many waiting there already as may (`Starts`). */
   backlog = 0;
   /**
    * Per road entering the map, by name: vehicles that wanted to come in, that did, and that got
@@ -69,9 +72,13 @@ export class ThroughTraffic {
     return road;
   }
 
-  /** `atEdge` says whether a point is where the mapped area ends; a dead end elsewhere is just a dead end. */
-  constructor(net: RoadNet, rng: Rng, atEdge: (x: number, y: number) => boolean) {
+  /**
+   * `atEdge` says whether a point is where the mapped area ends; a dead end elsewhere is just a
+   * dead end. Its vehicles wait to come on at `starts`.
+   */
+  constructor(net: RoadNet, rng: Rng, atEdge: (x: number, y: number) => boolean, starts: Starts) {
     this.rng = rng;
+    this.starts = starts;
     const entering = net.links.filter((l) => l.enters && LANE_FLOW[l.cls] !== undefined && atEdge(l.pts[0], l.pts[1]));
     const leaving = net.links.filter((l) => l.exits && LANE_FLOW[l.cls] !== undefined && atEdge(l.pts[l.pts.length - 3], l.pts[l.pts.length - 2]));
     this.offMap = new Set(net.links.filter((l) => l.exits && atEdge(l.pts[l.pts.length - 3], l.pts[l.pts.length - 2])).map((l) => l.id));
@@ -96,6 +103,7 @@ export class ThroughTraffic {
       let run = 0;
       // A road that ends inside the map, so that all its traffic has to turn off, brings less.
       const through = options.some((o) => net.links[o.link].name !== '' && net.links[o.link].name === link.name);
+      const road = this.byRoad(link.name);
       this.entries.push({
         link,
         peak: link.lanes * LANE_FLOW[link.cls] * (through ? 1 : 0.55),
@@ -104,6 +112,10 @@ export class ThroughTraffic {
           return { link: o.link, share: run, route: o.route };
         }),
         owed: 0,
+        on: (vehicle) => {
+          road.admitted += 1;
+          this.onMap.set(vehicle.id, road);
+        },
       });
     }
   }
@@ -117,31 +129,26 @@ export class ThroughTraffic {
     return this.entries.filter((e) => e.link.name === name).reduce((s, e) => s + e.peak, 0) * this.scale;
   }
 
-  step(traffic: RoadTraffic, dt: number, secondsOfDay: number): void {
+  /**
+   * The vehicles due by `now` over the last `dt` seconds, each made and joining the queue where it
+   * comes on (`Starts`), to come on in turn with the airport's own.
+   */
+  step(traffic: RoadTraffic, dt: number, now: number, secondsOfDay: number): void {
     const share = hourlyShare(secondsOfDay) * this.scale;
     for (const entry of this.entries) {
       const wanted = dueIn(entry.peak * share, dt);
       entry.owed += wanted;
-      const road = this.byRoad(entry.link.name);
-      road.requested += wanted;
+      this.byRoad(entry.link.name).requested += wanted;
       // A little randomness in the gaps, without losing the count.
-      let tries = 0;
-      while (entry.owed >= 1 && tries < 3) {
-        tries += 1;
+      while (entry.owed >= 1) {
         if (entry.owed < 2 && !this.rng.chance(0.55)) break;
+        entry.owed -= 1;
         const roll = this.rng.next();
         const exit = entry.exits.find((e) => roll <= e.share) ?? entry.exits[entry.exits.length - 1];
         const kind = this.rng.weighted(KINDS, (k) => k[1])[0];
-        const vehicle = traffic.spawn(this.rng, kind, paintFor(this.rng, kind), entry.link.id, exit.route, entry.link.speed * 0.9);
-        if (!vehicle) break;
-        entry.owed -= 1;
-        road.admitted += 1;
-        this.onMap.set(vehicle.id, road);
-      }
-      // What cannot get in is the tail of a queue beyond the map; do not let it grow without end.
-      if (entry.owed > QUEUE_BEYOND) {
-        this.backlog += entry.owed - QUEUE_BEYOND;
-        entry.owed = QUEUE_BEYOND;
+        const vehicle = traffic.make(this.rng, kind, paintFor(this.rng, kind), entry.link.id, exit.route, entry.link.speed * 0.9);
+        // The tail of a queue beyond the map grown as long as it may: not let wait.
+        if (!this.starts.join(vehicle, now, entry.on)) this.backlog += 1;
       }
     }
   }

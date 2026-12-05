@@ -14,6 +14,7 @@ import { CONFIG } from '../config.ts';
 import type { Rng } from '../rng.ts';
 import { hourlyShare, paintFor } from './demand.ts';
 import type { Link, RoadNet } from './net.ts';
+import type { Starts } from './starts.ts';
 import { VEHICLE_LENGTH, type RoadTraffic, type Vehicle, type VehicleKind } from './traffic.ts';
 
 /** What a vehicle on an airport errand is doing; kept in `vehicle.purpose`. */
@@ -75,10 +76,11 @@ export interface AirportTrafficStats {
   intoGarages: number;
   outOfGarages: number;
   /**
-   * Errands whose vehicle found no room on the road where it starts and waited there, first come
-   * first served: at a way onto the map, the tail of a queue beyond it, or at a car park's way out,
-   * inside it. The longest any has waited, seconds, those still waiting included; and the most
-   * waiting at one place at once.
+   * Errands whose vehicle found no room on the road where it starts and waited there, with any
+   * through traffic there too, first come first served (`Starts`): at a way onto the map, the tail
+   * of a queue beyond it, or at a car park's way out, inside it; counted once they come on. The
+   * longest any has waited, seconds, those still waiting included; and the most errands waiting at
+   * one place at once.
    */
   waited: number;
   longestWait: number;
@@ -94,15 +96,6 @@ export interface CarParkWays {
   park: CarPark;
   ways: Link[];
 }
-
-/** An errand's vehicle waiting for room where it starts, and since when. */
-interface Waiting {
-  vehicle: Vehicle;
-  since: number;
-}
-
-/** The most that wait for room where they start, at one place: more are given up. */
-const QUEUE_BEYOND = CONFIG.roadDemand.queueBeyond;
 
 export class AirportTraffic {
   readonly stats: AirportTrafficStats = { dropOffs: 0, pickUps: 0, intoGarages: 0, outOfGarages: 0, waited: 0, longestWait: 0, mostWaiting: 0, turnedAway: 0, noWay: 0 };
@@ -127,15 +120,17 @@ export class AirportTraffic {
   private readonly intoParks = new Set<number>();
   private readonly routes = new Map<string, number[] | null>();
   private readonly owed = { dropOff: 0, pickUp: 0, toGarage: 0, fromGarage: 0 };
-  /** Errands' vehicles waiting for room where they start, by the link they start on, the first come first. */
-  private readonly waiting = new Map<number, Waiting[]>();
+  /** Where errands' vehicles wait to come on, with through traffic. */
+  private readonly starts: Starts;
 
   /**
    * `edges` are the roads the network was made from, with their curbs (`RoadEdge.curb`); `atEdge`
    * says whether a point is where the mapped area ends; `parks` are the car parks (`carParks`).
+   * Errands' vehicles wait to come on at `starts`.
    */
-  constructor(net: RoadNet, edges: readonly RoadEdge[], rng: Rng, atEdge: (x: number, y: number) => boolean, parks: readonly CarPark[]) {
+  constructor(net: RoadNet, edges: readonly RoadEdge[], rng: Rng, atEdge: (x: number, y: number) => boolean, parks: readonly CarPark[], starts: Starts) {
     this.net = net;
+    this.starts = starts;
     this.rng = rng;
     const start = (l: Link): [number, number] => [l.pts[0], l.pts[1]];
     const end = (l: Link): [number, number] => [l.pts[l.pts.length - 3], l.pts[l.pts.length - 2]];
@@ -267,53 +262,36 @@ export class AirportTraffic {
       vehicle = traffic.make(rng, kind, paintFor(rng, kind), from.id, outbound, 3);
       vehicle.purpose = PURPOSE.fromGarage;
     }
-    this.comeOn(traffic, vehicle, now);
+    if (!this.starts.join(vehicle, now, this.cameOn)) this.stats.turnedAway += 1;
     return true;
   }
 
-  /**
-   * Put an errand's vehicle on the road where it starts, or have it wait there for room behind
-   * any waiting already, as a driver joins a moment later behind one that has just come on; given
-   * up where as many are waiting as the road ahead of them could ever be short of
-   * (`QUEUE_BEYOND`).
-   */
-  private comeOn(traffic: RoadTraffic, vehicle: Vehicle, now: number): void {
-    let queue = this.waiting.get(vehicle.link);
-    if (!queue && traffic.enter(vehicle)) {
-      this.cameOn(vehicle);
-      return;
+  /** An errand's vehicle has come onto the road where it started, after waiting there `waited` seconds. */
+  private readonly cameOn = (vehicle: Vehicle, waited: number): void => {
+    if (waited > 0) {
+      this.stats.waited += 1;
+      this.stats.longestWait = Math.max(this.stats.longestWait, waited);
     }
-    if (queue && queue.length >= QUEUE_BEYOND) {
-      this.stats.turnedAway += 1;
-      return;
-    }
-    if (!queue) this.waiting.set(vehicle.link, (queue = []));
-    queue.push({ vehicle, since: now });
-    this.stats.waited += 1;
-    this.stats.mostWaiting = Math.max(this.stats.mostWaiting, queue.length);
-  }
-
-  /** Let on those waiting for room where they start, first come first, while there is room. */
-  private letOn(traffic: RoadTraffic, now: number): void {
-    for (const [link, queue] of this.waiting) {
-      while (queue.length && traffic.enter(queue[0].vehicle)) {
-        const { vehicle, since } = queue.shift()!;
-        this.stats.longestWait = Math.max(this.stats.longestWait, now - since);
-        this.cameOn(vehicle);
-      }
-      if (queue.length) this.stats.longestWait = Math.max(this.stats.longestWait, now - queue[0].since);
-      else this.waiting.delete(link);
-    }
-  }
-
-  private cameOn(vehicle: Vehicle): void {
     if (vehicle.purpose === PURPOSE.fromGarage) this.stats.outOfGarages += 1;
+  };
+
+  /** Errands still waiting where they start since the roads last let on all there was room for: how long, and how many at one place. */
+  private noteWaiting(now: number): void {
+    let link = -1;
+    let here = 0;
+    for (const w of this.starts.waiting()) {
+      if (w.on !== this.cameOn) continue;
+      this.stats.longestWait = Math.max(this.stats.longestWait, now - w.since);
+      here = w.vehicle.link === link ? here + 1 : 1;
+      link = w.vehicle.link;
+      this.stats.mostWaiting = Math.max(this.stats.mostWaiting, here);
+    }
   }
 
   /** How many errands' vehicles are waiting for room where they start. */
   get waitingNow(): number {
     let n = 0;
-    for (const queue of this.waiting.values()) n += queue.length;
+    for (const w of this.starts.waiting()) if (w.on === this.cameOn) n += 1;
     return n;
   }
 
@@ -324,7 +302,7 @@ export class AirportTraffic {
       if (v.stopLink >= 0 && !v.gone) bound.set(v.stopLink, (bound.get(v.stopLink) ?? 0) + 1);
     };
     for (const v of traffic.vehicles) count(v);
-    for (const queue of this.waiting.values()) for (const w of queue) count(w.vehicle);
+    for (const w of this.starts.waiting()) count(w.vehicle);
     return (link) => bound.get(link.id) ?? 0;
   }
 
@@ -342,7 +320,7 @@ export class AirportTraffic {
   step(traffic: RoadTraffic, dt: number, now: number, secondsOfDay: number): void {
     const share = hourlyShare(secondsOfDay) * this.scale;
     this.flights?.update(now);
-    this.letOn(traffic, now);
+    this.noteWaiting(now);
     for (const errand of Object.keys(PEAK) as (keyof typeof PEAK)[]) {
       let rate = PEAK[errand] * share;
       if (errand === 'dropOff' || errand === 'pickUp') {

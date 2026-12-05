@@ -1052,13 +1052,15 @@ export class RoadNet {
 
   /**
    * Quickest route by free-flow time from the end of `from` to a link accepted by `goal`,
-   * as the links after `from`. Null when there is none.
+   * as the links after `from`. Null when there is none. With `round`, `from` itself may be the
+   * goal: the quickest way from its end round to it again, ending with it.
    */
-  route(from: number, goal: (link: Link) => boolean, avoid?: (link: Link) => number): number[] | null {
+  route(from: number, goal: (link: Link) => boolean, avoid?: (link: Link) => number, round = false): number[] | null {
     const n = this.links.length;
-    const cost = new Float64Array(n).fill(Infinity);
-    const prev = new Int32Array(n).fill(-1);
-    const done = new Uint8Array(n);
+    // One more for the end of `from` where the search goes round to it again (`round`).
+    const cost = new Float64Array(n + 1).fill(Infinity);
+    const prev = new Int32Array(n + 1).fill(-1);
+    const done = new Uint8Array(n + 1);
     const heapCost: number[] = [];
     const heapLink: number[] = [];
     const push = (c: number, l: number): void => {
@@ -1096,16 +1098,19 @@ export class RoadNet {
       }
       return top;
     };
-    cost[from] = 0;
-    push(0, from);
+    // From the end of `from`: from `from` itself, or, to go round to it again, from a stand-in for
+    // its end, with `from` not yet reached.
+    const start = round ? n : from;
+    cost[start] = 0;
+    push(0, start);
     while (heapLink.length) {
       const id = pop();
       if (done[id]) continue;
       done[id] = 1;
-      const link = this.links[id];
-      if (id !== from && goal(link)) {
+      const link = this.links[id === n ? from : id];
+      if (id !== start && goal(link)) {
         const path: number[] = [];
-        for (let at = id; at !== from && at !== -1; at = prev[at]) path.push(at);
+        for (let at = id; at !== start && at !== -1; at = prev[at]) path.push(at);
         return path.reverse();
       }
       for (const c of link.next) {

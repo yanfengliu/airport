@@ -80,6 +80,26 @@ export function fallsInBehind(p: Following, v: number, desired: number, gap: num
   return follow(p, v, desired, gap, leadV) + easier >= -p.brake;
 }
 
+/**
+ * The fastest, no faster than `most`, a driver wanting `desired` can be going and fall in behind
+ * one doing `leadV` whose rear is `gap` metres ahead, braking no harder than it likes to
+ * (`fallsInBehind`), to a hundredth of a metre a second; less than nothing where it cannot even
+ * from a stand. A driver coming up on a queue it cannot see the end of yet, as one beyond the map's
+ * edge, has slowed for it by the time it sees it.
+ */
+export function fallInSpeed(p: Following, desired: number, gap: number, leadV: number, most: number): number {
+  if (fallsInBehind(p, most, desired, gap, leadV)) return most;
+  if (!fallsInBehind(p, 0, desired, gap, leadV)) return -1;
+  // Following brakes the harder the faster the driver goes, all else the same.
+  let [lo, hi] = [0, most];
+  while (hi - lo > 0.01) {
+    const mid = (lo + hi) / 2;
+    if (fallsInBehind(p, mid, desired, gap, leadV)) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /** How far a driver doing `v` goes before it stands, braking as it likes to once it has seen it must, metres. */
 export function stoppingDistance(p: Following, v: number): number {
   return v * p.reaction + (v * v) / (2 * p.brake);

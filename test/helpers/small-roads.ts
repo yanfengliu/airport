@@ -47,6 +47,15 @@ export function roadsOf(ways: readonly Way[], speed: number): Roads {
   return { nodes, edges };
 }
 
+/** Lights at the nodes of `roads` at `lights`, each given as where it stands. */
+export function lightsAt(roads: Roads, lights: readonly (readonly number[])[]): void {
+  for (const [x, y] of lights) {
+    const node = roads.nodes.find((n) => Math.hypot(n.x - x, n.y - y) < 0.01);
+    if (!node) throw new Error(`no node at ${x}, ${y}`);
+    node.signal = 1;
+  }
+}
+
 export function scene(ways: readonly Way[], speed: number): Scene {
   const roads = roadsOf(ways, speed);
   const net = new RoadNet(roads);
