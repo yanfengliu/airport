@@ -412,15 +412,49 @@ export class RoadTraffic {
     const link = this.net.links[vehicle.link];
     const onStop = vehicle.stopLink === link.id;
     const ahead = onStop && this.stopAhead(vehicle, link);
+    if (onStop && !ahead && vehicle.stoppedUntil < 0) this.roundFrom(vehicle, link);
     const lanes = lanesFor(this.net, link, vehicle.s, vehicle.route, vehicle.routeAt, onStop && !ahead ? -1 : vehicle.stopLink, LANES, vehicle.length);
-    vehicle.sortAt = ahead ? Math.min(lanes.again, vehicle.stopS + STOP_REACH) : lanes.again;
+    vehicle.sortAt = ahead ? Math.min(lanes.again, stopEnd(vehicle)) : lanes.again;
     vehicle.laneLo = lanes.lo;
     vehicle.laneHi = lanes.hi;
   }
 
-  /** Whether a vehicle has a place on `link` it can still pull up at: it has not driven `STOP_REACH` past it. */
+  /**
+   * Whether a vehicle has a place on `link` it can still pull up at: it has driven neither
+   * `STOP_REACH` past it nor past the end of the curb (`stopEnd`). Kept to the curb's lanes until
+   * 22 m past its place where the curb ended sooner, a driver passed by a move to the kerb lane it
+   * could have made past the curb's end, and missed its turn off it (review 2's F25).
+   */
   private stopAhead(vehicle: Vehicle, link: Link): boolean {
-    return vehicle.stopLink === link.id && vehicle.s - vehicle.stopS < STOP_REACH;
+    return vehicle.stopLink === link.id && vehicle.s < stopEnd(vehicle);
+  }
+
+  /**
+   * For a driver on the link of its stop that has driven by its place: where the way it means to
+   * leave the link by has no way back round to its stop, the quickest other way off it that has,
+   * if it has tries left (`STOP_TRIES`), so that it sorts into the lane for that and goes round, as
+   * a driver who missed its place does, its way after the stop kept for after it. Sorting for its
+   * way on, a driver took a road with no way back, found that only on it, and gave up its stop
+   * (review 2's F26). The way back from where its way on leads is found once it is on it
+   * (`routeFrom`).
+   */
+  private roundFrom(vehicle: Vehicle, link: Link): void {
+    if (vehicle.stopTries >= STOP_TRIES || vehicle.route.indexOf(link.id, vehicle.routeAt) >= 0) return;
+    const on = vehicle.route[vehicle.routeAt];
+    const back = (from: number): number[] | null => this.net.route(from, (l) => l.id === link.id);
+    if (on !== undefined && back(on)) return;
+    let best: number[] | null = null;
+    let quickest = Infinity;
+    for (const c of link.next) {
+      const way = c.link === on ? null : back(c.link);
+      if (!way) continue;
+      let time = 0;
+      for (const id of [c.link, ...way]) time += this.net.links[id].len / this.net.links[id].speed;
+      if (time < quickest) [best, quickest] = [[c.link, ...way], time];
+    }
+    if (!best) return;
+    vehicle.route = [...best, ...vehicle.route.slice(vehicle.routeAt)];
+    vehicle.routeAt = 0;
   }
 
   /**
@@ -1044,10 +1078,16 @@ export class RoadTraffic {
   /** For a vehicle just moved on from `link` by connection `c`, wanting `wanted`: its route from there. */
   private routeFrom(vehicle: Vehicle, link: Link, c: Connection, wanted: number | undefined): void {
     // Driven past the curb without stopping: round the loop for another go, as drivers do, a
-    // couple of times at most; then on its way. The way on from the curb is the rest of its route.
+    // couple of times at most; then on its way. The way on from the curb is the rest of its route,
+    // from where it comes back to the curb where its way goes round already, as planned once it
+    // drove by its place (`roundFrom`).
     if (vehicle.stopLink === link.id && vehicle.stoppedUntil < 0) {
-      const back = this.roundToStop(vehicle, c.link, vehicle.route.slice(vehicle.routeAt));
+      const again = vehicle.route.indexOf(link.id, vehicle.routeAt);
+      const back = this.roundToStop(vehicle, c.link, vehicle.route.slice(again >= 0 ? again + 1 : vehicle.routeAt));
       if (back) {
+        // Not where it meant to go: a turn missed, though there is a way back from where it went
+        // (uncounted, review 2's F26).
+        if (c.link !== wanted && wanted !== undefined) this.stats.missedTurns += 1;
         vehicle.route = back;
         vehicle.routeAt = 0;
         this.setLaneRange(vehicle);
@@ -1130,17 +1170,11 @@ export class RoadTraffic {
       }
     } else {
       // Nobody ahead in that lane on this link, but the last one out of it may be only just past
-      // its end, on any of the links the lane leads into.
+      // its end, on any of the links the lane leads into (`lastPast`).
       const link = this.net.links[vehicle.link];
       const toEnd = link.len - vehicle.s;
-      for (const c of link.next) {
-        if (lane < c.lo || lane > c.hi) continue;
-        // Into the lane it runs into, or one that opens beside that.
-        for (let into = this.net.entryFirst(c, lane); into <= this.net.entryLast(c, lane); into += 1) {
-          const last = this.lanes[c.link][into][0];
-          if (last && toEnd + last.s - last.length < gapAhead(FOLLOW, ROOM, keen, vehicle.v - last.v)) ok = false;
-        }
-      }
+      this.lastPast(link, lane);
+      for (let k = 0; k < PAST.length; k += 1) if (toEnd + PAST_AT[k] < gapAhead(FOLLOW, ROOM, keen, vehicle.v - PAST[k].v)) ok = false;
     }
     if (behind) {
       const gap = vehicle.s - vehicle.length - behind.s;
@@ -1268,7 +1302,11 @@ export class RoadTraffic {
       if (vehicle.laneLo === link.lanes - 1 && vehicle.lane === link.lanes - 2) {
         const ahead = this.standingAhead(vehicle, link, false);
         const to = ahead ? this.spacePast(vehicle, link, ahead) : null;
-        if (to !== null) {
+        // Held out for that space while the lane beside gets it by those standing at the kerb. Where
+        // it does not, as behind one standing in the lane beside, it goes by that one in the kerb
+        // lane, and round those at the kerb after, if the kerb lane gets it past them (review 2's
+        // F22); where neither lane gets it further, it waits where it is.
+        if (to !== null && (this.besideClear(vehicle, link, ahead!) || !this.kerbPast(vehicle, link, ahead!))) {
           vehicle.backIn = to;
           return;
         }
@@ -1451,7 +1489,7 @@ export class RoadTraffic {
       const one = list[k];
       if (!standsOn(one, link.id) || one.s - one.length - free >= room) return null;
       if (forCurb(one, link.id)) return ahead;
-      free = Math.max(free, standsAt(one));
+      free = Math.max(free, standsAt(one, link.id));
     }
     return null;
   }
@@ -1477,17 +1515,41 @@ export class RoadTraffic {
       const next = list[k];
       if (!standsOn(next, link.id)) continue;
       if (next.s - next.length - free >= room && this.canStopFor(vehicle, next.s - next.length)) return next.s - next.length;
-      free = Math.max(free, standsAt(next));
+      free = Math.max(free, standsAt(next, link.id));
     }
     let end = link.len - MOVE_OVER.short;
+    this.lastPast(link, kerb);
+    for (let k = 0; k < PAST.length; k += 1) if (PAST[k].v < STANDING) end = Math.min(end, link.len + PAST_AT[k]);
+    return free + FOLLOW.minGap + vehicle.length + FOLLOW.minGap <= end ? end : null;
+  }
+
+  /**
+   * The last vehicle in each lane that `lane` of `link` runs into, the nearest the node, and how far
+   * past the end of `link` its rear is, less than nothing where it reaches back across the node:
+   * on the next link, and where nobody's front is on that and it is shorter than the longest
+   * vehicle, on the links after it too. Looked for on the next link alone, one standing across a
+   * short one with its front beyond was missed, and the room before it counted to the end of the
+   * curb's road (review 2's F24). Into `PAST` and `PAST_AT`.
+   */
+  private lastPast(link: Link, lane: number): void {
+    PAST.length = 0;
+    PAST_AT.length = 0;
+    this.lastFrom(link, lane, 0);
+  }
+
+  private lastFrom(link: Link, lane: number, behind: number): void {
     for (const c of link.next) {
-      if (kerb < c.lo || kerb > c.hi) continue;
-      for (let into = this.net.entryFirst(c, kerb); into <= this.net.entryLast(c, kerb); into += 1) {
+      if (lane < c.lo || lane > c.hi) continue;
+      const next = this.net.links[c.link];
+      // Into the lane it runs into, or one that opens beside that.
+      for (let into = this.net.entryFirst(c, lane); into <= this.net.entryLast(c, lane); into += 1) {
         const last = this.lanes[c.link][into][0];
-        if (last && last.v < STANDING) end = Math.min(end, link.len + last.s - last.length);
+        if (last) {
+          PAST.push(last);
+          PAST_AT.push(behind + last.s - last.length);
+        } else if (behind + next.len < LONGEST) this.lastFrom(next, into, behind + next.len);
       }
     }
-    return free + FOLLOW.minGap + vehicle.length + FOLLOW.minGap <= end ? end : null;
   }
 
   /**
@@ -1523,14 +1585,35 @@ export class RoadTraffic {
   }
 
   /**
-   * Whether the lane beside the kerb lets a driver get by `standing`, pulled up at the kerb: the
-   * next one in it ahead is moving, or stands clear beyond where the driver would be once past.
-   * Out there behind someone standing, it would only come back in behind the one it went round.
+   * Whether the lane beside the kerb lets a driver get by `standing`, at the kerb: the next one in
+   * it ahead, from beside the driver on, is moving, or stands clear beyond where the driver would be
+   * once past. Out there behind someone standing, it would only come back in behind the one it went
+   * round; and held out there behind one standing in that lane, for a space past one at the kerb a
+   * little further on that it could not get to, a driver stood as long as either did, where in the
+   * kerb lane it could go by the first and then round the second (review 2's F22).
    */
   private besideClear(vehicle: Vehicle, link: Link, standing: Vehicle): boolean {
-    const list = this.lanes[link.id][link.lanes - 2];
-    const next = list[this.firstBeyond(list, vehicle.s - vehicle.length)];
+    const next = this.nextBeside(vehicle, link);
     return !next || next.v >= STANDING || next.s - next.length - FOLLOW.minGap >= standing.s + FOLLOW.minGap + vehicle.length;
+  }
+
+  /**
+   * Whether the kerb lane gets a driver in the lane beside past the next one there: short of
+   * `standing`, the next one in the kerb lane, it would stand wholly past them, the standing gap
+   * either end, to move out ahead of them. Where it would only stand beside them, moving over gets
+   * it no further: it would wait behind those at the kerb instead of behind the one beside them.
+   */
+  private kerbPast(vehicle: Vehicle, link: Link, standing: Vehicle): boolean {
+    const next = this.nextBeside(vehicle, link);
+    return !!next && standing.s - standing.length - FOLLOW.minGap >= next.s + FOLLOW.minGap + vehicle.length;
+  }
+
+  /** The next one in the lane beside the kerb ahead of a driver, from beside it on, not the driver itself. */
+  private nextBeside(vehicle: Vehicle, link: Link): Vehicle | undefined {
+    const list = this.lanes[link.id][link.lanes - 2];
+    let k = this.firstBeyond(list, vehicle.s - vehicle.length);
+    if (list[k] === vehicle) k += 1;
+    return list[k];
   }
 
   /**
@@ -1696,8 +1779,16 @@ const pulledUp = (vehicle: Vehicle): boolean => vehicle.stoppedUntil >= 0 && veh
  */
 const standsOn = (vehicle: Vehicle, link: number): boolean => vehicle.v < STANDING || (vehicle.stopLink === link && vehicle.stoppedUntil < 0);
 
-/** How far along the link one standing in its kerb lane stands, or will (`standsOn`): one on its way to a place, somewhere between where it is and there. */
-const standsAt = (vehicle: Vehicle): number => (vehicle.v < STANDING ? vehicle.s : Math.max(vehicle.s, vehicle.stopS));
+/**
+ * How far along the link one standing in its kerb lane stands, or will (`standsOn`): one on its way
+ * to a place, somewhere between where it is and there, however slowly it goes. Counted where it was
+ * while it crept in at under `STANDING`, a driver went out round one pulled up for the space past
+ * it and came back in behind it once it moved on (review 2's F27).
+ */
+const standsAt = (vehicle: Vehicle, link: number): number => (vehicle.stoppedUntil < 0 && forCurb(vehicle, link) ? Math.max(vehicle.s, vehicle.stopS) : vehicle.s);
+
+/** How far along its link a vehicle with a place there can pull up no further than: `STOP_REACH` past the place, or the end of the curb. */
+const stopEnd = (vehicle: Vehicle): number => Math.min(vehicle.stopS + STOP_REACH, vehicle.stopTo);
 
 /**
  * Whether one in the kerb lane of `link` is there for the curb: pulled up at it, or with its place
@@ -1733,5 +1824,10 @@ const RUN = { t: 0, v: 0 };
 const LANES: Lanes = { lo: 0, hi: 0, again: Infinity };
 /** The links ahead of a vehicle as far as where its lane runs together with another, and its lane on each: scratch for `merging`. */
 const OWN_LINK: number[] = [];
+/** The last vehicles past a node and where their rears are: scratch for `lastPast`. */
+const PAST: Vehicle[] = [];
+const PAST_AT: number[] = [];
+/** The longest vehicle on the roads, metres. */
+const LONGEST = Math.max(...Object.values(VEHICLE_LENGTH));
 
 
