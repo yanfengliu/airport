@@ -5,17 +5,18 @@
 // road runs into the lane it will need, keeps to the nearest. On a street, as on a freeway, a
 // driver who has to move over beside someone eases back to go in behind them; and on a street one
 // who has to join a slow file slows to its speed in time, waits at the last place it can move over
-// if it must, and is let in there.
+// if it must, and is let in there. A way a driver plans asks no more changes of lane on a road
+// than the road gives room for at its speed, which is where drivers in traffic stop missing turns.
 // Bound: made-up streets of a few ways. What a driver does inside a junction itself is not held:
 // there a turn is still made from any lane.
 
 import { describe, expect, it } from 'vitest';
 import type { RoadClass } from '../src/shared/layout.ts';
 import { CONFIG } from '../src/sim/config.ts';
-import { lanesFor, lookDistance } from '../src/sim/roads/lane-choice.ts';
+import { drivable, lanesFor, lookDistance } from '../src/sim/roads/lane-choice.ts';
 import type { Vehicle, VehicleKind } from '../src/sim/roads/traffic.ts';
-import { fittedScene, park, place, run, turningLane, type FittedScene } from './helpers/road-scenes.ts';
-import type { Scene, Way } from './helpers/small-roads.ts';
+import { fittedScene, flow, park, place, run, turningLane, type FittedScene } from './helpers/road-scenes.ts';
+import { drive, enter, scene, type Scene, type Way } from './helpers/small-roads.ts';
 
 const S = 'secondary' as const;
 /** The limit on the made-up streets, m/s: a driver on them looks 520 m ahead. */
@@ -334,5 +335,69 @@ describe('a driver who has to move into a slow file to stay on its way', () => {
     expect(stood).toBeLessThan(MOVE_OVER.patience + 1.5);
     expect(on.traffic.stats.missedTurns).toBe(1);
     expect(on.net.links[mover.link].edge).toBe(1);
+  });
+});
+
+describe('a way a driver plans', () => {
+  /**
+   * A three-lane road (way 0) and a one-lane slip road on its right (way 1) run into four lanes
+   * (way 2), which a road leaves on the left (way 3) `length` metres on, from the leftmost lane,
+   * while the four go on (way 4): off the slip road, the left road is three lanes over. Airport
+   * Access Road is so, for 72 m, between the slip road from US 101 and the way into the Domestic
+   * Garage's lower floors.
+   */
+  const weave = (length: number): Scene =>
+    scene(
+      [
+        { pts: [[-400, 0], [0, 0]], lanes: 3, back: 0, cls: 'primary' },
+        { pts: [[-400, -60], [-200, -40], [-60, -6], [0, 0]], lanes: 1, back: 0, cls: 'primary' },
+        { pts: [[0, 0], [length, 0]], lanes: 4, back: 0, cls: 'primary' },
+        { pts: [[length, 0], [length + 30, 15], [length + 120, 90], [length + 200, 250]], lanes: 1, back: 0, cls: 'primary' },
+        { pts: [[length, 0], [length + 400, 0]], lanes: 4, back: 0, cls: 'primary' },
+      ],
+      15.6,
+    );
+
+  it('asks no more changes of lane on a road than it gives room for at its speed, which is where drivers in traffic stop missing the turn', () => {
+    // Three changes, each begun `changeAgain` after the last and the last taking `laneChangeSeconds`, take 10.4 s: 162 m at 15.6 m/s.
+    const { laneChangeSeconds, changeAgain } = CONFIG.driving;
+    expect((2 * changeAgain + laneChangeSeconds) * 15.6).toBeCloseTo(162, 0);
+    for (const [length, can] of [[72, false], [120, false], [170, true], [250, true]] as const) {
+      const on = weave(length);
+      expect(on.net.connection(on.link(2), on.link(3))).toMatchObject({ lo: 0, hi: 0 });
+      expect(drivable(on.net, on.link(1), [on.link(2), on.link(3)]), `off the slip road, ${length} m`).toBe(can);
+      expect(drivable(on.net, on.link(0), [on.link(2), on.link(3)]), `off the three lanes, ${length} m`).toBe(true);
+      expect(drivable(on.net, on.link(1), [on.link(2), on.link(4)]), `straight on, ${length} m`).toBe(true);
+    }
+    // With 2,400 an hour going straight on from the three lanes and 300 an hour off the slip road
+    // for the left road, over half an hour: at 72 m 26 of the 150 miss it, at 120 m 6, at 170 m 1
+    // and at 250 m none. A driver alone on the road makes it even at 72 m, cutting across as the
+    // junction opens (`RoadNet.leadsTo`), and nobody plans a way on that.
+    const missed = (length: number): number => flow(weave(length), [{ way: 0, perHour: 2400, routes: [[[2, 4], 1]] }, { way: 1, perHour: 300, routes: [[[2, 3], 1]] }], { minutes: 30 }).missedTurns;
+    expect(missed(72)).toBeGreaterThan(15);
+    expect(missed(250)).toBe(0);
+  });
+
+  it('asks no change of lane on the short piece of a junction, where the turn is made from any lane', () => {
+    // Two one-lane roads run into a piece 20 m long, from the west into its left lane and from the
+    // south-west into its right; a road leaves it to the right from its right lane, and two go on.
+    const on = scene(
+      [
+        { pts: [[-300, 0], [0, 0]], lanes: 1, back: 0, cls: 'primary' },
+        { pts: [[-300, -60], [-150, -40], [-40, -6], [0, 0]], lanes: 1, back: 0, cls: 'primary' },
+        { pts: [[0, 0], [20, 0]], lanes: 2, back: 0, cls: 'primary' },
+        { pts: [[20, 0], [400, 0]], lanes: 2, back: 0, cls: 'primary' },
+        { pts: [[20, 0], [45, -12], [70, -40], [90, -200]], lanes: 1, back: 0, cls: 'primary' },
+      ],
+      15.6,
+    );
+    expect(on.net.connection(on.link(0), on.link(2))).toMatchObject({ lo: 0, hi: 0, base: 0 });
+    expect(on.net.connection(on.link(2), on.link(4))).toMatchObject({ lo: 1, hi: 1 });
+    expect(drivable(on.net, on.link(0), [on.link(2), on.link(4)])).toBe(true);
+    const car = enter(on, 'car', [0, 2, 4]);
+    car.v = 15.6;
+    drive(on, car, { seconds: 40 });
+    expect(car.link).toBe(on.link(4));
+    expect(on.traffic.stats.missedTurns).toBe(0);
   });
 });

@@ -6,6 +6,7 @@ import { CONFIG } from '../src/sim/config.ts';
 import { AIRLINE_BY_CODE } from '../src/sim/fleet.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { PURPOSE, type CurbLink } from '../src/sim/roads/airport.ts';
+import { carParks } from '../src/sim/roads/car-parks.ts';
 import { FlightCurbDemand } from '../src/sim/roads/flight-curbs.ts';
 import { RoadSim } from '../src/sim/roads/roads.ts';
 import type { Rotation } from '../src/sim/schedule.ts';
@@ -36,7 +37,7 @@ function flight() {
 
 function scenario() {
   const { book, visit } = flight();
-  const road = new RoadSim(layout.roads, layout.land.bounds, [-975, -280], new Rng(42));
+  const road = new RoadSim(layout.roads, layout.land.bounds, carParks(layout), new Rng(42));
   const demand = new FlightCurbDemand(book, layout.airfield.stands, road.net, road.airport.curbLinks('departures'), road.airport.curbLinks('arrivals'), plan);
   return { book, visit, road, demand };
 }
@@ -114,8 +115,9 @@ it('dispatches vehicles to the claim hall of the changed stand and completes the
  * most bound for it standing on the four roads before it on their way (the next road on, and the
  * three after); and the most standing on any one road, so that a queue moved off the curbs counts
  * too. With them, over every step, the longest anyone stood (`TrafficStats.longestStuck`, from
- * now: a stand between two looks would slip through them); and the stops made, given up and
- * turned away, and the turns missed.
+ * now: a stand between two looks would slip through them); the stops made and given up, and the
+ * turns missed; and the errands turned away for want of room on the road where they would start,
+ * and those that had no way to go.
  */
 function curbsOver(sim: Sim, minutes: number) {
   const { traffic, airport } = sim.roads!;
@@ -148,6 +150,7 @@ function curbsOver(sim: Sim, minutes: number) {
     pickUps: airport.stats.pickUps - served.pickUps,
     dropOffs: airport.stats.dropOffs - served.dropOffs,
     turnedAway: airport.stats.turnedAway - served.turnedAway,
+    noWay: airport.stats.noWay - served.noWay,
   };
 }
 
@@ -163,9 +166,18 @@ it('keeps the curbs clear at the midday peak of customs G, with the app opened a
   // Drivers now come along a curb in the lane beside the kerb lane and pull in at a space near
   // their place, and those going on go round anyone pulled up (docs/design/road-lanes.md, The
   // kerb): 1, 4, 13 (at a signal on East Millbrae Avenue), 96.5 s, none given up and no turn missed,
-  // with 1,158 pick-ups and 1,211 drop-offs where 1,120 and 1,215 were, and 197 errands turned away
-  // where 189 were. The 96.5 s stood behind one pulled up at the very end of Arrivals road 1191,
-  // whose kerb lane is the only way on, a limit the design records.
+  // with 1,158 pick-ups and 1,211 drop-offs where 1,120 and 1,215 were. The 96.5 s stood behind one
+  // pulled up at the very end of Arrivals road 1191. Then 197 errands were turned away, 180 of them
+  // for a car park, as one in four of the road ends taken for car parks could not be reached or led
+  // nowhere; with the car parks the map draws (docs/design/car-parks.md) 21 are, all for want of room
+  // where they would start, and none has no way to go, with 1,148 pick-ups and 1,212 drop-offs. The
+  // longest stand is then 135 s, there again, and it is not how real drivers do: 11 bound for Terminal
+  // 3 stand in the kerb lane behind a shuttle loading 156 s at the road's end, the lane beside them
+  // empty, though both lanes lead on to road 1192. Their way needs the kerb lane further on, and a
+  // driver goes round one pulled up only where it can come back in before the road's end
+  // (`spacePast`); a real one pulls round and moves back over on 1192. Going round is the open limit
+  // of work unit 10 (review 2): the owner set this run's bound at 150 s for it on 2026-12-04, as a
+  // limit to be mended, not as the measure of a curb that clears.
   const { seconds, roads } = CONFIG.warmUp;
   const sim = new Sim(layout, { seed: 3, startTime: 11.5 * hour - seconds, roads: true });
   sim.warmUp(seconds, roads);
@@ -173,14 +185,15 @@ it('keeps the curbs clear at the midday peak of customs G, with the app opened a
   expect(seen.waiting, seen.waitingAt).toBeLessThanOrEqual(5);
   expect(seen.before, seen.beforeAt).toBeLessThanOrEqual(5);
   expect(seen.standing, seen.standingAt).toBeLessThanOrEqual(20);
-  expect(seen.stood).toBeLessThan(120);
+  expect(seen.stood).toBeLessThan(150);
   expect(seen.givenUp).toBeLessThanOrEqual(5);
   expect(seen.missedTurns).toBeLessThanOrEqual(5);
   // Served as before: at least 97% of the pick-ups and drop-offs, and no more than a tenth and five more errands turned away.
   expect(seen.pickUps).toBeGreaterThanOrEqual(1087);
   expect(seen.dropOffs).toBeGreaterThanOrEqual(1179);
-  expect(seen.turnedAway).toBeLessThanOrEqual(212);
-}, 60_000);
+  expect(seen.turnedAway).toBeLessThanOrEqual(28);
+  expect(seen.noWay).toBe(0);
+});
 
 it('keeps every curb on the map clear from 10:00 to 13:00 on seed 7, serving as many as before', () => {
   // The same over a longer stretch of the day on another seed, with the roads alone from 10:00.
@@ -189,10 +202,14 @@ it('keeps every curb on the map clear from 10:00 to 13:00 on seed 7, serving as 
   // 35 when the curbs were picked by their lengths alone), 26 bound for one on the four roads
   // before it, 31 on Arrivals road 1192, one vehicle 155 s, and 11 stops were given up. Now 1, 6, 19
   // (at a signal), 106 s, none given up and 1 turn missed, with 1,775 pick-ups and 1,795 drop-offs
-  // where 1,754 and 1,784 were, and 351 errands turned away where 340 were. The 106 s stood behind
-  // one pulled up at the very end of Terminal 3's Arrivals road 2839, whose kerb lane is the only
-  // way on, a limit the design records; looked at a minute apart, as this test first was, a stand of
-  // 136.5 s there on the code before the second review's mends went unseen.
+  // where 1,754 and 1,784 were. The 106 s stood behind one pulled up at the very end of Terminal 3's
+  // Arrivals road 2839, whose kerb lane is the only way on, a limit the design records; looked at a
+  // minute apart, as this test first was, a stand of 136.5 s there on the code before the second
+  // review's mends went unseen. Then 351 errands were turned away, 325 for want of a way to a car
+  // park or out of one; with the car parks the map draws 30 are, none for want of a way: 1, 3, 15,
+  // 112 s, none given up and no turn missed, with 1,772 pick-ups and 1,792 drop-offs. The turn
+  // missed was a driver for a car park on Airport Access Road, two lanes or more from its turn into
+  // the Terminal 2 Turnaround 72 m on, a way drivers for a car park no longer plan (`drivable`).
   const sim = new Sim(layout, { seed: 7, startTime: 10 * hour, roads: true });
   const seen = curbsOver(sim, 180);
   expect(seen.waiting, seen.waitingAt).toBeLessThanOrEqual(5);
@@ -203,8 +220,9 @@ it('keeps every curb on the map clear from 10:00 to 13:00 on seed 7, serving as 
   expect(seen.missedTurns).toBeLessThanOrEqual(5);
   expect(seen.pickUps).toBeGreaterThanOrEqual(1702);
   expect(seen.dropOffs).toBeGreaterThanOrEqual(1731);
-  expect(seen.turnedAway).toBeLessThanOrEqual(379);
-}, 90_000);
+  expect(seen.turnedAway).toBeLessThanOrEqual(38);
+  expect(seen.noWay).toBe(0);
+});
 
 it('uses the flight book on the normal simulation path while freeway traffic keeps its own demand', () => {
   const sim = new Sim(layout, { seed: 5, startTime: 8 * hour, roads: true });

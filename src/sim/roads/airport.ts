@@ -1,12 +1,14 @@
 // Traffic the airport itself makes: cars, taxis and shuttles that come in off the freeways to set
-// someone down at Departures or pick someone up at Arrivals and then leave, and cars that go
-// into the garages or come out of them.
+// someone down at Departures or pick someone up at Arrivals and then leave, and cars that park in
+// the airport's car parks or come out of them (car-parks.ts).
 
 import { alongLine, pointAlong } from '../../shared/curbs.ts';
 import type { Curb, IndoorFloor, RoadEdge, Stand } from '../../shared/layout.ts';
 import type { FlightBook } from '../airside/flights.ts';
 import type { PassengerHalls } from '../terminal/passenger-halls.ts';
+import { type CarPark, roadsAt } from './car-parks.ts';
 import { FlightCurbDemand } from './flight-curbs.ts';
+import { drivable } from './lane-choice.ts';
 import { dueIn } from '../behaviour/arrivals/rates.ts';
 import type { Rng } from '../rng.ts';
 import { hourlyShare, paintFor } from './demand.ts';
@@ -48,15 +50,26 @@ export interface AirportTrafficStats {
   /** Vehicles that pulled up at the curb, not just set out to. */
   dropOffs: number;
   pickUps: number;
-  /** Vehicles that reached a garage, and that came out of one. */
+  /** Vehicles that drove into a car park, and that came out of one. */
   intoGarages: number;
   outOfGarages: number;
-  /** Errands that could not start because the way in was full. */
+  /** Errands that could not start because the road where they would start was full. */
   turnedAway: number;
+  /** Errands that had nowhere to go: no curb or car park the roads reach, or no way on from it. */
+  noWay: number;
 }
 
+/** A car park the roads reach, with its ways in, or one they leave, with its ways out. */
+export interface CarParkWays {
+  park: CarPark;
+  ways: Link[];
+}
+
+/** How an errand's start went. */
+type Start = 'started' | 'no way' | 'no room';
+
 export class AirportTraffic {
-  readonly stats: AirportTrafficStats = { dropOffs: 0, pickUps: 0, intoGarages: 0, outOfGarages: 0, turnedAway: 0 };
+  readonly stats: AirportTrafficStats = { dropOffs: 0, pickUps: 0, intoGarages: 0, outOfGarages: 0, turnedAway: 0, noWay: 0 };
   /** Multiplies every volume; 1 is a normal day. */
   scale = 1;
   readonly departuresCurbs: Link[];
@@ -68,24 +81,26 @@ export class AirportTraffic {
   private flights: FlightCurbDemand | null = null;
   /** Vehicles per hour requested at the two curbs, including the current traffic scale. */
   readonly curbDemandPerHour = { dropOff: 0, pickUp: 0 };
-  private readonly ways: { link: Link; weight: number }[];
-  private readonly out: (link: Link) => boolean;
-  private readonly garagesIn: Link[];
-  private readonly garagesOut: Link[];
+  /** The ways onto the map the airport's traffic comes in by, mostly the freeways, each with how much of it does; and whether a link is a way off it. */
+  readonly ways: { link: Link; weight: number }[];
+  readonly out: (link: Link) => boolean;
+  /** The car parks drivers park in, each with the ways in that every way onto the map leads to; and those they come out of, each with the ways out that lead to a way off it. */
+  readonly parksIn: CarParkWays[] = [];
+  readonly parksOut: CarParkWays[] = [];
+  /** Every car park's ways in, for counting those who drive in. */
+  private readonly intoParks = new Set<number>();
   private readonly routes = new Map<string, number[] | null>();
   private readonly owed = { dropOff: 0, pickUp: 0, toGarage: 0, fromGarage: 0 };
 
   /**
    * `edges` are the roads the network was made from, with their curbs (`RoadEdge.curb`); `atEdge`
-   * says whether a point is where the mapped area ends; `centre` is the middle of the terminal
-   * area, which the garages and curbs stand round.
+   * says whether a point is where the mapped area ends; `parks` are the car parks (`carParks`).
    */
-  constructor(net: RoadNet, edges: readonly RoadEdge[], rng: Rng, atEdge: (x: number, y: number) => boolean, centre: readonly [number, number]) {
+  constructor(net: RoadNet, edges: readonly RoadEdge[], rng: Rng, atEdge: (x: number, y: number) => boolean, parks: readonly CarPark[]) {
     this.net = net;
     this.rng = rng;
     const start = (l: Link): [number, number] => [l.pts[0], l.pts[1]];
     const end = (l: Link): [number, number] => [l.pts[l.pts.length - 3], l.pts[l.pts.length - 2]];
-    const near = (p: [number, number], reach: number): boolean => Math.hypot(p[0] - centre[0], p[1] - centre[1]) < reach;
     // People come to the airport mostly by freeway.
     this.ways = net.links
       .filter((l) => l.enters && atEdge(...start(l)) && (l.cls === 'motorway' || l.cls === 'primary'))
@@ -102,9 +117,18 @@ export class AirportTraffic {
       });
     this.departuresCurbs = curbsOn('departures');
     this.arrivalsCurbs = curbsOn('arrivals');
-    // A road that stops inside the airport stops at a car park: the map shows the way in, not the bays.
-    this.garagesIn = net.links.filter((l) => l.exits && !atEdge(...end(l)) && near(end(l), 1500) && l.cls !== 'motorway');
-    this.garagesOut = net.links.filter((l) => l.enters && !atEdge(...start(l)) && near(start(l), 1500) && l.cls !== 'motorway');
+    // A car park is parked in where every way onto the map leads to one of its ways in, and come
+    // out of where one of its ways out leads to a way off the map.
+    const fromEach = this.ways.map((w) => reached(net, [w.link.id], (l) => l.next.map((c) => c.link)));
+    const toOut = reached(net, net.links.filter(this.out).map((l) => l.id), (l) => l.prev);
+    for (const park of parks) {
+      const { ending, starting } = roadsAt(net, park);
+      const waysIn = ending.filter((l) => fromEach.every((seen) => seen.has(l.id)));
+      const waysOut = starting.filter((l) => toOut.has(l.id));
+      if (waysIn.length) this.parksIn.push({ park, ways: waysIn });
+      if (waysOut.length) this.parksOut.push({ park, ways: waysOut });
+      for (const l of waysIn) this.intoParks.add(l.id);
+    }
   }
 
   /** Drive the terminal curbs from the flight book when running with the airfield. */
@@ -128,52 +152,77 @@ export class AirportTraffic {
     return found;
   }
 
+  /**
+   * The way from a link into a car park: by whichever of its ways in the driver comes to first of
+   * those it can drive to for the changes of lane they ask (`drivable`), or the first it comes to
+   * where it can drive to none.
+   */
+  private routeIn(from: number, park: CarParkWays): number[] | null {
+    const key = `${from}>${this.parksIn.indexOf(park)} in`;
+    const known = this.routes.get(key);
+    if (known !== undefined) return known;
+    const left = new Set(park.ways);
+    let first: number[] | null = null;
+    let found: number[] | null = null;
+    while (left.size && !found) {
+      const way = this.net.route(from, (l) => left.has(l));
+      if (!way) break;
+      first ??= way;
+      if (drivable(this.net, from, way)) found = way;
+      left.delete(this.net.links[way[way.length - 1]]);
+    }
+    found ??= first;
+    this.routes.set(key, found);
+    return found;
+  }
+
   private pickWay(): Link {
     return this.rng.weighted(this.ways, (w) => w.weight).link;
   }
 
-  /** Start one errand; false if there was no way to do it or no room to start. */
-  private start(traffic: RoadTraffic, errand: keyof typeof PEAK): boolean {
+  /** Start one errand, if there is somewhere for it to go and room on the road where it starts. */
+  private start(traffic: RoadTraffic, errand: keyof typeof PEAK): Start {
     const rng = this.rng;
     if (errand === 'dropOff' || errand === 'pickUp') {
       const curbs = errand === 'dropOff' ? this.departuresCurbs : this.arrivalsCurbs;
-      if (!curbs.length || !this.ways.length) return false;
+      if (!curbs.length || !this.ways.length) return 'no way';
       const way = this.pickWay();
       const curb = this.flights ? this.flights.pick(errand, rng, boundFor(traffic)) : rng.pick(curbs);
       const inbound = this.route(way.id, curb.id);
       const outbound = inbound && this.route(curb.id, this.out);
-      if (!inbound || !outbound) return false;
+      if (!inbound || !outbound) return 'no way';
       const kind = rng.weighted(CURB_KINDS, (k) => k[1])[0];
       const vehicle = traffic.spawn(rng, kind, paintFor(rng, kind), way.id, [...inbound, ...outbound], way.speed * 0.9);
-      if (!vehicle) return false;
+      if (!vehicle) return 'no room';
       vehicle.purpose = errand === 'dropOff' ? PURPOSE.dropOff : PURPOSE.pickUp;
       // Setting down is quick; someone waiting for a passenger with bags takes longer.
       const dwell = errand === 'dropOff' ? rng.range(25, 75) : rng.range(35, 120);
       const at = this.curbs.get(curb.id)!;
       traffic.planStop(vehicle, curb.id, rng.range(at.from, at.to), kind === 'bus' || kind === 'shuttle' ? dwell + 40 : dwell, [at.lo, at.hi]);
-      return true;
+      return 'started';
     }
+    // A car park is chosen by its floor, as the bigger one has the more cars coming and going.
     if (errand === 'toGarage') {
-      if (!this.garagesIn.length || !this.ways.length) return false;
+      if (!this.parksIn.length || !this.ways.length) return 'no way';
       const way = this.pickWay();
-      const inbound = this.route(way.id, rng.pick(this.garagesIn).id);
-      if (!inbound) return false;
+      const inbound = this.routeIn(way.id, rng.weighted(this.parksIn, (p) => p.park.size));
+      if (!inbound) return 'no way';
       const kind = rng.weighted(PARKING_KINDS, (k) => k[1])[0];
       const vehicle = traffic.spawn(rng, kind, paintFor(rng, kind), way.id, inbound, way.speed * 0.9);
-      if (!vehicle) return false;
+      if (!vehicle) return 'no room';
       vehicle.purpose = PURPOSE.toGarage;
-      return true;
+      return 'started';
     }
-    if (!this.garagesOut.length) return false;
-    const from = rng.pick(this.garagesOut);
+    if (!this.parksOut.length) return 'no way';
+    const from = rng.pick(rng.weighted(this.parksOut, (p) => p.park.size).ways);
     const outbound = this.route(from.id, this.out);
-    if (!outbound) return false;
+    if (!outbound) return 'no way';
     const kind = rng.weighted(PARKING_KINDS, (k) => k[1])[0];
     const vehicle = traffic.spawn(rng, kind, paintFor(rng, kind), from.id, outbound, 3);
-    if (!vehicle) return false;
+    if (!vehicle) return 'no room';
     vehicle.purpose = PURPOSE.fromGarage;
     this.stats.outOfGarages += 1;
-    return true;
+    return 'started';
   }
 
   /** A vehicle has pulled up where it planned to. */
@@ -184,7 +233,7 @@ export class AirportTraffic {
 
   /** A vehicle has driven off the end of the road: off the map, or into a car park. */
   left(vehicle: Vehicle): void {
-    if (vehicle.purpose === PURPOSE.toGarage && this.garagesIn.some((l) => l.id === vehicle.link)) this.stats.intoGarages += 1;
+    if (vehicle.purpose === PURPOSE.toGarage && this.intoParks.has(vehicle.link)) this.stats.intoGarages += 1;
   }
 
   step(traffic: RoadTraffic, dt: number, now: number, secondsOfDay: number): void {
@@ -201,7 +250,9 @@ export class AirportTraffic {
       while (this.owed[errand] >= 1 && tries < 2) {
         tries += 1;
         this.owed[errand] -= 1;
-        if (!this.start(traffic, errand)) this.stats.turnedAway += 1;
+        const started = this.start(traffic, errand);
+        if (started === 'no way') this.stats.noWay += 1;
+        else if (started === 'no room') this.stats.turnedAway += 1;
       }
     }
   }
@@ -235,6 +286,20 @@ export function kerbAlong(link: Link, edge: RoadEdge, curb: Curb): readonly [num
   const { pts } = edge.mapped ?? edge;
   const [a, b] = [curb.from, curb.to].map((s) => alongLine(link.pts, ...pointAlong(pts, s)));
   return [Math.min(a, b), Math.max(a, b)];
+}
+
+/** The links reached from `starts`, the starts among them, going from each to those `step` gives. */
+function reached(net: RoadNet, starts: readonly number[], step: (link: Link) => readonly number[]): Set<number> {
+  const seen = new Set(starts);
+  const queue = [...starts];
+  while (queue.length) {
+    for (const id of step(net.links[queue.pop()!])) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      queue.push(id);
+    }
+  }
+  return seen;
 }
 
 /** How many vehicles are on their way to pull up at a link, or standing there: by link. */

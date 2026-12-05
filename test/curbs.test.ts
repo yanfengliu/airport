@@ -14,6 +14,7 @@ import { insidePolygon } from '../src/sim/terminal/fittings.ts';
 import { AIRLINES } from '../src/sim/fleet.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { atCurb } from '../src/sim/roads/airport.ts';
+import { carParks } from '../src/sim/roads/car-parks.ts';
 import { RoadSim } from '../src/sim/roads/roads.ts';
 import { buildTerminalPlan, FLOOR } from '../src/sim/terminal/plan.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
@@ -169,7 +170,7 @@ describe('the terminals’ curbs', () => {
   });
 
   it('has the road traffic stop at the same curbs, and at the hall’s only along its front, each vehicle wholly at the curb in its kerb lane', () => {
-    const roads = new RoadSim(layout.roads, layout.land.bounds, [-975, -280], new Rng(1).fork('roads'));
+    const roads = new RoadSim(layout.roads, layout.land.bounds, carParks(layout), new Rng(1).fork('roads'));
     const { net, airport } = roads;
     const marked = new Set(curbs.map(({ k }) => k));
     for (const link of [...airport.departuresCurbs, ...airport.arrivalsCurbs]) expect(marked.has(link.edge), `link ${link.id}`).toBe(true);

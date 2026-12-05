@@ -1,9 +1,11 @@
-// Which lanes of a road keep a driver on its way, and which lane it takes where a new one opens.
+// Which lanes of a road keep a driver on its way, which lane it takes where a new one opens, and
+// whether a way can be driven at all for the changes of lane it asks.
 //
-// Both are worked out from the road and the way ahead alone, with nothing of the traffic in them,
+// All are worked out from the road and the way ahead alone, with nothing of the traffic in them,
 // so that the traffic, which moves a vehicle into the lane, and whoever draws the vehicle, which
 // lays its lane's path through the junction before it is there (pose.ts), come to the same lane.
 
+import { CONFIG } from '../config.ts';
 import { JUNCTION_LENGTH, type Connection, type Link, type RoadNet } from './net.ts';
 
 /**
@@ -121,6 +123,41 @@ export function lanesFor(net: RoadNet, link: Link, s: number, route: readonly nu
 export const kerbBeside = (link: Link): number => Math.max(0, link.lanes - 2);
 
 const AHEAD: Lanes = { lo: 0, hi: 0, again: Infinity };
+/**
+ * Whether a driver on `from` may plan the way `route` for the changes of lane it asks: on no road
+ * of it more than the road gives room for at its speed, a change taking
+ * `CONFIG.driving.laneChangeSeconds` and the next begun `changeAgain` after the last, all done by
+ * the road's end. On each road the driver comes in, at best, in whichever of the lanes the road
+ * before leads into it is nearest to those the road leads on from to the next of its way; inside a
+ * junction the turn is made from any lane (`lanesFor`). It is a rule for planning a way and asks
+ * more than driving one, where the last change may still be made as the junction opens
+ * (`RoadNet.leadsTo`), and a driver alone on the road makes its turn so. Where a road it comes off
+ * in one lane joins another on one side, and its way leaves that road on the far side a little
+ * further on, that is the only way to the turn: in traffic, where each change waits for a gap,
+ * some make it and the rest miss the turn.
+ */
+export function drivable(net: RoadNet, from: number, route: readonly number[]): boolean {
+  const { laneChangeSeconds, changeAgain } = CONFIG.driving;
+  const anyLane = (link: Link): boolean => link.len < JUNCTION_LENGTH && !link.pointed;
+  for (let k = 0; k + 1 < route.length; k += 1) {
+    const before = net.links[k ? route[k - 1] : from];
+    const link = net.links[route[k]];
+    const into = net.connection(before.id, link.id);
+    const onto = net.connection(link.id, route[k + 1]);
+    if (!into || !onto) return false;
+    if (anyLane(link)) continue;
+    const [first, last] = anyLane(before) ? [0, before.lanes - 1] : [into.lo, into.hi];
+    let inLo = Infinity;
+    let inHi = -Infinity;
+    for (let lane = first; lane <= last; lane += 1) {
+      inLo = Math.min(inLo, net.entryFirst(into, lane));
+      inHi = Math.max(inHi, net.entryLast(into, lane));
+    }
+    const changes = Math.max(0, onto.lo - inHi, inLo - onto.hi);
+    if (changes > 0 && ((changes - 1) * changeAgain + laneChangeSeconds) * link.speed > link.len) return false;
+  }
+  return true;
+}
 
 /**
  * The lane of the link after that a driver in `lane` goes into by connection `c`, on its way by

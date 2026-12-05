@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { CONFIG } from '../src/sim/config.ts';
 import { curbStretch, kerbAlong, type CurbStretch } from '../src/sim/roads/airport.ts';
+import { carParks } from '../src/sim/roads/car-parks.ts';
 import { approachOf, type Approach, type Link } from '../src/sim/roads/net.ts';
 import { RoadSim } from '../src/sim/roads/roads.ts';
 import { VehiclePoser, type Pose } from '../src/sim/roads/pose.ts';
@@ -972,9 +973,7 @@ describe('the kerb', () => {
 
   it('on the map is on every curb’s link, along more than three quarters of the curbs in all, each stretch clear of every other road’s lanes and beside its terminal, and every place a driver means to pull up at is on one', () => {
     const layout = loadLayoutFromDisk();
-    const gates = layout.airfield.stands.filter((s) => s.contact);
-    const centre: [number, number] = [gates.reduce((sum, s) => sum + s.x, 0) / gates.length, gates.reduce((sum, s) => sum + s.y, 0) / gates.length];
-    const roads = new RoadSim(layout.roads, layout.land.bounds, centre, new Rng(1).fork('roads'));
+    const roads = new RoadSim(layout.roads, layout.land.bounds, carParks(layout), new Rng(1).fork('roads'));
     const { net } = roads;
     // The roads the layout marks as curbs (curbs.ts), each along the stretch that runs beside its terminal.
     const { edges } = layout.roads;
@@ -1766,9 +1765,7 @@ describe("a morning's traffic on the map", () => {
    * and all of them wherever they are. Those at the map's `CROSSING` are counted apart and in `all`.
    */
   const morning = (layout: Layout, seed: number): { freeway: number; joining: number; slips: number; crossing: number; all: number } => {
-    const gates = layout.airfield.stands.filter((s) => s.contact);
-    const centre: [number, number] = [gates.reduce((sum, s) => sum + s.x, 0) / gates.length, gates.reduce((sum, s) => sum + s.y, 0) / gates.length];
-    const roads = new RoadSim(layout.roads, layout.land.bounds, centre, new Rng(seed).fork('roads'));
+    const roads = new RoadSim(layout.roads, layout.land.bounds, carParks(layout), new Rng(seed).fork('roads'));
     const poser = new VehiclePoser(roads.net);
     const count = { freeway: 0, joining: 0, slips: 0, crossing: 0, all: 0 };
     let open = new Set<string>();

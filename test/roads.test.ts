@@ -1,6 +1,6 @@
 // Road traffic moves: freeways near their limits at the morning peak, nobody stuck, nobody inside
-// anybody else, cars at the curbs and every curb stop accounted for, three streams merging in
-// turn, and the same seed giving the same traffic.
+// anybody else, cars at the curbs and every curb stop accounted for, cars into and out of the car
+// parks by their floor, three streams merging in turn, and the same seed giving the same traffic.
 // Bound: forty simulated minutes of one morning (ten for sameness), not a whole day; a day of
 // roads is `tools/sim/roads.ts`, which test/day.test.ts runs.
 
@@ -8,6 +8,8 @@ import { describe, expect, it } from 'vitest';
 import type { Roads } from '../src/shared/layout.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { PURPOSE } from '../src/sim/roads/airport.ts';
+import { carParks, type CarPark } from '../src/sim/roads/car-parks.ts';
+import { drivable } from '../src/sim/roads/lane-choice.ts';
 import { RoadNet } from '../src/sim/roads/net.ts';
 import { RoadSim } from '../src/sim/roads/roads.ts';
 import { RoadTraffic } from '../src/sim/roads/traffic.ts';
@@ -16,11 +18,10 @@ import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { once } from './helpers/once.ts';
 
 const layout = loadLayoutFromDisk();
-const gates = layout.airfield.stands.filter((s) => s.contact);
-const centre: [number, number] = [gates.reduce((sum, s) => sum + s.x, 0) / gates.length, gates.reduce((sum, s) => sum + s.y, 0) / gates.length];
+const parks = carParks(layout);
 
 function run(seed: number, minutes: number, each?: (roads: RoadSim, time: number) => void): RoadSim {
-  const roads = new RoadSim(layout.roads, layout.land.bounds, centre, new Rng(seed).fork('roads'));
+  const roads = new RoadSim(layout.roads, layout.land.bounds, parks, new Rng(seed).fork('roads'));
   let time = 7.5 * 3600;
   const end = time + minutes * 60;
   while (time < end) {
@@ -43,7 +44,7 @@ const speedOn = (roads: RoadSim, name: string): number => {
 };
 
 describe('road network', () => {
-  const roads = new RoadSim(layout.roads, layout.land.bounds, centre, new Rng(1).fork('roads'));
+  const roads = new RoadSim(layout.roads, layout.land.bounds, parks, new Rng(1).fork('roads'));
 
   it('lets traffic in and out along both freeways', () => {
     const net = roads.net;
@@ -68,8 +69,11 @@ describe('road traffic at the morning peak', () => {
     /** Every vehicle out to set down or pick up, each with a stop planned; and those that were going a way that missed it. */
     const errands = new Set<number>();
     const astray = new Set<number>();
+    /** Every vehicle going into a car park or coming out of one, as it set out: the road it started on and its way from there. */
+    const parking = new Map<number, { purpose: number; from: number; route: number[] }>();
     const roads = run(7, 40, (r, time) => {
       for (const v of r.traffic.vehicles) {
+        if ((v.purpose === PURPOSE.toGarage || v.purpose === PURPOSE.fromGarage) && v.routeAt === 0 && !parking.has(v.id)) parking.set(v.id, { purpose: v.purpose, from: v.link, route: [...v.route] });
         if (v.purpose !== PURPOSE.dropOff && v.purpose !== PURPOSE.pickUp) continue;
         errands.add(v.id);
         if (v.stopLink >= 0 && v.stoppedUntil < 0 && v.link !== v.stopLink && v.route.indexOf(v.stopLink, v.routeAt) < 0) astray.add(v.id);
@@ -78,7 +82,7 @@ describe('road traffic at the morning peak', () => {
       overlaps += r.traffic.overlaps();
       curbStops = Math.max(curbStops, r.traffic.vehicles.filter((v) => v.stoppedUntil >= 0 && (v.purpose === PURPOSE.dropOff || v.purpose === PURPOSE.pickUp)).length);
     });
-    return { roads, overlaps, curbStops, errands, astray };
+    return { roads, overlaps, curbStops, errands, astray, parking };
   });
 
   it('keeps the freeways moving', () => {
@@ -104,11 +108,43 @@ describe('road traffic at the morning peak', () => {
     // Counted when they pull up or drive in, not when they set out.
     expect(s.dropOffs).toBeGreaterThan(100);
     expect(s.pickUps).toBeGreaterThan(100);
-    expect(s.intoGarages + s.outOfGarages).toBeGreaterThan(50);
+    expect(s.intoGarages).toBeGreaterThan(50);
+    expect(s.outOfGarages).toBeGreaterThan(50);
     expect(curbStops).toBeGreaterThan(5);
     const t = roads.traffic.stats;
     expect(t.stopsMade).toBe(s.dropOffs + s.pickUps);
     expect(t.stopsMissed).toBeLessThan(0.05 * (t.stopsMade + t.stopsMissed));
+  });
+
+  it('parks cars in the car parks by their floor, each by an entrance its driver can drive to, and turns none away for want of a way', () => {
+    const { roads, parking } = peak();
+    const { airport, net } = roads;
+    expect(airport.stats.noWay).toBe(0);
+    const intoPark = new Map(airport.parksIn.flatMap((p) => p.ways.map((l) => [l.id, p.park] as const)));
+    const outOfPark = new Map(airport.parksOut.flatMap((p) => p.ways.map((l) => [l.id, p.park] as const)));
+    const into = new Map<CarPark, number>();
+    const outOf = new Map<CarPark, number>();
+    for (const [id, trip] of parking) {
+      if (trip.purpose === PURPOSE.toGarage) {
+        const park = intoPark.get(trip.route[trip.route.length - 1]);
+        expect(park, `vehicle ${id} goes to a car park`).toBeDefined();
+        expect(drivable(net, trip.from, trip.route), `vehicle ${id}'s way in`).toBe(true);
+        into.set(park!, (into.get(park!) ?? 0) + 1);
+      } else {
+        const park = outOfPark.get(trip.from);
+        expect(park, `vehicle ${id} comes out of a car park`).toBeDefined();
+        outOf.set(park!, (outOf.get(park!) ?? 0) + 1);
+      }
+    }
+    // By floor, the Domestic Garage takes 37% of those driving in and 45% of those coming out;
+    // picked by car park alone, it would be one in fourteen and one in twelve.
+    const share = (counts: Map<CarPark, number>, name: string): number => (counts.get(parks.find((p) => p.name === name)!) ?? 0) / [...counts.values()].reduce((a, b) => a + b, 0);
+    expect([...into.values()].reduce((a, b) => a + b, 0)).toBeGreaterThan(100);
+    expect([...outOf.values()].reduce((a, b) => a + b, 0)).toBeGreaterThan(100);
+    expect(share(into, 'Domestic Garage')).toBeGreaterThan(0.28);
+    expect(share(into, 'Domestic Garage')).toBeLessThan(0.48);
+    expect(share(outOf, 'Domestic Garage')).toBeGreaterThan(0.36);
+    expect(share(outOf, 'Domestic Garage')).toBeLessThan(0.56);
   });
 
   it('accounts for every curb stop: made, given up, or still to come, and none lost with a vehicle that leaves', () => {
@@ -124,7 +160,7 @@ describe('road traffic at the morning peak', () => {
 describe('a curb stop that cannot be made', () => {
   // Nothing leads onto a road where it comes onto the map: a stop there is on nobody's way.
   const given = once(() => {
-    const roads = new RoadSim(layout.roads, layout.land.bounds, centre, new Rng(3).fork('roads'));
+    const roads = new RoadSim(layout.roads, layout.land.bounds, parks, new Rng(3).fork('roads'));
     roads.airport.scale = 0;
     const nowhere = roads.net.links.find((l) => l.enters)!;
     let time = 7.5 * 3600;

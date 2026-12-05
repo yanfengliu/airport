@@ -366,6 +366,14 @@ export const CONFIG = {
     vehicleSpace: 7,
   },
 
+  /** The car parks the airport's road traffic parks in (src/sim/roads/car-parks.ts). */
+  carParks: {
+    /** How high a storey of a multi-storey car park is, metres: its floor is its area times the storeys its height holds. */
+    storey: 3,
+    /** How far short of a car park's outline a road to it may stop and still be its way in or out, metres: the map draws the road to the gate and the outline round the bays, a car's length or so apart. */
+    gate: 6,
+  },
+
   travellers: {
     /**
      * How early departing parties come (src/sim/behaviour/arrivals/show-up.ts), for a flight at home

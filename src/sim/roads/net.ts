@@ -124,9 +124,9 @@ export interface Link {
    */
   lights: number;
   turn: number;
-  /** The link ends at the edge of the mapped area. */
+  /** Nothing leads on from the link: it ends where the map does, at a car park's gate (car-parks.ts), or where the map stops drawing the road. */
   exits: boolean;
-  /** The link starts at the edge of the mapped area. */
+  /** Nothing leads into the link: it starts where the map does, at a car park's gate, or where the map starts drawing the road. */
   enters: boolean;
 }
 

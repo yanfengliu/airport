@@ -14,6 +14,7 @@ import { layoutFrom } from '../../src/shared/layout-from.ts';
 import { formatClock } from '../../src/shared/sun.ts';
 import { CONFIG } from '../../src/sim/config.ts';
 import { Rng } from '../../src/sim/rng.ts';
+import { carParks } from '../../src/sim/roads/car-parks.ts';
 import { RoadSim } from '../../src/sim/roads/roads.ts';
 import { FOLD_STEPS, Print, fingerprintLine, printRoads } from './fingerprint.ts';
 
@@ -27,9 +28,7 @@ const [hh, mm] = option('start', '07:00').split(':').map(Number);
 
 const layout = layoutFrom((name) => JSON.parse(readFileSync(join(root, 'public', 'data', `${name}.json`), 'utf8')));
 const started = performance.now();
-const gates = layout.airfield.stands.filter((s) => s.contact);
-const centre: [number, number] = [gates.reduce((sum, s) => sum + s.x, 0) / gates.length, gates.reduce((sum, s) => sum + s.y, 0) / gates.length];
-const roads = new RoadSim(layout.roads, layout.land.bounds, centre, new Rng(seed).fork('roads'));
+const roads = new RoadSim(layout.roads, layout.land.bounds, carParks(layout), new Rng(seed).fork('roads'));
 roads.through.scale = Number(option('scale', '1'));
 console.log(`network: ${roads.net.links.length} links; ${roads.through.entryCount} ways in; built in ${(performance.now() - started).toFixed(0)} ms`);
 for (const name of ['US 101', 'I 380']) console.log(`  ${name}: ${Math.round(roads.through.peakOn(name))} vehicles an hour entering at the peak`);

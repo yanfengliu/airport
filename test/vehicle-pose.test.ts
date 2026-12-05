@@ -11,6 +11,7 @@
 import { describe, expect, it } from 'vitest';
 import { laneOffset } from '../src/shared/road-spec.ts';
 import { CONFIG } from '../src/sim/config.ts';
+import { carParks } from '../src/sim/roads/car-parks.ts';
 import { axleBack } from '../src/sim/roads/lane-path.ts';
 import { VehiclePoser, type Pose } from '../src/sim/roads/pose.ts';
 import { RoadSim } from '../src/sim/roads/roads.ts';
@@ -478,9 +479,7 @@ describe('a vehicle drawn between steps', () => {
 describe("the morning's traffic, drawn", () => {
   it('has every vehicle somewhere, where the step before left it, and none leaping', () => {
     const layout = loadLayoutFromDisk();
-    const gates = layout.airfield.stands.filter((s) => s.contact);
-    const centre: [number, number] = [gates.reduce((sum, s) => sum + s.x, 0) / gates.length, gates.reduce((sum, s) => sum + s.y, 0) / gates.length];
-    const roads = new RoadSim(layout.roads, layout.land.bounds, centre, new Rng(1).fork('roads'));
+    const roads = new RoadSim(layout.roads, layout.land.bounds, carParks(layout), new Rng(1).fork('roads'));
     const poser = new VehiclePoser(roads.net);
     const pose: Pose = { x: 0, y: 0, z: 0, heading: 0 };
     const was = new Map<number, { rx: number; ry: number; x: number; y: number; z: number; heading: number }>();

@@ -4,6 +4,7 @@
 import type { Roads } from '../../shared/layout.ts';
 import type { Rng } from '../rng.ts';
 import { AirportTraffic } from './airport.ts';
+import type { CarPark } from './car-parks.ts';
 import { ThroughTraffic } from './demand.ts';
 import { RoadNet } from './net.ts';
 import { RoadTraffic } from './traffic.ts';
@@ -17,14 +18,14 @@ export class RoadSim {
   readonly through: ThroughTraffic;
   readonly airport: AirportTraffic;
 
-  /** `bounds` is the mapped area: west, south, east, north, in metres; `centre` the middle of the terminals. */
-  constructor(roads: Roads, bounds: readonly [number, number, number, number], centre: readonly [number, number], rng: Rng) {
+  /** `bounds` is the mapped area: west, south, east, north, in metres; `parks` the car parks (`carParks`). */
+  constructor(roads: Roads, bounds: readonly [number, number, number, number], parks: readonly CarPark[], rng: Rng) {
     this.net = new RoadNet(roads);
     this.traffic = new RoadTraffic(this.net);
     const [west, south, east, north] = bounds;
     const atEdge = (x: number, y: number): boolean => x < west + EDGE_MARGIN || x > east - EDGE_MARGIN || y < south + EDGE_MARGIN || y > north - EDGE_MARGIN;
     this.through = new ThroughTraffic(this.net, rng.fork('through'), atEdge);
-    this.airport = new AirportTraffic(this.net, roads.edges, rng.fork('airport'), atEdge, centre);
+    this.airport = new AirportTraffic(this.net, roads.edges, rng.fork('airport'), atEdge, parks);
     this.traffic.onArrive = (vehicle) => this.airport.arrived(vehicle);
     this.traffic.onLeave = (vehicle) => {
       this.through.left(vehicle);
