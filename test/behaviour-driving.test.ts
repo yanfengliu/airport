@@ -7,7 +7,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { type Following, fallInSpeed, fallsInBehind, follow, freeRun, stopWithin, stoppingDistance } from '../src/sim/behaviour/driving/following.ts';
-import { type DropBack, type LaneRoom, type Merging, arriveIn, easeBehind, gapAhead, gapBehind, turnAfter } from '../src/sim/behaviour/driving/lanes.ts';
+import { type DropBack, type LaneRoom, type Merging, arriveIn, easeBehind, gapAhead, gapBehind, outFromBehind, turnAfter } from '../src/sim/behaviour/driving/lanes.ts';
 import { AMBER, GREEN, RED, type SignalTiming, amberFor, comingToLine, crosses, lightsFor, shareTurns, showing, stepLights, stopsForLight } from '../src/sim/behaviour/driving/signals.ts';
 
 const DRIVER: Following = { minGap: 2, headway: 1.5, accel: 1.5, brake: 2, hardest: 8, reaction: 0.6, slowest: 1 };
@@ -186,6 +186,38 @@ describe('changing lane', () => {
     expect(gapBehind(DRIVER, ROOM, 0, 0, 10)).toBeCloseTo(DRIVER.minGap + 10 * ROOM.behindOwn, 9);
     expect(gapBehind(DRIVER, ROOM, 0, 4, 10)).toBeCloseTo(DRIVER.minGap + 4 * ROOM.behind + 10 * ROOM.behindOwn, 9);
     expect(gapBehind(DRIVER, ROOM, 1, 4, 10)).toBeCloseTo(DRIVER.minGap / 2 + 4 * DRIVER.reaction + 16 / (2 * DRIVER.hardest), 9);
+  });
+
+  it('moving out from behind one in the lane it leaves, does not run into it before it is out of its way, keeping room to react, and slows no more than that takes', () => {
+    /** A driver moving out from `gap` metres short of touching one doing `leadV`, clear of it `steps` steps on, stepped as the traffic is: the least room it had to spare at the end of a step until then over what it would close in its reaction time, the hardest it braked, and the most its speeding up or braking changed from one step to the next. */
+    const out = (gap: number, v: number, leadV: number, steps: number): { spare: number; hardest: number; changed: number } => {
+      let [spare, hardest, changed, last] = [Infinity, Infinity, 0, NaN];
+      for (let left = steps; left > 0; left -= 1) {
+        const a = Math.min(DRIVER.accel, outFromBehind(DRIVER, v, gap, leadV, left, DT));
+        hardest = Math.min(hardest, a);
+        if (!Number.isNaN(last)) changed = Math.max(changed, Math.abs(a - last));
+        last = a;
+        v = Math.max(0, v + a * DT);
+        gap -= (v - leadV) * DT;
+        spare = Math.min(spare, gap - Math.max(0, v - leadV) * DRIVER.reaction);
+      }
+      return { spare, hardest, changed };
+    };
+    for (const [gap, v, leadV, steps] of [[12, 25, 20, 3], [1.7, 0, 0, 3], [5.5, 4, 0, 3], [3, 6, 0, 5], [8, 9, 0, 5], [12, 12, 0, 5], [8.8, 5.6, 1.4, 3]]) {
+      expect(out(gap, v, leadV, steps).spare, `${gap} m at ${v} m/s behind ${leadV} m/s`).toBeGreaterThanOrEqual(-1e-9);
+    }
+    // At speed from 12 m behind one 5 m/s slower, clear of it in three steps: it need not slow.
+    expect(out(12, 25, 20, 3).hardest).toBeGreaterThan(0);
+    // From a stand close behind one standing, it creeps out; and the plan it makes, it keeps to.
+    expect(out(1.7, 0, 0, 3).hardest).toBeGreaterThan(0);
+    for (const [gap, v, leadV, steps] of [[12, 25, 20, 3], [1.7, 0, 0, 3], [5.5, 4, 0, 3]]) expect(out(gap, v, leadV, steps).changed, `${gap} m at ${v} m/s`).toBeLessThan(1e-9);
+    // Up to it before it is out of its way at its speed, it slows, gently where there is the room: 4 m/s 5.5 m short of one standing.
+    expect(out(5.5, 4, 0, 3).hardest).toBeLessThan(0);
+    expect(out(5.5, 4, 0, 3).hardest).toBeGreaterThan(-DRIVER.brake);
+    // Too near to keep short of it, it brakes as hard as it can; already where it means to stop, it goes no further.
+    expect(outFromBehind(DRIVER, 10, 1, 0, 3, DT)).toBe(-DRIVER.hardest);
+    expect(outFromBehind(DRIVER, 0, 0, 0, 3, DT)).toBe(0);
+    expect(outFromBehind(DRIVER, 0, -0.1, 0, 3, DT)).toBeLessThan(0);
   });
 });
 

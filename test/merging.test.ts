@@ -14,7 +14,7 @@ import { VEHICLE_LENGTH, type Vehicle, type VehicleKind } from '../src/sim/roads
 import type { Curb, Layout, RoadClass } from '../src/shared/layout.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { loadLayoutFromDisk, loadMappedLayoutFromDisk } from './helpers/layout.ts';
-import { LONE, SCENES, WEAVE_FULL, drawnInside, fittedScene, flow, park, place, roomIn, run, slipIn, slipOut, type FittedScene, type Made } from './helpers/road-scenes.ts';
+import { LONE, SCENES, WEAVE_FULL, drawnInside, fittedScene, flow, held as heldBack, midChange, park, place, roomIn, run, slipIn, slipOut, snapped, type FittedScene, type Made } from './helpers/road-scenes.ts';
 import { scene, turnBetween, type Way } from './helpers/small-roads.ts';
 
 const M = 'motorway' as const;
@@ -28,12 +28,16 @@ const wayOf = (on: FittedScene, vehicle: Vehicle): number => on.net.links[vehicl
 const inside = (on: FittedScene): number => drawnInside(on.traffic.vehicles, on.poser).length;
 
 describe('streams through a merge, a fork and a lane drop', () => {
-  it.each(names)('%s: nobody is drawn inside anybody, stands, or misses a turn', (name) => {
+  it.each(names)('%s: nobody is drawn inside anybody, is stopped short of anybody, stands, or misses a turn', (name) => {
     const { ways, speed, streams }: Made = SCENES[name];
     for (const seed of [11, 5]) {
       const result = flow(fittedScene(ways, speed), streams, { seed });
       expect(result.examples, `seed ${seed}`).toEqual([]);
       expect(result.inside).toBe(0);
+      // Nobody loses speed or ground that its driver did not brake off: each saw what was ahead in
+      // time. Before a link's lanes were moved together and drivers moving out of a lane kept from
+      // running into whoever was ahead in it, drivers changing lane did, in every scene but the zip.
+      expect(result.heldExamples, `seed ${seed}`).toEqual([]);
       expect(result.longestStand).toBeLessThan(5);
       expect(result.missedTurns).toBe(0);
       streams.forEach((stream, i) => {
@@ -56,6 +60,7 @@ describe('streams through a merge, a fork and a lane drop', () => {
       const result = flow(made('weave'), WEAVE_FULL, { seed });
       expect(result.examples, `seed ${seed}`).toEqual([]);
       expect(result.inside).toBe(0);
+      expect(result.heldExamples, `seed ${seed}`).toEqual([]);
       expect(result.longestStand).toBeLessThan(5);
       expect(result.missedTurns).toBe(0);
       // The road's own traffic gets on and through as it does beside a ramp that flows.
@@ -568,6 +573,22 @@ describe('room to change lane', () => {
     expect(beside(130, 130)).toBe(true);
   });
 
+  it('is none in the lane over one of another road just past a fork, with one about to come onto that from before the fork', () => {
+    // A car at 20 m/s on the road 10 m past the fork, wanting its outer lane, which lies over the
+    // slip road's inner one; one at 29 m/s 3 m short of the fork in the lane that leads both ways,
+    // bound for the slip road. Looked for on the road before only for the lane wanted itself, it
+    // was not seen: the car moved over in front of it, and it lost 9 m/s within a step.
+    const room = (short: number | null): boolean => {
+      const on = made('option');
+      const car = place(on, 'car', [1], 0, 10, 20);
+      if (short !== null) place(on, 'car', [0, 2], 1, on.net.links[on.link(0)].len - short, 29);
+      return roomIn(on, car, 1, 1);
+    };
+    expect(room(null)).toBe(true);
+    expect(room(3)).toBe(false);
+    expect(room(60)).toBe(true);
+  });
+
   it('is none into a gap whose leader is just past the end of the link', () => {
     const behind = (pastEnd: number | null, going: number): boolean => {
       const on = fittedScene([{ pts: [[-300, 0], [0, 0]], lanes: 2, back: 0, cls: M }, { pts: [[0, 0], [300, 0]], lanes: 2, back: 0, cls: M }], 29);
@@ -604,6 +625,121 @@ describe('room to change lane', () => {
       expect(room(12, 10, ahead)).toBe(false);
       expect(room(25, 10, ahead)).toBe(true);
     }
+  });
+});
+
+describe('moving out of a lane', () => {
+  /** A straight road of `lanes` lanes with a limit of `speed`. */
+  const straight = (lanes: number, cls: RoadClass, speed: number): FittedScene => fittedScene([{ pts: [[-300, 0], [300, 0]], lanes, back: 0, cls }], speed);
+  /** A driver who keeps to `v` and to its lane. */
+  const steady = (on: FittedScene, lane: number, s: number, v: number): Vehicle => {
+    const vehicle = place(on, 'car', [0], lane, s, v);
+    vehicle.keenness = v / on.net.links[on.link(0)].speed;
+    vehicle.nextChange = 1e9;
+    return vehicle;
+  };
+  /** A car with its front `s` metres along, going `v`, that has just begun to move from lane `from` to lane `to`. */
+  const movingOut = (on: FittedScene, from: number, to: number, s: number, v: number): Vehicle => {
+    const car = midChange(on, place(on, 'car', [0], to, s, v), from, 0);
+    car.nextChange = 1e9;
+    return car;
+  };
+  /** Run a scene: the most speed anyone lost in a step beyond what they braked off, the slowest `car` went and the hardest it braked, and how many times two were drawn one inside the other. */
+  const watch = (on: FittedScene, car: Vehicle, seconds: number): { snapped: number; slowest: number; hardest: number; inside: number } => {
+    const seen = { snapped: 0, slowest: car.v, hardest: 0, inside: 0 };
+    run(on, seconds, () => {
+      for (const vehicle of on.traffic.vehicles) seen.snapped = Math.max(seen.snapped, snapped(vehicle));
+      seen.slowest = Math.min(seen.slowest, car.v);
+      seen.hardest = Math.min(seen.hardest, car.accel);
+      seen.inside += inside(on);
+    });
+    return seen;
+  };
+
+  it('pulling out at speed from behind a slower driver, to either side, it goes by without slowing', () => {
+    // A car at 25 m/s 12 m behind one at 20 m/s in the middle lane of three, just begun to move out
+    // of it: it is clear of that lane 1.4 s on, 7 m nearer, with room to spare, and need not slow.
+    // Moved a lane at a time, the one in the lane it was leaving was taken where it had been a step
+    // before for a car moving to the lane on one side, and that car lost 5 m/s within the step.
+    for (const to of [0, 2]) {
+      const on = straight(3, M, 29);
+      steady(on, 1, 120, 20);
+      const car = movingOut(on, 1, to, 120 - VEHICLE_LENGTH.car - 12, 25);
+      const seen = watch(on, car, 6);
+      expect(seen.snapped, `to lane ${to}`).toBe(0);
+      expect(seen.slowest, `to lane ${to}`).toBeGreaterThanOrEqual(25);
+      expect(seen.inside, `to lane ${to}`).toBe(0);
+      expect(car.lane).toBe(to);
+    }
+  });
+
+  it('moving out of a lane that another is moving into from the far side, it is not slowed for that one: they are a lane apart', () => {
+    // A car at 25 m/s moving from the middle lane of three to the inner one, 3 m behind one at 18
+    // m/s that began a step before to move from the outer lane to the middle one: the two go across
+    // side by side, a lane apart. Counted as in the lane the car is leaving, that one was in its
+    // way, and it lost 7 m/s within the step.
+    const on = straight(3, M, 29);
+    midChange(on, steady(on, 1, 120, 18), 2, CONFIG.dt / CONFIG.driving.laneChangeSeconds);
+    const car = movingOut(on, 1, 0, 120 - VEHICLE_LENGTH.car - 3, 25);
+    const seen = watch(on, car, 6);
+    expect(seen.snapped).toBe(0);
+    expect(seen.slowest).toBeGreaterThanOrEqual(25);
+    expect(seen.inside).toBe(0);
+  });
+
+  it('moving into a lane that another is moving out of to the far side, it is not slowed for that one: they are a lane apart', () => {
+    // A car at 25 m/s moving from the inner lane of three to the middle one, 5 m behind one at 20
+    // m/s that began a step before to move from the middle lane to the outer one: the two go across
+    // side by side, a lane apart. Counted as still in the lane the car is moving into, that one
+    // was followed as one ahead in it is, and the car braked at 7 m/s² for it.
+    const on = straight(3, M, 29);
+    midChange(on, steady(on, 2, 120, 20), 1, CONFIG.dt / CONFIG.driving.laneChangeSeconds);
+    const car = movingOut(on, 0, 1, 120 - VEHICLE_LENGTH.car - 5, 25);
+    const seen = watch(on, car, 6);
+    expect(seen.snapped).toBe(0);
+    expect(seen.slowest).toBeGreaterThanOrEqual(25);
+    expect(seen.inside).toBe(0);
+  });
+
+  it('pulling out from close behind one standing at the kerb, it eases out by it and is not stopped dead', () => {
+    // A car in the kerb lane 6 m short of one standing there, at 4 m/s, and another standing 2.2 m
+    // short of it, the gap drivers leave standing, each just begun to move out to the lane beside:
+    // at the speed it is going the first would be up to it in 1.4 s, before it is clear of its lane,
+    // and the second has nothing to go on. Free of the lane it was leaving as soon as it had begun,
+    // each sped up into the one standing and was stopped dead within a step, the first from 6.7
+    // m/s. Easing out, each is by it without braking harder than drivers like to.
+    for (const [gap, v] of [
+      [6, 4],
+      [CONFIG.driving.follow.minGap, 0],
+    ]) {
+      const on = straight(2, P, 13.4);
+      const standing = park(place(on, 'car', [0], 1, 120, 0));
+      const car = movingOut(on, 1, 0, 120 - VEHICLE_LENGTH.car - gap, v);
+      const seen = watch(on, car, 8);
+      expect(seen.snapped, `${gap} m short at ${v} m/s`).toBe(0);
+      expect(seen.inside, `${gap} m short at ${v} m/s`).toBe(0);
+      expect(car.s - car.length, `${gap} m short at ${v} m/s`).toBeGreaterThan(standing.s);
+      expect(seen.hardest, `${gap} m short at ${v} m/s`).toBeGreaterThanOrEqual(-CONFIG.driving.follow.brake);
+    }
+  });
+});
+
+describe('on to the next link', () => {
+  it('two in a lane that both cross to the next link in one step keep their order there', () => {
+    // A car 1 m short of the end of a link at 25 m/s and another 4 m behind it, both crossing in
+    // the step. Gone on in the order they came onto the road, the one behind, there first, took
+    // the start of the lane ahead, and the one in front was held at the end of its link, 11 m
+    // back, at the other's speed.
+    const on = fittedScene([{ pts: [[-300, 0], [0, 0]], lanes: 2, back: 0, cls: M }, { pts: [[0, 0], [300, 0]], lanes: 2, back: 0, cls: M }], 29);
+    const end = on.net.links[on.link(0)].len;
+    const behind = place(on, 'car', [0, 1], 0, end - 1 - VEHICLE_LENGTH.car - 4, 25);
+    const front = place(on, 'car', [0, 1], 0, end - 1, 25);
+    behind.nextChange = front.nextChange = 1e9;
+    run(on, CONFIG.dt);
+    expect([front.link, behind.link]).toEqual([on.link(1), on.link(1)]);
+    expect(front.s - front.length).toBeGreaterThan(behind.s);
+    expect(snapped(front)).toBe(0);
+    expect(inside(on)).toBe(0);
   });
 });
 
@@ -859,6 +995,48 @@ describe('past a fork, in a lane that another road springs from too', () => {
     expect(wayOf(on, car)).toBe(1);
     expect(car.s).toBeLessThanOrEqual(stood.s - stood.length);
     expect(car.v).toBe(0);
+  });
+
+  it('a driver short of a short piece of road before the fork sees one standing past it, and stops behind them by braking', () => {
+    // An 18 m piece of road before the fork; someone standing 1 m past it on the slip road's inner
+    // lane, which lies over the road's outer one; and a car at 20 m/s 100 m short of the piece,
+    // carrying on along the road in the lane that leads both ways. Looked for in a lane of another
+    // road only past the end of a driver's own link, the one standing was seen only from the
+    // piece, too near to stop for: the car braked its hardest from 25 m/s, came over the fork into
+    // them and was stopped dead there from 18 m/s within a step.
+    const on = fittedScene([{ pts: [[-600, 0], [-18, 0]], lanes: 3, back: 0, cls: M }, { pts: [[-18, 0], [0, 0]], lanes: 3, back: 0, cls: M }, { pts: [[0, 0], [600, 0]], lanes: 2, back: 0, cls: M }, { pts: slipOut(0, 1), lanes: 2, back: 0, cls: 'motorway_link', speed: 22 }], 29);
+    const stood = park(place(on, 'car', [3], 0, 1 + VEHICLE_LENGTH.car, 0));
+    const car = place(on, 'car', [0, 1, 2], 1, on.net.links[on.link(0)].len - 100, 20);
+    car.nextChange = 1e9;
+    let lost = 0;
+    let hardest = 0;
+    run(on, 25, () => {
+      expect(inside(on)).toBe(0);
+      lost = Math.max(lost, snapped(car));
+      hardest = Math.min(hardest, car.accel);
+    });
+    expect(lost).toBeLessThan(1e-9);
+    expect(hardest).toBeGreaterThan(-CONFIG.driving.follow.hardest);
+    expect(car.v).toBeLessThan(0.01);
+    expect(wayOf(on, car)).toBe(1);
+    const gap = on.net.links[on.link(1)].len - car.s + stood.s - stood.length;
+    expect(gap).toBeGreaterThan(2);
+    expect(gap).toBeLessThan(3);
+  });
+
+  it('a driver close behind one on the other road goes as far as its speed takes it, not kept short of where that one was', () => {
+    // A car on the road 2 m behind one on the slip road just past the fork, in the lanes that lie
+    // over each other, both at 20 m/s, as a keen move over can leave it. Moved a road at a time,
+    // the road before the slip road, it was kept short of where the other had been a step before,
+    // and went 1.6 m of the 8 its speed took it.
+    const on = made('option');
+    const ahead = place(on, 'car', [2], 0, 40, 20);
+    const car = place(on, 'car', [1], 1, 40 - VEHICLE_LENGTH.car - 2, 20);
+    ahead.nextChange = car.nextChange = 1e9;
+    run(on, CONFIG.dt);
+    expect(heldBack(car)).toBe(false);
+    expect(car.s - car.ps).toBeGreaterThan(5);
+    expect(inside(on)).toBe(0);
   });
 
   it('a driver behind a lorry does not pull out to pass into the lane they stand over', () => {
@@ -1732,9 +1910,7 @@ describe('the kerb', () => {
     pulledUpAt(on, [99, 128 + car, ...row(128 + 2 * car + CONFIG.driving.follow.minGap, 396.5)]);
     const creeping = place(on, 'car', [0, 1], 1, 108, 0);
     on.traffic.planStop(creeping, on.link(0), 118, 120);
-    creeping.fromLane = 0;
-    creeping.slide = creeping.pslide = 0.3;
-    (on.traffic as unknown as { addChanging(v: Vehicle): void }).addChanging(creeping);
+    midChange(on, creeping, 0, 0.3);
     const holding = park(place(on, 'car', [0, 1], 0, 113, 0));
     holding.stoppedUntil = holding.stopFor = 2;
     const driver = place(on, 'car', [0, 2], 1, 99 - car - CONFIG.driving.follow.minGap, 0);
@@ -1756,9 +1932,7 @@ describe('the kerb', () => {
     pulledUpAt(on, [128 + car, ...row(128 + 2 * car + CONFIG.driving.follow.minGap, 396.5)]);
     const creeping = place(on, 'car', [0, 1], 1, 108, 0);
     on.traffic.planStop(creeping, on.link(0), 118, 120);
-    creeping.fromLane = 0;
-    creeping.slide = creeping.pslide = 0.3;
-    (on.traffic as unknown as { addChanging(v: Vehicle): void }).addChanging(creeping);
+    midChange(on, creeping, 0, 0.3);
     const holding = park(place(on, 'car', [0, 1], 0, 113, 0));
     holding.stoppedUntil = holding.stopFor = 2;
     const driver = place(on, 'car', [0, 2], 0, 113 - car - CONFIG.driving.follow.minGap, 0);

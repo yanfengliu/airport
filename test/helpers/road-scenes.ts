@@ -211,6 +211,8 @@ export interface Flow {
   missedTurns: number;
   /** The hardest anyone braked, m/s²: less than nothing. */
   hardest: number;
+  /** The first few times anyone was stopped short of running into someone (`held`). */
+  heldExamples: string[];
 }
 
 const MIX: VehicleKind[] = ['car', 'car', 'car', 'suv', 'suv', 'van', 'truck', 'car', 'taxi', 'bus'];
@@ -225,7 +227,7 @@ export function flow(on: Scene, streams: readonly Stream[], options: { minutes?:
   const scale = options.scale ?? 1;
   const rng = new Rng(options.seed ?? 11);
   const origin = new Map<number, number>();
-  const result: Flow = { entered: streams.map(() => 0), through: streams.map(() => 0), inside: 0, examples: [], longestStand: 0, slowest: Infinity, missedTurns: 0, hardest: 0 };
+  const result: Flow = { entered: streams.map(() => 0), through: streams.map(() => 0), inside: 0, examples: [], longestStand: 0, slowest: Infinity, missedTurns: 0, hardest: 0, heldExamples: [] };
   const owed = streams.map(() => 0);
   traffic.onLeave = (vehicle) => {
     const from = origin.get(vehicle.id);
@@ -251,6 +253,9 @@ export function flow(on: Scene, streams: readonly Stream[], options: { minutes?:
     for (const vehicle of traffic.vehicles) {
       if (time > 120) result.slowest = Math.min(result.slowest, vehicle.v);
       result.hardest = Math.min(result.hardest, vehicle.accel);
+      if (held(vehicle) && result.heldExamples.length < 6) {
+        result.heldExamples.push(`${time.toFixed(1)} s: ${vehicle.kind} on way ${net.links[vehicle.link].edge} lane ${vehicle.lane}${vehicle.fromLane !== vehicle.lane && vehicle.slide < 1 ? ` from ${vehicle.fromLane}` : ''}, ${vehicle.pv.toFixed(1)} m/s braking ${vehicle.accel.toFixed(1)} to ${vehicle.v.toFixed(1)}, ${(vehicle.s - vehicle.ps).toFixed(2)} m on, ${(net.links[vehicle.link].len - vehicle.s).toFixed(0)} m to go`);
+      }
     }
     const now = new Set<string>();
     for (const [a, b] of drawnInside(traffic.vehicles, poser)) {
@@ -302,6 +307,30 @@ export function park(vehicle: Vehicle): Vehicle {
   vehicle.stopFor = 1e9;
   vehicle.stoppedUntil = 1e9;
   return vehicle;
+}
+
+/** Have a vehicle put in a lane be part way across to it from lane `from`, `slide` of the way through its change. */
+export function midChange(on: Scene, vehicle: Vehicle, from: number, slide: number): Vehicle {
+  vehicle.fromLane = from;
+  vehicle.slide = vehicle.pslide = slide;
+  (on.traffic as unknown as { addChanging(v: Vehicle): void }).addChanging(vehicle);
+  return vehicle;
+}
+
+/** The speed, m/s, a vehicle lost in the step just made beyond what its driver braked off: none unless it was stopped short of running into someone. */
+export function snapped(vehicle: Vehicle): number {
+  return Math.max(0, Math.max(0, vehicle.pv + vehicle.accel * CONFIG.dt) - vehicle.v);
+}
+
+/**
+ * Whether a vehicle was stopped short of running into someone in the step just made: it lost speed
+ * its driver did not brake off (`snapped`), or went less far than its speed took it, kept short of
+ * someone going as fast. A vehicle that has just pulled up at its place is let lose what it had
+ * left, under a walking pace.
+ */
+export function held(vehicle: Vehicle): boolean {
+  if (vehicle.stoppedUntil >= 0) return false;
+  return snapped(vehicle) > 1e-9 || vehicle.v * CONFIG.dt - (vehicle.s - vehicle.ps) > 1e-9;
 }
 
 /** Whether the traffic would let a vehicle begin to move across to `lane` now, as keen to as `keen`: 1 for one that must. */

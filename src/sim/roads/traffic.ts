@@ -9,7 +9,7 @@
 // lane leads and finds another way, rather than stopping in a moving lane.
 
 import { fallInSpeed, fallsInBehind, follow, freeRun, stoppingDistance, stopWithin } from '../behaviour/driving/following.ts';
-import { arriveIn, easeBehind, gapAhead, gapBehind, turnAfter } from '../behaviour/driving/lanes.ts';
+import { arriveIn, easeBehind, gapAhead, gapBehind, outFromBehind, turnAfter } from '../behaviour/driving/lanes.ts';
 import { GREEN, amberFor, comingToLine, stopsForLight } from '../behaviour/driving/signals.ts';
 import { CONFIG } from '../config.ts';
 import { Rng } from '../rng.ts';
@@ -167,6 +167,11 @@ const CHANGE_AGAIN = DRIVING.changeAgain;
  * lane it is leaving: two vehicles side by side closer than this would be inside each other.
  */
 const CLEAR_OF_LANE = 0.6;
+/**
+ * The nearest, metres, that one vehicle is let come to the back of another as it moves: nearer, they
+ * would touch. A driver moving out from behind another means to come no nearer (`outFromBehind`).
+ */
+const TOUCHING = 0.4;
 /** A driver who has come to a stand this near to where it meant to pull up, metres, with the whole of the vehicle at the curb, has pulled up: behind someone already there, as often as not. */
 const STOP_REACH = 22;
 /** A driver in the kerb lane pulls up for its place until it is this far past it, metres; from there it has driven by. */
@@ -219,6 +224,15 @@ export class RoadTraffic {
   private readonly changing: Vehicle[][];
   /** Links whose list of vehicles changing lane is not empty. */
   private readonly changingOn: number[] = [];
+  /**
+   * The lanes whose vehicles are moved together, from the front (`step`): all of a link's, with
+   * those of the links whose lanes lie over its own where they part (`Link.twins`).
+   */
+  private readonly moveGroups: Vehicle[][][];
+  /** For each lane of the group being moved, the next of its vehicles to move. */
+  private readonly nextToMove: number[];
+  /** The vehicles past the end of their link this step, to go on to the next (`step`). */
+  private readonly crossing: Vehicle[] = [];
   private nextId = 1;
   /** Works out where a vehicle is on the ground, for a change of lane cut short (`carryOver`) or a turn not made (`carryFrom`). */
   private readonly poser: VehiclePoser;
@@ -242,6 +256,19 @@ export class RoadTraffic {
     this.lanes = net.links.map((link) => Array.from({ length: link.lanes }, () => []));
     this.changing = net.links.map(() => []);
     this.signals = new Signals(net, amberOf);
+    // Links whose lanes lie over each other where they part go together, and with them any that
+    // lie over either of those.
+    const root = net.links.map((link) => link.id);
+    const find = (id: number): number => (root[id] === id ? id : (root[id] = find(root[id])));
+    for (const link of net.links) for (const twins of link.twins) for (const twin of twins) root[find(twin.link)] = find(link.id);
+    const groups = new Map<number, Vehicle[][]>();
+    for (const link of net.links) {
+      const group = groups.get(find(link.id));
+      if (group) group.push(...this.lanes[link.id]);
+      else groups.set(find(link.id), [...this.lanes[link.id]]);
+    }
+    this.moveGroups = [...groups.values()];
+    this.nextToMove = new Array<number>(this.moveGroups.reduce((most, group) => Math.max(most, group.length), 0)).fill(0);
   }
 
   /** Vehicles on a link, for measuring flow and speed. */
@@ -579,22 +606,49 @@ export class RoadTraffic {
 
   /**
    * The nearest vehicle ahead of `s` that is still pulling out of `lane` into a lane beside it:
-   * until it is clear, it is in the way of both. Null for none within `reach` metres.
+   * until it is clear, it is in the way of both. Null for none within `reach` metres; and, for a
+   * vehicle `by` that is itself changing lane, none it is clear of to one side (`inLine`).
    */
-  private leavingAhead(linkId: number, lane: number, s: number, reach: number): Vehicle | null {
+  private leavingAhead(linkId: number, lane: number, s: number, reach: number, by?: Vehicle): Vehicle | null {
     let best: Vehicle | null = null;
     for (const other of this.changing[linkId]) {
       if (!this.stillLeaving(other, linkId, lane) || other.s <= s || other.s - other.length > s + reach) continue;
+      if (by && !inLine(by, other, 0)) continue;
       if (!best || other.s < best.s) best = other;
     }
     return best;
   }
 
-  /** For a vehicle part way through a change of lane, the one ahead of it in the lane it is leaving. */
-  private aheadInLaneLeft(vehicle: Vehicle, linkId: number): Vehicle | null {
+  /**
+   * For a vehicle part way through a change of lane, the first ahead of it in the lane it is
+   * leaving, within `reach` of its front, that it is not yet clear of to one side (`inLine`): not
+   * one moving into that lane a lane's width from it.
+   */
+  private aheadInLaneLeft(vehicle: Vehicle, linkId: number, reach: number): Vehicle | null {
     if (!this.stillLeaving(vehicle, linkId, vehicle.fromLane)) return null;
     const list = this.lanes[linkId][vehicle.fromLane];
-    return list[this.firstBeyond(list, vehicle.s)] ?? null;
+    for (let k = this.firstBeyond(list, vehicle.s); k < list.length && list[k].s - list[k].length <= vehicle.s + reach; k += 1) {
+      if (inLine(vehicle, list[k], 0)) return list[k];
+    }
+    return null;
+  }
+
+  /**
+   * How hard a vehicle moving out of a lane may speed up, m/s², so as not to run into whoever is
+   * ahead in that lane before it is out of their way (`outFromBehind`): the first it will still be
+   * in line with at a move before then (`stepsInLine`). No limit while it is clear of them all.
+   */
+  private outOfLane(vehicle: Vehicle, linkId: number, dt: number): number {
+    if (!this.stillLeaving(vehicle, linkId, vehicle.fromLane)) return Infinity;
+    const list = this.lanes[linkId][vehicle.fromLane];
+    // No further than it could go in a whole change of lane.
+    const reach = LANE_CHANGE_SECONDS * (vehicle.v + FOLLOW.accel * LANE_CHANGE_SECONDS);
+    for (let k = this.firstBeyond(list, vehicle.s); k < list.length && list[k].s - list[k].length <= vehicle.s + reach; k += 1) {
+      const other = list[k];
+      const steps = stepsInLine(vehicle, other, dt);
+      if (steps > 0) return outFromBehind(FOLLOW, vehicle.v, other.s - other.length - TOUCHING - vehicle.s, other.v, steps, dt);
+    }
+    return Infinity;
   }
 
   /** A vehicle pulling out of `lane` whose body overlaps the stretch from `rear` to `front`, or comes within `margin`. */
@@ -637,12 +691,14 @@ export class RoadTraffic {
       // Someone at the start of that lane who is pulling out of it is still in the way.
       const leaving = this.leavingAhead(c.link, lane, -50, (first ? first.s : SEEN - gap) + 50);
       if (leaving && (!first || leaving.s < first.s)) first = leaving;
-      // And so is the last one into a lane of another road that springs from the lane this one does.
-      if (k === 0) {
-        for (const twin of next.twins[lane]) {
-          const last = this.lanes[twin.link][twin.lane][0];
-          if (last && last.s - last.length < twin.until && (!first || last.s - last.length < first.s - first.length)) first = last;
-        }
+      // And so is the last one into a lane of another road that springs from the lane this one does,
+      // at whichever link on it is. Looked for only on the link just after a driver's own, a queue
+      // standing in the other road's lane a metre past a fork was seen only from the short piece of
+      // road before it, too near to stop for, and a driver was stopped dead from 6 m/s at the fork
+      // (on the map, on seed 3 at 12:00, turning off East Millbrae Avenue past a queue on it).
+      for (const twin of next.twins[lane]) {
+        const last = this.lanes[twin.link][twin.lane][0];
+        if (last && last.s - last.length < twin.until && (!first || last.s - last.length < first.s - first.length)) first = last;
       }
       if (first) return { gap: gap + first.s - first.length, v: first.v };
       gap += next.len;
@@ -909,8 +965,10 @@ export class RoadTraffic {
           accel = Math.min(accel, this.merging(vehicle, link, now, desired));
           if (link.twins[lane].length) accel = Math.min(accel, this.parting(vehicle, link, lane, desired));
           // Someone ahead pulling out of this lane is still in it until they are across.
-          const leaving = this.leavingAhead(linkId, lane, vehicle.s, leader ? leader.s - vehicle.s : 200);
+          const leaving = this.leavingAhead(linkId, lane, vehicle.s, leader ? leader.s - vehicle.s : 200, vehicle);
           if (leaving) accel = Math.min(accel, follow(FOLLOW, vehicle.v, desired, leaving.s - leaving.length - vehicle.s, leaving.v));
+          // Pulling out of a lane, not into whoever is ahead in it before it is out of their way.
+          accel = Math.min(accel, this.outOfLane(vehicle, linkId, dt));
           // Ease off for someone who has asked to come in ahead.
           const guest = vehicle.letIn;
           if (guest) {
@@ -959,54 +1017,66 @@ export class RoadTraffic {
       }
     }
 
-    // Then move everyone, each lane from the front, so nobody can end up inside the one ahead.
-    for (let linkId = 0; linkId < this.lanes.length; linkId += 1) {
-      const byLane = this.lanes[linkId];
-      for (let lane = 0; lane < byLane.length; lane += 1) {
-        const list = byLane[lane];
-        for (let i = list.length - 1; i >= 0; i -= 1) {
-          const vehicle = list[i];
-          if (vehicle.stoppedUntil >= 0) continue;
-          vehicle.v = Math.max(0, vehicle.v + vehicle.accel * dt);
-          let s = vehicle.s + vehicle.v * dt;
-          const leader = list[i + 1];
-          if (leader) {
-            const room = leader.s - leader.length - 0.4;
-            if (s > room) {
-              s = Math.max(vehicle.s, room);
-              vehicle.v = Math.min(vehicle.v, leader.v);
-            }
+    // Then move everyone, so nobody can end up inside the one ahead: from the front, across all the
+    // lanes of a link and of the links whose lanes lie over its own where they part, so that
+    // whoever is ahead in any of them has moved before anyone behind is kept short of them, and is
+    // kept short of where they are, not where they were. Moved a lane at a time, one moving out
+    // of a lane moved before it was kept short of where whoever was ahead there had been a step
+    // before, and lost whatever speed that took within the step.
+    const next = this.nextToMove;
+    for (const group of this.moveGroups) {
+      for (let k = 0; k < group.length; k += 1) next[k] = group[k].length - 1;
+      for (;;) {
+        let from = -1;
+        for (let k = 0; k < group.length; k += 1) if (next[k] >= 0 && (from < 0 || group[k][next[k]].s > group[from][next[from]].s)) from = k;
+        if (from < 0) break;
+        const list = group[from];
+        const i = next[from]--;
+        const vehicle = list[i];
+        if (vehicle.stoppedUntil >= 0) continue;
+        const linkId = vehicle.link;
+        const lane = vehicle.lane;
+        vehicle.v = Math.max(0, vehicle.v + vehicle.accel * dt);
+        let s = vehicle.s + vehicle.v * dt;
+        const leader = list[i + 1];
+        if (leader) {
+          const room = leader.s - leader.length - TOUCHING;
+          if (s > room) {
+            s = Math.max(vehicle.s, room);
+            vehicle.v = Math.min(vehicle.v, leader.v);
           }
-          // Nor into someone still pulling out of this lane, nor, while this one is still partly in
-          // the lane it is leaving, into whoever is ahead there: it is moving out of their way and
-          // need not keep its distance, only not touch.
-          for (const other of [this.leavingAhead(linkId, lane, vehicle.s, s - vehicle.s + 1), this.aheadInLaneLeft(vehicle, linkId)]) {
-            if (!other) continue;
-            const room = other.s - other.length - 0.4;
-            if (s > room) {
-              s = Math.max(vehicle.s, room);
-              vehicle.v = Math.min(vehicle.v, other.v);
-            }
-          }
-          // Nor into the one ahead in a lane that has only just parted from this one.
-          for (const twin of net.links[linkId].twins[lane]) {
-            if (vehicle.s >= twin.until) continue;
-            const others = this.lanes[twin.link][twin.lane];
-            const other = others[this.firstBeyond(others, vehicle.s)];
-            if (!other || other.s - other.length > twin.until) continue;
-            const room = other.s - other.length - 0.4;
-            if (s > room) {
-              s = Math.max(vehicle.s, room);
-              vehicle.v = Math.min(vehicle.v, other.v);
-            }
-          }
-          vehicle.s = s;
         }
+        // Nor into someone still pulling out of this lane, nor, while this one is still partly in
+        // the lane it is leaving, into whoever is ahead there: it is moving out of their way and
+        // need not keep its distance, only not touch (`outOfLane`). Either only while the two are
+        // not yet clear of each other to one side.
+        for (const other of [this.leavingAhead(linkId, lane, vehicle.s, s - vehicle.s + 1, vehicle), this.aheadInLaneLeft(vehicle, linkId, s - vehicle.s + 1)]) {
+          if (!other) continue;
+          const room = other.s - other.length - TOUCHING;
+          if (s > room) {
+            s = Math.max(vehicle.s, room);
+            vehicle.v = Math.min(vehicle.v, other.v);
+          }
+        }
+        // Nor into the one ahead in a lane that has only just parted from this one.
+        for (const twin of net.links[linkId].twins[lane]) {
+          if (vehicle.s >= twin.until) continue;
+          const others = this.lanes[twin.link][twin.lane];
+          const other = others[this.firstBeyond(others, vehicle.s)];
+          if (!other || other.s - other.length > twin.until) continue;
+          const room = other.s - other.length - TOUCHING;
+          if (s > room) {
+            s = Math.max(vehicle.s, room);
+            vehicle.v = Math.min(vehicle.v, other.v);
+          }
+        }
+        vehicle.s = s;
       }
     }
 
     // Then the things that move a vehicle from one list to another. Over the whole fleet rather
     // than lane by lane, since the lanes change under them.
+    const crossing = this.crossing;
     for (const vehicle of this.vehicles) {
       if (vehicle.stoppedUntil >= 0 || vehicle.gone) continue;
       const link = net.links[vehicle.link];
@@ -1036,10 +1106,20 @@ export class RoadTraffic {
         continue;
       }
       if (now >= vehicle.nextChange && vehicle.slide >= 1) this.considerLaneChange(vehicle, link, now);
-      // On to the next link, and to the one after where that is shorter than the step: left beyond
-      // the end of a link it could not leave, a vehicle would be put back to its end a step later.
-      for (let on = link, hops = 0; vehicle.s >= on.len && hops < MOST_HOPS && this.advance(vehicle, on); hops += 1) on = net.links[vehicle.link];
+      if (vehicle.s >= link.len) crossing.push(vehicle);
     }
+
+    // On to the next link, and to the one after where that is shorter than the step: left beyond
+    // the end of a link it could not leave, a vehicle would be put back to its end a step later.
+    // From the front, whoever is furthest past the end of its link first, so that nobody behind
+    // takes the room ahead of one in front of it: gone on first in whatever order the fleet is
+    // in, one behind took the start of the lane ahead and held the one in front at the end of
+    // its link, at its own speed.
+    crossing.sort((a, b) => b.s - net.links[b.link].len - (a.s - net.links[a.link].len));
+    for (const vehicle of crossing) {
+      for (let on = net.links[vehicle.link], hops = 0; vehicle.s >= on.len && hops < MOST_HOPS && this.advance(vehicle, on); hops += 1) on = net.links[vehicle.link];
+    }
+    crossing.length = 0;
 
     // Tidy: drop the gone.
     for (let i = this.vehicles.length - 1; i >= 0; i -= 1) {
@@ -1233,30 +1313,43 @@ export class RoadTraffic {
     if (behind) {
       const gap = vehicle.s - vehicle.length - behind.s;
       if (gap < gapBehind(FOLLOW, ROOM, keen, behind.v - vehicle.v, behind.v)) ok = false;
-    } else if (vehicle.s - vehicle.length < 40) {
-      // Nobody behind on this link, but someone may be about to come onto this lane from the link
-      // before: cutting in at the very start of a link would leave them no way in.
-      const rear = vehicle.s - vehicle.length;
-      for (const feederId of this.net.links[vehicle.link].prev) {
-        const feeder = this.net.links[feederId];
-        const c = this.net.connection(feederId, vehicle.link);
-        if (!c) continue;
-        for (let from = c.lo; from <= c.hi; from += 1) {
-          if (lane < this.net.entryFirst(c, from) || lane > this.net.entryLast(c, from)) continue;
-          const queue = this.lanes[feederId][from];
-          const coming = queue[queue.length - 1];
-          if (!coming || coming.route[coming.routeAt] !== vehicle.link || this.laneInto(coming, c, from, 0) !== lane) continue;
-          if (rear + (feeder.len - coming.s) < Math.max(FOLLOW.minGap, gapBehind(FOLLOW, ROOM, keen, coming.v - vehicle.v, coming.v))) ok = false;
-        }
-      }
-    }
+    } else if (this.comingIn(vehicle, vehicle.link, lane, keen)) ok = false;
     // Nor beside someone in a lane that runs together with that one ahead, or that has only just
     // parted from it: they are as good as in it.
     if (ok && (this.mergingBeside(vehicle, lane, keen) || this.partingBeside(vehicle, lane, keen))) ok = false;
     return { ok, behind, blocker };
   }
 
-  /** Whether someone in a lane that springs from the one `lane` does (`Link.twins`) is where `vehicle` would be in `lane`, or too near in front or behind. */
+  /**
+   * Whether, with nobody behind a vehicle in `lane` of link `linkId` (its own link, or one whose
+   * lanes lie over its own where they part, as far along), someone on a link before is about to
+   * come onto that lane too near behind it: cutting in at the very start of a link would leave
+   * them no way in.
+   */
+  private comingIn(vehicle: Vehicle, linkId: number, lane: number, keen: number): boolean {
+    const rear = vehicle.s - vehicle.length;
+    if (rear >= 40) return false;
+    for (const feederId of this.net.links[linkId].prev) {
+      const feeder = this.net.links[feederId];
+      const c = this.net.connection(feederId, linkId);
+      if (!c) continue;
+      for (let from = c.lo; from <= c.hi; from += 1) {
+        if (lane < this.net.entryFirst(c, from) || lane > this.net.entryLast(c, from)) continue;
+        const queue = this.lanes[feederId][from];
+        const coming = queue[queue.length - 1];
+        if (!coming || coming.route[coming.routeAt] !== linkId || this.laneInto(coming, c, from, 0) !== lane) continue;
+        if (rear + (feeder.len - coming.s) < Math.max(FOLLOW.minGap, gapBehind(FOLLOW, ROOM, keen, coming.v - vehicle.v, coming.v))) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether someone in a lane that springs from the one `lane` does (`Link.twins`) is where
+   * `vehicle` would be in `lane`, or too near in front or behind, or about to come onto it from
+   * the link before (`comingIn`): passed over, one coming up to a fork moved in, in the lane over
+   * the one it went on into, right in front of one a step from the fork that came on at speed.
+   */
   private partingBeside(vehicle: Vehicle, lane: number, keen: number): boolean {
     for (const twin of this.net.links[vehicle.link].twins[lane]) {
       // The lane it is in: who is ahead and behind it there it has kept clear of already.
@@ -1266,7 +1359,7 @@ export class RoadTraffic {
       const front = list[index];
       const behind = index > 0 ? list[index - 1] : null;
       if (front && front.s - front.length - vehicle.s < gapAhead(FOLLOW, ROOM, keen, vehicle.v - front.v)) return true;
-      if (behind && vehicle.s - vehicle.length - behind.s < gapBehind(FOLLOW, ROOM, keen, behind.v - vehicle.v, behind.v)) return true;
+      if (behind ? vehicle.s - vehicle.length - behind.s < gapBehind(FOLLOW, ROOM, keen, behind.v - vehicle.v, behind.v) : twin.link !== vehicle.link && this.comingIn(vehicle, twin.link, twin.lane, keen)) return true;
     }
     return false;
   }
@@ -1902,6 +1995,34 @@ const standsAt = (vehicle: Vehicle, link: number): number => (vehicle.stoppedUnt
 
 /** How far along its link a vehicle with a place there can pull up no further than: `STOP_REACH` past the place, or the end of the curb. */
 const stopEnd = (vehicle: Vehicle): number => Math.min(vehicle.stopS + STOP_REACH, vehicle.stopTo);
+
+/**
+ * Where a vehicle is across its link, in lanes, `later` (a share of a whole change) further through
+ * any change of lane it is making than it is now: its lane, or part way to it from the one it is
+ * leaving, as it is drawn (`VehiclePoser`).
+ */
+const across = (vehicle: Vehicle, later: number): number => (vehicle.fromLane === vehicle.lane ? vehicle.lane : vehicle.fromLane + (vehicle.lane - vehicle.fromLane) * smooth(vehicle.slide + later));
+
+/**
+ * Whether two vehicles on a link are, `later` further through any change of lane they are making,
+ * near enough across it that the one behind would run into the other: not clear of each other to
+ * one side (`CLEAR_OF_LANE`).
+ */
+const inLine = (a: Vehicle, b: Vehicle, later: number): boolean => Math.abs(across(a, later) - across(b, later)) < CLEAR_OF_LANE;
+
+/**
+ * At how many of the moves from this step's on two vehicles on a link will still be in line
+ * (`inLine`), each going on across as it is, a step's worth of its change of lane a step: up to
+ * and including the last such. None if they are clear of each other at every one.
+ */
+const stepsInLine = (a: Vehicle, b: Vehicle, dt: number): number => {
+  const step = dt / LANE_CHANGE_SECONDS;
+  let steps = 0;
+  for (let k = 0; ; k += 1) {
+    if (inLine(a, b, k * step)) steps = k + 1;
+    if (a.slide + k * step >= 1 && b.slide + k * step >= 1) return steps;
+  }
+};
 
 /**
  * Whether one in the kerb lane of `link` is there for the curb: pulled up at it, or with its place
