@@ -6,7 +6,9 @@
 // terminal is a hall along the roadway loop, with check-in on the departures level and baggage
 // claim below it, and concourses running out from the hall to the gates. The landside hall is the
 // part of a building within reach of the departures road; the rest of the departures level is
-// airside. A concourse's checkpoint is where its walking route from the hall crosses into it.
+// airside. Where check-in is a storey over the gates, as in the International Terminal, the line
+// is the building's own walls: a hall without gates is landside, a boarding area airside. A
+// concourse's checkpoint is where its walking route from the hall crosses into it.
 // Rooms the map does have are used where they are; the rest are placed by those rules.
 
 import { indoorGateWalls } from '../../shared/gate-openings.ts';
@@ -90,7 +92,7 @@ function nearRing(ring: readonly number[], x: number, y: number, reach: number):
 }
 /** How far from where a curb's people come and go its place on its building's floor may be, metres. */
 const CURB_REACH = 120;
-/** How far into a building from the departures road the landside hall reaches, metres. */
+/** How far into a building from the departures road the landside hall reaches, metres, where check-in and the gates are one slab. */
 const HALL_DEPTH = 95;
 /** A mapped room this close to where a rule would put something is used instead. */
 const SNAP = 70;
@@ -142,13 +144,26 @@ export interface TerminalPlan {
   heightAt(floor: number, x: number, y: number): number;
   /**
    * Height of a level of the map where a point is: of its floor, the departures level's at
-   * check-in's height on the landside of the halls and at the gates' beyond (`landside`); the
+   * check-in's height on the landside and at the gates' beyond (`landside`); the
    * arrivals level's of the nearest walkable cell within a few metres, or else of the building the
    * point is in.
    */
   levelHeightAt(level: IndoorFloor, x: number, y: number): number;
-  /** Whether a point of the departures level is on the landside, within reach of a departures road, or beyond it, on the gates' side. */
+  /**
+   * Whether a point of the departures level is on the landside or on the gates' side: within reach
+   * of a departures road or beyond it; where check-in is a storey over the gates, as in the
+   * International Terminal, all over a hall without gates, and in a boarding area only on a
+   * walkway across it (`walkways`).
+   */
   landside(x: number, y: number): boolean;
+  /**
+   * The walkways before security across a boarding area, from a hall with no gates to a terminal
+   * beside it, as outlines of x, y pairs: straight strips on the boarding area's gates' floor, so
+   * that the level changes at the hall's wall.
+   */
+  walkways: readonly (readonly number[])[];
+  /** The height of each building's departures level, by building: one all over it, check-in's in a hall and the gates' in a boarding area where the two are a storey apart (`landside`). */
+  departuresHeights: readonly number[];
   /**
    * The floors a thing standing at (x, y) is in the way on, as bits (1 << floor): on the arrivals
    * floor its own; on check-in or the gates, both where they are one slab and its own alone where
@@ -282,6 +297,65 @@ const GARAGE_WALK = 260;
 const RING = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
 /** Longest connector, metres: farther apart than this, two concourses are not joined. */
 const CONNECTOR_LONGEST = 900;
+/** Longest walkway before security, metres: farther apart than this, a hall and a terminal beyond a boarding area are not joined. */
+const WALKWAY_LONGEST = 120;
+/** How wide a walkway before security is, metres. */
+const WALKWAY_WIDTH = 5;
+
+/**
+ * The cells of the shortest walk through `grid` from the nearest of `from` to `to`, in order: none
+ * where there is no walk, or it is longer than `longest` metres.
+ */
+function shortestWalk(grid: NavGrid, from: readonly number[], to: readonly number[], longest: number): number[] {
+  const field = grid.field(to);
+  let at = -1;
+  for (const c of from) if (at < 0 || field[c] < field[at]) at = c;
+  if (at < 0 || field[at] === UNREACHABLE || (field[at] / 10) * CELL > longest) return [];
+  const walk = [at];
+  // Downhill to `to`: every cell short of it has a neighbour nearer.
+  for (let guard = 0; field[at] > 0 && guard < 4000; guard += 1) {
+    let next = -1;
+    for (let k = 0; k < 8; k += 1) {
+      const n = grid.neighbours[at * 8 + k];
+      if (n >= 0 && (next < 0 || field[n] < field[next])) next = n;
+    }
+    if (next < 0 || field[next] >= field[at]) break;
+    walk.push((at = next));
+  }
+  return walk;
+}
+
+/**
+ * The walkways before security, each a straight strip `WALKWAY_WIDTH` wide as an outline of x, y
+ * pairs: one from each terminal beside a hall with no gates whose landside is kept from the hall's
+ * by a boarding area alone, across the boarding area by the shortest walk through the buildings
+ * (`whole`), as SFO's International Terminal's hall and Terminal 1 are joined by a corridor before
+ * security beside the one after it, both by Boarding Area A. A terminal the hall touches needs
+ * none, and one beyond another terminal is joined through that one.
+ */
+function landsideWalkways(whole: NavGrid, inHall: (x: number, y: number) => boolean, buildingAt: (x: number, y: number) => number, halls: readonly boolean[], areas: readonly boolean[]): number[][] {
+  const building = Int32Array.from({ length: whole.count }, (_, c) => buildingAt(whole.cx[c], whole.cy[c]));
+  const hallCells: number[] = [];
+  const landsideOf = new Map<number, number[]>();
+  for (let c = 0; c < whole.count; c += 1) {
+    const b = building[c];
+    if (halls[b]) hallCells.push(c);
+    else if (!areas[b] && inHall(whole.cx[c], whole.cy[c])) (landsideOf.get(b) ?? landsideOf.set(b, []).get(b)!).push(c);
+  }
+  const out: number[][] = [];
+  if (!hallCells.length) return out;
+  for (const [, cells] of [...landsideOf].sort((p, q) => p[0] - q[0])) {
+    const walk = shortestWalk(whole, cells, hallCells, WALKWAY_LONGEST);
+    const across = walk.slice(1, -1);
+    if (!across.length || !across.every((c) => areas[building[c]])) continue;
+    // From the walk's first cell, in the terminal, to its last, in the hall.
+    const [ax, ay, bx, by] = [whole.cx[walk[0]], whole.cy[walk[0]], whole.cx[walk[walk.length - 1]], whole.cy[walk[walk.length - 1]]];
+    const length = Math.hypot(bx - ax, by - ay);
+    const [nx, ny] = [((ay - by) / length) * (WALKWAY_WIDTH / 2), ((bx - ax) / length) * (WALKWAY_WIDTH / 2)];
+    out.push([ax + nx, ay + ny, bx + nx, by + ny, bx - nx, by - ny, ax - nx, ay - ny]);
+  }
+  return out;
+}
 
 /**
  * Cells of `whole` (the terminals with no landside or airside) on the ways after security from
@@ -291,24 +365,12 @@ const CONNECTOR_LONGEST = 900;
  */
 function postSecurityConnectors(whole: NavGrid, airside: NavGrid, doorsByArea: ReadonlyMap<string, Vec[]>): Set<number> {
   const cells = new Set<number>();
-  /** Join two pieces of ground, as cells of the whole buildings, by the shortest walk between them, if it is short enough. */
+  /** Join two pieces of ground, as cells of the whole buildings, by the shortest walk between them, if it is short enough, with the cells either side. */
   const join = (from: readonly number[], to: readonly number[]): void => {
-    const field = whole.field(to);
-    let at = -1;
-    for (const c of from) if (at < 0 || field[c] < field[at]) at = c;
-    if (at < 0 || field[at] === UNREACHABLE || (field[at] / 10) * CELL > CONNECTOR_LONGEST) return;
-    // Downhill to the other piece, with the cells either side.
-    for (let guard = 0; field[at] > 0 && guard < 4000; guard += 1) {
+    const walk = shortestWalk(whole, from, to, CONNECTOR_LONGEST);
+    for (const at of walk.slice(0, -1)) {
       cells.add(at);
-      let next = -1;
-      for (let k = 0; k < 8; k += 1) {
-        const n = whole.neighbours[at * 8 + k];
-        if (n < 0) continue;
-        cells.add(n);
-        if (next < 0 || field[n] < field[next]) next = n;
-      }
-      if (next < 0 || field[next] >= field[at]) break;
-      at = next;
+      for (let k = 0; k < 8; k += 1) if (whole.neighbours[at * 8 + k] >= 0) cells.add(whole.neighbours[at * 8 + k]);
     }
   };
   // Each concourse's ground after security comes in one piece or more, each with some of its gates.
@@ -419,6 +481,8 @@ interface FloorShape {
 const SHAPES = new WeakMap<Layout, FloorShape>();
 /** The glass along the floors' edges where a road runs through them, by map. */
 const GLASS = new WeakMap<Layout, RoadsideWall[]>();
+/** The walkways before security across the boarding areas, by map. */
+const WALKWAYS = new WeakMap<Layout, number[][]>();
 
 export function buildTerminalPlan(layout: Layout, airlines: readonly { code: string; areas: readonly string[]; internationalAreas: readonly string[] }[] = []): TerminalPlan {
   let shape = SHAPES.get(layout);
@@ -454,21 +518,54 @@ function terminalFloors(layout: Layout, shape: FloorShape | null) {
     for (let i = 3; i < pts.length; i += 3) segments.push(pts[i - 3], pts[i - 2], pts[i], pts[i + 1]);
   }
   const road = new SegmentIndex(segments, HALL_DEPTH);
-  const landside = (x: number, y: number): boolean => road.distance(x, y) < HALL_DEPTH;
+  // Each floor's height by building, as mapped.
+  const storeysOf = buildingStoreys(layout.terminals.buildings);
+  // The building a point is in, kept for the last point asked about: the storey, the side of the
+  // checkpoints and whether a road runs through the floor are each asked of every cell in turn.
+  const findBuilding = buildingFinder(buildings);
+  let [lastX, lastY, lastAt] = [NaN, NaN, -1];
+  const buildingAt = (x: number, y: number): number => {
+    if (x !== lastX || y !== lastY) [lastX, lastY, lastAt] = [x, y, findBuilding(x, y)];
+    return lastAt;
+  };
+  const doors = layout.airfield.stands.filter((s) => s.contact && s.door).map((s) => s.door!);
+  const gated = new Set(doors.map(([x, y]) => buildingAt(x, y)));
+  // The departures level is check-in's within reach of a departures road, and the gates' beyond.
+  // Where the two are at different heights, as in the International Terminal, the level changes at
+  // the building's own walls, where its checkpoints are: a hall without gates is check-in's all
+  // over, and a boarding area the gates'. Cut at the road's reach instead, until 6 December, the
+  // step ran across the hall's ends on the slant, in half-metre squares, under rooms and walls.
+  const split = storeysOf.map((s) => s[FLOOR.landside] !== s[FLOOR.airside]);
+  const inHall = (x: number, y: number): boolean => {
+    const i = buildingAt(x, y);
+    return split[i] === true ? !gated.has(i) : road.distance(x, y) < HALL_DEPTH;
+  };
+  const departuresHeights = storeysOf.map((s, i) => s[split[i] && !gated.has(i) ? FLOOR.landside : FLOOR.airside]);
   // Courtyard 3 is a departures-level gallery, mapped separately from the two terminal shells.
   // Only passengers already on the gate side may use its floor outside those shells.
   const gallery = courtyard3(layout.terminals);
   const departures = gallery ? [...buildings, gallery] : buildings;
+  const whole = new NavGrid(departures, CELL, CONFIG.walking.way);
+  // The same for every plan of a map: found for its first.
+  const walkways = WALKWAYS.get(layout) ?? landsideWalkways(whole, inHall, buildingAt, split.map((s, i) => s && !gated.has(i)), split.map((s, i) => s && gated.has(i)));
+  WALKWAYS.set(layout, walkways);
+  const onWalkway = withinAny(walkways.map((outer) => ({ outer })));
+  const landside = (x: number, y: number): boolean => inHall(x, y) || onWalkway(x, y);
+  // Each floor where it is: as high as that floor of the building a point is in, or of the nearest;
+  // on a walkway across a boarding area, which has no check-in of its own, the landside is on the
+  // gates' floor, as the arrivals floor there is: the hall's arrivals and Terminal 1's departures,
+  // SFO's Level 2 both, are joined along it.
+  const walkwayStoreys = storeysOf.map((s): Storeys => [s[FLOOR.arrivals], s[FLOOR.airside], s[FLOOR.airside]]);
+  const storeyAt = (x: number, y: number): Storeys => {
+    const i = buildingAt(x, y);
+    return (split[i] && gated.has(i) && onWalkway(x, y) ? walkwayStoreys[i] : storeysOf[i]) ?? FLOOR_HEIGHT;
+  };
   const claimAisles = new ClaimAisles(layout.terminals);
   const floorEvidence = passengerFloorEvidence(layout.terminals);
   const halls = floorEvidence.publicArrivalAreas.filter(a => a.kind === 'hall' || a.kind === 'claim').map(a => a.poly);
   const withinHall = withinAny(halls);
-  // Each floor where it is: as high as that floor of the building a point is in, or of the nearest.
-  const storeysOf = buildingStoreys(layout.terminals.buildings);
   // The arrivals floor is in the buildings that reach down to it, and the halls.
   const floorPolygons = [[...buildings.filter((_, i) => reachesArrivals(layout.terminals.buildings[i], storeysOf[i])), ...halls], buildings, departures];
-  const buildingAt = buildingFinder(buildings);
-  const storeyAt = (x: number, y: number): Storeys => storeysOf[buildingAt(x, y)] ?? FLOOR_HEIGHT;
   // And none of it where a road runs through it: where the paving under it leaves no room for a
   // vehicle, or the deck over it no headroom (paving.ts). The tops of the two ramps that climb
   // under the International Terminal's hall, the airside roads across the domestic ground floors
@@ -476,7 +573,6 @@ function terminalFloors(layout: Layout, shape: FloorShape | null) {
   const paving = pavingOf(layout.roads.edges);
   const clear = (floor: number) => (x: number, y: number): boolean => paving.clear(x, y, storeyAt(x, y)[floor], WALK_EDGE);
   const clearOf = [clear(FLOOR.arrivals), clear(FLOOR.landside), clear(FLOOR.airside)];
-  const whole = new NavGrid(departures, CELL, CONFIG.walking.way);
   const doorsByArea = new Map<string, Vec[]>();
   for (const s of layout.airfield.stands) {
     if (!s.contact || !s.door || !/^[A-G]$/.test(s.area)) continue;
@@ -495,11 +591,9 @@ function terminalFloors(layout: Layout, shape: FloorShape | null) {
     (x: number, y: number): boolean => (!landside(x, y) || connectors.has(whole.cellAt(x, y))) && clearOf[FLOOR.airside](x, y),
   ];
   const floorOf = (floor: number): IndoorFloor => (floor === FLOOR.arrivals ? 'arrivals' : 'departures');
-  const doors = layout.airfield.stands.filter((s) => s.contact && s.door).map((s) => s.door!);
   // A building whose arrivals floor is a storey up, over the roads, and that has no gates is a
   // slab all over at that floor, as the International Terminal's hall is; in a boarding area that
   // floor is the gates', and its arrivals are only where they walk.
-  const gated = new Set(doors.map(([x, y]) => buildingAt(x, y)));
   const arrivalsSlab = storeysOf.map((s, i) => s[FLOOR.arrivals] > FLOOR_HEIGHT[FLOOR.arrivals] && !gated.has(i));
   const known = STAY_CLOSED.get(layout);
   let closed = known ?? (layout.terminals.closed ?? []).filter((r) => !doors.some(([x, y]) => insidePolygon(r.poly, x, y) || nearRing(r.poly.outer, x, y, 6)));
@@ -560,15 +654,15 @@ function terminalFloors(layout: Layout, shape: FloorShape | null) {
     { floor: 'departures', outlines: departures, heights: distinct([FLOOR.landside, FLOOR.airside]), heightAt: (x, y) => storeyAt(x, y)[landside(x, y) ? FLOOR.landside : FLOOR.airside], floorAt: () => true },
   ]);
   GLASS.set(layout, roadside);
-  return { buildings, landside, claimAisles, floorEvidence, whole, doorsByArea, closed, grids, walls, drawn, storeysOf, buildingAt, storeyAt, storeyed, paving, roadside, arrivalsSlab };
+  return { buildings, landside, inHall, walkways, departuresHeights, claimAisles, floorEvidence, whole, doorsByArea, closed, grids, walls, drawn, storeysOf, buildingAt, storeyAt, storeyed, paving, roadside, arrivalsSlab };
 }
 
 /** The plan of the terminals: the floors, shaped as `shape` says, and the places on them. */
 function planOf(layout: Layout, airlines: readonly { code: string; areas: readonly string[]; internationalAreas: readonly string[] }[], shape: FloorShape | null): TerminalPlan {
-  const { buildings, landside, claimAisles, floorEvidence, whole, doorsByArea, closed, grids, walls, drawn, storeysOf, buildingAt, storeyAt, storeyed, paving, roadside, arrivalsSlab } = terminalFloors(layout, shape);
+  const { buildings, landside, inHall, walkways, departuresHeights, claimAisles, floorEvidence, whole, doorsByArea, closed, grids, walls, drawn, storeysOf, buildingAt, storeyAt, storeyed, paving, roadside, arrivalsSlab } = terminalFloors(layout, shape);
   // A walkable cell is as high as that floor of the building it is in, or of the nearest.
   const cellBuilding = grids.map((grid) => Int32Array.from({ length: grid.count }, (_, c) => buildingAt(grid.cx[c], grid.cy[c])));
-  const heights = grids.map((grid, floor) => Float64Array.from({ length: grid.count }, (_, c) => (storeysOf[cellBuilding[floor][c]] ?? FLOOR_HEIGHT)[floor]));
+  const heights = grids.map((grid, floor) => Float64Array.from({ length: grid.count }, (_, c) => storeyAt(grid.cx[c], grid.cy[c])[floor]));
   const places: Place[] = [];
   const add = (kind: PlaceKind, name: string, floor: number, x: number, y: number, extra: Partial<Place> = {}): Place | null => {
     const grid = grids[floor];
@@ -586,14 +680,15 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
   for (const [letter, doors] of [...doorsByArea.entries()].sort()) {
     const goals = doors.map(([x, y]) => whole.nearestCell(x, y, 40)).filter((c) => c >= 0);
     const toGates = whole.field(goals);
-    // The landside cell next to an airside cell that is nearest these gates on foot.
+    // The landside cell next to an airside cell that is nearest these gates on foot: in a hall, as
+    // a walkway is a corridor, with no room for a checkpoint.
     let best = -1;
     let bestCost = UNREACHABLE;
     let into: Vec = [0, 0];
     for (let id = 0; id < whole.count; id += 1) {
       const x = whole.cx[id];
       const y = whole.cy[id];
-      if (!landside(x, y) || toGates[id] >= bestCost) continue;
+      if (toGates[id] >= bestCost || !inHall(x, y)) continue;
       for (let k = 0; k < 8; k += 1) {
         const n = whole.neighbours[id * 8 + k];
         if (n < 0 || landside(whole.cx[n], whole.cy[n])) continue;
@@ -834,6 +929,8 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
     mappedFloors: mappedFloors(layout.terminals, places, floorEvidence),
     grids,
     storeys: storeysOf,
+    departuresHeights,
+    walkways,
     buildingAt,
     arrivalsSlab,
     heights,

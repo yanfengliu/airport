@@ -55,7 +55,9 @@ it('draws the real lower public halls, including claim extensions, while leaving
     for (const b of data.buildings.filter(b => b.name.startsWith('International Boarding Area'))) {
       const samples = new NavGrid([b.poly], 10, CONFIG.walking.way);
       for (let i = 0; i < samples.count; i++) {
-        const x = samples.cx[i], y = samples.cy[i];
+        // Off the corners of the walking floor's cells, which these samples fall on: at a corner the
+        // floor drawn for any of four cells is struck, and `contains` asks of one.
+        const x = samples.cx[i] + 0.7, y = samples.cy[i] + 0.4;
         const supported = lower.contains(x, y);
         if (i % 11 === 0) expect(cast(floor, x, y), b.name + ' rendered footprint').toBe(supported);
         wingShown += Number(supported);

@@ -19,6 +19,8 @@ import { once } from './helpers/once.ts';
 const layout = loadLayoutFromDisk();
 const plan = buildTerminalPlan(layout, AIRLINES);
 const buildings = layout.terminals.buildings;
+/** Whether a point is on a walkway before security across a boarding area. */
+const onWalkway = (x: number, y: number): boolean => plan.walkways.some((w) => insidePolygon({ outer: [...w] }, x, y));
 /** The building a point is in, else the one whose outline is nearest. */
 function buildingOf(x: number, y: number): number {
   const inside = buildings.findIndex((b) => insidePolygon(b.poly, x, y));
@@ -64,7 +66,9 @@ describe('the heights of the terminals’ floors', () => {
     plan.grids.forEach((grid, floor) => {
       const of = Int32Array.from({ length: grid.count }, (_, c) => buildingOf(grid.cx[c], grid.cy[c]));
       for (let c = 0; c < grid.count; c += 1) {
-        expect(plan.heights[floor][c]).toBe(plan.storeys[of[c]][floor]);
+        // On a walkway across a boarding area, whose slab is the gates', the landside is on the gates' floor (below).
+        const across = floor === FLOOR.landside && plan.departuresHeights[of[c]] === plan.storeys[of[c]][FLOOR.airside] && onWalkway(grid.cx[c], grid.cy[c]);
+        expect(plan.heights[floor][c]).toBe(plan.storeys[of[c]][across ? FLOOR.airside : floor]);
         for (let k = 0; k < 8; k += 1) {
           const n = grid.neighbours[c * 8 + k];
           if (n < c || plan.heights[floor][n] === plan.heights[floor][c]) continue;
@@ -74,46 +78,71 @@ describe('the heights of the terminals’ floors', () => {
         }
       }
     });
-    // Where the International Terminal's arrivals and check-in floors meet Terminals 1 and 3 only:
-    // there a person steps a storey, as at a change of floor. The gates' floor has no step.
+    // Where the International Terminal's arrivals and check-in floors meet Terminal 3, and at the
+    // two ends of the walkway across Boarding Area A, on its gates' floor: from the hall's check-in,
+    // and onto Terminal 1's arrivals: there a person steps a storey, as at a change of floor. The
+    // gates' floor has no step. Until 6 December A's corner toward Terminal 1, inside the departures
+    // road's reach, was the landside's, a storey up, and stepped down to Terminal 1's departures.
     expect([...steps.keys()].sort()).toEqual([
       'floor 0: Harvey Milk Terminal 1 and International Boarding Area A',
       'floor 0: International Terminal Main Hall and Terminal 3',
-      'floor 1: Harvey Milk Terminal 1 and International Boarding Area A',
+      'floor 1: International Boarding Area A and International Terminal Main Hall',
       'floor 1: International Terminal Main Hall and Terminal 3',
     ]);
   });
 
-  it('draws the departures level at check-in’s height on the hall’s landside and at the gates’ beyond', () => {
-    // The landside is within 95 m of a departures road, where the map draws it: over the hall,
-    // its check-in a storey over the gates' floor beyond that line.
-    const hall = buildings[buildings.findIndex((b) => b.name === 'International Terminal Main Hall')];
-    const fronts = layout.roads.edges.filter((e) => e.name === 'Departures').map((e) => (e.mapped ?? e).pts);
-    const fromFront = (x: number, y: number): number => {
-      let least = Infinity;
-      for (const p of fronts) {
-        for (let i = 3; i < p.length; i += 3) {
-          const [ax, ay, dx, dy] = [p[i - 3], p[i - 2], p[i] - p[i - 3], p[i + 1] - p[i - 2]];
-          const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
-          least = Math.min(least, Math.hypot(x - ax - dx * t, y - ay - dy * t));
+  it('has the departures level at one height all over each building: check-in’s over the International Terminal’s hall, the gates’ over its boarding areas', () => {
+    // At the departures road's reach until 6 December, the step ran across the hall's two ends on
+    // the slant, and the boarding areas were check-in's height in front of their checkpoints.
+    const level = new Map<string, number>();
+    buildings.forEach((b, i) => {
+      const [, checkIn, gates] = plan.storeys[i];
+      expect(plan.departuresHeights[i], b.name).toBe(checkIn === gates ? gates : b.name === 'International Terminal Main Hall' ? checkIn : gates);
+      if (checkIn !== gates) level.set(b.name, plan.departuresHeights[i]);
+      const o = b.poly.outer;
+      const xs = o.filter((_, k) => k % 2 === 0), ys = o.filter((_, k) => k % 2 === 1);
+      for (let x = Math.min(...xs) + 0.37; x < Math.max(...xs); x += 4) {
+        for (let y = Math.min(...ys) + 0.61; y < Math.max(...ys); y += 4) {
+          if (!insidePolygon(b.poly, x, y) || buildings.some((other, j) => j !== i && insidePolygon(other.poly, x, y))) continue;
+          expect(plan.levelHeightAt('departures', x, y), `${b.name} at ${x.toFixed(1)}, ${y.toFixed(1)}`).toBe(plan.departuresHeights[i]);
+          if (checkIn !== gates) expect(plan.landside(x, y), `${b.name} at ${x.toFixed(1)}, ${y.toFixed(1)}`).toBe(plan.departuresHeights[i] === checkIn || onWalkway(x, y));
         }
       }
-      return least;
-    };
-    const o = hall.poly.outer;
-    const xs = o.filter((_, k) => k % 2 === 0), ys = o.filter((_, k) => k % 2 === 1);
-    const counted = { high: 0, low: 0 };
-    for (let x = Math.min(...xs) + 0.37; x < Math.max(...xs); x += 4) {
-      for (let y = Math.min(...ys) + 0.61; y < Math.max(...ys); y += 4) {
-        const d = fromFront(x, y);
-        if (!insidePolygon(hall.poly, x, y) || Math.abs(d - 95) < 1) continue;
-        expect(plan.levelHeightAt('departures', x, y), `${x.toFixed(1)}, ${y.toFixed(1)}, ${d.toFixed(1)} m from the departures road`).toBe(d < 95 ? 12.2 : 7.2);
-        counted[d < 95 ? 'high' : 'low'] += 1;
-      }
-    }
-    expect(counted.high).toBeGreaterThan(500);
-    expect(counted.low).toBeGreaterThan(20);
+    });
+    expect(Object.fromEntries(level)).toEqual({ 'International Boarding Area A': 7.2, 'International Boarding Area G': 7.2, 'International Terminal Main Hall': 12.2 });
     for (const holdroom of plan.holdroom.values()) expect(plan.levelHeightAt('departures', holdroom.x, holdroom.y), holdroom.name).toBe(7.2);
+  });
+
+  it('joins the International Terminal’s hall to Terminal 1 before security by one straight walkway across Boarding Area A, on its gates’ floor', () => {
+    // With the boarding areas the gates' all over, the hall's check-in was cut off on foot from
+    // Terminal 1's, which Boarding Area A's corner, inside the departures road's reach, had joined.
+    const at = (name: string): number => buildings.findIndex((b) => b.name === name);
+    const [hall, t1, a] = [at('International Terminal Main Hall'), at('Harvey Milk Terminal 1'), at('International Boarding Area A')];
+    expect(plan.walkways).toHaveLength(1);
+    const w = plan.walkways[0];
+    // A rectangle 5 m wide: its sides square to each other, from Terminal 1 to the hall.
+    expect(w).toHaveLength(8);
+    const side = (k: number): number[] => [w[(k + 2) % 8] - w[k], w[(k + 3) % 8] - w[k + 1]];
+    const [along, across, back, down] = [0, 2, 4, 6].map(side);
+    expect(along[0] * across[0] + along[1] * across[1]).toBeCloseTo(0, 6);
+    expect([along[0] + back[0], along[1] + back[1], across[0] + down[0], across[1] + down[1]].map((v) => Math.abs(v))).toEqual([0, 0, 0, 0].map(() => expect.closeTo(0, 6)));
+    expect(Math.hypot(across[0], across[1])).toBeCloseTo(5, 6);
+    const ends = [[(w[0] + w[6]) / 2, (w[1] + w[7]) / 2], [(w[2] + w[4]) / 2, (w[3] + w[5]) / 2]];
+    expect(ends.map(([x, y]) => buildingOf(x, y))).toEqual([t1, hall]);
+    // On the landside floor it joins the hall's check-in to Terminal 1's, ...
+    const g = plan.grids[FLOOR.landside];
+    const cellsOf = (i: number): number[] => Array.from({ length: g.count }, (_, c) => c).filter((c) => plan.buildingAt(g.cx[c], g.cy[c]) === i);
+    const field = g.field(cellsOf(hall));
+    expect((Math.min(...cellsOf(t1).map((c) => field[c])) / 10) * g.cell).toBeLessThan(100);
+    // ... and it is all of Boarding Area A's landside, at its gates' height, so that the level
+    // changes at the hall's wall, and no checkpoint stands on it.
+    const onIt = cellsOf(a);
+    expect(onIt.length).toBeGreaterThan(20);
+    for (const c of onIt) {
+      expect(onWalkway(g.cx[c], g.cy[c]), `${g.cx[c]}, ${g.cy[c]}`).toBe(true);
+      expect(plan.heights[FLOOR.landside][c]).toBe(7.2);
+    }
+    for (const p of plan.checkpoint.values()) expect(buildingOf(p.x, p.y), p.name).not.toBe(a);
   });
 });
 

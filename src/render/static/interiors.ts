@@ -25,8 +25,9 @@ import { checkedBody, checkedGeometry, LuggageBatches } from '../models/luggage.
 import { flatMaterial, placement, propInstances, type Model, type Models } from '../models/library.ts';
 import { ORDER, solidMesh } from './common.ts';
 import { arrivalsFootprint, fillWithin } from './arrivals-floor.ts';
-import { fillClear, fillHeights, FLOOR_STEP, joinSteps } from './split-floor.ts';
+import { boxOf, fillClear, fillOver, FLOOR_STEP, joinSteps } from './split-floor.ts';
 import { roomUnder, standing, type Standing } from './clear-walls.ts';
+import { boxesOverlap } from '../../shared/convex.ts';
 import { FLOOR_EDGE } from '../../shared/paving.ts';
 import { reachesArrivals } from '../../shared/storeys.ts';
 import type { FloorRect } from '../../sim/terminal/arrival-cells.ts';
@@ -290,20 +291,23 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   // Everything stands on the floor where it is, as high as the plan has that floor there.
   const INDOOR = { up: 'departures', down: 'arrivals' } as const;
   const levelAt = (lv: 'up' | 'down', x: number, y: number): number => plan.levelHeightAt(INDOOR[lv], x, y);
-  // Each building's floor as its slab is drawn: one height all over it, but where its departures
-  // level has check-in a storey over the gates (split-floor.ts).
-  const split = (i: number): boolean => plan.storeys[i][FLOOR.landside] !== plan.storeys[i][FLOOR.airside];
-  const slabOf = (lv: 'up' | 'down', i: number) => (x: number, y: number): number => {
-    const [arrivals, checkIn, gates] = plan.storeys[i];
-    if (lv === 'down') return arrivals;
-    return checkIn === gates || !plan.landside(x, y) ? gates : checkIn;
-  };
-  /** A floor laid over a polygon on the slab of the building it is in, as high as the slab is under each part of it. */
+  // Each building's floor as its slab is drawn: one height all over it on each level, check-in's
+  // over the International Terminal's hall and the gates' over its boarding areas (split-floor.ts).
+  const slabOf = (lv: 'up' | 'down', i: number): number => (lv === 'down' ? plan.storeys[i][FLOOR.arrivals] : plan.departuresHeights[i]);
+  // Whether a building's departures slab is check-in's over the gates' floor, as the International Terminal's hall's is.
+  const overGates = (i: number): boolean => plan.departuresHeights[i] !== plan.storeys[i][FLOOR.airside];
+  const buildingBoxes = layout.terminals.buildings.map((b) => boxOf(b.poly));
+  /**
+   * A floor laid over a polygon on the slab of the building it is in; on the departures level, on
+   * the slab of each building it lies across, cut at their edges, where those are at different
+   * heights, as a checkpoint between the hall's check-in and a boarding area's gates is.
+   */
   const lay = (b: MeshBuilder, poly: PolygonData, lv: 'up' | 'down', lift: number, colour: RGB, uv: number): void => {
-    const [x, y] = middle(poly);
-    const i = plan.buildingAt(x, y);
-    if (lv === 'up' && split(i)) fillHeights(b, poly, slabOf(lv, i), lift, colour, uv, plan.paving, FLOOR_STEP, false);
-    else fillClear(b, poly, plan.paving, slabOf(lv, i)(x, y), lift, colour, uv);
+    const i = plan.buildingAt(...middle(poly));
+    const box = boxOf(poly);
+    const across = lv === 'up' ? buildingBoxes.flatMap((other, j) => (boxesOverlap(box, other) ? [j] : [])) : [];
+    if (across.some((j) => slabOf(lv, j) !== slabOf(lv, i))) for (const j of across) fillOver(b, poly, layout.terminals.buildings[j].poly, slabOf(lv, j), lift, colour, uv, plan.paving);
+    else fillClear(b, poly, plan.paving, slabOf(lv, i), lift, colour, uv);
   };
   const serviceLevel = (s: BaggageService): number => plan.heightAt(s.floor, s.x, s.y);
   const material = new THREE.MeshLambertMaterial({ vertexColors: true });
@@ -329,24 +333,19 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   for (const lv of ['up', 'down'] as const) {
     const floor = new MeshBuilder();
     if (lv === 'down') lower.fill(floor, -0.05, UV);
-    else layout.terminals.buildings.forEach((b, i) => {
-      const [, checkIn, gates] = plan.storeys[i];
-      // Check-in and the gates on one floor, or check-in a storey up on the hall's landside; and
-      // none where a road runs through it.
-      const colour = finishFor(b.name).slab;
-      if (checkIn === gates) fillClear(floor, b.poly, plan.paving, checkIn, -0.05, colour, UV);
-      else fillHeights(floor, b.poly, slabOf('up', i), -0.05, colour, UV, plan.paving);
-    });
+    // Each building's at its own height all over it, and none where a road runs through it.
+    else layout.terminals.buildings.forEach((b, i) => fillClear(floor, b.poly, plan.paving, slabOf('up', i), -0.05, finishFor(b.name).slab, UV));
     if (lv === 'up') {
-      // Under check-in, the gates' floor where it passes beneath, from the checkpoints to the
-      // boarding areas: the part of each of its walkable cells over which the slab is check-in's.
+      // Under check-in, the gates' floor where it passes beneath, as the way after security from
+      // Boarding Area G to Terminal 3 does along the hall's arm: the part of each of its walkable
+      // cells over which the slab is check-in's.
       const tread = new Map<number, FloorRect[]>();
       const g = plan.grids[FLOOR.airside];
       const half = g.cell / 2;
       for (let c = 0; c < g.count; c += 1) {
         const [x, y] = [g.cx[c], g.cy[c]];
         const i = plan.buildingAt(x, y);
-        if (!split(i) || ![[0, 0], [-1, -1], [1, -1], [1, 1], [-1, 1]].some(([u, v]) => plan.landside(x + u * half, y + v * half))) continue;
+        if (!overGates(i) || ![[0, 0], [-1, -1], [1, -1], [1, 1], [-1, 1]].some(([u, v]) => plan.landside(x + u * half, y + v * half))) continue;
         for (let sx = Math.floor((x - half) / FLOOR_STEP); sx * FLOOR_STEP < x + half; sx += 1) {
           for (let sy = Math.floor((y - half) / FLOOR_STEP); sy * FLOOR_STEP < y + half; sy += 1) {
             if (!plan.landside((sx + 0.5) * FLOOR_STEP, (sy + 0.5) * FLOOR_STEP)) continue;
@@ -365,11 +364,8 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       }
     }
     // Where two buildings' floors meet at different heights, as the International Terminal's hall
-    // meets Terminals 1 and 3, the step between them closed, as the slab's own steps are.
-    joinSteps(floor, layout.terminals.buildings.map((b) => b.poly), (i, x, y) => {
-      if (lv === 'down' && !reachesArrivals(layout.terminals.buildings[i], plan.storeys[i])) return NaN;
-      return slabOf(lv, i)((Math.floor(x / FLOOR_STEP) + 0.5) * FLOOR_STEP, (Math.floor(y / FLOOR_STEP) + 0.5) * FLOOR_STEP);
-    }, -0.05, (i) => (lv === 'down' ? shade(finishFor(layout.terminals.buildings[i].name).slab, 0.9) : finishFor(layout.terminals.buildings[i].name).slab), plan.paving);
+    // meets its boarding areas and Terminal 3, the step between them closed along the higher's edge.
+    joinSteps(floor, layout.terminals.buildings.map((b) => b.poly), (i) => (lv === 'down' && !reachesArrivals(layout.terminals.buildings[i], plan.storeys[i]) ? NaN : slabOf(lv, i)), -0.05, (i) => (lv === 'down' ? shade(finishFor(layout.terminals.buildings[i].name).slab, 0.9) : finishFor(layout.terminals.buildings[i].name).slab), plan.paving);
     // One continuous gallery floor, slightly above the adjoining slabs where their footprints overlap.
     if (lv === 'up' && gallery) fillClear(floor, gallery, plan.paving, levelAt('up', ...middle(gallery)), -0.025, finishFor('Terminal 2').slab, UV);
     const mesh = solidMesh(floor, tiles, `interior-${lv}-floor`, false);
@@ -434,7 +430,8 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     // What stands on the floor stands on the slab of the building it is in, as high as the slab is
     // under each piece of it, only where the floor is, clear of the roads, and no taller than the
     // room under a road's deck (clear-walls.ts).
-    const stand = (w: Wall, tall: number, i = plan.buildingAt((w[0] + w[2]) / 2, (w[1] + w[3]) / 2)): Standing[] => standing(w, slabOf(lv, i), tall, plan.paving, FLOOR_STEP);
+    const stand = (w: Wall, tall: number, i = plan.buildingAt((w[0] + w[2]) / 2, (w[1] + w[3]) / 2)): Standing[] =>
+      standing(w, lv === 'up' ? (x, y) => levelAt('up', x, y) : () => slabOf(lv, i), tall, plan.paving);
     const floorName = lv === 'up' ? 'departures' : 'arrivals';
     const grids = lv === 'up' ? [terminals.plan.grids[FLOOR.landside], terminals.plan.grids[FLOOR.airside]] : [terminals.plan.grids[FLOOR.arrivals]];
     const floorAt = (x: number, y: number): boolean => grids.some((g) => g.cellAt(x, y) >= 0);

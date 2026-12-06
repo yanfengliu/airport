@@ -21,7 +21,7 @@ export function twiceArea(ring: readonly number[]): number {
  * The part of a convex outline to the left of the line from (ax, ay) to (bx, by), or to its right,
  * points on the line kept either way.
  */
-function half(ring: readonly number[], ax: number, ay: number, bx: number, by: number, left: boolean): number[] {
+export function half(ring: readonly number[], ax: number, ay: number, bx: number, by: number, left: boolean): number[] {
   const [dx, dy] = [bx - ax, by - ay];
   const len = Math.hypot(dx, dy) || 1;
   const side = (x: number, y: number): number => ((dx * (y - ay) - dy * (x - ax)) / len) * (left ? 1 : -1);

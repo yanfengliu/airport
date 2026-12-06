@@ -129,6 +129,8 @@ export class ServiceQueue extends ServiceLine<Server> {
   private readonly crowd: number[] = [];
   /** Whether the crowd has every place near enough that it may stand in. */
   private crowdFull = false;
+  /** Metres from the head of the line out through the ropes' front (`headExit`). */
+  private readonly headStep: number;
 
   constructor(shape: QueueShape, servers: readonly ServerAt[], standable: ((x: number, y: number) => boolean) | null = null) {
     super(
@@ -158,6 +160,15 @@ export class ServiceQueue extends ServiceLine<Server> {
       this.addPoint(second[0], second[1]);
     }
     this.capacity = Math.max(4, Math.floor(this.cum[this.cum.length - 1] / SPACING));
+    // Out of the line no further than the mouths of its servers' lanes, where they have them ahead:
+    // `HEAD_OUT` beyond the ropes, 0.4 m short of a checkpoint's lanes' mouths, landed among their
+    // bins wherever it lined up with a lane's, as at Checkpoint A on its second lane's until 6 December.
+    let step = TURN_IN + HEAD_OUT;
+    for (const s of this.servers) {
+      const ahead = (s.approachX - this.path[0]) * ux + (s.approachY - this.path[1]) * uy;
+      if (ahead > TURN_IN) step = Math.min(step, ahead);
+    }
+    this.headStep = step;
   }
 
   private addPoint(x: number, y: number): void {
@@ -419,11 +430,11 @@ export class ServiceQueue extends ServiceLine<Server> {
     return this.cum[1];
   }
 
-  /** Out of the line through its head: a step beyond the ropes' front, where the first lane is open. */
+  /** Out of the line through its head: a step beyond the ropes' front, where the first lane is open, and short of its servers' lanes' mouths. */
   headExit(out: LineSpot): void {
     const { ux, uy } = this;
-    out.x = this.path[0] + ux * (TURN_IN + HEAD_OUT);
-    out.y = this.path[1] + uy * (TURN_IN + HEAD_OUT);
+    out.x = this.path[0] + ux * this.headStep;
+    out.y = this.path[1] + uy * this.headStep;
   }
 
   /**

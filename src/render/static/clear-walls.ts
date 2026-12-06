@@ -54,44 +54,57 @@ export interface Standing {
 }
 
 /**
- * The pieces of a wall standing on a floor whose height `heightAt` gives, as the floor is drawn in
- * squares of `step` metres on whole multiples of it, each as high as `heightAt` the middle of the
- * square (split-floor.ts): broken where it crosses from one square to another of a different
- * height, each piece on the floor of the square it is in, clear of the roads (`wallsClear`), and no
- * taller than `tall` nor than the room under a road's deck over it (`roomUnder`).
+ * The pieces of a wall standing on a floor whose height `heightAt` gives: broken where the floor
+ * under it changes height, as at the edge between two buildings' floors (split-floor.ts), each
+ * piece on the floor under it, clear of the roads (`wallsClear`), and no taller than `tall` nor
+ * than the room under a road's deck over it (`roomUnder`).
  */
-export function standing(wall: Wall, heightAt: (x: number, y: number) => number, tall: number, paving: Paving, step: number): Standing[] {
+export function standing(wall: Wall, heightAt: (x: number, y: number) => number, tall: number, paving: Paving): Standing[] {
   const out: Standing[] = [];
-  for (const { wall: piece, h } of byHeight(wall, heightAt, step)) {
+  for (const { wall: piece, h } of byHeight(wall, heightAt)) {
     for (const w of wallsClear(piece, h, paving)) out.push({ wall: w, h, tall: Math.min(tall, roomUnder(w, h, tall, paving)) });
   }
   return out;
 }
 
+/** Along a wall, how far apart the height of the floor under it is looked at, metres; then found to `CUT_TOLERANCE` between two that differ. */
+const CUT_SAMPLE = 0.5;
+const CUT_TOLERANCE = 0.01;
+
 /**
- * A wall broken where it crosses from one square of `step` metres, laid on whole multiples of it,
- * to another the floor is at a different height in: each piece, and the height `heightAt` gives
- * the middle of its square.
+ * A wall broken where the height `heightAt` gives the floor under it changes, found to a
+ * centimetre: each piece, and the height under it. Until 6 December the floor of the International
+ * Terminal's departures level was drawn in half-metre squares where it changed height, and a wall
+ * was broken where it crossed from one square to another.
  */
-export function byHeight(wall: Wall, heightAt: (x: number, y: number) => number, step: number): { wall: Wall; h: number }[] {
+export function byHeight(wall: Wall, heightAt: (x: number, y: number) => number): { wall: Wall; h: number }[] {
   const [x0, y0, x1, y1] = wall;
-  // Where it crosses the lines between the squares, as fractions along it.
-  const ts = [0, 1];
-  for (const [a, b] of [[x0, x1], [y0, y1]]) {
-    if (b === a) continue;
-    for (let k = Math.ceil(Math.min(a, b) / step); k * step < Math.max(a, b); k += 1) ts.push((k * step - a) / (b - a));
-  }
-  ts.sort((p, q) => p - q);
+  const length = Math.hypot(x1 - x0, y1 - y0);
+  const x = (t: number): number => (t === 1 ? x1 : x0 + (x1 - x0) * t);
+  const y = (t: number): number => (t === 1 ? y1 : y0 + (y1 - y0) * t);
+  const at = (t: number): number => heightAt(x(t), y(t));
+  const same = (a: number, b: number): boolean => a === b || (Number.isNaN(a) && Number.isNaN(b));
   const out: { wall: Wall; h: number }[] = [];
-  for (let k = 1; k < ts.length; k += 1) {
-    const [t0, t1] = [ts[k - 1], ts[k]];
-    if (t1 - t0 < 1e-9) continue;
-    const [mx, my] = [x0 + (x1 - x0) * ((t0 + t1) / 2), y0 + (y1 - y0) * ((t0 + t1) / 2)];
-    const h = heightAt((Math.floor(mx / step) + 0.5) * step, (Math.floor(my / step) + 0.5) * step);
-    const [ex, ey] = [x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1];
-    const last = out[out.length - 1];
-    if (last && last.h === h) [last.wall[2], last.wall[3]] = [ex, ey];
-    else out.push({ wall: [x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0, ex, ey], h });
+  const put = (from: number, to: number, h: number): void => {
+    if ((to - from) * length > 1e-9) out.push({ wall: [x(from), y(from), x(to), y(to)], h });
+  };
+  const n = Math.max(1, Math.ceil(length / CUT_SAMPLE));
+  let [from, h, before] = [0, at(0), 0];
+  for (let k = 1; k <= n; k += 1) {
+    const t = k / n;
+    // Each change between the last look and this one, in turn: the first after `before` found by halving.
+    while (!same(at(t), h)) {
+      let [lo, hi] = [before, t];
+      while ((hi - lo) * length > CUT_TOLERANCE) {
+        const mid = (lo + hi) / 2;
+        if (same(at(mid), h)) lo = mid;
+        else hi = mid;
+      }
+      put(from, hi, h);
+      [from, h, before] = [hi, at(hi), hi];
+    }
+    before = t;
   }
+  put(from, 1, h);
   return out;
 }

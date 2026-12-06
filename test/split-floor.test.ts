@@ -1,15 +1,16 @@
-// A floor at two heights within one outline (src/render/static/split-floor.ts): the International
-// Terminal's departures slab is at check-in's height on the hall's landside and at the gates'
-// beyond. Every point inside the outline is covered once, at the height of its side of the line
-// but within the half-metre squares the line is followed in, and nothing is drawn outside the outline. The step
-// between the two is closed: from the lower floor, a level look across the line meets a face that
-// looks back, where once it saw the ground through the void under the upper floor.
+// The terminals' floors (src/render/static/split-floor.ts): each building's at one height on each
+// level, the International Terminal's departures level check-in's over its hall and the gates'
+// over its boarding areas. Where two buildings' floors meet at different heights, the step between
+// them is closed: from the lower floor, a level look across the edge meets a face that looks back,
+// where once it saw the ground through the void under the upper floor. A room across the edge is
+// laid on each one's floor, cut exactly at it, and none of a floor is drawn where a road runs
+// through it.
 
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { MeshBuilder, rgb } from '../src/render/builder.ts';
 import { buildInteriors } from '../src/render/static/interiors.ts';
-import { fillHeights, FLOOR_STEP, joinSteps } from '../src/render/static/split-floor.ts';
+import { fillClear, fillOver, joinSteps } from '../src/render/static/split-floor.ts';
 import { flatRingDistance, pointInFlatRing } from '../src/shared/geo.ts';
 import type { PolygonData } from '../src/shared/layout.ts';
 import { FLOOR_EDGE, pavingOf } from '../src/shared/paving.ts';
@@ -125,108 +126,56 @@ function meshTriangles(group: THREE.Object3D, name: RegExp): Tri[] {
   return out;
 }
 
-describe('a floor at two heights', () => {
-  it('covers its outline once, at the height of each side of the line, and nothing beyond it', () => {
-    // An L-shaped outline, and a slanting line across it.
-    const poly: PolygonData = { outer: [0, 0, 20, 0, 20, 10, 8, 10, 8, 6, 0, 6] };
-    const side = (x: number, y: number): number => (x + 0.3 * y - 7.3) / Math.hypot(1, 0.3);
+describe('a floor across two buildings at different heights', () => {
+  it('lays a room on each one’s floor, cut exactly at the edge between them, covering it once and nothing beyond', () => {
+    // Two buildings meeting along a slanting edge, at check-in's height and the gates', as the
+    // International Terminal's hall and a boarding area do, and an L-shaped room across the edge,
+    // as a checkpoint is. Laid in half-metre squares until 6 December, it stepped along the edge.
+    const hall: PolygonData = { outer: [0, 0, 20, 0, 26, 20, 0, 20] };
+    const area: PolygonData = { outer: [20, 0, 40, 0, 40, 20, 26, 20] };
+    const room: PolygonData = { outer: [14, 4, 32, 4, 32, 14, 24.3, 14, 24.3, 10, 14, 10] };
     const b = new MeshBuilder();
-    fillHeights(b, poly, (x, y) => (side(x, y) < 0 ? 2 : 1), 0, rgb(0x808080), 1);
+    fillOver(b, room, hall, 12.2, 0, rgb(0x808080), 1, pavingOf([]));
+    fillOver(b, room, area, 7.2, 0, rgb(0x808080), 1, pavingOf([]));
     const tris = trianglesOf(b.build());
-    // The line is followed in squares of half a metre, each at the height of its middle's side: a
-    // point further from the line than half a square's diagonal is at its own side's height, and
-    // each step's face is no further from it.
-    const near = FLOOR_STEP * Math.SQRT1_2 + 1e-9;
-    expect(new Set(tris.flatMap((t) => t.h))).toEqual(new Set([1, 2]));
-    for (const t of tris.filter(flat)) expect(new Set(t.h).size).toBe(1);
+    expect(tris.every(flat)).toBe(true);
+    // Across the edge, the side's height a millimetre either side of it.
+    const edge = (x: number, y: number): number => ((x - 20) * 20 - (y - 0) * 6) / Math.hypot(20, 6);
     let inside = 0;
-    for (const [x, y] of samples(-2, -2, 22, 12, 0.25)) {
+    for (const [x, y] of samples(10, 0, 36, 18, 0.13)) {
       const at = heightsAt(tris, x, y);
-      if (!pointInFlatRing(x, y, poly.outer)) {
+      if (!pointInFlatRing(x, y, room.outer)) {
         expect(at, `${x}, ${y}`).toEqual([]);
         continue;
       }
+      if (Math.abs(edge(x, y)) < 1e-6) continue;
       inside += 1;
-      expect(at.length, `${x}, ${y}`).toBe(1);
-      if (Math.abs(side(x, y)) > near) expect(at[0], `${x}, ${y}`).toBe(side(x, y) < 0 ? 2 : 1);
+      expect(at.map((h) => +h.toFixed(4)), `${x}, ${y}`).toEqual([edge(x, y) < 0 ? 12.2 : 7.2]);
     }
-    expect(inside).toBeGreaterThan(2000);
-    // From the lower floor, a look across the line at mid-height meets the face of the step, looking back.
-    const [nx, ny] = [1 / Math.hypot(1, 0.3), 0.3 / Math.hypot(1, 0.3)];
-    let looked = 0;
-    for (const [x, y] of samples(0, 0, 20, 10, 0.25)) {
-      const s = side(x, y);
-      const [fx, fy] = [x - nx * s, y - ny * s];
-      if (s < near || s > 2.5 || !pointInFlatRing(x, y, poly.outer) || !pointInFlatRing(fx, fy, poly.outer) || flatRingDistance(fx, fy, poly.outer) < 2) continue;
-      const hit = firstHit(tris, x, y, 1.5, -nx, -ny);
-      expect(hit.front, `${x}, ${y}`).toBe(true);
-      expect(hit.t, `${x}, ${y}`).toBeLessThan(s + near);
-      looked += 1;
+    expect(inside).toBeGreaterThan(5000);
+    const [ux, uy, nx, ny] = [6 / Math.hypot(20, 6), 20 / Math.hypot(20, 6), 20 / Math.hypot(20, 6), -6 / Math.hypot(20, 6)];
+    let along = 0;
+    for (let t = 0.0137; t < 20.8; t += 0.0731) {
+      const [x, y] = [20 + ux * t, uy * t];
+      if (!pointInFlatRing(x - nx * 0.001, y - ny * 0.001, room.outer) || !pointInFlatRing(x + nx * 0.001, y + ny * 0.001, room.outer)) continue;
+      expect(heightsAt(tris, x - nx * 0.001, y - ny * 0.001).map((h) => +h.toFixed(4)), `${t}`).toEqual([12.2]);
+      expect(heightsAt(tris, x + nx * 0.001, y + ny * 0.001).map((h) => +h.toFixed(4)), `${t}`).toEqual([7.2]);
+      along += 1;
     }
-    expect(looked).toBeGreaterThan(40);
-    // And nothing stands up anywhere else: the faces are all on the line, from one height to the other.
-    expect(tris.filter(upright).length).toBeGreaterThan(0);
-    for (const t of tris.filter(upright)) {
-      expect(new Set(t.h)).toEqual(new Set([1, 2]));
-      for (let k = 0; k < 3; k += 1) expect(Math.abs(side(t.x[k], t.y[k]))).toBeLessThan(near);
-    }
-  });
-
-  it('closes each step exactly as far as the outline, slanting or not, and no further', () => {
-    // A floor whose south edge slants, at 2 m west of x = 1, and east of it at 1 m south of y = 1.5
-    // and 3 m north of it: three steps, two along x = 1 and one along y = 1.5, none on a round number
-    // of the outline. Each step's face was once drawn a square at a time, as far as the squares
-    // whose middles were inside, so it stopped short of the outline or ran past it.
-    const poly: PolygonData = { outer: [0.13, 0.2, 3.37, 0.9, 3.37, 2.2, 0.13, 2.2] };
-    const south = (x: number): number => 0.2 + (0.7 * (x - 0.13)) / 3.24;
-    const b = new MeshBuilder();
-    fillHeights(b, poly, (x, y) => (x < 1 ? 2 : y > 1.5 ? 3 : 1), 0, rgb(0x808080), 1);
-    const faces = trianglesOf(b.build()).filter(upright);
-    const along = (on: (t: Tri) => boolean, k: 0 | 1): [number, number] => {
-      const ts = faces.filter(on).flatMap((t) => (k === 0 ? t.x : t.y));
-      return [Math.min(...ts), Math.max(...ts)];
-    };
-    const onX = (t: Tri): boolean => t.x.every((x) => Math.abs(x - 1) < 1e-5);
-    const onY = (t: Tri): boolean => t.y.every((y) => Math.abs(y - 1.5) < 1e-5);
-    expect(faces.every((t) => onX(t) || onY(t))).toBe(true);
-    // Along x = 1, from the slanting edge to the north one; along y = 1.5, from x = 1 to the east edge.
-    const [y0, y1] = along(onX, 1);
-    expect(y0).toBeCloseTo(south(1), 5);
-    expect(y1).toBeCloseTo(2.2, 5);
-    const [x0, x1] = along(onY, 0);
-    expect(x0).toBeCloseTo(1, 5);
-    expect(x1).toBeCloseTo(3.37, 5);
-    // Unbroken between: a level look across each line meets a face all along it.
-    for (let y = y0 + 0.01; y < y1; y += 0.0373) {
-      const h = y < 1.5 ? 1.5 : 2.5;
-      const dx = y < 1.5 ? -1 : 1;
-      expect(firstHit(faces, 1 - dx * 0.5, y, h, dx, 0).front, `${y}`).toBe(true);
-    }
-    for (let x = x0 + 0.01; x < x1; x += 0.0373) expect(firstHit(faces, x, 1, 2, 0, 1).front, `${x}`).toBe(true);
-  });
-
-  it('is none where it is given no height, with no step to it', () => {
-    const poly: PolygonData = { outer: [0.13, 0.2, 10.37, 0.2, 10.37, 9.8, 0.13, 9.8] };
-    const heightAt = (x: number): number => (x < 4 ? 3 : x < 6 ? NaN : 1);
-    const b = new MeshBuilder();
-    fillHeights(b, poly, heightAt, 0, rgb(0x808080), 1);
-    const tris = trianglesOf(b.build());
-    expect(tris.filter(upright)).toEqual([]);
-    for (const [x, y] of samples(0.13, 0.2, 10.37, 9.8, 0.25)) {
-      const h = heightAt(x);
-      expect(heightsAt(tris, x, y), `${x}, ${y}`).toEqual(Number.isNaN(h) ? [] : [h]);
-    }
+    expect(along).toBeGreaterThan(50);
   });
 
   it('is cut where a road runs through it, at the height too near the road, and whole elsewhere', () => {
-    // A floor 40 m by 20 m, at 1 m west of the middle and 6 m east of it; a road at the ground
-    // crosses it at x = 10, under the lower part, and one at 6 m at x = 30, through the upper.
-    const poly: PolygonData = { outer: [0, 0, 40, 0, 40, 20, 0, 20] };
+    // Two floors side by side, each 20 m square, at 1 m to the west and 6 m to the east; a road at
+    // the ground crosses the west one at x = 10, under it, and one at 6 m the east one at x = 30.
+    const west: PolygonData = { outer: [0, 0, 20, 0, 20, 20, 0, 20] };
+    const east: PolygonData = { outer: [20, 0, 40, 0, 40, 20, 20, 20] };
     const road = (...pts: number[]) => ({ pts, cls: 'service' as const, lanes: 2, back: 0 });
     const paving = pavingOf([road(10, -10, 0, 10, 30, 0), road(30, -10, 6, 30, 30, 6)]);
     const heightAt = (x: number): number => (x < 20 ? 1 : 6);
     const b = new MeshBuilder();
-    fillHeights(b, poly, heightAt, 0, rgb(0x808080), 1, paving);
+    fillClear(b, west, paving, 1, 0, rgb(0x808080), 1);
+    fillClear(b, east, paving, 6, 0, rgb(0x808080), 1);
     const tris = trianglesOf(b.build());
     const cut = [0, 0];
     for (const [x, y] of samples(0, 0, 40, 20, 0.25)) {
@@ -234,55 +183,68 @@ describe('a floor at two heights', () => {
       if (!paving.clear(x, y, h, FLOOR_EDGE)) {
         expect(at, `${x}, ${y}`).toEqual([]);
         cut[h === 1 ? 0 : 1] += 1;
-      } else if (paving.clear(x, y, h, FLOOR_EDGE + 0.05) && Math.abs(x - 20) > 1.5) expect(at, `${x}, ${y}`).toEqual([h]);
+      } else if (paving.clear(x, y, h, FLOOR_EDGE + 0.05)) expect(at, `${x}, ${y}`).toEqual([h]);
     }
     // Each road cuts the part it runs too near, across the floor.
     expect(cut[0]).toBeGreaterThan(400);
     expect(cut[1]).toBeGreaterThan(400);
   });
 
-  it('is the International Terminal’s departures slab: at check-in’s height on the hall’s landside, at the gates’ beyond', () => {
+  it('is the International Terminal’s departures slab: check-in’s height all over the hall, the gates’ all over A and G, stepping only at buildings’ edges', () => {
+    // Cut at the departures road's reach until 6 December, the step ran across the hall's two ends
+    // on the slant in half-metre squares, under the checkpoints' rooms and walls, and in front of
+    // the checkpoints Boarding Areas A and G were check-in's height.
     const { layout, plan, scene } = drawn();
-    const floor = scene.departures.getObjectByName('interior-up-floor') as THREE.Mesh;
-    const tris = trianglesOf(floor.geometry);
-    const i = layout.terminals.buildings.findIndex((b) => b.name === 'International Terminal Main Hall');
-    const hall = layout.terminals.buildings[i];
-    const [, checkIn, gates] = plan.storeys[i];
-    expect([checkIn, gates]).toEqual([12.2, 7.2]);
-    const o = hall.poly.outer;
-    const xs = o.filter((_, k) => k % 2 === 0), ys = o.filter((_, k) => k % 2 === 1);
-    const counted = { high: 0, low: 0 };
-    for (const [x, y] of samples(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys), 3)) {
-      if (!pointInFlatRing(x, y, o)) continue;
-      // Clear of the line between the two by more than the step it is followed by.
-      const near = [0, 1, 2, 3, 4, 5, 6, 7].some((k) => plan.landside(x + 1.5 * Math.cos((k * Math.PI) / 4), y + 1.5 * Math.sin((k * Math.PI) / 4)) !== plan.landside(x, y));
-      if (near) continue;
-      const top = Math.max(...heightsAt(tris, x, y));
-      const landside = plan.landside(x, y);
-      expect(top, `${x.toFixed(1)}, ${y.toFixed(1)}`).toBeCloseTo((landside ? checkIn : gates) - 0.05, 4);
-      // And the walking floor there is at the slab's height.
-      if (landside) expect(plan.levelHeightAt('departures', x, y)).toBe(checkIn);
-      counted[landside ? 'high' : 'low'] += 1;
-    }
-    // The step between them is closed, seen from the gates' side: a level look towards check-in from within the hall meets its face.
-    let looked = 0;
-    for (const [x, y] of samples(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys), 3)) {
-      // Over the gates' side for a metre round, further than the half-metre squares the line between the two is followed in reach.
-      if (!pointInFlatRing(x, y, o) || [0, 1, 2, 3, 4, 5, 6, 7, 8].some((k) => plan.landside(x + (k < 8 ? Math.cos((k * Math.PI) / 4) : 0), y + (k < 8 ? Math.sin((k * Math.PI) / 4) : 0)))) continue;
-      for (let k = 0; k < 8; k += 1) {
-        const [dx, dy] = [Math.cos((k * Math.PI) / 4), Math.sin((k * Math.PI) / 4)];
-        if (!plan.landside(x + 3 * dx, y + 3 * dy) || ![1, 2, 3, 4].every((m) => pointInFlatRing(x + m * dx, y + m * dy, o))) continue;
-        const hit = firstHit(tris, x, y, (checkIn + gates) / 2, dx, dy);
-        expect(hit.front, `${x.toFixed(1)}, ${y.toFixed(1)} heading ${k * 45}°`).toBe(true);
-        expect(hit.t).toBeLessThan(4);
+    const tris = trianglesOf((scene.departures.getObjectByName('interior-up-floor') as THREE.Mesh).geometry);
+    const slab = filed(tris.filter(flat));
+    const buildings = layout.terminals.buildings;
+    const rings = buildings.map((b) => b.poly.outer);
+    for (const [name, level] of [['International Terminal Main Hall', 12.2], ['International Boarding Area A', 7.2], ['International Boarding Area G', 7.2]] as const) {
+      const i = buildings.findIndex((b) => b.name === name);
+      expect(plan.storeys[i].slice(1), name).toEqual([12.2, 7.2]);
+      expect(plan.departuresHeights[i], name).toBe(level);
+      const o = rings[i];
+      const xs = o.filter((_, k) => k % 2 === 0), ys = o.filter((_, k) => k % 2 === 1);
+      let looked = 0;
+      for (const [x, y] of samples(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys), 2)) {
+        if (!pointInFlatRing(x, y, o) || rings.some((r, j) => j !== i && (pointInFlatRing(x, y, r) || flatRingDistance(x, y, r) < 0.05)) || !plan.paving.clear(x, y, level, FLOOR_EDGE + 0.05)) continue;
+        expect(plan.levelHeightAt('departures', x, y), `${name} at ${x.toFixed(1)}, ${y.toFixed(1)}`).toBe(level);
+        expect(Math.max(...heightsAt(slab(x, y), x, y)), `${name} at ${x.toFixed(1)}, ${y.toFixed(1)}`).toBeCloseTo(level - 0.05, 6);
         looked += 1;
       }
+      expect(looked, name).toBeGreaterThan(500);
     }
-    expect(looked).toBeGreaterThan(10);
-    expect(counted.high).toBeGreaterThan(500);
-    // The gates' side of the hall is its far end, where the passages run on to the boarding areas.
-    expect(counted.low).toBeGreaterThan(20);
-    expect(plan.heightAt(FLOOR.airside, hall.poly.outer[0], hall.poly.outer[1])).toBe(gates);
+    // Every face standing up from the slab lies along a building's edge: no step inside any building.
+    const faces = tris.filter(upright);
+    expect(faces.length).toBeGreaterThan(0);
+    for (const t of faces) for (let k = 0; k < 3; k += 1) expect(Math.min(...rings.map((r) => flatRingDistance(t.x[k], t.y[k], r))), `${t.x[k].toFixed(2)}, ${t.y[k].toFixed(2)}`).toBeLessThan(0.01);
+    // From A and G, a level look at the hall's edge meets the face of the step up to it, looking back.
+    const hall = rings[buildings.findIndex((b) => b.name === 'International Terminal Main Hall')];
+    for (const name of ['International Boarding Area A', 'International Boarding Area G']) {
+      const o = rings[buildings.findIndex((b) => b.name === name)];
+      const xs = o.filter((_, k) => k % 2 === 0), ys = o.filter((_, k) => k % 2 === 1);
+      let looked = 0;
+      for (const [x, y] of samples(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys), 0.5)) {
+        const d = flatRingDistance(x, y, hall);
+        if (!pointInFlatRing(x, y, o) || pointInFlatRing(x, y, hall) || d < 0.5 || d > 3) continue;
+        // Towards the nearest point of the hall's edge.
+        let best = [0, 0, Infinity];
+        for (let k = 0, l = hall.length - 2; k < hall.length; l = k, k += 2) {
+          const [ax, ay, dx, dy] = [hall[l], hall[l + 1], hall[k] - hall[l], hall[k + 1] - hall[l + 1]];
+          const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+          const e = Math.hypot(x - ax - dx * t, y - ay - dy * t);
+          if (e < best[2]) best = [ax + dx * t, ay + dy * t, e];
+        }
+        // Where the hall's edge there is the one it shares with the boarding area, the look all within the latter.
+        const [dx, dy] = [(best[0] - x) / best[2], (best[1] - y) / best[2]];
+        if (!pointInFlatRing(best[0] + dx * 0.3, best[1] + dy * 0.3, hall) || [0.25, 0.5, 0.75, 1].some((f) => !pointInFlatRing(x + dx * (d - 0.3) * f, y + dy * (d - 0.3) * f, o))) continue;
+        const hit = firstHit(faces, x, y, 9.7, dx, dy);
+        expect(hit.front, `${name} at ${x.toFixed(1)}, ${y.toFixed(1)}`).toBe(true);
+        expect(hit.t).toBeLessThan(d + 0.01);
+        looked += 1;
+      }
+      expect(looked, name).toBeGreaterThan(50);
+    }
   }, 60_000);
 });
 
@@ -392,6 +354,7 @@ describe('the terminals’ floors as drawn, at the heights they are walked at', 
   it('lays each room’s floor on the slab under it, on either side of the hall’s step', () => {
     // A room across the line between the hall's check-in and gates took one height, its middle's:
     // Boarding Area G's travel agency all at check-in's height, Checkpoint A all at the gates'.
+    // The line is the hall's edge now, which the two checkpoints' rooms lie across.
     const { layout, scene } = drawn();
     const off = new Map<string, number>();
     let looked = 0;
@@ -413,7 +376,7 @@ describe('the terminals’ floors as drawn, at the heights they are walked at', 
     expect(looked).toBeGreaterThan(2500);
     // The two rooms the line runs through are looked at on both sides of it.
     const rooms = filed(meshTriangles(scene.departures, /^interior-up-rooms-/).filter(flat));
-    for (const room of ['Airport Travel Agency', 'Checkpoint A']) {
+    for (const room of ['Checkpoint A', 'Checkpoint G']) {
       const area = layout.terminals.areas.find((a) => a.name === room)!;
       const o = area.poly.outer;
       const xs = o.filter((_, k) => k % 2 === 0), ys = o.filter((_, k) => k % 2 === 1);
@@ -476,13 +439,12 @@ describe('the terminals’ floors as drawn, at the heights they are walked at', 
   }, 120_000);
 
   it('closes the step where two buildings’ floors meet at different heights, seen from the lower', () => {
-    // Where the International Terminal's hall meets Terminal 3, and Boarding Area A meets Terminal
-    // 1, on the arrivals and check-in floors: from the lower, the ground showed through the void
-    // under the higher.
+    // Where the International Terminal's hall meets Terminal 3 on the arrivals and check-in
+    // floors: from the lower, the ground showed through the void under the higher.
     const { layout, plan, scene } = drawn();
     const faces = { up: meshTriangles(scene.departures, /^interior-up-floor$/).filter(upright), down: meshTriangles(scene.arrivals, /^interior-down-floor$/).filter(upright) };
     const open = new Map<string, number>();
-    let looked = 0;
+    const looked = new Map<string, number>();
     plan.grids.forEach((g, floor) => {
       if (floor === FLOOR.airside) return;
       const near = floor === FLOOR.arrivals ? faces.down : faces.up;
@@ -494,7 +456,8 @@ describe('the terminals’ floors as drawn, at the heights they are walked at', 
           const [x, y, tx, ty] = [g.cx[c], g.cy[c], g.cx[n], g.cy[n]];
           const d = Math.hypot(tx - x, ty - y);
           const hit = firstHit(near, x, y, (plan.heights[floor][c] + plan.heights[floor][n]) / 2 - 0.05, (tx - x) / d, (ty - y) / d);
-          looked += 1;
+          const join = `floor ${floor}: ${[name(layout, x, y), name(layout, tx, ty)].sort().join(' and ')}`;
+          looked.set(join, (looked.get(join) ?? 0) + 1);
           // As far as the higher building's edge, which a cell's middle in the sliver between two may be short of.
           if (hit.front && hit.t < d + 1.25) continue;
           const key = `floor ${floor}: from ${name(layout, x, y)} at ${plan.heights[floor][c]} m to ${name(layout, tx, ty)} at ${plan.heights[floor][n]} m`;
@@ -503,6 +466,18 @@ describe('the terminals’ floors as drawn, at the heights they are walked at', 
       }
     });
     expect([...open].map(([key, n]) => `${key}: ${n} looks`)).toEqual([]);
-    expect(looked).toBeGreaterThan(25);
+    // Each place where they meet looked across: the hall and Terminal 3, on the arrivals floor and
+    // check-in's, and the two ends of the walkway across Boarding Area A, on its gates' floor: the
+    // hall's check-in at one, Terminal 1's arrivals at the other.
+    expect([...looked.keys()].sort()).toEqual([
+      'floor 0: Harvey Milk Terminal 1 and International Boarding Area A',
+      'floor 0: International Terminal Main Hall and Terminal 3',
+      'floor 1: International Boarding Area A and International Terminal Main Hall',
+      'floor 1: International Terminal Main Hall and Terminal 3',
+    ]);
+    // The walkway's ends are short: it meets Terminal 1's arrivals floor across the 6 m mouth of the
+    // corridor there, and the hall's check-in by the corner where A's edge turns away from the hall's.
+    const short = ['floor 0: Harvey Milk Terminal 1 and International Boarding Area A', 'floor 1: International Boarding Area A and International Terminal Main Hall'];
+    for (const [join, n] of looked) expect(n, join).toBeGreaterThan(short.includes(join) ? 0 : 5);
   }, 120_000);
 });
