@@ -380,10 +380,12 @@ async function start(): Promise<void> {
     if (sim.terminals && inside !== 'off') {
       peopleLayer.fittings = sim.terminals.fittings;
       peopleLayer.claims = sim.terminals;
-      peopleLayer.update(sim.terminals.people, owed / CONFIG.dt, camera.distance, camera.x, camera.y, realSeconds, poseTime);
+      peopleLayer.update(sim.terminals.people, owed / CONFIG.dt, camera.distance, camera.x, camera.y, poseTime);
       interiors.update(sim.terminals, poseTime, camera.distance);
     }
-    world.update(realSeconds, stage.day, { height: canvas.height, fov: stage.camera.fov, fog: stage.fogDensity, lamp: stage.lampGain });
+    // Whatever moves on its own, the water and the lights that flash, keeps the simulation's time
+    // as drawn, as people standing about do, so that nothing moves while it is paused.
+    world.update(poseTime, stage.day, { height: canvas.height, fov: stage.camera.fov, fog: stage.fogDensity, lamp: stage.lampGain });
     stage.render();
     if (baggageRoom.isOpen) baggageRoom.draw(realSeconds);
     hud.update({ secondsOfDay, speed, fps, presetId, inside, panels });

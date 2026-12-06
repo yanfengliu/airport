@@ -40,8 +40,8 @@ it.each([50,650])('shows a case emerging from a public feed, reaching its ownerâ
   ledger.advance(0,atEdge);const first=ledger.cases(index,0)[0].id;
   // The hand meets the case when its handle, not the middle of its slot, comes to the owner.
   const loop=claimBeltLength(c)*2, contact=slotAtHandle(c,phase,first)*loop;
-  const render=(now:number,wall=now)=>{
-    layer.update(p,1,camera,x,y,wall,now);scene.update(world,now,camera);
+  const render=(now:number)=>{
+    layer.update(p,1,camera,x,y,now);scene.update(world,now,camera);
     return [scene.arrivals.getObjectByName('interior-claim-bags'),layer.group.getObjectByName('passenger-checked-cases')] as THREE.InstancedMesh[];
   };
   const [feed]=render(0), portal=scene.arrivals.getObjectByName('interior-down-claim-feed-hoods') as THREE.Mesh;
@@ -103,7 +103,8 @@ it.each([50,650])('shows a case emerging from a public feed, reaching its ownerâ
   expect(counts.collected).toBe(1);
   render(contact+2);const held=layer.group.getObjectByName('passenger-checked-cases') as THREE.InstancedMesh;
   held.getMatrixAt(0,matrix);const stopped=matrix.clone();
-  render(contact+2,contact+50);held.getMatrixAt(0,matrix);expect(matrix.equals(stopped)).toBe(true);
+  // Drawn again with the clock standing, as when paused, the case held stays where it was.
+  render(contact+2);held.getMatrixAt(0,matrix);expect(matrix.equals(stopped)).toBe(true);
   p.px[person]=x;p.x[person]=x+2;
   render(contact+4);held.getMatrixAt(0,matrix);
   expect(new THREE.Vector3().setFromMatrixPosition(matrix).distanceTo(new THREE.Vector3().setFromMatrixPosition(stopped))).toBeGreaterThan(1.5);
@@ -120,7 +121,7 @@ it('keeps multiple owners and both hands identifiable, including an interrupted 
   layer.claims={passengerCases:(id,now)=>(assignments.get(id)??[]).filter(c=>c.reachAt<=now)};
   p.facing[a]=face;p.facing[b]=face;p.luggage[a]=3;p.luggage[b]=1;
   for (const camera of [50,650,50]) {
-    layer.update(p,1,camera,x,y,500,20.35);
+    layer.update(p,1,camera,x,y,20.35);
     const cases=layer.group.getObjectByName('passenger-checked-cases') as THREE.InstancedMesh;
     const generic=layer.group.getObjectByName('luggage') as THREE.InstancedMesh;
     expect(generic.count).toBe(0);expect(cases.userData.caseIds).toEqual([47,66,52,81]);
@@ -146,7 +147,7 @@ it.each([50,650])('draws a baggage service runner, an agent, lifting a case nobo
   const layer=new PeopleLayer(8,models);layer.fittings=f;
   layer.claims={passengerCases:(id,now)=>id===runner && hand.reachAt<=now ? [hand] : []};
   for (const now of [7, 20]) {
-    layer.update(p,1,camera,x,y,500,now);
+    layer.update(p,1,camera,x,y,now);
     const cases=layer.group.getObjectByName('passenger-checked-cases') as THREE.InstancedMesh;
     if (now<hand.reachAt) { expect(cases.userData.caseIds).toEqual([]); continue; }
     expect(cases.userData.caseIds).toEqual([7001]);

@@ -2,8 +2,9 @@
 // Drive the built app's controls through real mouse and keyboard input and check that each does
 // what it says: speed and pause, the panels, picking an aircraft on the map and following it,
 // picking one from the flight board, the weather, closing a runway and a checkpoint, the
-// cut-away view. Saves a capture after each step for looking at, then deletes all but the newest
-// 100 images under artifacts/, this run kept whole (prune.ts).
+// cut-away view, and nothing drawn moving while paused (paused.mjs). Saves a capture after each
+// step for looking at, then deletes all but the newest 100 images under artifacts/, this run kept
+// whole (prune.ts).
 //
 //   npm run build && node tools/visual/controls.mjs [--size 1920x1080] [--out <dir>] [--query "t=14:00"]
 //
@@ -17,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { cuttingsSeen } from './cuttings-seen.mjs';
 import { roadZoomCoverage } from './road-visibility.mjs';
+import { pausedPictures, stoodStill } from './paused.mjs';
 import { BOARD_STATUSES } from '../../src/sim/airside/flights.ts';
 import { ARTIFACTS, controlsFolder, prune, report } from './prune.ts';
 
@@ -368,6 +370,11 @@ try {
   const after = await sfo('window.__sfo.ops()');
   const clock = await sfo('window.__sfo.time()');
   await check('a jump in time goes to dusk and keeps the closed checkpoints', Math.abs(clock - 19 * 3600) < 120 && after.checkpoints.filter((cp) => cp.closed).length === 6, `${(clock / 3600).toFixed(2)} h; closed: ${after.checkpoints.filter((cp) => cp.closed).map((cp) => cp.name).join(' ')}`);
+
+  // Paused, nothing drawn moves: people standing about and walking, the water, the lights that flash.
+  await pausedPictures(page, `http://127.0.0.1:${server.address().port}`, (r) =>
+    check(`paused, nothing moves: ${r.name}`, stoodStill(r),
+      `the clock ran ${r.clock} s; ${r.pixels} pixels and ${r.changed.length} of ${r.objects} objects changed${r.changed.length ? ` (${r.changed.slice(0, 4).join(', ')})` : ''}; ${r.still} people standing in view, ${r.flashing} lights that flash${r.needs.flashing ? (r.night ? ', by night' : ', but by day') : ''}`));
 } catch (error) {
   results.push({ name: 'run', ok: false, detail: error.message });
   console.log(`FAIL  ${error.message}`);

@@ -76,7 +76,7 @@ it('keeps each receipt’s geometry through reclaim, hand contact, and walking a
       const resting = submitted(scene.arrivals,'interior-claim-bags',id);
       for (const time of [9,9.5,11]) {
         scene.update(world,time,camera);
-        layer.update(people,1,camera,x,y,time,time);
+        layer.update(people,1,camera,x,y,time);
         const held = submitted(layer.group,'passenger-checked-cases',id);
         expect(held.shape).toBe(resting.shape);
         const beltMesh = scene.arrivals.getObjectByName('interior-claim-bags-'+checkedStyle(id)) as THREE.InstancedMesh;

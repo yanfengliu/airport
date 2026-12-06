@@ -61,7 +61,7 @@ function drawnBags(t: Terminals, id: number, now: number, camera: number): { cas
   const layer = new PeopleLayer(everyone, models());
   layer.fittings = t.fittings;
   layer.claims = t;
-  layer.update(p, 1, camera, p.x[id], p.y[id], now, now);
+  layer.update(p, 1, camera, p.x[id], p.y[id], now);
   const meshes = (name: string): InstancedMesh[] => ((layer.group.getObjectByName(`${name}-batches`) as Group | undefined)?.children ?? []) as InstancedMesh[];
   const cases = new Map<number, Drawn[]>(), at = new Matrix4(), v = new Vector3();
   for (const mesh of meshes('passenger-checked-cases')) {

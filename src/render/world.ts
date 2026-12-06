@@ -42,7 +42,10 @@ export interface StaticWorld {
   bridgeEnds: BridgeEnd[];
   /** Fixed lights, and the moving ones other layers add each frame between `begin` and `end`. */
   lights: Lights;
-  /** Advance animated parts: `seconds` of running time, `day` from 0 (night) to 1. */
+  /**
+   * Advance animated parts: `seconds` is the simulation's time as drawn, so that they stand still
+   * while it is paused; `day` runs from 0 (night) to 1.
+   */
   update(seconds: number, day: number, view: FrameView): void;
   stats: { meshes: number; triangles: number };
 }

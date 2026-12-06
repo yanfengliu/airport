@@ -26,7 +26,7 @@ const SURFACE_COLOUR: Record<SurfaceKind, RGB> = {
 
 export interface Ground {
   group: THREE.Group;
-  /** Call each frame with elapsed seconds to drift the ripples on the bay. */
+  /** Call each frame with the simulation's time in seconds to drift the ripples on the bay. */
   animate(seconds: number): void;
 }
 

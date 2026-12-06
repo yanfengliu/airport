@@ -122,7 +122,6 @@ export class PeopleLayer {
   /** The seats the simulation sits people in, for drawing a party seated in a row. */
   fittings: Fittings | null = null;
   claims: ClaimProvider | null = null;
-  private claimTime = 0;
   private readonly checked: ClaimTravellers;
   private readonly claimRows = new ClaimRows();
   private readonly crowds = new Map<string, Crowd>();
@@ -135,14 +134,17 @@ export class PeopleLayer {
 
   /**
    * Per person, drawn: metres walked (which times the walk and run cycles to the ground covered),
-   * where last drawn, and whose that was.
+   * where last drawn, and whose that was. Where last drawn is kept to the last bit, so that a frame
+   * drawn again where nobody has moved, as while paused, finds them not to have moved at all: kept
+   * to 32 bits, a place a thousand metres out came back from it up to 0.06 mm off, and a walk
+   * stood still crept on by that much a frame.
    */
   private readonly walked: Float32Array;
-  private readonly lastX: Float32Array;
-  private readonly lastY: Float32Array;
+  private readonly lastX: Float64Array;
+  private readonly lastY: Float64Array;
   private readonly lastSerial: Float64Array;
   private readonly matrix = new THREE.Matrix4();
-  /** Seconds of real time, for the idle clip. */
+  /** The simulation's time as drawn, in seconds: for the idle clip and the bags on the claim belts. */
   private time = 0;
   /** What the camera looks at, and the square of how far round it people are characters (negative: nobody). */
   private nearX = 0;
@@ -171,8 +173,8 @@ export class PeopleLayer {
     this.palette = CLOTHING.map((c) => new THREE.Color(c));
     this.skin = SKIN.map((c) => new THREE.Color(c));
     this.walked = new Float32Array(capacity);
-    this.lastX = new Float32Array(capacity);
-    this.lastY = new Float32Array(capacity);
+    this.lastX = new Float64Array(capacity);
+    this.lastY = new Float64Array(capacity);
     this.lastSerial = new Float64Array(capacity).fill(-1);
     this.drawnNear = new Uint8Array(capacity);
     // The characters, each dressed in its own table of outfits.
@@ -223,10 +225,10 @@ export class PeopleLayer {
   /**
    * `alpha` is how far the frame is between the last two simulation steps; (`focusX`, `focusY`)
    * is the point on the map the camera looks at. People near it are drawn as characters, the rest
-   * as figures.
+   * as figures. `time` is the simulation's time as drawn, so that people standing about stand
+   * still while it is paused.
    */
-  update(people: People, alpha: number, cameraDistance: number, focusX = 0, focusY = 0, time = 0, claimTime = time): void {
-    this.claimTime=claimTime;
+  update(people: People, alpha: number, cameraDistance: number, focusX = 0, focusY = 0, time = 0): void {
     this.checked.begin();
     this.time = time;
     const visible = this.group.visible && cameraDistance <= this.maxDistance;
@@ -294,7 +296,7 @@ export class PeopleLayer {
       const door = people.bridge[id] ? people.boardingDoor(id) : undefined;
       const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
       const turn = turningParty(people, id, x, y, h);
-      const cases = this.claims?.passengerCases(id, this.claimTime);
+      const cases = this.claims?.passengerCases(id, this.time);
       const owned = this.inHand(id, cases, people.h[id]);
       const row = !sitting && !queued && people.role[id]===ROLE.passenger && people.floor[id]===FLOOR.arrivals
         ? this.claimRows.at(this.fittings,people.claimAisles,id,serial,size,x,y,facing) : undefined;
@@ -363,7 +365,7 @@ export class PeopleLayer {
         const corner = turn ? memberOnTurn(turn, member, size) : null;
         const feet = corner?.feet ?? h + grade * ((mx - x) * c + (my - y) * s);
         if (corner) { mx = corner.x; my = corner.y; face = corner.face; }
-        if (owned?.length && this.checked.draw(owned,member,crowd,this.fittings,this.claimTime,x,y,feet,facing,size,walking,
+        if (owned?.length && this.checked.draw(owned,member,crowd,this.fittings,this.time,x,y,feet,facing,size,walking,
           member>=2 && size>=3 ? 1 : tall,this.walked[id],outfit,place)) continue;
         const backInFile = member * BRIDGE_FILE_SPACING;
         // Leave the centre at the sill for the rest of the step in which it crosses, so interpolation
@@ -398,7 +400,7 @@ export class PeopleLayer {
     const inspection = owned?.length ? this.claims?.inspectionOf?.(id) ?? null : null;
     if (!owned || !inspection || inspection.station < 0) return owned;
     const order = [...owned].sort((a, b) => a.reachAt - b.reachAt || a.id - b.id);
-    const down = setDown(order.length, inspection, this.fittings?.customsExits.find((e) => e.room === inspection.room), ground, this.claimTime);
+    const down = setDown(order.length, inspection, this.fittings?.customsExits.find((e) => e.room === inspection.room), ground, this.time);
     if (!down.some(Boolean)) return owned;
     const kept: PassengerCase[] = [];
     order.forEach((c, b) => {
@@ -435,7 +437,7 @@ export class PeopleLayer {
         const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
         const turn = turningParty(people, id, x, y, h);
         const grade = bridge && dx * dx + dy * dy > 0.0004 ? (people.h[id] - people.ph[id]) / Math.hypot(dx, dy) : 0;
-        const cases = this.claims?.passengerCases(id, this.claimTime);
+        const cases = this.claims?.passengerCases(id, this.time);
         const owned = this.inHand(id, cases, people.h[id]);
         if (owned?.length) this.walkDistance(id, people.serial[id], x, y);
         const row = people.pose[id]!==POSE.sitting && people.act[id]!==ACT.queued && people.act[id]!==ACT.served &&
@@ -471,7 +473,7 @@ export class PeopleLayer {
           if (owned?.length) {
             const tall=member>=2 && size>=3 ? 1 : 0.94+(mix(people.serial[id],31+member)%120)/1000;
             const walked=this.walked[id];
-            if (this.checked.draw(owned,member,this.crowdOf(people,id,member),this.fittings,this.claimTime,x,y,h,heading,size,dx*dx+dy*dy>0.0004,tall,walked,
+            if (this.checked.draw(owned,member,this.crowdOf(people,id,member),this.fittings,this.time,x,y,h,heading,size,dx*dx+dy*dy>0.0004,tall,walked,
               mix(people.serial[id],23+member)%OUTFITS,place)) continue;
           }
           const o = count * 16;
