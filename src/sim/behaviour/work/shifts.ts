@@ -92,8 +92,8 @@ export interface Duty<K, W, P> {
  * Keep posts staffed, handing each over in person, and give their holders their breaks. For each
  * post held, in the order held: a relief or a cover no longer present is forgotten, and a holder no
  * longer present gives way to the relief, sending back the cover, or, with no relief, to the cover,
- * or, with neither, gives the post up. A post no longer wanted sends back its relief and any cover
- * not yet at it, and, once its work is done, releases its cover and its holder, at it or away. A
+ * or, with neither, gives the post up. A post no longer wanted sends back any cover not yet at it,
+ * and, once its work is done, releases its relief, its cover and its holder, at it or away. A
  * post whose holder came for an earlier shift than it is now to be held for has a relief brought,
  * and once the relief is at the post, the holder, at it or away, and any cover are released and the
  * relief holds it. A holder away on a break who is back at the post sends the cover back. Otherwise
@@ -121,13 +121,17 @@ export function keepPosts<K, W, P>(posts: Map<K, Held<P>>, wanted: ReadonlyMap<K
       }
     }
     if (!wanted.has(key)) {
-      if (held.relief !== null) duty.release(held.relief, key, 'unwanted');
-      held.relief = null;
+      // A relief on the way for the next shift comes on while the post is held: a lane shut in a
+      // lull may be wanted again before the change, and the next shift does not go home because it
+      // was. Sent back at once, until 5 December, a relief was brought afresh from a way into the
+      // building each time the lane opened again: five times over at one checkpoint lane, as its
+      // line hovered about wanting it, the last too late for the change.
       if (held.cover !== null && !duty.atPost(held.cover, key)) {
         duty.release(held.cover, key, 'unwanted');
         held.cover = null;
       }
       if (duty.done(key)) {
+        if (held.relief !== null) duty.release(held.relief, key, 'unwanted');
         if (held.cover !== null) duty.release(held.cover, key, 'unwanted');
         duty.release(held.holder, key, 'unwanted');
         posts.delete(key);

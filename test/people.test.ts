@@ -1,8 +1,8 @@
-// People in the terminals over a busy morning: nobody goes missing from the books, security keeps
-// up, bags get where they are going, by the bag room's make-ups or straight across, staff are at
-// work, a closed checkpoint's travellers go round, a shift hands over in person, the next shift
-// coming to work by the ways into the building and others by their staff doors, the trains carry
-// people, and the same seed gives the same morning.
+// People in the terminals over a busy morning: nobody goes missing from the books or is put down
+// anywhere they did not walk to, security keeps up, bags get where they are going, by the bag
+// room's make-ups or straight across, staff are at work, a closed checkpoint's travellers go round,
+// a shift hands over in person, the next shift coming to work by the ways into the building and
+// others by their staff doors, the trains carry people, and the same seed gives the same morning.
 // Bound: one morning, 07:00 to 08:30 on seed 4, serves most of this (it was three mornings and a
 // second pair for determinism until 1 December, 6.5 hours of simulation more for the same checks).
 // The whole day, on another seed, is `node tools/sim/people.ts --start 04:00 --hours 24` (some two
@@ -25,17 +25,57 @@ import { once } from './helpers/once.ts';
 const layout = loadLayoutFromDisk();
 
 /**
+ * Watches everyone in the terminals from one step to the next: anyone on the same floor at both
+ * ends of a step who moved further in it than their pace allows (in a line a fifth over their
+ * walking speed), give or take the rounding of where they stand, was put down somewhere rather
+ * than walking there. Not counted: a change of floor, by stairs, escalators and lifts the model
+ * does not have; and those bussed from a gate with no customs hall to the nearest, put down at its
+ * hall as they come off the jet bridge, the bus not being modelled either (defect register, 5
+ * December: still to mend).
+ */
+function jumpWatch(t: NonNullable<Sim['terminals']>): { jumps: string[]; look(now: number): void } {
+  const p = t.people, n = p.capacity;
+  const serial = new Float64Array(n).fill(-1), floor = new Int16Array(n), bridge = new Int8Array(n), lastX = new Float64Array(n), lastY = new Float64Array(n);
+  const customs = [...t.plan.customs.values()];
+  const jumps: string[] = [];
+  return {
+    jumps,
+    look(now: number): void {
+      for (let i = 0; i < p.high; i += 1) {
+        if (!p.alive[i]) {
+          serial[i] = -1;
+          continue;
+        }
+        const moved = Math.hypot(p.x[i] - lastX[i], p.y[i] - lastY[i]);
+        if (serial[i] === p.serial[i] && floor[i] === p.floor[i] && moved > p.speed[i] * 1.2 * CONFIG.dt + 0.01) {
+          const bussed = bridge[i] !== 0 && customs.some((c) => p.x[i] === c.x && p.y[i] === c.y);
+          if (!bussed) jumps.push(`${moved.toFixed(2)} m from (${lastX[i].toFixed(1)}, ${lastY[i].toFixed(1)}) on floor ${p.floor[i]} at ${now} s`);
+        }
+        [serial[i], floor[i], bridge[i], lastX[i], lastY[i]] = [p.serial[i], p.floor[i], p.bridge[i], p.x[i], p.y[i]];
+      }
+    },
+  };
+}
+
+/**
  * The morning these tests share, with Checkpoint C closed from the start or as it is: an hour and
- * a half from 07:00, and what the books said ten minutes in.
+ * a half from 07:00, and what the books said ten minutes in, watched for anyone put down somewhere.
  */
 const morningRun = (close: boolean) => {
   const sim = new Sim(layout, { seed: 4, startTime: 7 * 3600, people: true });
   const t = sim.terminals!;
   if (close) expect(t.setCheckpointClosed(t.plan.checkpoint.get('C')!.id, true)).toBeNull();
-  sim.run(10 * 60);
+  const watch = jumpWatch(t);
+  const run = (seconds: number): void => {
+    for (let k = 0; k < Math.round(seconds / CONFIG.dt); k += 1) {
+      sim.step();
+      watch.look(sim.time);
+    }
+  };
+  run(10 * 60);
   const early = { placed: t.stats.departing.placed, created: t.stats.departing.created };
-  sim.run(80 * 60);
-  return { sim, t, s: t.stats, here: t.audit(), early };
+  run(80 * 60);
+  return { sim, t, s: t.stats, here: t.audit(), early, jumps: watch.jumps };
 };
 const morning = once(() => morningRun(false));
 const closedMorning = once(() => morningRun(true));
@@ -53,6 +93,15 @@ describe('people in the terminals, over a morning', () => {
     const { s } = morning();
     expect(s.departing.boarded).toBeGreaterThan(3000);
     expect(s.departing.missed).toBeLessThan(0.02 * (s.departing.boarded + s.departing.missed));
+  });
+
+  it('moves nobody further in a step than they walk, but from floor to floor', () => {
+    // Owner report, 5 December: "People teleport slightly between moving and waiting". Measured on
+    // this morning before the mend, 70 times in its first half hour: an arriving party with nothing
+    // to collect came down to the claim halls and, leaving by a train or the garage, straight back
+    // up in the same step, at Terminal 3 4.4 m on from where it went down.
+    const { jumps } = morning();
+    expect(jumps.length, jumps.slice(0, 5).join('; ')).toBe(0);
   });
 
   it('places nobody part-way along after the start', () => {

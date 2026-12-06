@@ -367,12 +367,16 @@ describe('parties come since the start who lose track of the time: one changing 
       sim.run(close ? CONFIG.dt : 5);
       parties.forEach((f, i) => {
         if (f.inHoldAtPushback === null && Number.isFinite(f.flight.offBlockAt)) f.inHoldAtPushback = before[i];
-        if (!(p.alive[f.party] && p.serial[f.party] === f.serial) || f.handed >= 0) return;
-        const c = t.collectingOf(f.party);
+        if (f.handed >= 0) return;
+        const here = p.alive[f.party] && p.serial[f.party] === f.serial;
+        const c = here ? t.collectingOf(f.party) : null;
         if (c) f.collector = c;
-        else if (f.collector) {
-          f.handed = sim.time;
-          f.cases = [...p.departureCases.get(f.party) ?? []];
+        // Handed their bags, a party may be out at the curb beside the office and gone in the same
+        // step, as at Terminal 3's: what they carry is then what they were handed.
+        const back = t.handedBackTo(f.serial);
+        if (back && f.collector) {
+          f.handed = back.at;
+          f.cases = here ? [...p.departureCases.get(f.party) ?? []] : back.ids;
         }
       });
     }

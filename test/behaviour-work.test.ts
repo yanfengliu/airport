@@ -175,21 +175,35 @@ describe('shifts and posts', () => {
     expect(s.held()).toBe('a:0<3@0 b:2@1 c:4@2');
   });
 
-  it('leaves a post no longer wanted once its work is done, sending back a relief on the way', () => {
+  it('leaves a post no longer wanted once its work is done, a relief on the way coming on till then, and taking it if it is wanted again', () => {
     const s = staffing();
     s.run(['a', 'b'], 0);
     s.run(['a', 'b'], 1);
     s.news();
     s.busy.add('b');
     s.run(['a'], 1);
-    expect(s.news()).toEqual(['release 3 from b, unwanted']);
-    expect(s.held()).toBe('a:0<2@0 b:1@0');
+    expect(s.news()).toEqual([]);
+    expect(s.held()).toBe('a:0<2@0 b:1<3@0');
+    // At the post while it is not wanted, the relief waits for it.
+    s.at.set(3, 'b');
     s.run(['a'], 1);
     expect(s.news()).toEqual([]);
     s.busy.delete('b');
     s.run(['a'], 1);
-    expect(s.news()).toEqual(['release 1 from b, unwanted']);
+    expect(s.news()).toEqual(['release 3 from b, unwanted', 'release 1 from b, unwanted']);
     expect(s.held()).toBe('a:0<2@0');
+    // Wanted again before its work is done, the post goes to the relief once at it, and nobody is brought afresh.
+    s.run(['a', 'c'], 1);
+    s.run(['a', 'c'], 2);
+    s.news();
+    s.busy.add('c');
+    s.run(['a'], 2);
+    s.run(['a', 'c'], 2);
+    expect(s.news()).toEqual([]);
+    s.at.set(5, 'c');
+    s.run(['a', 'c'], 2);
+    expect(s.news()).toEqual(['release 4 from c, relieved']);
+    expect(s.held()).toBe('a:0<2@0 c:5@2');
   });
 
   it('gives a post whose holder has gone to the relief on the way, or, with none, to someone brought afresh', () => {

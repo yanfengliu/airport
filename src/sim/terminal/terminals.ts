@@ -725,6 +725,8 @@ export class Terminals {
   private readonly checkedOf = new Map<number, Map<number, { serial: number; ids: number[] }>>();
   /** Those come to an office for their bags taken off a flight abroad, by person, until they have them. */
   private readonly collecting = new Map<number, Collecting>();
+  /** Bags handed back at an office, by the serial of the party they were handed to: when, and which. */
+  private readonly handedBack = new Map<number, { at: number; ids: readonly number[] }>();
   /** Who loses track of the time, apart from the rest so that the rest stay as they were. */
   private readonly lingerRng: Rng;
   private readonly oddRng: Rng;
@@ -759,6 +761,8 @@ export class Terminals {
   private readonly activityPlace = new Int16Array(CAPACITY).fill(-1);
   /** Per walker: the carousel its bags come round on, by index; -1 for none. */
   private readonly carouselOf = new Int16Array(CAPACITY).fill(-1);
+  /** Per arriving walker: the way out of `LEAVE_BY` it chose coming off the airside, by index; -1 for none yet. */
+  private readonly leaveBy = new Int8Array(CAPACITY).fill(-1);
   /** Per walker: the station where it waits for a train, by index; -1 for none. */
   private readonly boardAt = new Int16Array(CAPACITY).fill(-1);
   /** Stations with a way into the terminals, in order, and by `kind:name` as the trains know them. */
@@ -2417,6 +2421,7 @@ export class Terminals {
     this.bags[id] = 0;
     this.activityPlace[id] = -1;
     this.carouselOf[id] = -1;
+    this.leaveBy[id] = -1;
     this.boardAt[id] = -1;
     if (visit && kind === KIND.departing) this.partiesOf.get(visit.id)?.add(id);
     return id;
@@ -3257,9 +3262,18 @@ export class Terminals {
       else throw new Error(`bag ${id} handed back from an office that does not hold it`);
     }
     this.stats.bags.handedBack += ids.length;
+    this.handedBack.set(this.people.serial[person], { at: this.now, ids: [...ids] });
     this.people.luggage[person] = Math.min(LUGGAGE_SHOWN, ids.length);
     this.people.departureCases.set(person, [...ids]);
     this.leaveBuilding(person, c.area, 'pickup');
+  }
+
+  /**
+   * When the party of serial `serial` was handed back bags taken off its flight, and which; null if
+   * never. Out to a curb beside the office, as at Terminal 3, a party may be gone in the same step.
+   */
+  handedBackTo(serial: number): { at: number; ids: readonly number[] } | null {
+    return this.handedBack.get(serial) ?? null;
   }
 
   /** How many bags the baggage service offices hold, in their pens and behind their doors. */
@@ -3444,7 +3458,14 @@ export class Terminals {
     const steps: number[] = [];
     const customs = international ? this.plan.customs.get(area) ?? [...this.plan.customs.values()][0] : undefined;
     if (customs) steps.push(...this.entryWay(customs), STEP.queue, this.queueAt(customs));
-    const out = this.outBy(area, FLOOR.arrivals);
+    // With no bags to collect and no customs to clear, they know their way out as they come off the
+    // airside, and come out onto its floor: leaving by a train or the garage, off the landside floor,
+    // they do not go down to the claim halls first. Until 5 December they did, and straight back up
+    // in the same step, at Terminal 3 4.4 m on from where they went down, the floor below its way
+    // down not being under it (`STEP.floor` lands on the nearest cell).
+    const leaving = !bags && !customs ? this.rng.weighted(LEAVE_BY, (e) => e[1]) : undefined;
+    if (leaving) this.leaveBy[id] = LEAVE_BY.indexOf(leaving);
+    const out = this.outBy(area, leaving && leaving[0] !== 'pickup' ? FLOOR.landside : FLOOR.arrivals);
     steps.push(...out.steps);
     const claims = this.plan.claim.get(area);
     const claim = claims ? (international ? claims.international : claims.domestic) : undefined;
@@ -3702,7 +3723,9 @@ export class Terminals {
         this.activityPlace[person] = -1;
         this.carouselOf[person] = -1;
         const area = visit ? this.holdroomOf(visit)?.area ?? 'B' : 'B';
-        this.leaveBuilding(person, area, this.rng.weighted(LEAVE_BY, (e) => e[1])[0]);
+        const chosen = this.leaveBy[person];
+        this.leaveBy[person] = -1;
+        this.leaveBuilding(person, area, chosen >= 0 ? LEAVE_BY[chosen][0] : this.rng.weighted(LEAVE_BY, (e) => e[1])[0]);
         return;
       }
       case EVENT.roam:
