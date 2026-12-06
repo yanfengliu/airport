@@ -29,7 +29,7 @@
 // round walls. On 30 November people joining a line still went straight from where their walk to
 // it ended to their place, across its empty lanes (749 times in ten minutes); now they go round
 // the ropes to the entrance, or to the open back of the first lane when their place is in it, and
-// someone bound for the crowd past the ropes from between them goes along the line to its entrance
+// someone bound for the file past the ropes from between them goes along the line to its entrance
 // and out (2). What remains is held below and lowered as it is fixed.
 //
 // On 3 December, with the floors kept off the roads that run through them (docs/design/storeys.md),

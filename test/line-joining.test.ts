@@ -15,7 +15,7 @@ import { ACT, People, ROLE, STEP } from '../src/sim/terminal/people.ts';
 import { WALL_THROUGH } from '../src/sim/terminal/plan.ts';
 import { LANE_WIDTH, ServiceQueue, type LineSpot } from '../src/sim/terminal/queue.ts';
 
-/** Walk someone at (x, y) to the place `to` metres along the line, a step of up to `step` metres at a time, as People does: round the ropes and in, round the turns, then straight there. Given who they are, a place past the ropes is their own in the crowd. */
+/** Walk someone at (x, y) to the place `to` metres along the line, a step of up to `step` metres at a time, as People does: round the ropes and in, round the turns, then straight there. Given who they are, a place past the line's file is their own in the crowd round its end. */
 function walk(queue: ServiceQueue, x: number, y: number, to: number, step = 0.6, person = -1): { path: number[]; there: boolean } {
   const way: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
   const spot: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
@@ -46,7 +46,7 @@ describe('joining a line from outside its ropes', () => {
         const [halfL, halfW] = [5, (lanes * LANE_WIDTH) / 2];
         const total = queue.roped;
         // Places: the head, in the first lane, at its back, a little into the next, the middle, the
-        // last, and in the crowd past the ropes, near and further out.
+        // last, and in the file past the ropes, near and further out.
         const places = [0.4, Math.min(3, total * 0.3), queue.firstLane - 0.2, Math.min(total, queue.firstLane + 1.5), total / 2, total - 0.3, total + 2, total + 12];
         // Starts: all round the ropes, from just outside them to a few metres out, and just inside
         // them, as where a walk to the entrance ends a step short of it.
@@ -110,7 +110,7 @@ describe('joining a line from outside its ropes', () => {
             if (through || !there) failures.push(`${lanes} lanes, heading ${heading.toFixed(2)}, from ${x.toFixed(1)},${y.toFixed(1)} to ${past} m past the end: ${through} through the ropes, ${there ? 'there' : 'not there'}`);
           }
         }
-        // A little further past, the crowd's.
+        // A little further past, the file's past them.
         expect(queue.pastRopes(queue.roped + 0.011)).toBe(true);
         expect(queue.pastRopes(queue.roped + 0.01)).toBe(false);
       }
@@ -230,9 +230,9 @@ describe('joining a line from outside its ropes', () => {
     expect(first[0]).toBeCloseTo(-5.6, 6);
     expect(first[1]).toBeCloseTo(-1.5 * LANE_WIDTH, 6);
     expect(entrance).not.toEqual(first);
-    // Inside the ropes, or going to the crowd past them, it is not the way in that says.
+    // Inside the ropes, or going to the file past them, it is not the way in that says.
     expect(queue.approach(0, 0, 2, 0, 0, way)).toBe(false);
-    // To the crowd past the ropes with nothing in the way, straight there.
+    // To the file past the ropes with nothing in the way, straight there.
     expect(queue.approach(-9, 0, queue.roped + 3, -7, 0, way)).toBe(false);
   });
 

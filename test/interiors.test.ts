@@ -466,22 +466,6 @@ describe('crowds that are not machine-made', () => {
     expect(lines).toBeGreaterThan(0);
   });
 
-  it('lets a line past its ropes into a loose crowd, not a grid', () => {
-    const queue = new ServiceQueue({ x: 0, y: 0, heading: 0, length: 12, width: 6 }, [{ x: 8, y: 0 }]);
-    const spot: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
-    const pts: [number, number][] = [];
-    for (let d = queue.roped + 0.5; d < queue.roped + 150; d += 0.85) {
-      queue.spotAt(d, spot);
-      pts.push([spot.x, spot.y]);
-    }
-    let closest = Infinity;
-    for (let i = 0; i < pts.length; i += 1) for (let j = i + 1; j < pts.length; j += 1) closest = Math.min(closest, Math.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]));
-    expect(closest).toBeGreaterThan(0.4);
-    // On a grid, people share a handful of distances back from the ropes; in a crowd, hardly any.
-    const rows = new Set(pts.map(([x]) => Math.round(x * 10)));
-    expect(rows.size).toBeGreaterThan(pts.length * 0.4);
-  });
-
   it('puts nobody in a hat much wider than a head: seen from above, a crowd indoors is people, not umbrellas', () => {
     const index = JSON.parse(readFileSync(join(repoRoot, 'public', 'models', 'index.json'), 'utf8')) as { models: { id: string; role: string }[] };
     const characters = loadModelsFromDisk(index.models.filter((m) => m.role === 'character').map((m) => m.id));
@@ -503,7 +487,7 @@ describe('crowds that are not machine-made', () => {
     expect(wide).toEqual([]);
   });
 
-  it('keeps a crowd past its ropes to the floor there is, each of its people in a place of their own', () => {
+  it('keeps a line past its ropes to the floor there is, each of its people in a place of their own', () => {
     // Walls behind the line and to one side of it.
     const standable = (x: number, y: number): boolean => x > -16 && y < 5;
     const queue = new ServiceQueue({ x: 0, y: 0, heading: 0, length: 12, width: 6 }, [{ x: 8, y: 0 }], standable);

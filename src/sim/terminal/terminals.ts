@@ -189,8 +189,8 @@ interface FloorRect {
 
 /**
  * A rectangle of floor with the way it runs as a unit vector, worked out once: whether a place is
- * in one is asked of every desk row and every line's area, for every place in every crowd past a
- * line's ropes, at every step, and working the vector out each time was a sixth of a day's run.
+ * in one is asked of every desk row and every line's area, for every place the file past a line's
+ * ropes is traced through, and working the vector out each time was a sixth of a day's run.
  */
 type Turned<T extends FloorRect = FloorRect> = T & { ux: number; uy: number };
 const turned = <T extends FloorRect>(r: T): Turned<T> => ({ ...r, ux: Math.cos(r.heading), uy: Math.sin(r.heading) });
@@ -229,8 +229,8 @@ interface LaidLine {
   area: { x: number; y: number; length: number; width: number; heading: number };
   /** The place's own desk rows or lanes, for other lines to keep out of. */
   ownRows: FloorRect[];
-  /** Where the crowd past the ropes may stand. */
-  crowd: (x: number, y: number) => boolean;
+  /** Where the line past the ropes may stand. */
+  tail: (x: number, y: number) => boolean;
 }
 
 /**
@@ -928,7 +928,7 @@ export class Terminals {
     this.people.obstacles = obstacles;
     // Every exit stands where those leaving the airside walk to it through nothing (`clearExit`).
     for (const [area, exit] of this.plan.exit) this.clearExit(area, exit, obstacles[FLOOR.landside]);
-    // Those coming round a line's ropes to its way in or its crowd keep clear of the same.
+    // Those coming round a line's ropes to its way in, and the line past them, keep clear of the same.
     for (const [placeId, queue] of this.queues) {
       const kept = obstacles[this.plan.places[placeId].floor];
       queue.blocked = (x0, y0, x1, y1) => kept.crosses(x0, y0, x1, y1);
@@ -1438,7 +1438,7 @@ export class Terminals {
   /** The queue for a place's line as laid out, as the line numbered `id`: its desks and its waiting area kept for other lines to keep out of. */
   private lineOf(place: Place, laid: LaidLine, id: number): ServiceQueue {
     this.deskRows.push(...laid.ownRows.map((r) => turned({ ...r, owner: place.id })));
-    const queue = new ServiceQueue(laid.area, laid.front, laid.crowd);
+    const queue = new ServiceQueue(laid.area, laid.front, laid.tail);
     this.lineAreas[id] = turned({ x: laid.area.x, y: laid.area.y, heading: laid.area.heading, halfL: laid.area.length / 2, halfW: laid.area.width / 2, ropeHalfW: (lanesFor(laid.area.width) * LANE_WIDTH) / 2, floor: place.floor });
     this.lineWays[id] = { floor: place.floor, legs: servingWays(queue) };
     queue.setOpen(place.kind === 'holdroom' ? laid.front.length : Math.min(STAFFING.least, laid.front.length));
@@ -1764,7 +1764,7 @@ export class Terminals {
       if (place.kind === 'checkpoint') [served.approachX, served.approachY] = [x - ux * LANE_MOUTH, y - uy * LANE_MOUTH];
       front.push(served);
     }
-    // The waiting area, and the crowd past its ropes, stand on the floor, within the walls and clear
+    // The waiting area, and the line past its ropes, stand on the floor, within the walls and clear
     // of other halls' desks: where the area behind the row does not, the nearest that does, back
     // from the row or to one side of it, as large as may be.
     // Check-in and the gates are one floor as people see it where they are one slab.
@@ -1958,7 +1958,7 @@ export class Terminals {
         }
       }
     }
-    return { heading, wanted, front, reached: reached(area.x, area.y, area.length, area.width), area, ownRows, crowd: (x, y) => standable(x, y) && !inDesks(x, y) && !inOtherLine(x, y) };
+    return { heading, wanted, front, reached: reached(area.x, area.y, area.length, area.width), area, ownRows, tail: (x, y) => standable(x, y) && !inDesks(x, y) && !inOtherLine(x, y) };
   }
 
   /**

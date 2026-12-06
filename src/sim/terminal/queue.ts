@@ -59,17 +59,51 @@ export const ROPE_FOOT = 0.175;
 export const lanesFor = (width: number): number => Math.max(1, Math.floor(width / LANE_WIDTH));
 /** Metres of line each person takes up, on average. */
 export const SPACING = 0.85;
+/** Metres the line past the ropes is traced in, and looked along for room when it turns. */
+const TAIL_STEP = 0.5;
+const TAIL_LOOK = 12;
+/** Metres the line past the ropes keeps clear to either side of its middle: someone's shoulders and a little room. */
+export const TAIL_SIDE = 0.45;
 /**
- * Where the crowd past the ropes may stand only on some of the floor: each of its people stands in
- * a whole place of its spiral, one in each, the spiral's places this much of a person apart so that
- * no two share one; and so many places are looked through for the next it may stand in.
+ * Metres the line past the ropes keeps from itself further back: it is one file, which nobody
+ * stands beside in a second without ropes between the two. Until 6 December it was a crowd behind
+ * the ropes, which the floor round it pressed into files side by side.
+ */
+export const TAIL_APART = 5;
+/** Metres of line past the ropes traced at the most. */
+const TAIL_LONGEST = 600;
+/**
+ * The turns the line past the ropes may take where it can go no further, radians either way, each
+ * with the metres of room it is worth less than a square turn: square first, along the wall it has
+ * come up against, then less sharply, along a wall that runs aslant; and never back the way it
+ * came, as a line turned further than square crossed the hall back towards its own ropes (Customs
+ * G, 6 December).
+ */
+const TAIL_TURNS: readonly (readonly [number, number])[] = [90, 75, 60, 45, 30, 15].map((deg, i) => [(deg * Math.PI) / 180, i / 2] as const);
+/** Metres of room a turn of the line past the ropes needs ahead of it: less, and it has come to a dead end, not round a corner. */
+const TAIL_TURN_ROOM = 2;
+/**
+ * Past its first stretch, straight back from the entrance, the line past the ropes keeps along a
+ * wall, the floor's edge or its own ropes, this many metres beyond its side clearance at the most,
+ * as a real line does where nothing ropes it; across a gap in the wall, a door, no more than
+ * `TAIL_GAP` metres. Without it the file wound round and round an open hall, its turns 3 m apart.
+ */
+const TAIL_WALL = 1.2;
+const TAIL_GAP = 4;
+/**
+ * Where the floor has no more room for the line past the ropes in one file, those further back
+ * bunch up past its end, as where a corridor is full: each of them stands in a whole place of a
+ * spiral there, one in each, the spiral's places this much of a person apart so that no two share
+ * one; and so many places are looked through for the next it may stand in.
  */
 const CROWD_LOOSER = 0.75;
 const CROWD_TRIES = 3000;
-/** How far from its middle the `k`th place of the crowd past the ropes stands, metres: its spiral fills a half circle. */
-const spiralRadius = (k: number): number => 0.95 * Math.sqrt(k + 0.5);
-/** Where someone in the crowd past the ropes may stand instead of on their own way out: metres further out, and radians round, nearest first. */
-const CROWD_BENDS: readonly (readonly [number, number])[] = [0, 1, 2, 4, 6].flatMap((dr) => [0, 0.15, -0.15, 0.3, -0.3, 0.5, -0.5, 0.8, -0.8, 1.2, -1.2].map((da) => [dr, da] as const));
+/** How far from the file's end the `k`th place of the crowd past it stands, metres: its spiral fills a circle round the end, a place to each 1.4 m² of it. */
+const spiralRadius = (k: number): number => 0.67 * Math.sqrt(k + 0.5);
+/** Metres the crowd past the file keeps off the file itself. */
+const CROWD_OFF_FILE = 0.6;
+/** Where someone in the crowd past the file may stand instead of on their own way out: metres further out, and radians round, all the way round the file's end, nearest first. */
+const CROWD_BENDS: readonly (readonly [number, number])[] = [0, 1, 2, 4, 6].flatMap((dr) => [0, 0.15, -0.15, 0.3, -0.3, 0.5, -0.5, 0.8, -0.8, 1.2, -1.2, 1.7, -1.7, 2.3, -2.3, 3, -3].map((da) => [dr, da] as const));
 /** Metres in from the ropes' front or back that a walk along the line turns from one lane into the next: half the gap the ropes between lanes leave. */
 export const TURN_IN = LANE_WIDTH / 2;
 /** Metres beyond the ropes' front that someone called out of the line steps before heading for their server. */
@@ -77,9 +111,16 @@ const HEAD_OUT = 0.8;
 /** Metres out from the ropes that someone walks round them to the way in, and stands at it before stepping in. */
 const ROUND_OUT = 0.6;
 /**
- * Metres a place may lie past the end of the ropes and still be the line's last, not the crowd's:
+ * Metres beyond the ropes' front that the line past them comes out of an entrance there, beside
+ * the head, to turn along their side: short of a checkpoint's lanes' bins, 0.75 m beyond the ropes,
+ * among which `ROUND_OUT` stood those a little to one side of it (Checkpoint E, 6 December); and
+ * beyond the 0.3 m that still counts as between the ropes for the way there (`waypoint`, `approach`).
+ */
+const FRONT_OUT = 0.35;
+/**
+ * Metres a place may lie past the end of the ropes and still be their last, not the file's past them:
  * what a sum of the room each person takes may be out by. Where they stand and the way they walk
- * there both ask `pastRopes`; when one put a place a hair past the end in the crowd and the other
+ * there both ask `pastRopes`; when one put a place a hair past the end in the file and the other
  * kept it on the line, its holder stepped back and forth across the back rope between the two.
  */
 const PAST_ROPES = 0.01;
@@ -96,11 +137,6 @@ export class ServiceQueue extends ServiceLine<Server> {
   private readonly path: number[] = [];
   private readonly cum: number[] = [0];
   readonly capacity: number;
-  /** The order each person in the line joined it in: their way out from the middle of the crowd past the ropes. */
-  private readonly tickets = new Map<number, number>();
-  private nextTicket = 0;
-  /** For a ticket whose own way out runs off the floor, how much further out and how far round it stands instead. */
-  private readonly crowdBend = new Map<number, [number, number]>();
   /**
    * Whether a straight leg from one point to another goes through something walkers keep clear of
    * (furniture, walls, other lines' ropes), which the terminal sets once its furniture is laid out;
@@ -112,12 +148,22 @@ export class ServiceQueue extends ServiceLine<Server> {
   /** Whether the back of the first lane can be come to from the walk round the ropes; null until asked, with `blocked` set. */
   private backOpen: boolean | null = null;
   /**
-   * Where the crowd past the ropes may stand, or null for anywhere: a matter of the floor alone,
-   * the same for the same place whenever it is asked, as `crowdSpot` counts on.
+   * Where the line past the ropes may stand, or null for anywhere: a matter of the floor alone,
+   * the same for the same place whenever it is asked, as `tail` counts on.
    */
   private readonly standable: ((x: number, y: number) => boolean) | null;
   /**
-   * For a ticket in the crowd past the ropes, with how much line ahead its place was last worked
+   * The line past its ropes, as x, y pairs from the entrance: one file, out of the ropes the way
+   * the last lane runs and on over the floor (`traceTail`), and how far along it each point is.
+   * Traced the first time anyone stands in it, when the floor and what stands on it are known.
+   */
+  private tail: number[] | null = null;
+  private readonly tailCum: number[] = [];
+  /** The order each person in the line joined it in: their way out from the middle of the crowd past the file. */
+  private readonly tickets = new Map<number, number>();
+  private nextTicket = 0;
+  /**
+   * For a ticket in the crowd past the file, with how much line ahead its place was last worked
    * out and where that was. Everyone's place is asked for at every step, and while the line stands
    * still it is the same place: the floor is asked again only once there is less line ahead.
    * `found` false: none of the ticket's own ways out is on the floor, and the places the crowd
@@ -184,7 +230,6 @@ export class ServiceQueue extends ServiceLine<Server> {
 
   /** Someone called, given up or called away: their way out of the crowd, and where it was found, go with them. */
   protected override forget(person: number): void {
-    this.crowdBend.delete(this.tickets.get(person) ?? -1);
     this.crowdSpot.delete(this.tickets.get(person) ?? -1);
     this.tickets.delete(person);
   }
@@ -194,7 +239,7 @@ export class ServiceQueue extends ServiceLine<Server> {
     return this.cum[this.cum.length - 1];
   }
 
-  /** Whether a place `d` metres from the head is past the end of the ropes, in the crowd beyond them. */
+  /** Whether a place `d` metres from the head is past the end of the ropes, in the file beyond them. */
   pastRopes(d: number): boolean {
     return d > this.roped + PAST_ROPES;
   }
@@ -243,7 +288,7 @@ export class ServiceQueue extends ServiceLine<Server> {
   /**
    * Where someone between the line's ropes at (x, y), on the way to the place `to` metres along
    * it, steps next so as to keep between them: round each turn of the lanes between here and there,
-   * through the middle of its gap; to a place in the crowd past the ropes, along the line to its
+   * through the middle of its gap; to a place in the file past the ropes, along the line to its
    * entrance and out. False when the way straight there is clear, in the same lane, or when they
    * are outside the ropes.
    */
@@ -251,9 +296,9 @@ export class ServiceQueue extends ServiceLine<Server> {
     const last = this.cum.length - 1;
     // From outside the ropes, `approach` says.
     if (!this.inside(x, y, -0.3)) return false;
-    // Going to the crowd past the ropes from between them: along the line to its entrance first.
-    const crowd = this.pastRopes(to);
-    if (crowd) to = this.cum[last];
+    // Going to the file past the ropes from between them: along the line to its entrance first.
+    const past = this.pastRopes(to);
+    if (past) to = this.cum[last];
     const from = this.along(x, y);
     const down = to < from;
     // The turns between here and there, nearest first; any one already reached is passed.
@@ -270,9 +315,9 @@ export class ServiceQueue extends ServiceLine<Server> {
       this.turnPoint(pick, out);
       return true;
     }
-    if (!crowd) return false;
-    // In the last lane on the way to the crowd: to the entrance, then out past the ropes' end the
-    // way the lane runs.
+    if (!past) return false;
+    // In the last lane on the way to the file past the ropes: to the entrance, then out past their
+    // end the way the lane runs, to where the file begins.
     const n = this.path.length;
     const [ex, ey] = [this.path[n - 2], this.path[n - 1]];
     const [lx, ly] = [ex - this.path[n - 4], ey - this.path[n - 3]];
@@ -284,9 +329,10 @@ export class ServiceQueue extends ServiceLine<Server> {
       out.y = ey;
       return true;
     }
-    out.x = ex + ux * (TURN_IN + ROUND_OUT);
-    out.y = ey + uy * (TURN_IN + ROUND_OUT);
-    return true;
+    if (!this.tail) this.traceTail();
+    out.x = this.tail![2];
+    out.y = this.tail![3];
+    return Math.hypot(out.x - x, out.y - y) > 0.05;
   }
 
   /**
@@ -294,13 +340,13 @@ export class ServiceQueue extends ServiceLine<Server> {
    * round the outside of the ropes, keeping clear of them, to the way in, and in. The way in is the
    * entrance, but when their place is in the first lane, the back of the first lane, which is left
    * open as a real line's belt is unhooked there to let people into a short line without walking
-   * its empty lanes. Someone going to a place in the crowd past the ropes (`spotX`, `spotY`) goes
+   * its empty lanes. Someone going to a place in the file past the ropes (`spotX`, `spotY`) goes
    * round them to it. False when they are inside the ropes (`waypoint` then) or when the way
-   * straight to their place in the crowd is clear.
+   * straight to their place in the file is clear.
    */
   approach(x: number, y: number, to: number, spotX: number, spotY: number, out: LineSpot): boolean {
     if (this.inside(x, y, -0.3)) return false;
-    const crowd = this.pastRopes(to);
+    const past = this.pastRopes(to);
     const { x: cx, y: cy, length } = this.shape;
     const { ux, uy } = this;
     const [halfL, halfW] = [length / 2, (this.lanes * LANE_WIDTH) / 2];
@@ -322,10 +368,10 @@ export class ServiceQueue extends ServiceLine<Server> {
       this.backOpen = !this.blocked(...at(side * A, bb), ...at(side * (halfL + 0.05), bb));
     }
     const [ia, ib] = this.lanes >= 2 && to <= this.cum[1] && this.backOpen !== false ? local(this.path[2], this.path[3]) : local(this.path[n - 2], this.path[n - 1]);
-    // Where they make for outside the ropes: their place in the crowd past them, or the way in.
-    const [da, db] = crowd ? local(spotX, spotY) : [ia > 0 ? A : -A, ib];
+    // Where they make for outside the ropes: their place in the file past them, or the way in.
+    const [da, db] = past ? local(spotX, spotY) : [ia > 0 ? A : -A, ib];
     const [pa, pb] = local(x, y);
-    if (!crowd && Math.hypot(pa - da, pb - db) < 0.35) {
+    if (!past && Math.hypot(pa - da, pb - db) < 0.35) {
       world(ia, ib);
       return true;
     }
@@ -348,8 +394,8 @@ export class ServiceQueue extends ServiceLine<Server> {
       return false;
     };
     if (clear(pa, pb, da, db)) {
-      // Nothing in the way: straight there, which for a place in the crowd is theirs to walk to.
-      if (crowd) return false;
+      // Nothing in the way: straight there, which for a place in the file past the ropes is theirs to walk to.
+      if (past) return false;
       world(da, db);
       return true;
     }
@@ -439,81 +485,122 @@ export class ServiceQueue extends ServiceLine<Server> {
 
   /**
    * Where someone stands with `d` metres of line ahead of them (0 is the head), and which way the
-   * line runs there. Given who they are, a place in the crowd past the ropes keeps their own way
-   * out from its middle, and only comes nearer as the line moves: a crowd drifts forward, its
-   * people each stepping up when there is room, never crossing it to the next place of an order.
+   * line runs there: between the ropes, or past them in the line's one file over the floor, or,
+   * past all the room the floor has for that, in a crowd bunched up past its end. Given who they
+   * are, a place in the crowd keeps their own way out from its middle, and only comes nearer as
+   * the line moves: a crowd drifts forward, its people each stepping up when there is room, never
+   * crossing it to the next place of an order.
    */
   spotAt(d: number, out: LineSpot, person = -1): void {
+    const past = this.pastRopes(d);
+    if (past && !this.tail) this.traceTail();
+    if (past && d - this.roped > this.tailRoom + PAST_ROPES) {
+      this.crowdAt(d - this.roped - this.tailRoom, out, person);
+      return;
+    }
+    const [path, cum] = past ? [this.tail!, this.tailCum] : [this.path, this.cum];
+    const at = past ? d - this.roped : d;
+    // The stretch it is on: the first whose far end is as far along, or the last.
+    let [lo, hi] = [1, cum.length - 1];
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cum[mid] < at) lo = mid + 1;
+      else hi = mid;
+    }
+    const x0 = path[(lo - 1) * 2];
+    const y0 = path[(lo - 1) * 2 + 1];
+    const x1 = path[lo * 2];
+    const y1 = path[lo * 2 + 1];
+    const span = cum[lo] - cum[lo - 1] || 1;
+    // Past the far end of the file the floor has no more room: there, at its end.
+    const t = Math.max(0, Math.min(1, (at - cum[lo - 1]) / span));
+    out.x = x0 + (x1 - x0) * t;
+    out.y = y0 + (y1 - y0) * t;
+    // The path runs from the head back to the tail; the line faces the other way.
+    const len = Math.hypot(x1 - x0, y1 - y0) || 1;
+    out.dx = (x0 - x1) / len;
+    out.dy = (y0 - y1) / len;
+  }
+
+  /** Metres of line past the ropes the floor has room for, in one file. */
+  get tailRoom(): number {
+    if (!this.tail) this.traceTail();
+    return this.tailCum[this.tailCum.length - 1];
+  }
+
+  /** Someone `s` metres past the end of the line's one file, in the crowd bunched up round it; `person` -1 for a place of the crowd's order. */
+  private crowdAt(s: number, out: LineSpot, person: number): void {
+    this.crowdPlaceAt(s, out, person);
+    // Facing the file's end, where the line goes on from.
+    const n = this.tail!.length;
+    const [ex, ey] = [this.tail![n - 2], this.tail![n - 1]];
+    const far = Math.hypot(ex - out.x, ey - out.y);
+    const length = Math.hypot(ex - this.tail![n - 4], ey - this.tail![n - 3]) || 1;
+    [out.dx, out.dy] = far > 0.3 ? [(ex - out.x) / far, (ey - out.y) / far] : [(this.tail![n - 4] - ex) / length, (this.tail![n - 3] - ey) / length];
+  }
+
+  private crowdPlaceAt(s: number, out: LineSpot, person: number): void {
     const ticket = person >= 0 ? this.tickets.get(person) : undefined;
-    if (ticket !== undefined && this.pastRopes(d)) {
+    if (ticket !== undefined) {
       let kept = this.crowdSpot.get(ticket);
       if (kept === undefined) this.crowdSpot.set(ticket, (kept = { d: NaN, found: false, x: 0, y: 0 }));
-      if (kept.d !== d) {
-        kept.d = d;
-        kept.found = false;
-        const r = spiralRadius((d - this.cum[this.cum.length - 1]) / SPACING / CROWD_LOOSER);
+      if (kept.d !== s) {
+        kept.d = s;
+        const r = spiralRadius(s / SPACING / CROWD_LOOSER);
         // Their own way out, or, where the floor is not there, the nearest way round from it that
-        // is, or a little further out; what served before is tried first.
-        const bends = this.crowdBend.get(ticket);
-        for (const [dr, da] of bends ? [bends, ...CROWD_BENDS] : CROWD_BENDS) {
+        // is, or a little further out; once they have a place, of those the nearest to it, so that
+        // they step up, not across the crowd: on 6 December, taking the first, someone whose own
+        // way ran into a wall went 27 m round the file's end in a step up.
+        const [was, wx, wy] = [kept.found, kept.x, kept.y];
+        let best = Infinity;
+        kept.found = false;
+        for (const [dr, da] of CROWD_BENDS) {
           const [x, y] = this.crowdOn(r + dr, ticket, da);
-          if (this.standable && !this.standable(x, y)) continue;
-          if (dr || da || bends) this.crowdBend.set(ticket, [dr, da]);
-          [kept.found, kept.x, kept.y] = [true, x, y];
-          break;
+          if (!this.crowdMay(x, y)) continue;
+          const moved = was ? Math.hypot(x - wx, y - wy) : 0;
+          if (moved >= best) continue;
+          [best, kept.found, kept.x, kept.y] = [moved, true, x, y];
+          if (!was) break;
         }
       }
       if (kept.found) {
-        out.dx = this.ux;
-        out.dy = this.uy;
         [out.x, out.y] = [kept.x, kept.y];
         return;
       }
     }
-    const total = this.cum[this.cum.length - 1];
-    if (!this.pastRopes(d)) {
-      let i = 1;
-      while (i < this.cum.length - 1 && this.cum[i] < d) i += 1;
-      const x0 = this.path[(i - 1) * 2];
-      const y0 = this.path[(i - 1) * 2 + 1];
-      const x1 = this.path[i * 2];
-      const y1 = this.path[i * 2 + 1];
-      const span = this.cum[i] - this.cum[i - 1] || 1;
-      const t = Math.max(0, Math.min(1, (d - this.cum[i - 1]) / span));
-      out.x = x0 + (x1 - x0) * t;
-      out.y = y0 + (y1 - y0) * t;
-      // The path runs from the head back to the tail; the line faces the other way.
-      const len = Math.hypot(x1 - x0, y1 - y0) || 1;
-      out.dx = (x0 - x1) / len;
-      out.dy = (y0 - y1) / len;
-      return;
+    // The crowd's own order of places, filling a half circle outwards from its middle as people
+    // bunch up there; where the floor is limited, in the places of it the floor has.
+    const place = this.crowdPlace(Math.floor(s / SPACING / CROWD_LOOSER));
+    [out.x, out.y] = this.crowdOn(spiralRadius(place), place);
+  }
+
+  /**
+   * Whether someone in the crowd past the file may stand at (x, y): on the floor, off the file, not
+   * between the line's own ropes, which a short file's end may lie beside, nor ahead of them, among
+   * its servers, where a file that has come round to the front may end.
+   */
+  private crowdMay(x: number, y: number): boolean {
+    if (this.inside(x, y, -TAIL_SIDE)) return false;
+    if ((x - this.shape.x) * this.ux + (y - this.shape.y) * this.uy > this.shape.length / 2 + ROUND_OUT) return false;
+    if (this.standable && !this.standable(x, y)) return false;
+    const tail = this.tail!;
+    for (let k = 2; k < tail.length; k += 2) {
+      const [x0, y0, dx, dy] = [tail[k - 2], tail[k - 1], tail[k] - tail[k - 2], tail[k + 1] - tail[k - 1]];
+      const t = Math.max(0, Math.min(1, ((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy || 1)));
+      if (Math.hypot(x0 + dx * t - x, y0 + dy * t - y) < CROWD_OFF_FILE) return false;
     }
-    // Past the end of the ropes the line is a loose crowd, behind the back of the rectangle where
-    // the ropes begin, filling a half circle outwards from its middle as people bunch up there;
-    // where the floor is limited, in the places of it the floor has.
-    const k = (d - total) / SPACING;
-    out.dx = this.ux;
-    out.dy = this.uy;
-    [out.x, out.y] = this.crowdAt(this.standable ? this.crowdPlace(Math.floor(k / CROWD_LOOSER)) : k);
+    return true;
   }
 
-  /** The `k`th place of the crowd past the ropes, as its half circle fills, the floor aside. */
-  private crowdAt(k: number): [number, number] {
-    return this.crowdOn(spiralRadius(k), k);
-  }
-
-  /** In the crowd past the ropes, `r` metres from its middle the way its spiral's `k`th place lies, turned `turn` radians, within the half circle. */
+  /** In the crowd past the file, `r` metres from its end the way its spiral's `k`th place lies, turned `turn` radians: all round the end, on first. */
   private crowdOn(r: number, k: number, turn = 0): [number, number] {
-    const { ux, uy } = this;
-    const n = this.path.length;
-    const ex = this.path[n - 2];
-    const ey = this.path[n - 1];
-    // The entrance's place across the rectangle; the crowd stands behind the back edge there.
-    const across = (ex - this.shape.x) * -uy + (ey - this.shape.y) * ux;
-    const a = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, ((k * 2.39996323) % Math.PI) - Math.PI / 2 + turn));
-    const back = this.shape.length / 2 + 0.9 + r * Math.cos(a);
-    const side = across + r * Math.sin(a);
-    return [this.shape.x - ux * back - uy * side, this.shape.y - uy * back + ux * side];
+    const n = this.tail!.length;
+    const [ex, ey] = [this.tail![n - 2], this.tail![n - 1]];
+    const length = Math.hypot(ex - this.tail![n - 4], ey - this.tail![n - 3]) || 1;
+    const [ox, oy] = [(ex - this.tail![n - 4]) / length, (ey - this.tail![n - 3]) / length];
+    const a = ((k * 2.39996323) % (2 * Math.PI)) - Math.PI + turn;
+    const [on, side] = [r * Math.cos(a), r * Math.sin(a)];
+    return [ex + ox * on - oy * side, ey + oy * on + ox * side];
   }
 
   /**
@@ -524,12 +611,109 @@ export class ServiceQueue extends ServiceLine<Server> {
     while (this.crowd.length <= i && !this.crowdFull) {
       const after = this.crowd.length ? this.crowd[this.crowd.length - 1] + 1 : 0;
       let j = after;
-      while (j < after + CROWD_TRIES && !this.standable!(...this.crowdAt(j))) j += 1;
+      while (j < after + CROWD_TRIES && !this.crowdMay(...this.crowdOn(spiralRadius(j), j))) j += 1;
       if (j < after + CROWD_TRIES) this.crowd.push(j);
       else if (this.crowd.length) this.crowdFull = true;
       else this.crowd.push(after);
     }
     return this.crowd[i % this.crowd.length];
+  }
+
+  /**
+   * Lays out the line past its ropes, one file as a real line is where nothing ropes it: from the
+   * entrance out of the ropes the way the last lane runs; where that is at their front, beside the
+   * head, round the corner and back along their side; then on away from the servers as far as the
+   * floor goes, and from wherever it stops along whichever way has the more room. It keeps to the
+   * floor (`standable`), clear of what walkers keep clear of (`blocked`), out of its own ropes and
+   * never ahead of their front, and never comes back within `TAIL_APART` of itself.
+   */
+  private traceTail(): void {
+    const { ux, uy } = this;
+    const { x: cx, y: cy, length } = this.shape;
+    const halfL = length / 2;
+    const n = this.path.length;
+    const [ex, ey] = [this.path[n - 2], this.path[n - 1]];
+    const [lx, ly] = [ex - this.path[n - 4], ey - this.path[n - 3]];
+    const ll = Math.hypot(lx, ly) || 1;
+    const front = lx * ux + ly * uy > 0;
+    const out = TURN_IN + (front ? FRONT_OUT : ROUND_OUT);
+    const tail = [ex, ey, ex + (lx / ll) * out, ey + (ly / ll) * out];
+    if (front) {
+      // Joined at the front: round the end of the side rope on the entrance's side, to run along it.
+      const side = Math.sign((ex - cx) * -uy + (ey - cy) * ux) || 1;
+      const [a, b] = [halfL + FRONT_OUT, side * ((this.lanes * LANE_WIDTH) / 2 + ROUND_OUT)];
+      tail.push(cx + ux * a - uy * b, cy + uy * a + ux * b);
+    }
+    const cum = [0];
+    for (let k = 2; k < tail.length; k += 2) cum.push(cum[cum.length - 1] + Math.hypot(tail[k] - tail[k - 2], tail[k + 1] - tail[k - 1]));
+    // Every half metre of it as it is traced on from there, as x, y and how far along: what it
+    // keeps clear of further on. Not the way out of the ropes before it, which it runs on from
+    // alongside them.
+    const kept: number[] = [];
+    const keep = (x0: number, y0: number, x1: number, y1: number, from: number): void => {
+      const span = Math.hypot(x1 - x0, y1 - y0);
+      const steps = Math.max(1, Math.ceil(span / TAIL_STEP));
+      for (let s = 0; s <= steps; s += 1) kept.push(x0 + ((x1 - x0) * s) / steps, y0 + ((y1 - y0) * s) / steps, from + (span * s) / steps);
+    };
+    // Whether the file may go on to (x, y) from (px, py), going (dx, dy), `at` metres along.
+    const fits = (px: number, py: number, x: number, y: number, dx: number, dy: number, at: number): boolean => {
+      if (this.inside(x, y, -TAIL_SIDE)) return false;
+      if ((x - cx) * ux + (y - cy) * uy > halfL + ROUND_OUT + 1e-9) return false;
+      // Clear to either side, and as far ahead, so that it may turn there either way.
+      const [sx, sy] = [-dy * TAIL_SIDE, dx * TAIL_SIDE];
+      const [ax, ay] = [x + dx * TAIL_SIDE, y + dy * TAIL_SIDE];
+      if (this.standable && !(this.standable(x, y) && this.standable(x + sx, y + sy) && this.standable(x - sx, y - sy) && this.standable(ax, ay))) return false;
+      if (this.blocked && (this.blocked(px, py, ax, ay) || this.blocked(x - sx, y - sy, x + sx, y + sy))) return false;
+      for (let k = 0; k < kept.length && kept[k + 2] < at - 2 * TAIL_APART; k += 3) if (Math.hypot(kept[k] - x, kept[k + 1] - y) < TAIL_APART) return false;
+      return true;
+    };
+    // Whether at (x, y), going (dx, dy), the file has a wall beside it: the floor's edge, something
+    // walkers keep clear of, or its own ropes, to either side.
+    const walled = (x: number, y: number, dx: number, dy: number): boolean => {
+      for (const side of [1, -1]) {
+        const [wx, wy] = [x - dy * side * (TAIL_SIDE + TAIL_WALL), y + dx * side * (TAIL_SIDE + TAIL_WALL)];
+        if (this.inside(wx, wy) || (this.standable && !this.standable(wx, wy)) || (this.blocked && this.blocked(x, y, wx, wy))) return true;
+      }
+      return false;
+    };
+    // How far straight on from (x, y) the file may go, in whole steps, up to `most`; along a wall
+    // (`along`), to its last step beside one where it runs on past a gap longer than a door.
+    const room = (x: number, y: number, dx: number, dy: number, at: number, most: number, along: boolean): number => {
+      let [s, walledTo] = [0, 0];
+      while (s + TAIL_STEP <= most + 1e-9 && fits(x + dx * s, y + dy * s, x + dx * (s + TAIL_STEP), y + dy * (s + TAIL_STEP), dx, dy, at + s + TAIL_STEP)) {
+        s += TAIL_STEP;
+        if (!along || walled(x + dx * s, y + dy * s, dx, dy)) walledTo = s;
+        else if (s - walledTo > TAIL_GAP) break;
+      }
+      return walledTo;
+    };
+    let [x, y] = [tail[tail.length - 2], tail[tail.length - 1]];
+    let [dx, dy] = [-ux, -uy];
+    let at = cum[cum.length - 1];
+    for (let legs = 0; legs < 400 && at < TAIL_LONGEST - TAIL_STEP; legs += 1) {
+      const run = room(x, y, dx, dy, at, TAIL_LONGEST - at, legs > 0);
+      if (run > 0) {
+        keep(x, y, x + dx * run, y + dy * run, at);
+        [x, y, at] = [x + dx * run, y + dy * run, at + run];
+        tail.push(x, y);
+        cum.push(at);
+      }
+      // As far as it goes: the turn with the most room on along a wall, for what the turn costs; the
+      // right on a tie.
+      let best: [number, number, number] | null = null;
+      for (const [turn, cost] of TAIL_TURNS) {
+        for (const side of [-1, 1]) {
+          const [c, s] = [Math.cos(side * turn), Math.sin(side * turn)];
+          const [tx, ty] = [dx * c - dy * s, dx * s + dy * c];
+          const got = room(x, y, tx, ty, at, TAIL_LOOK, true);
+          if (got >= TAIL_TURN_ROOM && (!best || got - cost > best[2])) best = [tx, ty, got - cost];
+        }
+      }
+      if (!best) break;
+      [dx, dy] = [best[0], best[1]];
+    }
+    this.tail = tail;
+    this.tailCum.push(...cum);
   }
 
   /**

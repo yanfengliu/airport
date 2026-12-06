@@ -173,10 +173,10 @@ describe('the service lines, as laid out', () => {
     expect(far).toEqual([]);
   });
 
-  it('stands the crowd past a line\'s ropes in no other line\'s waiting area', () => {
-    // A line longer than its ropes goes on as a crowd behind them, on the floor there is; that is
-    // no other line's lanes (Terminals.layOutLine's `crowd`, asked for everyone in a crowd at
-    // every step). The first 250 places each line's crowd would take.
+  it('stands a line past its ropes in no other line\'s waiting area', () => {
+    // A line longer than its ropes goes on past them in one file, and past that in a crowd round
+    // its end, on the floor there is; that is no other line's lanes (Terminals.layOutLine's
+    // `tail`). The first 250 places past each line's ropes.
     const areas = lines.map(({ queue }) => corners(queue));
     const spot = { x: 0, y: 0, dx: 0, dy: 0 };
     const wrong = new Set<string>();
@@ -186,7 +186,7 @@ describe('the service lines, as laid out', () => {
         queue.spotAt(queue.roped + k * 0.85, spot);
         placed += 1;
         lines.forEach((other, j) => {
-          if (j !== i && levelOf(other.place) === levelOf(place) && inside(areas[j], spot.x, spot.y)) wrong.add(`${place.name}'s crowd in the line of ${other.place.name}`);
+          if (j !== i && levelOf(other.place) === levelOf(place) && inside(areas[j], spot.x, spot.y)) wrong.add(`${place.name}'s line past its ropes in the line of ${other.place.name}`);
         });
       }
     });

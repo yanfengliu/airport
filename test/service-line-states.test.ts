@@ -1,6 +1,6 @@
 // The airport's lines (src/sim/terminal/queue.ts) keep the rules of a line served at a row of
 // counters (src/sim/behaviour/lines/line.ts, explored in test/behaviour-lines.test.ts) with their
-// ropes and the crowd past them: every state four people at two desks of a roped line can reach,
+// ropes and the file past them: every state four people at two desks of a roped line can reach,
 // the line's own bookkeeping against the rules' account (test/helpers/service-line.ts): the line
 // served longest waiting first, nobody in two places, nobody waiting beside a free open desk, a
 // desk finishing each person once, only once they have reached it and only when their time is
