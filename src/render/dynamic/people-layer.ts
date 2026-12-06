@@ -45,6 +45,19 @@ const PER_MODEL = 2500;
 const STRIDE = 1.55;
 /** Seconds of one cycle of Polyfork's built-in Idle clip, which every character has. */
 const IDLE_SECONDS = 2.5;
+/**
+ * Seconds of the simulation's time a party takes to fall from one way of walking or standing
+ * together into the next, and the most it turns a second, radians: people step into place and turn
+ * as they go, where they had jumped from one to the next in a frame.
+ */
+const FORM_SECONDS = 1;
+const TURN_RATE = Math.PI;
+/** Ways a party goes together: side by side walking, one behind another in a line, a loose knot standing about. */
+const ABREAST = 0;
+const FILE = 1;
+const KNOT = 2;
+/** Where each member of a knot stands from the party's point, metres ahead and to the left. */
+const KNOT_PLACES: readonly (readonly [number, number])[] = [[0, 0], [-0.15, 0.6], [-0.65, -0.3], [-0.7, 0.45]];
 /** Faster than this, metres a second, a person runs. */
 const RUNNING = 2.2;
 
@@ -140,6 +153,14 @@ export class PeopleLayer {
    * stood still crept on by that much a frame.
    */
   private readonly walked: Float32Array;
+  /**
+   * Per person, drawn: how far the party has fallen into going side by side and in file (a knot
+   * the rest), which way it faces, and the simulation's time these were last moved on (`formOf`).
+   */
+  private readonly abreast: Float32Array;
+  private readonly file: Float32Array;
+  private readonly turned: Float32Array;
+  private readonly formAt: Float64Array;
   private readonly lastX: Float64Array;
   private readonly lastY: Float64Array;
   private readonly lastSerial: Float64Array;
@@ -173,6 +194,10 @@ export class PeopleLayer {
     this.palette = CLOTHING.map((c) => new THREE.Color(c));
     this.skin = SKIN.map((c) => new THREE.Color(c));
     this.walked = new Float32Array(capacity);
+    this.abreast = new Float32Array(capacity);
+    this.file = new Float32Array(capacity);
+    this.turned = new Float32Array(capacity);
+    this.formAt = new Float64Array(capacity);
     this.lastX = new Float64Array(capacity);
     this.lastY = new Float64Array(capacity);
     this.lastSerial = new Float64Array(capacity).fill(-1);
@@ -247,9 +272,10 @@ export class PeopleLayer {
     this.bags.end();
   }
 
-  private walkDistance(id: number, serial: number, x: number, y: number): void {
-    // How far through the walk: by the distance walked since last drawn.
-    if (this.lastSerial[id] !== serial) {
+  /** Moves on how far through the walk they are, by the distance walked since last drawn; true for someone new in the place. */
+  private walkDistance(id: number, serial: number, x: number, y: number): boolean {
+    const fresh = this.lastSerial[id] !== serial;
+    if (fresh) {
       this.lastSerial[id] = serial;
       this.lastX[id] = x;
       this.lastY[id] = y;
@@ -259,6 +285,36 @@ export class PeopleLayer {
     if (moved < 5) this.walked[id] = (this.walked[id] + moved) % 10000;
     this.lastX[id] = x;
     this.lastY[id] = y;
+    return fresh;
+  }
+
+  /**
+   * How a party goes together and which way it faces, as drawn, returning the way: `goes` is what
+   * it is doing now (`ABREAST`, `FILE` or `KNOT`; -1 seated, drawn as it sits) and `facing` the way
+   * it faces now. It falls into a new way over `FORM_SECONDS` of the simulation's time and turns at
+   * no more than `TURN_RATE` (owner report, 2026-12-05: people jumped a little between moving and
+   * waiting). Someone new, seated, or not drawn near for a while is drawn as they are now. Moved on
+   * by the simulation's clock, it stands still while paused.
+   */
+  private formOf(id: number, fresh: boolean, goes: number, facing: number): number {
+    const since = this.time - this.formAt[id];
+    this.formAt[id] = this.time;
+    if (fresh || goes < 0 || !(since >= 0 && since <= FORM_SECONDS)) {
+      this.abreast[id] = goes === ABREAST ? 1 : 0;
+      this.file[id] = goes === FILE ? 1 : 0;
+      this.turned[id] = facing;
+      return this.turned[id];
+    }
+    const r = since / FORM_SECONDS;
+    const toward = (w: number, to: boolean): number => (to ? Math.min(1, w + r) : Math.max(0, w - r));
+    const a = toward(this.abreast[id], goes === ABREAST);
+    const f = toward(this.file[id], goes === FILE);
+    const k = toward(Math.max(0, 1 - this.abreast[id] - this.file[id]), goes === KNOT);
+    this.abreast[id] = a / (a + f + k);
+    this.file[id] = f / (a + f + k);
+    const turn = Math.atan2(Math.sin(facing - this.turned[id]), Math.cos(facing - this.turned[id]));
+    this.turned[id] += Math.max(-TURN_RATE * since, Math.min(TURN_RATE * since, turn));
+    return this.turned[id];
   }
 
   private drawNear(people: People, alpha: number): void {
@@ -276,17 +332,20 @@ export class PeopleLayer {
       drawn += Math.max(1, people.size[id]);
       const h = people.ph[id] + (people.h[id] - people.ph[id]) * alpha;
       const serial = people.serial[id];
-      this.walkDistance(id,serial,x,y);
+      const fresh = this.walkDistance(id,serial,x,y);
       const dx = people.x[id] - people.px[id];
       const dy = people.y[id] - people.py[id];
       const walking = dx * dx + dy * dy > 0.0004;
       const facing = walking ? Math.atan2(dy, dx) : people.facing[id];
       const grade = people.bridge[id] && walking ? (people.h[id] - people.ph[id]) / Math.hypot(dx, dy) : 0;
-      const c = Math.cos(facing);
-      const s = Math.sin(facing);
       const size = Math.max(1, people.size[id]);
       const sitting = people.pose[id] === POSE.sitting && people.seat[id] >= 0 && seats;
       const queued = people.act[id] === ACT.queued || people.act[id] === ACT.served;
+      // In a line one behind another, stepping up or standing; elsewhere side by side walking and a
+      // knot standing about; the way drawn moved towards it, and the way faced.
+      const turned = this.formOf(id, fresh, sitting ? -1 : queued && !people.bridge[id] ? FILE : walking || people.bridge[id] ? ABREAST : KNOT, facing);
+      const c = Math.cos(turned);
+      const s = Math.sin(turned);
       // Metres a second over the last step: on the move faster than anyone walks, not stepping up
       // in a line, is a run (a jump of more than a few metres is a change of floor, not a pace).
       const pace = Math.sqrt(dx * dx + dy * dy) / CONFIG.dt;
@@ -307,7 +366,7 @@ export class PeopleLayer {
         const tall = 0.94 + (mix(serial, 31 + member) % 120) / 1000;
         let mx = x;
         let my = y;
-        let face = facing;
+        let face = turned;
         let frame: number;
         // A bag of their own, as many members as the party has bags: a checked case until bag drop,
         // then a cabin bag; none while the claim draws cases they have taken off a belt, in their
@@ -329,21 +388,15 @@ export class PeopleLayer {
           frame = crowd.pose('sit')[0];
         } else {
           // Forward and to the left of the party's point: side by side walking, one behind
-          // another in a line, a loose knot standing about.
-          let ahead = 0;
-          let left = 0;
-          if (walking || people.bridge[id]) {
-            left = (member - (Math.min(size, 2) - 1) / 2) * 0.62 * (member < 2 ? 1 : 0);
-            ahead = member < 2 ? 0 : -BRIDGE_ROW_DEPTH;
-            if (member >= 2) left = (member - 2.5) * 0.55;
-          } else if (queued) {
-            ahead = -member * 0.62;
-            left = member % 2 ? 0.18 : -0.08;
-          } else {
-            const knot = [[0, 0], [-0.15, 0.6], [-0.65, -0.3], [-0.7, 0.45]][member] ?? [-member * 0.4, 0];
-            [ahead, left] = knot;
-            face += (((mix(serial, 41 + member) % 100) / 100) - 0.5) * 0.9;
-          }
+          // another in a line, a loose knot standing about, each as far as the party has fallen into it.
+          const abreast = this.abreast[id];
+          const file = this.file[id];
+          const knot = Math.max(0, 1 - abreast - file);
+          const [aheadKnot, leftKnot] = KNOT_PLACES[member] ?? [-member * 0.4, 0];
+          const ahead = abreast * (member < 2 ? 0 : -BRIDGE_ROW_DEPTH) + file * -member * 0.62 + knot * aheadKnot;
+          const left = abreast * (member < 2 ? (member - (Math.min(size, 2) - 1) / 2) * 0.62 : (member - 2.5) * 0.55)
+            + file * (member % 2 ? 0.18 : -0.08) + knot * leftKnot;
+          face += knot * ((((mix(serial, 41 + member) % 100) / 100) - 0.5) * 0.9);
           mx = x + c * ahead - s * left;
           my = y + s * ahead + c * left;
           if (walking) {
