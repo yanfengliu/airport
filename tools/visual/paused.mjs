@@ -11,8 +11,10 @@
 
 /** The views, each with what in it would move if a clock ran on while paused. */
 export const PAUSED_VIEWS = [
-  // A checkpoint's line in Terminal 3 in the morning: people standing in it and about it, and walking.
-  { name: 'people standing in line', query: 't=08:30&inside=departures', view: { x: -1052, y: -64, distance: 40, bearing: 200, tilt: 55 }, standing: 20 },
+  // Customs G's line in the morning, the airport's longest then (523 in line at 08:30 on seed 7):
+  // people standing in it and past its ropes, and walking to the booths. Looked at in Terminal 3's
+  // checkpoint line until 6 December, where a change to the day's course left 18 standing in view.
+  { name: 'people standing in line', query: 't=08:30&inside=departures', view: { x: -1289, y: -222, distance: 40, bearing: 200, tilt: 55 }, standing: 20 },
   // The bay off the ends of runways 28L and 28R by day: the water.
   { name: 'the water', query: 't=08:30', view: { x: 2000, y: -900, distance: 700, bearing: 290, tilt: 60 } },
   // The same by night: the approach lights out on their piers, with the flashes that run down them.

@@ -194,6 +194,48 @@ describe('the service lines, as laid out', () => {
     expect([...wrong]).toEqual([]);
   });
 
+  it('ropes a customs line as wide as there is room for in front of its booths', () => {
+    // A customs hall's line stands in ropes as wide as its row of booths, its head sending each
+    // party on to whichever booth is free. 18 m wide until 6 December, in front of rows of 43 and
+    // 49 m, they held 365 each, and at Customs G's busiest (1,055 in line at 10:02 on seed 8) the
+    // rest bunched up in the corridor behind. Where the map's walls part the floor before a row,
+    // as at Customs G, the ropes take the room on one side: 3 m wider to either side, they would
+    // reach past the row, stand across a wall, off the floor or on another line's waiting area.
+    const grids = sim.terminals!.plan.grids;
+    const customs = lines.filter(({ place }) => place.kind === 'customs');
+    expect(customs.length).toBe(2);
+    for (const { place, queue } of customs) {
+      const s = queue.shape;
+      const [ux, uy] = [Math.cos(s.heading), Math.sin(s.heading)];
+      const across = queue.servers.map((v) => -(v.x - s.x) * uy + (v.y - s.y) * ux);
+      const [rowFrom, rowTo] = [Math.min(...across) - 1.5, Math.max(...across) + 1.5];
+      expect(s.width, place.name).toBeGreaterThanOrEqual(18);
+      for (const side of [-1, 1]) {
+        const wider = { ...s, x: s.x - uy * side * 1.5, y: s.y + ux * side * 1.5, width: s.width + 3 };
+        const box = corners({ shape: wider } as ServiceQueue);
+        // Past the end of the row on that side: no wider there.
+        if (side < 0 ? -1.5 - wider.width / 2 < rowFrom : 1.5 + wider.width / 2 > rowTo) continue;
+        const walled = walls.some((w) => {
+          if (w.level !== levelOf(place)) return false;
+          for (let k = 2; k + 1 < w.pts.length; k += 2) {
+            const [a, b] = [[w.pts[k - 2], w.pts[k - 1]], [w.pts[k], w.pts[k + 1]]];
+            if (inside(box, a[0], a[1]) || inside(box, b[0], b[1]) || box.some((p, i) => crosses(p, box[(i + 1) % 4], a, b))) return true;
+          }
+          return false;
+        });
+        let offFloor = false;
+        for (let a = -0.5; a <= 0.5 && !offFloor; a += 0.05) {
+          for (let b = -0.5; b <= 0.5 && !offFloor; b += 0.05) {
+            const [x, y] = [wider.x + ux * a * (wider.length - 0.1) - uy * b * (wider.width - 0.1), wider.y + uy * a * (wider.length - 0.1) + ux * b * (wider.width - 0.1)];
+            if (grids[place.floor].cellAt(x, y) < 0) offFloor = true;
+          }
+        }
+        const onAnother = lines.some((o) => o.queue !== queue && levelOf(o.place) === levelOf(place) && overlap(box, corners(o.queue)));
+        expect(walled || offFloor || onAnother, `${place.name} 3 m wider to the ${side < 0 ? 'one' : 'other'} side`).toBe(true);
+      }
+    }
+  });
+
   it('runs no indoor wall through a waiting area', () => {
     const through: string[] = [];
     for (const { place, queue } of lines) {

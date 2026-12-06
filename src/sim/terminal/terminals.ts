@@ -1571,7 +1571,11 @@ export class Terminals {
       // Booths, kiosks and the Global Entry lanes together.
       servers = place.size ? Math.max(24, Math.min(48, Math.round(place.size / 25))) : 30;
       length = 24;
-      width = 18;
+      // Its ropes as wide as its row of booths, as a customs hall's are, the head of the line
+      // sending each party on to whichever booth is free: 18 m wide until 6 December, in front of
+      // Customs G's 28 booths across 49 m, they held 365 of the 1,055 in line at 10:02 on seed 8,
+      // and the rest bunched up in the corridor behind.
+      width = Math.max(18, servers * (SPACING.customs ?? 0));
     } else if (place.kind === 'holdroom') {
       ({ servers, length, width } = GATE_LINE);
     }
@@ -1863,10 +1867,11 @@ export class Terminals {
       }).length;
     };
     let reachingAll = true;
+    // The walls and the servers reached asked first, as the quickest to answer.
     const covers = (cx: number, cy: number, len: number, wide: number, h = heading): boolean =>
-      share(cx, cy, len, wide, h) === 1 &&
       (!clearOfWalls || !this.innerWalls.across(place.floor, cx, cy, h, len / 2, wide / 2)) &&
       (!reachingAll || reached(cx, cy, len, wide, h) === front.length) &&
+      share(cx, cy, len, wide, h) === 1 &&
       (!clearOfLines || (!overlapsLine(cx, cy, len, wide, h) && !crossesWays(cx, cy, len, wide, h))) &&
       !throughReaders(cx, cy, len, wide, h);
     // Between the row and the ropes' front, an aisle: at a checkpoint, the lanes' mouths stand in it,
@@ -1880,6 +1885,14 @@ export class Terminals {
     const gate = place.kind === 'holdroom';
     const backs = gate ? [0, 1.5] : [0, 1.5, 3, 4.5, 6];
     const sides = gate ? [0, 0.4, -0.4, 0.8, -0.8] : [0, 1.3, -1.3, 2.6, -2.6, 3.9, -3.9, 5.2, -5.2, 6.5, -6.5];
+    // A customs line narrower than its row of booths may stand anywhere along the row, half its
+    // 3 m steps in width at a time, so that 3 m wider to one side is always among the places tried.
+    const sidesFor = (wide: number): readonly number[] => {
+      if (place.kind !== 'customs') return sides;
+      const along = [0];
+      for (let s = 1.5; s <= Math.max(6, (width - wide) / 2 + 1.5) + 1e-9; s += 1.5) along.push(s, -s);
+      return along;
+    };
     // Clear of the walls inside, of other lines and of other gates' doorsteps, its head reaching
     // every server without passing a wall, if it can be; then not reaching them all; then clear of
     // other lines across a wall; then clear of the walls in another line; if none of those, within
@@ -1890,9 +1903,15 @@ export class Terminals {
       reachingAll = reach;
       clearOfLines = lines;
       if (covers(area.x, area.y, length, width)) break;
+      const shrunk = [[1, 1], [1, 0.75], [0.75, 1], [0.75, 0.75], [0.5, 1], [1, 0.5], [0.5, 0.5]].map(([l, w]) => [length * l, Math.max(width * w, Math.min(width, 1.3))]);
+      // A customs line's as wide as there is room for in front of its booths, 3 m narrower at a
+      // time down to 18 m, before anything shorter: where the map's walls part the floor before
+      // them, as at Customs G, the most of it on one side.
       const sizes = gate
         ? [1, 0.75, 0.5].map((l) => [length * l, width])
-        : [[1, 1], [1, 0.75], [0.75, 1], [0.75, 0.75], [0.5, 1], [1, 0.5], [0.5, 0.5]].map(([l, w]) => [length * l, Math.max(width * w, Math.min(width, 1.3))]);
+        : place.kind === 'customs'
+          ? [...Array.from({ length: Math.floor((width - 18) / 3) + 1 }, (_, k) => [length, width - 3 * k]), ...shrunk]
+          : shrunk;
       // Each size the way the row faces. A gate's down to half its length, then as long turned to
       // run along the glass to either side, then half way between, as at the end of a pier, where
       // the doors stand round the room and their lines fan out into it.
@@ -1903,7 +1922,7 @@ export class Terminals {
         const h = heading + turn;
         const [hx, hy] = [Math.cos(h), Math.sin(h)];
         for (const back of backs) {
-          for (const side of sides) {
+          for (const side of sidesFor(wide)) {
             const cx = rowX - hx * (len / 2 + aisle + back) - hy * side;
             const cy = rowY - hy * (len / 2 + aisle + back) + hx * side;
             if (!covers(cx, cy, len, wide, h)) continue;
@@ -1919,7 +1938,7 @@ export class Terminals {
         const narrower = [[1, 0.25], [0.75, 0.25], [0.5, 0.25], [0.375, 0.5], [0.375, 0.25]].map(([l, w]) => [length * l, Math.max(width * w, Math.min(width, 1.3))]);
         let bestCost = Infinity;
         const further = gate ? sides : Array.from({ length: 21 }, (_, k) => (k - 10) * 1.3);
-        for (const [len, wide] of [...sizes, ...narrower]) {
+        for (const [len, wide] of [...shrunk, ...narrower]) {
           for (let back = 0; back <= (gate ? 3 : 12); back += 1.5) {
             for (const side of further) {
               const cost = back + Math.abs(side) - (len * wide) / 100;
