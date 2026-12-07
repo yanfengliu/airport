@@ -90,6 +90,9 @@ interface Block {
  */
 interface Pool {
   mesh: THREE.InstancedMesh;
+  geometry: THREE.BufferGeometry;
+  material: THREE.Material;
+  name: string;
   scale: [number, number, number];
   middle: [number, number, number];
 }
@@ -165,22 +168,44 @@ export class ParkedCars {
 
     // A model of every sort, or none: a car park drawn half in models would show which were missing.
     if (!PARKED_MODELS.every((m) => models.has(m.id))) return;
+    const initialPool = Math.max(1, Math.min(most, 64));
     for (const sort of PARKED_MODELS) {
       const model = models.get(sort.id)!;
       const [right, under, back, wide, high, long] = model.info.box;
       const scale: [number, number, number] = [sort.width / wide, sort.height / high, sort.length / long];
-      const mesh = new THREE.InstancedMesh(model.geometry, paintedMaterial(PAINT_SLOTS.get(sort.id) ?? []), Math.max(1, most));
-      mesh.count = 0;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      mesh.frustumCulled = false;
-      mesh.matrixAutoUpdate = false;
-      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      mesh.setColorAt(0, this.colour.set(0xffffff));
-      mesh.name = `parked-${sort.id}`;
+      const material = paintedMaterial(PAINT_SLOTS.get(sort.id) ?? []);
+      const name = `parked-${sort.id}`;
+      const mesh = this.makePoolMesh(model.geometry, material, initialPool, name);
       this.group.add(mesh);
-      this.pools.push({ mesh, scale, middle: [(right + wide / 2) * scale[0], under * scale[1], (back + long / 2) * scale[2]] });
+      this.pools.push({ mesh, geometry: model.geometry, material, name, scale, middle: [(right + wide / 2) * scale[0], under * scale[1], (back + long / 2) * scale[2]] });
     }
+  }
+
+  private makePoolMesh(geometry: THREE.BufferGeometry, material: THREE.Material, capacity: number, name: string): THREE.InstancedMesh {
+    const mesh = new THREE.InstancedMesh(geometry, material, capacity);
+    mesh.count = 0;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.frustumCulled = false;
+    mesh.matrixAutoUpdate = false;
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.setColorAt(0, this.colour.set(0xffffff));
+    mesh.name = name;
+    return mesh;
+  }
+
+  private growPool(pool: Pool, need: number): void {
+    const old = pool.mesh;
+    let next = old.instanceMatrix.count;
+    while (next < need) next = Math.min(Math.max(1, this.most), next * 2);
+    const mesh = this.makePoolMesh(pool.geometry, pool.material, next, pool.name);
+    mesh.count = old.count;
+    mesh.instanceMatrix.array.set(old.instanceMatrix.array);
+    if (old.instanceColor && mesh.instanceColor) mesh.instanceColor.array.set(old.instanceColor.array);
+    this.group.remove(old);
+    old.dispose();
+    this.group.add(mesh);
+    pool.mesh = mesh;
   }
 
   /** The distance from the camera within which a car's light shape is left out, for its model. */
@@ -223,6 +248,7 @@ export class ParkedCars {
       const car = this.cars[near[i]];
       const pool = this.pools[car.model];
       const at = pool.mesh.count;
+      if (at >= pool.mesh.instanceMatrix.count) this.growPool(pool, at + 1);
       // The model's middle on the car's, its underside on the car's ground: ahead is along the heading, left is to the left of it.
       const c = Math.cos(car.heading);
       const s = Math.sin(car.heading);

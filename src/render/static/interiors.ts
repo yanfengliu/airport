@@ -742,8 +742,8 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   const trayBuilder = new MeshBuilder();
   box(trayBuilder, 0, 0, 0, 0.1, 0.3, 0.22, 0, rgb(0x8f959c), rgb(0x9fa5ab));
   box(trayBuilder, 0.05, 0, 0.1, 0.3, 0.17, 0.12, 0, rgb(0x2b2f36), rgb(0x3b4049));
-  const lanes = [...terminals.queues.entries()].filter(([id]) => terminals.plan.places[id].kind === 'checkpoint');
-  const trayCount = lanes.reduce((n, [, q]) => n + q.servers.length * 2, 0);
+  const lanePlaces = [...terminals.queues.keys()].filter((id) => terminals.plan.places[id].kind === 'checkpoint');
+  const trayCount = lanePlaces.reduce((n, id) => n + terminals.queues.get(id)!.servers.length * 2, 0);
   const trays = new THREE.InstancedMesh(trayBuilder.build(), flat, Math.max(1, trayCount));
   trays.name = 'interior-trays';
   trays.count = 0;
@@ -793,7 +793,9 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       }
       // Trays through the x-ray of each lane serving someone.
       let t = 0;
-      for (const [id, queue] of lanes) {
+      for (const id of lanePlaces) {
+        const queue = world.queues.get(id);
+        if (!queue) continue;
         const place = world.plan.places[id];
         const u = Math.cos(place.heading);
         const v = Math.sin(place.heading);

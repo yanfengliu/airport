@@ -40,6 +40,8 @@ export interface StaticWorld {
   fixedBridges: THREE.Group;
   /** The ends of the jet bridges that reach out to the aircraft, drawn as they move. */
   bridgeEnds: BridgeEnd[];
+  /** Kit buildings placed in this static world, reused for roof parking decks. */
+  kit: ReturnType<typeof kitBuildings> | null;
   /** Fixed lights, and the moving ones other layers add each frame between `begin` and `end`. */
   lights: Lights;
   /**
@@ -154,6 +156,7 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map()): St
     terminalShell: terminals.shell,
     fixedBridges: bridges.group,
     bridgeEnds: bridges.ends,
+    kit,
     lights,
     update(seconds: number, day: number, view: FrameView): void {
       ground.animate(seconds);

@@ -103,8 +103,8 @@ export function decode(info: ModelInfo, data: ArrayBuffer): Model {
   const poses = info.bones ? new Float32Array(data.slice(at)) : null;
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
-  geometry.setAttribute('slot', new THREE.BufferAttribute(Float32Array.from(slots), 1));
-  if (bones) geometry.setAttribute('bone', new THREE.BufferAttribute(Float32Array.from(bones), 1));
+  geometry.setAttribute('slot', new THREE.BufferAttribute(slots.slice(), 1));
+  if (bones) geometry.setAttribute('bone', new THREE.BufferAttribute(bones.slice(), 1));
   geometry.setIndex(new THREE.BufferAttribute(index, 1));
   const slotCounts = new Array<number>(info.palette.length / 3).fill(0);
   for (const s of slots) slotCounts[s] += 1;
@@ -291,6 +291,19 @@ export function uploadInstances(attribute: THREE.InstancedBufferAttribute | null
   attribute.needsUpdate = true;
 }
 
+/** Build a lightweight geometry sharing all base vertex/index buffers of `source`, ready for per-Crowd instance attributes. */
+function shareBaseGeometry(source: THREE.BufferGeometry): THREE.BufferGeometry {
+  const geometry = new THREE.BufferGeometry();
+  for (const [name, attr] of Object.entries(source.attributes)) geometry.setAttribute(name, attr);
+  if (source.index) geometry.setIndex(source.index);
+  if (source.boundingBox) geometry.boundingBox = source.boundingBox.clone();
+  if (source.boundingSphere) geometry.boundingSphere = source.boundingSphere.clone();
+  return geometry;
+}
+
+/** Initial instance storage per Crowd; doubles on demand up to `capacity`. */
+const CROWD_INITIAL = 64;
+
 /**
  * A character model drawn for many people at once: each instance carries a pose frame and an
  * outfit row; the vertex shader moves every vertex by its bone's matrix in that frame and colours
@@ -300,14 +313,17 @@ export class Crowd {
   readonly mesh: THREE.InstancedMesh;
   readonly model: Model;
   readonly capacity: number;
+  private allocated: number;
   /** Per instance: the pose frame, and the outfit row. */
-  readonly look: THREE.InstancedBufferAttribute;
-  readonly ankle: THREE.InstancedBufferAttribute;
+  look: THREE.InstancedBufferAttribute;
+  ankle: THREE.InstancedBufferAttribute;
   count = 0;
 
   constructor(model: Model, capacity: number, outfits: Float32Array) {
     this.model = model;
     this.capacity = capacity;
+    const initial = Math.max(1, Math.min(capacity, CROWD_INITIAL));
+    this.allocated = initial;
     const info = model.info;
     const bones = info.bones ?? 1;
     const frames = model.poses!.length / (bones * 12);
@@ -315,11 +331,11 @@ export class Crowd {
     poses.needsUpdate = true;
     const table = new THREE.DataTexture(outfits, info.palette.length / 3, OUTFITS, THREE.RGBAFormat, THREE.FloatType);
     table.needsUpdate = true;
-    const geometry = model.geometry.clone();
-    this.look = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 4), 4);
+    const geometry = shareBaseGeometry(model.geometry);
+    this.look = new THREE.InstancedBufferAttribute(new Float32Array(initial * 4), 4);
     this.look.setUsage(THREE.DynamicDrawUsage);
     geometry.setAttribute('look', this.look);
-    this.ankle = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1).setUsage(THREE.DynamicDrawUsage);
+    this.ankle = new THREE.InstancedBufferAttribute(new Float32Array(initial), 1).setUsage(THREE.DynamicDrawUsage);
     geometry.setAttribute('ankle', this.ankle);
     const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
     material.onBeforeCompile = (shader) => {
@@ -351,14 +367,44 @@ export class Crowd {
         )
         .replace('#include <color_vertex>', 'vColor = vec4(texelFetch(uOutfits, ivec2(int(slot + 0.5), int(look.y + 0.5)), 0).rgb, 1.0);');
     };
-    material.customProgramCacheKey = () => `crowd-${info.id}`;
-    this.mesh = new THREE.InstancedMesh(geometry, material, capacity);
+    // Every Crowd uses the exact same shader source (uPoses and uOutfits are uniforms), so share one WebGL program.
+    material.customProgramCacheKey = () => 'crowd';
+    this.mesh = new THREE.InstancedMesh(geometry, material, initial);
     this.mesh.name = `crowd-${info.id}`;
     this.mesh.count = 0;
     this.mesh.frustumCulled = false;
     this.mesh.castShadow = false;
     this.mesh.receiveShadow = false;
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  }
+
+  private grow(need: number): void {
+    let next = this.allocated;
+    while (next < need) next = Math.min(this.capacity, next * 2);
+    this.allocated = next;
+    const oldMatrix = this.mesh.instanceMatrix;
+    const oldLook = this.look;
+    const oldAnkle = this.ankle;
+    const oldGeometry = this.mesh.geometry;
+    // Release old instanceMatrix GPU buffer before attaching the grown one.
+    this.mesh.dispose();
+    const newMatrix = new THREE.InstancedBufferAttribute(new Float32Array(next * 16), 16).setUsage(THREE.DynamicDrawUsage);
+    newMatrix.array.set(oldMatrix.array);
+    this.mesh.instanceMatrix = newMatrix;
+    const newLook = new THREE.InstancedBufferAttribute(new Float32Array(next * 4), 4).setUsage(THREE.DynamicDrawUsage);
+    newLook.array.set(oldLook.array);
+    const newAnkle = new THREE.InstancedBufferAttribute(new Float32Array(next), 1).setUsage(THREE.DynamicDrawUsage);
+    newAnkle.array.set(oldAnkle.array);
+    const newGeometry = shareBaseGeometry(this.model.geometry);
+    newGeometry.setAttribute('look', newLook);
+    newGeometry.setAttribute('ankle', newAnkle);
+    this.look = newLook;
+    this.ankle = newAnkle;
+    this.mesh.geometry = newGeometry;
+    // Strip shared base attributes before disposing oldGeometry so only oldLook/oldAnkle/VAO are freed.
+    for (const name of Object.keys(this.model.geometry.attributes)) oldGeometry.deleteAttribute(name);
+    oldGeometry.setIndex(null);
+    oldGeometry.dispose();
   }
 
   /** First frame and number of frames of a pose: 'walk', 'stand' or 'sit'. */
@@ -373,6 +419,7 @@ export class Crowd {
   /** Add one person; false when this model's crowd is full. */
   add(x: number, y: number, h: number, facing: number, frame: number, outfit: number, size = 1, hipPitch = 0, hipHeight = 0, anklePitch = 0): boolean {
     if (this.count >= this.capacity) return false;
+    if (this.count >= this.allocated) this.grow(this.count + 1);
     this.mesh.setMatrixAt(this.count, placement(matrix, x, y, h, facing, size, size, size));
     this.look.setXYZW(this.count, frame, outfit, hipPitch, hipHeight);
     this.ankle.setX(this.count, anklePitch);

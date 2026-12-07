@@ -21,7 +21,6 @@ const SHOULDER_CASES = new Set(['B6/A320', 'B15/A320', 'D5/A320', 'E2/A320', 'D3
 function shoulderContacts(walkway: ReturnType<typeof dockedWalkway>, drawn: THREE.Mesh[], layer: PeopleLayer): string[] {
   const faults: string[] = [];
   const matrix = new THREE.Matrix4(), centre = new THREE.Vector3(), side = new THREE.Vector3();
-  const mesh = layer.group.getObjectByName('crowd-traveller-92f20c') as THREE.InstancedMesh;
   for (const direction of Object.values(BRIDGE_FLOW)) {
     const people = new People(4, [], () => 0);
     const id = people.add(ROLE.passenger, FLOOR.airside, 0, 0, 1, 1, 0, 4);
@@ -30,6 +29,7 @@ function shoulderContacts(walkway: ReturnType<typeof dockedWalkway>, drawn: THRE
       people.step(t, 0.4, 0, 1);
       if (!people.bridge[id]) break;
       layer.update(people, 1, 50, people.x[id], people.y[id]);
+      const mesh = layer.group.getObjectByName('crowd-traveller-92f20c') as THREE.InstancedMesh;
       for (let member = 0; member < mesh.count; member++) {
         mesh.getMatrixAt(member, matrix);
         centre.setFromMatrixPosition(matrix);

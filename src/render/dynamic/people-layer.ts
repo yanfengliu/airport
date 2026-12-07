@@ -18,7 +18,7 @@ import { CONFIG } from '../../sim/config.ts';
 import type { Fittings } from '../../sim/terminal/fittings.ts';
 import { ACT, BRIDGE_FILE_SPACING, BRIDGE_ROW_DEPTH, POSE, ROLE, TRAILING_BAG, type People } from '../../sim/terminal/people.ts';
 import { MeshBuilder, box, type RGB } from '../builder.ts';
-import { uploadInstances, Crowd, OUTFITS, outfitTable, placement, type Models } from '../models/library.ts';
+import { uploadInstances, Crowd, OUTFITS, outfitTable, placement, type Model, type Models } from '../models/library.ts';
 
 import { checkedStyle, personalStyle, LuggageBatches } from '../models/luggage.ts';
 import { placeTravelBag, travelClip } from './travel-bag.ts';
@@ -120,10 +120,18 @@ function mix(serial: number, salt: number): number {
   return h >>> 0;
 }
 
+const INITIAL_STORE = 4096;
+const INITIAL_FAR = 2048;
+
 export class PeopleLayer {
   readonly group = new THREE.Group();
-  private readonly bodies: THREE.InstancedMesh;
-  private readonly heads: THREE.InstancedMesh;
+  private readonly bodyGeo: THREE.BufferGeometry;
+  private readonly headGeo: THREE.BufferGeometry;
+  private readonly farMaterial: THREE.MeshLambertMaterial;
+  private bodies: THREE.InstancedMesh;
+  private heads: THREE.InstancedMesh;
+  private farCap: number;
+  private storeCap: number;
   private readonly capacity: number;
   private readonly colour = new THREE.Color();
   private readonly palette: THREE.Color[];
@@ -137,9 +145,11 @@ export class PeopleLayer {
   claims: ClaimProvider | null = null;
   private readonly checked: ClaimTravellers;
   private readonly claimRows = new ClaimRows();
+  /** Character blueprints keyed by id; each Crowd + claim-motion atlas is built lazily on first draw. */
+  private readonly crowdDefs = new Map<string, { model: Model; uniform: boolean; seed: number }>();
   private readonly crowds = new Map<string, Crowd>();
-  private readonly staff = new Map<number, Crowd[]>();
-  private readonly travellers: { crowd: Crowd; weight: number }[] = [];
+  private readonly staff = new Map<number, string[]>();
+  private readonly travellers: { id: string; weight: number }[] = [];
   private travellerWeight = 0;
   private readonly bags: LuggageBatches;
   private readonly farBags: LuggageBatches;
@@ -152,18 +162,18 @@ export class PeopleLayer {
    * to 32 bits, a place a thousand metres out came back from it up to 0.06 mm off, and a walk
    * stood still crept on by that much a frame.
    */
-  private readonly walked: Float32Array;
+  private walked: Float32Array;
   /**
    * Per person, drawn: how far the party has fallen into going side by side and in file (a knot
    * the rest), which way it faces, and the simulation's time these were last moved on (`formOf`).
    */
-  private readonly abreast: Float32Array;
-  private readonly file: Float32Array;
-  private readonly turned: Float32Array;
-  private readonly formAt: Float64Array;
-  private readonly lastX: Float64Array;
-  private readonly lastY: Float64Array;
-  private readonly lastSerial: Float64Array;
+  private abreast: Float32Array;
+  private file: Float32Array;
+  private turned: Float32Array;
+  private formAt: Float64Array;
+  private lastX: Float64Array;
+  private lastY: Float64Array;
+  private lastSerial: Float64Array;
   private readonly matrix = new THREE.Matrix4();
   /** The simulation's time as drawn, in seconds: for the idle clip and the bags on the claim belts. */
   private time = 0;
@@ -177,49 +187,39 @@ export class PeopleLayer {
   constructor(capacity: number, models: Models | null = null) {
     this.capacity = capacity;
     this.group.name = 'people';
-    const material = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    this.bodies = new THREE.InstancedMesh(bodyGeometry(), material, capacity);
-    this.heads = new THREE.InstancedMesh(headGeometry(), material, capacity);
-    // One set of matrices for both meshes.
-    this.heads.instanceMatrix = this.bodies.instanceMatrix;
-    for (const mesh of [this.bodies, this.heads]) {
-      mesh.count = 0;
-      mesh.frustumCulled = false;
-      mesh.castShadow = false;
-      mesh.receiveShadow = false;
-      mesh.setColorAt(0, this.colour.set(0xffffff));
-      this.group.add(mesh);
-    }
-    this.bodies.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.bodyGeo = bodyGeometry();
+    this.headGeo = headGeometry();
+    this.farMaterial = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    this.farCap = Math.max(1, Math.min(capacity, INITIAL_FAR));
+    [this.bodies, this.heads] = this.makeFarMeshes(this.farCap);
     this.palette = CLOTHING.map((c) => new THREE.Color(c));
     this.skin = SKIN.map((c) => new THREE.Color(c));
-    this.walked = new Float32Array(capacity);
-    this.abreast = new Float32Array(capacity);
-    this.file = new Float32Array(capacity);
-    this.turned = new Float32Array(capacity);
-    this.formAt = new Float64Array(capacity);
-    this.lastX = new Float64Array(capacity);
-    this.lastY = new Float64Array(capacity);
-    this.lastSerial = new Float64Array(capacity).fill(-1);
-    this.drawnNear = new Uint8Array(capacity);
-    // The characters, each dressed in its own table of outfits.
+    const store = Math.max(1, Math.min(capacity, INITIAL_STORE));
+    this.storeCap = store;
+    this.walked = new Float32Array(store);
+    this.abreast = new Float32Array(store);
+    this.file = new Float32Array(store);
+    this.turned = new Float32Array(store);
+    this.formAt = new Float64Array(store);
+    this.lastX = new Float64Array(store);
+    this.lastY = new Float64Array(store);
+    this.lastSerial = new Float64Array(store).fill(-1);
+    this.drawnNear = new Uint8Array(store);
+    // Register every eligible character model with its exact outfit seed; each Crowd and its
+    // claim-motion pose atlas are built only when that character is first drawn.
     let seed = 1;
     const wanted = [...TRAVELLERS.map(([t]) => t), CHILD, ...Object.values(STAFF).flatMap((list) => list ?? [])];
     for (const id of new Set(wanted)) {
       const model = models?.get(id);
       if (!model?.poses || (model.info.source==='form-foundry' && !model.info.humanBase)) continue;
-      // Staff lift bags off the belts too: a baggage service office's runner.
-      const crowd = new Crowd(withClaimMotions(model), PER_MODEL, outfitTable(model, UNIFORMS.has(id), (seed += 1)));
-      this.crowds.set(id, crowd);
-      this.group.add(crowd.mesh);
+      this.crowdDefs.set(id, { model, uniform: UNIFORMS.has(id), seed: (seed += 1) });
     }
     for (const [role, ids] of Object.entries(STAFF)) {
-      this.staff.set(Number(role), (ids ?? []).flatMap(id => this.crowds.get(id) ?? []));
+      this.staff.set(Number(role), (ids ?? []).filter((id) => this.crowdDefs.has(id)));
     }
     for (const [id, weight] of TRAVELLERS) {
-      const crowd = this.crowds.get(id);
-      if (!crowd) continue;
-      this.travellers.push({ crowd, weight });
+      if (!this.crowdDefs.has(id)) continue;
+      this.travellers.push({ id, weight });
       this.travellerWeight += weight;
     }
     this.models=models;
@@ -230,21 +230,98 @@ export class PeopleLayer {
     this.group.add(this.bags.group,this.farBags.group);
   }
 
+  private makeFarMeshes(cap: number): [THREE.InstancedMesh, THREE.InstancedMesh] {
+    const bodies = new THREE.InstancedMesh(this.bodyGeo, this.farMaterial, cap);
+    const heads = new THREE.InstancedMesh(this.headGeo, this.farMaterial, cap);
+    // One set of matrices for both meshes.
+    heads.instanceMatrix = bodies.instanceMatrix;
+    for (const mesh of [bodies, heads]) {
+      mesh.count = 0;
+      mesh.frustumCulled = false;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.setColorAt(0, this.colour.set(0xffffff));
+      this.group.add(mesh);
+    }
+    bodies.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    return [bodies, heads];
+  }
+
+  private growFar(need: number): void {
+    let next = this.farCap;
+    while (next < need) next = Math.min(this.capacity, next * 2);
+    this.farCap = next;
+    const oldBodies = this.bodies;
+    const oldHeads = this.heads;
+    const [bodies, heads] = this.makeFarMeshes(next);
+    bodies.instanceMatrix.array.set(oldBodies.instanceMatrix.array);
+    if (oldBodies.instanceColor && bodies.instanceColor) bodies.instanceColor.array.set(oldBodies.instanceColor.array);
+    if (oldHeads.instanceColor && heads.instanceColor) heads.instanceColor.array.set(oldHeads.instanceColor.array);
+    this.group.remove(oldBodies, oldHeads);
+    // Keep bodies and heads at children[0..1], ahead of crowds and luggage, matching initial layout.
+    const kids = this.group.children;
+    kids.splice(kids.indexOf(bodies), 1);
+    kids.splice(kids.indexOf(heads), 1);
+    kids.unshift(bodies, heads);
+    oldBodies.dispose();
+    oldHeads.dispose();
+    this.bodies = bodies;
+    this.heads = heads;
+  }
+
+  private growStore(need: number): void {
+    let next = this.storeCap;
+    while (next < need) next = Math.min(this.capacity, next * 2);
+    const prev = this.storeCap;
+    this.storeCap = next;
+    const f32 = (a: Float32Array): Float32Array => { const b = new Float32Array(next); b.set(a); return b; };
+    const f64 = (a: Float64Array, fill = 0): Float64Array => { const b = new Float64Array(next); if (fill !== 0) b.fill(fill, prev); b.set(a); return b; };
+    const u8 = (a: Uint8Array): Uint8Array => { const b = new Uint8Array(next); b.set(a); return b; };
+    this.walked = f32(this.walked);
+    this.abreast = f32(this.abreast);
+    this.file = f32(this.file);
+    this.turned = f32(this.turned);
+    this.formAt = f64(this.formAt);
+    this.lastX = f64(this.lastX);
+    this.lastY = f64(this.lastY);
+    this.lastSerial = f64(this.lastSerial, -1);
+    this.drawnNear = u8(this.drawnNear);
+  }
+
+  private getCrowd(id: string): Crowd | null {
+    let crowd = this.crowds.get(id);
+    if (crowd) return crowd;
+    const def = this.crowdDefs.get(id);
+    if (!def) return null;
+    // Staff lift bags off the belts too: a baggage service office's runner.
+    crowd = new Crowd(withClaimMotions(def.model), PER_MODEL, outfitTable(def.model, def.uniform, def.seed));
+    crowd.mesh.userData.crowdOrder = def.seed;
+    this.crowds.set(id, crowd);
+    this.group.add(crowd.mesh);
+    // Insert right after bodies/heads in registration order so draw order stays identical to eager creation.
+    const kids = this.group.children;
+    kids.pop();
+    let at = 2;
+    while (at < kids.length && typeof kids[at].userData.crowdOrder === 'number' && kids[at].userData.crowdOrder < def.seed) at += 1;
+    kids.splice(at, 0, crowd.mesh);
+    return crowd;
+  }
+
   /** The character a member of a party is drawn as. */
   private crowdOf(people: People, id: number, member: number): Crowd | null {
     const serial = people.serial[id];
     const role = people.role[id];
     if (role !== ROLE.passenger) {
       const list = this.staff.get(role);
-      return list?.length ? list[mix(serial, 3) % list.length] : null;
+      return list?.length ? this.getCrowd(list[mix(serial, 3) % list.length]) : null;
     }
     // In a party of three or four, the third and fourth are children.
-    if (member >= 2 && people.size[id] >= 3) return this.crowds.get(CHILD) ?? null;
+    if (member >= 2 && people.size[id] >= 3) return this.getCrowd(CHILD);
     let pick = (mix(serial, 11 + member) % 1000) / 1000 * this.travellerWeight;
     for (const t of this.travellers) {
-      if ((pick -= t.weight) < 0) return t.crowd;
+      if ((pick -= t.weight) < 0) return this.getCrowd(t.id);
     }
-    return this.travellers[0]?.crowd ?? null;
+    return this.travellers.length ? this.getCrowd(this.travellers[0].id) : null;
   }
 
   /**
@@ -254,10 +331,11 @@ export class PeopleLayer {
    * still while it is paused.
    */
   update(people: People, alpha: number, cameraDistance: number, focusX = 0, focusY = 0, time = 0): void {
+    if (people.high > this.storeCap) this.growStore(people.high);
     this.checked.begin();
     this.time = time;
     const visible = this.group.visible && cameraDistance <= this.maxDistance;
-    const near = visible && this.crowds.size > 0 && cameraDistance <= NEAR;
+    const near = visible && this.crowdDefs.size > 0 && cameraDistance <= NEAR;
     const reach = near ? Math.min(NEAR_REACH_MOST, cameraDistance * NEAR_REACH) : -1;
     this.nearX = focusX;
     this.nearY = focusY;
@@ -468,7 +546,7 @@ export class PeopleLayer {
     this.farBags.begin();
     let count = 0;
     if (show) {
-      const matrices = this.bodies.instanceMatrix.array as Float32Array;
+      let matrices = this.bodies.instanceMatrix.array as Float32Array;
       for (let id = 0; id < people.high && count < this.capacity; id += 1) {
         if (!people.alive[id] || people.act[id] === ACT.away || this.drawnNear[id] || (!this.floors[people.floor[id]] && !people.bridge[id])) continue;
         const x = people.px[id] + (people.x[id] - people.px[id]) * alpha;
@@ -528,6 +606,10 @@ export class PeopleLayer {
             const walked=this.walked[id];
             if (this.checked.draw(owned,member,this.crowdOf(people,id,member),this.fittings,this.time,x,y,h,heading,size,dx*dx+dy*dy>0.0004,tall,walked,
               mix(people.serial[id],23+member)%OUTFITS,place)) continue;
+          }
+          if (count >= this.farCap) {
+            this.growFar(count + 1);
+            matrices = this.bodies.instanceMatrix.array as Float32Array;
           }
           const o = count * 16;
           matrices[o] = faceCos;

@@ -250,9 +250,13 @@ export function buildRoads(roads: Roads, carried: (x: number, y: number) => bool
   // on the ground, and would make every deck paler than the road either side of it.
   group.add(roadSurface(plainDeck, new THREE.MeshLambertMaterial({ vertexColors: true, map: grain }), 'road-plain-decks', true));
   // The layers in their order: on the ground by being drawn one after another, on a deck by each
-  // standing a hair nearer the eye than the one below.
+  // standing a hair nearer the eye than the one below. Entries that differ only in `layer` share
+  // one CanvasTexture so identical road specs are neither painted nor uploaded twice.
+  const laneTextures = new Map<string, THREE.CanvasTexture>();
   for (const [key, entry] of [...painted].sort((p, q) => p[1].layer - q[1].layer)) {
-    const texture = laneTexture(entry.spec);
+    const specKey = key.slice(0, key.lastIndexOf('|'));
+    let texture = laneTextures.get(specKey);
+    if (!texture) laneTextures.set(specKey, (texture = laneTexture(entry.spec)));
     if (entry.ground.vertexCount) {
       const mesh = roadSurface(entry.ground, decalMaterial({ map: texture }), `road-${key}`);
       mesh.renderOrder = ORDER.road + entry.layer / 4;

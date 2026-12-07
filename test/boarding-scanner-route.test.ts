@@ -25,7 +25,6 @@ it('walks from each scanner lane to the bridge entrance clear of the drawn parti
       return mesh;
     });
     const figures = new PeopleLayer(p.capacity, loadModelsFromDisk(['traveller-92f20c', 'neighborhood-child-8cc5ac']));
-    const adults = figures.group.getObjectByName('crowd-traveller-92f20c') as THREE.InstancedMesh;
     const faults: string[] = [];
     let next = -1;
     for (const stand of ['E3', 'B23', 'G3', 'E4']) {
@@ -94,6 +93,7 @@ it('walks from each scanner lane to the bridge entrance clear of the drawn parti
             if (p.bridge[family] && Math.hypot(p.x[family] - start.x, p.y[family] - start.y) > 4) break;
             for (const alpha of [0, 0.25, 0.5, 0.75, 1]) {
               figures.update(onlyFamily, alpha, 50, gate.x, gate.y);
+              const adults = figures.group.getObjectByName('crowd-traveller-92f20c') as THREE.InstancedMesh;
               expect(adults.count).toBe(2);
               for (let i = 0; i < adults.count; i++) {
                 const pose = new THREE.Matrix4();

@@ -14,6 +14,9 @@ function lcg(seed: number): () => number {
 /** Tileable value noise in [0, 1] on a size×size grid, summed over a few octaves. */
 export function tileNoise(size: number, seed: number, octaves = 4, baseCells = 4): Float32Array {
   const out = new Float32Array(size * size);
+  const x0Tab = new Int32Array(size);
+  const x1Tab = new Int32Array(size);
+  const sxTab = new Float64Array(size);
   let amplitude = 1;
   let total = 0;
   for (let o = 0; o < octaves; o += 1) {
@@ -21,21 +24,31 @@ export function tileNoise(size: number, seed: number, octaves = 4, baseCells = 4
     const random = lcg(seed + o * 7919);
     const lattice = new Float32Array(cells * cells);
     for (let i = 0; i < lattice.length; i += 1) lattice[i] = random();
+    for (let x = 0; x < size; x += 1) {
+      const fx = (x / size) * cells;
+      const x0 = Math.floor(fx);
+      const tx = fx - x0;
+      x0Tab[x] = x0 % cells;
+      x1Tab[x] = (x0 + 1) % cells;
+      sxTab[x] = tx * tx * (3 - 2 * tx);
+    }
     for (let y = 0; y < size; y += 1) {
       const fy = (y / size) * cells;
       const y0 = Math.floor(fy);
       const ty = fy - y0;
       const sy = ty * ty * (3 - 2 * ty);
+      const row0 = (y0 % cells) * cells;
+      const row1 = ((y0 + 1) % cells) * cells;
+      const outRow = y * size;
       for (let x = 0; x < size; x += 1) {
-        const fx = (x / size) * cells;
-        const x0 = Math.floor(fx);
-        const tx = fx - x0;
-        const sx = tx * tx * (3 - 2 * tx);
-        const a = lattice[(y0 % cells) * cells + (x0 % cells)];
-        const b = lattice[(y0 % cells) * cells + ((x0 + 1) % cells)];
-        const c = lattice[((y0 + 1) % cells) * cells + (x0 % cells)];
-        const d = lattice[((y0 + 1) % cells) * cells + ((x0 + 1) % cells)];
-        out[y * size + x] += (a + (b - a) * sx + (c - a + (a - b - c + d) * sx) * sy) * amplitude;
+        const c0 = x0Tab[x];
+        const c1 = x1Tab[x];
+        const sx = sxTab[x];
+        const a = lattice[row0 + c0];
+        const b = lattice[row0 + c1];
+        const c = lattice[row1 + c0];
+        const d = lattice[row1 + c1];
+        out[outRow + x] += (a + (b - a) * sx + (c - a + (a - b - c + d) * sx) * sy) * amplitude;
       }
     }
     total += amplitude;
@@ -155,6 +168,8 @@ export const laneRibbonWidth = (s: LaneSpec): number => (s.forward + s.back) * s
 export const LANE_PERIOD = 12;
 const DOTS = 3;
 
+const laneGrainCache = new Map<number, Float32Array>();
+
 /**
  * Road surface with its paint, one 12 m period long: solid edge lines, dashed lane lines, and a
  * double yellow line between directions. u runs left to right across the road, so with a ribbon
@@ -166,7 +181,9 @@ export function laneTexture(spec: LaneSpec): THREE.CanvasTexture {
   const width = Math.max(32, Math.round(metres * pxPerMetre));
   const height = 256;
   const [canvas, ctx] = makeCanvas(width, height);
-  const grain = tileNoise(64, 77 + spec.forward * 13 + spec.back * 5, 3, 16);
+  const seed = 77 + spec.forward * 13 + spec.back * 5;
+  let grain = laneGrainCache.get(seed);
+  if (!grain) laneGrainCache.set(seed, (grain = tileNoise(64, seed, 3, 16)));
   const image = ctx.createImageData(width, height);
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {

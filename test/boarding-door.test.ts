@@ -52,29 +52,33 @@ it.each([0, 4])('walks every family member and each of %i suitcases through the 
   const matrix = new THREE.Matrix4(), centre = new THREE.Vector3(), side = new THREE.Vector3();
   const ray = new THREE.Raycaster();
   const far = layer.group.children[0] as THREE.InstancedMesh;
-  const adult = mesh('crowd-traveller-92f20c'), child = mesh('crowd-neighborhood-child-8cc5ac'), luggage = mesh('luggage'), farLuggage = mesh('luggage-far');
-  const last = new Map<THREE.InstancedMesh, number[]>();
-  for (const [model, total] of [[adult, 2], [child, 2], [luggage, bags], [farLuggage, bags], [far, 4]] as const) last.set(model, Array(total).fill(Infinity));
+  const meshOf = (name: string) => (name === 'far' ? far : mesh(name));
+  const last = new Map<string, number[]>();
+  for (const [name, total] of [['crowd-traveller-92f20c', 2], ['crowd-neighborhood-child-8cc5ac', 2], ['luggage', bags], ['luggage-far', bags], ['far', 4]] as const) last.set(name, Array(total).fill(Infinity));
 
   // Check the jaws of the real opening are in this fixture, and exercise its narrowest section.
   ray.set(sill.clone().addScaledVector(across, 0.7).addScaledVector(inward, -0.5).setY(sill.y + 1.13), inward);
   ray.far = 1;
   expect(ray.intersectObjects(hull, false).length).toBeGreaterThan(0);
   let shoulderSamples = 0;
-  const sample = (model: THREE.InstancedMesh, alpha: number) => {
-    const positions = last.get(model)!;
+  const sample = (name: string, alpha: number) => {
+    const model = meshOf(name);
+    if (!model) return;
+    const positions = last.get(name)!;
+    const isAdult = name === 'crowd-traveller-92f20c';
+    const isChild = name === 'crowd-neighborhood-child-8cc5ac';
     for (let i = 0; i < model.count; i++) {
       model.getMatrixAt(i, matrix);
       centre.setFromMatrixPosition(matrix);
       const relative = centre.clone().sub(sill);
       // A file boards from the front. As the leading instances leave, the rest retain their order.
       if (alpha === 0.999) positions[positions.length - model.count + i] = relative.length();
-      if ((model !== adult && model !== child) || Math.abs(relative.dot(inward)) > 0.4 || Math.abs(relative.dot(across)) > 2) continue;
+      if ((!isAdult && !isChild) || Math.abs(relative.dot(inward)) > 0.4 || Math.abs(relative.dot(across)) > 2) continue;
       shoulderSamples++;
       side.setFromMatrixColumn(matrix, 0).normalize();
-      centre.y += model === adult ? 1.13 : 0.9;
+      centre.y += isAdult ? 1.13 : 0.9;
       // Span the widest adult's scaled walking pose, in each direction against the aircraft triangles.
-      const radius = model === adult ? 0.425 : 0.32;
+      const radius = isAdult ? 0.425 : 0.32;
       for (const sign of [-1, 1]) {
         ray.set(centre.clone().addScaledVector(side, -sign * radius), side.clone().multiplyScalar(sign));
         ray.far = 2 * radius;
@@ -86,15 +90,16 @@ it.each([0, 4])('walks every family member and each of %i suitcases through the 
     p.step(t, 0.5, 0, 1);
     for (const alpha of [0, 0.25, 0.5, 0.75, 0.999]) {
       layer.update(p, alpha, 50, door.x, door.y);
-      for (const model of [adult, child, luggage]) sample(model, alpha);
+      for (const name of ['crowd-traveller-92f20c', 'crowd-neighborhood-child-8cc5ac', 'luggage']) sample(name, alpha);
     }
     layer.update(p, 0.999, 600, door.x, door.y);
-    sample(far, 0.999);
-    sample(farLuggage, 0.999);
+    sample('far', 0.999);
+    sample('luggage-far', 0.999);
   }
   expect(completions).toBe(1);
   expect(shoulderSamples).toBeGreaterThan(10);
-  for (const [model, distances] of last) {
+  for (const [name, distances] of last) {
+    const model = meshOf(name);
     expect(model.count).toBe(0);
     for (const [index, metres] of distances.entries()) expect(metres, model.name + ' member ' + index).toBeLessThan(0.0015);
   }
