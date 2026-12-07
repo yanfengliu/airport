@@ -4,12 +4,18 @@
 //
 // Following is the Intelligent Driver Model (M. Treiber, A. Hennecke and D. Helbing, "Congested
 // traffic states in empirical observations and microscopic simulations", Physical Review E 62,
-// 2000), with one change: over the speed it wants, as on coming to a road with a lower limit, the
+// 2000), with two changes. Over the speed it wants, as on coming to a road with a lower limit, the
 // model as written brakes as the fourth power of how far over, which from 65 mph onto a slip road
 // of 40 is as hard as a driver can; here a driver brakes for a lower limit as for anything else it
 // sees coming, no harder than `brake`, until the model as written would brake less (for the
 // airport's drivers, once within a quarter over the speed it wants), and eases off from there as
-// the model has it. Braking for whoever is ahead comes on top of that.
+// the model has it. Braking for whoever is ahead comes on top of that. And when the leader's
+// acceleration is given (a moving vehicle, not a stop line), it blends in the constant-acceleration
+// heuristic of the ACC model (A. Kesting, M. Treiber and D. Helbing, "Enhanced intelligent driver
+// model to access the impact of driving strategies on traffic capacity", Phil. Trans. R. Soc. A
+// 368:4585, 2010), so that someone cutting in at a small gap without slowing hard makes the driver
+// drop back calmly instead of slamming on the brakes, while never accelerating past what it would
+// on an empty road.
 
 /** How a driver follows. */
 export interface Following {
@@ -31,19 +37,40 @@ export interface Following {
    * The model divides by the speed wanted; a stop is a stop line, a gap or a place to pull in to.
    */
   readonly slowest: number;
+  /**
+   * How calmly a driver takes a gap shorter than it wants when whoever is ahead is not braking
+   * hard for it, from 0 (plain IDM) to 1 (the ACC constant-acceleration heuristic).
+   */
+  readonly coolness: number;
 }
 
 /**
  * How hard a driver doing `v` speeds up, m/s² (less than nothing to brake), wanting to do
  * `desired` (no less than its slowest), with a gap of `gap` metres to something doing `leadV`. A gap
- * of a tenth of a metre or less is touching: it brakes as hard as it can.
+ * of a tenth of a metre or less is touching: it brakes as hard as it can. When `leadAccel` is given
+ * (the leader is a vehicle whose acceleration is known), blends in the ACC constant-acceleration
+ * heuristic so a close cut-in behind a steady leader does not cause hard braking, while keeping
+ * collision-free when the leader brakes or the gap is very small and never exceeding free-road
+ * acceleration.
  */
-export function follow(p: Following, v: number, desired: number, gap: number, leadV: number): number {
+export function follow(p: Following, v: number, desired: number, gap: number, leadV: number, leadAccel?: number): number {
+  if (gap <= 0.1) return -p.hardest;
   const dv = v - leadV;
   const wanted = p.minGap + Math.max(0, v * p.headway + (v * dv) / (2 * Math.sqrt(p.accel * p.brake)));
   const free = Math.max(1 - Math.pow(v / Math.max(p.slowest, desired), 4), -p.brake / p.accel);
-  const interaction = gap > 0.1 ? (wanted / gap) * (wanted / gap) : 50;
-  return Math.max(-p.hardest, p.accel * (free - interaction));
+  const idm = p.accel * (free - (wanted / gap) * (wanted / gap));
+  if (leadAccel === undefined || p.coolness <= 0 || !Number.isFinite(gap)) return Math.max(-p.hardest, idm);
+  const aLead = Math.min(leadAccel, p.accel);
+  // Constant-acceleration heuristic: the largest constant acceleration that avoids a collision if
+  // the leader keeps `aLead`. When the leader is braking and stops before the two match speed, the
+  // follower only needs to stop before the leader's stopping point.
+  const cah =
+    aLead < 0 && leadV * dv <= -2 * gap * aLead
+      ? (v * v * aLead) / (leadV * leadV - 2 * gap * aLead)
+      : aLead - (dv > 0 ? (dv * dv) / (2 * gap) : 0);
+  if (idm >= cah) return Math.max(-p.hardest, idm);
+  const acc = (1 - p.coolness) * idm + p.coolness * (cah + p.brake * Math.tanh((idm - cah) / p.brake));
+  return Math.max(-p.hardest, Math.min(p.accel * free, acc));
 }
 
 /**

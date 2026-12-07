@@ -675,7 +675,7 @@ export class RoadTraffic {
    * What is ahead of the front vehicle of a lane, beyond the end of its link: a red signal, the
    * last vehicle on the lane it will land in, or nothing.
    */
-  private beyond(vehicle: Vehicle, link: Link, now: number): { gap: number; v: number } {
+  private beyond(vehicle: Vehicle, link: Link, now: number): { gap: number; v: number; accel?: number } {
     const toEnd = link.len - vehicle.s;
     if (toEnd > SEEN) return FREE;
     if (this.stopsFor(vehicle, link, toEnd - link.hold, now)) return { gap: toEnd - link.hold + PAST_LINE, v: 0 };
@@ -700,7 +700,7 @@ export class RoadTraffic {
         const last = this.lanes[twin.link][twin.lane][0];
         if (last && last.s - last.length < twin.until && (!first || last.s - last.length < first.s - first.length)) first = last;
       }
-      if (first) return { gap: gap + first.s - first.length, v: first.v };
+      if (first) return { gap: gap + first.s - first.length, v: first.v, accel: first.accel };
       gap += next.len;
       if (gap > SEEN) return FREE;
       if (this.stopsFor(vehicle, next, gap - next.hold, now)) return { gap: gap - next.hold + PAST_LINE, v: 0 };
@@ -714,14 +714,14 @@ export class RoadTraffic {
    * springs from the lane `lane` of its link did (`Link.twins`): until that one's tail is where
    * the two lanes are clear of each other, they are one file still.
    */
-  private parting(vehicle: Vehicle, link: Link, lane: number, desired: number): number {
+  private parting(vehicle: Vehicle, link: Link, lane: number, desired: number, withAccel = false): number {
     let accel = Infinity;
     for (const twin of link.twins[lane]) {
       if (vehicle.s >= twin.until) continue;
       const list = this.lanes[twin.link][twin.lane];
       const ahead = list[this.firstBeyond(list, vehicle.s)];
       if (!ahead || ahead.s - ahead.length > twin.until) continue;
-      accel = Math.min(accel, follow(FOLLOW, vehicle.v, desired, ahead.s - ahead.length - vehicle.s, ahead.v));
+      accel = Math.min(accel, follow(FOLLOW, vehicle.v, desired, ahead.s - ahead.length - vehicle.s, ahead.v, withAccel ? ahead.accel : undefined));
     }
     return accel;
   }
@@ -951,7 +951,7 @@ export class RoadTraffic {
           const leader = list[i + 1];
           let accel: number;
           if (leader) {
-            accel = follow(FOLLOW, vehicle.v, desired, leader.s - leader.length - vehicle.s, leader.v);
+            accel = follow(FOLLOW, vehicle.v, desired, leader.s - leader.length - vehicle.s, leader.v, leader.accel);
             // The light at the end of its road is every driver's to stop for, not the first one's
             // only: the one ahead may go through on an amber that the one behind cannot.
             if (link.signal) {
@@ -960,13 +960,13 @@ export class RoadTraffic {
             }
           } else {
             const lead = this.beyond(vehicle, link, now);
-            accel = follow(FOLLOW, vehicle.v, desired, lead.gap, lead.v);
+            accel = follow(FOLLOW, vehicle.v, desired, lead.gap, lead.v, lead.accel);
           }
           accel = Math.min(accel, this.merging(vehicle, link, now, desired));
-          if (link.twins[lane].length) accel = Math.min(accel, this.parting(vehicle, link, lane, desired));
+          if (link.twins[lane].length) accel = Math.min(accel, this.parting(vehicle, link, lane, desired, true));
           // Someone ahead pulling out of this lane is still in it until they are across.
           const leaving = this.leavingAhead(linkId, lane, vehicle.s, leader ? leader.s - vehicle.s : 200, vehicle);
-          if (leaving) accel = Math.min(accel, follow(FOLLOW, vehicle.v, desired, leaving.s - leaving.length - vehicle.s, leaving.v));
+          if (leaving) accel = Math.min(accel, follow(FOLLOW, vehicle.v, desired, leaving.s - leaving.length - vehicle.s, leaving.v, leaving.accel));
           // Pulling out of a lane, not into whoever is ahead in it before it is out of their way.
           accel = Math.min(accel, this.outOfLane(vehicle, linkId, dt));
           // Ease off for someone who has asked to come in ahead.
@@ -2045,7 +2045,7 @@ interface Room {
   blocker: Vehicle | null;
 }
 
-const FREE = { gap: Infinity, v: 0 } as const;
+const FREE: { readonly gap: number; readonly v: number; readonly accel?: number } = { gap: Infinity, v: 0 };
 /** What a vehicle has for its bends until it is on the road. */
 const NO_BENDS = new Float32Array(2).fill(Infinity);
 /** Where a vehicle with no way of its own goes on to: scratch for `readBends`. */

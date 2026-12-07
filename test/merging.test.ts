@@ -722,6 +722,84 @@ describe('moving out of a lane', () => {
       expect(seen.hardest, `${gap} m short at ${v} m/s`).toBeGreaterThanOrEqual(-CONFIG.driving.follow.brake);
     }
   });
+
+  it('with one moving in ahead of it at speed, on the same link, across a node, leaving its lane or past a fork, drops back without braking hard', () => {
+    // A car at 24.45 m/s with one moving into its lane 13 m ahead at 21.85 m/s: the room a move
+    // in no hurry leaves behind (`gapBehind` is 12.99 m). Plain IDM wants 46.2 m there and slams
+    // on the brakes at 7 m/s²; with the ACC constant-acceleration heuristic (Kesting, Treiber and
+    // Helbing 2010), it slows near the braking drivers like to and keeps clear without touching.
+    const sameLink = straight(2, M, 29);
+    const cutIn = movingOut(sameLink, 0, 1, 120, 21.85);
+    cutIn.keenness = 21.85 / 29;
+    const car = place(sameLink, 'car', [0], 1, 120 - VEHICLE_LENGTH.car - 13, 24.45);
+    car.nextChange = 1e9;
+    const seen = watch(sameLink, car, 8);
+    expect(seen.snapped).toBe(0);
+    expect(seen.inside).toBe(0);
+    expect(seen.hardest).toBeGreaterThan(-3.5);
+    expect(seen.slowest).toBeGreaterThan(19);
+
+    // The same across a link boundary (`beyond`): the follower 5 m short of the node and the car
+    // moving in 8 m past it (13 m gap). Without passing the leader's acceleration through `beyond`,
+    // the follower brakes at 7 m/s² in the step before it crosses.
+    const cut = fittedScene(
+      [
+        { pts: [[-300, 0], [0, 0]], lanes: 2, back: 0, cls: M },
+        { pts: [[0, 0], [400, 0]], lanes: 2, back: 0, cls: M },
+      ],
+      29,
+    );
+    const over = midChange(cut, place(cut, 'car', [1], 1, 8 + VEHICLE_LENGTH.car, 21.85), 0, 0);
+    over.keenness = 21.85 / 29;
+    over.nextChange = 1e9;
+    const behind = place(cut, 'car', [0, 1], 1, cut.net.links[cut.link(0)].len - 5, 24.45);
+    behind.nextChange = 1e9;
+    const across = watch(cut, behind, 8);
+    expect(across.snapped).toBe(0);
+    expect(across.inside).toBe(0);
+    expect(across.hardest).toBeGreaterThan(-3.5);
+    expect(across.slowest).toBeGreaterThan(19);
+
+    // Two cars swapping lanes 13 m apart (`leaving`): one leaving lane 1 for lane 0 ahead of one
+    // moving from lane 0 into lane 1. For the first second they are clear across, so the one behind
+    // closes to 9.7 m before their paths cross; without `leaving.accel` it slams on at 7 m/s², with
+    // it it eases at 3.7 m/s².
+    const swap = straight(2, M, 29);
+    const leaving = movingOut(swap, 1, 0, 120, 21.85);
+    leaving.keenness = 21.85 / 29;
+    const entering = movingOut(swap, 0, 1, 120 - VEHICLE_LENGTH.car - 13, 24.45);
+    const swapped = watch(swap, entering, 8);
+    expect(swapped.snapped).toBe(0);
+    expect(swapped.inside).toBe(0);
+    expect(swapped.hardest).toBeGreaterThan(-4);
+    expect(swapped.slowest).toBeGreaterThan(19);
+
+    // Just past a fork where two lanes spring from one (`parting`): a car 13 m behind one on the
+    // twin lane at 21.85 m/s. Without `ahead.accel` in `parting`, it brakes at 7 m/s² until they part.
+    const forked = made('option');
+    const forkLead = place(forked, 'car', [2], 0, 20, 21.85);
+    forkLead.keenness = 21.85 / forked.net.links[forked.link(2)].speed;
+    forkLead.nextChange = 1e9;
+    const forkFollow = place(forked, 'car', [1], 1, 20 - VEHICLE_LENGTH.car - 13, 24.45);
+    forkFollow.nextChange = 1e9;
+    const parted = watch(forked, forkFollow, 8);
+    expect(parted.snapped).toBe(0);
+    expect(parted.inside).toBe(0);
+    expect(parted.hardest).toBeGreaterThan(-3.5);
+    expect(parted.slowest).toBeGreaterThan(19);
+
+    // If the car moving in is itself braking hard (for a standing vehicle 40 m ahead of it), the
+    // follower sees its deceleration and brakes hard too rather than running into it.
+    const urgent = straight(2, M, 29);
+    park(place(urgent, 'car', [0], 1, 160 + VEHICLE_LENGTH.car, 0));
+    const braking = movingOut(urgent, 0, 1, 120, 21.85);
+    braking.keenness = 21.85 / 29;
+    const follower = place(urgent, 'car', [0], 1, 120 - VEHICLE_LENGTH.car - 13, 24.45);
+    follower.nextChange = 1e9;
+    const hard = watch(urgent, follower, 10);
+    expect(hard.inside).toBe(0);
+    expect(hard.hardest).toBeLessThan(-5);
+  });
 });
 
 describe('on to the next link', () => {

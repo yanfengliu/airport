@@ -226,13 +226,16 @@ export const CONFIG = {
   /** How a road vehicle is laid along its lane. */
   driving: {
     /**
-     * How drivers follow whoever is ahead, the Intelligent Driver Model (`follow` in
+     * How drivers follow whoever is ahead, the Intelligent Driver Model blended with the ACC
+     * constant-acceleration heuristic when the leader's acceleration is known (`follow` in
      * src/sim/behaviour/driving/following.ts): a gap of `minGap` metres kept standing and
      * `headway` seconds at speed; speeding up at `accel` and braking as a driver likes to at
      * `brake`, m/s², and at the hardest at `hardest`; `reaction` seconds before braking for what it
-     * had not seen coming; and making for `slowest` m/s at the least, whatever slower it wants.
+     * had not seen coming; making for `slowest` m/s at the least, whatever slower it wants; and
+     * `coolness` (0.99, Kesting, Treiber and Helbing 2010) for dropping back calmly behind a
+     * close cut-in instead of slamming on the brakes.
      */
-    follow: { minGap: 2.2, headway: 1.2, accel: 1.8, brake: 2.6, hardest: 7, reaction: 0.5, slowest: 1 },
+    follow: { minGap: 2.2, headway: 1.2, accel: 1.8, brake: 2.6, hardest: 7, reaction: 0.5, slowest: 1, coolness: 0.99 },
     /**
      * The room a driver moving into another lane wants there (`gapAhead` and `gapBehind` in
      * src/sim/behaviour/driving/lanes.ts): `ahead` seconds to whoever is ahead for each m/s they

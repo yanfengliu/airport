@@ -10,7 +10,7 @@ import { type Following, fallInSpeed, fallsInBehind, follow, freeRun, stopWithin
 import { type DropBack, type LaneRoom, type Merging, arriveIn, easeBehind, gapAhead, gapBehind, outFromBehind, turnAfter } from '../src/sim/behaviour/driving/lanes.ts';
 import { AMBER, GREEN, RED, type SignalTiming, amberFor, comingToLine, crosses, lightsFor, shareTurns, showing, stepLights, stopsForLight } from '../src/sim/behaviour/driving/signals.ts';
 
-const DRIVER: Following = { minGap: 2, headway: 1.5, accel: 1.5, brake: 2, hardest: 8, reaction: 0.6, slowest: 1 };
+const DRIVER: Following = { minGap: 2, headway: 1.5, accel: 1.5, brake: 2, hardest: 8, reaction: 0.6, slowest: 1, coolness: 0.99 };
 const DT = 0.5;
 const deg = (d: number): number => (d * Math.PI) / 180;
 
@@ -76,9 +76,57 @@ describe('following', () => {
     const slow = { ...DRIVER, slowest: 0.3 };
     expect(follow(slow, 0.3, 0, Infinity, 0)).toBe(0);
     expect(follow(slow, 0.6, 0.3, Infinity, 0)).toBeLessThan(0);
-    // A gap of a tenth of a metre or less is touching, at a stand too.
+    // A gap of a tenth of a metre or less is touching, at a stand too, with or without a leader's acceleration.
     expect(follow(DRIVER, 0, 10, 0.05, 0)).toBe(-DRIVER.hardest);
     expect(follow(DRIVER, 0, 10, 0, 0)).toBe(-DRIVER.hardest);
+    expect(follow(DRIVER, 0, 10, 0.09, 0, DRIVER.accel)).toBe(-DRIVER.hardest);
+    expect(follow(DRIVER, 0, 10, 0, 0, 0)).toBe(-DRIVER.hardest);
+  });
+
+  it('drops back calmly behind a close cut-in when the leader is steady, brakes hard when the leader brakes or stops, and never exceeds free-road acceleration', () => {
+    // Behind a steady leader 13 m ahead closing at 2.6 m/s from 24.45 m/s: plain IDM slams on at
+    // -hardest, while with the leader's acceleration known the ACC heuristic eases off near brake.
+    expect(follow(DRIVER, 24.45, 29, 13, 21.85)).toBe(-DRIVER.hardest);
+    const calm = follow(DRIVER, 24.45, 29, 13, 21.85, 0);
+    expect(calm).toBeGreaterThan(-3);
+    expect(calm).toBeLessThan(-DRIVER.brake);
+    // Coolness 0 matches plain IDM exactly; infinite gap returns free-road acceleration without NaN.
+    expect(follow({ ...DRIVER, coolness: 0 }, 24.45, 29, 13, 21.85, 0)).toBe(follow(DRIVER, 24.45, 29, 13, 21.85));
+    expect(follow(DRIVER, 20, 29, Infinity, 20, 0)).toBe(follow(DRIVER, 20, 29, Infinity, 0));
+
+    // When the leader is braking: both CAH branches (leader stops before speed-match vs still
+    // moving) match the analytical formula, and a standing leader with negative or zero accel gives no NaN.
+    const brakingStop = follow(DRIVER, 10, 20, 5, 10, -4);
+    expect(brakingStop).toBeCloseTo(0.01 * (1.5 * (1 - 0.5 ** 4 - (17 / 5) ** 2)) + 0.99 * (-400 / 140 + 2 * Math.tanh((-15.93375 + 400 / 140) / 2)), 2);
+    expect(brakingStop).toBeGreaterThan(-5.1);
+    const brakingMove = follow(DRIVER, 24.45, 29, 13, 21.85, -0.5);
+    expect(brakingMove).toBeLessThan(calm - 0.45);
+    expect(follow(DRIVER, 24.45, 29, 13, 21.85, -4)).toBeLessThan(-5.5);
+    expect(follow(DRIVER, 20, 29, 25, 0, 0)).toBe(-DRIVER.hardest);
+    expect(follow(DRIVER, 20, 29, 25, 0, -4)).toBe(-DRIVER.hardest);
+    expect(follow(DRIVER, 0, 20, 2, 0, 0)).toBeCloseTo(follow(DRIVER, 0, 20, 2, 0), 9);
+
+    // An accelerating leader (including above accel, which is capped at accel) never produces NaN
+    // at v_l^2 = 2 s a_l and never lets the follower exceed its empty-road acceleration, whether at
+    // or above its desired speed.
+    expect(follow(DRIVER, 0, 20, 12.5, 5, 1)).toBeCloseTo(follow(DRIVER, 0, 20, 12.5, 5), 1);
+    expect(Number.isFinite(follow(DRIVER, 0, 20, 12.5, 5, 1))).toBe(true);
+    expect(follow(DRIVER, 15, 15, 100, 15, 5)).toBeLessThanOrEqual(follow(DRIVER, 15, 15, Infinity, 0));
+    expect(follow(DRIVER, 30, 15, 200, 30, 1.5)).toBeCloseTo(-DRIVER.brake, 9);
+    expect(follow(DRIVER, 10, 20, 15, 15, 10)).toBe(follow(DRIVER, 10, 20, 15, 15, DRIVER.accel));
+
+    // Over a stepped cut-in behind a steady leader, it keeps clear without hard braking.
+    let [gap, v, least, hardest] = [13, 24.45, 13, 0];
+    for (let t = 0; t < 20; t += DT) {
+      const a = follow(DRIVER, v, 29, gap, 21.85, 0);
+      hardest = Math.min(hardest, a);
+      const was = v;
+      v = Math.max(0, v + a * DT);
+      gap += (21.85 - (was + v) / 2) * DT;
+      least = Math.min(least, gap);
+    }
+    expect(least).toBeGreaterThan(10);
+    expect(hardest).toBeGreaterThan(-3);
   });
 
   it('reckons how long a free run takes, speeding up at its most until it does the speed it wants: sooner than following does', () => {
