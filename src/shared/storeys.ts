@@ -53,29 +53,125 @@ export function reachesArrivals(b: Pick<TerminalBuilding, 'minHeight'>, s: Store
   return b.minHeight <= s[0];
 }
 
+const RING_SLAB = 4;
+
+interface IndexedRing {
+  y0: number;
+  slabs: number;
+  start: Int32Array;
+  edges: Float64Array;
+}
+
+function indexRing(r: readonly number[]): IndexedRing | null {
+  if (r.length < 32) return null;
+  let y0 = Infinity, y1 = -Infinity;
+  for (let i = 1; i < r.length; i += 2) {
+    if (r[i] < y0) y0 = r[i];
+    if (r[i] > y1) y1 = r[i];
+  }
+  const slabs = Math.max(1, Math.floor((y1 - y0) / RING_SLAB) + 1);
+  const start = new Int32Array(slabs + 1);
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+    const yi = r[i + 1], yj = r[j + 1];
+    if (yi === yj) continue;
+    const s0 = Math.max(0, Math.floor((Math.min(yi, yj) - y0) / RING_SLAB));
+    const s1 = Math.min(slabs - 1, Math.floor((Math.max(yi, yj) - y0) / RING_SLAB));
+    for (let s = s0; s <= s1; s += 1) start[s + 1] += 1;
+  }
+  for (let s = 1; s <= slabs; s += 1) start[s] += start[s - 1];
+  const edges = new Float64Array(start[slabs] * 4);
+  const next = start.slice(0, -1);
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+    const xi = r[i], yi = r[i + 1], xj = r[j], yj = r[j + 1];
+    if (yi === yj) continue;
+    const s0 = Math.max(0, Math.floor((Math.min(yi, yj) - y0) / RING_SLAB));
+    const s1 = Math.min(slabs - 1, Math.floor((Math.max(yi, yj) - y0) / RING_SLAB));
+    for (let s = s0; s <= s1; s += 1) {
+      const o = next[s]++ * 4;
+      edges[o] = xi;
+      edges[o + 1] = yi;
+      edges[o + 2] = xj;
+      edges[o + 3] = yj;
+    }
+  }
+  return { y0, slabs, start, edges };
+}
+
+function insideIndexedRing(idx: IndexedRing, x: number, y: number): boolean {
+  const s = Math.floor((y - idx.y0) / RING_SLAB);
+  if (s < 0 || s >= idx.slabs) return false;
+  const edges = idx.edges;
+  let inside = false;
+  for (let o = idx.start[s] * 4, end = idx.start[s + 1] * 4; o < end; o += 4) {
+    const yi = edges[o + 1];
+    const yj = edges[o + 3];
+    if (yi > y !== yj > y && x < edges[o] + ((y - yi) / (yj - yi)) * (edges[o + 2] - edges[o])) inside = !inside;
+  }
+  return inside;
+}
+
 /** The building a point is in, or else the one whose outline is nearest: its place in the list, -1 when the list is empty. */
 export function buildingFinder(polys: readonly PolygonData[]): (x: number, y: number) => number {
-  const boxes = polys.map((p) => {
-    const box = [Infinity, Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < p.outer.length; i += 2) {
-      box[0] = Math.min(box[0], p.outer[i]);
-      box[1] = Math.min(box[1], p.outer[i + 1]);
-      box[2] = Math.max(box[2], p.outer[i]);
-      box[3] = Math.max(box[3], p.outer[i + 1]);
+  const n = polys.length;
+  const boxes = new Float64Array(n * 4);
+  const indexed = polys.map((p) => ({
+    outerIdx: indexRing(p.outer),
+    holes: (p.holes ?? []).map((h) => ({ ring: h, idx: indexRing(h) })),
+  }));
+  for (let i = 0; i < n; i += 1) {
+    const outer = polys[i].outer;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let k = 0; k < outer.length; k += 2) {
+      const px = outer[k], py = outer[k + 1];
+      if (px < x0) x0 = px;
+      if (px > x1) x1 = px;
+      if (py < y0) y0 = py;
+      if (py > y1) y1 = py;
     }
-    return box;
-  });
-  const inside = (p: PolygonData, x: number, y: number): boolean => pointInFlatRing(x, y, p.outer) && !(p.holes ?? []).some((h) => pointInFlatRing(x, y, h));
+    const o = i * 4;
+    boxes[o] = x0;
+    boxes[o + 1] = y0;
+    boxes[o + 2] = x1;
+    boxes[o + 3] = y1;
+  }
+  const boxDist = new Float64Array(n);
+  const inside = (i: number, x: number, y: number): boolean => {
+    const entry = indexed[i];
+    if (!(entry.outerIdx ? insideIndexedRing(entry.outerIdx, x, y) : pointInFlatRing(x, y, polys[i].outer))) return false;
+    for (let h = 0; h < entry.holes.length; h += 1) {
+      const hole = entry.holes[h];
+      if (hole.idx ? insideIndexedRing(hole.idx, x, y) : pointInFlatRing(x, y, hole.ring)) return false;
+    }
+    return true;
+  };
   return (x, y) => {
-    for (let i = 0; i < polys.length; i += 1) {
-      const [x0, y0, x1, y1] = boxes[i];
-      if (x >= x0 && x <= x1 && y >= y0 && y <= y1 && inside(polys[i], x, y)) return i;
+    for (let i = 0, o = 0; i < n; i += 1, o += 4) {
+      if (x >= boxes[o] && x <= boxes[o + 2] && y >= boxes[o + 1] && y <= boxes[o + 3] && inside(i, x, y)) return i;
     }
-    let best = -1;
-    let least = Infinity;
-    for (let i = 0; i < polys.length; i += 1) {
+    if (n === 0) return -1;
+    // Lower bound to each polygon's outer ring is the distance to its bounding box. Start with
+    // the nearest box so `least` tightens immediately and far buildings skip `flatRingDistance`.
+    let seed = 0;
+    let seedD = Infinity;
+    for (let i = 0, o = 0; i < n; i += 1, o += 4) {
+      const dx = x < boxes[o] ? boxes[o] - x : x > boxes[o + 2] ? x - boxes[o + 2] : 0;
+      const dy = y < boxes[o + 1] ? boxes[o + 1] - y : y > boxes[o + 3] ? y - boxes[o + 3] : 0;
+      const bd = Math.hypot(dx, dy);
+      boxDist[i] = bd;
+      if (bd < seedD) {
+        seedD = bd;
+        seed = i;
+      }
+    }
+    let best = seed;
+    let least = flatRingDistance(x, y, polys[seed].outer);
+    for (let i = 0; i < n; i += 1) {
+      if (i === seed || boxDist[i] > least + 1e-9) continue;
       const d = flatRingDistance(x, y, polys[i].outer);
-      if (d < least) [best, least] = [i, d];
+      if (d < least || (d === least && i < best)) {
+        best = i;
+        least = d;
+      }
     }
     return best;
   };

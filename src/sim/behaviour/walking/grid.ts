@@ -35,6 +35,11 @@ export interface Wayfinding {
 const DX = [1, 0, -1, 0, 1, -1, -1, 1];
 const DY = [0, 1, 0, -1, 1, 1, -1, -1];
 
+/** Reusable doubly-linked Dial bucket storage for `NavGrid.field` (synchronous, non-reentrant). */
+const DIAL_HEAD = new Int32Array(UNREACHABLE).fill(-1);
+let dialPrev = new Int32Array(0);
+let dialNext = new Int32Array(0);
+
 export class NavGrid {
   readonly cell: number;
   readonly x0: number;
@@ -66,6 +71,8 @@ export class NavGrid {
    * it only where the map left out its door. It only makes a way dearer, short of UNREACHABLE.
    */
   readonly through: Uint16Array;
+  /** Lazily computed connected components and whether each component's diameter is strictly below UNREACHABLE. */
+  private reachInfo: { comp: Int32Array; safe: Uint8Array } | null = null;
 
   /**
    * A grid of `cell` metres over the floor of `polygons`, its walkers finding their way by `way`.
@@ -95,10 +102,20 @@ export class NavGrid {
 
     // Scanline fill of every polygon: a cell is floor when its centre is inside any of them.
     for (const p of polygons) {
-      const rings = [p.outer, ...(p.holes ?? [])];
-      for (let row = 0; row < this.rows; row += 1) {
+      let pMinY = Infinity;
+      let pMaxY = -Infinity;
+      for (let i = 1; i < p.outer.length; i += 2) {
+        const py = p.outer[i];
+        if (py < pMinY) pMinY = py;
+        if (py > pMaxY) pMaxY = py;
+      }
+      const r0 = Math.max(0, Math.floor((pMinY - this.y0) / cell) - 1);
+      const r1 = Math.min(this.rows - 1, Math.ceil((pMaxY - this.y0) / cell));
+      const rings = p.holes?.length ? [p.outer, ...p.holes] : [p.outer];
+      const crossings: number[] = [];
+      for (let row = r0; row <= r1; row += 1) {
         const y = this.y0 + (row + 0.5) * cell;
-        const crossings: number[] = [];
+        crossings.length = 0;
         for (const ring of rings) {
           for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
             const yi = ring[i + 1];
@@ -151,8 +168,75 @@ export class NavGrid {
     }
   }
 
+  /**
+   * A grid over the same bounds and cell size keeping only the walkable cells of this grid that
+   * pass `keep` (tested at the exact 64-bit cell centre, as in the constructor) and are not in
+   * `leaveOut`, with fresh `occupancy`, `extra` and `through`.
+   */
+  subset(keep?: (x: number, y: number) => boolean, leaveOut?: ReadonlySet<number>): NavGrid {
+    const out = Object.create(NavGrid.prototype) as {
+      cell: number; x0: number; y0: number; cols: number; rows: number;
+      index: Int32Array; count: number; cx: Float32Array; cy: Float32Array;
+      neighbours: Int32Array; edge: Uint8Array; way: Wayfinding;
+      occupancy: Uint16Array; extra: Uint8Array; through: Uint16Array;
+    };
+    const { cell, x0, y0, cols, rows, index: srcIndex } = this;
+    out.cell = cell;
+    out.x0 = x0;
+    out.y0 = y0;
+    out.cols = cols;
+    out.rows = rows;
+    out.way = { edge: this.way.edge, within: this.way.within, share: this.way.share };
+    const idx = new Int32Array(cols * rows).fill(-1);
+    let count = 0;
+    for (let row = 0; row < rows; row += 1) {
+      const y = y0 + (row + 0.5) * cell;
+      const base = row * cols;
+      for (let col = 0; col < cols; col += 1) {
+        const pos = base + col;
+        if (srcIndex[pos] < 0) continue;
+        if (leaveOut?.has(pos)) continue;
+        if (keep && !keep(x0 + (col + 0.5) * cell, y)) continue;
+        idx[pos] = count++;
+      }
+    }
+    out.index = idx;
+    out.count = count;
+    out.cx = new Float32Array(count);
+    out.cy = new Float32Array(count);
+    out.neighbours = new Int32Array(count * 8).fill(-1);
+    out.edge = new Uint8Array(count);
+    out.occupancy = new Uint16Array(count);
+    out.extra = new Uint8Array(count);
+    out.through = new Uint16Array(count * 8);
+    for (let row = 0; row < rows; row += 1) {
+      const y = y0 + (row + 0.5) * cell;
+      const base = row * cols;
+      for (let col = 0; col < cols; col += 1) {
+        const id = idx[base + col];
+        if (id < 0) continue;
+        out.cx[id] = x0 + (col + 0.5) * cell;
+        out.cy[id] = y;
+        for (let k = 0; k < 8; k += 1) {
+          const c = col + DX[k];
+          const r = row + DY[k];
+          let n = c < 0 || r < 0 || c >= cols || r >= rows ? -1 : idx[r * cols + c];
+          if (k >= 4 && n >= 0) {
+            const c1 = col + DX[k];
+            const r1 = row + DY[k];
+            if (idx[row * cols + c1] < 0 || idx[r1 * cols + col] < 0) n = -1;
+          }
+          out.neighbours[id * 8 + k] = n;
+          if (k < 4 && n < 0) out.edge[id] = 1;
+        }
+      }
+    }
+    return out as unknown as NavGrid;
+  }
+
   /** Make every step between neighbouring cells that crosses the wall from (ax, ay) to (bx, by) cost `cost` more, both ways, up to UNREACHABLE. */
   addWall(ax: number, ay: number, bx: number, by: number, cost: number): void {
+    this.reachInfo = null;
     const [c0, c1] = [Math.floor((Math.min(ax, bx) - this.x0) / this.cell) - 1, Math.floor((Math.max(ax, bx) - this.x0) / this.cell) + 1];
     const [r0, r1] = [Math.floor((Math.min(ay, by) - this.y0) / this.cell) - 1, Math.floor((Math.max(ay, by) - this.y0) / this.cell) + 1];
     const crosses = (px: number, py: number, qx: number, qy: number): boolean => {
@@ -175,6 +259,60 @@ export class NavGrid {
         }
       }
     }
+  }
+
+  /**
+   * Whether `fromCell` can reach `toCell` with finite field cost (< UNREACHABLE), or `null` when
+   * both lie in a component whose triangle-inequality diameter bound is not strictly below
+   * UNREACHABLE (caller should then compute `field([toCell])[fromCell] !== UNREACHABLE`).
+   */
+  canReach(fromCell: number, toCell: number): boolean | null {
+    if (fromCell < 0 || toCell < 0 || fromCell >= this.count || toCell >= this.count) return false;
+    if (fromCell === toCell) return true;
+    let info = this.reachInfo;
+    if (!info) {
+      const comp = new Int32Array(this.count).fill(-1);
+      const roots: number[] = [];
+      const stack: number[] = [];
+      for (let c = 0; c < this.count; c += 1) {
+        if (comp[c] >= 0) continue;
+        const id = roots.length;
+        roots.push(c);
+        comp[c] = id;
+        stack.push(c);
+        while (stack.length) {
+          const at = stack.pop()!;
+          const base = at * 8;
+          for (let k = 0; k < 8; k += 1) {
+            const n = this.neighbours[base + k];
+            if (n >= 0 && comp[n] < 0) {
+              comp[n] = id;
+              stack.push(n);
+            }
+          }
+        }
+      }
+      // Run one multi-source field from all component roots: each cell's distance is strictly to
+      // its own component's root. By symmetry (|d(u,v)-d(v,u)| <= edge+255) and triangle inequality,
+      // every pair in a component with 2 * maxDist + edge + 255 < UNREACHABLE is mutually reachable.
+      const dist = this.field(roots);
+      const maxD = new Int32Array(roots.length);
+      for (let c = 0; c < this.count; c += 1) {
+        const d = dist[c];
+        const cid = comp[c];
+        if (d > maxD[cid]) maxD[cid] = d;
+      }
+      const safe = new Uint8Array(roots.length);
+      const slack = this.way.edge + 255;
+      for (let id = 0; id < roots.length; id += 1) {
+        if (maxD[id] < UNREACHABLE && 2 * maxD[id] + slack < UNREACHABLE) safe[id] = 1;
+      }
+      info = { comp, safe };
+      this.reachInfo = info;
+    }
+    const c0 = info.comp[fromCell];
+    if (c0 !== info.comp[toCell]) return false;
+    return info.safe[c0] ? true : null;
   }
 
   /** The cells reachable from `start` by walking, as a mask. */
@@ -281,37 +419,70 @@ export class NavGrid {
    * `stepCost` counts it, and the walls it crosses. Cells that cannot reach any goal hold UNREACHABLE.
    */
   field(goals: readonly number[]): Uint16Array {
-    const distance = new Uint16Array(this.count).fill(UNREACHABLE);
-    const edge = this.way.edge;
-    // Dial's algorithm: Dijkstra's with costs that are small whole numbers, the cells kept in a
-    // list for each cost.
-    const buckets: number[][] = [];
-    const push = (cost: number, id: number): void => {
-      (buckets[cost] ??= []).push(id);
-    };
-    for (const g of goals) {
-      if (g < 0 || g >= this.count) continue;
-      distance[g] = 0;
-      push(0, g);
+    const count = this.count;
+    const distance = new Uint16Array(count).fill(UNREACHABLE);
+    if (dialPrev.length < count) {
+      dialPrev = new Int32Array(count);
+      dialNext = new Int32Array(count);
     }
-    for (let cost = 0; cost < buckets.length; cost += 1) {
-      const bucket = buckets[cost];
-      if (!bucket) continue;
-      for (let i = 0; i < bucket.length; i += 1) {
-        const id = bucket[i];
-        if (distance[id] !== cost) continue;
+    const head = DIAL_HEAD;
+    const prev = dialPrev;
+    const next = dialNext;
+    let remaining = 0;
+    let maxCost = 0;
+    // Dial's algorithm with doubly-linked buckets: improving a cell unlinks it from its old bucket
+    // in O(1), so each cell sits in at most one bucket and nothing is allocated per call.
+    for (let i = 0; i < goals.length; i += 1) {
+      const g = goals[i];
+      if (g < 0 || g >= count || distance[g] === 0) continue;
+      distance[g] = 0;
+      const h = head[0];
+      prev[g] = -1;
+      next[g] = h;
+      if (h >= 0) prev[h] = g;
+      head[0] = g;
+      remaining += 1;
+    }
+    const edgeCost = this.way.edge;
+    const neighbours = this.neighbours;
+    const edge = this.edge;
+    const extra = this.extra;
+    const through = this.through;
+    for (let cost = 0; cost <= maxCost && remaining > 0; cost += 1) {
+      let id = head[cost];
+      if (id < 0) continue;
+      head[cost] = -1;
+      while (id >= 0) {
+        const nextId = next[id];
+        remaining -= 1;
+        const base = id * 8;
         for (let k = 0; k < 8; k += 1) {
-          const n = this.neighbours[id * 8 + k];
+          const n = neighbours[base + k];
           if (n < 0) continue;
           // stepCost, written out: this is the loop a field spends its time in.
-          const next = cost + (k < 4 ? STRAIGHT : DIAGONAL) + (this.edge[n] ? edge : 0) + this.extra[n] + this.through[id * 8 + k];
-          if (next < distance[n] && next < UNREACHABLE) {
-            distance[n] = next;
-            push(next, n);
+          const step = cost + (k < 4 ? STRAIGHT : DIAGONAL) + (edge[n] ? edgeCost : 0) + extra[n] + through[base + k];
+          const old = distance[n];
+          if (step < old && step < UNREACHABLE) {
+            if (old < UNREACHABLE) {
+              const p = prev[n];
+              const q = next[n];
+              if (p >= 0) next[p] = q;
+              else head[old] = q;
+              if (q >= 0) prev[q] = p;
+            } else {
+              remaining += 1;
+            }
+            distance[n] = step;
+            const h = head[step];
+            prev[n] = -1;
+            next[n] = h;
+            if (h >= 0) prev[h] = n;
+            head[step] = n;
+            if (step > maxCost) maxCost = step;
           }
         }
+        id = nextId;
       }
-      buckets[cost] = undefined as unknown as number[];
     }
     return distance;
   }

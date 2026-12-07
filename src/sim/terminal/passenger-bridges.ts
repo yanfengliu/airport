@@ -72,7 +72,7 @@ export class PassengerBridges {
       const position = { x: grid.cx[cell], y: grid.cy[cell], height: this.plan.heights[FLOOR.airside][cell] };
       door = {
         approach: landing ? [position, landing] : [position],
-        field: this.people.addField(FLOOR.airside, grid.field([cell]), position.x, position.y),
+        field: this.people.addGoalField(FLOOR.airside, [cell], position.x, position.y),
         anchor: this.people.addPoint(position.x, position.y),
       };
       this.doors.set(visit.stand, door);

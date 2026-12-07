@@ -150,7 +150,7 @@ it('walks someone leaving by a pick-up from over floor a road cuts off below to 
   const id = p.add(ROLE.passenger, FLOOR.landside, x, y, 1.3, 0, 1, 1), serial = p.serial[id];
   p.syncFloorCell(id);
   (t['leaveBuilding'] as (person: number, area: string, by: string) => void).call(t, id, 'B', 'pickup');
-  const script = p['script'] as Int32Array, steps = p['length'] as Uint8Array, at = id * (script.length / p.capacity);
+  const script = p['script'] as Int32Array, steps = p['length'] as Uint8Array, at = id * (script.length / p.alive.length);
   const field = (t['field'] as (place: Place) => number).call(t, down);
   expect([...script.subarray(at, at + 4)]).toEqual([STEP.walk, field, STEP.floor, FLOOR.arrivals]);
   expect(steps[id]).toBeGreaterThan(2);

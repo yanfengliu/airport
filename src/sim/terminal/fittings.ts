@@ -276,15 +276,23 @@ export const oneSlab = (on: number | IndoorFloor, pts: readonly number[]): Store
  * would stand across one.
  */
 export class InnerWalls {
-  private readonly cells = new Map<string, number[]>();
+  private readonly cells: [Map<number, number[]>, Map<number, number[]>, Map<number, number[]>] = [new Map(), new Map(), new Map()];
 
   constructor(walls: readonly IndoorWall[], closed: readonly ClosedRoom[], piecesOn: StoreyFloors['piecesOn'] = oneSlab) {
     const add = (floor: number, ax: number, ay: number, bx: number, by: number): void => {
-      const [c0, c1, r0, r1] = [Math.floor(Math.min(ax, bx) / WALL_CELL), Math.floor(Math.max(ax, bx) / WALL_CELL), Math.floor(Math.min(ay, by) / WALL_CELL), Math.floor(Math.max(ay, by) / WALL_CELL)];
+      const map = this.cells[floor];
+      if (!map) return;
+      const c0 = Math.floor(Math.min(ax, bx) / WALL_CELL);
+      const c1 = Math.floor(Math.max(ax, bx) / WALL_CELL);
+      const r0 = Math.floor(Math.min(ay, by) / WALL_CELL);
+      const r1 = Math.floor(Math.max(ay, by) / WALL_CELL);
       for (let c = c0; c <= c1; c += 1) {
+        const cBase = (c + 32768) * 65536;
         for (let r = r0; r <= r1; r += 1) {
-          const key = `${floor}:${c}:${r}`;
-          (this.cells.get(key) ?? this.cells.set(key, []).get(key)!).push(ax, ay, bx, by);
+          const key = cBase + (r + 32768);
+          let list = map.get(key);
+          if (!list) map.set(key, (list = []));
+          list.push(ax, ay, bx, by);
         }
       }
     };
@@ -294,30 +302,62 @@ export class InnerWalls {
 
   /** Whether a wall in the way on a floor crosses the rectangle about (x, y), `halfL` along `heading` and `halfW` across, or stands in it. */
   across(floor: number, x: number, y: number, heading: number, halfL: number, halfW: number): boolean {
-    const level = floor;
-    const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
+    const map = this.cells[floor];
+    if (!map) return false;
+    const ux = Math.cos(heading);
+    const uy = Math.sin(heading);
     const reach = Math.hypot(halfL, halfW);
-    const local = (px: number, py: number): [number, number] => [(px - x) * ux + (py - y) * uy, -(px - x) * uy + (py - y) * ux];
-    const seen = new Set<number[]>();
-    for (let c = Math.floor((x - reach) / WALL_CELL); c <= Math.floor((x + reach) / WALL_CELL); c += 1) {
-      for (let r = Math.floor((y - reach) / WALL_CELL); r <= Math.floor((y + reach) / WALL_CELL); r += 1) {
-        const list = this.cells.get(`${level}:${c}:${r}`);
-        if (!list || seen.has(list)) continue;
-        seen.add(list);
+    const c0 = Math.floor((x - reach) / WALL_CELL);
+    const c1 = Math.floor((x + reach) / WALL_CELL);
+    const r0 = Math.floor((y - reach) / WALL_CELL);
+    const r1 = Math.floor((y + reach) / WALL_CELL);
+    for (let c = c0; c <= c1; c += 1) {
+      const cBase = (c + 32768) * 65536;
+      for (let r = r0; r <= r1; r += 1) {
+        const list = map.get(cBase + (r + 32768));
+        if (!list) continue;
         for (let k = 0; k < list.length; k += 4) {
           // The segment against the rectangle, in the rectangle's own frame: clipped to it, does any of it remain?
-          const [ax, ay] = local(list[k], list[k + 1]);
-          const [bx, by] = local(list[k + 2], list[k + 3]);
-          let [t0, t1] = [0, 1];
-          const [dx, dy] = [bx - ax, by - ay];
-          const clip = (p: number, q: number): boolean => {
-            if (Math.abs(p) < 1e-12) return q >= 0;
-            const t = q / p;
-            if (p < 0) t0 = Math.max(t0, t);
-            else t1 = Math.min(t1, t);
-            return t0 <= t1;
-          };
-          if (clip(-dx, ax + halfL) && clip(dx, halfL - ax) && clip(-dy, ay + halfW) && clip(dy, halfW - ay)) return true;
+          const p0x = list[k] - x, p0y = list[k + 1] - y;
+          const p1x = list[k + 2] - x, p1y = list[k + 3] - y;
+          const ax = p0x * ux + p0y * uy;
+          const ay = -p0x * uy + p0y * ux;
+          const bx = p1x * ux + p1y * uy;
+          const by = -p1x * uy + p1y * ux;
+          let t0 = 0;
+          let t1 = 1;
+          const dx = bx - ax;
+          const dy = by - ay;
+          // Clip to [-halfL, halfL] on x and [-halfW, halfW] on y (Liang and Barsky).
+          if (Math.abs(-dx) < 1e-12) {
+            if (ax + halfL < 0) continue;
+          } else {
+            const t = (ax + halfL) / -dx;
+            if (-dx < 0) { if (t > t0) t0 = t; } else { if (t < t1) t1 = t; }
+            if (t0 > t1) continue;
+          }
+          if (Math.abs(dx) < 1e-12) {
+            if (halfL - ax < 0) continue;
+          } else {
+            const t = (halfL - ax) / dx;
+            if (dx < 0) { if (t > t0) t0 = t; } else { if (t < t1) t1 = t; }
+            if (t0 > t1) continue;
+          }
+          if (Math.abs(-dy) < 1e-12) {
+            if (ay + halfW < 0) continue;
+          } else {
+            const t = (ay + halfW) / -dy;
+            if (-dy < 0) { if (t > t0) t0 = t; } else { if (t < t1) t1 = t; }
+            if (t0 > t1) continue;
+          }
+          if (Math.abs(dy) < 1e-12) {
+            if (halfW - ay < 0) continue;
+          } else {
+            const t = (halfW - ay) / dy;
+            if (dy < 0) { if (t > t0) t0 = t; } else { if (t < t1) t1 = t; }
+            if (t0 > t1) continue;
+          }
+          return true;
         }
       }
     }
@@ -328,17 +368,98 @@ export class InnerWalls {
 /** Size of the cells the inner walls are indexed by, metres. */
 const WALL_CELL = 10;
 
+/** Horizontal band height for `indexedRing` edge binning, metres. */
+const RING_SLAB = 4;
+
+interface IndexedRing {
+  y0: number;
+  slabs: number;
+  start: Int32Array;
+  /** Edges in (xi, yi, xj, yj) order matching `insideRing`, packed per slab. */
+  edges: Float64Array;
+}
+
+/** Bin a ring's edges into horizontal slabs so point-in-ring tests only edges straddling `y`. */
+function indexRing(r: readonly number[]): IndexedRing | null {
+  if (r.length < 32) return null;
+  let y0 = Infinity, y1 = -Infinity;
+  for (let i = 1; i < r.length; i += 2) {
+    if (r[i] < y0) y0 = r[i];
+    if (r[i] > y1) y1 = r[i];
+  }
+  const slabs = Math.max(1, Math.floor((y1 - y0) / RING_SLAB) + 1);
+  const start = new Int32Array(slabs + 1);
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+    const yi = r[i + 1], yj = r[j + 1];
+    if (yi === yj) continue;
+    const s0 = Math.max(0, Math.floor((Math.min(yi, yj) - y0) / RING_SLAB));
+    const s1 = Math.min(slabs - 1, Math.floor((Math.max(yi, yj) - y0) / RING_SLAB));
+    for (let s = s0; s <= s1; s += 1) start[s + 1] += 1;
+  }
+  for (let s = 1; s <= slabs; s += 1) start[s] += start[s - 1];
+  const edges = new Float64Array(start[slabs] * 4);
+  const next = start.slice(0, -1);
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+    const xi = r[i], yi = r[i + 1], xj = r[j], yj = r[j + 1];
+    if (yi === yj) continue;
+    const s0 = Math.max(0, Math.floor((Math.min(yi, yj) - y0) / RING_SLAB));
+    const s1 = Math.min(slabs - 1, Math.floor((Math.max(yi, yj) - y0) / RING_SLAB));
+    for (let s = s0; s <= s1; s += 1) {
+      const o = next[s]++ * 4;
+      edges[o] = xi;
+      edges[o + 1] = yi;
+      edges[o + 2] = xj;
+      edges[o + 3] = yj;
+    }
+  }
+  return { y0, slabs, start, edges };
+}
+
+function insideIndexedRing(idx: IndexedRing, x: number, y: number): boolean {
+  const s = Math.floor((y - idx.y0) / RING_SLAB);
+  if (s < 0 || s >= idx.slabs) return false;
+  const edges = idx.edges;
+  let c = false;
+  for (let o = idx.start[s] * 4, end = idx.start[s + 1] * 4; o < end; o += 4) {
+    const yi = edges[o + 1];
+    const yj = edges[o + 3];
+    if (yi > y !== yj > y && x < edges[o] + ((y - yi) / (yj - yi)) * (edges[o + 2] - edges[o])) c = !c;
+  }
+  return c;
+}
+
 /** Whether a point stands within any of some outlines, each first judged by its box. */
 export function withinAny(polys: readonly PolygonData[]): (x: number, y: number) => boolean {
   const boxed = polys.map((poly) => {
-    let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (let i = 0; i < poly.outer.length; i += 2) {
-      [x0, x1] = [Math.min(x0, poly.outer[i]), Math.max(x1, poly.outer[i])];
-      [y0, y1] = [Math.min(y0, poly.outer[i + 1]), Math.max(y1, poly.outer[i + 1])];
+      const px = poly.outer[i], py = poly.outer[i + 1];
+      if (px < x0) x0 = px;
+      if (px > x1) x1 = px;
+      if (py < y0) y0 = py;
+      if (py > y1) y1 = py;
     }
-    return { poly, x0, y0, x1, y1 };
+    const outerIdx = indexRing(poly.outer);
+    const holes = (poly.holes ?? []).map((h) => ({ ring: h, idx: indexRing(h) }));
+    return { poly, x0, y0, x1, y1, outerIdx, holes };
   });
-  return (x, y) => boxed.some((b) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 && insidePolygon(b.poly, x, y));
+  return (x, y) => {
+    for (let k = 0; k < boxed.length; k += 1) {
+      const b = boxed[k];
+      if (x < b.x0 || x > b.x1 || y < b.y0 || y > b.y1) continue;
+      if (!(b.outerIdx ? insideIndexedRing(b.outerIdx, x, y) : insideRing(b.poly.outer, x, y))) continue;
+      let inHole = false;
+      for (let h = 0; h < b.holes.length; h += 1) {
+        const hole = b.holes[h];
+        if (hole.idx ? insideIndexedRing(hole.idx, x, y) : insideRing(hole.ring, x, y)) {
+          inHole = true;
+          break;
+        }
+      }
+      if (!inHole) return true;
+    }
+    return false;
+  };
 }
 
 function signedArea(r: readonly number[]): number {
@@ -420,6 +541,7 @@ class Layouter {
   readonly oddSizeClaims: number[] = [];
   /** The mapped restrooms in the way on each floor, which nobody puts seats in. */
   readonly restroomRooms: PolygonData[][] = [[], [], []];
+  private readonly restroomBoxes: Float64Array[] = [new Float64Array(0), new Float64Array(0), new Float64Array(0)];
   readonly carousels: Carousel[] = [];
   readonly carouselsOf = new Map<number, number[]>();
   readonly claimSpots: number[][] = [];
@@ -563,18 +685,57 @@ class Layouter {
   inRestroom(floor: number, x: number, y: number, heading: number, halfL: number, halfW: number): boolean {
     const rooms = this.restroomRooms[floor];
     if (!rooms.length) return false;
-    const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
+    let boxes = this.restroomBoxes[floor];
+    if (boxes.length !== rooms.length * 4) {
+      boxes = new Float64Array(rooms.length * 4);
+      for (let k = 0; k < rooms.length; k += 1) {
+        const outer = rooms[k].outer;
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (let i = 0; i < outer.length; i += 2) {
+          const px = outer[i], py = outer[i + 1];
+          if (px < x0) x0 = px;
+          if (px > x1) x1 = px;
+          if (py < y0) y0 = py;
+          if (py > y1) y1 = py;
+        }
+        const o = k * 4;
+        boxes[o] = x0;
+        boxes[o + 1] = y0;
+        boxes[o + 2] = x1;
+        boxes[o + 3] = y1;
+      }
+      this.restroomBoxes[floor] = boxes;
+    }
+    const reach = Math.hypot(halfL, halfW);
+    const rx0 = x - reach, rx1 = x + reach, ry0 = y - reach, ry1 = y + reach;
+    const near: PolygonData[] = [];
+    for (let k = 0, o = 0; k < rooms.length; k += 1, o += 4) {
+      if (boxes[o + 2] < rx0 || boxes[o] > rx1 || boxes[o + 3] < ry0 || boxes[o + 1] > ry1) continue;
+      near.push(rooms[k]);
+    }
+    if (!near.length) return false;
+    const ux = Math.cos(heading);
+    const uy = Math.sin(heading);
     // Points a quarter metre apart over it, its corners among them, and any corner of a room in it.
     const pts = this.samples(x, y, heading, halfL, halfW, 0.25);
-    for (const [p, q] of [[halfL, halfW], [halfL, -halfW], [-halfL, -halfW], [-halfL, halfW]]) pts.push(x + ux * p - uy * q, y + uy * p + ux * q);
-    for (let i = 0; i < pts.length; i += 2) if (rooms.some((r) => insidePolygon(r, pts[i], pts[i + 1]))) return true;
-    return rooms.some((r) => {
-      for (let i = 0; i < r.outer.length; i += 2) {
-        const [dx, dy] = [r.outer[i] - x, r.outer[i + 1] - y];
+    pts.push(
+      x + ux * halfL - uy * halfW, y + uy * halfL + ux * halfW,
+      x + ux * halfL + uy * halfW, y + uy * halfL - ux * halfW,
+      x - ux * halfL + uy * halfW, y - uy * halfL - ux * halfW,
+      x - ux * halfL - uy * halfW, y - uy * halfL + ux * halfW,
+    );
+    for (let i = 0; i < pts.length; i += 2) {
+      const px = pts[i], py = pts[i + 1];
+      for (let k = 0; k < near.length; k += 1) if (insidePolygon(near[k], px, py)) return true;
+    }
+    for (let k = 0; k < near.length; k += 1) {
+      const outer = near[k].outer;
+      for (let i = 0; i < outer.length; i += 2) {
+        const dx = outer[i] - x, dy = outer[i + 1] - y;
         if (Math.abs(dx * ux + dy * uy) <= halfL && Math.abs(-dx * uy + dy * ux) <= halfW) return true;
       }
-      return false;
-    });
+    }
+    return false;
   }
 
   /** Whether a rectangle is clear on its floor and on the other of check-in and the gates where they are one slab with it there, as in the domestic terminals. */

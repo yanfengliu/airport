@@ -733,11 +733,13 @@ export class Terminals {
   private readonly aislePoints = new Map<number, number[]>();
   /** Rows of check-in desks placed so far, for the next hall's to keep clear of. */
   private readonly deskRows: Turned<FloorRect & { owner: number }>[] = [];
+  private deskGrid: Map<number, Turned<FloorRect & { owner: number }>[]> | null = null;
   /**
    * Where each line already laid out waits, as a rectangle like a desk row's, `ropeHalfW` from its
    * middle to its outer ropes (its lanes may not fill it); on its place's floor.
    */
   private readonly lineAreas: Turned<FloorRect & { floor: number; ropeHalfW: number }>[] = [];
+  private lineAreaGrid: Map<number, number[]> | null = null;
   /**
    * The floor right behind each gate's door, kept for that gate's own line (`DOORSTEP`): no other
    * line stands on it, nor beside it with no way between. At the end of a pier, where gates' doors
@@ -945,7 +947,7 @@ export class Terminals {
       const cell = grid.nearestCell(mx, my, 10);
       if (cell < 0) continue;
       const points = (pts: readonly number[]): number[] => Array.from({ length: pts.length / 3 }, (_, k) => this.people.addPoint(pts[k * 3], pts[k * 3 + 1], pts[k * 3 + 2]));
-      this.machines.set(wayId, { way, facility: new Facility(n), spots: points(fit.spots), waits: points(fit.waits), waitingAt: new Map(), field: this.people.addField(way.floor, grid.field([cell]), grid.cx[cell], grid.cy[cell]) });
+      this.machines.set(wayId, { way, facility: new Facility(n), spots: points(fit.spots), waits: points(fit.waits), waitingAt: new Map(), field: this.people.addGoalField(way.floor, [cell], grid.cx[cell], grid.cy[cell]) });
     }
     for (const [placeId, fit] of this.fittings.restrooms) {
       const points = (pts: readonly number[]): number[] => Array.from({ length: pts.length / 3 }, (_, k) => this.people.addPoint(pts[k * 3], pts[k * 3 + 1], pts[k * 3 + 2]));
@@ -972,7 +974,7 @@ export class Terminals {
       }
       if (cell < 0) cell = grid.nearestCell(ox, oy, 10);
       if (cell < 0) continue;
-      const field = this.people.addField(place.floor, grid.field([cell]), grid.cx[cell], grid.cy[cell]);
+      const field = this.people.addGoalField(place.floor, [cell], grid.cx[cell], grid.cy[cell]);
       const near = this.people.addPoint(grid.cx[cell], grid.cy[cell]);
       this.restrooms.set(placeId, { place, facility: new Facility(fit.stalls.length / 3), stalls: points(fit.stalls), doors: points(fit.doors), sinks: points(fit.sinks), waits: points(fit.waits), uses: 0, janitor: -1, cleaning: false, next: 0, waitingAt: new Map(), washing: new Array<number>(fit.sinks.length / 3).fill(-1), field, near, outside: points(fit.outside)[0], entry: points(fit.entry)[0] });
     }
@@ -1003,7 +1005,7 @@ export class Terminals {
       const fieldTo = (x: number, y: number): number => {
         let cell = grid.cellAt(x, y);
         if (cell < 0) cell = grid.nearestCell(x, y, 5);
-        return this.people.addField(service.floor, grid.field([Math.max(0, cell)]), x, y);
+        return this.people.addGoalField(service.floor, [Math.max(0, cell)], x, y);
       };
       const triples = (list: readonly number[]): number[] => {
         const ids: number[] = [];
@@ -1062,7 +1064,7 @@ export class Terminals {
       const fieldTo = ([x, y]: readonly number[]): number => {
         let cell = grid.cellAt(x, y);
         if (cell < 0) cell = grid.nearestCell(x, y, 5);
-        return this.people.addField(exit.floor, grid.field([Math.max(0, cell)]), x, y);
+        return this.people.addGoalField(exit.floor, [Math.max(0, cell)], x, y);
       };
       const point = ([x, y, facing]: readonly number[]): number => this.people.addPoint(x, y, facing ?? NaN);
       const threes = (list: readonly number[]): number[] => {
@@ -1244,15 +1246,26 @@ export class Terminals {
     if (id === undefined) {
       const [land, air] = [this.plan.grids[FLOOR.landside], this.plan.grids[FLOOR.airside]];
       const goals: number[] = [];
-      for (let c = 0; c < land.count; c += 1) {
-        if (Math.hypot(land.cx[c] - place.x, land.cy[c] - place.y) > CHECKPOINT_REACH) continue;
-        for (const [dx, dy] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
-          if (air.cellAt(land.cx[c] + dx * land.cell, land.cy[c] + dy * land.cell) < 0) continue;
-          goals.push(c);
-          break;
+      const r0 = Math.max(0, Math.floor((place.y - CHECKPOINT_REACH - land.y0) / land.cell));
+      const r1 = Math.min(land.rows - 1, Math.floor((place.y + CHECKPOINT_REACH - land.y0) / land.cell));
+      const c0 = Math.max(0, Math.floor((place.x - CHECKPOINT_REACH - land.x0) / land.cell));
+      const c1 = Math.min(land.cols - 1, Math.floor((place.x + CHECKPOINT_REACH - land.x0) / land.cell));
+      for (let row = r0; row <= r1; row += 1) {
+        const base = row * land.cols;
+        for (let col = c0; col <= c1; col += 1) {
+          const c = land.index[base + col];
+          if (c < 0) continue;
+          const lx = land.cx[c], ly = land.cy[c];
+          if (Math.hypot(lx - place.x, ly - place.y) > CHECKPOINT_REACH) continue;
+          if (
+            air.cellAt(lx + land.cell, ly) >= 0 ||
+            air.cellAt(lx, ly + land.cell) >= 0 ||
+            air.cellAt(lx - land.cell, ly) >= 0 ||
+            air.cellAt(lx, ly - land.cell) >= 0
+          ) goals.push(c);
         }
       }
-      id = this.people.addField(FLOOR.landside, land.field(goals.length ? goals : [place.cell]), place.x, place.y);
+      id = this.people.addGoalField(FLOOR.landside, goals.length ? goals : [place.cell], place.x, place.y);
       this.airsideFieldId.set(place.id, id);
     }
     return id;
@@ -1318,7 +1331,7 @@ export class Terminals {
       if (cell < 0) cell = grid.nearestCell(ex, ey, 30);
       // Then to the middle of that cell, which is in sight of the point, and on to it: the walk ends
       // anywhere in the cell or one beside it, from where the point may not be in sight.
-      if (cell >= 0) way = [STEP.walk, this.people.addField(place.floor, grid.field([cell]), grid.cx[cell], grid.cy[cell]), STEP.point, this.people.addPoint(grid.cx[cell], grid.cy[cell]), STEP.point, this.people.addPoint(ex, ey)];
+      if (cell >= 0) way = [STEP.walk, this.people.addGoalField(place.floor, [cell], grid.cx[cell], grid.cy[cell]), STEP.point, this.people.addPoint(grid.cx[cell], grid.cy[cell]), STEP.point, this.people.addPoint(ex, ey)];
     }
     this.entryWays.set(place.id, way);
     return way;
@@ -1438,8 +1451,10 @@ export class Terminals {
   /** The queue for a place's line as laid out, as the line numbered `id`: its desks and its waiting area kept for other lines to keep out of. */
   private lineOf(place: Place, laid: LaidLine, id: number): ServiceQueue {
     this.deskRows.push(...laid.ownRows.map((r) => turned({ ...r, owner: place.id })));
+    this.deskGrid = null;
     const queue = new ServiceQueue(laid.area, laid.front, laid.tail);
     this.lineAreas[id] = turned({ x: laid.area.x, y: laid.area.y, heading: laid.area.heading, halfL: laid.area.length / 2, halfW: laid.area.width / 2, ropeHalfW: (lanesFor(laid.area.width) * LANE_WIDTH) / 2, floor: place.floor });
+    this.lineAreaGrid = null;
     this.lineWays[id] = { floor: place.floor, legs: servingWays(queue) };
     queue.setOpen(place.kind === 'holdroom' ? laid.front.length : Math.min(STAFFING.least, laid.front.length));
     this.queues.set(place.id, queue);
@@ -1493,6 +1508,7 @@ export class Terminals {
       if (!this.deskRows.some((r) => r.owner !== placeId && rectsOverlap(area, r))) continue;
       const id = this.queueId.get(placeId)!;
       for (let k = this.deskRows.length - 1; k >= 0; k -= 1) if (this.deskRows[k].owner === placeId) this.deskRows.splice(k, 1);
+      this.deskGrid = null;
       this.people.replaceQueue(id, this.lineOf(place, this.layOutLine(place, place.heading, id), id));
     }
   }
@@ -1776,8 +1792,9 @@ export class Terminals {
     // Nor in a row of another hall's check-in desks.
     const ownTurned = ownRows.map(turned);
     const inDesks = (x: number, y: number): boolean => {
-      for (const r of this.deskRows) if (holds(r, x, y)) return true;
-      for (const r of ownTurned) if (holds(r, x, y)) return true;
+      const list = this.desksAt(x, y);
+      if (list) for (let i = 0; i < list.length; i += 1) if (holds(list[i], x, y)) return true;
+      for (let i = 0; i < ownTurned.length; i += 1) if (holds(ownTurned[i], x, y)) return true;
       return false;
     };
     // Nor in another line: two lines' ropes on one floor would cross, and their people stand in each
@@ -1789,8 +1806,11 @@ export class Terminals {
         || this.doorsteps.some((d) => d.owner !== place.id && rectsOverlap({ x: cx, y: cy, heading: h, halfL: len / 2, halfW: wide / 2 }, d) && this.inTheWay(d.floor, place.floor, cx, cy));
     };
     const inOtherLine = (x: number, y: number): boolean => {
+      const list = this.lineAreasAt(x, y);
+      if (!list) return false;
       const areas = this.lineAreas;
-      for (let k = 0; k < areas.length; k += 1) {
+      for (let i = 0; i < list.length; i += 1) {
+        const k = list[i];
         const o = areas[k];
         // Whether it is in the way there, asked of the buildings' storeys, only where it would be.
         if (k !== own && o && holds(o, x, y) && this.inTheWay(o.floor, place.floor, x, y)) return true;
@@ -3842,11 +3862,61 @@ export class Terminals {
 
   bagsInSystem(): number { return this.stats.bags.pendingOutbound; }
 
+  private desksAt(x: number, y: number): Turned<FloorRect & { owner: number }>[] | undefined {
+    let grid = this.deskGrid;
+    if (!grid) {
+      grid = new Map();
+      const CELL = 20;
+      for (const r of this.deskRows) {
+        const reach = Math.hypot(r.halfL, r.halfW);
+        const cx0 = Math.floor((r.x - reach) / CELL), cx1 = Math.floor((r.x + reach) / CELL);
+        const cy0 = Math.floor((r.y - reach) / CELL), cy1 = Math.floor((r.y + reach) / CELL);
+        for (let cx = cx0; cx <= cx1; cx += 1) {
+          const base = (cx + 32768) * 65536;
+          for (let cy = cy0; cy <= cy1; cy += 1) {
+            const k = base + (cy + 32768);
+            let list = grid.get(k);
+            if (!list) grid.set(k, (list = []));
+            list.push(r);
+          }
+        }
+      }
+      this.deskGrid = grid;
+    }
+    return grid.get((Math.floor(x / 20) + 32768) * 65536 + (Math.floor(y / 20) + 32768));
+  }
+
+  private lineAreasAt(x: number, y: number): number[] | undefined {
+    let grid = this.lineAreaGrid;
+    if (!grid) {
+      grid = new Map();
+      const CELL = 20;
+      for (let i = 0; i < this.lineAreas.length; i += 1) {
+        const o = this.lineAreas[i];
+        if (!o) continue;
+        const reach = Math.hypot(o.halfL, o.halfW);
+        const cx0 = Math.floor((o.x - reach) / CELL), cx1 = Math.floor((o.x + reach) / CELL);
+        const cy0 = Math.floor((o.y - reach) / CELL), cy1 = Math.floor((o.y + reach) / CELL);
+        for (let cx = cx0; cx <= cx1; cx += 1) {
+          const base = (cx + 32768) * 65536;
+          for (let cy = cy0; cy <= cy1; cy += 1) {
+            const k = base + (cy + 32768);
+            let list = grid.get(k);
+            if (!list) grid.set(k, (list = []));
+            list.push(i);
+          }
+        }
+      }
+      this.lineAreaGrid = grid;
+    }
+    return grid.get((Math.floor(x / 20) + 32768) * 65536 + (Math.floor(y / 20) + 32768));
+  }
+
   private claimField(cell:number):number {
     let id=this.claimFields.get(cell);
     if (id===undefined) {
       const grid=this.plan.grids[FLOOR.arrivals];
-      id=this.people.addField(FLOOR.arrivals,grid.field([cell]),grid.cx[cell],grid.cy[cell]);
+      id=this.people.addGoalField(FLOOR.arrivals,[cell],grid.cx[cell],grid.cy[cell]);
       this.claimFields.set(cell,id);
     }
     return id;
@@ -4334,7 +4404,7 @@ export class Terminals {
       cell: found.from,
       onCell: found.to,
       length: Math.hypot(tx - fx, ty - fy),
-      inField: this.people.addField(FLOOR.landside, land.field([found.from]), fx, fy),
+      inField: this.people.addGoalField(FLOOR.landside, [found.from], fx, fy),
       onto: this.people.addPoint(tx, ty),
       outField: this.people.addField(floor, fromStep, tx, ty),
       back: this.people.addPoint(fx, fy),
@@ -4348,7 +4418,7 @@ export class Terminals {
     let id = this.doorFields.get(key);
     if (id === undefined) {
       const grid = this.plan.grids[floor];
-      id = this.people.addField(floor, grid.field([cell]), grid.cx[cell], grid.cy[cell]);
+      id = this.people.addGoalField(floor, [cell], grid.cx[cell], grid.cy[cell]);
       this.doorFields.set(key, id);
     }
     return id;
@@ -4651,13 +4721,19 @@ export class Terminals {
   private nearestRestroom(person: number, but?: RestroomState): RestroomState | null {
     const people = this.people;
     const floor = people.floor[person];
-    const cell = this.plan.grids[floor].cellAt(people.x[person], people.y[person]);
+    const grid = this.plan.grids[floor];
+    const px = people.x[person], py = people.y[person];
+    const cell = grid.cellAt(px, py);
     let best: RestroomState | null = null;
     let nearest: number = CONFIG.restrooms.reach;
     for (const r of this.restrooms.values()) {
       if (r.place.floor !== floor || r === but || !this.roomAt(r)) continue;
-      const d = Math.hypot(r.place.x - people.x[person], r.place.y - people.y[person]);
-      if (d >= nearest || (cell >= 0 && this.plan.field(r.place)[cell] === UNREACHABLE)) continue;
+      const d = Math.hypot(r.place.x - px, r.place.y - py);
+      if (d >= nearest) continue;
+      if (cell >= 0) {
+        const ok = grid.canReach(cell, r.place.cell);
+        if (ok === false || (ok === null && this.plan.field(r.place)[cell] === UNREACHABLE)) continue;
+      }
       [best, nearest] = [r, d];
     }
     return best;
@@ -4844,8 +4920,14 @@ export class Terminals {
     // Somewhere in the same concourse: within a few hundred metres, and reachable on foot.
     const x = this.people.x[person];
     const y = this.people.y[person];
-    const cell = this.plan.grids[floor].cellAt(x, y);
-    const options = this.shops.filter((s) => s.floor === floor && Math.hypot(s.x - x, s.y - y) < WANDER.reach && (cell < 0 || this.plan.field(s)[cell] !== UNREACHABLE));
+    const grid = this.plan.grids[floor];
+    const cell = grid.cellAt(x, y);
+    const options = this.shops.filter((s) => {
+      if (s.floor !== floor || Math.hypot(s.x - x, s.y - y) >= WANDER.reach) return false;
+      if (cell < 0) return true;
+      const ok = grid.canReach(cell, s.cell);
+      return ok !== null ? ok : this.plan.field(s)[cell] !== UNREACHABLE;
+    });
     if (!options.length) {
       this.people.setScript(person, [STEP.leave, 0]);
       return;

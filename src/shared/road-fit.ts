@@ -455,48 +455,60 @@ function finer(pts: readonly number[]): number[] {
   return out;
 }
 
-/** A stretch between two points of a line, for finding what runs near what. */
-interface Stretch {
-  line: number;
-  /** Index of its first point. */
-  k: number;
+/** Spatial grid of fitted stretches (flat `[line, k]` pairs per cell) plus per-stretch `[l, ux, uy]`. */
+interface StretchGrid {
+  cells: Map<number, number[]>;
+  segs: (Float64Array | null)[];
 }
 
 const CELL = 50;
 
 /** The stretches of the fitted lines by where they are; with `onward`, a line that ends where the map does is found that far past its end as well. */
-function index(lines: readonly Line[], onward = 0): Map<number, Stretch[]> {
-  const grid = new Map<number, Stretch[]>();
+function index(lines: readonly Line[], onward = 0): StretchGrid {
+  const cells = new Map<number, number[]>();
+  const segs: (Float64Array | null)[] = new Array(lines.length).fill(null);
   lines.forEach((line, id) => {
     if (!line.fitted) return;
     const pts = line.pts;
     const last = pts.length / 3 - 2;
+    const geom = new Float64Array((last + 1) * 3);
+    segs[id] = geom;
     for (let k = 0; k <= last; k += 1) {
       const i = k * 3;
-      let [ax, ay, bx, by] = [pts[i], pts[i + 1], pts[i + 3], pts[i + 4]];
+      let ax = pts[i], ay = pts[i + 1], bx = pts[i + 3], by = pts[i + 4];
+      const dx = bx - ax;
+      const dy = by - ay;
+      const l = Math.hypot(dx, dy);
+      geom[i] = l;
+      if (l >= 1e-6) {
+        geom[i + 1] = dx / l;
+        geom[i + 2] = dy / l;
+      }
       const before = onward > 0 && k === 0 && line.openStart;
       const after = onward > 0 && k === last && line.openEnd;
       if (before || after) {
-        const l = Math.hypot(bx - ax, by - ay) || 1;
-        const [ex, ey] = [((bx - ax) / l) * onward, ((by - ay) / l) * onward];
-        if (before) [ax, ay] = [ax - ex, ay - ey];
-        if (after) [bx, by] = [bx + ex, by + ey];
+        const len = l || 1;
+        const ex = (dx / len) * onward;
+        const ey = (dy / len) * onward;
+        if (before) { ax -= ex; ay -= ey; }
+        if (after) { bx += ex; by += ey; }
       }
       const x0 = Math.floor(Math.min(ax, bx) / CELL);
       const x1 = Math.floor(Math.max(ax, bx) / CELL);
       const y0 = Math.floor(Math.min(ay, by) / CELL);
       const y1 = Math.floor(Math.max(ay, by) / CELL);
       for (let x = x0; x <= x1; x += 1) {
+        const xBase = x * 65537;
         for (let y = y0; y <= y1; y += 1) {
-          const key = x * 65537 + y;
-          let list = grid.get(key);
-          if (!list) grid.set(key, (list = []));
-          list.push({ line: id, k });
+          const key = xBase + y;
+          let list = cells.get(key);
+          if (!list) cells.set(key, (list = []));
+          list.push(id, k);
         }
       }
     }
   });
-  return grid;
+  return { cells, segs };
 }
 
 /** The nearest another line comes to a point, where the two run alongside. */
@@ -530,21 +542,24 @@ interface Near {
  * taken to carry on as it was going. With `meeting` the two are near the node where one joins the
  * other or leaves it, and run alongside there however the map draws each away from it.
  */
-function nearest(other: Line, stretches: readonly number[], x: number, y: number, z: number, along: readonly number[], past: number, onward = 0, meeting = false): Near | null {
+function nearest(other: Line, segs: Float64Array, stretches: readonly number[], x: number, y: number, z: number, along: readonly number[], past: number, onward = 0, meeting = false): Near | null {
   const pts = other.pts;
   const last = pts.length / 3 - 2;
+  const ax0 = along[0], ay0 = along[1];
   let best: Near | null = null;
-  for (const k of stretches) {
+  let bestD = Infinity;
+  for (let m = 0; m < stretches.length; m += 1) {
+    const k = stretches[m];
     const i = k * 3;
-    const dx = pts[i + 3] - pts[i];
-    const dy = pts[i + 4] - pts[i + 1];
-    const l = Math.hypot(dx, dy);
+    const l = segs[i];
     if (l < 1e-6) continue;
-    const ux = dx / l;
-    const uy = dy / l;
-    const cos = ux * along[0] + uy * along[1];
+    const ux = segs[i + 1];
+    const uy = segs[i + 2];
+    const cos = ux * ax0 + uy * ay0;
     if (meeting ? cos < MEETING : Math.abs(cos) < ALONGSIDE) continue;
-    let t = (x - pts[i]) * ux + (y - pts[i + 1]) * uy;
+    const rx = x - pts[i];
+    const ry = y - pts[i + 1];
+    let t = rx * ux + ry * uy;
     const over = t < 0 ? -t : t - l;
     let beyond = 0;
     if (over > 0) {
@@ -553,15 +568,19 @@ function nearest(other: Line, stretches: readonly number[], x: number, y: number
         const open = onward > 0 && (t < 0 ? other.openStart : other.openEnd);
         if (over > (open ? onward : past)) continue;
         if (open) beyond = over;
-      } else if (over > Math.abs((x - pts[i]) * uy - (y - pts[i + 1]) * ux)) continue;
+      } else if (over > Math.abs(rx * uy - ry * ux)) continue;
     }
-    if (!beyond) t = Math.max(0, Math.min(l, t));
+    if (!beyond) t = t < 0 ? 0 : t > l ? l : t;
     const px = pts[i] + ux * t;
     const py = pts[i + 1] + uy * t;
-    const distance = Math.hypot(x - px, y - py);
-    if (best && distance >= best.distance) continue;
-    const pz = pts[i + 2] + ((pts[i + 5] - pts[i + 2]) * Math.max(0, Math.min(l, t))) / l;
-    best = { x: x - px, y: y - py, distance, ux, uy, same: cos > 0, z: pz, dz: Math.abs(z - pz), beyond, k, t };
+    const nx = x - px;
+    const ny = y - py;
+    const distance = Math.hypot(nx, ny);
+    if (distance >= bestD) continue;
+    bestD = distance;
+    const ct = t < 0 ? 0 : t > l ? l : t;
+    const pz = pts[i + 2] + ((pts[i + 5] - pts[i + 2]) * ct) / l;
+    best = { x: nx, y: ny, distance, ux, uy, same: cos > 0, z: pz, dz: Math.abs(z - pz), beyond, k, t };
   }
   return best;
 }
@@ -674,18 +693,19 @@ function passings(lines: readonly Line[], all: readonly number[][], beside: Map<
       }
     }
   };
-  for (const list of grid.values()) {
-    for (let p = 0; p < list.length; p += 1) {
-      for (let q = p + 1; q < list.length; q += 1) {
-        const [s, t] = [list[p], list[q]];
-        if (s.line === t.line) continue;
-        const pair = (s.line * 4096 + s.k) * 16777216 + t.line * 4096 + t.k;
+  for (const list of grid.cells.values()) {
+    for (let p = 0; p < list.length; p += 2) {
+      const sLine = list[p], sK = list[p + 1];
+      for (let q = p + 2; q < list.length; q += 2) {
+        const tLine = list[q], tK = list[q + 1];
+        if (sLine === tLine) continue;
+        const pair = (sLine * 4096 + sK) * 16777216 + tLine * 4096 + tK;
         if (seen.has(pair)) continue;
         seen.add(pair);
-        if (beside.has(s.line * lines.length + t.line) || beside.has(t.line * lines.length + s.line)) continue;
-        const a = lines[s.line].pts;
-        const b = lines[t.line].pts;
-        const [i, j] = [s.k * 3, t.k * 3];
+        if (beside.has(sLine * lines.length + tLine) || beside.has(tLine * lines.length + sLine)) continue;
+        const a = lines[sLine].pts;
+        const b = lines[tLine].pts;
+        const [i, j] = [sK * 3, tK * 3];
         const [ax, ay, bx, by] = [a[i + 3] - a[i], a[i + 4] - a[i + 1], b[j + 3] - b[j], b[j + 4] - b[j + 1]];
         const cross = ax * by - ay * bx;
         if (Math.abs(cross) < 1e-9) continue;
@@ -694,11 +714,11 @@ function passings(lines: readonly Line[], all: readonly number[][], beside: Map<
         if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
         // Near a node the two share, the map's lines cross for being drawn to it.
         const [x, y] = [a[i] + ax * u, a[i + 1] + ay * u];
-        const [e, o] = [lines[s.line].edge, lines[t.line].edge];
+        const [e, o] = [lines[sLine].edge, lines[tLine].edge];
         const shared = [e.a === o.a || e.a === o.b ? 0 : -1, e.b === o.a || e.b === o.b ? a.length - 3 : -1];
         if (shared.some((end) => end >= 0 && Math.hypot(x - a[end], y - a[end + 1]) < SPREAD)) continue;
-        pass(s.line, s.k, t.line);
-        pass(t.line, t.k, s.line);
+        pass(sLine, sK, tLine);
+        pass(tLine, tK, sLine);
       }
     }
   }
@@ -742,7 +762,7 @@ interface Want {
 function apart(lines: Line[], sides: Map<number, number>, beside: Map<number, Join[]>, passing: Passing, easing: boolean): number {
   const grid = index(lines, easing ? SPREAD : 0);
   const pushes: { line: number; k: number; x: number; y: number }[] = [];
-  const found = new Map<number, number[]>();
+  const found = newNearby(lines.length);
   let furthest = 0;
   // How far along each line each of its points is.
   const along = lines.map((line) => {
@@ -774,7 +794,9 @@ function apart(lines: Line[], sides: Map<number, number>, beside: Map<number, Jo
       nearby(grid, id, x, y, found);
       const wanted: Want[] = [];
       wants.push(wanted);
-      for (const [otherId, stretches] of found) {
+      for (let f = 0; f < found.used.length; f += 1) {
+        const otherId = found.used[f];
+        const stretches = found.lists[otherId];
         const other = lines[otherId];
         const e = line.edge;
         const o = other.edge;
@@ -786,7 +808,7 @@ function apart(lines: Line[], sides: Map<number, number>, beside: Map<number, Jo
         const meet = beside.get(key);
         // Where one joins the other at a node or leaves it there, the map draws both from the node itself, at whatever angle.
         const meeting = meet !== undefined && ((e.a === o.a && cum[k] < SIDE_REACH) || (e.b === o.b && cum[n - 1] - cum[k] < SIDE_REACH));
-        const near = nearest(other, stretches, x, y, z, heading, together || inLine ? END_REACH : 0, easing ? SPREAD : 0, meeting);
+        const near = nearest(other, grid.segs[otherId]!, stretches, x, y, z, heading, together || inLine ? END_REACH : 0, easing ? SPREAD : 0, meeting);
         if (!near || near.distance > REACH) continue;
         if (inLine && near.same) continue;
         const row = passing.rowOf[otherId];
@@ -1077,7 +1099,7 @@ function settled(s: readonly number[], base: readonly number[], pin: number[], h
  */
 function levelled(lines: Line[], nodeCount: number, chain: Chains, beside: Map<number, Join[]>): Map<number, number> {
   const grid = index(lines);
-  const found = new Map<number, number[]>();
+  const found = newNearby(lines.length);
   const all = rows(lines, chain);
   const rowOf = new Int32Array(lines.length).fill(-1);
   all.forEach((row, r) => row.forEach((id) => (rowOf[id] = r)));
@@ -1119,12 +1141,14 @@ function levelled(lines: Line[], nodeCount: number, chain: Chains, beside: Map<n
     nearby(grid, id, pts[i], pts[i + 1], found);
     let z = NaN;
     let nearestYet = Infinity;
-    for (const [otherId, stretches] of found) {
+    for (let f = 0; f < found.used.length; f += 1) {
+      const otherId = found.used[f];
       if (!to.has(rowOf[otherId])) continue;
+      const stretches = found.lists[otherId];
       const other = lines[otherId];
       const e = line.edge;
       const o = other.edge;
-      const near = nearest(other, stretches, pts[i], pts[i + 1], pts[i + 2], along, e.b === o.b || e.a === o.a ? END_REACH : 0);
+      const near = nearest(other, grid.segs[otherId]!, stretches, pts[i], pts[i + 1], pts[i + 2], along, e.b === o.b || e.a === o.a ? END_REACH : 0);
       if (!near || !near.same || near.dz > LEVEL || near.distance >= nearestYet) continue;
       if (line.half + other.half - near.distance <= -AGAINST) continue;
       nearestYet = near.distance;
@@ -1193,18 +1217,43 @@ function levelled(lines: Line[], nodeCount: number, chain: Chains, beside: Map<n
   return heights;
 }
 
+interface NearbyScratch {
+  seen: Int32Array;
+  lists: number[][];
+  used: number[];
+  mark: number;
+}
+
+function newNearby(lineCount: number): NearbyScratch {
+  return { seen: new Int32Array(lineCount), lists: Array.from({ length: lineCount }, () => []), used: [], mark: 0 };
+}
+
 /** The stretches of the other lines near a point of line `id`, by line, into `found`. */
-function nearby(grid: Map<number, Stretch[]>, id: number, x: number, y: number, found: Map<number, number[]>): void {
-  found.clear();
+function nearby(grid: StretchGrid, id: number, x: number, y: number, found: NearbyScratch): void {
+  const mark = (found.mark += 1);
+  const { seen, lists, used } = found;
+  used.length = 0;
   const cx = Math.floor(x / CELL);
   const cy = Math.floor(y / CELL);
+  const cells = grid.cells;
   for (let gx = -1; gx <= 1; gx += 1) {
+    const xBase = (cx + gx) * 65537;
     for (let gy = -1; gy <= 1; gy += 1) {
-      for (const s of grid.get((cx + gx) * 65537 + cy + gy) ?? []) {
-        if (s.line === id) continue;
-        let list = found.get(s.line);
-        if (!list) found.set(s.line, (list = []));
-        if (!list.includes(s.k)) list.push(s.k);
+      const cell = cells.get(xBase + cy + gy);
+      if (!cell) continue;
+      for (let m = 0; m < cell.length; m += 2) {
+        const line = cell[m];
+        if (line === id) continue;
+        const k = cell[m + 1];
+        const list = lists[line];
+        if (seen[line] !== mark) {
+          seen[line] = mark;
+          list.length = 0;
+          list.push(k);
+          used.push(line);
+        } else if (!list.includes(k)) {
+          list.push(k);
+        }
       }
     }
   }
@@ -1220,7 +1269,7 @@ function nearby(grid: Map<number, Stretch[]>, id: number, x: number, y: number, 
  */
 function against(lines: readonly Line[], beside: Map<number, Join[]>): Map<number, { left?: number[]; right?: number[] }> {
   const grid = index(lines);
-  const found = new Map<number, number[]>();
+  const found = newNearby(lines.length);
   const flags = new Map<number, { left?: number[]; right?: number[] }>();
   lines.forEach((line, id) => {
     if (!line.fitted) return;
@@ -1237,12 +1286,14 @@ function against(lines: readonly Line[], beside: Map<number, Join[]>): Map<numbe
       const al = Math.hypot(pts[b] - pts[a], pts[b + 1] - pts[a + 1]) || 1;
       const along = [(pts[b] - pts[a]) / al, (pts[b + 1] - pts[a + 1]) / al];
       nearby(grid, id, pts[i], pts[i + 1], found);
-      for (const [otherId, stretches] of found) {
+      for (let f = 0; f < found.used.length; f += 1) {
+        const otherId = found.used[f];
+        const stretches = found.lists[otherId];
         const other = lines[otherId];
         const e = line.edge;
         const o = other.edge;
         if (e.b === o.a || e.a === o.b) continue;
-        const near = nearest(other, stretches, pts[i], pts[i + 1], pts[i + 2], along, e.b === o.b || e.a === o.a ? END_REACH : 0);
+        const near = nearest(other, grid.segs[otherId]!, stretches, pts[i], pts[i + 1], pts[i + 2], along, e.b === o.b || e.a === o.a ? END_REACH : 0);
         // At two heights they are two roads side by side, each with its own edge.
         if (!near || !near.same || near.dz > ONE_SURFACE) continue;
         // The other is on this line's left where this point is on the other's right.

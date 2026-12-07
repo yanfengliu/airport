@@ -69,16 +69,32 @@ export function linkNear(from: NavGrid, to: NavGrid, search: LinkSearch): Link |
   let best: Link | null = null;
   let bestD = Infinity;
   const offsets = search.beside ? AT_OR_BESIDE : AT;
-  for (let c = 0; c < from.count; c += 1) {
-    const [x, y] = [from.cx[c], from.cy[c]];
-    if (Math.hypot(x - search.around[0], y - search.around[1]) > search.reach) continue;
-    for (const [dx, dy] of offsets) {
-      const t = to.cellAt(x + dx * from.cell, y + dy * from.cell);
-      if (t < 0) continue;
-      const d = Math.hypot((x + to.cx[t]) / 2 - search.near[0], (y + to.cy[t]) / 2 - search.near[1]);
-      if (d >= bestD || !search.ok(c, t)) continue;
-      best = { from: c, to: t };
-      bestD = d;
+  const [ax, ay] = search.around;
+  const [nx, ny] = search.near;
+  const reach = search.reach;
+  // Walk only grid cells whose centre can lie within `reach` of `around`, in row-major order
+  // (identical to increasing cell id `c`, so equal-distance ties keep the exact same first match).
+  const r0 = Math.max(0, Math.floor((ay - reach - from.y0) / from.cell));
+  const r1 = Math.min(from.rows - 1, Math.floor((ay + reach - from.y0) / from.cell));
+  const c0 = Math.max(0, Math.floor((ax - reach - from.x0) / from.cell));
+  const c1 = Math.min(from.cols - 1, Math.floor((ax + reach - from.x0) / from.cell));
+  const { index, cols, cx, cy, cell } = from;
+  for (let row = r0; row <= r1; row += 1) {
+    const rowBase = row * cols;
+    for (let col = c0; col <= c1; col += 1) {
+      const c = index[rowBase + col];
+      if (c < 0) continue;
+      const x = cx[c];
+      const y = cy[c];
+      if (Math.hypot(x - ax, y - ay) > reach) continue;
+      for (const [dx, dy] of offsets) {
+        const t = to.cellAt(x + dx * cell, y + dy * cell);
+        if (t < 0) continue;
+        const d = Math.hypot((x + to.cx[t]) / 2 - nx, (y + to.cy[t]) / 2 - ny);
+        if (d >= bestD || !search.ok(c, t)) continue;
+        best = { from: c, to: t };
+        bestD = d;
+      }
     }
   }
   return best;

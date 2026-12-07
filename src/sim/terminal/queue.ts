@@ -104,6 +104,11 @@ const spiralRadius = (k: number): number => 0.67 * Math.sqrt(k + 0.5);
 const CROWD_OFF_FILE = 0.6;
 /** Where someone in the crowd past the file may stand instead of on their own way out: metres further out, and radians round, all the way round the file's end, nearest first. */
 const CROWD_BENDS: readonly (readonly [number, number])[] = [0, 1, 2, 4, 6].flatMap((dr) => [0, 0.15, -0.15, 0.3, -0.3, 0.5, -0.5, 0.8, -0.8, 1.2, -1.2, 1.7, -1.7, 2.3, -2.3, 3, -3].map((da) => [dr, da] as const));
+/** Flat scratch buffers for `crowdPlaceAt`, reused across calls (synchronous, non-reentrant). */
+const CROWD_CAND_X = new Float64Array(CROWD_BENDS.length);
+const CROWD_CAND_Y = new Float64Array(CROWD_BENDS.length);
+const CROWD_CAND_D = new Float64Array(CROWD_BENDS.length);
+const CROWD_CAND_ORDER = Array.from({ length: CROWD_BENDS.length }, (_, i) => i);
 /** Metres in from the ropes' front or back that a walk along the line turns from one lane into the next: half the gap the ropes between lanes leave. */
 export const TURN_IN = LANE_WIDTH / 2;
 /** Metres beyond the ropes' front that someone called out of the line steps before heading for their server. */
@@ -136,6 +141,8 @@ export class ServiceQueue extends ServiceLine<Server> {
   /** Corners of the snaking line, from the head back to the tail, as x, y pairs. */
   private readonly path: number[] = [];
   private readonly cum: number[] = [0];
+  /** Precomputed path segments for `along`: x0, y0, dx, dy, len2, segLen per stretch. */
+  private readonly pathSegs: Float64Array;
   readonly capacity: number;
   /**
    * Whether a straight leg from one point to another goes through something walkers keep clear of
@@ -159,6 +166,16 @@ export class ServiceQueue extends ServiceLine<Server> {
    */
   private tail: number[] | null = null;
   private readonly tailCum: number[] = [];
+  /** End of `tail`, outward unit vector there, bbox and flat segments [x0, y0, dx, dy, len2, minX, minY, maxX, maxY] for `crowdOn` and `crowdMay`. */
+  private tailEndX = 0;
+  private tailEndY = 0;
+  private tailOutX = 0;
+  private tailOutY = 0;
+  private tailMinX = Infinity;
+  private tailMinY = Infinity;
+  private tailMaxX = -Infinity;
+  private tailMaxY = -Infinity;
+  private tailSegs: Float64Array | null = null;
   /** The order each person in the line joined it in: their way out from the middle of the crowd past the file. */
   private readonly tickets = new Map<number, number>();
   private nextTicket = 0;
@@ -170,7 +187,7 @@ export class ServiceQueue extends ServiceLine<Server> {
    * shares serve instead (in one hour of an afternoon that was one asking in sixty, and half of
    * all that was asked of the floor, each trying every bend again).
    */
-  private readonly crowdSpot = new Map<number, { d: number; found: boolean; x: number; y: number }>();
+  private readonly crowdSpot = new Map<number, { d: number; found: boolean; x: number; y: number; bend: number }>();
   /** The whole places of the crowd's spiral it may stand in, in the order it fills them: found as far as needed. */
   private readonly crowd: number[] = [];
   /** Whether the crowd has every place near enough that it may stand in. */
@@ -206,6 +223,22 @@ export class ServiceQueue extends ServiceLine<Server> {
       this.addPoint(second[0], second[1]);
     }
     this.capacity = Math.max(4, Math.floor(this.cum[this.cum.length - 1] / SPACING));
+    const segCount = this.cum.length - 1;
+    this.pathSegs = new Float64Array(segCount * 6);
+    for (let i = 1; i <= segCount; i += 1) {
+      const x0 = this.path[(i - 1) * 2];
+      const y0 = this.path[(i - 1) * 2 + 1];
+      const dx = this.path[i * 2] - x0;
+      const dy = this.path[i * 2 + 1] - y0;
+      const len2 = dx * dx + dy * dy || 1;
+      const o = (i - 1) * 6;
+      this.pathSegs[o] = x0;
+      this.pathSegs[o + 1] = y0;
+      this.pathSegs[o + 2] = dx;
+      this.pathSegs[o + 3] = dy;
+      this.pathSegs[o + 4] = len2;
+      this.pathSegs[o + 5] = Math.sqrt(len2);
+    }
     // Out of the line no further than the mouths of its servers' lanes, where they have them ahead:
     // `HEAD_OUT` beyond the ropes, 0.4 m short of a checkpoint's lanes' mouths, landed among their
     // bins wherever it lined up with a lane's, as at Checkpoint A on its second lane's until 6 December.
@@ -258,25 +291,36 @@ export class ServiceQueue extends ServiceLine<Server> {
     return Math.abs(a) <= length / 2 - margin && Math.abs(b) <= (this.lanes * LANE_WIDTH) / 2 - margin;
   }
 
-  /** How far along the line from its head the point of its path nearest (x, y) is, metres. */
-  along(x: number, y: number): number {
-    const { path, cum } = this;
+  /** How far along the line from its head the point of its path nearest (x, y) is, metres, scanning segments `fromSeg..toSeg`. */
+  private alongRange(x: number, y: number, fromSeg: number, toSeg: number): number {
+    const { cum, pathSegs } = this;
     let best = Infinity;
+    let best2 = Infinity;
     let at = 0;
-    for (let i = 1; i < cum.length; i += 1) {
-      const x0 = path[(i - 1) * 2];
-      const y0 = path[(i - 1) * 2 + 1];
-      const dx = path[i * 2] - x0;
-      const dy = path[i * 2 + 1] - y0;
-      const len2 = dx * dx + dy * dy || 1;
+    for (let i = fromSeg, o = (fromSeg - 1) * 6; i <= toSeg; i += 1, o += 6) {
+      const x0 = pathSegs[o];
+      const y0 = pathSegs[o + 1];
+      const dx = pathSegs[o + 2];
+      const dy = pathSegs[o + 3];
+      const len2 = pathSegs[o + 4];
       const t = Math.max(0, Math.min(1, ((x - x0) * dx + (y - y0) * dy) / len2));
-      const d = Math.hypot(x0 + dx * t - x, y0 + dy * t - y);
+      const ex = x0 + dx * t - x;
+      const ey = y0 + dy * t - y;
+      const d2 = ex * ex + ey * ey;
+      if (d2 > best2 * (1 + 1e-12)) continue;
+      const d = Math.hypot(ex, ey);
       if (d < best) {
         best = d;
-        at = cum[i - 1] + t * Math.sqrt(len2);
+        best2 = d * d;
+        at = cum[i - 1] + t * pathSegs[o + 5];
       }
     }
     return at;
+  }
+
+  /** How far along the line from its head the point of its path nearest (x, y) is, metres. */
+  along(x: number, y: number): number {
+    return this.alongRange(x, y, 1, this.cum.length - 1);
   }
 
   /** Point `i` of the line's path: a lane's end, where the line turns into the next lane, in the gap the ropes leave. */
@@ -293,23 +337,59 @@ export class ServiceQueue extends ServiceLine<Server> {
    * are outside the ropes.
    */
   waypoint(x: number, y: number, to: number, out: LineSpot): boolean {
-    const last = this.cum.length - 1;
+    const cum = this.cum;
+    const last = cum.length - 1;
     // From outside the ropes, `approach` says.
-    if (!this.inside(x, y, -0.3)) return false;
+    const { x: cx, y: cy, length: shapeLen } = this.shape;
+    const { ux: qUx, uy: qUy } = this;
+    const a = (x - cx) * qUx + (y - cy) * qUy;
+    const b = -(x - cx) * qUy + (y - cy) * qUx;
+    if (Math.abs(a) > shapeLen / 2 + 0.3 || Math.abs(b) > (this.lanes * LANE_WIDTH) / 2 + 0.3) return false;
     // Going to the file past the ropes from between them: along the line to its entrance first.
     const past = this.pastRopes(to);
-    if (past) to = this.cum[last];
-    const from = this.along(x, y);
+    if (past) to = cum[last];
+    // Inside the ropes (within 0.3 m), the nearest stretch lies in this lane or an adjacent one.
+    const lane = Math.max(0, Math.min(this.lanes - 1, Math.round(b / LANE_WIDTH + (this.lanes - 1) / 2)));
+    const from = this.alongRange(x, y, Math.max(1, 2 * lane - 1), Math.min(last, 2 * lane + 3));
     const down = to < from;
+    const path = this.path;
     // The turns between here and there, nearest first; any one already reached is passed.
     let pick = -1;
-    for (let i = 1; i < last; i += 1) {
-      const c = this.cum[i];
-      if (down ? !(c < from + 0.05 && c > to + 0.05) : !(c > from - 0.05 && c < to - 0.05)) continue;
-      if (pick >= 0 && (down ? c < this.cum[pick] : c > this.cum[pick])) continue;
-      this.turnPoint(i, out);
-      if (Math.hypot(out.x - x, out.y - y) < 0.3) continue;
-      pick = i;
+    if (down) {
+      const hiVal = from + 0.05;
+      const loVal = to + 0.05;
+      // Binary search for the largest index i in [1, last - 1] with cum[i] < hiVal.
+      let lo = 1, hi = last;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (cum[mid] < hiVal) lo = mid + 1;
+        else hi = mid;
+      }
+      for (let i = lo - 1; i >= 1; i -= 1) {
+        const c = cum[i];
+        if (c <= loVal) break;
+        if (Math.hypot(path[i * 2] - x, path[i * 2 + 1] - y) < 0.3) continue;
+        pick = i;
+        break;
+      }
+    } else {
+      const loVal = from - 0.05;
+      const hiVal = to - 0.05;
+      // Binary search for the smallest index i in [1, last - 1] with cum[i] > loVal.
+      let lo = 1, hi = last;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (cum[mid] <= loVal) lo = mid + 1;
+        else hi = mid;
+      }
+      let pickC = Infinity;
+      for (let i = lo; i < last; i += 1) {
+        const c = cum[i];
+        if (c >= hiVal || c > pickC) break;
+        if (Math.hypot(path[i * 2] - x, path[i * 2 + 1] - y) < 0.3) continue;
+        pick = i;
+        pickC = c;
+      }
     }
     if (pick >= 0) {
       this.turnPoint(pick, out);
@@ -532,18 +612,23 @@ export class ServiceQueue extends ServiceLine<Server> {
   private crowdAt(s: number, out: LineSpot, person: number): void {
     this.crowdPlaceAt(s, out, person);
     // Facing the file's end, where the line goes on from.
-    const n = this.tail!.length;
-    const [ex, ey] = [this.tail![n - 2], this.tail![n - 1]];
+    const ex = this.tailEndX;
+    const ey = this.tailEndY;
     const far = Math.hypot(ex - out.x, ey - out.y);
-    const length = Math.hypot(ex - this.tail![n - 4], ey - this.tail![n - 3]) || 1;
-    [out.dx, out.dy] = far > 0.3 ? [(ex - out.x) / far, (ey - out.y) / far] : [(this.tail![n - 4] - ex) / length, (this.tail![n - 3] - ey) / length];
+    if (far > 0.3) {
+      out.dx = (ex - out.x) / far;
+      out.dy = (ey - out.y) / far;
+    } else {
+      out.dx = -this.tailOutX;
+      out.dy = -this.tailOutY;
+    }
   }
 
   private crowdPlaceAt(s: number, out: LineSpot, person: number): void {
     const ticket = person >= 0 ? this.tickets.get(person) : undefined;
     if (ticket !== undefined) {
       let kept = this.crowdSpot.get(ticket);
-      if (kept === undefined) this.crowdSpot.set(ticket, (kept = { d: NaN, found: false, x: 0, y: 0 }));
+      if (kept === undefined) this.crowdSpot.set(ticket, (kept = { d: NaN, found: false, x: 0, y: 0, bend: -1 }));
       if (kept.d !== s) {
         kept.d = s;
         const r = spiralRadius(s / SPACING / CROWD_LOOSER);
@@ -551,20 +636,88 @@ export class ServiceQueue extends ServiceLine<Server> {
         // is, or a little further out; once they have a place, of those the nearest to it, so that
         // they step up, not across the crowd: on 6 December, taking the first, someone whose own
         // way ran into a wall went 27 m round the file's end in a step up.
-        const [was, wx, wy] = [kept.found, kept.x, kept.y];
-        let best = Infinity;
+        const was = kept.found;
+        const wx = kept.x;
+        const wy = kept.y;
+        const prevBend = kept.bend;
+        const ex = this.tailEndX;
+        const ey = this.tailEndY;
+        const ox = this.tailOutX;
+        const oy = this.tailOutY;
+        const baseA = ((ticket * 2.39996323) % (2 * Math.PI)) - Math.PI;
         kept.found = false;
-        for (const [dr, da] of CROWD_BENDS) {
-          const [x, y] = this.crowdOn(r + dr, ticket, da);
-          if (!this.crowdMay(x, y)) continue;
-          const moved = was ? Math.hypot(x - wx, y - wy) : 0;
-          if (moved >= best) continue;
-          [best, kept.found, kept.x, kept.y] = [moved, true, x, y];
-          if (!was) break;
+        kept.bend = -1;
+        if (!was) {
+          for (let b = 0; b < CROWD_BENDS.length; b += 1) {
+            const bend = CROWD_BENDS[b];
+            const rb = r + bend[0];
+            const a = baseA + bend[1];
+            const on = rb * Math.cos(a);
+            const side = rb * Math.sin(a);
+            const x = ex + ox * on - oy * side;
+            const y = ey + oy * on + ox * side;
+            if (!this.crowdMay(x, y)) continue;
+            kept.found = true;
+            kept.x = x;
+            kept.y = y;
+            kept.bend = b;
+            break;
+          }
+        } else {
+          // Minimise `moved` (tie-breaking on smallest bend index) while calling `crowdMay` only
+          // on bends that can beat the best found so far. Checking the previous bend first sets a
+          // tight bound immediately so almost every other bend is rejected in arithmetic alone.
+          for (let b = 0; b < CROWD_BENDS.length; b += 1) {
+            const bend = CROWD_BENDS[b];
+            const rb = r + bend[0];
+            const a = baseA + bend[1];
+            const on = rb * Math.cos(a);
+            const side = rb * Math.sin(a);
+            const x = ex + ox * on - oy * side;
+            const y = ey + oy * on + ox * side;
+            CROWD_CAND_X[b] = x;
+            CROWD_CAND_Y[b] = y;
+            CROWD_CAND_D[b] = Math.hypot(x - wx, y - wy);
+          }
+          let best = Infinity;
+          let bestIdx = CROWD_BENDS.length;
+          if (prevBend >= 0 && this.crowdMay(CROWD_CAND_X[prevBend], CROWD_CAND_Y[prevBend])) {
+            best = CROWD_CAND_D[prevBend];
+            bestIdx = prevBend;
+            kept.found = true;
+            kept.x = CROWD_CAND_X[prevBend];
+            kept.y = CROWD_CAND_Y[prevBend];
+            kept.bend = prevBend;
+            for (let b = 0; b < CROWD_BENDS.length; b += 1) {
+              if (b === prevBend) continue;
+              const moved = CROWD_CAND_D[b];
+              if (moved > best || (moved === best && b >= bestIdx)) continue;
+              if (!this.crowdMay(CROWD_CAND_X[b], CROWD_CAND_Y[b])) continue;
+              best = moved;
+              bestIdx = b;
+              kept.x = CROWD_CAND_X[b];
+              kept.y = CROWD_CAND_Y[b];
+              kept.bend = b;
+            }
+          } else {
+            // Previous bend is blocked: visit candidates in ascending (moved, index) order and stop at the first valid one.
+            CROWD_CAND_ORDER.sort((i, j) => CROWD_CAND_D[i] - CROWD_CAND_D[j] || i - j);
+            for (let idx = 0; idx < CROWD_CAND_ORDER.length; idx += 1) {
+              const b = CROWD_CAND_ORDER[idx];
+              if (b === prevBend) continue;
+              if (!this.crowdMay(CROWD_CAND_X[b], CROWD_CAND_Y[b])) continue;
+              kept.found = true;
+              kept.x = CROWD_CAND_X[b];
+              kept.y = CROWD_CAND_Y[b];
+              kept.bend = b;
+              break;
+            }
+          }
         }
       }
       if (kept.found) {
-        [out.x, out.y] = [kept.x, kept.y];
+        out.x = kept.x;
+        out.y = kept.y;
         return;
       }
     }
@@ -583,24 +736,27 @@ export class ServiceQueue extends ServiceLine<Server> {
     if (this.inside(x, y, -TAIL_SIDE)) return false;
     if ((x - this.shape.x) * this.ux + (y - this.shape.y) * this.uy > this.shape.length / 2 + ROUND_OUT) return false;
     if (this.standable && !this.standable(x, y)) return false;
-    const tail = this.tail!;
-    for (let k = 2; k < tail.length; k += 2) {
-      const [x0, y0, dx, dy] = [tail[k - 2], tail[k - 1], tail[k] - tail[k - 2], tail[k + 1] - tail[k - 1]];
-      const t = Math.max(0, Math.min(1, ((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy || 1)));
-      if (Math.hypot(x0 + dx * t - x, y0 + dy * t - y) < CROWD_OFF_FILE) return false;
+    const segs = this.tailSegs!;
+    if (x >= this.tailMinX - CROWD_OFF_FILE && x <= this.tailMaxX + CROWD_OFF_FILE && y >= this.tailMinY - CROWD_OFF_FILE && y <= this.tailMaxY + CROWD_OFF_FILE) {
+      for (let o = 0; o < segs.length; o += 9) {
+        if (x < segs[o + 5] || x > segs[o + 7] || y < segs[o + 6] || y > segs[o + 8]) continue;
+        const x0 = segs[o];
+        const y0 = segs[o + 1];
+        const dx = segs[o + 2];
+        const dy = segs[o + 3];
+        const t = Math.max(0, Math.min(1, ((x - x0) * dx + (y - y0) * dy) / segs[o + 4]));
+        if (Math.hypot(x0 + dx * t - x, y0 + dy * t - y) < CROWD_OFF_FILE) return false;
+      }
     }
     return true;
   }
 
   /** In the crowd past the file, `r` metres from its end the way its spiral's `k`th place lies, turned `turn` radians: all round the end, on first. */
   private crowdOn(r: number, k: number, turn = 0): [number, number] {
-    const n = this.tail!.length;
-    const [ex, ey] = [this.tail![n - 2], this.tail![n - 1]];
-    const length = Math.hypot(ex - this.tail![n - 4], ey - this.tail![n - 3]) || 1;
-    const [ox, oy] = [(ex - this.tail![n - 4]) / length, (ey - this.tail![n - 3]) / length];
     const a = ((k * 2.39996323) % (2 * Math.PI)) - Math.PI + turn;
-    const [on, side] = [r * Math.cos(a), r * Math.sin(a)];
-    return [ex + ox * on - oy * side, ey + oy * on + ox * side];
+    const on = r * Math.cos(a);
+    const side = r * Math.sin(a);
+    return [this.tailEndX + this.tailOutX * on - this.tailOutY * side, this.tailEndY + this.tailOutY * on + this.tailOutX * side];
   }
 
   /**
@@ -714,6 +870,37 @@ export class ServiceQueue extends ServiceLine<Server> {
     }
     this.tail = tail;
     this.tailCum.push(...cum);
+    const tn = tail.length;
+    this.tailEndX = tail[tn - 2];
+    this.tailEndY = tail[tn - 1];
+    const endLen = Math.hypot(this.tailEndX - tail[tn - 4], this.tailEndY - tail[tn - 3]) || 1;
+    this.tailOutX = (this.tailEndX - tail[tn - 4]) / endLen;
+    this.tailOutY = (this.tailEndY - tail[tn - 3]) / endLen;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    const segs = new Float64Array(((tn - 2) / 2) * 9);
+    for (let k = 2, o = 0; k < tn; k += 2, o += 9) {
+      const x0 = tail[k - 2], y0 = tail[k - 1], x1 = tail[k], y1 = tail[k + 1];
+      const dx = x1 - x0, dy = y1 - y0;
+      const sx0 = Math.min(x0, x1), sy0 = Math.min(y0, y1), sx1 = Math.max(x0, x1), sy1 = Math.max(y0, y1);
+      if (sx0 < minX) minX = sx0;
+      if (sy0 < minY) minY = sy0;
+      if (sx1 > maxX) maxX = sx1;
+      if (sy1 > maxY) maxY = sy1;
+      segs[o] = x0;
+      segs[o + 1] = y0;
+      segs[o + 2] = dx;
+      segs[o + 3] = dy;
+      segs[o + 4] = dx * dx + dy * dy || 1;
+      segs[o + 5] = sx0 - CROWD_OFF_FILE;
+      segs[o + 6] = sy0 - CROWD_OFF_FILE;
+      segs[o + 7] = sx1 + CROWD_OFF_FILE;
+      segs[o + 8] = sy1 + CROWD_OFF_FILE;
+    }
+    this.tailMinX = minX;
+    this.tailMinY = minY;
+    this.tailMaxX = maxX;
+    this.tailMaxY = maxY;
+    this.tailSegs = segs;
   }
 
   /**

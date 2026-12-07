@@ -10,7 +10,8 @@ interface Buckets {
   cols: number;
   rows: number;
   start: Int32Array;
-  items: Int32Array;
+  /** Segment endpoints packed inline per bucket entry: cx, cy, dx, dy (4 floats each). */
+  coords: Float64Array;
 }
 
 /** Segments in buckets of a few metres, on one level, to find quickly whether a short step crosses one. */
@@ -53,13 +54,22 @@ export class Obstacles {
       for (let i = a; i <= b; i += 1) for (let j = c; j <= d; j += 1) start[(i - i0) * rows + (j - j0) + 1] += 1;
     }
     for (let k = 1; k < start.length; k += 1) start[k] += start[k - 1];
-    const items = new Int32Array(start[start.length - 1]);
+    const coords = new Float64Array(start[start.length - 1] * 4);
     const next = start.slice(0, -1);
     for (let s = 0; s < segs.length; s += 4) {
       const [a, b, c, d] = span(s);
-      for (let i = a; i <= b; i += 1) for (let j = c; j <= d; j += 1) items[next[(i - i0) * rows + (j - j0)]++] = s;
+      const cx = segs[s], cy = segs[s + 1], dx = segs[s + 2], dy = segs[s + 3];
+      for (let i = a; i <= b; i += 1) {
+        for (let j = c; j <= d; j += 1) {
+          const o = next[(i - i0) * rows + (j - j0)]++ * 4;
+          coords[o] = cx;
+          coords[o + 1] = cy;
+          coords[o + 2] = dx;
+          coords[o + 3] = dy;
+        }
+      }
     }
-    return { i0, j0, cols, rows, start, items };
+    return { i0, j0, cols, rows, start, coords };
   }
 
   /**
@@ -68,26 +78,40 @@ export class Obstacles {
    */
   crosses(ax: number, ay: number, bx: number, by: number): boolean {
     // Asked for every step of every walker: nothing is made here, not a list nor a function.
-    const { segs, size } = this;
-    const { i0, j0, cols, rows, start, items } = (this.buckets ??= this.index());
-    const iLast = Math.min(Math.floor(Math.max(ax, bx) / size) - i0, cols - 1);
-    const jFirst = Math.max(Math.floor(Math.min(ay, by) / size) - j0, 0);
-    const jLast = Math.min(Math.floor(Math.max(ay, by) / size) - j0, rows - 1);
-    for (let i = Math.max(Math.floor(Math.min(ax, bx) / size) - i0, 0); i <= iLast; i += 1) {
+    const size = this.size;
+    const { i0, j0, cols, rows, start, coords } = (this.buckets ??= this.index());
+    const minX = ax < bx ? ax : bx;
+    const maxX = ax < bx ? bx : ax;
+    const minY = ay < by ? ay : by;
+    const maxY = ay < by ? by : ay;
+    const iLast = Math.min(Math.floor(maxX / size) - i0, cols - 1);
+    const jFirst = Math.max(Math.floor(minY / size) - j0, 0);
+    const jLast = Math.min(Math.floor(maxY / size) - j0, rows - 1);
+    const abx = bx - ax;
+    const aby = by - ay;
+    const xLo = minX - 1e-6;
+    const xHi = maxX + 1e-6;
+    const yLo = minY - 1e-6;
+    const yHi = maxY + 1e-6;
+    for (let i = Math.max(Math.floor(minX / size) - i0, 0); i <= iLast; i += 1) {
+      const colBase = i * rows;
       for (let j = jFirst; j <= jLast; j += 1) {
-        const k = i * rows + j;
-        for (let n = start[k]; n < start[k + 1]; n += 1) {
-          const s = items[n];
-          const cx = segs[s];
-          const cy = segs[s + 1];
-          const dx = segs[s + 2];
-          const dy = segs[s + 3];
+        const k = colBase + j;
+        for (let o = start[k] * 4, end = start[k + 1] * 4; o < end; o += 4) {
+          const cx = coords[o];
+          const cy = coords[o + 1];
+          const dx = coords[o + 2];
+          const dy = coords[o + 3];
+          if ((cx < xLo && dx < xLo) || (cx > xHi && dx > xHi) || (cy < yLo && dy < yLo) || (cy > yHi && dy > yHi)) continue;
           // Which side of the segment each end of the way is on, and which side of the way each end of the segment.
-          const d1 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx);
-          const d2 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
-          const d3 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-          const d4 = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
-          if (((d1 > 1e-9 && d2 < -1e-9) || (d1 < -1e-9 && d2 > 1e-9)) && !((d3 > 1e-9 && d4 > 1e-9) || (d3 < -1e-9 && d4 < -1e-9))) return true;
+          const cdx = dx - cx;
+          const cdy = dy - cy;
+          const d1 = cdx * (ay - cy) - cdy * (ax - cx);
+          const d2 = cdx * (by - cy) - cdy * (bx - cx);
+          if (!((d1 > 1e-9 && d2 < -1e-9) || (d1 < -1e-9 && d2 > 1e-9))) continue;
+          const d3 = abx * (cy - ay) - aby * (cx - ax);
+          const d4 = abx * (dy - ay) - aby * (dx - ax);
+          if (!((d3 > 1e-9 && d4 > 1e-9) || (d3 < -1e-9 && d4 < -1e-9))) return true;
         }
       }
     }

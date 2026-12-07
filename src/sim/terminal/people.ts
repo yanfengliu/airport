@@ -70,10 +70,20 @@ export interface PeopleEvents {
   serviceTime(person: number, queue: number): number;
 }
 
+/** Initial backing store size for `People`; doubles on demand up to `capacity`. */
+const INITIAL_STORE = 4096;
+/** Idle goal-based distance fields kept resident alongside recently used fields (~2 MB idle buffer). */
+const IDLE_FIELD_CACHE = 64;
+/** Steps between idle field cache sweeps (120 steps = 60 s of simulation time). */
+const FIELD_SWEEP_STEPS = 120;
+/** Steps without a walker before a cached goal field counts as idle (240 steps = 120 s). */
+const FIELD_IDLE_STEPS = 240;
+
 export class People {
   readonly capacity: number;
+  private allocated: number;
   /** 0 on a terminal floor, 1 walking to an aircraft, 2 walking from it. */
-  readonly bridge: Uint8Array;
+  bridge: Uint8Array;
   private readonly crossings = new Map<number, Crossing>();
   /** One past the highest index ever used. */
   high = 0;
@@ -156,9 +166,14 @@ export class People {
 
   private readonly grids: NavGrid[];
   private readonly floorHeight: ((floor: number, cell: number) => number);
-  private readonly fields: Uint16Array[] = [];
+  private readonly fields: (Uint16Array | null)[] = [];
+  private readonly fieldGoals: (readonly number[] | null)[] = [];
+  private readonly fieldKey: (string | null)[] = [];
   private readonly fieldFloor: number[] = [];
   private readonly fieldGoal: number[] = [];
+  /** Cache of lazily computed goal fields, keyed by `floor:goals`, swept of idle entries periodically. */
+  private readonly goalCache = new Map<string, { data: Uint16Array; seen: number }>();
+  private sweepTick = 0;
   private readonly points: number[] = [];
   /** The way to face at each point, or NaN to keep facing the way one came. */
   private readonly pointFacing: number[] = [];
@@ -176,51 +191,109 @@ export class People {
 
   constructor(capacity: number, grids: NavGrid[], floorHeight: (floor: number, cell: number) => number, signals = 4096) {
     this.capacity = capacity;
-    this.bridge = new Uint8Array(capacity);
+    const n = Math.min(capacity, INITIAL_STORE);
+    this.allocated = n;
+    this.bridge = new Uint8Array(n);
     this.grids = grids;
     this.floorHeight = floorHeight;
-    this.alive = new Uint8Array(capacity);
-    this.role = new Uint8Array(capacity);
-    this.act = new Uint8Array(capacity);
-    this.floor = new Uint8Array(capacity);
-    this.x = new Float32Array(capacity);
-    this.y = new Float32Array(capacity);
-    this.h = new Float32Array(capacity);
-    this.px = new Float32Array(capacity);
-    this.py = new Float32Array(capacity);
-    this.ph = new Float32Array(capacity);
-    this.speed = new Float32Array(capacity);
-    this.cell = new Int32Array(capacity).fill(-1);
-    this.tx = new Float32Array(capacity);
-    this.ty = new Float32Array(capacity);
-    this.until = new Float64Array(capacity);
-    this.queue = new Int32Array(capacity).fill(-1);
-    this.queueAhead = new Float32Array(capacity);
-    this.leavingLine = new Uint8Array(capacity);
-    this.ox = new Float32Array(capacity);
-    this.oy = new Float32Array(capacity);
-    this.colour = new Uint8Array(capacity);
-    this.size = new Uint8Array(capacity);
-    this.visit = new Int32Array(capacity).fill(-1);
-    this.party = new Int32Array(capacity).fill(-1);
-    this.flags = new Uint16Array(capacity);
-    this.pose = new Uint8Array(capacity);
-    this.facing = new Float32Array(capacity);
-    this.seat = new Int32Array(capacity).fill(-1);
-    this.luggage = new Uint8Array(capacity);
-    this.cabinLuggage = new Uint8Array(capacity);
-    this.serial = new Float64Array(capacity);
-    this.aim = new Int32Array(capacity).fill(-1);
-    this.toward = new Int32Array(capacity).fill(-1);
-    this.lookedFrom = new Int32Array(capacity).fill(-1);
-    this.placeX = new Float32Array(capacity);
-    this.placeY = new Float32Array(capacity);
-    this.viaX = new Float32Array(capacity).fill(NaN);
-    this.viaY = new Float32Array(capacity).fill(NaN);
-    this.script = new Int32Array(capacity * STEPS * 2);
-    this.pc = new Uint8Array(capacity);
-    this.length = new Uint8Array(capacity);
+    this.alive = new Uint8Array(n);
+    this.role = new Uint8Array(n);
+    this.act = new Uint8Array(n);
+    this.floor = new Uint8Array(n);
+    this.x = new Float32Array(n);
+    this.y = new Float32Array(n);
+    this.h = new Float32Array(n);
+    this.px = new Float32Array(n);
+    this.py = new Float32Array(n);
+    this.ph = new Float32Array(n);
+    this.speed = new Float32Array(n);
+    this.cell = new Int32Array(n).fill(-1);
+    this.tx = new Float32Array(n);
+    this.ty = new Float32Array(n);
+    this.until = new Float64Array(n);
+    this.queue = new Int32Array(n).fill(-1);
+    this.queueAhead = new Float32Array(n);
+    this.leavingLine = new Uint8Array(n);
+    this.ox = new Float32Array(n);
+    this.oy = new Float32Array(n);
+    this.colour = new Uint8Array(n);
+    this.size = new Uint8Array(n);
+    this.visit = new Int32Array(n).fill(-1);
+    this.party = new Int32Array(n).fill(-1);
+    this.flags = new Uint16Array(n);
+    this.pose = new Uint8Array(n);
+    this.facing = new Float32Array(n);
+    this.seat = new Int32Array(n).fill(-1);
+    this.luggage = new Uint8Array(n);
+    this.cabinLuggage = new Uint8Array(n);
+    this.serial = new Float64Array(n);
+    this.aim = new Int32Array(n).fill(-1);
+    this.toward = new Int32Array(n).fill(-1);
+    this.lookedFrom = new Int32Array(n).fill(-1);
+    this.placeX = new Float32Array(n);
+    this.placeY = new Float32Array(n);
+    this.viaX = new Float32Array(n).fill(NaN);
+    this.viaY = new Float32Array(n).fill(NaN);
+    this.script = new Int32Array(n * STEPS * 2);
+    this.pc = new Uint8Array(n);
+    this.length = new Uint8Array(n);
     this.signals = new Uint8Array(signals);
+  }
+
+  private grow(need: number): void {
+    let n = this.allocated || 1;
+    while (n < need) n = Math.min(this.capacity, n * 2);
+    const prev = this.allocated;
+    this.allocated = n;
+    const u8 = (a: Uint8Array): Uint8Array => { const b = new Uint8Array(n); b.set(a); return b; };
+    const u16 = (a: Uint16Array): Uint16Array => { const b = new Uint16Array(n); b.set(a); return b; };
+    const i32 = (a: Int32Array, fill = 0): Int32Array => { const b = new Int32Array(n); if (fill !== 0) b.fill(fill, prev); b.set(a); return b; };
+    const f32 = (a: Float32Array, fill = 0): Float32Array => { const b = new Float32Array(n); if (fill !== 0 || Number.isNaN(fill)) b.fill(fill, prev); b.set(a); return b; };
+    const f64 = (a: Float64Array): Float64Array => { const b = new Float64Array(n); b.set(a); return b; };
+    this.bridge = u8(this.bridge);
+    this.alive = u8(this.alive);
+    this.role = u8(this.role);
+    this.act = u8(this.act);
+    this.floor = u8(this.floor);
+    this.x = f32(this.x);
+    this.y = f32(this.y);
+    this.h = f32(this.h);
+    this.px = f32(this.px);
+    this.py = f32(this.py);
+    this.ph = f32(this.ph);
+    this.speed = f32(this.speed);
+    this.cell = i32(this.cell, -1);
+    this.tx = f32(this.tx);
+    this.ty = f32(this.ty);
+    this.until = f64(this.until);
+    this.queue = i32(this.queue, -1);
+    this.queueAhead = f32(this.queueAhead);
+    this.leavingLine = u8(this.leavingLine);
+    this.ox = f32(this.ox);
+    this.oy = f32(this.oy);
+    this.colour = u8(this.colour);
+    this.size = u8(this.size);
+    this.visit = i32(this.visit, -1);
+    this.party = i32(this.party, -1);
+    this.flags = u16(this.flags);
+    this.pose = u8(this.pose);
+    this.facing = f32(this.facing);
+    this.seat = i32(this.seat, -1);
+    this.luggage = u8(this.luggage);
+    this.cabinLuggage = u8(this.cabinLuggage);
+    this.serial = f64(this.serial);
+    this.aim = i32(this.aim, -1);
+    this.toward = i32(this.toward, -1);
+    this.lookedFrom = i32(this.lookedFrom, -1);
+    this.placeX = f32(this.placeX);
+    this.placeY = f32(this.placeY);
+    this.viaX = f32(this.viaX, NaN);
+    this.viaY = f32(this.viaY, NaN);
+    const nextScript = new Int32Array(n * STEPS * 2);
+    nextScript.set(this.script);
+    this.script = nextScript;
+    this.pc = u8(this.pc);
+    this.length = u8(this.length);
   }
 
   // ---- tables the scripts refer to ------------------------------------------------------
@@ -231,9 +304,74 @@ export class People {
    */
   addField(floor: number, field: Uint16Array, goalX: number, goalY: number): number {
     this.fields.push(field);
+    this.fieldGoals.push(null);
+    this.fieldKey.push(null);
     this.fieldFloor.push(floor);
     this.fieldGoal.push(goalX, goalY);
     return this.fields.length - 1;
+  }
+
+  /**
+   * Register a goal-based distance field on `floor`, computed lazily when walked and evicted under
+   * an LRU cap so hundreds of carousel spots, doors and rooms do not each keep a full grid alive.
+   */
+  addGoalField(floor: number, goals: readonly number[], goalX: number, goalY: number): number {
+    const copy = goals.slice();
+    const key = copy.length === 1 ? `${floor}:${copy[0]}` : `${floor}:${copy.join(',')}`;
+    this.fields.push(null);
+    this.fieldGoals.push(copy);
+    this.fieldKey.push(key);
+    this.fieldFloor.push(floor);
+    this.fieldGoal.push(goalX, goalY);
+    return this.fields.length - 1;
+  }
+
+  /** Resolve a registered field's distance array, computing and caching lazy goal fields on demand. */
+  private fieldOf(id: number): Uint16Array {
+    const direct = this.fields[id];
+    if (direct) return direct;
+    const key = this.fieldKey[id]!;
+    const hit = this.goalCache.get(key);
+    if (hit) {
+      hit.seen = this.sweepTick;
+      return hit.data;
+    }
+    const data = this.grids[this.fieldFloor[id]].field(this.fieldGoals[id]!);
+    this.goalCache.set(key, { data, seen: this.sweepTick });
+    return data;
+  }
+
+  /** Drop every cached goal field not currently walked by an alive walker, keeping at most `keepIdle` recently used idle ones. */
+  trimFieldCache(keepIdle = 32): void {
+    if (this.goalCache.size <= keepIdle) return;
+    const active = new Set<string>();
+    for (let id = 0; id < this.high; id += 1) {
+      if (!this.alive[id] || this.act[id] !== ACT.walk) continue;
+      const key = this.fieldKey[this.tx[id] | 0];
+      if (key !== null) active.add(key);
+    }
+    const idle: [string, number][] = [];
+    for (const [key, entry] of this.goalCache) {
+      if (!active.has(key)) idle.push([key, entry.seen]);
+    }
+    if (idle.length <= keepIdle) return;
+    idle.sort((a, b) => a[1] - b[1]);
+    const drop = idle.length - keepIdle;
+    for (let i = 0; i < drop; i += 1) this.goalCache.delete(idle[i][0]);
+  }
+
+  /** Drop idle goal fields beyond `IDLE_FIELD_CACHE` while keeping every field actively walked right now. */
+  private sweepGoalCache(): void {
+    if (this.goalCache.size <= IDLE_FIELD_CACHE) return;
+    const cutoff = this.sweepTick - FIELD_IDLE_STEPS;
+    const idle: [string, number][] = [];
+    for (const [key, entry] of this.goalCache) {
+      if (entry.seen <= cutoff) idle.push([key, entry.seen]);
+    }
+    if (idle.length <= IDLE_FIELD_CACHE) return;
+    idle.sort((a, b) => a[1] - b[1]);
+    const drop = idle.length - IDLE_FIELD_CACHE;
+    for (let i = 0; i < drop; i += 1) this.goalCache.delete(idle[i][0]);
   }
 
   /** A point people can be sent to, and the way they face once there (NaN: the way they came). */
@@ -296,6 +434,7 @@ export class People {
   add(role: number, floor: number, x: number, y: number, speed: number, colour: number, jitter: number, size = 1): number {
     const id = this.free.length ? this.free.pop()! : this.high < this.capacity ? this.high++ : -1;
     if (id < 0) return -1;
+    if (id >= this.allocated) this.grow(id + 1);
     this.alive[id] = 1;
     this.serial[id] = ++this.serials;
     this.role[id] = role;
@@ -477,6 +616,10 @@ export class People {
 
   /** Advance the people whose turn it is: those with `id % phases === phase`, by `dt` seconds. */
   step(now: number, dt: number, phase: number, phases: number): void {
+    if (phase === 0) {
+      this.sweepTick += 1;
+      if (this.sweepTick % FIELD_SWEEP_STEPS === 0) this.sweepGoalCache();
+    }
     for (let id = phase; id < this.high; id += phases) {
       if (!this.alive[id]) continue;
       this.px[id] = this.x[id];
@@ -683,7 +826,7 @@ export class People {
 
   private walk(id: number, dt: number): void {
     const grid = this.grids[this.floor[id]];
-    const field = this.fields[this.tx[id] | 0];
+    const field = this.fieldOf(this.tx[id] | 0);
     let cell = this.cell[id];
     if (grid && cell < 0) this.noCell += 1;
     if (!grid || cell < 0 || field[cell] <= ARRIVED) {

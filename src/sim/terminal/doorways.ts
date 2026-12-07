@@ -7,7 +7,7 @@
 // building's edge, a closet) are not floor at all.
 
 import type { IndoorFloor, IndoorWall } from '../../shared/layout.ts';
-import { UNREACHABLE, type NavGrid } from '../behaviour/walking/grid.ts';
+import { DIAGONAL, STRAIGHT, UNREACHABLE, type NavGrid } from '../behaviour/walking/grid.ts';
 
 /** Width of a doorway worked out from the floor, metres. */
 export const DOORWAY = 1.8;
@@ -169,33 +169,98 @@ export function cutDoorways(grids: readonly NavGrid[], walls: readonly IndoorWal
   // its own, which then barred later searches there and cut doorways nobody needed).
   const scratch = grids.map((grid) => new Uint16Array(grid.count).fill(UNREACHABLE));
   const touchedOn = grids.map((): number[] => []);
+  const cellCols = grids.map((grid) => {
+    const out = new Int16Array(grid.count);
+    for (let r = 0; r < grid.rows; r += 1) {
+      const base = r * grid.cols;
+      for (let c = 0; c < grid.cols; c += 1) {
+        const id = grid.index[base + c];
+        if (id >= 0) out[id] = c;
+      }
+    }
+    return out;
+  });
+  const cellRows = grids.map((grid) => {
+    const out = new Int16Array(grid.count);
+    for (let r = 0; r < grid.rows; r += 1) {
+      const base = r * grid.cols;
+      for (let c = 0; c < grid.cols; c += 1) {
+        const id = grid.index[base + c];
+        if (id >= 0) out[id] = r;
+      }
+    }
+    return out;
+  });
+  const maxCount = Math.max(0, ...grids.map((g) => g.count));
+  const bHead = new Int32Array(UNREACHABLE).fill(-1);
+  const bPrev = new Int32Array(maxCount);
+  const bNext = new Int32Array(maxCount);
   const shorterThrough = (floor: number, a: number, k: number): boolean => {
     const grid = grids[floor];
     const dist = scratch[floor];
     const touched = touchedOn[floor];
     const b = grid.neighbours[a * 8 + k];
     const limit = grid.stepCost(a, k) + through;
-    for (const id of touched) dist[id] = UNREACHABLE;
+    for (let i = 0; i < touched.length; i += 1) dist[touched[i]] = UNREACHABLE;
     touched.length = 0;
-    const buckets: number[][] = [[a]];
+    const colOf = cellCols[floor];
+    const rowOf = cellRows[floor];
+    const bCol = colOf[b];
+    const bRow = rowOf[b];
+    const neighbours = grid.neighbours;
+    const throughArr = grid.through;
+    const edgeArr = grid.edge;
+    const extraArr = grid.extra;
+    const edgeCost = grid.way.edge;
     dist[a] = 0;
     touched.push(a);
-    for (let cost = 0; cost < buckets.length; cost += 1) {
-      const bucket = buckets[cost];
-      if (!bucket) continue;
-      for (const id of bucket) {
-        if (dist[id] !== cost) continue;
-        if (id === b) return false;
-        for (let j = 0; j < 8; j += 1) {
-          const n = grid.neighbours[id * 8 + j];
-          if (n < 0 || grid.through[id * 8 + j] > 0) continue;
-          const next = cost + grid.stepCost(id, j);
-          if (next <= limit && next < dist[n]) {
-            if (dist[n] === UNREACHABLE) touched.push(n);
-            dist[n] = next;
-            (buckets[next] ??= []).push(n);
-          }
+    bHead[0] = a;
+    bPrev[a] = -1;
+    bNext[a] = -1;
+    let remaining = 1;
+    let maxCost = 0;
+    for (let cost = 0; cost <= maxCost && remaining > 0; cost += 1) {
+      let id = bHead[cost];
+      if (id < 0) continue;
+      bHead[cost] = -1;
+      while (id >= 0) {
+        const nextId = bNext[id];
+        remaining -= 1;
+        if (id === b) {
+          for (let c = cost + 1; c <= maxCost; c += 1) bHead[c] = -1;
+          return false;
         }
+        const base = id * 8;
+        for (let j = 0; j < 8; j += 1) {
+          const n = neighbours[base + j];
+          if (n < 0 || throughArr[base + j] > 0) continue;
+          const step = cost + (j < 4 ? STRAIGHT : DIAGONAL) + (edgeArr[n] ? edgeCost : 0) + extraArr[n];
+          if (step >= dist[n] || step > limit) continue;
+          // Admissible octile lower bound: every remaining step costs at least STRAIGHT / DIAGONAL.
+          const dx = Math.abs(colOf[n] - bCol);
+          const dy = Math.abs(rowOf[n] - bRow);
+          const lb = dx < dy ? dx * DIAGONAL + (dy - dx) * STRAIGHT : dy * DIAGONAL + (dx - dy) * STRAIGHT;
+          if (step + lb > limit) continue;
+          const old = dist[n];
+          if (old === UNREACHABLE) {
+            touched.push(n);
+            remaining += 1;
+          } else {
+            const p = bPrev[n];
+            const q = bNext[n];
+            if (p >= 0) bNext[p] = q;
+            else bHead[old] = q;
+            if (q >= 0) bPrev[q] = p;
+          }
+          dist[n] = step;
+          const h = bHead[step];
+          bPrev[n] = -1;
+          bNext[n] = h;
+          if (h >= 0) bPrev[h] = n;
+          bHead[step] = n;
+          if (step > maxCost) maxCost = step;
+        }
+        id = nextId;
       }
     }
     return true;
@@ -213,10 +278,17 @@ export function cutDoorways(grids: readonly NavGrid[], walls: readonly IndoorWal
   });
   const doors: number[] = [];
   for (let round = 0; round < ROUNDS; round += 1) {
-    steps = steps.filter((s) => grids[s.floor].through[s.a * 8 + s.k] > 0 && shorterThrough(s.floor, s.a, s.k));
+    // Compute wall-separated components first: a step between two distinct components cannot have
+    // any detour around the walls, so `shorterThrough` is immediately true in O(1).
+    const labels = grids.map((grid) => wallPieces(grid).label);
+    steps = steps.filter((s) => {
+      const grid = grids[s.floor];
+      if (grid.through[s.a * 8 + s.k] === 0) return false;
+      const b = grid.neighbours[s.a * 8 + s.k];
+      return labels[s.floor][s.a] !== labels[s.floor][b] || shorterThrough(s.floor, s.a, s.k);
+    });
     if (!steps.length) break;
     // The steps by stretch of wall: near each other, between the same two pieces of floor.
-    const labels = grids.map((grid) => wallPieces(grid).label);
     const pair = (s: Step): string => {
       const label = labels[s.floor];
       const [p, q] = [label[s.a], label[grids[s.floor].neighbours[s.a * 8 + s.k]]];
@@ -308,30 +380,82 @@ function insideArea(s: Segment, area: FloorArea): [number, number] | null {
  */
 export function openWhereCrossed(walls: readonly IndoorWall[], steps: readonly { floor: IndoorFloor; from: readonly [number, number]; to: readonly [number, number] }[], areas: readonly FloorArea[] = []): { walls: IndoorWall[]; doors: number[] } {
   // Opened on the level a step is on, whichever of its floors the wall is in the way on.
-  const segments: Segment[] = [];
-  for (const w of walls) {
-    for (let i = 2; i < w.pts.length; i += 2) segments.push({ floor: w.floor, floors: [], ax: w.pts[i - 2], ay: w.pts[i - 1], bx: w.pts[i], by: w.pts[i + 1], cuts: [] });
+  interface BoxedSegment extends Segment {
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
   }
+  const segments: BoxedSegment[] = [];
+  for (const w of walls) {
+    for (let i = 2; i < w.pts.length; i += 2) {
+      const ax = w.pts[i - 2], ay = w.pts[i - 1], bx = w.pts[i], by = w.pts[i + 1];
+      segments.push({ floor: w.floor, floors: [], ax, ay, bx, by, x0: Math.min(ax, bx), y0: Math.min(ay, by), x1: Math.max(ax, bx), y1: Math.max(ay, by), cuts: [] });
+    }
+  }
+  const BUCKET = 8;
+  const byFloor = { arrivals: new Map<number, number[]>(), departures: new Map<number, number[]>() };
+  const key = (i: number, j: number): number => (i + 32768) * 65536 + (j + 32768);
+  for (let idx = 0; idx < segments.length; idx += 1) {
+    const s = segments[idx];
+    const map = byFloor[s.floor];
+    const i0 = Math.floor(s.x0 / BUCKET), i1 = Math.floor(s.x1 / BUCKET);
+    const j0 = Math.floor(s.y0 / BUCKET), j1 = Math.floor(s.y1 / BUCKET);
+    for (let i = i0; i <= i1; i += 1) {
+      for (let j = j0; j <= j1; j += 1) {
+        const k = key(i, j);
+        let list = map.get(k);
+        if (!list) map.set(k, (list = []));
+        list.push(idx);
+      }
+    }
+  }
+  const seen = new Int32Array(segments.length);
+  let mark = 0;
   const doors: number[] = [];
+  const visit = (floor: IndoorFloor, x0: number, y0: number, x1: number, y1: number, fn: (s: BoxedSegment) => void): void => {
+    mark += 1;
+    const map = byFloor[floor];
+    const i0 = Math.floor(x0 / BUCKET), i1 = Math.floor(x1 / BUCKET);
+    const j0 = Math.floor(y0 / BUCKET), j1 = Math.floor(y1 / BUCKET);
+    const hits: number[] = [];
+    for (let i = i0; i <= i1; i += 1) {
+      for (let j = j0; j <= j1; j += 1) {
+        const list = map.get(key(i, j));
+        if (!list) continue;
+        for (let m = 0; m < list.length; m += 1) {
+          const idx = list[m];
+          if (seen[idx] === mark) continue;
+          seen[idx] = mark;
+          const s = segments[idx];
+          if (s.x1 < x0 || s.x0 > x1 || s.y1 < y0 || s.y0 > y1) continue;
+          hits.push(idx);
+        }
+      }
+    }
+    if (hits.length > 1) hits.sort((a, b) => a - b);
+    for (let m = 0; m < hits.length; m += 1) fn(segments[hits[m]]);
+  };
   for (const { floor, from, to } of steps) {
-    for (const s of segments) {
-      if (s.floor !== floor) continue;
+    const sx0 = Math.min(from[0], to[0]), sy0 = Math.min(from[1], to[1]);
+    const sx1 = Math.max(from[0], to[0]), sy1 = Math.max(from[1], to[1]);
+    visit(floor, sx0, sy0, sx1, sy1, (s) => {
       const u = crossing(from[0], from[1], to[0], to[1], s);
-      if (u < 0) continue;
+      if (u < 0) return;
       const half = DOORWAY / 2 / Math.hypot(s.bx - s.ax, s.by - s.ay);
       s.cuts.push(Math.max(0, u - half), Math.min(1, u + half));
       doors.push(s.ax + (s.bx - s.ax) * u, s.ay + (s.by - s.ay) * u);
-    }
+    });
   }
   for (const area of areas) {
-    for (const s of segments) {
-      if (s.floor !== area.floor) continue;
+    const reach = Math.hypot(area.halfL, area.halfW);
+    visit(area.floor, area.x - reach, area.y - reach, area.x + reach, area.y + reach, (s) => {
       const cut = insideArea(s, area);
-      if (!cut) continue;
+      if (!cut) return;
       s.cuts.push(cut[0], cut[1]);
       const u = (cut[0] + cut[1]) / 2;
       doors.push(s.ax + (s.bx - s.ax) * u, s.ay + (s.by - s.ay) * u);
-    }
+    });
   }
   if (!doors.length) return { walls: [...walls], doors };
   const out: IndoorWall[] = [];

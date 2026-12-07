@@ -241,7 +241,7 @@ function area(p: PolygonData): number {
 
 /** Distance from a point to the nearest of many segments, with the segments bucketed by place. */
 class SegmentIndex {
-  private readonly buckets = new Map<string, number[]>();
+  private readonly buckets = new Map<number, number[]>();
   private readonly size: number;
 
   constructor(segments: readonly number[], size: number) {
@@ -249,8 +249,9 @@ class SegmentIndex {
     for (let i = 0; i < segments.length; i += 4) {
       const [x0, y0, x1, y1] = [segments[i], segments[i + 1], segments[i + 2], segments[i + 3]];
       for (let bx = Math.floor(Math.min(x0, x1) / size) - 1; bx <= Math.floor(Math.max(x0, x1) / size) + 1; bx += 1) {
+        const base = (bx + 32768) * 65536;
         for (let by = Math.floor(Math.min(y0, y1) / size) - 1; by <= Math.floor(Math.max(y0, y1) / size) + 1; by += 1) {
-          const key = `${bx},${by}`;
+          const key = base + (by + 32768);
           let list = this.buckets.get(key);
           if (!list) this.buckets.set(key, (list = []));
           list.push(x0, y0, x1, y1);
@@ -261,7 +262,7 @@ class SegmentIndex {
 
   /** Distance to the nearest segment, or Infinity beyond one bucket. */
   distance(x: number, y: number): number {
-    const list = this.buckets.get(`${Math.floor(x / this.size)},${Math.floor(y / this.size)}`);
+    const list = this.buckets.get((Math.floor(x / this.size) + 32768) * 65536 + (Math.floor(y / this.size) + 32768));
     if (!list) return Infinity;
     let best = Infinity;
     for (let i = 0; i < list.length; i += 4) {
@@ -269,7 +270,8 @@ class SegmentIndex {
       const dy = list[i + 3] - list[i + 1];
       const len2 = dx * dx + dy * dy;
       const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((x - list[i]) * dx + (y - list[i + 1]) * dy) / len2));
-      best = Math.min(best, Math.hypot(x - (list[i] + dx * t), y - (list[i + 1] + dy * t)));
+      const d = Math.hypot(x - (list[i] + dx * t), y - (list[i + 1] + dy * t));
+      if (d < best) best = d;
     }
     return best;
   }
@@ -485,20 +487,30 @@ const GLASS = new WeakMap<Layout, RoadsideWall[]>();
 const WALKWAYS = new WeakMap<Layout, number[][]>();
 
 export function buildTerminalPlan(layout: Layout, airlines: readonly { code: string; areas: readonly string[]; internationalAreas: readonly string[] }[] = []): TerminalPlan {
+  // Build the layout's shared floor geometry once per call, avoiding three redundant builds on cold start.
+  const base = prepareFloors(layout);
   let shape = SHAPES.get(layout);
   if (!shape) {
     // The floors as drawn, and the places on them: the pockets are the walled-off pieces with
     // none of them in. Then the floors without the pockets, and the doorways their walls need.
-    const drawn = planOf(layout, [], null);
+    const drawn = planOf(layout, [], null, shapeFloors(base, null));
     const pocketsLeft = pockets(drawn.grids, drawn.grids.map((_, floor) => drawn.places.filter((p) => p.floor === floor).map((p) => p.cell)));
-    const bare = terminalFloors(layout, { pockets: pocketsLeft, walls: null, doors: [] });
+    const bare = shapeFloors(base, { pockets: pocketsLeft, walls: null, doors: [] });
     // Each wall cut where the floors it stands in change along it, as across the hall's landside line.
     const pieces = bare.walls.flatMap((w) => bare.storeyed.piecesOn(w.floor, w.pts).map((piece) => ({ floor: w.floor, pts: piece.pts })));
     const cut = cutDoorways(bare.grids, pieces, (floor, x, y) => floorsIn(bare.storeyed.floorsAt(floor, x, y)), WALL_THROUGH);
     shape = { pockets: pocketsLeft, walls: cut.walls, doors: cut.doors };
     SHAPES.set(layout, shape);
+    // Reuse `bare.grids` directly (same cells, pockets already removed) with `cut.walls` applied cleanly.
+    for (const grid of bare.grids) grid.through.fill(0);
+    for (const w of cut.walls) {
+      for (const piece of bare.storeyed.piecesOn(w.floor, w.pts)) {
+        for (const floor of floorsIn(piece.floors)) for (let i = 2; i < piece.pts.length; i += 2) bare.grids[floor].addWall(piece.pts[i - 2], piece.pts[i - 1], piece.pts[i], piece.pts[i + 1], WALL_THROUGH);
+      }
+    }
+    return planOf(layout, airlines, shape, { ...bare, walls: cut.walls });
   }
-  return planOf(layout, airlines, shape);
+  return planOf(layout, airlines, shape, shapeFloors(base, shape));
 }
 
 /** The mapped restrooms whose floor the map shows, by room, with where they are. */
@@ -506,8 +518,8 @@ function mappedRestrooms(layout: Layout, places: Place[], evidence: ReturnType<t
   return [...mappedFloors(layout.terminals, places, evidence).restrooms].sort((a, b) => a[0] - b[0]);
 }
 
-/** The walkable floors of the terminals, with the walls in them, and what the places on them are found from. */
-function terminalFloors(layout: Layout, shape: FloorShape | null) {
+/** Layout-dependent floor geometry before pockets and wall costs are applied. */
+function prepareFloors(layout: Layout) {
   const buildings = layout.terminals.buildings.map((b) => b.poly);
   // The departures road along the front of every hall.
   const segments: number[] = [];
@@ -596,16 +608,45 @@ function terminalFloors(layout: Layout, shape: FloorShape | null) {
   // floor is the gates', and its arrivals are only where they walk.
   const arrivalsSlab = storeysOf.map((s, i) => s[FLOOR.arrivals] > FLOOR_HEIGHT[FLOOR.arrivals] && !gated.has(i));
   const known = STAY_CLOSED.get(layout);
-  let closed = known ?? (layout.terminals.closed ?? []).filter((r) => !doors.some(([x, y]) => insidePolygon(r.poly, x, y) || nearRing(r.poly.outer, x, y, 6)));
+  const ringBox = (ring: readonly number[]): [number, number, number, number] => {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i < ring.length; i += 2) {
+      const rx = ring[i], ry = ring[i + 1];
+      if (rx < x0) x0 = rx;
+      if (rx > x1) x1 = rx;
+      if (ry < y0) y0 = ry;
+      if (ry > y1) y1 = ry;
+    }
+    return [x0, y0, x1, y1];
+  };
+  const roomBox = new Map<ClosedRoom, [number, number, number, number]>();
+  const boxOf = (r: ClosedRoom): [number, number, number, number] => {
+    let b = roomBox.get(r);
+    if (!b) roomBox.set(r, (b = ringBox(r.poly.outer)));
+    return b;
+  };
+  let closed = known ?? (layout.terminals.closed ?? []).filter((r) => {
+    const [x0, y0, x1, y1] = boxOf(r);
+    return !doors.some(([x, y]) => x >= x0 - 6 && x <= x1 + 6 && y >= y0 - 6 && y <= y1 + 6 && (insidePolygon(r.poly, x, y) || nearRing(r.poly.outer, x, y, 6)));
+  });
   // Which stay closed is the same for every simulation of a map: worked out for its first.
+  // Build each floor's open grid once and filter only floors whose closed rooms changed since the last round.
+  const openGrids = !known ? [FLOOR.arrivals, FLOOR.landside, FLOOR.airside].map((floor) => new NavGrid(floorPolygons[floor], CELL, CONFIG.walking.way, keep[floor])) : null;
+  const openComps = openGrids ? openGrids.map((g) => components(g)) : null;
+  const roundGrids: NavGrid[] = [];
+  const dirty = [true, true, true];
+  let cleanGrids: NavGrid[] | null = null;
   for (let round = 0; round < 6 && !known; round += 1) {
     const reopen = new Set<ClosedRoom>();
     for (const floor of [FLOOR.arrivals, FLOOR.landside, FLOOR.airside]) {
+      if (!dirty[floor]) continue;
+      dirty[floor] = false;
       const rooms = closed.filter((r) => r.floor === floorOf(floor));
       const inRoom = withinAny(rooms.map((r) => r.poly));
-      const grid = new NavGrid(floorPolygons[floor], CELL, CONFIG.walking.way, (x, y) => keep[floor](x, y) && !inRoom(x, y));
-      const open = new NavGrid(floorPolygons[floor], CELL, CONFIG.walking.way, keep[floor]);
-      const was = components(open);
+      const open = openGrids![floor];
+      const grid = open.subset((x, y) => !inRoom(x, y));
+      roundGrids[floor] = grid;
+      const was = openComps![floor];
       const is = components(grid);
       // Within each stretch of floor that was one, the parts it now falls into, by size.
       const parts = new Map<number, Map<number, number>>();
@@ -614,35 +655,48 @@ function terminalFloors(layout: Layout, shape: FloorShape | null) {
         const m = parts.get(before) ?? parts.set(before, new Map()).get(before)!;
         m.set(is[c], (m.get(is[c]) ?? 0) + 1);
       }
-      for (let c = 0; c < grid.count; c += 1) {
-        const m = parts.get(was[open.cellAt(grid.cx[c], grid.cy[c])])!;
+      const biggestOf = new Map<number, number>();
+      for (const [before, m] of parts) {
         if (m.size < 2) continue;
-        const biggest = [...m].sort((p, q) => q[1] - p[1])[0][0];
-        if (is[c] === biggest) continue;
+        let top = -1, topCount = -1;
+        for (const [comp, n] of m) if (n > topCount) [top, topCount] = [comp, n];
+        biggestOf.set(before, top);
+      }
+      if (!biggestOf.size) continue;
+      const reach = CELL * 1.5;
+      const boxes = rooms.map(boxOf);
+      for (let c = 0; c < grid.count; c += 1) {
+        const biggest = biggestOf.get(was[open.cellAt(grid.cx[c], grid.cy[c])]);
+        if (biggest === undefined || is[c] === biggest) continue;
+        const cx = grid.cx[c], cy = grid.cy[c];
         // Cut off from the rest of what it was part of: open the closed rooms beside it.
-        for (const r of rooms) if (nearRing(r.poly.outer, grid.cx[c], grid.cy[c], CELL * 1.5)) reopen.add(r);
+        for (let i = 0; i < rooms.length; i += 1) {
+          const b = boxes[i];
+          if (cx < b[0] - reach || cx > b[2] + reach || cy < b[1] - reach || cy > b[3] + reach) continue;
+          if (nearRing(rooms[i].poly.outer, cx, cy, reach)) reopen.add(rooms[i]);
+        }
       }
     }
-    if (!reopen.size) break;
+    if (!reopen.size) {
+      cleanGrids = roundGrids;
+      break;
+    }
+    for (const r of reopen) {
+      if (r.floor === 'arrivals') dirty[FLOOR.arrivals] = true;
+      else {
+        dirty[FLOOR.landside] = true;
+        dirty[FLOOR.airside] = true;
+      }
+    }
     closed = closed.filter((r) => !reopen.has(r));
   }
   STAY_CLOSED.set(layout, closed);
-  // The floors, without the rooms closed to travellers or the pockets nobody goes into.
-  const grids: NavGrid[] = [];
-  for (const floor of [FLOOR.arrivals, FLOOR.landside, FLOOR.airside]) {
-    const inRoom = withinAny(closed.filter((r) => r.floor === floorOf(floor)).map((r) => r.poly));
-    grids[floor] = new NavGrid(floorPolygons[floor], CELL, CONFIG.walking.way, (x, y) => keep[floor](x, y) && !inRoom(x, y), shape?.pockets[floor]);
-  }
+  const inClosed = [FLOOR.arrivals, FLOOR.landside, FLOOR.airside].map((floor) => withinAny(closed.filter((r) => r.floor === floorOf(floor)).map((r) => r.poly)));
+  if (!cleanGrids && openGrids) cleanGrids = [FLOOR.arrivals, FLOOR.landside, FLOOR.airside].map((floor) => openGrids[floor].subset((x, y) => !inClosed[floor](x, y)));
   // The walls drawn inside, with their doorways: a step across one costs a long way round, on the
   // floors of the slab it stands on.
   const storeyed = storeyFloors(storeyAt, landside);
   const drawn = indoorGateWalls(layout.terminals.walls ?? [], bridgeLines(layout).map((line) => line.threshold));
-  const walls = shape?.walls ?? drawn;
-  for (const w of walls) {
-    for (const piece of storeyed.piecesOn(w.floor, w.pts)) {
-      for (const floor of floorsIn(piece.floors)) for (let i = 2; i < piece.pts.length; i += 2) grids[floor].addWall(piece.pts[i - 2], piece.pts[i - 1], piece.pts[i], piece.pts[i + 1], WALL_THROUGH);
-    }
-  }
   // The glass along the floors' edges where a road runs through them: the arrivals floor in the
   // halls and on the landside, and all over a building where it is a slab; the departures level
   // all over each building.
@@ -654,12 +708,30 @@ function terminalFloors(layout: Layout, shape: FloorShape | null) {
     { floor: 'departures', outlines: departures, heights: distinct([FLOOR.landside, FLOOR.airside]), heightAt: (x, y) => storeyAt(x, y)[landside(x, y) ? FLOOR.landside : FLOOR.airside], floorAt: () => true },
   ]);
   GLASS.set(layout, roadside);
-  return { buildings, landside, inHall, walkways, departuresHeights, claimAisles, floorEvidence, whole, doorsByArea, closed, grids, walls, drawn, storeysOf, buildingAt, storeyAt, storeyed, paving, roadside, arrivalsSlab };
+  return { buildings, landside, inHall, walkways, departuresHeights, claimAisles, floorEvidence, whole, doorsByArea, closed, floorPolygons, keep, inClosed, cleanGrids, drawn, storeysOf, buildingAt, storeyAt, storeyed, paving, roadside, arrivalsSlab };
+}
+
+/** The walkable floors of the terminals, shaped by `shape`, with the walls in them. */
+function shapeFloors(base: ReturnType<typeof prepareFloors>, shape: FloorShape | null) {
+  const { floorPolygons, keep, inClosed, cleanGrids, storeyed, drawn } = base;
+  const grids: NavGrid[] = [];
+  for (const floor of [FLOOR.arrivals, FLOOR.landside, FLOOR.airside]) {
+    grids[floor] = cleanGrids
+      ? cleanGrids[floor].subset(undefined, shape?.pockets[floor])
+      : new NavGrid(floorPolygons[floor], CELL, CONFIG.walking.way, (x, y) => keep[floor](x, y) && !inClosed[floor](x, y), shape?.pockets[floor]);
+  }
+  const walls = shape?.walls ?? drawn;
+  for (const w of walls) {
+    for (const piece of storeyed.piecesOn(w.floor, w.pts)) {
+      for (const floor of floorsIn(piece.floors)) for (let i = 2; i < piece.pts.length; i += 2) grids[floor].addWall(piece.pts[i - 2], piece.pts[i - 1], piece.pts[i], piece.pts[i + 1], WALL_THROUGH);
+    }
+  }
+  return { ...base, grids, walls };
 }
 
 /** The plan of the terminals: the floors, shaped as `shape` says, and the places on them. */
-function planOf(layout: Layout, airlines: readonly { code: string; areas: readonly string[]; internationalAreas: readonly string[] }[], shape: FloorShape | null): TerminalPlan {
-  const { buildings, landside, inHall, walkways, departuresHeights, claimAisles, floorEvidence, whole, doorsByArea, closed, grids, walls, drawn, storeysOf, buildingAt, storeyAt, storeyed, paving, roadside, arrivalsSlab } = terminalFloors(layout, shape);
+function planOf(layout: Layout, airlines: readonly { code: string; areas: readonly string[]; internationalAreas: readonly string[] }[], shape: FloorShape | null, floors: ReturnType<typeof shapeFloors>): TerminalPlan {
+  const { buildings, landside, inHall, walkways, departuresHeights, claimAisles, floorEvidence, whole, doorsByArea, closed, grids, walls, drawn, storeysOf, buildingAt, storeyAt, storeyed, paving, roadside, arrivalsSlab } = floors;
   // A walkable cell is as high as that floor of the building it is in, or of the nearest.
   const cellBuilding = grids.map((grid) => Int32Array.from({ length: grid.count }, (_, c) => buildingAt(grid.cx[c], grid.cy[c])));
   const heights = grids.map((grid, floor) => Float64Array.from({ length: grid.count }, (_, c) => storeyAt(grid.cx[c], grid.cy[c])[floor]));

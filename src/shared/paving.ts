@@ -134,48 +134,125 @@ export function pavingOf(edges: readonly Pick<RoadEdge, 'pts' | 'cls' | 'lanes' 
 }
 
 function paved(edges: readonly Pick<RoadEdge, 'pts' | 'cls' | 'lanes' | 'back' | 'taper'>[]): Paving {
-  const pieces = pavingPieces(edges);
-  // The box round each piece, and the squares each is filed under.
-  const boxes = pieces.map((piece) => {
-    let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < piece.length; i += 4) [x0, y0, x1, y1] = [Math.min(x0, piece[i]), Math.min(y0, piece[i + 1]), Math.max(x1, piece[i]), Math.max(y1, piece[i + 1])];
-    return [x0, y0, x1, y1];
-  });
-  const buckets = new Map<number, number[]>();
+  const rawPieces = pavingPieces(edges);
+  const count = rawPieces.length;
+  // Pack every piece's vertices, bounding boxes and spatial buckets into flat typed arrays so a
+  // map's paving holds a few megabytes of raw numbers instead of tens of thousands of JS arrays.
+  const offsets = new Int32Array(count + 1);
+  let totalVerts = 0;
+  for (let s = 0; s < count; s += 1) {
+    offsets[s] = totalVerts;
+    totalVerts += rawPieces[s].length;
+  }
+  offsets[count] = totalVerts;
+  const verts = new Float64Array(totalVerts);
+  const boxes = new Float64Array(count * 4);
+  const bucketId = new Map<number, number>();
+  const bucketCounts: number[] = [];
   const key = (bx: number, by: number): number => (bx + 32768) * 65536 + (by + 32768);
-  boxes.forEach(([x0, y0, x1, y1], s) => {
-    for (let bx = Math.floor((x0 - MOST_MARGIN) / BUCKET); bx <= Math.floor((x1 + MOST_MARGIN) / BUCKET); bx += 1) {
-      for (let by = Math.floor((y0 - MOST_MARGIN) / BUCKET); by <= Math.floor((y1 + MOST_MARGIN) / BUCKET); by += 1) {
+  let totalEntries = 0;
+  for (let s = 0; s < count; s += 1) {
+    const piece = rawPieces[s];
+    const base = offsets[s];
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i < piece.length; i += 4) {
+      const x = piece[i], y = piece[i + 1];
+      verts[base + i] = x;
+      verts[base + i + 1] = y;
+      verts[base + i + 2] = piece[i + 2];
+      verts[base + i + 3] = piece[i + 3];
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+    const bo = s * 4;
+    boxes[bo] = x0;
+    boxes[bo + 1] = y0;
+    boxes[bo + 2] = x1;
+    boxes[bo + 3] = y1;
+    const bx0 = Math.floor((x0 - MOST_MARGIN) / BUCKET);
+    const bx1 = Math.floor((x1 + MOST_MARGIN) / BUCKET);
+    const by0 = Math.floor((y0 - MOST_MARGIN) / BUCKET);
+    const by1 = Math.floor((y1 + MOST_MARGIN) / BUCKET);
+    for (let bx = bx0; bx <= bx1; bx += 1) {
+      for (let by = by0; by <= by1; by += 1) {
         const k = key(bx, by);
-        const list = buckets.get(k);
-        if (list) list.push(s);
-        else buckets.set(k, [s]);
+        let id = bucketId.get(k);
+        if (id === undefined) {
+          id = bucketCounts.length;
+          bucketId.set(k, id);
+          bucketCounts.push(0);
+        }
+        bucketCounts[id] += 1;
+        totalEntries += 1;
       }
     }
-  });
+  }
+  const bucketStart = new Int32Array(bucketCounts.length + 1);
+  for (let i = 0; i < bucketCounts.length; i += 1) bucketStart[i + 1] = bucketStart[i] + bucketCounts[i];
+  const bucketItems = new Int32Array(totalEntries);
+  const next = bucketStart.slice(0, -1);
+  for (let s = 0; s < count; s += 1) {
+    const bo = s * 4;
+    const bx0 = Math.floor((boxes[bo] - MOST_MARGIN) / BUCKET);
+    const bx1 = Math.floor((boxes[bo + 2] + MOST_MARGIN) / BUCKET);
+    const by0 = Math.floor((boxes[bo + 1] - MOST_MARGIN) / BUCKET);
+    const by1 = Math.floor((boxes[bo + 3] + MOST_MARGIN) / BUCKET);
+    for (let bx = bx0; bx <= bx1; bx += 1) {
+      for (let by = by0; by <= by1; by += 1) {
+        const id = bucketId.get(key(bx, by))!;
+        bucketItems[next[id]++] = s;
+      }
+    }
+  }
+  const copyPiece = (s: number): Piece => {
+    const start = offsets[s], end = offsets[s + 1];
+    const out = new Array<number>(end - start);
+    for (let i = start; i < end; i += 1) out[i - start] = verts[i];
+    return out;
+  };
   /** Each piece whose box, `margin` metres round, holds the point, until `see` says to stop. */
-  const around = (x: number, y: number, margin: number, see: (piece: Piece) => boolean): void => {
-    for (const s of buckets.get(key(Math.floor(x / BUCKET), Math.floor(y / BUCKET))) ?? []) {
-      const [x0, y0, x1, y1] = boxes[s];
-      if (x < x0 - margin || x > x1 + margin || y < y0 - margin || y > y1 + margin) continue;
-      if (see(pieces[s])) return;
+  const around = (x: number, y: number, margin: number, see: (s: number) => boolean): void => {
+    const id = bucketId.get(key(Math.floor(x / BUCKET), Math.floor(y / BUCKET)));
+    if (id === undefined) return;
+    for (let idx = bucketStart[id], end = bucketStart[id + 1]; idx < end; idx += 1) {
+      const s = bucketItems[idx];
+      const bo = s * 4;
+      if (x < boxes[bo] - margin || x > boxes[bo + 2] + margin || y < boxes[bo + 1] - margin || y > boxes[bo + 3] + margin) continue;
+      if (see(s)) return;
     }
   };
   return {
     clear(x, y, h, margin = 0) {
+      const minSurf = h - UNDER_FLOOR;
+      const maxLine = h + OVER_FLOOR;
       let clear = true;
-      around(x, y, margin, (piece) => {
-        const near = tooNear(piece, h, h);
-        if (near && distance(near, x, y) <= margin) clear = false;
+      around(x, y, margin, (s) => {
+        const start = offsets[s], end = offsets[s + 1];
+        let any1 = false, all1 = true, any2 = false, all2 = true;
+        for (let k = start; k < end; k += 4) {
+          if (verts[k + 2] > minSurf) any1 = true;
+          else all1 = false;
+          if (verts[k + 3] < maxLine) any2 = true;
+          else all2 = false;
+        }
+        if (!any1 || !any2) return false;
+        if (all1 && all2) {
+          if (distanceRange(verts, start, end, x, y) <= margin) clear = false;
+        } else {
+          const near = tooNear(copyPiece(s), h, h);
+          if (near && distance(near, x, y) <= margin) clear = false;
+        }
         return !clear;
       });
       return clear;
     },
     underside(x, y, h, margin = 0) {
       let least = Infinity;
-      around(x, y, margin, (piece) => {
+      around(x, y, margin, (s) => {
         // The part of it within the square round the point whose line is over the floor.
-        const part = squareOf(piece, x, y, margin, (k, p) => p[k + 3] - h);
+        const part = squareOf(copyPiece(s), x, y, margin, (k, p) => p[k + 3] - h);
         if (part) for (let k = 0; k < part.length; k += 4) least = Math.min(least, part[k + 3] - DECK_THICKNESS);
         return false;
       });
@@ -183,8 +260,8 @@ function paved(edges: readonly Pick<RoadEdge, 'pts' | 'cls' | 'lanes' | 'back' |
     },
     heights(x, y, margin = 0) {
       let [surface, line] = [-Infinity, Infinity];
-      around(x, y, margin, (piece) => {
-        const part = squareOf(piece, x, y, margin);
+      around(x, y, margin, (s) => {
+        const part = squareOf(copyPiece(s), x, y, margin);
         if (part) for (let k = 0; k < part.length; k += 4) [surface, line] = [Math.max(surface, part[k + 2]), Math.min(line, part[k + 3])];
         return false;
       });
@@ -193,14 +270,26 @@ function paved(edges: readonly Pick<RoadEdge, 'pts' | 'cls' | 'lanes' | 'back' |
     cuts(x0, y0, x1, y1, lo, hi, margin = 0) {
       const out: number[][] = [];
       const seen = new Set<number>();
+      const minSurf = lo - UNDER_FLOOR;
+      const maxLine = hi + OVER_FLOOR;
       for (let bx = Math.floor(x0 / BUCKET); bx <= Math.floor(x1 / BUCKET); bx += 1) {
         for (let by = Math.floor(y0 / BUCKET); by <= Math.floor(y1 / BUCKET); by += 1) {
-          for (const s of buckets.get(key(bx, by)) ?? []) {
+          const id = bucketId.get(key(bx, by));
+          if (id === undefined) continue;
+          for (let idx = bucketStart[id], end = bucketStart[id + 1]; idx < end; idx += 1) {
+            const s = bucketItems[idx];
             if (seen.has(s)) continue;
             seen.add(s);
-            const box = boxes[s];
-            if (box[2] + margin < x0 || box[0] - margin > x1 || box[3] + margin < y0 || box[1] - margin > y1) continue;
-            const near = tooNear(pieces[s], lo, hi);
+            const bo = s * 4;
+            if (boxes[bo + 2] + margin < x0 || boxes[bo] - margin > x1 || boxes[bo + 3] + margin < y0 || boxes[bo + 1] - margin > y1) continue;
+            const start = offsets[s], pEnd = offsets[s + 1];
+            let any1 = false, any2 = false;
+            for (let k = start; k < pEnd; k += 4) {
+              if (verts[k + 2] > minSurf) any1 = true;
+              if (verts[k + 3] < maxLine) any2 = true;
+            }
+            if (!any1 || !any2) continue;
+            const near = tooNear(copyPiece(s), lo, hi);
             if (near) out.push(grown(near, margin));
           }
         }
@@ -208,6 +297,22 @@ function paved(edges: readonly Pick<RoadEdge, 'pts' | 'cls' | 'lanes' | 'back' |
       return out;
     },
   };
+}
+
+/** How far a point is from a convex outline stored in `verts[start..end)` (x, y, surface, line by fours): 0 inside it. */
+function distanceRange(verts: Float64Array, start: number, end: number, x: number, y: number): number {
+  let inside = true;
+  let least = Infinity;
+  for (let i = start, j = end - 4; i < end; j = i, i += 4) {
+    const ax = verts[j], ay = verts[j + 1], bx = verts[i], by = verts[i + 1];
+    const dx = bx - ax, dy = by - ay;
+    if (dx * (y - ay) - dy * (x - ax) < 0) inside = false;
+    const long = dx * dx + dy * dy;
+    const t = long > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / long)) : 0;
+    const d = Math.hypot(x - ax - dx * t, y - ay - dy * t);
+    if (d < least) least = d;
+  }
+  return inside ? 0 : least;
 }
 
 /**

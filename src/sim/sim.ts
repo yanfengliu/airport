@@ -129,6 +129,7 @@ export class Sim {
     this.run(Math.max(0, seconds - roadsFor));
     this.roadsRunning = true;
     this.run(Math.min(seconds, roadsFor));
+    this.terminals?.people.trimFieldCache();
   }
 
   checksum(): number {
