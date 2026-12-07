@@ -9,10 +9,10 @@ import { DEPARTURES_FLOOR_HEIGHT, type BridgeLine } from '../../shared/jet-bridg
 import { gateOpenings, GATE_DOOR_HEIGHT } from '../../shared/gate-openings.ts';
 import type { Building, Terminals } from '../../shared/layout.ts';
 import { DECK_THICKNESS, VEHICLE, type Paving } from '../../shared/paving.ts';
-import { MeshBuilder, fillPolygon, mergeOpenings, rgb, wallPolygon, type Opening } from '../builder.ts';
+import { MeshBuilder, fillPolygon, mergeOpenings, rgb, shade, wallPolygon, type Opening } from '../builder.ts';
 import type { FacadeTextures } from '../textures.ts';
 import type { NightGlow } from './buildings.ts';
-import { solidMesh } from './common.ts';
+import { PALETTE, solidMesh } from './common.ts';
 import { buildInternationalRoof } from './international-roof.ts';
 import { fillClear } from './split-floor.ts';
 
@@ -83,6 +83,7 @@ export function buildTerminalShells(terminals: Terminals, facades: FacadeTexture
   const roofs = new MeshBuilder();
   const white = rgb(0xd6d9dc);
   const roofTone = rgb(0xb4b9bf);
+  const terraceTone = shade(PALETTE.concrete, 1.08);
   const glassTone = rgb(0xffffff);
   // The doors the jet bridges dock at, cut at their thresholds' height.
   const doorHeight = DEPARTURES_FLOOR_HEIGHT;
@@ -99,16 +100,16 @@ export function buildTerminalShells(terminals: Terminals, facades: FacadeTexture
     }
     return found;
   };
-  const drawShell = (b: Pick<Building, 'poly' | 'minHeight' | 'height'>): void => {
+  const drawShell = (b: Pick<Building, 'poly' | 'minHeight' | 'height'>, roofPoly = b.poly, roofHeight = b.height, parapet = 0.5, roofColour = roofTone): void => {
     const top = b.height;
     const base = b.minHeight ?? 0;
     const glazedTop = Math.max(base + 1, top - FASCIA);
     wallPolygon(glass, b.poly, base, glazedTop, glassTone, 1, openings);
-    wallPolygon(trim, b.poly, glazedTop, top + 0.5, white, 0, openings);
+    wallPolygon(trim, b.poly, glazedTop, top + parapet, white, 0, openings);
     // A roof as a floor is: none where a road runs too near it, as along the hall's west front,
     // where its podium's curved face reaches out over the departures curb's road.
-    if (paving) fillClear(roofs, b.poly, paving, top, 0, roofTone, 0);
-    else fillPolygon(roofs, b.poly, top, roofTone);
+    if (paving) fillClear(roofs, roofPoly, paving, roofHeight, 0, roofColour, 0);
+    else fillPolygon(roofs, roofPoly, roofHeight, roofColour);
     if (base > 0.5) {
       // A bridge between buildings: close its underside so it is not hollow from below.
       wallPolygon(trim, b.poly, base - 0.6, base, white, 0, openings);
@@ -117,10 +118,20 @@ export function buildTerminalShells(terminals: Terminals, facades: FacadeTexture
   for (const b of terminals.buildings) {
     if (b.name === INTERNATIONAL_MAIN_HALL && mainHallParts.length) {
       // The map has each storey of the podium, its two shoulders, office block and ticket hall.
-      // Their individual outlines leave the spaces under the elevated decks open.
+      // Their individual outlines leave the spaces under the elevated decks open. The Level 2
+      // podium (7..13 m in OSM) overhangs the departures curb; trim its walls to sit beneath
+      // the 11.8 m sidewalk kerb and seat the Level 3 terrace and facade flush with the 12.2 m
+      // check-in floor.
       const hall = mainHallParts.reduce((tallest, p) => p.height > tallest.height ? p : tallest);
+      const terrace = 12.18;
       for (const part of mainHallParts) {
-        if (part !== hall) drawShell(part);
+        if (part === hall) continue;
+        if ((part.minHeight ?? 0) === 7 && part.height === 13) {
+          drawShell({ ...part, height: 11.75 }, b.poly, terrace, 0, terraceTone);
+          wallPolygon(trim, b.poly, 11.75, terrace, white, 0, openings);
+        } else if ((part.minHeight ?? 0) === 13) {
+          drawShell({ ...part, minHeight: terrace });
+        } else drawShell(part);
       }
       const roof = buildInternationalRoof(hall, glassMaterial);
       shell.add(roof.group);

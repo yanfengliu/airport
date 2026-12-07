@@ -2,6 +2,7 @@
 
 import * as THREE from 'three';
 import { bridgeLines } from '../shared/jet-bridge.ts';
+import { buildCurbDecks } from '../shared/curb-decks.ts';
 import { courtyard3 } from '../shared/courtyard3.ts';
 import type { Building, Layout, TerminalBuilding } from '../shared/layout.ts';
 import { pavingOf } from '../shared/paving.ts';
@@ -13,6 +14,7 @@ import { airfieldFurniture, airfieldLamps, buildAirfieldProps } from './static/a
 import { buildAirfieldGround } from './static/airfield.ts';
 import { buildBridges, type BridgeEnd } from './static/bridges.ts';
 import { buildBuildings, type NightGlow } from './static/buildings.ts';
+import { buildCurbDeckMeshes } from './static/curb-decks.ts';
 import { buildCuttings } from './static/cuttings.ts';
 import { buildGroundGlow } from './static/glow.ts';
 import { buildKitBuildings, kitBuildings } from './static/kit-buildings.ts';
@@ -106,7 +108,10 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map()): St
   // halls. And none in a cutting, on the road below.
   const inTerminal = withinAny(layout.terminals.buildings.map((b) => b.poly));
   const noPier = (x: number, y: number): boolean => inTerminal(x, y) || floors(x, y).length > 0;
-  group.add(buildRoads(layout.roads, noPier, cut.ends));
+  const paving = pavingOf(layout.roads.edges);
+  const curbDecks = buildCurbDecks(layout.roads.edges, layout.terminals.buildings, paving);
+  group.add(buildRoads(layout.roads, noPier, cut.ends, curbDecks.suppressParapet));
+  group.add(buildCurbDeckMeshes(curbDecks));
   group.add(buildRail(layout.rail, noPier));
   // The airfield's furniture, drawn with the models: the gates' floodlights are on its masts.
   const furniture = models.size ? airfieldFurniture(layout) : null;
@@ -122,7 +127,7 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map()): St
   glows.push(...buildings.glows);
 
   const lines = bridgeLines(layout);
-  const terminals = buildTerminalShells(layout.terminals, facades, drawn.mainHallParts, lines, pavingOf(layout.roads.edges));
+  const terminals = buildTerminalShells(layout.terminals, facades, drawn.mainHallParts, lines, paving);
   // The parts of the terminals above their roofs only: the houses are in the buildings above already.
   const roofParts = buildBuildings({ buildings: drawn.aboveRoofs, boxes: [] }, facades, () => false, false);
   terminals.shell.add(roofParts.group);

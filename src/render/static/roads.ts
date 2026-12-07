@@ -1,6 +1,7 @@
 // Roads: painted on the ground where they are at grade, built as decks on piers where they fly.
 
 import * as THREE from 'three';
+import type { ParapetSuppression } from '../../shared/curb-decks.ts';
 import type { RoadClass, RoadEdge, Roads } from '../../shared/layout.ts';
 import { passageOnTheGround } from '../../shared/apron-roads.ts';
 import type { Cuttings } from '../../shared/road-cuttings.ts';
@@ -165,7 +166,12 @@ export function junctionDiscs(roads: Roads): { x: number; y: number; z: number; 
  * of a tunnel is not drawn, but for the airside passages through the terminals' ground floors,
  * which are on the ground (shared/apron-roads.ts).
  */
-export function buildRoads(roads: Roads, carried: (x: number, y: number) => boolean = () => false, open: Cuttings['ends'] = []): THREE.Group {
+export function buildRoads(
+  roads: Roads,
+  carried: (x: number, y: number) => boolean = () => false,
+  open: Cuttings['ends'] = [],
+  suppressParapet?: ReadonlyMap<number, ParapetSuppression>,
+): THREE.Group {
   const group = new THREE.Group();
   group.name = 'roads';
 
@@ -178,13 +184,13 @@ export function buildRoads(roads: Roads, carried: (x: number, y: number) => bool
   const concrete = PALETTE.concrete;
   const white: RGB = [1, 1, 1];
 
-  const lay = (e: RoadEdge): void => {
+  const lay = (e: RoadEdge, suppress?: ParapetSuppression): void => {
     const spec = laneSpec(e);
     const width = laneRibbonWidth(spec);
     const runs = heightRuns(e);
     const up = runs.some((run) => run.up);
     if (up) {
-      deck(structure, e.pts, width, concrete);
+      deck(structure, e.pts, width, concrete, 1.05, suppress);
       piers(structure, e.pts, width, concrete, undefined, carried);
     } else if (maxZ(e) > RAISED_FROM) {
       // Raised a little, as where a road comes off a deck or onto one: its sides down to the
@@ -228,7 +234,10 @@ export function buildRoads(roads: Roads, carried: (x: number, y: number) => bool
       }
     }
   };
-  for (const e of roads.edges) if (!e.tunnel || passageOnTheGround(e)) lay(e);
+  for (let i = 0; i < roads.edges.length; i += 1) {
+    const e = roads.edges[i];
+    if (!e.tunnel || passageOnTheGround(e)) lay(e, suppressParapet?.get(i));
+  }
   // The open end of a tunnel is the tunnel's road for as far as it is open, with its own edge lines.
   for (const end of open) {
     const e = roads.edges[end.edge];
