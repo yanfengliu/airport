@@ -11,6 +11,8 @@
 // concourse's checkpoint is where its walking route from the hall crosses into it.
 // Rooms the map does have are used where they are; the rest are placed by those rules.
 
+import { buildCurbDecks, curbDecksOf, type CurbDecks } from '../../shared/curb-decks.ts';
+import { buildCurbDoors, indoorCurbWalls, isEntranceVestibule, type CurbDoor } from '../../shared/curb-doors.ts';
 import { indoorGateWalls } from '../../shared/gate-openings.ts';
 import { bridgeLines, DEPARTURES_FLOOR_HEIGHT } from '../../shared/jet-bridge.ts';
 import { passengerFloorEvidence } from '../../shared/passenger-floor-evidence.ts';
@@ -177,6 +179,10 @@ export interface TerminalPlan {
   piecesOn(on: number | IndoorFloor, pts: readonly number[], height?: number): StoreyPiece[];
   /** The roads' paving, where it is drawn and driven: no floor is where a road runs through it (src/shared/paving.ts), walked or drawn. */
   paving: Paving;
+  /** Terminal sidewalks, center islands and crosswalks derived from the fitted layout. */
+  curbDecks: CurbDecks;
+  /** Curbside entrance doorways cut in the terminal facades and opened through entrance vestibules. */
+  curbDoors: CurbDoor[];
   /** The glass along the floors' edges where a road runs through them (roadside.ts): walkers keep to their side of it. */
   roadside: RoadsideWall[];
   /** The rooms closed to travellers that stay closed: none of them cuts off floor that could be walked to without it. */
@@ -583,6 +589,15 @@ function prepareFloors(layout: Layout) {
   // under the International Terminal's hall, the airside roads across the domestic ground floors
   // and the outer edge of the domestic departures roads under their check-in floors.
   const paving = pavingOf(layout.roads.edges);
+  const curbDecks = curbDecksOf(layout, paving);
+  const curbDoors = buildCurbDoors(layout, curbDecks, new Map(), paving);
+  // Building-side entrance vestibules and indoor wall cuts follow the map's road lines rather than
+  // where `fitRoads` shifts lane paint, so the building's indoor plan does not move with the lanes.
+  const mappedRoads = layout.roads.edges.map((e) => (e.mapped ? { ...e, pts: e.mapped.pts, mapped: undefined } : e));
+  const mappedPaving = pavingOf(mappedRoads);
+  const mappedLayout = { roads: { ...layout.roads, edges: mappedRoads }, terminals: layout.terminals };
+  const mappedCurbDecks = buildCurbDecks(mappedRoads, layout.terminals.buildings, mappedPaving);
+  const buildingDoors = buildCurbDoors(mappedLayout, mappedCurbDecks, new Map(), mappedPaving);
   const clear = (floor: number) => (x: number, y: number): boolean => paving.clear(x, y, storeyAt(x, y)[floor], WALK_EDGE);
   const clearOf = [clear(FLOOR.arrivals), clear(FLOOR.landside), clear(FLOOR.airside)];
   const doorsByArea = new Map<string, Vec[]>();
@@ -626,6 +641,7 @@ function prepareFloors(layout: Layout) {
     return b;
   };
   let closed = known ?? (layout.terminals.closed ?? []).filter((r) => {
+    if (isEntranceVestibule(r, buildingDoors)) return false;
     const [x0, y0, x1, y1] = boxOf(r);
     return !doors.some(([x, y]) => x >= x0 - 6 && x <= x1 + 6 && y >= y0 - 6 && y <= y1 + 6 && (insidePolygon(r.poly, x, y) || nearRing(r.poly.outer, x, y, 6)));
   });
@@ -696,7 +712,10 @@ function prepareFloors(layout: Layout) {
   // The walls drawn inside, with their doorways: a step across one costs a long way round, on the
   // floors of the slab it stands on.
   const storeyed = storeyFloors(storeyAt, landside);
-  const drawn = indoorGateWalls(layout.terminals.walls ?? [], bridgeLines(layout).map((line) => line.threshold));
+  const drawn = indoorCurbWalls(
+    indoorGateWalls(layout.terminals.walls ?? [], bridgeLines(layout).map((line) => line.threshold)),
+    buildingDoors,
+  );
   // The glass along the floors' edges where a road runs through them: the arrivals floor in the
   // halls and on the landside, and all over a building where it is a slab; the departures level
   // all over each building.
@@ -708,7 +727,7 @@ function prepareFloors(layout: Layout) {
     { floor: 'departures', outlines: departures, heights: distinct([FLOOR.landside, FLOOR.airside]), heightAt: (x, y) => storeyAt(x, y)[landside(x, y) ? FLOOR.landside : FLOOR.airside], floorAt: () => true },
   ]);
   GLASS.set(layout, roadside);
-  return { buildings, landside, inHall, walkways, departuresHeights, claimAisles, floorEvidence, whole, doorsByArea, closed, floorPolygons, keep, inClosed, cleanGrids, drawn, storeysOf, buildingAt, storeyAt, storeyed, paving, roadside, arrivalsSlab };
+  return { buildings, landside, inHall, walkways, departuresHeights, claimAisles, floorEvidence, whole, doorsByArea, closed, floorPolygons, keep, inClosed, cleanGrids, drawn, storeysOf, buildingAt, storeyAt, storeyed, paving, curbDecks, curbDoors, roadside, arrivalsSlab };
 }
 
 /** The walkable floors of the terminals, shaped by `shape`, with the walls in them. */
@@ -731,7 +750,7 @@ function shapeFloors(base: ReturnType<typeof prepareFloors>, shape: FloorShape |
 
 /** The plan of the terminals: the floors, shaped as `shape` says, and the places on them. */
 function planOf(layout: Layout, airlines: readonly { code: string; areas: readonly string[]; internationalAreas: readonly string[] }[], shape: FloorShape | null, floors: ReturnType<typeof shapeFloors>): TerminalPlan {
-  const { buildings, landside, inHall, walkways, departuresHeights, claimAisles, floorEvidence, whole, doorsByArea, closed, grids, walls, drawn, storeysOf, buildingAt, storeyAt, storeyed, paving, roadside, arrivalsSlab } = floors;
+  const { buildings, landside, inHall, walkways, departuresHeights, claimAisles, floorEvidence, whole, doorsByArea, closed, grids, walls, drawn, storeysOf, buildingAt, storeyAt, storeyed, paving, curbDecks, curbDoors, roadside, arrivalsSlab } = floors;
   // A walkable cell is as high as that floor of the building it is in, or of the nearest.
   const cellBuilding = grids.map((grid) => Int32Array.from({ length: grid.count }, (_, c) => buildingAt(grid.cx[c], grid.cy[c])));
   const heights = grids.map((grid, floor) => Float64Array.from({ length: grid.count }, (_, c) => storeyAt(grid.cx[c], grid.cy[c])[floor]));
@@ -1019,6 +1038,8 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
     floorsAt: storeyed.floorsAt,
     piecesOn: storeyed.piecesOn,
     paving,
+    curbDecks,
+    curbDoors,
     roadside,
     closed,
     places,

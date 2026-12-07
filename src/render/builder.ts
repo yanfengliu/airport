@@ -158,16 +158,45 @@ export function wallPolygon(b: MeshBuilder, poly: PolygonData, h0: number, h1: n
         const d = b.vertex(ax, ay, high, nx, ny, 0, c, u0, high * uvScale);
         b.quad(a, bb, cc, d);
       };
-      let at = 0;
-      for (const { from, to, bottom, top } of openings ? openings([x0, y0, x1, y1]) : []) {
-        // An opening outside this wall's span leaves it whole.
-        if (bottom >= h1 || top <= h0) continue;
-        panel(at, from, h0, h1);
-        panel(from, to, h0, bottom);
-        panel(from, to, top, h1);
-        at = to;
+      const active = (openings ? openings([x0, y0, x1, y1]) : []).filter((o) => o.to > o.from && o.bottom < h1 && o.top > h0);
+      if (!active.length) {
+        panel(0, 1, h0, h1);
+      } else {
+        // Exact 2D subtraction of openings on this edge so stacked storeys (e.g. an arrivals door
+        // beneath a departures door or elevated road) keep the solid spandrel between them.
+        const stops = [0, 1];
+        for (const o of active) {
+          const f = Math.max(0, Math.min(1, o.from));
+          const t = Math.max(0, Math.min(1, o.to));
+          if (f > 0 && f < 1) stops.push(f);
+          if (t > 0 && t < 1) stops.push(t);
+        }
+        stops.sort((a, b2) => a - b2);
+        const xs: number[] = [stops[0]];
+        for (let s = 1; s < stops.length; s += 1) {
+          if (stops[s] - xs[xs.length - 1] > 1e-6) xs.push(stops[s]);
+        }
+        for (let s = 0; s < xs.length - 1; s += 1) {
+          const from = xs[s];
+          const to = xs[s + 1];
+          const mid = (from + to) / 2;
+          const holes: [number, number][] = [];
+          for (const o of active) {
+            if (o.from <= mid && o.to >= mid) holes.push([Math.max(h0, o.bottom), Math.min(h1, o.top)]);
+          }
+          if (!holes.length) {
+            panel(from, to, h0, h1);
+            continue;
+          }
+          holes.sort((a, b2) => a[0] - b2[0]);
+          let zAt = h0;
+          for (const [lo, hi] of holes) {
+            if (lo > zAt) panel(from, to, zAt, lo);
+            if (hi > zAt) zAt = hi;
+          }
+          if (zAt < h1) panel(from, to, zAt, h1);
+        }
       }
-      panel(at, 1, h0, h1);
       run += len;
     }
   }

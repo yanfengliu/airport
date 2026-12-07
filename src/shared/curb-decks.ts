@@ -4,7 +4,7 @@
 // simulation and tests.
 
 import { flatRingDistance } from './geo.ts';
-import type { IndoorFloor, PolygonData, RoadEdge, TerminalBuilding } from './layout.ts';
+import type { IndoorFloor, Layout, PolygonData, RoadEdge, TerminalBuilding } from './layout.ts';
 import { DECK_THICKNESS, type Paving, VEHICLE, pavingOf } from './paving.ts';
 import { ELEVATED_FROM, pavedSides, roadWidth, surfaceHeight } from './road-spec.ts';
 import { buildingStoreys, KERB_STEP } from './storeys.ts';
@@ -703,4 +703,16 @@ export function buildCurbDecks(
   }
 
   return { roles, sidewalks, islands, crosswalks, suppressParapet };
+}
+
+const DECKS_CACHE = new WeakMap<Layout, CurbDecks>();
+
+/** Cached `buildCurbDecks` for a layout, shared across renderer, navigation plan and simulation. */
+export function curbDecksOf(layout: Layout, paving: Paving = pavingOf(layout.roads.edges)): CurbDecks {
+  let cached = DECKS_CACHE.get(layout);
+  if (!cached) {
+    cached = buildCurbDecks(layout.roads.edges, layout.terminals.buildings, paving);
+    DECKS_CACHE.set(layout, cached);
+  }
+  return cached;
 }
