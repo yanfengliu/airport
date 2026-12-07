@@ -131,30 +131,30 @@ async function start(): Promise<void> {
   const lots = [...parkingLots(layout), ...garageRoofs(layout, kit?.placements ?? [], kit?.replaced ?? new Set())];
   const parked = new ParkedCars(lots, parkedCars(lots), models);
   const trainLayer = new TrainLayer(models);
-  // Interiors and walkers are built lazily on the first cutaway so the default outside view
-  // pays neither their build time nor their geometry, texture and character-crowd memory.
-  let peopleLayer: PeopleLayer | null = null;
+  // Walkers draw outdoor curbside travellers even with roofs on (crowds are allocated lazily on
+  // first near draw); terminal interiors remain lazy on the first cutaway so outside load stays light.
+  const peopleLayer = new PeopleLayer(60_000, models);
   let interiors: ReturnType<typeof buildInteriors> | null = null;
-  const ensureInside = (): void => {
-    if (peopleLayer && interiors) return;
-    peopleLayer = new PeopleLayer(60_000, models);
+  const ensureInteriors = (): void => {
+    if (interiors) return;
     interiors = buildInteriors(layout, sim.terminals!, models);
-    stage.scene.add(peopleLayer.group, interiors.departures, interiors.arrivals);
+    stage.scene.add(interiors.departures, interiors.arrivals);
   };
-  stage.scene.add(aircraftLayer.group, gseLayer.group, bridgeLayer.group, vehicleLayer.group, parked.group, trainLayer.group);
+  stage.scene.add(aircraftLayer.group, gseLayer.group, bridgeLayer.group, vehicleLayer.group, parked.group, trainLayer.group, peopleLayer.group);
   let inside: Inside = 'off';
   /** Lift the terminal roofs and show one level inside, or put them back. */
   const setInside = (next: Inside): void => {
     inside = next;
     world.terminalShell.visible = next === 'off';
     showBridgeInterior(next !== 'off');
-    if (next !== 'off') ensureInside();
-    if (interiors && peopleLayer) {
+    if (next !== 'off') ensureInteriors();
+    if (interiors) {
       interiors.departures.visible = next === 'departures';
       interiors.arrivals.visible = next === 'arrivals';
-      peopleLayer.group.visible = next !== 'off';
-      peopleLayer.floors = [next === 'arrivals', next === 'departures', next === 'departures'];
     }
+    peopleLayer.group.visible = true;
+    peopleLayer.showCurb = true;
+    peopleLayer.floors = [next === 'arrivals', next === 'departures', next === 'departures'];
   };
   const asked = params.get('inside');
   setInside(asked === 'departures' || asked === 'arrivals' ? asked : 'off');
@@ -387,11 +387,11 @@ async function start(): Promise<void> {
     if (sim.roads) vehicleLayer.update(sim.roads.traffic.vehicles, poseOf, owed / CONFIG.dt, camera.distance, lamps, camera.x, camera.y);
     parked.update(stage.camera);
     if (sim.transit) trainLayer.update(sim.transit, owed / CONFIG.dt, sim.time + owed);
-    if (sim.terminals && inside !== 'off' && peopleLayer && interiors) {
+    if (sim.terminals) {
       peopleLayer.fittings = sim.terminals.fittings;
       peopleLayer.claims = sim.terminals;
       peopleLayer.update(sim.terminals.people, owed / CONFIG.dt, camera.distance, camera.x, camera.y, poseTime);
-      interiors.update(sim.terminals, poseTime, camera.distance);
+      if (inside !== 'off' && interiors) interiors.update(sim.terminals, poseTime, camera.distance);
     }
     // Whatever moves on its own, the water and the lights that flash, keeps the simulation's time
     // as drawn, as people standing about do, so that nothing moves while it is paused.
@@ -462,7 +462,7 @@ async function start(): Promise<void> {
     renderInfo: () => ({ calls: stage.renderer.info.render.calls, triangles: stage.renderer.info.render.triangles }),
     ops: () => opsSnapshot(sim),
     /** What is drawn: the terminal roofs, each cut-away level, the walkers; and the weather's haze. */
-    layers: () => ({ roofs: world.terminalShell.visible, departures: interiors?.departures.visible ?? false, arrivals: interiors?.arrivals.visible ?? false, people: peopleLayer?.group.visible ?? false, haze: stage.haze, fog: stage.fogDensity }),
+    layers: () => ({ roofs: world.terminalShell.visible, departures: interiors?.departures.visible ?? false, arrivals: interiors?.arrivals.visible ?? false, people: peopleLayer.group.visible, haze: stage.haze, fog: stage.fogDensity }),
     selected: () => selected,
     following: () => (camera.isFollowing ? followed : null),
     operator: () => ({ weather: operator.weather, runways: [...operator.runways], checkpoints: [...operator.checkpoints] }),

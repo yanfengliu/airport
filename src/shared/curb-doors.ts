@@ -110,6 +110,35 @@ function osmLevelForHeight(h: number): number {
   return 2;
 }
 
+/**
+ * Multi-part exterior shell buildings belonging to a terminal (such as the International Terminal
+ * Main Hall's six stacked shell parts including its Level 3 glass drum vestibules), keyed by
+ * terminal building index. Pure geometry shared by the exterior renderer and navigation plan.
+ */
+export function terminalShellParts(
+  layout: Pick<Layout, 'terminals' | 'buildings'>,
+): Map<number, Building[]> {
+  const result = new Map<number, Building[]>();
+  const hallIdx = layout.terminals.buildings.findIndex((b) => b.name === 'International Terminal Main Hall');
+  if (hallIdx < 0) return result;
+  const hallRing = layout.terminals.buildings[hallIdx].poly.outer;
+  const parts: Building[] = [];
+  for (const b of layout.buildings.buildings) {
+    const outer = b.poly.outer;
+    const count = outer.length / 2;
+    if (count < 3) continue;
+    let within = 0;
+    for (let i = 0; i < outer.length; i += 2) {
+      const x = outer[i];
+      const y = outer[i + 1];
+      if (pointInRing(x, y, hallRing) || flatRingDistance(x, y, hallRing) <= 1) within += 1;
+    }
+    if (within >= 0.8 * count) parts.push(b);
+  }
+  if (parts.length) result.set(hallIdx, parts);
+  return result;
+}
+
 /** Nearest point on any sidewalk's building-edge B for `(building, floor)`, returning its distance and kerb direction. */
 function nearestSidewalkEdge(
   x: number,

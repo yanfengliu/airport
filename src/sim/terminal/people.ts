@@ -14,7 +14,7 @@ export const ROLE = { passenger: 0, security: 1, agent: 2, gate: 3, shop: 4, cle
 export type RoleName = keyof typeof ROLE;
 
 /** What a person is doing this moment. */
-export const ACT = { idle: 0, walk: 1, toPoint: 2, queued: 3, served: 4, wait: 5, exit: 6, bridge: 7, away: 8 } as const;
+export const ACT = { idle: 0, walk: 1, toPoint: 2, queued: 3, served: 4, wait: 5, exit: 6, bridge: 7, away: 8, curb: 9 } as const;
 
 /** How a person holds themselves: standing, or sitting in a seat. */
 export const POSE = { standing: 0, sitting: 1 } as const;
@@ -51,14 +51,30 @@ const { arrived: ARRIVED, enterReach: ENTER_REACH } = CONFIG.walking;
 const CROWD = CONFIG.walking.crowd;
 
 export const BRIDGE_FLOW = { boarding: 1, arriving: 2 } as const;
+export const CURB_FLOW = { entering: 1, leaving: 2 } as const;
 export const BRIDGE_ROW_DEPTH = 0.75;
 export const BRIDGE_FILE_SPACING = 0.68;
 export const TRAILING_BAG = 0.5;
+/** Maximum seconds a pedestrian waits at a zebra crosswalk before stepping out into a busy kerb lane. */
+const MAX_CROSSWALK_WAIT = 8;
+
+export interface CurbWaypoint {
+  x: number;
+  y: number;
+  height: number;
+  /** When present on a curb-cut waypoint, wait here until traffic on `innerEdge` at `innerS` clears. */
+  crosswalk?: { innerEdge: number; innerS: number };
+}
+
 type BoardingDoor = WalkwayPoint & { ux: number; uy: number; index: number };
 type Crossing = { points: readonly WalkwayPoint[]; next: number; transfer?: { x: number; y: number }; door?: BoardingDoor };
+type CurbCrossing = { points: readonly CurbWaypoint[]; next: number; waited: number };
 
 export interface PeopleEvents {
   bridgeEnded?(person: number, direction: number): void;
+  curbEnded?(person: number, direction: number): void;
+  /** Whether a pedestrian waiting at a curb-cut may cross `innerEdge` at longitudinal distance `innerS`. */
+  crosswalkClear?(innerEdge: number, innerS: number): boolean;
   /** A `notify` step was reached. */
   notify(person: number, event: number): void;
   /** A person was called to a server after waiting `waited` seconds, and finished being served. */
@@ -85,6 +101,9 @@ export class People {
   /** 0 on a terminal floor, 1 walking to an aircraft, 2 walking from it. */
   bridge: Uint8Array;
   private readonly crossings = new Map<number, Crossing>();
+  /** 0 inside the terminal, 1 walking in from a departures curb, 2 walking out to an arrivals curb. */
+  curb: Uint8Array;
+  private readonly curbCrossings = new Map<number, CurbCrossing>();
   /** One past the highest index ever used. */
   high = 0;
   /** How many walks have found the walker on floor cut off from where it was going, and sent it straight there instead, through whatever is between. */
@@ -194,6 +213,7 @@ export class People {
     const n = Math.min(capacity, INITIAL_STORE);
     this.allocated = n;
     this.bridge = new Uint8Array(n);
+    this.curb = new Uint8Array(n);
     this.grids = grids;
     this.floorHeight = floorHeight;
     this.alive = new Uint8Array(n);
@@ -251,6 +271,7 @@ export class People {
     const f32 = (a: Float32Array, fill = 0): Float32Array => { const b = new Float32Array(n); if (fill !== 0 || Number.isNaN(fill)) b.fill(fill, prev); b.set(a); return b; };
     const f64 = (a: Float64Array): Float64Array => { const b = new Float64Array(n); b.set(a); return b; };
     this.bridge = u8(this.bridge);
+    this.curb = u8(this.curb);
     this.alive = u8(this.alive);
     this.role = u8(this.role);
     this.act = u8(this.act);
@@ -436,6 +457,8 @@ export class People {
     if (id < 0) return -1;
     if (id >= this.allocated) this.grow(id + 1);
     this.alive[id] = 1;
+    this.bridge[id] = 0;
+    this.curb[id] = 0;
     this.serial[id] = ++this.serials;
     this.role[id] = role;
     this.size[id] = size;
@@ -473,6 +496,8 @@ export class People {
     if (this.queue[id] >= 0) this.queues[this.queue[id]].leave(id);
     this.crossings.delete(id);
     this.bridge[id] = 0;
+    this.curbCrossings.delete(id);
+    this.curb[id] = 0;
     this.departureCases.delete(id);
     this.alive[id] = 0;
     this.queue[id] = -1;
@@ -499,7 +524,7 @@ export class People {
     this.pc[id] = 0;
     // Called back from behind a door: back on the floor where they went through it.
     if (this.act[id] === ACT.away) this.enterCell(id);
-    this.act[id] = this.bridge[id] ? ACT.bridge : ACT.idle;
+    this.act[id] = this.bridge[id] ? ACT.bridge : this.curb[id] ? ACT.curb : ACT.idle;
     if (this.queue[id] >= 0) {
       this.queues[this.queue[id]].leave(id);
       this.queue[id] = -1;
@@ -576,6 +601,8 @@ export class People {
     }
     this.crossings.delete(id);
     this.bridge[id] = 0;
+    this.curbCrossings.delete(id);
+    this.curb[id] = 0;
     this.act[id] = ACT.idle;
     if (crossing.door) {
       this.x[id] = crossing.door.x;
@@ -589,6 +616,98 @@ export class People {
       this.enterCell(id);
     }
     this.events?.bridgeEnded?.(id, direction);
+  }
+
+  /**
+   * Walk along an outdoor terminal sidewalk, center island and crosswalk between a curb vehicle
+   * and an open entrance door. Entering parties take an indoor cell when they clear the threshold;
+   * leaving parties remain at the kerb for one interpolation interval before `curbEnded` removes them.
+   */
+  followCurb(id: number, points: readonly CurbWaypoint[], direction: 1 | 2): void {
+    const first = points[0];
+    this.leaveCell(id);
+    if (direction === CURB_FLOW.entering) {
+      this.x[id] = this.px[id] = first.x;
+      this.y[id] = this.py[id] = first.y;
+      this.h[id] = this.ph[id] = first.height;
+    } else {
+      this.x[id] = first.x;
+      this.y[id] = first.y;
+      this.h[id] = first.height;
+    }
+    if (points.length >= 2) {
+      const dx = points[1].x - first.x;
+      const dy = points[1].y - first.y;
+      if (Math.hypot(dx, dy) > 0.001) this.facing[id] = Math.atan2(dy, dx);
+    }
+    this.curb[id] = direction;
+    this.act[id] = ACT.curb;
+    this.pose[id] = POSE.standing;
+    this.seat[id] = -1;
+    this.curbCrossings.set(id, { points, next: 1, waited: 0 });
+  }
+
+  /** Final waypoint of an active curb walk (used when redirecting a departing party still outside). */
+  curbTarget(id: number): { x: number; y: number } | null {
+    const end = this.curbCrossings.get(id)?.points.at(-1);
+    return end ? { x: end.x, y: end.y } : null;
+  }
+
+  private crossCurb(id: number, distance: number, dt: number): void {
+    const crossing = this.curbCrossings.get(id);
+    const direction = this.curb[id];
+    if (!crossing) {
+      this.curb[id] = 0;
+      this.act[id] = ACT.idle;
+      return;
+    }
+    const leaving = direction === CURB_FLOW.leaving;
+    while (crossing.next < crossing.points.length) {
+      if (distance <= 0) return;
+      const prev = crossing.points[crossing.next - 1];
+      const goal = crossing.points[crossing.next];
+      // Yield at a zebra crosswalk curb-cut while oncoming traffic is close on the inner kerb lane.
+      if (
+        prev?.crosswalk &&
+        crossing.waited < MAX_CROSSWALK_WAIT &&
+        Math.hypot(this.x[id] - prev.x, this.y[id] - prev.y) < 0.15 &&
+        this.events?.crosswalkClear &&
+        !this.events.crosswalkClear(prev.crosswalk.innerEdge, prev.crosswalk.innerS)
+      ) {
+        if (Math.hypot(goal.x - this.x[id], goal.y - this.y[id]) > 0.001) {
+          this.facing[id] = Math.atan2(goal.y - this.y[id], goal.x - this.x[id]);
+        }
+        crossing.waited += dt;
+        return;
+      }
+      crossing.waited = 0;
+      const dx = goal.x - this.x[id];
+      const dy = goal.y - this.y[id];
+      const dh = goal.height - this.h[id];
+      const length = Math.hypot(dx, dy, dh);
+      if (Math.hypot(dx, dy) > 0.001) this.facing[id] = Math.atan2(dy, dx);
+      if (length > distance) {
+        const fraction = distance / length;
+        this.x[id] += dx * fraction;
+        this.y[id] += dy * fraction;
+        this.h[id] += dh * fraction;
+        return;
+      }
+      this.x[id] = goal.x;
+      this.y[id] = goal.y;
+      this.h[id] = goal.height;
+      distance -= length;
+      crossing.next += 1;
+      if (leaving && crossing.next === crossing.points.length) return;
+    }
+    this.curbCrossings.delete(id);
+    this.curb[id] = 0;
+    this.act[id] = ACT.idle;
+    if (!leaving) {
+      this.enterCell(id);
+      if (this.cell[id] >= 0) this.h[id] = this.floorHeight(this.floor[id], this.cell[id]);
+    }
+    this.events?.curbEnded?.(id, direction);
   }
 
   private enterCell(id: number): void {
@@ -634,6 +753,9 @@ export class People {
       switch (this.act[id]) {
         case ACT.bridge:
           this.crossBridge(id, this.speed[id] * dt);
+          break;
+        case ACT.curb:
+          this.crossCurb(id, this.speed[id] * dt, dt);
           break;
         case ACT.walk:
           this.walk(id, dt);

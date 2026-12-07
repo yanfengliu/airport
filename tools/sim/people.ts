@@ -71,7 +71,7 @@ while (sim.time < end) {
         madeNoWay.add(was.serial);
         console.log(`made no way: #${was.serial} at ${p.x[id].toFixed(1)}, ${p.y[id].toFixed(1)} on floor ${p.floor[id]}, making for cell ${cell} since ${formatClock(sim.secondsOfDay - NO_WAY)}`);
       }
-      const here = p.alive[id] && p.act[id] !== ACT.bridge && !p.bridge[id] ? (t.plan.grids[p.floor[id]]?.cellAt(p.x[id], p.y[id]) ?? -1) : -1;
+      const here = p.alive[id] && p.act[id] !== ACT.bridge && !p.bridge[id] && p.act[id] !== ACT.curb && !p.curb[id] ? (t.plan.grids[p.floor[id]]?.cellAt(p.x[id], p.y[id]) ?? -1) : -1;
       if (here >= 0 && Math.abs(p.h[id] - t.plan.heights[p.floor[id]][here]) > 0.01 && !offHeight.has(p.serial[id])) {
         offHeight.add(p.serial[id]);
         if (offHeight.size <= 5) console.log(`off its floor's height: #${p.serial[id]} at ${p.x[id].toFixed(1)}, ${p.y[id].toFixed(1)} on floor ${p.floor[id]}, ${p.h[id].toFixed(2)} m where the floor is ${t.plan.heights[p.floor[id]][here].toFixed(2)} m, at ${formatClock(sim.secondsOfDay)}`);

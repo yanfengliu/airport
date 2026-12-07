@@ -77,8 +77,9 @@ export class Sim {
     this.transit = options.roads ? buildTransit(layout.rail) : null;
     this.terminals = options.people ? new Terminals(layout, this.airside.book, rng.fork('terminals'), options.startTime, (visit) => this.airside.byIdMap.get(visit.aircraft)) : null;
     this.roads?.airport.connectFlights(this.airside.book, layout.airfield.stands, this.terminals?.plan ?? passengerHalls(layout));
-    // With trains as well, those who come and go by AirTrain and BART ride them.
+    // With trains as well, those who come and go by AirTrain and BART ride them; with roads, those at the curbs step from and to stopped vehicles.
     if (this.terminals && this.transit) this.terminals.connectTrains(this.transit);
+    if (this.terminals && this.roads) this.terminals.connectRoads(this.roads);
   }
 
   get secondsOfDay(): number {

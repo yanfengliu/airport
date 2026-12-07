@@ -112,6 +112,26 @@ export interface CurbDecks {
   suppressParapet: Map<number, ParapetSuppression>;
 }
 
+/** Whether `(x, y, z)` lies within any painted pedestrian zebra crosswalk strip connecting a center island to a terminal sidewalk. */
+export function isOnCurbCrosswalk(
+  crosswalks: readonly CurbCrosswalk[],
+  x: number,
+  y: number,
+  z: number,
+): boolean {
+  for (const cw of crosswalks) {
+    if (Math.abs(z - cw.z) > 0.6) continue;
+    const c = Math.cos(cw.heading);
+    const s = Math.sin(cw.heading);
+    const dx = x - cw.x;
+    const dy = y - cw.y;
+    const along = Math.abs(dx * c + dy * s);
+    const across = Math.abs(-dx * s + dy * c);
+    if (along <= cw.width / 2 + 0.5 && across <= cw.span / 2 + 1.4) return true;
+  }
+  return false;
+}
+
 interface SampledRoad {
   edge: number;
   e: RoadEdge;

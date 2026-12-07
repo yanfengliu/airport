@@ -20,6 +20,7 @@ import { loadLayoutFromDisk } from '../../test/helpers/layout.ts';
 import { EDGE, type Fitting } from '../../src/sim/terminal/fittings.ts';
 import { ACT, ROLE } from '../../src/sim/terminal/people.ts';
 import type { Sim } from '../../src/sim/sim.ts';
+import { isOnCurbCrosswalk } from '../../src/shared/curb-decks.ts';
 import { eachInTheWay, floorsIn } from '../../src/shared/storeys.ts';
 import { activityName, appSim, clockOf, hhmm, parseClock, SegmentIndex, STEP_SECONDS, wallsByFloor, type AppMoment } from './study.ts';
 
@@ -154,9 +155,10 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
         continue;
       }
       const onBridge = people.act[p] === ACT.bridge || people.bridge[p] !== 0;
+      const onCurb = people.act[p] === ACT.curb || people.curb[p] !== 0;
       const same = pf[p] === people.floor[p] && ps[p] === people.serial[p] && !onBridge;
-      // Wherever they are on a floor, moving or not, at its height there: a bridge has its own grade.
-      const cell = onBridge ? -1 : (t.plan.grids[people.floor[p]]?.cellAt(people.x[p], people.y[p]) ?? -1);
+      // Wherever they are on a floor, moving or not, at its height there: bridges and outdoor sidewalks carry their own grade.
+      const cell = onBridge || onCurb ? -1 : (t.plan.grids[people.floor[p]]?.cellAt(people.x[p], people.y[p]) ?? -1);
       if (cell >= 0 && Math.abs(people.h[p] - t.plan.heights[people.floor[p]][cell]) > 0.01) {
         const role = ROLES[people.role[p]] ?? `role ${people.role[p]}`;
         report({ rule: 'height', step, person: p, x: people.x[p], y: people.y[p], floor: people.floor[p], key: `${role} · ${activityName(people.act[p])}`, note: `at ${people.h[p].toFixed(2)} m on floor at ${t.plan.heights[people.floor[p]][cell].toFixed(2)} m` }, `height ${people.serial[p]}`);
@@ -165,7 +167,7 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
       // at, as on one slab with the floor they left, or down or up a storey; off the roads; and on
       // the side of the glass along a road that the middle of the cell they take is (review 0 of work
       // unit 9, F10). Where they stand at the end of the step, the walk on begun or not.
-      if (pf[p] >= 0 && pf[p] !== people.floor[p] && ps[p] === people.serial[p] && !onBridge) {
+      if (pf[p] >= 0 && pf[p] !== people.floor[p] && ps[p] === people.serial[p] && !onBridge && !onCurb) {
         study.landed += 1;
         const lv = people.floor[p];
         const grid = t.plan.grids[lv];
@@ -195,7 +197,7 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
           const wall = walls[lv].crossing(x0, y0, x1, y1);
           if (wall) report({ rule: 'wall', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: `indoor wall ${wall.tag}` });
           if (roadside[lv].crossing(x0, y0, x1, y1)) report({ rule: 'road', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: 'through the glass along a road' });
-          else if (!t.plan.paving.clear(x1, y1, people.h[p])) report({ rule: 'road', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: 'onto a road' });
+          else if (!t.plan.paving.clear(x1, y1, people.h[p]) && !(onCurb && isOnCurbCrosswalk(t.plan.curbDecks.crosswalks, x1, y1, people.h[p]))) report({ rule: 'road', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: 'onto a road' });
           const room = rooms[lv].crossing(x0, y0, x1, y1);
           if (room) report({ rule: 'room', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: room.tag });
           const thing = furniture[lv].crossing(x0, y0, x1, y1);

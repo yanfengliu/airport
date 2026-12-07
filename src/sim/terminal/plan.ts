@@ -12,7 +12,7 @@
 // Rooms the map does have are used where they are; the rest are placed by those rules.
 
 import { buildCurbDecks, curbDecksOf, type CurbDecks } from '../../shared/curb-decks.ts';
-import { buildCurbDoors, indoorCurbWalls, isEntranceVestibule, type CurbDoor } from '../../shared/curb-doors.ts';
+import { buildCurbDoors, indoorCurbWalls, isEntranceVestibule, terminalShellParts, type CurbDoor } from '../../shared/curb-doors.ts';
 import { indoorGateWalls } from '../../shared/gate-openings.ts';
 import { bridgeLines, DEPARTURES_FLOOR_HEIGHT } from '../../shared/jet-bridge.ts';
 import { passengerFloorEvidence } from '../../shared/passenger-floor-evidence.ts';
@@ -590,14 +590,15 @@ function prepareFloors(layout: Layout) {
   // and the outer edge of the domestic departures roads under their check-in floors.
   const paving = pavingOf(layout.roads.edges);
   const curbDecks = curbDecksOf(layout, paving);
-  const curbDoors = buildCurbDoors(layout, curbDecks, new Map(), paving);
+  const shellParts = terminalShellParts(layout);
+  const curbDoors = buildCurbDoors(layout, curbDecks, shellParts, paving);
   // Building-side entrance vestibules and indoor wall cuts follow the map's road lines rather than
   // where `fitRoads` shifts lane paint, so the building's indoor plan does not move with the lanes.
   const mappedRoads = layout.roads.edges.map((e) => (e.mapped ? { ...e, pts: e.mapped.pts, mapped: undefined } : e));
   const mappedPaving = pavingOf(mappedRoads);
   const mappedLayout = { roads: { ...layout.roads, edges: mappedRoads }, terminals: layout.terminals };
   const mappedCurbDecks = buildCurbDecks(mappedRoads, layout.terminals.buildings, mappedPaving);
-  const buildingDoors = buildCurbDoors(mappedLayout, mappedCurbDecks, new Map(), mappedPaving);
+  const buildingDoors = buildCurbDoors(mappedLayout, mappedCurbDecks, shellParts, mappedPaving);
   const clear = (floor: number) => (x: number, y: number): boolean => paving.clear(x, y, storeyAt(x, y)[floor], WALK_EDGE);
   const clearOf = [clear(FLOOR.arrivals), clear(FLOOR.landside), clear(FLOOR.airside)];
   const doorsByArea = new Map<string, Vec[]>();

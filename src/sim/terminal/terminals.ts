@@ -27,7 +27,9 @@ import { cellBeside, linkNear, type Link } from './staff-commutes.ts';
 import { UNREACHABLE } from '../behaviour/walking/grid.ts';
 import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
 import { PassengerBridges, type ParkedAircraft, type Passage } from './passenger-bridges.ts';
-import { ACT, BRIDGE_FLOW, People, POSE, ROLE, STEP } from './people.ts';
+import { ACT, BRIDGE_FLOW, CURB_FLOW, People, POSE, ROLE, STEP } from './people.ts';
+import { CurbWalks } from './curb-walk.ts';
+import type { RoadSim } from '../roads/roads.ts';
 import { FLOOR, WALL_THROUGH, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
 import { LANE_WIDTH, LINE_GAP, lanesFor, ROPE_FOOT, ServiceQueue, TURN_IN, wayToServer, wayFromServer, type ServerAt } from './queue.ts';
 import { Obstacles } from '../behaviour/walking/obstacles.ts';
@@ -137,7 +139,7 @@ const SERVER_ROOM: Partial<Record<PlaceKind, { along: number; across: number; ha
 /** How far from a checkpoint the screened may step across to the concourse's floor, metres: its widest bank of lanes and then some. */
 const CHECKPOINT_REACH = 80;
 
-const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11, atRestroom: 12, stallDone: 13, washed: 14, restroomGiveUp: 15, janitorAt: 16, janitorCheck: 17, janitorMore: 18, atMachines: 19, ticketDone: 20, ticketGiveUp: 21, outOfRestroom: 22, atPost: 23, atDoor: 24, atService: 25, reported: 26, penDrop: 27, atDesks: 28, deskDone: 29, atRoom: 30, atLoad: 31, atBeltEnd: 32, inspected: 33, atRoomPlace: 34 } as const;
+const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11, atRestroom: 12, stallDone: 13, washed: 14, restroomGiveUp: 15, janitorAt: 16, janitorCheck: 17, janitorMore: 18, atMachines: 19, ticketDone: 20, ticketGiveUp: 21, outOfRestroom: 22, atPost: 23, atDoor: 24, atService: 25, reported: 26, penDrop: 27, atDesks: 28, deskDone: 29, atRoom: 30, atLoad: 31, atBeltEnd: 32, inspected: 33, atRoomPlace: 34, exitCurb: 35 } as const;
 /** Boarding is called in this many groups, over this share of the time from the start of boarding to the doors closing. */
 const BOARDING_GROUPS = 6;
 const GROUPS_OVER = 0.5;
@@ -767,6 +769,12 @@ export class Terminals {
   private readonly leaveBy = new Int8Array(CAPACITY).fill(-1);
   /** Per walker: the station where it waits for a train, by index; -1 for none. */
   private readonly boardAt = new Int16Array(CAPACITY).fill(-1);
+  /** Per walker: the Arrivals curb doorway anchor it walks out through, by index; -1 for none. */
+  private readonly curbExitDoor = new Int16Array(CAPACITY).fill(-1);
+  /** Curbside walking between drop-off/pick-up vehicles, sidewalks, center islands, crosswalks and open doors. */
+  readonly curbWalks: CurbWalks;
+  /** Choices on the curb (vehicles, doors, kerb spots), apart from the rest so unrelated streams stay fixed. */
+  private readonly curbRng: Rng;
   /** Stations with a way into the terminals, in order, and by `kind:name` as the trains know them. */
   private readonly stationList: Station[] = [];
   private readonly stations = new Map<string, Station>();
@@ -792,6 +800,7 @@ export class Terminals {
     this.lingerRng = rng.fork('losing-track');
     this.oddRng = rng.fork('odd-size');
     this.customsRng = rng.fork('customs');
+    this.curbRng = rng.fork('curb');
     this.now = now;
     this.startedAt = now;
     this.plan = buildTerminalPlan(layout, AIRLINES);
@@ -830,6 +839,10 @@ export class Terminals {
         const visit = this.bridges.finish(person);
         if (visit && direction === BRIDGE_FLOW.boarding) this.finishBoarding(person, visit);
       },
+      curbEnded: (person, direction) => {
+        if (direction === CURB_FLOW.leaving) this.finishCurbLeave(person);
+      },
+      crosswalkClear: (innerEdge, innerS) => this.curbWalks.crosswalkClear(innerEdge, innerS),
       notify: (person, event) => this.onNotify(person, event),
       called: (person, queue, _server, waited) => this.onCalled(person, queue, waited),
       served: (person, queue, server) => this.onServed(person, queue, server),
@@ -839,6 +852,7 @@ export class Terminals {
         this.leaveRestroom(person);
         this.ticketWay[person] = -1;
         this.homeWay[person] = -1;
+        this.curbExitDoor[person] = -1;
         // Out of an office's line or counter; a runner gone in by the door is done.
         const office = this.reportAt.get(person);
         if (office) {
@@ -936,6 +950,7 @@ export class Terminals {
       queue.blocked = (x0, y0, x1, y1) => kept.crosses(x0, y0, x1, y1);
     }
     this.bridges = new PassengerBridges(layout, this.plan, this.people, this.fittings, parked);
+    this.curbWalks = new CurbWalks(layout, this.plan, this.people, obstacles);
     this.people.setSeats(this.fittings.seats);
     this.seatHolder = new Int32Array(this.fittings.seats.length / 3).fill(-1);
     for (const g of this.fittings.groups) this.groupApproach.push(this.people.addPoint(g.ax, g.ay));
@@ -1155,7 +1170,7 @@ export class Terminals {
    */
   private ontoFloor(person: number, floor: number, goal: Place | null): { steps: number[]; at: { x: number; y: number } } {
     const people = this.people;
-    const here = { x: people.x[person], y: people.y[person] };
+    const here = people.curbTarget(person) ?? { x: people.x[person], y: people.y[person] };
     if (people.floor[person] === floor) return { steps: [], at: here };
     const down = goal && floor === FLOOR.arrivals && people.floor[person] === FLOOR.landside ? this.plan.downFrom(here.x, here.y, goal) : 'here';
     if (down === 'none') this.noWayDown += 1;
@@ -2155,6 +2170,11 @@ export class Terminals {
     transit.onDoorsClose = (train, route, stop) => this.trainDoors(route.kind, stop.name, train, false);
   }
 
+  /** Run with the public roads: curbside travellers step out beside stopped drop-off cars, walk out to waiting pick-up cars, and yield at zebra crosswalks. */
+  connectRoads(roads: RoadSim): void {
+    this.curbWalks.connectRoads(roads);
+  }
+
   private trainDoors(kind: string, name: string, train: { load: number }, open: boolean): void {
     const station = this.stations.get(`${kind}:${name}`);
     if (!station) {
@@ -2428,7 +2448,14 @@ export class Terminals {
   private enterAt(visit: Visit, size: number, bags: number, way: Place, checkin: Place | undefined): void {
     const area = this.areaOf(visit);
     const checkpoint = this.divertedTo.get(area) ?? this.plan.checkpoint.get(area) ?? [...this.plan.checkpoint.values()][0];
-    const id = checkpoint ? this.addParty(KIND.departing, way.floor, way.x, way.y, size, visit) : -1;
+    const firstTarget = bags && checkin ? checkin : checkpoint;
+    const curbRoute =
+      checkpoint && way.kind === 'curb' && way.floor === FLOOR.landside && firstTarget
+        ? this.curbWalks.inwardRoute(this.plan.buildingAt(way.x, way.y), this.plan.field(firstTarget), this.curbRng)
+        : null;
+    const spawnX = curbRoute ? curbRoute.points[0].x : way.x;
+    const spawnY = curbRoute ? curbRoute.points[0].y : way.y;
+    const id = checkpoint ? this.addParty(KIND.departing, way.floor, spawnX, spawnY, size, visit) : -1;
     if (id < 0) {
       // No room for another walker: taken to board unseen, bags and all, so the books still balance.
       visit.boarded += size;
@@ -2450,6 +2477,7 @@ export class Terminals {
     if (bags && checkin) steps.push(...this.entryWay(checkin), STEP.queue, this.queueAt(checkin));
     steps.push(...this.entryWay(checkpoint), STEP.queue, this.queueAt(checkpoint), STEP.walk, this.airsideField(checkpoint), STEP.floor, FLOOR.airside, STEP.notify, EVENT.airside);
     this.people.setScript(id, steps);
+    if (curbRoute) this.people.followCurb(id, curbRoute.points, CURB_FLOW.entering);
   }
 
   private addParty(kind: number, floor: number, x: number, y: number, size: number, visit: Visit | null): number {
@@ -2462,6 +2490,7 @@ export class Terminals {
     this.carouselOf[id] = -1;
     this.leaveBy[id] = -1;
     this.boardAt[id] = -1;
+    this.curbExitDoor[id] = -1;
     if (visit && kind === KIND.departing) this.partiesOf.get(visit.id)?.add(id);
     return id;
   }
@@ -2687,7 +2716,7 @@ export class Terminals {
       const here = out.at ?? { x: people.x[person], y: people.y[person] };
       way = this.nearestWay(here, by) ?? this.nearestWay(here, 'pickup');
     } else {
-      const here = { x: people.x[person], y: people.y[person] };
+      const here = people.curbTarget(person) ?? { x: people.x[person], y: people.y[person] };
       way = this.nearestWay(here, by) ?? this.nearestWay(here, 'pickup');
       out = this.ontoFloor(person, floor, way);
     }
@@ -2702,8 +2731,15 @@ export class Terminals {
     people.setScript(person, [...steps, ...this.toWay(person, way)]);
   }
 
-  /** On to a way out, and out: by train, waiting at the station until one stands there with its doors open, and getting on. */
+  /** On to a way out, and out: by train, waiting at the station until one stands there with its doors open, and getting on; at Arrivals curb, walking out through an open door to a pick-up car. */
   private toWay(person: number, way: Place | null): number[] {
+    if (way?.kind === 'pickup' && way.floor === FLOOR.arrivals) {
+      const anchor = this.curbWalks.pickArrivalsDoor(way, this.plan.field(way), this.curbRng);
+      if (anchor) {
+        this.curbExitDoor[person] = anchor.index;
+        return [STEP.walk, anchor.fieldId, STEP.point, anchor.pointId, STEP.notify, EVENT.exitCurb];
+      }
+    }
     const steps: number[] = [];
     if (way) steps.push(STEP.walk, this.field(way));
     const station = way && this.trainsRun ? this.stationOfWay.get(way.id) : undefined;
@@ -2713,6 +2749,30 @@ export class Terminals {
     }
     steps.push(STEP.notify, EVENT.leave, STEP.leave, 0);
     return steps;
+  }
+
+  /** Step out through the chosen Arrivals door onto the sidewalk and walk to a waiting pick-up vehicle. */
+  private exitByCurb(person: number): void {
+    const anchor = this.curbWalks.doorAt(this.curbExitDoor[person]);
+    this.curbExitDoor[person] = -1;
+    if (!anchor) {
+      this.finishCurbLeave(person);
+      return;
+    }
+    const route = this.curbWalks.outwardRoute(anchor, this.curbRng);
+    this.people.setScript(person, []);
+    this.people.followCurb(person, route.points, CURB_FLOW.leaving);
+  }
+
+  /** Arrived at the waiting pick-up vehicle on the Arrivals curb: record departure and remove cleanly. */
+  private finishCurbLeave(person: number): void {
+    const people = this.people;
+    if (!people.alive[person]) return;
+    if (this.kind(person) === KIND.arriving && (people.flags[person] & LEAVING)) {
+      this.stats.arriving.left += people.size[person];
+    }
+    people.events?.left(person);
+    people.remove(person);
   }
 
   // ---- ticket machines -----------------------------------------------------------------------
@@ -3654,6 +3714,9 @@ export class Terminals {
       }
       case EVENT.enterBridge:
         this.bridges.board(person);
+        return;
+      case EVENT.exitCurb:
+        this.exitByCurb(person);
         return;
       case EVENT.atClaim: {
         const party=people.serial[person], carousel=this.carouselOf[person], line=this.claimLines[carousel];

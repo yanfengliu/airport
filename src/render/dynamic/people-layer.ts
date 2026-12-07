@@ -140,6 +140,8 @@ export class PeopleLayer {
   maxDistance = 3200;
   /** Which interior floors to draw. People on the raised bridge deck appear in either cutaway. */
   floors: boolean[] = [true, true, true];
+  /** Whether to draw outdoor curbside walkers (sidewalks, center islands, crosswalks) even with roofs on. */
+  showCurb = true;
   /** The seats the simulation sits people in, for drawing a party seated in a row. */
   fittings: Fittings | null = null;
   claims: ClaimProvider | null = null;
@@ -397,10 +399,12 @@ export class PeopleLayer {
 
   private drawNear(people: People, alpha: number): void {
     const seats = this.fittings?.seats;
+    const showBridges = this.floors[0] || this.floors[1] || this.floors[2];
     let drawn = 0;
     this.drawnNear.fill(0, 0, people.high);
     for (let id = 0; id < people.high && drawn < NEAR_MOST; id += 1) {
-      if (!people.alive[id] || people.act[id] === ACT.away || (!this.floors[people.floor[id]] && !people.bridge[id])) continue;
+      const shown = this.floors[people.floor[id]] || (showBridges && people.bridge[id] !== 0) || (this.showCurb && people.curb[id] !== 0);
+      if (!people.alive[id] || people.act[id] === ACT.away || !shown) continue;
       const x = people.px[id] + (people.x[id] - people.px[id]) * alpha;
       const y = people.py[id] + (people.y[id] - people.py[id]) * alpha;
       const fx = x - this.nearX;
@@ -415,7 +419,7 @@ export class PeopleLayer {
       const dy = people.y[id] - people.py[id];
       const walking = dx * dx + dy * dy > 0.0004;
       const facing = walking ? Math.atan2(dy, dx) : people.facing[id];
-      const grade = people.bridge[id] && walking ? (people.h[id] - people.ph[id]) / Math.hypot(dx, dy) : 0;
+      const grade = (people.bridge[id] || people.curb[id]) && walking ? (people.h[id] - people.ph[id]) / Math.hypot(dx, dy) : 0;
       const size = Math.max(1, people.size[id]);
       const sitting = people.pose[id] === POSE.sitting && people.seat[id] >= 0 && seats;
       const queued = people.act[id] === ACT.queued || people.act[id] === ACT.served;
@@ -435,7 +439,7 @@ export class PeopleLayer {
       const turn = turningParty(people, id, x, y, h);
       const cases = this.claims?.passengerCases(id, this.time);
       const owned = this.inHand(id, cases, people.h[id]);
-      const row = !sitting && !queued && people.role[id]===ROLE.passenger && people.floor[id]===FLOOR.arrivals
+      const row = !sitting && !queued && !people.curb[id] && people.role[id]===ROLE.passenger && people.floor[id]===FLOOR.arrivals
         ? this.claimRows.at(this.fittings,people.claimAisles,id,serial,size,x,y,facing) : undefined;
       for (let member = 0; member < size; member += 1) {
         const crowd = this.crowdOf(people, id, member);
@@ -546,9 +550,11 @@ export class PeopleLayer {
     this.farBags.begin();
     let count = 0;
     if (show) {
+      const showBridges = this.floors[0] || this.floors[1] || this.floors[2];
       let matrices = this.bodies.instanceMatrix.array as Float32Array;
       for (let id = 0; id < people.high && count < this.capacity; id += 1) {
-        if (!people.alive[id] || people.act[id] === ACT.away || this.drawnNear[id] || (!this.floors[people.floor[id]] && !people.bridge[id])) continue;
+        const shown = this.floors[people.floor[id]] || (showBridges && people.bridge[id] !== 0) || (this.showCurb && people.curb[id] !== 0);
+        if (!people.alive[id] || people.act[id] === ACT.away || this.drawnNear[id] || !shown) continue;
         const x = people.px[id] + (people.x[id] - people.px[id]) * alpha;
         const y = people.py[id] + (people.y[id] - people.py[id]) * alpha;
         const h = people.ph[id] + (people.h[id] - people.ph[id]) * alpha;
@@ -567,11 +573,11 @@ export class PeopleLayer {
         const door = bridge ? people.boardingDoor(id) : undefined;
         const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
         const turn = turningParty(people, id, x, y, h);
-        const grade = bridge && dx * dx + dy * dy > 0.0004 ? (people.h[id] - people.ph[id]) / Math.hypot(dx, dy) : 0;
+        const grade = (bridge || people.curb[id]) && walking ? (people.h[id] - people.ph[id]) / Math.hypot(dx, dy) : 0;
         const cases = this.claims?.passengerCases(id, this.time);
         const owned = this.inHand(id, cases, people.h[id]);
         if (owned?.length) this.walkDistance(id, people.serial[id], x, y);
-        const row = people.pose[id]!==POSE.sitting && people.act[id]!==ACT.queued && people.act[id]!==ACT.served &&
+        const row = people.pose[id]!==POSE.sitting && people.act[id]!==ACT.queued && people.act[id]!==ACT.served && !people.curb[id] &&
           people.role[id]===ROLE.passenger && people.floor[id]===FLOOR.arrivals
           ? this.claimRows.at(this.fittings,people.claimAisles,id,people.serial[id],size,x,y,heading) : undefined;
         for (let member = 0; member < size && count < this.capacity; member += 1) {
