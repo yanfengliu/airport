@@ -30,11 +30,16 @@ export interface Pt3 {
   h: number;
 }
 
-/** A 3D conveyor or road polyline with precomputed cumulative lengths for O(log N) sampling. */
+/** A 3D conveyor or road polyline with precomputed cumulative lengths and segment trig for O(log N) trig-free sampling. */
 export interface Path3D {
   pts: Pt3[];
   cum: number[];
   length: number;
+  segHeading?: Float64Array;
+  segPitch?: Float64Array;
+  segCos?: Float64Array;
+  segSin?: Float64Array;
+  segInvLen?: Float64Array;
 }
 
 export interface SampledPose {
@@ -43,6 +48,8 @@ export interface SampledPose {
   h: number;
   heading: number;
   pitch: number;
+  cosH?: number;
+  sinH?: number;
 }
 
 export type BhsHallId = 'T1' | 'T2' | 'T3' | 'INTL_A' | 'INTL_G';
@@ -208,7 +215,7 @@ export interface BaggageNetwork {
   apron: ApronRoadGraph;
 }
 
-/** Build a Path3D with cumulative lengths from an array of 3D points. */
+/** Build a Path3D with cumulative lengths and precomputed segment headings/pitches from an array of 3D points. */
 export function buildPath3D(raw: readonly Pt3[]): Path3D {
   const pts: Pt3[] = [];
   for (const p of raw) {
@@ -216,28 +223,51 @@ export function buildPath3D(raw: readonly Pt3[]): Path3D {
     if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y, p.h - prev.h) > 1e-4) pts.push({ x: p.x, y: p.y, h: p.h });
   }
   if (pts.length === 0) return { pts: [{ x: 0, y: 0, h: 0 }], cum: [0], length: 0 };
+  const n = pts.length;
   const cum = [0];
+  const segHeading = new Float64Array(Math.max(1, n - 1));
+  const segPitch = new Float64Array(Math.max(1, n - 1));
+  const segCos = new Float64Array(Math.max(1, n - 1));
+  const segSin = new Float64Array(Math.max(1, n - 1));
+  const segInvLen = new Float64Array(Math.max(1, n - 1));
   let total = 0;
-  for (let i = 1; i < pts.length; i += 1) {
+  for (let i = 1; i < n; i += 1) {
     const a = pts[i - 1], b = pts[i];
-    total += Math.hypot(b.x - a.x, b.y - a.y, b.h - a.h);
+    const dx = b.x - a.x, dy = b.y - a.y, dh = b.h - a.h;
+    const segLen = Math.hypot(dx, dy, dh);
+    const horiz = Math.hypot(dx, dy);
+    total += segLen;
     cum.push(total);
+    segInvLen[i - 1] = segLen > 1e-6 ? 1 / segLen : 0;
+    if (horiz > 1e-5) {
+      segHeading[i - 1] = Math.atan2(dy, dx);
+      segPitch[i - 1] = Math.atan2(dh, horiz);
+      segCos[i - 1] = dx / horiz;
+      segSin[i - 1] = dy / horiz;
+    } else {
+      segHeading[i - 1] = 0;
+      segPitch[i - 1] = 0;
+      segCos[i - 1] = 1;
+      segSin[i - 1] = 0;
+    }
   }
-  return { pts, cum, length: total };
+  return { pts, cum, length: total, segHeading, segPitch, segCos, segSin, segInvLen };
 }
 
-/** Sample world position, heading (radians from east) and slope pitch along a Path3D at `dist` metres into `out` (zero allocations). */
+/** Sample world position, heading (radians from east) and slope pitch along a Path3D at `dist` metres into `out` (zero allocations, zero trig). */
 export function samplePath3DInto(path: Path3D, dist: number, out: SampledPose): void {
-  const { pts, cum, length } = path;
+  const { pts, cum, length, segHeading, segPitch, segCos, segSin, segInvLen } = path;
   if (pts.length < 2 || length <= 1e-6) {
     out.x = pts[0].x;
     out.y = pts[0].y;
     out.h = pts[0].h;
     out.heading = 0;
     out.pitch = 0;
+    out.cosH = 1;
+    out.sinH = 0;
     return;
   }
-  const d = Math.max(0, Math.min(length, dist));
+  const d = dist <= 0 ? 0 : dist >= length ? length : dist;
   let lo = 0;
   let hi = pts.length - 2;
   while (lo < hi) {
@@ -245,16 +275,25 @@ export function samplePath3DInto(path: Path3D, dist: number, out: SampledPose): 
     if (cum[mid + 1] < d) lo = mid + 1;
     else hi = mid;
   }
-  const segLen = Math.max(1e-6, cum[lo + 1] - cum[lo]);
-  const t = Math.max(0, Math.min(1, (d - cum[lo]) / segLen));
+  const tRaw = segInvLen ? (d - cum[lo]) * segInvLen[lo] : (d - cum[lo]) / Math.max(1e-6, cum[lo + 1] - cum[lo]);
+  const t = tRaw <= 0 ? 0 : tRaw >= 1 ? 1 : tRaw;
   const a = pts[lo], b = pts[lo + 1];
-  const dx = b.x - a.x, dy = b.y - a.y, dh = b.h - a.h;
-  const horiz = Math.hypot(dx, dy);
-  out.x = a.x + dx * t;
-  out.y = a.y + dy * t;
-  out.h = a.h + dh * t;
-  out.heading = horiz > 1e-5 ? Math.atan2(dy, dx) : 0;
-  out.pitch = horiz > 1e-5 ? Math.atan2(dh, horiz) : 0;
+  out.x = a.x + (b.x - a.x) * t;
+  out.y = a.y + (b.y - a.y) * t;
+  out.h = a.h + (b.h - a.h) * t;
+  if (segHeading && segPitch && segCos && segSin) {
+    out.heading = segHeading[lo];
+    out.pitch = segPitch[lo];
+    out.cosH = segCos[lo];
+    out.sinH = segSin[lo];
+  } else {
+    const dx = b.x - a.x, dy = b.y - a.y, dh = b.h - a.h;
+    const horiz = Math.hypot(dx, dy);
+    out.heading = horiz > 1e-5 ? Math.atan2(dy, dx) : 0;
+    out.pitch = horiz > 1e-5 ? Math.atan2(dh, horiz) : 0;
+    out.cosH = horiz > 1e-5 ? dx / horiz : 1;
+    out.sinH = horiz > 1e-5 ? dy / horiz : 0;
+  }
 }
 
 /** Sample world position, heading (radians from east) and slope pitch along a Path3D at `dist` metres. */
@@ -271,6 +310,64 @@ export function joinPaths3D(...paths: readonly Path3D[]): Path3D {
     for (const p of path.pts) pts.push(p);
   }
   return buildPath3D(pts);
+}
+
+/**
+ * Remove sharp 180° hairpin reversals and replace every corner of a 3D polyline with a smooth,
+ * tangent-continuous quadratic fillet arc so conveyors and apron tug routes bend continuously
+ * with zero V-gaps or sudden heading snaps.
+ */
+export function smoothPath3D(raw: Path3D, cornerRadius = 0.9, arcSteps = 6): Path3D {
+  if (raw.pts.length <= 2) return raw;
+  // Pass 1: remove tiny near-180° dead-end backtrack spikes (e.g. OSM stub spurs).
+  const clean: Pt3[] = [raw.pts[0]];
+  for (let i = 1; i < raw.pts.length - 1; i += 1) {
+    const prev = clean[clean.length - 1];
+    const cur = raw.pts[i];
+    const next = raw.pts[i + 1];
+    const d1x = cur.x - prev.x, d1y = cur.y - prev.y;
+    const d2x = next.x - cur.x, d2y = next.y - cur.y;
+    const l1 = Math.hypot(d1x, d1y);
+    const l2 = Math.hypot(d2x, d2y);
+    if (l1 < 0.08) continue;
+    if (l2 > 0.08) {
+      const dot = (d1x * d2x + d1y * d2y) / (l1 * l2);
+      // Drop sharp hairpin backtrack tips (< 12 m spur reversing > 150°)
+      if (dot < -0.86 && Math.min(l1, l2) < 12) continue;
+    }
+    clean.push(cur);
+  }
+  clean.push(raw.pts[raw.pts.length - 1]);
+  if (clean.length <= 2 || cornerRadius <= 0.05) return buildPath3D(clean);
+
+  // Pass 2: insert tangent-continuous quadratic fillet arcs at every bend > 8°.
+  const out: Pt3[] = [clean[0]];
+  for (let i = 1; i < clean.length - 1; i += 1) {
+    const prev = clean[i - 1];
+    const p = clean[i];
+    const next = clean[i + 1];
+    const d1x = p.x - prev.x, d1y = p.y - prev.y, d1h = p.h - prev.h;
+    const d2x = next.x - p.x, d2y = next.y - p.y, d2h = next.h - p.h;
+    const l1 = Math.hypot(d1x, d1y);
+    const l2 = Math.hypot(d2x, d2y);
+    if (l1 < 0.1 || l2 < 0.1) { out.push(p); continue; }
+    const dot = (d1x * d2x + d1y * d2y) / (l1 * l2);
+    if (dot > 0.99) { out.push(p); continue; }
+    const cut = Math.min(cornerRadius, l1 * 0.42, l2 * 0.42);
+    const a: Pt3 = { x: p.x - (d1x / l1) * cut, y: p.y - (d1y / l1) * cut, h: p.h - (d1h / l1) * cut };
+    const b: Pt3 = { x: p.x + (d2x / l2) * cut, y: p.y + (d2y / l2) * cut, h: p.h + (d2h / l2) * cut };
+    for (let s = 0; s <= arcSteps; s += 1) {
+      const t = s / arcSteps;
+      const mt = 1 - t;
+      out.push({
+        x: mt * mt * a.x + 2 * mt * t * p.x + t * t * b.x,
+        y: mt * mt * a.y + 2 * mt * t * p.y + t * t * b.y,
+        h: mt * mt * a.h + 2 * mt * t * p.h + t * t * b.h,
+      });
+    }
+  }
+  out.push(clean[clean.length - 1]);
+  return buildPath3D(out);
 }
 
 /** Convert hall-local coordinates `(u along length, v across width, dh above hall floor)` to world Pt3. */
@@ -423,94 +520,92 @@ function buildHall(
 
   // Zone A: Induction conveyor & Automatic Tag Reader (ATR) portal (u = -21..-12, v = -2)
   const induction = buildPath3D([pt(-21, -2), pt(-15.5, -2), pt(-12, -2)]);
-  boxAt('atr', -18.0, -2, 1.8, 2.2, 2.3, 'ATR Barcode Scanner Portal');
+  boxAt('atr', -18.0, -2, 1.6, 1.7, 2.32, 'ATR Barcode Scanner Portal');
 
   // Zone A2: Manual Tag Encoding Spur (strictly left of EDS: u = -15.5..-13.0, v = -2..+6.5)
-  const encodeSpur = buildPath3D([pt(-15.5, -2), pt(-15.5, 6.5), pt(-13.0, 6.5), pt(-13.0, -2)]);
-  boxAt('encodeDesk', -14.25, 8.4, 2.6, 1.2, 1.1, 'Manual Tag Encoding Station');
+  const encodeSpur = smoothPath3D(buildPath3D([pt(-15.5, -2), pt(-15.5, 6.5), pt(-13.0, 6.5), pt(-13.0, -2)]), 0.85, 6);
+  boxAt('encodeDesk', -14.25, 8.6, 1.4, 0.7, 1.15, 'Manual Tag Encoding Station');
 
   // Zone B: 3 parallel inline EDS / CTX CT X-ray scanners (u = -12..-2, v = -6, -2, +2)
   const edsV = [-6, -2, 2];
   const edsLanes = edsV.map((v, idx) => {
-    boxAt('eds', -7, v, 4.2, 1.85, 2.05, `Inline CTX EDS Scanner ${idx + 1}`);
-    return buildPath3D([pt(-12, -2), pt(-10.5, v), pt(-3.5, v), pt(-2.0, -2)]);
+    boxAt('eds', -7.0, v, 4.65, 1.67, 2.02, `Inline CTX EDS Scanner ${idx + 1}`);
+    return smoothPath3D(buildPath3D([pt(-12, -2), pt(-10.8, v), pt(-3.2, v), pt(-2.0, -2)]), 0.8, 6);
   });
 
   // Straight pass-through main belt from EDS merge into Sorter Loop (u = -2..+3, v = -2)
   const mainConnect = buildPath3D([pt(-2.0, -2), pt(3.0, -2)]);
 
-  // Zone C: TSA Level-2 Remote Screen Review & Level-3 Manual ETD Search (strictly right of EDS: u = -1.5..+1.8, v = +3.5..+10.2)
-  const tsaScreenSpur = buildPath3D([pt(-1.5, -2), pt(-1.5, 4.8), pt(1.8, 4.8), pt(1.8, -2), pt(3.0, -2)]);
-  const tsaSearchSpur = buildPath3D([pt(-1.5, 4.8), pt(-1.5, 8.4), pt(1.8, 8.4), pt(1.8, 4.8), pt(1.8, -2), pt(3.0, -2)]);
+  // Zone C: TSA Level-2 Remote Screen Review & Level-3 Manual ETD Search (strictly right of EDS: u = -1.8..+2.1, v = +4.5..+10.5)
+  const tsaScreenSpur = smoothPath3D(buildPath3D([pt(-1.5, -2), pt(-1.5, 4.5), pt(1.8, 4.5), pt(1.8, -2), pt(3.0, -2)]), 0.85, 6);
+  const tsaSearchSpur = smoothPath3D(buildPath3D([pt(-1.8, 4.5), pt(-1.8, 8.4), pt(2.1, 8.4), pt(2.1, 4.5), pt(1.8, -2), pt(3.0, -2)]), 0.85, 6);
 
-  boxAt('tsaConsole', 0.15, 6.2, 2.2, 0.9, 1.3, 'TSA Level-2 Screening Console');
-  boxAt('etdBench', 0.15, 9.7, 2.8, 1.0, 1.05, 'TSA Manual ETD Inspection Table');
+  boxAt('tsaConsole', 0.15, 6.45, 2.0, 1.5, 1.34, 'TSA Level-2 Screening Console');
+  boxAt('etdBench', 0.15, 10.1, 1.8, 0.92, 2.0, 'TSA Manual ETD Inspection Table');
 
   const stations: BhsWorkstation[] = [
     {
       role: 'tsa_screener',
       label: 'TSA Checked-Baggage Screener (Station 1)',
-      ...pt(-0.4, 3.7, 0),
+      ...pt(-0.4, 5.45, 0),
       heading: heading + Math.PI / 2,
-      bagSpot: pt(-0.4, 4.8, BELT_DH),
+      bagSpot: pt(-0.4, 4.5, BELT_DH),
     },
     {
       role: 'tsa_screener',
       label: 'TSA Checked-Baggage Screener (Station 2)',
-      ...pt(0.7, 3.7, 0),
+      ...pt(0.7, 5.45, 0),
       heading: heading + Math.PI / 2,
-      bagSpot: pt(0.7, 4.8, BELT_DH),
+      bagSpot: pt(0.7, 4.5, BELT_DH),
     },
     {
       role: 'tsa_search',
       label: 'TSA Manual ETD Inspection Officer',
-      ...pt(0.15, 7.5, 0),
+      ...pt(0.15, 9.25, 0),
       heading: heading + Math.PI / 2,
       bagSpot: pt(0.15, 8.4, 1.05),
     },
     {
       role: 'encoder',
       label: 'Baggage Manual Encoding Clerk',
-      ...pt(-14.25, 7.3, 0),
+      ...pt(-14.25, 7.45, 0),
       heading: heading - Math.PI / 2,
       bagSpot: pt(-14.25, 6.5, BELT_DH),
     },
   ];
 
-  // Zone D: Early Bag Store (EBS) 4-lane buffer rack strictly south of sorter loop (u = +3..+10.5, v = -9.2..-5.0)
+  // Zone D: Early Bag Store (EBS) 4-lane flow buffer rack strictly south of sorter loop (u = +3..+10.8, v = -9.4..-4.6)
   const ebsLanes: Path3D[] = [];
   for (let lane = 0; lane < 4; lane += 1) {
-    const v = -9.2 + lane * 1.4;
-    ebsLanes.push(buildPath3D([pt(3.0, -2), pt(4.0, v), pt(9.5, v), pt(10.5, -2)]));
+    const v = -9.4 + lane * 1.6;
+    ebsLanes.push(smoothPath3D(buildPath3D([pt(3.0, -2), pt(4.3, v), pt(9.7, v), pt(10.8, -2)]), 0.75, 6));
   }
-  boxAt('ebsRack', 6.75, -7.1, 6.2, 5.0, 1.3, 'Early Bag Store (EBS) Buffer Racks');
+  // Flow-rack structure sits cleanly over the straight middle u ∈ [4.8, 9.2], strictly clear of diagonal entry/exit ramps.
+  boxAt('ebsRack', 7.0, -7.0, 4.4, 5.8, 2.0, 'Early Bag Store (EBS) Buffer Racks');
 
   // Zone E: High-speed closed-loop Tilt-Tray Sorter (u = +3.0..+11.5, v = -2.0..+5.5)
-  const sorterLoop = buildPath3D([
-    pt(3.0, -2),
-    pt(10.7, -2),
-    pt(11.5, -1.2),
-    pt(11.5, 4.7),
-    pt(10.7, 5.5),
-    pt(3.8, 5.5),
-    pt(3.0, 4.7),
-    pt(3.0, -2),
-  ]);
+  const sorterLoop = smoothPath3D(
+    buildPath3D([pt(3.0, -2), pt(11.5, -2), pt(11.5, 5.5), pt(3.0, 5.5), pt(3.0, -2)]),
+    1.1,
+    6,
+  );
 
   // 3 Flight Make-Up Piers along the apron side (u = +14..+20, v = -7, 0, +7)
   const pierVs = [-7.0, 0.0, 7.0];
   const piers: MakeUpPier[] = pierVs.map((pv, idx) => {
-    const belt = buildPath3D([
-      pt(11.5, Math.max(-2, Math.min(4.5, pv))),
-      pt(13.2, pv - 1.1),
-      pt(16.6, pv - 1.1),
-      pt(17.1, pv),
-      pt(16.6, pv + 1.1),
-      pt(13.2, pv + 1.1),
-      pt(12.8, pv),
-      pt(13.2, pv - 1.1),
-    ]);
-    boxAt('pierIsland', 14.9, pv, 3.6, 1.4, 0.85, `Make-Up Pier ${idx + 1}`);
+    const belt = smoothPath3D(
+      buildPath3D([
+        pt(11.5, Math.max(-2, Math.min(4.5, pv))),
+        pt(13.0, pv - 1.15),
+        pt(17.0, pv - 1.15),
+        pt(17.0, pv + 1.15),
+        pt(13.0, pv + 1.15),
+        pt(13.0, pv - 1.15),
+      ]),
+      0.75,
+      6,
+    );
+    boxAt('pierIsland', 15.0, pv, 3.0, 1.2, 0.85, `Make-Up Pier ${idx + 1}`);
     boxAt('cartBay', 19.6, pv, 3.4, 2.2, 0.05, `Cart Staging Bay ${idx + 1}`, Math.PI / 2);
     const cartP = pt(19.6, pv, 0);
     const tugP = pt(19.6, pv - 3.6, 0);
@@ -518,24 +613,24 @@ function buildHall(
     return {
       index: idx,
       label: `Make-Up Pier ${idx + 1}`,
-      center: pt(14.9, pv, 0),
+      center: pt(15.0, pv, 0),
       heading,
       belt,
       cartSpot: { x: cartP.x, y: cartP.y, h: ch, heading: heading - Math.PI / 2 },
       tugSpot: { x: tugP.x, y: tugP.y, h: ch, heading: heading - Math.PI / 2 },
       handlerSpot: { x: handlerP.x, y: handlerP.y, h: ch, heading: heading + Math.PI },
-      beltPickPoint: pt(16.9, pv, BELT_DH),
+      beltPickPoint: pt(17.0, pv, BELT_DH),
       cartDropPoint: pt(19.4, pv, 0.72),
     };
   });
 
   // Transfer induction dock at u = -19.5, v = -8.5 feeding back to induction belt
   const transferDockP = pt(-19.5, -8.5, 0);
-  const transferBelt = buildPath3D([pt(-19.5, -8.5, 0.75), pt(-19.5, -2.0, BELT_DH)]);
+  const transferBelt = smoothPath3D(buildPath3D([pt(-19.5, -8.5, 0.75), pt(-19.5, -2.0, BELT_DH)]), 0.8, 5);
   boxAt('intakeDock', -19.5, -8.5, 3.2, 2.0, 0.75, 'Transfer Baggage Induction Belt');
 
-  const portal = pt(21.5, -9.5, 0);
-  const stagingP = pt(21.0, -5.5, 0);
+  const portal = pt(26.0, 0.0, 0);
+  const stagingP = pt(25.5, 3.5, 0);
 
   return {
     id: spec.id,
@@ -797,7 +892,7 @@ function buildApronRoadGraph(
     } else {
       pts.push({ x: nodes[fromNode].x, y: nodes[fromNode].y, h: 0 }, { x: nodes[toNode].x, y: nodes[toNode].y, h: 0 });
     }
-    const res = buildPath3D(pts);
+    const res = smoothPath3D(buildPath3D(pts), 4.0, 5);
     cache.set(key, res);
     return res;
   };
@@ -858,36 +953,89 @@ export function buildBaggageNetwork(
     return [dx * c + dy * s, -dx * s + dy * c];
   };
 
+  // Helper: assign a realistic, road-clear vertical elevation profile along a 2D conveyor polyline so
+  // conveyors cross OVER both ground and elevated access roads (and the hall's apron tug portal driveway!)
+  // inside the terminal mezzanine (`<= 21°` slopes, ZERO vertical cliffs, ZERO road/tug collisions!).
+  const applyRoadClearProfile = (raw2D: Path3D, startH: number, endH: number, portal?: Pt3): Path3D => {
+    const total = raw2D.length;
+    if (total < 1) return raw2D;
+    // Choose a road-clear mezzanine height strictly above EVERY road and tug portal crossed along this 2D path.
+    let mezzH = startH > 10.0 ? Math.max(11.4, startH) : Math.max(5.2, startH - 0.1);
+    let firstRoadD = -1;
+    let lastRoadD = -1;
+    for (let d = 0; d <= total; d += 1.0) {
+      const p = samplePath3D(raw2D, d);
+      let hitsAnyRoad = portal ? Math.hypot(p.x - portal.x, p.y - portal.y) < 18 : false;
+      for (let th = endH; !hitsAnyRoad && th <= Math.max(startH, mezzH); th += 1.0) {
+        if (!paving.clear(p.x, p.y, th, 1.1)) {
+          hitsAnyRoad = true;
+          break;
+        }
+      }
+      if (hitsAnyRoad) {
+        if (firstRoadD < 0) firstRoadD = d;
+        lastRoadD = d;
+        while (mezzH < 15.5 && !paving.clear(p.x, p.y, mezzH, 0.9)) mezzH += 0.5;
+      }
+    }
+    const maxSlope = 0.32; // ~17.7° realistic industrial belt incline/decline
+    let drop1Len = Math.abs(startH - mezzH) > 0.2 ? Math.min(total * 0.25, Math.abs(startH - mezzH) / maxSlope) : 0;
+    if (mezzH > startH + 0.2 && firstRoadD > 2.0) {
+      drop1Len = Math.min(drop1Len, Math.max(2.0, firstRoadD - 0.5));
+    }
+    const rampLen = Math.max(10, Math.abs(mezzH - endH) / maxSlope);
+    const rampStart = lastRoadD >= 0
+      ? Math.min(Math.max(drop1Len + 1, lastRoadD + 4.5), Math.max(drop1Len, total - Math.min(rampLen, total * 0.48)))
+      : drop1Len;
+    const rampEnd = Math.min(total, rampStart + rampLen);
+
+    const pts: Pt3[] = [];
+    const step = Math.max(1.5, total / Math.min(90, Math.max(18, Math.ceil(total / 2.0))));
+    for (let d = 0; d < total; d += step) {
+      const p = samplePath3D(raw2D, d);
+      let h: number;
+      if (drop1Len > 0.1 && d < drop1Len) {
+        const t = d / drop1Len;
+        h = startH + (mezzH - startH) * t;
+      } else if (d < rampStart) {
+        h = mezzH;
+      } else if (d < rampEnd && rampEnd > rampStart + 0.1) {
+        const t = (d - rampStart) / (rampEnd - rampStart);
+        h = mezzH + (endH - mezzH) * t;
+      } else {
+        h = endH;
+      }
+      pts.push({ x: p.x, y: p.y, h });
+    }
+    const lastP = raw2D.pts[raw2D.pts.length - 1];
+    pts.push({ x: lastP.x, y: lastP.y, h: endH });
+    return buildPath3D(pts);
+  };
+
   // Helper: route a conveyor from `start` around the exterior perimeter of `hall` into its `-u` induction header so ZERO trunks cut across the BHS floor.
   const routeTrunkOutsideHall = (start: Pt3, hall: BhsHall): Path3D => {
     const [fu, fv] = toHallUV(hall, start.x, start.y);
     const headerU = -hall.halfL - 3.5;
+    const endH = hall.h + BELT_DH;
     const headerPt = hallPt(hall.x, hall.y, hall.h, hall.heading, headerU, -2.0, BELT_DH);
     const inductStart = hall.induction.pts[0];
-    const pts: Pt3[] = [start];
+    const pts: Pt3[] = [{ x: start.x, y: start.y, h: endH }];
     if (fu <= headerU + 1.0) {
-      // Already west of the induction wall: clean orthogonal approach into the common header manifold.
       pts.push(hallPt(hall.x, hall.y, hall.h, hall.heading, headerU, fv, BELT_DH));
       pts.push(headerPt, inductStart);
-      return buildPath3D(pts);
-    }
-    // Route along the exterior north (+v) or south (-v) perimeter corridor strictly outside the BHS hall slab.
-    const vCorridor = fv >= 0 ? hall.halfW + 3.0 : -hall.halfW - 3.0;
-    const insideFootprint = Math.abs(fu) < hall.halfL + 1.8 && Math.abs(fv) < hall.halfW + 1.8;
-    if (insideFootprint) {
-      // Check-in desk sits directly above the BHS hall: run overhead at ceiling level out past the wall, then drop cleanly outside.
-      const overheadH = hall.h + 3.6;
-      pts[0] = { x: start.x, y: start.y, h: overheadH };
-      pts.push(hallPt(hall.x, hall.y, hall.h, hall.heading, fu, vCorridor, 3.6));
-      pts.push(hallPt(hall.x, hall.y, hall.h, hall.heading, Math.max(headerU, fu - 5.0), vCorridor, BELT_DH));
-    } else if (Math.abs(fv) < hall.halfW + 2.2) {
-      pts.push(hallPt(hall.x, hall.y, hall.h, hall.heading, fu, vCorridor, BELT_DH));
     } else {
-      pts.push(hallPt(hall.x, hall.y, hall.h, hall.heading, Math.max(headerU, fu), vCorridor, BELT_DH));
+      const vCorridor = fv >= 0 ? hall.halfW + 3.0 : -hall.halfW - 3.0;
+      const safeU = Math.min(hall.halfL - 1.5, Math.max(headerU, fu));
+      if (Math.abs(fv) < hall.halfW + 2.2) {
+        pts.push(hallPt(hall.x, hall.y, hall.h, hall.heading, safeU, vCorridor, BELT_DH));
+      } else {
+        pts.push(hallPt(hall.x, hall.y, hall.h, hall.heading, safeU, vCorridor, BELT_DH));
+      }
+      pts.push(hallPt(hall.x, hall.y, hall.h, hall.heading, headerU, vCorridor, BELT_DH));
+      pts.push(headerPt, inductStart);
     }
-    pts.push(hallPt(hall.x, hall.y, hall.h, hall.heading, headerU, vCorridor, BELT_DH));
-    pts.push(headerPt, inductStart);
-    return buildPath3D(pts);
+    const smooth2D = smoothPath3D(buildPath3D(pts), 1.4, 5);
+    return applyRoadClearProfile(smooth2D, start.h, endH, hall.portal);
   };
 
   // Helper: bend a 2-point conveyor segment around any BHS hall slab it would otherwise intersect.
@@ -937,7 +1085,7 @@ export function buildBaggageNetwork(
     const hoodRear: Pt3 = { x: fx + 2.15 * nx + 0.10 * tx, y: fy + 2.15 * ny + 0.10 * ty, h: c.level + 0.85 };
     const hoodEntry: Pt3 = { x: fx + 1.10 * nx + 0.15 * tx, y: fy + 1.10 * ny + 0.15 * ty, h: c.level + 0.82 };
 
-    // Position the inbound breakdown pier just outside this claim carousel toward the nearest airside road.
+    // Position the inbound breakdown pier outside this claim carousel with enough horizontal run for a realistic <= 20° incline (never a vertical cliff!).
     const slot = claimPlaceSlot.get(c.place) ?? 0;
     claimPlaceSlot.set(c.place, slot + 1);
     const air = nearestAirPt(c.x, c.y);
@@ -945,31 +1093,35 @@ export function buildBaggageNetwork(
     const ad = Math.max(1, Math.hypot(adx, ady));
     const ux = adx / ad, uy = ady / ad;
     const px = -uy, py = ux;
-    // Offset 14–22 m toward airside road and stagger 4.2 m sideways per carousel so docks & carts never collide or enter any BHS hall.
-    let dockDist = Math.min(26, Math.max(14, ad * 0.45));
-    let dockX = c.x + ux * dockDist + px * ((slot - 1.5) * 4.2);
-    let dockY = c.y + uy * dockDist + py * ((slot - 1.5) * 4.2);
+    const climbH = Math.max(0, hoodRear.h - (HALL_GROUND_H + 0.82));
+    const minInclineRun = climbH > 0.5 ? climbH / 0.34 + 5.0 : 12.0;
+    // Offset toward airside road and stagger 4.8 m sideways per carousel so docks & carts never collide or enter any BHS hall.
+    const dockDist = Math.max(minInclineRun, Math.min(30, Math.max(15, ad * 0.48)));
+    let dockX = c.x + ux * dockDist + px * ((slot - 1.5) * 4.8);
+    let dockY = c.y + uy * dockDist + py * ((slot - 1.5) * 4.8);
     // Ensure the dock never lands inside any BHS hall footprint.
     for (const h of provisionalHalls) {
       const [du, dv] = toHallUV(h, dockX, dockY);
-      if (Math.abs(du) < h.halfL + 3.5 && Math.abs(dv) < h.halfW + 3.5) {
-        const pushV = dv >= 0 ? h.halfW + 4.5 : -h.halfW - 4.5;
+      if (Math.abs(du) < h.halfL + 4.0 && Math.abs(dv) < h.halfW + 4.0) {
+        const pushV = dv >= 0 ? h.halfW + 5.0 : -h.halfW - 5.0;
         const pushed = hallPt(h.x, h.y, HALL_GROUND_H, h.heading, du, pushV, 0);
         dockX = pushed.x;
         dockY = pushed.y;
       }
     }
     const dockHeading = Math.atan2(py, px);
-    const handlerX = dockX - ux * 1.4;
-    const handlerY = dockY - uy * 1.4;
-    const beltStart: Pt3 = { x: dockX - ux * 2.1, y: dockY - uy * 2.1, h: HALL_GROUND_H + 0.82 };
-    const underHood: Pt3 = {
-      x: hoodRear.x + ux * 2.5,
-      y: hoodRear.y + uy * 2.5,
-      h: Math.min(c.level + 0.85, HALL_GROUND_H + 0.82),
-    };
-    const feederPts = [...routeClearOfHalls(beltStart, underHood, provisionalHalls), hoodRear, hoodEntry];
-    const feeder = buildPath3D(feederPts);
+    const handlerX = dockX - ux * 1.5;
+    const handlerY = dockY - uy * 1.5;
+    const beltStart: Pt3 = { x: dockX - ux * 2.2, y: dockY - uy * 2.2, h: HALL_GROUND_H + 0.82 };
+    // Smooth gentle incline spanning the full horizontal run from beltStart up to hoodRear -> hoodEntry.
+    const flatClear = routeClearOfHalls(beltStart, { x: hoodRear.x, y: hoodRear.y, h: HALL_GROUND_H + 0.82 }, provisionalHalls);
+    const flatSmooth = smoothPath3D(buildPath3D(flatClear), 1.2, 5);
+    const inclinedPts: Pt3[] = flatSmooth.pts.map((pt, i) => {
+      const t = flatSmooth.length > 0.1 ? flatSmooth.cum[i] / flatSmooth.length : 1;
+      return { x: pt.x, y: pt.y, h: beltStart.h + (hoodRear.h - beltStart.h) * t };
+    });
+    inclinedPts.push(hoodEntry);
+    const feeder = buildPath3D(inclinedPts);
     return {
       carousel: idx,
       placeId: c.place,
@@ -1022,25 +1174,27 @@ export function buildBaggageNetwork(
     const collector = buildPath3D([first, last, collectorEnd]);
     const serverOffsets = serverExits.map((ex) => Math.hypot(ex.x - first.x, ex.y - first.y));
 
-    // Glass-walled decline chute drops cleanly toward the BHS hall's exterior perimeter (overhead if directly above the hall).
-    const chuteMid: Pt3 = { x: collectorEnd.x + c * 1.4 + lx * 1.2, y: collectorEnd.y + s * 1.4 + ly * 1.2, h: floorH + 0.35 };
+    // Gentle glass-walled decline chute (<= 16° slope) drops smoothly in arc-length from Departures to sub-deck mezzanine.
+    const chuteMid2D: Pt3 = { x: collectorEnd.x + c * 1.6 + lx * 1.4, y: collectorEnd.y + s * 1.6 + ly * 1.4, h: collectorEnd.h };
     const headerEntry = hallPt(hall.x, hall.y, hall.h, hall.heading, -hall.halfL - 3.5, -2.0, BELT_DH);
-    const dropDx = headerEntry.x - chuteMid.x;
-    const dropDy = headerEntry.y - chuteMid.y;
+    const dropDx = headerEntry.x - chuteMid2D.x;
+    const dropDy = headerEntry.y - chuteMid2D.y;
     const dropDist = Math.max(1, Math.hypot(dropDx, dropDy));
-    const chuteRun = Math.min(10, Math.max(5.5, (floorH - HALL_GROUND_H) * 1.15));
-    const rawFootX = chuteMid.x + (dropDx / dropDist) * chuteRun;
-    const rawFootY = chuteMid.y + (dropDy / dropDist) * chuteRun;
-    const [fu, fv] = toHallUV(hall, rawFootX, rawFootY);
-    const overHall = Math.abs(fu) < hall.halfL + 1.8 && Math.abs(fv) < hall.halfW + 1.8;
-    const chuteFoot: Pt3 = {
-      x: rawFootX,
-      y: rawFootY,
-      h: overHall ? HALL_GROUND_H + 3.6 : HALL_GROUND_H + BELT_DH,
-    };
-    const chute = buildPath3D([collectorEnd, chuteMid, chuteFoot]);
+    const isIntlMain = floorH >= 10.0;
+    let chuteTargetH = isIntlMain ? 11.4 : Math.max(5.2, floorH - 1.55);
+    const chuteRun = Math.max(8.0, Math.abs(collectorEnd.h - chuteTargetH) / 0.24 + 3.0);
+    const rawFootX = chuteMid2D.x + (dropDx / dropDist) * chuteRun;
+    const rawFootY = chuteMid2D.y + (dropDy / dropDist) * chuteRun;
+    while (chuteTargetH < 15.5 && !paving.clear(rawFootX, rawFootY, chuteTargetH, 0.9)) chuteTargetH += 0.5;
+    const chute2D = smoothPath3D(buildPath3D([collectorEnd, chuteMid2D, { x: rawFootX, y: rawFootY, h: collectorEnd.h }]), 0.9, 5);
+    const chutePts: Pt3[] = chute2D.pts.map((pt, idx) => {
+      const t = chute2D.length > 0.1 ? chute2D.cum[idx] / chute2D.length : 1;
+      return { x: pt.x, y: pt.y, h: collectorEnd.h + (chuteTargetH - collectorEnd.h) * t };
+    });
+    const chute = buildPath3D(chutePts);
+    const chuteFoot = chute.pts[chute.pts.length - 1];
 
-    // Trunk conveyor routes strictly around the outside perimeter of the BHS hall into its `-u` induction header.
+    // Trunk conveyor stays above access roads on the mezzanine bridge, then descends gently outside the BHS hall perimeter into `-u` induction.
     const trunk = routeTrunkOutsideHall(chuteFoot, hall);
 
     const conv: CheckinConveyor = {

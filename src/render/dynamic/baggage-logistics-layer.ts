@@ -192,10 +192,10 @@ export class BaggageLogisticsLayer {
     const showDepartures = this.inside === 'departures' && cameraDistance <= this.maxDistance;
     const showArrivals = this.inside === 'arrivals' && cameraDistance <= this.maxDistance;
 
-    // 1. Live Apron Baggage Tug + Cart/ULD Trains (ALWAYS visible on apron; avoid duplicating active stand work drawn by GseLayer!)
+    // 1. Live Apron Baggage Tug + Cart/ULD Trains (ALWAYS visible on apron; avoid duplicating active stand work or portal-queued tugs!)
     if (showApron) {
       for (const tug of logistics.tugs()) {
-        if (tug.phase === 'atStandWork' || tug.phase === 'done') continue;
+        if (!tug.visible || tug.phase === 'atStandWork' || tug.phase === 'done') continue;
         // Hide carts parked deep inside a BHS/intake dock when roofs are on so they don't poke through walls
         if (tug.phase === 'unloadingAtDock' && this.inside === 'off') continue;
         const tx = tug.px + (tug.x - tug.px) * alpha;
@@ -239,6 +239,11 @@ export class BaggageLogisticsLayer {
     if (showApron) {
       for (const bag of logistics.bags()) {
         if (bag.zone === 'hidden') continue;
+        // Skip bags riding a tug that is still queued inside a portal/stand (`!tug.visible`).
+        if (bag.zone === 'apron' && bag.tugId >= 0) {
+          const tug = logistics.tug(bag.tugId);
+          if (tug && !tug.visible) continue;
+        }
         // Wide-body bags riding inside a closed ULD container on the apron are carried inside the ULD
         if (bag.zone === 'apron' && bag.wide && (bag.stage === 'apronTug' || bag.stage === 'inboundTug')) continue;
         const visibleInApron = bag.zone === 'apron';
@@ -270,8 +275,8 @@ export class BaggageLogisticsLayer {
       for (const w of logistics.workers()) {
         if (w.zone === 'baggage' && !showBhs) continue;
         if (w.zone === 'apron') {
-          const tug = w.activeTugId !== null ? logistics.tugs().find((t) => t.id === w.activeTugId) : undefined;
-          if (!tug || tug.phase === 'atStandWork' || tug.phase === 'done' || (tug.phase === 'unloadingAtDock' && this.inside === 'off')) continue;
+          const tug = w.activeTugId !== null ? logistics.tug(w.activeTugId) : undefined;
+          if (!tug || !tug.visible || tug.phase === 'atStandWork' || tug.phase === 'done' || (tug.phase === 'unloadingAtDock' && this.inside === 'off')) continue;
         }
         this.drawWorker(w, alpha, poseTime);
       }

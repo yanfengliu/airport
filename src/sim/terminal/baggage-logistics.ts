@@ -7,6 +7,7 @@ import {
   buildPath3D,
   joinPaths3D,
   samplePath3DInto,
+  smoothPath3D,
   type BaggageNetwork,
   type BhsHall,
   type BhsHallId,
@@ -116,6 +117,14 @@ export interface TrackedLogisticsBag {
   nextWakeAt: number;
   /** Whether this bag currently resides in the active-stepping array. */
   inActive: boolean;
+  /** True when currently visible on a moving conveyor belt (avoids per-tick string comparisons in overlap pass). */
+  onBelt: boolean;
+  /** Cached cosine & sine of belt heading (zero trig in overlap nudging). */
+  cosH: number;
+  sinH: number;
+  /** Cached HallMeta & CheckinConveyor references (zero Map lookups in hot loop). */
+  hallMetaRef: HallMeta | null;
+  checkinConvRef: import('../../shared/baggage-network.ts').CheckinConveyor | null;
 }
 
 export type ApronTugKind = 'outbound' | 'tailToTail' | 'sortedTransfer' | 'inbound';
@@ -135,9 +144,16 @@ export interface ApronTugTrip {
   readonly driverId: string;
   caseIds: number[];
   phase: ApronTugPhase;
-  /** Route polylines for outbound/loaded leg and empty return leg. */
+  /** Route polylines for empty approach leg (inbound), loaded leg, and empty return leg — ALL driven strictly forward. */
+  approachPath: Path3D;
   drivePath: Path3D;
   returnPath: Path3D;
+  /** Which forward polyline this tug is currently advancing along. */
+  activeLeg: 'approach' | 'drive' | 'return';
+  /** True once the tug has cleared its spawn portal/stand without overlapping any other visible tug. */
+  visible: boolean;
+  /** Consecutive ticks held waiting for another tug ahead to clear. */
+  blockedTicks: number;
   startAt: number;
   arriveAt: number;
   workStartAt: number;
@@ -251,7 +267,52 @@ const WORKER_ROLE_LABELS: Record<BaggageWorkerRole, string> = {
   intake_handler: 'Inbound Claim-Intake Handler',
 };
 
-const CART_HITCH_OFFSET = 3.55;
+/** Exact hitch distance between tug cab center and hitched trailer center (matching GSE_MODELS). */
+const HITCH_CART = 3.70;
+const HITCH_DOLLY = 3.45;
+/** Right-hand driving lane offset on two-way SFO airside service roads (2.9 m opposing center separation). */
+const APRON_LANE_OFFSET = 1.45;
+/** Physical OBB half-dimensions (real GLB half-size + generous daylight buffer) for zero-overlap apron tug spacing. */
+const TUG_CAB_HL = 1.86;
+const TUG_CAB_HW = 0.96;
+const TUG_CART_HL = 1.88;
+const TUG_CART_HW = 1.02;
+const TUG_GRID_CELL = 12;
+const TUG_INV_CELL = 1 / TUG_GRID_CELL;
+const TUG_HASH_SIZE = 1024;
+const TUG_HASH_MASK = TUG_HASH_SIZE - 1;
+const BAG_HASH_SIZE = 2048;
+const BAG_HASH_MASK = BAG_HASH_SIZE - 1;
+
+interface TugObb {
+  tugId: number;
+  x: number;
+  y: number;
+  c: number;
+  s: number;
+  hl: number;
+  hw: number;
+}
+
+/** Zero-allocation 2D Separating Axis Theorem check between two oriented boxes. */
+function obbOverlap(a: TugObb, b: TugObb): boolean {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const maxR = a.hl + a.hw + b.hl + b.hw;
+  if (dx * dx + dy * dy > maxR * maxR) return false;
+  const testAxis = (nx: number, ny: number): boolean => {
+    const d = Math.abs(dx * nx + dy * ny);
+    const ra = a.hl * Math.abs(a.c * nx + a.s * ny) + a.hw * Math.abs(-a.s * nx + a.c * ny);
+    const rb = b.hl * Math.abs(b.c * nx + b.s * ny) + b.hw * Math.abs(-b.s * nx + b.c * ny);
+    return d < ra + rb;
+  };
+  return (
+    testAxis(a.c, a.s) &&
+    testAxis(-a.s, a.c) &&
+    testAxis(b.c, b.s) &&
+    testAxis(-b.s, b.c)
+  );
+}
 
 function shiftWindow(now: number): string {
   const { shiftsFrom, shiftHours } = CONFIG.baggageLogistics;
@@ -320,10 +381,34 @@ export class BaggageLogistics {
   private readonly hallMeta = new Map<BhsHallId, HallMeta>();
   private readonly intakeWorkers: (BaggageWorker | null)[] = [];
   private readonly flightPier = new Map<number, { hallId: BhsHallId; pierIndex: number }>();
-  private readonly nextEbsSlot = new Map<BhsHallId, number>();
-  private readonly poseA: SampledPose = { x: 0, y: 0, h: 0, heading: 0, pitch: 0 };
-  private readonly poseB: SampledPose = { x: 0, y: 0, h: 0, heading: 0, pitch: 0 };
+  private readonly ebsOccupied = new Map<BhsHallId, Set<number>>();
+  private readonly staticCartObbs: TugObb[] = [];
+  private readonly tugObbs = new Map<number, { cab: TugObb; cart: TugObb; cabSlot: number; cartSlot: number; driver: BaggageWorker }>();
+  private readonly tugHashHead = new Int32Array(TUG_HASH_SIZE).fill(-1);
+  private readonly tugHashTouched: number[] = [];
+  private readonly tugNodes: TugObb[] = [];
+  private tugNodeNext = new Int32Array(512);
+  private tugNodeBucket = new Int32Array(512);
+  private tugNodeActive = new Uint8Array(512);
+  private readonly activeTugsScratch: ApronTugTrip[] = [];
+  private readonly activeEntriesScratch: { cab: TugObb; cart: TugObb; cabSlot: number; cartSlot: number; driver: BaggageWorker }[] = [];
+  private readonly legChangedScratch = new Set<number>();
+  private readonly bagHashHead = new Int32Array(BAG_HASH_SIZE).fill(-1);
+  private readonly bagHashTouched: number[] = [];
+  private bagNodeCount = 0;
+  private bagNodeX = new Float64Array(512);
+  private bagNodeY = new Float64Array(512);
+  private bagNodeH = new Float64Array(512);
+  private bagNodeNext = new Int32Array(512);
+  private readonly cartBagsSet = new Set<TrackedLogisticsBag>();
+  private readonly cartScratch: TrackedLogisticsBag[] = [];
+  private cartDirty = false;
+  private readonly poseA: SampledPose = { x: 0, y: 0, h: 0, heading: 0, pitch: 0, cosH: 1, sinH: 0 };
+  private readonly poseB: SampledPose = { x: 0, y: 0, h: 0, heading: 0, pitch: 0, cosH: 1, sinH: 0 };
   private readonly cartPt = { x: 0, y: 0, h: 0 };
+  private readonly candPose = { x: 0, y: 0, h: 0, heading: 0, cabC: 1, cabS: 0, cartX: 0, cartY: 0, cartH: 0, cartHeading: 0, cartC: 1, cartS: 0 };
+  private readonly candCabObb: TugObb = { tugId: 0, x: 0, y: 0, c: 1, s: 0, hl: TUG_CAB_HL, hw: TUG_CAB_HW };
+  private readonly candCartObb: TugObb = { tugId: 0, x: 0, y: 0, c: 1, s: 0, hl: TUG_CART_HL, hw: TUG_CART_HW };
   private nextTugId = 1;
   private stepTick = 0;
   private now = 0;
@@ -341,6 +426,19 @@ export class BaggageLogistics {
     this.areaOfVisit = areaOfVisit;
     this.now = startTime;
     this.seedStaticPersonnel();
+    for (const hall of this.network.halls) {
+      for (const pier of hall.piers) {
+        this.staticCartObbs.push({
+          tugId: -1,
+          x: pier.cartSpot.x,
+          y: pier.cartSpot.y,
+          c: Math.cos(pier.cartSpot.heading),
+          s: Math.sin(pier.cartSpot.heading),
+          hl: TUG_CART_HL,
+          hw: TUG_CART_HW,
+        });
+      }
+    }
   }
 
   private seedStaticPersonnel(): void {
@@ -501,8 +599,15 @@ export class BaggageLogistics {
     const hallId = conv?.hallId ?? this.pierForFlight(visitId, 'T1').hallId;
     const bag = this.ensureBag(id, visitId, 'outbound', hallId);
     // `BaggageRamp.accept` schedules sorting before `onCheckinDrop` runs; bind the bag to its real check-in terminal's BHS hall!
-    bag.hallId = hallId;
+    if (bag.hallId !== hallId) {
+      const hadSlot = bag.ebsSlot >= 0;
+      this.releaseEbsSlot(bag);
+      bag.hallId = hallId;
+      bag.hallMetaRef = this.hallMeta.get(hallId) ?? this.hallMeta.get(this.network.halls[0].id)!;
+      if (hadSlot) this.allocateEbsSlot(bag);
+    }
     bag.checkinPlace = placeId;
+    bag.checkinConvRef = conv ?? null;
     bag.checkinServer = server;
     bag.deskAt = deskAt;
     bag.sortStartAt = deskAt + CONFIG.baggageLogistics.deskBeltSeconds;
@@ -550,14 +655,36 @@ export class BaggageLogistics {
     bag.sorterStartAt = bag.sortStartAt;
     bag.sorterEndAt = bag.sortReadyAt;
     this.wakeBag(bag);
-    // Allocate a clean physical EBS slot in case this bag arrives before make-up opens.
+    // Allocate a unique physical 3D EBS slot (4 lanes × 7 horizontal spots × 2 rack tiers = 56 slots, zero stacking!).
     if (bag.ebsSlot < 0) {
-      const next = this.nextEbsSlot.get(bag.hallId) ?? 0;
-      bag.ebsLane = next % 4;
-      bag.ebsSlot = Math.floor(next / 4) % 10;
-      this.nextEbsSlot.set(bag.hallId, next + 1);
+      this.allocateEbsSlot(bag);
     }
     this.positionBagAt(bag, this.now, true);
+  }
+
+  private allocateEbsSlot(bag: TrackedLogisticsBag): void {
+    let used = this.ebsOccupied.get(bag.hallId);
+    if (!used) { used = new Set(); this.ebsOccupied.set(bag.hallId, used); }
+    // 4 lanes × 5 horizontal spots (0.95 m spacing) × 2 rack tiers = 40 unique non-overlapping 3D EBS slots per hall.
+    for (let s = 0; s < 40; s += 1) {
+      if (!used.has(s)) {
+        used.add(s);
+        bag.ebsLane = s % 4;
+        bag.ebsSlot = Math.floor(s / 4);
+        return;
+      }
+    }
+    // Overflow beyond 40 physical rack spots waits in underground deep EBS buffer (`ebsSlot = 999`).
+    bag.ebsLane = 0;
+    bag.ebsSlot = 999;
+  }
+
+  private releaseEbsSlot(bag: TrackedLogisticsBag): void {
+    if (bag.ebsSlot >= 0 && bag.ebsSlot < 10) {
+      const idx = bag.ebsSlot * 4 + (bag.ebsLane % 4);
+      this.ebsOccupied.get(bag.hallId)?.delete(idx);
+      bag.ebsSlot = -1;
+    }
   }
 
   /** Bag `id` entered its flight's make-up pier cart at `at` in cart slot `slot`. */
@@ -566,7 +693,10 @@ export class BaggageLogistics {
     if (!bag) return;
     const pier = this.pierForFlight(visitId, bag.hallId);
     // Keep a checked bag in the BHS hall where its check-in chute delivered it; only assign gate hall if unbound.
-    if (bag.checkinPlace < 0) bag.hallId = pier.hallId;
+    if (bag.checkinPlace < 0) {
+      bag.hallId = pier.hallId;
+      bag.hallMetaRef = this.hallMeta.get(pier.hallId) ?? this.hallMeta.get(this.network.halls[0].id)!;
+    }
     bag.pierIndex = pier.pierIndex;
     bag.cartSlot = slot;
     bag.cartJoinedAt = at;
@@ -611,15 +741,15 @@ export class BaggageLogistics {
       const hall = this.network.hallById.get(hallId) ?? this.network.halls[0];
       const fromNode = via === 'across' && fromStandId ? (this.network.apron.standNode.get(fromStandId) ?? hall.apronNode) : hall.apronNode;
       const roadPath = this.network.apron.route(fromNode, toNode);
-      const pierObj = hall.piers[pier.pierIndex] ?? hall.piers[0];
+      // Outbound tugs pull out cleanly from the BHS apron portal (never overlapping the static staged make-up carts inside the hall).
       const drivePts = via === 'cart'
-        ? [{ x: pierObj.cartSpot.x, y: pierObj.cartSpot.y, h: hall.h }, hall.portal, ...roadPath.pts]
+        ? [hall.portal, ...roadPath.pts]
         : [...roadPath.pts];
       if (dock) drivePts.push({ x: dock.x, y: dock.y, h: 0 });
-      const drivePath = buildPath3D(drivePts);
+      const drivePath = smoothPath3D(buildPath3D(drivePts), 4.0, 5);
 
       const retRoad = this.network.apron.route(toNode, hall.apronNode);
-      const returnPath = buildPath3D([...retRoad.pts, hall.portal, { x: hall.stagingSpot.x, y: hall.stagingSpot.y, h: hall.h }]);
+      const returnPath = smoothPath3D(buildPath3D([...retRoad.pts, hall.portal]), 4.0, 5);
 
       const tugId = this.nextTugId++;
       const driverId = `tug:${tugId}`;
@@ -638,8 +768,12 @@ export class BaggageLogistics {
         driverId,
         caseIds: [...groupIds],
         phase: 'driving',
+        approachPath: drivePath,
         drivePath,
         returnPath,
+        activeLeg: 'drive',
+        visible: false,
+        blockedTicks: 0,
         startAt,
         arriveAt: Math.max(startAt + Math.max(12, minDrive), arriveAt),
         workStartAt: Infinity,
@@ -687,8 +821,8 @@ export class BaggageLogistics {
     const pier = this.pierForFlight(visitId, 'T1');
     const hall = this.network.hallById.get(pier.hallId) ?? this.network.halls[0];
     const roadPath = this.network.apron.route(fromNode, hall.apronNode);
-    const drivePath = buildPath3D([...roadPath.pts, hall.portal, { x: hall.transferDock.x, y: hall.transferDock.y, h: hall.h }]);
-    const returnPath = buildPath3D([{ x: hall.transferDock.x, y: hall.transferDock.y, h: hall.h }, { x: hall.stagingSpot.x, y: hall.stagingSpot.y, h: hall.h }]);
+    const drivePath = smoothPath3D(buildPath3D([...roadPath.pts, hall.portal]), 4.0, 5);
+    const returnPath = smoothPath3D(buildPath3D([hall.portal, { x: hall.stagingSpot.x, y: hall.stagingSpot.y, h: hall.h }]), 3.0, 4);
 
     const tugId = this.nextTugId++;
     const driverId = `tug:${tugId}`;
@@ -708,8 +842,12 @@ export class BaggageLogistics {
       driverId,
       caseIds: [...ids],
       phase: 'driving',
+      approachPath: drivePath,
       drivePath,
       returnPath,
+      activeLeg: 'drive',
+      visible: false,
+      blockedTicks: 0,
       startAt,
       arriveAt: arrival,
       workStartAt: arrival,
@@ -788,26 +926,31 @@ export class BaggageLogistics {
     const standId = visit?.stand || '';
     const idxKey = `${visitId}:${carousel}`;
     let tug = this.inboundTugIndex.get(idxKey);
-    if (tug && (Math.abs(tug.startAt - unloadedAt) >= 2 || tug.caseIds.length >= 18 || tug.phase === 'done')) {
+    if (tug && (Math.abs(tug.startAt - unloadedAt) >= 4 || tug.caseIds.length >= 24 || tug.phase === 'done')) {
       tug = undefined;
     }
     if (!tug && intake) {
       const fromNode = this.network.apron.standNode.get(standId) ?? 0;
       const toNode = intake.apronNode;
       const hall = this.network.hallById.get(hallId) ?? this.network.halls[0];
-      const roadPath = this.network.apron.route(fromNode, toNode);
       const dock = this.network.apron.standDock.get(standId);
+      // Forward approach path: BHS portal -> arriving aircraft stand (NEVER driving backwards along returnPath!).
+      const approachRoad = this.network.apron.route(hall.apronNode, fromNode);
+      const approachPts = dock ? [hall.portal, ...approachRoad.pts, { x: dock.x, y: dock.y, h: 0 }] : [hall.portal, ...approachRoad.pts];
+      const approachPath = smoothPath3D(buildPath3D(approachPts), 4.0, 5);
+      // Forward loaded drive path: aircraft stand -> inbound claim intake dock.
+      const roadPath = this.network.apron.route(fromNode, toNode);
       const drivePts = dock
         ? [{ x: dock.x, y: dock.y, h: 0 }, ...roadPath.pts, { x: intake.dockSpot.x, y: intake.dockSpot.y, h: intake.dockSpot.h }]
         : [...roadPath.pts, { x: intake.dockSpot.x, y: intake.dockSpot.y, h: intake.dockSpot.h }];
-      const drivePath = buildPath3D(drivePts);
+      const drivePath = smoothPath3D(buildPath3D(drivePts), 4.0, 5);
+      // Forward empty return path: inbound claim intake dock -> BHS portal.
       const retRoad = this.network.apron.route(toNode, hall.apronNode);
-      const returnPath = buildPath3D([
+      const returnPath = smoothPath3D(buildPath3D([
         { x: intake.dockSpot.x, y: intake.dockSpot.y, h: intake.dockSpot.h },
         ...retRoad.pts,
         hall.portal,
-        { x: hall.stagingSpot.x, y: hall.stagingSpot.y, h: hall.h },
-      ]);
+      ]), 4.0, 5);
       const tugId = this.nextTugId++;
       const driverId = `tug:${tugId}`;
       tug = {
@@ -821,8 +964,12 @@ export class BaggageLogistics {
         driverId,
         caseIds: [],
         phase: 'atStandWork',
+        approachPath,
         drivePath,
         returnPath,
+        activeLeg: 'approach',
+        visible: false,
+        blockedTicks: 0,
         startAt: unloadedAt,
         arriveAt: dockArrive,
         workStartAt: unloadedAt - 64,
@@ -975,6 +1122,11 @@ export class BaggageLogistics {
       wide: false,
       nextWakeAt: -Infinity,
       inActive: true,
+      onBelt: false,
+      cosH: 1,
+      sinH: 0,
+      hallMetaRef: this.hallMeta.get(hallId) ?? this.hallMeta.get(this.network.halls[0].id)!,
+      checkinConvRef: null,
     };
     this.bagsMap.set(id, bag);
     this.activeBags.push(bag);
@@ -1015,54 +1167,25 @@ export class BaggageLogistics {
       dynamic: true,
     };
     this.workersMap.set(driver.id, driver);
+    this.tugObbs.set(trip.id, {
+      cab: { tugId: trip.id, x: trip.x, y: trip.y, c: 1, s: 0, hl: TUG_CAB_HL, hw: TUG_CAB_HW },
+      cart: { tugId: trip.id, x: trip.cartX, y: trip.cartY, c: 1, s: 0, hl: TUG_CART_HL, hw: TUG_CART_HW },
+      cabSlot: -1,
+      cartSlot: -1,
+      driver,
+    });
   }
 
   // ---- Step simulation forward cleanly -------------------------------------------------------
 
   step(now: number): void {
+    const dt = this.now > 0 && now > this.now ? Math.min(2.0, now - this.now) : CONFIG.dt;
     this.now = now;
     this.stepTick += 1;
     const checkRetire = (this.stepTick & 63) === 0;
 
-    // 1. Update all active apron baggage tug trains (preserving px/py/ph/pheading for alpha interpolation).
-    for (let i = this.tugsList.length - 1; i >= 0; i -= 1) {
-      const tug = this.tugsList[i];
-      tug.px = tug.x;
-      tug.py = tug.y;
-      tug.ph = tug.h;
-      tug.pheading = tug.heading;
-      tug.pcartX = tug.cartX;
-      tug.pcartY = tug.cartY;
-      tug.pcartH = tug.cartH;
-      tug.pcartHeading = tug.cartHeading;
-
-      this.updateTugPose(tug, now);
-
-      const driver = this.workersMap.get(tug.driverId);
-      if (driver) {
-        driver.px = driver.x;
-        driver.py = driver.y;
-        driver.ph = driver.h;
-        driver.pheading = driver.heading;
-        // Seat driver cleanly inside the tug's glass cab behind the steering wheel (0.38 m aft of cab center).
-        driver.x = tug.x - Math.cos(tug.heading) * 0.38;
-        driver.y = tug.y - Math.sin(tug.heading) * 0.38;
-        driver.h = tug.h + 0.36;
-        driver.heading = tug.heading;
-        driver.action = 'sit';
-        driver.activeBagIds = tug.phase === 'returning' ? [] : tug.caseIds;
-      }
-
-      if (tug.phase === 'done') {
-        this.tugsList.splice(i, 1);
-        this.tugsById.delete(tug.id);
-        this.workersMap.delete(tug.driverId);
-        if (tug.kind === 'inbound') {
-          const k = `${tug.visitId}:${tug.carousel}`;
-          if (this.inboundTugIndex.get(k) === tug) this.inboundTugIndex.delete(k);
-        }
-      }
-    }
+    // 1. Advance all active apron baggage tug trains strictly forward with two-way lane offset and exact OBB separation.
+    this.stepTugs(now, dt);
 
     // 2. Reset static worker frame indicators before matching active bags.
     for (const w of this.staticWorkers) {
@@ -1091,135 +1214,620 @@ export class BaggageLogistics {
       bag.pheading = bag.heading;
       bag.ppitch = bag.pitch;
 
+      const prevStage = bag.stage;
       const alive = this.positionBagAt(bag, now, false, checkRetire);
       if (!alive) {
+        this.releaseEbsSlot(bag);
+        if (this.cartBagsSet.delete(bag)) this.cartDirty = true;
         bag.inActive = false;
         this.bagsMap.delete(bag.id);
-      } else if (bag.nextWakeAt > now) {
-        bag.px = bag.x;
-        bag.py = bag.y;
-        bag.ph = bag.h;
-        bag.pheading = bag.heading;
-        bag.ppitch = bag.pitch;
-        bag.inActive = false;
-        this.pushWake(bag, bag.nextWakeAt);
       } else {
-        active[write++] = bag;
+        const isCartStage = bag.stage === 'makeUpCart' || bag.stage === 'intakeUnload';
+        if (isCartStage) {
+          if (!this.cartBagsSet.has(bag)) {
+            this.cartBagsSet.add(bag);
+            this.cartDirty = true;
+          } else if (bag.stage === 'intakeUnload' && bag.nextWakeAt <= now) {
+            // Mid-lift bag moving off inbound cart
+            this.cartDirty = true;
+          }
+        } else if (prevStage === 'makeUpCart' || prevStage === 'intakeUnload') {
+          if (this.cartBagsSet.delete(bag)) this.cartDirty = true;
+        }
+        if (bag.nextWakeAt > now) {
+          bag.px = bag.x;
+          bag.py = bag.y;
+          bag.ph = bag.h;
+          bag.pheading = bag.heading;
+          bag.ppitch = bag.pitch;
+          bag.inActive = false;
+          this.pushWake(bag, bag.nextWakeAt);
+        } else {
+          active[write++] = bag;
+        }
       }
     }
     active.length = write;
+
+    // 3b. Enforce physical suitcase-to-suitcase spacing on active BHS conveyor belts so no two bags overlap!
+    this.resolveBeltBagOverlaps();
 
     // 4. Animate static BHS & intake workers based on the real bags they are handling right now.
     this.updateStaticWorkers(now);
   }
 
-  private setTugAlong(tug: ApronTugTrip, path: Path3D, dist: number): void {
+  private clearTugGrid(): void {
+    const head = this.tugHashHead;
+    const touched = this.tugHashTouched;
+    for (let i = 0; i < touched.length; i += 1) head[touched[i]] = -1;
+    touched.length = 0;
+    this.tugNodes.length = 0;
+  }
+
+  private insertObb(obb: TugObb): number {
+    const cx = Math.floor(obb.x * TUG_INV_CELL);
+    const cy = Math.floor(obb.y * TUG_INV_CELL);
+    const bucket = (Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663)) & TUG_HASH_MASK;
+    const idx = this.tugNodes.length;
+    if (idx >= this.tugNodeNext.length) {
+      const next = new Int32Array(this.tugNodeNext.length * 2);
+      next.set(this.tugNodeNext);
+      this.tugNodeNext = next;
+      const b = new Int32Array(this.tugNodeBucket.length * 2);
+      b.set(this.tugNodeBucket);
+      this.tugNodeBucket = b;
+      const a = new Uint8Array(this.tugNodeActive.length * 2);
+      a.set(this.tugNodeActive);
+      this.tugNodeActive = a;
+    }
+    this.tugNodes.push(obb);
+    this.tugNodeBucket[idx] = bucket;
+    this.tugNodeActive[idx] = 1;
+    const prev = this.tugHashHead[bucket];
+    if (prev < 0) this.tugHashTouched.push(bucket);
+    this.tugNodeNext[idx] = prev;
+    this.tugHashHead[bucket] = idx;
+    return idx;
+  }
+
+  private obbClearInGrid(obb: TugObb): boolean {
+    // Max possible center-to-center overlap distance is 2 * (1.88 + 1.02) = 5.80 m < TUG_GRID_CELL * 0.5 (6.0 m):
+    // so an OBB can ONLY intersect its own cell + at most 1 neighbor in X and 1 in Y (<= 4 buckets vs 9, 100% exact!).
+    const gx = obb.x * TUG_INV_CELL;
+    const gy = obb.y * TUG_INV_CELL;
+    const cx = Math.floor(gx);
+    const cy = Math.floor(gy);
+    const fx = gx - cx;
+    const fy = gy - cy;
+    const dx0 = fx < 0.5 ? -1 : 0;
+    const dx1 = fx < 0.5 ? 0 : 1;
+    const dy0 = fy < 0.5 ? -1 : 0;
+    const dy1 = fy < 0.5 ? 0 : 1;
+    const head = this.tugHashHead;
+    const next = this.tugNodeNext;
+    const active = this.tugNodeActive;
+    const nodes = this.tugNodes;
+    const myId = obb.tugId;
+    for (let dx = dx0; dx <= dx1; dx += 1) {
+      const hx = Math.imul(cx + dx, 73856093);
+      for (let dy = dy0; dy <= dy1; dy += 1) {
+        let idx = head[(hx ^ Math.imul(cy + dy, 19349663)) & TUG_HASH_MASK];
+        while (idx >= 0) {
+          if (active[idx]) {
+            const other = nodes[idx];
+            if (other.tugId !== myId && obbOverlap(obb, other)) return false;
+          }
+          idx = next[idx];
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Evaluate a tug train's forward pose at `dist` along `path` with right-hand two-way lane offset
+   * and exact trailer hitch placement strictly behind the cab (`dot(cart - cab, forward) < -2.4 m`).
+   */
+  private evaluateTugAt(tug: ApronTugTrip, path: Path3D, dist: number, laneOffset: number): void {
     const cab = this.poseA;
     const cart = this.poseB;
-    const clamped = Math.max(0, Math.min(path.length, dist));
-    tug.dist = clamped;
+    const clamped = dist <= 0 ? 0 : dist >= path.length ? path.length : dist;
+    const hitch = tug.wide ? HITCH_DOLLY : HITCH_CART;
     samplePath3DInto(path, clamped, cab);
-    tug.x = cab.x;
-    tug.y = cab.y;
-    tug.h = cab.h;
-    tug.heading = cab.heading;
-    if (clamped >= CART_HITCH_OFFSET) {
-      samplePath3DInto(path, clamped - CART_HITCH_OFFSET, cart);
-      tug.cartX = cart.x;
-      tug.cartY = cart.y;
-      tug.cartH = cart.h;
-      tug.cartHeading = cart.heading;
-    } else {
-      tug.cartX = cab.x - Math.cos(cab.heading) * CART_HITCH_OFFSET;
-      tug.cartY = cab.y - Math.sin(cab.heading) * CART_HITCH_OFFSET;
-      tug.cartH = cab.h;
-      tug.cartHeading = cab.heading;
+    const ch = cab.heading;
+    const fc = cab.cosH ?? Math.cos(ch);
+    const fs = cab.sinH ?? Math.sin(ch);
+    // Driver's right normal = (+sin, -cos)
+    const cx = cab.x + fs * laneOffset;
+    const cy = cab.y - fc * laneOffset;
+    const cp = this.candPose;
+    cp.x = cx;
+    cp.y = cy;
+    cp.h = cab.h;
+    cp.heading = ch;
+    cp.cabC = fc;
+    cp.cabS = fs;
+
+    let placedCart = false;
+    if (clamped >= hitch) {
+      samplePath3DInto(path, clamped - hitch, cart);
+      const trc = cart.cosH ?? Math.cos(cart.heading);
+      const trs = cart.sinH ?? Math.sin(cart.heading);
+      const tx = cart.x + trs * laneOffset;
+      const ty = cart.y - trc * laneOffset;
+      const ddx = tx - cx, ddy = ty - cy;
+      const fwd = ddx * fc + ddy * fs;
+      const sepSq = ddx * ddx + ddy * ddy;
+      const minSep = hitch - 0.35;
+      const maxSep = hitch + 0.65;
+      if (fwd <= -2.4 && sepSq >= minSep * minSep && sepSq <= maxSep * maxSep) {
+        const invSep = 1 / Math.sqrt(sepSq);
+        cp.cartX = tx;
+        cp.cartY = ty;
+        cp.cartH = cart.h;
+        cp.cartC = (cx - tx) * invSep;
+        cp.cartS = (cy - ty) * invSep;
+        cp.cartHeading = NaN; // Computed via atan2 only on commit!
+        placedCart = true;
+      }
+    }
+    if (!placedCart) {
+      cp.cartX = cx - fc * hitch;
+      cp.cartY = cy - fs * hitch;
+      cp.cartH = cab.h;
+      cp.cartC = fc;
+      cp.cartS = fs;
+      cp.cartHeading = ch;
+    }
+
+    this.candCabObb.tugId = tug.id;
+    this.candCabObb.x = cp.x;
+    this.candCabObb.y = cp.y;
+    this.candCabObb.c = fc;
+    this.candCabObb.s = fs;
+
+    this.candCartObb.tugId = tug.id;
+    this.candCartObb.x = cp.cartX;
+    this.candCartObb.y = cp.cartY;
+    this.candCartObb.c = cp.cartC;
+    this.candCartObb.s = cp.cartS;
+  }
+
+  private commitTugPose(
+    tug: ApronTugTrip,
+    entry: { cab: TugObb; cart: TugObb; cabSlot: number; cartSlot: number; driver: BaggageWorker },
+    dist: number,
+    snapPrev: boolean,
+  ): void {
+    const cp = this.candPose;
+    const cartHeading = Number.isNaN(cp.cartHeading) ? Math.atan2(cp.cartS, cp.cartC) : cp.cartHeading;
+    tug.dist = dist;
+    tug.x = cp.x;
+    tug.y = cp.y;
+    tug.h = cp.h;
+    tug.heading = cp.heading;
+    tug.cartX = cp.cartX;
+    tug.cartY = cp.cartY;
+    tug.cartH = cp.cartH;
+    tug.cartHeading = cartHeading;
+    if (snapPrev) {
+      tug.px = cp.x;
+      tug.py = cp.y;
+      tug.ph = cp.h;
+      tug.pheading = cp.heading;
+      tug.pcartX = cp.cartX;
+      tug.pcartY = cp.cartY;
+      tug.pcartH = cp.cartH;
+      tug.pcartHeading = cartHeading;
+    }
+    if (entry.cabSlot >= 0) this.tugNodeActive[entry.cabSlot] = 0;
+    if (entry.cartSlot >= 0) this.tugNodeActive[entry.cartSlot] = 0;
+    const cabC = cp.cabC, cabS = cp.cabS;
+    const cartC = cp.cartC, cartS = cp.cartS;
+    entry.cab.x = tug.x;
+    entry.cab.y = tug.y;
+    entry.cab.c = cabC;
+    entry.cab.s = cabS;
+    entry.cart.x = tug.cartX;
+    entry.cart.y = tug.cartY;
+    entry.cart.c = cartC;
+    entry.cart.s = cartS;
+    entry.cabSlot = this.insertObb(entry.cab);
+    entry.cartSlot = this.insertObb(entry.cart);
+    // Sync seated driver & riding bags directly using precomputed trig (only when tug moved!).
+    const driver = entry.driver;
+    driver.px = snapPrev ? tug.x - cabC * 0.38 : driver.x;
+    driver.py = snapPrev ? tug.y - cabS * 0.38 : driver.y;
+    driver.ph = snapPrev ? tug.h + 0.36 : driver.h;
+    driver.pheading = snapPrev ? tug.heading : driver.heading;
+    driver.x = tug.x - cabC * 0.38;
+    driver.y = tug.y - cabS * 0.38;
+    driver.h = tug.h + 0.36;
+    driver.heading = tug.heading;
+    driver.action = 'sit';
+    driver.activeBagIds = tug.phase === 'returning' ? [] : tug.caseIds;
+    if (tug.phase !== 'returning' && tug.phase !== 'approach') {
+      const ids = tug.caseIds;
+      for (let k = 0; k < ids.length; k += 1) {
+        const bag = this.bagsMap.get(ids[k]);
+        if (!bag || bag.zone !== 'apron') continue;
+        const s = (bag.cartSlot >= 0 ? bag.cartSlot : k) % 18;
+        const tile = s % 9;
+        const along = ((tile % 3) - 1) * 0.56;
+        const across = (Math.floor(tile / 3) - 1) * 0.36;
+        const up = 0.58 + Math.floor(s / 9) * 0.24;
+        const bx = tug.cartX + cartC * along - cartS * across;
+        const by = tug.cartY + cartS * along + cartC * across;
+        const bh = tug.cartH + up;
+        if (snapPrev) {
+          bag.px = bx; bag.py = by; bag.ph = bh; bag.pheading = cartHeading; bag.ppitch = 0;
+        } else {
+          bag.px = bag.x; bag.py = bag.y; bag.ph = bag.h; bag.pheading = bag.heading; bag.ppitch = bag.pitch;
+        }
+        bag.x = bx; bag.y = by; bag.h = bh; bag.heading = cartHeading; bag.pitch = 0;
+      }
     }
   }
 
-  private updateTugPose(tug: ApronTugTrip, now: number): void {
-    if (tug.kind === 'inbound') {
-      if (now < tug.workStartAt) {
-        tug.phase = 'approach';
-        const approachDur = CONFIG.baggageLogistics.inboundApproachSeconds;
-        const frac = Math.max(0, Math.min(1, 1 - (tug.workStartAt - now) / approachDur));
-        // Drive backward from returnPath end toward stand dock.
-        this.setTugAlong(tug, tug.returnPath, (1 - frac) * tug.returnPath.length);
-        tug.heading += Math.PI;
-        tug.cartHeading += Math.PI;
-      } else if (now < tug.workEndAt) {
-        if (tug.phase !== 'atStandWork') {
+  /** Advance all apron tugs in two deterministic passes with exact SAT OBB collision avoidance. */
+  private stepTugs(now: number, dt: number): void {
+    this.clearTugGrid();
+    const maxSpeed = CONFIG.baggageLogistics.tugSpeed;
+
+    // Determine target lifecycle phase & leg for every tug first; retire completed tugs cleanly.
+    const activeTugs = this.activeTugsScratch;
+    activeTugs.length = 0;
+    const legChanged = this.legChangedScratch;
+    legChanged.clear();
+    for (let i = this.tugsList.length - 1; i >= 0; i -= 1) {
+      const tug = this.tugsList[i];
+      tug.px = tug.x;
+      tug.py = tug.y;
+      tug.ph = tug.h;
+      tug.pheading = tug.heading;
+      tug.pcartX = tug.cartX;
+      tug.pcartY = tug.cartY;
+      tug.pcartH = tug.cartH;
+      tug.pcartHeading = tug.cartHeading;
+
+      const prevLeg = tug.activeLeg;
+      let done = false;
+      if (tug.kind === 'inbound') {
+        const driveEnd = Math.max(0, tug.drivePath.length - 4);
+        const approachLead = Math.min(85, Math.ceil(tug.approachPath.length / maxSpeed) + 18);
+        if (now < tug.workStartAt - approachLead) {
+          // Wait inside BHS dispatch yard until it is actually time to drive out and meet the arriving flight!
           tug.phase = 'atStandWork';
-          this.setTugAlong(tug, tug.drivePath, 0);
+          tug.activeLeg = 'approach';
+          tug.visible = false;
+        } else if (now < tug.workStartAt) {
+          tug.phase = 'approach';
+          tug.activeLeg = 'approach';
+        } else if (now < tug.workEndAt) {
+          tug.phase = 'atStandWork';
+          tug.visible = false;
+        } else if (tug.activeLeg !== 'return' && (now < tug.returnStartAt || (tug.visible && tug.dist < driveEnd - 12 && now < tug.arriveAt + 45))) {
+          if (tug.activeLeg !== 'drive') {
+            tug.activeLeg = 'drive';
+            tug.dist = 0;
+            tug.visible = false;
+          }
+          tug.phase = tug.visible && tug.dist >= driveEnd - 0.5 ? 'unloadingAtDock' : 'driving';
+        } else if (now < tug.returnEndAt + 15) {
+          if (tug.activeLeg !== 'return') {
+            // If tug never reached the dock before trip expiration, retire cleanly instead of teleporting across the apron.
+            if (tug.activeLeg === 'drive' && (!tug.visible || tug.dist < driveEnd - 45)) {
+              done = true;
+            } else {
+              tug.activeLeg = 'return';
+              tug.dist = 0;
+              tug.visible = false;
+            }
+          }
+          if (!done) {
+            tug.phase = 'returning';
+            if (tug.visible && tug.dist >= tug.returnPath.length - 0.5) done = true;
+            else if (tug.blockedTicks >= 30 || now >= tug.returnEndAt + 12) done = true;
+          }
+        } else {
+          done = true;
         }
-      } else if (now < tug.arriveAt) {
-        tug.phase = 'driving';
-        const frac = (now - tug.startAt) / Math.max(1, tug.arriveAt - tug.startAt);
-        this.setTugAlong(tug, tug.drivePath, frac * tug.drivePath.length);
-      } else if (now < tug.returnStartAt) {
-        if (tug.phase !== 'unloadingAtDock') {
-          tug.phase = 'unloadingAtDock';
-          this.setTugAlong(tug, tug.drivePath, tug.drivePath.length);
+      } else if (tug.kind === 'sortedTransfer') {
+        const driveEnd = Math.max(0, tug.drivePath.length - 2);
+        if (tug.activeLeg !== 'return' && (now < tug.returnStartAt || (tug.visible && tug.dist < driveEnd - 12 && now < tug.arriveAt + 35))) {
+          tug.activeLeg = 'drive';
+          tug.phase = tug.visible && tug.dist >= driveEnd - 0.5 ? 'unloadingAtDock' : 'driving';
+        } else if (now < tug.returnEndAt + 15) {
+          if (tug.activeLeg !== 'return') {
+            if (tug.activeLeg === 'drive' && (!tug.visible || tug.dist < driveEnd - 45)) {
+              done = true;
+            } else {
+              tug.activeLeg = 'return';
+              tug.dist = 0;
+              tug.visible = false;
+            }
+          }
+          if (!done) {
+            tug.phase = 'returning';
+            if (tug.visible && tug.dist >= tug.returnPath.length - 0.5) done = true;
+            else if (tug.blockedTicks >= 30 || now >= tug.returnEndAt + 12) done = true;
+          }
+        } else {
+          done = true;
         }
-      } else if (now < tug.returnEndAt) {
-        tug.phase = 'returning';
-        const frac = (now - tug.returnStartAt) / Math.max(1, tug.returnEndAt - tug.returnStartAt);
-        this.setTugAlong(tug, tug.returnPath, frac * tug.returnPath.length);
       } else {
-        tug.phase = 'done';
+        // Outbound or hot tail-to-tail transfer tug.
+        if (now < tug.workStartAt) {
+          tug.activeLeg = 'drive';
+          // Stop 11 m short of the active stand cargo dock so waiting tugs stay clear of GseLayer's belt loader rig!
+          const legEnd = Math.max(0, tug.drivePath.length - 11);
+          tug.phase = tug.visible && tug.dist >= legEnd - 0.5 ? 'waitingAtStand' : 'driving';
+          const v = this.visitLookup(tug.visitId);
+          if (!v || v.outboundCancelled || Number.isFinite(v.offBlockAt)) {
+            tug.workStartAt = now;
+            tug.workEndAt = now;
+            tug.returnStartAt = now;
+            tug.returnEndAt = now + CONFIG.baggageLogistics.emptyReturnSeconds;
+          }
+        } else if (now < tug.workEndAt) {
+          tug.phase = 'atStandWork';
+          tug.visible = false;
+        } else if (now < tug.returnEndAt + 15) {
+          if (tug.activeLeg !== 'return') {
+            tug.activeLeg = 'return';
+            tug.dist = 0;
+            tug.visible = false;
+          }
+          tug.phase = 'returning';
+          if (tug.visible && tug.dist >= tug.returnPath.length - 0.5) done = true;
+          else if (tug.blockedTicks >= 30 || now >= tug.returnEndAt + 12) done = true;
+        } else {
+          done = true;
+        }
       }
-      return;
+
+      if (prevLeg !== tug.activeLeg) {
+        tug.dist = 0;
+        tug.visible = false;
+        tug.blockedTicks = 0;
+        legChanged.add(tug.id);
+      }
+
+      if (done) {
+        tug.phase = 'done';
+        tug.visible = false;
+        this.tugsList.splice(i, 1);
+        this.tugsById.delete(tug.id);
+        this.tugObbs.delete(tug.id);
+        this.workersMap.delete(tug.driverId);
+        if (tug.kind === 'inbound') {
+          const k = `${tug.visitId}:${tug.carousel}`;
+          if (this.inboundTugIndex.get(k) === tug) this.inboundTugIndex.delete(k);
+        }
+      } else {
+        activeTugs.push(tug);
+      }
     }
 
-    if (tug.kind === 'sortedTransfer') {
-      if (now < tug.arriveAt) {
-        tug.phase = 'driving';
-        const frac = (now - tug.startAt) / Math.max(1, tug.arriveAt - tug.startAt);
-        this.setTugAlong(tug, tug.drivePath, frac * tug.drivePath.length);
-      } else if (now < tug.returnStartAt) {
-        if (tug.phase !== 'unloadingAtDock') {
-          tug.phase = 'unloadingAtDock';
-          this.setTugAlong(tug, tug.drivePath, tug.drivePath.length);
-        }
-      } else if (now < tug.returnEndAt) {
-        tug.phase = 'returning';
-        const frac = (now - tug.returnStartAt) / Math.max(1, tug.returnEndAt - tug.returnStartAt);
-        this.setTugAlong(tug, tug.returnPath, frac * tug.returnPath.length);
-      } else {
-        tug.phase = 'done';
+    // `tugsList` is monotonically ascending by `id`; reverse `activeTugs` in O(N) instead of O(N log N) sort!
+    activeTugs.reverse();
+
+    // Pass 1: Seed ALL static BHS make-up carts (tugId = -1) AND all already-visible tugs' CURRENT (cab, cart) OBBs
+    // into the spatial grid BEFORE any tug moves! By induction -> ZERO tug-tug and ZERO tug-static-cart overlaps!
+    const activeEntries = this.activeEntriesScratch;
+    activeEntries.length = activeTugs.length;
+    for (let i = 0; i < this.staticCartObbs.length; i += 1) {
+      this.insertObb(this.staticCartObbs[i]);
+    }
+    for (let i = 0; i < activeTugs.length; i += 1) {
+      const tug = activeTugs[i];
+      const entry = this.tugObbs.get(tug.id)!;
+      activeEntries[i] = entry;
+      if (!tug.visible || tug.phase === 'atStandWork') {
+        entry.cabSlot = -1;
+        entry.cartSlot = -1;
+        continue;
       }
-      return;
+      // Stationary tugs already have up-to-date `entry.cab`/`entry.cart` from their last `commitTugPose`!
+      entry.cabSlot = this.insertObb(entry.cab);
+      entry.cartSlot = this.insertObb(entry.cart);
     }
 
-    // Outbound or hot tail-to-tail transfer tug.
-    if (now < tug.arriveAt) {
-      tug.phase = 'driving';
-      const frac = (now - tug.startAt) / Math.max(1, tug.arriveAt - tug.startAt);
-      this.setTugAlong(tug, tug.drivePath, frac * tug.drivePath.length);
-    } else if (now < tug.workStartAt) {
-      if (tug.phase !== 'waitingAtStand') {
-        tug.phase = 'waitingAtStand';
-        this.setTugAlong(tug, tug.drivePath, tug.drivePath.length);
+    // Pass 2: Advance moving tugs strictly forward if their candidate (cab, cart) OBBs clear every other tug in the spatial grid.
+    for (let i = 0; i < activeTugs.length; i += 1) {
+      const tug = activeTugs[i];
+      if (tug.phase === 'atStandWork' || tug.phase === 'waitingAtStand' || tug.phase === 'unloadingAtDock') continue;
+      const entry = activeEntries[i];
+
+      const path = tug.activeLeg === 'approach' ? tug.approachPath : tug.activeLeg === 'return' ? tug.returnPath : tug.drivePath;
+      const stopMargin =
+        tug.activeLeg === 'drive' && (tug.kind === 'outbound' || tug.kind === 'tailToTail')
+          ? 11
+          : tug.activeLeg === 'approach'
+            ? 11
+            : tug.activeLeg === 'drive' && tug.kind === 'inbound'
+              ? 4
+              : 0;
+      const legEnd = Math.max(0, path.length - stopMargin);
+
+      // Compute desired forward pace along the active leg so the tug arrives smoothly on schedule.
+      const targetTime =
+        tug.activeLeg === 'approach' ? tug.workStartAt : tug.activeLeg === 'return' ? tug.returnEndAt : tug.arriveAt;
+      const remDist = Math.max(0, legEnd - tug.dist);
+      const remTime = Math.max(1, targetTime - now);
+      const desiredSpeed = Math.min(maxSpeed * 1.35, Math.max(2.5, remDist / remTime));
+      const maxStep = desiredSpeed * dt;
+
+      if (!tug.visible) {
+        // Pause one clean turnaround tick inside the dock/stand bay on leg switches so tugs never jump across visible frames!
+        if (legChanged.has(tug.id)) continue;
+        // Only emerge onto the apron road when the spawn point has ZERO OBB overlap with all visible tugs and static carts!
+        const spawnDist = Math.min(legEnd, tug.activeLeg === 'drive' && tug.kind === 'outbound' ? 4.0 : 0);
+        this.evaluateTugAt(tug, path, spawnDist, APRON_LANE_OFFSET);
+        if (this.obbClearInGrid(this.candCabObb) && this.obbClearInGrid(this.candCartObb)) {
+          tug.visible = true;
+          tug.blockedTicks = 0;
+          this.commitTugPose(tug, entry, spawnDist, true);
+        } else {
+          tug.blockedTicks += 1;
+        }
+        continue;
       }
-      // Clean up abandoned outbound tug if its flight already pushed back or was cancelled.
-      const v = this.visitLookup(tug.visitId);
-      if (!v || v.outboundCancelled || Number.isFinite(v.offBlockAt)) {
-        tug.returnStartAt = now;
-        tug.returnEndAt = now + CONFIG.baggageLogistics.emptyReturnSeconds;
-        tug.workStartAt = now;
-        tug.workEndAt = now;
+
+      // Already visible on the apron: try full step (and shorter steps only on initial contact, avoiding 3× wasted retries while queued).
+      let moved = false;
+      const laneOff = tug.blockedTicks > 18 ? APRON_LANE_OFFSET + 1.0 : APRON_LANE_OFFSET;
+      const tries = tug.blockedTicks >= 2 ? 1 : 3;
+      for (let ti = 0; ti < tries; ti += 1) {
+        const frac = ti === 0 ? 1.0 : ti === 1 ? 0.5 : 0.2;
+        const candDist = Math.min(legEnd, tug.dist + maxStep * frac);
+        if (candDist <= tug.dist + 0.01 && legEnd > tug.dist + 0.01) continue;
+        this.evaluateTugAt(tug, path, candDist, laneOff);
+        // Prevent tiny inner-corner offset cusps from ever moving opposite to cab.heading!
+        const mdx = this.candPose.x - tug.x;
+        const mdy = this.candPose.y - tug.y;
+        const mlenSq = mdx * mdx + mdy * mdy;
+        if (mlenSq > 0.0025) {
+          const dot = mdx * this.candPose.cabC + mdy * this.candPose.cabS;
+          if (dot < 0 || dot * dot < 0.01 * mlenSq) continue;
+        }
+        if (this.obbClearInGrid(this.candCabObb) && this.obbClearInGrid(this.candCartObb)) {
+          this.commitTugPose(tug, entry, candDist, false);
+          tug.blockedTicks = 0;
+          moved = true;
+          break;
+        }
       }
-    } else if (now < tug.workEndAt) {
-      if (tug.phase !== 'atStandWork') {
-        tug.phase = 'atStandWork';
-        this.setTugAlong(tug, tug.drivePath, tug.drivePath.length);
+      if (!moved) {
+        tug.blockedTicks += 1;
+        const d = entry.driver;
+        d.px = d.x; d.py = d.y; d.ph = d.h; d.pheading = d.heading;
+        if (tug.activeLeg === 'drive' && legEnd - tug.dist < 42 && tug.blockedTicks >= 4) {
+          tug.phase = tug.kind === 'inbound' || tug.kind === 'sortedTransfer' ? 'unloadingAtDock' : 'waitingAtStand';
+        }
       }
-    } else if (now < tug.returnEndAt) {
-      tug.phase = 'returning';
-      const frac = (now - tug.returnStartAt) / Math.max(1, tug.returnEndAt - tug.returnStartAt);
-      this.setTugAlong(tug, tug.returnPath, frac * tug.returnPath.length);
-    } else {
-      tug.phase = 'done';
+    }
+  }
+
+  private clearBagGrid(): void {
+    const head = this.bagHashHead;
+    const touched = this.bagHashTouched;
+    for (let i = 0; i < touched.length; i += 1) head[touched[i]] = -1;
+    touched.length = 0;
+    this.bagNodeCount = 0;
+  }
+
+  private bagClearInGrid(x: number, y: number, h: number, sepSq: number, dhMax: number): boolean {
+    // Cell size is 2.0 m and sep <= 0.78 m (< 0.40 * cell): only inspect adjacent cell if within 0.40 of edge (avg 2.2 buckets vs 9, 100% exact!).
+    const gx = x * 0.5;
+    const gy = y * 0.5;
+    const cx = Math.floor(gx);
+    const cy = Math.floor(gy);
+    const fx = gx - cx;
+    const fy = gy - cy;
+    const dx0 = fx < 0.40 ? -1 : 0;
+    const dx1 = fx > 0.60 ? 1 : 0;
+    const dy0 = fy < 0.40 ? -1 : 0;
+    const dy1 = fy > 0.60 ? 1 : 0;
+    const head = this.bagHashHead;
+    const next = this.bagNodeNext;
+    const nx = this.bagNodeX;
+    const ny = this.bagNodeY;
+    const nh = this.bagNodeH;
+    for (let dx = dx0; dx <= dx1; dx += 1) {
+      const hx = Math.imul(cx + dx, 73856093);
+      for (let dy = dy0; dy <= dy1; dy += 1) {
+        let idx = head[(hx ^ Math.imul(cy + dy, 19349663)) & BAG_HASH_MASK];
+        while (idx >= 0) {
+          const dh = h - nh[idx];
+          if (dh <= dhMax && dh >= -dhMax) {
+            const ddx = x - nx[idx], ddy = y - ny[idx];
+            if (ddx * ddx + ddy * ddy < sepSq) return false;
+          }
+          idx = next[idx];
+        }
+      }
+    }
+    return true;
+  }
+
+  private insertBagInGrid(x: number, y: number, h: number): void {
+    const cx = Math.floor(x * 0.5);
+    const cy = Math.floor(y * 0.5);
+    const bucket = (Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663)) & BAG_HASH_MASK;
+    const idx = this.bagNodeCount++;
+    if (idx >= this.bagNodeNext.length) {
+      const n2 = this.bagNodeNext.length * 2;
+      const next = new Int32Array(n2); next.set(this.bagNodeNext); this.bagNodeNext = next;
+      const bx = new Float64Array(n2); bx.set(this.bagNodeX); this.bagNodeX = bx;
+      const by = new Float64Array(n2); by.set(this.bagNodeY); this.bagNodeY = by;
+      const bh = new Float64Array(n2); bh.set(this.bagNodeH); this.bagNodeH = bh;
+    }
+    this.bagNodeX[idx] = x;
+    this.bagNodeY[idx] = y;
+    this.bagNodeH[idx] = h;
+    const prev = this.bagHashHead[bucket];
+    if (prev < 0) this.bagHashTouched.push(bucket);
+    this.bagNodeNext[idx] = prev;
+    this.bagHashHead[bucket] = idx;
+  }
+
+  /**
+   * Inductive spatial-grid spacing pass over active visible conveyor bags: accepts each bag
+   * only at a position >= 0.78 m clear of every previously accepted visible belt bag,
+   * guaranteeing ZERO overlapping suitcases on any BHS belt with pure L1 typed-array lookups.
+   */
+  private resolveBeltBagOverlaps(): void {
+    this.clearBagGrid();
+    const BELT_SEP_SQ = 0.78 * 0.78;
+
+    const active = this.activeBags;
+    for (let i = 0; i < active.length; i += 1) {
+      const a = active[i];
+      if (!a.onBelt) continue;
+      if (this.bagClearInGrid(a.x, a.y, a.h, BELT_SEP_SQ, 0.35)) {
+        this.insertBagInGrid(a.x, a.y, a.h);
+        continue;
+      }
+      const fc = a.cosH, fs = a.sinH;
+      let placed = false;
+      for (let k = 1; k <= 3; k += 1) {
+        const back = k * 0.85;
+        const nx = a.x - fc * back;
+        const ny = a.y - fs * back;
+        if (this.bagClearInGrid(nx, ny, a.h, BELT_SEP_SQ, 0.35)) {
+          a.x = nx;
+          a.y = ny;
+          this.insertBagInGrid(nx, ny, a.h);
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        // Bottleneck completely full at this instant: queue cleanly inside tunnel/accumulator until a 0.78 m gap opens.
+        a.zone = 'hidden';
+        a.onBelt = false;
+      }
+    }
+
+    // Only re-verify staged make-up & inbound cart bag deduplication when cart membership/positions actually changed!
+    if (!this.cartDirty) return;
+    this.cartDirty = false;
+    this.clearBagGrid();
+    const CART_SEP_SQ = 0.32 * 0.32;
+    const cartBags = this.cartScratch;
+    cartBags.length = 0;
+    for (const b of this.cartBagsSet) {
+      if (b.stage !== 'makeUpCart' && b.stage !== 'intakeUnload') {
+        this.cartBagsSet.delete(b);
+        continue;
+      }
+      if (b.zone !== 'hidden') cartBags.push(b);
+    }
+    for (let i = 0; i < cartBags.length; i += 1) {
+      const b = cartBags[i];
+      if (this.bagClearInGrid(b.x, b.y, b.h, CART_SEP_SQ, 0.22)) this.insertBagInGrid(b.x, b.y, b.h);
+      else b.zone = 'hidden';
     }
   }
 
@@ -1282,6 +1890,7 @@ export class BaggageLogistics {
     const pose = this.poseA;
     const cartPt = this.cartPt;
     bag.nextWakeAt = -Infinity;
+    bag.onBelt = false;
 
     // ---- Inbound arrival lifecycle (aircraft unload -> apron tug -> intake handler -> intake belt -> claim carousel) ----
     if (bag.direction === 'inbound') {
@@ -1311,8 +1920,9 @@ export class BaggageLogistics {
           bag.workerId = tug.driverId;
           worldOnCartInto(tug.cartX, tug.cartY, tug.cartH, tug.cartHeading, Math.max(0, bag.cartSlot), cartPt);
           this.snapBag(bag, cartPt.x, cartPt.y, cartPt.h, tug.cartHeading, 0, init);
-          if (tug.phase !== 'driving') bag.nextWakeAt = Math.min(bag.dockArriveAt, now + 5);
         }
+        // `commitTugPose` updates this bag's pose whenever its tug moves — sleep until dock arrival!
+        bag.nextWakeAt = bag.dockArriveAt;
         return true;
       }
       // At inbound claim-intake dock: handler lifts bag off cart onto feeder belt, then bag rides feeder straight into `claimFeed` hood!
@@ -1323,16 +1933,13 @@ export class BaggageLogistics {
       const liftStart = beltStart - liftDur;
       if (intake) {
         if (now < liftStart) {
-          if (!init && bag.stage === 'intakeUnload' && bag.workerId === intakeWorkerId) {
-            this.noteWorkerObj(intakeWorker, bag.id, bag.visitId);
-            return true;
-          }
           bag.stage = 'intakeUnload';
           bag.zone = 'baggage';
           bag.workerId = intakeWorkerId;
           worldOnCartInto(intake.dockSpot.x, intake.dockSpot.y, intake.dockSpot.h, intake.dockSpot.heading, Math.max(0, bag.cartSlot), cartPt);
           this.snapBag(bag, cartPt.x, cartPt.y, cartPt.h, intake.dockSpot.heading, 0, init);
           this.noteWorkerObj(intakeWorker, bag.id, bag.visitId);
+          bag.nextWakeAt = liftStart;
           return true;
         }
         if (now < beltStart) {
@@ -1348,13 +1955,19 @@ export class BaggageLogistics {
           return true;
         }
         bag.stage = 'intakeBelt';
-        // Near the feed hood (last 25% of feeder) make it visible in BOTH Arrivals and Baggage cutaways!
+        // Near the feed hood (last 25% of feeder) make it visible in BOTH Arrivals and Baggage cutaways; once inside the hood (`frac >= 0.99`), hide until carousel release!
         const frac = Math.max(0, Math.min(1, (now - beltStart) / Math.max(1, targetFeed - beltStart)));
-        bag.zone = frac >= 0.72 ? 'arrivals' : 'baggage';
+        bag.zone = frac >= 0.99 ? 'hidden' : frac >= 0.72 ? 'arrivals' : 'baggage';
         bag.workerId = intakeWorkerId;
         samplePath3DInto(intake.feeder, frac * intake.feeder.length, pose);
         this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
-        if (frac >= 1) bag.nextWakeAt = Math.min(targetFeed + 600, now + 15);
+        if (frac < 0.99) {
+          bag.onBelt = true;
+          bag.cosH = pose.cosH ?? 1;
+          bag.sinH = pose.sinH ?? 0;
+        } else {
+          bag.nextWakeAt = Math.min(targetFeed + 600, now + 15);
+        }
         return now < targetFeed + 600;
       }
       return now < bag.claimReadyAt + 900;
@@ -1367,7 +1980,7 @@ export class BaggageLogistics {
       bag.stage = 'stowed';
       bag.zone = 'hidden';
       bag.workerId = null;
-      bag.nextWakeAt = now + 60;
+      bag.nextWakeAt = Math.max(now + 120, (visit?.etd ?? now) + 30);
       return true;
     }
     if (now >= bag.loadStartAt) {
@@ -1393,6 +2006,7 @@ export class BaggageLogistics {
             bag.workerId = tug.driverId;
             worldOnCartInto(tug.cartX, tug.cartY, tug.cartH, tug.cartHeading, Math.max(0, bag.cartSlot), cartPt);
             this.snapBag(bag, cartPt.x, cartPt.y, cartPt.h, tug.cartHeading, 0, init);
+            bag.nextWakeAt = tug.arriveAt;
             return true;
           }
           // Arrived at BHS transfer dock — continue into BHS sorting below.
@@ -1404,7 +2018,8 @@ export class BaggageLogistics {
           bag.workerId = tug.driverId;
           worldOnCartInto(tug.cartX, tug.cartY, tug.cartH, tug.cartHeading, Math.max(0, bag.cartSlot), cartPt);
           this.snapBag(bag, cartPt.x, cartPt.y, cartPt.h, tug.cartHeading, 0, init);
-          if (tug.phase === 'waitingAtStand') bag.nextWakeAt = Math.min(tug.workStartAt, now + 15);
+          // `commitTugPose` updates this bag's pose whenever its tug moves — sleep until stand loading!
+          bag.nextWakeAt = Number.isFinite(bag.loadStartAt) ? bag.loadStartAt : Math.min(tug.workStartAt, now + 30);
           return true;
         }
       }
@@ -1419,23 +2034,23 @@ export class BaggageLogistics {
       return true;
     }
 
-    const meta = this.hallMeta.get(bag.hallId) ?? this.hallMeta.get(this.network.halls[0].id)!;
+    const meta = bag.hallMetaRef ?? this.hallMeta.get(bag.hallId) ?? this.hallMeta.get(this.network.halls[0].id)!;
     const hall = meta.hall;
 
     // Stage 2: Check-in collector belt -> glass decline chute -> trunk -> BHS induction -> ATR -> CTX EDS -> TSA screen/search/encode.
     if (bag.sortReadyAt > 0 && now < bag.sortReadyAt) {
       const totalDur = Math.max(1, bag.sortReadyAt - bag.sortStartAt);
       const elapsed = Math.max(0, now - bag.sortStartAt);
-      const conv = bag.checkinPlace >= 0 ? this.network.checkinByPlace.get(bag.checkinPlace) : undefined;
+      const conv = bag.checkinConvRef;
       const collectorLen = conv ? Math.max(0, conv.collector.length - (conv.serverOffsets[bag.checkinServer] ?? 0)) : 0;
       const chuteLen = conv ? conv.chute.length : 0;
       const trunkLen = conv ? conv.trunk.length : 0;
-      const speed = CONFIG.baggageLogistics.conveyorSpeed;
+      const invSpeed = 1 / CONFIG.baggageLogistics.conveyorSpeed;
 
       // Exact real-speed travel along collector + chute first so the bag moves smoothly past desks and down the chute!
-      const collectorDur = collectorLen / speed;
-      const chuteDur = chuteLen / speed;
-      const trunkDur = trunkLen / speed;
+      const collectorDur = collectorLen * invSpeed;
+      const chuteDur = chuteLen * invSpeed;
+      const trunkDur = trunkLen * invSpeed;
       const preBhsDur = Math.min(totalDur * 0.45, collectorDur + chuteDur + trunkDur);
       const scalePre = preBhsDur / Math.max(1e-4, collectorDur + chuteDur + trunkDur);
 
@@ -1447,6 +2062,9 @@ export class BaggageLogistics {
         const dist = startOff + (elapsed / Math.max(1e-4, collectorDur * scalePre)) * collectorLen;
         samplePath3DInto(conv.collector, dist, pose);
         this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
+        bag.onBelt = true;
+        bag.cosH = pose.cosH ?? 1;
+        bag.sinH = pose.sinH ?? 0;
         return true;
       }
       if (conv && elapsed < (collectorDur + chuteDur) * scalePre) {
@@ -1457,6 +2075,9 @@ export class BaggageLogistics {
         bag.workerId = null;
         samplePath3DInto(conv.chute, frac * conv.chute.length, pose);
         this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
+        bag.onBelt = true;
+        bag.cosH = pose.cosH ?? 1;
+        bag.sinH = pose.sinH ?? 0;
         return true;
       }
       if (conv && elapsed < preBhsDur) {
@@ -1466,6 +2087,9 @@ export class BaggageLogistics {
         const frac = (elapsed - (collectorDur + chuteDur) * scalePre) / Math.max(1e-4, trunkDur * scalePre);
         samplePath3DInto(conv.trunk, frac * conv.trunk.length, pose);
         this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
+        bag.onBelt = true;
+        bag.cosH = pose.cosH ?? 1;
+        bag.sinH = pose.sinH ?? 0;
         return true;
       }
 
@@ -1526,21 +2150,37 @@ export class BaggageLogistics {
         samplePath3DInto(hall.sorterLoop, f * hall.sorterLoop.length, pose);
         this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
       }
+      bag.onBelt = true;
+      bag.cosH = pose.cosH ?? 1;
+      bag.sinH = pose.sinH ?? 0;
       return true;
     }
 
-    // Stage 3: Early Bag Store (EBS) — physically queued in ordered rack lanes until make-up opens!
+    // Stage 3: Early Bag Store (EBS) — unique physical 2-tier rack slots spaced 0.95 m apart (ZERO overlaps!).
     if (now < bag.makeUpOpensAt) {
       bag.stage = 'earlyStore';
-      bag.zone = 'baggage';
       bag.workerId = null;
-      const lane = hall.ebsLanes[bag.ebsLane % hall.ebsLanes.length];
-      const slotDist = Math.min(lane.length - 1.5, 2.0 + (Math.max(0, bag.ebsSlot) % 9) * 0.72);
-      samplePath3DInto(lane, slotDist, pose);
-      this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
+      if (bag.ebsSlot >= 10) {
+        // Deep underground EBS overflow stays out of view until a physical rack slot opens.
+        bag.zone = 'hidden';
+        bag.nextWakeAt = bag.makeUpOpensAt;
+        return true;
+      }
+      bag.zone = 'baggage';
+      const tier = Math.floor(bag.ebsSlot / 5);
+      const posInLane = bag.ebsSlot % 5;
+      // Place strictly on the straight middle EBS rack section u ∈ [5.0, 8.92] (0.98 m spacing), v = -9.4 + lane * 1.6 (1.6 m lane spacing).
+      const u = 5.0 + posInLane * 0.98;
+      const v = -9.4 + (bag.ebsLane % 4) * 1.6;
+      const hc = Math.cos(hall.heading), hs = Math.sin(hall.heading);
+      const ex = hall.x + hc * u - hs * v;
+      const ey = hall.y + hs * u + hc * v;
+      const eh = hall.h + 0.85 + tier * 0.62;
+      this.snapBag(bag, ex, ey, eh, hall.heading, 0, init);
       bag.nextWakeAt = bag.makeUpOpensAt;
       return true;
     }
+    this.releaseEbsSlot(bag);
 
     // Stage 4: Flight Make-Up Pier -> Make-Up Handler lifts bag onto staged baggage cart / ULD dolly!
     const pierIdx = bag.pierIndex % hall.piers.length;
@@ -1559,6 +2199,9 @@ export class BaggageLogistics {
         const f = Math.max(0, Math.min(1, age / 4.5));
         samplePath3DInto(pier.belt, f * pier.belt.length * 0.5, pose);
         this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
+        bag.onBelt = true;
+        bag.cosH = pose.cosH ?? 1;
+        bag.sinH = pose.sinH ?? 0;
         this.noteWorkerObj(handler, bag.id, bag.visitId);
         return true;
       } else if (age < 4.5 + liftDur) {
@@ -1595,6 +2238,9 @@ export class BaggageLogistics {
     const loopPos = ((now * 0.9 + (bag.id % 19) * 1.1) % Math.max(1, pier.belt.length));
     samplePath3DInto(pier.belt, loopPos, pose);
     this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
+    bag.onBelt = true;
+    bag.cosH = pose.cosH ?? 1;
+    bag.sinH = pose.sinH ?? 0;
     this.noteWorkerObj(handler, bag.id, bag.visitId);
     if (!checkRetire) return true;
     const visit = this.visitLookup(bag.visitId);
@@ -1714,6 +2360,10 @@ export class BaggageLogistics {
 
   tugs(): readonly ApronTugTrip[] {
     return this.tugsList;
+  }
+
+  tug(id: number): ApronTugTrip | undefined {
+    return this.tugsById.get(id);
   }
 
   workers(): IterableIterator<BaggageWorker> {

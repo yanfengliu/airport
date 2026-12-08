@@ -200,6 +200,19 @@ const MODELS: Wanted[] = [
   { id: 'semi-tractor-e9455c', role: 'prop' },
   { id: 'box-trailer-2743e6', role: 'prop' },
   { id: 'guideway-rail-shuttle-3d67d7', role: 'prop' },
+  // Inside: Baggage Handling System (BHS) conveyors, CT screening, TSA stations, EBS racks & dock safety props.
+  { id: 'roller-conveyor-run-738ae2', role: 'prop' },
+  { id: 'ct-scanner-gantry-2032b8', role: 'prop' },
+  { id: 'carton-flow-rack-da4815', role: 'prop' },
+  { id: 'pallet-racking-bay-bf8fc7', role: 'prop' },
+  { id: 'packing-bench-302f02', role: 'prop' },
+  { id: 'computer-bench-run-lit-87d9cf', role: 'prop' },
+  { id: 'office-desk-021eb3', role: 'prop' },
+  { id: 'desk-monitor-32cfce', role: 'prop' },
+  { id: 'shipping-label-printer-ba8a6a', role: 'prop' },
+  { id: 'rack-end-guard-98aff9', role: 'prop' },
+  { id: 'dock-bumper-94978d', role: 'prop' },
+  { id: 'dock-traffic-light-7ccd77', role: 'prop' },
   // Outside: the airfield's furniture at the runways (src/render/static/airfield-props.ts), and at
   // the stands and round the airfield.
   { id: 'windsock-d5df79', role: 'prop' },

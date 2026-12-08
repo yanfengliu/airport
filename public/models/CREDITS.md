@@ -84,6 +84,18 @@ Most of the 3D models in this folder are from [Polyfork](https://polyfork.dev), 
 - Semi Tractor by Polyfork (https://polyfork.dev/asset/semi-tractor-e9455c), CC BY 4.0. Changed: converted to a compact form for this app (vertices welded and quantized, colours as slots).
 - Box Trailer by Polyfork (https://polyfork.dev/asset/box-trailer-2743e6), CC BY 4.0. Changed: converted to a compact form for this app (vertices welded and quantized, colours as slots).
 - Guideway Rail Shuttle by Polyfork (https://polyfork.dev/asset/guideway-rail-shuttle-3d67d7), CC BY 4.0. Changed: converted to a compact form for this app (vertices welded and quantized, colours as slots).
+- Roller Conveyor Run by Polyfork (https://polyfork.dev/asset/roller-conveyor-run-738ae2), CC BY 4.0. Changed: converted to a compact form for this app (vertices welded and quantized, colours as slots).
+- CT Scanner Gantry by Polyfork (https://polyfork.dev/asset/ct-scanner-gantry-2032b8), CC BY 4.0. Changed: converted to a compact form for this app (vertices welded and quantized, colours as slots).
+- Carton Flow Rack by Polyfork (https://polyfork.dev/asset/carton-flow-rack-da4815), CC BY 4.0. Changed: converted to a compact form for this app (vertices welded and quantized, colours as slots).
+- Pallet Racking Bay by Polyfork (https://polyfork.dev/asset/pallet-racking-bay-bf8fc7), CC BY 4.0. Changed: converted to a compact form for this app (vertices welded and quantized, colours as slots).
+- Packing Bench by Polyfork (https://polyfork.dev/asset/packing-bench-302f02), CC BY 4.0. Changed: converted to a compact form for this app (vertices welded and quantized, colours as slots).
+- Computer Bench Run (Lit Monitors) by Polyfork (https://polyfork.dev/asset/computer-bench-run-lit-87d9cf), CC BY 4.0. Changed: converted to a compact form for this app (vertices welded and quantized, colours as slots).
+- Office Desk by Polyfork (https://polyfork.dev/asset/office-desk-021eb3), CC BY 4.0. Changed: converted to a compact form for this app (vertices welded and quantized, colours as slots).
+- Desk Monitor by Polyfork (https://polyfork.dev/asset/desk-monitor-32cfce), CC BY 4.0. Changed: converted to a compact form for this app (vertices welded and quantized, colours as slots).
+- Shipping Label Printer by Polyfork (https://polyfork.dev/asset/shipping-label-printer-ba8a6a), CC BY 4.0. Changed: converted to a compact form for this app (vertices welded and quantized, colours as slots).
+- Rack End Guard by Polyfork (https://polyfork.dev/asset/rack-end-guard-98aff9), CC BY 4.0. Changed: converted to a compact form for this app (vertices welded and quantized, colours as slots).
+- Dock Bumper by Polyfork (https://polyfork.dev/asset/dock-bumper-94978d), CC BY 4.0. Changed: converted to a compact form for this app (vertices welded and quantized, colours as slots).
+- Dock Traffic Light by Polyfork (https://polyfork.dev/asset/dock-traffic-light-7ccd77), CC BY 4.0. Changed: converted to a compact form for this app (vertices welded and quantized, colours as slots).
 - Windsock by Polyfork (https://polyfork.dev/asset/windsock-d5df79), CC BY 4.0. Changed: converted to a compact form for this app (vertices welded and quantized, colours as slots).
 - PAPI Unit by Polyfork (https://polyfork.dev/asset/papi-unit-adc7c4), CC BY 4.0. Changed: converted to a compact form for this app (vertices welded and quantized, colours as slots).
 - ILS Localizer Antenna Array by Polyfork (https://polyfork.dev/asset/ils-localizer-antenna-array-f094b7), CC BY 4.0. Changed: converted to a compact form for this app (vertices welded and quantized, colours as slots).

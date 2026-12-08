@@ -83,8 +83,9 @@ describe('SFO visible end-to-end baggage lifecycle, logistics and personnel', ()
       expect(conv.collector.length).toBeGreaterThan(1);
       expect(conv.chute.length).toBeGreaterThan(4);
       expect(conv.trunk.length).toBeGreaterThan(2);
-      // Chute descends cleanly from Departures height to apron BHS belt height (or overhead perimeter ceiling).
-      expect(conv.chute.pts[0].h).toBeGreaterThan(conv.chute.pts[conv.chute.pts.length - 1].h + 2);
+      // Chute descends cleanly from Departures into sub-deck mezzanine, and chute+trunk descend all the way to apron BHS belt height.
+      expect(conv.chute.pts[0].h).toBeGreaterThan(conv.chute.pts[conv.chute.pts.length - 1].h + 1.0);
+      expect(conv.chute.pts[0].h).toBeGreaterThan(conv.trunk.pts[conv.trunk.pts.length - 1].h + 2.0);
       // Trunk conveyors must route outside the BHS hall perimeter and never slice across its floor/machinery at belt height.
       const hall = net.hallById.get(conv.hallId)!;
       const hc = Math.cos(hall.heading), hs = Math.sin(hall.heading);
@@ -134,11 +135,50 @@ describe('SFO visible end-to-end baggage lifecycle, logistics and personnel', ()
       expect(path.pts.length).toBeGreaterThanOrEqual(2);
     }
 
-    // Static BHS 3D meshes build cleanly with real geometry on all three cutaway layers.
-    const staticBhs = buildBaggageStatic(net, models);
+    // Every check-in chute, trunk, internal BHS belt and inbound claim feeder maintains realistic <= 24° slopes
+    // and clears every SFO ground and elevated roadway (`paving.clear`) with zero vertical cliffs or road collisions.
+    const maxSlopeOf = (pts: readonly { x: number; y: number; h: number }[]): number => {
+      let best = 0;
+      for (let i = 1; i < pts.length; i += 1) {
+        const horiz = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+        const dh = Math.abs(pts[i].h - pts[i - 1].h);
+        const s = horiz > 0.05 ? dh / horiz : dh > 0.05 ? 99 : 0;
+        if (s > best) best = s;
+      }
+      return best;
+    };
+    for (const conv of net.checkins) {
+      expect(maxSlopeOf(conv.chute.pts), `chute slope for ${conv.placeName}`).toBeLessThanOrEqual(0.45);
+      expect(maxSlopeOf(conv.trunk.pts), `trunk slope for ${conv.placeName}`).toBeLessThanOrEqual(0.45);
+      for (let d = 0; d <= conv.chute.length; d += 1.5) {
+        const p = samplePath3D(conv.chute, d);
+        expect(paving.clear(p.x, p.y, p.h, 0.5), `chute ${conv.placeName} d=${d.toFixed(1)} clears roads`).toBe(true);
+      }
+      for (let d = 0; d <= conv.trunk.length; d += 1.5) {
+        const p = samplePath3D(conv.trunk, d);
+        expect(paving.clear(p.x, p.y, p.h, 0.5), `trunk ${conv.placeName} d=${d.toFixed(1)} clears roads`).toBe(true);
+      }
+    }
+    for (const intake of net.claimIntakes) {
+      expect(maxSlopeOf(intake.feeder.pts), `claim feeder slope for carousel ${intake.carousel}`).toBeLessThanOrEqual(0.45);
+    }
+
+    // Static BHS 3D meshes build cleanly with concrete terminal basement slabs and real Polyfork 3D-maker props.
+    const staticBhs = buildBaggageStatic(net, models, layout);
     expect(staticBhs.departures.children.length).toBeGreaterThan(0);
     expect(staticBhs.arrivals.children.length).toBeGreaterThan(0);
     expect(staticBhs.baggage.children.length).toBeGreaterThan(0);
+    const propNames = new Set(staticBhs.baggage.children.map((c) => c.name));
+    for (const requiredProp of [
+      'bhs-prop-x-ray-baggage-conveyor-b3d1cc',
+      'bhs-prop-walk-through-security-arch-5c2a43',
+      'bhs-prop-computer-bench-run-lit-87d9cf',
+      'bhs-prop-packing-bench-302f02',
+      'bhs-prop-office-desk-021eb3',
+      'bhs-prop-pallet-racking-bay-bf8fc7',
+    ]) {
+      expect(propNames.has(requiredProp), `BHS static geometry must instantiate Polyfork prop ${requiredProp}`).toBe(true);
+    }
   }, 60_000);
 
   it('tracks checked and arriving bags continuously without disappearing after check-in, runs live apron tug trains and staffs all baggage roles', () => {
@@ -243,6 +283,98 @@ describe('SFO visible end-to-end baggage lifecycle, logistics and personnel', ()
     layer.update(logi, 0.5, 80, sim.time);
     const snap2 = Array.from(layer.drawnBags().pos.slice(0, layer.drawnBags().count * 3));
     expect(snap2).toEqual(snap1);
+  }, 90_000);
+
+  it('keeps all apron tugs moving forward with trailers hitched behind cabs and zero tug, static-cart, or BHS suitcase overlaps', () => {
+    const sim = new Sim(layout, { seed: 7, startTime: 8 * 3600, roads: false, people: true });
+    sim.warmUp(1800, 0);
+    const logi = sim.terminals!.baggageLogistics;
+    const net = logi.network;
+
+    const staticCarts = net.halls.flatMap((h) =>
+      h.piers.map((p) => ({
+        label: `${h.id} ${p.label}`,
+        rect: rectangleAt({ x: p.cartSpot.x, y: p.cartSpot.y, heading: p.cartSpot.heading }, 3.16, 1.62),
+      })),
+    );
+
+    const prevPos = new Map<number, { x: number; y: number }>();
+    let peakVisibleTugs = 0;
+    let peakVisibleBags = 0;
+    let tugBackwards = 0;
+    let cartInFront = 0;
+    let tugOverlaps = 0;
+    let staticCartHits = 0;
+    let bagOverlaps = 0;
+
+    for (let step = 0; step < 600; step += 1) {
+      sim.step();
+      const visTugs = logi.tugs().filter((u) => u.visible && u.phase !== 'done');
+      if (visTugs.length > peakVisibleTugs) peakVisibleTugs = visTugs.length;
+
+      const rects: { id: number; rect: ReturnType<typeof rectangleAt> }[] = [];
+      for (const u of visTugs) {
+        const prev = prevPos.get(u.id);
+        if (prev) {
+          const dx = u.x - prev.x, dy = u.y - prev.y;
+          const move = Math.hypot(dx, dy);
+          if (move > 0.15 && (dx * Math.cos(u.heading) + dy * Math.sin(u.heading)) / move < -0.1) {
+            tugBackwards += 1;
+          }
+        }
+        prevPos.set(u.id, { x: u.x, y: u.y });
+
+        const cartDot = (u.cartX - u.x) * Math.cos(u.heading) + (u.cartY - u.y) * Math.sin(u.heading);
+        if (cartDot > -2.0) cartInFront += 1;
+
+        const cabR = rectangleAt({ x: u.x, y: u.y, heading: u.heading }, 3.12, 1.40);
+        const cartR = rectangleAt({ x: u.cartX, y: u.cartY, heading: u.cartHeading }, 3.16, 1.62);
+        rects.push({ id: u.id, rect: cabR }, { id: u.id, rect: cartR });
+
+        for (const sc of staticCarts) {
+          if (overlap(cabR, sc.rect, 0) || overlap(cartR, sc.rect, 0)) staticCartHits += 1;
+        }
+      }
+      for (const id of [...prevPos.keys()]) {
+        if (!visTugs.some((u) => u.id === id)) prevPos.delete(id);
+      }
+      for (let i = 0; i < rects.length; i += 1) {
+        for (let j = i + 1; j < rects.length; j += 1) {
+          if (rects[i].id === rects[j].id) continue;
+          if (overlap(rects[i].rect, rects[j].rect, 0)) tugOverlaps += 1;
+        }
+      }
+
+      if (step % 10 === 0) {
+        const beltBags = Array.from(logi.bags()).filter(
+          (b) => b.zone !== 'hidden' && b.zone !== 'apron' && b.stage !== 'makeUpCart' && b.stage !== 'handlerLift' && b.stage !== 'checkinDesk' && b.stage !== 'intakeUnload',
+        );
+        if (beltBags.length > peakVisibleBags) peakVisibleBags = beltBags.length;
+        for (let i = 0; i < beltBags.length; i += 1) {
+          for (let j = i + 1; j < beltBags.length; j += 1) {
+            if (Math.abs(beltBags[i].h - beltBags[j].h) > 0.35) continue;
+            if (Math.hypot(beltBags[i].x - beltBags[j].x, beltBags[i].y - beltBags[j].y) < 0.65) bagOverlaps += 1;
+          }
+        }
+        const cartBags = Array.from(logi.bags()).filter(
+          (b) => b.zone !== 'hidden' && (b.stage === 'makeUpCart' || b.stage === 'intakeUnload'),
+        );
+        for (let i = 0; i < cartBags.length; i += 1) {
+          for (let j = i + 1; j < cartBags.length; j += 1) {
+            if (Math.abs(cartBags[i].h - cartBags[j].h) > 0.20) continue;
+            if (Math.hypot(cartBags[i].x - cartBags[j].x, cartBags[i].y - cartBags[j].y) < 0.28) bagOverlaps += 1;
+          }
+        }
+      }
+    }
+
+    expect(peakVisibleTugs).toBeGreaterThanOrEqual(25);
+    expect(peakVisibleBags).toBeGreaterThanOrEqual(50);
+    expect(tugBackwards).toBe(0);
+    expect(cartInFront).toBe(0);
+    expect(tugOverlaps).toBe(0);
+    expect(staticCartHits).toBe(0);
+    expect(bagOverlaps).toBe(0);
   }, 90_000);
 
   it('is strictly deterministic on identical seeds', () => {

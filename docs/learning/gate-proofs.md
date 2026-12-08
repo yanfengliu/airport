@@ -223,3 +223,11 @@ Rays along the actual walk from the indoor grid found wall-frame hits at B23 and
 - **The old neat line:** in `People.standAt` no side offset, in `People.room` one spacing for everyone, and in `People.stepQueues` everyone moving up the moment the line does. "keeps no line to one spacing, one centreline or one way of facing" failed: off the centreline by 0.041 m on average, under the 0.05 m a natural line keeps.
 - **Everyone to the line at once:** in `Terminals.manageBoarding` no wait for a boarding group. "sits people waiting at their gates in real seats, one party to a seat, and boards them by groups" failed: a line of 81 parties, over the 55 allowed.
 - **Nobody seated:** in `Terminals.atGate` no seats taken. The same test failed: 2.5% of those waiting airside were sitting, under the half required.
+
+## Overlapping tugs and suitcases, reversing tugs, and road-crossing BHS conveyors (2026-12-08)
+
+`test/baggage-logistics.test.ts`, run with one mutation at a time:
+
+- **No tug OBB spacing:** `BaggageLogistics.obbClearInGrid` returning `true`. "keeps all apron tugs moving forward with trailers hitched behind cabs and zero tug, static-cart, or BHS suitcase overlaps" failed: 58,808 real-dimension tug/cart overlaps across 600 steps, over the 0 allowed.
+- **No belt/cart suitcase spacing:** skipping `BaggageLogistics.resolveBeltBagOverlaps()`. The same test failed: 29,885 suitcase overlaps across sampled frames, over the 0 allowed.
+- **No road-clear conveyor profile:** `applyRoadClearProfile` returning the flat ground polyline `raw2D`. "sites all five SFO BHS halls cleanly inside their real terminal buildings with zero overlaps and connected OSM apron roads" failed on `trunk Check-in d=69.0 clears roads` (`paving.clear` returned `false`).

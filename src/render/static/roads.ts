@@ -248,6 +248,60 @@ export function buildRoads(
 
   for (const j of junctionDiscs(roads)) disc(junction, j.x, j.y, j.z, j.radius, PALETTE.asphalt);
 
+  // Close V-shaped outer wedge gaps where two ground-level outdoor airside apron road segments meet at a bend
+  // (fills ONLY the exact exterior bend arc between the two ribbon ends — zero bulge on straight edges or building glass).
+  const airsideTone = shade(PALETTE.asphalt, 1.25);
+  const airsideEnds = new Map<number, { tx: number; ty: number; half: number }[]>();
+  const addAirEnd = (nid: number, tx: number, ty: number, half: number): void => {
+    const len = Math.hypot(tx, ty);
+    if (len < 1e-4) return;
+    let list = airsideEnds.get(nid);
+    if (!list) { list = []; airsideEnds.set(nid, list); }
+    list.push({ tx: tx / len, ty: ty / len, half });
+  };
+  for (const e of roads.edges) {
+    if (e.cls !== 'airside' || e.tunnel) continue;
+    const nPts = e.pts.length;
+    if (nPts < 6) continue;
+    const half = roadWidth(e) / 2;
+    addAirEnd(e.a, e.pts[3] - e.pts[0], e.pts[4] - e.pts[1], half);
+    addAirEnd(e.b, e.pts[nPts - 6] - e.pts[nPts - 3], e.pts[nPts - 5] - e.pts[nPts - 2], half);
+  }
+  for (const [nid, ends] of airsideEnds) {
+    if (ends.length < 2) continue;
+    const n = roads.nodes[nid];
+    if (!n || n.z > ELEVATED_FROM || carried(n.x, n.y)) continue;
+    // Only fill degree-2 bend wedges (degree >= 3 junctions already overlap smoothly across intersecting ribbons).
+    if (ends.length !== 2) continue;
+    const [u, v] = ends;
+    const cross = u.tx * v.ty - u.ty * v.tx;
+    if (Math.abs(cross) < 0.04) continue; // Straight within ~2.3° — no wedge gap
+    // Outer normals pointing away from the inner bend corner
+    const n1x = cross > 0 ? u.ty : -u.ty;
+    const n1y = cross > 0 ? -u.tx : u.tx;
+    const n2x = cross > 0 ? -v.ty : v.ty;
+    const n2y = cross > 0 ? v.tx : -v.tx;
+    const a1 = Math.atan2(n1y, n1x);
+    let da = Math.atan2(n2y, n2x) - a1;
+    while (da > Math.PI) da -= Math.PI * 2;
+    while (da < -Math.PI) da += Math.PI * 2;
+    const r = Math.min(u.half, v.half);
+    const scale = 1 / Math.max(2, r * 2);
+    const segs = Math.max(3, Math.ceil((Math.abs(da) / Math.PI) * 12));
+    const center = junction.vertex(n.x, n.y, n.z, 0, 0, 1, airsideTone, n.x * scale, n.y * scale);
+    const arc: number[] = [];
+    for (let i = 0; i <= segs; i += 1) {
+      const a = a1 + (da * i) / segs;
+      const px = n.x + Math.cos(a) * r;
+      const py = n.y + Math.sin(a) * r;
+      arc.push(junction.vertex(px, py, n.z, 0, 0, 1, airsideTone, px * scale, py * scale));
+    }
+    for (let i = 0; i < segs; i += 1) {
+      if (da >= 0) junction.tri(center, arc[i], arc[i + 1]);
+      else junction.tri(center, arc[i + 1], arc[i]);
+    }
+  }
+
   const grain = grainTexture();
   group.add(decalMesh(casing, ORDER.roadCasing, decalMaterial(), 'road-casing'));
   group.add(roadSurface(plain, decalMaterial({ map: grain }), 'road-plain'));

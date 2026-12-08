@@ -759,7 +759,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   const checkinBelt = new CheckinBelt(models.get(MODEL_OF.desk!)?.geometry);
   groups.down.add(claimBags.group);
   groups.up.add(checkinBags.group);
-  const baggageStatic = buildBaggageStatic(terminals.baggageLogistics.network, models);
+  const baggageStatic = buildBaggageStatic(terminals.baggageLogistics.network, models, layout);
   groups.up.add(baggageStatic.departures);
   groups.down.add(baggageStatic.arrivals);
   const trayBuilder = new MeshBuilder();
