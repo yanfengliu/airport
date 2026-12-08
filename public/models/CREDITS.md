@@ -114,3 +114,9 @@ Made for this project, in Polyfork's manner, for what Polyfork has no model of (
 - Bilevel Commuter Car (vehicle).
 - Bilevel Commuter Cab Car (vehicle).
 - SFO Control Tower (building).
+- Duty-Free Wine & Spirits Gondola (prop).
+- Luxury Boutique Vitrine (prop).
+- Boutique Apparel & Luggage Rack (prop).
+- Cosmetics & Fragrance Tester Bar (prop).
+- Bookstore & Travel Press Gondola (prop).
+- Airport Market & Essentials Gondola (prop).

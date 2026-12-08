@@ -25,6 +25,12 @@ it('stocks real concessions with the matching catalog merchandise, clear of thei
     ['souvenir-gift-carousel', 'Mills Cargo'],
     ['airport-coffee-condiment-bar', "Peet's Coffee"],
     ['airport-pastry-vitrine', 'Illy Caffè'],
+    ['retail-spirits-gondola', 'DFS Duty Free'],
+    ['retail-luxury-vitrine', 'Gucci'],
+    ['retail-apparel-rack', 'Burberry'],
+    ['retail-beauty-bar', 'Jo Malone'],
+    ['retail-book-gondola', 'Books Inc.'],
+    ['retail-market-gondola', 'Hudson'],
   ]);
   const rooms = t.plan.places.filter((p) => (p.kind === 'shop' || p.kind === 'food') && p.room >= 0);
   for (const [id, name] of examples) {
@@ -126,5 +132,48 @@ it('draws visible stock behind the original transparent glass in its display cas
       [...original.values()].every((n) => n === 0),
       id,
     ).toBe(true);
+  }
+});
+
+it('stocks every non-toy shop fixture and varies displays across every multi-fixture concession', () => {
+  const layout = loadLayoutFromDisk();
+  const t = new Sim(layout, { seed: 3, startTime: 18000, people: true }).terminals!;
+  const stock = shopMerchandise(layout, t.plan.places, t.fittings.items);
+  const fixtures = t.fittings.items.filter((f) => f.kind === 'shelf' || f.kind === 'gondola' || f.kind === 'newsstand');
+  const shops = t.plan.places.filter((p) => p.kind === 'shop' && p.room >= 0);
+  expect(shops.length).toBeGreaterThanOrEqual(50);
+
+  for (const shop of shops) {
+    const poly = layout.terminals.areas[shop.room].poly;
+    const mine = fixtures.filter((f) => f.floor === shop.floor && insidePolygon(poly, f.x, f.y));
+    if (!mine.length) continue;
+
+    const counts = new Map<string, number>();
+    let unstocked = 0;
+    for (const f of mine) {
+      const id = stock.get(f);
+      if (!id) unstocked += 1;
+      else counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+
+    // Only the Lego toy store may leave fixtures on the default toy-shelf fallback.
+    if (!/\blego\b/i.test(shop.name)) {
+      expect(unstocked, `${shop.name} (room ${shop.room}) unstocked fixtures`).toBe(0);
+    }
+
+    const distinct = counts.size + (unstocked > 0 ? 1 : 0);
+    const maxShare = Math.max(...counts.values(), unstocked) / mine.length;
+
+    if (mine.length >= 2) {
+      expect(distinct, `${shop.name} (room ${shop.room}) needs varied displays`).toBeGreaterThanOrEqual(2);
+    }
+    if (mine.length >= 10) {
+      expect(distinct, `${shop.name} (room ${shop.room}) large shop variety`).toBeGreaterThanOrEqual(3);
+      expect(maxShare, `${shop.name} (room ${shop.room}) single display share`).toBeLessThanOrEqual(0.55);
+    }
+    if (/DFS/i.test(shop.name) && mine.length >= 12) {
+      expect(distinct, `${shop.name} (room ${shop.room}) duty-free departments`).toBeGreaterThanOrEqual(5);
+      expect(maxShare, `${shop.name} (room ${shop.room}) duty-free max share`).toBeLessThanOrEqual(0.35);
+    }
   }
 });

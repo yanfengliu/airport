@@ -34,6 +34,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const cache = join(root, 'artifacts', 'models', 'polyfork');
 const out = join(root, 'public', 'models');
 const refetch = process.argv.includes('--refetch');
+const originalsOnly = process.argv.includes('--originals');
 const dataset = process.argv.includes('--dataset') ? resolve(process.argv[process.argv.indexOf('--dataset') + 1]) : resolve(root, '..', '3d-maker', 'dataset', 'polyfork');
 const AGENT = 'sfo-airport-sim/0.1 (open-source airport simulation; fetches each model once)';
 
@@ -962,14 +963,20 @@ function convert(m: Wanted, glb: Buffer, meta: Meta, borrowed: Clip[]): Entry {
 async function main(): Promise<void> {
   mkdirSync(out, { recursive: true });
   const entries: Entry[] = [];
-  const fetched = new Map<string, { glb: Buffer; meta: Meta }>();
-  for (const m of MODELS) fetched.set(m.id, await fetchModel(m));
-  // Clips any character may borrow: the traveller's, on the skeleton they all share.
-  const lender = parseGlb(fetched.get('traveller-92f20c')!.glb);
-  const borrowed: Clip[] = (lender.json.animations ?? []).map((animation) => ({ g: lender.json, bin: lender.bin, animation }));
-  for (const m of MODELS) {
-    const { glb, meta } = fetched.get(m.id)!;
-    entries.push(convert(m, glb, meta, borrowed));
+  if (originalsOnly) {
+    // Keep existing converted Polyfork entries as-is and rebuild only our own original models.
+    const existing = JSON.parse(readFileSync(join(out, 'index.json'), 'utf8')) as { models: Entry[] };
+    for (const e of existing.models) if (e.source === 'polyfork') entries.push(e);
+  } else {
+    const fetched = new Map<string, { glb: Buffer; meta: Meta }>();
+    for (const m of MODELS) fetched.set(m.id, await fetchModel(m));
+    // Clips any character may borrow: the traveller's, on the skeleton they all share.
+    const lender = parseGlb(fetched.get('traveller-92f20c')!.glb);
+    const borrowed: Clip[] = (lender.json.animations ?? []).map((animation) => ({ g: lender.json, bin: lender.bin, animation }));
+    for (const m of MODELS) {
+      const { glb, meta } = fetched.get(m.id)!;
+      entries.push(convert(m, glb, meta, borrowed));
+    }
   }
   // Our own models, for what Polyfork has no model of, made in its manner (tools/models/original/).
   const ours: Entry[] = [];
