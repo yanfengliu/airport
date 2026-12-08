@@ -672,6 +672,33 @@ export const CONFIG = {
     maxPickUpHold: 125,
   },
 
+  garageParking: {
+    /** Forward driving speed on a garage roof ramp and driving aisle, m/s. */
+    driveSpeed: 4.6,
+    /** Reverse speed while backing smoothly out of a painted parking stall, m/s. */
+    reverseSpeed: 1.9,
+    /** Seconds paused after backing out of a stall before shifting to Drive and pulling away. */
+    shiftPause: 0.65,
+    /** Seconds stepping out beside a newly parked car's door before unloading the trunk. */
+    alight: [1.5, 2.5] as [number, number],
+    /** Seconds standing at the parked car's rear trunk unloading departing suitcases or loading arriving suitcases. */
+    trunk: [4.5, 7.5] as [number, number],
+    /** Seconds locking the parked car before walking toward the garage elevator/stair core. */
+    lockUp: [1.4, 2.4] as [number, number],
+    /** Seconds getting into a parked car after loading luggage. */
+    board: [1.6, 2.8] as [number, number],
+    /** Seconds after the returning traveller gets in before the car backs out of its stall. */
+    driveOffDelay: 1.5,
+    /** Seconds inside the garage elevator and enclosed skybridge/tunnel between the roof deck and terminal hall. */
+    elevatorTransit: [12, 20] as [number, number],
+    /** Maximum active dynamic parked/moving cars kept per garage deck so open stalls never saturate over 24 h. */
+    maxCarsPerGarage: 36,
+    /** Seconds an unclaimed dynamic parked car remains in its stall before recycling when a garage nears capacity. */
+    parkedRetention: 3600,
+    /** Seconds a departing rider waits for a free module if every ramp on a garage is busy at once. */
+    maxModuleWait: 25,
+  },
+
   staff: {
     /** Shifts start at this hour of the day and last this many hours: at each start the posts change hands. */
     shiftsFrom: 6,

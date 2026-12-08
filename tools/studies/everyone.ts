@@ -21,6 +21,7 @@ import { EDGE, type Fitting } from '../../src/sim/terminal/fittings.ts';
 import { ACT, ROLE } from '../../src/sim/terminal/people.ts';
 import type { Sim } from '../../src/sim/sim.ts';
 import { isOnCurbCrosswalk } from '../../src/shared/curb-decks.ts';
+import { isOnGarageDeck } from '../../src/shared/garage-decks.ts';
 import { eachInTheWay, floorsIn } from '../../src/shared/storeys.ts';
 import { activityName, appSim, clockOf, hhmm, parseClock, SegmentIndex, STEP_SECONDS, wallsByFloor, type AppMoment } from './study.ts';
 
@@ -197,7 +198,10 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
           const wall = walls[lv].crossing(x0, y0, x1, y1);
           if (wall) report({ rule: 'wall', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: `indoor wall ${wall.tag}` });
           if (roadside[lv].crossing(x0, y0, x1, y1)) report({ rule: 'road', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: 'through the glass along a road' });
-          else if (!t.plan.paving.clear(x1, y1, people.h[p]) && !(onCurb && isOnCurbCrosswalk(t.plan.curbDecks.crosswalks, x1, y1, people.h[p]))) report({ rule: 'road', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: 'onto a road' });
+          else if (
+            !t.plan.paving.clear(x1, y1, people.h[p]) &&
+            !(onCurb && (isOnCurbCrosswalk(t.plan.curbDecks.crosswalks, x1, y1, people.h[p]) || isOnGarageDeck(t.garageWalks.decks, x1, y1, people.h[p])))
+          ) report({ rule: 'road', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: 'onto a road' });
           const room = rooms[lv].crossing(x0, y0, x1, y1);
           if (room) report({ rule: 'room', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: room.tag });
           const thing = furniture[lv].crossing(x0, y0, x1, y1);

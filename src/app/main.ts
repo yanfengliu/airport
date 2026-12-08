@@ -10,6 +10,7 @@ import { PeopleLayer } from '../render/dynamic/people-layer.ts';
 import { TrainLayer } from '../render/dynamic/train-layer.ts';
 import { buildInteriors } from '../render/static/interiors.ts';
 import { VehicleLayer } from '../render/dynamic/vehicle-layer.ts';
+import { GarageCarLayer } from '../render/dynamic/garage-car-layer.ts';
 import { garageRoofs } from '../render/static/garage-decks.ts';
 import { ParkedCars } from '../render/static/parked-cars.ts';
 import { parkedCars, parkingLots } from '../shared/parking.ts';
@@ -119,6 +120,7 @@ async function start(): Promise<void> {
   const bridgeLayer = new BridgeLayer(world.bridgeEnds, models);
   const showBridgeInterior = bridgeCutaway(world.fixedBridges, bridgeLayer.group);
   const vehicleLayer = new VehicleLayer(models);
+  const garageCarLayer = new GarageCarLayer(models);
   // The traffic keeps how far along its road each vehicle is; where that is on the ground is
   // worked out for the instant drawn. One poser for each run of the day, since each has its roads.
   let poser: { of: Sim; poser: VehiclePoser } | null = null;
@@ -140,7 +142,7 @@ async function start(): Promise<void> {
     interiors = buildInteriors(layout, sim.terminals!, models);
     stage.scene.add(interiors.departures, interiors.arrivals);
   };
-  stage.scene.add(aircraftLayer.group, gseLayer.group, bridgeLayer.group, vehicleLayer.group, parked.group, trainLayer.group, peopleLayer.group);
+  stage.scene.add(aircraftLayer.group, gseLayer.group, bridgeLayer.group, vehicleLayer.group, garageCarLayer.group, parked.group, trainLayer.group, peopleLayer.group);
   let inside: Inside = 'off';
   /** Lift the terminal roofs and show one level inside, or put them back. */
   const setInside = (next: Inside): void => {
@@ -388,6 +390,7 @@ async function start(): Promise<void> {
     parked.update(stage.camera);
     if (sim.transit) trainLayer.update(sim.transit, owed / CONFIG.dt, sim.time + owed);
     if (sim.terminals) {
+      garageCarLayer.update(sim.terminals.garageWalks.cars, owed / CONFIG.dt, camera.distance, lamps);
       peopleLayer.fittings = sim.terminals.fittings;
       peopleLayer.claims = sim.terminals;
       peopleLayer.update(sim.terminals.people, owed / CONFIG.dt, camera.distance, camera.x, camera.y, poseTime);
@@ -484,6 +487,17 @@ async function start(): Promise<void> {
         return { id: v.id, x: at.x, y: at.y, z: at.z, heading: at.heading };
       });
     },
+    /** Dynamic cars driving on or parked on SFO's terminal parking garage roof decks. */
+    garageCars: () => (sim.terminals?.garageWalks.cars ?? []).map((c) => ({
+      id: c.id,
+      garage: c.garageName,
+      state: c.state,
+      x: c.x,
+      y: c.y,
+      h: c.h,
+      heading: c.heading,
+      person: c.person,
+    })),
   };
   window.render_game_to_text = () =>
     JSON.stringify({

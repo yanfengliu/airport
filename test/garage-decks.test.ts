@@ -8,7 +8,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { placement } from '../src/render/models/library.ts';
-import { KIT_DECK, KIT_OUT_MOST, ROOF_FULL, garageRoofs, kitRow } from '../src/render/static/garage-decks.ts';
+import { KIT_DECK, KIT_GARAGE_BOX, KIT_OUT_MOST, ROOF_FULL, garageRoofs, kitRow } from '../src/render/static/garage-decks.ts';
 import { KIT_BUILDINGS, kitBuildings, type KitPlacement } from '../src/render/static/kit-buildings.ts';
 import { LINE_WIDTH, OUT_MOST, PARKED_MODELS, STALL, inPolygon, parkedCars, type ParkedCar, type ParkingLot } from '../src/shared/parking.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
@@ -89,6 +89,7 @@ describe('the kit car park\'s top deck', () => {
   const all = [...KIT_DECK.lines.map((x) => -x).reverse(), ...KIT_DECK.lines];
 
   it('is painted where the stalls are taken to be: the same lines across both rows, the front row stopping short of the stair core', () => {
+    expect(models.get(GARAGE)!.info.box).toEqual([...KIT_GARAGE_BOX]);
     expect(deck().back).toEqual(all);
     expect(deck().front).toEqual(all.filter((x) => x < KIT_DECK.frontEnd));
     // Every line is as wide as a painted line is, and runs from the aisle to the parapet.

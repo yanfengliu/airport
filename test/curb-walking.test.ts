@@ -138,7 +138,7 @@ describe('curbside walking, vehicle handoff and roofs-on visibility', () => {
             rec.releasedAt = sim.time;
           }
         }
-        const onCurb = p.curb[i] !== 0 || p.act[i] === ACT.curb;
+        const onCurb = (p.curb[i] !== 0 || p.act[i] === ACT.curb) && !t.garageWalks.isWalking(i);
         if (onCurb) {
           observedCurbSteps += 1;
           const x = p.x[i];

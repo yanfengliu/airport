@@ -1031,8 +1031,8 @@ export class CurbWalks {
           }
         }
         // Only couple to a pick-up vehicle the passenger can reach, load and board before `maxPickUpHold`.
-        const estSeconds = walkDist / 1.1 + (usesCrosswalk ? 10 : 0) + (hasBags ? 10 : 4);
-        if (walkDist > 85 || this.now - c.stoppedAt + estSeconds + 8 > maxHold) continue;
+        const estSeconds = walkDist / 1.1 + (usesCrosswalk ? 11 : 0) + (hasBags ? 10 : 4);
+        if (walkDist > 85 || this.now - c.stoppedAt + estSeconds + 11 > maxHold) continue;
         if (walkDist < bestScore) {
           bestScore = walkDist;
           best = c;
