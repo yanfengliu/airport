@@ -28,7 +28,7 @@ export function mappedFloors(terminals: Terminals, places: Place[], evidence = p
   };
   const restrooms = new Map<number, NonNullable<ReturnType<typeof locate>> & { x: number; y: number }>();
   const rooms = terminals.areas.map((area, i): IndoorFloor => {
-    if (area.kind === 'claim') return 'arrivals';
+    if (area.kind === 'claim' || area.kind === 'customs') return 'arrivals';
     if (area.kind === 'toilets') {
       const ring = area.poly.outer;
       let x = 0, y = 0;

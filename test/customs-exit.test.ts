@@ -656,13 +656,18 @@ describe('customs at the airport, over a morning', () => {
     const desks = customs.get(area)!.desks;
     const at = new Set<number>([party]);
     let others = 0;
+    let closedFor = 0;
     for (let s = 0; s < 900; s += 2) {
       sim.run(2);
+      if (posts.get(key)!.onBreak !== 'closing') break;
+      closedFor += 2;
       if (desks.servers[desk] >= 0) at.add(desks.servers[desk]);
       others += desks.servers.filter((p, k) => k !== desk && p >= 0).length;
+      if (closedFor >= 120 && desks.servers[desk] === -1 && others > 20) break;
     }
     // The party at it finished, and nobody else given it while it closed; the line went on to the
     // others.
+    expect(closedFor).toBeGreaterThanOrEqual(120);
     expect([...at]).toEqual([party]);
     expect(desks.servers[desk]).toBe(-1);
     expect(t.inspectionOf(party)?.station ?? -1).not.toBe(desk);

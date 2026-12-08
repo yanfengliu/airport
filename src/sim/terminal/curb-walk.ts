@@ -230,6 +230,15 @@ function sampleStrip(
     const pt = stripPointAt(strip, clamped, u);
     if (paving.clear(pt.x, pt.y, pt.height)) return pt;
   }
+  // Where a strip's tip meets a merging ramp and no lateral offset is clear of paving at `s`,
+  // slide along the strip to the nearest longitudinal position clear of live asphalt.
+  for (const ds of [1, -1, 2, -2, 3, -3, 4, -4, 6, -6, 8, -8]) {
+    const sAlt = Math.max(secs[0].s, Math.min(secs[last].s, clamped + ds));
+    for (const u of [baseU, ...candidates]) {
+      const pt = stripPointAt(strip, sAlt, u);
+      if (paving.clear(pt.x, pt.y, pt.height, 0.25)) return pt;
+    }
+  }
   return first;
 }
 

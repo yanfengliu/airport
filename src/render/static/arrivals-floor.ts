@@ -127,8 +127,9 @@ export function arrivalsFootprint(data: TerminalData, plan: FloorPlan) {
   const roomFloors = data.areas.map((a, i) =>
     (publicKinds.has(a.kind) ? evidence.rooms[i] : undefined) ?? plan.mappedFloors.rooms[i]);
   const publicRooms = data.areas.filter((a, i) => publicKinds.has(a.kind) && roomFloors[i] === 'arrivals');
+  const customsRooms = data.areas.filter((a, i) => a.kind === 'customs' && roomFloors[i] === 'arrivals');
   // The SFO map supplies public floors for halls that have no individual OSM room.
-  const rooms = [...new Set([...publicRooms, ...evidence.publicArrivalAreas].map(a => a.poly))];
+  const rooms = [...new Set([...publicRooms, ...customsRooms, ...evidence.publicArrivalAreas].map(a => a.poly))];
   const withinShell = withinAny(buildings.map(b => b.poly)), withinRoom = withinAny(rooms);
   // A building whose arrivals floor is a storey up, over the roads, with no gates, has it all over:
   // a slab is not left out where nobody walks, as a floor on the ground is (plan.ts, storeys.ts).

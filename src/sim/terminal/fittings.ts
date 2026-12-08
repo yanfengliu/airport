@@ -539,9 +539,9 @@ class Layouter {
   readonly baggageServices: BaggageService[] = [];
   readonly customsExits: CustomsExit[] = [];
   readonly oddSizeClaims: number[] = [];
-  /** The mapped restrooms in the way on each floor, which nobody puts seats in. */
-  readonly restroomRooms: PolygonData[][] = [[], [], []];
-  private readonly restroomBoxes: Float64Array[] = [new Float64Array(0), new Float64Array(0), new Float64Array(0)];
+  /** Mapped rooms (shops, cafés, lounges and restrooms) on each floor that concourse furniture and gate seats must keep clear of. */
+  readonly mappedRooms: PolygonData[][] = [[], [], []];
+  private readonly mappedRoomBoxes: Float64Array[] = [new Float64Array(0), new Float64Array(0), new Float64Array(0)];
   readonly carousels: Carousel[] = [];
   readonly carouselsOf = new Map<number, number[]>();
   readonly claimSpots: number[][] = [];
@@ -681,11 +681,11 @@ class Layouter {
     return true;
   }
 
-  /** Whether any of a rectangle stands in a mapped restroom in the way on a floor. */
-  inRestroom(floor: number, x: number, y: number, heading: number, halfL: number, halfW: number): boolean {
-    const rooms = this.restroomRooms[floor];
+  /** Whether any of a rectangle stands in or crosses a mapped room (shop, café, lounge or restroom) on a floor. */
+  inMappedRoom(floor: number, x: number, y: number, heading: number, halfL: number, halfW: number): boolean {
+    const rooms = this.mappedRooms[floor];
     if (!rooms.length) return false;
-    let boxes = this.restroomBoxes[floor];
+    let boxes = this.mappedRoomBoxes[floor];
     if (boxes.length !== rooms.length * 4) {
       boxes = new Float64Array(rooms.length * 4);
       for (let k = 0; k < rooms.length; k += 1) {
@@ -704,7 +704,7 @@ class Layouter {
         boxes[o + 2] = x1;
         boxes[o + 3] = y1;
       }
-      this.restroomBoxes[floor] = boxes;
+      this.mappedRoomBoxes[floor] = boxes;
     }
     const reach = Math.hypot(halfL, halfW);
     const rx0 = x - reach, rx1 = x + reach, ry0 = y - reach, ry1 = y + reach;
@@ -858,6 +858,16 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
       }
     }
   }
+  // Mapped rooms (shops, cafés, lounges and restrooms) kept on each floor: concourse fixtures
+  // (podiums, kiosks, departures boards, ticket machines and gate seats) keep clear of every one of them.
+  const kept = keptRooms(layout, plan);
+  for (const room of kept) {
+    const a = layout.terminals.areas[room];
+    const on = plan.mappedFloors.rooms[room];
+    const n = a.poly.outer.length / 2;
+    const [mx, my] = [a.poly.outer.reduce((m, v, k) => m + (k % 2 === 0 ? v / n : 0), 0), a.poly.outer.reduce((m, v, k) => m + (k % 2 === 1 ? v / n : 0), 0)];
+    for (const floor of floorsIn(plan.floorsAt(on, mx, my))) out.mappedRooms[floor].push(a.poly);
+  }
   // The counters, lanes, booths and gates: they are where the queues say.
   for (const id of ids) {
     const place = plan.places[id];
@@ -878,14 +888,6 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
     if (place.kind === 'checkin') kiosks(out, place, queue);
     if (place.kind === 'checkin' || place.kind === 'checkpoint') boardAt(out, place, queue);
   }
-  // Nobody puts seats in a restroom.
-  layout.terminals.areas.forEach((a, room) => {
-    if (a.kind !== 'toilets') return;
-    const on = plan.mappedFloors.rooms[room];
-    const n = a.poly.outer.length / 2;
-    const [mx, my] = [a.poly.outer.reduce((m, v, k) => m + (k % 2 === 0 ? v / n : 0), 0), a.poly.outer.reduce((m, v, k) => m + (k % 2 === 1 ? v / n : 0), 0)];
-    for (const floor of floorsIn(plan.floorsAt(on, mx, my))) out.restroomRooms[floor].push(a.poly);
-  });
   // Ticket machines where people come in from the BART station.
   for (const way of plan.ways) if (way.kind === 'bart') ticketMachines(out, way);
   // Seats at the gates, the biggest aircraft's gates first, each as many as its aircraft needs.
@@ -939,7 +941,6 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
   }
   // Shops, cafés, lounges and toilets: the mapped rooms, each with walls and what is inside, where
   // rooms shown on the same passenger floor do not lie over one another.
-  const kept = keptRooms(layout, plan);
   const lobbyCafe = arrivalsCafeFittings(layout.terminals, evidence);
   const byRoom = new Map<number, Place>();
   for (const p of plan.places) if (p.room >= 0 && (p.kind === 'shop' || p.kind === 'food' || p.kind === 'lounge' || p.kind === 'restroom')) byRoom.set(p.room, p);
@@ -984,7 +985,7 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
 }
 
 /** The rooms that get walls and furniture: shops, cafés, lounges and toilets, upper mapped levels first within each passenger floor. */
-function keptRooms(layout: Layout, plan: TerminalPlan): number[] {
+export function keptRooms(layout: Layout, plan: TerminalPlan): number[] {
   const kinds = new Set<AreaKind>(['shop', 'food', 'lounge', 'toilets']);
   const order = layout.terminals.areas
     .map((a, i) => ({ a, i }))
@@ -1125,8 +1126,11 @@ function kiosks(out: Layouter, place: Place, queue: ServiceQueue): void {
   for (const side of [-1, 1]) {
     const spots: [number, number][] = [];
     for (let k = 0; k < count; k += 1) spots.push(at(q, shape.length / 2 - 1 - k * 1.1, side * (shape.width / 2 + 1.4)));
-    if (!spots.every(([x, y]) => out.walkable(floor, x, y) && out.fits(floor, x, y, h, 0.35, 0.35, false))) continue;
-    for (const [x, y] of spots) out.put('kiosk', floor, x, y, h - side * (Math.PI / 2));
+    const facing = h - side * (Math.PI / 2);
+    const heading = facing + Math.PI / 2;
+    const [kl, kw] = SIZE.kiosk;
+    if (!spots.every(([x, y]) => out.walkable(floor, x, y) && out.fits(floor, x, y, heading, kl / 2, kw / 2, false) && !out.inMappedRoom(floor, x, y, heading, kl / 2, kw / 2))) continue;
+    for (const [x, y] of spots) out.put('kiosk', floor, x, y, facing);
     break;
   }
 }
@@ -1155,7 +1159,7 @@ function ticketMachines(out: Layouter, way: Place): void {
       const spots = row.map((c) => at(f, md / 2 + 0.6, c));
       const waits = row.map((c) => at(f, md / 2 + 1.8, c));
       const open = (x: number, y: number): boolean => out.walkable(floor, x, y) && out.fits(floor, x, y, facing, 0.3, 0.3, false);
-      if (!machines.every(([x, y]) => out.fits(floor, x, y, facing + Math.PI / 2, ml / 2, md / 2, false)) || !spots.every(([x, y]) => open(x, y)) || !waits.every(([x, y]) => open(x, y))) continue;
+      if (!machines.every(([x, y]) => out.fits(floor, x, y, facing + Math.PI / 2, ml / 2, md / 2, false) && !out.inMappedRoom(floor, x, y, facing + Math.PI / 2, ml / 2, md / 2)) || !spots.every(([x, y]) => open(x, y)) || !waits.every(([x, y]) => open(x, y))) continue;
       for (const [x, y] of machines) out.put('ticketmachine', floor, x, y, facing);
       out.ticketMachines.set(way.id, { spots: spots.flatMap(([x, y]) => [x, y, facing + Math.PI]), waits: waits.flatMap(([x, y]) => [x, y, facing + Math.PI]) });
       return;
@@ -1176,8 +1180,10 @@ function boardAt(out: Layouter, place: Place, queue: ServiceQueue): void {
   const across = -(e.x - qx) * q.uy + (e.y - qy) * q.ux;
   // Behind where it is joined, or beside the ropes there, or behind them: outside them, anyway.
   const spots = [at(q, along - 2.2, across - 1.6), at(q, along, (Math.sign(across) || -1) * (width / 2 + 1.2)), at(q, -length / 2 - 2.2, across)];
+  const [bl, bw] = SIZE.board;
+  const boardHeading = place.heading + Math.PI / 2;
   for (const [x, y] of spots) {
-    if (!out.walkable(place.floor, x, y) || !out.fits(place.floor, x, y, place.heading, 1.0, 0.4, false)) continue;
+    if (!out.walkable(place.floor, x, y) || !out.fits(place.floor, x, y, boardHeading, bl / 2, bw / 2, false) || out.inMappedRoom(place.floor, x, y, boardHeading, bl / 2, bw / 2)) continue;
     out.put('board', place.floor, x, y, place.heading, 0, false);
     return;
   }
@@ -1266,12 +1272,13 @@ function podium(out: Layouter, place: Place, queue: ServiceQueue, wideReaderSpac
   const h = place.heading;
   const f = frameAt(place.x, place.y, h);
   for (const s of queue.servers) {
-    const [x, y] = readerAt(place, h, s, wideReaderSpacing, (px, py) => out.withinWalls(px, py));
+    const [x, y] = readerAt(place, h, s, wideReaderSpacing, (px, py) => out.withinWalls(px, py) && !out.inMappedRoom(place.floor, px, py, h + Math.PI / 2, SIZE.reader[0] / 2, SIZE.reader[1] / 2));
     out.put('reader', place.floor, x, y, h + Math.PI, 0, false);
   }
   // A metre into the hall from the door, on whichever side of the lanes there is floor for it.
   const [pl, pw] = SIZE.podium;
-  const fits = (x: number, y: number, heading: number, clearOfWalls: boolean): boolean => out.fits(place.floor, x, y, heading, pl / 2, pw / 2, false, undefined, clearOfWalls);
+  const fits = (x: number, y: number, heading: number, clearOfWalls: boolean): boolean =>
+    out.fits(place.floor, x, y, heading, pl / 2, pw / 2, false, undefined, clearOfWalls) && !out.inMappedRoom(place.floor, x, y, heading, pl / 2, pw / 2);
   const sides = [[-1.0, 3.4], [-1.0, -3.4], [-2.6, 3.4], [-2.6, -3.4], [-1.0, 5.2], [-1.0, -5.2], [-4.2, 3.4], [-4.2, -3.4], [-5.8, 3.4], [-5.8, -3.4], [-2.6, 6.5], [-2.6, -6.5]].map(([a, side]) => at(f, a, side));
   const side = sides.find(([x, y]) => fits(x, y, h + Math.PI / 2, true)) ?? sides.find(([x, y]) => fits(x, y, h + Math.PI / 2, false));
   if (side) {
@@ -1377,7 +1384,7 @@ function gateSeats(out: Layouter, layout: Layout, place: Place, wanted: number):
   for (const c of candidates) {
     if (seats >= wanted) break;
     const [x, y] = at(f, -c.a, c.b);
-    if (!out.fits(place.floor, x, y, across, halfL, halfW, true) || out.inRestroom(place.floor, x, y, across, halfL, halfW)) continue;
+    if (!out.fits(place.floor, x, y, across, halfL, halfW, true) || out.inMappedRoom(place.floor, x, y, across, halfL, halfW)) continue;
     out.claim(place.floor, x, y, across, halfL, halfW - 0.55, true);
     out.claim(place.floor, x, y, across, halfL, halfW, false);
     // The end of the rows nearer the boarding line is where people come in.
@@ -1400,7 +1407,7 @@ function gateSeats(out: Layouter, layout: Layout, place: Place, wanted: number):
     if (banks % 3 === 2) ends.push(['bin', near]);
     for (const [kind, end] of ends) {
       const [ex, ey] = at(f, -c.a, c.b + end * (halfL + 0.55));
-      if (out.fits(place.floor, ex, ey, across, 0.4, 0.4, true)) out.put(kind, place.floor, ex, ey, h);
+      if (out.fits(place.floor, ex, ey, across, 0.4, 0.4, true) && !out.inMappedRoom(place.floor, ex, ey, across, 0.4, 0.4)) out.put(kind, place.floor, ex, ey, h);
     }
   }
   if (seats >= 18) return;
@@ -1412,7 +1419,7 @@ function gateSeats(out: Layouter, layout: Layout, place: Place, wanted: number):
       for (const side of [-1, 1]) {
         const b = side * (2.8 + halfL + k * (2 * halfL + 1.2));
         const [x, y] = at(f, -a, b);
-        if (seats >= wanted || !out.fits(place.floor, x, y, across, halfL, single, false)) continue;
+        if (seats >= wanted || !out.fits(place.floor, x, y, across, halfL, single, false) || out.inMappedRoom(place.floor, x, y, across, halfL, single)) continue;
         out.claim(place.floor, x, y, across, halfL, 0.4, true);
         out.claim(place.floor, x, y, across, halfL, single, false);
         const list: number[] = [];

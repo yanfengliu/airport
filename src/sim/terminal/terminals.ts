@@ -14,14 +14,14 @@ import { BaggageClaim } from './baggage-claim.ts';
 import { PICKUP_RADIUS } from './claim-clearance.ts';
 import { receivingCells } from './claim-vestibule.ts';
 import { waitingStrip, ClaimLine, claimStances, type ClaimStance } from './baggage-stands.ts';
-import type { IndoorFloor, IndoorWall, Layout, Stand } from '../../shared/layout.ts';
-import { eachInTheWay } from '../../shared/storeys.ts';
+import type { AreaKind, IndoorFloor, IndoorWall, Layout, PolygonData, Stand } from '../../shared/layout.ts';
+import { eachInTheWay, floorsIn } from '../../shared/storeys.ts';
 import { closePassengerDoors, departureClosed, NOT_YET, type FlightBook, type Visit } from '../airside/flights.ts';
 import { CONFIG } from '../config.ts';
 import { AIRCRAFT, AIRLINES, AIRLINE_BY_CODE } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
 import { Concessions, tradingHours, type ConcessionSummary } from './concessions.ts';
-import { BOOTH_FROM_PASSENGER, boothAcross, BRANDS, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, orient, readerAt, withinAny, type Fitting, type Fittings, type SeatKind } from './fittings.ts';
+import { BOOTH_FROM_PASSENGER, boothAcross, BRANDS, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, keptRooms, orient, readerAt, withinAny, type Fitting, type Fittings, type SeatKind } from './fittings.ts';
 import { postAt, staffWay, type Floor, type Point, type StaffWay } from './staff-doors.ts';
 import { cellBeside, linkNear, type Link } from './staff-commutes.ts';
 import { UNREACHABLE } from '../behaviour/walking/grid.ts';
@@ -733,6 +733,8 @@ export class Terminals {
   private readonly lingerRng: Rng;
   private readonly oddRng: Rng;
   private readonly aislePoints = new Map<number, number[]>();
+  /** Mapped shops, cafés, lounges and restrooms on each floor, which gate lines and concourse fixtures keep clear of. */
+  private readonly mappedRooms: { kind: AreaKind; poly: PolygonData; box: [number, number, number, number] }[][] = [[], [], []];
   /** Rows of check-in desks placed so far, for the next hall's to keep clear of. */
   private readonly deskRows: Turned<FloorRect & { owner: number }>[] = [];
   private deskGrid: Map<number, Turned<FloorRect & { owner: number }>[]> | null = null;
@@ -754,7 +756,10 @@ export class Terminals {
   /** Seat groups each place's people may use, worked out the first time they are needed. */
   private readonly nearSeats = new Map<number, number[]>();
   /** Walks to where each queue is joined, by place id. */
+  /** Entry ways to each line's entrance, cached by place id. */
   private readonly entryWays = new Map<number, number[]>();
+  /** Airside-to-sterile-corridor handoff steps for international gates, cached by holdroom id. */
+  private readonly sterileWays = new Map<number, number[]>();
   private readonly airsideFieldId = new Map<number, number>();
   /** Bags dropped at check-in: the time, the place, the desk and how many, four numbers each. */
   private readonly dropped: number[] = [];
@@ -804,6 +809,24 @@ export class Terminals {
     this.now = now;
     this.startedAt = now;
     this.plan = buildTerminalPlan(layout, AIRLINES);
+    for (const room of keptRooms(layout, this.plan)) {
+      const a = layout.terminals.areas[room];
+      const on = this.plan.mappedFloors.rooms[room];
+      const ring = a.poly.outer;
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, mx = 0, my = 0;
+      const n = ring.length / 2;
+      for (let i = 0; i < ring.length; i += 2) {
+        const px = ring[i], py = ring[i + 1];
+        mx += px / n;
+        my += py / n;
+        if (px < x0) x0 = px;
+        if (px > x1) x1 = px;
+        if (py < y0) y0 = py;
+        if (py > y1) y1 = py;
+      }
+      const entry = { kind: a.kind, poly: a.poly, box: [x0, y0, x1, y1] as [number, number, number, number] };
+      for (const floor of floorsIn(this.plan.floorsAt(on, mx, my))) this.mappedRooms[floor].push(entry);
+    }
     this.innerWalls = new InnerWalls(this.plan.walls, this.plan.closed, this.plan.piecesOn);
     for (const way of this.plan.ways) {
       if (way.kind !== 'airtrain' && way.kind !== 'bart') continue;
@@ -1197,7 +1220,7 @@ export class Terminals {
     const room = place.room >= 0 ? this.layout.terminals.areas[place.room].poly : null;
     const grid = this.plan.grids[place.floor];
     const clear = (x: number, y: number): boolean => {
-      if (grid.cellAt(x, y) < 0 || !this.withinWalls(x, y) || (room && !insidePolygon(room, x, y))) return false;
+      if (grid.cellAt(x, y) < 0 || !this.withinWalls(x, y) || (room && !insidePolygon(room, x, y)) || this.innerWalls.across(place.floor, x, y, 0, BODY, BODY)) return false;
       for (const i of near) {
         const [c, sn] = [Math.cos(i.heading), Math.sin(i.heading)];
         const a = Math.abs((x - i.x) * c + (y - i.y) * sn) - i.length / 2;
@@ -1294,6 +1317,38 @@ export class Terminals {
    * about that is clear of furniture, and the grid walk ends at the cell nearest it whose middle
    * is clear of furniture and in sight of it.
    */
+  /**
+   * Steps from an international gate (`FLOOR.airside`) into the sterile corridor (`FLOOR.arrivals`)
+   * leading to `customs`: walk to the nearest cell on both floors that reaches `customs` on foot,
+   * then switch floor in place (both floors are at 7.2 m in Boarding Areas A and G, so zero jump).
+   */
+  private sterileEntry(holdroom: Place, customs: Place): number[] {
+    let steps = this.sterileWays.get(holdroom.id);
+    if (steps) return steps;
+    const airGrid = this.plan.grids[FLOOR.airside];
+    const arrGrid = this.plan.grids[FLOOR.arrivals];
+    const fromGate = this.plan.field(holdroom);
+    const toCustoms = this.plan.field(customs);
+    let bestCell = -1;
+    let bestCost = UNREACHABLE;
+    for (let c = 0; c < airGrid.count; c += 1) {
+      const d = fromGate[c];
+      if (d >= bestCost) continue;
+      const ac = arrGrid.cellAt(airGrid.cx[c], airGrid.cy[c]);
+      if (ac < 0 || toCustoms[ac] === UNREACHABLE) continue;
+      bestCost = d;
+      bestCell = c;
+    }
+    if (bestCell >= 0) {
+      const [x, y] = [airGrid.cx[bestCell], airGrid.cy[bestCell]];
+      steps = [STEP.walk, this.people.addGoalField(FLOOR.airside, [bestCell], x, y), STEP.point, this.people.addPoint(x, y), STEP.floor, FLOOR.arrivals];
+    } else {
+      steps = [STEP.floor, FLOOR.arrivals];
+    }
+    this.sterileWays.set(holdroom.id, steps);
+    return steps;
+  }
+
   private entryWay(place: Place): number[] {
     let way = this.entryWays.get(place.id);
     if (way) return way;
@@ -1400,6 +1455,18 @@ export class Terminals {
     for (let i = 0; i < size; i += 1) this.seatHolder[first + i] = person;
     this.people.seat[person] = first;
     return first;
+  }
+
+  /** Whether a point lies inside a mapped room (or one of `kind`) on `floor`. */
+  private inMappedRoom(floor: number, x: number, y: number, kind?: AreaKind): boolean {
+    const rooms = this.mappedRooms[floor];
+    for (let i = 0; i < rooms.length; i += 1) {
+      const { kind: k, poly, box } = rooms[i];
+      if (kind && k !== kind) continue;
+      if (x < box[0] || x > box[2] || y < box[1] || y > box[3]) continue;
+      if (insidePolygon(poly, x, y)) return true;
+    }
+    return false;
   }
 
   /** Seat groups a place's people may use: its own, and at a gate those of gates within a short walk. */
@@ -1603,10 +1670,21 @@ export class Terminals {
       servers = place.size ? Math.max(24, Math.min(48, Math.round(place.size / 25))) : 30;
       length = 24;
       // Its ropes as wide as its row of booths, as a customs hall's are, the head of the line
-      // sending each party on to whichever booth is free: 18 m wide until 6 December, in front of
-      // Customs G's 28 booths across 49 m, they held 365 of the 1,055 in line at 10:02 on seed 8,
-      // and the rest bunched up in the corridor behind.
+      // sending each party on to whichever booth is free, squared up to the Primary screening hall
+      // and facing from Primary queueing toward Baggage claim.
       width = Math.max(18, servers * (SPACING.customs ?? 0));
+      const claim = this.plan.claim.get(place.area)?.international;
+      if (claim) heading = Math.atan2(claim.y - place.y, claim.x - place.x);
+      if (place.room >= 0) {
+        const f = orient(this.layout.terminals.areas[place.room].poly);
+        const base = Math.atan2(f.uy, f.ux);
+        let best = base;
+        for (let k = 1; k < 4; k += 1) {
+          const h = base + (k * Math.PI) / 2;
+          if (Math.cos(h - heading) > Math.cos(best - heading)) best = h;
+        }
+        heading = best;
+      }
     } else if (place.kind === 'holdroom') {
       ({ servers, length, width } = GATE_LINE);
     }
@@ -1705,18 +1783,44 @@ export class Terminals {
     const onFloor = (x: number, y: number): boolean => this.onStoreyOf(place.floor, x, y);
     const withinWalls = this.withinWalls;
     if (place.kind === 'checkpoint') {
-      const lanesOn = (cx: number, cy: number): number => {
-        let n = 0;
-        for (let i = 0; i < servers; i += 1) if (laneFits(cx, cy, i)) n += 1;
-        return n;
+      const laneRoomHits = (cx: number, cy: number, i: number): number => {
+        const across = (i - (servers - 1) / 2) * spacing;
+        let hits = 0;
+        const beltTip = LANE.beltAlong + SIZE.xray[0] / 2;
+        const beltHalf = SIZE.xray[1] / 2;
+        for (const [a, b] of [
+          ...LANE_POINTS,
+          [beltTip, LANE.belt - beltHalf],
+          [beltTip, LANE.belt],
+          [beltTip, LANE.belt + beltHalf],
+          [beltTip - 0.3, LANE.belt - beltHalf],
+          [beltTip - 0.3, LANE.belt + beltHalf],
+        ]) {
+          if (this.inMappedRoom(place.floor, cx - uy * (across + b) + ux * a, cy + ux * (across + b) + uy * a)) hits += 1;
+        }
+        return hits;
       };
-      let most = lanesOn(rowX, rowY);
-      for (let back = 0; back <= 24 && most < servers; back += 3) {
+      const scoreAt = (cx: number, cy: number): [number, number] => {
+        let n = 0;
+        let roomLanes = 0;
+        for (let i = 0; i < servers; i += 1) {
+          if (!laneFits(cx, cy, i)) continue;
+          n += 1;
+          if (laneRoomHits(cx, cy, i) > 0) roomLanes += 1;
+        }
+        // Prefer stepping a fraction of a metre clear of a room edge (up to 2 lanes) over
+        // poking into an adjacent restaurant, while never sacrificing a checkpoint's capacity
+        // for a room that sits directly over its lanes (which buildFittings omits).
+        return [n - Math.min(2, roomLanes), roomLanes];
+      };
+      let [most, leastHits] = scoreAt(rowX, rowY);
+      for (const back of [0, 0.4, 0.8, 1.5, 3, 6, 9, 12, 15, 18, 21, 24]) {
+        if (most >= servers && leastHits === 0) break;
         for (const side of [0, -3, 3, -6, 6, -9, 9, -12, 12, -15, 15, -18, 18]) {
           const cx = place.x - ux * back - uy * side;
           const cy = place.y - uy * back + ux * side;
-          const n = lanesOn(cx, cy);
-          if (n > most) [most, rowX, rowY] = [n, cx, cy];
+          const [score, hits] = scoreAt(cx, cy);
+          if (score > most || (score === most && hits < leastHits)) [most, leastHits, rowX, rowY] = [score, hits, cx, cy];
         }
       }
     }
@@ -1727,7 +1831,11 @@ export class Terminals {
       const inside = (b: number, side: number): boolean => {
         for (let i = 0; i < servers; i += 1) {
           const across = (i - (servers - 1) / 2) * spacing + side;
-          for (const a of [0, 0.5]) for (const c of [-0.6, 0, 0.6]) if (!withinWalls(rowX - ux * (b - a) - uy * (across + c), rowY - uy * (b - a) + ux * (across + c))) return false;
+          for (const a of [0, 0.5]) for (const c of [-0.6, 0, 0.6]) {
+            const px = rowX - ux * (b - a) - uy * (across + c);
+            const py = rowY - uy * (b - a) + ux * (across + c);
+            if (!withinWalls(px, py) || this.inMappedRoom(place.floor, px, py)) return false;
+          }
         }
         return true;
       };
@@ -1749,10 +1857,41 @@ export class Terminals {
     }
     const front: ServerAt[] = [];
     // A checkpoint keeps only the lanes that fit where its row stands (all of them, if none does).
-    const keep = place.kind === 'checkpoint' ? Array.from({ length: servers }, (_, i) => laneFits(rowX, rowY, i)) : [];
+    // A check-in hall skips any desk whose module would stand in an adjacent mapped room.
+    const deskFits = (i: number): boolean => {
+      const across = (i - (servers - 1) / 2) * spacing;
+      const sx = rowX - uy * across;
+      const sy = rowY + ux * across;
+      const dx = sx + ux * DESK_FROM_PASSENGER + uy * 0.5;
+      const dy = sy + uy * DESK_FROM_PASSENGER - ux * 0.5;
+      const [hl, hw] = [SIZE.desk[0] / 2, SIZE.desk[1] / 2];
+      for (const a of [-hw, 0, hw]) for (const c of [-hl, 0, hl]) {
+        if (this.inMappedRoom(place.floor, dx + ux * a - uy * c, dy + uy * a + ux * c, 'toilets')) return false;
+      }
+      return true;
+    };
+    const keep = place.kind === 'checkpoint'
+      ? (() => {
+          const base = Array.from({ length: servers }, (_, i) => laneFits(rowX, rowY, i));
+          const beltTip = LANE.beltAlong + SIZE.xray[0] / 2;
+          const beltHalf = SIZE.xray[1] / 2;
+          const graze = base.map((ok, i) => {
+            if (!ok) return false;
+            const across = (i - (servers - 1) / 2) * spacing;
+            return [...LANE_POINTS, [beltTip, LANE.belt - beltHalf], [beltTip, LANE.belt], [beltTip, LANE.belt + beltHalf]]
+              .some(([a, b]) => this.inMappedRoom(place.floor, rowX - uy * (across + b) + ux * a, rowY + ux * (across + b) + uy * a));
+          });
+          const fitted = base.filter(Boolean).length;
+          const grazed = graze.filter(Boolean).length;
+          // Drop up to 2 lanes that merely graze an adjacent room edge when >= 8 clean lanes remain.
+          return grazed > 0 && grazed <= 2 && fitted - grazed >= 8 ? base.map((ok, i) => ok && !graze[i]) : base;
+        })()
+      : place.kind === 'checkin'
+        ? Array.from({ length: servers }, (_, i) => deskFits(i))
+        : [];
     const keepAll = !keep.some(Boolean);
     for (let i = 0; i < servers; i += 1) {
-      if (place.kind === 'checkpoint' && !keepAll && !keep[i]) continue;
+      if ((place.kind === 'checkpoint' || place.kind === 'checkin') && !keepAll && !keep[i]) continue;
       const across = (i - (servers - 1) / 2) * spacing;
       const x = rowX - uy * across;
       const y = rowY + ux * across;
@@ -1803,7 +1942,7 @@ export class Terminals {
     // of other halls' desks: where the area behind the row does not, the nearest that does, back
     // from the row or to one side of it, as large as may be.
     // Check-in and the gates are one floor as people see it where they are one slab.
-    const standable = (x: number, y: number): boolean => onFloor(x, y) && withinWalls(x, y);
+    const standable = (x: number, y: number): boolean => onFloor(x, y) && withinWalls(x, y) && (place.kind !== 'holdroom' || !this.inMappedRoom(place.floor, x, y));
     // Nor in a row of another hall's check-in desks.
     const ownTurned = ownRows.map(turned);
     const inDesks = (x: number, y: number): boolean => {
@@ -3543,7 +3682,7 @@ export class Terminals {
     // nearest one, and leave the building from there.
     const start = arrivalStart(this.plan, holdroom, international);
     const area = start.area;
-    const id = this.addParty(KIND.arriving, FLOOR.airside, start.x, start.y, size, visit);
+    const id = this.addParty(KIND.arriving, start.floor, start.x, start.y, size, visit);
     this.stats.arriving.created += size;
     if (id < 0) {
       this.stats.arriving.left += size;
@@ -3556,16 +3695,23 @@ export class Terminals {
     if (international && this.customsOf.has(area)) this.fromAbroad.set(id, { serial: this.people.serial[id], area });
     const steps: number[] = [];
     const customs = international ? this.plan.customs.get(area) ?? [...this.plan.customs.values()][0] : undefined;
-    if (customs) steps.push(...this.entryWay(customs), STEP.queue, this.queueAt(customs));
-    // With no bags to collect and no customs to clear, they know their way out as they come off the
-    // airside, and come out onto its floor: leaving by a train or the garage, off the landside floor,
-    // they do not go down to the claim halls first. Until 5 December they did, and straight back up
-    // in the same step, at Terminal 3 4.4 m on from where they went down, the floor below its way
-    // down not being under it (`STEP.floor` lands on the nearest cell).
-    const leaving = !bags && !customs ? this.rng.weighted(LEAVE_BY, (e) => e[1]) : undefined;
-    if (leaving) this.leaveBy[id] = LEAVE_BY.indexOf(leaving);
-    const out = this.outBy(area, leaving && leaving[0] !== 'pickup' ? FLOOR.landside : FLOOR.arrivals);
-    steps.push(...out.steps);
+    let entrancePlace: Place | undefined;
+    if (customs) {
+      if (start.floor !== customs.floor) steps.push(...this.sterileEntry(start, customs));
+      steps.push(...this.entryWay(customs), STEP.queue, this.queueAt(customs));
+      entrancePlace = customs;
+    } else {
+      // With no bags to collect and no customs to clear, they know their way out as they come off the
+      // airside, and come out onto its floor: leaving by a train or the garage, off the landside floor,
+      // they do not go down to the claim halls first. Until 5 December they did, and straight back up
+      // in the same step, at Terminal 3 4.4 m on from where they went down, the floor below its way
+      // down not being under it (`STEP.floor` lands on the nearest cell).
+      const leaving = !bags ? this.rng.weighted(LEAVE_BY, (e) => e[1]) : undefined;
+      if (leaving) this.leaveBy[id] = LEAVE_BY.indexOf(leaving);
+      const out = this.outBy(area, leaving && leaving[0] !== 'pickup' ? FLOOR.landside : FLOOR.arrivals);
+      steps.push(...out.steps);
+      entrancePlace = out.at;
+    }
     const claims = this.plan.claim.get(area);
     const claim = claims ? (international ? claims.international : claims.domestic) : undefined;
     if (bags) {
@@ -3600,7 +3746,7 @@ export class Terminals {
     if (bags && claim) {
       // Where they came down to the arrivals floor, which a passenger at a shared hall's belt with no
       // place to wait goes back towards (EVENT.atClaim).
-      this.activityPlace[id] = out.at?.id ?? -1;
+      this.activityPlace[id] = entrancePlace?.id ?? -1;
       // Choose a reserved position from the arrivals entrance, before entering a crowded belt aisle.
       steps.push(STEP.notify, EVENT.atClaim);
     } else {
@@ -4672,7 +4818,7 @@ export class Terminals {
       // a point of a finer compass, as at the end of the aisle behind a café's counter.
       const room = mapped && insidePolygon(mapped, till[0], till[1]) ? mapped : null;
       let door: Point | null = null;
-      for (const [fits, turns] of [[open, 8], [stand, 16]] as const) {
+      for (const [fits, turns] of [[open, 8], [open, 32], [stand, 32]] as const) {
         for (const r of [3, 2, 4.5, 1.5, 6]) {
           for (let k = 0; k < turns && !door; k += 1) {
             const [x, y] = [till[0] + r * Math.cos((k * 2 * Math.PI) / turns), till[1] + r * Math.sin((k * 2 * Math.PI) / turns)];

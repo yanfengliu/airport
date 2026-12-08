@@ -580,7 +580,17 @@ function prepareFloors(layout: Layout) {
   };
   const claimAisles = new ClaimAisles(layout.terminals);
   const floorEvidence = passengerFloorEvidence(layout.terminals);
-  const halls = floorEvidence.publicArrivalAreas.filter(a => a.kind === 'hall' || a.kind === 'claim').map(a => a.poly);
+  const sterile = floorEvidence.publicArrivalAreas.filter(
+    (a) => a.kind === 'corridor' && (a.name === 'Sterile corridor A' || a.name === 'Sterile corridor G'),
+  );
+  // International customs / FIS halls (Primary queueing, Primary screening, CBP Coordination Center,
+  // Secondary) sit on Level 2 (arrivals), directly below Boarding Areas A & G's departures concourses.
+  const fis = layout.terminals.areas.filter((a) => a.kind === 'customs');
+  const halls = [
+    ...floorEvidence.publicArrivalAreas.filter((a) => a.kind === 'hall' || a.kind === 'claim'),
+    ...sterile,
+    ...fis,
+  ].map((a) => a.poly);
   const withinHall = withinAny(halls);
   // The arrivals floor is in the buildings that reach down to it, and the halls.
   const floorPolygons = [[...buildings.filter((_, i) => reachesArrivals(layout.terminals.buildings[i], storeysOf[i])), ...halls], buildings, departures];
@@ -831,7 +841,7 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
     const m = a.kind === 'customs' && a.name ? /Primary screening ([A-G])/i.exec(a.name) : null;
     if (!m) return;
     const [x, y] = centroid(a.poly);
-    const place = add('customs', `Customs ${m[1]}`, FLOOR.airside, x, y, { area: m[1], size: area(a.poly), room });
+    const place = add('customs', `Customs ${m[1]}`, FLOOR.arrivals, x, y, { area: m[1], size: area(a.poly), room });
     if (place) customs.set(m[1], place);
   });
 

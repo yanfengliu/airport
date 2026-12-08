@@ -229,21 +229,22 @@ describe('what walkers keep clear of, on the storey it stands on', () => {
     return out;
   };
 
-  it('keeps a checkpoint’s ropes and furniture on check-in’s floor and customs’ on the gates’ at A and G, and both on both where they are one slab', () => {
+  it('keeps a checkpoint’s ropes and furniture on check-in’s floor, gates’ on airside and customs’ on arrivals at A and G, and both departures floors on both where they are one slab', () => {
     const t = terminals();
     const on = t.people.obstacles!.map(held);
     const mm = (v: number): string => v.toFixed(3);
     /**
      * The ropes and the sides of the furniture on a place's floor within `reach` of it, each as the
-     * floors whose walkers keep clear of it: 'landside', 'airside', 'both' or 'neither' (furniture
-     * walked through, as a scanner is).
+     * floors whose walkers keep clear of it: 'arrivals', 'landside', 'airside', 'both' (landside +
+     * airside) or 'neither' (furniture walked through, as a scanner is).
      */
     const kept = (place: { x: number; y: number; floor: number }, reach: number): Record<string, number> => {
-      const out: Record<string, number> = { landside: 0, airside: 0, both: 0, neither: 0 };
+      const out: Record<string, number> = { arrivals: 0, landside: 0, airside: 0, both: 0, neither: 0 };
       const count = (ax: number, ay: number, bx: number, by: number): void => {
         const key = `${mm(ax)},${mm(ay)},${mm(bx)},${mm(by)}`;
-        const [l, a] = [on[FLOOR.landside].has(key), on[FLOOR.airside].has(key)];
-        out[l && a ? 'both' : l ? 'landside' : a ? 'airside' : 'neither'] += 1;
+        const [r, l, a] = [on[FLOOR.arrivals].has(key), on[FLOOR.landside].has(key), on[FLOOR.airside].has(key)];
+        if (r && !l && !a) out.arrivals += 1;
+        else out[l && a ? 'both' : l ? 'landside' : a ? 'airside' : 'neither'] += 1;
       };
       for (const rope of t.fittings.ropes) {
         if (rope.floor !== place.floor || Math.hypot(rope.pts[0] - place.x, rope.pts[1] - place.y) > reach) continue;
@@ -259,13 +260,16 @@ describe('what walkers keep clear of, on the storey it stands on', () => {
     };
     for (const letter of ['A', 'G']) {
       const checkpoint = t.plan.checkpoint.get(letter)!, customs = t.plan.customs.get(letter)!;
-      expect([checkpoint.floor, customs.floor]).toEqual([FLOOR.landside, FLOOR.airside]);
-      // Check-in's alone, and the gates' alone.
-      const up = kept(checkpoint, 40), down = kept(customs, 60);
+      const gate = [...t.plan.holdroom.values()].find((p) => p.area === letter)!;
+      expect([checkpoint.floor, gate.floor, customs.floor]).toEqual([FLOOR.landside, FLOOR.airside, FLOOR.arrivals]);
+      // Check-in's alone, the gates' alone, and customs' on arrivals alone.
+      const up = kept(checkpoint, 40), air = kept(gate, 25), down = kept(customs, 60);
       expect(up.landside, `Checkpoint ${letter}: ${JSON.stringify(up)}`).toBeGreaterThan(20);
-      expect([up.airside, up.both], `Checkpoint ${letter}: ${JSON.stringify(up)}`).toEqual([0, 0]);
-      expect(down.airside, `Customs ${letter}: ${JSON.stringify(down)}`).toBeGreaterThan(20);
-      expect([down.landside, down.both], `Customs ${letter}: ${JSON.stringify(down)}`).toEqual([0, 0]);
+      expect([up.arrivals, up.airside, up.both], `Checkpoint ${letter}: ${JSON.stringify(up)}`).toEqual([0, 0, 0]);
+      expect(air.airside, `Gate ${gate.name}: ${JSON.stringify(air)}`).toBeGreaterThan(10);
+      expect([air.arrivals, air.landside, air.both], `Gate ${gate.name}: ${JSON.stringify(air)}`).toEqual([0, 0, 0]);
+      expect(down.arrivals, `Customs ${letter}: ${JSON.stringify(down)}`).toBeGreaterThan(20);
+      expect([down.landside, down.airside, down.both], `Customs ${letter}: ${JSON.stringify(down)}`).toEqual([0, 0, 0]);
     }
     // A domestic checkpoint's, on one slab with the gates beyond it: both.
     const e = kept(t.plan.checkpoint.get('E')!, 40);
