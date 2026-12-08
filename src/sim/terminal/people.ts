@@ -58,21 +58,30 @@ export const TRAILING_BAG = 0.5;
 /** Maximum seconds a pedestrian waits at a zebra crosswalk before stepping out into a busy kerb lane. */
 const MAX_CROSSWALK_WAIT = 8;
 
+export type CurbAction = 'unloadBags' | 'loadBags' | 'farewellDone';
+
 export interface CurbWaypoint {
   x: number;
   y: number;
   height: number;
   /** When present on a curb-cut waypoint, wait here until traffic on `innerEdge` at `innerS` clears. */
   crosswalk?: { innerEdge: number; innerS: number };
+  /** Seconds to stand at this waypoint (alighting, unloading/loading trunk, saying goodbye, boarding). */
+  dwell?: number;
+  /** Angle to face while dwelling here, radians from east. */
+  face?: number;
+  /** Action callback fired once when dwelling at this waypoint completes. */
+  action?: CurbAction;
 }
 
 type BoardingDoor = WalkwayPoint & { ux: number; uy: number; index: number };
 type Crossing = { points: readonly WalkwayPoint[]; next: number; transfer?: { x: number; y: number }; door?: BoardingDoor };
-type CurbCrossing = { points: readonly CurbWaypoint[]; next: number; waited: number };
+type CurbCrossing = { points: readonly CurbWaypoint[]; next: number; waited: number; dwellLeft: number; dwelling: boolean };
 
 export interface PeopleEvents {
   bridgeEnded?(person: number, direction: number): void;
   curbEnded?(person: number, direction: number): void;
+  curbAction?(person: number, action: CurbAction): void;
   /** Whether a pedestrian waiting at a curb-cut may cross `innerEdge` at longitudinal distance `innerS`. */
   crosswalkClear?(innerEdge: number, innerS: number): boolean;
   /** A `notify` step was reached. */
@@ -635,7 +644,10 @@ export class People {
       this.y[id] = first.y;
       this.h[id] = first.height;
     }
-    if (points.length >= 2) {
+    const startDwell = first.dwell && first.dwell > 0 ? first.dwell : 0;
+    if (startDwell > 0 && first.face !== undefined) {
+      this.facing[id] = first.face;
+    } else if (points.length >= 2) {
       const dx = points[1].x - first.x;
       const dy = points[1].y - first.y;
       if (Math.hypot(dx, dy) > 0.001) this.facing[id] = Math.atan2(dy, dx);
@@ -644,7 +656,7 @@ export class People {
     this.act[id] = ACT.curb;
     this.pose[id] = POSE.standing;
     this.seat[id] = -1;
-    this.curbCrossings.set(id, { points, next: 1, waited: 0 });
+    this.curbCrossings.set(id, { points, next: 1, waited: 0, dwellLeft: startDwell, dwelling: startDwell > 0 });
   }
 
   /** Final waypoint of an active curb walk (used when redirecting a departing party still outside). */
@@ -662,6 +674,18 @@ export class People {
       return;
     }
     const leaving = direction === CURB_FLOW.leaving;
+    if (crossing.dwelling) {
+      const cur = crossing.points[crossing.next - 1];
+      if (cur?.face !== undefined) this.facing[id] = cur.face;
+      crossing.dwellLeft -= dt;
+      if (crossing.dwellLeft > 0) return;
+      crossing.dwelling = false;
+      if (cur?.action) this.events?.curbAction?.(id, cur.action);
+      if (leaving && crossing.next >= crossing.points.length) {
+        crossing.next = crossing.points.length + 1;
+        return;
+      }
+    }
     while (crossing.next < crossing.points.length) {
       if (distance <= 0) return;
       const prev = crossing.points[crossing.next - 1];
@@ -698,6 +722,13 @@ export class People {
       this.h[id] = goal.height;
       distance -= length;
       crossing.next += 1;
+      if (goal.dwell && goal.dwell > 0) {
+        crossing.dwelling = true;
+        crossing.dwellLeft = goal.dwell;
+        if (goal.face !== undefined) this.facing[id] = goal.face;
+        return;
+      }
+      if (goal.action) this.events?.curbAction?.(id, goal.action);
       if (leaving && crossing.next === crossing.points.length) return;
     }
     this.curbCrossings.delete(id);

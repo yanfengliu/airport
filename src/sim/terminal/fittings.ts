@@ -193,6 +193,8 @@ export interface Fittings {
   restrooms: Map<number, RestroomFit>;
   /** At each station's ticket machines, by the place id of the way in from it: where people use each machine, and wait. */
   ticketMachines: Map<number, { spots: number[]; waits: number[] }>;
+  /** Each check-in hall's self-check-in kiosks, by check-in place id: spots in front of each screen, aisle entry and wait spots. */
+  checkinKiosks: Map<number, { spots: number[]; waits: number[]; entry: [number, number] }>;
   /** Each gate's podium, by the gate's place id: its screen shows the gate. */
   podiums: Map<number, Fitting>;
   /** A baggage service office in each claim hall with belts of its own, but the odd-size claim (`baggageService`). */
@@ -535,6 +537,7 @@ class Layouter {
   readonly groupsOf = new Map<number, number[]>();
   readonly restrooms = new Map<number, RestroomFit>();
   readonly ticketMachines = new Map<number, { spots: number[]; waits: number[] }>();
+  readonly checkinKiosks = new Map<number, { spots: number[]; waits: number[]; entry: [number, number] }>();
   readonly podiums = new Map<number, Fitting>();
   readonly baggageServices: BaggageService[] = [];
   readonly customsExits: CustomsExit[] = [];
@@ -814,6 +817,7 @@ class Layouter {
       rooms: this.rooms,
       restrooms: this.restrooms,
       ticketMachines: this.ticketMachines,
+      checkinKiosks: this.checkinKiosks,
       podiums: this.podiums,
       baggageServices: this.baggageServices,
       customsExits: this.customsExits,
@@ -1131,6 +1135,36 @@ function kiosks(out: Layouter, place: Place, queue: ServiceQueue): void {
     const [kl, kw] = SIZE.kiosk;
     if (!spots.every(([x, y]) => out.walkable(floor, x, y) && out.fits(floor, x, y, heading, kl / 2, kw / 2, false) && !out.inMappedRoom(floor, x, y, heading, kl / 2, kw / 2))) continue;
     for (const [x, y] of spots) out.put('kiosk', floor, x, y, facing);
+    const fx = Math.cos(facing), fy = Math.sin(facing);
+    const useSpots: number[] = [];
+    for (const [x, y] of spots) {
+      // Stand 0.78 m in front of the kiosk screen (0.62 m clear of the check-in queue ropes).
+      const sx = x + fx * (kw / 2 + 0.5);
+      const sy = y + fy * (kw / 2 + 0.5);
+      if (out.walkable(floor, sx, sy)) useSpots.push(sx, sy, facing + Math.PI);
+    }
+    if (useSpots.length) {
+      // Mouth of the kiosk aisle at either open end of the kiosk row (preferring the back end near the hall entrance).
+      const aisleAcross = side * (shape.width / 2 + 0.62);
+      const backAlong = shape.length / 2 - 1 - count * 1.1 - 0.3;
+      const frontAlong = shape.length / 2 + 0.4;
+      const backEnd = at(q, backAlong, aisleAcross);
+      const frontEnd = at(q, frontAlong, aisleAcross);
+      const useBack = out.walkable(floor, backEnd[0], backEnd[1]) && out.fits(floor, backEnd[0], backEnd[1], h, 0.3, 0.3, false);
+      const entry: [number, number] = useBack ? backEnd : frontEnd;
+      const dir = useBack ? -1 : 1;
+      const baseAlong = useBack ? backAlong : frontAlong;
+      const waitSpots: number[] = [];
+      for (let w = 0; w < 4; w += 1) {
+        const [wx, wy] = at(q, baseAlong + dir * (0.6 + w * 0.9), aisleAcross);
+        if (out.walkable(floor, wx, wy)) waitSpots.push(wx, wy, dir < 0 ? h : h + Math.PI);
+      }
+      out.checkinKiosks.set(place.id, {
+        spots: useSpots,
+        waits: waitSpots.length ? waitSpots : [entry[0], entry[1], facing + Math.PI],
+        entry,
+      });
+    }
     break;
   }
 }

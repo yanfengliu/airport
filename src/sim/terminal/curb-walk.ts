@@ -1,6 +1,9 @@
 // Curbside walking between stopped curb vehicles (drop-off and pick-up), terminal sidewalks,
 // raised center islands, zebra crosswalks and open terminal entrance doors. Pure simulation
-// (no three.js or DOM): reads `RoadSim` stopped vehicles without mutating road physics.
+// (no three.js or DOM): couples stopped curb vehicles to departing and arriving parties so
+// cars hold while passengers alight, unload/load luggage at the trunk, and say goodbye, then
+// pull out and drive off. When `RoadSim` runs standalone (`people: false`), road physics stay
+// completely untouched.
 
 import { KERB_RISE, type CurbCrosswalk, type CurbStrip } from '../../shared/curb-decks.ts';
 import type { CurbDoor } from '../../shared/curb-doors.ts';
@@ -9,10 +12,12 @@ import type { Paving } from '../../shared/paving.ts';
 import { UNREACHABLE } from '../behaviour/walking/grid.ts';
 import type { Obstacles } from '../behaviour/walking/obstacles.ts';
 import { cellToTake } from '../behaviour/walking/steering.ts';
+import { CONFIG } from '../config.ts';
 import type { Rng } from '../rng.ts';
 import { PURPOSE } from '../roads/airport.ts';
 import type { RoadSim } from '../roads/roads.ts';
-import type { CurbWaypoint, People } from './people.ts';
+import type { Vehicle, VehicleKind } from '../roads/traffic.ts';
+import type { CurbAction, CurbWaypoint, People } from './people.ts';
 import { FLOOR, type Place, type TerminalPlan } from './plan.ts';
 
 /** Lateral offset from a kerb rim when alighting from or boarding a stopped vehicle, metres. */
@@ -62,17 +67,39 @@ interface EdgeLinkRef {
   len: number;
 }
 
+interface VehicleCurbHold {
+  vehicle: Vehicle;
+  building: number;
+  floor: IndoorFloor;
+  purpose: number;
+  kind: 'sidewalk' | 'island';
+  stripIndex: number;
+  sDoor: number;
+  sTrunk: number;
+  stoppedAt: number;
+  capacity: number;
+  claimed: number;
+  active: Set<number>;
+  released: boolean;
+}
+
 export interface CurbRoute {
   anchor: DoorAnchor;
   points: CurbWaypoint[];
   fromVehicle: boolean;
   viaCrosswalk: boolean;
+  /** Coupled stopped road vehicle id, or -1 for kerb fallback. */
+  vehicleId: number;
+  /** True when the route includes a rear-trunk luggage unload step (bags start at 0 until `unloadBags` fires). */
+  unloadsBags: boolean;
 }
 
 export interface CurbOutRoute {
   points: CurbWaypoint[];
   toVehicle: boolean;
   viaCrosswalk: boolean;
+  /** Coupled waiting pick-up road vehicle id, or -1 for kerb fallback. */
+  vehicleId: number;
 }
 
 export interface CurbWalkStats {
@@ -82,6 +109,18 @@ export interface CurbWalkStats {
   toKerb: number;
   viaCrosswalk: number;
   crosswalkYields: number;
+  bagsUnloaded: number;
+  goodbyes: number;
+  dropOffsReleased: number;
+  bagsLoaded: number;
+  pickUpsReleased: number;
+}
+
+function vehicleCapacity(kind: VehicleKind): number {
+  if (kind === 'bus') return 5;
+  if (kind === 'shuttle') return 3;
+  if (kind === 'van') return 2;
+  return 1;
 }
 
 function pointInQuad(
@@ -123,7 +162,6 @@ function projectOnStrip(strip: CurbStrip, x: number, y: number): { dist: number;
   for (let i = 1; i < secs.length; i += 1) {
     const p = secs[i - 1];
     const q = secs[i];
-    // Project along the midline segment to estimate longitudinal fraction t along this quad.
     const m0x = (p.ax + p.bx) * 0.5;
     const m0y = (p.ay + p.by) * 0.5;
     const m1x = (q.ax + q.bx) * 0.5;
@@ -184,6 +222,13 @@ function stripPointAt(strip: CurbStrip, s: number, u: number): CurbWaypoint {
   };
 }
 
+/** Facing angle from a sidewalk or center island at `s` directly toward the vehicle stopped at its kerb rim (`edge A`). */
+function faceKerb(strip: CurbStrip, s: number): number {
+  const rim = stripPointAt(strip, s, 0);
+  const inward = stripPointAt(strip, s, 0.25);
+  return Math.atan2(rim.y - inward.y, rim.x - inward.x);
+}
+
 /** Sample a point along a sidewalk or island strip at longitudinal distance `s`, offset `fromEdge` inward from edge `side`, staying clear of road paving. */
 function sampleStrip(
   strip: CurbStrip,
@@ -217,7 +262,6 @@ function sampleStrip(
     : 0.5;
   const first = stripPointAt(strip, clamped, baseU);
   if (paving.clear(first.x, first.y, first.height, 0.35)) return first;
-  // Nudge inward away from the roadway kerb so curved chords and step midpoints stay clear of asphalt.
   const candidates = strip.kind === 'sidewalk'
     ? [0.2, 0.3, 0.4, Math.max(baseU, 0.5), 0.65, 0.8, 0.92]
     : [0.5, side === 'A' ? 0.4 : 0.6, side === 'A' ? 0.6 : 0.4];
@@ -306,7 +350,6 @@ function traceStrip(
       out.push(base);
       continue;
     }
-    // Try an obstacle-free lateral lane across the strip, stepping sideways at `prev`'s s first if needed.
     const sPrev = sValues[i - 1];
     let routed = false;
     for (const u of altOffsets) {
@@ -329,12 +372,13 @@ function traceStrip(
   return out;
 }
 
-/** Remove consecutive near-identical waypoints while preserving crosswalk wait markers. */
+/** Remove consecutive near-identical plain waypoints while preserving dwell, action and crosswalk markers. */
 function cleanRoute(points: readonly CurbWaypoint[]): CurbWaypoint[] {
   const out: CurbWaypoint[] = [];
   for (const pt of points) {
     const prev = out.at(-1);
-    if (prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) < 0.25 && Math.abs(pt.height - prev.height) < 0.1) {
+    const keepDistinct = Boolean(pt.dwell || pt.action || prev?.dwell || prev?.action);
+    if (!keepDistinct && prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) < 0.25 && Math.abs(pt.height - prev.height) < 0.1) {
       if (pt.crosswalk && !prev.crosswalk) prev.crosswalk = pt.crosswalk;
       continue;
     }
@@ -345,7 +389,19 @@ function cleanRoute(points: readonly CurbWaypoint[]): CurbWaypoint[] {
 
 export class CurbWalks {
   readonly doors: DoorAnchor[] = [];
-  readonly stats: CurbWalkStats = { fromVehicle: 0, fromKerb: 0, toVehicle: 0, toKerb: 0, viaCrosswalk: 0, crosswalkYields: 0 };
+  readonly stats: CurbWalkStats = {
+    fromVehicle: 0,
+    fromKerb: 0,
+    toVehicle: 0,
+    toKerb: 0,
+    viaCrosswalk: 0,
+    crosswalkYields: 0,
+    bagsUnloaded: 0,
+    goodbyes: 0,
+    dropOffsReleased: 0,
+    bagsLoaded: 0,
+    pickUpsReleased: 0,
+  };
   private readonly layout: Layout;
   private readonly plan: TerminalPlan;
   private readonly people: People;
@@ -358,6 +414,9 @@ export class CurbWalks {
   private readonly islandsByEdge = new Map<number, number[]>();
   private roads: RoadSim | null = null;
   private readonly edgeLinks = new Map<number, EdgeLinkRef[]>();
+  private readonly holds = new Map<number, VehicleCurbHold>();
+  private readonly personHold = new Map<number, { vehicleId: number; direction: 'dropOff' | 'pickUp' }>();
+  private now = 0;
 
   constructor(layout: Layout, plan: TerminalPlan, people: People, obstacles: readonly Obstacles[]) {
     this.layout = layout;
@@ -434,7 +493,6 @@ export class CurbWalks {
       const obs = obstacles[floorIdx];
       if (!grid) continue;
 
-      // Match door to its adjoining sidewalk strip.
       let stripIndex = -1;
       let bestDist = Infinity;
       let stripS = 0;
@@ -451,7 +509,6 @@ export class CurbWalks {
       });
       if (stripIndex < 0 || bestDist > 6) continue;
 
-      // Pick the nearest indoor cell with an obstacle-free step from `door.inside`.
       const cell = cellToTake(grid, door.insideX, door.insideY, 6, obs);
       if (cell < 0) continue;
       const cx = grid.cx[cell];
@@ -461,11 +518,9 @@ export class CurbWalks {
       const outDot = (door.shellX - door.x) * door.nx + (door.shellY - door.y) * door.ny;
       const raw: CurbWaypoint[] = [{ x: door.outsideX, y: door.outsideY, height: outZ }];
       if (outDot < -0.25) {
-        // Offset exterior shell sits inward of `poly.outer` (e.g. International Terminal Level 3 glass drums).
         raw.push({ x: door.x, y: door.y, height: door.height });
         raw.push({ x: door.shellX, y: door.shellY, height: door.height });
       } else if (outDot > 0.25) {
-        // Offset exterior shell sits outward of `poly.outer` (e.g. International Terminal Arrivals podium).
         raw.push({ x: door.shellX, y: door.shellY, height: door.height });
         raw.push({ x: door.x, y: door.y, height: door.height });
       } else {
@@ -476,7 +531,6 @@ export class CurbWalks {
       const entry = cleanRoute(raw);
 
       const promenadeAtDoor = sampleStrip(decks.sidewalks[stripIndex], stripS, PROMENADE_OFFSET, 'A', paving);
-      // Reject any doorway whose approach or entry path crosses an indoor wall, closed room, furniture, roadside glass, or live asphalt.
       let blocked = obs?.crosses(promenadeAtDoor.x, promenadeAtDoor.y, entry[0].x, entry[0].y) ?? false;
       for (let i = 0; !blocked && i < entry.length; i += 1) {
         if (!paving.clear(entry[i].x, entry[i].y, entry[i].height)) {
@@ -514,10 +568,12 @@ export class CurbWalks {
     }
   }
 
-  /** Attach live road traffic so curbside walkers alight from stopped drop-off vehicles, board waiting pick-up vehicles, and yield at zebra crosswalks. */
+  /** Attach live road traffic so curbside walkers alight from stopped drop-off vehicles, unload/load trunks, say goodbye, release vehicles to drive off, and yield at crosswalks. */
   connectRoads(roads: RoadSim): void {
     this.roads = roads;
     this.edgeLinks.clear();
+    this.holds.clear();
+    this.personHold.clear();
     const edges = this.layout.roads.edges;
     for (const link of roads.net.links) {
       const e = edges[link.edge];
@@ -526,6 +582,168 @@ export class CurbWalks {
       const list = this.edgeLinks.get(link.edge) ?? [];
       list.push({ linkId: link.id, reversed, len: link.len });
       this.edgeLinks.set(link.edge, list);
+    }
+    const prevArrive = roads.traffic.onArrive;
+    roads.traffic.onArrive = (vehicle) => {
+      prevArrive?.(vehicle);
+      this.registerVehicle(vehicle, this.now);
+    };
+  }
+
+  hasRoads(): boolean {
+    return this.roads !== null;
+  }
+
+  /** Whether live road traffic is attached and actively running on the map. */
+  hasActiveRoads(): boolean {
+    return this.roads !== null && this.roads.traffic.vehicles.length > 0;
+  }
+
+  /** The road vehicle id currently coupled to `person`, or `-1`. */
+  vehicleFor(person: number): number {
+    return this.personHold.get(person)?.vehicleId ?? -1;
+  }
+
+  /** Keep stopped curb vehicle holds synchronized with live traffic and capped against kerb deadlocks. */
+  step(now: number): void {
+    this.now = now;
+    const roads = this.roads;
+    if (!roads) return;
+    for (const v of roads.traffic.vehicles) {
+      if (v.gone || v.stoppedUntil < 0 || v.v > 0.1) continue;
+      if (v.purpose !== PURPOSE.dropOff && v.purpose !== PURPOSE.pickUp) continue;
+      if (!this.holds.has(v.id)) this.registerVehicle(v, now);
+    }
+    for (const [id, hold] of this.holds) {
+      const v = hold.vehicle;
+      if (v.gone || v.stoppedUntil < 0) {
+        this.holds.delete(id);
+        continue;
+      }
+      if (hold.active.size > 0 && !hold.released) {
+        const cap = hold.stoppedAt + (hold.purpose === PURPOSE.dropOff ? CONFIG.curbDropOff.maxDropHold : CONFIG.curbDropOff.maxPickUpHold);
+        if (now < cap && v.stoppedUntil < now + 3) {
+          v.stoppedUntil = Math.min(cap, now + 6);
+        }
+      }
+    }
+  }
+
+  private registerVehicle(v: Vehicle, now: number): void {
+    const roads = this.roads;
+    if (!roads || v.gone || v.stoppedUntil < 0 || v.v > 0.1) return;
+    if (v.purpose !== PURPOSE.dropOff && v.purpose !== PURPOSE.pickUp) return;
+    const link = roads.net.links[v.link];
+    const e = this.layout.roads.edges[link.edge];
+    if (!e?.curb) return;
+    const reversed = Math.hypot(link.pts[0] - e.pts[0], link.pts[1] - e.pts[1]) > 1;
+    const sDoorLink = Math.max(0, v.s - v.length * 0.45);
+    const sTrunkLink = Math.max(0, v.s - v.length - 0.35);
+    const sDoor = reversed ? link.len - sDoorLink : sDoorLink;
+    const sTrunk = reversed ? link.len - sTrunkLink : sTrunkLink;
+    const decks = this.plan.curbDecks;
+
+    let kind: 'sidewalk' | 'island' | null = null;
+    let stripIndex = -1;
+    const swIds = this.sidewalksByEdge.get(link.edge);
+    if (swIds) {
+      for (const swIdx of swIds) {
+        const sw = decks.sidewalks[swIdx];
+        if (sDoor >= sw.from + 0.5 && sDoor <= sw.to - 0.5) {
+          kind = 'sidewalk';
+          stripIndex = swIdx;
+          break;
+        }
+      }
+    }
+    if (kind === null) {
+      const islIds = this.islandsByEdge.get(link.edge);
+      if (islIds) {
+        for (const islIdx of islIds) {
+          const isl = decks.islands[islIdx];
+          if (sDoor >= isl.from + 0.5 && sDoor <= isl.to - 0.5) {
+            kind = 'island';
+            stripIndex = islIdx;
+            break;
+          }
+        }
+      }
+    }
+    if (kind === null || stripIndex < 0) return;
+
+    this.holds.set(v.id, {
+      vehicle: v,
+      building: e.curb.building,
+      floor: e.curb.floor,
+      purpose: v.purpose,
+      kind,
+      stripIndex,
+      sDoor,
+      sTrunk,
+      stoppedAt: now,
+      capacity: vehicleCapacity(v.kind),
+      claimed: 0,
+      active: new Set(),
+      released: false,
+    });
+  }
+
+  /** Whether an unclaimed stopped drop-off vehicle is currently waiting at `building`'s Departures curb. */
+  hasOpenDropOff(building: number, targetField: Uint16Array): boolean {
+    const candidates = (this.doorsByBF.get(`${building}:departures`) ?? []).filter((a) => targetField[a.cell] !== UNREACHABLE);
+    if (!candidates.length) return false;
+    const allowedSw = new Set(candidates.map((a) => a.stripIndex));
+    return this.openHolds(building, 'departures', PURPOSE.dropOff, allowedSw).length > 0;
+  }
+
+  /** Bind `person` to its coupled curb vehicle and hold the vehicle while they unload/load or walk out. */
+  bindPerson(person: number, vehicleId: number, direction: 'dropOff' | 'pickUp', now: number): void {
+    const hold = this.holds.get(vehicleId);
+    if (!hold || hold.vehicle.gone || hold.vehicle.stoppedUntil < 0) return;
+    hold.claimed += 1;
+    hold.active.add(person);
+    this.personHold.set(person, { vehicleId, direction });
+    const cap = hold.stoppedAt + (direction === 'dropOff' ? CONFIG.curbDropOff.maxDropHold : CONFIG.curbDropOff.maxPickUpHold);
+    const need = now + (direction === 'dropOff' ? 24 : 45);
+    if (hold.vehicle.stoppedUntil < need) hold.vehicle.stoppedUntil = Math.min(cap, need);
+  }
+
+  /** Called by `Terminals` when a curb action fires (`unloadBags`, `loadBags`, `farewellDone`). */
+  onAction(person: number, action: CurbAction, now: number): void {
+    if (action === 'unloadBags') {
+      this.stats.bagsUnloaded += 1;
+      return;
+    }
+    if (action === 'loadBags') {
+      this.stats.bagsLoaded += 1;
+      return;
+    }
+    const link = this.personHold.get(person);
+    if (!link) return;
+    if (link.direction === 'dropOff') this.stats.goodbyes += 1;
+    this.releasePerson(person, now);
+  }
+
+  /** Clean up any coupled vehicle hold if a person leaves or is removed mid-walk. */
+  forgetPerson(person: number, now: number): void {
+    this.releasePerson(person, now);
+  }
+
+  private releasePerson(person: number, now: number): void {
+    const link = this.personHold.get(person);
+    if (!link) return;
+    this.personHold.delete(person);
+    const hold = this.holds.get(link.vehicleId);
+    if (!hold) return;
+    hold.active.delete(person);
+    if (hold.active.size > 0 || hold.released || hold.vehicle.gone || hold.vehicle.stoppedUntil < 0) return;
+    // Release private cars/taxis immediately after farewell or boarding; multi-party shuttles/vans
+    // release once they reach capacity or after a brief loading window.
+    if (hold.capacity === 1 || hold.claimed >= hold.capacity || now - hold.stoppedAt >= 12) {
+      hold.released = true;
+      hold.vehicle.stoppedUntil = now + CONFIG.curbDropOff.driveOffDelay;
+      if (link.direction === 'dropOff') this.stats.dropOffsReleased += 1;
+      else this.stats.pickUpsReleased += 1;
     }
   }
 
@@ -555,59 +773,54 @@ export class CurbWalks {
     return true;
   }
 
-  /** Find stopped drop-off or pick-up vehicles along usable sidewalks or crosswalk-linked center islands of `(building, floor)`. */
-  private stoppedVehicles(
+  /** Find unclaimed (or remaining-capacity) stopped curb vehicles serving usable sidewalks or crosswalk-linked islands. */
+  private openHolds(
     building: number,
     floor: IndoorFloor,
     purpose: number,
     allowedSidewalks: ReadonlySet<number>,
-  ): { kind: 'sidewalk' | 'island'; stripIndex: number; sEdge: number }[] {
-    const roads = this.roads;
-    if (!roads) return [];
-    const decks = this.plan.curbDecks;
-    const out: { kind: 'sidewalk' | 'island'; stripIndex: number; sEdge: number }[] = [];
-    for (const v of roads.traffic.vehicles) {
-      if (v.gone || v.stoppedUntil < 0 || v.v > 0.1 || v.purpose !== purpose) continue;
-      const link = roads.net.links[v.link];
-      const e = this.layout.roads.edges[link.edge];
-      if (!e?.curb || e.curb.building !== building || e.curb.floor !== floor) continue;
-      const reversed = Math.hypot(link.pts[0] - e.pts[0], link.pts[1] - e.pts[1]) > 1;
-      const sDoorLink = Math.max(0, v.s - v.length * 0.45);
-      const sEdge = reversed ? link.len - sDoorLink : sDoorLink;
-
-      const swIds = this.sidewalksByEdge.get(link.edge);
-      if (swIds) {
-        for (const swIdx of swIds) {
-          if (!allowedSidewalks.has(swIdx)) continue;
-          const sw = decks.sidewalks[swIdx];
-          if (sEdge >= sw.from + 0.5 && sEdge <= sw.to - 0.5) {
-            out.push({ kind: 'sidewalk', stripIndex: swIdx, sEdge });
-            break;
-          }
-        }
-      }
-      const islIds = this.islandsByEdge.get(link.edge);
-      if (islIds) {
-        for (const islIdx of islIds) {
-          const isl = decks.islands[islIdx];
-          if (sEdge < isl.from + 0.5 || sEdge > isl.to - 0.5) continue;
-          const cws = this.crosswalksByIsland.get(islIdx);
-          if (cws?.some((cw) => allowedSidewalks.has(cw.sidewalkIndex))) {
-            out.push({ kind: 'island', stripIndex: islIdx, sEdge });
-            break;
-          }
-        }
+  ): VehicleCurbHold[] {
+    if (!this.roads) return [];
+    const out: VehicleCurbHold[] = [];
+    const maxHold = purpose === PURPOSE.dropOff ? CONFIG.curbDropOff.maxDropHold : CONFIG.curbDropOff.maxPickUpHold;
+    const minMargin = purpose === PURPOSE.dropOff ? 22 : 45;
+    for (const hold of this.holds.values()) {
+      const v = hold.vehicle;
+      if (hold.released || hold.claimed >= hold.capacity) continue;
+      if (v.gone || v.stoppedUntil < 0 || v.v > 0.1) continue;
+      if (hold.building !== building || hold.floor !== floor || hold.purpose !== purpose) continue;
+      if (this.now - hold.stoppedAt > maxHold - minMargin) continue;
+      if (hold.kind === 'sidewalk') {
+        if (allowedSidewalks.has(hold.stripIndex)) out.push(hold);
+      } else {
+        const cws = this.crosswalksByIsland.get(hold.stripIndex);
+        if (cws?.some((cw) => allowedSidewalks.has(cw.sidewalkIndex))) out.push(hold);
       }
     }
     return out;
   }
 
+  /** Clamp door and trunk `s` cleanly inside `strip` so the trunk step is always visible and on-strip. */
+  private carStations(strip: CurbStrip, sDoorRaw: number, sTrunkRaw: number): { sDoor: number; sTrunk: number } {
+    const lo = strip.from + 0.8;
+    const hi = strip.to - 0.8;
+    const sDoor = Math.max(lo, Math.min(hi, sDoorRaw));
+    let sTrunk = Math.max(lo, Math.min(hi, sTrunkRaw));
+    if (Math.abs(sTrunk - sDoor) < 0.8 && hi - lo >= 2) {
+      const dir = sTrunkRaw >= sDoorRaw ? 1 : -1;
+      const alt = sDoor + dir * 1.5;
+      sTrunk = alt >= lo && alt <= hi ? alt : Math.max(lo, Math.min(hi, sDoor - dir * 1.5));
+    }
+    return { sDoor, sTrunk };
+  }
+
   /**
-   * Plan a departing party's outdoor walk from a stopped drop-off vehicle (or kerb drop-off spot)
-   * along the terminal sidewalk (and across a zebra crosswalk from a center island when dropped on
-   * the outer curb) straight through an open Departures door onto a cell that reaches `targetField`.
+   * Plan a departing party's outdoor curb lifecycle: step out beside a stopped drop-off vehicle,
+   * unload suitcases from its rear trunk, pause beside the car to say goodbye (releasing THAT car
+   * to drive off), then walk along the sidewalk (and across a zebra crosswalk from a center island)
+   * through an open Departures door.
    */
-  inwardRoute(building: number, targetField: Uint16Array, rng: Rng): CurbRoute | null {
+  inwardRoute(building: number, targetField: Uint16Array, rng: Rng, hasBags = false): CurbRoute | null {
     const candidates = (this.doorsByBF.get(`${building}:departures`) ?? []).filter((a) => targetField[a.cell] !== UNREACHABLE);
     if (!candidates.length) return null;
 
@@ -628,21 +841,28 @@ export class CurbWalks {
       return sorted.length > 1 && Math.abs(sorted[1].stripS - sAt) < 25 && rng.chance(0.3) ? sorted[1] : sorted[0];
     };
 
-    const stopped = this.stoppedVehicles(building, 'departures', PURPOSE.dropOff, allowedSw);
+    const open = this.openHolds(building, 'departures', PURPOSE.dropOff, allowedSw);
+    const fresh = open.filter((h) => h.claimed === 0);
+    const pool = fresh.length ? fresh : open;
+
     let kind: 'sidewalk' | 'island';
     let stripIndex: number;
     let sStart: number;
+    let sTrunk = 0;
     let fromVehicle = false;
+    let vehicleId = -1;
 
-    if (stopped.length) {
-      const chosen = rng.pick(stopped);
+    if (pool.length) {
+      const chosen = rng.pick(pool);
       kind = chosen.kind;
       stripIndex = chosen.stripIndex;
       const strip = kind === 'sidewalk' ? decks.sidewalks[stripIndex] : decks.islands[stripIndex];
-      sStart = Math.max(strip.from + 0.8, Math.min(strip.to - 0.8, chosen.sEdge + rng.range(-0.6, 0.6)));
+      const stations = this.carStations(strip, chosen.sDoor, chosen.sTrunk);
+      sStart = stations.sDoor;
+      sTrunk = stations.sTrunk;
       fromVehicle = true;
+      vehicleId = chosen.vehicle.id;
     } else {
-      // Quiet-hour or roads-off fallback: kerbside drop-off along a usable Departures strip.
       const usableIslands: number[] = [];
       decks.islands.forEach((isl, idx) => {
         if (isl.building !== building || isl.floor !== 'departures') return;
@@ -667,8 +887,36 @@ export class CurbWalks {
     const waypoints: CurbWaypoint[] = [];
     let anchor: DoorAnchor;
     let viaCrosswalk = false;
-
+    const unloadsBags = fromVehicle && hasBags;
     const obs = this.obstacles[FLOOR.landside];
+    const startStrip = kind === 'sidewalk' ? decks.sidewalks[stripIndex] : decks.islands[stripIndex];
+    const doorPt = kind === 'sidewalk'
+      ? clearStripPoint(startStrip, sStart, KERB_ALIGHT, 'A', paving, obs)
+      : sampleStrip(startStrip, sStart, KERB_ALIGHT, 'A', paving);
+
+    if (fromVehicle) {
+      const faceDoor = faceKerb(startStrip, sStart);
+      const cfg = CONFIG.curbDropOff;
+      if (hasBags) {
+        const trunkPt = kind === 'sidewalk'
+          ? clearStripPoint(startStrip, sTrunk, KERB_ALIGHT, 'A', paving, obs)
+          : sampleStrip(startStrip, sTrunk, KERB_ALIGHT, 'A', paving);
+        const faceTrunk = faceKerb(startStrip, sTrunk);
+        waypoints.push({ ...doorPt, dwell: rng.range(...cfg.alight), face: faceDoor });
+        waypoints.push({ ...trunkPt, dwell: rng.range(...cfg.trunk), face: faceTrunk, action: 'unloadBags' });
+        waypoints.push({ ...doorPt, dwell: rng.range(...cfg.goodbye), face: faceDoor, action: 'farewellDone' });
+      } else {
+        waypoints.push({
+          ...doorPt,
+          dwell: rng.range(...cfg.alight) + rng.range(...cfg.goodbye),
+          face: faceDoor,
+          action: 'farewellDone',
+        });
+      }
+    } else {
+      waypoints.push(doorPt);
+    }
+
     if (kind === 'island') {
       const isl = decks.islands[stripIndex];
       const cws = (this.crosswalksByIsland.get(stripIndex) ?? []).filter((cw) => allowedSw.has(cw.sidewalkIndex));
@@ -677,7 +925,6 @@ export class CurbWalks {
       anchor = pickDoorOnStrip(cw.sidewalkIndex, cw.sidewalkS);
       viaCrosswalk = true;
 
-      waypoints.push(sampleStrip(isl, sStart, KERB_ALIGHT, 'A', paving));
       waypoints.push(...traceStrip(isl, sStart, cw.islandS, PROMENADE_OFFSET, paving, obs));
       waypoints.push({ ...cw.islandCut, crosswalk: { innerEdge: cw.cw.innerEdge, innerS: cw.cw.innerS } });
       waypoints.push(cw.mid);
@@ -687,7 +934,6 @@ export class CurbWalks {
     } else {
       const sw = decks.sidewalks[stripIndex];
       anchor = pickDoorOnStrip(stripIndex, sStart);
-      waypoints.push(clearStripPoint(sw, sStart, KERB_ALIGHT, 'A', paving, obs));
       waypoints.push(...traceStrip(sw, sStart, anchor.stripS, PROMENADE_OFFSET, paving, obs));
       waypoints.push(...anchor.entry);
     }
@@ -695,7 +941,7 @@ export class CurbWalks {
     if (fromVehicle) this.stats.fromVehicle += 1;
     else this.stats.fromKerb += 1;
     if (viaCrosswalk) this.stats.viaCrosswalk += 1;
-    return { anchor, points: cleanRoute(waypoints), fromVehicle, viaCrosswalk };
+    return { anchor, points: cleanRoute(waypoints), fromVehicle, viaCrosswalk, vehicleId, unloadsBags };
   }
 
   /**
@@ -710,17 +956,16 @@ export class CurbWalks {
     }
     if (!pool.length) return null;
 
-    // Prefer doors serving a sidewalk or crosswalk with a waiting pick-up vehicle right now.
     const allowedSw = new Set(pool.map((a) => a.stripIndex));
-    const stopped = this.stoppedVehicles(building, 'arrivals', PURPOSE.pickUp, allowedSw);
+    const open = this.openHolds(building, 'arrivals', PURPOSE.pickUp, allowedSw);
     let chosen: DoorAnchor;
-    if (stopped.length) {
-      const car = rng.pick(stopped);
+    if (open.length) {
+      const car = rng.pick(open);
       const targetSw = car.kind === 'sidewalk'
         ? car.stripIndex
         : (this.crosswalksByIsland.get(car.stripIndex) ?? []).find((cw) => allowedSw.has(cw.sidewalkIndex))?.sidewalkIndex ?? -1;
       const targetS = car.kind === 'sidewalk'
-        ? car.sEdge
+        ? car.sDoor
         : (this.crosswalksByIsland.get(car.stripIndex) ?? []).find((cw) => cw.sidewalkIndex === targetSw)?.sidewalkS ?? 0;
       const onSw = pool.filter((a) => a.stripIndex === targetSw);
       if (onSw.length) {
@@ -744,52 +989,67 @@ export class CurbWalks {
   /**
    * Plan an arriving party's outdoor walk from just inside an Arrivals door out onto the Arrivals
    * sidewalk (and across an Arrivals zebra crosswalk when picked up on the outer center island) to
-   * a waiting pick-up vehicle or kerb pickup spot.
+   * a waiting pick-up vehicle, pausing at the rear trunk to load luggage and stepping in to release
+   * the vehicle to drive off.
    */
-  outwardRoute(anchor: DoorAnchor, rng: Rng): CurbOutRoute {
+  outwardRoute(anchor: DoorAnchor, rng: Rng, hasBags = false): CurbOutRoute {
     const decks = this.plan.curbDecks;
     const paving = this.plan.paving;
     const sw = decks.sidewalks[anchor.stripIndex];
     const allowedSw = new Set([anchor.stripIndex]);
-    const stopped = this.stoppedVehicles(anchor.door.building, 'arrivals', PURPOSE.pickUp, allowedSw);
+    const open = this.openHolds(anchor.door.building, 'arrivals', PURPOSE.pickUp, allowedSw);
+    const fresh = open.filter((h) => h.claimed === 0);
+    const pool = fresh.length ? fresh : open;
 
-    // Reverse `anchor.entry` so the walker steps straight out through the open Arrivals door onto the sidewalk.
     const waypoints: CurbWaypoint[] = [...anchor.entry].reverse().map((pt) => ({ x: pt.x, y: pt.y, height: pt.height }));
     let toVehicle = false;
     let viaCrosswalk = false;
+    let vehicleId = -1;
 
     let kind: 'sidewalk' | 'island' = 'sidewalk';
     let targetIsland = -1;
     let targetS = anchor.stripS;
+    let sTrunk = anchor.stripS;
 
-    if (stopped.length) {
-      // Pick the waiting pickup vehicle closest to this doorway (preferring same sidewalk or nearby island crosswalk).
-      let best = stopped[0];
+    if (pool.length) {
+      let best: VehicleCurbHold | null = null;
       let bestScore = Infinity;
-      for (const c of stopped) {
+      const maxHold = CONFIG.curbDropOff.maxPickUpHold;
+      for (const c of pool) {
+        let walkDist = Infinity;
+        let usesCrosswalk = false;
         if (c.kind === 'sidewalk') {
-          const score = Math.abs(c.sEdge - anchor.stripS);
-          if (score < bestScore) {
-            bestScore = score;
-            best = c;
-          }
+          walkDist = Math.abs(c.sDoor - anchor.stripS);
         } else {
           const cws = (this.crosswalksByIsland.get(c.stripIndex) ?? []).filter((cw) => cw.sidewalkIndex === anchor.stripIndex);
           for (const cw of cws) {
-            const score = Math.abs(cw.sidewalkS - anchor.stripS) + Math.abs(c.sEdge - cw.islandS) + 12;
-            if (score < bestScore) {
-              bestScore = score;
-              best = c;
+            const d = Math.abs(cw.sidewalkS - anchor.stripS) + Math.abs(c.sDoor - cw.islandS) + 12;
+            if (d < walkDist) {
+              walkDist = d;
+              usesCrosswalk = true;
             }
           }
         }
+        // Only couple to a pick-up vehicle the passenger can reach, load and board before `maxPickUpHold`.
+        const estSeconds = walkDist / 1.1 + (usesCrosswalk ? 10 : 0) + (hasBags ? 10 : 4);
+        if (walkDist > 85 || this.now - c.stoppedAt + estSeconds + 8 > maxHold) continue;
+        if (walkDist < bestScore) {
+          bestScore = walkDist;
+          best = c;
+        }
       }
-      kind = best.kind;
-      targetIsland = best.kind === 'island' ? best.stripIndex : -1;
-      const targetStrip = kind === 'sidewalk' ? sw : decks.islands[targetIsland];
-      targetS = Math.max(targetStrip.from + 0.8, Math.min(targetStrip.to - 0.8, best.sEdge + rng.range(-0.6, 0.6)));
-      toVehicle = true;
-    } else {
+      if (best) {
+        kind = best.kind;
+        targetIsland = best.kind === 'island' ? best.stripIndex : -1;
+        const targetStrip = kind === 'sidewalk' ? sw : decks.islands[targetIsland];
+        const stations = this.carStations(targetStrip, best.sDoor, best.sTrunk);
+        targetS = stations.sDoor;
+        sTrunk = stations.sTrunk;
+        toVehicle = true;
+        vehicleId = best.vehicle.id;
+      }
+    }
+    if (!toVehicle) {
       const cws = this.crosswalksBySidewalk.get(anchor.stripIndex) ?? [];
       if (cws.length && rng.chance(KERB_ISLAND_SHARE)) {
         const cw = cws.reduce((best, cur) => (Math.abs(cur.sidewalkS - anchor.stripS) < Math.abs(best.sidewalkS - anchor.stripS) ? cur : best));
@@ -807,33 +1067,54 @@ export class CurbWalks {
     }
 
     const obs = this.obstacles[FLOOR.arrivals];
+    let endStrip: CurbStrip = sw;
+    const approachS = toVehicle && hasBags ? sTrunk : targetS;
     if (kind === 'island' && targetIsland >= 0) {
       const cws = (this.crosswalksByIsland.get(targetIsland) ?? []).filter((cw) => cw.sidewalkIndex === anchor.stripIndex);
       if (cws.length) {
         const cw = cws.reduce((best, cur) => (
-          Math.abs(cur.sidewalkS - anchor.stripS) + Math.abs(cur.islandS - targetS) <
-          Math.abs(best.sidewalkS - anchor.stripS) + Math.abs(best.islandS - targetS) ? cur : best
+          Math.abs(cur.sidewalkS - anchor.stripS) + Math.abs(cur.islandS - approachS) <
+          Math.abs(best.sidewalkS - anchor.stripS) + Math.abs(best.islandS - approachS) ? cur : best
         ));
         const isl = decks.islands[targetIsland];
+        endStrip = isl;
         viaCrosswalk = true;
         waypoints.push(...traceStrip(sw, anchor.stripS, cw.sidewalkS, PROMENADE_OFFSET, paving, obs));
         waypoints.push({ ...cw.sidewalkCut, crosswalk: { innerEdge: cw.cw.innerEdge, innerS: cw.cw.innerS } });
         waypoints.push(cw.mid);
         waypoints.push(cw.islandCut);
-        waypoints.push(...traceStrip(isl, cw.islandS, targetS, PROMENADE_OFFSET, paving, obs));
-        waypoints.push(sampleStrip(isl, targetS, KERB_ALIGHT, 'A', paving));
+        waypoints.push(...traceStrip(isl, cw.islandS, approachS, PROMENADE_OFFSET, paving, obs));
       } else {
-        waypoints.push(sampleStrip(sw, anchor.stripS, KERB_ALIGHT, 'A', paving));
+        toVehicle = false;
+        vehicleId = -1;
       }
     } else {
-      waypoints.push(...traceStrip(sw, anchor.stripS, targetS, PROMENADE_OFFSET, paving, obs));
-      waypoints.push(clearStripPoint(sw, targetS, KERB_ALIGHT, 'A', paving, obs));
+      waypoints.push(...traceStrip(sw, anchor.stripS, approachS, PROMENADE_OFFSET, paving, obs));
+    }
+
+    const doorPt = endStrip.kind === 'sidewalk'
+      ? clearStripPoint(endStrip, targetS, KERB_ALIGHT, 'A', paving, obs)
+      : sampleStrip(endStrip, targetS, KERB_ALIGHT, 'A', paving);
+
+    if (toVehicle) {
+      const cfg = CONFIG.curbDropOff;
+      const faceDoor = faceKerb(endStrip, targetS);
+      if (hasBags) {
+        const trunkPt = endStrip.kind === 'sidewalk'
+          ? clearStripPoint(endStrip, sTrunk, KERB_ALIGHT, 'A', paving, obs)
+          : sampleStrip(endStrip, sTrunk, KERB_ALIGHT, 'A', paving);
+        const faceTrunk = faceKerb(endStrip, sTrunk);
+        waypoints.push({ ...trunkPt, dwell: rng.range(...cfg.trunk), face: faceTrunk, action: 'loadBags' });
+      }
+      waypoints.push({ ...doorPt, dwell: rng.range(...cfg.board), face: faceDoor, action: 'farewellDone' });
+    } else {
+      waypoints.push(doorPt);
     }
 
     if (toVehicle) this.stats.toVehicle += 1;
     else this.stats.toKerb += 1;
     if (viaCrosswalk) this.stats.viaCrosswalk += 1;
-    return { points: cleanRoute(waypoints), toVehicle, viaCrosswalk };
+    return { points: cleanRoute(waypoints), toVehicle, viaCrosswalk, vehicleId };
   }
 }
 

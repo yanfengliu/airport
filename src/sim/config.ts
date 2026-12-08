@@ -641,6 +641,37 @@ export const CONFIG = {
     patience: 600,
   },
 
+  kiosks: {
+    /** Share of bag-checking departing parties who print bag tags at a self-check-in kiosk before joining check-in. */
+    useWithBags: 0.30,
+    /** Share of carry-on-only departing parties who stop at a self-check-in kiosk for a boarding pass before security. */
+    useCarryOn: 0.35,
+    /** Seconds spent at a self-check-in kiosk screen, and max wait behind busy kiosks before proceeding without. */
+    time: [15, 28] as [number, number],
+    patience: 180,
+    /** Minimum seconds before departure to stop at a kiosk; late travellers skip straight to check-in or security. */
+    minSpare: 2100,
+  },
+
+  curbDropOff: {
+    /** Seconds stepping out beside a stopped drop-off vehicle's passenger door. */
+    alight: [1.5, 2.5] as [number, number],
+    /** Seconds standing at the rear trunk unloading departing suitcases or loading arriving suitcases. */
+    trunk: [4.5, 7.5] as [number, number],
+    /** Seconds paused beside the car saying goodbye before turning toward the terminal entrance. */
+    goodbye: [3.0, 5.5] as [number, number],
+    /** Seconds stepping into a waiting pick-up vehicle at Arrivals. */
+    board: [1.5, 2.5] as [number, number],
+    /** Seconds after farewell or boarding before the curb vehicle pulls out and drives off. */
+    driveOffDelay: 1.5,
+    /** Max seconds a departing curb party rides in the pending buffer waiting for an arriving drop-off vehicle before kerb fallback. */
+    maxPendingWait: 30,
+    /** Hard cap on how long a drop-off vehicle may be held at the kerb from when it stopped, seconds. */
+    maxDropHold: 85,
+    /** Hard cap on how long a pick-up vehicle may be held waiting for an arriving party walking out, seconds. */
+    maxPickUpHold: 125,
+  },
+
   staff: {
     /** Shifts start at this hour of the day and last this many hours: at each start the posts change hands. */
     shiftsFrom: 6,
