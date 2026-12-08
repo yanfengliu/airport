@@ -14,6 +14,7 @@ import { setDown } from './customs-case.ts';
 import type { PassengerCase } from '../../sim/terminal/baggage-claim.ts';
 import { FLOOR } from '../../sim/terminal/plan.ts';
 import { memberOnTurn, turningParty } from './bridge-formation.ts';
+import { MAX_PARTY_MEMBERS, memberTraits, PartyMemberStore, type MemberPose } from './party-members.ts';
 import { CONFIG } from '../../sim/config.ts';
 import type { Fittings } from '../../sim/terminal/fittings.ts';
 import { ACT, BRIDGE_FILE_SPACING, BRIDGE_ROW_DEPTH, POSE, ROLE, TRAILING_BAG, type People } from '../../sim/terminal/people.ts';
@@ -176,6 +177,8 @@ export class PeopleLayer {
   private lastX: Float64Array;
   private lastY: Float64Array;
   private lastSerial: Float64Array;
+  private readonly members: PartyMemberStore;
+  private readonly memberPoses: MemberPose[];
   private readonly matrix = new THREE.Matrix4();
   /** The simulation's time as drawn, in seconds: for the idle clip and the bags on the claim belts. */
   private time = 0;
@@ -215,6 +218,16 @@ export class PeopleLayer {
     this.lastX = new Float64Array(store);
     this.lastY = new Float64Array(store);
     this.lastSerial = new Float64Array(store).fill(-1);
+    this.members = new PartyMemberStore(store);
+    this.memberPoses = Array.from({ length: MAX_PARTY_MEMBERS }, () => ({
+      x: 0,
+      y: 0,
+      face: 0,
+      walked: 0,
+      speed: 0,
+      walking: false,
+      traits: memberTraits(0, 0, 1),
+    }));
     this.drawnNear = new Uint8Array(store);
     // Register every eligible character model with its exact outfit seed; each Crowd and its
     // claim-motion pose atlas are built only when that character is first drawn.
@@ -296,6 +309,7 @@ export class PeopleLayer {
     this.lastX = f64(this.lastX);
     this.lastY = f64(this.lastY);
     this.lastSerial = f64(this.lastSerial, -1);
+    this.members.grow(next);
     this.drawnNear = u8(this.drawnNear);
   }
 
@@ -507,6 +521,8 @@ export class PeopleLayer {
       const size = Math.max(1, people.size[id]);
       const sitting = people.pose[id] === POSE.sitting && people.seat[id] >= 0 && seats;
       const queued = people.act[id] === ACT.queued || people.act[id] === ACT.served;
+      const prevFormAt = this.formAt[id];
+      const frameDt = fresh ? 0 : this.time - prevFormAt;
       // In a line one behind another, stepping up or standing; elsewhere side by side walking and a
       // knot standing about; the way drawn moved towards it, and the way faced.
       const turned = this.formOf(id, fresh, sitting ? -1 : queued && !people.bridge[id] ? FILE : walking || people.bridge[id] ? ABREAST : KNOT, facing);
@@ -515,6 +531,7 @@ export class PeopleLayer {
       // Metres a second over the last step: on the move faster than anyone walks, not stepping up
       // in a line, is a run (a jump of more than a few metres is a change of floor, not a pace).
       const pace = Math.sqrt(dx * dx + dy * dy) / CONFIG.dt;
+      const partySpeed = walking && pace < 8 ? pace : 0;
       const running = walking && !queued && pace > RUNNING && pace < 8;
       const luggage = Math.max(people.cabinLuggage[id],people.luggage[id]);
       const entered = people.bridge[id] ? people.pastSill(id, x, y) : -Infinity;
@@ -525,15 +542,85 @@ export class PeopleLayer {
       const owned = this.inHand(id, cases, people.h[id]);
       const row = !sitting && !queued && !people.curb[id] && people.role[id]===ROLE.passenger && people.floor[id]===FLOOR.arrivals
         ? this.claimRows.at(this.fittings,people.claimAisles,id,serial,size,x,y,facing) : undefined;
+      const abreast = this.abreast[id];
+      const file = this.file[id];
+      const knot = Math.max(0, 1 - abreast - file);
+      const tracked = Math.min(size, MAX_PARTY_MEMBERS);
+      // Pass 1: advance each member's independent world position, turning speed, turning radius,
+      // and ground distance walked (then gently separate free-walking companions on tight turns).
+      for (let member = 0; member < tracked; member += 1) {
+        let goalX = x;
+        let goalY = y;
+        let targetFace = facing;
+        let constrained = Boolean(sitting || people.bridge[id]);
+        let lockFace = Boolean(sitting);
+        if (sitting) {
+          const seat = people.seat[id] + member;
+          goalX = seats[seat * 3];
+          goalY = seats[seat * 3 + 1];
+          targetFace = seats[seat * 3 + 2];
+        } else {
+          const [aheadKnot, leftKnot] = KNOT_PLACES[member] ?? [-member * 0.4, 0];
+          const ahead = abreast * (member < 2 ? 0 : -BRIDGE_ROW_DEPTH) + file * -member * 0.62 + knot * aheadKnot;
+          const left = abreast * (member < 2 ? (member - (Math.min(size, 2) - 1) / 2) * 0.62 : (member - 2.5) * 0.55)
+            + file * (member % 2 ? 0.18 : -0.08) + knot * leftKnot;
+          targetFace = facing + knot * ((((mix(serial, 41 + member) % 100) / 100) - 0.5) * 0.9);
+          goalX = x + c * ahead - s * left;
+          goalY = y + s * ahead + c * left;
+        }
+        const place = row ? placeInClaimRow(row, member, size, x, y) : undefined;
+        if (place) {
+          goalX = place[0];
+          goalY = place[1];
+          constrained = true;
+        }
+        const corner = turn ? memberOnTurn(turn, member, size) : null;
+        if (corner) {
+          goalX = corner.x;
+          goalY = corner.y;
+          targetFace = corner.face;
+          constrained = true;
+          lockFace = true;
+        }
+        this.members.step(
+          {
+            id,
+            member,
+            serial,
+            size,
+            fresh,
+            now: this.time,
+            goalX,
+            goalY,
+            targetFace,
+            partyHeading: facing,
+            partySpeed,
+            partyWalking: walking,
+            abreast,
+            file,
+            constrained,
+            lockFace,
+          },
+          this.memberPoses[member],
+        );
+      }
+      if (!sitting && !people.bridge[id] && !row && tracked >= 2) {
+        this.members.separate(id, tracked, frameDt, this.memberPoses);
+      }
+      // Pass 2: draw each member with their own async walk/idle cycle, gait cadence, posture and luggage.
       for (let member = 0; member < size; member += 1) {
         const crowd = this.crowdOf(people, id, member);
         if (!crowd) continue;
         const outfit = mix(serial, 23 + member) % OUTFITS;
         const tall = 0.94 + (mix(serial, 31 + member) % 120) / 1000;
-        let mx = x;
-        let my = y;
-        let face = turned;
-        let frame: number;
+        const bodyScale = member >= 2 && size >= 3 ? 1 : tall;
+        const pose = this.memberPoses[Math.min(member, MAX_PARTY_MEMBERS - 1)];
+        const place = row ? placeInClaimRow(row, member, size, x, y) : undefined;
+        const corner = turn ? memberOnTurn(turn, member, size) : null;
+        const mx = corner ? corner.x : pose.x;
+        const my = corner ? corner.y : pose.y;
+        const face = corner ? corner.face : pose.face;
+        const memberWalking = !sitting && pose.walking;
         // A bag of their own, as many members as the party has bags: a checked case until bag drop,
         // then a cabin bag; none while the claim draws cases they have taken off a belt, in their
         // hands or set down for customs.
@@ -546,47 +633,30 @@ export class PeopleLayer {
           const clip = style === undefined ? undefined : travelClip(this.models, style, checked !== undefined, walk, run);
           return clip && crowd.model.info.poses?.[clip] ? clip : bare;
         };
+        let frame: number;
+        let cycle = 0;
         if (sitting) {
-          const seat = people.seat[id] + member;
-          mx = seats[seat * 3];
-          my = seats[seat * 3 + 1];
-          face = seats[seat * 3 + 2];
           frame = crowd.pose('sit')[0];
+        } else if (memberWalking) {
+          // Each member's walk/run cycle is timed to THEIR OWN ground distance covered and personal
+          // stride-length factor so companions walk asynchronously with slightly different gaits.
+          const memberRunning = running && (size === 1 || pose.speed > RUNNING * 0.85) && crowd.pose('run')[1] > 1;
+          const clip = held(memberRunning ? 'run' : 'walk', true, memberRunning);
+          const runs = clip === 'run' || clip === 'pullRightRun';
+          const [first, count] = crowd.pose(clip);
+          const stride = ((runs ? crowd.model.info.runStride : crowd.model.info.stride) ?? STRIDE) * tall * pose.traits.gaitStride;
+          cycle = (((pose.walked / stride + pose.traits.phaseOffset) % 1) + 1) % 1;
+          frame = first + (Math.floor(cycle * count) % count);
         } else {
-          // Forward and to the left of the party's point: side by side walking, one behind
-          // another in a line, a loose knot standing about, each as far as the party has fallen into it.
-          const abreast = this.abreast[id];
-          const file = this.file[id];
-          const knot = Math.max(0, 1 - abreast - file);
-          const [aheadKnot, leftKnot] = KNOT_PLACES[member] ?? [-member * 0.4, 0];
-          const ahead = abreast * (member < 2 ? 0 : -BRIDGE_ROW_DEPTH) + file * -member * 0.62 + knot * aheadKnot;
-          const left = abreast * (member < 2 ? (member - (Math.min(size, 2) - 1) / 2) * 0.62 : (member - 2.5) * 0.55)
-            + file * (member % 2 ? 0.18 : -0.08) + knot * leftKnot;
-          face += knot * ((((mix(serial, 41 + member) % 100) / 100) - 0.5) * 0.9);
-          mx = x + c * ahead - s * left;
-          my = y + s * ahead + c * left;
-          if (walking) {
-            // The built-in walk, or run when faster than walking, timed to the ground covered so
-            // that a planted foot stays planted: one cycle for every stride the model takes.
-            const run = running && crowd.pose('run')[1] > 1;
-            const clip = held(run ? 'run' : 'walk', true, run), runs = clip === 'run' || clip === 'pullRightRun';
-            const [first, count] = crowd.pose(clip);
-            const stride = ((runs ? crowd.model.info.runStride : crowd.model.info.stride) ?? STRIDE) * tall;
-            frame = first + (Math.floor((((this.walked[id] / stride + member * 0.37) % 1) + 1) % 1 * count) % count);
-          } else {
-            // The built-in idle, each person at their own point in it: breathing, shifting their weight.
-            const [first, count] = crowd.pose(held('idle', false, false));
-            frame = first + (Math.floor((((this.time / IDLE_SECONDS + (mix(serial, 53 + member) % 1000) / 1000) % 1) + 1) % 1 * count) % count);
-          }
+          // Each standing person breathes and shifts weight at their own idle tempo and phase.
+          const [first, count] = crowd.pose(held('idle', false, false));
+          const idlePeriod = IDLE_SECONDS * pose.traits.idleRate;
+          frame = first + (Math.floor((((this.time / idlePeriod + pose.traits.idleOffset) % 1) + 1) % 1 * count) % count);
         }
-        const place = row ? placeInClaimRow(row,member,size,x,y) : undefined;
-        if (place) [mx,my]=place;
-        const corner = turn ? memberOnTurn(turn, member, size) : null;
         const feet = corner?.feet ?? h + grade * ((mx - x) * c + (my - y) * s);
-        if (corner) { mx = corner.x; my = corner.y; face = corner.face; }
         const personH = member >= 2 && size >= 3 ? 1.25 : 1.72 * tall;
-        if (owned?.length && this.checked.draw(owned,member,crowd,this.fittings,this.time,x,y,feet,facing,size,walking,
-          member>=2 && size>=3 ? 1 : tall,this.walked[id],outfit,place,
+        if (owned?.length && this.checked.draw(owned, member, crowd, this.fittings, this.time, x, y, feet, row ? facing : face, size, memberWalking,
+          bodyScale, pose.walked / pose.traits.gaitStride + pose.traits.phaseOffset * STRIDE, outfit, place ?? (size >= 2 ? [mx, my] : undefined),
           (ax, ay, ah) => this.recordPerson(serial, ax, ay, ah, personH),
           (bid, bx, by, bh) => this.recordBag(bid, bx, by, bh))) continue;
         const backInFile = member * BRIDGE_FILE_SPACING;
@@ -595,21 +665,28 @@ export class PeopleLayer {
         if (previous < backInFile - 0.0001) {
           const at = entered >= backInFile - 0.0001 ? door : undefined;
           const px = at?.x ?? mx, py = at?.y ?? my, ph = at?.height ?? feet;
-          crowd.add(px, py, ph, face, frame, outfit, member >= 2 && size >= 3 ? 1 : tall);
+          // Subtle personal torso posture and stride rhythm for free-handed walkers (kept 0 with
+          // bags or on jet bridges so every luggage handle grip and doorway ray stays exact).
+          const freeHanded = !sitting && !people.bridge[id] && style === undefined && !owned?.length;
+          const hipPitch = freeHanded
+            ? (memberWalking ? pose.traits.gaitLean + pose.traits.gaitBob * Math.sin(cycle * Math.PI * 4) : pose.traits.gaitLean * 0.5)
+            : 0;
+          const hipHeight = freeHanded ? 0.92 * bodyScale : 0;
+          crowd.add(px, py, ph, face, frame, outfit, bodyScale, hipPitch, hipHeight);
           this.recordPerson(serial, px, py, ph, personH);
         }
         // Their bag in their right hand, or beside their seat, until it is through the aircraft's door.
         if (style !== undefined && previous < backInFile + TRAILING_BAG - 0.0001) {
           const fc = Math.cos(face);
           const fs = Math.sin(face);
-          const back = walking || people.bridge[id] ? TRAILING_BAG : -0.05;
-          const right = (walking ? 0.3 : 0.42) * (1 - (turn?.narrow ?? 0));
+          const back = memberWalking || people.bridge[id] ? TRAILING_BAG : -0.05;
+          const right = (memberWalking ? 0.3 : 0.42) * (1 - (turn?.narrow ?? 0));
           const bx = mx - fc * back + fs * right;
           const by = my - fs * back - fc * right;
           const at = entered >= backInFile + TRAILING_BAG - 0.0001 ? door : undefined;
-          const matrix=placeTravelBag(this.matrix,this.models,style,crowd.model,frame,member>=2 && size>=3?1:tall,
-            at?.x??mx,at?.y??my,feet,face,at?.x??bx,at?.y??by,at?.height??feet-grade*back,walking,Boolean(sitting));
-          this.bags.add(key,matrix,style);
+          const matrix = placeTravelBag(this.matrix, this.models, style, crowd.model, frame, bodyScale,
+            at?.x ?? mx, at?.y ?? my, feet, face, at?.x ?? bx, at?.y ?? by, at?.height ?? feet - grade * back, memberWalking, Boolean(sitting));
+          this.bags.add(key, matrix, style);
           const e = matrix.elements;
           this.recordBag(key, e[12], -e[14], e[13] + 0.3);
         }
