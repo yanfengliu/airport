@@ -155,6 +155,12 @@ export interface Interiors {
   arrivals: THREE.Group;
   /** Move the bags and trays; `time` is the simulation's clock, seconds; furniture shows when the camera is near enough. */
   update(terminals: Terminals, time: number, cameraDistance?: number): void;
+  /** Drawn claim-belt, baggage-office-pen and check-in-belt bags on the last frame. */
+  drawnBags(): { count: number; id: Float64Array; pos: Float32Array };
+  /** Last drawn world position of bag `id` inside the terminals, or null. */
+  positionOfBag(id: number): { x: number; y: number; h: number } | null;
+  /** Reset drawn-bag pick cache when interiors are hidden. */
+  clearDrawnBags(): void;
 }
 
 /** A tileable grey texture centred on white: tiles with grout, or carpet's fleck. */
@@ -763,18 +769,60 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   trays.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   groups.up.add(trays);
   const matrix = new THREE.Matrix4();
+  let pickBagCap = 2048;
+  let pickBagCount = 0;
+  let pickBagId = new Float64Array(pickBagCap);
+  let pickBagPos = new Float32Array(pickBagCap * 3);
+  const recordBag = (id: number, m: THREE.Matrix4): void => {
+    const i = pickBagCount;
+    if (i >= pickBagCap) {
+      const next = pickBagCap * 2;
+      const ni = new Float64Array(next);
+      ni.set(pickBagId);
+      const np = new Float32Array(next * 3);
+      np.set(pickBagPos);
+      pickBagId = ni;
+      pickBagPos = np;
+      pickBagCap = next;
+    }
+    const e = m.elements;
+    pickBagId[i] = id;
+    const o = i * 3;
+    pickBagPos[o] = e[12];
+    pickBagPos[o + 1] = -e[14];
+    pickBagPos[o + 2] = e[13] + 0.18;
+    pickBagCount = i + 1;
+  };
 
   return {
     departures: groups.up,
     arrivals: groups.down,
+    drawnBags(): { count: number; id: Float64Array; pos: Float32Array } {
+      return { count: pickBagCount, id: pickBagId, pos: pickBagPos };
+    },
+    positionOfBag(id: number): { x: number; y: number; h: number } | null {
+      for (let i = 0; i < pickBagCount; i += 1) {
+        if (pickBagId[i] === id) {
+          const o = i * 3;
+          return { x: pickBagPos[o], y: pickBagPos[o + 1], h: pickBagPos[o + 2] };
+        }
+      }
+      return null;
+    },
+    clearDrawnBags(): void {
+      pickBagCount = 0;
+    },
     update(world: Terminals, time: number, cameraDistance = 0): void {
+      pickBagCount = 0;
       const near = cameraDistance <= DETAIL_DISTANCE;
       for (const mesh of detail) mesh.visible = near;
       if (groups.down.visible && claimBags.available) {
         claimBags.begin();
         world.fittings.carousels.forEach((belt, index) => {
           for (const item of world.carouselCases(index, time)) {
-            claimBags.add(item.id, beltCaseMatrix(matrix, belt, item.phase, time - item.fedAt, checkedBody(models, item.id), caseLie(item.id)));
+            const m = beltCaseMatrix(matrix, belt, item.phase, time - item.fedAt, checkedBody(models, item.id), caseLie(item.id));
+            claimBags.add(item.id, m);
+            recordBag(item.id, m);
           }
         });
         // The bags the baggage service offices hold, standing on their wheels in the pens.
@@ -783,7 +831,9 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
             if (id < 0) return;
             const body = checkedBody(models, id);
             const [x, y, facing] = service.pen.slice(spot * 3, spot * 3 + 3);
-            claimBags.add(id, placement(matrix, x, y, serviceLevel(service) - body.bottom * PEN_CASE_SCALE, facing, PEN_CASE_SCALE, PEN_CASE_SCALE, PEN_CASE_SCALE));
+            const m = placement(matrix, x, y, serviceLevel(service) - body.bottom * PEN_CASE_SCALE, facing, PEN_CASE_SCALE, PEN_CASE_SCALE, PEN_CASE_SCALE);
+            claimBags.add(id, m);
+            recordBag(id, m);
           });
         });
         claimBags.end();
@@ -799,7 +849,11 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
           const server = world.queues.get(place.id)?.servers[item.server];
           if (!server) continue;
           const shape = checkedGeometry(models, item.id);
-          if (shape) checkinBags.add(item.id, checkinBelt.caseMatrix(matrix, shape, age, server.x, server.y, world.plan.heightAt(place.floor, server.x, server.y), place.heading));
+          if (shape) {
+            const m = checkinBelt.caseMatrix(matrix, shape, age, server.x, server.y, world.plan.heightAt(place.floor, server.x, server.y), place.heading);
+            checkinBags.add(item.id, m);
+            recordBag(item.id, m);
+          }
         }
         checkinBags.end();
       }

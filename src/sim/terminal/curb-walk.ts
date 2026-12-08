@@ -604,6 +604,14 @@ export class CurbWalks {
     return this.personHold.get(person)?.vehicleId ?? -1;
   }
 
+  /** Read-only summary of a curb walker's coupled drop-off or pick-up vehicle, or null. */
+  boundInfo(person: number): { vehicleId: number; direction: 'dropOff' | 'pickUp'; building: number; kind: 'sidewalk' | 'island' } | null {
+    const link = this.personHold.get(person);
+    if (!link) return null;
+    const hold = this.holds.get(link.vehicleId);
+    return { vehicleId: link.vehicleId, direction: link.direction, building: hold?.building ?? -1, kind: hold?.kind ?? 'sidewalk' };
+  }
+
   /** Keep stopped curb vehicle holds synchronized with live traffic and capped against kerb deadlocks. */
   step(now: number): void {
     this.now = now;

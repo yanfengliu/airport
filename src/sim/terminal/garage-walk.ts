@@ -478,6 +478,14 @@ export class GarageWalks {
     return this.walkers.get(person)?.carId ?? -1;
   }
 
+  /** Read-only summary of a garage-deck walker's garage and direction, or null if not on a garage deck. */
+  walkerInfo(person: number): { garageName: string; direction: 'entering' | 'leaving'; carId: number } | null {
+    const w = this.walkers.get(person);
+    if (!w) return null;
+    const car = this.activeCars.find((c) => c.id === w.carId);
+    return { garageName: car?.garageName ?? 'Parking Garage', direction: w.direction === 'departing' ? 'entering' : 'leaving', carId: w.carId };
+  }
+
   /** Departing passengers currently inside a car driving up the ramp, waiting for a free ramp, or riding the elevator into the terminal. */
   departingInTransit(): number {
     let n = 0;

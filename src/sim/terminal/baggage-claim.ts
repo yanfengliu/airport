@@ -44,10 +44,24 @@ const SPEED = 0.5;
 export const REACH_SECONDS = 0.55;
 const LIFT_SECONDS = 0.70;
 
+export interface ClaimBagStatus {
+  id: number;
+  party: number;
+  carousel: number;
+  ready: number;
+  fedAt: number;
+  lost: boolean;
+  settled: boolean;
+  swept: boolean;
+  onBelt: boolean;
+  lifting: boolean;
+  carried: boolean;
+}
 export class BaggageClaim {
   private readonly belts: Belt[];
   private readonly flights = new WeakMap<{id:number},number>();
   private readonly parties = new Map<number, CheckedCase[]>();
+  private readonly byId = new Map<number, CheckedCase>();
   private readonly reaching = new Set<CheckedCase>();
   private readonly counts: Counts;
   inside = 0;
@@ -84,6 +98,7 @@ export class BaggageClaim {
       settled:false, slot:-1, fedAt:Infinity, places:placesOf(id)};
     if (!item.lost && item.places > this.belts[carousel].slots.length) throw new Error(`case ${id} is longer than belt ${carousel}`);
     cases.push(item);
+    this.byId.set(id, item);
     // Shared out again with each case the party brings, all before any comes round: a golf or ski bag
     // with a grown-up, in their hand 0, each one's hands kept to two things.
     carriers(size, Math.min(2, size), cases.map(c => oddKindOf(c.id) !== undefined)).forEach(({member, hand}, k) => { cases[k].member = member; cases[k].side = hand; });
@@ -99,6 +114,7 @@ export class BaggageClaim {
     if (!belt) throw new Error(`no belt ${carousel} for a case nobody is coming for`);
     const item: CheckedCase = {id, party:-1, member:0, side:0, carousel, ready, lost:false, settled:false, slot:-1, fedAt:Infinity, places:placesOf(id)};
     belt.unowned.push(item);
+    this.byId.set(id, item);
     this.inside++;
     this.counts.arrived++;
     this.queueForFeed(item);
@@ -256,7 +272,40 @@ export class BaggageClaim {
       collected:list.filter(c=>c.settled && !c.lost).length};
   }
 
+  /** Read-only status of a single arriving/reclaim case by id, or null if not registered here. */
+  inspectCase(id: number, now: number): ClaimBagStatus | null {
+    const c = this.byId.get(id);
+    if (!c) return null;
+    const onBelt = !c.lost && now >= c.fedAt && (!c.hand || now < c.hand.contactAt);
+    const lifting = Boolean(c.hand && now >= c.hand.reachAt && now < c.hand.liftedAt);
+    const carried = Boolean(c.hand && now >= c.hand.liftedAt);
+    return {
+      id: c.id,
+      party: c.party,
+      carousel: c.carousel,
+      ready: c.ready,
+      fedAt: c.fedAt,
+      lost: c.lost,
+      settled: c.settled,
+      swept: Boolean(c.swept),
+      onBelt,
+      lifting,
+      carried,
+    };
+  }
+
+  /** Read-only statuses of every arriving/reclaim case belonging to `party`. */
+  partyCases(party: number, now: number): ClaimBagStatus[] {
+    const list = this.parties.get(party);
+    if (!list) return [];
+    return list.map((c) => this.inspectCase(c.id, now)!);
+  }
+
   forget(party: number): void {
-    if (this.parties.get(party)?.every(c=>c.settled)) this.parties.delete(party);
+    const list = this.parties.get(party);
+    if (list?.every(c=>c.settled)) {
+      for (const c of list) this.byId.delete(c.id);
+      this.parties.delete(party);
+    }
   }
 }

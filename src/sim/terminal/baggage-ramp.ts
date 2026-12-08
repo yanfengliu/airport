@@ -62,6 +62,57 @@ export interface Route {
   left: number;
   at: number;
 }
+/** Read-only live status of an individual case tracked by the bag room and ramp ledger. */
+export type RampBagStage =
+  | 'sorting'
+  | 'onScreen'
+  | 'searched'
+  | 'keyed'
+  | 'earlyStore'
+  | 'makeUp'
+  | 'cartTransit'
+  | 'tailToTail'
+  | 'loading'
+  | 'stowed'
+  | 'offloading'
+  | 'unloading'
+  | 'late'
+  | 'misrouted'
+  | 'returned'
+  | 'leftBehind';
+export interface RampBagStatus {
+  id: number;
+  visitId: number;
+  stage: RampBagStage;
+  input?: Input;
+  readyAt?: number;
+  endsAt?: number;
+  makeUpOpens?: number;
+  makeUpCloses?: number;
+  fromVisitId?: number;
+}
+export interface FlightRampSummary {
+  total: number;
+  sorting: number;
+  earlyStore: number;
+  makeUp: number;
+  inTransit: number;
+  loading: number;
+  loaded: number;
+  unloading: number;
+  late: number;
+}
+interface CaseSortMeta {
+  visitId: number;
+  enteredAt: number;
+  readyAt: number;
+  onScreen: boolean;
+  searched: boolean;
+  keyed: boolean;
+  input: Input;
+  fromVisitId?: number;
+  outcome?: 'misrouted' | 'returned' | 'leftBehind';
+}
 /** What the ledger asks of the airport: how long a tug takes, and which flight a bag that missed its own is sent on. */
 export interface BagRoomSite {
   /** Seconds for a tug and its carts between the bag room that makes up flight `visit` and its stand, or the stand of flight `from`, hitching and unhitching too. */
@@ -123,6 +174,9 @@ const PER_BAG = 4;
 
 export class BaggageRamp {
   private readonly holds = new Map<number, Hold>();
+  private readonly caseMeta = new Map<number, CaseSortMeta>();
+  private readonly caseHold = new Map<number, number>();
+  private readonly holdCases = new Map<number, number[]>();
   private readonly counts: OutboundBagCounts;
   private readonly random: Random;
   private readonly site: BagRoomSite;
@@ -136,6 +190,17 @@ export class BaggageRamp {
   }
 
   caseId(): number { return ++this.nextId; }
+
+  private trackCase(id: number, visitId: number, meta?: CaseSortMeta): void {
+    const prev = this.caseHold.get(id);
+    if (prev !== visitId) {
+      this.caseHold.set(id, visitId);
+      let list = this.holdCases.get(visitId);
+      if (!list) this.holdCases.set(visitId, (list = []));
+      list.push(id);
+    }
+    if (meta) this.caseMeta.set(id, meta);
+  }
 
   private hold(visit: Visit): Hold {
     let hold = this.holds.get(visit.id);
@@ -177,11 +242,17 @@ export class BaggageRamp {
     if (way === 'late') {
       // Too late even straight across: to the bag room, held there for a later flight.
       hold.late.push(...ids);
+      for (const id of ids) {
+        this.trackCase(id, onward.id, { visitId: onward.id, enteredAt: off, readyAt: off, onScreen: false, searched: false, keyed: false, input: 'transfer', fromVisitId: arrival.id });
+      }
       return ids;
     }
     this.counts.tailToTail += bags;
     hold.pending += bags;
     onward.baggagePending = hold.pending;
+    for (const id of ids) {
+      this.trackCase(id, onward.id, { visitId: onward.id, enteredAt: off, readyAt: off + across, onScreen: false, searched: false, keyed: false, input: 'transfer', fromVisitId: arrival.id });
+    }
     this.deliver(hold, ids, off, off + across, 'across');
     return ids;
   }
@@ -190,10 +261,16 @@ export class BaggageRamp {
   private induct(visit: Visit | undefined, ids: number[], at: number, input: Input, misrouted: boolean): void {
     const bags = ids.length;
     if (!bags) return;
-    if (visit?.outboundCancelled) this.counts.returned += bags;
-    else if (!visit) this.counts.leftBehind += bags;
-    else if (misrouted) this.counts.misrouted += bags;
-    else {
+    if (visit?.outboundCancelled) {
+      this.counts.returned += bags;
+      for (const id of ids) this.caseMeta.set(id, { visitId: visit.id, enteredAt: at, readyAt: at, onScreen: false, searched: false, keyed: false, input, outcome: 'returned' });
+    } else if (!visit) {
+      this.counts.leftBehind += bags;
+      for (const id of ids) this.caseMeta.set(id, { visitId: -1, enteredAt: at, readyAt: at, onScreen: false, searched: false, keyed: false, input, outcome: 'leftBehind' });
+    } else if (misrouted) {
+      this.counts.misrouted += bags;
+      for (const id of ids) this.caseMeta.set(id, { visitId: visit.id, enteredAt: at, readyAt: at, onScreen: false, searched: false, keyed: false, input, outcome: 'misrouted' });
+    } else {
       this.counts.pendingOutbound += bags;
       this.sort(this.hold(visit), ids, at, input);
     }
@@ -206,7 +283,9 @@ export class BaggageRamp {
       this.counts.onScreen += Number(s.onScreen);
       this.counts.searched += Number(s.searched);
       this.counts.keyed += Number(s.keyed);
-      hold.sorting.push({ ready: at + s.seconds, ids: [id] });
+      const ready = at + s.seconds;
+      hold.sorting.push({ ready, ids: [id] });
+      this.trackCase(id, hold.visit.id, { visitId: hold.visit.id, enteredAt: at, readyAt: ready, onScreen: s.onScreen, searched: s.searched, keyed: s.keyed, input });
     }
     hold.pending += ids.length;
     hold.visit.baggagePending = hold.pending;
@@ -234,8 +313,88 @@ export class BaggageRamp {
     }
     batch.bags++;
     batch.caseIds.push(id);
+    this.trackCase(id, visit.id);
     visit.baggageUnloadUntil = batch.endsAt;
     return batch.endsAt;
+  }
+
+  /** Read-only status of bag `id` across the bag room, apron transit and aircraft hold. */
+  inspectCase(id: number, now: number): RampBagStatus | null {
+    const meta = this.caseMeta.get(id);
+    if (meta?.outcome) return { id, visitId: meta.visitId, stage: meta.outcome, input: meta.input };
+    const visitId = this.caseHold.get(id) ?? meta?.visitId;
+    if (visitId === undefined) return null;
+    const hold = this.holds.get(visitId);
+    if (!hold) return null;
+    const { opens, closes } = makeUpOpen(hold.visit.etd, this.terms);
+    for (const job of hold.jobs) {
+      if (!job.caseIds.includes(id)) continue;
+      if (job.digging) return { id, visitId, stage: 'offloading', readyAt: job.startsAt, endsAt: job.endsAt, fromVisitId: meta?.fromVisitId };
+      if (job.direction === 'unload') return { id, visitId, stage: 'unloading', readyAt: job.startsAt, endsAt: job.endsAt, fromVisitId: meta?.fromVisitId };
+      if (now >= job.startsAt) return { id, visitId, stage: 'loading', readyAt: job.startsAt, endsAt: job.endsAt, fromVisitId: meta?.fromVisitId };
+      const route = hold.routes.get(id);
+      return { id, visitId, stage: route?.via === 'across' ? 'tailToTail' : 'cartTransit', readyAt: job.startsAt, endsAt: job.endsAt, fromVisitId: meta?.fromVisitId };
+    }
+    if (hold.previous && hold.previous.startsAt <= now && now < hold.previous.endsAt && hold.previous.caseIds.includes(id)) {
+      const stage: RampBagStage = hold.previous.digging ? 'offloading' : hold.previous.direction === 'unload' ? 'unloading' : 'loading';
+      return { id, visitId, stage, readyAt: hold.previous.startsAt, endsAt: hold.previous.endsAt, fromVisitId: meta?.fromVisitId };
+    }
+    for (const load of hold.stowed) {
+      if (load.includes(id)) return { id, visitId, stage: 'stowed', fromVisitId: meta?.fromVisitId };
+    }
+    for (const lot of hold.waiting) {
+      if (!lot.ids.includes(id)) continue;
+      const route = hold.routes.get(id);
+      return { id, visitId, stage: route?.via === 'across' ? 'tailToTail' : 'cartTransit', readyAt: lot.ready, fromVisitId: meta?.fromVisitId };
+    }
+    if (hold.cart.includes(id)) return { id, visitId, stage: 'makeUp', makeUpOpens: opens, makeUpCloses: closes, input: meta?.input, fromVisitId: meta?.fromVisitId };
+    if (hold.late.includes(id)) return { id, visitId, stage: 'late', makeUpCloses: closes, input: meta?.input, fromVisitId: meta?.fromVisitId };
+    for (const lot of hold.sorting) {
+      if (!lot.ids.includes(id)) continue;
+      if (lot.ready <= now && now < opens) {
+        return { id, visitId, stage: 'earlyStore', readyAt: opens, makeUpOpens: opens, makeUpCloses: closes, input: meta?.input, fromVisitId: meta?.fromVisitId };
+      }
+      const stage: RampBagStage = meta?.searched ? 'searched' : meta?.onScreen ? 'onScreen' : meta?.keyed ? 'keyed' : 'sorting';
+      return { id, visitId, stage, readyAt: lot.ready, makeUpOpens: opens, makeUpCloses: closes, input: meta?.input, fromVisitId: meta?.fromVisitId };
+    }
+    return null;
+  }
+
+  /** Read-only summary of a flight's bags across the bag room, apron transit and aircraft hold. */
+  flightSummary(visitId: number, now: number): FlightRampSummary {
+    const out: FlightRampSummary = { total: 0, sorting: 0, earlyStore: 0, makeUp: 0, inTransit: 0, loading: 0, loaded: 0, unloading: 0, late: 0 };
+    const hold = this.holds.get(visitId);
+    if (!hold) return out;
+    const { opens } = makeUpOpen(hold.visit.etd, this.terms);
+    for (const lot of hold.sorting) {
+      if (lot.ready <= now && now < opens) out.earlyStore += lot.ids.length;
+      else out.sorting += lot.ids.length;
+    }
+    out.makeUp = hold.cart.length;
+    out.late = hold.late.length;
+    for (const lot of hold.waiting) out.inTransit += lot.ids.length;
+    for (const job of hold.jobs) {
+      if (job.digging) continue;
+      if (job.direction === 'unload') out.unloading += job.bags;
+      else if (now >= job.startsAt) out.loading += job.bags;
+      else out.inTransit += job.bags;
+    }
+    out.loaded = hold.loaded;
+    out.total = hold.pending + hold.loaded;
+    return out;
+  }
+
+  private forgetHold(id: number, _hold: Hold): void {
+    this.holds.delete(id);
+    const list = this.holdCases.get(id);
+    if (list) {
+      for (const caseId of list) {
+        if (this.caseHold.get(caseId) === id) this.caseHold.delete(caseId);
+        const meta = this.caseMeta.get(caseId);
+        if (meta && meta.visitId === id && !meta.outcome) this.caseMeta.delete(caseId);
+      }
+      this.holdCases.delete(id);
+    }
   }
 
   /** The bags in a flight's hold, by id, the first loaded first; none once it has gone. */
@@ -439,7 +598,7 @@ export class BaggageRamp {
       this.bagRoom(hold, now);
       if (!Number.isFinite(v.onBlockAt)) {
         if (hold.asked.length) this.serveAsked(hold, now);
-        if (!hold.pending && !hold.jobs.length && !hold.asked.length && !hold.late.length) this.holds.delete(id);
+        if (!hold.pending && !hold.jobs.length && !hold.asked.length && !hold.late.length) this.forgetHold(id, hold);
         continue;
       }
       // Each cart at the stand is a load into the hold once the inbound passengers are off; inbound carts first, all in one chronological list.
@@ -465,7 +624,7 @@ export class BaggageRamp {
         v.baggagePending = hold.pending;
       }
       if (hold.asked.length) this.serveAsked(hold, now);
-      if (!hold.pending && !hold.jobs.length && !hold.asked.length && !hold.late.length && (hold.previous?.endsAt ?? -Infinity) < now - 2 && (!hold.loaded || Number.isFinite(v.offBlockAt))) this.holds.delete(id);
+      if (!hold.pending && !hold.jobs.length && !hold.asked.length && !hold.late.length && (hold.previous?.endsAt ?? -Infinity) < now - 2 && (!hold.loaded || Number.isFinite(v.offBlockAt))) this.forgetHold(id, hold);
     }
   }
 }

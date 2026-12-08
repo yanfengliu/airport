@@ -11,6 +11,20 @@
 
 import { BaggageRamp, nextFlight, type BagRoomSite, type Offload, type OutboundBagCounts } from './baggage-ramp.ts';
 import { BaggageClaim } from './baggage-claim.ts';
+import {
+  bagKindOf,
+  clockAt,
+  decodeCarryOnKey,
+  describeClaimStage,
+  describeRampStage,
+  formatFlightBrief,
+  STAFF_ROLE_LABELS,
+  type BagInspection,
+  type CaseOwnerRecord,
+  type FlightBaggageSummary,
+  type InspectedBagLink,
+  type PersonInspection,
+} from './inspect.ts';
 import { PICKUP_RADIUS } from './claim-clearance.ts';
 import { receivingCells } from './claim-vestibule.ts';
 import { waitingStrip, ClaimLine, claimStances, type ClaimStance } from './baggage-stands.ts';
@@ -795,6 +809,10 @@ export class Terminals {
   /** Bags dropped at check-in: the time, the place, the desk and how many, four numbers each. */
   private readonly dropped: number[] = [];
   private readonly checkinCases: {id:number; at:number; place:number; server:number}[] = [];
+  /** Read-only ownership & provenance index for entity inspection: caseId -> owner/flight metadata. */
+  private readonly caseOwners = new Map<number, CaseOwnerRecord>();
+  /** Read-only reverse index for entity inspection: owner serial -> checked/arriving caseIds. */
+  private readonly ownedBySerial = new Map<number, number[]>();
   /** Owner data per walker. */
   private readonly bags = new Uint8Array(CAPACITY);
   /** Shop visited by a shopper, or the public entrance used by an arriving claimant. */
@@ -2803,7 +2821,10 @@ export class Terminals {
     let targetCabin = 0;
     // The bags to be checked are pulled along until then; for vehicle drop-offs they appear once unloaded from the trunk.
     if (bags && checkin) {
-      this.people.departureCases.set(id, Array.from({ length: bags }, () => this.ramp.caseId()));
+      const ids = Array.from({ length: bags }, () => this.ramp.caseId());
+      this.people.departureCases.set(id, ids);
+      const serial = this.people.serial[id];
+      for (const caseId of ids) this.recordCaseOwner(caseId, { serial, visitId: visit.id, direction: 'departing', checkinPlace: checkin.id, recordedAt: this.now });
       targetLuggage = Math.min(LUGGAGE_SHOWN, bags);
     } else if (!bags && (this.people.serial[id] & 3) !== 0) {
       // A party travelling without checked cases may still bring cabin luggage.
@@ -3028,9 +3049,24 @@ export class Terminals {
     if (!ids.length) return;
     let parties = this.checkedOf.get(visit.id);
     if (!parties) this.checkedOf.set(visit.id, parties = new Map());
+    const serial = this.people.serial[person];
     const known = parties.get(person);
-    if (known?.serial === this.people.serial[person]) known.ids.push(...ids);
-    else parties.set(person, { serial: this.people.serial[person], ids: [...ids] });
+    if (known?.serial === serial) known.ids.push(...ids);
+    else parties.set(person, { serial, ids: [...ids] });
+    const direction = this.people.flags[person] & CONNECTING ? 'transfer' : 'departing';
+    for (const id of ids) {
+      const prev = this.caseOwners.get(id);
+      this.recordCaseOwner(id, { ...prev, serial, visitId: visit.id, direction, recordedAt: prev?.recordedAt ?? this.now });
+    }
+  }
+
+  private recordCaseOwner(id: number, record: CaseOwnerRecord): void {
+    this.caseOwners.set(id, record);
+    if (record.serial > 0) {
+      let list = this.ownedBySerial.get(record.serial);
+      if (!list) this.ownedBySerial.set(record.serial, (list = []));
+      if (!list.includes(id)) list.push(id);
+    }
   }
 
   /**
@@ -3193,7 +3229,10 @@ export class Terminals {
     const targetLuggage = Math.min(LUGGAGE_SHOWN, rider.bags);
     const targetCabin = rider.bags > 0 ? 0 : rider.cabin;
     if (targetLuggage > 0) {
-      this.people.departureCases.set(id, Array.from({ length: targetLuggage }, (_, k) => 10_000_000 + car.id * 16 + k));
+      const ids = Array.from({ length: targetLuggage }, (_, k) => 10_000_000 + car.id * 16 + k);
+      this.people.departureCases.set(id, ids);
+      const serial = this.people.serial[id];
+      for (const caseId of ids) this.recordCaseOwner(caseId, { serial, visitId: visit.id, direction: 'departing', checkinPlace: rider.checkin >= 0 ? rider.checkin : undefined, recordedAt: this.now });
     }
     if (unloadsBags && (targetLuggage > 0 || targetCabin > 0)) {
       this.people.luggage[id] = 0;
@@ -3273,7 +3312,10 @@ export class Terminals {
     this.people.luggage[id] = rider.luggage;
     this.people.cabinLuggage[id] = rider.cabinLuggage;
     if (rider.luggage > 0) {
-      this.people.departureCases.set(id, Array.from({ length: rider.luggage }, (_, k) => 20_000_000 + car.id * 16 + k));
+      const ids = Array.from({ length: rider.luggage }, (_, k) => 20_000_000 + car.id * 16 + k);
+      this.people.departureCases.set(id, ids);
+      const serial = this.people.serial[id];
+      for (const caseId of ids) this.recordCaseOwner(caseId, { serial, visitId: rider.visit, direction: 'arriving', recordedAt: this.now });
     }
     this.people.setScript(id, []);
     this.people.followCurb(id, points, CURB_FLOW.leaving);
@@ -4187,6 +4229,7 @@ export class Terminals {
         const caseId = this.ramp.caseId(), unloaded = this.ramp.unload(visit, this.now, caseId);
         const ready = unloaded + this.rng.range(wide ? 430 : 320, wide ? 620 : 475);
         this.reclaim.register(caseId, this.people.serial[id], size, carousel, ready, this.rng.chance(0.003));
+        this.recordCaseOwner(caseId, { serial: this.people.serial[id], visitId: visit.id, direction: 'arriving', carousel, recordedAt: this.now });
       }
       // Now and then a party has an odd-size item besides its bags. Carried by hand from the ramp, it
       // comes out later than they do, at the odd-size claim near the hall if there is one, else on
@@ -4195,7 +4238,9 @@ export class Terminals {
       if (odd && claim) {
         const caseId = oddCaseId(this.ramp.caseId(), odd), unloaded = this.ramp.unload(visit, this.now, caseId);
         const ready = unloaded + this.oddRng.range(wide ? 430 : 320, wide ? 620 : 475) + oddLater(this.oddRng, CONFIG.oddSize);
-        this.reclaim.register(caseId, this.people.serial[id], size, this.oddBeltOf.get(claim.id) ?? carousel, ready, this.oddRng.chance(0.003));
+        const oddBelt = this.oddBeltOf.get(claim.id) ?? carousel;
+        this.reclaim.register(caseId, this.people.serial[id], size, oddBelt, ready, this.oddRng.chance(0.003));
+        this.recordCaseOwner(caseId, { serial: this.people.serial[id], visitId: visit.id, direction: 'arriving', carousel: oddBelt, recordedAt: this.now });
       }
       // Bags whose owners did not fly with them, as a bag may on a flight within the US, come
       // round with the rest, nobody coming for them, where the hall has an office to see to them.
@@ -4204,6 +4249,7 @@ export class Terminals {
           if (!this.serviceRng.chance(CONFIG.baggageService.withoutOwner)) continue;
           const caseId = this.ramp.caseId(), unloaded = this.ramp.unload(visit, this.now, caseId);
           this.reclaim.registerUnowned(caseId, carousel, unloaded + this.serviceRng.range(wide ? 430 : 320, wide ? 620 : 475));
+          this.recordCaseOwner(caseId, { serial: -1, visitId: visit.id, direction: 'arriving', carousel, recordedAt: this.now });
         }
       }
     }
@@ -4530,8 +4576,11 @@ export class Terminals {
     const ids = this.ramp.accept(visit, this.people.departureCases.get(person) ?? bags, this.now, this.rng.chance(0.002));
     this.people.departureCases.delete(person);
     if (visit) this.checked(visit, person, ids);
-    for (let i = 0; i < ids.length; i++)
+    for (let i = 0; i < ids.length; i++) {
       this.checkinCases.push({id:ids[i], at:this.now + i*1.2, place:place.id, server});
+      const prev = this.caseOwners.get(ids[i]);
+      if (prev) { prev.checkinPlace = place.id; prev.checkinServer = server; }
+    }
     this.bags[person] = 0;
   }
 
@@ -4631,6 +4680,15 @@ export class Terminals {
     let stale = 0;
     while (stale < this.checkinCases.length && this.checkinCases[stale].at < this.now - DROPS_KEPT) stale++;
     if (stale) this.checkinCases.splice(0,stale);
+    if (this.caseOwners.size > 24_000) {
+      const cutoff = this.now - 8 * 3600;
+      for (const [caseId, rec] of this.caseOwners) {
+        if (rec.recordedAt >= cutoff) continue;
+        if (this.ramp.inspectCase(caseId, this.now) || this.reclaim.inspectCase(caseId, this.now)) continue;
+        this.caseOwners.delete(caseId);
+        if (rec.serial > 0) this.ownedBySerial.delete(rec.serial);
+      }
+    }
   }
 
   /** Seconds the person called at a line will take there: for each of their party, or each bag at check-in. */
@@ -5699,5 +5757,670 @@ export class Terminals {
   /** The layout, for those drawing the terminals. */
   get map(): Layout {
     return this.layout;
+  }
+
+  // ---- entity inspection (read-only) ---------------------------------------------------------
+
+  /** Live slot index of the walker with stable `serial`, or `-1` if no longer on the map. */
+  personBySerial(serial: number): number {
+    const p = this.people;
+    for (let id = 0; id < p.high; id += 1) {
+      if (p.alive[id] && p.serial[id] === serial) return id;
+    }
+    return -1;
+  }
+
+  private buildingNameAt(x: number, y: number): string {
+    const idx = this.plan.buildingAt(x, y);
+    const name = idx >= 0 ? this.layout.terminals.buildings[idx]?.name : '';
+    return name || 'SFO Terminal';
+  }
+
+  private floorLabel(person: number): string {
+    const p = this.people;
+    if (p.bridge[person] !== 0) return 'Jet bridge';
+    const garage = this.garageWalks.walkerInfo(person);
+    if (garage) return `${garage.garageName} roof deck`;
+    if (p.curb[person] !== 0) {
+      const b = this.buildingNameAt(p.x[person], p.y[person]);
+      return p.curb[person] === CURB_FLOW.entering ? `${b} · Departures curb` : `${b} · Arrivals curb`;
+    }
+    const b = this.buildingNameAt(p.x[person], p.y[person]);
+    const fl = p.floor[person] === FLOOR.arrivals ? 'Arrivals' : p.floor[person] === FLOOR.airside ? 'Airside concourse' : 'Departures';
+    return `${b} · ${fl}`;
+  }
+
+  private carouselLabel(carousel: number): { hallName: string; beltLabel: string } {
+    const c = this.fittings.carousels[carousel];
+    if (!c) return { hallName: 'Baggage Claim', beltLabel: `Carousel ${carousel + 1}` };
+    const place = this.plan.places[c.place];
+    const inHall = this.fittings.carouselsOf.get(c.place) ?? [];
+    const localNum = inHall.indexOf(carousel);
+    const hallName = place?.name || 'Baggage Claim';
+    return { hallName, beltLabel: `Carousel ${localNum >= 0 ? localNum + 1 : carousel + 1}` };
+  }
+
+  private formatPlacePost(place: Place, server: number): string {
+    const n = server >= 0 ? server + 1 : 0;
+    if (place.kind === 'checkpoint') {
+      const label = /^checkpoint\b/i.test(place.name) ? `Security ${place.name}` : `Security Checkpoint ${place.name}`;
+      return `${label}${n ? ` · Lane ${n}` : ''}`;
+    }
+    if (place.kind === 'checkin') return `${place.name}${n ? ` · Desk ${n}` : ''}`;
+    if (place.kind === 'customs') {
+      const label = /^customs\b/i.test(place.name) ? place.name : `Customs ${place.name}`;
+      return `${label}${n ? ` · Booth ${n}` : ''}`;
+    }
+    if (place.kind === 'holdroom') {
+      const label = /^gate\b/i.test(place.name) ? place.name : `Gate ${place.name}`;
+      return `${label}${n ? ` · Reader ${n}` : ''}`;
+    }
+    if (place.kind === 'claim') return `${place.name} Baggage Service Office`;
+    return place.name || place.kind;
+  }
+
+  /** Grounded live summary of outbound & inbound baggage for flight `visitId`. */
+  flightBaggageSummary(visitId: number, now = this.now): FlightBaggageSummary {
+    const base = this.ramp.flightSummary(visitId, now);
+    let claimOnBelt = 0;
+    let claimWaiting = 0;
+    let claimCollected = 0;
+    for (const [id, rec] of this.caseOwners) {
+      if (rec.visitId !== visitId || rec.direction !== 'arriving') continue;
+      const cs = this.reclaim.inspectCase(id, now);
+      if (!cs) continue;
+      if (cs.onBelt) claimOnBelt += 1;
+      else if (cs.settled && !cs.lost) claimCollected += 1;
+      else if (!cs.lost) claimWaiting += 1;
+    }
+    return { ...base, claimOnBelt, claimWaiting, claimCollected };
+  }
+
+  /** Read-only simulation-grounded description of any live person (passenger or staff) by serial. */
+  inspectPerson(serial: number, now = this.now): PersonInspection | null {
+    const id = this.personBySerial(serial);
+    if (id < 0) return null;
+    const p = this.people;
+    const role = p.role[id];
+    const size = Math.max(1, p.size[id]);
+    const location = this.floorLabel(id);
+    const x = p.x[id];
+    const y = p.y[id];
+    const h = p.h[id];
+
+    // ---- Staff -----------------------------------------------------------------
+    if (role !== ROLE.passenger) {
+      let roleLabel = STAFF_ROLE_LABELS[role] ?? 'Airport Staff';
+      let postLabel: string | null = null;
+      let shiftLabel: string | null = null;
+      let doing = 'On duty in terminal';
+      let headingTo = location;
+      const handlingBags: number[] = [];
+
+      const runnerService = this.runnerOf.get(id);
+      const janitorRoomId = this.janitorOf.get(id);
+      const postKey = this.staffPost.get(id);
+
+      if (runnerService) {
+        roleLabel = 'Baggage Service Runner';
+        postLabel = `${runnerService.place.name} Baggage Service Office`;
+        handlingBags.push(...runnerService.carrying);
+        const belt = this.carouselOf[id];
+        if (belt >= 0) {
+          const { hallName, beltLabel } = this.carouselLabel(belt);
+          const carrying = this.reclaim.passengerCases(serial, now);
+          doing = carrying.length ? `Lifting unclaimed bag off ${beltLabel}` : `Walking to ${beltLabel} to sweep unclaimed bags`;
+          headingTo = `${hallName} ${beltLabel}`;
+        } else if (runnerService.carrying.length) {
+          doing = `Carrying ${runnerService.carrying.length} unclaimed ${runnerService.carrying.length === 1 ? 'bag' : 'bags'} to Baggage Service Office`;
+          headingTo = postLabel;
+        } else {
+          doing = 'Returning to Baggage Service Office';
+          headingTo = postLabel;
+        }
+      } else if (janitorRoomId !== undefined) {
+        const rr = this.restrooms.get(janitorRoomId);
+        const name = rr?.place.name || 'Restroom';
+        postLabel = name;
+        doing = rr?.cleaning ? `Cleaning ${name}` : `Walking to clean ${name}`;
+        headingTo = name;
+      } else if (postKey) {
+        const post = this.postOf.get(postKey);
+        const held = this.posts.get(postKey);
+        if (post) {
+          postLabel = this.formatPlacePost(post.place, post.server);
+          if (post.place.kind === 'claim') roleLabel = 'Baggage Service Agent';
+        }
+        if (held) {
+          const start = shiftStart(held.shift, SHIFTS_FROM, SHIFT_HOURS);
+          const end = shiftStart(held.shift + 1, SHIFTS_FROM, SHIFT_HOURS);
+          const window = `${clockAt(start)}–${clockAt(end)}`;
+          const isHolder = held.holder.id === id && held.holder.serial === serial;
+          const isRelief = held.relief?.id === id && held.relief?.serial === serial;
+          const isCover = held.cover?.id === id && held.cover?.serial === serial;
+          const atPost = (p.flags[id] & AT_POST) !== 0;
+          if (isCover) {
+            shiftLabel = `${window} · Covering break`;
+            doing = atPost ? `Covering break at ${postLabel ?? 'post'}` : `Walking to cover break at ${postLabel ?? 'post'}`;
+            headingTo = postLabel ?? location;
+          } else if (isRelief) {
+            const nextStart = shiftStart(held.shift + 1, SHIFTS_FROM, SHIFT_HOURS);
+            const nextEnd = shiftStart(held.shift + 2, SHIFTS_FROM, SHIFT_HOURS);
+            shiftLabel = `${clockAt(nextStart)}–${clockAt(nextEnd)} · Relief coming on shift`;
+            doing = `Walking to relieve ${postLabel ?? 'post'}`;
+            headingTo = postLabel ?? location;
+          } else if (isHolder) {
+            if (held.onBreak === 'yes') {
+              shiftLabel = `${window} · On break`;
+              doing = p.act[id] === ACT.away ? 'On scheduled break' : `Returning from break to ${postLabel ?? 'post'}`;
+              headingTo = postLabel ?? location;
+            } else if (held.onBreak === 'closing') {
+              shiftLabel = `${window} · Closing for break`;
+              doing = `Finishing customer before break at ${postLabel ?? 'post'}`;
+              headingTo = 'Staff break room';
+            } else if (atPost) {
+              shiftLabel = `${window} · On duty`;
+              if (post?.place.kind === 'checkpoint') doing = `Screening passengers at ${postLabel}`;
+              else if (post?.place.kind === 'checkin') doing = `Checking in passengers & bags at ${postLabel}`;
+              else if (post?.place.kind === 'customs') doing = `Processing arriving passengers at ${postLabel}`;
+              else if (post?.place.kind === 'holdroom') doing = `Boarding flight at ${postLabel}`;
+              else if (post?.place.kind === 'claim') doing = `Assisting passengers at ${postLabel}`;
+              else doing = `Staffing ${postLabel ?? 'counter'}`;
+              headingTo = postLabel ?? location;
+            } else {
+              shiftLabel = `${window} · Reporting to post`;
+              doing = `Walking to ${postLabel ?? 'post'}`;
+              headingTo = postLabel ?? location;
+            }
+          } else {
+            shiftLabel = 'Shift ended · Going off duty';
+            const home = this.homeWay[id] >= 0 ? this.plan.places[this.homeWay[id]] : undefined;
+            doing = 'Heading off shift';
+            headingTo = home ? `${home.name || home.kind} (exit)` : 'Staff exit';
+          }
+        } else {
+          shiftLabel = 'Relieved · Going off shift';
+          const home = this.homeWay[id] >= 0 ? this.plan.places[this.homeWay[id]] : undefined;
+          doing = 'Walking off shift';
+          headingTo = home ? `${home.name || home.kind} (exit)` : 'Staff exit';
+        }
+      } else {
+        if (role === ROLE.officer) {
+          doing = p.act[id] === ACT.wait ? 'Standing watch in terminal' : 'Patrolling terminal concourse';
+        } else if (role === ROLE.cleaner) {
+          doing = p.act[id] === ACT.wait ? 'Tending terminal floor' : 'Roaming concourse on housekeeping rounds';
+        } else if (role === ROLE.crew) {
+          doing = 'Walking through terminal between flights';
+        } else {
+          doing = p.act[id] === ACT.wait ? 'Standing by in terminal' : 'Moving through terminal';
+        }
+        headingTo = location;
+      }
+
+      return {
+        serial,
+        personId: id,
+        category: 'staff',
+        roleLabel,
+        partySize: 1,
+        now: doing,
+        headingTo,
+        location,
+        visitId: null,
+        flightSummary: null,
+        routeSummary: null,
+        gate: null,
+        post: postLabel,
+        shift: shiftLabel,
+        bags: [],
+        carryOnCount: p.cabinLuggage[id],
+        handlingBags,
+        x,
+        y,
+        h,
+      };
+    }
+
+    // ---- Passenger -------------------------------------------------------------
+    const kind = this.kind(id);
+    const flags = p.flags[id];
+    const connecting = (flags & CONNECTING) !== 0;
+    const missed = (flags & MISSED) !== 0;
+    const leaving = (flags & LEAVING) !== 0;
+    const visitId = p.visit[id] >= 0 ? p.visit[id] : null;
+    const visit = visitId !== null ? this.book.visits.get(visitId) : undefined;
+    const dir: 'departing' | 'arriving' = kind === KIND.arriving ? 'arriving' : 'departing';
+    const brief = formatFlightBrief(visit, dir);
+    const roleLabel = connecting
+      ? size > 1 ? `Connecting party (${size})` : 'Connecting passenger'
+      : kind === KIND.arriving
+        ? size > 1 ? `Arriving party (${size})` : 'Arriving passenger'
+        : size > 1 ? `Departing party (${size})` : 'Departing passenger';
+
+    let doing = 'Walking through terminal';
+    let headingTo = brief ? `Gate ${brief.gate}` : location;
+
+    const garage = this.garageWalks.walkerInfo(id);
+    const curbStage = p.curbStage(id);
+    const curbBound = this.curbWalks.boundInfo(id);
+    const activeQueue = p.queue[id] >= 0 ? this.placeOfQueue(p.queue[id]) : undefined;
+    const kioskId = this.kioskPlace[id];
+    const clear = this.clearing.get(id);
+    const collect = this.collecting.get(id);
+    const report = this.reportAt.get(id);
+    const carousel = this.carouselOf[id];
+    const actPlace = this.activityPlace[id] >= 0 ? this.plan.places[this.activityPlace[id]] : undefined;
+    const stationIdx = this.boardAt[id];
+
+    const exitDestination = (): string => {
+      if (this.garageExitWay[id] >= 0) {
+        const w = this.plan.places[this.garageExitWay[id]];
+        return w?.name || 'Parking Garage';
+      }
+      if (this.curbExitDoor[id] >= 0) return `${this.buildingNameAt(x, y)} Arrivals curb`;
+      if (stationIdx >= 0 && this.stationList[stationIdx]) return this.stationList[stationIdx].way.name || 'Transit station';
+      const chosen = this.leaveBy[id];
+      if (chosen >= 0 && LEAVE_BY[chosen]) {
+        const k = LEAVE_BY[chosen][0];
+        if (k === 'pickup') return 'Arrivals curb pick-up';
+        if (k === 'garage') return 'Parking Garage';
+        if (k === 'airtrain') return 'AirTrain station';
+        if (k === 'bart') return 'BART station';
+      }
+      return 'Terminal exit';
+    };
+
+    if (garage) {
+      if (garage.direction === 'entering') {
+        if (curbStage?.dwelling && curbStage.action === 'unloadBags') doing = `Unloading luggage from parked car at ${garage.garageName}`;
+        else if (curbStage?.dwelling) doing = `Locking parked car at ${garage.garageName}`;
+        else doing = `Walking across ${garage.garageName} to terminal elevator`;
+        headingTo = brief ? `Terminal check-in → Gate ${brief.gate}` : 'Terminal departures';
+      } else {
+        if (curbStage?.dwelling && curbStage.action === 'loadBags') doing = `Loading luggage into parked car at ${garage.garageName}`;
+        else if (curbStage?.dwelling) doing = `Boarding parked car at ${garage.garageName}`;
+        else doing = `Walking to parked car in ${garage.garageName}`;
+        headingTo = `Parked car in ${garage.garageName}`;
+      }
+    } else if (curbStage) {
+      const bName = this.buildingNameAt(x, y);
+      if (curbStage.flow === CURB_FLOW.entering) {
+        if (curbStage.dwelling && curbStage.action === 'unloadBags') doing = `Unloading luggage from drop-off car at ${bName} curb`;
+        else if (curbStage.dwelling && curbStage.action === 'farewellDone') doing = `Saying goodbye at ${bName} curb`;
+        else if (curbStage.dwelling) doing = `Stepping out of drop-off car at ${bName} curb`;
+        else if (curbStage.waitingCrosswalk) doing = `Waiting for traffic at ${bName} zebra crosswalk`;
+        else doing = `Walking from ${curbBound ? 'drop-off car' : 'curb'} into ${bName}`;
+        headingTo = this.bags[id] > 0 ? `${bName} check-in` : brief ? `Security → Gate ${brief.gate}` : `${bName} departures`;
+      } else {
+        if (curbStage.dwelling && curbStage.action === 'loadBags') doing = `Loading luggage into pick-up car at ${bName} curb`;
+        else if (curbStage.dwelling) doing = `Boarding pick-up car at ${bName} curb`;
+        else if (curbStage.waitingCrosswalk) doing = `Waiting for traffic at ${bName} zebra crosswalk`;
+        else doing = `Walking to ${curbBound ? 'waiting pick-up car' : 'Arrivals curb'} at ${bName}`;
+        headingTo = curbBound ? `Pick-up vehicle #${curbBound.vehicleId}` : `${bName} Arrivals curb`;
+      }
+    } else if (p.bridge[id] === BRIDGE_FLOW.boarding) {
+      doing = `Boarding ${brief ? brief.flight : 'aircraft'} via jet bridge`;
+      headingTo = brief ? `${brief.flight} (Gate ${brief.gate})` : 'Aircraft cabin';
+    } else if (p.bridge[id] === BRIDGE_FLOW.arriving) {
+      doing = `Deplaning ${brief ? brief.flight : 'aircraft'} via jet bridge`;
+      headingTo = connecting && brief ? `Connecting Gate ${brief.gate}` : (flags & INTERNATIONAL) ? 'Customs & Immigration' : 'Baggage Claim / Exit';
+    } else if (activeQueue) {
+      const served = p.act[id] === ACT.served;
+      if (activeQueue.kind === 'checkin') {
+        doing = served ? `Checking bags at ${activeQueue.name} desk` : `Queuing at ${activeQueue.name}`;
+        headingTo = brief ? `Security → Gate ${brief.gate}` : 'Security checkpoint';
+      } else if (activeQueue.kind === 'checkpoint') {
+        doing = served ? `Passing through Security Checkpoint ${activeQueue.name}` : `Queuing at Security Checkpoint ${activeQueue.name}`;
+        headingTo = brief ? `Gate ${brief.gate}` : 'Airside concourse';
+      } else if (activeQueue.kind === 'customs') {
+        doing = served ? `Clearing Passport Control at Customs ${activeQueue.name}` : `Queuing at Customs ${activeQueue.name}`;
+        headingTo = carousel >= 0 ? this.carouselLabel(carousel).hallName : 'Baggage Claim';
+      } else if (activeQueue.kind === 'holdroom') {
+        doing = served ? `Scanning boarding pass at Gate ${activeQueue.name}` : `Queuing to board at Gate ${activeQueue.name}`;
+        headingTo = brief ? `${brief.flight} (${brief.route})` : `Gate ${activeQueue.name}`;
+      }
+    } else if (kioskId >= 0) {
+      const place = this.plan.places[kioskId];
+      const ks = this.kiosks.get(kioskId);
+      const using = ks?.facility.servers.includes(id);
+      doing = using ? `Using self-check-in kiosk at ${place?.name || 'Check-in'}` : `Walking to self-check-in kiosk at ${place?.name || 'Check-in'}`;
+      headingTo = this.kioskNextCheckin[id] >= 0 ? `${place?.name || 'Check-in'} bag drop` : brief ? `Security → Gate ${brief.gate}` : 'Security checkpoint';
+    } else if (clear) {
+      const area = clear.customs.place.area || 'International';
+      doing = clear.station >= 0 ? `Undergoing Customs secondary inspection (${area})` : `Passing through Customs exit (${area})`;
+      headingTo = exitDestination();
+    } else if (collect) {
+      doing = collect.waiting ? `Waiting for offloaded bags at ${collect.office.place.name} Baggage Service Office` : `Heading to ${collect.office.place.name} Baggage Service Office for offloaded bags`;
+      headingTo = `${collect.office.place.name} Baggage Service Office`;
+    } else if (report) {
+      doing = report.facility.servers[0] === id ? `Reporting missing bag at ${report.place.name} Baggage Service Office` : `Waiting at ${report.place.name} Baggage Service Office`;
+      headingTo = `${report.place.name} Baggage Service Office`;
+    } else if (carousel >= 0) {
+      const { hallName, beltLabel } = this.carouselLabel(carousel);
+      const cases = this.reclaim.passengerCases(serial, now);
+      if (cases.some((c) => now >= c.reachAt && now < c.liftedAt)) doing = `Lifting suitcase off ${hallName} ${beltLabel}`;
+      else if (this.reclaim.waitingForFeed(serial, now, carousel)) doing = `Waiting for bags to arrive on ${hallName} ${beltLabel}`;
+      else doing = `Waiting at ${hallName} ${beltLabel} for luggage`;
+      headingTo = `${hallName} ${beltLabel}`;
+    } else if (actPlace && (actPlace.kind === 'shop' || actPlace.kind === 'food' || actPlace.kind === 'lounge')) {
+      doing = p.act[id] === ACT.wait || p.pose[id] === POSE.sitting ? `Visiting ${actPlace.name || actPlace.kind}` : `Walking to ${actPlace.name || actPlace.kind}`;
+      headingTo = brief ? `${actPlace.name || 'Concession'} → Gate ${brief.gate}` : actPlace.name || 'Concourse';
+    } else if (actPlace && actPlace.kind === 'restroom') {
+      doing = p.act[id] === ACT.wait ? `Using ${actPlace.name || 'restroom'}` : `Walking to ${actPlace.name || 'restroom'}`;
+      headingTo = actPlace.name || 'Restroom';
+    } else if (stationIdx >= 0 && this.stationList[stationIdx]) {
+      const st = this.stationList[stationIdx];
+      doing = `Waiting for train at ${st.way.name || 'station'}`;
+      headingTo = st.way.name || 'Transit station';
+    } else if (missed) {
+      doing = 'Missed flight — heading out of terminal';
+      headingTo = exitDestination();
+    } else if (leaving) {
+      const dest = exitDestination();
+      doing = `Heading out toward ${dest}`;
+      headingTo = dest;
+    } else if (kind === KIND.departing) {
+      if (p.floor[id] === FLOOR.airside) {
+        if (p.pose[id] === POSE.sitting) doing = brief ? `Seated at Gate ${brief.gate}, awaiting boarding` : 'Seated in gate holdroom';
+        else if (p.act[id] === ACT.wait) doing = brief ? `Waiting near Gate ${brief.gate}` : 'Waiting at gate';
+        else doing = (flags & HURRIED) ? `Hurrying to Gate ${brief?.gate ?? ''}` : brief ? `Walking to Gate ${brief.gate}` : 'Walking through concourse';
+        headingTo = brief ? `Gate ${brief.gate} (${brief.route})` : 'Departure gate';
+      } else {
+        doing = this.bags[id] > 0 ? 'Walking to airline check-in' : 'Walking to security checkpoint';
+        headingTo = this.bags[id] > 0 ? 'Airline check-in' : brief ? `Security → Gate ${brief.gate}` : 'Security checkpoint';
+      }
+    } else if (kind === KIND.arriving) {
+      doing = (flags & INTERNATIONAL) ? 'Walking toward Customs & Immigration' : 'Walking from gate to arrivals hall';
+      headingTo = (flags & INTERNATIONAL) ? 'Customs & Immigration' : exitDestination();
+    }
+
+    // Collect all bags belonging to this passenger party (live carried + checked + arriving).
+    const bagIds = new Set<number>();
+    const depCases = p.departureCases.get(id);
+    if (depCases) for (const cid of depCases) bagIds.add(cid);
+    const owned = this.ownedBySerial.get(serial);
+    if (owned) for (const cid of owned) bagIds.add(cid);
+    for (const c of this.reclaim.partyCases(serial, now)) bagIds.add(c.id);
+    const bags: InspectedBagLink[] = [];
+    for (const cid of bagIds) {
+      const rec = this.caseOwners.get(cid);
+      const { kind: bk, tagLabel } = bagKindOf(cid, rec?.direction);
+      const stageSummary = this.shortBagStage(cid, id, now);
+      bags.push({ id: cid, kind: bk, tagLabel, stageSummary });
+    }
+
+    return {
+      serial,
+      personId: id,
+      category: 'passenger',
+      roleLabel,
+      partySize: size,
+      now: doing,
+      headingTo,
+      location,
+      visitId,
+      flightSummary: brief?.flight ?? null,
+      routeSummary: brief?.route ?? null,
+      gate: brief?.gate ?? null,
+      post: null,
+      shift: null,
+      bags,
+      carryOnCount: p.cabinLuggage[id],
+      handlingBags: [],
+      x,
+      y,
+      h,
+    };
+  }
+
+  private shortBagStage(id: number, ownerPerson: number, now: number): string {
+    if (ownerPerson >= 0 && this.people.departureCases.get(ownerPerson)?.includes(id)) {
+      return this.pendingCurbLuggage.has(ownerPerson) ? 'In vehicle trunk' : 'Carried by owner';
+    }
+    const drop = this.checkinCases.find((c) => c.id === id && now >= c.at && now - c.at <= 6);
+    if (drop) return 'On check-in belt';
+    for (const s of this.services) {
+      if (s.carrying.includes(id)) return 'Swept by runner';
+      if (s.held.includes(id) || s.behind.includes(id)) return 'At Baggage Office';
+    }
+    const claim = this.reclaim.inspectCase(id, now);
+    if (claim) {
+      const { hallName, beltLabel } = this.carouselLabel(claim.carousel);
+      return describeClaimStage(claim, hallName, beltLabel, now).short;
+    }
+    const ramp = this.ramp.inspectCase(id, now);
+    if (ramp) {
+      const v = this.book.visits.get(ramp.visitId);
+      const fv = ramp.fromVisitId !== undefined ? this.book.visits.get(ramp.fromVisitId) : undefined;
+      return describeRampStage(ramp, v?.stand ?? null, fv?.stand ?? null).short;
+    }
+    return 'Tracked';
+  }
+
+  /** Read-only simulation-grounded description of any bag (`caseId > 0` checked/odd-size/transfer or negative carry-on key). */
+  inspectBag(id: number, now = this.now): BagInspection | null {
+    // Carry-on bag keyed by -(serial * 8 + member + 1)
+    if (id < 0) {
+      const decoded = decodeCarryOnKey(id);
+      if (!decoded) return null;
+      const person = this.inspectPerson(decoded.serial, now);
+      if (!person) return null;
+      return {
+        id,
+        tagLabel: 'Carry-on bag',
+        kind: 'carry-on',
+        kindLabel: 'Personal carry-on bag',
+        ownerSerial: person.serial,
+        ownerLabel: `${person.roleLabel} #${person.serial}`,
+        visitId: person.visitId,
+        flightSummary: person.flightSummary,
+        routeSummary: person.routeSummary,
+        gate: person.gate,
+        now: `Carried with owner (${person.now.toLowerCase()})`,
+        headingTo: person.headingTo,
+        location: person.location,
+        handler: 'Owner',
+        handlerSerial: person.serial,
+        x: person.x,
+        y: person.y,
+        h: person.h,
+      };
+    }
+
+    const ownerRec = this.caseOwners.get(id);
+    const claim = this.reclaim.inspectCase(id, now);
+    const ramp = this.ramp.inspectCase(id, now);
+    const drop = this.checkinCases.find((c) => c.id === id);
+
+    // Find active baggage service office holding or sweeping this bag.
+    let serviceHit: { service: ServiceState; mode: 'carrying' | 'pen' | 'behind'; spot: number } | null = null;
+    for (const s of this.services) {
+      if (s.carrying.includes(id)) { serviceHit = { service: s, mode: 'carrying', spot: -1 }; break; }
+      const spot = s.held.indexOf(id);
+      if (spot >= 0) { serviceHit = { service: s, mode: 'pen', spot }; break; }
+      if (s.behind.includes(id)) { serviceHit = { service: s, mode: 'behind', spot: -1 }; break; }
+    }
+
+    const ownerSerial = (ownerRec && ownerRec.serial > 0 ? ownerRec.serial : claim && claim.party > 0 && !claim.swept ? claim.party : null);
+    const ownerIdx = ownerSerial !== null ? this.personBySerial(ownerSerial) : -1;
+    const visitId = ramp?.visitId ?? ownerRec?.visitId ?? (ownerIdx >= 0 && this.people.visit[ownerIdx] >= 0 ? this.people.visit[ownerIdx] : null);
+    const visit = visitId !== null ? this.book.visits.get(visitId) : undefined;
+    const dir: 'departing' | 'arriving' = ownerRec?.direction === 'arriving' || Boolean(claim) ? 'arriving' : 'departing';
+    const brief = formatFlightBrief(visit, dir);
+    const { kind, kindLabel, tagLabel } = bagKindOf(id, ownerRec?.direction);
+
+    let ownerLabel = 'Unclaimed (owner not aboard)';
+    if (ownerSerial !== null) {
+      if (ownerIdx >= 0) {
+        const size = Math.max(1, this.people.size[ownerIdx]);
+        ownerLabel = size > 1 ? `Party #${ownerSerial} (${size} travellers)` : `Traveller #${ownerSerial}`;
+      } else {
+        ownerLabel = `Traveller #${ownerSerial}${dir === 'departing' ? ' (boarded / departed)' : ' (left terminal)'}`;
+      }
+    } else if (ownerRec?.direction === 'transfer') {
+      ownerLabel = 'Connecting transfer passenger';
+    }
+
+    let doing = 'In airport baggage system';
+    let headingTo = brief ? (dir === 'departing' ? `Gate ${brief.gate} → ${brief.route}` : 'Baggage Claim') : 'SFO Baggage Handling';
+    let location = 'SFO Terminal';
+    let handler: string | null = null;
+    let handlerSerial: number | null = null;
+    const hint = this.bagWorldHint(id, now);
+
+    // 1. Currently in owner's departureCases (pre-check-in, garage deck, or handed back from baggage office).
+    if (ownerIdx >= 0 && this.people.departureCases.get(ownerIdx)?.includes(id)) {
+      const pInfo = this.inspectPerson(ownerSerial!, now);
+      doing = this.pendingCurbLuggage.has(ownerIdx)
+        ? 'Inside vehicle trunk awaiting unloading'
+        : pInfo ? `Carried by owner (${pInfo.now.toLowerCase()})` : 'Carried by owner';
+      headingTo = pInfo?.headingTo ?? headingTo;
+      location = pInfo?.location ?? this.floorLabel(ownerIdx);
+      handler = 'Owner';
+      handlerSerial = ownerSerial;
+    } else if (drop && now >= drop.at && now - drop.at <= 6) {
+      const place = this.plan.places[drop.place];
+      const hallName = place?.name || 'Check-in';
+      doing = `Riding check-in takeaway conveyor at ${hallName} Desk ${drop.server + 1}`;
+      headingTo = brief ? `Baggage Handling System → Gate ${brief.gate}` : 'Baggage Handling System';
+      location = `${this.buildingNameAt(place.x, place.y)} · ${hallName}`;
+      handler = 'Check-in Belt & BHS';
+    } else if (serviceHit) {
+      const officeName = `${serviceHit.service.place.name} Baggage Service Office`;
+      location = `${this.buildingNameAt(serviceHit.service.place.x, serviceHit.service.place.y)} · ${officeName}`;
+      if (serviceHit.mode === 'carrying') {
+        const runner = serviceHit.service.runner;
+        doing = `Being carried by baggage service runner to ${officeName}`;
+        headingTo = officeName;
+        handler = 'Baggage Service Runner';
+        handlerSerial = runner >= 0 && this.people.alive[runner] ? this.people.serial[runner] : null;
+      } else {
+        doing = `Held in secure storage at ${officeName}`;
+        headingTo = ownerSerial !== null ? `Awaiting owner (${ownerLabel})` : 'Awaiting claim / forwarding';
+        handler = 'Baggage Service Office';
+      }
+    } else if (claim && (!ramp || ramp.stage !== 'unloading')) {
+      const { hallName, beltLabel } = this.carouselLabel(claim.carousel);
+      const beltObj = this.fittings.carousels[claim.carousel];
+      const stage = describeClaimStage(claim, hallName, beltLabel, now);
+      doing = stage.now;
+      handler = stage.handler;
+      if (claim.swept && claim.party > 0) {
+        handlerSerial = claim.party;
+      } else if ((claim.carried || claim.lifting) && ownerSerial !== null) {
+        handlerSerial = ownerSerial;
+      }
+      if (claim.carried && ownerIdx >= 0) {
+        const clear = this.clearing.get(ownerIdx);
+        if (clear && clear.station >= 0) {
+          const area = clear.customs.place.area || 'International';
+          doing = `Undergoing Customs secondary baggage inspection (${area})`;
+          handler = `Customs Officer (${area})`;
+        }
+        const pInfo = this.inspectPerson(ownerSerial!, now);
+        location = pInfo?.location ?? this.floorLabel(ownerIdx);
+        headingTo = pInfo?.headingTo ?? 'Terminal exit';
+      } else {
+        location = beltObj ? `${this.buildingNameAt(beltObj.x, beltObj.y)} · ${hallName} ${beltLabel}` : `${hallName} ${beltLabel}`;
+        headingTo = claim.swept ? `${hallName} Baggage Service Office` : `${hallName} ${beltLabel} → ${ownerLabel}`;
+      }
+    } else if (ramp) {
+      const fromVisit = ramp.fromVisitId !== undefined ? this.book.visits.get(ramp.fromVisitId) : undefined;
+      const stage = describeRampStage(ramp, brief?.gate ?? null, fromVisit?.stand ?? null);
+      doing = stage.now;
+      handler = stage.handler;
+      if (ramp.stage === 'unloading') {
+        location = brief ? `Aircraft cargo hold · Gate ${brief.gate}` : 'Aircraft stand';
+        if (ownerRec?.carousel !== undefined) {
+          const { hallName, beltLabel } = this.carouselLabel(ownerRec.carousel);
+          headingTo = `${hallName} ${beltLabel}`;
+        } else {
+          headingTo = 'Baggage Claim';
+        }
+      } else if (ramp.stage === 'stowed' || ramp.stage === 'loading' || ramp.stage === 'offloading') {
+        location = brief ? `Gate ${brief.gate} · Aircraft hold` : 'Aircraft stand';
+        headingTo = brief ? brief.route : 'Destination flight';
+      } else if (ramp.stage === 'cartTransit' || ramp.stage === 'tailToTail') {
+        location = 'Airside apron service road';
+        headingTo = brief ? `Gate ${brief.gate} (${brief.flight})` : 'Aircraft stand';
+      } else {
+        const ckPlace = ownerRec?.checkinPlace !== undefined ? this.plan.places[ownerRec.checkinPlace] : undefined;
+        location = ckPlace ? `${this.buildingNameAt(ckPlace.x, ckPlace.y)} · Baggage Handling Room` : 'SFO Baggage Handling Room';
+        headingTo = brief ? `Flight make-up → Gate ${brief.gate}` : 'Flight make-up';
+      }
+    } else if (!ownerRec) {
+      return null;
+    }
+
+    return {
+      id,
+      tagLabel,
+      kind,
+      kindLabel,
+      ownerSerial,
+      ownerLabel,
+      visitId,
+      flightSummary: brief?.flight ?? null,
+      routeSummary: brief?.route ?? null,
+      gate: brief?.gate ?? null,
+      now: doing,
+      headingTo,
+      location,
+      handler,
+      handlerSerial,
+      x: hint?.x ?? null,
+      y: hint?.y ?? null,
+      h: hint?.h ?? null,
+    };
+  }
+
+  /** Fallback 3D world position for bag `id` when not currently drawn in a visible cutaway layer. */
+  bagWorldHint(id: number, now = this.now): { x: number; y: number; h: number } | null {
+    if (id < 0) {
+      const decoded = decodeCarryOnKey(id);
+      const idx = decoded ? this.personBySerial(decoded.serial) : -1;
+      return idx >= 0 ? { x: this.people.x[idx], y: this.people.y[idx], h: this.people.h[idx] + 0.5 } : null;
+    }
+    const ownerRec = this.caseOwners.get(id);
+    if (ownerRec && ownerRec.serial > 0) {
+      const idx = this.personBySerial(ownerRec.serial);
+      if (idx >= 0 && this.people.departureCases.get(idx)?.includes(id)) {
+        return { x: this.people.x[idx], y: this.people.y[idx], h: this.people.h[idx] + 0.5 };
+      }
+    }
+    for (const s of this.services) {
+      if (s.carrying.includes(id) && s.runner >= 0 && this.people.alive[s.runner]) {
+        return { x: this.people.x[s.runner], y: this.people.y[s.runner], h: this.people.h[s.runner] + 0.5 };
+      }
+      const spot = s.held.indexOf(id);
+      if (spot >= 0) {
+        const [x, y] = s.service.pen.slice(spot * 3, spot * 3 + 2);
+        return { x, y, h: this.plan.heightAt(FLOOR.arrivals, x, y) + 0.4 };
+      }
+      if (s.behind.includes(id)) {
+        return { x: s.place.x, y: s.place.y, h: this.plan.heightAt(FLOOR.arrivals, s.place.x, s.place.y) + 0.4 };
+      }
+    }
+    const claim = this.reclaim.inspectCase(id, now);
+    if (claim) {
+      if (claim.carried && claim.party > 0) {
+        const idx = this.personBySerial(claim.party);
+        if (idx >= 0) return { x: this.people.x[idx], y: this.people.y[idx], h: this.people.h[idx] + 0.5 };
+      }
+      const belt = this.fittings.carousels[claim.carousel];
+      if (belt) return { x: belt.x, y: belt.y, h: belt.level + 0.8 };
+    }
+    const ramp = this.ramp.inspectCase(id, now);
+    if (ramp) {
+      const visit = this.book.visits.get(ramp.visitId);
+      const stand = visit ? this.standAt.get(visit.stand) : undefined;
+      if (stand && (ramp.stage === 'loading' || ramp.stage === 'stowed' || ramp.stage === 'offloading' || ramp.stage === 'unloading' || ramp.stage === 'cartTransit' || ramp.stage === 'tailToTail')) {
+        return { x: stand.x, y: stand.y, h: 1.5 };
+      }
+      const ck = ownerRec?.checkinPlace !== undefined ? this.plan.places[ownerRec.checkinPlace] : undefined;
+      if (ck) return { x: ck.x, y: ck.y, h: 1.0 };
+      if (stand) return { x: stand.x, y: stand.y, h: 1.5 };
+    }
+    return null;
   }
 }

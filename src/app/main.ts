@@ -33,7 +33,7 @@ import { passengerMaps } from '../ui/terminal-map-data.ts';
 import { createTerminalMap } from '../ui/terminal-map.ts';
 import { createBaggageRoom } from '../render/baggage-room.ts';
 import { createOpsPanel } from '../ui/ops.ts';
-import { describeAircraft, pickAircraft } from './inspect.ts';
+import { describeEntity, entityWorldPosition, pickAircraft, pickEntity, sameEntity, screenOfWorld, type PickSources, type SelectedEntity } from './inspect.ts';
 import { loadLayout } from './layout-loader.ts';
 import { opsSnapshot } from './ops-source.ts';
 import { PRESETS, presetById } from './presets.ts';
@@ -153,6 +153,7 @@ async function start(): Promise<void> {
     if (interiors) {
       interiors.departures.visible = next === 'departures';
       interiors.arrivals.visible = next === 'arrivals';
+      if (next === 'off') interiors.clearDrawnBags();
     }
     peopleLayer.group.visible = true;
     peopleLayer.showCurb = true;
@@ -186,9 +187,9 @@ async function start(): Promise<void> {
     refreshInspector();
   };
 
-  // ---- panels: operations, flight boards, the aircraft inspector ----------------------------
+  // ---- panels: operations, flight boards, the entity inspector -------------------------------
   const hudRoot = document.querySelector<HTMLElement>('#hud')!;
-  const panels: Record<PanelId, boolean> = { map: false, flights: params.get('board') === '1', ops: params.get('ops') !== '0' };
+  const panels: Record<PanelId, boolean> = { map: false, flights: params.get('board') === '1', ops: params.get('ops') === '1' };
   const baggageRoom = createBaggageRoom(models, stage.renderer, () => sim);
   const ops = createOpsPanel(WEATHER_PRESETS, {
     openBaggageRoom: () => baggageRoom.open(),
@@ -211,41 +212,47 @@ async function start(): Promise<void> {
       refreshPanels();
     },
   });
-  /** The aircraft shown in the inspector, and the one the camera follows, by id; null for none. */
-  let selected: number | null = null;
-  let followed: number | null = null;
+  const pickSources = (): PickSources => ({ aircraft: aircraftLayer, people: peopleLayer, gse: gseLayer, interiors });
+  /** The entity shown in the inspector, and the one the camera follows; null for none. */
+  let selected: SelectedEntity | null = null;
+  let followed: SelectedEntity | null = null;
   const inspector = createInspector({
-    toggleFollow: () => follow(!(camera.isFollowing && followed === selected)),
+    toggleFollow: () => follow(!(camera.isFollowing && sameEntity(followed, selected))),
     close: () => select(null),
   });
   const refreshInspector = (): void => {
-    const a = selected !== null ? sim.airside.byIdMap.get(selected) : undefined;
-    if (!a || a.phase === 'gone') {
-      selected = null;
+    if (!selected) {
       inspector.show(null);
       return;
     }
-    inspector.show(describeAircraft(sim, a, camera.isFollowing && followed === a.id));
+    const info = describeEntity(sim, selected, camera.isFollowing && sameEntity(followed, selected), pickSources(), (next) => select(next, true));
+    if (!info) {
+      selected = null;
+      if (followed) {
+        camera.setFollow(null);
+        followed = null;
+      }
+      inspector.show(null);
+      return;
+    }
+    inspector.show(info);
   };
   const follow = (on: boolean): void => {
     if (on && selected !== null) {
-      const id = selected;
-      followed = id;
+      const target = selected;
+      followed = target;
       presetId = null;
-      camera.setFollow(() => {
-        const a = sim.airside.byIdMap.get(id);
-        return a && a.phase !== 'gone' ? { x: a.x, y: a.y, h: a.alt } : null;
-      });
+      camera.setFollow(() => entityWorldPosition(sim, target, pickSources()));
     } else {
       camera.setFollow(null);
       followed = null;
     }
     refreshInspector();
   };
-  const select = (id: number | null, andFollow = false): void => {
-    selected = id;
-    if (andFollow) follow(true);
-    else if (followed !== null && followed !== id) follow(false);
+  const select = (next: SelectedEntity | null, andFollow = false): void => {
+    selected = next;
+    if (andFollow && next !== null) follow(true);
+    else if (followed !== null && !sameEntity(followed, next)) follow(false);
     refreshInspector();
   };
   const board = createBoard(
@@ -256,7 +263,7 @@ async function start(): Promise<void> {
     },
     (visit) => {
       const a = sim.airside.aircraft.find((x) => x.visit.id === visit && x.phase !== 'gone');
-      if (a) select(a.id, true);
+      if (a) select({ kind: 'aircraft', id: a.id }, true);
       else ops.notice('That flight has no aircraft here yet');
     },
   );
@@ -292,8 +299,7 @@ async function start(): Promise<void> {
     else map.open(next);
   };
   camera.onClick = (x, y) => {
-    const a = pickAircraft(sim, stage.camera, canvas, x, y, aircraftLayer);
-    select(a ? a.id : null);
+    select(pickEntity(sim, stage.camera, canvas, x, y, pickSources()));
   };
 
   const credit = models.size ? `${provenance.attribution} · Models by Polyfork (CC BY 4.0) and Form Foundry (MIT)` : provenance.attribution;
@@ -348,7 +354,7 @@ async function start(): Promise<void> {
     } else if (event.code === 'KeyO') {
       togglePanel('ops');
     } else if (event.code === 'KeyF') {
-      if (selected !== null) follow(!(camera.isFollowing && followed === selected));
+      if (selected !== null) follow(!(camera.isFollowing && sameEntity(followed, selected)));
     } else if (event.code === 'Escape') {
       if (panels.map) togglePanel('map');
       select(null);
@@ -466,11 +472,38 @@ async function start(): Promise<void> {
     ops: () => opsSnapshot(sim),
     /** What is drawn: the terminal roofs, each cut-away level, the walkers; and the weather's haze. */
     layers: () => ({ roofs: world.terminalShell.visible, departures: interiors?.departures.visible ?? false, arrivals: interiors?.arrivals.visible ?? false, people: peopleLayer.group.visible, haze: stage.haze, fog: stage.fogDensity }),
-    selected: () => selected,
-    following: () => (camera.isFollowing ? followed : null),
+    selected: () => (selected?.kind === 'aircraft' ? selected.id : null),
+    selectedEntity: () => selected,
+    following: () => (camera.isFollowing && followed?.kind === 'aircraft' ? followed.id : null),
+    followingEntity: () => (camera.isFollowing ? followed : null),
     operator: () => ({ weather: operator.weather, runways: [...operator.runways], checkpoints: [...operator.checkpoints] }),
     /** The aircraft a click at a screen position would pick, by id; null for none. */
     pickAt: (x: number, y: number) => pickAircraft(sim, stage.camera, canvas, x, y, aircraftLayer)?.id ?? null,
+    pickEntityAt: (x: number, y: number) => pickEntity(sim, stage.camera, canvas, x, y, pickSources()),
+    screenOfPerson: (serial: number) => {
+      const pos = peopleLayer.positionOfPerson(serial);
+      return pos ? screenOfWorld(stage.camera, canvas, pos.x, pos.y, pos.h + 0.9) : null;
+    },
+    screenOfBag: (id: number) => {
+      const pos = interiors?.positionOfBag(id) ?? gseLayer.positionOfBag(id) ?? peopleLayer.positionOfBag(id);
+      return pos ? screenOfWorld(stage.camera, canvas, pos.x, pos.y, pos.h) : null;
+    },
+    bagPosition: (id: number) => interiors?.positionOfBag(id) ?? gseLayer.positionOfBag(id) ?? peopleLayer.positionOfBag(id) ?? null,
+    visibleEntities: () => {
+      const dp = peopleLayer.drawnPeople();
+      const people: number[] = [];
+      const seen = new Set<number>();
+      for (let i = 0; i < dp.count; i += 1) {
+        const s = dp.serial[i];
+        if (!seen.has(s)) { seen.add(s); people.push(s); }
+      }
+      const bags: number[] = [];
+      for (const batch of [interiors?.drawnBags(), gseLayer.drawnBags(), peopleLayer.drawnBags()]) {
+        if (!batch) continue;
+        for (let i = 0; i < batch.count; i += 1) bags.push(batch.id[i]);
+      }
+      return { people, bags };
+    },
     /** Screen position of the middle of an aircraft's right wing, `share` of the way out to the tip, as drawn. */
     wingPoint: (id: number, share = 0.6) => {
       const a = sim.airside.byIdMap.get(id);

@@ -185,6 +185,15 @@ export class PeopleLayer {
   private reach2 = -1;
   /** Per person, this frame: drawn as characters already. */
   private drawnNear: Uint8Array;
+  /** Read-only pick caches populated each frame with zero per-frame allocation. */
+  private pickPersonCap = 4096;
+  private pickPersonCount = 0;
+  private pickPersonSerial = new Float64Array(4096);
+  private pickPersonPos = new Float32Array(4096 * 4);
+  private pickBagCap = 4096;
+  private pickBagCount = 0;
+  private pickBagId = new Float64Array(4096);
+  private pickBagPos = new Float32Array(4096 * 3);
 
   constructor(capacity: number, models: Models | null = null) {
     this.capacity = capacity;
@@ -326,6 +335,79 @@ export class PeopleLayer {
     return this.travellers.length ? this.getCrowd(this.travellers[0].id) : null;
   }
 
+  private recordPerson(serial: number, x: number, y: number, h: number, height: number): void {
+    const i = this.pickPersonCount;
+    if (i >= this.pickPersonCap) {
+      const next = this.pickPersonCap * 2;
+      const ns = new Float64Array(next);
+      ns.set(this.pickPersonSerial);
+      const np = new Float32Array(next * 4);
+      np.set(this.pickPersonPos);
+      this.pickPersonSerial = ns;
+      this.pickPersonPos = np;
+      this.pickPersonCap = next;
+    }
+    this.pickPersonSerial[i] = serial;
+    const o = i * 4;
+    this.pickPersonPos[o] = x;
+    this.pickPersonPos[o + 1] = y;
+    this.pickPersonPos[o + 2] = h;
+    this.pickPersonPos[o + 3] = height;
+    this.pickPersonCount = i + 1;
+  }
+
+  private recordBag(id: number, x: number, y: number, h: number): void {
+    const i = this.pickBagCount;
+    if (i >= this.pickBagCap) {
+      const next = this.pickBagCap * 2;
+      const ni = new Float64Array(next);
+      ni.set(this.pickBagId);
+      const np = new Float32Array(next * 3);
+      np.set(this.pickBagPos);
+      this.pickBagId = ni;
+      this.pickBagPos = np;
+      this.pickBagCap = next;
+    }
+    this.pickBagId[i] = id;
+    const o = i * 3;
+    this.pickBagPos[o] = x;
+    this.pickBagPos[o + 1] = y;
+    this.pickBagPos[o + 2] = h;
+    this.pickBagCount = i + 1;
+  }
+
+  /** Drawn person members on the last frame (for entity picking & camera following). */
+  drawnPeople(): { count: number; serial: Float64Array; pos: Float32Array } {
+    return { count: this.pickPersonCount, serial: this.pickPersonSerial, pos: this.pickPersonPos };
+  }
+
+  /** Drawn carried & customs bags on the last frame (for entity picking & camera following). */
+  drawnBags(): { count: number; id: Float64Array; pos: Float32Array } {
+    return { count: this.pickBagCount, id: this.pickBagId, pos: this.pickBagPos };
+  }
+
+  /** Last drawn world position of person `serial`, or null if not drawn on this frame. */
+  positionOfPerson(serial: number): { x: number; y: number; h: number } | null {
+    for (let i = 0; i < this.pickPersonCount; i += 1) {
+      if (this.pickPersonSerial[i] === serial) {
+        const o = i * 4;
+        return { x: this.pickPersonPos[o], y: this.pickPersonPos[o + 1], h: this.pickPersonPos[o + 2] };
+      }
+    }
+    return null;
+  }
+
+  /** Last drawn world position of bag `id`, or null if not drawn here on this frame. */
+  positionOfBag(id: number): { x: number; y: number; h: number } | null {
+    for (let i = 0; i < this.pickBagCount; i += 1) {
+      if (this.pickBagId[i] === id) {
+        const o = i * 3;
+        return { x: this.pickBagPos[o], y: this.pickBagPos[o + 1], h: this.pickBagPos[o + 2] };
+      }
+    }
+    return null;
+  }
+
   /**
    * `alpha` is how far the frame is between the last two simulation steps; (`focusX`, `focusY`)
    * is the point on the map the camera looks at. People near it are drawn as characters, the rest
@@ -334,6 +416,8 @@ export class PeopleLayer {
    */
   update(people: People, alpha: number, cameraDistance: number, focusX = 0, focusY = 0, time = 0): void {
     if (people.high > this.storeCap) this.growStore(people.high);
+    this.pickPersonCount = 0;
+    this.pickBagCount = 0;
     this.checked.begin();
     this.time = time;
     const visible = this.group.visible && cameraDistance <= this.maxDistance;
@@ -500,14 +584,19 @@ export class PeopleLayer {
         const corner = turn ? memberOnTurn(turn, member, size) : null;
         const feet = corner?.feet ?? h + grade * ((mx - x) * c + (my - y) * s);
         if (corner) { mx = corner.x; my = corner.y; face = corner.face; }
+        const personH = member >= 2 && size >= 3 ? 1.25 : 1.72 * tall;
         if (owned?.length && this.checked.draw(owned,member,crowd,this.fittings,this.time,x,y,feet,facing,size,walking,
-          member>=2 && size>=3 ? 1 : tall,this.walked[id],outfit,place)) continue;
+          member>=2 && size>=3 ? 1 : tall,this.walked[id],outfit,place,
+          (ax, ay, ah) => this.recordPerson(serial, ax, ay, ah, personH),
+          (bid, bx, by, bh) => this.recordBag(bid, bx, by, bh))) continue;
         const backInFile = member * BRIDGE_FILE_SPACING;
         // Leave the centre at the sill for the rest of the step in which it crosses, so interpolation
         // can display the actual last footfall even when a long step straddles the door.
         if (previous < backInFile - 0.0001) {
           const at = entered >= backInFile - 0.0001 ? door : undefined;
-          crowd.add(at?.x ?? mx, at?.y ?? my, at?.height ?? feet, face, frame, outfit, member >= 2 && size >= 3 ? 1 : tall);
+          const px = at?.x ?? mx, py = at?.y ?? my, ph = at?.height ?? feet;
+          crowd.add(px, py, ph, face, frame, outfit, member >= 2 && size >= 3 ? 1 : tall);
+          this.recordPerson(serial, px, py, ph, personH);
         }
         // Their bag in their right hand, or beside their seat, until it is through the aircraft's door.
         if (style !== undefined && previous < backInFile + TRAILING_BAG - 0.0001) {
@@ -521,6 +610,8 @@ export class PeopleLayer {
           const matrix=placeTravelBag(this.matrix,this.models,style,crowd.model,frame,member>=2 && size>=3?1:tall,
             at?.x??mx,at?.y??my,feet,face,at?.x??bx,at?.y??by,at?.height??feet-grade*back,walking,Boolean(sitting));
           this.bags.add(key,matrix,style);
+          const e = matrix.elements;
+          this.recordBag(key, e[12], -e[14], e[13] + 0.3);
         }
       }
     }
@@ -540,7 +631,7 @@ export class PeopleLayer {
     const kept: PassengerCase[] = [];
     order.forEach((c, b) => {
       const at = down[b];
-      if (at) this.checked.lay(c.id, at);
+      if (at) this.checked.lay(c.id, at, (bid, bx, by, bh) => this.recordBag(bid, bx, by, bh));
       else kept.push(c);
     });
     return kept;
@@ -601,18 +692,25 @@ export class PeopleLayer {
             const sill = entered >= backInFile + TRAILING_BAG - .0001 ? door : undefined;
             const bx = sill?.x ?? footX-faceCos*trail+faceSin*right;
             const by = sill?.y ?? footY-faceSin*trail-faceCos*right;
+            const bh = sill?.height ?? feet-grade*trail;
             const key = receipts?.[member] ?? -(people.serial[id]*8+member+1);
             const style = receipts?.[member]!==undefined ? checkedStyle(key) : personalStyle(key,people.role[id]===ROLE.crew);
-            this.farBags.add(key,placement(this.matrix,bx,by,sill?.height ?? feet-grade*trail,face),style);
+            this.farBags.add(key,placement(this.matrix,bx,by,bh,face),style);
+            this.recordBag(key, bx, by, bh + 0.3);
           }
           if (previous >= backInFile - .0001) continue;
           const mx=at?.x ?? footX, my=at?.y ?? footY;
+          const mh = at?.height ?? feet;
+          const farHeight = member > 1 && size > 2 ? 1.25 : 1.72;
           if (owned?.length) {
             const tall=member>=2 && size>=3 ? 1 : 0.94+(mix(people.serial[id],31+member)%120)/1000;
             const walked=this.walked[id];
             if (this.checked.draw(owned,member,this.crowdOf(people,id,member),this.fittings,this.time,x,y,h,heading,size,dx*dx+dy*dy>0.0004,tall,walked,
-              mix(people.serial[id],23+member)%OUTFITS,place)) continue;
+              mix(people.serial[id],23+member)%OUTFITS,place,
+              (ax, ay, ah) => this.recordPerson(people.serial[id], ax, ay, ah, farHeight),
+              (bid, bx, by, bh) => this.recordBag(bid, bx, by, bh))) continue;
           }
+          this.recordPerson(people.serial[id], mx, my, mh, farHeight);
           if (count >= this.farCap) {
             this.growFar(count + 1);
             matrices = this.bodies.instanceMatrix.array as Float32Array;

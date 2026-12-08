@@ -30,7 +30,9 @@ export class ClaimTravellers {
   end(): void { this.batches.end(); }
 
   draw(owned: readonly PassengerCase[], member:number, crowd:Crowd | null, fittings:Fittings | null, now:number,
-    x:number,y:number,h:number,face:number,size:number,walking:boolean,tall:number,walked:number,outfit:number,place?:readonly [number,number]):boolean {
+    x:number,y:number,h:number,face:number,size:number,walking:boolean,tall:number,walked:number,outfit:number,place?:readonly [number,number],
+    onActor?: (ax: number, ay: number, ah: number) => void,
+    onBag?: (id: number, bx: number, by: number, bh: number) => void):boolean {
     if (!owned.length || !crowd?.model.info.poses?.pickup || !fittings || !this.batches.available) return false;
     const cases=owned.filter(c=>c.member===member && now>=c.reachAt).sort((a,b)=>a.reachAt-b.reachAt || a.id-b.id);
     if (!cases.length) return false;
@@ -42,17 +44,24 @@ export class ClaimTravellers {
     const actor=claimActor(crowd.model,current,fittings.carousels[current.carousel],now,x,y,h,face,tall,walked,current.side%2,
       checkedBody(this.models,current.id),walking,pulling);
     if (!crowd.add(actor.x,actor.y,actor.h,actor.face,actor.frame,outfit,tall,actor.pitch,actor.hip,actor.ankle)) return false;
+    onActor?.(actor.x, actor.y, actor.h);
     for (const item of cases) {
       if (now<item.contactAt) continue;
       const transform = handCaseMatrix(this.matrix, crowd.model, actor, item, fittings.carousels[item.carousel],
         tall, now, item.side % 2, checkedBody(this.models, item.id));
       this.batches.add(item.id, transform);
+      const e = transform.elements;
+      onBag?.(item.id, e[12], -e[14], e[13] + 0.3);
     }
     return true;
   }
 
   /** A case its owner has set down for customs to look at, lying where it is. */
-  lay(id: number, at: SetDown): void {
-    if (this.batches.available) this.batches.add(id, lyingCaseMatrix(this.matrix, at, checkedBody(this.models, id)));
+  lay(id: number, at: SetDown, onBag?: (id: number, bx: number, by: number, bh: number) => void): void {
+    if (!this.batches.available) return;
+    const m = lyingCaseMatrix(this.matrix, at, checkedBody(this.models, id));
+    this.batches.add(id, m);
+    const e = m.elements;
+    onBag?.(id, e[12], -e[14], e[13] + 0.25);
   }
 }

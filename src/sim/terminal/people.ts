@@ -1224,4 +1224,15 @@ export class People {
       );
     }
   }
+
+  /** Read-only snapshot of a walker's active curb or garage-deck crossing, or null when indoors. */
+  curbStage(id: number): { flow: number; dwelling: boolean; action?: CurbAction; waitingCrosswalk: boolean } | null {
+    const flow = this.curb[id];
+    if (!flow) return null;
+    const c = this.curbCrossings.get(id);
+    if (!c) return { flow, dwelling: false, waitingCrosswalk: false };
+    const goal = c.points[c.next];
+    const waitingCrosswalk = Boolean(!c.dwelling && goal?.crosswalk && Math.hypot(goal.x - this.x[id], goal.y - this.y[id]) < 0.35);
+    return { flow, dwelling: c.dwelling, action: goal?.action, waitingCrosswalk };
+  }
 }

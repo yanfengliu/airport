@@ -69,7 +69,7 @@ try {
   await page.waitForFunction(() => window.__sfo?.ready === true, null, { timeout: 120_000 });
   await page.waitForFunction(() => window.__sfo.settled(), null, { timeout: 30_000 });
   const gpu = await sfo('window.__sfo.gpu');
-  await check('opens on the GPU with the operations panel', /apple|metal|angle/i.test(gpu) && !/swiftshader|llvmpipe|software/i.test(gpu) && (await page.isVisible('.ops')), gpu);
+  await check('opens on the GPU with operations panel hidden by default', /apple|metal|angle/i.test(gpu) && !/swiftshader|llvmpipe|software/i.test(gpu) && !(await page.isVisible('.ops')), gpu);
   // The first frame is a running airport: aircraft taxiing and in the air, traffic on the roads,
   // and, with nothing pressed, the clock running and aircraft and vehicles moving from one frame
   // to the next. A count of aircraft in moving phases passes a paused start as well, and the two
@@ -152,7 +152,9 @@ try {
   await check('H hides the bars and panels but not the map credit', !(await page.isVisible('.bar.top')) && !(await page.isVisible('.ops')) && (await page.isVisible('.credit')));
   await page.keyboard.press('KeyH');
 
-  // Panels.
+  // Panels: Operations starts hidden and opens on demand via O or the Operations chip.
+  await page.keyboard.press('KeyO');
+  await check('O opens the operations panel', await page.isVisible('.ops'));
   await page.keyboard.press('KeyO');
   await check('O hides the operations panel', !(await page.isVisible('.ops')));
   await page.click('[data-panel="ops"]');
@@ -326,6 +328,95 @@ try {
   await run(300);
   const roofsBack = await sfo('window.__sfo.layers()');
   await check('I a third time puts the roofs back', roofsBack.roofs && !roofsBack.departures && !roofsBack.arrivals);
+
+  // Clicking a real passenger, a real staff member, and a real suitcase opens a grounded inspector card.
+  await page.click('[data-speed="0"]');
+  await page.click('[data-inside="departures"]');
+  await run(400);
+  const samplePassenger = await page.evaluate(() => {
+    const t = window.__sfo.sim().terminals;
+    const p = t.people;
+    for (let id = 0; id < p.high; id += 1) {
+      if (!p.alive[id] || p.role[id] !== 0 || p.floor[id] === 0 || p.act[id] === 8 || p.curb[id] !== 0) continue;
+      const info = t.inspectPerson(p.serial[id]);
+      if (info && info.flightSummary) return { serial: p.serial[id], x: p.x[id], y: p.y[id], h: p.h[id] };
+    }
+    return null;
+  });
+  if (samplePassenger) {
+    await page.evaluate((s) => window.__sfo.camera.setView({ x: s.x, y: s.y, h: s.h, distance: 18, tilt: 45, bearing: 20 }, true), samplePassenger);
+    await page.waitForFunction(() => window.__sfo.settled(), null, { timeout: 15_000 });
+    await run(300);
+    const pt = await sfo(`window.__sfo.screenOfPerson(${samplePassenger.serial})`);
+    if (pt && pt.onScreen) await page.mouse.click(pt.x, pt.y);
+    const sel = await sfo('window.__sfo.selectedEntity()');
+    const txt = (await page.isVisible('.inspector')) ? await page.textContent('.inspector') : '';
+    await check(
+      'clicking a passenger opens a grounded person inspector',
+      sel?.kind === 'person' && /Passenger/.test(txt) && /Now/.test(txt) && /Heading to/.test(txt) && /Flight/.test(txt),
+      `${JSON.stringify(sel)} · ${txt.slice(0, 120)}`,
+    );
+  } else {
+    await check('clicking a passenger opens a grounded person inspector', false, 'no passenger found on departures');
+  }
+  const sampleStaff = await page.evaluate(() => {
+    const t = window.__sfo.sim().terminals;
+    const p = t.people;
+    for (let id = 0; id < p.high; id += 1) {
+      if (!p.alive[id] || p.role[id] === 0 || p.floor[id] === 0 || p.act[id] === 8) continue;
+      const info = t.inspectPerson(p.serial[id]);
+      if (info && info.post) return { serial: p.serial[id], x: p.x[id], y: p.y[id], h: p.h[id] };
+    }
+    return null;
+  });
+  if (sampleStaff) {
+    await page.evaluate((s) => window.__sfo.camera.setView({ x: s.x, y: s.y, h: s.h, distance: 16, tilt: 45, bearing: 20 }, true), sampleStaff);
+    await page.waitForFunction(() => window.__sfo.settled(), null, { timeout: 15_000 });
+    await run(300);
+    const pt = await sfo(`window.__sfo.screenOfPerson(${sampleStaff.serial})`);
+    if (pt && pt.onScreen) await page.mouse.click(pt.x, pt.y);
+    const sel = await sfo('window.__sfo.selectedEntity()');
+    const txt = (await page.isVisible('.inspector')) ? await page.textContent('.inspector') : '';
+    await check(
+      'clicking a staff member opens a grounded staff inspector',
+      sel?.kind === 'person' && /Staff/.test(txt) && /Post/.test(txt) && /Now/.test(txt),
+      `${JSON.stringify(sel)} · ${txt.slice(0, 120)}`,
+    );
+  } else {
+    await check('clicking a staff member opens a grounded staff inspector', false, 'no staffed post found');
+  }
+  await page.click('[data-inside="arrivals"]');
+  await run(400);
+  const sampleBag = await page.evaluate(() => {
+    const ids = window.__sfo.visibleEntities().bags;
+    const t = window.__sfo.sim().terminals;
+    for (const id of ids) {
+      if (id <= 0) continue;
+      const pos = window.__sfo.bagPosition(id);
+      const info = t.inspectBag(id);
+      if (pos && info && /Carousel/.test(info.now)) return { id, x: pos.x, y: pos.y, h: pos.h };
+    }
+    return null;
+  });
+  if (sampleBag) {
+    await page.evaluate((b) => window.__sfo.camera.setView({ x: b.x, y: b.y, h: b.h, distance: 12, tilt: 50, bearing: 0 }, true), sampleBag);
+    await page.waitForFunction(() => window.__sfo.settled(), null, { timeout: 15_000 });
+    await run(300);
+    const pt = await sfo(`window.__sfo.screenOfBag(${sampleBag.id})`);
+    if (pt && pt.onScreen) await page.mouse.click(pt.x, pt.y);
+    const sel = await sfo('window.__sfo.selectedEntity()');
+    const txt = (await page.isVisible('.inspector')) ? await page.textContent('.inspector') : '';
+    await check(
+      'clicking a suitcase opens a grounded baggage inspector',
+      sel?.kind === 'bag' && /Baggage/.test(txt) && /Belongs to/.test(txt) && /Heading to/.test(txt),
+      `${JSON.stringify(sel)} · ${txt.slice(0, 120)}`,
+    );
+  } else {
+    await check('clicking a suitcase opens a grounded baggage inspector', false, 'no bag found on claim carousel');
+  }
+  await page.keyboard.press('Escape');
+  await page.click('[data-inside="off"]');
+  await page.click('[data-speed="1"]');
 
   // The map sends the real camera to a selected public place and draws its floor.
   await page.keyboard.press('KeyM');

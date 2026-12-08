@@ -55,6 +55,16 @@ function towbar(): THREE.BufferGeometry {
   return b.build();
 }
 
+export interface DrawnRampCrew {
+  key: string;
+  kind: GseKind;
+  aircraftId: number;
+  visitId: number;
+  x: number;
+  y: number;
+  h: number;
+}
+
 export class GseLayer {
   readonly group = new THREE.Group();
   private readonly meshes = new Map<GseKind, THREE.InstancedMesh>();
@@ -71,6 +81,11 @@ export class GseLayer {
   private readonly grip = new THREE.Vector3();
   private readonly cases: LuggageBatches;
   private readonly models: Models;
+  private pickBagCap = 2200;
+  private pickBagCount = 0;
+  private pickBagId = new Float64Array(2200);
+  private pickBagPos = new Float32Array(2200 * 3);
+  private pickCrew: DrawnRampCrew[] = [];
   /** Equipment is skipped when the camera is too far for it to cover a pixel. */
   maxDistance = 2600;
 
@@ -120,11 +135,39 @@ export class GseLayer {
     }
   }
 
+  /** Drawn ramp suitcases with real caseIds on belt loaders and stand carts. */
+  drawnBags(): { count: number; id: Float64Array; pos: Float32Array } {
+    return { count: this.pickBagCount, id: this.pickBagId, pos: this.pickBagPos };
+  }
+
+  /** Last drawn world position of ramp suitcase `id`, or null. */
+  positionOfBag(id: number): { x: number; y: number; h: number } | null {
+    for (let i = 0; i < this.pickBagCount; i += 1) {
+      if (this.pickBagId[i] === id) {
+        const o = i * 3;
+        return { x: this.pickBagPos[o], y: this.pickBagPos[o + 1], h: this.pickBagPos[o + 2] };
+      }
+    }
+    return null;
+  }
+
+  /** Drawn outdoor ramp workers around parked aircraft on the last frame. */
+  drawnCrew(): readonly DrawnRampCrew[] {
+    return this.pickCrew;
+  }
+
+  /** Last drawn world position of ramp worker `key`, or null. */
+  positionOfCrew(key: string): DrawnRampCrew | null {
+    return this.pickCrew.find((c) => c.key === key) ?? null;
+  }
+
   /** Place the equipment for every aircraft at `now`; `alpha` eases between simulation steps. */
   update(aircraft: readonly Aircraft[], now: number, alpha: number, cameraDistance: number, rampJob?: RampJobLookup): void {
     for (const kind of this.meshes.keys()) this.counts.set(kind, 0);
     for (const crowd of this.crowds.values()) crowd.begin();
     this.cases.begin();
+    this.pickBagCount = 0;
+    this.pickCrew.length = 0;
     this.now = now;
     if (cameraDistance <= this.maxDistance && (this.meshes.size || this.cases.available)) {
       for (const a of aircraft) {
@@ -142,8 +185,10 @@ export class GseLayer {
           const px = x + c * p.along - s * p.side;
           const py = y + s * p.along + c * p.side;
           const crowd = this.crowds.get(p.kind);
-          if (crowd) this.person(crowd, mix(a.id, p.kind === 'handler' ? 71 : k), px, py, h + p.turn, p);
-          else this.put(p, px, py, h + p.turn, a.visit.id);
+          if (crowd) {
+            this.person(crowd, mix(a.id, p.kind === 'handler' ? 71 : k), px, py, h + p.turn, p);
+            this.pickCrew.push({ key: `${a.visit.id}:${p.kind}:${k}`, kind: p.kind, aircraftId: a.id, visitId: a.visit.id, x: px, y: py, h: p.h });
+          } else this.put(p, px, py, h + p.turn, a.visit.id);
         }
       }
     }
@@ -192,6 +237,14 @@ export class GseLayer {
         this.matrix.elements[14] += (palm.z - this.grip.z) * p.handLock;
       }
       this.cases.add(id, this.matrix);
+      if (p.caseId !== undefined && this.pickBagCount < this.pickBagCap) {
+        const i = this.pickBagCount++;
+        const e = this.matrix.elements;
+        this.pickBagId[i] = p.caseId;
+        this.pickBagPos[i * 3] = e[12];
+        this.pickBagPos[i * 3 + 1] = -e[14];
+        this.pickBagPos[i * 3 + 2] = e[13] + 0.18;
+      }
       return;
     }
     const mesh = this.meshes.get(p.kind);

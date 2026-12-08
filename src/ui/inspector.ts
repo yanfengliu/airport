@@ -1,13 +1,24 @@
-// The inspector: a card about the aircraft picked on the map or the flight board, with a button
-// to follow it with the camera.
+// The inspector: a live simulation-grounded card about the aircraft, person (passenger or staff)
+// or baggage item picked on the map or flight board, with cross-links and camera Follow.
 
 import { el, setText } from './dom.ts';
 
+export interface InspectorLink {
+  label: string;
+  title?: string;
+  onClick(): void;
+}
+
+export type InspectorValue = string | { text?: string; links: InspectorLink[] };
+
 export interface InspectorInfo {
+  kind?: 'aircraft' | 'person' | 'bag';
+  badge?: string;
   title: string;
   subtitle: string;
-  rows: [string, string][];
+  rows: [string, InspectorValue][];
   following: boolean;
+  canFollow?: boolean;
 }
 
 export interface Inspector {
@@ -17,37 +28,75 @@ export interface Inspector {
 }
 
 export function createInspector(actions: { toggleFollow(): void; close(): void }): Inspector {
+  const badge = el('div', { class: 'inspect-badge' });
   const title = el('div', { class: 'inspect-title' });
   const subtitle = el('div', { class: 'ops-dim' });
   const table = el('dl', { class: 'ops-stats' });
-  const follow = el('button', { class: 'chip', text: 'Follow', title: 'Keep the camera on this aircraft (F)', attrs: { type: 'button', 'data-action': 'follow' }, on: { click: () => actions.toggleFollow() } });
+  const follow = el('button', { class: 'chip', text: 'Follow', title: 'Keep the camera on this selection (F)', attrs: { type: 'button', 'data-action': 'follow' }, on: { click: () => actions.toggleFollow() } });
   const close = el('button', { class: 'chip ghost', text: 'Close', title: 'Close (Esc)', attrs: { type: 'button', 'data-action': 'close' }, on: { click: () => actions.close() } });
-  const root = el('aside', { class: 'panel inspector', attrs: { 'aria-label': 'Aircraft' } }, [title, subtitle, table, el('div', { class: 'ops-chips' }, [follow, close])]);
+  const root = el('aside', { class: 'panel inspector', attrs: { 'aria-label': 'Inspector' } }, [badge, title, subtitle, table, el('div', { class: 'ops-chips' }, [follow, close])]);
   root.hidden = true;
-  const cells: { dt: HTMLElement; dd: HTMLElement }[] = [];
+  const cells: { dt: HTMLElement; dd: HTMLElement; key: string }[] = [];
   return {
     root,
     show(info) {
       root.hidden = info === null;
-      if (!info) return;
+      if (!info) {
+        delete root.dataset.kind;
+        return;
+      }
+      root.dataset.kind = info.kind ?? 'aircraft';
+      root.setAttribute('aria-label', info.badge ?? 'Inspector');
+      badge.hidden = !info.badge;
+      setText(badge, info.badge ?? '');
       setText(title, info.title);
       setText(subtitle, info.subtitle);
       info.rows.forEach(([label, value], i) => {
         let cell = cells[i];
         if (!cell) {
-          cell = { dt: el('dt'), dd: el('dd') };
+          cell = { dt: el('dt'), dd: el('dd'), key: '' };
           cells.push(cell);
           table.append(cell.dt, cell.dd);
         }
         setText(cell.dt, label);
-        setText(cell.dd, value);
+        if (typeof value === 'string') {
+          if (cell.key !== `s:${value}`) {
+            cell.dd.replaceChildren();
+            cell.dd.textContent = value;
+            cell.key = `s:${value}`;
+          }
+        } else {
+          const sig = `l:${value.text ?? ''}|${value.links.map((l) => l.label).join('|')}`;
+          if (cell.key !== sig) {
+            cell.dd.replaceChildren();
+            if (value.text) cell.dd.append(el('span', { class: 'inspect-note', text: value.text }));
+            if (value.links.length) {
+              const wrap = el('span', { class: 'inspect-links' });
+              for (const link of value.links) {
+                wrap.append(
+                  el('button', {
+                    class: 'inspect-link',
+                    text: link.label,
+                    title: link.title,
+                    attrs: { type: 'button' },
+                    on: { click: () => link.onClick() },
+                  }),
+                );
+              }
+              cell.dd.append(wrap);
+            }
+            cell.key = sig;
+          }
+        }
       });
       for (let i = info.rows.length; i < cells.length; i += 1) {
         cells[i].dt.remove();
         cells[i].dd.remove();
       }
       cells.length = info.rows.length;
-      follow.classList.toggle('on', info.following);
+      const canFollow = info.canFollow !== false;
+      follow.hidden = !canFollow;
+      follow.classList.toggle('on', canFollow && info.following);
       setText(follow, info.following ? 'Following' : 'Follow');
     },
   };
