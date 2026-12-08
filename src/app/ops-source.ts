@@ -64,7 +64,7 @@ export function opsSnapshot(sim: Sim): OpsSnapshot {
 
   const checkpoints: OpsSnapshot['checkpoints'] = [];
   let people = 0;
-  let bags: OpsSnapshot['bags'] = { inSystem: 0, onBelts: 0, loading: 0, unloading: 0, collected: 0, held: 0, mishandled: 0 };
+  let bags: OpsSnapshot['bags'] = { inSystem: 0, inBhs: 0, inEbs: 0, atMakeUp: 0, activeTugs: 0, baggageStaff: 0, onBelts: 0, loading: 0, unloading: 0, collected: 0, held: 0, mishandled: 0 };
   const t = sim.terminals;
   if (t) {
     for (const place of new Set(t.plan.checkpoint.values())) {
@@ -85,8 +85,21 @@ export function opsSnapshot(sim: Sim): OpsSnapshot {
       if (job?.direction === 'unload') unloading++;
     }
     const b = t.stats.bags;
-    bags = { inSystem: t.bagsInSystem(), onBelts, loading, unloading, collected: b.collected, held: t.bagsHeldAtServices(),
-      mishandled: (b.leftBehind + b.misrouted + b.lost + b.sentOn) / Math.max(1, b.checked + b.transferAccepted + b.arrived) };
+    const logi = t.baggageLogistics.stats();
+    bags = {
+      inSystem: t.bagsInSystem(),
+      inBhs: logi.inCollectorOrChute + logi.inBhsScreening,
+      inEbs: logi.inEarlyBagStore,
+      atMakeUp: logi.atMakeUp,
+      activeTugs: logi.activeTugs,
+      baggageStaff: logi.workersOnDuty,
+      onBelts,
+      loading,
+      unloading,
+      collected: b.collected,
+      held: t.bagsHeldAtServices(),
+      mishandled: (b.leftBehind + b.misrouted + b.lost + b.sentOn) / Math.max(1, b.checked + b.transferAccepted + b.arrived),
+    };
     const here = t.audit();
     people = here.departingHere + here.arrivingHere + here.staffHere;
   }

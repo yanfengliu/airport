@@ -585,6 +585,28 @@ export const CONFIG = {
     hitch: 60,
   },
 
+  baggageLogistics: {
+    /** Seconds a bag rides the check-in desk scale & rear belt before handing off to the row collector belt. */
+    deskBeltSeconds: 6,
+    /** Speed of BHS conveyor belts and decline chutes, metres a second. */
+    conveyorSpeed: 1.35,
+    /** Seconds a make-up or inbound intake handler takes to lift one bag between belt and cart. */
+    handlerLiftSeconds: 3.5,
+    /** Cruising speed of apron baggage tugs along airside service roads, metres a second (~13.5 mph). */
+    tugSpeed: 6.0,
+    /** Seconds an inbound tug takes to drive out to an arriving aircraft before unloading begins. */
+    inboundApproachSeconds: 45,
+    /** Seconds an empty tug takes to return to its BHS staging bay after finishing a stand or dock delivery. */
+    emptyReturnSeconds: 50,
+    /** Minimum longitudinal spacing between baggage tugs travelling the same airside lane, metres. */
+    tugSpacing: 14,
+    /** Seconds a bag rides the inbound feeder conveyor from intake dock through the claim feed hood. */
+    intakeBeltSeconds: 18,
+    /** Shift cadence for BHS and apron logistics personnel (hours). */
+    shiftHours: 8,
+    shiftsFrom: 6,
+  },
+
   oddSize: {
     /**
      * Odd-size items (work unit 8 M3, src/sim/behaviour/baggage/odd-size.ts): of the parties

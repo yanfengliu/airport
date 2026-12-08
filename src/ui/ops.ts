@@ -21,7 +21,20 @@ export interface OpsSnapshot {
   gates: { occupied: number; usable: number };
   /** Each checkpoint: lanes open of all, people waiting, and the recent wait in seconds. */
   checkpoints: { id: number; name: string; open: number; lanes: number; line: number; wait: number; closed: boolean }[];
-  bags: { inSystem: number; onBelts: number; loading: number; unloading: number; collected: number; held: number; mishandled: number };
+  bags: {
+    inSystem: number;
+    inBhs: number;
+    inEbs: number;
+    atMakeUp: number;
+    activeTugs: number;
+    baggageStaff: number;
+    onBelts: number;
+    loading: number;
+    unloading: number;
+    collected: number;
+    held: number;
+    mishandled: number;
+  };
   crews: { fuel: number; inspection: number; cleaning: number; queued: number };
   concessions: { open: number; outlets: number; soldOut: number; unitsSold: number; deliveries: number; revenue: number } | null;
   curbs: { dropOff: number; pickUp: number } | null;
@@ -101,6 +114,11 @@ export function createOpsPanel(presets: readonly { id: string; label: string }[]
   const securityRows = new Map<number, { row: HTMLElement; lanes: HTMLElement; wait: HTMLElement; line: HTMLElement; button: HTMLButtonElement }>();
   const bags = stats([
     ['inSystem', 'Checked bags awaiting loading'],
+    ['inBhs', 'In BHS conveyors & screening'],
+    ['inEbs', 'In Early Bag Store'],
+    ['atMakeUp', 'At flight make-up'],
+    ['activeTugs', 'Apron baggage tugs running'],
+    ['baggageStaff', 'Baggage logistics staff on duty'],
     ['unloading', 'Aircraft unloading bags'],
     ['loading', 'Aircraft loading bags'],
     ['onBelts', 'Bags on the claim belts'],
@@ -203,6 +221,11 @@ export function createOpsPanel(presets: readonly { id: string; label: string }[]
     }
 
     bags.set('inSystem', s.bags.inSystem.toLocaleString('en-US'));
+    bags.set('inBhs', s.bags.inBhs.toLocaleString('en-US'));
+    bags.set('inEbs', s.bags.inEbs.toLocaleString('en-US'));
+    bags.set('atMakeUp', s.bags.atMakeUp.toLocaleString('en-US'));
+    bags.set('activeTugs', String(s.bags.activeTugs));
+    bags.set('baggageStaff', String(s.bags.baggageStaff));
     bags.set('unloading', String(s.bags.unloading));
     bags.set('loading', String(s.bags.loading));
     bags.set('collected', s.bags.collected.toLocaleString('en-US'));

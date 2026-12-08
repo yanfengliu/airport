@@ -14,11 +14,12 @@ export const DAY_JUMPS: { id: string; label: string; seconds: number }[] = [
 ];
 
 /** What the view shows of the terminals: their roofs, or one level inside them. */
-export type Inside = 'off' | 'departures' | 'arrivals';
+export type Inside = 'off' | 'departures' | 'arrivals' | 'baggage';
 export const INSIDE: { id: Inside; label: string; title: string }[] = [
   { id: 'off', label: 'Roofs', title: 'Show the terminals from outside (I cycles)' },
   { id: 'departures', label: 'Departures', title: 'Lift the roofs: check-in, security, shops and gates (I cycles)' },
   { id: 'arrivals', label: 'Arrivals', title: 'Lift the roofs: baggage claim and the way out (I cycles)' },
+  { id: 'baggage', label: 'Baggage', title: 'Lift the floors: baggage handling halls, conveyors, sorting and personnel (I cycles)' },
 ];
 
 /** Panels the top bar opens and closes, with the key that does the same. */

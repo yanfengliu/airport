@@ -58,6 +58,7 @@ export interface ClaimBagStatus {
   carried: boolean;
 }
 export class BaggageClaim {
+  onFed?: (id: number, fedAt: number) => void;
   private readonly belts: Belt[];
   private readonly flights = new WeakMap<{id:number},number>();
   private readonly parties = new Map<number, CheckedCase[]>();
@@ -177,6 +178,7 @@ export class BaggageClaim {
         belt.waiting.shift();
         item.slot = slot;
         item.fedAt = feed * belt.tick;
+        this.onFed?.(item.id, item.fedAt);
         for (let k = 0; k < item.places; k++) belt.slots[(slot + k) % n] = item;
         belt.fed++;
         this.counts.delivered++;

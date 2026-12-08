@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { bridgeCutaway } from '../render/bridge-cutaway.ts';
 import { MapCamera } from '../render/camera.ts';
 import { AircraftLayer } from '../render/dynamic/aircraft-layer.ts';
+import { BaggageLogisticsLayer } from '../render/dynamic/baggage-logistics-layer.ts';
 import { BridgeLayer } from '../render/dynamic/bridge-layer.ts';
 import { GseLayer } from '../render/dynamic/gse-layer.ts';
 import { PeopleLayer } from '../render/dynamic/people-layer.ts';
@@ -116,6 +117,7 @@ async function start(): Promise<void> {
   let owed = 0;
   const aircraftLayer = new AircraftLayer(models, world.bridgeEnds);
   const gseLayer = new GseLayer(new Set(layout.airfield.stands.filter((s) => !s.contact).map((s) => s.id)), models);
+  const baggageLogisticsLayer = new BaggageLogisticsLayer(models);
   const rampJob = (visitId: number, now: number) => sim.terminals?.currentRampJob(visitId, now);
   const bridgeLayer = new BridgeLayer(world.bridgeEnds, models);
   const showBridgeInterior = bridgeCutaway(world.fixedBridges, bridgeLayer.group);
@@ -140,9 +142,9 @@ async function start(): Promise<void> {
   const ensureInteriors = (): void => {
     if (interiors) return;
     interiors = buildInteriors(layout, sim.terminals!, models);
-    stage.scene.add(interiors.departures, interiors.arrivals);
+    stage.scene.add(interiors.departures, interiors.arrivals, interiors.baggage);
   };
-  stage.scene.add(aircraftLayer.group, gseLayer.group, bridgeLayer.group, vehicleLayer.group, garageCarLayer.group, parked.group, trainLayer.group, peopleLayer.group);
+  stage.scene.add(aircraftLayer.group, gseLayer.group, baggageLogisticsLayer.group, bridgeLayer.group, vehicleLayer.group, garageCarLayer.group, parked.group, trainLayer.group, peopleLayer.group);
   let inside: Inside = 'off';
   /** Lift the terminal roofs and show one level inside, or put them back. */
   const setInside = (next: Inside): void => {
@@ -153,14 +155,16 @@ async function start(): Promise<void> {
     if (interiors) {
       interiors.departures.visible = next === 'departures';
       interiors.arrivals.visible = next === 'arrivals';
-      if (next === 'off') interiors.clearDrawnBags();
+      interiors.baggage.visible = next === 'baggage';
+      if (next === 'off' || next === 'baggage') interiors.clearDrawnBags();
     }
+    baggageLogisticsLayer.setInside(next);
     peopleLayer.group.visible = true;
     peopleLayer.showCurb = true;
     peopleLayer.floors = [next === 'arrivals', next === 'departures', next === 'departures'];
   };
   const asked = params.get('inside');
-  setInside(asked === 'departures' || asked === 'arrivals' ? asked : 'off');
+  setInside(asked === 'departures' || asked === 'arrivals' || asked === 'baggage' ? asked : 'off');
   let speed = Number(params.get('speed') ?? 1);
   if (!Number.isFinite(speed) || speed < 0) speed = 1;
   let resumeSpeed = speed || 1;
@@ -191,8 +195,33 @@ async function start(): Promise<void> {
   const hudRoot = document.querySelector<HTMLElement>('#hud')!;
   const panels: Record<PanelId, boolean> = { map: false, flights: params.get('board') === '1', ops: params.get('ops') === '1' };
   const baggageRoom = createBaggageRoom(models, stage.renderer, () => sim);
+  const viewBaggageHandling = (): void => {
+    const t = sim.terminals;
+    if (!t) {
+      baggageRoom.open();
+      return;
+    }
+    const halls = t.baggageLogistics.network.halls;
+    // Focus on whichever real SFO BHS hall currently has the most active bags.
+    const counts = new Map<string, number>();
+    for (const b of t.baggageLogistics.bags()) {
+      if (b.zone === 'baggage') counts.set(b.hallId, (counts.get(b.hallId) ?? 0) + 1);
+    }
+    let best = halls[0];
+    let bestCount = -1;
+    for (const h of halls) {
+      const n = counts.get(h.id) ?? 0;
+      if (n > bestCount) { best = h; bestCount = n; }
+    }
+    if (!best) return;
+    presetId = null;
+    camera.setFollow(null);
+    followed = null;
+    showLevel('baggage');
+    camera.setView({ x: best.x, y: best.y, h: best.h + 1, distance: 55, bearing: 25, tilt: 48 });
+  };
   const ops = createOpsPanel(WEATHER_PRESETS, {
-    openBaggageRoom: () => baggageRoom.open(),
+    openBaggageRoom: viewBaggageHandling,
     setWeather: (id) => {
       operator.weather = id;
       sim.setWeather(weatherOf(id));
@@ -212,7 +241,7 @@ async function start(): Promise<void> {
       refreshPanels();
     },
   });
-  const pickSources = (): PickSources => ({ aircraft: aircraftLayer, people: peopleLayer, gse: gseLayer, interiors });
+  const pickSources = (): PickSources => ({ aircraft: aircraftLayer, people: peopleLayer, gse: gseLayer, baggageLogistics: baggageLogisticsLayer, interiors });
   /** The entity shown in the inspector, and the one the camera follows; null for none. */
   let selected: SelectedEntity | null = null;
   let followed: SelectedEntity | null = null;
@@ -295,7 +324,7 @@ async function start(): Promise<void> {
   const showLevel = (next: Inside): void => {
     setInside(next);
     if (!panels.map) return;
-    if (next === 'off') togglePanel('map');
+    if (next === 'off' || next === 'baggage') togglePanel('map');
     else map.open(next);
   };
   camera.onClick = (x, y) => {
@@ -397,6 +426,7 @@ async function start(): Promise<void> {
     if (sim.transit) trainLayer.update(sim.transit, owed / CONFIG.dt, sim.time + owed);
     if (sim.terminals) {
       garageCarLayer.update(sim.terminals.garageWalks.cars, owed / CONFIG.dt, camera.distance, lamps);
+      baggageLogisticsLayer.update(sim.terminals.baggageLogistics, owed / CONFIG.dt, camera.distance, poseTime);
       peopleLayer.fittings = sim.terminals.fittings;
       peopleLayer.claims = sim.terminals;
       peopleLayer.update(sim.terminals.people, owed / CONFIG.dt, camera.distance, camera.x, camera.y, poseTime);
@@ -471,7 +501,15 @@ async function start(): Promise<void> {
     renderInfo: () => ({ calls: stage.renderer.info.render.calls, triangles: stage.renderer.info.render.triangles }),
     ops: () => opsSnapshot(sim),
     /** What is drawn: the terminal roofs, each cut-away level, the walkers; and the weather's haze. */
-    layers: () => ({ roofs: world.terminalShell.visible, departures: interiors?.departures.visible ?? false, arrivals: interiors?.arrivals.visible ?? false, people: peopleLayer.group.visible, haze: stage.haze, fog: stage.fogDensity }),
+    layers: () => ({
+      roofs: world.terminalShell.visible,
+      departures: interiors?.departures.visible ?? false,
+      arrivals: interiors?.arrivals.visible ?? false,
+      baggage: interiors?.baggage.visible ?? false,
+      people: peopleLayer.group.visible,
+      haze: stage.haze,
+      fog: stage.fogDensity,
+    }),
     selected: () => (selected?.kind === 'aircraft' ? selected.id : null),
     selectedEntity: () => selected,
     following: () => (camera.isFollowing && followed?.kind === 'aircraft' ? followed.id : null),
@@ -485,10 +523,15 @@ async function start(): Promise<void> {
       return pos ? screenOfWorld(stage.camera, canvas, pos.x, pos.y, pos.h + 0.9) : null;
     },
     screenOfBag: (id: number) => {
-      const pos = interiors?.positionOfBag(id) ?? gseLayer.positionOfBag(id) ?? peopleLayer.positionOfBag(id);
+      const pos = interiors?.positionOfBag(id) ?? baggageLogisticsLayer.positionOfBag(id) ?? gseLayer.positionOfBag(id) ?? peopleLayer.positionOfBag(id);
       return pos ? screenOfWorld(stage.camera, canvas, pos.x, pos.y, pos.h) : null;
     },
-    bagPosition: (id: number) => interiors?.positionOfBag(id) ?? gseLayer.positionOfBag(id) ?? peopleLayer.positionOfBag(id) ?? null,
+    screenOfBaggageWorker: (id: string) => {
+      const pos = baggageLogisticsLayer.positionOfWorker(id);
+      return pos ? screenOfWorld(stage.camera, canvas, pos.x, pos.y, pos.h + 0.9) : null;
+    },
+    bagPosition: (id: number) => interiors?.positionOfBag(id) ?? baggageLogisticsLayer.positionOfBag(id) ?? gseLayer.positionOfBag(id) ?? peopleLayer.positionOfBag(id) ?? null,
+    baggageStats: () => sim.terminals?.baggageLogistics.stats() ?? null,
     visibleEntities: () => {
       const dp = peopleLayer.drawnPeople();
       const people: number[] = [];
@@ -498,11 +541,12 @@ async function start(): Promise<void> {
         if (!seen.has(s)) { seen.add(s); people.push(s); }
       }
       const bags: number[] = [];
-      for (const batch of [interiors?.drawnBags(), gseLayer.drawnBags(), peopleLayer.drawnBags()]) {
+      for (const batch of [interiors?.drawnBags(), baggageLogisticsLayer.drawnBags(), gseLayer.drawnBags(), peopleLayer.drawnBags()]) {
         if (!batch) continue;
         for (let i = 0; i < batch.count; i += 1) bags.push(batch.id[i]);
       }
-      return { people, bags };
+      const baggageWorkers = baggageLogisticsLayer.drawnWorkers().map((w) => w.id);
+      return { people, bags, baggageWorkers };
     },
     /** Screen position of the middle of an aircraft's right wing, `share` of the way out to the tip, as drawn. */
     wingPoint: (id: number, share = 0.6) => {

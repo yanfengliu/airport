@@ -11,6 +11,8 @@
 
 import { BaggageRamp, nextFlight, type BagRoomSite, type Offload, type OutboundBagCounts } from './baggage-ramp.ts';
 import { BaggageClaim } from './baggage-claim.ts';
+import { BaggageLogistics, type BaggageWorkerInspection } from './baggage-logistics.ts';
+import { buildBaggageNetwork } from '../../shared/baggage-network.ts';
 import {
   bagKindOf,
   clockAt,
@@ -667,6 +669,8 @@ export class Terminals {
   readonly events: { time: number; kind: string; text: string }[] = [];
   private readonly ramp: BaggageRamp;
   private readonly reclaim: BaggageClaim;
+  /** Physical SFO BHS conveyors, screening/make-up halls, live apron tug trains and baggage personnel. */
+  readonly baggageLogistics: BaggageLogistics;
   private readonly claimStances: ClaimStance[][];
   private readonly claimLines: ClaimLine[];
   private readonly claimFields = new Map<number, number>();
@@ -1162,6 +1166,25 @@ export class Terminals {
     };
     this.ramp = new BaggageRamp(this.stats.bags, rng.fork('bag-room'), this.bagRoomSite());
     this.reclaim = new BaggageClaim(this.fittings.carousels, this.stats.bags);
+    const bagNet = buildBaggageNetwork(layout, this.plan, this.queues, this.fittings.carousels);
+    this.baggageLogistics = new BaggageLogistics(
+      bagNet,
+      rng.fork('baggage-logistics'),
+      (visitId) => this.book.visits.get(visitId),
+      (visit) => this.areaOf(visit),
+      now,
+    );
+    this.ramp.observer = {
+      onSort: (id, visitId, enteredAt, readyAt, opensAt, closesAt, flags, input, fromVisitId) =>
+        this.baggageLogistics.onSortScheduled(id, visitId, enteredAt, readyAt, opensAt, closesAt, flags, input, fromVisitId),
+      onMakeUpCart: (id, visitId, at, slot) => this.baggageLogistics.onMakeUpCart(id, visitId, at, slot),
+      onCartDispatched: (visitId, ids, leftAt, arriveAt, via, fromVisitId) =>
+        this.baggageLogistics.onCartDispatched(visitId, ids, leftAt, arriveAt, via, fromVisitId),
+      onSortedTransferDrive: (visitId, fromVisitId, ids, leftAt, arriveAt) =>
+        this.baggageLogistics.onSortedTransferDrive(visitId, fromVisitId, ids, leftAt, arriveAt),
+      onLoadBatch: (visitId, ids, startsAt, endsAt) => this.baggageLogistics.onLoadBatch(visitId, ids, startsAt, endsAt),
+    };
+    this.reclaim.onFed = (id, fedAt) => this.baggageLogistics.onClaimFed(id, fedAt);
     this.claimStances = claimStances(this.fittings, this.plan, this.people, this.innerWalls);
     const receiving = receivingCells(this.plan, this.fittings, this.claimStances, this.innerWalls, layout.terminals);
     this.claimLines = this.claimStances.map((fronts, belt) => {
@@ -2553,6 +2576,7 @@ export class Terminals {
     this.reclaim.advance(now, (party, carousel, phase) => this.atPickupEdge(party, carousel, phase));
     this.people.step(now, dt, 0, 1);
     this.people.stepQueues(now);
+    this.baggageLogistics.step(now);
     // Finish scanners due this tick before closing any flight at its cutoff.
     if (housekeeping) this.manageBoarding(now);
   }
@@ -2573,6 +2597,7 @@ export class Terminals {
     this.tendServices(now);
     this.tendCustoms();
     this.ramp.advance(now, first);
+    if (first) this.baggageLogistics.step(now);
     for (const line of this.claimLines) line.clearVacated(this.people);
     this.pruneDrops();
     this.watchStations(now);
@@ -4230,6 +4255,7 @@ export class Terminals {
         const ready = unloaded + this.rng.range(wide ? 430 : 320, wide ? 620 : 475);
         this.reclaim.register(caseId, this.people.serial[id], size, carousel, ready, this.rng.chance(0.003));
         this.recordCaseOwner(caseId, { serial: this.people.serial[id], visitId: visit.id, direction: 'arriving', carousel, recordedAt: this.now });
+        if (carousel >= 0) this.baggageLogistics.onInboundClaimBag(caseId, visit.id, carousel, unloaded, ready);
       }
       // Now and then a party has an odd-size item besides its bags. Carried by hand from the ramp, it
       // comes out later than they do, at the odd-size claim near the hall if there is one, else on
@@ -4241,6 +4267,7 @@ export class Terminals {
         const oddBelt = this.oddBeltOf.get(claim.id) ?? carousel;
         this.reclaim.register(caseId, this.people.serial[id], size, oddBelt, ready, this.oddRng.chance(0.003));
         this.recordCaseOwner(caseId, { serial: this.people.serial[id], visitId: visit.id, direction: 'arriving', carousel: oddBelt, recordedAt: this.now });
+        if (oddBelt >= 0) this.baggageLogistics.onInboundClaimBag(caseId, visit.id, oddBelt, unloaded, ready);
       }
       // Bags whose owners did not fly with them, as a bag may on a flight within the US, come
       // round with the rest, nobody coming for them, where the hall has an office to see to them.
@@ -4248,8 +4275,10 @@ export class Terminals {
         for (let b = 0; b < bags; b++) {
           if (!this.serviceRng.chance(CONFIG.baggageService.withoutOwner)) continue;
           const caseId = this.ramp.caseId(), unloaded = this.ramp.unload(visit, this.now, caseId);
-          this.reclaim.registerUnowned(caseId, carousel, unloaded + this.serviceRng.range(wide ? 430 : 320, wide ? 620 : 475));
+          const ready = unloaded + this.serviceRng.range(wide ? 430 : 320, wide ? 620 : 475);
+          this.reclaim.registerUnowned(caseId, carousel, ready);
           this.recordCaseOwner(caseId, { serial: -1, visitId: visit.id, direction: 'arriving', carousel, recordedAt: this.now });
+          this.baggageLogistics.onInboundClaimBag(caseId, visit.id, carousel, unloaded, ready);
         }
       }
     }
@@ -4577,9 +4606,11 @@ export class Terminals {
     this.people.departureCases.delete(person);
     if (visit) this.checked(visit, person, ids);
     for (let i = 0; i < ids.length; i++) {
-      this.checkinCases.push({id:ids[i], at:this.now + i*1.2, place:place.id, server});
+      const at = this.now + i * 1.2;
+      this.checkinCases.push({id:ids[i], at, place:place.id, server});
       const prev = this.caseOwners.get(ids[i]);
       if (prev) { prev.checkinPlace = place.id; prev.checkinServer = server; }
+      if (visit) this.baggageLogistics.onCheckinDrop(ids[i], visit.id, place.id, server, at);
     }
     this.bags[person] = 0;
   }
@@ -6188,6 +6219,8 @@ export class Terminals {
       const { hallName, beltLabel } = this.carouselLabel(claim.carousel);
       return describeClaimStage(claim, hallName, beltLabel, now).short;
     }
+    const logi = this.baggageLogistics.describeBag(id);
+    if (logi && logi.stage !== 'checkinDesk') return logi.short;
     const ramp = this.ramp.inspectCase(id, now);
     if (ramp) {
       const v = this.book.visits.get(ramp.visitId);
@@ -6266,7 +6299,9 @@ export class Terminals {
     let location = 'SFO Terminal';
     let handler: string | null = null;
     let handlerSerial: number | null = null;
+    let handlerWorkerId: string | null = null;
     const hint = this.bagWorldHint(id, now);
+    const logi = this.baggageLogistics.describeBag(id);
 
     // 1. Currently in owner's departureCases (pre-check-in, garage deck, or handed back from baggage office).
     if (ownerIdx >= 0 && this.people.departureCases.get(ownerIdx)?.includes(id)) {
@@ -6299,7 +6334,7 @@ export class Terminals {
         headingTo = ownerSerial !== null ? `Awaiting owner (${ownerLabel})` : 'Awaiting claim / forwarding';
         handler = 'Baggage Service Office';
       }
-    } else if (claim && (!ramp || ramp.stage !== 'unloading')) {
+    } else if (claim && (claim.onBelt || claim.lifting || claim.carried || claim.lost)) {
       const { hallName, beltLabel } = this.carouselLabel(claim.carousel);
       const beltObj = this.fittings.carousels[claim.carousel];
       const stage = describeClaimStage(claim, hallName, beltLabel, now);
@@ -6324,6 +6359,12 @@ export class Terminals {
         location = beltObj ? `${this.buildingNameAt(beltObj.x, beltObj.y)} · ${hallName} ${beltLabel}` : `${hallName} ${beltLabel}`;
         headingTo = claim.swept ? `${hallName} Baggage Service Office` : `${hallName} ${beltLabel} → ${ownerLabel}`;
       }
+    } else if (logi) {
+      doing = logi.now;
+      headingTo = logi.headingTo;
+      location = logi.location;
+      handler = logi.handler;
+      handlerWorkerId = logi.workerId;
     } else if (ramp) {
       const fromVisit = ramp.fromVisitId !== undefined ? this.book.visits.get(ramp.fromVisitId) : undefined;
       const stage = describeRampStage(ramp, brief?.gate ?? null, fromVisit?.stand ?? null);
@@ -6368,10 +6409,16 @@ export class Terminals {
       location,
       handler,
       handlerSerial,
+      handlerWorkerId,
       x: hint?.x ?? null,
       y: hint?.y ?? null,
       h: hint?.h ?? null,
     };
+  }
+
+  /** Read-only simulation-grounded description of any BHS, apron tug or claim-intake worker. */
+  inspectBaggageWorker(workerId: string, now = this.now): BaggageWorkerInspection | null {
+    return this.baggageLogistics.inspectWorker(workerId, now);
   }
 
   /** Fallback 3D world position for bag `id` when not currently drawn in a visible cutaway layer. */
@@ -6381,6 +6428,8 @@ export class Terminals {
       const idx = decoded ? this.personBySerial(decoded.serial) : -1;
       return idx >= 0 ? { x: this.people.x[idx], y: this.people.y[idx], h: this.people.h[idx] + 0.5 } : null;
     }
+    const logi = this.baggageLogistics.describeBag(id);
+    if (logi) return { x: logi.x, y: logi.y, h: logi.h };
     const ownerRec = this.caseOwners.get(id);
     if (ownerRec && ownerRec.serial > 0) {
       const idx = this.personBySerial(ownerRec.serial);

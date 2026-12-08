@@ -3,6 +3,7 @@
 
 import * as THREE from 'three';
 import type { AircraftLayer } from '../render/dynamic/aircraft-layer.ts';
+import type { BaggageLogisticsLayer } from '../render/dynamic/baggage-logistics-layer.ts';
 import type { DrawnRampCrew, GseLayer } from '../render/dynamic/gse-layer.ts';
 import type { PeopleLayer } from '../render/dynamic/people-layer.ts';
 import { formatClock } from '../shared/sun.ts';
@@ -17,12 +18,14 @@ export type SelectedEntity =
   | { kind: 'aircraft'; id: number }
   | { kind: 'person'; serial: number }
   | { kind: 'bag'; id: number }
-  | { kind: 'rampCrew'; key: string };
+  | { kind: 'rampCrew'; key: string }
+  | { kind: 'baggageWorker'; id: string };
 
 export interface PickSources {
   aircraft: AircraftLayer;
   people: PeopleLayer;
   gse: GseLayer;
+  baggageLogistics: BaggageLogisticsLayer;
   interiors: {
     drawnBags(): { count: number; id: Float64Array; pos: Float32Array };
     positionOfBag(id: number): { x: number; y: number; h: number } | null;
@@ -35,6 +38,7 @@ export function sameEntity(a: SelectedEntity | null, b: SelectedEntity | null): 
   if (a.kind === 'person' && b.kind === 'person') return a.serial === b.serial;
   if (a.kind === 'bag' && b.kind === 'bag') return a.id === b.id;
   if (a.kind === 'rampCrew' && b.kind === 'rampCrew') return a.key === b.key;
+  if (a.kind === 'baggageWorker' && b.kind === 'baggageWorker') return a.id === b.id;
   return false;
 }
 
@@ -138,6 +142,7 @@ export function pickEntity(
   };
   scanBags(sources.interiors?.drawnBags(), false);
   scanBags(sources.gse.drawnBags(), false);
+  scanBags(sources.baggageLogistics.drawnBags(), false);
   scanBags(sources.people.drawnBags(), true);
 
   // 3. Visible people (terminal, bridge, curb, garage) and outdoor ramp crew.
@@ -181,6 +186,24 @@ export function pickEntity(
       bestPerson = { entity: { kind: 'rampCrew', key: crew.key }, dist, px };
     }
   }
+  for (const w of sources.baggageLogistics.drawnWorkers()) {
+    const feet = projectWorld(camera, box, w.x, w.y, w.h, scratch);
+    const head = projectWorld(camera, box, w.x, w.y, w.h + 1.72, scratchTop);
+    if (!feet || !head) continue;
+    const minY = Math.min(feet.sy, head.sy);
+    const maxY = Math.max(feet.sy, head.sy);
+    const span = maxY - minY;
+    const padX = Math.max(10, Math.min(26, span * 0.36 + 4));
+    const padY = Math.max(8, Math.min(16, span * 0.15 + 4));
+    const midX = (feet.sx + head.sx) * 0.5;
+    if (Math.abs(clientX - midX) > padX || clientY < minY - padY || clientY > maxY + padY) continue;
+    const clampedY = Math.max(minY, Math.min(maxY, clientY));
+    const px = Math.hypot(clientX - midX, clientY - clampedY);
+    const dist = (feet.dist + head.dist) * 0.5;
+    if (!bestPerson || dist < bestPerson.dist - 0.8 || (Math.abs(dist - bestPerson.dist) <= 0.8 && px < bestPerson.px)) {
+      bestPerson = { entity: { kind: 'baggageWorker', id: w.id }, dist, px };
+    }
+  }
 
   // 4. Depth-aware resolution:
   // Standalone bags (on check-in belts, claim carousels, pens, ramp loaders) beat nearby people
@@ -221,11 +244,16 @@ export function entityWorldPosition(sim: Sim, entity: SelectedEntity, sources: P
   if (entity.kind === 'bag') {
     return (
       sources.interiors?.positionOfBag(entity.id) ??
+      sources.baggageLogistics.positionOfBag(entity.id) ??
       sources.gse.positionOfBag(entity.id) ??
       sources.people.positionOfBag(entity.id) ??
       sim.terminals?.bagWorldHint(entity.id, sim.time) ??
       null
     );
+  }
+  if (entity.kind === 'baggageWorker') {
+    const w = sources.baggageLogistics.positionOfWorker(entity.id) ?? sim.terminals?.inspectBaggageWorker(entity.id, sim.time);
+    return w ? { x: w.x, y: w.y, h: w.h } : null;
   }
   const crew = sources.gse.positionOfCrew(entity.key);
   return crew ? { x: crew.x, y: crew.y, h: crew.h } : null;
@@ -387,6 +415,48 @@ export function describeEntity(
   const t = sim.terminals;
   if (!t) return null;
 
+  if (entity.kind === 'baggageWorker') {
+    const w = t.inspectBaggageWorker(entity.id, sim.time);
+    if (!w) return null;
+    const rows: [string, InspectorValue][] = [
+      ['Now', w.now],
+      ['Heading to', w.headingTo],
+      ['Post', w.post],
+      ['Shift', w.shift],
+    ];
+    if (w.flightSummary) {
+      const plane = aircraftForVisit(sim, w.visitId);
+      rows.push([
+        'Flight',
+        plane
+          ? { links: [{ label: w.flightSummary, title: 'Inspect this aircraft', onClick: () => onSelect({ kind: 'aircraft', id: plane.id }) }] }
+          : w.flightSummary,
+      ]);
+    }
+    if (w.bagIds.length) {
+      rows.push([
+        'Handling bags',
+        {
+          text: `${w.bagIds.length} active ${w.bagIds.length === 1 ? 'bag' : 'bags'}`,
+          links: w.bagIds.slice(0, 6).map((id) => ({
+            label: `Bag #${id}`,
+            title: `Inspect Bag #${id}`,
+            onClick: () => onSelect({ kind: 'bag', id }),
+          })),
+        },
+      ]);
+    }
+    rows.push(['Location', w.location]);
+    return {
+      kind: 'person',
+      badge: 'Baggage Staff',
+      title: w.roleLabel,
+      subtitle: `${w.facilityName} · ${w.post}`,
+      rows,
+      following,
+    };
+  }
+
   if (entity.kind === 'person') {
     const p = t.inspectPerson(entity.serial, sim.time);
     if (!p) return null;
@@ -468,11 +538,14 @@ export function describeEntity(
   }
   if (b.handler) {
     const handlerAlive = b.handlerSerial !== null && b.handlerSerial !== b.ownerSerial && t.personBySerial(b.handlerSerial) >= 0;
+    const workerAlive = Boolean(b.handlerWorkerId && t.inspectBaggageWorker(b.handlerWorkerId, sim.time));
     rows.push([
       'Handled by',
       handlerAlive && b.handlerSerial !== null
         ? { links: [{ label: b.handler, title: 'Inspect handler', onClick: () => onSelect({ kind: 'person', serial: b.handlerSerial! }) }] }
-        : b.handler,
+        : workerAlive && b.handlerWorkerId
+          ? { links: [{ label: b.handler, title: 'Inspect baggage staff', onClick: () => onSelect({ kind: 'baggageWorker', id: b.handlerWorkerId! }) }] }
+          : b.handler,
     ]);
   }
   rows.push(['Location', b.location]);

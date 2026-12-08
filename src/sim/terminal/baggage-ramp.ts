@@ -172,7 +172,25 @@ const UNLOAD = 64;
 const LOAD = 12;
 const PER_BAG = 4;
 
+export interface BaggageRampObserver {
+  onSort?(
+    id: number,
+    visitId: number,
+    enteredAt: number,
+    readyAt: number,
+    opensAt: number,
+    closesAt: number,
+    flags: { onScreen: boolean; searched: boolean; keyed: boolean },
+    input: Input,
+    fromVisitId?: number,
+  ): void;
+  onMakeUpCart?(id: number, visitId: number, at: number, slot: number): void;
+  onCartDispatched?(visitId: number, ids: readonly number[], leftAt: number, arriveAt: number, via: Route['via'], fromVisitId?: number): void;
+  onSortedTransferDrive?(visitId: number, fromVisitId: number, ids: readonly number[], leftAt: number, arriveAt: number): void;
+  onLoadBatch?(visitId: number, ids: readonly number[], startsAt: number, endsAt: number): void;
+}
 export class BaggageRamp {
+  observer?: BaggageRampObserver;
   private readonly holds = new Map<number, Hold>();
   private readonly caseMeta = new Map<number, CaseSortMeta>();
   private readonly caseHold = new Map<number, number>();
@@ -234,7 +252,11 @@ export class BaggageRamp {
     const way = onward.outboundCancelled || misrouted ? 'sorter' : transferWay(off, onward.etd, across, this.terms);
     if (way === 'sorter') {
       if (!onward.outboundCancelled && !misrouted) this.counts.sortedTransfers += bags;
-      this.induct(onward, ids, off + this.site.drive(onward, arrival), 'transfer', misrouted);
+      const arriveAt = off + this.site.drive(onward, arrival);
+      if (!onward.outboundCancelled && !misrouted) {
+        this.observer?.onSortedTransferDrive?.(onward.id, arrival.id, ids, off, arriveAt);
+      }
+      this.induct(onward, ids, arriveAt, 'transfer', misrouted, arrival.id);
       return ids;
     }
     this.counts.pendingOutbound += bags;
@@ -253,12 +275,12 @@ export class BaggageRamp {
     for (const id of ids) {
       this.trackCase(id, onward.id, { visitId: onward.id, enteredAt: off, readyAt: off + across, onScreen: false, searched: false, keyed: false, input: 'transfer', fromVisitId: arrival.id });
     }
-    this.deliver(hold, ids, off, off + across, 'across');
+    this.deliver(hold, ids, off, off + across, 'across', arrival.id);
     return ids;
   }
 
   /** Into the bag room at `at`, at `input`, for flight `visit`: counted pending, on the sorter to its make-up. */
-  private induct(visit: Visit | undefined, ids: number[], at: number, input: Input, misrouted: boolean): void {
+  private induct(visit: Visit | undefined, ids: number[], at: number, input: Input, misrouted: boolean, fromVisitId?: number): void {
     const bags = ids.length;
     if (!bags) return;
     if (visit?.outboundCancelled) {
@@ -272,12 +294,13 @@ export class BaggageRamp {
       for (const id of ids) this.caseMeta.set(id, { visitId: visit.id, enteredAt: at, readyAt: at, onScreen: false, searched: false, keyed: false, input, outcome: 'misrouted' });
     } else {
       this.counts.pendingOutbound += bags;
-      this.sort(this.hold(visit), ids, at, input);
+      this.sort(this.hold(visit), ids, at, input, fromVisitId);
     }
   }
 
   /** Bags counted pending put on the sorter at `at`, at `input`, each due at `hold`'s make-up when its time through the bag room is up. */
-  private sort(hold: Hold, ids: readonly number[], at: number, input: Input): void {
+  private sort(hold: Hold, ids: readonly number[], at: number, input: Input, fromVisitId?: number): void {
+    const { opens, closes } = makeUpOpen(hold.visit.etd, this.terms);
     for (const id of ids) {
       const s = sortTime(this.random, input, this.terms);
       this.counts.onScreen += Number(s.onScreen);
@@ -285,16 +308,18 @@ export class BaggageRamp {
       this.counts.keyed += Number(s.keyed);
       const ready = at + s.seconds;
       hold.sorting.push({ ready, ids: [id] });
-      this.trackCase(id, hold.visit.id, { visitId: hold.visit.id, enteredAt: at, readyAt: ready, onScreen: s.onScreen, searched: s.searched, keyed: s.keyed, input });
+      this.trackCase(id, hold.visit.id, { visitId: hold.visit.id, enteredAt: at, readyAt: ready, onScreen: s.onScreen, searched: s.searched, keyed: s.keyed, input, fromVisitId });
+      this.observer?.onSort?.(id, hold.visit.id, at, ready, opens, closes, { onScreen: s.onScreen, searched: s.searched, keyed: s.keyed }, input, fromVisitId);
     }
     hold.pending += ids.length;
     hold.visit.baggagePending = hold.pending;
   }
 
   /** A cart of bags `ids`, left from the make-up or another aircraft at `left`, at `hold`'s stand at `ready`. */
-  private deliver(hold: Hold, ids: number[], left: number, ready: number, via: Route['via']): void {
+  private deliver(hold: Hold, ids: number[], left: number, ready: number, via: Route['via'], fromVisitId?: number): void {
     hold.waiting.push({ ready, ids });
     for (const id of ids) hold.routes.set(id, { via, left, at: ready });
+    this.observer?.onCartDispatched?.(hold.visit.id, ids, left, ready, via, fromVisitId);
   }
 
   /** How bag `id` reached flight `visit`'s stand, while the flight's hold is kept; none if it has not. */
@@ -553,7 +578,9 @@ export class BaggageRamp {
         if (lot.ready >= closes || at > now) break;
         if (lot.ready < opens) this.counts.stored += lot.ids.length;
         for (const id of lot.ids) {
+          const slot = hold.cart.length;
           hold.cart.push(id);
+          this.observer?.onMakeUpCart?.(id, v.id, at, slot);
           if (cartGoes(hold.cart.length, at, closes, this.terms)) this.cartOut(hold, at);
         }
       }
@@ -608,7 +635,9 @@ export class BaggageRamp {
         while (next < hold.waiting.length && hold.waiting[next].ready <= now) {
           const { ready, ids } = hold.waiting[next++];
           const startsAt = Math.max(ready + 18, warm ? -Infinity : now + 18, v.onBlockAt + 100, hold.jobs.at(-1)?.endsAt ?? -Infinity);
-          hold.jobs.push({ direction: 'load', startsAt, endsAt: startsAt + LOAD + ids.length * PER_BAG, bags: ids.length, caseIds: ids });
+          const endsAt = startsAt + LOAD + ids.length * PER_BAG;
+          hold.jobs.push({ direction: 'load', startsAt, endsAt, bags: ids.length, caseIds: ids });
+          this.observer?.onLoadBatch?.(v.id, ids, startsAt, endsAt);
         }
         if (next) hold.waiting.splice(0, next);
       }

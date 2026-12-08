@@ -37,6 +37,7 @@ import { GATE_SIGN_MODEL, gateSignFaces, gateSigns } from './gate-signs.ts';
 import { baggageServiceFaces, baggageServicePanels } from './baggage-service.ts';
 import { merchandiseGlass, merchandisePlacement, shopMerchandise } from './shop-merchandise.ts';
 import { buildingFinishes, finishFor, panelledWall } from './terminal-finishes.ts';
+import { buildBaggageStatic } from './baggage-halls.ts';
 
 /** Floors of the rooms, by what they are for: tile, carpet or wood, in the colours they come in. */
 const ROOM_FLOOR: Partial<Record<AreaKind, { colour: RGB; carpet?: boolean }>> = {
@@ -153,6 +154,7 @@ const BAGS_AT_CHECKIN = 600;
 export interface Interiors {
   departures: THREE.Group;
   arrivals: THREE.Group;
+  baggage: THREE.Group;
   /** Move the bags and trays; `time` is the simulation's clock, seconds; furniture shows when the camera is near enough. */
   update(terminals: Terminals, time: number, cameraDistance?: number): void;
   /** Drawn claim-belt, baggage-office-pen and check-in-belt bags on the last frame. */
@@ -757,6 +759,9 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   const checkinBelt = new CheckinBelt(models.get(MODEL_OF.desk!)?.geometry);
   groups.down.add(claimBags.group);
   groups.up.add(checkinBags.group);
+  const baggageStatic = buildBaggageStatic(terminals.baggageLogistics.network, models);
+  groups.up.add(baggageStatic.departures);
+  groups.down.add(baggageStatic.arrivals);
   const trayBuilder = new MeshBuilder();
   box(trayBuilder, 0, 0, 0, 0.1, 0.3, 0.22, 0, rgb(0x8f959c), rgb(0x9fa5ab));
   box(trayBuilder, 0.05, 0, 0.1, 0.3, 0.17, 0.12, 0, rgb(0x2b2f36), rgb(0x3b4049));
@@ -797,6 +802,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   return {
     departures: groups.up,
     arrivals: groups.down,
+    baggage: baggageStatic.baggage,
     drawnBags(): { count: number; id: Float64Array; pos: Float32Array } {
       return { count: pickBagCount, id: pickBagId, pos: pickBagPos };
     },

@@ -323,13 +323,17 @@ try {
   await page.keyboard.press('KeyI');
   await run(600);
   const arrivalsLevel = await sfo('window.__sfo.layers()');
-  await check('I again shows the arrivals level', !arrivalsLevel.roofs && arrivalsLevel.arrivals && !arrivalsLevel.departures && arrivalsLevel.people, JSON.stringify(arrivalsLevel));
+  await check('I again shows the arrivals level', !arrivalsLevel.roofs && arrivalsLevel.arrivals && !arrivalsLevel.departures && !arrivalsLevel.baggage && arrivalsLevel.people, JSON.stringify(arrivalsLevel));
+  await page.keyboard.press('KeyI');
+  await run(600);
+  const baggageLevel = await sfo('window.__sfo.layers()');
+  await check('I a third time shows the baggage handling level', (await page.isVisible('[data-inside="baggage"].on')) && !baggageLevel.roofs && baggageLevel.baggage && !baggageLevel.departures && !baggageLevel.arrivals, JSON.stringify(baggageLevel));
   await page.keyboard.press('KeyI');
   await run(300);
   const roofsBack = await sfo('window.__sfo.layers()');
-  await check('I a third time puts the roofs back', roofsBack.roofs && !roofsBack.departures && !roofsBack.arrivals);
+  await check('I a fourth time puts the roofs back', roofsBack.roofs && !roofsBack.departures && !roofsBack.arrivals && !roofsBack.baggage);
 
-  // Clicking a real passenger, a real staff member, and a real suitcase opens a grounded inspector card.
+  // Clicking a real passenger, a real staff member, a claim-belt suitcase, and a BHS bag & baggage worker opens grounded inspector cards.
   await page.click('[data-speed="0"]');
   await page.click('[data-inside="departures"]');
   await run(400);
@@ -413,6 +417,33 @@ try {
     );
   } else {
     await check('clicking a suitcase opens a grounded baggage inspector', false, 'no bag found on claim carousel');
+  }
+  // Live in-world SFO Baggage Handling System cutaway + clicking a real BHS baggage staff member.
+  await page.click('[data-inside="baggage"]');
+  await run(400);
+  const bhsTarget = await page.evaluate(() => {
+    const t = window.__sfo.sim().terminals;
+    const logi = t.baggageLogistics;
+    const stats = logi.stats();
+    const hall = logi.network.halls[0];
+    const worker = [...logi.workers()].find((w) => w.zone === 'baggage' && w.hallId === hall.id);
+    return { stats, hall: { x: hall.x, y: hall.y, h: hall.h }, worker: worker ? { id: worker.id, x: worker.x, y: worker.y, h: worker.h } : null };
+  });
+  if (bhsTarget.worker) {
+    await page.evaluate((w) => window.__sfo.camera.setView({ x: w.x, y: w.y, h: w.h, distance: 20, tilt: 48, bearing: 20 }, true), bhsTarget.worker);
+    await page.waitForFunction(() => window.__sfo.settled(), null, { timeout: 15_000 });
+    await run(300);
+    const pt = await sfo(`window.__sfo.screenOfBaggageWorker(${JSON.stringify(bhsTarget.worker.id)})`);
+    if (pt && pt.onScreen) await page.mouse.click(pt.x, pt.y);
+    const sel = await sfo('window.__sfo.selectedEntity()');
+    const txt = (await page.isVisible('.inspector')) ? await page.textContent('.inspector') : '';
+    await check(
+      'baggage cutaway shows live BHS halls, bags and clickable baggage personnel',
+      bhsTarget.stats.totalTrackedBags > 10 && bhsTarget.stats.workersOnDuty >= 30 && sel?.kind === 'baggageWorker' && /Baggage Staff/.test(txt) && /Shift/.test(txt),
+      `${JSON.stringify(bhsTarget.stats)} · ${JSON.stringify(sel)}`,
+    );
+  } else {
+    await check('baggage cutaway shows live BHS halls, bags and clickable baggage personnel', false, 'no BHS worker found');
   }
   await page.keyboard.press('Escape');
   await page.click('[data-inside="off"]');

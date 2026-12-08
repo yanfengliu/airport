@@ -57,6 +57,7 @@ export interface BagInspection {
   location: string;
   handler: string | null;
   handlerSerial: number | null;
+  handlerWorkerId?: string | null;
   x: number | null;
   y: number | null;
   h: number | null;
