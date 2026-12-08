@@ -12,13 +12,15 @@ export interface InspectorLink {
 export type InspectorValue = string | { text?: string; links: InspectorLink[] };
 
 export interface InspectorInfo {
-  kind?: 'aircraft' | 'person' | 'bag';
+  kind?: 'aircraft' | 'person' | 'bag' | 'vehicle' | 'destination';
   badge?: string;
   title: string;
   subtitle: string;
   rows: [string, InspectorValue][];
   following: boolean;
   canFollow?: boolean;
+  /** Label of the previous entity when inspector navigation history is non-empty (shows `← Back`). */
+  backLabel?: string;
 }
 
 export interface Inspector {
@@ -27,14 +29,22 @@ export interface Inspector {
   show(info: InspectorInfo | null): void;
 }
 
-export function createInspector(actions: { toggleFollow(): void; close(): void }): Inspector {
+export function createInspector(actions: { toggleFollow(): void; close(): void; goBack(): void }): Inspector {
+  const back = el('button', {
+    class: 'inspect-back',
+    text: '← Back',
+    title: 'Return to previous entity',
+    attrs: { type: 'button', 'data-action': 'back' },
+    on: { click: () => actions.goBack() },
+  });
+  back.hidden = true;
   const badge = el('div', { class: 'inspect-badge' });
   const title = el('div', { class: 'inspect-title' });
   const subtitle = el('div', { class: 'ops-dim' });
   const table = el('dl', { class: 'ops-stats' });
   const follow = el('button', { class: 'chip', text: 'Follow', title: 'Keep the camera on this selection (F)', attrs: { type: 'button', 'data-action': 'follow' }, on: { click: () => actions.toggleFollow() } });
   const close = el('button', { class: 'chip ghost', text: 'Close', title: 'Close (Esc)', attrs: { type: 'button', 'data-action': 'close' }, on: { click: () => actions.close() } });
-  const root = el('aside', { class: 'panel inspector', attrs: { 'aria-label': 'Inspector' } }, [badge, title, subtitle, table, el('div', { class: 'ops-chips' }, [follow, close])]);
+  const root = el('aside', { class: 'panel inspector', attrs: { 'aria-label': 'Inspector' } }, [back, badge, title, subtitle, table, el('div', { class: 'ops-chips' }, [follow, close])]);
   root.hidden = true;
   const cells: { dt: HTMLElement; dd: HTMLElement; key: string }[] = [];
   return {
@@ -43,10 +53,14 @@ export function createInspector(actions: { toggleFollow(): void; close(): void }
       root.hidden = info === null;
       if (!info) {
         delete root.dataset.kind;
+        back.hidden = true;
+        setText(back, '');
         return;
       }
       root.dataset.kind = info.kind ?? 'aircraft';
       root.setAttribute('aria-label', info.badge ?? 'Inspector');
+      back.hidden = !info.backLabel;
+      setText(back, info.backLabel ? `← Back · ${info.backLabel}` : '');
       badge.hidden = !info.badge;
       setText(badge, info.badge ?? '');
       setText(title, info.title);
@@ -66,7 +80,7 @@ export function createInspector(actions: { toggleFollow(): void; close(): void }
             cell.key = `s:${value}`;
           }
         } else {
-          const sig = `l:${value.text ?? ''}|${value.links.map((l) => l.label).join('|')}`;
+          const sig = `l:${info.title}|${info.subtitle}|${value.text ?? ''}|${value.links.map((l) => l.label).join('|')}`;
           if (cell.key !== sig) {
             cell.dd.replaceChildren();
             if (value.text) cell.dd.append(el('span', { class: 'inspect-note', text: value.text }));

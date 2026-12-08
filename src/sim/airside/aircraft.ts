@@ -388,6 +388,93 @@ export class Aircraft {
     }
   }
 
+  /** Pure read-only 3D polyline of this aircraft's planned remaining trajectory (glide, taxiways, pushback, rollout, climb). */
+  plannedPath(net: TaxiNet): { x: number; y: number; h: number }[] {
+    if (this.phase === 'gone') return [];
+    const pts: { x: number; y: number; h: number }[] = [{ x: this.x, y: this.y, h: this.alt }];
+    const pushPt = (x: number, y: number, h: number): void => {
+      const prev = pts[pts.length - 1];
+      if (!prev || Math.hypot(x - prev.x, y - prev.y, h - prev.h) > 1.5) pts.push({ x, y, h });
+    };
+    const sampleTaxiPath = (path: Path, fromS: number): void => {
+      const body = newFuselage();
+      const start = Math.max(0, Math.min(path.total, fromS));
+      const span = Math.max(0, path.total - start);
+      const steps = Math.max(2, Math.ceil(span / 16));
+      for (let i = 1; i <= steps; i += 1) {
+        fuselageAt(path, start + (span * i) / steps, body);
+        pushPt(body.x, body.y, 0.35);
+      }
+    };
+    const sampleArcs = (arcs: readonly number[]): void => {
+      for (const arcId of arcs) {
+        const arcPts = net.arcPoints(arcId);
+        if (!arcPts) continue;
+        for (let i = 0; i < arcPts.length; i += 2) pushPt(arcPts[i], arcPts[i + 1], 0.35);
+      }
+    };
+
+    if (this.phase === 'approach' && this.info) {
+      const touch = CONFIG.approach.touchdownBeyondThreshold;
+      const dist = Math.max(0, this.distance);
+      const steps = Math.max(6, Math.min(24, Math.ceil(dist / 220)));
+      for (let i = 1; i <= steps; i += 1) {
+        const rem = dist * (1 - i / steps);
+        const along = touch - rem;
+        const h = rem > 1 ? approachHeight(rem) : 0.35;
+        pushPt(this.info.end.x + this.info.ux * along, this.info.end.y + this.info.uy * along, h);
+      }
+      if (this.mover.path) {
+        const turnDist = Math.max(touch, this.exitAlong);
+        pushPt(this.info.end.x + this.info.ux * turnDist, this.info.end.y + this.info.uy * turnDist, 0.35);
+        sampleTaxiPath(this.mover.path, this.mover.path.origin);
+      }
+      return pts;
+    }
+
+    if ((this.phase === 'landing' || this.phase === 'taxiIn') && this.mover.path) {
+      if (this.phase === 'landing' && this.info && this.exitAlong > this.along + 15) {
+        pushPt(this.info.end.x + this.info.ux * this.exitAlong, this.info.end.y + this.info.uy * this.exitAlong, 0.35);
+      }
+      sampleTaxiPath(this.mover.path, this.phase === 'landing' ? this.mover.path.origin : this.mover.s);
+      return pts;
+    }
+
+    if (this.phase === 'pushback' || this.phase === 'starting') {
+      if (this.mover.path) sampleTaxiPath(this.mover.path, this.mover.s);
+      sampleArcs(this.departureArcs);
+      return pts;
+    }
+
+    if ((this.phase === 'taxiOut' || this.phase === 'lineUp') && this.mover.path) {
+      sampleTaxiPath(this.mover.path, this.mover.s);
+      if (this.phase === 'lineUp') {
+        const depInfo = this.info ?? (this.visit.departureRunway ? net.runwayEnds.get(this.visit.departureRunway) ?? null : null);
+        if (depInfo) {
+          const lift = Math.min(depInfo.runway.length, 2100);
+          pushPt(depInfo.end.x + depInfo.ux * lift, depInfo.end.y + depInfo.uy * lift, 0.35);
+        }
+      }
+      return pts;
+    }
+
+    if (this.phase === 'takeoff' || this.phase === 'climb' || this.phase === 'goAround') {
+      const c = Math.cos(this.heading), s = Math.sin(this.heading);
+      const rwyLen = this.info?.runway.length ?? 2200;
+      if (this.phase === 'takeoff' && this.info) {
+        const lift = Math.min(rwyLen, Math.max(this.along + 400, 1800));
+        pushPt(this.info.end.x + this.info.ux * lift, this.info.end.y + this.info.uy * lift, 0.35);
+        pushPt(this.info.end.x + this.info.ux * (lift + 2200), this.info.end.y + this.info.uy * (lift + 2200), 320);
+      } else {
+        pushPt(this.x + c * 2200, this.y + s * 2200, this.alt + 260);
+      }
+      return pts;
+    }
+
+    // Parked aircraft: if departing and a departure runway is already known, indicate the stand cleanly.
+    return pts;
+  }
+
   private noteLimit(kind: string, by: number): void {
     this.limitKind = kind;
     this.limitBy = by;

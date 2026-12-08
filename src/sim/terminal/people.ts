@@ -1235,4 +1235,166 @@ export class People {
     const waitingCrosswalk = Boolean(!c.dwelling && goal?.crosswalk && Math.hypot(goal.x - this.x[id], goal.y - this.y[id]) < 0.35);
     return { flow, dwelling: c.dwelling, action: goal?.action, waitingCrosswalk };
   }
+
+  /**
+   * Pure read-only trace of a person's remaining planned 3D walking path (active curb/garage/bridge
+   * waypoints, live NavGrid downhill distance-field route, direct target point, and upcoming script
+   * waypoints). Never mutates caches or simulation state.
+   */
+  plannedPath(id: number): { x: number; y: number; h: number }[] {
+    if (id < 0 || id >= this.allocated || !this.alive[id]) return [];
+    const out: { x: number; y: number; h: number }[] = [];
+    const pushPt = (x: number, y: number, h: number): void => {
+      const prev = out[out.length - 1];
+      if (!prev || Math.hypot(x - prev.x, y - prev.y, h - prev.h) > 0.25) out.push({ x, y, h });
+    };
+    pushPt(this.x[id], this.y[id], this.h[id]);
+
+    // 1. Active outdoor curb / garage deck walk
+    if (this.curb[id]) {
+      const c = this.curbCrossings.get(id);
+      if (c) {
+        for (let i = Math.max(0, c.next); i < c.points.length; i += 1) {
+          const pt = c.points[i];
+          pushPt(pt.x, pt.y, pt.height);
+        }
+      }
+      return out;
+    }
+
+    // 2. Active jet-bridge walk (boarding or arriving)
+    if (this.bridge[id]) {
+      const c = this.crossings.get(id);
+      if (c) {
+        const arriving = this.bridge[id] === BRIDGE_FLOW.arriving;
+        if (arriving) {
+          for (let i = Math.min(c.points.length - 1, c.next); i >= 0; i -= 1) {
+            const pt = c.points[i];
+            pushPt(pt.x, pt.y, pt.height);
+          }
+          if (c.transfer) pushPt(c.transfer.x, c.transfer.y, c.points[0]?.height ?? this.h[id]);
+        } else {
+          for (let i = Math.max(0, c.next); i < c.points.length; i += 1) {
+            const pt = c.points[i];
+            pushPt(pt.x, pt.y, pt.height);
+          }
+        }
+      }
+      return out;
+    }
+
+    const traceField = (fieldId: number, startX: number, startY: number, startFloor: number): { x: number; y: number; h: number } => {
+      const f = this.fieldFloor[fieldId] ?? startFloor;
+      const gx = this.fieldGoal[fieldId * 2];
+      const gy = this.fieldGoal[fieldId * 2 + 1];
+      const grid = this.grids[f];
+      const key = this.fieldKey[fieldId];
+      const data = this.fields[fieldId] ?? (key ? this.goalCache.get(key)?.data : undefined);
+      if (grid && data) {
+        let cell = grid.cellAt(startX, startY);
+        if (cell >= 0 && data[cell] < UNREACHABLE) {
+          let steps = 0;
+          while (steps < 240 && data[cell] > ARRIVED) {
+            const cur = data[cell];
+            let bestCell = -1;
+            let bestVal = cur;
+            const base = cell * 8;
+            for (let k = 0; k < 8; k += 1) {
+              const nb = grid.neighbours[base + k];
+              if (nb >= 0 && data[nb] < bestVal) {
+                bestVal = data[nb];
+                bestCell = nb;
+              }
+            }
+            if (bestCell < 0) break;
+            cell = bestCell;
+            pushPt(grid.cx[cell], grid.cy[cell], this.floorHeight(f, cell));
+            steps += 1;
+          }
+        }
+      }
+      const goalCell = grid ? grid.cellAt(gx, gy) : -1;
+      const gh = goalCell >= 0 ? this.floorHeight(f, goalCell) : (out[out.length - 1]?.h ?? this.h[id]);
+      pushPt(gx, gy, gh);
+      return { x: gx, y: gy, h: gh };
+    };
+
+    const act = this.act[id];
+    const base = id * STEPS * 2;
+    const len = this.length[id];
+    const pc = this.pc[id];
+    let curFloor = this.floor[id];
+    let curX = this.x[id];
+    let curY = this.y[id];
+    let curH = this.h[id];
+
+    // 3. Current active action
+    if (act === ACT.walk) {
+      const fieldId = this.tx[id] | 0;
+      if (fieldId >= 0 && fieldId < this.fields.length) {
+        const end = traceField(fieldId, curX, curY, curFloor);
+        curX = end.x; curY = end.y; curH = end.h;
+      }
+    } else if (act === ACT.toPoint || act === ACT.served || act === ACT.exit) {
+      if (!Number.isNaN(this.viaX[id]) && !Number.isNaN(this.viaY[id])) {
+        pushPt(this.viaX[id], this.viaY[id], curH);
+      }
+      const grid = this.grids[curFloor];
+      const tc = grid ? grid.cellAt(this.tx[id], this.ty[id]) : -1;
+      curH = tc >= 0 ? this.floorHeight(curFloor, tc) : curH;
+      curX = this.tx[id]; curY = this.ty[id];
+      pushPt(curX, curY, curH);
+    } else if (act === ACT.queued) {
+      const qIdx = this.queue[id];
+      const q = qIdx >= 0 ? this.queues[qIdx] : undefined;
+      if (q && q.servers.length > 0) {
+        const srv = q.servers[0];
+        pushPt(srv.x, srv.y, curH);
+        curX = srv.x; curY = srv.y;
+      }
+    }
+
+    // 4. Look ahead along remaining script steps so queued / multi-leg walkers see upcoming waypoints.
+    for (let stepIdx = pc + 1; stepIdx < len; stepIdx += 1) {
+      const kind = this.script[base + stepIdx * 2];
+      const arg = this.script[base + stepIdx * 2 + 1];
+      if (kind === STEP.floor) {
+        curFloor = arg;
+      } else if (kind === STEP.walk) {
+        const end = traceField(arg, curX, curY, curFloor);
+        curX = end.x; curY = end.y; curH = end.h;
+      } else if (kind === STEP.point) {
+        const px = this.points[arg * 2];
+        const py = this.points[arg * 2 + 1];
+        if (px !== undefined && py !== undefined) {
+          const grid = this.grids[curFloor];
+          const c = grid ? grid.cellAt(px, py) : -1;
+          curH = c >= 0 ? this.floorHeight(curFloor, c) : curH;
+          curX = px; curY = py;
+          pushPt(curX, curY, curH);
+        }
+      } else if (kind === STEP.sit) {
+        const sx = this.seats[arg * 3];
+        const sy = this.seats[arg * 3 + 1];
+        if (sx !== undefined && sy !== undefined) {
+          const grid = this.grids[curFloor];
+          const c = grid ? grid.cellAt(sx, sy) : -1;
+          curH = c >= 0 ? this.floorHeight(curFloor, c) : curH;
+          curX = sx; curY = sy;
+          pushPt(curX, curY, curH);
+        }
+      } else if (kind === STEP.queue) {
+        const q = this.queues[arg];
+        if (q && q.servers.length > 0) {
+          const srv = q.servers[0];
+          const grid = this.grids[curFloor];
+          const c = grid ? grid.cellAt(srv.x, srv.y) : -1;
+          curH = c >= 0 ? this.floorHeight(curFloor, c) : curH;
+          curX = srv.x; curY = srv.y;
+          pushPt(curX, curY, curH);
+        }
+      }
+    }
+    return out;
+  }
 }

@@ -6421,6 +6421,12 @@ export class Terminals {
     return this.baggageLogistics.inspectWorker(workerId, now);
   }
 
+  /** Read-only claim-carousel belt membership for a checked case. */
+  claimCaseStatus(id: number, now = this.now): { carousel: number; onBelt: boolean } | null {
+    const claim = this.reclaim.inspectCase(id, now);
+    return claim ? { carousel: claim.carousel, onBelt: claim.onBelt } : null;
+  }
+
   /** Fallback 3D world position for bag `id` when not currently drawn in a visible cutaway layer. */
   bagWorldHint(id: number, now = this.now): { x: number; y: number; h: number } | null {
     if (id < 0) {

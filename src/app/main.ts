@@ -8,6 +8,7 @@ import { BaggageLogisticsLayer } from '../render/dynamic/baggage-logistics-layer
 import { BridgeLayer } from '../render/dynamic/bridge-layer.ts';
 import { GseLayer } from '../render/dynamic/gse-layer.ts';
 import { PeopleLayer } from '../render/dynamic/people-layer.ts';
+import { SelectionPathLayer } from '../render/dynamic/selection-path-layer.ts';
 import { TrainLayer } from '../render/dynamic/train-layer.ts';
 import { buildInteriors } from '../render/static/interiors.ts';
 import { VehicleLayer } from '../render/dynamic/vehicle-layer.ts';
@@ -34,7 +35,21 @@ import { passengerMaps } from '../ui/terminal-map-data.ts';
 import { createTerminalMap } from '../ui/terminal-map.ts';
 import { createBaggageRoom } from '../render/baggage-room.ts';
 import { createOpsPanel } from '../ui/ops.ts';
-import { describeEntity, entityWorldPosition, pickAircraft, pickEntity, sameEntity, screenOfWorld, type PickSources, type SelectedEntity } from './inspect.ts';
+import { el, setText } from '../ui/dom.ts';
+import type { EntityPlannedPath } from '../sim/planned-path.ts';
+import {
+  describeEntity,
+  entityFloorHint,
+  entityPlannedPath,
+  entityWorldPosition,
+  pickAircraft,
+  pickEntity,
+  sameEntity,
+  screenOfWorld,
+  shortEntityLabel,
+  type PickSources,
+  type SelectedEntity,
+} from './inspect.ts';
 import { loadLayout } from './layout-loader.ts';
 import { opsSnapshot } from './ops-source.ts';
 import { PRESETS, presetById } from './presets.ts';
@@ -135,6 +150,7 @@ async function start(): Promise<void> {
   const lots = [...parkingLots(layout), ...garageRoofs(layout, kit?.placements ?? [], kit?.replaced ?? new Set())];
   const parked = new ParkedCars(lots, parkedCars(lots), models);
   const trainLayer = new TrainLayer(models);
+  const selectionPathLayer = new SelectionPathLayer();
   // Walkers draw outdoor curbside travellers even with roofs on (crowds are allocated lazily on
   // first near draw); terminal interiors remain lazy on the first cutaway so outside load stays light.
   const peopleLayer = new PeopleLayer(60_000, models);
@@ -144,7 +160,7 @@ async function start(): Promise<void> {
     interiors = buildInteriors(layout, sim.terminals!, models);
     stage.scene.add(interiors.departures, interiors.arrivals, interiors.baggage);
   };
-  stage.scene.add(aircraftLayer.group, gseLayer.group, baggageLogisticsLayer.group, bridgeLayer.group, vehicleLayer.group, garageCarLayer.group, parked.group, trainLayer.group, peopleLayer.group);
+  stage.scene.add(aircraftLayer.group, gseLayer.group, baggageLogisticsLayer.group, bridgeLayer.group, vehicleLayer.group, garageCarLayer.group, parked.group, trainLayer.group, peopleLayer.group, selectionPathLayer.group);
   let inside: Inside = 'off';
   /** Lift the terminal roofs and show one level inside, or put them back. */
   const setInside = (next: Inside): void => {
@@ -241,22 +257,53 @@ async function start(): Promise<void> {
       refreshPanels();
     },
   });
-  const pickSources = (): PickSources => ({ aircraft: aircraftLayer, people: peopleLayer, gse: gseLayer, baggageLogistics: baggageLogisticsLayer, interiors });
-  /** The entity shown in the inspector, and the one the camera follows; null for none. */
+  const pickSources = (): PickSources => ({
+    aircraft: aircraftLayer,
+    people: peopleLayer,
+    gse: gseLayer,
+    baggageLogistics: baggageLogisticsLayer,
+    interiors,
+    poseOf,
+    share: owed / CONFIG.dt,
+  });
+  /** The entity shown in the inspector, the one the camera follows, and navigation back-history stack. */
   let selected: SelectedEntity | null = null;
   let followed: SelectedEntity | null = null;
+  let activePath: EntityPlannedPath | null = null;
+  const history: { entity: SelectedEntity; label: string; inside: Inside }[] = [];
+  const destPinDot = el('span', { class: 'dest-pin-dot' });
+  const destPinText = el('span', { class: 'dest-pin-text' });
+  const destPin = el('div', { class: 'dest-pin-label', attrs: { 'data-role': 'destination-pin' } }, [destPinDot, destPinText]);
+  destPin.hidden = true;
+
+  const goBack = (): void => {
+    const prev = history.pop();
+    if (!prev) return;
+    select(prev.entity, { follow: prev.entity.kind !== 'destination', isBack: true, restoreInside: prev.inside });
+  };
+
   const inspector = createInspector({
     toggleFollow: () => follow(!(camera.isFollowing && sameEntity(followed, selected))),
     close: () => select(null),
+    goBack,
   });
   const refreshInspector = (): void => {
     if (!selected) {
       inspector.show(null);
       return;
     }
-    const info = describeEntity(sim, selected, camera.isFollowing && sameEntity(followed, selected), pickSources(), (next) => select(next, true));
+    const backLabel = history.length ? history[history.length - 1].label : undefined;
+    const info = describeEntity(
+      sim,
+      selected,
+      camera.isFollowing && sameEntity(followed, selected),
+      pickSources(),
+      (next) => select(next, { follow: next.kind !== 'destination', fromLink: true }),
+      backLabel,
+    );
     if (!info) {
       selected = null;
+      history.length = 0;
       if (followed) {
         camera.setFollow(null);
         followed = null;
@@ -267,7 +314,7 @@ async function start(): Promise<void> {
     inspector.show(info);
   };
   const follow = (on: boolean): void => {
-    if (on && selected !== null) {
+    if (on && selected !== null && selected.kind !== 'destination') {
       const target = selected;
       followed = target;
       presetId = null;
@@ -278,9 +325,42 @@ async function start(): Promise<void> {
     }
     refreshInspector();
   };
-  const select = (next: SelectedEntity | null, andFollow = false): void => {
+  const select = (
+    next: SelectedEntity | null,
+    opts: { follow?: boolean; fromLink?: boolean; isBack?: boolean; restoreInside?: Inside } = {},
+  ): void => {
+    if (opts.fromLink && selected !== null && next !== null && !sameEntity(selected, next)) {
+      const top = history[history.length - 1];
+      if (!top || !sameEntity(top.entity, selected)) {
+        history.push({ entity: selected, label: shortEntityLabel(sim, selected), inside });
+        if (history.length > 30) history.shift();
+      }
+    } else if (!opts.fromLink && !opts.isBack) {
+      history.length = 0;
+    }
+
     selected = next;
-    if (andFollow && next !== null) follow(true);
+
+    // When jumping to an associated entity / destination or stepping Back, switch rendering to the exact floor level!
+    if (next !== null && (opts.fromLink || opts.isBack)) {
+      const desired = entityFloorHint(sim, next);
+      showLevel(desired);
+      if (next.kind === 'destination') {
+        camera.setFollow(null);
+        followed = null;
+        presetId = null;
+        const viewTilt = camera.view().tilt;
+        camera.setView({ x: next.x, y: next.y, h: next.h, distance: Math.min(Math.max(camera.distance, 34), 95), tilt: Math.max(32, Math.min(58, viewTilt)) });
+      } else {
+        const minDist = next.kind === 'aircraft' ? 75 : next.kind === 'vehicle' || next.kind === 'garageCar' ? 28 : 20;
+        const maxDist = next.kind === 'aircraft' ? 220 : next.kind === 'vehicle' || next.kind === 'garageCar' ? 110 : 62;
+        if (camera.distance < minDist || camera.distance > maxDist) {
+          camera.setView({ distance: Math.max(minDist, Math.min(maxDist, camera.distance)) });
+        }
+      }
+    }
+
+    if (opts.follow && next !== null && next.kind !== 'destination') follow(true);
     else if (followed !== null && !sameEntity(followed, next)) follow(false);
     refreshInspector();
   };
@@ -292,7 +372,7 @@ async function start(): Promise<void> {
     },
     (visit) => {
       const a = sim.airside.aircraft.find((x) => x.visit.id === visit && x.phase !== 'gone');
-      if (a) select({ kind: 'aircraft', id: a.id }, true);
+      if (a) select({ kind: 'aircraft', id: a.id }, { follow: true, fromLink: true });
       else ops.notice('That flight has no aircraft here yet');
     },
   );
@@ -348,7 +428,7 @@ async function start(): Promise<void> {
     setInside: showLevel,
     togglePanel,
   });
-  hudRoot.append(board.root, ops.root, inspector.root, map.root);
+  hudRoot.append(board.root, ops.root, inspector.root, map.root, destPin);
   refreshPanels();
   if (params.get('hud') === '0') hud.setVisible(false);
 
@@ -432,12 +512,31 @@ async function start(): Promise<void> {
       peopleLayer.update(sim.terminals.people, owed / CONFIG.dt, camera.distance, camera.x, camera.y, poseTime);
       if (inside !== 'off' && interiors) interiors.update(sim.terminals, poseTime, camera.distance);
     }
+    // Update 3D planned-path ribbon, marching directional chevrons (driven by poseTime -> 0 pause drift), and destination beacon.
+    activePath = selected ? entityPlannedPath(sim, selected, pickSources()) : null;
+    selectionPathLayer.update(activePath, camera.distance, poseTime);
     // Whatever moves on its own, the water and the lights that flash, keeps the simulation's time
     // as drawn, as people standing about do, so that nothing moves while it is paused.
     world.update(poseTime, stage.day, { height: canvas.height, fov: stage.camera.fov, fog: stage.fogDensity, lamp: stage.lampGain });
     stage.render();
     if (baggageRoom.isOpen) baggageRoom.draw(realSeconds);
     hud.update({ secondsOfDay, speed, fps, presetId, inside, panels });
+    // Position the floating destination pill cleanly over the 3D destination beacon (respecting H hide).
+    const dest = activePath?.destination;
+    if (hud.visible && dest) {
+      const pt = screenOfWorld(stage.camera, canvas, dest.x, dest.y, dest.h + 2.4);
+      if (pt.onScreen) {
+        destPin.hidden = false;
+        destPin.style.left = `${Math.round(pt.x)}px`;
+        destPin.style.top = `${Math.round(pt.y)}px`;
+        destPinDot.style.background = `#${activePath!.color.toString(16).padStart(6, '0')}`;
+        setText(destPinText, dest.label);
+      } else {
+        destPin.hidden = true;
+      }
+    } else {
+      destPin.hidden = true;
+    }
     // The panels are text: once a second of real time is often enough.
     if (realSeconds >= nextPanels || realSeconds < nextPanels - 2) {
       nextPanels = realSeconds + 1;
@@ -512,6 +611,9 @@ async function start(): Promise<void> {
     }),
     selected: () => (selected?.kind === 'aircraft' ? selected.id : null),
     selectedEntity: () => selected,
+    plannedPath: () => activePath,
+    inspectorHistory: () => history.map((h) => ({ entity: h.entity, label: h.label, inside: h.inside })),
+    insideLevel: () => inside,
     following: () => (camera.isFollowing && followed?.kind === 'aircraft' ? followed.id : null),
     followingEntity: () => (camera.isFollowing ? followed : null),
     operator: () => ({ weather: operator.weather, runways: [...operator.runways], checkpoints: [...operator.checkpoints] }),
@@ -529,6 +631,19 @@ async function start(): Promise<void> {
     screenOfBaggageWorker: (id: string) => {
       const pos = baggageLogisticsLayer.positionOfWorker(id);
       return pos ? screenOfWorld(stage.camera, canvas, pos.x, pos.y, pos.h + 0.9) : null;
+    },
+    screenOfVehicle: (id: number) => {
+      const v = sim.roads?.traffic.vehicles.find((x) => x.id === id && !x.gone);
+      if (!v) return null;
+      const at: Pose = { x: 0, y: 0, z: 0, heading: 0 };
+      poseOf(v, owed / CONFIG.dt, at);
+      return screenOfWorld(stage.camera, canvas, at.x, at.y, at.z + 1.0);
+    },
+    screenOfGarageCar: (id: number) => {
+      const car = sim.terminals?.garageWalks.cars.find((c) => c.id === id);
+      if (!car) return null;
+      const a = owed / CONFIG.dt;
+      return screenOfWorld(stage.camera, canvas, car.px + (car.x - car.px) * a, car.py + (car.y - car.py) * a, car.ph + (car.h - car.ph) * a + 0.9);
     },
     bagPosition: (id: number) => interiors?.positionOfBag(id) ?? baggageLogisticsLayer.positionOfBag(id) ?? gseLayer.positionOfBag(id) ?? peopleLayer.positionOfBag(id) ?? null,
     baggageStats: () => sim.terminals?.baggageLogistics.stats() ?? null,

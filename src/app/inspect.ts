@@ -11,6 +11,16 @@ import type { Aircraft } from '../sim/airside/aircraft.ts';
 import { NOT_YET } from '../sim/airside/flights.ts';
 import { secondsOfDay } from '../sim/behaviour/time/day.ts';
 import { AIRCRAFT, AIRLINE_BY_CODE, DESTINATIONS } from '../sim/fleet.ts';
+import {
+  floorHintForEntity,
+  inspectGarageCar,
+  inspectRoadVehicle,
+  plannedPathForEntity,
+  type EntityPlannedPath,
+  type FloorLevelHint,
+} from '../sim/planned-path.ts';
+import type { Pose } from '../sim/roads/pose.ts';
+import type { Vehicle } from '../sim/roads/traffic.ts';
 import type { Sim } from '../sim/sim.ts';
 import type { InspectorInfo, InspectorLink, InspectorValue } from '../ui/inspector.ts';
 
@@ -19,7 +29,10 @@ export type SelectedEntity =
   | { kind: 'person'; serial: number }
   | { kind: 'bag'; id: number }
   | { kind: 'rampCrew'; key: string }
-  | { kind: 'baggageWorker'; id: string };
+  | { kind: 'baggageWorker'; id: string }
+  | { kind: 'vehicle'; id: number }
+  | { kind: 'garageCar'; id: number }
+  | { kind: 'destination'; x: number; y: number; h: number; label: string; floorHint: FloorLevelHint; color: number; fromLabel: string };
 
 export interface PickSources {
   aircraft: AircraftLayer;
@@ -30,6 +43,8 @@ export interface PickSources {
     drawnBags(): { count: number; id: Float64Array; pos: Float32Array };
     positionOfBag(id: number): { x: number; y: number; h: number } | null;
   } | null;
+  poseOf?: (v: Vehicle, share: number, out: Pose) => void;
+  share?: number;
 }
 
 export function sameEntity(a: SelectedEntity | null, b: SelectedEntity | null): boolean {
@@ -39,8 +54,13 @@ export function sameEntity(a: SelectedEntity | null, b: SelectedEntity | null): 
   if (a.kind === 'bag' && b.kind === 'bag') return a.id === b.id;
   if (a.kind === 'rampCrew' && b.kind === 'rampCrew') return a.key === b.key;
   if (a.kind === 'baggageWorker' && b.kind === 'baggageWorker') return a.id === b.id;
+  if (a.kind === 'vehicle' && b.kind === 'vehicle') return a.id === b.id;
+  if (a.kind === 'garageCar' && b.kind === 'garageCar') return a.id === b.id;
+  if (a.kind === 'destination' && b.kind === 'destination') return a.label === b.label && Math.hypot(a.x - b.x, a.y - b.y) < 1;
   return false;
 }
+
+const vehiclePoseScratch: Pose = { x: 0, y: 0, z: 0, heading: 0 };
 
 /** How far from the pointer, in CSS pixels, a small aircraft's middle may be and still be picked. */
 const PICK_RADIUS = 28;
@@ -205,20 +225,58 @@ export function pickEntity(
     }
   }
 
+  // 3b. Visible road vehicles and dynamic parking-garage cars.
+  let bestVehicle: { entity: SelectedEntity; dist: number; px: number } | null = null;
+  if (sim.roads && sources.poseOf) {
+    const share = sources.share ?? 0;
+    for (const v of sim.roads.traffic.vehicles) {
+      if (v.gone) continue;
+      sources.poseOf(v, share, vehiclePoseScratch);
+      const proj = projectWorld(camera, box, vehiclePoseScratch.x, vehiclePoseScratch.y, vehiclePoseScratch.z + 1.0, scratch);
+      if (!proj || proj.dist > 1400) continue;
+      const radius = Math.max(10, Math.min(34, ((v.length * 0.42) * pxPerRad) / Math.max(1, proj.dist) + 5));
+      const d = Math.hypot(proj.sx - clientX, proj.sy - clientY);
+      if (d > radius) continue;
+      if (!bestVehicle || proj.dist < bestVehicle.dist - 1.0 || (Math.abs(proj.dist - bestVehicle.dist) <= 1.0 && d < bestVehicle.px)) {
+        bestVehicle = { entity: { kind: 'vehicle', id: v.id }, dist: proj.dist, px: d };
+      }
+    }
+  }
+  if (sim.terminals) {
+    const share = sources.share ?? 0;
+    for (const car of sim.terminals.garageWalks.cars) {
+      const cx = car.px + (car.x - car.px) * share;
+      const cy = car.py + (car.y - car.py) * share;
+      const ch = car.ph + (car.h - car.ph) * share;
+      const proj = projectWorld(camera, box, cx, cy, ch + 0.9, scratch);
+      if (!proj || proj.dist > 1200) continue;
+      const radius = Math.max(10, Math.min(30, (2.2 * pxPerRad) / Math.max(1, proj.dist) + 5));
+      const d = Math.hypot(proj.sx - clientX, proj.sy - clientY);
+      if (d > radius) continue;
+      if (!bestVehicle || proj.dist < bestVehicle.dist - 1.0 || (Math.abs(proj.dist - bestVehicle.dist) <= 1.0 && d < bestVehicle.px)) {
+        bestVehicle = { entity: { kind: 'garageCar', id: car.id }, dist: proj.dist, px: d };
+      }
+    }
+  }
+
   // 4. Depth-aware resolution:
   // Standalone bags (on check-in belts, claim carousels, pens, ramp loaders) beat nearby people
   // when directly clicked; carried bags beat the carrier only when zoomed close enough to separate them.
   const bagHit = bestBag as { id: number; dist: number; px: number; carried: boolean } | null;
   const personHit = bestPerson as { entity: SelectedEntity; dist: number; px: number } | null;
-  if (bagHit && (!aircraftMesh || bagHit.dist <= aircraftMesh.dist + 3)) {
+  const vehHit = bestVehicle as { entity: SelectedEntity; dist: number; px: number } | null;
+  if (bagHit && (!aircraftMesh || bagHit.dist <= aircraftMesh.dist + 3) && (!vehHit || bagHit.dist <= vehHit.dist + 2)) {
     const personWins =
       personHit !== null &&
       bagHit.carried &&
       (bagHit.dist > 85 || personHit.px + 2 < bagHit.px);
     if (!personWins) return { kind: 'bag', id: bagHit.id };
   }
-  if (personHit && (!aircraftMesh || personHit.dist <= aircraftMesh.dist + 2.5)) {
+  if (personHit && (!aircraftMesh || personHit.dist <= aircraftMesh.dist + 2.5) && (!vehHit || personHit.dist <= vehHit.dist + 2)) {
     return personHit.entity;
+  }
+  if (vehHit && (!aircraftMesh || vehHit.dist <= aircraftMesh.dist + 2.5)) {
+    return vehHit.entity;
   }
   if (aircraftMesh) return { kind: 'aircraft', id: aircraftMesh.aircraft.id };
 
@@ -229,9 +287,28 @@ export function pickEntity(
 
 /** Live world position `(x, y, h)` of any selected entity for camera Follow and screen projection. */
 export function entityWorldPosition(sim: Sim, entity: SelectedEntity, sources: PickSources): { x: number; y: number; h: number } | null {
+  if (entity.kind === 'destination') {
+    return { x: entity.x, y: entity.y, h: entity.h };
+  }
   if (entity.kind === 'aircraft') {
     const a = sim.airside.byIdMap.get(entity.id);
     return a && a.phase !== 'gone' ? { x: a.x, y: a.y, h: a.alt } : null;
+  }
+  if (entity.kind === 'vehicle') {
+    const v = sim.roads?.traffic.vehicles.find((x) => x.id === entity.id && !x.gone);
+    if (!v) return null;
+    if (sources.poseOf) {
+      sources.poseOf(v, sources.share ?? 0, vehiclePoseScratch);
+      return { x: vehiclePoseScratch.x, y: vehiclePoseScratch.y, h: vehiclePoseScratch.z + 1.0 };
+    }
+    const info = inspectRoadVehicle(sim, entity.id);
+    return info ? { x: info.x, y: info.y, h: info.h } : null;
+  }
+  if (entity.kind === 'garageCar') {
+    const car = sim.terminals?.garageWalks.cars.find((c) => c.id === entity.id);
+    if (!car) return null;
+    const share = sources.share ?? 0;
+    return { x: car.px + (car.x - car.px) * share, y: car.py + (car.y - car.py) * share, h: car.ph + (car.h - car.ph) * share + 0.9 };
   }
   if (entity.kind === 'person') {
     const drawn = sources.people.positionOfPerson(entity.serial);
@@ -257,6 +334,56 @@ export function entityWorldPosition(sim: Sim, entity: SelectedEntity, sources: P
   }
   const crew = sources.gse.positionOfCrew(entity.key);
   return crew ? { x: crew.x, y: crew.y, h: crew.h } : null;
+}
+
+/** Exact cutaway floor level that reveals `entity` cleanly when jumping or going Back. */
+export function entityFloorHint(sim: Sim, entity: SelectedEntity): FloorLevelHint {
+  if (entity.kind === 'destination') return entity.floorHint;
+  return floorHintForEntity(sim, entity);
+}
+
+/** Live 3D planned route & destination marker for `entity`. */
+export function entityPlannedPath(sim: Sim, entity: SelectedEntity, sources: PickSources): EntityPlannedPath | null {
+  if (entity.kind === 'destination') {
+    return {
+      points: [{ x: entity.x, y: entity.y, h: entity.h }],
+      destination: { x: entity.x, y: entity.y, h: entity.h, label: entity.label, floorHint: entity.floorHint },
+      color: entity.color,
+      active: false,
+      floorHint: entity.floorHint,
+    };
+  }
+  const crew = entity.kind === 'rampCrew' ? sources.gse.positionOfCrew(entity.key) : undefined;
+  return plannedPathForEntity(sim, entity, crew ? { x: crew.x, y: crew.y, h: crew.h, aircraftId: crew.aircraftId } : undefined);
+}
+
+/** Short human label for an entity shown on the inspector's `← Back` button. */
+export function shortEntityLabel(sim: Sim, entity: SelectedEntity): string {
+  if (entity.kind === 'destination') return entity.label;
+  if (entity.kind === 'aircraft') {
+    const a = sim.airside.byIdMap.get(entity.id);
+    if (!a) return `Aircraft #${entity.id}`;
+    const r = a.visit.rotation;
+    return `${r.depFlight || r.arrFlight} (${r.tail})`;
+  }
+  if (entity.kind === 'person') {
+    const p = sim.terminals?.inspectPerson(entity.serial, sim.time);
+    return p ? `${p.category === 'staff' ? 'Staff' : 'Party'} #${entity.serial}` : `Person #${entity.serial}`;
+  }
+  if (entity.kind === 'bag') {
+    return entity.id < 0 ? 'Carry-on bag' : `Bag #${entity.id}`;
+  }
+  if (entity.kind === 'baggageWorker') {
+    const w = sim.terminals?.inspectBaggageWorker(entity.id, sim.time);
+    return w ? w.roleLabel : 'Baggage Staff';
+  }
+  if (entity.kind === 'rampCrew') return 'Ramp Crew';
+  if (entity.kind === 'vehicle') {
+    const v = inspectRoadVehicle(sim, entity.id);
+    return v ? `${v.kindLabel} #${entity.id}` : `Vehicle #${entity.id}`;
+  }
+  const gc = inspectGarageCar(sim, entity.id);
+  return gc ? `${gc.garageName} Car #${entity.id}` : `Garage Car #${entity.id}`;
 }
 
 const PHASES: Record<string, string> = {
@@ -396,21 +523,122 @@ export function describeRampCrew(
   };
 }
 
+function headingToValue(
+  text: string,
+  plan: EntityPlannedPath | null,
+  fromLabel: string,
+  onSelect: (next: SelectedEntity) => void,
+): InspectorValue {
+  const d = plan?.destination;
+  if (!d) return text;
+  return {
+    text,
+    links: [{
+      label: `Go to ${d.label}`,
+      title: `Jump camera to ${d.label}`,
+      onClick: () => onSelect({ kind: 'destination', x: d.x, y: d.y, h: d.h, label: d.label, floorHint: d.floorHint, color: plan!.color, fromLabel }),
+    }],
+  };
+}
+
 export function describeEntity(
   sim: Sim,
   entity: SelectedEntity,
   following: boolean,
   sources: PickSources,
   onSelect: (next: SelectedEntity) => void,
+  backLabel?: string,
 ): InspectorInfo | null {
+  if (entity.kind === 'destination') {
+    const floorText =
+      entity.floorHint === 'departures'
+        ? 'Departures level'
+        : entity.floorHint === 'arrivals'
+          ? 'Arrivals level'
+          : entity.floorHint === 'baggage'
+            ? 'Baggage Handling level'
+            : 'Airside / Outdoor level';
+    return {
+      kind: 'destination',
+      badge: 'Destination',
+      title: entity.label,
+      subtitle: `Planned destination of ${entity.fromLabel}`,
+      rows: [
+        ['Level', floorText],
+        ['Coordinates', `${Math.round(entity.x)} m E, ${Math.round(entity.y)} m N · ${entity.h.toFixed(1)} m elev`],
+      ],
+      following: false,
+      canFollow: false,
+      backLabel,
+    };
+  }
+  const plan = entityPlannedPath(sim, entity, sources);
+  const fromLabel = shortEntityLabel(sim, entity);
+
   if (entity.kind === 'aircraft') {
     const a = sim.airside.byIdMap.get(entity.id);
     if (!a || a.phase === 'gone') return null;
-    return describeAircraft(sim, a, following);
+    const info = describeAircraft(sim, a, following);
+    if (plan?.destination) {
+      info.rows.splice(1, 0, ['Destination', headingToValue(plan.destination.label, plan, fromLabel, onSelect)]);
+    }
+    info.backLabel = backLabel;
+    return info;
+  }
+  if (entity.kind === 'vehicle') {
+    const v = inspectRoadVehicle(sim, entity.id);
+    if (!v) return null;
+    return {
+      kind: 'vehicle',
+      badge: 'Road Vehicle',
+      title: v.kindLabel,
+      subtitle: `Vehicle #${v.id} · ${v.purpose}`,
+      rows: [
+        ['Now', v.now],
+        ['Heading to', headingToValue(v.headingTo, plan, fromLabel, onSelect)],
+        ['Road', v.road],
+        ['Speed', `${v.speedMph} mph`],
+      ],
+      following,
+      backLabel,
+    };
+  }
+  if (entity.kind === 'garageCar') {
+    const gc = inspectGarageCar(sim, entity.id);
+    if (!gc) return null;
+    const rows: [string, InspectorValue][] = [
+      ['Now', gc.now],
+      ['Heading to', headingToValue(gc.headingTo, plan, fromLabel, onSelect)],
+      ['Status', gc.stateLabel],
+      ['Garage', gc.garageName],
+    ];
+    if (gc.personSerial !== null) {
+      rows.push([
+        'Occupant',
+        {
+          links: [{
+            label: `Party #${gc.personSerial}`,
+            title: 'Inspect passenger party',
+            onClick: () => onSelect({ kind: 'person', serial: gc.personSerial! }),
+          }],
+        },
+      ]);
+    }
+    return {
+      kind: 'vehicle',
+      badge: 'Garage Vehicle',
+      title: 'Parking Garage Car',
+      subtitle: `${gc.garageName} · Car #${gc.id}`,
+      rows,
+      following,
+      backLabel,
+    };
   }
   if (entity.kind === 'rampCrew') {
     const crew = sources.gse.positionOfCrew(entity.key);
-    return crew ? describeRampCrew(sim, crew, following, onSelect) : null;
+    const info = crew ? describeRampCrew(sim, crew, following, onSelect) : null;
+    if (info) info.backLabel = backLabel;
+    return info;
   }
   const t = sim.terminals;
   if (!t) return null;
@@ -420,7 +648,7 @@ export function describeEntity(
     if (!w) return null;
     const rows: [string, InspectorValue][] = [
       ['Now', w.now],
-      ['Heading to', w.headingTo],
+      ['Heading to', headingToValue(w.headingTo, plan, fromLabel, onSelect)],
       ['Post', w.post],
       ['Shift', w.shift],
     ];
@@ -454,6 +682,7 @@ export function describeEntity(
       subtitle: `${w.facilityName} · ${w.post}`,
       rows,
       following,
+      backLabel,
     };
   }
 
@@ -462,7 +691,7 @@ export function describeEntity(
     if (!p) return null;
     const rows: [string, InspectorValue][] = [
       ['Now', p.now],
-      ['Heading to', p.headingTo],
+      ['Heading to', headingToValue(p.headingTo, plan, fromLabel, onSelect)],
     ];
     if (p.category === 'passenger') {
       if (p.flightSummary) {
@@ -509,6 +738,7 @@ export function describeEntity(
       subtitle: `${p.category === 'staff' ? 'Staff' : 'Party'} #${p.serial} · ${p.location}`,
       rows,
       following,
+      backLabel,
     };
   }
 
@@ -517,7 +747,7 @@ export function describeEntity(
   if (!b) return null;
   const rows: [string, InspectorValue][] = [
     ['Now', b.now],
-    ['Heading to', b.headingTo],
+    ['Heading to', headingToValue(b.headingTo, plan, fromLabel, onSelect)],
   ];
   const ownerAlive = b.ownerSerial !== null && t.personBySerial(b.ownerSerial) >= 0;
   rows.push([
@@ -558,5 +788,6 @@ export function describeEntity(
     rows,
     following,
     canFollow: pos !== null,
+    backLabel,
   };
 }

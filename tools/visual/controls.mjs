@@ -340,12 +340,17 @@ try {
   const samplePassenger = await page.evaluate(() => {
     const t = window.__sfo.sim().terminals;
     const p = t.people;
+    let fallback = null;
     for (let id = 0; id < p.high; id += 1) {
       if (!p.alive[id] || p.role[id] !== 0 || p.floor[id] === 0 || p.act[id] === 8 || p.curb[id] !== 0) continue;
       const info = t.inspectPerson(p.serial[id]);
-      if (info && info.flightSummary) return { serial: p.serial[id], x: p.x[id], y: p.y[id], h: p.h[id] };
+      if (!info || !info.flightSummary) continue;
+      const candidate = { serial: p.serial[id], x: p.x[id], y: p.y[id], h: p.h[id], bhsBagId: -1 };
+      const bhsBag = info.bags.find((b) => t.baggageLogistics.bag(b.id)?.zone === 'baggage');
+      if (bhsBag) return { ...candidate, bhsBagId: bhsBag.id };
+      if (!fallback) fallback = candidate;
     }
-    return null;
+    return fallback;
   });
   if (samplePassenger) {
     await page.evaluate((s) => window.__sfo.camera.setView({ x: s.x, y: s.y, h: s.h, distance: 18, tilt: 45, bearing: 20 }, true), samplePassenger);
@@ -353,13 +358,63 @@ try {
     await run(300);
     const pt = await sfo(`window.__sfo.screenOfPerson(${samplePassenger.serial})`);
     if (pt && pt.onScreen) await page.mouse.click(pt.x, pt.y);
+    await run(200);
     const sel = await sfo('window.__sfo.selectedEntity()');
     const txt = (await page.isVisible('.inspector')) ? await page.textContent('.inspector') : '';
+    const plan = await sfo('window.__sfo.plannedPath()');
     await check(
       'clicking a passenger opens a grounded person inspector',
       sel?.kind === 'person' && /Passenger/.test(txt) && /Now/.test(txt) && /Heading to/.test(txt) && /Flight/.test(txt),
       `${JSON.stringify(sel)} · ${txt.slice(0, 120)}`,
     );
+    await check(
+      'clicking an entity computes its 3D planned path and destination',
+      Boolean(plan && plan.points?.length >= 1 && plan.destination?.label && /Go to /.test(txt)),
+      JSON.stringify(plan?.destination),
+    );
+    // Cross-entity jump (to checked BHS bag or linked aircraft) must switch rendering to the target floor level and enable Back.
+    const bagLink = page.locator('.inspector .inspect-link', { hasText: /^Bag #/ }).first();
+    const flightLink = page.locator('.inspector .inspect-link', { hasText: /[A-Z]{2}\d+/ }).first();
+    const hasBagLink = (await bagLink.count()) > 0;
+    const hasFlightLink = (await flightLink.count()) > 0;
+    if (hasBagLink || hasFlightLink) {
+      const targetLink = samplePassenger.bhsBagId >= 0 && hasBagLink ? bagLink : hasFlightLink ? flightLink : bagLink;
+      await targetLink.click();
+      await run(350);
+      const jumpedSel = await sfo('window.__sfo.selectedEntity()');
+      const jumpedInside = await sfo('window.__sfo.insideLevel()');
+      const backVisible = await page.isVisible('.inspector [data-action="back"]');
+      const backText = backVisible ? await page.textContent('.inspector [data-action="back"]') : '';
+      const expectedFloor = jumpedSel?.kind === 'aircraft' ? 'off' : jumpedSel?.kind === 'bag' && samplePassenger.bhsBagId >= 0 ? 'baggage' : jumpedInside;
+      await check(
+        'jumping to an associated entity switches to its floor level and shows Back',
+        Boolean(jumpedSel && jumpedSel.kind !== 'person' && jumpedInside === expectedFloor && backVisible && /← Back ·/.test(backText)),
+        `sel=${JSON.stringify(jumpedSel)} inside=${jumpedInside} expected=${expectedFloor} back=${backText}`,
+      );
+      // Click destination jump from the current inspector, then click Back twice to return to the original passenger on departures.
+      const destLink = page.locator('.inspector .inspect-link', { hasText: /^Go to / }).first();
+      if ((await destLink.count()) > 0) {
+        await destLink.click();
+        await run(300);
+        const destSel = await sfo('window.__sfo.selectedEntity()');
+        await check('clicking Go to destination jumps to destination marker with Back available', destSel?.kind === 'destination' && (await page.isVisible('.inspector [data-action="back"]')), JSON.stringify(destSel));
+        await page.click('.inspector [data-action="back"]');
+        await run(300);
+      }
+      await page.click('.inspector [data-action="back"]');
+      await run(350);
+      const backSel = await sfo('window.__sfo.selectedEntity()');
+      const backInside = await sfo('window.__sfo.insideLevel()');
+      await check(
+        'clicking Back returns to the previous entity and restores its floor level',
+        backSel?.kind === 'person' && backSel.serial === sel.serial && backInside === 'departures',
+        `sel=${JSON.stringify(backSel)} inside=${backInside}`,
+      );
+      await page.keyboard.press('Escape');
+      await run(200);
+    } else {
+      await check('jumping to an associated entity switches to its floor level and shows Back', false, 'no bag or flight link on sampled passenger');
+    }
   } else {
     await check('clicking a passenger opens a grounded person inspector', false, 'no passenger found on departures');
   }
@@ -447,6 +502,30 @@ try {
   }
   await page.keyboard.press('Escape');
   await page.click('[data-inside="off"]');
+  await run(300);
+  const sampleVehicle = await page.evaluate(() => {
+    const vs = window.__sfo.vehicles();
+    return vs.length ? vs[0] : null;
+  });
+  if (sampleVehicle) {
+    await page.evaluate((v) => window.__sfo.camera.setView({ x: v.x, y: v.y, h: v.z + 1, distance: 32, tilt: 45, bearing: 20 }, true), sampleVehicle);
+    await page.waitForFunction(() => window.__sfo.settled(), null, { timeout: 15_000 });
+    await run(300);
+    const pt = await sfo(`window.__sfo.screenOfVehicle(${sampleVehicle.id})`);
+    if (pt && pt.onScreen) await page.mouse.click(pt.x, pt.y);
+    await run(200);
+    const sel = await sfo('window.__sfo.selectedEntity()');
+    const plan = await sfo('window.__sfo.plannedPath()');
+    const txt = (await page.isVisible('.inspector')) ? await page.textContent('.inspector') : '';
+    await check(
+      'clicking a road vehicle shows its grounded inspector, planned route and destination',
+      sel?.kind === 'vehicle' && /Road Vehicle/.test(txt) && plan && plan.points?.length >= 2 && Boolean(plan.destination?.label),
+      `${JSON.stringify(sel)} · pts=${plan?.points?.length} · dest=${plan?.destination?.label}`,
+    );
+    await page.keyboard.press('Escape');
+  } else {
+    await check('clicking a road vehicle shows its grounded inspector, planned route and destination', false, 'no road vehicle found');
+  }
   await page.click('[data-speed="1"]');
 
   // The map sends the real camera to a selected public place and draws its floor.

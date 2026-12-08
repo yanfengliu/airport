@@ -1831,43 +1831,51 @@ export class BaggageLogistics {
     }
   }
 
+  private tugHeadingTo(tug: ApronTugTrip): string {
+    const hall = this.network.hallById.get(tug.hallId) ?? this.network.halls[0];
+    const visit = this.visitLookup(tug.visitId);
+    const flight = visit ? (tug.kind === 'inbound' ? visit.rotation.arrFlight : visit.rotation.depFlight) : '';
+    const stand = tug.standId ? `Gate ${tug.standId}` : 'aircraft stand';
+    const intake = tug.carousel >= 0 ? this.network.claimIntakes[tug.carousel] : undefined;
+    if (tug.phase === 'approach' || tug.phase === 'waitingAtStand' || tug.phase === 'atStandWork') return stand;
+    if (tug.phase === 'driving') {
+      if (tug.kind === 'inbound') return `${intake?.hallName ?? 'Baggage Claim'} Inbound Dock`;
+      if (tug.kind === 'sortedTransfer') return `${hall.name} transfer dock`;
+      return flight ? `${stand} (${flight})` : stand;
+    }
+    if (tug.phase === 'unloadingAtDock') return `${intake?.hallName ?? hall.name} Inbound Dock`;
+    return `${hall.name} staging bay`;
+  }
+
   private describeTugDriver(driver: BaggageWorker, tug: ApronTugTrip): void {
     const hall = this.network.hallById.get(tug.hallId) ?? this.network.halls[0];
     const visit = this.visitLookup(tug.visitId);
     const flight = visit ? (tug.kind === 'inbound' ? visit.rotation.arrFlight : visit.rotation.depFlight) : '';
     const stand = tug.standId ? `Gate ${tug.standId}` : 'aircraft stand';
     const intake = tug.carousel >= 0 ? this.network.claimIntakes[tug.carousel] : undefined;
+    driver.headingTo = this.tugHeadingTo(tug);
     if (tug.phase === 'approach') {
       driver.now = `Driving empty cart train to ${stand} for arriving ${flight}`;
-      driver.headingTo = stand;
     } else if (tug.phase === 'driving') {
       if (tug.kind === 'inbound') {
         driver.now = `Hauling ${tug.caseIds.length} arriving bags from ${stand} to ${intake?.hallName ?? 'Baggage Claim'} dock`;
-        driver.headingTo = `${intake?.hallName ?? 'Baggage Claim'} Inbound Dock`;
       } else if (tug.kind === 'tailToTail') {
         driver.now = `Driving hot transfer (${tug.caseIds.length} bags) across apron to ${stand}`;
-        driver.headingTo = `${stand} (${flight})`;
       } else if (tug.kind === 'sortedTransfer') {
         driver.now = `Hauling ${tug.caseIds.length} transfer bags from ${stand} to ${hall.name}`;
-        driver.headingTo = `${hall.name} transfer dock`;
       } else {
         driver.now = `Hauling ${tug.caseIds.length} outbound bags (${tug.wide ? 'ULD dolly' : 'baggage cart'}) to ${stand}`;
-        driver.headingTo = `${stand} (${flight})`;
       }
     } else if (tug.phase === 'waitingAtStand') {
       driver.now = `Staged at ${stand} awaiting cargo hold loading for ${flight}`;
-      driver.headingTo = stand;
     } else if (tug.phase === 'atStandWork') {
       driver.now = tug.kind === 'inbound'
         ? `At ${stand} receiving unloaded bags from ${flight}`
         : `At ${stand} while ramp crew loads ${flight}`;
-      driver.headingTo = stand;
     } else if (tug.phase === 'unloadingAtDock') {
       driver.now = `Parked at ${intake?.hallName ?? hall.name} dock while handlers unload cart`;
-      driver.headingTo = `${intake?.hallName ?? hall.name} Inbound Dock`;
     } else {
       driver.now = `Driving empty baggage cart train back to ${hall.name}`;
-      driver.headingTo = `${hall.name} staging bay`;
     }
   }
 
@@ -2377,6 +2385,182 @@ export class BaggageLogistics {
   /** Whether a live tug is currently in active stand loading/unloading at `visitId` (so GseLayer avoids duplicates). */
   hasActiveTugAtStand(visitId: number): boolean {
     return this.tugsList.some((t) => t.visitId === visitId && t.phase === 'atStandWork');
+  }
+
+  /** Pure read-only 3D planned route for a tracked logistics bag (remaining conveyors, BHS hall, apron tug route & destination). */
+  plannedPathForBag(id: number): { points: { x: number; y: number; h: number }[]; destLabel: string; floorHint: 'off' | 'departures' | 'arrivals' | 'baggage' } | null {
+    const b = this.bagsMap.get(id);
+    if (!b || b.stage === 'claimHandedOff' || b.stage === 'stowed') return null;
+    const pts: { x: number; y: number; h: number }[] = [{ x: b.x, y: b.y, h: b.h }];
+    const pushPt = (x: number, y: number, h: number): void => {
+      const prev = pts[pts.length - 1];
+      if (!prev || Math.hypot(x - prev.x, y - prev.y, h - prev.h) > 0.35) pts.push({ x, y, h });
+    };
+    const appendPath = (path: Path3D, fromDist = 0, toDist = path.length, laneOff = 0): void => {
+      if (path.length < 0.1 || toDist <= fromDist) return;
+      const pose: SampledPose = { x: 0, y: 0, h: 0, heading: 0, pitch: 0 };
+      const span = toDist - fromDist;
+      const steps = Math.max(2, Math.min(80, Math.ceil(span / 4.0)));
+      for (let i = 1; i <= steps; i += 1) {
+        samplePath3DInto(path, fromDist + (span * i) / steps, pose);
+        const fc = pose.cosH ?? Math.cos(pose.heading);
+        const fs = pose.sinH ?? Math.sin(pose.heading);
+        pushPt(pose.x + fs * laneOff, pose.y - fc * laneOff, pose.h);
+      }
+    };
+
+    const nearestDist = (path: Path3D, x: number, y: number, step = 1.0): number => {
+      let bestD = 0;
+      let bestDist = Infinity;
+      const pose: SampledPose = { x: 0, y: 0, h: 0, heading: 0, pitch: 0 };
+      const s = Math.max(0.5, step);
+      for (let d = 0; d <= path.length; d += s) {
+        samplePath3DInto(path, d, pose);
+        const dd = Math.hypot(pose.x - x, pose.y - y);
+        if (dd < bestDist) { bestDist = dd; bestD = d; }
+      }
+      return bestD;
+    };
+
+    const floorHint: 'off' | 'departures' | 'arrivals' | 'baggage' =
+      b.zone === 'departures' ? 'departures' : b.zone === 'arrivals' ? 'arrivals' : b.zone === 'apron' ? 'off' : 'baggage';
+
+    if (b.direction === 'inbound') {
+      const intake = this.network.claimIntakes[b.carousel];
+      const destLabel = intake ? `${intake.hallName} Claim Carousel` : 'Baggage Claim';
+      if (b.stage === 'inboundTug' || b.stage === 'standUnload') {
+        const tug = this.tugsById.get(b.tugId);
+        if (tug) appendPath(tug.drivePath, tug.dist, Math.max(0, tug.drivePath.length - 4), APRON_LANE_OFFSET);
+      }
+      if (intake) {
+        if (b.stage === 'intakeBelt') {
+          appendPath(intake.feeder, nearestDist(intake.feeder, b.x, b.y, 1.0), intake.feeder.length);
+        } else {
+          appendPath(intake.feeder, 0, intake.feeder.length);
+        }
+      }
+      return { points: pts, destLabel, floorHint };
+    }
+
+    // Outbound / transfer bag
+    const hall = this.network.hallById.get(b.hallId) ?? this.network.halls[0];
+    const visit = this.visitLookup(b.visitId);
+    const standId = visit?.stand || '';
+    const destLabel = standId ? `Gate ${standId}${visit ? ` (${visit.rotation.depFlight})` : ''}` : `${hall.name}`;
+
+    if (b.tugId >= 0) {
+      const tug = this.tugsById.get(b.tugId);
+      if (tug && (b.stage === 'apronTug' || b.stage === 'tailTransferTug' || b.stage === 'transferInboundTug')) {
+        const stopMargin = tug.kind === 'sortedTransfer' ? 2 : 11;
+        appendPath(tug.drivePath, tug.dist, Math.max(0, tug.drivePath.length - stopMargin), APRON_LANE_OFFSET);
+        if (tug.kind !== 'sortedTransfer') {
+          const dock = this.network.apron.standDock.get(standId);
+          if (dock) pushPt(dock.x, dock.y, 0.5);
+        }
+        return { points: pts, destLabel: tug.kind === 'sortedTransfer' ? `${hall.name}` : destLabel, floorHint };
+      }
+    }
+
+    // Pre-BHS check-in collector -> chute -> trunk
+    const conv = b.checkinPlace >= 0 ? this.network.checkinByPlace.get(b.checkinPlace) : undefined;
+    if (conv) {
+      if (b.stage === 'checkinDesk' || b.stage === 'checkinCollector') {
+        const off = conv.serverOffsets[b.checkinServer] ?? 0;
+        appendPath(conv.collector, off, conv.collector.length);
+        appendPath(conv.chute);
+        appendPath(conv.trunk);
+      } else if (b.stage === 'dropChute') {
+        appendPath(conv.chute, nearestDist(conv.chute, b.x, b.y, 1.5), conv.chute.length);
+        appendPath(conv.trunk);
+      } else if (b.stage === 'trunkBelt') {
+        appendPath(conv.trunk, nearestDist(conv.trunk, b.x, b.y, 2.5), conv.trunk.length);
+      }
+    }
+
+    // Remaining BHS hall route following actual curved Polyfork conveyor belts -> make-up pier -> apron road -> aircraft stand
+    const pier = hall.piers[b.pierIndex % hall.piers.length];
+    const edsLane = hall.edsLanes[b.edsLane % hall.edsLanes.length];
+    const pierEntry = pier.belt.pts[0];
+    const sorterToPierEnd = pierEntry ? nearestDist(hall.sorterLoop, pierEntry.x, pierEntry.y, 1.0) : 0;
+    const pierPickD = nearestDist(pier.belt, pier.beltPickPoint.x, pier.beltPickPoint.y, 0.8);
+    const appendSorterToCart = (sorterFrom = 0): void => {
+      if (sorterToPierEnd > sorterFrom + 0.5) {
+        appendPath(hall.sorterLoop, sorterFrom, sorterToPierEnd);
+      } else if (hall.sorterLoop.length > 1) {
+        appendPath(hall.sorterLoop, sorterFrom, hall.sorterLoop.length);
+        appendPath(hall.sorterLoop, 0, sorterToPierEnd);
+      }
+      appendPath(pier.belt, 0, Math.max(pierPickD, pier.belt.length * 0.45));
+      pushPt(pier.cartSpot.x, pier.cartSpot.y, pier.cartSpot.h + 0.7);
+    };
+
+    if (b.stage === 'checkinDesk' || b.stage === 'checkinCollector' || b.stage === 'dropChute' || b.stage === 'trunkBelt' || b.stage === 'atrPortal' || b.stage === 'manualEncode' || b.stage === 'transferBelt') {
+      appendPath(edsLane);
+      appendPath(hall.mainConnect);
+      appendSorterToCart(0);
+    } else if (b.stage === 'edsScanner') {
+      appendPath(edsLane, nearestDist(edsLane, b.x, b.y, 0.8), edsLane.length);
+      appendPath(hall.mainConnect);
+      appendSorterToCart(0);
+    } else if (b.stage === 'tsaScreen' || b.stage === 'tsaSearch' || b.stage === 'earlyStore') {
+      appendPath(hall.mainConnect, nearestDist(hall.mainConnect, b.x, b.y, 1.0), hall.mainConnect.length);
+      appendSorterToCart(0);
+    } else if (b.stage === 'sorterLoop') {
+      appendSorterToCart(nearestDist(hall.sorterLoop, b.x, b.y, 1.0));
+    } else if (b.stage === 'makeUpBelt') {
+      const curD = nearestDist(pier.belt, b.x, b.y, 0.8);
+      if (pierPickD > curD + 0.5) appendPath(pier.belt, curD, pierPickD);
+      else appendPath(pier.belt, curD, pier.belt.length);
+      pushPt(pier.cartSpot.x, pier.cartSpot.y, pier.cartSpot.h + 0.7);
+    } else if (b.stage === 'handlerLift') {
+      pushPt(pier.cartSpot.x, pier.cartSpot.y, pier.cartSpot.h + 0.7);
+    }
+
+    const sNode = standId ? this.network.apron.standNode.get(standId) : undefined;
+    if (sNode !== undefined) {
+      pushPt(hall.portal.x, hall.portal.y, 0.4);
+      const apronRoute = this.network.apron.route(hall.apronNode, sNode);
+      appendPath(apronRoute, 0, apronRoute.length, APRON_LANE_OFFSET);
+      const dock = this.network.apron.standDock.get(standId);
+      if (dock) pushPt(dock.x, dock.y, 0.5);
+    }
+    return { points: pts, destLabel, floorHint };
+  }
+
+  /** Pure read-only 3D planned route for a baggage worker (live apron tug route or static BHS workstation). */
+  plannedPathForWorker(workerId: string): { points: { x: number; y: number; h: number }[]; destLabel: string; floorHint: 'off' | 'baggage' } | null {
+    const w = this.workersMap.get(workerId);
+    if (!w) return null;
+    if (w.role === 'tug_driver' && w.activeTugId !== null) {
+      const tug = this.tugsById.get(w.activeTugId);
+      if (!tug) return null;
+      const path = tug.activeLeg === 'approach' ? tug.approachPath : tug.activeLeg === 'return' ? tug.returnPath : tug.drivePath;
+      const stopMargin =
+        tug.activeLeg === 'drive' && (tug.kind === 'outbound' || tug.kind === 'tailToTail')
+          ? 11
+          : tug.activeLeg === 'approach'
+            ? 11
+            : tug.activeLeg === 'drive' && tug.kind === 'inbound'
+              ? 4
+              : 0;
+      const legEnd = Math.max(0, path.length - stopMargin);
+      const pts: { x: number; y: number; h: number }[] = [{ x: tug.x, y: tug.y, h: tug.h + 0.4 }];
+      const span = Math.max(0, legEnd - tug.dist);
+      const steps = Math.max(2, Math.min(80, Math.ceil(span / 4.0)));
+      const pose: SampledPose = { x: 0, y: 0, h: 0, heading: 0, pitch: 0 };
+      for (let i = 1; i <= steps; i += 1) {
+        samplePath3DInto(path, tug.dist + (span * i) / steps, pose);
+        const fc = pose.cosH ?? Math.cos(pose.heading);
+        const fs = pose.sinH ?? Math.sin(pose.heading);
+        pts.push({ x: pose.x + fs * APRON_LANE_OFFSET, y: pose.y - fc * APRON_LANE_OFFSET, h: pose.h + 0.4 });
+      }
+      return { points: pts, destLabel: this.tugHeadingTo(tug), floorHint: 'off' };
+    }
+    return {
+      points: [{ x: w.x, y: w.y, h: w.h + 0.4 }],
+      destLabel: w.postLabel,
+      floorHint: 'baggage',
+    };
   }
 
   /** Grounded real-time logistics pipeline statistics for the Operations panel and tests. */
