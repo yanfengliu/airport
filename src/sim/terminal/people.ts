@@ -9,7 +9,7 @@ import type { Obstacles } from '../behaviour/walking/obstacles.ts';
 import { cellToTake, nextStretch, paceIn, preference, type LookAhead, type Stretch } from '../behaviour/walking/steering.ts';
 import { WaysRound } from '../behaviour/walking/ways-round.ts';
 import { CONFIG } from '../config.ts';
-import { SPACING, type LineSpot, type ServiceQueue } from './queue.ts';
+import { SPACING, stopFor, type LineSpot, type ServiceQueue, type Stop } from './queue.ts';
 
 export const ROLE = { passenger: 0, security: 1, agent: 2, gate: 3, shop: 4, cleaner: 5, ramp: 6, crew: 7, officer: 8 } as const;
 export type RoleName = keyof typeof ROLE;
@@ -44,7 +44,7 @@ export const STEP = {
   away: 10,
 } as const;
 
-const STEPS = 14;
+export const STEPS = 14;
 /** In `aim`: stepping into the seat held from in front of it, to sit down on arrival. */
 const SEAT = -2;
 /** In `aim`: stepping out of a seat to the floor in front of it, before the step that got them up. */
@@ -67,6 +67,38 @@ const LOOK: LookAhead = { cells: CONFIG.walking.look.cells, most: CONFIG.walking
 const PLAN_STRIDE = 1e6;
 const PLAN_MOST = 2500;
 const PLAN_STUCK = 4;
+
+/**
+ * What someone standing still is doing with their hands, for as long as `doingUntil` says: for
+ * drawing them by, and read by nothing that moves anyone.
+ */
+export const DOING = {
+  none: 0,
+  /** Holding out a document to be looked at. */
+  show: 1,
+  /** Looking at a document held out to them. */
+  check: 2,
+  /** Putting their things on a belt. */
+  load: 3,
+  /** In a body scanner, hands over their head. */
+  scan: 4,
+  /** Waving someone on through a scanner. */
+  wave: 5,
+  /** Arms out from their sides, to be gone over with a hand wand. */
+  arms: 6,
+  /** Going over someone with a hand wand. */
+  wand: 7,
+  /** Taking their things off a belt. */
+  collect: 8,
+  /** Going through a bag opened in front of them. */
+  search: 9,
+  /** Hands behind their back, held. */
+  held: 10,
+  /** A hand on the arm of someone held. */
+  escort: 11,
+  /** Standing by while a bag of theirs is gone through. */
+  watch: 12,
+} as const;
 
 export const BRIDGE_FLOW = { boarding: 1, arriving: 2 } as const;
 export const CURB_FLOW = { entering: 1, leaving: 2 } as const;
@@ -123,6 +155,12 @@ export interface PeopleEvents {
   /** A person was called to a server after waiting `waited` seconds, and finished being served. */
   called(person: number, queue: number, server: number, waited: number): void;
   served(person: number, queue: number, server: number): void;
+  /**
+   * Someone has stopped at a point of their server's way, to stand there until `until`: at the stop
+   * on the way in (`stop` -1), at the server itself once come to it (-2), or at point `stop` of
+   * the way out.
+   */
+  stage?(person: number, queue: number, server: number, stop: number, until: number): void;
   /** A person ran their `leave` step. */
   left(person: number): void;
   /** How long a person takes at a queue's server, seconds. */
@@ -239,6 +277,13 @@ export class People {
   /** A point someone called to a server goes by on the way there, the mouth of a lane, or on the way out from it, beside a booth; NaN for none. */
   private viaX: Float32Array;
   private viaY: Float32Array;
+  /** How far someone called to a server with a stop on the way in has got: not yet at it (0), standing at it (1), past it (2). */
+  private checked: Uint8Array;
+  /** The way out from the server someone was served at, for those on one: its points, the next of them, and whether they stand at it. */
+  private readonly exits = new Map<number, { way: readonly Readonly<Stop>[]; at: number; standing: boolean; queue: number; server: number }>();
+  /** What someone is doing with their hands (a `DOING`), until `doingUntil` on the clock: see `setDoing`. */
+  doing: Uint8Array;
+  doingUntil: Float64Array;
   private script: Int32Array;
   private pc: Uint8Array;
   private length: Uint8Array;
@@ -287,9 +332,13 @@ export class People {
    */
   private dry = false;
   private dryOver = false;
-  /** Whether the point being made is the showing's own (`plannedPath`'s `point`), and whether any other has been made while it showed. */
+  /** Whether the point being made is the showing's own (`plannedPath`'s `point`); and those it has made, the last last. */
   private dryOwn = false;
-  private dryKept = false;
+  private readonly dryMade: number[] = [];
+  /** Points of the table that are nobody's, given out again to the next made: a showing's own left below one its owner made meanwhile and keeps. */
+  private readonly sparePoints: number[] = [];
+  /** How many ways have been asked for: the number of the one being shown, for what a line works out for it alone. */
+  private showing = 0;
   /** Steps of the scripts already done with in the walk ahead, before the one now being followed. */
   private dryStep = 0;
   private trail: PathVertex[] | null = null;
@@ -342,6 +391,9 @@ export class People {
     this.server = new Int32Array(n).fill(-1);
     this.viaX = new Float32Array(n).fill(NaN);
     this.viaY = new Float32Array(n).fill(NaN);
+    this.checked = new Uint8Array(n);
+    this.doing = new Uint8Array(n);
+    this.doingUntil = new Float64Array(n);
     this.script = new Int32Array(n * STEPS * 2);
     this.pc = new Uint8Array(n);
     this.length = new Uint8Array(n);
@@ -399,6 +451,9 @@ export class People {
     this.placeY = f32(this.placeY);
     this.server = i32(this.server, -1);
     this.viaX = f32(this.viaX, NaN);
+    this.checked = u8(this.checked);
+    this.doing = u8(this.doing);
+    this.doingUntil = f64(this.doingUntil);
     this.viaY = f32(this.viaY, NaN);
     const nextScript = new Int32Array(n * STEPS * 2);
     nextScript.set(this.script);
@@ -487,15 +542,29 @@ export class People {
 
   /**
    * A point people can be sent to, and the way they face once there (NaN: the way they came). One
-   * made while a way is being shown, by anyone but the showing itself, is its maker's to keep, and
-   * the showing then clears none away (`plannedPath`).
+   * made while a way is being shown, by anyone but the showing itself, is its maker's to keep; the
+   * showing's own are cleared away after it (`plannedPath`).
    */
   addPoint(x: number, y: number, facing = NaN, own = false): number {
-    if (this.dry && !this.dryOwn) this.dryKept = true;
+    const showing = this.dry && this.dryOwn;
+    const spare = showing ? undefined : this.sparePoints.pop();
+    if (spare !== undefined) {
+      this.points[spare * 2] = x;
+      this.points[spare * 2 + 1] = y;
+      this.pointFacing[spare] = facing;
+      this.pointOwn[spare] = own;
+      return spare;
+    }
     this.points.push(x, y);
     this.pointFacing.push(facing);
     this.pointOwn.push(own);
+    if (showing) this.dryMade.push(this.points.length / 2 - 1);
     return this.points.length / 2 - 1;
+  }
+
+  /** How many points the table holds, those given out again counted once: for holding that asking after a way leaves none behind. */
+  get pointCount(): number {
+    return this.points.length / 2 - this.sparePoints.length;
   }
 
   /** Where point `id` of the point table is. */
@@ -586,6 +655,10 @@ export class People {
     this.aim[id] = -1;
     this.toward[id] = -1;
     this.server[id] = -1;
+    this.checked[id] = 0;
+    this.doing[id] = DOING.none;
+    this.doingUntil[id] = 0;
+    this.exits.delete(id);
     this.lineAt[id] = OFF_LINE;
     this.routes.delete(id);
     this.viaX[id] = NaN;
@@ -611,6 +684,7 @@ export class People {
     this.curb[id] = 0;
     this.departureCases.delete(id);
     this.routes.delete(id);
+    this.exits.delete(id);
     this.alive[id] = 0;
     this.queue[id] = -1;
     this.seat[id] = -1;
@@ -622,6 +696,34 @@ export class People {
   syncFloorCell(id: number): void {
     this.leaveCell(id);
     this.enterCell(id);
+  }
+
+  /** What is left of someone's script, kinds and arguments in pairs, from the step they are in. */
+  restOf(id: number): number[] {
+    const base = id * STEPS * 2;
+    return Array.from(this.script.subarray(base + this.pc[id] * 2, base + this.length[id] * 2));
+  }
+
+  /**
+   * Another way out for someone served and on their way out from their server, by other points to
+   * the same exit: as for whoever is to be looked at again before they leave a security lane. For
+   * the owner to give as it is told they were served.
+   */
+  setExitWay(id: number, way: readonly Readonly<Stop>[]): void {
+    const exit = this.exits.get(id);
+    if (exit && exit.at === 0 && !exit.standing) exit.way = way;
+  }
+
+  /** The line and the server someone served is on their way out from, by the points of its way out; null for anyone else. */
+  leavingBy(id: number): { queue: number; server: number } | null {
+    const exit = this.exits.get(id);
+    return exit ? { queue: exit.queue, server: exit.server } : null;
+  }
+
+  /** What someone does with their hands from now until `until` on the clock (a `DOING`): for drawing them by. */
+  setDoing(id: number, doing: number, until: number): void {
+    this.doing[id] = doing;
+    this.doingUntil[id] = until;
   }
 
   /** All of someone's script as it stands, kinds and arguments in pairs, done or not: for telling whether they have been told something new. */
@@ -648,8 +750,10 @@ export class People {
     for (let i = 0; i < n * 2; i += 1) this.script[id * STEPS * 2 + i] = steps[i];
     this.length[id] = n;
     this.pc[id] = 0;
-    // Whatever way they were going by is given up with the script it was for.
+    // Whatever way they were going by is given up with the script it was for: round something, or
+    // out from the server that served them.
     this.routes.delete(id);
+    this.exits.delete(id);
     // Called back from behind a door: back on the floor where they went through it.
     if (this.act[id] === ACT.away) this.enterCell(id);
     this.act[id] = this.bridge[id] ? ACT.bridge : this.curb[id] ? ACT.curb : ACT.idle;
@@ -938,13 +1042,31 @@ export class People {
         } else if (this.moveTowards(id, this.tx[id], this.ty[id], this.speed[id] * dt)) this.reached(id);
         break;
       }
-      case ACT.exit:
+      case ACT.exit: {
         // Out through the lane, past the reader, or aside in front of the booth and on past it;
-        // then on with the script.
+        // then on with the script. Through a lane by the points of its way out, standing at each
+        // as long as it says: in the scanner, at the end of the belt.
+        const exit = this.exits.get(id);
         if (!Number.isNaN(this.viaX[id])) {
           if (this.moveTowards(id, this.viaX[id], this.viaY[id], this.speed[id] * dt)) this.viaX[id] = NaN;
-        } else if (this.moveTowards(id, this.tx[id], this.ty[id], this.speed[id] * dt)) this.act[id] = ACT.idle;
+        } else if (exit && exit.at < exit.way.length) {
+          if (exit.standing) {
+            if (now < this.until[id]) break;
+            exit.standing = false;
+            exit.at += 1;
+          } else {
+            const stop = exit.way[exit.at];
+            if (this.moveTowards(id, stop.x, stop.y, this.speed[id] * dt)) {
+              if (this.stopAt(id, stop, now, exit.queue, exit.server, exit.at)) exit.standing = true;
+              else exit.at += 1;
+            }
+          }
+        } else if (this.moveTowards(id, this.tx[id], this.ty[id], this.speed[id] * dt)) {
+          this.exits.delete(id);
+          this.act[id] = ACT.idle;
+        }
         break;
+      }
       case ACT.queued: {
         const line = this.queues[this.queue[id]];
         const pace = this.speed[id] * 1.2 * dt;
@@ -1586,10 +1708,30 @@ export class People {
     }
     const mx = this.viaX[id], my = this.viaY[id];
     if (Number.isNaN(mx)) {
+      const s = line?.servers[this.server[id]];
+      // By the stop on the way in, if the server has one: stood at as long as it says, to be looked
+      // at before being let on.
+      if (s && !Number.isNaN(s.checkX) && this.checked[id] < 2) {
+        if (this.checked[id] === 0) {
+          if (!this.moveTowards(id, s.checkX, s.checkY, distance)) return;
+          this.checked[id] = s.check && this.stopAt(id, s.check, now, this.queue[id], this.server[id], -1) ? 1 : 2;
+          return;
+        }
+        if (now < this.until[id]) return;
+        this.checked[id] = 2;
+      }
       // There: the service, timed from the call, ends no sooner than its share at the desk from now.
       if (this.moveTowards(id, this.tx[id], this.ty[id], distance)) {
         if (this.dry) this.dryServed(id, line);
-        else if (line) line.arrive(id, now);
+        else if (line && s && s.serving === id && !s.arrived) {
+          line.arrive(id, now);
+          // At it: doing what those served there do, the way they face for it, until they are done.
+          if (!Number.isNaN(s.facing)) this.facing[id] = s.facing;
+          if (s.doing) {
+            this.setDoing(id, s.doing, s.until);
+            this.events?.stage?.(id, this.queue[id], this.server[id], -2, s.until);
+          }
+        } else if (line) line.arrive(id, now);
       }
       return;
     }
@@ -1601,6 +1743,21 @@ export class People {
       return;
     }
     if (this.moveTowards(id, mx, my, distance)) this.viaX[id] = NaN;
+  }
+
+  /**
+   * Come to a stop of their server's way: stood at as long as it says for a party of their size,
+   * facing as it says and doing what it says, and the owner told; whether they stand there at all.
+   * Someone only shown their way stands nowhere.
+   */
+  private stopAt(id: number, stop: Readonly<Omit<Stop, 'x' | 'y'>>, now: number, queue: number, server: number, index: number): boolean {
+    const seconds = stopFor(stop, this.size[id] || 1);
+    if (this.dry || seconds <= 0) return false;
+    if (!Number.isNaN(stop.facing)) this.facing[id] = stop.facing;
+    this.until[id] = now + seconds;
+    this.setDoing(id, stop.doing, now + seconds);
+    this.events?.stage?.(id, queue, server, index, now + seconds);
+    return true;
   }
 
   /** Step towards a point; true once there. */
@@ -1662,9 +1819,9 @@ export class People {
    * line, a little to one side as people stand, facing roughly the way it goes.
    */
   private standAt(id: number, queue: ServiceQueue, ahead: number): void {
-    // Shown their way, someone not in the line, or asked of places that are not theirs, takes none
-    // of the crowd's past its end: a place of its order, as anyone has.
-    queue.spotAt(ahead, this.spot, this.dry ? -1 : id);
+    // Shown their way, someone is asked of places that are not theirs yet, or not in the line at
+    // all: the line finds them as it would theirs, and keeps none of it (`showing`).
+    queue.spotAt(ahead, this.spot, id, this.dry ? this.showing : 0);
     const side = this.ox[id] * 0.3;
     this.spot.x += -this.spot.dy * side;
     this.spot.y += this.spot.dx * side;
@@ -1718,6 +1875,7 @@ export class People {
             this.ty[person] = s.exitY;
             this.viaX[person] = s.exitViaX;
             this.viaY[person] = s.exitViaY;
+            if (s.exitWay.length) this.exits.set(person, { way: s.exitWay, at: 0, standing: false, queue: q, server });
           }
           this.events?.served(person, q, server);
         },
@@ -1729,6 +1887,7 @@ export class People {
   private callTo(person: number, queue: ServiceQueue, server: number): void {
     this.act[person] = ACT.served;
     this.server[person] = server;
+    this.checked[person] = 0;
     this.lineAt[person] = OFF_LINE;
     this.routes.delete(person);
     // Out of the line the way it goes, from between its ropes; from outside them, round them
@@ -1744,6 +1903,7 @@ export class People {
   /** Someone shown their way has come to their server: served, and out the way those it serves go. */
   private dryServed(id: number, line: ServiceQueue | undefined): void {
     const s = line?.servers[this.server[id]];
+    const queue = this.queue[id];
     this.queue[id] = -1;
     this.next(id);
     if (s && !Number.isNaN(s.exitX)) {
@@ -1752,6 +1912,7 @@ export class People {
       this.ty[id] = s.exitY;
       this.viaX[id] = s.exitViaX;
       this.viaY[id] = s.exitViaY;
+      if (s.exitWay.length) this.exits.set(id, { way: s.exitWay, at: 0, standing: false, queue, server: this.server[id] });
     }
   }
 
@@ -1819,9 +1980,9 @@ export class People {
       until: this.until[id], queue: this.queue[id], queueAhead: this.queueAhead[id], lineAt: this.lineAt[id], joinAhead: this.joinAhead[id], leavingLine: this.leavingLine[id], pose: this.pose[id],
       facing: this.facing[id], seat: this.seat[id], aim: this.aim[id], toward: this.toward[id], placeX: this.placeX[id], placeY: this.placeY[id],
       viaX: this.viaX[id], viaY: this.viaY[id], server: this.server[id], pc: this.pc[id], length: this.length[id],
+      checked: this.checked[id], exit: this.exits.has(id) ? { ...this.exits.get(id)! } : undefined,
       script: this.script.slice(base, base + STEPS * 2), route: this.routes.get(id)?.slice(),
     };
-    const pointsMade = this.points.length / 2;
     // A point for this showing alone, cleared away after it.
     const ownPoint = (x: number, y: number): number => {
       this.dryOwn = true;
@@ -1830,7 +1991,8 @@ export class People {
       return point;
     };
     this.dry = true;
-    this.dryKept = false;
+    this.showing += 1;
+    this.dryMade.length = 0;
     this.dryOver = false;
     this.dryStep = 0;
     this.trail = out;
@@ -1878,15 +2040,23 @@ export class People {
       this.dry = false;
       this.dryOver = false;
       this.trail = null;
-      // The showing's own points, gone again; unless their owner made one meanwhile, as a way it
-      // makes the first time it is wanted and keeps (`Terminals.entryWay`): that one is among them,
-      // and whoever keeps its number must find it where it was (until 9 December it was cleared
-      // away with the rest, and the way kept went by whichever point was made next).
-      if (!this.dryKept) {
-        this.points.length = pointsMade * 2;
-        this.pointFacing.length = pointsMade;
-        this.pointOwn.length = pointsMade;
+      // The showing's own points, gone again: off the table's end, and any left below a point
+      // their owner made meanwhile, as a way it makes the first time it is wanted and keeps
+      // (`Terminals.entryWay`), given out again to the next made. The owner's own stays where it
+      // is, for whoever keeps its number (until 9 December it was cleared away with the rest, and
+      // the way kept went by whichever point was made next; and then, the day it was mended, the
+      // showing's own were left in the table with it: review 1 of work unit 11, F2).
+      let count = this.points.length / 2;
+      const made = this.dryMade;
+      while (made.length && made[made.length - 1] === count - 1) {
+        made.pop();
+        count -= 1;
       }
+      this.points.length = count * 2;
+      this.pointFacing.length = count;
+      this.pointOwn.length = count;
+      this.sparePoints.push(...made);
+      made.length = 0;
       this.curb[id] = kept.curb;
       this.bridge[id] = kept.bridge;
       this.act[id] = kept.act;
@@ -1911,6 +2081,9 @@ export class People {
       this.placeX[id] = kept.placeX;
       this.placeY[id] = kept.placeY;
       this.viaX[id] = kept.viaX;
+      this.checked[id] = kept.checked;
+      if (kept.exit) this.exits.set(id, kept.exit);
+      else this.exits.delete(id);
       this.viaY[id] = kept.viaY;
       this.server[id] = kept.server;
       this.pc[id] = kept.pc;

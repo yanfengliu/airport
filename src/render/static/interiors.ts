@@ -17,7 +17,7 @@ import { bridgeLines } from '../../shared/jet-bridge.ts';
 import { splitGateWalls, GATE_DOOR_HEIGHT } from '../../shared/gate-openings.ts';
 import { courtyard3 } from '../../shared/courtyard3.ts';
 import type { AreaKind, Layout, PolygonData } from '../../shared/layout.ts';
-import { CAROUSEL_STRAIGHT, CAROUSEL_WIDTH, EDGE, LANE, SIZE, type Carousel, type Fitting, type FittingKind } from '../../sim/terminal/fittings.ts';
+import { CAROUSEL_STRAIGHT, CAROUSEL_WIDTH, EDGE, SIZE, type Carousel, type Fitting, type FittingKind } from '../../sim/terminal/fittings.ts';
 import type { BaggageService } from '../../sim/terminal/baggage-office.ts';
 import { FLOOR } from '../../sim/terminal/plan.ts';
 import type { Terminals } from '../../sim/terminal/terminals.ts';
@@ -136,6 +136,7 @@ export const MODEL_OF: Record<FittingKind, string | null> = {
   servicedesk: 'gate-boarding-desk-8e0555',
   exitdesk: 'gate-boarding-desk-8e0555',
   bench: null,
+  idstand: null,
 };
 const SEAT_ROW = 'gate-seating-row-cc0ff3';
 const TUB_CHAIR = 'velvet-tub-chair-b0b5f8';
@@ -609,6 +610,14 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       // A vanity with its basin.
       box(b, f.x, f.y, h, h + f.height, f.length / 2, f.width / 2, f.heading, rgb(0xf2f1ee), rgb(0xc9c7c2));
       box(b, f.x, f.y, h + f.height, h + f.height + 0.04, 0.2, 0.14, f.heading, rgb(0xd5dde3), rgb(0xb5bec5));
+    } else if (f.kind === 'idstand') {
+      // A slim pedestal on a foot, a dark top, and a document reader's screen standing on it, turned to the officer behind.
+      const [fx, fy] = [Math.cos(facing), Math.sin(facing)];
+      box(b, f.x, f.y, h, h + 0.03, 0.2, 0.17, f.heading, rgb(0x4a5058), rgb(0x343a41));
+      box(b, f.x, f.y, h + 0.03, h + f.height - 0.1, 0.07, 0.07, f.heading, rgb(0x59606a), rgb(0x3f454d));
+      box(b, f.x, f.y, h + f.height - 0.1, h + f.height - 0.05, f.length / 2, f.width / 2, f.heading, rgb(0x2f3439), rgb(0x23272c));
+      box(b, f.x - fx * 0.1, f.y - fy * 0.1, h + f.height - 0.05, h + f.height + 0.2, 0.15, 0.02, f.heading, rgb(0x1a2a3a), rgb(0x15181c));
+      box(b, f.x + fx * 0.08, f.y + fy * 0.08, h + f.height - 0.05, h + f.height - 0.03, 0.1, 0.07, f.heading, rgb(0x3f7fbf), rgb(0x2a567f));
     } else if (f.kind === 'bench') {
       // A steel table: its top, a shelf low down, and a leg at each corner.
       const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
@@ -766,7 +775,8 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   box(trayBuilder, 0, 0, 0, 0.1, 0.3, 0.22, 0, rgb(0x8f959c), rgb(0x9fa5ab));
   box(trayBuilder, 0.05, 0, 0.1, 0.3, 0.17, 0.12, 0, rgb(0x2b2f36), rgb(0x3b4049));
   const lanePlaces = [...terminals.queues.keys()].filter((id) => terminals.plan.places[id].kind === 'checkpoint');
-  const trayCount = lanePlaces.reduce((n, id) => n + terminals.queues.get(id)!.servers.length * 2, 0);
+  const trayCount = lanePlaces.reduce((n, id) => n + terminals.queues.get(id)!.servers.length * 6, 0);
+  const riding: number[] = [];
   const trays = new THREE.InstancedMesh(trayBuilder.build(), flat, Math.max(1, trayCount));
   trays.name = 'interior-trays';
   trays.count = 0;
@@ -863,26 +873,14 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
         }
         checkinBags.end();
       }
-      // Trays through the x-ray of each lane serving someone.
+      // The trays on each lane's belt: what those going through it have put on it, from when they
+      // come to the belt until they take their things off its far end (`Terminals.beltTrays`).
+      world.beltTrays(time, riding);
       let t = 0;
-      for (const id of lanePlaces) {
-        const queue = world.queues.get(id);
-        if (!queue) continue;
-        const place = world.plan.places[id];
-        const u = Math.cos(place.heading);
-        const v = Math.sin(place.heading);
-        for (const s of queue.servers) {
-          if (s.serving < 0 || t + 2 > trays.instanceMatrix.count) continue;
-          const belt = world.plan.heightAt(place.floor, s.x, s.y) + 0.8;
-          const left = Math.max(0, Math.min(40, s.until - time));
-          for (let k = 0; k < 2; k += 1) {
-            const along = LANE.beltAlong - 3.3 + (1 - left / 40) * 6.2 - k * 0.8;
-            const x = s.x + u * along - v * LANE.belt;
-            const y = s.y + v * along + u * LANE.belt;
-            trays.setMatrixAt(t, placement(matrix, x, y, belt, place.heading - Math.PI / 2));
-            t += 1;
-          }
-        }
+      for (let k = 0; k + 3 < riding.length && t < trays.instanceMatrix.count; k += 4) {
+        const belt = world.plan.heightAt(riding[k + 2], riding[k], riding[k + 1]) + 0.8;
+        trays.setMatrixAt(t, placement(matrix, riding[k], riding[k + 1], belt, riding[k + 3] - Math.PI / 2));
+        t += 1;
       }
       trays.count = t;
       trays.instanceMatrix.needsUpdate = true;

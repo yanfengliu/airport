@@ -33,7 +33,7 @@ const OWN_SEAT_STEPS = 20;
 /** Metres inside a seat's outline that count as in it: walkers keep a hand's breadth and more clear of the outline itself. */
 const IN_SEAT = 0.05;
 /** Furniture nobody walks through: everything but what is drawn on the floor or the wall's face, and the body scanners and arches a security lane walks people through. */
-const SOLID = new Set(['desk', 'kiosk', 'xray', 'bins', 'booth', 'podium', 'reader', 'shelf', 'gondola', 'till', 'newsstand', 'counter', 'kitchen', 'table', 'lowtable', 'plant', 'bin', 'trolleys', 'atm', 'bottlefiller']);
+const SOLID = new Set(['desk', 'kiosk', 'xray', 'bins', 'idstand', 'booth', 'podium', 'reader', 'shelf', 'gondola', 'till', 'newsstand', 'counter', 'kitchen', 'table', 'lowtable', 'plant', 'bin', 'trolleys', 'atm', 'bottlefiller']);
 /** No piece of furniture is this far from its middle to an edge, metres: a point is inside only pieces whose middle is within this of it each way. */
 const BOX_REACH = 4;
 const ROLES = Object.fromEntries(Object.entries(ROLE).map(([k, v]) => [v, k])) as Record<number, string>;

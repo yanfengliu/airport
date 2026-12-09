@@ -39,11 +39,12 @@ import type { Rng } from '../rng.ts';
 import { Concessions, tradingHours, type ConcessionSummary } from './concessions.ts';
 import { BOOTH_FROM_PASSENGER, boothAcross, BRANDS, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, keptRooms, orient, readerAt, seatSolids, withinAny, type Fitting, type Fittings, type SeatKind } from './fittings.ts';
 import { postAt, staffWay, type Floor, type Point, type StaffWay } from './staff-doors.ts';
+import { AISLE, BELT, JOB, SPOT, atBelt, documentsStop, laneSpot, postOf as lanePost, screeningWays, wayIndex, wayOut, type Lane } from './screening.ts';
 import { cellBeside, linkNear, type Link } from './staff-commutes.ts';
 import { STRAIGHT, UNREACHABLE } from '../behaviour/walking/grid.ts';
 import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
 import { PassengerBridges, type ParkedAircraft, type Passage } from './passenger-bridges.ts';
-import { ACT, BRIDGE_FLOW, CURB_FLOW, People, POSE, ROLE, STEP, type CurbAction, type PathVertex } from './people.ts';
+import { ACT, BRIDGE_FLOW, CURB_FLOW, DOING, People, POSE, ROLE, STEP, STEPS, type CurbAction, type PathVertex } from './people.ts';
 import { CurbWalks } from './curb-walk.ts';
 import { GarageWalks, type GarageCar, type GarageDepartingRider, type GarageElevatorIn, type GarageElevatorOut } from './garage-walk.ts';
 import type { RoadSim } from '../roads/roads.ts';
@@ -82,6 +83,10 @@ const LANE_POINTS: readonly (readonly [number, number])[] = (
     [-1.75, LANE.belt, SIZE.bins[1] / 2, SIZE.bins[0] / 2],
     [LANE.beltAlong, LANE.belt, SIZE.xray[0] / 2, SIZE.xray[1] / 2],
     [LANE.scannerAlong, LANE.scanner, Math.max(SIZE.scanner[1], SIZE.arch[1]) / 2, Math.max(SIZE.scanner[0], SIZE.arch[0]) / 2],
+    // The stand where documents are looked at, and where the officers at it and past the scanner stand, a body each.
+    [LANE.standAlong, LANE.stand, SIZE.idstand[0] / 2, SIZE.idstand[1] / 2],
+    [SPOT.documentsOfficer[0], SPOT.documentsOfficer[1], 0.3, 0.3],
+    [SPOT.scanOfficer[0], SPOT.scanOfficer[1], 0.3, 0.3],
   ] as const
 ).flatMap(([a, c, ha, hc]) => {
   const [ea, ec] = [ha - 0.05, hc - 0.05];
@@ -158,7 +163,7 @@ const CHECKPOINT_REACH = 80;
 /** Metres past the far end of a gate's ropes that a walk to the gate ends: where its boarding line is joined (`gateField`). */
 const GATE_SHORT = 2.5;
 
-const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11, atRestroom: 12, stallDone: 13, washed: 14, restroomGiveUp: 15, janitorAt: 16, janitorCheck: 17, janitorMore: 18, atMachines: 19, ticketDone: 20, ticketGiveUp: 21, outOfRestroom: 22, atPost: 23, atDoor: 24, atService: 25, reported: 26, penDrop: 27, atDesks: 28, deskDone: 29, atRoom: 30, atLoad: 31, atBeltEnd: 32, inspected: 33, atRoomPlace: 34, exitCurb: 35, atKiosk: 36, kioskDone: 37, kioskGiveUp: 38, exitGarage: 39 } as const;
+const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11, atRestroom: 12, stallDone: 13, washed: 14, restroomGiveUp: 15, janitorAt: 16, janitorCheck: 17, janitorMore: 18, atMachines: 19, ticketDone: 20, ticketGiveUp: 21, outOfRestroom: 22, atPost: 23, atDoor: 24, atService: 25, reported: 26, penDrop: 27, atDesks: 28, deskDone: 29, atRoom: 30, atLoad: 31, atBeltEnd: 32, inspected: 33, atRoomPlace: 34, exitCurb: 35, atKiosk: 36, kioskDone: 37, kioskGiveUp: 38, exitGarage: 39, policeThere: 40, released: 41 } as const;
 /** Boarding is called in this many groups, over this share of the time from the start of boarding to the doors closing. */
 const BOARDING_GROUPS = 6;
 const GROUPS_OVER = 0.5;
@@ -179,7 +184,7 @@ const DROPS_KEPT = 150;
 const NEAR_SEATS = 30;
 
 /** Furniture a walker goes round, as round a wall: everything that stands on the floor but the seats, and the body scanners and arches a lane takes people through. */
-const WALKED_ROUND = new Set(['desk', 'kiosk', 'xray', 'bins', 'booth', 'podium', 'reader', 'shelf', 'gondola', 'till', 'newsstand', 'counter', 'kitchen', 'table', 'lowtable', 'plant', 'bin', 'trolleys', 'atm', 'bottlefiller', 'sink', 'stall', 'servicedesk', 'exitdesk', 'bench']);
+const WALKED_ROUND = new Set(['desk', 'kiosk', 'xray', 'bins', 'booth', 'podium', 'reader', 'shelf', 'gondola', 'till', 'newsstand', 'counter', 'kitchen', 'table', 'lowtable', 'plant', 'bin', 'trolleys', 'atm', 'bottlefiller', 'sink', 'stall', 'servicedesk', 'exitdesk', 'bench', 'idstand']);
 /** Furniture with an open front, its sides and back walls to walkers but not its front: a toilet stall, whose door its user goes in by. */
 const OPEN_FRONT = new Set(['stall']);
 
@@ -607,12 +612,56 @@ interface PostOf {
   place: Place;
   server: number;
   role: number;
+  /** Which of the place's staff ways the post's is, where it is not its server's: a security lane's further posts, and the police's. */
+  way?: number;
+  /** What its holder does there, at a checkpoint (a `JOB`): undefined for the post at the belt's end. */
+  job?: number;
 }
+
+/** Someone held at a checkpoint for the police, from when their bag is opened until they are let go. */
+interface HeldAside {
+  serial: number;
+  place: Place;
+  server: number;
+  /** When they were chosen, seconds on the clock. */
+  since: number;
+  /** What they were to do once out of the lane, and go on to when let go. */
+  rest: number[];
+  /** The officer called for them, and who that is; -1 before one is. */
+  police: number;
+  policeSerial: number;
+  /** Chosen as they left the belt; standing by their opened bag for the police; led to the staff door; behind it. */
+  state: 'chosen' | 'waiting' | 'led';
+}
+
+/** Seconds someone held stands by their bag for an officer before they are let go: longer than any walk along a checkpoint's aisle. */
+const HELD_WAIT = 240;
+
+/** A party's things on a lane's belt: from when they were put on it, riding to its far end by `arrive`, there until `gone`. */
+export interface Tray {
+  person: number;
+  serial: number;
+  place: number;
+  server: number;
+  from: number;
+  arrive: number;
+  gone: number;
+  count: number;
+  /** Whether they ride on to the very end, for a bag to be opened. */
+  search: boolean;
+}
+
+/** Seconds from leaving the belt that whoever is to have a bag opened takes to come to the belt's end, at the most. */
+const TO_BELT_END = 18;
+/** How long someone held is kept track of at the most, seconds: whatever has become of them by then, the checkpoint may hold another. */
+const HELD_KEPT = CONFIG.screening.held.away[1] + 900;
 
 /** A post's way from its staff door, as points of the people's point table, and back. */
 interface PostPoints {
   door: Point;
   post: Point;
+  /** The way its holder faces there, radians from east; NaN for the way they came. */
+  facing: number;
   /** The points walked from the door to the post, and back to the door, by their numbers in the people's table. */
   to: number[];
   back: number[];
@@ -687,6 +736,7 @@ export class Terminals {
   private readonly placeByQueue: Place[] = [];
   private readonly book: FlightBook;
   private readonly rng: Rng;
+  private readonly screenRng: Rng;
   private readonly transferRng: Rng;
   private readonly layout: Layout;
   private readonly fieldId = new Map<number, number>();
@@ -716,6 +766,22 @@ export class Terminals {
   private readonly postOf = new Map<string, PostOf>();
   /** Each place's staff door and ways, and each post's ways as points, made when first wanted. */
   private readonly staffWays = new Map<number, StaffWay>();
+  /** What each checkpoint's staff ways were laid clear of, by place: for the walks its police make on the day. */
+  private readonly staffFloors = new Map<number, Floor>();
+  /** The walks to someone held at a lane and away with them, by place and lane, worked out once: null where no clear walk is. */
+  private readonly heldWays = new Map<number, { police: number[]; away: number[] } | null>();
+  /** Until when a bag is being opened at the end of each security lane's belt, by place and lane. */
+  private readonly searchUntil = new Map<number, number>();
+  /** Those held at a checkpoint for the police, by person; and who is, at each checkpoint, one at a time. */
+  private readonly held = new Map<number, HeldAside>();
+  private readonly holding = new Map<number, number>();
+  /** What rides the security lanes' belts, and each party's, by person. */
+  private trays: Tray[] = [];
+  private readonly trayBy = new Map<number, Tray>();
+  /** How many have been gone over with a wand, had a bag opened, and been held, since the start. */
+  readonly screened = { wanded: 0, searched: 0, held: 0, released: 0 };
+  /** The officers out from their posts for someone held, from when they are called until they are back: by person, who that is. */
+  private readonly out = new Map<number, number>();
   private readonly postPoints = new Map<string, PostPoints>();
   /** The post each member of staff was brought for, by person, until let go from it. */
   private readonly staffPost = new Map<number, string>();
@@ -876,6 +942,7 @@ export class Terminals {
     this.lingerRng = rng.fork('losing-track');
     this.oddRng = rng.fork('odd-size');
     this.customsRng = rng.fork('customs');
+    this.screenRng = rng.fork('screening');
     this.curbRng = rng.fork('curb');
     this.garageRng = rng.fork('garage-people');
     this.now = now;
@@ -962,10 +1029,12 @@ export class Terminals {
       notify: (person, event) => this.onNotify(person, event),
       called: (person, queue, _server, waited) => this.onCalled(person, queue, waited),
       served: (person, queue, server) => this.onServed(person, queue, server),
+      stage: (person, queue, server, stop, until) => this.onStage(person, queue, server, stop, until),
       left: (person) => {
         this.reclaim.forget(this.people.serial[person]);
         // Out of any restroom or line for the ticket machines, so that whoever has the place next starts clear.
         this.leaveRestroom(person);
+        this.forgetHeld(person);
         this.ticketWay[person] = -1;
         this.kioskPlace[person] = -1;
         this.kioskNextCheckin[person] = -1;
@@ -2135,7 +2204,14 @@ export class Terminals {
       const served: ServerAt = Number.isNaN(along) ? { x, y } : { x, y, exitX: x + ux * along - uy * aside, exitY: y + uy * along + ux * aside };
       if (stepAside) [served.exitViaX, served.exitViaY] = [x - uy * aside, y + ux * aside];
       // Into a security lane from its mouth, behind its bins, not across the lanes beside it.
-      if (place.kind === 'checkpoint') [served.approachX, served.approachY] = [x - ux * LANE_MOUTH, y - uy * LANE_MOUTH];
+      if (place.kind === 'checkpoint') {
+        [served.approachX, served.approachY] = [x - ux * LANE_MOUTH, y - uy * LANE_MOUTH];
+        // By the stand where documents are looked at; at the belt, their things put on it; and out
+        // through the scanner and by the belt's end, not straight across the scanner's side.
+        // Every third lane of those that fit has an arch, as its furniture is laid (`checkpoint` in fittings.ts).
+        const lane: Lane = { x, y, heading, arch: front.length % 3 === 2 };
+        Object.assign(served, documentsStop(lane), atBelt(lane), { exitWay: wayOut(lane) });
+      }
       front.push(served);
     }
     // The waiting area, and the line past its ropes, stand on the floor, within the walls and clear
@@ -2635,6 +2711,7 @@ export class Terminals {
     this.manageLanes(now);
     this.manageCustoms(now);
     this.manageStaff(now, first);
+    this.keepHeld(now);
     this.tendRestrooms();
     this.tendMachines();
     this.tendKiosks();
@@ -3102,6 +3179,7 @@ export class Terminals {
   private missed(person: number, cancelled = false): void {
     const people = this.people;
     this.leaveRestroom(person);
+    this.forgetHeld(person);
     people.flags[person] |= MISSED;
     const visit = this.book.visits.get(people.visit[person]);
     if (cancelled) this.stats.departing.cancelled += people.size[person];
@@ -4363,6 +4441,17 @@ export class Terminals {
         return;
       case EVENT.atPost:
         people.flags[person] |= AT_POST;
+        // At their own pace again, whoever they were walking with (`leadAway`), and out no longer.
+        people.speed[person] = STAFF_PACE;
+        this.out.delete(person);
+        return;
+      case EVENT.policeThere:
+        this.leadAway(person);
+        return;
+      case EVENT.released:
+        // Let go, out by the door they were led in by: on to where they were going.
+        if (this.held.has(person)) this.screened.released += 1;
+        this.forgetHeld(person);
         return;
       case EVENT.atDoor:
         people.flags[person] |= AT_DOOR;
@@ -4639,6 +4728,10 @@ export class Terminals {
       }
       return;
     }
+    if (place?.kind === 'checkpoint') {
+      this.screen(person, place, server);
+      return;
+    }
     if (!place || place.kind !== 'checkin') return;
     // Bags go down to the bag room: screened, sorted to their flight's make-up and out to the aircraft in time, or not.
     const bags = this.bags[person];
@@ -4657,6 +4750,210 @@ export class Terminals {
       if (visit) this.baggageLogistics.onCheckinDrop(ids[i], visit.id, place.id, server, at);
     }
     this.bags[person] = 0;
+  }
+
+  /**
+   * Someone has put their things on a security lane's belt and is on their way out through its
+   * scanner: whether they are to be looked at again. Some are gone over with a hand wand past the
+   * scanner; some have a bag opened at the belt's end, one at a time at a lane; and of those
+   * travelling alone whose bag is opened, now and then one is held for the police, one at a time
+   * at a checkpoint, where an officer stands by.
+   */
+  private screen(person: number, place: Place, server: number): void {
+    const S = CONFIG.screening;
+    // Drawn for everyone alike, whatever comes of it, so that one party's luck is not another's.
+    const [which, wand, search, held] = [this.screenRng.next(), this.screenRng.range(...S.wand.seconds), this.screenRng.range(...S.search.seconds), this.screenRng.next()];
+    const people = this.people;
+    if (people.role[person] !== ROLE.passenger) return;
+    const lane = this.laneAt(place, server);
+    if (which < S.wand.share) {
+      people.setExitWay(person, wayOut(lane, 'wand', wand));
+      this.screened.wanded += 1;
+      return;
+    }
+    if (which >= S.wand.share + S.search.share) return;
+    const key = place.id * 1024 + server;
+    if (this.now < (this.searchUntil.get(key) ?? 0)) return;
+    this.searchUntil.set(key, this.now + TO_BELT_END + search);
+    people.setExitWay(person, wayOut(lane, 'search', search));
+    this.screened.searched += 1;
+    // Their trays ride on to the belt's very end.
+    const tray = this.trayOf(person);
+    if (tray) tray.search = true;
+    const holding = this.holding.get(place.id);
+    if (holding !== undefined && this.now - (this.held.get(holding)?.since ?? -Infinity) > HELD_KEPT) this.forgetHeld(holding);
+    if (held >= S.held.share || people.size[person] !== 1 || this.holding.has(place.id) || this.workerAt(`${place.id}:police`) < 0) return;
+    this.holding.set(place.id, person);
+    this.held.set(person, { serial: people.serial[person], place, server, since: this.now, rest: [], police: -1, policeSerial: -1, state: 'chosen' });
+  }
+
+  private trayOf(person: number): Tray | undefined {
+    const tray = this.trayBy.get(person);
+    return tray && tray.serial === this.people.serial[person] ? tray : undefined;
+  }
+
+  /** Whether a party's own bags are out of their hands now: on a security lane's belt, or left behind there by someone held. */
+  thingsOnBelt(person: number, now: number): boolean {
+    if (this.held.has(person)) return this.held.get(person)!.state !== 'chosen' || this.trayOf(person) !== undefined;
+    const tray = this.trayOf(person);
+    return tray !== undefined && now >= tray.from && now < tray.gone;
+  }
+
+  /**
+   * Someone has stopped at a point of a security lane: those who work the lane turn to them, each
+   * for as long as they stand there, and their things ride the belt from when they come to it
+   * until they take them off at its far end.
+   */
+  private onStage(person: number, queue: number, server: number, stop: number, until: number): void {
+    const place = this.placeOfQueue(queue);
+    if (!place || place.kind !== 'checkpoint') return;
+    const people = this.people;
+    const [belt, scan, documents] = this.lanePosts(place, server);
+    const officer = (key: string, doing: number): void => {
+      const id = this.workerAt(key);
+      if (id >= 0) people.setDoing(id, doing, until);
+    };
+    if (stop === -1) officer(documents, DOING.check);
+    else if (stop === -2) {
+      // Onto the belt as they come to it, and at its far end a little after they are done here.
+      this.trays = this.trays.filter((t) => {
+        if (this.now < t.gone) return true;
+        if (this.trayBy.get(t.person) === t) this.trayBy.delete(t.person);
+        return false;
+      });
+      const tray: Tray = { person, serial: people.serial[person], place: place.id, server, from: this.now + 2, arrive: Math.max(until + 4, this.now + 10), gone: this.now + CONFIG.screening.trayKept, count: Math.min(3, people.size[person]), search: false };
+      this.trays.push(tray);
+      this.trayBy.set(person, tray);
+    } else if (people.doing[person] === DOING.scan) officer(scan, DOING.wave);
+    else if (people.doing[person] === DOING.arms) officer(scan, DOING.wand);
+    else if (people.doing[person] === DOING.collect) {
+      // Taken off the belt as they stand there; left on it for whoever is called aside to have a bag opened.
+      const tray = this.trayOf(person);
+      if (tray && !tray.search) tray.gone = until;
+    } else if (people.doing[person] === DOING.watch) {
+      officer(belt, DOING.search);
+      const tray = this.trayOf(person);
+      if (tray) tray.gone = until;
+      this.holdAside(person);
+    }
+  }
+
+  /**
+   * The points someone held and the officer who comes for them walk by: the officer from the
+   * police's post to a step beyond them from the staff door, on the aisle behind the belts' ends,
+   * turned to the bag; and both from there to the door the police came by, along the aisle. Null
+   * where there is no such walk clear of the walls and the furniture, as with a wall between a
+   * lane's end and the aisle: nobody is held at that lane.
+   */
+  private heldWay(h: HeldAside): { police: number[]; away: number[] } | null {
+    const key = h.place.id * 1024 + h.server;
+    const known = this.heldWays.get(key);
+    if (known !== undefined) return known;
+    const made = this.makeHeldWay(h.place, h.server);
+    this.heldWays.set(key, made);
+    return made;
+  }
+
+  private makeHeldWay(place: Place, server: number): { police: number[]; away: number[] } | null {
+    const walks = this.heldWalks(place, server);
+    if (!walks) return null;
+    const people = this.people;
+    const [beside, bag] = [walks.police[walks.police.length - 1], laneSpot(this.laneAt(place, server), SPOT.search)];
+    const point = ([x, y]: Point, facing = NaN): number => people.addPoint(x, y, facing, true);
+    return {
+      police: walks.police.slice(1).map((p, k, all) => point(p, k === all.length - 1 ? Math.atan2(bag[1] - beside[1], bag[0] - beside[0]) : NaN)),
+      away: walks.away.slice(1).map((p) => point(p)),
+    };
+  }
+
+  /**
+   * The walks made for someone held at a lane, as points on the floor: the police's from their post
+   * to beside them, and from there by where they stand to the staff door; null where nobody is
+   * held, there being no such walk clear of the walls and the furniture (`heldWay`).
+   */
+  heldWalks(place: Place, server: number): { police: Point[]; away: Point[] } | null {
+    const lane = this.laneAt(place, server);
+    const lanes = this.queues.get(place.id)!.servers.length;
+    const way: Point[] | undefined = this.staffWayOf(place).ways[wayIndex(lanes, 0, JOB.police)];
+    const floor = this.staffFloors.get(place.id);
+    if (!floor || !way || way.length < 2) return null;
+    const [door, post] = [way[0], way[way.length - 1]];
+    const [ux, uy] = [Math.cos(lane.heading), Math.sin(lane.heading)];
+    const across = ([x, y]: Point): number => -(x - lane.x) * uy + (y - lane.y) * ux;
+    // The aisle's point opposite somewhere: it runs across the lanes, behind their belts' ends.
+    const onAisle = (p: Point): Point => laneSpot(lane, [AISLE.along, across(p)]);
+    const clear = (walk: Point[]): boolean => walk.every((p, k) => k === 0 || Math.hypot(p[0] - walk[k - 1][0], p[1] - walk[k - 1][1]) < 0.05 || floor.clear(walk[k - 1][0], walk[k - 1][1], p[0], p[1]));
+    const at = laneSpot(lane, SPOT.held);
+    // The officer a step beyond them from the door, so as to be behind them all the way to it.
+    const beyond = across(at) >= across(door) ? 0.75 : -0.75;
+    const beside = laneSpot(lane, [SPOT.held[0], SPOT.held[1] + beyond]);
+    const coming = [[post, beside], [post, onAisle(post), beside]].find(clear);
+    // Away by the aisle to opposite the door, or by the points the police came by from it.
+    const going = [[beside, at, door], [beside, at, onAisle(door), door], [beside, at, ...way.slice(1, -1).reverse(), door]].find(clear);
+    // And their own first step, from their bag out onto the aisle.
+    const bag = laneSpot(lane, SPOT.search);
+    return coming && going && clear([bag, at]) ? { police: coming, away: going } : null;
+  }
+
+  /** Someone chosen to be held has come to the belt's end, their bag opened: they stay by it, and the officer standing by is called for them. */
+  private holdAside(person: number): void {
+    const people = this.people;
+    const h = this.held.get(person);
+    if (!h || h.state !== 'chosen' || h.serial !== people.serial[person]) return;
+    const police = this.workerAt(`${h.place.id}:police`);
+    const rest = people.restOf(person);
+    const ways = police < 0 ? null : this.heldWay(h);
+    // Nobody to come for them, no clear walk to them and away, or more to go on to than a script holds: their bag is closed and they go on.
+    if (!ways || rest.length / 2 + ways.away.length + 2 > STEPS) {
+      this.forgetHeld(person);
+      return;
+    }
+    [h.rest, h.police, h.policeSerial, h.state, h.since] = [rest, police, people.serial[police], 'waiting', this.now];
+    this.searchUntil.set(h.place.id * 1024 + h.server, Infinity);
+    people.setScript(person, [STEP.wait, 1e8]);
+    // Out from their post on its work until they are back at it: not there to be called for another.
+    people.flags[police] &= ~AT_POST;
+    this.out.set(police, people.serial[police]);
+    people.setScript(police, [...ways.police.flatMap((p) => [STEP.point, p]), STEP.notify, EVENT.policeThere, STEP.wait, 1e8]);
+  }
+
+  /** The officer called for someone held has come to them: they are led along the staff's aisle and out by its door, the officer a step behind, and kept behind it a while. */
+  private leadAway(police: number): void {
+    const people = this.people;
+    const key = this.staffPost.get(police);
+    const post = key ? this.postOf.get(key) : undefined;
+    const toPost = key && post ? [...this.pointsOf(key, post).to.flatMap((p) => [STEP.point, p]), STEP.notify, EVENT.atPost, STEP.wait, 1e8] : [STEP.leave, 0];
+    const found = [...this.held].find(([, h]) => h.police === police && h.state === 'waiting');
+    // Gone meanwhile, as with their flight called off: nobody to lead away, and back to the post.
+    const waiting = found && people.alive[found[0]] === 1 && people.serial[found[0]] === found[1].serial && people.scriptOf(found[0]).join() === [STEP.wait, 1e8].join();
+    if (!found || !waiting) {
+      if (found) this.forgetHeld(found[0]);
+      if (key) people.setScript(police, toPost);
+      return;
+    }
+    const [person, h] = found;
+    const S = CONFIG.screening.held;
+    const there = this.heldWay(h)!.away.flatMap((p) => [STEP.point, p]);
+    h.state = 'led';
+    this.searchUntil.set(h.place.id * 1024 + h.server, this.now + 4);
+    people.setDoing(person, DOING.held, this.now + 180);
+    people.setDoing(police, DOING.escort, this.now + 180);
+    people.setScript(person, [...there, STEP.away, Math.round(this.screenRng.range(...S.away)), STEP.notify, EVENT.released, ...h.rest]);
+    // A step behind them, at their pace; with them behind the door a while, and back to the post.
+    people.speed[police] = people.speed[person];
+    people.setScript(police, [STEP.wait, 1, ...there, STEP.away, S.police, ...toPost]);
+    this.screened.held += 1;
+  }
+
+  /** Someone held is so no longer: let go, gone, or never come for. Their checkpoint may hold another. */
+  private forgetHeld(person: number): void {
+    const h = this.held.get(person);
+    if (!h) return;
+    this.held.delete(person);
+    if (this.holding.get(h.place.id) === person) this.holding.delete(h.place.id);
+    const key = h.place.id * 1024 + h.server;
+    if (this.searchUntil.get(key) === Infinity) this.searchUntil.set(key, this.now);
+    if (this.people.alive[person] && this.people.serial[person] === h.serial) this.people.setDoing(person, DOING.none, 0);
   }
 
   /** Arriving bags not yet collected or reported lost: on their way to a belt, or on one. */
@@ -4884,9 +5181,19 @@ export class Terminals {
       const place = this.plan.places[placeId];
       if (place.kind === 'holdroom' && !this.boardingAt(place)) continue;
       const role = place.kind === 'checkpoint' ? ROLE.security : place.kind === 'checkin' ? ROLE.agent : place.kind === 'customs' ? ROLE.officer : ROLE.gate;
+      const lanes = queue.servers.length;
       queue.servers.forEach((s, i) => {
-        if (s.open) wanted.set(`${placeId}:${i}`, { place, server: i, role });
+        if (!s.open) return;
+        wanted.set(`${placeId}:${i}`, { place, server: i, role });
+        if (place.kind !== 'checkpoint') return;
+        // A lane takes three to work: at the belt's end, past the scanner, and at the stand where documents are looked at.
+        wanted.set(`${placeId}:${i}:scan`, { place, server: i, role, way: wayIndex(lanes, i, JOB.scan), job: JOB.scan });
+        wanted.set(`${placeId}:${i}:id`, { place, server: i, role, way: wayIndex(lanes, i, JOB.documents), job: JOB.documents });
       });
+      // And one of the airport's police stands by a checkpoint with a lane open, wherever it has a way for them (`screeningWays`).
+      if (place.kind === 'checkpoint' && queue.openServers > 0 && this.staffWayOf(place).ways.length > wayIndex(lanes, 0, JOB.police)) {
+        wanted.set(`${placeId}:police`, { place, server: -1, role: ROLE.officer, way: wayIndex(lanes, 0, JOB.police), job: JOB.police });
+      }
     }
     if (tradingHours(now)) {
       for (const shop of this.shops) {
@@ -4905,8 +5212,10 @@ export class Terminals {
     keepPosts(this.posts, wanted, first ? this.openingDuty : this.duty, now);
     // A counter serves only while someone is at it to work it: its holder, or whoever covers a break.
     for (const [placeId, queue] of this.queues) {
+      const checkpoint = this.plan.places[placeId].kind === 'checkpoint';
       queue.servers.forEach((s, i) => {
-        s.attended = this.worked(`${placeId}:${i}`);
+        // A security lane is worked by all three of its officers, or it calls nobody.
+        s.attended = this.worked(`${placeId}:${i}`) && (!checkpoint || (this.worked(`${placeId}:${i}:scan`) && this.worked(`${placeId}:${i}:id`)));
       });
     }
     this.manageCleaners(now);
@@ -4977,6 +5286,8 @@ export class Terminals {
         const toPost = [...points.to.flatMap((point) => [STEP.point, point]), STEP.notify, EVENT.atPost, STEP.wait, 1e8];
         if (opening) {
           this.people.flags[id] = KIND.staff | AT_DOOR | AT_POST;
+          // At their post already, turned as whoever walks to it comes to stand.
+          if (!Number.isNaN(points.facing)) this.people.facing[id] = points.facing;
           this.people.setScript(id, [STEP.wait, 1e8]);
         } else if (walksIn && route && way) {
           // To the door's floor, through the door, and on along the way to the post, on its floor.
@@ -4991,6 +5302,7 @@ export class Terminals {
       },
       release: (hand, key, why) => {
         const id = hand.id;
+        this.handOver(id, key);
         this.people.flags[id] &= ~AT_POST;
         this.staffPost.delete(id);
         const post = this.postOf.get(key);
@@ -4999,7 +5311,8 @@ export class Terminals {
         // Back along the way to the door, unless behind it on a break; relieved, on home the way they
         // came; otherwise behind the door.
         const behind = this.people.act[id] === ACT.away;
-        const back = behind ? [] : this.pointsOf(key, post).back.flatMap((point) => [STEP.point, point]);
+        const back = behind ? [] : this.wayBack(id, this.pointsOf(key, post)).flatMap((point) => [STEP.point, point]);
+        this.out.delete(id);
         const route = why === 'relieved' ? this.routeOf(key, post) : null;
         const way = route ? this.cameBy(id) : null;
         const home = route && way ? [...(route.floor !== post.place.floor ? [STEP.floor, route.floor] : []), ...this.stepsOut(route, way)] : [];
@@ -5008,12 +5321,74 @@ export class Terminals {
       sendOnBreak: (hand, key, length) => {
         const id = hand.id;
         const points = this.pointsOf(key, this.postOf.get(key)!);
+        this.handOver(id, key);
         this.people.flags[id] &= ~AT_POST;
         // Back along the way to the door, behind it for the break, and back along the way to the post.
         const there = (list: readonly number[]): number[] => list.flatMap((point) => [STEP.point, point]);
         this.people.setScript(id, [...there(points.back), STEP.away, length, ...there(points.to), STEP.notify, EVENT.atPost, STEP.wait, 1e8]);
       },
     };
+  }
+
+  /**
+   * Someone leaving a post leaves what their hands were at there to whoever is at it in their
+   * place: documents one officer began to look at as the other came to cover a break are looked at
+   * to the end by the other. Leading someone away is nobody else's.
+   */
+  private handOver(id: number, key: string): void {
+    const people = this.people;
+    const [doing, until] = [people.doing[id], people.doingUntil[id]];
+    if (doing === DOING.none) return;
+    people.setDoing(id, DOING.none, 0);
+    if (until <= this.now || doing === DOING.escort) return;
+    const held = this.posts.get(key);
+    for (const hand of held ? [held.holder, held.relief, held.cover] : []) {
+      if (!hand || hand.id === id || !this.atPost(hand)) continue;
+      people.setDoing(hand.id, doing, until);
+      return;
+    }
+  }
+
+  /**
+   * The rest of a post's way back to its door for someone let go from it, from where they are on
+   * it: on the way in, by the points they have passed; on the way back already, by those left; at
+   * the post, or out from it on its work, by all of it. Until 9 December everyone went by all of
+   * it from wherever they were: an officer let go half way to a post between two security lanes,
+   * the lane shut again as soon as it was opened, walked straight to the last point before the
+   * post, through the X-ray unit between.
+   */
+  private wayBack(id: number, points: PostPoints): number[] {
+    const rest = this.people.restOf(id);
+    for (let i = 0; i < rest.length; i += 2) {
+      if (rest[i] !== STEP.point) continue;
+      const left = points.back.indexOf(rest[i + 1]);
+      if (left >= 0) return points.back.slice(left);
+      const next = points.to.indexOf(rest[i + 1]);
+      // Bound for the way's point `next`, the ones before it passed: back by those, the last passed first.
+      if (next >= 0) return points.back.slice(Math.max(0, points.back.length - 1 - next));
+      break;
+    }
+    return points.back;
+  }
+
+  /**
+   * Nobody held is left standing: whoever waits by their bag for an officer who is no longer
+   * coming (let go from the post, gone, or too long about it) has their bag closed and goes on,
+   * and whoever is gone is forgotten.
+   */
+  private keepHeld(now: number): void {
+    const people = this.people;
+    for (const [person, h] of [...this.held]) {
+      if (people.alive[person] !== 1 || people.serial[person] !== h.serial) {
+        this.forgetHeld(person);
+        continue;
+      }
+      if (h.state !== 'waiting') continue;
+      const coming = people.alive[h.police] === 1 && people.serial[h.police] === h.policeSerial && this.withHeld(h.police) && this.staffPost.get(h.police) === `${h.place.id}:police`;
+      if (coming && now - h.since < HELD_WAIT) continue;
+      people.setScript(person, h.rest);
+      this.forgetHeld(person);
+    }
   }
 
   /** Whether someone is at a post to work it: its holder, or whoever covers the holder's break. */
@@ -5341,15 +5716,17 @@ export class Terminals {
     let points = this.postPoints.get(key);
     if (points) return points;
     // From the post's door, the first point of its way, along the rest; and back, to the door.
-    const [door, ...walk] = this.staffWayOf(post.place).ways[Math.max(0, post.server)];
+    const [door, ...walk] = this.staffWayOf(post.place).ways[post.way ?? Math.max(0, post.server)];
     // Points of the staff's own way: laid clear of the walls and of all furniture but what the
     // place's staff stand in (`staffWay`), and walked straight, behind the counters.
     const back = [...walk.slice(0, -1).reverse(), door].map(([x, y]) => this.people.addPoint(x, y, NaN, true));
     let legs = 0;
     walk.forEach(([x, y], i) => (legs += Math.hypot(x - (walk[i - 1] ?? door)[0], y - (walk[i - 1] ?? door)[1])));
     // At an office's counter, the agent faces the hall; at customs, each officer as their spot is turned.
-    const facing = this.serviceOfHall.get(post.place.id)?.service.agent[2] ?? this.customsOfficer(post)?.[2] ?? NaN;
-    points = { door, post: walk.at(-1) ?? door, to: walk.map(([x, y], i) => this.people.addPoint(x, y, i === walk.length - 1 ? facing : NaN, true)), back, doorAt: back[back.length - 1], legs };
+    // At a security lane, each to their work: the belt, the scanner's way out, the stand; the police, the lanes.
+    const atLane = post.place.kind !== 'checkpoint' ? undefined : post.job === JOB.police ? post.place.heading + Math.PI : lanePost(this.laneAt(post.place, post.server), post.job ?? JOB.belt).facing;
+    const facing = this.serviceOfHall.get(post.place.id)?.service.agent[2] ?? this.customsOfficer(post)?.[2] ?? atLane ?? NaN;
+    points = { door, post: walk.at(-1) ?? door, facing, to: walk.map(([x, y], i) => this.people.addPoint(x, y, i === walk.length - 1 ? facing : NaN, true)), back, doorAt: back[back.length - 1], legs };
     this.postPoints.set(key, points);
     return points;
   }
@@ -5442,6 +5819,11 @@ export class Terminals {
       way = { ways: [door ? [door, till] : [till]], makeshift: !door };
     } else {
       way = staffWay(place, queue.servers, floor);
+      // A security lane's further posts, past the scanner and at the stand, and the police's.
+      if (place.kind === 'checkpoint') {
+        way = screeningWays(queue.servers.map((_, i) => this.laneAt(place, i)), way, floor);
+        this.staffFloors.set(place.id, floor);
+      }
     }
     this.staffWays.set(place.id, way);
     return way;
@@ -5478,9 +5860,58 @@ export class Terminals {
   }
 
   /** The place a post is at, by its key, and its server there: -1 for a shop's counter and a baggage service office's. Undefined for a post never wanted. */
-  placeOfPost(key: string): { place: Place; server: number } | undefined {
+  placeOfPost(key: string): { place: Place; server: number; way: number; job: number | undefined } | undefined {
     const post = this.postOf.get(key);
-    return post && { place: post.place, server: post.server };
+    return post && { place: post.place, server: post.server, way: post.way ?? Math.max(0, post.server), job: post.job };
+  }
+
+  /** A security lane as it stands: where its passenger is served at the belt, the way through it, and whether it has an arch. */
+  laneAt(place: Place, server: number): Lane {
+    const s = this.queues.get(place.id)!.servers[server];
+    return { x: s.x, y: s.y, heading: place.heading, arch: server % 3 === 2 };
+  }
+
+  /** The keys of a security lane's three posts: at the belt's end, past the scanner, at the stand. */
+  lanePosts(place: Place, server: number): [string, string, string] {
+    return [`${place.id}:${server}`, `${place.id}:${server}:scan`, `${place.id}:${server}:id`];
+  }
+
+  /** Who works a post now, by person: its holder at it, or whoever covers the holder's break; -1 for nobody. */
+  workerAt(key: string): number {
+    const held = this.posts.get(key);
+    if (!held || !this.worked(key)) return -1;
+    return held.onBreak === 'no' ? held.holder.id : held.cover!.id;
+  }
+
+  /** What rides the belt of each security lane now: for each tray, where it is, x and y, its floor and the way the belt runs, four numbers each. */
+  beltTrays(now: number, out: number[] = []): number[] {
+    out.length = 0;
+    for (const t of this.trays) {
+      if (now >= t.gone) continue;
+      const place = this.plan.places[t.place];
+      const lane = this.laneAt(place, t.server);
+      // At the belt's pace to where things are taken off, by `arrive`; and on at that pace to its very end, for a bag to be opened.
+      const pace = (BELT.collect - BELT.from) / Math.max(1, t.arrive - t.from);
+      const along = Math.min(t.search ? BELT.search : BELT.collect, BELT.from + pace * Math.max(0, now - t.from));
+      // A party's trays one behind another, the first furthest on.
+      for (let k = 0; k < t.count; k += 1) {
+        const a = along - k * 0.75;
+        if (a < BELT.from - 0.4) continue;
+        const [x, y] = laneSpot(lane, [a, BELT.across]);
+        out.push(x, y, place.floor, lane.heading);
+      }
+    }
+    return out;
+  }
+
+  /** Who is held at a checkpoint for the police now, by person, with the checkpoint and what has become of them. */
+  heldNow(): { person: number; place: Place; state: HeldAside['state']; police: number }[] {
+    return [...this.held].map(([person, h]) => ({ person, place: h.place, state: h.state, police: h.police >= 0 && this.withHeld(h.police) ? h.police : -1 }));
+  }
+
+  /** Whether a member of staff is out from their post for someone held: from when they are called for them until they are back at it. */
+  withHeld(id: number): boolean {
+    return this.people.alive[id] === 1 && this.out.get(id) === this.people.serial[id];
   }
 
   /** The way into the building a member of staff at a post came to work by, and goes home by once relieved: null for anyone else, and for one whose post has no way in. */
@@ -6097,7 +6528,13 @@ export class Terminals {
               headingTo = 'Staff break room';
             } else if (atPost) {
               shiftLabel = `${window} · On duty`;
-              if (post?.place.kind === 'checkpoint') doing = `Screening passengers at ${postLabel}`;
+              if (post?.place.kind === 'checkpoint') {
+                const busy = now < p.doingUntil[id] ? p.doing[id] : DOING.none;
+                if (post.job === JOB.police) doing = `Standing by at ${postLabel}`;
+                else if (post.job === JOB.documents) doing = busy === DOING.check ? `Checking a passenger's documents at ${postLabel}` : `Checking documents at ${postLabel}`;
+                else if (post.job === JOB.scan) doing = busy === DOING.wand ? `Going over a passenger with a hand wand at ${postLabel}` : `Screening passengers through the scanner at ${postLabel}`;
+                else doing = busy === DOING.search ? `Searching a bag at ${postLabel}` : `Screening bags at ${postLabel}`;
+              }
               else if (post?.place.kind === 'checkin') doing = `Checking in passengers & bags at ${postLabel}`;
               else if (post?.place.kind === 'customs') doing = `Processing arriving passengers at ${postLabel}`;
               else if (post?.place.kind === 'holdroom') doing = `Boarding flight at ${postLabel}`;
@@ -6181,6 +6618,10 @@ export class Terminals {
     const curbStage = p.curbStage(id);
     const curbBound = this.curbWalks.boundInfo(id);
     const activeQueue = p.queue[id] >= 0 ? this.placeOfQueue(p.queue[id]) : undefined;
+    // A security lane they are in beyond its line: on the way out of it, or held at it.
+    const heldAside = this.held.get(id)?.serial === serial ? this.held.get(id) : undefined;
+    const lane = heldAside?.place ?? (p.leavingBy(id) ? this.placeOfQueue(p.leavingBy(id)!.queue) : undefined);
+    const hands = now < p.doingUntil[id] ? p.doing[id] : DOING.none;
     const kioskId = this.kioskPlace[id];
     const clear = this.clearing.get(id);
     const collect = this.collecting.get(id);
@@ -6241,13 +6682,27 @@ export class Terminals {
     } else if (p.bridge[id] === BRIDGE_FLOW.arriving) {
       doing = `Deplaning ${brief ? brief.flight : 'aircraft'} via jet bridge`;
       headingTo = connecting && brief ? `Connecting Gate ${brief.gate}` : (flags & INTERNATIONAL) ? 'Customs & Immigration' : 'Baggage Claim / Exit';
+    } else if (heldAside && heldAside.state !== 'chosen') {
+      const at = `Security Checkpoint ${heldAside.place.name}`;
+      doing = heldAside.state === 'waiting' ? `Kept back at ${at}: a bag opened, the police called` : p.act[id] === ACT.away ? `Held by the police at ${at}` : `Led away by the police at ${at}`;
+      headingTo = brief ? `Gate ${brief.gate}, once let go` : 'Airside concourse, once let go';
+    } else if (lane?.kind === 'checkpoint') {
+      const at = `Security Checkpoint ${lane.name}`;
+      doing = hands === DOING.scan ? `Hands up in the body scanner at ${at}`
+        : hands === DOING.arms ? `Gone over with a hand wand at ${at}`
+          : hands === DOING.collect ? `Taking their things off the X-ray belt at ${at}`
+            : hands === DOING.watch ? `Watching their bag searched at ${at}`
+              : `Walking through the lane at ${at}`;
+      headingTo = brief ? `Gate ${brief.gate}` : 'Airside concourse';
     } else if (activeQueue) {
       const served = p.act[id] === ACT.served;
       if (activeQueue.kind === 'checkin') {
         doing = served ? `Checking bags at ${activeQueue.name} desk` : `Queuing at ${activeQueue.name}`;
         headingTo = brief ? `Security → Gate ${brief.gate}` : 'Security checkpoint';
       } else if (activeQueue.kind === 'checkpoint') {
-        doing = served ? `Passing through Security Checkpoint ${activeQueue.name}` : `Queuing at Security Checkpoint ${activeQueue.name}`;
+        doing = hands === DOING.show ? `Showing documents at Security Checkpoint ${activeQueue.name}`
+          : hands === DOING.load ? `Putting their things on the X-ray belt at Security Checkpoint ${activeQueue.name}`
+            : served ? `Passing through Security Checkpoint ${activeQueue.name}` : `Queuing at Security Checkpoint ${activeQueue.name}`;
         headingTo = brief ? `Gate ${brief.gate}` : 'Airside concourse';
       } else if (activeQueue.kind === 'customs') {
         doing = served ? `Clearing Passport Control at Customs ${activeQueue.name}` : `Queuing at Customs ${activeQueue.name}`;

@@ -6,7 +6,7 @@
 // 1. Customs A and G live on their true SFO Arrivals / FIS level (FLOOR.arrivals, Level 2),
 //    aligned with Primary screening A/G and unobstructed by Level 3 Departures shops.
 // 2. No two fittings overlap in plan on the same cutaway view and slab height.
-// 3. No concourse/service fitting (desk, booth, xray, scanner, arch, bins, kiosk, board, podium,
+// 3. No concourse/service fitting (desk, booth, xray, scanner, arch, bins, idstand, kiosk, board, podium,
 //    reader, ticketmachine, servicedesk, exitdesk) stands inside or crosses any mapped room
 //    (shop, café, lounge or restroom) or crosses any indoor wall on the same cutaway view & height.
 // 4. No gate seat and no queue rope lies inside any mapped room on the same cutaway view & height.
@@ -76,7 +76,7 @@ const fittings = terminals.fittings;
 const cutaway = (floor: number): 'arrivals' | 'departures' => (floor === FLOOR.arrivals ? 'arrivals' : 'departures');
 
 const CONCOURSE_KINDS = new Set<FittingKind>([
-  'desk', 'booth', 'xray', 'scanner', 'arch', 'bins', 'kiosk', 'board', 'podium', 'reader', 'ticketmachine', 'servicedesk', 'exitdesk',
+  'desk', 'booth', 'xray', 'scanner', 'arch', 'bins', 'idstand', 'kiosk', 'board', 'podium', 'reader', 'ticketmachine', 'servicedesk', 'exitdesk',
 ]);
 
 describe('terminal models never overlap each other, rooms or walls', () => {

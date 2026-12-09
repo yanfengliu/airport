@@ -9,6 +9,10 @@
 // share of its posts held, so that only where covers are shared, at check-in, passport control and
 // customs at the way out, is a post ever shut for a break. At the start the breaks planned are those
 // still to come, staggered.
+// Behind a door for another reason are the police of a checkpoint with someone held, and whoever is
+// held (test/checkpoint-officers.test.ts): the officer is out from the post on its work from when
+// they are called until they are back at it, the post not worked meanwhile though its holder is on
+// a break, and each is behind the door for as long as the holding says, not a break's length.
 // Bound: the airport's breaks as kept by keepPosts (test/behaviour-work.test.ts holds the rules on
 // a made-up scene); a gate's agents have none here (M4).
 
@@ -33,7 +37,8 @@ describe('staff through their breaks', () => {
     // A post's place and its server there, as the terminal has them: -1 for a shop's counter and a baggage service office's, whose staff have one way.
     const placeOf = (key: string): Place => t.placeOfPost(key)!.place;
     const indexOf = (key: string): number => Math.max(0, t.placeOfPost(key)!.server);
-    const wayOf = (key: string): [number, number][] => t.staffWayOf(placeOf(key)).ways[indexOf(key)];
+    // Its way from its door: its own, where a place's posts have more than one each (a security lane's three).
+    const wayOf = (key: string): [number, number][] => t.staffWayOf(placeOf(key)).ways[t.placeOfPost(key)!.way ?? indexOf(key)];
     // Metres from a post's door to the post, along its way.
     const legsOf = (key: string): number => wayOf(key).reduce((sum, [x, y], i, way) => sum + (i ? Math.hypot(x - way[i - 1][0], y - way[i - 1][1]) : 0), 0);
     const serverOf = (key: string) => (t.placeOfPost(key)!.server < 0 ? undefined : t.queues.get(placeOf(key).id)?.servers[indexOf(key)]);
@@ -52,6 +57,9 @@ describe('staff through their breaks', () => {
     // Each stretch behind a door, by serial: since when; how long the finished ones lasted, and each person's last.
     const behind = new Map<number, number>();
     const lengths: number[] = [];
+    // The same for those behind a door with someone held, and for those held: since when, and how long each stretch lasted.
+    const heldBehind = new Map<number, { since: number; police: boolean }>();
+    const heldLengths: { police: boolean; length: number }[] = [];
     const lastBehind = new Map<number, number>();
     // Covers let go, by serial: the post, and by when they should be through its door.
     const goingBack = new Map<number, { key: string; by: number }>();
@@ -96,8 +104,8 @@ describe('staff through their breaks', () => {
           if (h.atPost) faults.push(`${key}: holder still at the post on going on a break`);
           away.set(h.serial, { key, left: sim.time, covered });
         }
-        // A covered post is worked throughout its holder's break.
-        if (h.onBreak === 'yes' && away.get(h.serial)?.covered && !h.worked) faults.push(`${key}: covered post not worked at ${sim.time}`);
+        // A covered post is worked throughout its holder's break, but while whoever covers it is out on its work: the police, with someone held.
+        if (h.onBreak === 'yes' && away.get(h.serial)?.covered && !h.worked && !(h.cover >= 0 && t.withHeld(h.cover))) faults.push(`${key}: covered post not worked at ${sim.time}`);
         const went = away.get(h.serial);
         if (went && h.atPost && !before.atPost) {
           // Back at the post: straight to the door and back at a walk, and the break's length behind it;
@@ -145,10 +153,21 @@ describe('staff through their breaks', () => {
       for (const id of t.onPosts()) if (p.act[id] === ACT.away) faults.push(`#${p.serial[id]} behind a door, said to work a post`);
       const holders = new Set([...now.values()].map((h) => h.serial));
       const alive = new Set<number>();
+      const heldNow = new Set(t.heldNow().map((h) => h.person));
       for (let id = 0; id < p.high; id += 1) {
         if (!p.alive[id]) continue;
         const serial = p.serial[id];
         alive.add(serial);
+        // Behind a door for someone held, or held: not on a break, and its length is the holding's.
+        if (p.act[id] === ACT.away && !behind.has(serial) && (heldBehind.has(serial) || t.withHeld(id) || heldNow.has(id))) {
+          if (!heldBehind.has(serial)) heldBehind.set(serial, { since: sim.time, police: !heldNow.has(id) });
+          if (p.cell[id] !== -1) faults.push(`#${serial} behind a door and in a cell`);
+          continue;
+        }
+        if (heldBehind.has(serial)) {
+          heldLengths.push({ police: heldBehind.get(serial)!.police, length: sim.time - heldBehind.get(serial)!.since });
+          heldBehind.delete(serial);
+        }
         if (p.act[id] === ACT.away) {
           if (!behind.has(serial)) {
             behind.set(serial, sim.time);
@@ -198,7 +217,7 @@ describe('staff through their breaks', () => {
     }
     // Still behind a door at the end: not longer than the longest break.
     for (const since of behind.values()) if (sim.time - since > meal.minutes * 60) faults.push(`behind a door for ${sim.time - since} s`);
-    return { seen, faults, lengths, coveredAt, shutAt, planned, gates };
+    return { seen, faults, lengths, heldLengths, coveredAt, shutAt, planned, gates };
   });
 
   it('plans at the start only the breaks still to come, staggered', () => {
@@ -230,9 +249,12 @@ describe('staff through their breaks', () => {
   });
 
   it('keeps each behind the door for the break\'s length, and brings and sends back the covers by the door', () => {
-    const { seen, lengths } = watch();
+    const { seen, lengths, heldLengths } = watch();
     expect(lengths.length).toBeGreaterThan(100);
     expect(lengths.filter((s) => s !== rest.minutes * 60 && s !== meal.minutes * 60)).toEqual([]);
+    // Behind a door with someone held, as long as the police are; held, as long as that lasts.
+    const held = CONFIG.screening.held;
+    expect(heldLengths.filter((h) => (h.police ? h.length !== held.police : h.length < held.away[0] || h.length > held.away[1] + 1)).map((h) => `${h.police ? 'police' : 'held'} ${h.length} s`)).toEqual([]);
     expect(seen.coversIn).toBeGreaterThan(150);
     expect(seen.coversOut).toBeGreaterThan(100);
   });
@@ -259,7 +281,7 @@ describe('staff through their breaks', () => {
         const { place, server: lane } = t.placeOfPost(h.key)!;
         if (place.kind !== 'checkpoint' || p.act[h.holder] !== ACT.away || lane !== t.queues.get(place.id)!.openServers - 1) continue;
         if (sim.setCheckpointClosed(place.id, true) !== null || !t.closedCheckpoints.has(place.id)) continue;
-        const way = t.staffWayOf(place).ways[lane];
+        const way = t.staffWayOf(place).ways[t.placeOfPost(h.key)!.way ?? lane];
         const legs = way.reduce((sum, [x, y], i) => sum + (i ? Math.hypot(x - way[i - 1][0], y - way[i - 1][1]) : 0), 0);
         found = { key: h.key, id: h.holder, serial: p.serial[h.holder], cover: h.cover, coverSerial: h.cover >= 0 ? p.serial[h.cover] : -1, legs, closed: sim.time };
         break;

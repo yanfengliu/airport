@@ -270,6 +270,17 @@ function sidesOf(f: Fitting): number[] {
   return corners.flatMap(([x, y], i) => [x, y, ...corners[(i + 1) % 4]]);
 }
 
+/**
+ * What of a piece of furniture a member of staff's way does not cross: its four sides, but of a
+ * body scanner or an arch only the two along the way through it, which is across its length. A
+ * security lane's officers walk through theirs by its middle to the stand where documents are
+ * looked at, as passengers do the other way.
+ */
+function solidSidesOf(f: Fitting): number[] {
+  const sides = sidesOf(f);
+  return f.kind === 'scanner' || f.kind === 'arch' ? [...sides.slice(0, 4), ...sides.slice(8, 12)] : sides;
+}
+
 /** Whether a point is under a piece of furniture. */
 function under(f: Fitting, x: number, y: number): boolean {
   const [c, s] = [Math.cos(f.heading), Math.sin(f.heading)];
@@ -356,7 +367,7 @@ function staffWays(t: NonNullable<Sim['terminals']>): { places: number; legs: nu
     const level = place.floor === FLOOR.arrivals ? 0 : 1;
     const posts = way.ways.map((walk) => walk[walk.length - 1]);
     const items = t.fittings.items.filter((f) => (f.floor === FLOOR.arrivals) === (place.floor === FLOOR.arrivals) && Math.hypot(f.x - place.x, f.y - place.y) < 90);
-    const round = items.filter((f) => !posts.some(([x, y]) => under(f, x, y))).flatMap(sidesOf);
+    const round = items.filter((f) => !posts.some(([x, y]) => under(f, x, y))).flatMap(solidSidesOf);
     way.ways.forEach((walk, i) => {
       for (let k = 1; k < walk.length; k += 1) {
         out.legs += 1;
@@ -419,7 +430,7 @@ describe('staff through a change of shift', () => {
     sim.run(10 * 60);
     let last = look();
     const first = last;
-    const seen = { handovers: 0, toOneAway: 0, leftByHolder: 0, afterShift: 0, firstHandover: Infinity, lastHandover: -Infinity, created: 0, fromWays: 0, runners: 0, earliest: Infinity, removed: 0, toWays: 0, crossed: 0, calls: 0, unattendedCalls: 0, opened: 0, closed: 0, closedServing: 0, atPosts: 0, walksIn: 0, walksHome: 0 };
+    const seen = { handovers: 0, toOneAway: 0, leftByHolder: 0, outForHeld: 0, afterShift: 0, firstHandover: Infinity, lastHandover: -Infinity, created: 0, fromWays: 0, runners: 0, earliest: Infinity, removed: 0, toWays: 0, crossed: 0, calls: 0, unattendedCalls: 0, opened: 0, closed: 0, closedServing: 0, atPosts: 0, walksIn: 0, walksHome: 0 };
     // Where each member of staff holding no post was when they last moved 2 m, and when; those who have stood within 2 m of it for five minutes.
     const still = new Map<number, { x: number; y: number; t: number }>();
     const lingering = new Set<number>();
@@ -474,7 +485,11 @@ describe('staff through a change of shift', () => {
           if (from?.came) walking.set(before.holder, { walked: 0, from: [from.x, from.y] });
           if (sim.time > SHIFT) seen.afterShift += 1;
           if (!h.atPost) seen.toOneAway += 1;
-        } else if (before.atPost && !h.atPost) seen.leftByHolder += 1;
+        } else if (before.atPost && !h.atPost) {
+          // Away from a post still theirs: only a checkpoint's police, gone to someone held at a lane (test/checkpoint-officers.test.ts).
+          if (key.endsWith(':police') && t.withHeld(h.id)) seen.outForHeld += 1;
+          else seen.leftByHolder += 1;
+        }
       }
       for (const key of last.keys()) {
         if (now.has(key)) continue;
@@ -583,6 +598,8 @@ describe('staff through a change of shift', () => {
     expect(seen.handovers).toBeGreaterThan(200);
     expect(seen.toOneAway).toBe(0);
     expect(seen.leftByHolder).toBe(0);
+    // But for the police, now and then, gone to someone held at a lane and back.
+    expect(seen.outForHeld).toBeLessThan(12);
     expect(seen.afterShift).toBe(0);
     // Each relief sets off to be at the post a few minutes before the shift: none much sooner.
     expect(seen.firstHandover).toBeGreaterThan(SHIFT - 20 * 60);

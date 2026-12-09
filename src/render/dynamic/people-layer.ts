@@ -18,7 +18,7 @@ import { MAX_PARTY_MEMBERS, memberTraits, PartyMemberStore, type MemberPose } fr
 import { CONFIG } from '../../sim/config.ts';
 import type { Obstacles } from '../../sim/behaviour/walking/obstacles.ts';
 import type { Fittings } from '../../sim/terminal/fittings.ts';
-import { ACT, BRIDGE_FILE_SPACING, BRIDGE_ROW_DEPTH, POSE, ROLE, TRAILING_BAG, type People } from '../../sim/terminal/people.ts';
+import { ACT, BRIDGE_FILE_SPACING, BRIDGE_ROW_DEPTH, DOING, POSE, ROLE, TRAILING_BAG, type People } from '../../sim/terminal/people.ts';
 import { MeshBuilder, box, type RGB } from '../builder.ts';
 import { uploadInstances, Crowd, OUTFITS, outfitTable, placement, type Model, type Models } from '../models/library.ts';
 
@@ -47,6 +47,24 @@ const PER_MODEL = 2500;
 const STRIDE = 1.55;
 /** Seconds of one cycle of Polyfork's built-in Idle clip, which every character has. */
 const IDLE_SECONDS = 2.5;
+/**
+ * The clip someone is drawn in for what they are doing with their hands (the people's `DOING`),
+ * standing; how many seconds it takes to play through once; and the one they walk in, where the
+ * hands stay as they are on the move.
+ */
+export const ACT_CLIP: Record<number, readonly [string, number, string?]> = {
+  [DOING.show]: ['actShow', 1],
+  [DOING.check]: ['actCheck', 1],
+  [DOING.load]: ['actLoad', 2.4],
+  [DOING.scan]: ['actScan', 1],
+  [DOING.wave]: ['actWave', 1.2],
+  [DOING.arms]: ['actArms', 1],
+  [DOING.wand]: ['actWand', 2.4],
+  [DOING.collect]: ['actLoad', 2.4],
+  [DOING.search]: ['actSearch', 2],
+  [DOING.held]: ['actHeld', 1, 'actHeldWalk'],
+  [DOING.escort]: ['actEscort', 1, 'actEscortWalk'],
+};
 /**
  * Seconds of the simulation's time a party takes to fall from one way of walking or standing
  * together into the next, and the most it turns a second, radians: people step into place and turn
@@ -582,7 +600,10 @@ export class PeopleLayer {
       const pace = Math.sqrt(dx * dx + dy * dy) / CONFIG.dt;
       const partySpeed = walking && pace < 8 ? pace : 0;
       const running = walking && !queued && pace > RUNNING && pace < 8;
-      const luggage = Math.max(people.cabinLuggage[id],people.luggage[id]);
+      // Their bags are not with them while they ride a security lane's belt; and what they do with
+      // their hands meanwhile, as long as the simulation says.
+      const luggage = this.claims?.thingsOnBelt?.(id, this.time) ? 0 : Math.max(people.cabinLuggage[id],people.luggage[id]);
+      const acting = !sitting && this.time < people.doingUntil[id] ? ACT_CLIP[people.doing[id]] : undefined;
       const entered = people.bridge[id] ? people.pastSill(id, x, y) : -Infinity;
       const door = people.bridge[id] ? people.boardingDoor(id) : undefined;
       const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
@@ -708,12 +729,17 @@ export class PeopleLayer {
           // Each member's walk/run cycle is timed to THEIR OWN ground distance covered and personal
           // stride-length factor so companions walk asynchronously with slightly different gaits.
           const memberRunning = running && (size === 1 || pose.speed > RUNNING * 0.85) && crowd.pose('run')[1] > 1;
-          const clip = held(memberRunning ? 'run' : 'walk', true, memberRunning);
+          const led = acting?.[2] !== undefined && crowd.model.info.poses?.[acting[2]] ? acting[2] : undefined;
+          const clip = led ?? held(memberRunning ? 'run' : 'walk', true, memberRunning);
           const runs = clip === 'run' || clip === 'pullRightRun';
           const [first, count] = crowd.pose(clip);
           const stride = ((runs ? crowd.model.info.runStride : crowd.model.info.stride) ?? STRIDE) * tall * pose.traits.gaitStride;
           cycle = (((pose.walked / stride + pose.traits.phaseOffset) % 1) + 1) % 1;
           frame = first + (Math.floor(cycle * count) % count);
+        } else if (acting && crowd.model.info.poses?.[acting[0]]) {
+          // At what they are doing with their hands, played through over its own time.
+          const [first, count] = crowd.pose(acting[0]);
+          frame = first + (Math.floor((((this.time / acting[1]) % 1) + 1) % 1 * count) % count);
         } else {
           // Each standing person breathes and shifts weight at their own idle tempo and phase.
           const [first, count] = crowd.pose(held('idle', false, false));
@@ -752,7 +778,7 @@ export class PeopleLayer {
           const by = my - fs * back - fc * right;
           const at = entered >= backInFile + TRAILING_BAG - 0.0001 ? door : undefined;
           const matrix = placeTravelBag(this.matrix, this.models, style, crowd.model, frame, bodyScale,
-            at?.x ?? mx, at?.y ?? my, feet, face, at?.x ?? bx, at?.y ?? by, at?.height ?? feet - grade * back, memberWalking, Boolean(sitting));
+            at?.x ?? mx, at?.y ?? my, feet, face, at?.x ?? bx, at?.y ?? by, at?.height ?? feet - grade * back, memberWalking, Boolean(sitting) || acting !== undefined);
           this.bags.add(key, matrix, style);
           const e = matrix.elements;
           this.recordBag(key, e[12], -e[14], e[13] + 0.3);
@@ -801,7 +827,7 @@ export class PeopleLayer {
         const c = Math.cos(heading);
         const s = Math.sin(heading);
         const size = Math.max(1, people.size[id]);
-        const luggage = Math.max(people.cabinLuggage[id],people.luggage[id]);
+        const luggage = this.claims?.thingsOnBelt?.(id, this.time) ? 0 : Math.max(people.cabinLuggage[id],people.luggage[id]);
         const receipts = people.departureCases.get(id);
         const bridge = people.bridge[id];
         const entered = bridge ? people.pastSill(id, x, y) : -Infinity;

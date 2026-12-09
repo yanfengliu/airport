@@ -417,7 +417,7 @@ describe('crowds that are not machine-made', () => {
         const working = (p.role[id] === ROLE.shop || p.role[id] === ROLE.cleaner) && p.act[id] === ACT.wait;
         if (!served && !working) continue;
         const i = standingIn(p.floor[id], p.x[id], p.y[id]);
-        if (i && (served ? i.kind === 'xray' || i.kind === 'bins' : i.kind !== 'board')) misplaced.push(`${served ? 'a traveller called to a lane' : 'staff at a shop'} in a ${i.kind} at ${p.x[id].toFixed(1)},${p.y[id].toFixed(1)}`);
+        if (i && (served ? i.kind === 'xray' || i.kind === 'bins' || i.kind === 'idstand' : i.kind !== 'board')) misplaced.push(`${served ? 'a traveller called to a lane' : 'staff at a shop'} in a ${i.kind} at ${p.x[id].toFixed(1)},${p.y[id].toFixed(1)}`);
       }
       for (const [id, q] of t.queues) if (t.plan.places[id].kind === 'holdroom') longestBoarding = Math.max(longestBoarding, q.line.length);
       for (let id = 0; id < p.high; id += 1) {
@@ -437,15 +437,20 @@ describe('crowds that are not machine-made', () => {
   it('keeps no line to one spacing, one centreline or one way of facing', () => {
     const { t, p } = crowds();
     let lines = 0;
+    // Standing in their place, not on the way to it: a line just formed, a flight's passengers
+    // all walking to their places in it at once, faces every way they come from, and says nothing
+    // of how a line stands (Customs G on this run, 114 of them come in together, of whom half
+    // faced away from the place ahead of theirs as they walked round to their own).
+    const standing = (id: number): boolean => Math.hypot(p.x[id] - p.tx[id], p.y[id] - p.ty[id]) < 0.05;
     for (const queue of t.queues.values()) {
       const line = queue.line;
       if (line.length < 12) continue;
-      lines += 1;
       const gaps: number[] = [];
       const off: number[] = [];
       const turn: number[] = [];
       for (let i = 1; i + 1 < line.length && i < 40; i += 1) {
         const [a, b, c] = [line[i - 1], line[i], line[i + 1]];
+        if (!standing(a) || !standing(b) || !standing(c)) continue;
         gaps.push(Math.hypot(p.tx[b] - p.tx[a], p.ty[b] - p.ty[a]));
         // How far each stands off the line through the people either side of them.
         const dx = p.tx[c] - p.tx[a];
@@ -455,6 +460,8 @@ describe('crowds that are not machine-made', () => {
         const ahead = Math.atan2(p.ty[a] - p.ty[b], p.tx[a] - p.tx[b]);
         turn.push(Math.abs(Math.atan2(Math.sin(p.facing[b] - ahead), Math.cos(p.facing[b] - ahead))));
       }
+      if (gaps.length < 10) continue;
+      lines += 1;
       const mean = gaps.reduce((s, g) => s + g, 0) / gaps.length;
       const sd = Math.sqrt(gaps.reduce((s, g) => s + (g - mean) ** 2, 0) / gaps.length);
       expect(sd / mean, 'spacing varies').toBeGreaterThan(0.1);
@@ -463,7 +470,8 @@ describe('crowds that are not machine-made', () => {
       expect(meanTurn, 'facing varies').toBeGreaterThan(0.05);
       expect(meanTurn, 'but mostly faces the front').toBeLessThan(1.2);
     }
-    expect(lines).toBeGreaterThan(0);
+    // The lines of more than one kind of place: security's, and a check-in counter's.
+    expect(lines).toBeGreaterThanOrEqual(4);
   });
 
   it('puts nobody in a hat much wider than a head: seen from above, a crowd indoors is people, not umbrellas', () => {

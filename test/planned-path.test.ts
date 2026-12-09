@@ -155,11 +155,15 @@ describe('the way shown down a hall aslant the grid', () => {
   });
 });
 
-/** A hall 40 m by 30 m with a line of four lanes in the middle of it and one desk at its head; its ropes among what walkers keep clear of. */
-function hallWithALine(service: number): { grid: NavGrid; queue: ServiceQueue; ropes: Obstacles; people: People; q: number; served: () => number; way: number[]; toAway: number } {
+/**
+ * A hall 40 m by 30 m with a line of four lanes in the middle of it and one desk at its head; its
+ * ropes among what walkers keep clear of. With `floor`, the line's ropes are half as long and
+ * what is past them stands only on that floor.
+ */
+function hallWithALine(service: number, floor: ((x: number, y: number) => boolean) | null = null, most = 64): { grid: NavGrid; queue: ServiceQueue; ropes: Obstacles; people: People; q: number; served: () => number; way: number[]; toAway: number } {
   const grid = new NavGrid([{ outer: [0, 0, 40, 0, 40, 30, 0, 30] }], 2.5, CONFIG.walking.way);
   const head = 15 - 1.5 * LANE_WIDTH;
-  const queue = new ServiceQueue({ x: 20, y: 15, heading: 0, length: 10, width: 4 * LANE_WIDTH }, [{ x: 27, y: head, approachX: 26, approachY: head }]);
+  const queue = new ServiceQueue({ x: 20, y: 15, heading: 0, length: floor ? 5 : 10, width: 4 * LANE_WIDTH }, [{ x: 27, y: head, approachX: 26, approachY: head }], floor);
   queue.setOpen(1);
   // The ropes, and with them the back of the first lane, shut to whoever only passes (`Terminals`).
   const ropes = new Obstacles();
@@ -171,7 +175,7 @@ function hallWithALine(service: number): { grid: NavGrid; queue: ServiceQueue; r
     all.add(seg[0], seg[1], seg[2], seg[3]);
   }
   queue.blocked = (x0, y0, x1, y1) => all.crosses(x0, y0, x1, y1);
-  const people = new People(64, [grid], () => 0);
+  const people = new People(most, [grid], () => 0);
   people.obstacles = [all];
   let served = 0;
   people.events = quiet({ served: () => (served += 1), serviceTime: () => service });
@@ -258,6 +262,53 @@ describe('the way shown up a line', () => {
     expect(crossed).toBe(0);
     expect(offStep).toBeLessThan(ON_THE_WAY);
     expect(offJoined).toBeLessThan(0.3);
+  });
+
+  it('ends, at a line full past its ropes and the file behind them, at the place in the crowd they then stand at', () => {
+    // A line on a floor with room for thirty in file behind its ropes, and sixty in it, each a
+    // long while at the desk: the last of them bunch up round the file's end, each at a place of
+    // their own by the order they came in (`ServiceQueue.crowdPlaceAt`). Whoever comes next is
+    // shown the place they will be given on joining. Until 9 December the way shown ended where
+    // the crowd's order alone would have put them: 5.3 m off here, 0.4 m at Gate D1's line in
+    // the airport. (With seventy on this floor the crowd is too many for places of their own, and
+    // the two are the same place.)
+    const { queue, people, q, way, toAway } = hallWithALine(5000, (x, y) => x > 14 && x < 31 && y > 10 && y < 21, 128);
+    const { x: ex, y: ey } = queue.entrance;
+    for (let k = 0; k < 60; k += 1) {
+      const id = people.add(ROLE.passenger, 0, ex + 2 + (k % 10) * 0.7, ey + 1 + Math.floor(k / 10) * 0.7, 1.3, 0, (k * 37) % 200 | (((k * 91) % 200) << 8));
+      people.setScript(id, [STEP.queue, q, STEP.walk, toAway, STEP.leave, 0]);
+    }
+    let now = 0;
+    for (; now < 600; now += CONFIG.dt) {
+      people.step(now, CONFIG.dt, 0, 1);
+      people.stepQueues(now);
+    }
+    expect(queue.line.length).toBeGreaterThanOrEqual(58);
+    let ahead = 0;
+    for (const other of queue.line) ahead += people['room'](other);
+    expect(ahead).toBeGreaterThan(queue.roped + queue.tailRoom + 5);
+
+    const id = people.add(ROLE.passenger, 0, 3, 27, 1.3, 0, 60 | (140 << 8));
+    people.setScript(id, [...way, STEP.queue, q, STEP.walk, toAway, STEP.leave, 0]);
+    const first = people.plannedPath(id).map((v) => ({ ...v }));
+    // Every step ends on the way shown before it, the step they join the line by too; and they come to stand still.
+    let [offStep, steps, still] = [0, 0, 0];
+    for (; now < 1000 && still < 20; now += CONFIG.dt) {
+      const shown = people.plannedPath(id);
+      const [x, y] = [people.x[id], people.y[id]];
+      people.step(now, CONFIG.dt, 0, 1);
+      people.stepQueues(now);
+      steps += 1;
+      offStep = Math.max(offStep, off(shown, people.x[id], people.y[id]));
+      still = people.act[id] === ACT.queued && Math.hypot(people.x[id] - x, people.y[id] - y) < 1e-6 ? still + 1 : 0;
+    }
+    expect(still).toBe(20);
+    expect(steps).toBeGreaterThan(30);
+    expect(offStep).toBeLessThan(ON_THE_WAY);
+    // Standing in the crowd, off the file and out of the ropes, on the way they were shown from the far corner of the hall.
+    expect(queue.line.indexOf(id)).toBeGreaterThanOrEqual(58);
+    expect(queue.inside(people.x[id], people.y[id])).toBe(false);
+    expect(off(first, people.x[id], people.y[id])).toBeLessThan(0.05);
   });
 
   it('goes round an empty line to its desk, as someone called on joining it does', () => {
@@ -403,7 +454,8 @@ describe('asking the way', () => {
   // the first time it is wanted and keeps, as Terminals.entryWay keeps a line's way in with the
   // point it ends at. Made while a way was being shown, that point was cleared away with the
   // asking's own, and the way kept went by a point that was no longer there, or by whichever point
-  // was made next.
+  // was made next. Review 1 (F2): mended, the asking's own were then left in the table whenever a
+  // point was kept in the same asking; they are cleared away whichever was made first.
   it('leaves a point its owner makes and keeps while it is asked, and clears away only its own', () => {
     const { people, way, q, toAway } = hallWithALine(30);
     const id = people.add(ROLE.passenger, 0, 3, 2.5, 1.3, 0, 77);
@@ -415,17 +467,37 @@ describe('asking the way', () => {
         if (!kept.length) kept.push(people.addPoint(7, 9));
         return [STEP.point, kept[0], STEP.point, point(2, 2)];
       });
+    const count = people.pointCount;
     const first = ask();
     expect(off(first, 7, 9)).toBeLessThan(1e-6);
     expect(people.pointAt(kept[0])).toEqual([7, 9]);
-    // The next point anyone makes is another, and the one kept is where it was.
+    // Of the asking only the point kept is left: the next anyone makes follows it, and the one kept is where it was.
+    expect(people.pointCount).toBe(count + 1);
     const next = people.addPoint(40, 40);
-    expect(next).not.toBe(kept[0]);
+    expect(next).toBe(kept[0] + 1);
     expect(people.pointAt(kept[0])).toEqual([7, 9]);
     // Asked again, with the way already kept, nothing is left behind: the count goes up by the one made here to count by.
     const again = ask();
     expect(off(again, 7, 9)).toBeLessThan(1e-6);
     expect(people.addPoint(0, 0)).toBe(next + 1);
     expect(people.pointAt(kept[0])).toEqual([7, 9]);
+    // The other way round, the asking's own made first and the owner's after it: the asking's own
+    // is nobody's after, and its place in the table is given to the next point made.
+    const later: number[] = [];
+    const before = people.pointCount;
+    const other = people.plannedPath(id, (_x, _y, _floor, point) => {
+      const own = point(2, 2);
+      if (!later.length) later.push(people.addPoint(11, 13));
+      return [STEP.point, own, STEP.point, later[0]];
+    });
+    expect(off(other, 11, 13)).toBeLessThan(1e-6);
+    expect(people.pointCount).toBe(before + 1);
+    expect(people.pointAt(later[0])).toEqual([11, 13]);
+    const reused = people.addPoint(50, 50);
+    expect(reused).toBe(later[0] - 1);
+    expect(people.pointAt(reused)).toEqual([50, 50]);
+    expect(people.pointAt(later[0])).toEqual([11, 13]);
+    expect(people.pointAt(kept[0])).toEqual([7, 9]);
+    expect(people.pointCount).toBe(before + 2);
   });
 });

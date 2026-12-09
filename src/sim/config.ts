@@ -469,6 +469,31 @@ export const CONFIG = {
     },
   },
 
+  /**
+   * A security lane's steps beyond the belt (src/sim/terminal/screening.ts). Seconds stood at each
+   * are `stop` for a party of one, `each` more for each further member and `most` at the most: at
+   * the stand where documents are looked at, in the body scanner, and taking things off the belt
+   * (`pulled`: before being called aside for a bag to be opened).
+   */
+  screening: {
+    documents: { stop: 3, each: 1.5, most: 7 },
+    scan: { stop: 2, each: 1.2, most: 6 },
+    collect: { stop: 5, each: 2, most: 12 },
+    pulled: { stop: 3, each: 0, most: 3 },
+    /** Of the parties through a lane, the share gone over with a hand wand past the scanner, and for how long, seconds. */
+    wand: { share: 0.08, seconds: [8, 12] as [number, number] },
+    /** The share with a bag opened at the belt's end, and for how long; no bag is opened at a lane's end while another still is. */
+    search: { share: 0.06, seconds: [25, 40] as [number, number] },
+    /**
+     * Of those travelling alone whose bag is opened, the share held for the police, one at a time
+     * at a checkpoint; how long they are kept behind the staff door before they are let go, and how
+     * long the officer who led them there stays with them, seconds.
+     */
+    held: { share: 0.02, away: [480, 1200] as [number, number], police: 300 },
+    /** How long a party's trays on a lane's belt are kept track of at the most, seconds. */
+    trayKept: 240,
+  },
+
   walking: {
     /**
      * What a step through the walls and glass round a shop, café, lounge or restroom adds to the

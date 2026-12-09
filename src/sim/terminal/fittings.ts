@@ -54,7 +54,8 @@ export type FittingKind =
   | 'ticketmachine'
   | 'servicedesk'
   | 'exitdesk'
-  | 'bench';
+  | 'bench'
+  | 'idstand';
 
 /**
  * A piece of furniture or equipment. Its length runs along `heading` and its front faces a
@@ -117,6 +118,8 @@ export const SIZE: Record<FittingKind, readonly [number, number, number]> = {
   exitdesk: [CUSTOMS.deskLength, CUSTOMS.deskDepth, 2.44],
   /** A steel bench in customs' secondary room, where bags are opened: drawn here, not from a model. */
   bench: [CUSTOMS.benchLength, CUSTOMS.benchDepth, 0.9],
+  /** The stand at a security lane's mouth where an officer looks at documents: drawn here, not from a model. */
+  idstand: [0.5, 0.4, 1.15],
 };
 
 /** Airlines with their own check-in halls, in the order the check-in walls' tints refer to. */
@@ -1313,7 +1316,7 @@ function boardAt(out: Layouter, place: Place, queue: ServiceQueue): void {
 }
 
 /** Across a security lane from its server: the belt with its x-ray on one side, the scanner on the other. */
-export const LANE = { belt: -0.75, scanner: 0.8, beltAlong: 2.9, scannerAlong: 3.2 } as const;
+export const LANE = { belt: -0.75, scanner: 0.8, beltAlong: 2.9, scannerAlong: 3.2, standAlong: -1.35, stand: 0.72 } as const;
 
 /** Security: each lane's x-ray belt and bins on one side, a body scanner or an arch on the other. */
 function checkpoint(out: Layouter, place: Place, queue: ServiceQueue): void {
@@ -1328,6 +1331,10 @@ function checkpoint(out: Layouter, place: Place, queue: ServiceQueue): void {
     // Every third lane has a plain arch instead of a body scanner.
     const [sx, sy] = at(g, LANE.scannerAlong, LANE.scanner);
     out.put(i % 3 === 2 ? 'arch' : 'scanner', floor, sx, sy, h + Math.PI);
+    // The stand where documents are looked at, beside the way in from the lane's mouth: its
+    // officer behind it, whoever is called in front.
+    const [dx, dy] = at(g, LANE.standAlong, LANE.stand);
+    out.put('idstand', floor, dx, dy, h - Math.PI / 2);
   });
 }
 

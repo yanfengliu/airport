@@ -29,10 +29,45 @@ export interface Server extends Counter {
   /** Where someone called here comes by on the way: the mouth of a lane, behind its bins; NaN for straight there. */
   approachX: number;
   approachY: number;
+  /**
+   * Where someone called here stops on the way in, past the approach, to be looked at before they
+   * are let on: a security lane's document check. NaN for nowhere.
+   */
+  checkX: number;
+  checkY: number;
+  /** What someone served here does with their hands once they have come to it, for as long as they are served (a `DOING` of the people's; 0 for nothing), and the way they face (NaN: the way they came). */
+  doing: number;
+  facing: number;
+  /** How they stand there and for how long (`stop`, `each`, `most`, `doing` and `facing` as a `Stop`'s). */
+  check: Readonly<Omit<Stop, 'x' | 'y'>> | null;
+  /**
+   * The points someone served here walks by on the way out, in order, before the exit: through a
+   * security lane's scanner and by the end of its belt. None for straight out, or by `exitVia`.
+   */
+  exitWay: readonly Readonly<Stop>[];
 }
 
+/**
+ * A point of a server's way where whoever is served may stand a while: `stop` seconds for a party
+ * of one and `each` more for each further member, `most` at the most (0 to walk on); what they do
+ * with their hands meanwhile (a `DOING` of the people's); and the way they face, radians from east
+ * (NaN: the way they came).
+ */
+export interface Stop {
+  x: number;
+  y: number;
+  stop: number;
+  each: number;
+  most: number;
+  doing: number;
+  facing: number;
+}
+
+/** How long a party of `size` stands at a stop, seconds. */
+export const stopFor = (s: Readonly<Pick<Stop, 'stop' | 'each' | 'most'>>, size: number): number => Math.min(s.most, s.stop + s.each * Math.max(0, size - 1));
+
 /** Where a server stands, and the ways to it and out from it that it has: what a line is laid out with. */
-export type ServerAt = { x: number; y: number } & Partial<Pick<Server, 'exitX' | 'exitY' | 'exitViaX' | 'exitViaY' | 'approachX' | 'approachY'>>;
+export type ServerAt = { x: number; y: number } & Partial<Pick<Server, 'exitX' | 'exitY' | 'exitViaX' | 'exitViaY' | 'approachX' | 'approachY' | 'checkX' | 'checkY' | 'check' | 'exitWay' | 'doing' | 'facing'>>;
 
 /** A point on the line, and which way the line runs there towards its head. */
 export interface LineSpot {
@@ -188,6 +223,13 @@ export class ServiceQueue extends ServiceLine<Server> {
    * all that was asked of the floor, each trying every bend again).
    */
   private readonly crowdSpot = new Map<number, { d: number; found: boolean; x: number; y: number; bend: number }>();
+  /**
+   * The same for whoever is being shown their way (`spotAt`'s `showing`, the number of the asking),
+   * kept apart from everyone's own: a copy of theirs to begin with, or, for someone not yet in the
+   * line, what the ticket they would be given next would find; so that asking changes nothing, and
+   * shows the place they will take.
+   */
+  private readonly shown = { showing: 0, ticket: -1, d: NaN, found: false, x: 0, y: 0, bend: -1 };
   /** The whole places of the crowd's spiral it may stand in, in the order it fills them: found as far as needed. */
   private readonly crowd: number[] = [];
   /** Whether the crowd has every place near enough that it may stand in. */
@@ -197,7 +239,7 @@ export class ServiceQueue extends ServiceLine<Server> {
 
   constructor(shape: QueueShape, servers: readonly ServerAt[], standable: ((x: number, y: number) => boolean) | null = null) {
     super(
-      servers.map((s) => ({ ...counter(), x: s.x, y: s.y, exitX: s.exitX ?? NaN, exitY: s.exitY ?? NaN, exitViaX: s.exitViaX ?? NaN, exitViaY: s.exitViaY ?? NaN, approachX: s.approachX ?? NaN, approachY: s.approachY ?? NaN })),
+      servers.map((s) => ({ ...counter(), x: s.x, y: s.y, exitX: s.exitX ?? NaN, exitY: s.exitY ?? NaN, exitViaX: s.exitViaX ?? NaN, exitViaY: s.exitViaY ?? NaN, approachX: s.approachX ?? NaN, approachY: s.approachY ?? NaN, checkX: s.checkX ?? NaN, checkY: s.checkY ?? NaN, check: s.check ?? null, exitWay: s.exitWay ?? [], doing: s.doing ?? 0, facing: s.facing ?? NaN })),
       { recent: CONFIG.lines.recent, atDesk: CONFIG.lines.atDesk },
     );
     this.shape = shape;
@@ -590,13 +632,17 @@ export class ServiceQueue extends ServiceLine<Server> {
    * past all the room the floor has for that, in a crowd bunched up past its end. Given who they
    * are, a place in the crowd keeps their own way out from its middle, and only comes nearer as
    * the line moves: a crowd drifts forward, its people each stepping up when there is room, never
-   * crossing it to the next place of an order.
+   * crossing it to the next place of an order. With `showing`, the number of an asking after
+   * someone's way, the place is found as theirs would be and nothing of it kept: their own for
+   * someone in the line, and for someone yet to join it the one whoever joins next will take
+   * (until 9 December the way shown of anyone bound for a crowd went to a place of the crowd's
+   * order, metres from the one they then took).
    */
-  spotAt(d: number, out: LineSpot, person = -1): void {
+  spotAt(d: number, out: LineSpot, person = -1, showing = 0): void {
     const past = this.pastRopes(d);
     if (past && !this.tail) this.traceTail();
     if (past && d - this.roped > this.tailRoom + PAST_ROPES) {
-      this.crowdAt(d - this.roped - this.tailRoom, out, person);
+      this.crowdAt(d - this.roped - this.tailRoom, out, person, showing);
       return;
     }
     const [path, cum] = past ? [this.tail!, this.tailCum] : [this.path, this.cum];
@@ -653,8 +699,8 @@ export class ServiceQueue extends ServiceLine<Server> {
   }
 
   /** Someone `s` metres past the end of the line's one file, in the crowd bunched up round it; `person` -1 for a place of the crowd's order. */
-  private crowdAt(s: number, out: LineSpot, person: number): void {
-    this.crowdPlaceAt(s, out, person);
+  private crowdAt(s: number, out: LineSpot, person: number, showing: number): void {
+    this.crowdPlaceAt(s, out, person, showing);
     // Facing the file's end, where the line goes on from.
     const ex = this.tailEndX;
     const ey = this.tailEndY;
@@ -668,12 +714,18 @@ export class ServiceQueue extends ServiceLine<Server> {
     }
   }
 
-  private crowdPlaceAt(s: number, out: LineSpot, person: number): void {
-    const ticket = person >= 0 ? this.tickets.get(person) : undefined;
+  private crowdPlaceAt(s: number, out: LineSpot, person: number, showing: number): void {
+    // By their ticket; shown their way before they have one, by the one whoever joins next is given.
+    const own = person >= 0 ? this.tickets.get(person) : undefined;
+    const ticket = own ?? (showing && person >= 0 ? this.nextTicket : undefined);
     if (ticket !== undefined) {
-      let kept = this.crowdSpot.get(ticket);
-      if (kept === undefined) this.crowdSpot.set(ticket, (kept = { d: NaN, found: false, x: 0, y: 0, bend: -1 }));
-      if (kept.d !== s) {
+      let kept = showing ? undefined : this.crowdSpot.get(ticket);
+      if (showing) {
+        const shown = this.shown;
+        if (shown.showing !== showing || shown.ticket !== ticket) Object.assign(shown, this.crowdSpot.get(ticket) ?? { d: NaN, found: false, x: 0, y: 0, bend: -1 }, { showing, ticket });
+        kept = shown;
+      } else if (kept === undefined) this.crowdSpot.set(ticket, (kept = { d: NaN, found: false, x: 0, y: 0, bend: -1 }));
+      if (kept!.d !== s) {
         kept.d = s;
         const r = spiralRadius(s / SPACING / CROWD_LOOSER);
         // Their own way out, or, where the floor is not there, the nearest way round from it that
@@ -1004,11 +1056,14 @@ export class ServiceQueue extends ServiceLine<Server> {
   }
 }
 
-/** The legs of the way out from a server, each as x, y to x, y: by the step aside, if it has one, to the exit; none for no way out. */
+/** The legs of the way out from a server, each as x, y to x, y: by the step aside, if it has one, and the points of its way out, to the exit; none for no way out. */
 export function wayFromServer(s: Readonly<Server>): [number, number, number, number][] {
   if (Number.isNaN(s.exitX)) return [];
-  if (Number.isNaN(s.exitViaX)) return [[s.x, s.y, s.exitX, s.exitY]];
-  return [[s.x, s.y, s.exitViaX, s.exitViaY], [s.exitViaX, s.exitViaY, s.exitX, s.exitY]];
+  const pts: [number, number][] = [[s.x, s.y]];
+  if (!Number.isNaN(s.exitViaX)) pts.push([s.exitViaX, s.exitViaY]);
+  for (const p of s.exitWay) pts.push([p.x, p.y]);
+  pts.push([s.exitX, s.exitY]);
+  return pts.slice(1).map(([bx, by], i) => [pts[i][0], pts[i][1], bx, by]);
 }
 
 /**
@@ -1030,6 +1085,7 @@ export function wayToServer(queue: ServiceQueue, s: Readonly<Server>): [number, 
     if (ahead > 0.01) pts.push([step.x - ahead * dx, step.y - ahead * dy]);
     pts.push([s.approachX, s.approachY]);
   }
+  if (!Number.isNaN(s.checkX)) pts.push([s.checkX, s.checkY]);
   pts.push([s.x, s.y]);
   return pts.slice(1).map(([bx, by], i) => [pts[i][0], pts[i][1], bx, by]);
 }

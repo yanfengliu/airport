@@ -23,7 +23,7 @@ export function withClaimMotions(model: Model): Model {
   const count = (source.clips.pickup.hips.length + source.clips.carry.hips.length)/3;
   const walk = model.info.poses!.walk, held = 2*walk[1]+2, lifts = 5*10;
   const run = model.info.poses!.run, running = run && run[1] > 1 ? run[1] : 0, idle = model.info.poses!.idle, own = 2*walk[1]+running+2*idle[1];
-  const atlas = new Float32Array(existing.length + (count+source.clips.pickup.hips.length/3+held+lifts+own)*stride);
+  const atlas = new Float32Array(existing.length + (count+source.clips.pickup.hips.length/3+held+lifts+own+ACT_STILL+2*walk[1])*stride);
   atlas.set(existing);
   const poses = { ...model.info.poses }, rot = new Quaternion(), offset = new Vector3(), unit = new Vector3(1,1,1);
   const world = source.joints.map(() => new Matrix4()), inverse = restWorld.map(v => new Matrix4().makeTranslation(-v.x,-v.y,-v.z));
@@ -108,6 +108,23 @@ export function withClaimMotions(model: Model): Model {
   poses.pullRightIdle=holding(idle[0],idle[1],[[1,PULLING]]);
   poses.carryRight=holding(walk[0],walk[1],[[1,CARRYING_OWN]]);
   poses.carryRightIdle=holding(idle[0],idle[1],[[1,CARRYING_OWN]],true);
+  // What is done with the hands at a security lane (the people's `DOING`): standing with the feet
+  // under the hips, an arm or both held as each says, some moving over a few frames; and walking
+  // with the hands behind the back, or with one out to whoever is led.
+  const acting = (from: number, frames: number, still: boolean, arms: (f: number) => readonly ArmAim[]): [number, number] => {
+    const at = start;
+    for (let f=0; f<frames; f++) {
+      const dst = (start+f)*stride, src = (still ? from : from+f)*stride;
+      atlas.copyWithin(dst, src, src+stride);
+      if (still) { for (const side of [0, 1] as const) standLeg(atlas, dst, side, rest, restWorld); plant(dst); }
+      for (const [side, upper, fore] of arms(f)) aimArm(atlas, dst, side, upper, fore, rest, restWorld);
+    }
+    start += frames;
+    return [at, frames];
+  };
+  for (const [name, frames, arms] of ACTS) poses[name]=acting(stand, frames, true, arms);
+  poses.actHeldWalk=acting(walk[0], walk[1], false, HELD_ARMS);
+  poses.actEscortWalk=acting(walk[0], walk[1], false, ESCORT_ARMS);
   const derived = { ...model, poses: atlas, info: { ...model.info, poses } };
   result.set(model,derived);
   return derived;
@@ -133,6 +150,37 @@ export const PULLING_RUN: HeldArm = { out: 25*Math.PI/180, back: 25*Math.PI/180,
  * the arm further out, the bag clear of the leg as it swings and of the stance.
  */
 export const CARRYING_OWN: HeldArm = { out: 28*Math.PI/180, back: 0, bend: 4*Math.PI/180 };
+
+/** An arm aimed: which (0 the left, 1 the right), and the ways its upper arm and forearm point, each across (out from the body), up and forward of the way the chest is turned. */
+type ArmAim = readonly [0|1, readonly [number, number, number], readonly [number, number, number]];
+const BOTH = (upper: readonly [number, number, number], fore: readonly [number, number, number]): ArmAim[] => [[0, upper, fore], [1, upper, fore]];
+const HELD_ARMS = (): ArmAim[] => BOTH([0.2, -0.8, -0.55], [-0.75, -0.45, -0.45]);
+const ESCORT_ARMS = (): ArmAim[] => [[1, [0.15, -0.55, 0.82], [-0.1, -0.05, 1]]];
+const swing = (f: number, frames: number): number => Math.sin((2*Math.PI*f)/frames);
+/**
+ * The poses of a security lane, each standing: a document held out in the left hand; one looked at
+ * in both; things put on a belt or taken off it, the hands working in turn; hands over the head in
+ * a body scanner; someone waved on with the right hand; arms out from the sides; a hand wand swept
+ * up and down someone; a bag gone through with both hands; hands behind the back; and a hand out
+ * to whoever is led.
+ */
+const ACTS: readonly (readonly [string, number, (f: number) => readonly ArmAim[]])[] = [
+  ['actShow', 1, () => [[0, [0.1, -0.62, 0.78], [-0.05, 0.3, 0.95]]]],
+  ['actCheck', 1, () => BOTH([0.25, -0.9, 0.35], [-0.45, 0.35, 0.82])],
+  ['actLoad', 4, (f) => [0, 1].map((side): ArmAim => {
+    const s = swing(f + side*2, 4);
+    return [side as 0|1, [0.15, -0.55-0.15*s, 0.8], [-0.1, -0.25-0.25*s, 0.95]];
+  })],
+  ['actScan', 1, () => BOTH([0.8, 0.55, 0.1], [-0.45, 0.88, 0.1])],
+  ['actWave', 4, (f) => [[1, [0.25, -0.45, 0.85], [0.1+0.3*swing(f, 4), 0.65, 0.7]]]],
+  ['actArms', 1, () => BOTH([1, 0.02, 0], [1, 0, 0.05])],
+  ['actWand', 6, (f) => [[1, [0.15, -0.35, 0.92], [-0.1, -0.6+[0, 1/3, 2/3, 1, 2/3, 1/3][f], 0.8]]]],
+  ['actSearch', 4, (f) => [0, 1].map((side): ArmAim => [side as 0|1, [0.2, -0.7, 0.68], [-0.3-0.15*swing(f + side*2, 4), -0.45, 0.85]])],
+  ['actHeld', 1, HELD_ARMS],
+  ['actEscort', 1, ESCORT_ARMS],
+];
+/** How many frames those are in all. */
+const ACT_STILL = ACTS.reduce((n, a) => n + a[1], 0);
 
 const chest=new Matrix4(), world=new Matrix4(), shift=new Matrix4(), turn=new Quaternion(), bone=new Quaternion();
 const joint=new Vector3(), aim=new Vector3(), along=new Vector3(), unit=new Vector3(), ONE=new Vector3(1,1,1), UP=new Vector3(0,1,0);
@@ -160,6 +208,36 @@ function holdArm(atlas: Float32Array, dst: number, side: 0|1, arm: HeldArm, rest
   joint.fromArray(rest, upper*3).applyMatrix4(read(shoulder, chest));
   for (const [b, child, back] of [[upper, fore, arm.back], [fore, hand, arm.back-arm.bend]]) {
     aim.set(outward*Math.sin(arm.out), -Math.cos(arm.out)*Math.cos(back), -Math.cos(arm.out)*Math.sin(back)).applyQuaternion(turn);
+    along.fromArray(rest, child*3);
+    bone.setFromUnitVectors(unit.copy(along).normalize(), aim);
+    world.compose(joint, bone, ONE); write(b);
+    joint.add(along.applyQuaternion(bone));
+  }
+  world.compose(joint, bone, ONE); write(hand);
+}
+
+/**
+ * Aim the arm on `side` of the pose row at `dst`: its upper arm and its forearm each the way given,
+ * across (out from the body), up and forward of the way the chest is turned, whatever its lean;
+ * the hand straight on from the forearm. As `holdArm`, for arms held other than down.
+ */
+function aimArm(atlas: Float32Array, dst: number, side: 0|1, upperAim: readonly number[], foreAim: readonly number[], rest: readonly number[], restWorld: readonly Vector3[]): void {
+  const [shoulder, upper, fore, hand] = side ? [10, 11, 12, 13] : [6, 7, 8, 9], outward = side ? -1 : 1;
+  const read = (b: number, out: Matrix4) => {
+    const k = dst+b*12;
+    return out.set(atlas[k],atlas[k+1],atlas[k+2],atlas[k+3],atlas[k+4],atlas[k+5],atlas[k+6],atlas[k+7],atlas[k+8],atlas[k+9],atlas[k+10],atlas[k+11],0,0,0,1)
+      .multiply(shift.makeTranslation(restWorld[b].x,restWorld[b].y,restWorld[b].z));
+  };
+  const write = (b: number) => {
+    const m = world.multiply(shift.makeTranslation(-restWorld[b].x,-restWorld[b].y,-restWorld[b].z)).elements, k = dst+b*12;
+    for (let row=0; row<3; row++) for (let col=0; col<4; col++) atlas[k+4*row+col]=m[4*col+row];
+  };
+  turn.setFromRotationMatrix(read(3, chest));
+  aim.set(0,0,1).applyQuaternion(turn);
+  turn.setFromAxisAngle(UP, Math.atan2(aim.x, aim.z));
+  joint.fromArray(rest, upper*3).applyMatrix4(read(shoulder, chest));
+  for (const [b, child, v] of [[upper, fore, upperAim], [fore, hand, foreAim]] as const) {
+    aim.set(outward*v[0], v[1], v[2]).normalize().applyQuaternion(turn);
     along.fromArray(rest, child*3);
     bone.setFromUnitVectors(unit.copy(along).normalize(), aim);
     world.compose(joint, bone, ONE); write(b);
