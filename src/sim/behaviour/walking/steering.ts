@@ -1,15 +1,16 @@
 // How a walker steps across a walking grid (grid.ts) towards a goal: the pace a crowd allows, and
-// which cell to make for next. Thousands walk downhill on shared distance fields; asked, a walker
-// picks among the cells round it the nearest the goal that it can see past what stands in the way,
-// if that is nearer than the one it is making for, so that, told which that is, it never turns
-// back; and, if it cannot see the cell it chose from where it stands, it goes by the middle of its
-// own first. When to ask, where in a cell a walker stands and how many stand in each cell are the
-// simulation's own (the airport's are in `People.walk`, src/sim/terminal/people.ts). Among cells
-// nearly as near, a preference of its own spreads a crowd across a hall instead of filing it down
-// one line of cells.
+// the next stretch of its walk. Thousands walk down shared distance fields; asked, a walker looks
+// along the field's way ahead for the furthest place it can walk straight to, a body's width clear
+// of what stands on the floor, and round what stands between by the corners of the way round it
+// (ways-round.ts), so that down a hall aslant the grid it walks one straight line, where it had
+// stepped from one cell's middle to the next. When to ask, where in a cell a walker stands and how
+// many stand in each cell are the simulation's own (the airport's are in `People.walk`,
+// src/sim/terminal/people.ts). Among ways nearly as good, a preference of its own spreads a crowd
+// across a hall instead of filing it down one line of cells.
 
 import { UNREACHABLE, type NavGrid } from './grid.ts';
 import type { Obstacles } from './obstacles.ts';
+import type { WaysRound } from './ways-round.ts';
 
 /** The pace a crowd allows, as a share of a walker's own speed: by how many stand in the cell it makes for. */
 export interface CrowdPace {
@@ -34,55 +35,8 @@ export function preference(id: number): number {
   return ((id * 2654435761) >>> 0) / 4294967296;
 }
 
-/**
- * Of a walker at (x, y) in `cell` and the cells round it, the one nearest the goal of `field` whose
- * middle it can see past the obstacles (any, with none given), if that is nearer than the one it
- * is making for (`target`); else that one still, unless it is at its place there (`there`) with
- * nothing nearer in sight; then the field's own step from its cell (`NavGrid.downhill`), which may
- * be through a wall, a rope or a piece of furniture where the way round is longer. Among those
- * nearly as near (the grid's `way`), `choice` picks, so a crowd spreads across a hall.
- */
-export function nextCell(grid: NavGrid, field: Uint16Array, x: number, y: number, cell: number, target: number, there: boolean, level: Obstacles | undefined, choice: number): number {
-  const bound = target >= 0 ? field[target] : UNREACHABLE;
-  let best = -1;
-  let bestCost = bound;
-  let second = -1;
-  let secondCost = UNREACHABLE;
-  for (let k = -1; k < 8; k += 1) {
-    const n = k < 0 ? cell : grid.neighbours[cell * 8 + k];
-    if (n < 0) continue;
-    const cost = field[n];
-    if (cost >= secondCost || cost >= bound || (level && level.crosses(x, y, grid.cx[n], grid.cy[n]))) continue;
-    if (cost < bestCost) {
-      [second, secondCost] = [best, bestCost];
-      [best, bestCost] = [n, cost];
-    } else {
-      [second, secondCost] = [n, cost];
-    }
-  }
-  if (best >= 0) return second >= 0 && secondCost - bestCost <= grid.way.within && choice < grid.way.share ? second : best;
-  if (target >= 0 && !there) return target;
-  return grid.downhill(field, cell, choice);
-}
-
 /** Within this of a cell's middle each way, metres, a walker is at it: where it stands may be kept less finely than the middle. */
 const AT_MIDDLE = 0.01;
-
-/**
- * Whether a walker at (x, y) in `cell`, choosing to make for `next`, goes by the middle of its own
- * cell first: when from where it stands, off that middle, it cannot see `next`'s middle past the
- * obstacles (any, with none given), but can see its own. The field's ways run from middle to
- * middle, so from there the way on is the one the field was worked out on. Beside a doorway, at a
- * place of its own off the middle of the doorway's cell, the cell beyond can lie round the end of
- * the wall, and the straight way to it through the wall's end, as at the Domestic Garage's door on
- * 3 December. At the middle already, or unable to see it, it goes on as it chose.
- */
-export function byTheMiddle(grid: NavGrid, x: number, y: number, cell: number, next: number, level: Obstacles | undefined): boolean {
-  if (!level) return false;
-  const [mx, my] = [grid.cx[cell], grid.cy[cell]];
-  if (Math.abs(x - mx) < AT_MIDDLE && Math.abs(y - my) < AT_MIDDLE) return false;
-  return level.crosses(x, y, grid.cx[next], grid.cy[next]) && !level.crosses(x, y, mx, my);
-}
 
 /**
  * The cell a walker at (x, y) takes on coming onto a grid: the one it stands in; off the grid, the
@@ -108,4 +62,232 @@ export function cellToTake(grid: NavGrid, x: number, y: number, reach: number, l
   within.sort((a, b) => far(a) - far(b) || a - b);
   for (const id of within) if (!level.crosses(x, y, grid.cx[id], grid.cy[id])) return id;
   return nearest;
+}
+
+/** How a walker on a field picks its way ahead. */
+export interface LookAhead {
+  /** How many cells down the field it looks along for the furthest place it can walk straight to. */
+  readonly cells: number;
+  /** How many at the most: where the furthest of those is in clear sight it looks as far again, and again. */
+  readonly most: number;
+  /** How many cells on it looks for one to go round to, where the field's next step is through something there is no way round into. */
+  readonly past: number;
+  /** Metres its way keeps from what walkers keep clear of: half a body's width. */
+  readonly clear: number;
+  /** A field's value at or below which a walk has arrived, tenths of a cell: the way ahead is looked along no further. */
+  readonly arrived: number;
+}
+
+/** The next stretch of a walk down a field. */
+export interface Stretch {
+  /** The cell it ends in, and where in it. */
+  cell: number;
+  x: number;
+  y: number;
+  /** The corners gone by on the way there, x, y in pairs, where the way is round something; else null. */
+  via: number[] | null;
+  /** Whether it goes through what stands between, the field's own way there with no way round it near. */
+  forced: boolean;
+}
+
+/**
+ * The cells down `field` from `cell`, each the field's own step from the one before
+ * (`NavGrid.downhill`, by the walker's own `choice`), into `out`: as many as `most`, and none
+ * beyond the first within `arrived` of the goal. How many there are: none from a cell at the goal,
+ * or cut off from it. With `have` of them in `out` already, on from the last of those.
+ */
+export function cellsAhead(grid: NavGrid, field: Uint16Array, cell: number, choice: number, arrived: number, most: number, out: number[], have = 0): number {
+  let n = have;
+  let at = have ? out[have - 1] : cell;
+  if (have && field[at] <= arrived) return n;
+  while (n < most) {
+    const next = grid.downhill(field, at, choice);
+    if (next === at) break;
+    out[n++] = next;
+    if (field[next] <= arrived) break;
+    at = next;
+  }
+  return n;
+}
+
+const HERE = { x: 0, y: 0 };
+
+/**
+ * Where a walker stands in `cell`, into `out`: a little off its middle, each their own way
+ * (`ox`, `oy`), where nothing walkers keep clear of comes within `clear` of that place or lies
+ * between the middle and it; else the middle, where nothing comes within `clear` of that. False
+ * where neither does: a cell with a wall or a piece of furniture over its middle is walked through,
+ * not stood in.
+ */
+export function standsIn(grid: NavGrid, cell: number, ox: number, oy: number, level: Obstacles | undefined, clear: number, also: ((ax: number, ay: number, bx: number, by: number) => boolean) | undefined, out: { x: number; y: number }): boolean {
+  const [mx, my] = [grid.cx[cell], grid.cy[cell]];
+  const [gx, gy] = [mx + ox, my + oy];
+  const free = (x: number, y: number): boolean => (!level || level.clearance(x, y, clear) >= clear) && (!also || also(x, y, x, y));
+  if ((ox !== 0 || oy !== 0) && grid.cellAt(gx, gy) === cell && free(gx, gy) && !(level && level.crosses(mx, my, gx, gy))) {
+    out.x = gx;
+    out.y = gy;
+    return true;
+  }
+  out.x = mx;
+  out.y = my;
+  return free(mx, my);
+}
+
+const WAY: number[] = [];
+
+/**
+ * The next stretch of the walk of someone at (x, y), counted in `cell`, down `field`, into `out`;
+ * false with nowhere to go, at the goal or cut off from it. A walker asks on setting out and at
+ * the end of each stretch, never between, so where it walks does not turn on when it is asked.
+ *
+ * It looks along the field's way ahead (`cellsAhead`) for the furthest cell it can walk straight to,
+ * to where it stands in it (`standsIn`), on the floor all along and a body's width clear of what
+ * walkers keep clear of: down a hall that runs aslant the grid that is one straight stretch, where
+ * the cells step from side to side. Where the furthest of the cells it looks along is in clear
+ * sight it looks as far again, and again, to `look.most`: looking 40 m ahead and no further, a
+ * walk down a long hall aslant the grid was two straight stretches with a bend of up to 27 degrees
+ * between them, in the middle of an empty floor, since the field's way to somewhere far off runs
+ * aslant first and straight after. From close by something it sets off as close by it as it stands.
+ * With none so clear, the nearest cell or two ahead whose place or middle it can at least see
+ * straight; else by the middle of its own cell, from where the field's next step is in sight
+ * unless a wall is across it; else round what stands between (`round`), to the nearest cell
+ * ahead there is a way round to. Only where the field itself steps through something, with no way
+ * round near, does it go through: where the map draws a wall and no door.
+ */
+export function nextStretch(grid: NavGrid, field: Uint16Array, x: number, y: number, cell: number, ox: number, oy: number, choice: number, level: Obstacles | undefined, round: WaysRound | undefined, look: LookAhead, also: ((ax: number, ay: number, bx: number, by: number) => boolean) | undefined, out: Stretch): boolean {
+  let n = cellsAhead(grid, field, cell, choice, look.arrived, look.cells, WAY);
+  if (!n) return false;
+  out.via = null;
+  out.forced = false;
+  // Off the floor, as on a doorstep beyond its edge, only what stands between counts.
+  const onFloor = grid.cellAt(x, y) >= 0;
+  const sees = (px: number, py: number, r: number): boolean => {
+    if (onFloor && !grid.alongFloor(x, y, px, py)) return false;
+    if (level && (r > 0.001 ? level.within(x, y, px, py, r) : level.crosses(x, y, px, py))) return false;
+    return !also || also(x, y, px, py);
+  };
+  const width = level ? Math.min(look.clear, level.clearance(x, y, look.clear) * 0.98) : 0;
+  const wide = (j: number): boolean => standsIn(grid, WAY[j - 1], ox, oy, level, look.clear, also, HERE) && sees(HERE.x, HERE.y, width);
+  let pick = 0;
+  // The nearest cell known not to be in clear sight; one past the last, with none known.
+  let far = n;
+  if (wide(n)) {
+    pick = n;
+    far = n + 1;
+    while (n < look.most) {
+      const on = cellsAhead(grid, field, cell, choice, look.arrived, Math.min(look.most, n * 2), WAY, n);
+      if (on === n) break;
+      n = on;
+      if (wide(n)) [pick, far] = [n, n + 1];
+      else {
+        far = n;
+        break;
+      }
+    }
+  }
+  while (far - pick > 1) {
+    const mid = (pick + far) >> 1;
+    if (wide(mid)) pick = mid;
+    else far = mid;
+  }
+  // The answer is where it stands in the cell picked, which a later look may have written over.
+  if (pick) wide(pick);
+  if (pick) {
+    out.cell = WAY[pick - 1];
+    out.x = HERE.x;
+    out.y = HERE.y;
+    return true;
+  }
+  // Nothing a body's width clear: what it can see straight, of the next cell or two. To where it
+  // stands there, which is a body's width clear of everything though the way to it is not (its own
+  // place in the cell, taken whatever stood by it, brushed the tables' corners); else to the middle.
+  for (let j = Math.min(n, 2); j >= 1; j -= 1) {
+    const to = WAY[j - 1];
+    const [mx, my] = [grid.cx[to], grid.cy[to]];
+    standsIn(grid, to, ox, oy, level, look.clear, also, HERE);
+    if ((HERE.x !== mx || HERE.y !== my) && sees(HERE.x, HERE.y, 0)) {
+      [out.cell, out.x, out.y] = [to, HERE.x, HERE.y];
+      return true;
+    }
+    if (sees(mx, my, 0)) {
+      [out.cell, out.x, out.y] = [to, mx, my];
+      return true;
+    }
+  }
+  // By the middle of its own cell: the field's ways run from middle to middle, and the way round
+  // what stands between two middles is the same for everyone, looked for once (`WaysRound.route`
+  // remembers it). Not where the field steps through a wall with no way round near: that step is
+  // taken from where it stands.
+  const [cx, cy] = [grid.cx[cell], grid.cy[cell]];
+  const first = WAY[0];
+  let k = 0;
+  while (k < 8 && grid.neighbours[cell * 8 + k] !== first) k += 1;
+  const walled = k < 8 && grid.through[cell * 8 + k] > 0;
+  let through = walled && !(round && onFloor && round.stepRound(cell, k));
+  // Where that step is into something there is no way round into, as into the lanes of a line the
+  // field only cuts the corner of: the nearest cell further on whose middle can be stood on and
+  // come to round what stands between, from the middle of this one. Until 8 December the step
+  // was taken through: whoever came to a check-in line's entrance by the narrow floor past its
+  // end went through the ropes at its corner.
+  let past = 0;
+  if (through && round && onFloor) {
+    for (let j = 2; j <= Math.min(n, look.past) && !past; j += 1) {
+      const to = WAY[j - 1];
+      const [mx, my] = [grid.cx[to], grid.cy[to]];
+      if (level && level.clearance(mx, my, look.clear) < look.clear) continue;
+      if (also && !also(mx, my, mx, my)) continue;
+      if (round.route(cx, cy, mx, my)) past = j;
+    }
+    if (past) through = false;
+  }
+  const atMiddle = Math.abs(x - cx) < AT_MIDDLE && Math.abs(y - cy) < AT_MIDDLE;
+  if (!through && !atMiddle && sees(cx, cy, 0)) {
+    [out.cell, out.x, out.y] = [cell, cx, cy];
+    return true;
+  }
+  // Round what stands between, where there is a way round, to the nearest cell ahead there is one
+  // to: to its middle, where that can be stood on, since from one middle to another the way is
+  // everyone's; to its own place there where the middle cannot. From its cell's middle it does not
+  // look for a way the middles have none of, which every walker that came there would look for
+  // again, each over all the floor near.
+  if (round && onFloor && !through) {
+    for (let j = past || 1; j <= Math.min(n, past || 3); j += 1) {
+      const to = WAY[j - 1];
+      if (atMiddle && !round.middlesRound(cell, to)) continue;
+      const [mx, my] = [grid.cx[to], grid.cy[to]];
+      const stands = standsIn(grid, to, ox, oy, level, look.clear, also, HERE);
+      if (!stands || ((!level || level.clearance(mx, my, look.clear) >= look.clear) && (!also || also(mx, my, mx, my)))) {
+        HERE.x = mx;
+        HERE.y = my;
+      }
+      const way = round.route(x, y, HERE.x, HERE.y);
+      if (!way) continue;
+      [out.cell, out.x, out.y] = [to, HERE.x, HERE.y];
+      out.via = way.length > 2 ? way.slice(0, -2) : null;
+      return true;
+    }
+  }
+  // Cut off from the middle of the cell it stands in, by a wall that runs through the cell: it is
+  // on the far side of that wall from where the field takes the cell to be, and the field's way on
+  // from the cell is not its way. To the middle of the cell beside that it can see and that is
+  // nearest the goal, and on from there by the field, round the wall as that side of it goes.
+  if (onFloor && !atMiddle && !sees(cx, cy, 0)) {
+    let best = -1;
+    for (let d = 0; d < 8; d += 1) {
+      const beside = grid.neighbours[cell * 8 + d];
+      if (beside < 0 || field[beside] === UNREACHABLE || (best >= 0 && field[beside] >= field[best]) || !sees(grid.cx[beside], grid.cy[beside], 0)) continue;
+      best = beside;
+    }
+    if (best >= 0) {
+      [out.cell, out.x, out.y] = [best, grid.cx[best], grid.cy[best]];
+      return true;
+    }
+  }
+  // The way's last cell, with no way into it, as where a table or a row of seats stands on its
+  // middle: as near as the floor lets anyone come, and the walk is over here. Until 8 December the
+  // last step of a walk to a café went into its table.
+  if (field[first] <= look.arrived) return false;
+  [out.cell, out.x, out.y] = [first, grid.cx[first], grid.cy[first]];
+  out.forced = true;
+  return true;
 }

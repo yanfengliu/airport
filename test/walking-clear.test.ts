@@ -52,34 +52,83 @@
 // checkpoints' lanes, and everyone leaving by them walked through a belt to it (at D, 55 steps
 // ending inside one in these ten minutes); now they stand where their gates walk to them through
 // nothing.
+//
+// On 8 December (owner report: "People are still walking through chairs as if physics doesn't
+// exist") the seats were nothing to walkers at all: a gate's rows and a lounge's armchairs stood on
+// open floor as far as the walking grid knew, and everyone bound for a seat walked straight to it
+// from wherever they were, through the rows between. Now a row of seats and an armchair are solid
+// to everyone but their own sitter, who steps into the seat from the floor in front of it; a walker
+// steers by the corners of the way round what stands between (src/sim/behaviour/walking/
+// ways-round.ts) rather than from one cell's middle to the next; and people in a line move up along
+// it. The ten minutes hold no step through a seat that is not the walker's own, 183 through walls
+// (750 allowed before), 339 through furniture (700; most of them check-in agents going to their
+// posts behind the counters, through the desks they work in), 120 through rooms' walls (450), and
+// in the lines 3 steps through a rope by people in them (415 allowed) and 17 by people passing
+// (2,900).
+//
+// On 8 December too (owner report: "Why is the planned path like this?", a way shown stepping from
+// side to side down a concourse, and "the planned path is precisely the person is going to walk on
+// in the future"), the way shown was the walking grid's cells from middle to middle, which nobody
+// walked; in a line it went straight across the ropes to the counter. Now it is worked out by
+// walking the person ahead by the rules that move them (`People.plannedPath`), and a walker picks
+// a whole straight stretch at a time, as far as it can see clear. The last six tests hold it for
+// everyone in the terminals: asking changes nothing, no step of those followed ends off the way
+// shown before it, and the ways turn where something is in the way.
 
 import { describe, expect, it } from 'vitest';
+import type { Sim } from '../src/sim/sim.ts';
+import { POSE } from '../src/sim/terminal/people.ts';
 import { appSim } from '../tools/studies/study.ts';
 import { watchEveryone, type EveryoneStudy } from '../tools/studies/everyone.ts';
 import { studyLines, type LineStudy } from '../tools/studies/lines.ts';
+import { watchPaths, type PathStudy } from '../tools/studies/paths.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { once } from './helpers/once.ts';
 
-/** Ten minutes from 07:00 on seed 8, as the app opens it, with both studies watching each step. */
-const studies = once((): { everyone: EveryoneStudy; lines: LineStudy } => {
+/**
+ * Ten minutes from 07:00 on seed 8, as the app opens it, with the studies watching each step; and
+ * as they begin, everyone's way asked, and every twelfth of them followed for the first 300 steps
+ * with their way asked again before each (tools/studies/paths.ts). Asking changes nothing, which
+ * that study holds, so the other two see the ten minutes they always did.
+ */
+const studies = once((): { everyone: EveryoneStudy; lines: LineStudy; paths: PathStudy; sim: Sim } => {
   const sim = appSim(loadLayoutFromDisk(), 8, 7 * 3600);
   const everyone = watchEveryone(sim, 1);
-  const lines = studyLines(sim, 1200, 0, everyone.look);
-  return { everyone: everyone.study, lines };
+  const paths = watchPaths(sim, 12, 300, 6);
+  const lines = studyLines(sim, 1200, 0, (step) => {
+    everyone.look(step);
+    paths.look(step);
+  });
+  return { everyone: everyone.study, lines, paths: paths.study, sim };
 });
-const total = (rule: string): number => Object.entries(studies().everyone.counts).filter(([k]) => k.startsWith(`${rule}:`)).reduce((n, [, v]) => n + v, 0);
+/** How often a rule was broken; by those whose key matches `who`, or by everyone but them. */
+const total = (rule: string, who?: RegExp, but = false): number => Object.entries(studies().everyone.counts).filter(([k]) => k.startsWith(`${rule}:`) && (!who || who.test(k) !== but)).reduce((n, [, v]) => n + v, 0);
 const crossings = (doing: string): number => studies().lines.byDoing[`rope: ${doing}`] ?? 0;
 
 describe('everyone walking in the terminals, ten minutes from 07:00', () => {
   it('walks round furniture, seldom through it or into it', () => {
     expect(Object.values(studies().everyone.steps).reduce((a, b) => a + b, 0)).toBeGreaterThan(500_000);
-    expect(total('furniture')).toBeLessThan(700);
-    expect(total('inside')).toBeLessThan(300);
+    expect(total('furniture')).toBeLessThan(420);
+    expect(total('inside', /agent/, true)).toBeLessThan(75);
+    // Check-in agents come to their posts along the row of desk modules, through the modules they
+    // work in, since each module's belt runs back to the wall behind and leaves no way along the
+    // row: once a desk, so a row of 17 at each agent who comes or goes in the ten minutes (two of
+    // them on one day's run, five on another's). Held apart, so that it cannot hide anyone else's.
+    expect(total('inside', /agent/)).toBeLessThan(180);
+  });
+
+  it('walks nobody through a row of seats or an armchair that is not their own', () => {
+    // Thousands sit at the gates in these ten minutes, and hundreds come to a seat or get up from one.
+    const p = studies().sim.terminals!.people;
+    let sitting = 0;
+    for (let id = 0; id < p.high; id += 1) if (p.alive[id] && p.pose[id] === POSE.sitting) sitting += 1;
+    expect(sitting).toBeGreaterThan(300);
+    expect(total('seat')).toBe(0);
   });
 
   it('keeps walls between rooms, held where the map gives them no door', () => {
-    expect(total('wall')).toBeLessThan(750);
-    expect(total('room')).toBeLessThan(450);
+    expect(total('wall')).toBeLessThan(260);
+    expect(total('room')).toBeLessThan(180);
   });
 
   it('moves nobody more than a step at a time on a floor', () => {
@@ -109,18 +158,80 @@ describe('walking in and around the lines, ten minutes from 07:00', () => {
   });
 
   it('brings people called out of a line by its head and across to their server, seldom through a rope', () => {
-    expect(crossings('served')).toBeLessThan(300);
+    expect(crossings('served')).toBeLessThan(8);
   });
 
   it('moves people up a line along it, turning between its lanes where the ropes leave room', () => {
-    expect(crossings('queued, moving up')).toBeLessThan(100);
+    expect(crossings('queued, moving up')).toBeLessThan(5);
   });
 
   it('brings people joining a line round its ropes and in, not across its lanes', () => {
-    expect(crossings('queued, joining')).toBeLessThan(15);
+    expect(crossings('queued, joining')).toBeLessThan(5);
   });
 
   it('sends walkers going elsewhere round the lines rather than through their ropes', () => {
-    expect(crossings('walk, passing another line') + crossings('toPoint, passing another line')).toBeLessThan(2900);
+    expect(crossings('walk, passing another line') + crossings('toPoint, passing another line') + crossings('idle, passing another line')).toBeLessThan(60);
+  });
+});
+
+describe('the way shown of everyone in the terminals, at 07:00', () => {
+  /** Legs of the ways shown that go through something whose name matches. */
+  const through = (what: RegExp): number => Object.entries(studies().paths.through).filter(([k]) => what.test(k)).reduce((n, [, v]) => n + v, 0);
+
+  it('is asked of everyone without changing anything of anyone\'s', () => {
+    expect(studies().paths.asked).toBeGreaterThan(1500);
+    expect(studies().paths.legs).toBeGreaterThan(25_000);
+    expect(studies().paths.pure).toBe(true);
+  });
+
+  it('is the way they walk: no step ends off the way shown before it', () => {
+    // Every twelfth person for 300 steps, each step of theirs against the way shown before it; a
+    // step in which they were told something new, or called to a counter, is not the way's to know.
+    const { followed, moved, off, findings } = studies().paths;
+    expect(followed).toBeGreaterThan(120);
+    expect(moved).toBeGreaterThan(7_000);
+    expect(findings.filter((f) => f.rule === 'off').map((f) => `serial ${f.serial} at step ${f.step}: ${f.note}`)).toEqual([]);
+    expect(off).toBe(0);
+  });
+
+  it('stays the way shown from one step to the next, but for what nobody could have told them', () => {
+    // A point of the way shown after a step lies more than a metre from the way shown before it
+    // only where they were told something new or called in the step, or the way goes by a line,
+    // whose end is where the people in it have left it.
+    const { compared, shifted, findings } = studies().paths;
+    expect(compared).toBeGreaterThan(30_000);
+    expect(findings.filter((f) => f.rule === 'shifted').map((f) => `serial ${f.serial} at step ${f.step}: ${f.note}`)).toEqual([]);
+    expect(shifted).toBe(0);
+  });
+
+  it('turns where something is in the way, seldom out of it', () => {
+    // Of 15,000 turns between two stretches of one walk, 1,046 could have been walked straight
+    // past, 579 m of 381 km of way and 4.9 m at the worst: the step to the middle of a cell to
+    // see on from, and the corners of ways round things. Shown as the grid's cells from middle
+    // to middle, as until 8 December, every way stepped from side to side all along it.
+    const { turns, metres, outOfTheWay, worstTurn } = studies().paths;
+    expect(turns).toBeGreaterThan(12_000);
+    expect(outOfTheWay / metres).toBeLessThan(0.0025);
+    expect(worstTurn).toBeLessThan(7);
+  });
+
+  it('goes all the way: a departing passenger\'s through security to their gate, and along the jet bridge to the aircraft once it boards', () => {
+    // Past what someone has been told so far, their way goes on by what they will be told next
+    // (`Terminals.expectedNext`). Until 8 December it ended where their instructions did: at the
+    // end of security's lanes for everyone still landside, and at the gate's door for those boarding.
+    const { toGate, toAircraft, shortOfGate, findings } = studies().paths;
+    expect(toGate).toBeGreaterThan(1000);
+    expect(toAircraft).toBeGreaterThan(20);
+    expect(findings.filter((f) => f.rule === 'short').map((f) => `serial ${f.serial}: ${f.note}`)).toEqual([]);
+    expect(shortOfGate).toBe(0);
+  });
+
+  it('goes through no rope and no seat that is not theirs, and through a wall only where the map gives it no door', () => {
+    // 183 of 31,866 legs: 175 through the walls and glass of rooms the map draws without a door
+    // that can be walked to, 6 past the bins at Checkpoint 4, 2 of agents through their own desks.
+    expect(studies().paths.seatSteps).toBeGreaterThan(300);
+    expect(through(/rope/)).toBe(0);
+    expect(through(/seats|armchair/)).toBe(0);
+    expect(through(/./)).toBeLessThan(240);
   });
 });

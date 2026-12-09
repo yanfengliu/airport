@@ -59,6 +59,8 @@ describe('ticket machines', () => {
     const spotAt = machines.spots.map((p) => people.pointAt(p));
     const order: number[] = [];
     const served: number[] = [];
+    const jumped: string[] = [];
+    const waited = new Set<number>();
     const crowding: string[] = [];
     const onToStation = new Set<number>();
     for (let step = 0; step < 2400; step += 1) {
@@ -66,8 +68,19 @@ describe('ticket machines', () => {
       const sent = (id: number): boolean => comers.includes(id);
       // Within a step, whoever is at a machine came before whoever is still waiting.
       for (const id of machines.facility.servers) if (sent(id) && !order.includes(id)) order.push(id);
-      for (const id of machines.facility.line) if (sent(id) && !order.includes(id)) order.push(id);
-      for (const id of machines.facility.servers) if (sent(id) && !served.includes(id)) served.push(id);
+      for (const id of machines.facility.line) {
+        if (sent(id)) waited.add(id);
+        if (sent(id) && !order.includes(id)) order.push(id);
+      }
+      // First come, first served: nobody is at a machine while someone who came before them still
+      // waits. (Two machines that come free in one step go to the first two waiting, either to
+      // either: read by the machines' order, as until 8 December, that looked like one passing the other.)
+      for (const id of machines.facility.servers) {
+        if (!sent(id) || served.includes(id)) continue;
+        served.push(id);
+        const first = order.slice(0, order.indexOf(id)).filter((other) => machines.facility.line.includes(other));
+        if (first.length) jumped.push(`${id} at a machine at step ${step} while ${first.join(', ')}, who came first, still wait`);
+      }
       spotAt.forEach(([x, y], k) => {
         const there = comers.filter((id) => people.alive[id] && people.act[id] === ACT.wait && Math.hypot(people.x[id] - x, people.y[id] - y) < 0.3);
         if (there.length > 1) crowding.push(`machine ${k}: ${there.join(', ')} at step ${step}`);
@@ -77,7 +90,10 @@ describe('ticket machines', () => {
     }
     expect(crowding.slice(0, 3)).toEqual([]);
     expect(served.length).toBe(comers.length);
-    expect(served.join(' ')).toBe(order.join(' '));
+    expect(jumped).toEqual([]);
+    expect([...served].sort()).toEqual([...order].sort());
+    // Half of them waited behind the row first, so there was an order to keep.
+    expect(waited.size).toBeGreaterThanOrEqual(machines.waits.length - 1);
     expect(onToStation.size).toBe(comers.length);
     expect([...machines.facility.servers, ...machines.facility.line].filter((id) => comers.includes(id))).toEqual([]);
   });

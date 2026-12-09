@@ -9,8 +9,8 @@ import { PURPOSE } from './roads/airport.ts';
 import type { Link } from './roads/net.ts';
 import type { Vehicle, VehicleKind } from './roads/traffic.ts';
 import type { Sim } from './sim.ts';
-import { UNREACHABLE, type NavGrid } from './behaviour/walking/grid.ts';
 import { decodeCarryOnKey } from './terminal/inspect.ts';
+import type { PathVertex } from './terminal/people.ts';
 import { FLOOR } from './terminal/plan.ts';
 
 export type FloorLevelHint = 'off' | 'departures' | 'arrivals' | 'baggage';
@@ -322,47 +322,31 @@ function pathLength(pts: readonly PathPoint3D[]): number {
   return len;
 }
 
-function appendDownhill(
-  grid: NavGrid,
-  floorH: (x: number, y: number) => number,
-  field: Uint16Array,
-  startX: number,
-  startY: number,
-  goalX: number,
-  goalY: number,
-  out: PathPoint3D[],
-): boolean {
-  let cell = grid.cellAt(startX, startY);
-  if (cell < 0 || field[cell] === UNREACHABLE) {
-    cell = grid.nearestCell(startX, startY, 35);
-  }
-  if (cell < 0 || field[cell] === UNREACHABLE) return false;
-  const push = (x: number, y: number): void => {
-    const h = floorH(x, y) + 0.25;
-    const prev = out[out.length - 1];
-    if (!prev || Math.hypot(x - prev.x, y - prev.y, h - prev.h) > 0.6) out.push({ x, y, h });
-  };
-  push(grid.cx[cell], grid.cy[cell]);
-  let steps = 0;
-  while (steps < 320 && field[cell] > 10) {
-    const cur = field[cell];
-    let best = -1;
-    let bestVal = cur;
-    const base = cell * 8;
-    for (let k = 0; k < 8; k += 1) {
-      const nb = grid.neighbours[base + k];
-      if (nb >= 0 && field[nb] < bestVal) {
-        bestVal = field[nb];
-        best = nb;
+/** Metres the ribbon of someone's way is drawn over the floor, and metres between the heights it takes from the floor along a stretch. */
+const PATH_LIFT = 0.25;
+const PATH_SAMPLE = 1.25;
+
+/**
+ * Someone's way (`Terminals.plannedPath`) as the ribbon drawn over it: every point they turn at,
+ * lifted clear of the floor, and between two on one floor the floor's own height every little
+ * way, since a stretch may run a hall's length across floors that step or slope. A walk along a
+ * jet bridge or in from a curb is on no floor, and keeps the heights its own points give.
+ */
+function overTheFloor(heightAt: (floor: number, x: number, y: number) => number, way: readonly PathVertex[]): PathPoint3D[] {
+  const out: PathPoint3D[] = [];
+  for (let i = 0; i < way.length; i += 1) {
+    const p = way[i];
+    const prev = way[i - 1];
+    if (prev && prev.floor === p.floor && p.floor >= 0) {
+      const d = Math.hypot(p.x - prev.x, p.y - prev.y);
+      for (let at = PATH_SAMPLE; at < d - PATH_SAMPLE / 2; at += PATH_SAMPLE) {
+        const [x, y] = [prev.x + ((p.x - prev.x) * at) / d, prev.y + ((p.y - prev.y) * at) / d];
+        out.push({ x, y, h: heightAt(p.floor, x, y) + PATH_LIFT });
       }
     }
-    if (best < 0) break;
-    cell = best;
-    push(grid.cx[cell], grid.cy[cell]);
-    steps += 1;
+    out.push({ x: p.x, y: p.y, h: p.h + PATH_LIFT });
   }
-  push(goalX, goalY);
-  return true;
+  return out;
 }
 
 /**
@@ -485,43 +469,12 @@ export function plannedPathForEntity(
     const idx = t.personBySerial(entity.serial);
     if (idx < 0 || !t.people.alive[idx]) return null;
     const info = t.inspectPerson(entity.serial, sim.time);
-    const points = t.people.plannedPath(idx).map((p) => ({ x: p.x, y: p.y, h: p.h + 0.25 }));
-    // If a departing passenger's active script ends at Check-in or Security before reaching their final Gate,
-    // extend the route along the real NavGrid walkable corridors through their checkpoint to the actual Gate holdroom.
-    if (info && info.category === 'passenger' && info.gate && /Gate /.test(info.headingTo)) {
-      const holdroom = t.plan.holdroom.get(info.gate);
-      const tail = points[points.length - 1] ?? { x: t.people.x[idx], y: t.people.y[idx], h: t.people.h[idx] + 0.25 };
-      if (holdroom && Math.hypot(tail.x - holdroom.x, tail.y - holdroom.y) > 12) {
-        const airGrid = t.plan.grids[FLOOR.airside];
-        const landGrid = t.plan.grids[FLOOR.landside];
-        const gateField = t.plan.field(holdroom);
-        let curX = tail.x;
-        let curY = tail.y;
-        const airNear = airGrid ? airGrid.nearestCell(curX, curY, 32) : -1;
-        if (airNear < 0 && landGrid) {
-          // Still in landside check-in / curb zone: walk to the nearest checkpoint serving this holdroom's concourse.
-          let bestCp = null as (typeof t.plan.places)[number] | null;
-          let bestScore = Infinity;
-          for (const pl of t.plan.places) {
-            if (pl.kind !== 'checkpoint' || pl.floor !== FLOOR.landside) continue;
-            const dGate = Math.hypot(pl.x - holdroom.x, pl.y - holdroom.y);
-            const dHere = Math.hypot(pl.x - curX, pl.y - curY);
-            const score = dGate + dHere * 0.4;
-            if (score < bestScore) { bestScore = score; bestCp = pl; }
-          }
-          if (bestCp) {
-            const cpField = t.plan.field(bestCp);
-            if (appendDownhill(landGrid, (x, y) => t.plan.heightAt(FLOOR.landside, x, y), cpField, curX, curY, bestCp.x, bestCp.y, points)) {
-              curX = bestCp.x;
-              curY = bestCp.y;
-            }
-          }
-        }
-        if (airGrid) {
-          appendDownhill(airGrid, (x, y) => t.plan.heightAt(FLOOR.airside, x, y), gateField, curX, curY, holdroom.x, holdroom.y, points);
-        }
-      }
-    }
+    // The way they are going to walk, by the rules that walk them: every stretch and turn of it,
+    // along the lines they will stand in, and on to their gate past what they have been told so far
+    // (`Terminals.plannedPath`). Until 8 December the way shown was the walking grid's own, from
+    // the middle of one cell to the middle of the next, which nobody walks: a staircase down every
+    // hall that runs aslant the grid, straight across the ropes of a line.
+    const points = overTheFloor((floor, x, y) => t.plan.heightAt(floor, x, y), t.plannedPath(idx));
     const last = points[points.length - 1] ?? { x: t.people.x[idx], y: t.people.y[idx], h: t.people.h[idx] + 0.25 };
     const destFloor: FloorLevelHint = last.h < 2.2 ? (t.people.curb[idx] > 0 ? 'off' : 'arrivals') : 'departures';
     return {

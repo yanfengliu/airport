@@ -104,6 +104,32 @@ describe('a script', () => {
     for (let tick = 1; tick < 20 && people.alive[id]; tick += 1) people.step(tick * 0.5, 0.5, 0, 1);
     expect([people.alive[id], grid.occupancy[grid.cellAt(5, 5)]]).toEqual([0, 0]);
   });
+
+  it('is known to wait for its signal at every step until the signal comes, between two looks at it too, and after a point walked to first', () => {
+    // Someone waiting looks at the signal every two seconds, and is idle for a step between two
+    // looks. Until 8 December that step did not count as waiting; those put in their seats as a
+    // day starts look all in the same steps, and where a flight's boarding opened in one of them
+    // none of them was called by groups: the whole flight went to the line together (68 parties
+    // at Gate D1, where a group is forty at most).
+    for (const first of [[], [STEP.point, 0]]) {
+      const people = new People(4, [], () => 0);
+      const id = people.add(ROLE.passenger, 0, 0, 0, 1.3, 0, 0);
+      if (first[0] === STEP.point) first[1] = people.addPoint(2, 0);
+      people.setScript(id, [...first, STEP.until, 7, STEP.leave, 0]);
+      let waited = 0;
+      for (let tick = 0; tick < 60; tick += 1) {
+        people.step(tick * CONFIG.dt, CONFIG.dt, 0, 1);
+        // Not yet at the point: not waiting for the signal.
+        const before = people.act[id] === ACT.toPoint;
+        expect(people.waitingFor(id), `step ${tick} after ${first}`).toBe(before ? -1 : 7);
+        if (!before) waited += 1;
+      }
+      expect(waited).toBeGreaterThan(40);
+      people.setSignal(7, true);
+      for (let tick = 60; tick < 70 && people.alive[id]; tick += 1) people.step(tick * CONFIG.dt, CONFIG.dt, 0, 1);
+      expect(people.alive[id]).toBe(0);
+    }
+  });
 });
 
 describe('a height', () => {

@@ -97,6 +97,7 @@ describe('curbside walking, vehicle handoff and roofs-on visibility', () => {
       carDroveOff: boolean;
     }
     const tracked = new Map<number, TrackedPair>();
+    const leftOnLastSteps: string[] = [];
     const roads = sim.roads!;
     const beforeCurb = { ...t.curbWalks.stats };
     const beforeKiosks = t.kioskStats.used;
@@ -133,7 +134,15 @@ describe('curbside walking, vehicle handoff and roofs-on visibility', () => {
           if (bagsNow > 0) rec.sawBags = true;
           if (vid === rec.vehicleId) {
             const v = vehById.get(rec.vehicleId);
-            if (v && v.v > 0.2) rec.carStoppedWhileCoupled = false;
+            if (v && v.v > 0.2) {
+              // Never from under someone on the last steps of their walk to it (8 December: a van
+              // at an arrivals island pulled out at the cap on its wait, two parties 4 m and 9 m
+              // from its door).
+              const end = p.curbTarget(i);
+              const left = end ? Math.hypot(end.x - p.x[i], end.y - p.y[i]) : Infinity;
+              if (rec.carStoppedWhileCoupled && left <= CONFIG.curbDropOff.lastSteps.within) leftOnLastSteps.push(`step ${step}: vehicle ${rec.vehicleId} pulled out with #${ser} ${left.toFixed(1)} m from the end of their walk to it`);
+              rec.carStoppedWhileCoupled = false;
+            }
           } else if (rec.releasedAt < 0) {
             rec.releasedAt = sim.time;
           }
@@ -206,6 +215,7 @@ describe('curbside walking, vehicle handoff and roofs-on visibility', () => {
     expect(arrPairs.length).toBeGreaterThanOrEqual(50);
     expect(arrPairs.filter((r) => r.initBags > 0 && r.sawEmpty).length).toBeGreaterThanOrEqual(40);
     expect(arrPairs.filter((r) => r.carStoppedWhileCoupled).length / arrPairs.length).toBeGreaterThanOrEqual(0.98);
+    expect(leftOnLastSteps).toEqual([]);
     const arrCompleted = arrPairs.filter((r) => r.releasedAt >= 0 && sim.time - r.releasedAt >= 15);
     expect(arrCompleted.length).toBeGreaterThanOrEqual(40);
     expect(arrCompleted.filter((r) => r.carDroveOff).length / arrCompleted.length).toBeGreaterThanOrEqual(0.95);

@@ -11,13 +11,14 @@
 import { expect, it } from 'vitest';
 import { InstancedBufferAttribute, InstancedMesh, Matrix4 } from 'three';
 import { loadModelsFromDisk } from './helpers/models.ts';
+import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
 import { ACT, People, ROLE } from '../src/sim/terminal/people.ts';
 import { FLOOR } from '../src/sim/terminal/plan.ts';
 import { CONFIG } from '../src/sim/config.ts';
-import { CREW, PeopleLayer, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
+import { CHILD, CREW, PeopleLayer, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
 import { memberTraits } from '../src/render/dynamic/party-members.ts';
 
-const models = loadModelsFromDisk([...TRAVELLERS.map(([id]) => id), ...CREW]);
+const models = loadModelsFromDisk([...TRAVELLERS.map(([id]) => id), ...CREW, CHILD]);
 const FRAMES = 20;
 
 interface DrawnMember {
@@ -352,4 +353,69 @@ it('gives two people walking together distinct turning speeds, distinct turning 
   expect(couplesWithDistinctTurnSpeed, 'every couple has clearly distinct turning speeds').toBe(20);
   expect(couplesWithDistinctRadius, 'almost every couple has >= 0.22 m turning radius difference').toBeGreaterThanOrEqual(18);
   expect(maxRadiusDiffOverall).toBeGreaterThan(0.35);
+});
+
+it('keeps every member of a party out of what stands beside its way: in file down a narrow way, round a counter\'s corner, standing by a wall', () => {
+  // The simulation walks a party as one point, a body's half width and more clear of walls, ropes,
+  // furniture and seats; its members are drawn round that point, and until 8 December wherever
+  // their places round it fell: 0.3 m to either side walking and up to 0.7 m off standing, in the
+  // seats and counters the point passed (owner report, 2026-12-08: "People are still walking
+  // through chairs as if physics doesn't exist"). Here parties of two and of four walk east down a
+  // way 0.6 m wide between two walls, on along one wall, north round the corner of a counter, and
+  // stand by it: drawn twenty frames to a step, nobody is ever across a wall or a counter's side
+  // from their party's point, nor nearer one than half a body or than the point itself is.
+  for (const size of [2, 4]) {
+    const level = new Obstacles();
+    // Two walls 0.3 m to either side of the way east, the left one running on to short of the
+    // turn; then a counter on the right of the way north, its side 0.3 m from it.
+    level.add(8, 10.3, 19.4, 10.3);
+    level.add(8, 9.7, 14, 9.7);
+    for (const [ax, ay, bx, by] of [[20.3, 10.3, 20.3, 16], [20.3, 16, 23, 16], [23, 16, 23, 10.3], [23, 10.3, 20.3, 10.3]]) level.add(ax, ay, bx, by);
+    const people = new People(8, [], () => 0), layer = new PeopleLayer(16, models);
+    people.obstacles = [level, level, level];
+    const party = people.add(ROLE.passenger, FLOOR.landside, 9, 10, 1.4, 0, 0, size);
+    type Step = { act: number; move: [number, number]; facing: number };
+    const steps: Step[] = [
+      ...Array(4).fill({ act: ACT.idle, move: [0, 0], facing: 0 }),
+      // East between the walls and along the one, to where the way turns: 11 m at 0.5 m a step.
+      ...Array(22).fill({ act: ACT.walk, move: [0.5, 0], facing: 0 }),
+      // North past the counter's corner and along its side.
+      ...Array(8).fill({ act: ACT.walk, move: [0, 0.5], facing: Math.PI / 2 }),
+      // Standing by the counter, facing along it and then facing it.
+      ...Array(6).fill({ act: ACT.idle, move: [0, 0], facing: Math.PI / 2 }),
+      ...Array(6).fill({ act: ACT.idle, move: [0, 0], facing: 0 }),
+    ];
+    let [frames, closest, apartInFile] = [0, Infinity, Infinity];
+    const faults: string[] = [];
+    steps.forEach((step, k) => {
+      people.px[party] = people.x[party];
+      people.py[party] = people.y[party];
+      people.x[party] += step.move[0];
+      people.y[party] += step.move[1];
+      people.act[party] = step.act;
+      people.facing[party] = step.facing;
+      for (let f = 0; f < FRAMES; f += 1) {
+        const alpha = f / FRAMES;
+        layer.update(people, alpha, 50, 12, 12, (k + alpha) * CONFIG.dt);
+        const now = [...drawn(layer).values()];
+        expect(now).toHaveLength(size);
+        const [x, y] = [people.px[party] + (people.x[party] - people.px[party]) * alpha, people.py[party] + (people.y[party] - people.py[party]) * alpha];
+        const need = Math.min(0.2, level.clearance(x, y, 0.2));
+        frames += 1;
+        for (const at of now) {
+          const clear = level.clearance(at.x, at.y, 1);
+          closest = Math.min(closest, clear);
+          if (level.crosses(x, y, at.x, at.y)) faults.push(`step ${k}, frame ${f}: a member at ${at.x.toFixed(2)}, ${at.y.toFixed(2)} across something from the party's point at ${x.toFixed(2)}, ${y.toFixed(2)}`);
+          else if (clear < need - 0.01) faults.push(`step ${k}, frame ${f}: a member at ${at.x.toFixed(2)}, ${at.y.toFixed(2)}, ${clear.toFixed(2)} m from something, the party's point ${need.toFixed(2)} m`);
+        }
+        // Well down the narrow way, a pair goes one behind the other, not one inside the other.
+        if (size === 2 && k >= 10 && k < 14) apartInFile = Math.min(apartInFile, Math.hypot(now[0].x - now[1].x, now[0].y - now[1].y));
+      }
+    });
+    expect(faults.slice(0, 5), `a party of ${size}`).toEqual([]);
+    expect(frames).toBe(steps.length * FRAMES);
+    // They did pass close by: the test is of members kept clear, not of a way with nothing near it.
+    expect(closest).toBeLessThan(0.31);
+    if (size === 2) expect(apartInFile).toBeGreaterThan(0.4);
+  }
 });

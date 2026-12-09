@@ -18,6 +18,7 @@ import { AIRLINES } from '../src/sim/fleet.ts';
 import { cutDoorways, DOORWAY, openWhereCrossed } from '../src/sim/terminal/doorways.ts';
 import { NavGrid, UNREACHABLE } from '../src/sim/behaviour/walking/grid.ts';
 import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
+import { standsIn } from '../src/sim/behaviour/walking/steering.ts';
 import { ACT, People, ROLE, STEP } from '../src/sim/terminal/people.ts';
 import { buildTerminalPlan, WALL_THROUGH } from '../src/sim/terminal/plan.ts';
 import { Rng } from '../src/sim/rng.ts';
@@ -440,8 +441,23 @@ describe('a walker whose place in a cell lies on a rope or an edge', () => {
     const rope = new Obstacles();
     rope.add(gx - nx * 2 + dx / 2, gy - ny * 2 + dy / 2, gx + nx * 2 + dx / 2, gy + ny * 2 + dy / 2);
     expect(rope.crosses(people.x[id], people.y[id], gx, gy)).toBe(true);
-    const place = (people as unknown as { placeIn(id: number, grid: NavGrid, target: number, level: Obstacles): [number, number] }).placeIn(id, grid, cell, rope);
-    expect(place).toEqual([gx, gy]);
+    // Where anyone stands in a cell turns on the cell, on their own way of standing off its middle
+    // and on what stands there, never on where they are now: with a rope through their own place
+    // that is the middle, wherever they ask from, and stood on only where the rope is not over it
+    // too (since 8 December; before, their place whatever stood on it, reckoned from where they
+    // were).
+    const out = { x: 0, y: 0 };
+    const clear = CONFIG.walking.look.clear;
+    expect(standsIn(grid, cell, people.ox[id], people.oy[id], rope, clear, undefined, out)).toBe(rope.clearance(grid.cx[cell], grid.cy[cell], clear) >= clear);
+    expect([out.x, out.y]).toEqual([grid.cx[cell], grid.cy[cell]]);
+    // And sent to walk to the cell they are in, they are there: they do not move.
+    people.obstacles = [rope, rope];
+    const f = people.addField(0, grid.field([cell]), grid.cx[cell], grid.cy[cell]);
+    people.setScript(id, [STEP.walk, f]);
+    const [x0, y0] = [people.x[id], people.y[id]];
+    for (let now = 0; now < 10; now += CONFIG.dt) people.step(now, CONFIG.dt, 0, 1);
+    expect(people.act[id]).toBe(ACT.idle);
+    expect([people.x[id], people.y[id]]).toEqual([x0, y0]);
   });
 
   it('gets there when the way from the middle to its place runs through a rope\'s end, at the map\'s round points far from the origin', () => {
@@ -453,12 +469,13 @@ describe('a walker whose place in a cell lies on a rope or an edge', () => {
     // way from a step along it but not from the middle. Here a pocket of rope 2.4 m square round the
     // middle of a cell there, a rope ending on the way from the middle to the place, at two points
     // along it, out to either side, and the walker at the middle, with offsets the whole range
-    // over, at a slow pace and a brisk one: everyone gets out to the goal, two cells on.
+    // over, at a slow pace and a brisk one: everyone gets out to the goal, three cells on (two
+    // cells on, the cell beyond the rope is where the walk would end, and with no way into it the
+    // walk is over where it began, as near as the floor lets anyone come: `nextStretch`).
     const [x0, y0] = [-1305, -240];
     const grid = new NavGrid([{ outer: [x0, y0, x0 + 15, y0, x0 + 15, y0 + 7.5, x0, y0 + 7.5] }], 2.5, CONFIG.walking.way);
     const [mx, my] = [x0 + 6.25, y0 + 3.75];
-    const cell = grid.cellAt(mx, my);
-    const goal = grid.cellAt(mx + 5, my);
+    const goal = grid.cellAt(mx + 7.5, my);
     const field = grid.field([goal]);
     const failures: string[] = [];
     let walkers = 0;
@@ -485,17 +502,27 @@ describe('a walker whose place in a cell lies on a rope or an edge', () => {
               people.setScript(id, [STEP.walk, f]);
               walkers += 1;
               // What the people benchmark watches for walkers making no way (tools/sim/people.ts): the
-              // cell made for while walking, first the walker's own, and none once there.
+              // cell made for while walking, each nearer the goal than the last, and none once there.
               let makingFor = -1;
+              let back = 0;
+              let walked = 0;
+              let [px, py] = [people.x[id], people.y[id]];
               // Idle until its first step takes up the script; idle again once there.
               for (let now = 0; now < 60; now += CONFIG.dt) {
                 people.step(now, CONFIG.dt, 0, 1);
-                if (makingFor < 0) makingFor = people.makingFor(id);
+                walked += Math.hypot(people.x[id] - px, people.y[id] - py);
+                [px, py] = [people.x[id], people.y[id]];
+                const to = people.makingFor(id);
+                if (to >= 0 && makingFor >= 0 && field[to] > field[makingFor]) back += 1;
+                if (to >= 0) makingFor = to;
                 if (people.act[id] === ACT.idle) break;
               }
               const what = `offsets ${ox.toFixed(3)},${oy.toFixed(3)}, rope ${along} along, side ${side}, pace ${speed}`;
+              const from = Math.hypot(people.x[id] - grid.cx[goal], people.y[id] - grid.cy[goal]);
               if (people.act[id] !== ACT.idle) failures.push(`${what}: at ${people.x[id].toFixed(3)},${people.y[id].toFixed(3)} after a minute`);
-              if (makingFor !== cell || people.makingFor(id) !== -1) failures.push(`${what}: making for ${makingFor} at first, ${people.makingFor(id)} at the end`);
+              // There: within a cell of the goal, by a walk no longer than the way out of the
+              // pocket and on is, and never turned back to a cell further from it.
+              else if (from > 3.6 || walked > 9 || back || makingFor < 0 || people.makingFor(id) !== -1) failures.push(`${what}: ${from.toFixed(2)} m from the goal after ${walked.toFixed(2)} m, turned back ${back} times, making for ${makingFor} last and ${people.makingFor(id)} at the end`);
             }
           }
         }

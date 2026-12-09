@@ -455,6 +455,13 @@ export class PartyMemberStore {
     out.traits = traits;
   }
 
+  /** Put member `member` of party `id` at a place, as where they now are: for whoever keeps them out of what stands on the floor. */
+  put(id: number, member: number, x: number, y: number): void {
+    const slot = id * MAX_PARTY_MEMBERS + Math.min(member, MAX_PARTY_MEMBERS - 1);
+    this.x[slot] = x;
+    this.y[slot] = y;
+  }
+
   /**
    * Gently keep free-walking members of party `id` separated by at least `MIN_MEMBER_SEP` so
    * companions on intersecting corner arcs (or trailing children behind adults) never clip.

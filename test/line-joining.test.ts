@@ -48,9 +48,11 @@ describe('joining a line from outside its ropes', () => {
         // Places: the head, in the first lane, at its back, a little into the next, the middle, the
         // last, and in the file past the ropes, near and further out.
         const places = [0.4, Math.min(3, total * 0.3), queue.firstLane - 0.2, Math.min(total, queue.firstLane + 1.5), total / 2, total - 0.3, total + 2, total + 12];
-        // Starts: all round the ropes, from just outside them to a few metres out, and just inside
-        // them, as where a walk to the entrance ends a step short of it.
-        for (const out of [-0.5, 0.45, 1.2, 3]) {
+        // Starts: all round the ropes, from hard by them (where a walk to a line may end: until
+        // 8 December anyone within 0.3 m of the ropes was taken for someone between them, and went
+        // to their place through the rope) to a few metres out, and just inside them, as where a
+        // walk to the entrance ends a step short of it.
+        for (const out of [-0.5, 0.05, 0.2, 0.45, 1.2, 3]) {
           for (let t = 0; t < 1; t += 1 / 24) {
             // A point on the rectangle out from the ropes, going round it.
             const perimeter = 4 * (halfL + halfW + 2 * out);
@@ -175,13 +177,13 @@ describe('joining a line from outside its ropes', () => {
     let served = 0;
     people.events = { notify: () => {}, called: () => {}, served: () => (served += 1), left: () => {}, serviceTime: () => 25 };
     const q = people.addQueue(queue);
-    // To a cell beside a point outside the entrance, its middle, and the point, as Terminals.entryWay
-    // has it; three metres out, as it is where the floor nearer is taken, so that some are called
-    // on joining before they are in.
+    // To a cell beside a point outside the entrance, and the point, as Terminals.entryWay has it;
+    // three metres out, as it is where the floor nearer is taken, so that some are called on
+    // joining before they are in.
     const { x: ex, y: ey } = queue.entrance;
     const out = Math.sign(ex - 20) || -1;
     const cell = grid.cellAt(ex + out * 4.25, ey);
-    const way = [STEP.walk, people.addField(0, grid.field([cell]), grid.cx[cell], grid.cy[cell]), STEP.point, people.addPoint(grid.cx[cell], grid.cy[cell]), STEP.point, people.addPoint(ex + out * 3, ey)];
+    const way = [STEP.walk, people.addField(0, grid.field([cell]), grid.cx[cell], grid.cy[cell]), STEP.point, people.addPoint(ex + out * 3, ey)];
     const away = grid.cellAt(38.75, 28.75);
     const toAway = people.addField(0, grid.field([away]), grid.cx[away], grid.cy[away]);
     const rng = new Rng(5);
@@ -321,12 +323,12 @@ describe('leaving a server once served', () => {
     let served = 0;
     people.events = { notify: () => {}, called: () => {}, served: () => (served += 1), left: () => {}, serviceTime: () => 5 };
     const q = people.addQueue(queue);
-    // To a cell beside a point outside the entrance, its middle, and the point (Terminals.entryWay).
+    // To a cell beside a point outside the entrance, and the point (Terminals.entryWay).
     const { x: ex, y: ey } = queue.entrance;
     const out = Math.sign(ex - 20) || -1;
     expect(out).toBe(-1);
     const cell = grid.cellAt(ex + out * 4.25, ey);
-    const way = [STEP.walk, people.addField(0, grid.field([cell]), grid.cx[cell], grid.cy[cell]), STEP.point, people.addPoint(grid.cx[cell], grid.cy[cell]), STEP.point, people.addPoint(ex + out * 3, ey)];
+    const way = [STEP.walk, people.addField(0, grid.field([cell]), grid.cx[cell], grid.cy[cell]), STEP.point, people.addPoint(ex + out * 3, ey)];
     const away = grid.cellAt(38.75, 15);
     const toAway = people.addField(0, grid.field([away]), grid.cx[away], grid.cy[away]);
     const rng = new Rng(9);

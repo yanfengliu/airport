@@ -1,20 +1,20 @@
 // The rules of walking in the library of behaviour (src/sim/behaviour/walking/), on made-up floors
 // of their own, nothing of the airport: a floor as a grid of cells and how far each is from a goal
 // on foot, dearer along its edge, through a wall or into furniture; whether a stretch lies on its
-// cells all along; the step downhill; which cell a
-// walker makes for next, and when it goes by the middle of its own; the pace a crowd allows; and a
-// walker's own preference between ways nearly as good; the cell a walker off the floor takes; how
-// one comes down to another floor on its way to a goal there; and the ways about a room between
-// places in it. What a walker keeps clear of between cells
-// is held by test/behaviour-obstacles.test.ts; where the airport's walkers get to on its floors as
+// cells all along; the step downhill; the pace a crowd allows; and a walker's own preference
+// between ways nearly as good; the cell a walker off the floor takes; how one comes down to
+// another floor on its way to a goal there; and the ways about a room between places in it. What a
+// walker keeps clear of between cells is held by test/behaviour-obstacles.test.ts; the next
+// stretch of a walk down a field and the ways round what stands between, by
+// test/behaviour-ways-round.test.ts; where the airport's walkers get to on its floors as
 // furnished, by its own tests (test/walking.test.ts, test/walking-clear.test.ts,
-// test/doorways.test.ts).
+// test/doorways.test.ts, test/planned-path.test.ts).
 // Bound: the rules on floors of a few cells, 1 m each.
 
 import { describe, expect, it } from 'vitest';
 import { NavGrid, UNREACHABLE, type Wayfinding } from '../src/sim/behaviour/walking/grid.ts';
 import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
-import { byTheMiddle, cellToTake, nextCell, paceIn, preference } from '../src/sim/behaviour/walking/steering.ts';
+import { cellToTake, paceIn, preference } from '../src/sim/behaviour/walking/steering.ts';
 import { roomWays } from '../src/sim/behaviour/walking/room-ways.ts';
 import { wayDown } from '../src/sim/behaviour/walking/ways-down.ts';
 
@@ -175,7 +175,7 @@ describe('the numbers walkers find their way by', () => {
     expect(kept.field([kept.cellAt(0.5, 1.5)])[kept.cellAt(4.5, 1.5)]).toBe(47);
   });
 
-  it('spreads a crowd by the share and the nearness it was given, stepping downhill and making for the next cell alike', () => {
+  it('spreads a crowd by the share and the nearness it was given, stepping downhill', () => {
     const [all, none, close] = [made({ ...TEST_WAY, share: 1 }), made({ ...TEST_WAY, share: 0 }), made({ ...TEST_WAY, within: 3 })];
     const g = room();
     const ends = g.field([g.cellAt(0.5, 0.5), g.cellAt(0.5, 2.5)]);
@@ -183,95 +183,10 @@ describe('the numbers walkers find their way by', () => {
     const [low, high] = [g.cellAt(0.5, 0.5), g.cellAt(0.5, 2.5)];
     expect([all, none, g].map((grid) => grid.downhill(ends, middle, 0.9))).toEqual([low, high, high]);
     expect([all, none, g].map((grid) => grid.downhill(ends, middle, 0.1))).toEqual([low, high, low]);
-    expect([all, none, g].map((grid) => nextCell(grid, ends, 1.5, 1.5, middle, -1, false, undefined, 0.9))).toEqual([low, high, high]);
-    expect([all, none, g].map((grid) => nextCell(grid, ends, 1.5, 1.5, middle, -1, false, undefined, 0.1))).toEqual([low, high, low]);
     // Four apart is as good within 4, not within 3.
     const near = ends.slice();
     near[low] = 4;
     expect([g, close].map((grid) => grid.downhill(near, middle, 0.1))).toEqual([low, high]);
-    expect([g, close].map((grid) => nextCell(grid, near, 1.5, 1.5, middle, -1, false, undefined, 0.1))).toEqual([low, high]);
-  });
-});
-
-/** Obstacles that count how often a walker asks whether its way crosses one. */
-class Asked extends Obstacles {
-  asked = 0;
-  override crosses(ax: number, ay: number, bx: number, by: number): boolean {
-    this.asked += 1;
-    return super.crosses(ax, ay, bx, by);
-  }
-}
-
-describe('making for the next cell', () => {
-  const g = room();
-  const c = (x: number, y: number): number => g.cellAt(x, y);
-  const f = g.field([c(0.5, 1.5)]);
-
-  it('makes for the cell nearest the goal, keeps making for it until there or something nearer shows, and never turns back', () => {
-    expect(nextCell(g, f, 3.5, 1.5, c(3.5, 1.5), -1, false, undefined, 0.9)).toBe(c(2.5, 1.5));
-    // On the way to it, nothing nearer in sight: still for it.
-    expect(nextCell(g, f, 3.2, 1.5, c(3.5, 1.5), c(2.5, 1.5), false, undefined, 0.9)).toBe(c(2.5, 1.5));
-    // In it: the next nearer.
-    expect(nextCell(g, f, 2.6, 1.4, c(2.5, 1.5), c(2.5, 1.5), false, undefined, 0.9)).toBe(c(1.5, 1.5));
-    // Making for a cell nearer than any round it: never back for one further.
-    expect(nextCell(g, f, 3.5, 1.5, c(3.5, 1.5), c(1.5, 1.5), false, undefined, 0.9)).toBe(c(1.5, 1.5));
-  });
-
-  it('looks only at cells whose middle it can see past what stands in the way, and with none nearer in sight, once at its place, takes the step downhill', () => {
-    const wall = new Obstacles();
-    wall.add(2, 0, 2, 3);
-    // At its place in its cell, nothing nearer in sight: the field's own step, through what is in the way.
-    expect(nextCell(g, f, 2.5, 1.5, c(2.5, 1.5), c(2.5, 1.5), true, wall, 0.9)).toBe(c(1.5, 1.5));
-    // Not yet at its place there: for it still.
-    expect(nextCell(g, f, 2.7, 1.5, c(2.5, 1.5), c(2.5, 1.5), false, wall, 0.9)).toBe(c(2.5, 1.5));
-    // A short screen in front: the cell behind it is not in sight; its own cell is the nearest that is, or, of its own preference, a way round as near.
-    const screen = new Obstacles();
-    screen.add(3, 1.2, 3, 1.8);
-    expect(nextCell(g, f, 3.5, 1.5, c(3.5, 1.5), -1, false, screen, 0.9)).toBe(c(3.5, 1.5));
-    expect(nextCell(g, f, 3.5, 1.5, c(3.5, 1.5), -1, false, screen, 0.1)).toBe(c(2.5, 2.5));
-  });
-
-  it('goes by the middle of its own cell to a cell it cannot see from where it stands, if it can see the middle', () => {
-    // A wall's end, as a doorway's jamb, between a place off the middle of (2.5, 1.5) and the next
-    // cell's middle (1.5, 1.5), but not between the two middles.
-    const jamb = new Obstacles();
-    jamb.add(2, 1.6, 2, 3);
-    const [cell, next] = [c(2.5, 1.5), c(1.5, 1.5)];
-    expect(jamb.crosses(2.4, 1.85, 1.5, 1.5)).toBe(true);
-    expect(byTheMiddle(g, 2.4, 1.85, cell, next, jamb)).toBe(true);
-    // At the middle, from where the way is the field's; or the next cell in sight: as it chose.
-    expect(byTheMiddle(g, 2.5, 1.5, cell, next, jamb)).toBe(false);
-    expect(byTheMiddle(g, 2.4, 1.55, cell, next, jamb)).toBe(false);
-    // Nothing to keep clear of, or staying in its own cell: as it chose.
-    expect(byTheMiddle(g, 2.4, 1.85, cell, next, undefined)).toBe(false);
-    expect(byTheMiddle(g, 2.4, 1.85, cell, cell, jamb)).toBe(false);
-    // The middle out of sight too, behind a piece of wall across the cell: as it chose.
-    jamb.add(2.3, 1.7, 2.7, 1.7);
-    expect(byTheMiddle(g, 2.4, 1.85, cell, next, jamb)).toBe(false);
-  });
-
-  it('asks what it can see only of cells nearer the goal than the one it makes for, as every walker asks at every step', () => {
-    const wall = new Asked();
-    wall.add(2, 0, 2, 3);
-    expect(nextCell(g, f, 3.2, 1.5, c(3.5, 1.5), c(2.5, 1.5), false, wall, 0.9)).toBe(c(2.5, 1.5));
-    expect(wall.asked).toBe(0);
-  });
-
-  it('spreads a crowd: of two cells within 4 of each other, a walker of its own preference under 0.4 takes the second', () => {
-    const ends = g.field([c(0.5, 0.5), c(0.5, 2.5)]);
-    expect(nextCell(g, ends, 1.5, 1.5, c(1.5, 1.5), -1, false, undefined, 0.1)).toBe(c(0.5, 0.5));
-    expect(nextCell(g, ends, 1.5, 1.5, c(1.5, 1.5), -1, false, undefined, 0.9)).toBe(c(0.5, 2.5));
-    const near = ends.slice();
-    near[c(0.5, 0.5)] = 4;
-    expect(nextCell(g, near, 1.5, 1.5, c(1.5, 1.5), -1, false, undefined, 0.39)).toBe(c(0.5, 0.5));
-    expect(nextCell(g, near, 1.5, 1.5, c(1.5, 1.5), -1, false, undefined, 0.4)).toBe(c(0.5, 2.5));
-    near[c(0.5, 0.5)] = 5;
-    expect(nextCell(g, near, 1.5, 1.5, c(1.5, 1.5), -1, false, undefined, 0.1)).toBe(c(0.5, 2.5));
-    // The nearer found second: the first is then the second way.
-    const other = ends.slice();
-    other[c(0.5, 2.5)] = 4;
-    expect(nextCell(g, other, 1.5, 1.5, c(1.5, 1.5), -1, false, undefined, 0.1)).toBe(c(0.5, 2.5));
-    expect(nextCell(g, other, 1.5, 1.5, c(1.5, 1.5), -1, false, undefined, 0.9)).toBe(c(0.5, 0.5));
   });
 });
 

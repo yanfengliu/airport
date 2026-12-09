@@ -291,6 +291,28 @@ export class ServiceQueue extends ServiceLine<Server> {
     return Math.abs(a) <= length / 2 - margin && Math.abs(b) <= (this.lanes * LANE_WIDTH) / 2 - margin;
   }
 
+  /**
+   * Whether a point is between the ropes as someone walking the line is: inside them, or a step
+   * out of one of their open ends, the head, the way in, or the back of the first lane. Beside
+   * the ropes, however near, or past an end that is roped, it is outside them. Until 8 December
+   * anywhere within 0.3 m of the ropes counted as between them: where a walk to a line ended
+   * beside its ropes, as it does by a boarding line one lane wide, whoever joined from there was
+   * taken for someone in the lane, and went up it on the wrong side of the rope and through it.
+   */
+  between(x: number, y: number): boolean {
+    const { x: cx, y: cy, length } = this.shape;
+    const { ux, uy, lanes } = this;
+    const a = (x - cx) * ux + (y - cy) * uy;
+    const b = -(x - cx) * uy + (y - cy) * ux;
+    const [halfL, halfW] = [length / 2, (lanes * LANE_WIDTH) / 2];
+    if (Math.abs(b) > halfW || Math.abs(a) > halfL + 0.3) return false;
+    if (Math.abs(a) <= halfL) return true;
+    // Past an end: the first lane is open at both, and the last at the one the line is joined by,
+    // the front with an even number of lanes and the back with an odd one (`ropes`).
+    const lane = Math.min(lanes - 1, Math.floor((b + halfW) / LANE_WIDTH));
+    return lane === 0 || (lane === lanes - 1 && a > 0 !== (lanes % 2 === 1));
+  }
+
   /** How far along the line from its head the point of its path nearest (x, y) is, metres, scanning segments `fromSeg..toSeg`. */
   private alongRange(x: number, y: number, fromSeg: number, toSeg: number): number {
     const { cum, pathSegs } = this;
@@ -340,11 +362,10 @@ export class ServiceQueue extends ServiceLine<Server> {
     const cum = this.cum;
     const last = cum.length - 1;
     // From outside the ropes, `approach` says.
-    const { x: cx, y: cy, length: shapeLen } = this.shape;
+    const { x: cx, y: cy } = this.shape;
     const { ux: qUx, uy: qUy } = this;
-    const a = (x - cx) * qUx + (y - cy) * qUy;
     const b = -(x - cx) * qUy + (y - cy) * qUx;
-    if (Math.abs(a) > shapeLen / 2 + 0.3 || Math.abs(b) > (this.lanes * LANE_WIDTH) / 2 + 0.3) return false;
+    if (!this.between(x, y)) return false;
     // Going to the file past the ropes from between them: along the line to its entrance first.
     const past = this.pastRopes(to);
     if (past) to = cum[last];
@@ -425,7 +446,7 @@ export class ServiceQueue extends ServiceLine<Server> {
    * straight to their place in the file is clear.
    */
   approach(x: number, y: number, to: number, spotX: number, spotY: number, out: LineSpot): boolean {
-    if (this.inside(x, y, -0.3)) return false;
+    if (this.between(x, y)) return false;
     const past = this.pastRopes(to);
     const { x: cx, y: cy, length } = this.shape;
     const { ux, uy } = this;
@@ -608,6 +629,29 @@ export class ServiceQueue extends ServiceLine<Server> {
     return this.tailCum[this.tailCum.length - 1];
   }
 
+  /** Whether a place `d` metres from the head is past the end of the line's file too, in the crowd bunched up there: on no line, a place of its own. */
+  inCrowd(d: number): boolean {
+    return this.pastRopes(d) && d - this.roped > this.tailRoom + PAST_ROPES;
+  }
+
+  /**
+   * How far from the head the nearest turn of the line short of `d` metres along it is: the end of a
+   * lane between the ropes, or a bend of the file past them. Where whoever moves up the line from
+   * `d` turns next; 0, the head, with none.
+   */
+  turnBefore(d: number): number {
+    const short = d - 0.01;
+    if (this.pastRopes(d)) {
+      const cum = this.tailCum;
+      const at = Math.min(d - this.roped, this.tailRoom);
+      for (let i = cum.length - 1; i >= 0; i -= 1) if (cum[i] < at - 0.01) return this.roped + cum[i];
+      return this.roped;
+    }
+    const cum = this.cum;
+    for (let i = cum.length - 1; i >= 0; i -= 1) if (cum[i] < short) return cum[i];
+    return 0;
+  }
+
   /** Someone `s` metres past the end of the line's one file, in the crowd bunched up round it; `person` -1 for a place of the crowd's order. */
   private crowdAt(s: number, out: LineSpot, person: number): void {
     this.crowdPlaceAt(s, out, person);
@@ -730,12 +774,17 @@ export class ServiceQueue extends ServiceLine<Server> {
   /**
    * Whether someone in the crowd past the file may stand at (x, y): on the floor, off the file, not
    * between the line's own ropes, which a short file's end may lie beside, nor ahead of them, among
-   * its servers, where a file that has come round to the front may end.
+   * its servers, where a file that has come round to the front may end; and with nothing walkers
+   * keep clear of between there and the file's end, which they bunch up round and go on from.
+   * Until 8 December a place had only to be on the floor: where Checkpoint A's file ends between
+   * two walls, the crowd past it stood in the hall beyond one of them, and went on to the file
+   * through the wall.
    */
   private crowdMay(x: number, y: number): boolean {
     if (this.inside(x, y, -TAIL_SIDE)) return false;
     if ((x - this.shape.x) * this.ux + (y - this.shape.y) * this.uy > this.shape.length / 2 + ROUND_OUT) return false;
     if (this.standable && !this.standable(x, y)) return false;
+    if (this.blocked && this.blocked(this.tailEndX, this.tailEndY, x, y)) return false;
     const segs = this.tailSegs!;
     if (x >= this.tailMinX - CROWD_OFF_FILE && x <= this.tailMaxX + CROWD_OFF_FILE && y >= this.tailMinY - CROWD_OFF_FILE && y <= this.tailMaxY + CROWD_OFF_FILE) {
       for (let o = 0; o < segs.length; o += 9) {

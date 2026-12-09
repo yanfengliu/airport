@@ -11,12 +11,19 @@ import { BRIDGE_FLOW, STEP, type People } from './people.ts';
 import { FLOOR, type TerminalPlan } from './plan.ts';
 
 export type ParkedAircraft = (visit: Visit) => Aircraft | undefined;
+/** Metres clear of everything walkers keep clear of that the place those coming in by a gate step onto the floor has: room to walk on from, more than a boarding line's lane has between its ropes; and the least, a body's width. */
+const APPROACH_ROOM = 0.75;
+const APPROACH_BODY = 0.3;
+/** Metres the way in from a gate's doorway keeps from everything walkers keep clear of, but within `APPROACH_DOOR` metres of the doorway itself, which stands in a wall. */
+const APPROACH_SIDE = 0.2;
+const APPROACH_DOOR = 0.6;
+
 export interface Passage { field: number; anchor: number; points: readonly WalkwayPoint[] }
 
 export class PassengerBridges {
   private readonly lines: Map<string, ReturnType<typeof bridgeLines>[number]>;
   private readonly doors = new Map<string, { field: number; anchor: number; approach: WalkwayPoint[] }>();
-  private readonly scannerSteps = new Map<string, number[]>();
+  private readonly scannerSteps = new Map<string, readonly number[]>();
   private readonly passages = new WeakMap<Visit, Passage>();
   private readonly journeys = new Map<number, { visit: Visit; passage: Passage }>();
   private readonly accepted = new Map<number, number>();
@@ -128,20 +135,44 @@ export class PassengerBridges {
     }
     near.sort((a, b) => a.distance - b.distance);
     const clearRun = this.clearRunAt(at);
-    const cellFrom = (x: number, y: number) => near.find(({ cell }) => clearRun(x, y, grid.cx[cell], grid.cy[cell]))?.cell;
-    const direct = cellFrom(at.x, at.y);
-    if (direct !== undefined) return { cell: direct };
-    // At a corner or a gate with a podium alongside its jamb, turn inside the entrance
-    // before joining the grid. Sample from the wall normal around the doorway; the footprint and furnishings limit the usable directions.
+    // Where those who come in by the gate step onto the floor has room to walk on from: a body's
+    // width and more clear of the boarding line's ropes, the podium and the walls, and come to
+    // across none of them. Until 8 December only the walls and the furniture were asked about, and
+    // at a gate whose line stands by its podium the place was the 0.4 m between the two: everyone
+    // off a flight stepped out there, and on through the rope. Where no place has the room, the
+    // nearest with a body's width; where none has that, the nearest as before.
+    const level = this.people.obstacles?.[FLOOR.airside];
     const ring = building.poly.outer, next = (at.edge + 2) % ring.length;
     const tangent = Math.atan2(ring[next + 1] - ring[at.edge + 1], ring[next] - ring[at.edge]);
-    for (const radius of [0.8, 1.5, 2.5]) {
-      for (let direction = 0; direction < 16; direction++) {
-        const heading = tangent + Math.PI / 2 + direction * Math.PI / 8;
-        const x = at.x + radius * Math.cos(heading), y = at.y + radius * Math.sin(heading);
-        if (!clearRun(at.x, at.y, x, y)) continue;
-        const cell = cellFrom(x, y);
-        if (cell !== undefined) return { cell, landing: { x, y, height: at.height } };
+    for (const room of level ? [APPROACH_ROOM, APPROACH_BODY, 0] : [0]) {
+      const roomy = (cell: number): boolean => !room || level!.clearance(grid.cx[cell], grid.cy[cell], room) >= room;
+      // The way in crosses none of them either, nor passes hard by the end of one: straight past
+      // the end of a wall by a hand's breadth crosses nothing, and goes through the wall as it is
+      // built, 16 cm thick (E7's did).
+      const run = (ax: number, ay: number, bx: number, by: number): boolean => {
+        if (!clearRun(ax, ay, bx, by)) return false;
+        if (!room) return true;
+        if (level!.crosses(ax, ay, bx, by)) return false;
+        const distance = Math.hypot(bx - ax, by - ay);
+        for (let s = 0; s <= distance; s += 0.2) {
+          const [x, y] = [ax + ((bx - ax) * s) / (distance || 1), ay + ((by - ay) * s) / (distance || 1)];
+          if (Math.hypot(x - at.x, y - at.y) > APPROACH_DOOR && level!.clearance(x, y, APPROACH_SIDE) < APPROACH_SIDE) return false;
+        }
+        return true;
+      };
+      const cellFrom = (x: number, y: number) => near.find(({ cell }) => roomy(cell) && run(x, y, grid.cx[cell], grid.cy[cell]))?.cell;
+      const direct = cellFrom(at.x, at.y);
+      if (direct !== undefined) return { cell: direct };
+      // At a corner or a gate with a podium alongside its jamb, turn inside the entrance
+      // before joining the grid. Sample from the wall normal around the doorway; the footprint and furnishings limit the usable directions.
+      for (const radius of [0.8, 1.5, 2.5]) {
+        for (let direction = 0; direction < 16; direction++) {
+          const heading = tangent + Math.PI / 2 + direction * Math.PI / 8;
+          const x = at.x + radius * Math.cos(heading), y = at.y + radius * Math.sin(heading);
+          if (!run(at.x, at.y, x, y)) continue;
+          const cell = cellFrom(x, y);
+          if (cell !== undefined) return { cell, landing: { x, y, height: at.height } };
+        }
       }
     }
   }
@@ -150,10 +181,21 @@ export class PassengerBridges {
    * than the clearance, so check both sides of the reader before choosing the short walk. */
   fromScanner(visit: Visit, passage: Passage, x: number, y: number): readonly number[] {
     const key = visit.stand + ':' + x + ':' + y;
-    let steps = this.scannerSteps.get(key);
-    if (steps) return steps;
+    const kept = this.scannerSteps.get(key);
+    if (kept) return kept;
+    const steps = this.scannerWay(visit, passage, x, y, (bx, by) => this.people.addPoint(bx, by));
+    this.scannerSteps.set(key, steps);
+    return steps;
+  }
+
+  /**
+   * The steps of `fromScanner`, worked out and not kept, its turning point made by `point`: for
+   * `fromScanner` itself, and for showing someone still in the gate's line the way they will walk
+   * from its reader, which keeps nothing.
+   */
+  scannerWay(visit: Visit, passage: Passage, x: number, y: number, point: (x: number, y: number) => number): readonly number[] {
     const at = passage.points[0], dx = at.x - x, dy = at.y - y, length = Math.hypot(dx, dy);
-    steps = [STEP.walk, passage.field, STEP.point, passage.anchor];
+    let steps: readonly number[] = [STEP.walk, passage.field, STEP.point, passage.anchor];
     if (length <= 12) {
       const clear = this.clearRunAt(this.lines.get(visit.stand)!.threshold);
       if (length < 0.01 || clear(x, y, at.x, at.y)) steps = [STEP.point, passage.anchor];
@@ -164,14 +206,24 @@ export class PassengerBridges {
             const bx = x + fraction * dx - side * offset * dy / length;
             const by = y + fraction * dy + side * offset * dx / length;
             if (!clear(x, y, bx, by) || !clear(bx, by, at.x, at.y)) continue;
-            steps = [STEP.point, this.people.addPoint(bx, by), STEP.point, passage.anchor];
+            steps = [STEP.point, point(bx, by), STEP.point, passage.anchor];
             break search;
           }
         }
       }
     }
-    this.scannerSteps.set(key, steps);
     return steps;
+  }
+
+  /**
+   * The way aboard `visit` as `passage` made it, for showing where someone will walk: none before
+   * anyone has been sent along it, nor once it is shut. It makes nothing, as `passage` does the
+   * first time it is asked.
+   */
+  passageShown(visit: Visit, now: number): Passage | undefined {
+    const aircraft = this.parked?.(visit);
+    if (aircraft?.phase !== 'parked' || visit.doorsClosed || now < visit.onBlockAt + BRIDGE_TRAVEL_SECONDS) return undefined;
+    return this.passages.get(visit);
   }
 
   begin(person: number, visit: Visit, passage: Passage): void {

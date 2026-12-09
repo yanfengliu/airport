@@ -69,7 +69,7 @@ it('leaves a full-height doorway in the exterior and cutaway at every boarding b
         for (const h of [0.35, 1.1, 1.7]) {
           const origin = new THREE.Vector3(a.x, height + h, -a.y);
           const hits = new THREE.Raycaster(origin, dir, 0, length).intersectObjects([outside, ...inside], false);
-          if (hits.length) blocked.push(line.stand + ' indoor approach at ' + h + ' m: ' + hits[0].object.name);
+          if (hits.length) blocked.push(line.stand + ' indoor approach at ' + h + ' m: ' + hits[0].object.name + ' at ' + hits[0].point.x.toFixed(2) + ',' + (-hits[0].point.z).toFixed(2) + ' on the way ' + a.x.toFixed(2) + ',' + a.y.toFixed(2) + ' to ' + b.x.toFixed(2) + ',' + b.y.toFixed(2));
         }
       }
       // A facade removed wholesale would pass the empty-space test. Check its spandrel and transom.

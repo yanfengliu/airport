@@ -628,13 +628,25 @@ export class CurbWalks {
         this.holds.delete(id);
         continue;
       }
-      if (hold.active.size > 0 && !hold.released) {
+      if (hold.active.size > 0 && !hold.released && v.stoppedUntil < now + 3) {
         const cap = hold.stoppedAt + (hold.purpose === PURPOSE.dropOff ? CONFIG.curbDropOff.maxDropHold : CONFIG.curbDropOff.maxPickUpHold);
-        if (now < cap && v.stoppedUntil < now + 3) {
-          v.stoppedUntil = Math.min(cap, now + 6);
-        }
+        // Held to its cap, a few seconds at a time; and past it, no longer than `lastSteps.wait`
+        // more, while someone it waits for is on the last steps of their walk to it. On 8 December
+        // a van at an arrivals island pulled out at its cap from under two parties 4 m and 9 m
+        // from its door, held up at the crossing on their way.
+        const until = now >= cap - 3 && this.onLastSteps(hold) ? cap + CONFIG.curbDropOff.lastSteps.wait : cap;
+        if (now < until) v.stoppedUntil = Math.min(until, now + 6);
       }
     }
+  }
+
+  /** Whether anyone a vehicle is held for is within `lastSteps.within` metres of the end of their walk to it. */
+  private onLastSteps(hold: VehicleCurbHold): boolean {
+    for (const person of hold.active) {
+      const end = this.people.alive[person] ? this.people.curbTarget(person) : null;
+      if (end && Math.hypot(end.x - this.people.x[person], end.y - this.people.y[person]) <= CONFIG.curbDropOff.lastSteps.within) return true;
+    }
+    return false;
   }
 
   private registerVehicle(v: Vehicle, now: number): void {

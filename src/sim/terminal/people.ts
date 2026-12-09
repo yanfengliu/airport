@@ -6,7 +6,8 @@ import type { ClaimAisles } from './claim-aisles.ts';
 import type { WalkwayPoint } from '../../shared/jet-bridge.ts';
 import { UNREACHABLE, type NavGrid } from '../behaviour/walking/grid.ts';
 import type { Obstacles } from '../behaviour/walking/obstacles.ts';
-import { byTheMiddle, cellToTake, nextCell, paceIn, preference } from '../behaviour/walking/steering.ts';
+import { cellToTake, nextStretch, paceIn, preference, type LookAhead, type Stretch } from '../behaviour/walking/steering.ts';
+import { WaysRound } from '../behaviour/walking/ways-round.ts';
 import { CONFIG } from '../config.ts';
 import { SPACING, type LineSpot, type ServiceQueue } from './queue.ts';
 
@@ -44,11 +45,28 @@ export const STEP = {
 } as const;
 
 const STEPS = 14;
-/** In `aim`: walking to the seat held, to sit down on arrival. */
+/** In `aim`: stepping into the seat held from in front of it, to sit down on arrival. */
 const SEAT = -2;
+/** In `aim`: stepping out of a seat to the floor in front of it, before the step that got them up. */
+const RISE = -3;
+/** In `aim`: walking to the floor in front of the seat held, to step into it from there. */
+const TO_SEAT = -4;
+/** In `lineAt`: on the way to where the line's end was on joining it; and with a place in the crowd past its file, or in no line. */
+const JOINING = -1;
+const OFF_LINE = -2;
 /** Distance-field value below which a walk has arrived (tenths of a cell); how far, metres, from where someone comes onto a floor the cell they take there may be. */
-const { arrived: ARRIVED, enterReach: ENTER_REACH } = CONFIG.walking;
+const { arrived: ARRIVED, enterReach: ENTER_REACH, lineNear: LINE_NEAR } = CONFIG.walking;
 const CROWD = CONFIG.walking.crowd;
+const LOOK: LookAhead = { cells: CONFIG.walking.look.cells, most: CONFIG.walking.look.most, past: CONFIG.walking.look.past, clear: CONFIG.walking.look.clear, arrived: ARRIVED };
+/**
+ * The way someone is going to walk, worked out by walking them along it (`People.plannedPath`):
+ * seconds a step of that is, long enough to reach the end of any stretch at once; the most steps
+ * of it, as up a line of some hundreds of metres place by place; and how many in a row may leave
+ * them where they were before it is given up.
+ */
+const PLAN_STRIDE = 1e6;
+const PLAN_MOST = 2500;
+const PLAN_STUCK = 4;
 
 export const BRIDGE_FLOW = { boarding: 1, arriving: 2 } as const;
 export const CURB_FLOW = { entering: 1, leaving: 2 } as const;
@@ -74,6 +92,22 @@ export interface CurbWaypoint {
   action?: CurbAction;
 }
 
+/**
+ * A point of the way someone is going to walk: where, how high, on which floor; what they are
+ * doing as they come to it (an `ACT`: walking down a field, going to a place they are sent to, up
+ * a line, to a counter); and in which step of what they have to do, counted from the one they are
+ * in. Two points one after the other of one walk down a field are a turn of the walker's own
+ * choosing between them; a point that ends a step is where they were sent.
+ */
+export interface PathVertex {
+  x: number;
+  y: number;
+  h: number;
+  floor: number;
+  act: number;
+  step: number;
+}
+
 type BoardingDoor = WalkwayPoint & { ux: number; uy: number; index: number };
 type Crossing = { points: readonly WalkwayPoint[]; next: number; transfer?: { x: number; y: number }; door?: BoardingDoor };
 type CurbCrossing = { points: readonly CurbWaypoint[]; next: number; waited: number; dwellLeft: number; dwelling: boolean };
@@ -97,8 +131,8 @@ export interface PeopleEvents {
 
 /** Initial backing store size for `People`; doubles on demand up to `capacity`. */
 const INITIAL_STORE = 4096;
-/** Idle goal-based distance fields kept resident alongside recently used fields (~2 MB idle buffer). */
-const IDLE_FIELD_CACHE = 64;
+/** Idle goal-based distance fields kept resident alongside recently used fields (~9 MB idle buffer): with 64, a busy three hours worked out 2,137 fields of 993 different ones, more than half of them again after dropping them (9 December). */
+const IDLE_FIELD_CACHE = 256;
 /** Steps between idle field cache sweeps (120 steps = 60 s of simulation time). */
 const FIELD_SWEEP_STEPS = 120;
 /** Steps without a walker before a cached goal field counts as idle (240 steps = 120 s). */
@@ -119,6 +153,13 @@ export class People {
   cutOff = 0;
   /** How many walks were begun by someone on no cell of their floor, nowhere near its walkable floor: with nothing to walk by, left where they stood. */
   noCell = 0;
+  /**
+   * How many stretches have gone through what stood between, the walking field's own way with no
+   * way round near or a point with none to it; and how many have gone round something by a way
+   * found for them (`WaysRound`).
+   */
+  forced = 0;
+  rounded = 0;
   /**
    * The changes of floor (`STEP.floor`): how many there were; of those, how many put the walker at
    * the middle of the cell it took on the new floor, another storey, how many of those more than a
@@ -142,8 +183,18 @@ export class People {
   ty: Float32Array;
   until: Float64Array;
   queue: Int32Array;
-  /** Metres of line ahead of the place someone in a line is making for: how far along the line it is. */
+  /** Metres of line ahead of the place someone in a line has in it: how far along the line it is. */
   queueAhead: Float32Array;
+  /**
+   * Where along their line someone in one is, metres from its head as `queueAhead` is, once they
+   * are on it: they move up it along it, turn for turn. `JOINING` for someone on the way to where
+   * its end was when they joined, which is where they walk to, as anyone joining a line does, though
+   * it has moved up since (`tx`, `ty`, kept till they are there; how far along that was is
+   * `joinAhead`); `OFF_LINE` for someone with a place in the crowd past its file, who walks to
+   * their place wherever that now is.
+   */
+  private lineAt: Float32Array;
+  private joinAhead: Float32Array;
   /** 1 for someone called to a server who has yet to leave the line through its head. */
   leavingLine: Uint8Array;
   /** A small per-person offset inside a cell, so a crowd is not a grid of dots. */
@@ -176,13 +227,15 @@ export class People {
   private serials = 0;
   /** The point a person is walking to, by index, to face the way it says on arrival; SEAT for their seat; -1 for neither. */
   private aim: Int32Array;
-  /** The cell a walker is stepping to, downhill on the field it follows; -1 for none chosen yet. */
+  /** The cell the stretch a walker is on ends in, down the field it follows; -1 with none chosen yet. */
   private toward: Int32Array;
-  /** The cell a walker last looked from at the way on to the cell it is stepping to; -1 for none. */
-  private lookedFrom: Int32Array;
-  /** Where in the cell it is stepping to a walker makes for, settled as it chose the cell. */
+  /** Where in that cell the stretch ends, settled as it was chosen. */
   private placeX: Float32Array;
   private placeY: Float32Array;
+  /** The corners someone goes by on the way to where they are making for, round what stands between, x, y in pairs, nearest first; for those with any. */
+  private readonly routes = new Map<number, number[]>();
+  /** The server of their line someone has been called to; -1 for none. */
+  private server: Int32Array;
   /** A point someone called to a server goes by on the way there, the mouth of a lane, or on the way out from it, beside a booth; NaN for none. */
   private viaX: Float32Array;
   private viaY: Float32Array;
@@ -205,8 +258,14 @@ export class People {
   private readonly points: number[] = [];
   /** The way to face at each point, or NaN to keep facing the way one came. */
   private readonly pointFacing: number[] = [];
+  /** Whether each point is one of a way of the walker's own, laid clear of all but what they themselves stand in, as a post's way from its staff door behind its row of desks: walked to straight (`addPoint`'s `own`). */
+  private readonly pointOwn: boolean[] = [];
   /** Seats: x, y and the way the sitter faces, three numbers each. */
   private seats: ArrayLike<number> = [];
+  /** The floor in front of each seat, from where its sitter steps into it and to where they step out of it: x, y, two numbers each. */
+  private entries: ArrayLike<number> = [];
+  /** The walking fields to single cells, by floor and cell, made as someone goes the long way to a point in one (`longWay`). */
+  private readonly cellFields = new Map<number, number>();
   private readonly queues: ServiceQueue[] = [];
   private readonly signals: Uint8Array;
   private readonly spot: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
@@ -214,8 +273,23 @@ export class People {
   private readonly way: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
   events: PeopleEvents | null = null;
   claimAisles?: ClaimAisles;
-  /** What walkers keep their way between cells clear of, by floor: on check-in and the gates, the same where they are one slab, and each its own where check-in is a storey over the gates. */
+  /** What walkers keep their way clear of, by floor: on check-in and the gates, the same where they are one slab, and each its own where check-in is a storey over the gates. */
   obstacles?: Obstacles[];
+  /** The ways round what stands on each floor, made when first asked for, for the obstacles and claim aisles there then were. */
+  private readonly rounds: (WaysRound | null)[] = [];
+  private roundsOf: { levels: Obstacles[] | undefined; aisles: ClaimAisles | undefined } = { levels: undefined, aisles: undefined };
+  private readonly aisleClear = (ax: number, ay: number, bx: number, by: number): boolean => this.claimAisles!.clear(ax, ay, bx, by);
+  private readonly stretch: Stretch = { cell: -1, x: 0, y: 0, via: null, forced: false };
+  /**
+   * Whether someone is being walked ahead along their way to show it (`plannedPath`), not moved:
+   * nothing but their own state is then changed, which is put back after, and every point they
+   * turn at is kept in `trail`. `dryOver` once they would have left.
+   */
+  private dry = false;
+  private dryOver = false;
+  /** Steps of the scripts already done with in the walk ahead, before the one now being followed. */
+  private dryStep = 0;
+  private trail: PathVertex[] | null = null;
 
   constructor(capacity: number, grids: NavGrid[], floorHeight: (floor: number, cell: number) => number, signals = 4096) {
     this.capacity = capacity;
@@ -242,6 +316,8 @@ export class People {
     this.until = new Float64Array(n);
     this.queue = new Int32Array(n).fill(-1);
     this.queueAhead = new Float32Array(n);
+    this.lineAt = new Float32Array(n).fill(OFF_LINE);
+    this.joinAhead = new Float32Array(n);
     this.leavingLine = new Uint8Array(n);
     this.ox = new Float32Array(n);
     this.oy = new Float32Array(n);
@@ -258,9 +334,9 @@ export class People {
     this.serial = new Float64Array(n);
     this.aim = new Int32Array(n).fill(-1);
     this.toward = new Int32Array(n).fill(-1);
-    this.lookedFrom = new Int32Array(n).fill(-1);
     this.placeX = new Float32Array(n);
     this.placeY = new Float32Array(n);
+    this.server = new Int32Array(n).fill(-1);
     this.viaX = new Float32Array(n).fill(NaN);
     this.viaY = new Float32Array(n).fill(NaN);
     this.script = new Int32Array(n * STEPS * 2);
@@ -298,6 +374,8 @@ export class People {
     this.until = f64(this.until);
     this.queue = i32(this.queue, -1);
     this.queueAhead = f32(this.queueAhead);
+    this.lineAt = f32(this.lineAt);
+    this.joinAhead = f32(this.joinAhead);
     this.leavingLine = u8(this.leavingLine);
     this.ox = f32(this.ox);
     this.oy = f32(this.oy);
@@ -314,9 +392,9 @@ export class People {
     this.serial = f64(this.serial);
     this.aim = i32(this.aim, -1);
     this.toward = i32(this.toward, -1);
-    this.lookedFrom = i32(this.lookedFrom, -1);
     this.placeX = f32(this.placeX);
     this.placeY = f32(this.placeY);
+    this.server = i32(this.server, -1);
     this.viaX = f32(this.viaX, NaN);
     this.viaY = f32(this.viaY, NaN);
     const nextScript = new Int32Array(n * STEPS * 2);
@@ -405,9 +483,10 @@ export class People {
   }
 
   /** A point people can be sent to, and the way they face once there (NaN: the way they came). */
-  addPoint(x: number, y: number, facing = NaN): number {
+  addPoint(x: number, y: number, facing = NaN, own = false): number {
     this.points.push(x, y);
     this.pointFacing.push(facing);
+    this.pointOwn.push(own);
     return this.points.length / 2 - 1;
   }
 
@@ -416,14 +495,20 @@ export class People {
     return [this.points[id * 2], this.points[id * 2 + 1]];
   }
 
-  /** The seat table: x, y and the way the sitter faces, three numbers per seat. */
-  setSeats(seats: ArrayLike<number>): void {
+  /**
+   * The seat table: x, y and the way the sitter faces, three numbers per seat; and, where given,
+   * the floor in front of each, x, y, by which its sitter comes to it and leaves it. Seats are
+   * solid to everyone else (the terminal puts their sides among `obstacles`); a sitter's last step
+   * into their own, and first out of it, is across its front.
+   */
+  setSeats(seats: ArrayLike<number>, entries: ArrayLike<number> = []): void {
     this.seats = seats;
+    this.entries = entries;
   }
 
   /**
-   * The cell someone walking a distance field is stepping to, or -1 for anyone doing anything else.
-   * Each cell stepped to is nearer the goal than the last, so making for one long is being stuck.
+   * The cell the stretch someone walking a distance field is on ends in, or -1 for anyone doing
+   * anything else. Each is nearer the goal than the last, so making for one long is being stuck.
    */
   makingFor(id: number): number {
     return this.alive[id] === 1 && this.act[id] === ACT.walk ? this.toward[id] : -1;
@@ -431,10 +516,15 @@ export class People {
 
   /** The signal a person is standing or sitting waiting for, or -1 when that is not what they are doing. */
   waitingFor(id: number): number {
-    if (this.act[id] !== ACT.wait) return -1;
-    // While it waits, an `until` step leaves the count on the step before it (see `begin`).
     const pc = this.pc[id];
     const base = id * STEPS * 2;
+    // Between two looks at the signal they are idle for a step, the count on the `until` itself:
+    // still waiting for it. (Until 8 December that step did not count, and those put in their
+    // seats when a day starts look all in the same steps: where boarding opened in one of them, a
+    // whole flight was taken for people not at the gate yet, and went to the line together.)
+    if (this.act[id] === ACT.idle) return pc < this.length[id] && this.script[base + pc * 2] === STEP.until ? this.script[base + pc * 2 + 1] : -1;
+    if (this.act[id] !== ACT.wait) return -1;
+    // While it waits, an `until` step leaves the count on the step before it (see `begin`).
     if (pc < this.length[id] && this.script[base + pc * 2] === STEP.wait) return -1;
     const next = (pc + 1) & 0xff;
     return next < this.length[id] && this.script[base + next * 2] === STEP.until ? this.script[base + next * 2 + 1] : -1;
@@ -486,6 +576,10 @@ export class People {
     this.luggage[id] = 0;
     this.cabinLuggage[id] = role===ROLE.crew?1:0;
     this.aim[id] = -1;
+    this.toward[id] = -1;
+    this.server[id] = -1;
+    this.lineAt[id] = OFF_LINE;
+    this.routes.delete(id);
     this.viaX[id] = NaN;
     this.pc[id] = 0;
     this.length[id] = 0;
@@ -508,6 +602,7 @@ export class People {
     this.curbCrossings.delete(id);
     this.curb[id] = 0;
     this.departureCases.delete(id);
+    this.routes.delete(id);
     this.alive[id] = 0;
     this.queue[id] = -1;
     this.seat[id] = -1;
@@ -521,6 +616,20 @@ export class People {
     this.enterCell(id);
   }
 
+  /** All of someone's script as it stands, kinds and arguments in pairs, done or not: for telling whether they have been told something new. */
+  scriptOf(id: number): number[] {
+    const base = id * STEPS * 2;
+    return Array.from(this.script.subarray(base, base + this.length[id] * 2));
+  }
+
+  /** The last step of someone's script and its argument, which says what all of it is to come to; [0, 0] with no script. */
+  finalStep(id: number): [number, number] {
+    const n = this.length[id];
+    if (!n) return [0, 0];
+    const at = id * STEPS * 2 + (n - 1) * 2;
+    return [this.script[at], this.script[at + 1]];
+  }
+
   /** Replace what is left of a person's script. Steps are [kind, arg] pairs. */
   setScript(id: number, steps: readonly number[]): void {
     // A step without its argument would cut the script short of its last step, which then never
@@ -531,6 +640,8 @@ export class People {
     for (let i = 0; i < n * 2; i += 1) this.script[id * STEPS * 2 + i] = steps[i];
     this.length[id] = n;
     this.pc[id] = 0;
+    // Whatever way they were going by is given up with the script it was for.
+    this.routes.delete(id);
     // Called back from behind a door: back on the floor where they went through it.
     if (this.act[id] === ACT.away) this.enterCell(id);
     this.act[id] = this.bridge[id] ? ACT.bridge : this.curb[id] ? ACT.curb : ACT.idle;
@@ -556,19 +667,30 @@ export class People {
     this.seat[id] = -1;
     const crossing: Crossing = { points, next: at + (arriving ? -1 : 1), transfer };
     if (!arriving) {
-      const lastPerson = (this.size[id] - 1) * BRIDGE_FILE_SPACING;
-      const lastBag = (Math.max(this.luggage[id],this.cabinLuggage[id]) - 1) * BRIDGE_FILE_SPACING + TRAILING_BAG;
-      const clearance = Math.max(lastPerson, lastBag);
       const sill = points.at(-1)!, plate = points.at(-2)!;
       const dx = sill.x - plate.x, dy = sill.y - plate.y, span = Math.hypot(dx, dy);
       if (span > 0) {
-        const ux = dx / span, uy = dy / span;
-        crossing.door = { ...sill, ux, uy, index: points.length - 1 };
-        // The leader keeps walking into the vestibule while the single file passes through the door.
-        if (clearance > 0) crossing.points = [...points, { x: sill.x + ux * clearance, y: sill.y + uy * clearance, height: sill.height }];
+        crossing.door = { ...sill, ux: dx / span, uy: dy / span, index: points.length - 1 };
+        crossing.points = this.boardingWalk(id, points);
       }
     }
     this.crossings.set(id, crossing);
+  }
+
+  /**
+   * The points someone boarding by the bridge of `points` walks: those, and on into the vestibule
+   * past the aircraft's door, as far as the last of their party and its bags takes to pass through
+   * it in single file behind them. Where `followBridge` sends them, and what the way shown of
+   * someone not yet on the bridge ends with.
+   */
+  boardingWalk(id: number, points: readonly WalkwayPoint[]): readonly WalkwayPoint[] {
+    const lastPerson = (this.size[id] - 1) * BRIDGE_FILE_SPACING;
+    const lastBag = (Math.max(this.luggage[id],this.cabinLuggage[id]) - 1) * BRIDGE_FILE_SPACING + TRAILING_BAG;
+    const clearance = Math.max(lastPerson, lastBag);
+    const sill = points.at(-1)!, plate = points.at(-2)!;
+    const dx = sill.x - plate.x, dy = sill.y - plate.y, span = Math.hypot(dx, dy);
+    if (span <= 0 || clearance <= 0) return points;
+    return [...points, { x: sill.x + (dx / span) * clearance, y: sill.y + (dy / span) * clearance, height: sill.height }];
   }
 
   bridgePoints(id: number): readonly WalkwayPoint[] | undefined { return this.crossings.get(id)?.points; }
@@ -749,13 +871,13 @@ export class People {
     }
     const cell = cellToTake(grid, this.x[id], this.y[id], ENTER_REACH, this.obstacles?.[this.floor[id]]);
     this.cell[id] = cell;
-    if (cell >= 0) grid.occupancy[cell] += 1;
+    if (cell >= 0 && !this.dry) grid.occupancy[cell] += 1;
   }
 
   private leaveCell(id: number): void {
     const grid = this.grids[this.floor[id]];
     const cell = this.cell[id];
-    if (grid && cell >= 0 && grid.occupancy[cell] > 0) grid.occupancy[cell] -= 1;
+    if (grid && cell >= 0 && grid.occupancy[cell] > 0 && !this.dry) grid.occupancy[cell] -= 1;
     this.cell[id] = -1;
   }
 
@@ -775,60 +897,289 @@ export class People {
       this.px[id] = this.x[id];
       this.py[id] = this.y[id];
       this.ph[id] = this.h[id];
-      // Start steps until one takes time; a script may chain several instant ones.
-      for (let guard = 0; guard < 6 && this.act[id] === ACT.idle; guard += 1) {
-        if (this.pc[id] >= this.length[id]) break;
-        if (!this.begin(id, now)) break;
+      this.advance(id, now, dt);
+    }
+  }
+
+  /** One person on by `dt` seconds: the steps of their script that take no time, and then what they are doing. */
+  private advance(id: number, now: number, dt: number): void {
+    // Start steps until one takes time; a script may chain several instant ones.
+    for (let guard = 0; guard < 6 && this.act[id] === ACT.idle; guard += 1) {
+      if (this.pc[id] >= this.length[id]) break;
+      if (!this.begin(id, now)) break;
+    }
+    if (!this.alive[id] || this.dryOver) return;
+    switch (this.act[id]) {
+      case ACT.bridge:
+        this.crossBridge(id, this.speed[id] * dt);
+        break;
+      case ACT.curb:
+        this.crossCurb(id, this.speed[id] * dt, dt);
+        break;
+      case ACT.walk:
+        this.walk(id, dt);
+        break;
+      case ACT.toPoint: {
+        // By the corners of the way round what stands between, where there is something; then there.
+        const way = this.routes.get(id);
+        if (way) {
+          if (this.moveTowards(id, way[0], way[1], this.speed[id] * dt)) {
+            way.splice(0, 2);
+            if (!way.length) this.routes.delete(id);
+          }
+        } else if (this.moveTowards(id, this.tx[id], this.ty[id], this.speed[id] * dt)) this.reached(id);
+        break;
       }
-      if (!this.alive[id]) continue;
-      switch (this.act[id]) {
-        case ACT.bridge:
-          this.crossBridge(id, this.speed[id] * dt);
-          break;
-        case ACT.curb:
-          this.crossCurb(id, this.speed[id] * dt, dt);
-          break;
-        case ACT.walk:
-          this.walk(id, dt);
-          break;
-        case ACT.toPoint:
-          if (this.moveTowards(id, this.tx[id], this.ty[id], this.speed[id] * dt)) {
-            this.arrive(id);
-            this.next(id);
+      case ACT.exit:
+        // Out through the lane, past the reader, or aside in front of the booth and on past it;
+        // then on with the script.
+        if (!Number.isNaN(this.viaX[id])) {
+          if (this.moveTowards(id, this.viaX[id], this.viaY[id], this.speed[id] * dt)) this.viaX[id] = NaN;
+        } else if (this.moveTowards(id, this.tx[id], this.ty[id], this.speed[id] * dt)) this.act[id] = ACT.idle;
+        break;
+      case ACT.queued: {
+        const line = this.queues[this.queue[id]];
+        const pace = this.speed[id] * 1.2 * dt;
+        if (!line) this.moveTowards(id, this.tx[id], this.ty[id], pace);
+        else if (this.lineAt[id] >= 0) this.moveUp(id, line, pace);
+        else {
+          // To the line: to where its end was on joining it, round whatever stands on the floor
+          // between, round the outside of its ropes to the way in, and between them round the turns
+          // of its lanes. To a place in the crowd past its file, which is on no line, round the
+          // outside of the ropes to wherever that now is, and never in between them: a place in the
+          // crowd may be hard by a rope, and whoever stood there was taken for someone in a lane,
+          // sent along it to the way in, and from there back round, without end.
+          const joining = this.lineAt[id] === JOINING;
+          const to = joining ? this.joinAhead[id] : this.queueAhead[id];
+          const turn = line.approach(this.x[id], this.y[id], to, this.tx[id], this.ty[id], this.way) || ((joining || !line.inCrowd(to)) && line.waypoint(this.x[id], this.y[id], to, this.way));
+          if (turn) this.goRound(id, this.way.x, this.way.y, pace, line);
+          else if (this.goRound(id, this.tx[id], this.ty[id], pace, line)) {
+            // There: on the line from here, but in the crowd past its file, which is on none. Shown
+            // their way, someone in the crowd goes on from the file's end as they will when it is theirs.
+            if (joining || !line.inCrowd(to)) this.lineAt[id] = to;
+            else if (this.dry) {
+              // To the file's end, round what stands between, and onto it there (sent to it as to
+              // any place in the line, they were turned back and forth between two of its bends).
+              const end = line.roped + line.tailRoom;
+              this.standAt(id, line, end);
+              const [ex, ey] = [this.spot.x, this.spot.y];
+              const floor = this.floor[id];
+              const way = this.obstacles?.[floor]?.crosses(this.x[id], this.y[id], ex, ey) ? this.roundOn(floor)?.route(this.x[id], this.y[id], ex, ey) : null;
+              for (const [x, y] of way ? Array.from({ length: way.length / 2 }, (_, k) => [way[k * 2], way[k * 2 + 1]]) : [[ex, ey]]) {
+                this.x[id] = x;
+                this.y[id] = y;
+                this.standOn(id);
+                this.mark(id);
+              }
+              this.lineAt[id] = end;
+            }
           }
-          break;
-        case ACT.exit:
-          // Out through the lane, past the reader, or aside in front of the booth and on past it;
-          // then on with the script.
-          if (!Number.isNaN(this.viaX[id])) {
-            if (this.moveTowards(id, this.viaX[id], this.viaY[id], this.speed[id] * dt)) this.viaX[id] = NaN;
-          } else if (this.moveTowards(id, this.tx[id], this.ty[id], this.speed[id] * dt)) this.act[id] = ACT.idle;
-          break;
-        case ACT.queued: {
-          // Where to stand is set for the whole line at once, in stepQueues; the way there goes
-          // round the outside of the line's ropes to the way in, then keeps between them, round the
-          // turns of its lanes.
-          const line = this.queues[this.queue[id]];
-          if (line && (line.approach(this.x[id], this.y[id], this.queueAhead[id], this.tx[id], this.ty[id], this.way) || line.waypoint(this.x[id], this.y[id], this.queueAhead[id], this.way))) this.moveTowards(id, this.way.x, this.way.y, this.speed[id] * 1.2 * dt);
-          else this.moveTowards(id, this.tx[id], this.ty[id], this.speed[id] * 1.2 * dt);
-          break;
         }
-        case ACT.served:
-          this.approachServer(id, this.speed[id] * dt, now);
-          break;
-        case ACT.wait:
-          if (now >= this.until[id]) this.next(id);
-          break;
-        case ACT.away:
-          if (now >= this.until[id]) {
-            this.enterCell(id);
-            this.next(id);
-          }
-          break;
-        default:
-          break;
+        break;
+      }
+      case ACT.served:
+        this.approachServer(id, this.speed[id] * dt, now);
+        break;
+      case ACT.wait:
+        if (now >= this.until[id]) this.next(id);
+        break;
+      case ACT.away:
+        if (now >= this.until[id]) {
+          this.enterCell(id);
+          this.next(id);
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  /**
+   * At the point being walked to: up out of a seat, on with the step that got them up; in front of
+   * the seat held, into it; else there, to sit down or face the way the point says, and on.
+   */
+  private reached(id: number): void {
+    const aim = this.aim[id];
+    if (aim === RISE) {
+      this.aim[id] = -1;
+      this.act[id] = ACT.idle;
+      return;
+    }
+    if (aim === TO_SEAT) {
+      const seat = this.seat[id];
+      this.aim[id] = SEAT;
+      this.tx[id] = this.seats[seat * 3];
+      this.ty[id] = this.seats[seat * 3 + 1];
+      return;
+    }
+    this.arrive(id);
+    this.next(id);
+  }
+
+  /** The ways round what stands on a floor, for those who must go round something there; none where nothing is kept clear of. */
+  private roundOn(floor: number): WaysRound | undefined {
+    const levels = this.obstacles;
+    if (!levels) return undefined;
+    if (this.roundsOf.levels !== levels || this.roundsOf.aisles !== this.claimAisles) {
+      this.rounds.length = 0;
+      this.roundsOf = { levels, aisles: this.claimAisles };
+    }
+    let round = this.rounds[floor];
+    if (round === undefined) {
+      const [grid, level] = [this.grids[floor], levels[floor]];
+      round = this.rounds[floor] = grid && level ? new WaysRound(grid, level, CONFIG.walking.round, floor === 0 && this.claimAisles ? this.aisleClear : null) : null;
+    }
+    return round ?? undefined;
+  }
+
+  /**
+   * The way to a point for someone setting out to it: straight where nothing stands between, else
+   * round what does, by corners it then keeps to (`routes`). False where there is no way round near.
+   */
+  private routeTo(id: number, x: number, y: number): boolean {
+    this.routes.delete(id);
+    const floor = this.floor[id];
+    const level = this.obstacles?.[floor];
+    if (!level || !level.crosses(this.x[id], this.y[id], x, y)) return true;
+    const way = this.roundOn(floor)?.route(this.x[id], this.y[id], x, y);
+    if (!way) return false;
+    if (way.length > 2) this.routes.set(id, way.slice(0, -2));
+    if (!this.dry) this.rounded += 1;
+    return true;
+  }
+
+  /**
+   * Sets someone off to a point: straight, or round what stands between; with no way round near, as
+   * to a seat or a shelf in the next room, the long way, down the walking grid to the cell the
+   * point is in and on from there (`walked`); and straight through only where that is no way
+   * either, the point in no cell or in the one they are in, as a post inside its own desk. Until
+   * 8 December everyone with no way round near went straight, through the walls and seats between.
+   */
+  private toPoint(id: number, x: number, y: number): void {
+    this.tx[id] = x;
+    this.ty[id] = y;
+    this.act[id] = ACT.toPoint;
+    if (this.routeTo(id, x, y)) return;
+    const floor = this.floor[id];
+    const grid = this.grids[floor];
+    const cell = grid ? grid.cellAt(x, y) : -1;
+    this.syncFloorCell(id);
+    if (cell < 0 || this.cell[id] < 0 || this.cell[id] === cell) {
+      if (!this.dry) this.forced += 1;
+      return;
+    }
+    const key = floor * 0x100000 + cell;
+    let field = this.cellFields.get(key);
+    if (field === undefined) this.cellFields.set(key, (field = this.addGoalField(floor, [cell], grid.cx[cell], grid.cy[cell])));
+    this.tx[id] = field;
+    this.toward[id] = -1;
+    this.act[id] = ACT.walk;
+  }
+
+  /**
+   * A step towards (gx, gy) for someone crossing the floor to a line: straight, where that crosses
+   * nothing walkers keep clear of; else by the corners of a way round it, found once and then kept
+   * to all the way, wherever the line would send them from each corner of it (asked again at each,
+   * it sent them back and forth between two ways round); straight through only where there is no
+   * way round near. Not round the line's own ropes, which the line itself takes them round and in
+   * between (`ServiceQueue.approach`). True once at (gx, gy).
+   */
+  private goRound(id: number, gx: number, gy: number, distance: number, line: ServiceQueue): boolean {
+    let way = this.routes.get(id);
+    if (!way) {
+      const floor = this.floor[id];
+      const level = this.obstacles?.[floor];
+      const [x, y] = [this.x[id], this.y[id]];
+      if (!level || line.between(x, y) || line.between(gx, gy) || !level.crosses(x, y, gx, gy)) return this.moveTowards(id, gx, gy, distance);
+      const found = this.roundOn(floor)?.route(x, y, gx, gy);
+      if (!this.dry) {
+        if (found) this.rounded += 1;
+        else this.forced += 1;
+      }
+      way = found ?? [gx, gy];
+      this.routes.set(id, way);
+    }
+    if (!this.moveTowards(id, way[0], way[1], distance)) return false;
+    if (way.length > 2) {
+      way.splice(0, 2);
+      return false;
+    }
+    this.routes.delete(id);
+    return way[0] === gx && way[1] === gy;
+  }
+
+  /**
+   * Up the line to their place in it, for someone on it: along it, between its ropes and round the
+   * turns of its lanes, and along its file past them, never across from one stretch of it to
+   * another. Shown their way (`plannedPath`), all the way up it turn by turn, and from its head to
+   * the counter likeliest to call them: one open with nobody at it, as they will be called when
+   * their turn comes.
+   */
+  private moveUp(id: number, line: ServiceQueue, distance: number): void {
+    const to = this.dry ? 0 : this.queueAhead[id];
+    const at = this.lineAt[id];
+    if (at <= to) {
+      if (this.dry) {
+        const servers = line.servers;
+        let server = servers.findIndex((s) => s.open && s.attended && s.serving < 0);
+        if (server < 0) server = servers.findIndex((s) => s.open && s.attended);
+        if (server < 0) server = servers.findIndex((s) => s.open);
+        this.callTo(id, line, Math.max(0, server));
+      }
+      return;
+    }
+    let next = Math.max(to, this.dry ? line.turnBefore(at) : at - distance);
+    if (!this.dry) {
+      // No further in a step than they walk. Everyone stands a little to one side of the line's
+      // middle, and where the line turns that side swings round with it: a step along the line
+      // there is more than a step over the floor (up to 0.4 m more, at each turn of every lane,
+      // until 8 December). So only as far up the line as is a step from where they stand; and
+      // where the swing alone is more than a step, as for someone slow, straight across it.
+      const [x, y] = [this.x[id], this.y[id]];
+      const within = (d: number): boolean => {
+        this.standAt(id, line, d);
+        return Math.hypot(this.spot.x - x, this.spot.y - y) <= distance + 1e-6;
+      };
+      if (!within(at)) {
+        // Not at their place yet, having cut across a turn: on to it.
+        this.stepTo(id, this.spot.x, this.spot.y, distance);
+        return;
+      }
+      if (!within(next)) {
+        let [near, far] = [at, next];
+        for (let k = 0; k < 10; k += 1) {
+          const mid = (near + far) / 2;
+          if (within(mid)) near = mid;
+          else far = mid;
+        }
+        if (at - near < 1e-3) {
+          // The swing at the turn they stand before is more than a step: past the turn in the
+          // line, and over the floor a step towards their place there.
+          this.lineAt[id] = Math.max(to, line.turnBefore(at) - 1e-3);
+          this.standAt(id, line, this.lineAt[id]);
+          this.stepTo(id, this.spot.x, this.spot.y, distance);
+          return;
+        }
+        next = near;
       }
     }
+    this.lineAt[id] = next;
+    this.standAt(id, line, next);
+    this.x[id] = this.spot.x;
+    this.y[id] = this.spot.y;
+    this.standOn(id);
+    this.mark(id);
+  }
+
+  /** A step of `distance` metres straight towards a place, or onto it when that near. */
+  private stepTo(id: number, x: number, y: number, distance: number): void {
+    const [dx, dy] = [x - this.x[id], y - this.y[id]];
+    const d = Math.hypot(dx, dy);
+    const share = d > distance ? distance / d : 1;
+    this.x[id] += dx * share;
+    this.y[id] += dy * share;
+    this.standOn(id);
+    this.mark(id);
   }
 
   /** Reached the point or seat being walked to: sit down, or face the way the point says. */
@@ -846,11 +1197,25 @@ export class People {
     const at = id * STEPS * 2 + this.pc[id] * 2;
     const kind = this.script[at];
     const arg = this.script[at + 1];
-    // Anything that moves them gets them up out of their seat first, and gives it up.
+    // Anything that moves them gets them up out of their seat first, and gives it up: out of it
+    // the way they came into it, to the floor in front, from where the step that got them up
+    // begins (walked on from the seat itself, they went through the seats beside and behind it).
+    // So does someone told to go elsewhere while stepping into their seat.
     if (kind !== STEP.wait && kind !== STEP.until && kind !== STEP.notify) {
-      if (this.pose[id] === POSE.sitting) {
+      const seat = this.seat[id];
+      if (this.pose[id] === POSE.sitting || (this.aim[id] === SEAT && seat >= 0)) {
         this.pose[id] = POSE.standing;
         this.seat[id] = -1;
+        this.aim[id] = -1;
+        const walks = kind === STEP.walk || kind === STEP.point || kind === STEP.sit || kind === STEP.queue;
+        if (walks && seat >= 0 && this.entries.length > seat * 2 + 1 && Math.hypot(this.entries[seat * 2] - this.x[id], this.entries[seat * 2 + 1] - this.y[id]) > 0.05) {
+          this.tx[id] = this.entries[seat * 2];
+          this.ty[id] = this.entries[seat * 2 + 1];
+          this.routes.delete(id);
+          this.aim[id] = RISE;
+          this.act[id] = ACT.toPoint;
+          return false;
+        }
       }
       this.aim[id] = -1;
     }
@@ -873,34 +1238,68 @@ export class People {
         if (!near) this.syncFloorCell(id);
         this.tx[id] = arg;
         this.toward[id] = -1;
-        this.lookedFrom[id] = -1;
+        this.routes.delete(id);
         this.act[id] = ACT.walk;
         return false;
       case STEP.point:
-        this.tx[id] = this.points[arg * 2];
-        this.ty[id] = this.points[arg * 2 + 1];
         this.aim[id] = arg;
-        this.act[id] = ACT.toPoint;
+        if (this.pointOwn[arg]) {
+          // Along a way of their own: straight, through the desks they work behind, which stand
+          // in everyone else's way and which the way round, down the hall, is no way of theirs.
+          this.routes.delete(id);
+          this.tx[id] = this.points[arg * 2];
+          this.ty[id] = this.points[arg * 2 + 1];
+          this.act[id] = ACT.toPoint;
+        } else this.toPoint(id, this.points[arg * 2], this.points[arg * 2 + 1]);
         return false;
-      case STEP.sit:
-        this.tx[id] = this.seats[arg * 3];
-        this.ty[id] = this.seats[arg * 3 + 1];
+      case STEP.sit: {
+        const [sx, sy] = [this.seats[arg * 3], this.seats[arg * 3 + 1]];
         this.seat[id] = arg;
-        this.aim[id] = SEAT;
-        this.act[id] = ACT.toPoint;
+        this.routes.delete(id);
+        // In it already, as a party put in its seats at the start of a day.
+        if (Math.hypot(this.x[id] - sx, this.y[id] - sy) < 0.05) {
+          this.aim[id] = SEAT;
+          this.arrive(id);
+          this.next(id);
+          return true;
+        }
+        if (this.entries.length > arg * 2 + 1) {
+          // To the floor in front of it, round the seats and whatever else is between; then into it.
+          this.aim[id] = TO_SEAT;
+          this.toPoint(id, this.entries[arg * 2], this.entries[arg * 2 + 1]);
+        } else {
+          this.tx[id] = sx;
+          this.ty[id] = sy;
+          this.aim[id] = SEAT;
+          this.act[id] = ACT.toPoint;
+        }
         return false;
+      }
       case STEP.queue: {
         const queue = this.queues[arg];
         // The tail: as much line ahead as everyone already in it takes up.
         let ahead = 0;
         for (const other of queue.line) ahead += this.room(other);
         this.queue[id] = arg;
-        queue.join(id, now);
+        this.routes.delete(id);
+        if (this.dry) {
+          // Shown, not joined: called at once where nobody waits and a counter is free, as they would be.
+          const free = queue.servers.findIndex((s) => s.open && s.attended && s.serving < 0);
+          if (!queue.line.length && free >= 0) {
+            this.callTo(id, queue, free);
+            return false;
+          }
+        } else queue.join(id, now);
         this.act[id] = ACT.queued;
+        // Where the line ends now is where they walk to, and from there up it: its end may have
+        // moved up by the time they are there, and until 8 December they made for wherever it then
+        // was, across the floor and whatever stood on it, on a way nobody could have shown them.
         this.standAt(id, queue, ahead);
         this.tx[id] = this.spot.x;
         this.ty[id] = this.spot.y;
         this.queueAhead[id] = ahead;
+        this.joinAhead[id] = ahead;
+        this.lineAt[id] = queue.inCrowd(ahead) ? OFF_LINE : JOINING;
         return false;
       }
       case STEP.wait:
@@ -908,7 +1307,8 @@ export class People {
         this.act[id] = ACT.wait;
         return false;
       case STEP.until:
-        if (this.signals[arg]) {
+        // Shown their way, they go on as they will once what they wait for has come.
+        if (this.signals[arg] || this.dry) {
           this.next(id);
           return true;
         }
@@ -918,6 +1318,10 @@ export class People {
         this.pc[id] -= 1;
         return false;
       case STEP.away:
+        if (this.dry) {
+          this.next(id);
+          return true;
+        }
         this.leaveCell(id);
         this.until[id] = now + arg;
         this.act[id] = ACT.away;
@@ -928,10 +1332,11 @@ export class People {
         this.floor[id] = arg;
         const grid = this.grids[arg];
         const nearest = grid ? grid.nearestCell(x0, y0, ENTER_REACH) : -1;
-        this.landings.count += 1;
+        const landings = this.dry ? { count: 0, moved: 0, far: 0, longest: 0, none: 0 } : this.landings;
+        landings.count += 1;
         if (nearest < 0) {
           this.cell[id] = -1;
-          if (grid) this.landings.none += 1;
+          if (grid) landings.none += 1;
         } else if (Math.abs(this.floorHeight(arg, nearest) - h0) < 0.01) {
           // On one slab with the floor they left, as past a checkpoint's lanes onto the gates' floor
           // or out of Boarding Area A onto the claim halls' beside it: where they stand, from where
@@ -952,22 +1357,30 @@ export class People {
           if (grid.cellAt(x0, y0) !== nearest || this.obstacles?.[arg]?.crosses(grid.cx[nearest], grid.cy[nearest], x0, y0)) {
             [this.x[id], this.y[id]] = [grid.cx[nearest], grid.cy[nearest]];
             const moved = Math.hypot(this.x[id] - x0, this.y[id] - y0);
-            this.landings.moved += 1;
-            if (moved > grid.cell) this.landings.far += 1;
-            this.landings.longest = Math.max(this.landings.longest, moved);
+            landings.moved += 1;
+            if (moved > grid.cell) landings.far += 1;
+            landings.longest = Math.max(landings.longest, moved);
           }
           this.cell[id] = nearest;
-          grid.occupancy[nearest] += 1;
+          if (!this.dry) grid.occupancy[nearest] += 1;
           this.h[id] = this.floorHeight(arg, nearest);
         }
+        this.mark(id);
         this.next(id);
         return true;
       }
       case STEP.notify:
         this.next(id);
+        // Shown their way, they go on with what is left of their script: what its owner will then
+        // tell them is the owner's to say (`plannedPath`'s `onward`).
+        if (this.dry) return true;
         this.events?.notify(id, arg);
         return this.alive[id] === 1;
       case STEP.leave:
+        if (this.dry) {
+          this.dryOver = true;
+          return false;
+        }
         this.events?.left(id);
         this.remove(id);
         return false;
@@ -980,64 +1393,148 @@ export class People {
   private walk(id: number, dt: number): void {
     const grid = this.grids[this.floor[id]];
     const field = this.fieldOf(this.tx[id] | 0);
-    let cell = this.cell[id];
-    if (grid && cell < 0) this.noCell += 1;
-    if (!grid || cell < 0 || field[cell] <= ARRIVED) {
+    const cell = this.cell[id];
+    if (grid && cell < 0 && !this.dry) this.noCell += 1;
+    if (!grid || cell < 0) {
+      this.walked(id);
+      return;
+    }
+    // A walk is stretches, each straight to somewhere nearer the goal: to where the walker stands in
+    // a cell further down the field, the furthest ahead it can reach a body's width clear of the
+    // walls, ropes, furniture and seats; by the corners of a way round them where none is in sight;
+    // and through them only where the field itself goes through with no way round near, where the
+    // map draws a wall and no door (`nextStretch`, src/sim/behaviour/walking/steering.ts). It
+    // chooses on setting out and at the end of each stretch, never between: where it walks does not
+    // turn on when it is asked or how fast a crowd lets it go, so its way can be shown before it is
+    // walked (`plannedPath`). Until 8 December it chose again on coming into every cell, from
+    // wherever in it the step put it, one cell ahead: down a hall aslant the grid it wove from side
+    // to side, and through the seats, which nothing kept it clear of.
+    if (this.toward[id] < 0) {
+      if (field[cell] <= ARRIVED) {
+        this.walked(id);
+        return;
+      }
+      if (field[cell] === UNREACHABLE) {
+        // Cut off from the goal on this floor: walk straight for it.
+        if (!this.dry) this.cutOff += 1;
+        if (this.aim[id] !== -1) {
+          this.walked(id);
+          return;
+        }
+        const f = this.tx[id] | 0;
+        this.tx[id] = this.fieldGoal[f * 2];
+        this.ty[id] = this.fieldGoal[f * 2 + 1];
+        if (!this.routeTo(id, this.tx[id], this.ty[id]) && !this.dry) this.forced += 1;
+        this.act[id] = ACT.toPoint;
+        return;
+      }
+      if (!this.setOut(id, grid, field, cell)) return;
+    }
+    const way = this.routes.get(id);
+    const [gx, gy] = way ? [way[0], way[1]] : [this.placeX[id], this.placeY[id]];
+    // Crowding in the cell just ahead slows the pace.
+    const [dx, dy] = [gx - this.x[id], gy - this.y[id]];
+    const far = Math.hypot(dx, dy);
+    const ahead = far > grid.cell ? grid.cellAt(this.x[id] + (dx / far) * grid.cell, this.y[id] + (dy / far) * grid.cell) : grid.cellAt(gx, gy);
+    const pace = ahead >= 0 ? paceIn(CROWD, grid.occupancy[ahead]) : 1;
+    const there = this.moveTowards(id, gx, gy, this.speed[id] * pace * dt);
+    const now = grid.cellAt(this.x[id], this.y[id]);
+    if (now >= 0 && now !== cell) {
+      if (!this.dry) {
+        if (grid.occupancy[cell] > 0) grid.occupancy[cell] -= 1;
+        grid.occupancy[now] += 1;
+      }
+      this.cell[id] = now;
+    }
+    if (!there) return;
+    if (way) {
+      way.splice(0, 2);
+      if (!way.length) this.routes.delete(id);
+      // At a corner of a way round, and already nearer the goal by the field than the place it is
+      // the way round to: on from here. The way round a wall to the next cell, the other side of
+      // it, can be all round what the wall is part of, past cells much nearer the goal: whoever
+      // came to Checkpoint 8's line from the hall south of it went round the line by its mouth,
+      // 8 m back along its far side to the cell behind the wall, and back again.
+      const [here, to] = [this.cell[id], this.toward[id]];
+      if (here >= 0 && to >= 0 && here !== to && field[here] < field[to]) {
+        this.routes.delete(id);
+        if (field[here] <= ARRIVED) this.walked(id);
+        else this.setOut(id, grid, field, here);
+      }
+      return;
+    }
+    // At the end of the stretch: there, or on by the next.
+    if (field[this.cell[id]] <= ARRIVED) this.walked(id);
+    else this.setOut(id, grid, field, this.cell[id]);
+  }
+
+  /**
+   * A walk down a field is over: on with the script; or, where it was the long way to a point or
+   * to the floor in front of the seat held (`toPoint`), on to that from the cell it is in.
+   */
+  private walked(id: number): void {
+    this.toward[id] = -1;
+    this.routes.delete(id);
+    const aim = this.aim[id];
+    const seat = this.seat[id];
+    if (aim === TO_SEAT && seat >= 0) {
+      this.tx[id] = this.entries[seat * 2];
+      this.ty[id] = this.entries[seat * 2 + 1];
+    } else if (aim >= 0) {
+      this.tx[id] = this.points[aim * 2];
+      this.ty[id] = this.points[aim * 2 + 1];
+    } else {
       this.next(id);
       return;
     }
-    if (field[cell] === UNREACHABLE) {
-      // Cut off from the goal on this floor: walk straight for it.
-      this.cutOff += 1;
-      const f = this.tx[id] | 0;
-      this.tx[id] = this.fieldGoal[f * 2];
-      this.ty[id] = this.fieldGoal[f * 2 + 1];
-      this.act[id] = ACT.toPoint;
-      return;
+    if (!this.routeTo(id, this.tx[id], this.ty[id]) && !this.dry) this.forced += 1;
+    this.act[id] = ACT.toPoint;
+  }
+
+  /** Chooses the next stretch of someone's walk down a field, from where they stand; false, and the walk over, with nowhere to go. */
+  private setOut(id: number, grid: NavGrid, field: Uint16Array, cell: number): boolean {
+    const floor = this.floor[id];
+    const s = this.stretch;
+    const also = floor === 0 && this.claimAisles ? this.aisleClear : undefined;
+    if (!nextStretch(grid, field, this.x[id], this.y[id], cell, this.ox[id], this.oy[id], preference(id), this.obstacles?.[floor], this.roundOn(floor), LOOK, also, s)) {
+      this.walked(id);
+      return false;
     }
-    // Head for the next cell downhill, and keep on for it until there or somewhere as near the goal:
-    // choosing afresh from each cell one crosses on the way could turn someone back and forth
-    // between two cells for ever. Crowding ahead slows the pace.
-    //
-    // A walker looks on coming into a cell and on getting to its place in the one it was making
-    // for: which cell it then makes for, one it can see past the walls, ropes and furniture walkers
-    // keep clear of (obstacles), is the library's `nextCell` (src/sim/behaviour/walking/steering.ts).
-    // Where in that cell it makes for is settled as it chooses the cell, and kept until it chooses
-    // another, so that it gets there. Settled afresh at every step from where it then stood, it
-    // could flip between the middle and its own place for ever: on 3 December an arriving pair at
-    // the head of Customs G's line did so for 15 hours, the way from the middle to their place
-    // running through the very end of a rope, which rounding put across that way from a step along
-    // it but not from the middle. A cell it cannot see from where it stands it makes for by the
-    // middle of its own (`byTheMiddle`), which it then makes for, and from where it chooses again.
-    const level = this.obstacles?.[this.floor[id]];
-    let target = this.toward[id];
-    const there = target >= 0 && Math.abs(this.x[id] - this.placeX[id]) < 0.01 && Math.abs(this.y[id] - this.placeY[id]) < 0.01;
-    if (target < 0 || this.lookedFrom[id] !== cell || there) {
-      const next = nextCell(grid, field, this.x[id], this.y[id], cell, target, there, level, preference(id));
-      this.lookedFrom[id] = cell;
-      if (next !== target) {
-        if (byTheMiddle(grid, this.x[id], this.y[id], cell, next, level)) {
-          target = cell;
-          this.placeX[id] = grid.cx[cell];
-          this.placeY[id] = grid.cy[cell];
-        } else {
-          target = next;
-          const [px, py] = this.placeIn(id, grid, target, level);
-          this.placeX[id] = px;
-          this.placeY[id] = py;
-        }
-        this.toward[id] = target;
+    // The last stretch of a walk that a point is next after, and the point in clear sight on the
+    // floor from here: straight to the point. The walk was only the way to somewhere near it, and
+    // went on to its own place in the last cell first: whoever came to a line went past the way in
+    // by a metre and a half and back, a hook in the way of everyone joining it.
+    const after = id * STEPS * 2 + (this.pc[id] + 1) * 2;
+    if (field[s.cell] <= ARRIVED && this.aim[id] === -1 && this.pc[id] + 1 < this.length[id] && this.script[after] === STEP.point && !this.pointOwn[this.script[after + 1]]) {
+      const [x, y] = [this.x[id], this.y[id]];
+      const [px, py] = [this.points[this.script[after + 1] * 2], this.points[this.script[after + 1] * 2 + 1]];
+      const level = this.obstacles?.[floor];
+      const width = level ? Math.min(LOOK.clear, level.clearance(x, y, LOOK.clear) * 0.98) : 0;
+      if (grid.cellAt(x, y) >= 0 && grid.alongFloor(x, y, px, py) && !(level && (width > 0.001 ? level.within(x, y, px, py, width) : level.crosses(x, y, px, py))) && (!also || also(x, y, px, py))) {
+        this.walked(id);
+        return false;
       }
     }
-    const pace = paceIn(CROWD, grid.occupancy[target]);
-    this.moveTowards(id, this.placeX[id], this.placeY[id], this.speed[id] * pace * dt);
-    const now = grid.cellAt(this.x[id], this.y[id]);
-    if (now >= 0 && now !== cell) {
-      if (grid.occupancy[cell] > 0) grid.occupancy[cell] -= 1;
-      grid.occupancy[now] += 1;
-      this.cell[id] = now;
-      cell = now;
+    // A step through something, with a line to join next and where the walk ends near: onto the
+    // line from here, which takes them round its own ropes (a gate's door is at the head of its
+    // boarding line, inside them).
+    if (s.forced && this.aim[id] === -1 && this.pc[id] + 1 < this.length[id] && this.script[id * STEPS * 2 + (this.pc[id] + 1) * 2] === STEP.queue) {
+      const f = this.tx[id] | 0;
+      if (Math.hypot(this.fieldGoal[f * 2] - this.x[id], this.fieldGoal[f * 2 + 1] - this.y[id]) < LINE_NEAR) {
+        this.walked(id);
+        return false;
+      }
     }
+    this.toward[id] = s.cell;
+    this.placeX[id] = s.x;
+    this.placeY[id] = s.y;
+    if (s.via) this.routes.set(id, s.via);
+    else this.routes.delete(id);
+    if (!this.dry) {
+      if (s.forced) this.forced += 1;
+      if (s.via) this.rounded += 1;
+    }
+    return true;
   }
 
   /** Someone called from the side of a bank of lanes first gets behind their mouths, then
@@ -1053,7 +1550,7 @@ export class People {
       // round them, clear of what stands by the line, to the step beyond its head, and on from there
       // as anyone called from in it (straight to the server, they went across the line and the
       // walls beyond it).
-      if (line && !line.inside(this.x[id], this.y[id], -0.3)) {
+      if (line && !line.between(this.x[id], this.y[id])) {
         line.headExit(this.spot);
         if (line.approach(this.x[id], this.y[id], Infinity, this.spot.x, this.spot.y, this.way)) {
           this.moveTowards(id, this.way.x, this.way.y, distance);
@@ -1063,7 +1560,7 @@ export class People {
       this.leavingLine[id] = 1;
     }
     if (this.leavingLine[id]) {
-      if (line?.inside(this.x[id], this.y[id], -0.3)) {
+      if (line?.between(this.x[id], this.y[id])) {
         const turning = line.waypoint(this.x[id], this.y[id], 0, this.way);
         if (!turning) line.headExit(this.way);
         if (this.moveTowards(id, this.way.x, this.way.y, distance) && !turning) this.leavingLine[id] = 0;
@@ -1082,7 +1579,10 @@ export class People {
     const mx = this.viaX[id], my = this.viaY[id];
     if (Number.isNaN(mx)) {
       // There: the service, timed from the call, ends no sooner than its share at the desk from now.
-      if (this.moveTowards(id, this.tx[id], this.ty[id], distance) && line) line.arrive(id, now);
+      if (this.moveTowards(id, this.tx[id], this.ty[id], distance)) {
+        if (this.dry) this.dryServed(id, line);
+        else if (line) line.arrive(id, now);
+      }
       return;
     }
     const dx = this.tx[id] - mx, dy = this.ty[id] - my;
@@ -1093,23 +1593,6 @@ export class People {
       return;
     }
     if (this.moveTowards(id, mx, my, distance)) this.viaX[id] = NaN;
-  }
-
-  /**
-   * Where a walker makes for in a cell, as it chooses the cell: a little off its middle, each their
-   * own way, unless something walkers keep clear of stands between the middle and there, or between
-   * the walker and there; then the middle.
-   */
-  private placeIn(id: number, grid: NavGrid, target: number, level: Obstacles | undefined): [number, number] {
-    const [mx, my] = [grid.cx[target], grid.cy[target]];
-    const [gx, gy] = [mx + this.ox[id], my + this.oy[id]];
-    if (this.floor[id] === 0 && this.claimAisles && !this.claimAisles.clear(gx, gy, gx, gy)) return [mx, my];
-    // Already there, the way to it is no way at all: a place that lies on a rope or an edge, with
-    // where they stand kept a little less finely than where they aim, would otherwise send them to
-    // the middle and back for ever.
-    const near = Math.hypot(gx - this.x[id], gy - this.y[id]) < 0.05;
-    if (level && (level.crosses(mx, my, gx, gy) || (!near && level.crosses(this.x[id], this.y[id], gx, gy)))) return [mx, my];
-    return [gx, gy];
   }
 
   /** Step towards a point; true once there. */
@@ -1128,12 +1611,22 @@ export class People {
       this.x[id] = x;
       this.y[id] = y;
       this.standOn(id);
+      this.mark(id);
       return final;
     }
     this.x[id] += (dx / d) * distance;
     this.y[id] += (dy / d) * distance;
     this.standOn(id);
     return false;
+  }
+
+  /** Someone walked ahead along their way to show it has turned here: kept, if it is somewhere new. */
+  private mark(id: number): void {
+    const trail = this.trail;
+    if (!trail) return;
+    const [x, y, h, floor] = [this.x[id], this.y[id], this.h[id], this.floor[id]];
+    const last = trail[trail.length - 1];
+    if (!last || last.floor !== floor || Math.hypot(x - last.x, y - last.y, h - last.h) > 0.02) trail.push({ x, y, h, floor, act: this.act[id], step: this.dryStep + this.pc[id] });
   }
 
   /**
@@ -1161,7 +1654,9 @@ export class People {
    * line, a little to one side as people stand, facing roughly the way it goes.
    */
   private standAt(id: number, queue: ServiceQueue, ahead: number): void {
-    queue.spotAt(ahead, this.spot, id);
+    // Shown their way, someone not in the line, or asked of places that are not theirs, takes none
+    // of the crowd's past its end: a place of its order, as anyone has.
+    queue.spotAt(ahead, this.spot, this.dry ? -1 : id);
     const side = this.ox[id] * 0.3;
     this.spot.x += -this.spot.dy * side;
     this.spot.y += this.spot.dx * side;
@@ -1181,11 +1676,16 @@ export class People {
       for (let place = 0; place < line.length; place += 1) {
         const id = line[place];
         this.standAt(id, queue, ahead);
-        const gap = Math.hypot(this.spot.x - this.tx[id], this.spot.y - this.ty[id]);
-        if (place === 0 || gap > 0.5 + 0.55 * Math.abs(this.ox[id] / 0.9)) {
-          this.tx[id] = this.spot.x;
-          this.ty[id] = this.spot.y;
+        if (this.lineAt[id] === JOINING) {
+          // Still on the way to where they joined: that is where they walk to; this is their place once there.
           this.queueAhead[id] = ahead;
+        } else {
+          const gap = Math.hypot(this.spot.x - this.tx[id], this.spot.y - this.ty[id]);
+          if (place === 0 || gap > 0.5 + 0.55 * Math.abs(this.ox[id] / 0.9)) {
+            this.tx[id] = this.spot.x;
+            this.ty[id] = this.spot.y;
+            this.queueAhead[id] = ahead;
+          }
         }
         ahead += this.room(id);
       }
@@ -1193,15 +1693,7 @@ export class People {
         now,
         (person) => this.events?.serviceTime(person, q) ?? 30,
         (person, server, waited) => {
-          this.act[person] = ACT.served;
-          // Out of the line the way it goes, from between its ropes; from outside them, round them
-          // to the step beyond the head, but to a server with its own approach (a security lane),
-          // whose way from the side goes behind the lanes' mouths and in (below).
-          this.leavingLine[person] = queue.inside(this.x[person], this.y[person], -0.3) ? 1 : Number.isNaN(queue.servers[server].approachX) ? 2 : 0;
-          this.tx[person] = queue.servers[server].x;
-          this.ty[person] = queue.servers[server].y;
-          this.viaX[person] = queue.servers[server].approachX;
-          this.viaY[person] = queue.servers[server].approachY;
+          this.callTo(person, queue, server);
           // Called while already standing at the server: there from the call.
           if (Math.hypot(this.x[person] - this.tx[person], this.y[person] - this.ty[person]) < 0.05) queue.arrive(person, now);
           this.events?.called(person, q, server, waited);
@@ -1225,6 +1717,36 @@ export class People {
     }
   }
 
+  /** Someone is called to a server of their line: the way there is `approachServer`'s. */
+  private callTo(person: number, queue: ServiceQueue, server: number): void {
+    this.act[person] = ACT.served;
+    this.server[person] = server;
+    this.lineAt[person] = OFF_LINE;
+    this.routes.delete(person);
+    // Out of the line the way it goes, from between its ropes; from outside them, round them
+    // to the step beyond the head, but to a server with its own approach (a security lane),
+    // whose way from the side goes behind the lanes' mouths and in (`approachServer`).
+    this.leavingLine[person] = queue.between(this.x[person], this.y[person]) ? 1 : Number.isNaN(queue.servers[server].approachX) ? 2 : 0;
+    this.tx[person] = queue.servers[server].x;
+    this.ty[person] = queue.servers[server].y;
+    this.viaX[person] = queue.servers[server].approachX;
+    this.viaY[person] = queue.servers[server].approachY;
+  }
+
+  /** Someone shown their way has come to their server: served, and out the way those it serves go. */
+  private dryServed(id: number, line: ServiceQueue | undefined): void {
+    const s = line?.servers[this.server[id]];
+    this.queue[id] = -1;
+    this.next(id);
+    if (s && !Number.isNaN(s.exitX)) {
+      this.act[id] = ACT.exit;
+      this.tx[id] = s.exitX;
+      this.ty[id] = s.exitY;
+      this.viaX[id] = s.exitViaX;
+      this.viaY[id] = s.exitViaY;
+    }
+  }
+
   /** Read-only snapshot of a walker's active curb or garage-deck crossing, or null when indoors. */
   curbStage(id: number): { flow: number; dwelling: boolean; action?: CurbAction; waitingCrosswalk: boolean } | null {
     const flow = this.curb[id];
@@ -1237,163 +1759,142 @@ export class People {
   }
 
   /**
-   * Pure read-only trace of a person's remaining planned 3D walking path (active curb/garage/bridge
-   * waypoints, live NavGrid downhill distance-field route, direct target point, and upcoming script
-   * waypoints). Never mutates caches or simulation state.
+   * The way someone is going to walk from where they are, as the points they turn at: what is left
+   * of a walk in from a curb or along a jet bridge, all that is left of their script, and then what
+   * `onward` says their owner expects to tell them where it runs out, asked once, of where they
+   * then are; steps as a script's, which may go by points made for the asking (`point`), gone again
+   * once the way is drawn. It is worked out by walking them along it, by the same rules that move them
+   * (`advance`) in steps long enough to end each stretch at once, and putting them back: so it is
+   * the way they do walk, unless told otherwise before they have. Waits are passed over. In a line
+   * they go up it place by place, along its lanes and round its turns, and from its head to the
+   * counter likeliest to call them. A point of a walk in from a curb or along a bridge is on no
+   * floor (`floor` -1), at the height the walk gives it. Nothing of the simulation is changed by
+   * asking.
    */
-  plannedPath(id: number): { x: number; y: number; h: number }[] {
+  plannedPath(id: number, onward?: (x: number, y: number, floor: number, point: (x: number, y: number) => number) => readonly number[]): PathVertex[] {
     if (id < 0 || id >= this.allocated || !this.alive[id]) return [];
-    const out: { x: number; y: number; h: number }[] = [];
-    const pushPt = (x: number, y: number, h: number): void => {
+    const out: PathVertex[] = [];
+    const floor = this.floor[id];
+    const push = (x: number, y: number, h: number): void => {
       const prev = out[out.length - 1];
-      if (!prev || Math.hypot(x - prev.x, y - prev.y, h - prev.h) > 0.25) out.push({ x, y, h });
+      if (!prev || Math.hypot(x - prev.x, y - prev.y, h - prev.h) > 0.25) out.push({ x, y, h, floor: -1, act: this.act[id], step: -1 });
     };
-    pushPt(this.x[id], this.y[id], this.h[id]);
+    out.push({ x: this.x[id], y: this.y[id], h: this.h[id], floor: this.curb[id] || this.bridge[id] ? -1 : floor, act: this.act[id], step: this.curb[id] || this.bridge[id] ? -1 : this.pc[id] });
 
-    // 1. Active outdoor curb / garage deck walk
+    // A walk in from a curb or a garage deck, or out to one; or along a jet bridge, boarding or
+    // arriving. Someone coming in goes on from where it ends by their script, as they will.
+    let indoors: { x: number; y: number; h: number; fromCurb: boolean } | null = null;
     if (this.curb[id]) {
       const c = this.curbCrossings.get(id);
-      if (c) {
-        for (let i = Math.max(0, c.next); i < c.points.length; i += 1) {
-          const pt = c.points[i];
-          pushPt(pt.x, pt.y, pt.height);
-        }
-      }
-      return out;
-    }
-
-    // 2. Active jet-bridge walk (boarding or arriving)
-    if (this.bridge[id]) {
+      if (c) for (let i = Math.max(0, c.next); i < c.points.length; i += 1) push(c.points[i].x, c.points[i].y, c.points[i].height);
+      const end = c?.points.at(-1);
+      if (!end || this.curb[id] !== CURB_FLOW.entering) return out;
+      indoors = { x: end.x, y: end.y, h: end.height, fromCurb: true };
+    } else if (this.bridge[id]) {
       const c = this.crossings.get(id);
-      if (c) {
-        const arriving = this.bridge[id] === BRIDGE_FLOW.arriving;
-        if (arriving) {
-          for (let i = Math.min(c.points.length - 1, c.next); i >= 0; i -= 1) {
-            const pt = c.points[i];
-            pushPt(pt.x, pt.y, pt.height);
-          }
-          if (c.transfer) pushPt(c.transfer.x, c.transfer.y, c.points[0]?.height ?? this.h[id]);
-        } else {
-          for (let i = Math.max(0, c.next); i < c.points.length; i += 1) {
-            const pt = c.points[i];
-            pushPt(pt.x, pt.y, pt.height);
-          }
-        }
+      if (!c) return out;
+      if (this.bridge[id] !== BRIDGE_FLOW.arriving) {
+        for (let i = Math.max(0, c.next); i < c.points.length; i += 1) push(c.points[i].x, c.points[i].y, c.points[i].height);
+        return out;
       }
-      return out;
+      for (let i = Math.min(c.points.length - 1, c.next); i >= 0; i -= 1) push(c.points[i].x, c.points[i].y, c.points[i].height);
+      const end = out[out.length - 1];
+      if (c.transfer) push(c.transfer.x, c.transfer.y, end.h);
+      indoors = { x: c.transfer?.x ?? end.x, y: c.transfer?.y ?? end.y, h: end.h, fromCurb: false };
     }
 
-    const traceField = (fieldId: number, startX: number, startY: number, startFloor: number): { x: number; y: number; h: number } => {
-      const f = this.fieldFloor[fieldId] ?? startFloor;
-      const gx = this.fieldGoal[fieldId * 2];
-      const gy = this.fieldGoal[fieldId * 2 + 1];
-      const grid = this.grids[f];
-      const key = this.fieldKey[fieldId];
-      const data = this.fields[fieldId] ?? (key ? this.goalCache.get(key)?.data : undefined);
-      if (grid && data) {
-        let cell = grid.cellAt(startX, startY);
-        if (cell >= 0 && data[cell] < UNREACHABLE) {
-          let steps = 0;
-          while (steps < 240 && data[cell] > ARRIVED) {
-            const cur = data[cell];
-            let bestCell = -1;
-            let bestVal = cur;
-            const base = cell * 8;
-            for (let k = 0; k < 8; k += 1) {
-              const nb = grid.neighbours[base + k];
-              if (nb >= 0 && data[nb] < bestVal) {
-                bestVal = data[nb];
-                bestCell = nb;
-              }
-            }
-            if (bestCell < 0) break;
-            cell = bestCell;
-            pushPt(grid.cx[cell], grid.cy[cell], this.floorHeight(f, cell));
-            steps += 1;
-          }
-        }
-      }
-      const goalCell = grid ? grid.cellAt(gx, gy) : -1;
-      const gh = goalCell >= 0 ? this.floorHeight(f, goalCell) : (out[out.length - 1]?.h ?? this.h[id]);
-      pushPt(gx, gy, gh);
-      return { x: gx, y: gy, h: gh };
-    };
-
-    const act = this.act[id];
     const base = id * STEPS * 2;
-    const len = this.length[id];
-    const pc = this.pc[id];
-    let curFloor = this.floor[id];
-    let curX = this.x[id];
-    let curY = this.y[id];
-    let curH = this.h[id];
-
-    // 3. Current active action
-    if (act === ACT.walk) {
-      const fieldId = this.tx[id] | 0;
-      if (fieldId >= 0 && fieldId < this.fields.length) {
-        const end = traceField(fieldId, curX, curY, curFloor);
-        curX = end.x; curY = end.y; curH = end.h;
+    const kept = {
+      curb: this.curb[id], bridge: this.bridge[id],
+      act: this.act[id], floor, x: this.x[id], y: this.y[id], h: this.h[id], cell: this.cell[id], tx: this.tx[id], ty: this.ty[id],
+      until: this.until[id], queue: this.queue[id], queueAhead: this.queueAhead[id], lineAt: this.lineAt[id], joinAhead: this.joinAhead[id], leavingLine: this.leavingLine[id], pose: this.pose[id],
+      facing: this.facing[id], seat: this.seat[id], aim: this.aim[id], toward: this.toward[id], placeX: this.placeX[id], placeY: this.placeY[id],
+      viaX: this.viaX[id], viaY: this.viaY[id], server: this.server[id], pc: this.pc[id], length: this.length[id],
+      script: this.script.slice(base, base + STEPS * 2), route: this.routes.get(id)?.slice(),
+    };
+    const pointsMade = this.points.length / 2;
+    this.dry = true;
+    this.dryOver = false;
+    this.dryStep = 0;
+    this.trail = out;
+    try {
+      if (indoors) {
+        // Onto the floor where the walk in ends, as `crossCurb` and `crossBridge` put them there.
+        [this.x[id], this.y[id], this.h[id]] = [indoors.x, indoors.y, indoors.h];
+        this.curb[id] = 0;
+        this.bridge[id] = 0;
+        this.act[id] = ACT.idle;
+        this.enterCell(id);
+        if (indoors.fromCurb && this.cell[id] >= 0) this.h[id] = this.floorHeight(this.floor[id], this.cell[id]);
+        const last = out[out.length - 1];
+        if (Math.hypot(last.x - this.x[id], last.y - this.y[id]) < 0.02) last.floor = this.floor[id];
+        else this.mark(id);
       }
-    } else if (act === ACT.toPoint || act === ACT.served || act === ACT.exit) {
-      if (!Number.isNaN(this.viaX[id]) && !Number.isNaN(this.viaY[id])) {
-        pushPt(this.viaX[id], this.viaY[id], curH);
-      }
-      const grid = this.grids[curFloor];
-      const tc = grid ? grid.cellAt(this.tx[id], this.ty[id]) : -1;
-      curH = tc >= 0 ? this.floorHeight(curFloor, tc) : curH;
-      curX = this.tx[id]; curY = this.ty[id];
-      pushPt(curX, curY, curH);
-    } else if (act === ACT.queued) {
-      const qIdx = this.queue[id];
-      const q = qIdx >= 0 ? this.queues[qIdx] : undefined;
-      if (q && q.servers.length > 0) {
-        const srv = q.servers[0];
-        pushPt(srv.x, srv.y, curH);
-        curX = srv.x; curY = srv.y;
-      }
-    }
-
-    // 4. Look ahead along remaining script steps so queued / multi-leg walkers see upcoming waypoints.
-    for (let stepIdx = pc + 1; stepIdx < len; stepIdx += 1) {
-      const kind = this.script[base + stepIdx * 2];
-      const arg = this.script[base + stepIdx * 2 + 1];
-      if (kind === STEP.floor) {
-        curFloor = arg;
-      } else if (kind === STEP.walk) {
-        const end = traceField(arg, curX, curY, curFloor);
-        curX = end.x; curY = end.y; curH = end.h;
-      } else if (kind === STEP.point) {
-        const px = this.points[arg * 2];
-        const py = this.points[arg * 2 + 1];
-        if (px !== undefined && py !== undefined) {
-          const grid = this.grids[curFloor];
-          const c = grid ? grid.cellAt(px, py) : -1;
-          curH = c >= 0 ? this.floorHeight(curFloor, c) : curH;
-          curX = px; curY = py;
-          pushPt(curX, curY, curH);
+      let then = onward;
+      let stuck = 0;
+      for (let n = 0; n < PLAN_MOST && stuck < PLAN_STUCK && !this.dryOver; n += 1) {
+        if (this.act[id] === ACT.idle && this.pc[id] >= this.length[id]) {
+          // The script has run out: on by what their owner expects to tell them here, asked once.
+          const steps = then ? then(this.x[id], this.y[id], this.floor[id], (x, y) => this.addPoint(x, y)) : [];
+          then = undefined;
+          if (!steps.length || steps.length % 2 !== 0 || steps.length / 2 > STEPS) break;
+          for (let i = 0; i < steps.length; i += 1) this.script[base + i] = steps[i];
+          this.dryStep += this.length[id];
+          this.length[id] = steps.length / 2;
+          this.pc[id] = 0;
         }
-      } else if (kind === STEP.sit) {
-        const sx = this.seats[arg * 3];
-        const sy = this.seats[arg * 3 + 1];
-        if (sx !== undefined && sy !== undefined) {
-          const grid = this.grids[curFloor];
-          const c = grid ? grid.cellAt(sx, sy) : -1;
-          curH = c >= 0 ? this.floorHeight(curFloor, c) : curH;
-          curX = sx; curY = sy;
-          pushPt(curX, curY, curH);
-        }
-      } else if (kind === STEP.queue) {
-        const q = this.queues[arg];
-        if (q && q.servers.length > 0) {
-          const srv = q.servers[0];
-          const grid = this.grids[curFloor];
-          const c = grid ? grid.cellAt(srv.x, srv.y) : -1;
-          curH = c >= 0 ? this.floorHeight(curFloor, c) : curH;
-          curX = srv.x; curY = srv.y;
-          pushPt(curX, curY, curH);
+        const [x, y, f, act, pc, ahead, leaving] = [this.x[id], this.y[id], this.floor[id], this.act[id], this.pc[id], this.lineAt[id], this.leavingLine[id]];
+        const corners = this.routes.get(id)?.length ?? 0;
+        this.advance(id, Infinity, PLAN_STRIDE);
+        const same = x === this.x[id] && y === this.y[id] && f === this.floor[id] && act === this.act[id] && pc === this.pc[id] && ahead === this.lineAt[id] && leaving === this.leavingLine[id] && corners === (this.routes.get(id)?.length ?? 0);
+        stuck = same ? stuck + 1 : 0;
+        // Back and forth between the same two places twice over is no way anyone walks: where two
+        // rules each send them to the other's place, the way shown ends at the first of them.
+        const m = out.length;
+        const at = (a: PathVertex, b: PathVertex): boolean => a.floor === b.floor && Math.hypot(a.x - b.x, a.y - b.y) < 0.01;
+        if (m >= 4 && at(out[m - 1], out[m - 3]) && at(out[m - 2], out[m - 4])) {
+          out.length = m - 2;
+          break;
         }
       }
+    } finally {
+      this.dry = false;
+      this.dryOver = false;
+      this.trail = null;
+      this.points.length = pointsMade * 2;
+      this.pointFacing.length = pointsMade;
+      this.pointOwn.length = pointsMade;
+      this.curb[id] = kept.curb;
+      this.bridge[id] = kept.bridge;
+      this.act[id] = kept.act;
+      this.floor[id] = kept.floor;
+      this.x[id] = kept.x;
+      this.y[id] = kept.y;
+      this.h[id] = kept.h;
+      this.cell[id] = kept.cell;
+      this.tx[id] = kept.tx;
+      this.ty[id] = kept.ty;
+      this.until[id] = kept.until;
+      this.queue[id] = kept.queue;
+      this.queueAhead[id] = kept.queueAhead;
+      this.lineAt[id] = kept.lineAt;
+      this.joinAhead[id] = kept.joinAhead;
+      this.leavingLine[id] = kept.leavingLine;
+      this.pose[id] = kept.pose;
+      this.facing[id] = kept.facing;
+      this.seat[id] = kept.seat;
+      this.aim[id] = kept.aim;
+      this.toward[id] = kept.toward;
+      this.placeX[id] = kept.placeX;
+      this.placeY[id] = kept.placeY;
+      this.viaX[id] = kept.viaX;
+      this.viaY[id] = kept.viaY;
+      this.server[id] = kept.server;
+      this.pc[id] = kept.pc;
+      this.length[id] = kept.length;
+      this.script.set(kept.script, base);
+      if (kept.route) this.routes.set(id, kept.route);
+      else this.routes.delete(id);
     }
     return out;
   }

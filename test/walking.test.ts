@@ -75,21 +75,30 @@ describe('starting a walk', () => {
     const toFirst = people.addField(0, grid.field([first]), grid.cx[first], grid.cy[first]);
     const across = people.addPoint(56.25, 3.75);
     const last = cellNear(31.25, 26.25);
-    const toLast = people.addField(0, grid.field([last]), grid.cx[last], grid.cy[last]);
+    const fieldToLast = grid.field([last]);
+    const toLast = people.addField(0, fieldToLast, grid.cx[last], grid.cy[last]);
     const id = people.add(ROLE.passenger, 0, 8.75, 13.75, 1.3, 0, 0);
     people.setScript(id, [STEP.walk, toFirst, STEP.point, across, STEP.walk, toLast]);
     const neighbours = (c: number): number[] => [c, ...Array.from({ length: 8 }, (_, k) => grid.neighbours[c * 8 + k]).filter((n) => n >= 0)];
+    const fromGoal = (): number => Math.hypot(people.x[id] - grid.cx[last], people.y[id] - grid.cy[last]);
     let checked = false;
+    let was = Infinity;
     for (let now = 0; now < 120; now += CONFIG.dt) {
       const walkingBefore = people.act[id] === ACT.walk && people.tx[id] === toLast;
+      const before = grid.cellAt(people.x[id], people.y[id]);
+      if (walkingBefore) was = fromGoal();
       people.step(now, CONFIG.dt, 0, 1);
-      // The first step of the last walk: the cell it heads for is its own or one beside it.
+      // The first step of the last walk: counted in the cell it stands in, and making for a cell
+      // down the field from there (one a long way down it, across a hall with nothing in it), not
+      // from where its last walk ended.
       if (!walkingBefore && people.act[id] === ACT.walk && people.tx[id] === toLast) {
-        const here = grid.cellAt(people.x[id], people.y[id]);
-        expect(people.cell[id]).toBe(here);
-        expect(neighbours(here)).toContain(people['toward'][id]);
+        expect(people.cell[id]).toBe(before);
+        expect(fieldToLast[people['toward'][id]]).toBeLessThan(fieldToLast[before]);
         checked = true;
       }
+      // And all the way there it never steps further from where it is going: begun from the cell
+      // its first walk ended in, it set off back to that end of the hall.
+      else if (walkingBefore && people.act[id] === ACT.walk) expect(fromGoal()).toBeLessThanOrEqual(was + 1e-6);
     }
     expect(checked).toBe(true);
     // And it got there: a walk ends within a cell of where it goes.

@@ -133,9 +133,58 @@ export interface SeatGroup {
   /** Its seats: `count` of them from `first`, in `Fittings.seats`. */
   first: number;
   count: number;
-  /** Where to walk to before taking a seat in it, so as to come along the row rather than over it. */
-  ax: number;
-  ay: number;
+}
+
+/**
+ * What of a seat is solid, to everyone but whoever sits in it: a row of seats at a gate as one
+ * rectangle, an armchair in a lounge as its own. A café's chairs stand inside their table's own
+ * rectangle, which walkers go round as they do any furniture.
+ */
+export interface SeatSolid {
+  floor: number;
+  /** A row at a gate, or an armchair in a lounge. */
+  kind: 'gate' | 'lounge';
+  /** The seats it is, `count` of them from `first`. */
+  first: number;
+  count: number;
+  x: number;
+  y: number;
+  /** The way its length runs, radians, and its sizes, metres. */
+  heading: number;
+  length: number;
+  width: number;
+}
+
+/** A gate seat, front to back, metres: the depth of the row of four it is drawn as. */
+export const SEAT_DEPTH = 0.6;
+/** A lounge's armchair, side to side and front to back, metres: as it is drawn. */
+export const ARMCHAIR: readonly [number, number] = [0.75, 0.73];
+/**
+ * Metres from a seat's middle to the floor its sitter steps into it from, and out of it to
+ * (`Fittings.entries`): at a gate, in front of it, in the legroom its bank keeps, a body's half
+ * width and a little clear of its front; at a café, behind the chair, past the end of the table
+ * set it is part of; in a lounge, beside the armchair, on the sitter's left, where the next chair
+ * round the table leaves room.
+ */
+export const SEAT_WAY_IN = { gate: SEAT_DEPTH / 2 + 0.35, lounge: ARMCHAIR[0] / 2 + 0.3 } as const;
+
+/** The solids of the seats (`SeatSolid`), for whoever keeps walkers out of them, draws them or checks that nobody is in one. */
+export function seatSolids(f: Pick<Fittings, 'seats' | 'groups'>): SeatSolid[] {
+  const out: SeatSolid[] = [];
+  const seats = f.seats;
+  for (const g of f.groups) {
+    if (g.kind === 'gate') {
+      const [a, z] = [g.first * 3, (g.first + g.count - 1) * 3];
+      const along = g.count > 1 ? Math.atan2(seats[z + 1] - seats[a + 1], seats[z] - seats[a]) : seats[a + 2] + Math.PI / 2;
+      out.push({ floor: g.floor, kind: 'gate', first: g.first, count: g.count, x: (seats[a] + seats[z]) / 2, y: (seats[a + 1] + seats[z + 1]) / 2, heading: along, length: g.count * SEAT_PITCH, width: SEAT_DEPTH });
+    } else if (g.kind === 'lounge') {
+      for (let k = 0; k < g.count; k += 1) {
+        const s = (g.first + k) * 3;
+        out.push({ floor: g.floor, kind: 'lounge', first: g.first + k, count: 1, x: seats[s], y: seats[s + 1], heading: seats[s + 2], length: ARMCHAIR[1], width: ARMCHAIR[0] });
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -176,6 +225,8 @@ export interface Fittings {
   items: Fitting[];
   /** Seats and chairs: x, y and the way the sitter faces, three numbers each. */
   seats: Float32Array;
+  /** The floor each seat's sitter steps into it from, and out of it to (`SEAT_WAY_IN`): x, y, two numbers each. */
+  entries: Float32Array;
   groups: SeatGroup[];
   /** Seat groups by place id. */
   groupsOf: Map<number, number[]>;
@@ -533,6 +584,7 @@ const headingOf = (ux: number, uy: number): number => Math.atan2(uy, ux);
 class Layouter {
   readonly items: Fitting[] = [];
   readonly seats: number[] = [];
+  readonly entries: number[] = [];
   readonly groups: SeatGroup[] = [];
   readonly groupsOf = new Map<number, number[]>();
   readonly restrooms = new Map<number, RestroomFit>();
@@ -647,6 +699,20 @@ class Layouter {
       if (cell >= 0 && (!inner || !grid.edge[cell])) return true;
     }
     return false;
+  }
+
+  /**
+   * Whether the whole of a rectangle is on a floor's own walking floor, not only on the storey it
+   * shares with another: what whoever comes to it on that floor needs. Check-in and the gates are
+   * one slab in places, with the wall of security between them, and until 8 December a gate's seats
+   * were laid wherever either had floor: 630 of 11,064 stood on check-in's side of that wall, and
+   * whoever was given one walked through the wall to it.
+   */
+  onOwnFloor(floor: number, x: number, y: number, heading: number, halfL: number, halfW: number): boolean {
+    const grid = this.grids[floor];
+    const pts = this.samples(x, y, heading, halfL, halfW, 0.6);
+    for (let i = 0; i < pts.length; i += 2) if (grid.cellAt(pts[i], pts[i + 1]) < 0) return false;
+    return true;
   }
 
   /** Whether a stretch is on floor anyone can stand on all along, on one of the floors this floor's storey has at its ends (`NavGrid.alongFloor`). */
@@ -787,12 +853,34 @@ class Layouter {
     return f;
   }
 
-  /** A group of seats; returns its index. */
-  group(kind: SeatKind, floor: number, place: number, seats: readonly number[], ax: number, ay: number): void {
+  /** The floor the sitter of a seat steps into it from (`SEAT_WAY_IN`). */
+  wayIn(kind: SeatKind, x: number, y: number, facing: number): [number, number] {
+    const [ux, uy] = [Math.cos(facing), Math.sin(facing)];
+    if (kind === 'gate') return [x + ux * SEAT_WAY_IN.gate, y + uy * SEAT_WAY_IN.gate];
+    if (kind === 'lounge') return [x - uy * SEAT_WAY_IN.lounge, y + ux * SEAT_WAY_IN.lounge];
+    return [x - ux * CAFE_WAY_IN, y - uy * CAFE_WAY_IN];
+  }
+
+  /**
+   * Whether every seat of a group has walking floor of its own floor to be stepped into from: a
+   * room's outline may run past the floor anyone walks on, and a set laid there had chairs nobody
+   * could come to but through its wall.
+   */
+  reached(kind: SeatKind, floor: number, seats: readonly number[]): boolean {
+    for (let k = 0; k < seats.length; k += 3) {
+      const [x, y] = this.wayIn(kind, seats[k], seats[k + 1], seats[k + 2]);
+      if (this.grids[floor].cellAt(x, y) < 0) return false;
+    }
+    return true;
+  }
+
+  /** A group of seats, each with the floor its sitter steps into it from (`SEAT_WAY_IN`). */
+  group(kind: SeatKind, floor: number, place: number, seats: readonly number[]): void {
     const first = this.seats.length / 3;
     this.seats.push(...seats);
+    for (let k = 0; k < seats.length; k += 3) this.entries.push(...this.wayIn(kind, seats[k], seats[k + 1], seats[k + 2]));
     const index = this.groups.length;
-    this.groups.push({ kind, floor, place, first, count: seats.length / 3, ax, ay });
+    this.groups.push({ kind, floor, place, first, count: seats.length / 3 });
     const list = this.groupsOf.get(place) ?? [];
     list.push(index);
     this.groupsOf.set(place, list);
@@ -807,6 +895,7 @@ class Layouter {
     return {
       items: this.items,
       seats: Float32Array.from(this.seats),
+      entries: Float32Array.from(this.entries),
       groups: this.groups,
       groupsOf: this.groupsOf,
       carousels: this.carousels,
@@ -1418,7 +1507,7 @@ function gateSeats(out: Layouter, layout: Layout, place: Place, wanted: number):
   for (const c of candidates) {
     if (seats >= wanted) break;
     const [x, y] = at(f, -c.a, c.b);
-    if (!out.fits(place.floor, x, y, across, halfL, halfW, true) || out.inMappedRoom(place.floor, x, y, across, halfL, halfW)) continue;
+    if (!out.fits(place.floor, x, y, across, halfL, halfW, true) || !out.onOwnFloor(place.floor, x, y, across, halfL, halfW) || out.inMappedRoom(place.floor, x, y, across, halfL, halfW)) continue;
     out.claim(place.floor, x, y, across, halfL, halfW - 0.55, true);
     out.claim(place.floor, x, y, across, halfL, halfW, false);
     // The end of the rows nearer the boarding line is where people come in.
@@ -1430,8 +1519,7 @@ function gateSeats(out: Layouter, layout: Layout, place: Place, wanted: number):
         const [sx, sy] = at(f, -c.a + row * 0.32, c.b + (i - (SEATS_IN_ROW - 1) / 2) * SEAT_PITCH);
         list.push(sx, sy, facing);
       }
-      const [ax, ay] = at(f, -c.a + row * 0.95, c.b + near * (halfL + 0.4));
-      out.group('gate', place.floor, place.id, list, ax, ay);
+      out.group('gate', place.floor, place.id, list);
       seats += SEATS_IN_ROW;
     }
     // A plant at the far end of every other bank, a bin at the near end of every third.
@@ -1453,7 +1541,7 @@ function gateSeats(out: Layouter, layout: Layout, place: Place, wanted: number):
       for (const side of [-1, 1]) {
         const b = side * (2.8 + halfL + k * (2 * halfL + 1.2));
         const [x, y] = at(f, -a, b);
-        if (seats >= wanted || !out.fits(place.floor, x, y, across, halfL, single, false) || out.inMappedRoom(place.floor, x, y, across, halfL, single)) continue;
+        if (seats >= wanted || !out.fits(place.floor, x, y, across, halfL, single, false) || !out.onOwnFloor(place.floor, x, y, across, halfL, single) || out.inMappedRoom(place.floor, x, y, across, halfL, single)) continue;
         out.claim(place.floor, x, y, across, halfL, 0.4, true);
         out.claim(place.floor, x, y, across, halfL, single, false);
         const list: number[] = [];
@@ -1461,8 +1549,7 @@ function gateSeats(out: Layouter, layout: Layout, place: Place, wanted: number):
           const [sx, sy] = at(f, -a - 0.1, b + (i - (SEATS_IN_ROW - 1) / 2) * SEAT_PITCH);
           list.push(sx, sy, h);
         }
-        const [ax, ay] = at(f, -a + 0.55, b - side * (halfL + 0.4));
-        out.group('gate', place.floor, place.id, list, ax, ay);
+        out.group('gate', place.floor, place.id, list);
         seats += SEATS_IN_ROW;
       }
     }
@@ -1971,16 +2058,19 @@ function food(out: Layouter, place: Place, poly: PolygonData, fr: Front): void {
       const [x, y] = at(fr, d, c);
       if (!out.fits(place.floor, x, y, alongFront, tl / 2 + 0.1, (offsets.length * tw) / 2 + 0.1, false, poly)) continue;
       const chairs: number[] = [];
+      // The set's chairs stand at each end of its table, facing it.
       for (const o of offsets) {
-        const [tx, ty] = at(fr, d + o, c);
-        out.put('table', place.floor, tx, ty, alongFront - Math.PI / 2, tint);
-        // The set's chairs stand at each end of its table, facing it.
         for (const end of [-1, 1]) {
           const [cx, cy] = at(fr, d + o, c + end * CHAIR_OUT);
           chairs.push(cx, cy, alongFront + (end > 0 ? Math.PI : 0));
         }
       }
-      out.group('food', place.floor, place.id, chairs, chairs[0], chairs[1]);
+      if (!out.reached('food', place.floor, chairs)) continue;
+      for (const o of offsets) {
+        const [tx, ty] = at(fr, d + o, c);
+        out.put('table', place.floor, tx, ty, alongFront - Math.PI / 2, tint);
+      }
+      out.group('food', place.floor, place.id, chairs);
     }
   }
   if (!spots.length) {
@@ -1992,6 +2082,8 @@ function food(out: Layouter, place: Place, poly: PolygonData, fr: Front): void {
 
 /** How far from the middle of a café table set its chairs' seats are, metres. */
 export const CHAIR_OUT = 0.58;
+/** Metres behind a café chair's middle that its sitter steps into it from: past the end of its table set, a body's half width and a little clear of it. */
+const CAFE_WAY_IN = SIZE.table[0] / 2 - CHAIR_OUT + 0.35;
 
 /** Lounges: a bar along the back and armchairs round low tables. */
 /**
@@ -2163,14 +2255,15 @@ function lounge(out: Layouter, place: Place, poly: PolygonData, fr: Front): void
       if (!within(poly, fr, d, c, false, 2.9, 2.9)) continue;
       const [x, y] = at(fr, d, c);
       if (!out.fits(floor, x, y, alongFront, 1.4, 1.4, false, poly)) continue;
-      out.put('lowtable', floor, x, y, alongFront, 0, false);
       const chairs: number[] = [];
       for (const [dd, cc] of [[-0.95, 0], [0.95, 0], [0, -0.95], [0, 0.95]] as const) {
         const [cx, cy] = at(fr, d + dd, c + cc);
         chairs.push(cx, cy, Math.atan2(y - cy, x - cx));
       }
+      if (!out.reached('lounge', floor, chairs)) continue;
+      out.put('lowtable', floor, x, y, alongFront, 0, false);
       out.claim(floor, x, y, alongFront, 1.4, 1.4, true);
-      out.group('lounge', floor, place.id, chairs, chairs[0], chairs[1]);
+      out.group('lounge', floor, place.id, chairs);
     }
   }
   const [x, y] = at(fr, D / 2, 0);

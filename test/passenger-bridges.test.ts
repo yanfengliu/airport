@@ -112,7 +112,20 @@ it('keeps an overdue aircraft docked for its final passenger and parked until th
   expect(visit.doorsClosedAt).toBeGreaterThan(visit.etd);
   sim.run(BRIDGE_TRAVEL_SECONDS - 0.5);
   expect(aircraft.phase).toBe('parked');
-  sim.run(5);
+  // Off as soon as the bridge is back and nothing else holds it. Its bags do, while the ramp still
+  // loads them or takes some off, and the ground may refuse the push, which it says: neither is
+  // this test's, and which flight is found first turns on the whole morning before it (of eight
+  // mornings tried on 8 December, four waited for their bags, from 20 s to ten minutes; until
+  // then the test took it that none did, and passed or failed by the flight it happened on).
+  let unheld = 0;
+  for (let k = 0; k < 3600 && aircraft.phase === 'parked'; k++) {
+    sim.step();
+    if (aircraft.phase !== 'parked') break;
+    const bags = visit.baggagePending || sim.time < (visit.baggageUnloadUntil ?? -Infinity) || sim.time < (visit.baggageOffloadUntil ?? -Infinity);
+    if (!bags && !aircraft.refusal) unheld += 1;
+  }
+  // The steps in which the last hold lets go and the push is asked for, and no more.
+  expect(unheld).toBeLessThanOrEqual(6);
   expect(aircraft.phase).toBe('pushback');
   expect(visit.offBlockAt - visit.doorsClosedAt).toBeGreaterThanOrEqual(BRIDGE_TRAVEL_SECONDS);
 });

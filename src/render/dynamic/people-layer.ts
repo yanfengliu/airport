@@ -16,6 +16,7 @@ import { FLOOR } from '../../sim/terminal/plan.ts';
 import { memberOnTurn, turningParty } from './bridge-formation.ts';
 import { MAX_PARTY_MEMBERS, memberTraits, PartyMemberStore, type MemberPose } from './party-members.ts';
 import { CONFIG } from '../../sim/config.ts';
+import type { Obstacles } from '../../sim/behaviour/walking/obstacles.ts';
 import type { Fittings } from '../../sim/terminal/fittings.ts';
 import { ACT, BRIDGE_FILE_SPACING, BRIDGE_ROW_DEPTH, POSE, ROLE, TRAILING_BAG, type People } from '../../sim/terminal/people.ts';
 import { MeshBuilder, box, type RGB } from '../builder.ts';
@@ -61,6 +62,17 @@ const KNOT = 2;
 const KNOT_PLACES: readonly (readonly [number, number])[] = [[0, 0], [-0.15, 0.6], [-0.65, -0.3], [-0.7, 0.45]];
 /** Faster than this, metres a second, a person runs. */
 const RUNNING = 2.2;
+/**
+ * Metres that what stands on the floor (walls, ropes, furniture, seats) keeps from the middle of
+ * each member of a party as drawn: half a body, or as near as the party's own point is to it where
+ * that is nearer. The simulation walks a party as one point, a body's half width and more clear of
+ * everything; drawn round it, its members stood 0.3 to 0.7 m to either side of that point, in the
+ * seats and counters the point passed (owner report, 2026-12-08: "People are still walking through
+ * chairs").
+ */
+const MEMBER_CLEAR = 0.2;
+/** Metres clear all round a party's point that walking side by side takes: half the pair's width and half a body. With less, one behind another. */
+const ABREAST_ROOM = 0.55;
 
 /** Travellers' characters, and how often each is chosen. */
 /** The grown-up travellers' characters, each with how often it is the one drawn, against the others. */
@@ -495,6 +507,37 @@ export class PeopleLayer {
     return this.turned[id];
   }
 
+  /** Where `clearPlace` last found a member's place to be. */
+  private clearX = 0;
+  private clearY = 0;
+
+  /**
+   * A member's place (gx, gy), kept out of what stands on the floor, into `clearX` and `clearY`:
+   * the place itself, where the way to it from the party's point (x, y) crosses nothing and nothing
+   * comes within `need` of it; else (bx, by), given as clear as that; else as far from the point
+   * towards the place as is. True where the place itself would do.
+   */
+  private clearPlace(level: Obstacles, need: number, x: number, y: number, gx: number, gy: number, bx: number, by: number): boolean {
+    const ok = (px: number, py: number): boolean => !level.crosses(x, y, px, py) && (need <= 0 || level.clearance(px, py, need) >= need - 1e-6);
+    this.clearX = gx;
+    this.clearY = gy;
+    if (ok(gx, gy)) return true;
+    if ((bx !== x || by !== y) && ok(bx, by)) {
+      this.clearX = bx;
+      this.clearY = by;
+      return false;
+    }
+    let [near, far] = [0, 1];
+    for (let k = 0; k < 5; k += 1) {
+      const mid = (near + far) / 2;
+      if (ok(x + (gx - x) * mid, y + (gy - y) * mid)) near = mid;
+      else far = mid;
+    }
+    this.clearX = x + (gx - x) * near;
+    this.clearY = y + (gy - y) * near;
+    return false;
+  }
+
   private drawNear(people: People, alpha: number): void {
     const seats = this.fittings?.seats;
     const showBridges = this.floors[0] || this.floors[1] || this.floors[2];
@@ -525,7 +568,13 @@ export class PeopleLayer {
       const frameDt = fresh ? 0 : this.time - prevFormAt;
       // In a line one behind another, stepping up or standing; elsewhere side by side walking and a
       // knot standing about; the way drawn moved towards it, and the way faced.
-      const turned = this.formOf(id, fresh, sitting ? -1 : queued && !people.bridge[id] ? FILE : walking || people.bridge[id] ? ABREAST : KNOT, facing);
+      // What stands on their floor, for a party of two and more on it: not for one in its seats, on
+      // a bridge or out of doors, whose places are laid out for them.
+      const level = size >= 2 && !sitting && !people.bridge[id] && !people.curb[id] ? people.obstacles?.[people.floor[id]] : undefined;
+      // How near the party's own point is to any of it: its members keep as clear, up to half a body.
+      const need = level ? Math.min(MEMBER_CLEAR, level.clearance(x, y, MEMBER_CLEAR)) : 0;
+      const narrow = level !== undefined && level.clearance(x, y, ABREAST_ROOM) < ABREAST_ROOM;
+      const turned = this.formOf(id, fresh, sitting ? -1 : (queued && !people.bridge[id]) || (walking && narrow) ? FILE : walking || people.bridge[id] ? ABREAST : KNOT, facing);
       const c = Math.cos(turned);
       const s = Math.sin(turned);
       // Metres a second over the last step: on the move faster than anyone walks, not stepping up
@@ -582,6 +631,13 @@ export class PeopleLayer {
           constrained = true;
           lockFace = true;
         }
+        // Their place, where something stands in it or between it and the party's point: behind
+        // the point instead, as in file, or as far towards the place as is clear.
+        if (level && !place && !corner) {
+          this.clearPlace(level, need, x, y, goalX, goalY, x - c * 0.62 * member, y - s * 0.62 * member);
+          goalX = this.clearX;
+          goalY = this.clearY;
+        }
         this.members.step(
           {
             id,
@@ -606,6 +662,17 @@ export class PeopleLayer {
       }
       if (!sitting && !people.bridge[id] && !row && tracked >= 2) {
         this.members.separate(id, tracked, frameDt, this.memberPoses);
+      }
+      // Where they have come to, on the way to their places and nudged apart: kept out of what
+      // stands on the floor all the same, each as far from the party's point as is clear.
+      if (level && !row && !turn) {
+        for (let member = 0; member < tracked; member += 1) {
+          const pose = this.memberPoses[member];
+          if (this.clearPlace(level, need, x, y, pose.x, pose.y, x, y)) continue;
+          pose.x = this.clearX;
+          pose.y = this.clearY;
+          this.members.put(id, member, pose.x, pose.y);
+        }
       }
       // Pass 2: draw each member with their own async walk/idle cycle, gait cadence, posture and luggage.
       for (let member = 0; member < size; member += 1) {

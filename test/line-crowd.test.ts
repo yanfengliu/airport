@@ -7,6 +7,7 @@
 // them, are held here on made-up floors; on the map's own, test/line-layout.test.ts.
 
 import { describe, expect, it } from 'vitest';
+import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
 import { LANE_WIDTH, SPACING, ServiceQueue, TAIL_SIDE, type LineSpot } from '../src/sim/terminal/queue.ts';
 
 type Rect = readonly [number, number, number, number];
@@ -119,6 +120,37 @@ describe('a line past its ropes', () => {
     // squeezes those beside the file; filled in order, people crossed the crowd at each.
     expect(walked / moves).toBeLessThan(0.25);
     expect(longest).toBeLessThan(3.5);
+  });
+
+  it('bunches up on the file\'s own side of a wall, never on floor that is across one from its end', () => {
+    // The same hall and corridor, but the corridor's sides are thin walls with floor beyond them,
+    // as a concourse has a room either side of a passage: the file runs up the passage to its
+    // end, and the rest bunch up there. Until 8 December a place in the crowd had only to be on
+    // the floor: where Checkpoint A's file ends between two walls, the crowd past it stood in the
+    // hall beyond one of them, and each went on to the file through the wall when it was theirs.
+    const floor: readonly Rect[] = [[-8, -10.6, 12, 5.4], [-31, -9, -7, 9]];
+    const walls = new Obstacles();
+    for (const [x0, y0, x1, y1] of [[-31, 1.5, -7.9, 1.5], [-31, -1.5, -7.9, -1.5], [-31, -1.5, -31, 1.5]]) walls.add(x0, y0, x1, y1);
+    const queue = new ServiceQueue({ x: 0, y: -2.6, heading: 0, length: 12, width: 5 * LANE_WIDTH }, [{ x: 8, y: -2.6 }], on(floor));
+    queue.blocked = (x0, y0, x1, y1) => walls.crosses(x0, y0, x1, y1);
+    for (let p = 0; p < 250; p += 1) queue.join(p, 0);
+    const inCrowd = (i: number): boolean => i * SPACING > queue.roped + queue.tailRoom + 0.01;
+    const stood = places(queue);
+    queue.spotAt(queue.roped + queue.tailRoom, spot);
+    const [ex, ey] = [spot.x, spot.y];
+    // The file went up the passage, and there is a crowd past its end.
+    expect(ex).toBeLessThan(-20);
+    expect(Math.abs(ey)).toBeLessThan(1.5);
+    let crowd = 0;
+    let beyond = 0;
+    for (const [i, [x, y]] of stood.entries()) {
+      if (!inCrowd(i)) continue;
+      crowd += 1;
+      expect(on(floor)(x, y), `${x.toFixed(1)},${y.toFixed(1)}`).toBe(true);
+      if (walls.crosses(ex, ey, x, y)) beyond += 1;
+    }
+    expect(crowd).toBeGreaterThan(60);
+    expect(beyond).toBe(0);
   });
 
   it('asks the floor about a place again only once the line ahead has moved, however often the place is asked for', () => {

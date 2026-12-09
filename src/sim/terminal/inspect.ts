@@ -198,7 +198,7 @@ export function describeClaimStage(
   }
   if (status.onBelt) {
     return {
-      now: status.party < 0 ? `Circling ${hallName} ${beltLabel} (unclaimed)` : `Circling ${hallName} ${beltLabel}, awaiting owner`,
+      now: status.party < 0 ? `Circling ${hallName} ${beltLabel} (unclaimed)` : status.swept ? `Circling ${hallName} ${beltLabel} (unclaimed), baggage service runner on the way` : `Circling ${hallName} ${beltLabel}, awaiting owner`,
       short: `On ${beltLabel}`,
       handler: 'Baggage Claim Belt',
     };

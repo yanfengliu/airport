@@ -6,6 +6,8 @@
 //   room       a step through a shop's, café's, lounge's or restroom's wall or glass (not its door)
 //   furniture  a step through furniture: desks, lanes' belts and scanners, podiums, readers, shelves, tables
 //   inside     ending a step inside a piece of furniture (once a person, once a piece)
+//   seat       a step through or into a row of seats at a gate or a lounge's armchair that is not the
+//              walker's own: the one they sit in, are stepping into, or got up from in the last ten seconds
 //   jump       a step of more than 2.5 m on one floor, off the bridges
 //   road       a step through the glass along a floor's edge where a road runs through it, or onto a road's paving
 //   height     standing, off the bridges, at another height than the floor's where they are (once a person)
@@ -17,7 +19,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { loadLayoutFromDisk } from '../../test/helpers/layout.ts';
-import { EDGE, type Fitting } from '../../src/sim/terminal/fittings.ts';
+import { EDGE, seatSolids, type Fitting } from '../../src/sim/terminal/fittings.ts';
 import { ACT, ROLE } from '../../src/sim/terminal/people.ts';
 import type { Sim } from '../../src/sim/sim.ts';
 import { isOnCurbCrosswalk } from '../../src/shared/curb-decks.ts';
@@ -25,7 +27,11 @@ import { isOnGarageDeck } from '../../src/shared/garage-decks.ts';
 import { eachInTheWay, floorsIn } from '../../src/shared/storeys.ts';
 import { activityName, appSim, clockOf, hhmm, parseClock, SegmentIndex, STEP_SECONDS, wallsByFloor, type AppMoment } from './study.ts';
 
-export type Rule = 'wall' | 'room' | 'furniture' | 'inside' | 'jump' | 'road' | 'height' | 'landing';
+export type Rule = 'wall' | 'room' | 'furniture' | 'inside' | 'seat' | 'jump' | 'road' | 'height' | 'landing';
+/** Steps for which the seat someone got up from still counts as their own: the step out of it to the floor in front, and a few more. */
+const OWN_SEAT_STEPS = 20;
+/** Metres inside a seat's outline that count as in it: walkers keep a hand's breadth and more clear of the outline itself. */
+const IN_SEAT = 0.05;
 /** Furniture nobody walks through: everything but what is drawn on the floor or the wall's face, and the body scanners and arches a security lane walks people through. */
 const SOLID = new Set(['desk', 'kiosk', 'xray', 'bins', 'booth', 'podium', 'reader', 'shelf', 'gondola', 'till', 'newsstand', 'counter', 'kitchen', 'table', 'lowtable', 'plant', 'bin', 'trolleys', 'atm', 'bottlefiller']);
 /** No piece of furniture is this far from its middle to an edge, metres: a point is inside only pieces whose middle is within this of it each way. */
@@ -130,7 +136,58 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
     }
     return first < Infinity ? boxes[lv][first] : null;
   };
+  // The seats that are solid to all but their sitters (`seatSolids`): by where their middles are,
+  // as the furniture is, and each seat's own.
+  const solids = seatSolids(t.fittings);
+  const solidOf = new Int32Array(t.fittings.seats.length / 3).fill(-1);
+  const solidsAt: Map<number, number[]>[] = [new Map(), new Map(), new Map()];
+  // As far as the middle of a solid can be from the middle of a step that touches it: its own half
+  // diagonal, and half the longest step looked at (2.5 m, past which a step is a jump).
+  const seatReach = solids.reduce((most, solid) => Math.max(most, Math.hypot(solid.length, solid.width) / 2), 0) + 1.3;
+  const seatSquare = (x: number, y: number): number => (Math.floor(x / (2 * seatReach)) + 32768) * 65536 + (Math.floor(y / (2 * seatReach)) + 32768);
+  solids.forEach((solid, i) => {
+    for (let k = 0; k < solid.count; k += 1) solidOf[solid.first + k] = i;
+    for (const floor of floorsIn(t.plan.floorsAt(solid.floor, solid.x, solid.y))) {
+      const list = solidsAt[floor].get(seatSquare(solid.x, solid.y));
+      if (list) list.push(i);
+      else solidsAt[floor].set(seatSquare(solid.x, solid.y), [i]);
+    }
+  });
+  /** The first seat solid on a floor, other than `own`, that a step from (x0, y0) to (x1, y1) goes through or ends in; -1 with none. */
+  const seatCrossed = (lv: number, x0: number, y0: number, x1: number, y1: number, own: number): number => {
+    const [mx, my] = [(x0 + x1) / 2, (y0 + y1) / 2];
+    for (const sx of [mx - seatReach, mx + seatReach]) {
+      for (const sy of [my - seatReach, my + seatReach]) {
+        for (const index of solidsAt[lv].get(seatSquare(sx, sy)) ?? []) {
+          if (index === own) continue;
+          const solid = solids[index];
+          if (Math.abs(solid.x - mx) > seatReach || Math.abs(solid.y - my) > seatReach) continue;
+          // The step in the solid's own frame, cut to its rectangle drawn in a little.
+          const [ux, uy] = [Math.cos(solid.heading), Math.sin(solid.heading)];
+          const [a0, b0] = [(x0 - solid.x) * ux + (y0 - solid.y) * uy, -(x0 - solid.x) * uy + (y0 - solid.y) * ux];
+          const [a1, b1] = [(x1 - solid.x) * ux + (y1 - solid.y) * uy, -(x1 - solid.x) * uy + (y1 - solid.y) * ux];
+          const [ha, hb] = [solid.length / 2 - IN_SEAT, solid.width / 2 - IN_SEAT];
+          let [t0, t1] = [0, 1];
+          let out = false;
+          for (const [from, by, half] of [[a0, a1 - a0, ha], [b0, b1 - b0, hb]]) {
+            if (Math.abs(by) < 1e-9) {
+              if (Math.abs(from) >= half) out = true;
+              continue;
+            }
+            const [ta, tb] = [(-half - from) / by, (half - from) / by];
+            t0 = Math.max(t0, Math.min(ta, tb));
+            t1 = Math.min(t1, Math.max(ta, tb));
+          }
+          if (!out && t0 < t1) return index;
+        }
+      }
+    }
+    return -1;
+  };
   const cap = people.capacity;
+  /** Each person's own seat solid, and the step until which one they got up from is still theirs. */
+  const ownSeat = new Int32Array(cap).fill(-1);
+  const ownUntil = new Int32Array(cap);
   const px = new Float32Array(cap);
   const py = new Float32Array(cap);
   const pf = new Int8Array(cap).fill(-1);
@@ -158,6 +215,10 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
       const onBridge = people.act[p] === ACT.bridge || people.bridge[p] !== 0;
       const onCurb = people.act[p] === ACT.curb || people.curb[p] !== 0;
       const same = pf[p] === people.floor[p] && ps[p] === people.serial[p] && !onBridge;
+      // Their own seat: the one held, and for a few steps the one got up from; nobody else's since.
+      if (ps[p] !== people.serial[p]) ownSeat[p] = -1;
+      if (people.seat[p] >= 0) [ownSeat[p], ownUntil[p]] = [solidOf[people.seat[p]], step + OWN_SEAT_STEPS];
+      else if (step > ownUntil[p]) ownSeat[p] = -1;
       // Wherever they are on a floor, moving or not, at its height there: bridges and outdoor sidewalks carry their own grade.
       const cell = onBridge || onCurb ? -1 : (t.plan.grids[people.floor[p]]?.cellAt(people.x[p], people.y[p]) ?? -1);
       if (cell >= 0 && Math.abs(people.h[p] - t.plan.heights[people.floor[p]][cell]) > 0.01) {
@@ -208,6 +269,8 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
           if (thing) report({ rule: 'furniture', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: thing.tag.kind });
           const f = boxHolding(lv, x1, y1);
           if (f) report({ rule: 'inside', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: `inside a ${f.kind}` }, `inside ${people.serial[p]} ${f.x} ${f.y}`);
+          const seat = seatCrossed(lv, x0, y0, x1, y1, ownSeat[p]);
+          if (seat >= 0) report({ rule: 'seat', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: solids[seat].kind === 'gate' ? `a row of ${solids[seat].count} seats at a gate` : 'a lounge armchair' });
         }
       }
       px[p] = people.x[p];

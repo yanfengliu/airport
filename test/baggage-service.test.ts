@@ -199,7 +199,7 @@ describe('the offices over a morning', () => {
     const held = () => services.map((_, i) => t.baggageServiceState(i)!).map((st) => st.held.filter((id) => id >= 0).length + st.behind - st.forOwners);
     // Looked at whenever no runner is out, as one walking back holds what they took off a belt until it is in the pen.
     const balance: string[] = [];
-    let sent = 0, quiet = 0;
+    let sent = 0, quiet = 0, goingRound = 0;
     for (let tick = 0; tick < (3 * 3600) / 5; tick += 1) {
       sim.run(5);
       const now = sim.time;
@@ -217,6 +217,17 @@ describe('the offices over a morning', () => {
               const runner = office >= 0 ? t.baggageServiceState(office)!.runner : -1;
               if (runner < 0 || p.serial[runner] !== c.party) faults.push(`bag ${id} handed to ${c.party}, not its hall's runner`);
               if (now - bag.fedAt < after) faults.push(`bag ${id} sent for after ${(now - bag.fedAt).toFixed(0)} s on the belt`);
+            }
+            // Sent for and still going round: the belt's, in what anyone who clicks it is told and
+            // in where it is found, not the runner's, who is still on the way to it (until 8
+            // December the runner's from the moment they set out: "being carried", at the runner).
+            if (c.party >= 0) {
+              goingRound += 1;
+              const told = t.inspectBag(id, now);
+              if (!told || !/^(Circling|Being lifted off) /.test(told.now) || !told.now.includes('Carousel')) faults.push(`bag ${id} going round belt ${belt}, told of as "${told?.now}"`);
+              const carousel = t.fittings.carousels[belt];
+              const found = t.bagWorldHint(id, now);
+              if (!found || found.x !== carousel.x || found.y !== carousel.y) faults.push(`bag ${id} going round belt ${belt}, found at ${found?.x.toFixed(1)}, ${found?.y.toFixed(1)}`);
             }
             continue;
           }
@@ -253,13 +264,15 @@ describe('the offices over a morning', () => {
         if (swept !== b.swept || t.bagsHeldAtServices() !== b.swept + t.offloadedBagsHeld()) balance.push(`at ${now}: ${swept} held of ${b.swept} swept, ${t.bagsHeldAtServices()} in all of ${b.swept + t.offloadedBagsHeld()}`);
       }
     }
-    return { t, taken, faults, sent, quiet, balance, reports, stillLeft: [...left.values()].map((b) => sim.time - b.fedAt) };
+    return { t, taken, faults, sent, quiet, goingRound, balance, reports, stillLeft: [...left.values()].map((b) => sim.time - b.fedAt) };
   });
 
   it('takes each bag nobody comes for off its belt once it has gone round for the time the sweep allows, and soon after', () => {
-    const { taken, faults, stillLeft } = morning();
+    const { taken, faults, stillLeft, goingRound } = morning();
     expect(faults).toEqual([]);
     expect(taken.length).toBeGreaterThan(5);
+    // Each was looked at while it still went round with a runner on the way to it.
+    expect(goingRound).toBeGreaterThan(5);
     // Gone round for the time allowed, and taken off within a quarter of an hour more: the runner's walk, and the runs before.
     expect(Math.min(...taken)).toBeGreaterThanOrEqual(after);
     expect(Math.max(...taken)).toBeLessThanOrEqual(after + 900);

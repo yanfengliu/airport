@@ -37,19 +37,19 @@ import { CONFIG } from '../config.ts';
 import { AIRCRAFT, AIRLINES, AIRLINE_BY_CODE } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
 import { Concessions, tradingHours, type ConcessionSummary } from './concessions.ts';
-import { BOOTH_FROM_PASSENGER, boothAcross, BRANDS, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, keptRooms, orient, readerAt, withinAny, type Fitting, type Fittings, type SeatKind } from './fittings.ts';
+import { BOOTH_FROM_PASSENGER, boothAcross, BRANDS, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, keptRooms, orient, readerAt, seatSolids, withinAny, type Fitting, type Fittings, type SeatKind } from './fittings.ts';
 import { postAt, staffWay, type Floor, type Point, type StaffWay } from './staff-doors.ts';
 import { cellBeside, linkNear, type Link } from './staff-commutes.ts';
-import { UNREACHABLE } from '../behaviour/walking/grid.ts';
+import { STRAIGHT, UNREACHABLE } from '../behaviour/walking/grid.ts';
 import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
 import { PassengerBridges, type ParkedAircraft, type Passage } from './passenger-bridges.ts';
-import { ACT, BRIDGE_FLOW, CURB_FLOW, People, POSE, ROLE, STEP, type CurbAction } from './people.ts';
+import { ACT, BRIDGE_FLOW, CURB_FLOW, People, POSE, ROLE, STEP, type CurbAction, type PathVertex } from './people.ts';
 import { CurbWalks } from './curb-walk.ts';
 import { GarageWalks, type GarageCar, type GarageDepartingRider, type GarageElevatorIn, type GarageElevatorOut } from './garage-walk.ts';
 import type { RoadSim } from '../roads/roads.ts';
 import { FLOOR, WALL_THROUGH, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
 import { LANE_WIDTH, LINE_GAP, lanesFor, ROPE_FOOT, ServiceQueue, TURN_IN, wayToServer, wayFromServer, type ServerAt } from './queue.ts';
-import { Obstacles } from '../behaviour/walking/obstacles.ts';
+import { Obstacles, Solids } from '../behaviour/walking/obstacles.ts';
 import { Facility } from '../behaviour/lines/facility.ts';
 import { sweep } from '../behaviour/baggage/unclaimed.ts';
 import { bagFliesAlone } from '../behaviour/baggage/match.ts';
@@ -155,6 +155,8 @@ const SERVER_ROOM: Partial<Record<PlaceKind, { along: number; across: number; ha
 };
 /** How far from a checkpoint the screened may step across to the concourse's floor, metres: its widest bank of lanes and then some. */
 const CHECKPOINT_REACH = 80;
+/** Metres past the far end of a gate's ropes that a walk to the gate ends: where its boarding line is joined (`gateField`). */
+const GATE_SHORT = 2.5;
 
 const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11, atRestroom: 12, stallDone: 13, washed: 14, restroomGiveUp: 15, janitorAt: 16, janitorCheck: 17, janitorMore: 18, atMachines: 19, ticketDone: 20, ticketGiveUp: 21, outOfRestroom: 22, atPost: 23, atDoor: 24, atService: 25, reported: 26, penDrop: 27, atDesks: 28, deskDone: 29, atRoom: 30, atLoad: 31, atBeltEnd: 32, inspected: 33, atRoomPlace: 34, exitCurb: 35, atKiosk: 36, kioskDone: 37, kioskGiveUp: 38, exitGarage: 39 } as const;
 /** Boarding is called in this many groups, over this share of the time from the start of boarding to the doors closing. */
@@ -183,9 +185,11 @@ const OPEN_FRONT = new Set(['stall']);
 
 /** Half a body's width, metres: how far a spot someone stands at keeps off the walls. */
 const BODY = 0.25;
+/** How far from furniture and seats a place in a line's file or the crowd past it keeps, metres: a body's half width and a little. */
+const STAND_CLEAR = 0.3;
 
 /** The corners of a piece of furniture, in turn round it; the side from the second to the third is its front. */
-function cornersOf(f: Fitting): [number, number][] {
+function cornersOf(f: Pick<Fitting, 'x' | 'y' | 'heading' | 'length' | 'width'>): [number, number][] {
   const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
   const [a, b] = [f.length / 2, f.width / 2];
   return [[a, b], [a, -b], [-a, -b], [-a, b]].map(([p, q]) => [f.x + ux * p - uy * q, f.y + uy * p + ux * q]);
@@ -733,14 +737,16 @@ export class Terminals {
   readonly fittings: Fittings;
   /** Who holds each seat, by person; a seat is free once its holder has gone or got up. */
   private readonly seatHolder: Int32Array;
-  /** Point ids: where to walk before sitting in each seat group; round each carousel; in each shop. */
-  private readonly groupApproach: number[] = [];
+  /** The furniture and seats walkers go round, by floor, as the rectangles they are: where nobody is put to stand. */
+  private readonly solids = [new Solids(), new Solids(), new Solids()];
   /** Each restroom with stalls, by place id: its stalls and who uses and waits for them, and its cleaning. */
   private readonly restrooms = new Map<number, RestroomState>();
   /** The restroom each janitor is on the way to or cleaning, by person. */
   private readonly janitorOf = new Map<number, number>();
   /** Choices about restrooms, apart from the rest so that the rest stay as they were. */
   private readonly restroomRng: Rng;
+  /** The way last shown of someone (`plannedPath`), kept while nothing has happened since: who, and as of when. */
+  private pathShown: { person: number; serial: number; now: number; path: readonly PathVertex[] } | null = null;
   /** Each station's ticket machines, by the place id of its way in. */
   private readonly machines = new Map<number, MachinesState>();
   /** The way in to the station each person buying a ticket is going on to; -1 for none. */
@@ -810,6 +816,7 @@ export class Terminals {
   /** Airside-to-sterile-corridor handoff steps for international gates, cached by holdroom id. */
   private readonly sterileWays = new Map<number, number[]>();
   private readonly airsideFieldId = new Map<number, number>();
+  private readonly gateFieldId = new Map<number, number>();
   /** Bags dropped at check-in: the time, the place, the desk and how many, four numbers each. */
   private readonly dropped: number[] = [];
   private readonly checkinCases: {id:number; at:number; place:number; server:number}[] = [];
@@ -1042,6 +1049,25 @@ export class Terminals {
       const sides = OPEN_FRONT.has(f.kind) ? [0, 2, 3] : [0, 1, 2, 3];
       for (const i of sides) this.eachPiece(f.floor, [c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1]], wall(WALL_THROUGH));
     }
+    // So are the seats: a row at a gate and an armchair in a lounge are solid to everyone but the
+    // party that sits there, which steps in from the floor in front, and out to it (`People.setSeats`).
+    // Until 8 December nothing kept anyone out of them: in ten minutes of a morning 3,000 walked
+    // through a row or a chair that was not theirs, on the way to their own seat, a gate or a shop.
+    // A row is a wall to the walking grid too, which leads round its ends. An armchair is not: it
+    // is smaller than a cell, and a walker steps round it where it stands (`nextStretch`). Counted
+    // as a wall across every step of the grid it stood on, a lounge's chairs made the way through
+    // it to its door dearer than the way out through its glass, which is the way its guests then left.
+    const onlyStoodRound = (floor: number, ax: number, ay: number, bx: number, by: number): void => obstacles[floor].add(ax, ay, bx, by);
+    for (const solid of seatSolids(this.fittings)) {
+      const c = cornersOf({ x: solid.x, y: solid.y, heading: solid.heading, length: solid.length, width: solid.width });
+      for (let i = 0; i < 4; i += 1) this.eachPiece(solid.floor, [c[i][0], c[i][1], c[(i + 1) % 4][0], c[(i + 1) % 4][1]], solid.kind === 'gate' ? wall(WALL_THROUGH) : onlyStoodRound);
+    }
+    // The same pieces as the rectangles they are, for where nobody is put to stand: a line's file
+    // past its ropes and the crowd past that keep off them (`layOutLine`'s `tail`). The crowd, which
+    // asked only whether a place was on the floor, stood people in the rows of seats beside a gate.
+    for (const f of [...this.fittings.items.filter((q) => WALKED_ROUND.has(q.kind) && !OPEN_FRONT.has(q.kind)), ...seatSolids(this.fittings)]) {
+      for (const floor of floorsIn(this.plan.floorsAt(f.floor, f.x, f.y))) this.solids[floor].add(f.x, f.y, f.heading, f.length, f.width);
+    }
     // The walls, and the glass along the floors' edges where a road runs through them, each at the height it was made for.
     for (const w of this.plan.walls) this.eachPiece(w.floor, w.pts, (floor, ax, ay, bx, by) => obstacles[floor].add(ax, ay, bx, by));
     for (const w of this.plan.roadside) this.eachPiece(w.floor, w.pts, (floor, ax, ay, bx, by) => obstacles[floor].add(ax, ay, bx, by), w.h);
@@ -1067,9 +1093,8 @@ export class Terminals {
     this.bridges = new PassengerBridges(layout, this.plan, this.people, this.fittings, parked);
     this.curbWalks = new CurbWalks(layout, this.plan, this.people, obstacles);
     this.garageWalks = new GarageWalks(layout, rng.fork('garage'));
-    this.people.setSeats(this.fittings.seats);
+    this.people.setSeats(this.fittings.seats, this.fittings.entries);
     this.seatHolder = new Int32Array(this.fittings.seats.length / 3).fill(-1);
-    for (const g of this.fittings.groups) this.groupApproach.push(this.people.addPoint(g.ax, g.ay));
     for (const [wayId, fit] of this.fittings.ticketMachines) {
       const way = this.plan.places[wayId];
       const grid = this.plan.grids[way.floor];
@@ -1436,6 +1461,30 @@ export class Terminals {
 
   /** The walk to where a place's queue is joined, at the far end of its ropes; made the first time it is needed. */
   /**
+   * The field a walk to a gate goes down: to where its boarding line is joined, a step past the
+   * far end of its ropes, and not to its door. The door stands at the head of that line, inside
+   * the ropes, and at gates where they shut its cell in (D4, 8 December) everyone walking up to
+   * the gate, to wait or to board, stepped through them to reach it.
+   */
+  private gateField(holdroom: Place): number {
+    let id = this.gateFieldId.get(holdroom.id);
+    if (id === undefined) {
+      id = this.field(holdroom);
+      this.queueAt(holdroom);
+      const line = this.queues.get(holdroom.id);
+      if (line) {
+        const spot = { x: 0, y: 0, dx: 0, dy: 0 };
+        line.spotAt(line.roped + Math.min(line.tailRoom, GATE_SHORT), spot);
+        const grid = this.plan.grids[holdroom.floor];
+        const cell = grid.cellAt(spot.x, spot.y);
+        if (cell >= 0 && cell !== holdroom.cell) id = this.people.addGoalField(holdroom.floor, [cell], grid.cx[cell], grid.cy[cell]);
+      }
+      this.gateFieldId.set(holdroom.id, id);
+    }
+    return id;
+  }
+
+  /**
    * The way on from a checkpoint's lanes to the floor beyond security: on the hall's floor, to the
    * nearest of its cells near the checkpoint that the concourse's floor goes on from beside. The
    * screened step across there, not where they stand at the end of their lane, which may be a
@@ -1561,9 +1610,11 @@ export class Terminals {
         }
       }
       if (cell < 0) cell = grid.nearestCell(ex, ey, 30);
-      // Then to the middle of that cell, which is in sight of the point, and on to it: the walk ends
-      // anywhere in the cell or one beside it, from where the point may not be in sight.
-      if (cell >= 0) way = [STEP.walk, this.people.addGoalField(place.floor, [cell], grid.cx[cell], grid.cy[cell]), STEP.point, this.people.addPoint(grid.cx[cell], grid.cy[cell]), STEP.point, this.people.addPoint(ex, ey)];
+      // Then on to the point, straight from wherever the walk leaves them in sight of it, and
+      // round what stands between where it does not (`People.toPoint`). Until 8 December by the
+      // middle of that cell first, since nobody went round anything on the way to a point: a turn
+      // out of everyone's way at every line, and a step back for those the walk had taken past it.
+      if (cell >= 0) way = [STEP.walk, this.people.addGoalField(place.floor, [cell], grid.cx[cell], grid.cy[cell]), STEP.point, this.people.addPoint(ex, ey)];
     }
     this.entryWays.set(place.id, way);
     return way;
@@ -1645,19 +1696,6 @@ export class Terminals {
       this.nearSeats.set(place.id, list);
     }
     return list;
-  }
-
-  /** The group a seat belongs to. */
-  private groupOfSeat(seat: number): number {
-    const groups = this.fittings.groups;
-    let lo = 0;
-    let hi = groups.length - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (groups[mid].first <= seat) lo = mid;
-      else hi = mid - 1;
-    }
-    return lo;
   }
 
   /** People sitting down now, and how many seats there are. */
@@ -2313,7 +2351,7 @@ export class Terminals {
         }
       }
     }
-    return { heading, wanted, front, reached: reached(area.x, area.y, area.length, area.width), area, ownRows, tail: (x, y) => standable(x, y) && !inDesks(x, y) && !inOtherLine(x, y) };
+    return { heading, wanted, front, reached: reached(area.x, area.y, area.length, area.width), area, ownRows, tail: (x, y) => standable(x, y) && !inDesks(x, y) && !inOtherLine(x, y) && !this.solids[place.floor].holds(x, y, STAND_CLEAR) };
   }
 
   /**
@@ -2372,13 +2410,19 @@ export class Terminals {
     return best;
   }
 
+  /**
+   * The shops a party waiting for a gate may go to: the eight nearest it on foot, within 450 m of
+   * walking. Until 8 December the nearest as the crow flies that could be walked to at all, which
+   * from the end of a pier is one on the next pier, kilometres round by the way the floor goes.
+   */
   private shopsNear(holdroom: Place): Place[] {
     let list = this.nearShops.get(holdroom.id);
     if (!list) {
       const walkToGate = this.plan.field(holdroom);
+      const metres = this.plan.grids[FLOOR.airside].cell / STRAIGHT;
       list = this.shops
         .filter((s) => s.floor === FLOOR.airside && walkToGate[s.cell] !== UNREACHABLE)
-        .map((s) => ({ s, d: Math.hypot(s.x - holdroom.x, s.y - holdroom.y) }))
+        .map((s) => ({ s, d: Math.max(Math.hypot(s.x - holdroom.x, s.y - holdroom.y), walkToGate[s.cell] * metres) }))
         .filter((e) => e.d < 450)
         .sort((a, b) => a.d - b.d)
         .slice(0, 8)
@@ -2668,6 +2712,7 @@ export class Terminals {
   setCheckpointClosed(placeId: number, closed: boolean): string | null {
     const place = this.plan.places[placeId];
     if (!place || place.kind !== 'checkpoint' || this.closedCheckpoints.has(placeId) === closed) return null;
+    this.pathShown = null;
     const next = new Set(this.closedCheckpoints);
     if (closed) next.add(placeId);
     else next.delete(placeId);
@@ -2927,7 +2972,7 @@ export class Terminals {
     }
     const shops = this.shopsNear(holdroom).filter((shop) => this.canVisitShop(shop, this.people.size[person]));
     if (visit.boardingOpen || spare < 1500 || !shops.length || !this.rng.chance(0.7)) {
-      this.people.setScript(person, [STEP.walk, this.field(holdroom), STEP.notify, EVENT.atGate]);
+      this.people.setScript(person, [STEP.walk, this.gateField(holdroom), STEP.notify, EVENT.atGate]);
       return;
     }
     const shop = this.rng.pick(shops);
@@ -2952,7 +2997,7 @@ export class Terminals {
       this.missed(person, visit.outboundCancelled);
       return;
     }
-    const board = [STEP.walk, this.field(holdroom), STEP.queue, this.queueAt(holdroom), STEP.notify, EVENT.board];
+    const board = [STEP.walk, this.gateField(holdroom), STEP.queue, this.queueAt(holdroom), STEP.notify, EVENT.board];
     if (visit.boardingOpen) {
       this.people.setScript(person, board);
       return;
@@ -2960,8 +3005,7 @@ export class Terminals {
     const until = [STEP.until, this.signalOf(visit)];
     const seat = this.takeSeats(person, holdroom, 'gate');
     if (seat >= 0) {
-      const way = placed ? [] : [STEP.point, this.groupApproach[this.groupOfSeat(seat)]];
-      this.people.setScript(person, [...way, STEP.sit, seat, ...until, ...board]);
+      this.people.setScript(person, [STEP.sit, seat, ...until, ...board]);
       if (placed) {
         // Already in the seat.
         this.people.x[person] = this.people.px[person] = this.fittings.seats[seat * 3];
@@ -2986,7 +3030,7 @@ export class Terminals {
     const keep = CONFIG.travellers.keepTime;
     const meant = this.rng.range(...keep.stay);
     const dwell = Math.round(Math.min(spare - keep.margin, meant));
-    const toGate = [STEP.walk, this.field(holdroom), STEP.notify, EVENT.atGate];
+    const toGate = [STEP.walk, this.gateField(holdroom), STEP.notify, EVENT.atGate];
     if (dwell < 120 || visit.boardingOpen || !this.canVisitShop(shop, this.people.size[person])) {
       this.activityPlace[person] = -1;
       this.people.setScript(person, toGate);
@@ -3034,7 +3078,7 @@ export class Terminals {
     const holdroom = this.holdroomOf(visit);
     this.activityPlace[person] = -1;
     if (!holdroom) return;
-    const toGate = [STEP.walk, this.field(holdroom), STEP.notify, EVENT.atGate];
+    const toGate = [STEP.walk, this.gateField(holdroom), STEP.notify, EVENT.atGate];
     this.people.setScript(person, toGate);
     if (!shop || visit.boardingOpen || departureClosed(visit)) return;
     if (shop.kind === 'shop' && !this.rng.chance(CONFIG.concessions.retailPurchaseChance)) return;
@@ -4388,13 +4432,13 @@ export class Terminals {
         // The gate changed while they made their way: on to the one the aircraft is at now.
         const gate = this.holdroomOf(visit);
         if (gate && Math.hypot(people.x[person] - gate.x, people.y[person] - gate.y) > GATE_REACH) {
-          people.setScript(person, [STEP.walk, this.field(gate), STEP.queue, this.queueAt(gate), STEP.notify, EVENT.board]);
+          people.setScript(person, [STEP.walk, this.gateField(gate), STEP.queue, this.queueAt(gate), STEP.notify, EVENT.board]);
           return;
         }
         if (this.bridges.contact(visit)) {
           const passage = this.bridges.passage(visit, this.now);
           if (!passage || this.bridges.flightOf(person) !== visit) {
-            if (gate && this.now < visit.etd - 120) people.setScript(person, [STEP.walk, this.field(gate), STEP.queue, this.queueAt(gate), STEP.notify, EVENT.board]);
+            if (gate && this.now < visit.etd - 120) people.setScript(person, [STEP.walk, this.gateField(gate), STEP.queue, this.queueAt(gate), STEP.notify, EVENT.board]);
             else this.missed(person);
             return;
           }
@@ -4762,7 +4806,7 @@ export class Terminals {
           if (!holdroom || this.people.floor[person] !== FLOOR.airside || this.people.waitingFor(person) !== signal) continue;
           const away = Math.hypot(this.people.x[person] - holdroom.x, this.people.y[person] - holdroom.y) > 40;
           const call = away ? [] : [STEP.wait, boardingGroupDelay(visit, now, this.rng)];
-          this.people.setScript(person, [...call, STEP.walk, this.field(holdroom), STEP.queue, this.queueAt(holdroom), STEP.notify, EVENT.board]);
+          this.people.setScript(person, [...call, STEP.walk, this.gateField(holdroom), STEP.queue, this.queueAt(holdroom), STEP.notify, EVENT.board]);
         }
       }
       if (!this.boarding.has(visit.id)) {
@@ -5298,12 +5342,14 @@ export class Terminals {
     if (points) return points;
     // From the post's door, the first point of its way, along the rest; and back, to the door.
     const [door, ...walk] = this.staffWayOf(post.place).ways[Math.max(0, post.server)];
-    const back = [...walk.slice(0, -1).reverse(), door].map(([x, y]) => this.people.addPoint(x, y));
+    // Points of the staff's own way: laid clear of the walls and of all furniture but what the
+    // place's staff stand in (`staffWay`), and walked straight, behind the counters.
+    const back = [...walk.slice(0, -1).reverse(), door].map(([x, y]) => this.people.addPoint(x, y, NaN, true));
     let legs = 0;
     walk.forEach(([x, y], i) => (legs += Math.hypot(x - (walk[i - 1] ?? door)[0], y - (walk[i - 1] ?? door)[1])));
     // At an office's counter, the agent faces the hall; at customs, each officer as their spot is turned.
     const facing = this.serviceOfHall.get(post.place.id)?.service.agent[2] ?? this.customsOfficer(post)?.[2] ?? NaN;
-    points = { door, post: walk.at(-1) ?? door, to: walk.map(([x, y], i) => this.people.addPoint(x, y, i === walk.length - 1 ? facing : NaN)), back, doorAt: back[back.length - 1], legs };
+    points = { door, post: walk.at(-1) ?? door, to: walk.map(([x, y], i) => this.people.addPoint(x, y, i === walk.length - 1 ? facing : NaN, true)), back, doorAt: back[back.length - 1], legs };
     this.postPoints.set(key, points);
     return points;
   }
@@ -5488,27 +5534,35 @@ export class Terminals {
   // ---- restrooms -----------------------------------------------------------------------------
 
   /**
-   * The restroom with stalls nearest someone on their floor, within a few hundred metres and
-   * reachable on foot, that is open and has a place to wait free: not one being cleaned, nor one
-   * whose line already fills its places to wait. Not `but`.
+   * Metres on foot from a cell of a floor to a place on it, down the walking grid; Infinity where
+   * it cannot be walked to. Never less than (x, y) is from it straight.
+   */
+  private onFoot(floor: number, cell: number, x: number, y: number, place: Place): number {
+    const straight = Math.hypot(place.x - x, place.y - y);
+    if (cell < 0) return straight;
+    const steps = this.plan.field(place)[cell];
+    return steps === UNREACHABLE ? Infinity : Math.max(straight, (steps * this.plan.grids[floor].cell) / STRAIGHT);
+  }
+
+  /**
+   * The restroom with stalls nearest someone on their floor on foot, within a few hundred metres
+   * of walking, that is open and has a place to wait free: not one being cleaned, nor one whose
+   * line already fills its places to wait. Not `but`. Until 8 December the nearest as the crow
+   * flies that could be walked to at all: from International A's pier that was one across the
+   * apron, 1.7 km there round by the way the floor goes and as far back, and the way drawn for
+   * whoever was sent said so.
    */
   private nearestRestroom(person: number, but?: RestroomState): RestroomState | null {
     const people = this.people;
     const floor = people.floor[person];
-    const grid = this.plan.grids[floor];
     const px = people.x[person], py = people.y[person];
-    const cell = grid.cellAt(px, py);
+    const cell = this.plan.grids[floor].cellAt(px, py);
     let best: RestroomState | null = null;
     let nearest: number = CONFIG.restrooms.reach;
     for (const r of this.restrooms.values()) {
-      if (r.place.floor !== floor || r === but || !this.roomAt(r)) continue;
-      const d = Math.hypot(r.place.x - px, r.place.y - py);
-      if (d >= nearest) continue;
-      if (cell >= 0) {
-        const ok = grid.canReach(cell, r.place.cell);
-        if (ok === false || (ok === null && this.plan.field(r.place)[cell] === UNREACHABLE)) continue;
-      }
-      [best, nearest] = [r, d];
+      if (r.place.floor !== floor || r === but || !this.roomAt(r) || Math.hypot(r.place.x - px, r.place.y - py) >= nearest) continue;
+      const d = this.onFoot(floor, cell, px, py, r.place);
+      if (d < nearest) [best, nearest] = [r, d];
     }
     return best;
   }
@@ -5694,14 +5748,8 @@ export class Terminals {
     // Somewhere in the same concourse: within a few hundred metres, and reachable on foot.
     const x = this.people.x[person];
     const y = this.people.y[person];
-    const grid = this.plan.grids[floor];
-    const cell = grid.cellAt(x, y);
-    const options = this.shops.filter((s) => {
-      if (s.floor !== floor || Math.hypot(s.x - x, s.y - y) >= WANDER.reach) return false;
-      if (cell < 0) return true;
-      const ok = grid.canReach(cell, s.cell);
-      return ok !== null ? ok : this.plan.field(s)[cell] !== UNREACHABLE;
-    });
+    const cell = this.plan.grids[floor].cellAt(x, y);
+    const options = this.shops.filter((s) => s.floor === floor && Math.hypot(s.x - x, s.y - y) < WANDER.reach && this.onFoot(floor, cell, x, y, s) < WANDER.reach);
     if (!options.length) {
       this.people.setScript(person, [STEP.leave, 0]);
       return;
@@ -5765,6 +5813,104 @@ export class Terminals {
 
   recentDrops(): readonly number[] {
     return this.dropped;
+  }
+
+  /**
+   * The way someone is going to walk from where they are, as the points they turn at
+   * (`People.plannedPath`): all that their script has them walk, and on past its end by what they
+   * are expected to be told there (`expectedNext`). It is the way they do walk unless something
+   * nobody can expect comes between: a restroom or a shop on the way, a gate changed, a flight
+   * cancelled, a counter other than the likeliest calling them. Asked at every frame drawn of
+   * whoever is being shown, and the same until the simulation steps or is told something, so
+   * worked out once for each.
+   */
+  plannedPath(person: number): readonly PathVertex[] {
+    const shown = this.pathShown;
+    const serial = this.people.serial[person];
+    if (shown && shown.person === person && shown.serial === serial && shown.now === this.now) return shown.path;
+    const path = this.people.plannedPath(person, (x, y, floor, point) => this.expectedNext(person, x, y, floor, point));
+    // On along the jet bridge to the aircraft's door, for someone whose way ends where they step
+    // onto it: at the gate's door, sent there from its reader, or still in its line and expected
+    // to be. Until 8 December their way ended at the door, and the 40 m beyond it showed only once
+    // they were on the bridge.
+    const aboard = this.boardingBy(person);
+    const end = path[path.length - 1];
+    if (aboard && end && end.floor === FLOOR.airside && Math.hypot(end.x - aboard.points[0].x, end.y - aboard.points[0].y) < 0.5) {
+      for (const at of this.people.boardingWalk(person, aboard.points)) {
+        const last = path[path.length - 1];
+        if (Math.hypot(at.x - last.x, at.y - last.y, at.height - last.h) > 0.25) path.push({ x: at.x, y: at.y, h: at.height, floor: -1, act: ACT.bridge, step: end.step + 1 });
+      }
+    }
+    this.pathShown = { person, serial, now: this.now, path };
+    return path;
+  }
+
+  /**
+   * The way aboard of someone whose script ends at the gate's reader or at the door of its bridge,
+   * and whose flight is boarding by a bridge that is there: the one they are, or will be, sent
+   * along (`onServed`, `onNotify`'s `board` and `enterBridge`). None for anyone else. It changes
+   * nothing.
+   */
+  private boardingBy(person: number): Passage | undefined {
+    const people = this.people;
+    if (people.bridge[person] || (people.flags[person] & KIND_MASK) !== KIND.departing) return undefined;
+    const [kind, event] = people.finalStep(person);
+    if (kind !== STEP.notify || (event !== EVENT.board && event !== EVENT.enterBridge)) return undefined;
+    const visit = this.book.visits.get(people.visit[person]);
+    if (!visit || !visit.boardingOpen || departureClosed(visit) || !this.bridges.contact(visit)) return undefined;
+    if (event === EVENT.enterBridge && this.bridges.flightOf(person) !== visit) return undefined;
+    return this.bridges.passageShown(visit, this.now);
+  }
+
+  /**
+   * The steps someone whose script has run out at (x, y) on `floor` is expected to be given there,
+   * for showing their way on: a departing passenger come through security, or done at a shop or a
+   * restroom, goes on to their gate; one at a check-in kiosk, on by the desk for their bags if
+   * they have any, security and the walk to the gate, as `kioskDone` sends them. None for anyone
+   * else, or for what cannot be known before it happens: which seat they find at the gate.
+   */
+  private expectedNext(person: number, x: number, y: number, floor: number, point: (x: number, y: number) => number): number[] {
+    const people = this.people;
+    if ((people.flags[person] & KIND_MASK) !== KIND.departing) return [];
+    const visit = this.book.visits.get(people.visit[person]);
+    if (!visit || departureClosed(visit)) return [];
+    const gate = this.holdroomOf(visit);
+    if (!gate) return [];
+    const [kind, event] = people.finalStep(person);
+    if (kind !== STEP.notify) return [];
+    switch (event) {
+      case EVENT.board: {
+        // From the gate's reader to the door of its bridge, as `onNotify` sends whoever has been
+        // let through while the flight boards by it.
+        const aboard = floor === FLOOR.airside ? this.boardingBy(person) : undefined;
+        return aboard ? [...this.bridges.scannerWay(visit, aboard, x, y, point), STEP.notify, EVENT.enterBridge] : [];
+      }
+      case EVENT.airside:
+      case EVENT.atShop:
+      case EVENT.shop:
+      case EVENT.atRestroom:
+      case EVENT.stallDone:
+      case EVENT.washed:
+      case EVENT.restroomGiveUp:
+      case EVENT.outOfRestroom:
+        return floor === gate.floor ? [STEP.walk, this.gateField(gate)] : [];
+      case EVENT.atKiosk:
+      case EVENT.kioskDone:
+      case EVENT.kioskGiveUp: {
+        if (floor !== FLOOR.landside) return [];
+        const area = this.areaOf(visit);
+        const checkpoint = this.divertedTo.get(area) ?? this.plan.checkpoint.get(area) ?? [...this.plan.checkpoint.values()][0];
+        if (!checkpoint) return [];
+        const next = this.kioskNextCheckin[person];
+        const checkin = next >= 0 ? this.plan.places[next] : undefined;
+        const steps: number[] = [];
+        if (this.bags[person] > 0 && checkin) steps.push(...this.entryWay(checkin), STEP.queue, this.queueAt(checkin));
+        steps.push(...this.entryWay(checkpoint), STEP.queue, this.queueAt(checkpoint), STEP.walk, this.airsideField(checkpoint), STEP.floor, FLOOR.airside, STEP.walk, this.gateField(gate));
+        return steps;
+      }
+      default:
+        return [];
+    }
   }
 
   /** A number that changes if anything about the people does; for the determinism test. */
@@ -6210,11 +6356,12 @@ export class Terminals {
     }
     const drop = this.checkinCases.find((c) => c.id === id && now >= c.at && now - c.at <= 6);
     if (drop) return 'On check-in belt';
+    const claim = this.reclaim.inspectCase(id, now);
     for (const s of this.services) {
-      if (s.carrying.includes(id)) return 'Swept by runner';
+      // A runner sent for a case has it once it is off the belt: until then it goes round.
+      if (s.carrying.includes(id) && (!claim || claim.carried)) return 'Swept by runner';
       if (s.held.includes(id) || s.behind.includes(id)) return 'At Baggage Office';
     }
-    const claim = this.reclaim.inspectCase(id, now);
     if (claim) {
       const { hallName, beltLabel } = this.carouselLabel(claim.carousel);
       return describeClaimStage(claim, hallName, beltLabel, now).short;
@@ -6268,7 +6415,13 @@ export class Terminals {
     // Find active baggage service office holding or sweeping this bag.
     let serviceHit: { service: ServiceState; mode: 'carrying' | 'pen' | 'behind'; spot: number } | null = null;
     for (const s of this.services) {
-      if (s.carrying.includes(id)) { serviceHit = { service: s, mode: 'carrying', spot: -1 }; break; }
+      // A case a runner has been sent for is the runner's once off the belt: until then it goes
+      // round, and is told of as the belt's (until 8 December as carried from the moment the
+      // runner set out, and found where the runner was, still on their way to it).
+      if (s.carrying.includes(id)) {
+        if (!claim || claim.carried) serviceHit = { service: s, mode: 'carrying', spot: -1 };
+        break;
+      }
       const spot = s.held.indexOf(id);
       if (spot >= 0) { serviceHit = { service: s, mode: 'pen', spot }; break; }
       if (s.behind.includes(id)) { serviceHit = { service: s, mode: 'behind', spot: -1 }; break; }
@@ -6444,7 +6597,7 @@ export class Terminals {
       }
     }
     for (const s of this.services) {
-      if (s.carrying.includes(id) && s.runner >= 0 && this.people.alive[s.runner]) {
+      if (s.carrying.includes(id) && s.runner >= 0 && this.people.alive[s.runner] && (this.reclaim.inspectCase(id, now)?.carried ?? true)) {
         return { x: this.people.x[s.runner], y: this.people.y[s.runner], h: this.people.h[s.runner] + 0.5 };
       }
       const spot = s.held.indexOf(id);

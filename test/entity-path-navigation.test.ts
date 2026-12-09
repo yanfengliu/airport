@@ -50,11 +50,17 @@ describe('Entity planned paths, destinations, and floor-level switching', () => 
       const role = t.people.role[i];
       const moving = t.people.plannedPath(i).length >= 2;
       const onDepartures = t.people.floor[i] === FLOOR.landside || t.people.floor[i] === FLOOR.airside;
+      // Out of doors with some of the walk left, by the walk itself and not by the path asked
+      // about: at its end they stand, waiting for a ride or about to go in, and their way is where
+      // they are (until 8 December whoever was first out of doors was taken, moving or not, and
+      // the test turned on who that happened to be).
+      const curbEnd = t.people.curb[i] !== 0 ? t.people.curbTarget(i) : null;
+      const walkLeft = curbEnd ? Math.hypot(curbEnd.x - t.people.x[i], curbEnd.y - t.people.y[i]) : 0;
       if (role === ROLE.passenger && depWalker < 0 && moving && onDepartures && t.people.curb[i] === 0 && t.people.bridge[i] === 0) {
         depWalker = serial;
       } else if (role === ROLE.passenger && arrWalker < 0 && moving && t.people.floor[i] === FLOOR.arrivals && t.people.curb[i] === 0 && t.people.bridge[i] === 0) {
         arrWalker = serial;
-      } else if (role === ROLE.passenger && outdoorWalker < 0 && t.people.curb[i] !== 0) {
+      } else if (role === ROLE.passenger && outdoorWalker < 0 && t.people.curb[i] !== 0 && walkLeft > 3) {
         outdoorWalker = serial;
       } else if (role !== ROLE.passenger && staffPerson < 0) {
         staffPerson = serial;
@@ -66,9 +72,8 @@ describe('Entity planned paths, destinations, and floor-level switching', () => 
     refs.push({ label: 'departures passenger', ref: { kind: 'person', serial: depWalker }, expectMoving: true, expectFloor: 'departures' });
     refs.push({ label: 'arrivals passenger', ref: { kind: 'person', serial: arrWalker }, expectMoving: true, expectFloor: 'arrivals' });
     refs.push({ label: 'terminal staff', ref: { kind: 'person', serial: staffPerson } });
-    if (outdoorWalker > 0) {
-      refs.push({ label: 'curb/garage walker', ref: { kind: 'person', serial: outdoorWalker }, expectMoving: true, expectFloor: 'off' });
-    }
+    expect(outdoorWalker, 'a passenger part-way along a walk at a curb or on a garage deck exists').toBeGreaterThan(0);
+    refs.push({ label: 'curb/garage walker', ref: { kind: 'person', serial: outdoorWalker }, expectMoving: true, expectFloor: 'off' });
 
     // 2. Moving aircraft (approach / landing / taxiIn / taxiOut / takeoff / climb)
     const movingAircraft = sim.airside.aircraft.find(

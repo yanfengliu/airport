@@ -497,6 +497,31 @@ export const CONFIG = {
      */
     arrived: 12,
     enterReach: 30,
+    /**
+     * How a walker picks its way ahead (`LookAhead`, src/sim/behaviour/walking/steering.ts): of the
+     * next `cells` cells down the field, 40 m of it, it walks straight to the furthest it can reach
+     * `clear` metres clear of the walls, ropes, furniture and seats, half a body's width; and where
+     * that is the last of them, of as many again and again, to `most` cells, 320 m. Looking 20 m
+     * ahead, a walk across an open hall aslant the grid bent a twentieth longer than straight;
+     * 40 m and no further, it was two straight stretches with a bend of up to 27 degrees between.
+     * Where the field's next step is through something with no way round into it, the corner of a
+     * line's ropes, it looks for a way round to one of the next `past` cells instead.
+     */
+    look: { cells: 16, most: 128, past: 5, clear: 0.25 },
+    /**
+     * The ways round what stands between a walker and a place near it (`RoundSpec`,
+     * src/sim/behaviour/walking/ways-round.ts): looked for over points `step` metres apart, within
+     * `reach` metres of the two places, `clear` metres clear of things, and `tight` through a gap a
+     * body only just passes, as between the armchairs of two lounge tables.
+     */
+    round: { step: 0.25, clear: 0.25, tight: 0.1, reach: 8 },
+    /**
+     * Metres from where a walk ends within which someone whose next step would be through
+     * something, and who is to join a line there, joins it from where they stand instead: the line
+     * takes them round its own ropes. A gate's door stands at the head of its boarding line, inside
+     * the ropes, and everyone walking up to board stepped through them to reach it.
+     */
+    lineNear: 15,
   },
 
   restrooms: {
@@ -692,6 +717,8 @@ export const CONFIG = {
     maxDropHold: 85,
     /** Hard cap on how long a pick-up vehicle may be held waiting for an arriving party walking out, seconds. */
     maxPickUpHold: 125,
+    /** A vehicle at its cap stays for someone within `within` metres of the end of their walk to it, `wait` seconds more at the most. */
+    lastSteps: { within: 25, wait: 40 },
   },
 
   garageParking: {
