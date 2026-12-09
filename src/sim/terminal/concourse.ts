@@ -98,17 +98,9 @@ export function concourseOf(grid: NavGrid, rooms: readonly BoxedRoom[], least = 
   return { on, inRoom };
 }
 
-/**
- * Whether a room lies across a way: the concourse on one side of it is further from that on
- * another, round every room, than `most`, what a walker counts a step through a room's wall
- * (`CONFIG.walking.roomWallThrough`, tenths of a cell). Walled, it would be walked through all the
- * same. A wall on the grid in the way round counts what the grid counts it.
- *
- * To be asked before the room's own walls are put on the grid.
- */
-export function liesAcrossAWay(grid: NavGrid, concourse: Concourse, poly: RoomOutline, most: number): boolean {
-  const { on, inRoom } = concourse;
-  // The concourse's cells beside the room.
+/** The concourse's cells beside a room: a step from a cell of its floor, through no wall on the grid. */
+export function besideRoom(grid: NavGrid, concourse: Concourse, poly: RoomOutline): number[] {
+  const { on } = concourse;
   const beside: number[] = [];
   const { box } = boxedRoom(poly);
   for (let r = Math.max(0, Math.floor((box[1] - grid.y0) / grid.cell)); r <= Math.min(grid.rows - 1, Math.floor((box[3] - grid.y0) / grid.cell)); r += 1) {
@@ -121,31 +113,53 @@ export function liesAcrossAWay(grid: NavGrid, concourse: Concourse, poly: RoomOu
       }
     }
   }
-  if (beside.length < 2) return false;
-  // How far the rest are from the first by the walking grid's own count, through no room: the
-  // nearest first, and no further than the cost of a room's wall.
-  const far = new Map<number, number>([[beside[0], 0]]);
-  const queue: [number, number][] = [[0, beside[0]]];
-  const wanted = new Set(beside);
-  while (queue.length) {
-    let least = 0;
-    for (let q = 1; q < queue.length; q += 1) if (queue[q][0] < queue[least][0]) least = q;
-    const [d, id] = queue[least];
-    queue[least] = queue[queue.length - 1];
-    queue.pop();
-    if (d > (far.get(id) ?? Infinity)) continue;
-    // Every one of them come to: there is a way round.
-    if (wanted.delete(id) && !wanted.size) return false;
-    for (let k = 0; k < 8; k += 1) {
-      const n = grid.neighbours[id * 8 + k];
-      if (n < 0 || inRoom[n]) continue;
-      const to = d + grid.stepCost(id, k) + grid.through[id * 8 + k];
-      if (to > most || to >= (far.get(n) ?? Infinity)) continue;
-      far.set(n, to);
-      queue.push([to, n]);
+  return beside;
+}
+
+/**
+ * How far cells are from the nearest of `from`, by the walking grid's own count and round every
+ * room (through no room's floor), out to `most` tenths of a cell: those further are not in the
+ * map. A wall on the grid in the way counts what the grid counts it.
+ */
+export function roundFrom(grid: NavGrid, concourse: Concourse, from: readonly number[], most: number): Map<number, number> {
+  const far = new Map<number, number>();
+  // Dial's buckets: the costs are whole tenths of a cell.
+  const buckets: number[][] = [];
+  for (const id of from) {
+    if (id < 0 || far.has(id)) continue;
+    far.set(id, 0);
+    (buckets[0] ??= []).push(id);
+  }
+  for (let d = 0; d < buckets.length; d += 1) {
+    for (const id of buckets[d] ?? []) {
+      if (far.get(id) !== d) continue;
+      for (let k = 0; k < 8; k += 1) {
+        const n = grid.neighbours[id * 8 + k];
+        if (n < 0 || concourse.inRoom[n]) continue;
+        const to = d + grid.stepCost(id, k) + grid.through[id * 8 + k];
+        if (to > most || to >= (far.get(n) ?? Infinity)) continue;
+        far.set(n, to);
+        (buckets[to] ??= []).push(n);
+      }
     }
   }
-  return wanted.size > 0;
+  return far;
+}
+
+/**
+ * Whether a room lies across a way: the concourse on one side of it is further from that on
+ * another, round every room, than `most`, what a walker counts a step through a room's wall
+ * (`CONFIG.walking.roomWallThrough`, tenths of a cell). Walled, it would be walked through all the
+ * same. A wall on the grid in the way round counts what the grid counts it.
+ *
+ * To be asked before the room's own walls are put on the grid.
+ */
+export function liesAcrossAWay(grid: NavGrid, concourse: Concourse, poly: RoomOutline, most: number): boolean {
+  const beside = besideRoom(grid, concourse, poly);
+  if (beside.length < 2) return false;
+  // How far the rest are from the first, through no room, no further than the cost of a room's wall.
+  const far = roundFrom(grid, concourse, [beside[0]], most);
+  return beside.some((id) => !far.has(id));
 }
 
 /** The least concourse outside a room's wall, metres, for its way in to be in that wall. */
@@ -162,10 +176,7 @@ const STEP_OUT = 0.8;
  */
 export function doorOnConcourse(ring: readonly number[], usable: (edge: number) => boolean, concourse: (x: number, y: number) => boolean, least = DOOR_LEAST): number {
   const n = ring.length / 2;
-  let twice = 0;
-  for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) twice += ring[j] * ring[i + 1] - ring[i] * ring[j + 1];
-  // Outward is to the right of an edge where the ring runs counter-clockwise.
-  const ccw = twice > 0;
+  const ccw = runsCounterClockwise(ring);
   let [best, most, longest] = [-1, 0, 0];
   for (let i = 0; i < n; i += 1) {
     if (!usable(i)) continue;
@@ -182,6 +193,32 @@ export function doorOnConcourse(ring: readonly number[], usable: (edge: number) 
     if (clear > most + 1e-9 || (clear > most - 1e-9 && length > longest + 1e-9)) [best, most, longest] = [i, clear, length];
   }
   return best;
+}
+
+/** Whether an outline runs counter-clockwise, so that outward is to the right of each edge. */
+function runsCounterClockwise(ring: readonly number[]): boolean {
+  let twice = 0;
+  for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) twice += ring[j] * ring[i + 1] - ring[i] * ring[j + 1];
+  return twice > 0;
+}
+
+/** The concourse's cells a step and two steps outside an edge of a room's outline, asked every half metre along it, as `doorOnConcourse` asks. */
+export function cellsOutside(grid: NavGrid, concourse: Concourse, ring: readonly number[], edge: number): number[] {
+  const n = ring.length / 2;
+  const ccw = runsCounterClockwise(ring);
+  const [ax, ay, bx, by] = [ring[edge * 2], ring[edge * 2 + 1], ring[((edge + 1) % n) * 2], ring[((edge + 1) % n) * 2 + 1]];
+  const length = Math.hypot(bx - ax, by - ay);
+  const cells: number[] = [];
+  if (length < 1e-9) return cells;
+  const [ox, oy] = [((ccw ? 1 : -1) * (by - ay)) / length, ((ccw ? -1 : 1) * (bx - ax)) / length];
+  for (let s = DOOR_STEP / 2; s < length; s += DOOR_STEP) {
+    const [px, py] = [ax + ((bx - ax) * s) / length, ay + ((by - ay) * s) / length];
+    for (const out of [STEP_OUT, 2 * STEP_OUT]) {
+      const id = grid.cellAt(px + ox * out, py + oy * out);
+      if (id >= 0 && concourse.on[id] >= 0 && !cells.includes(id)) cells.push(id);
+    }
+  }
+  return cells;
 }
 
 /**

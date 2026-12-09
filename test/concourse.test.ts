@@ -11,7 +11,7 @@
 import { describe, expect, it } from 'vitest';
 import { CONFIG } from '../src/sim/config.ts';
 import { NavGrid } from '../src/sim/behaviour/walking/grid.ts';
-import { boxedRoom, CONCOURSE_LEAST, concourseOf, DOOR_LEAST, doorOnConcourse, liesAcrossAWay, onTheConcourse, segmentsMeet } from '../src/sim/terminal/concourse.ts';
+import { besideRoom, boxedRoom, cellsOutside, CONCOURSE_LEAST, concourseOf, DOOR_LEAST, doorOnConcourse, liesAcrossAWay, onTheConcourse, roundFrom, segmentsMeet } from '../src/sim/terminal/concourse.ts';
 
 /** The terminals' cells, and what a walker counts a step through a room's wall. */
 const CELL = 2.5;
@@ -212,5 +212,51 @@ describe('the way into a room', () => {
     expect(doorOnConcourse(long, every, (x, y) => y < 0 || (x > 4 && y < 2))).toBe(0);
     // An edge `usable` says no to is passed over, however much concourse is outside it.
     expect(doorOnConcourse(square, (edge) => edge !== 0, outside)).toBe(1);
+  });
+});
+
+describe('the concourse beside a room, and how far round it a way in is', () => {
+  // What a shop, café or lounge with concourse beside it far from every way in is given another
+  // door by (src/sim/terminal/fittings.ts, `moreDoors`), and a room across a way is found by. A
+  // hall 60 m by 30 m with a room 10 m square in the middle of it: four cells by four of the grid
+  // in the room, the grid's cells 2.5 m.
+  const grid = floorOf(rect(0, 0, 60, 30));
+  const poly = { outer: rect(25, 10, 35, 20) };
+  const concourse = concourseOf(grid, rooms(poly.outer));
+  const at = (ids: readonly number[]): string[] => ids.map((id) => `${grid.cx[id]},${grid.cy[id]}`).sort();
+  const inRoom = [...Array(grid.count).keys()].filter((id) => concourse.inRoom[id]);
+
+  it('is the ring of concourse a step from the floor of the room', () => {
+    expect(inRoom.length).toBe(16);
+    const beside = besideRoom(grid, concourse, poly);
+    // Six cells by six round the four by four.
+    expect(beside.length).toBe(20);
+    expect(new Set(beside).size).toBe(20);
+    for (const id of beside) {
+      expect(concourse.on[id]).toBeGreaterThanOrEqual(0);
+      expect(inRoom.some((r) => Math.max(Math.abs(grid.cx[r] - grid.cx[id]), Math.abs(grid.cy[r] - grid.cy[id])) <= CELL + 1e-9), `cell ${id}`).toBe(true);
+    }
+  });
+
+  it('asks a step and two steps outside an edge, on its outward side whichever way round the outline runs', () => {
+    expect(at(cellsOutside(grid, concourse, poly.outer, 3))).toEqual(['23.75,11.25', '23.75,13.75', '23.75,16.25', '23.75,18.75']);
+    expect(at(cellsOutside(grid, concourse, poly.outer, 1))).toEqual(['36.25,11.25', '36.25,13.75', '36.25,16.25', '36.25,18.75']);
+    // The same room, its outline the other way round: its west edge is its second, its east its fourth.
+    const other = [35, 10, 25, 10, 25, 20, 35, 20];
+    expect(at(cellsOutside(grid, concourse, other, 1))).toEqual(at(cellsOutside(grid, concourse, poly.outer, 3)));
+    expect(at(cellsOutside(grid, concourse, other, 3))).toEqual(at(cellsOutside(grid, concourse, poly.outer, 1)));
+  });
+
+  it('counts how far it is round the room, through none of its floor, and no further than asked', () => {
+    const west = cellsOutside(grid, concourse, poly.outer, 3);
+    const far = roundFrom(grid, concourse, west, 1000);
+    // From the west side to the east round a corner: a step across, three along and another across,
+    // 58 tenths of a cell, from the cells at the ends of the side, and a step more from the middles.
+    expect(cellsOutside(grid, concourse, poly.outer, 1).map((id) => far.get(id)).sort()).toEqual([58, 58, 68, 68]);
+    expect(inRoom.filter((id) => far.has(id))).toEqual([]);
+    expect(far.size).toBe(grid.count - inRoom.length);
+    // Out to a straight step: the four themselves, the four west of them and one north and one south, and no step across.
+    const near = roundFrom(grid, concourse, west, 10);
+    expect([...near.values()].sort()).toEqual([0, 0, 0, 0, 10, 10, 10, 10, 10, 10]);
   });
 });

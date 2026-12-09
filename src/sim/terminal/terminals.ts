@@ -37,7 +37,7 @@ import { CONFIG } from '../config.ts';
 import { AIRCRAFT, AIRLINES, AIRLINE_BY_CODE } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
 import { Concessions, tradingHours, type ConcessionSummary } from './concessions.ts';
-import { BOOTH_FROM_PASSENGER, boothAcross, BRANDS, DESK_FROM_PASSENGER, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, keptRooms, orient, readerAt, roomWalls, seatSolids, withinAny, type Fitting, type Fittings, type SeatKind } from './fittings.ts';
+import { BOOTH_FROM_PASSENGER, boothAcross, BRANDS, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, keptRooms, orient, readerAt, roomWalls, seatSolids, withinAny, type Fitting, type Fittings, type SeatKind } from './fittings.ts';
 import { postAt, staffWay, type Floor, type Point, type StaffWay } from './staff-doors.ts';
 import { AISLE, BELT, JOB, SPOT, atBelt, documentsStop, laneSpot, postOf as lanePost, screeningWays, wayIndex, wayOut, type Lane } from './screening.ts';
 import { cellBeside, linkNear, type Link } from './staff-commutes.ts';
@@ -753,7 +753,7 @@ export class Terminals {
   /** Whether a point stands within the terminals' walls, as drawn. */
   private readonly withinWalls: (x: number, y: number) => boolean;
   private readonly nearShops = new Map<number, Place[]>();
-  private readonly shops: Place[];
+  private shops: Place[];
   private readonly concessions: Concessions;
   private readonly pending: Pending[] = [];
   private pendingAt = 0;
@@ -1082,6 +1082,15 @@ export class Terminals {
     this.openServicePassages();
     // The furniture goes where the queues and the rooms leave it room; walkers then keep clear of it.
     this.fittings = buildFittings(layout, this.plan, this.queues, (place) => this.brandOf(place), (place) => this.islandPartner(place) !== null);
+    // A shop, café or lounge whose room stands with nowhere in it on the walking floor to stand, or
+    // with no way in, is none that people go to or work in: the map draws a dozen where the walking
+    // floor is not, two of them shut all round, and until 9 December their customers were sent in
+    // all the same, through the glass.
+    const standing = new Map(this.fittings.rooms.map((r) => [r.room, r]));
+    this.shops = this.shops.filter((p) => {
+      const room = standing.get(p.room);
+      return !room || (this.fittings.aisles.has(p.id) && room.edges.some((e) => e === EDGE.door || e === EDGE.open));
+    });
     // Customs' secondary rooms are walled, but for their doors: those passing go round them, and
     // those sent there, and its officers, go in and out by the doors. Walls inside as the map's are,
     // to be drawn and walked round with them, kept from as a shop's are.

@@ -759,6 +759,25 @@ function shapeFloors(base: ReturnType<typeof prepareFloors>, shape: FloorShape |
   return { ...base, grids, walls };
 }
 
+/** Of a grid's cells whose middles are in an outline, the one nearest a point; -1 where none is. */
+function cellInside(grid: NavGrid, poly: PolygonData, x: number, y: number): number {
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < poly.outer.length; i += 2) {
+    [x0, x1] = [Math.min(x0, poly.outer[i]), Math.max(x1, poly.outer[i])];
+    [y0, y1] = [Math.min(y0, poly.outer[i + 1]), Math.max(y1, poly.outer[i + 1])];
+  }
+  let [best, nearest] = [-1, Infinity];
+  for (let r = Math.max(0, Math.floor((y0 - grid.y0) / grid.cell)); r <= Math.min(grid.rows - 1, Math.floor((y1 - grid.y0) / grid.cell)); r += 1) {
+    for (let c = Math.max(0, Math.floor((x0 - grid.x0) / grid.cell)); c <= Math.min(grid.cols - 1, Math.floor((x1 - grid.x0) / grid.cell)); c += 1) {
+      const id = grid.index[r * grid.cols + c];
+      if (id < 0 || !insidePolygon(poly, grid.cx[id], grid.cy[id])) continue;
+      const far = Math.hypot(grid.cx[id] - x, grid.cy[id] - y);
+      if (far < nearest) [best, nearest] = [id, far];
+    }
+  }
+  return best;
+}
+
 /** The plan of the terminals: the floors, shaped as `shape` says, and the places on them. */
 function planOf(layout: Layout, airlines: readonly { code: string; areas: readonly string[]; internationalAreas: readonly string[] }[], shape: FloorShape | null, floors: ReturnType<typeof shapeFloors>): TerminalPlan {
   const { buildings, landside, inHall, walkways, departuresHeights, claimAisles, floorEvidence, whole, doorsByArea, closed, grids, walls, drawn, storeysOf, buildingAt, storeyAt, storeyed, paving, curbDecks, curbDoors, roadside, arrivalsSlab } = floors;
@@ -934,7 +953,13 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
     const air = grids[FLOOR.airside].nearestCell(x, y, 25);
     const lower = a.kind !== 'lounge' && floorEvidence.rooms[room] === 'arrivals';
     const floor = lower ? FLOOR.arrivals : air >= 0 ? FLOOR.airside : FLOOR.landside;
-    add(a.kind, a.name ?? (a.kind === 'food' ? 'Café' : a.kind === 'shop' ? 'Shop' : 'Lounge'), floor, x, y, { size: area(a.poly), room });
+    // Where its customers walk to: of the cells whose middles are in it, the one nearest its middle,
+    // where it has any. Until 9 December the cell nearest its middle, wherever that was: outside a
+    // room whose middle lies in a notch of it, as Lego's does, or a step outside the glass of a
+    // small one, as Bun Mee's was, and its customers walked there and on in through the glass.
+    const inside = cellInside(grids[floor], a.poly, x, y);
+    const [px, py] = inside >= 0 ? [grids[floor].cx[inside], grids[floor].cy[inside]] : [x, y];
+    add(a.kind, a.name ?? (a.kind === 'food' ? 'Café' : a.kind === 'shop' ? 'Shop' : 'Lounge'), floor, px, py, { size: area(a.poly), room });
   });
 
   // SFO assigns B/C to Terminal 1, D to Terminal 2 and E/F to Terminal 3.

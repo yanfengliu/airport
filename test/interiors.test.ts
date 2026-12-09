@@ -19,7 +19,10 @@ import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { EDGE, InnerWalls, SIZE, TOILET, boothAcross, insidePolygon, isOpenFloor, roomWalls, type Fitting, type FittingKind, type WalledRoom } from '../src/sim/terminal/fittings.ts';
 import { ACT, POSE, ROLE } from '../src/sim/terminal/people.ts';
-import { FLOOR } from '../src/sim/terminal/plan.ts';
+import { buildTerminalPlan, FLOOR, type Place } from '../src/sim/terminal/plan.ts';
+import { besideRoom, boxedRoom, cellsOutside, concourseOf, roundFrom, type Concourse } from '../src/sim/terminal/concourse.ts';
+import { AIRLINES } from '../src/sim/fleet.ts';
+import { eachInTheWay } from '../src/shared/storeys.ts';
 import { ROPE_FOOT, ServiceQueue, type LineSpot } from '../src/sim/terminal/queue.ts';
 import { loadLayoutFromDisk, repoRoot } from './helpers/layout.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
@@ -179,7 +182,8 @@ describe('the terminals, furnished', () => {
       const n = ring.length / 2;
       const name = `${record.kind} ${record.room} ${areas[record.room].name}`;
       const length = (i: number): number => Math.hypot(ring[((i + 1) % n) * 2] - ring[i * 2], ring[((i + 1) % n) * 2 + 1] - ring[i * 2 + 1]);
-      const door = record.edges.indexOf(EDGE.door);
+      // Its first door, what it is laid out from: one across a way has others (`WalledRoom.door`).
+      const door = record.door ?? -1;
       if (door < 0 || outside(record, door) < 1) {
         const could = [...Array(n).keys()].find((i) => record.edges[i] !== EDGE.open && length(i) >= 2.4 && outside(record, i) >= 1);
         if (could !== undefined) problems.push(`${name}: its door is not where the concourse is, though edge ${could} has ${outside(record, could)} m of it outside`);
@@ -207,6 +211,90 @@ describe('the terminals, furnished', () => {
     // counter or bar on 9 December; the till of a shop tries either side of its front.
     expect(tills.length).toBeGreaterThanOrEqual(42);
     expect(counters.length).toBeGreaterThanOrEqual(64);
+  });
+
+  it('gives every shop, café and lounge a way in near all the concourse beside it, going round it, on every floor its walls stand on: a door on each side of one across a way', () => {
+    // On 9 December 49 Mile Market stood over the only way from Checkpoint C to the C gates, its
+    // door on the checkpoint's side, and whoever shopped there and went on to the gates left through
+    // its glass: 15 steps through it in the ten minutes of test/walking-clear.test.ts, and 11
+    // through the iStore's, beyond. A walker beside a room goes round to a way in when one is nearer
+    // than half what a step through its wall counts, and one passing by it goes in by one door and
+    // out by another. Asked of the walking floors as they were before any room's walls went onto
+    // them, with the rooms standing as the airport has them, and those that lanes, desks or a gate
+    // have taken, whose floor is theirs.
+    const { t, f } = fitted();
+    const areas = layout.terminals.areas;
+    const grids = buildTerminalPlan(layout, AIRLINES).grids;
+    const rooms = [
+      ...f.rooms.filter((r) => !isOpenFloor(r)).map((r) => ({ room: r.room, arrivals: r.floor === FLOOR.arrivals })),
+      ...f.roomsTaken.map((room) => ({ room, arrivals: t.plan.mappedFloors.rooms[room] === 'arrivals' })),
+    ];
+    const concourses = new Map<number, Concourse>();
+    const concourse = (floor: number): Concourse => {
+      let c = concourses.get(floor);
+      if (!c) concourses.set(floor, (c = concourseOf(grids[floor], rooms.filter((r) => r.arrivals === (floor === FLOOR.arrivals)).map((r) => boxedRoom(areas[r.room].poly)))));
+      return c;
+    };
+    const most = CONFIG.walking.roomWallThrough / 2;
+    const far: string[] = [];
+    let asked = 0;
+    let doors = 0;
+    for (const record of f.rooms) {
+      if (record.kind === 'toilets' || isOpenFloor(record) || !t.plan.places.some((p) => p.room === record.room)) continue;
+      const ring = areas[record.room].poly.outer;
+      const n = ring.length / 2;
+      const ways = [...Array(n).keys()].filter((i) => record.edges[i] === EDGE.door || record.edges[i] === EDGE.open);
+      if (!record.edges.includes(EDGE.door)) continue;
+      if (record.edges.filter((e) => e === EDGE.door).length > 1) doors += 1;
+      const floors = new Set<number>();
+      for (let i = 0; i < n; i += 1) eachInTheWay(t.plan.piecesOn, record.floor, [ring[i * 2], ring[i * 2 + 1], ring[((i + 1) % n) * 2], ring[((i + 1) % n) * 2 + 1]], (floor) => floors.add(floor));
+      for (const floor of floors) {
+        asked += 1;
+        const near = roundFrom(grids[floor], concourse(floor), ways.flatMap((edge) => cellsOutside(grids[floor], concourse(floor), ring, edge)), most);
+        const left = besideRoom(grids[floor], concourse(floor), areas[record.room].poly).filter((id) => !near.has(id));
+        if (left.length) far.push(`${record.kind} ${record.room} ${areas[record.room].name}, floor ${floor}: ${left.length} cells of concourse beside it far from a way in`);
+      }
+    }
+    expect(far).toEqual([]);
+    expect(asked).toBeGreaterThan(100);
+    // Nine with more than one door on 9 December: the seven that lie across a way, and two others.
+    expect(doors).toBeGreaterThanOrEqual(7);
+  });
+
+  it("sends nobody to a shop, café or lounge with no walking floor in its room, stands every customer on the walking floor, and puts each one's place in its room where it can", () => {
+    // The map draws a dozen where the walking floor is not, and until 9 December their customers
+    // were sent to places in them all the same, through the glass; and a room whose middle is in a
+    // notch of it, as Lego's is, had its place outside it, where its customers went first.
+    const { t, f } = fitted();
+    const areas = layout.terminals.areas;
+    const kinds = new Set(['shop', 'food', 'lounge']);
+    const off: string[] = [];
+    for (const [id, spots] of f.aisles) {
+      const place = t.plan.places[id];
+      for (let k = 0; k + 2 < spots.length; k += 3) if (t.plan.grids[place.floor].cellAt(spots[k], spots[k + 1]) < 0) off.push(`${place.name}: (${spots[k].toFixed(1)}, ${spots[k + 1].toFixed(1)})`);
+    }
+    expect(off.slice(0, 8)).toEqual([]);
+    expect(f.aisles.size).toBeGreaterThan(100);
+    // Those sent to: every one with somewhere in it on the walking floor to stand, and a way in.
+    const standing = new Map(f.rooms.map((r) => [r.room, r]));
+    const wayIn = (p: Place): boolean => standing.get(p.room)!.edges.some((e) => e === EDGE.door || e === EDGE.open);
+    const shops = t['shops'] as Place[];
+    expect(shops.filter((p) => standing.has(p.room) && (!f.aisles.has(p.id) || !wayIn(p))).map((p) => p.name)).toEqual([]);
+    // A room with a cell of the walking floor in it has its place in it.
+    const cellIn = (p: Place): boolean => {
+      const grid = t.plan.grids[p.floor];
+      for (let id = 0; id < grid.count; id += 1) if (insidePolygon(areas[p.room].poly, grid.cx[id], grid.cy[id])) return true;
+      return false;
+    };
+    // Those left out, eight on 9 December: each one the walking floor does not reach, not one too
+    // small for its fittings or with its shelves off the floor (`standingInside`).
+    const shut = t.plan.places.filter((p) => kinds.has(p.kind) && standing.has(p.room) && !shops.includes(p));
+    expect(shut.length).toBeGreaterThan(0);
+    expect(shut.length).toBeLessThanOrEqual(10);
+    expect(shut.filter((p) => cellIn(p) && wayIn(p)).map((p) => `${p.name} (${p.room})`)).toEqual([]);
+    const places = t.plan.places.filter((p) => kinds.has(p.kind) && p.room >= 0);
+    expect(places.length).toBeGreaterThan(100);
+    expect(places.filter((p) => !insidePolygon(areas[p.room].poly, p.x, p.y) && cellIn(p)).map((p) => `${p.name} (${p.room})`)).toEqual([]);
   });
 
   it("keeps everything within the terminals' walls as drawn: the furniture, carousels and seats, and wherever people stand, queue, crowd or walk on to", () => {

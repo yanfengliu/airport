@@ -8,28 +8,55 @@
 // the fingerprints of everything it runs, hour by hour, exactly as pinned in test/goldens.json.
 // Bound: seed 7, from 04:00; run the tools with other seeds and starts for more.
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CONFIG } from '../src/sim/config.ts';
 import { DAY_RUNS, readFingerprints, readGoldens } from '../tools/sim/fingerprint.ts';
 import { repoRoot } from './helpers/layout.ts';
 
+/** The processor's time a process has had, seconds, as `ps` gives it (`[dd-][hh:]mm:ss`); NaN once it has gone. */
+function processorSeconds(pid: number): number {
+  try {
+    const text = execFileSync('ps', ['-o', 'time=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+    const [days, time] = text.includes('-') ? text.split('-') : ['0', text];
+    return Number(days) * 86_400 + time.split(':').reduce((sum, part) => sum * 60 + Number(part), 0);
+  } catch {
+    return NaN;
+  }
+}
+
 /**
- * Run one of the benchmark tools to its end: its exit status and everything it printed. A run is
- * stopped after ten minutes, a guard against one that never ends, as the runs judge no time: the
- * people day takes some three minutes alone, and beside the other tests, on this machine's slower
- * cores, more than seven (it was stopped at seven on 9 December, twice, with every other test
- * passing; on 1 December it took 99 s alone).
+ * How much of the processor's time a run may take before it is stopped, seconds: a guard against
+ * one that never ends, as the runs judge no time. The people day takes some three minutes of it
+ * alone on this machine's faster cores, seven and a half on its slower ones. Not the clock's time,
+ * which other sessions on the machine stretch past any guard: a run was stopped at seven minutes
+ * of the clock on 9 December, twice, and at ten the same day, with another session's tests on the
+ * machine, every other test passing, and the people day taking 451 s side by side with the last
+ * commit's 451 s (on 1 December it took 99 s alone).
  */
+const RUN_MOST_PROCESSOR = 900;
+
+/** Run one of the benchmark tools to its end, or to `RUN_MOST_PROCESSOR`: its exit status and everything it printed. */
 const tool = (name: string, args: string[]): Promise<{ status: number | null; output: string }> =>
   new Promise((done) => {
-    const child = spawn(process.execPath, [join(repoRoot, 'tools', 'sim', name), ...args], { timeout: 600_000 });
+    const child = spawn(process.execPath, [join(repoRoot, 'tools', 'sim', name), ...args]);
     let output = '';
+    const guard = setInterval(() => {
+      if (child.pid === undefined || !(processorSeconds(child.pid) > RUN_MOST_PROCESSOR)) return;
+      output += `stopped after ${RUN_MOST_PROCESSOR} s of the processor's time\n`;
+      child.kill();
+    }, 5_000);
     child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
     child.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()));
-    child.on('close', (status) => done({ status, output }));
+    child.on('close', (status) => {
+      clearInterval(guard);
+      done({ status, output });
+    });
   });
+
+/** The clock's guard on a test, past any that the processor's leaves a run: a machine full of other work gives a run its time at a third of the clock's. */
+const CLOCK_MOST = 3 * RUN_MOST_PROCESSOR * 1000;
 
 const goldens = readGoldens();
 const [ROADS, PEOPLE] = Object.keys(DAY_RUNS);
@@ -41,7 +68,7 @@ describe.concurrent('a day on the roads and a day of people', () => {
     expect(run.output).toMatch(/^pass:/m);
     expect(run.status).toBe(0);
     expect(readFingerprints(run.output), `${ROADS} ${PIN}`).toEqual(goldens[ROADS]);
-  }, 660_000);
+  }, CLOCK_MOST);
 
   it('passes the people benchmark on seed 7, exactly as pinned', async () => {
     const run = await tool(DAY_RUNS[PEOPLE].tool, DAY_RUNS[PEOPLE].args);
@@ -67,5 +94,5 @@ describe.concurrent('a day on the roads and a day of people', () => {
     expect(customs.xrayed).toBeGreaterThan(0);
     expect(customs.opened).toBeGreaterThan(0);
     expect(customs.bags).toBeGreaterThanOrEqual(customs.xrayed + customs.opened);
-  }, 660_000);
+  }, CLOCK_MOST);
 });

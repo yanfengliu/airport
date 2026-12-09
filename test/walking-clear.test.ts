@@ -141,9 +141,12 @@ describe('everyone walking in the terminals, ten minutes from 07:00', () => {
 
   it('keeps walls between rooms, held where the map gives them no door', () => {
     expect(total('wall')).toBeLessThan(260);
-    // 45 on 9 December, all through the glass of shops, cafés and lounges; 71 before their doors
-    // were put where the concourse is, and 120 the day before.
-    expect(total('room')).toBeLessThan(70);
+    // 7 on 9 December, all through the glass of shops, cafés and lounges: 45 before a room across a
+    // way had a door on each side, a room the walking floor does not reach had no customers and a
+    // shop's place was in its shop (src/sim/terminal/fittings.ts `moreDoors`, `standingInside`;
+    // src/sim/terminal/plan.ts `cellInside`), 71 before their doors were put where the concourse
+    // is, and 120 the day before.
+    expect(total('room')).toBeLessThan(10);
   });
 
   it('walks nobody through a restroom\'s wall: in and out by its doorway, and round it otherwise', () => {

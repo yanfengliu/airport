@@ -24,7 +24,7 @@ import { FLOOR, type Place, type TerminalPlan } from './plan.ts';
 import { wayToServer, type ServiceQueue } from './queue.ts';
 import { arrivalAmenities } from './arrival-amenities.ts';
 import { planRestroom, RESTROOM, thresholdClear, type RestroomPlan, type RoomChecks } from './restroom-fit.ts';
-import { boxedRoom, concourseOf, doorOnConcourse, liesAcrossAWay, onTheConcourse, type BoxedRoom, type Concourse } from './concourse.ts';
+import { besideRoom, boxedRoom, cellsOutside, concourseOf, doorOnConcourse, liesAcrossAWay, onTheConcourse, roundFrom, type BoxedRoom, type Concourse } from './concourse.ts';
 
 export type FittingKind =
   | 'desk'
@@ -238,6 +238,12 @@ export interface WalledRoom {
    * `roomWalls`, which knows both.
    */
   doorway?: { edge: number; from: number; to: number };
+  /**
+   * The edge of its first door, what stands in it is laid out from (`frontOf`); -1 for none. A
+   * shop, café or lounge with concourse beside it far from that door, going round it, has doors on
+   * other sides too (`moreDoors`).
+   */
+  door?: number;
   /** Of a restroom with nothing in it, why: one of `BARE`. */
   bare?: string;
 }
@@ -919,6 +925,22 @@ class Layouter {
   }
 
   /**
+   * Of the concourse's cells beside a room on a floor, those further than `most` round every room
+   * (concourse.ts) from the concourse a step and two steps outside its edges `ways`.
+   */
+  farFromWaysIn(floor: number, poly: PolygonData, ways: readonly number[], most: number): number[] {
+    const [grid, concourse] = [this.grids[floor], this.concourseOf(floor)];
+    const from = ways.flatMap((edge) => cellsOutside(grid, concourse, poly.outer, edge));
+    const near = roundFrom(grid, concourse, from, most);
+    return besideRoom(grid, concourse, poly).filter((id) => !near.has(id));
+  }
+
+  /** A cell of a floor's walking grid at a point, or -1. */
+  cellAt(floor: number, x: number, y: number): number {
+    return this.grids[floor].cellAt(x, y);
+  }
+
+  /**
    * Whether a point is on a concourse of a floor (concourse.ts): what a room's doorway may open
    * on. Not the room next door, not a pocket left between rooms that nobody can come to, and not
    * floor with a wall the map draws between it and the concourse.
@@ -1346,8 +1368,15 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
       continue;
     }
     const record: WalledRoom = { room, kind: area.kind, floor, edges: walls(out, area.poly, floor) };
+    record.door = record.edges.indexOf(EDGE.door);
     const front = frontOf(out, area.poly, floor, record.edges);
     out.rooms.push(record);
+    if (area.kind !== 'toilets' && place && !lobby(room)) {
+      const floors = new Set<number>();
+      const ring = area.poly.outer;
+      for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) eachInTheWay(plan.piecesOn, floor, [ring[j], ring[j + 1], ring[i], ring[i + 1]], (f) => floors.add(f));
+      moreDoors(out, record, area.poly, [...floors]);
+    }
     if (area.kind === 'toilets') {
       restrooms.push(() => restroom(out, record, place?.kind === 'restroom' ? place : undefined, area.poly, shares.has(room), open.get(room)));
       continue;
@@ -1431,7 +1460,7 @@ function frontOf(out: Layouter, poly: PolygonData, floor: number, edges: readonl
     return open + s.span * 0.001;
   };
   let candidates = sides;
-  const door = edges.indexOf(EDGE.door);
+  const door = edges.indexOf(EDGE.door);  // the first door: `walls` gives one
   if (door >= 0) {
     const r = poly.outer;
     const n = r.length / 2;
@@ -1488,6 +1517,51 @@ function walls(out: Layouter, poly: PolygonData, floor: number): number[] {
   if (door >= 0) edges[door] = EDGE.door;
   return edges;
 }
+
+/**
+ * More doors for a shop, café or lounge with concourse beside it far from every way into it. On
+ * each floor its walls stand on, every cell of concourse beside it is to be within half what a
+ * step through a room's wall counts (`CONFIG.walking.roomWallThrough`) of the concourse outside a
+ * door or an open edge of it, going round it; where some is not, the edge with most of that outside
+ * is a door too, and so on. So whoever is beside it goes round to a way in, not through its wall,
+ * and whoever passes from one side of it to another goes in by one door and out by another. The
+ * map draws a few rooms across a way: 49 Mile Market over the only way from Checkpoint C to the C
+ * gates, its door on the checkpoint's side, and until 9 December whoever shopped there and went on
+ * to the gates left through its glass (15 steps through it in the ten minutes of
+ * `test/walking-clear.test.ts`, and 11 through the iStore's, beyond). An aisle is kept clear from
+ * its first door to each of the others, which nothing in it stands in.
+ */
+function moreDoors(out: Layouter, record: WalledRoom, poly: PolygonData, floors: readonly number[]): void {
+  const ring = poly.outer;
+  const n = ring.length / 2;
+  if (record.door === undefined || record.door < 0) return;
+  const length = (i: number): number => Math.hypot(ring[((i + 1) % n) * 2] - ring[i * 2], ring[((i + 1) % n) * 2 + 1] - ring[i * 2 + 1]);
+  const most = CONFIG.walking.roomWallThrough / 2;
+  const added: number[] = [];
+  for (const floor of floors) {
+    for (let more = 0; more < n; more += 1) {
+      const ways = [...Array(n).keys()].filter((i) => record.edges[i] === EDGE.door || record.edges[i] === EDGE.open);
+      const far = new Set(out.farFromWaysIn(floor, poly, ways, most));
+      if (!far.size) break;
+      const concourse = (x: number, y: number): boolean => !insidePolygon(poly, x, y) && far.has(out.cellAt(floor, x, y)) && out.onConcourse(floor, x, y);
+      const door = doorOnConcourse(ring, (i) => record.edges[i] !== EDGE.door && record.edges[i] !== EDGE.open && length(i) >= 2.4, concourse);
+      if (door < 0) break;
+      record.edges[door] = EDGE.door;
+      added.push(door);
+    }
+  }
+  // The aisle: from the middle of the first door to the middle of each other, two metres wide.
+  const middle = (i: number): [number, number] => [(ring[i * 2] + ring[((i + 1) % n) * 2]) / 2, (ring[i * 2 + 1] + ring[((i + 1) % n) * 2 + 1]) / 2];
+  const [ax, ay] = middle(record.door);
+  for (const door of added) {
+    const [bx, by] = middle(door);
+    const half = Math.hypot(bx - ax, by - ay) / 2;
+    if (half > 0.01) out.claim(record.floor, (ax + bx) / 2, (ay + by) / 2, Math.atan2(by - ay, bx - ax), half, AISLE / 2, false, poly);
+  }
+}
+
+/** How wide an aisle is kept from a room's first door to each of its others, metres. */
+const AISLE = 2;
 
 /** A frame at a point, its length along `heading`: `at(f, along, across)` gives points in it. */
 const frameAt = (x: number, y: number, heading: number): { x: number; y: number; ux: number; uy: number } => ({ x, y, ux: Math.cos(heading), uy: Math.sin(heading) });
@@ -2304,9 +2378,20 @@ function shop(out: Layouter, place: Place, poly: PolygonData, fr: Front): void {
   const alongFront = Math.atan2(fr.ux, -fr.uy);
   const intoRoom = headingOf(fr.ux, fr.uy);
   const spots: number[] = [];
+  // Where a customer stands: in the shop, on its floor's walking floor (the map draws a few shops
+  // where that is not, and until 9 December their customers were sent there through the glass).
   const spot = (d: number, c: number, facing: number): void => {
     const [x, y] = at(fr, d, c);
-    if (insidePolygon(poly, x, y) && out.withinWalls(x, y)) spots.push(x, y, facing);
+    if (insidePolygon(poly, x, y) && out.withinWalls(x, y) && out.cellAt(place.floor, x, y) >= 0) spots.push(x, y, facing);
+  };
+  // With none of those, wherever in it there is to stand: a shop too small for its newsstand, or
+  // with its shelves where the walking floor is not, is still a shop (`standingInside`).
+  const standAnywhere = (): void => {
+    if (!spots.length) {
+      const [x, y] = standingInside(out, place.floor, poly, fr);
+      if (!Number.isNaN(x)) spots.push(x, y, intoRoom);
+    }
+    out.spots(place.id, spots);
   };
   if (D < 4.5 || W < 5) {
     const d = Math.max(SIZE.newsstand[1] / 2 + 0.2, D / 2);
@@ -2316,7 +2401,7 @@ function shop(out: Layouter, place: Place, poly: PolygonData, fr: Front): void {
       spot(d - SIZE.newsstand[1] / 2 - 0.8, 0.6, intoRoom);
       spot(d - SIZE.newsstand[1] / 2 - 0.8, -0.6, intoRoom);
     }
-    out.spots(place.id, spots);
+    standAnywhere();
     return;
   }
   // The till, to one side of the way in, facing into the shop; to the other where it does not fit the first.
@@ -2349,7 +2434,7 @@ function shop(out: Layouter, place: Place, poly: PolygonData, fr: Front): void {
     }
   }
   if (spots.length < 6) spot(D / 2, 0, intoRoom);
-  out.spots(place.id, spots);
+  standAnywhere();
 }
 
 /** Cafés: shelves and the counter at the back, tables with chairs in front, and room to queue at the counter. */
@@ -2375,7 +2460,7 @@ function food(out: Layouter, place: Place, poly: PolygonData, fr: Front): void {
   if (counters) {
     for (let c = -Math.min(W / 2 - 1, 2.4); c <= Math.min(W / 2 - 1, 2.4); c += 0.9) {
       const [x, y] = at(fr, counterAt - SIZE.counter[1] / 2 - 0.8, c);
-      if (insidePolygon(poly, x, y) && out.withinWalls(x, y)) spots.push(x, y, intoRoom);
+      if (insidePolygon(poly, x, y) && out.withinWalls(x, y) && out.cellAt(place.floor, x, y) >= 0) spots.push(x, y, intoRoom);
     }
   }
   // Tables in a grid: a set of a table and two chairs, or two sets pushed together for four.
@@ -2407,8 +2492,8 @@ function food(out: Layouter, place: Place, poly: PolygonData, fr: Front): void {
     }
   }
   if (!spots.length) {
-    const [x, y] = at(fr, D / 2, 0);
-    if (out.withinWalls(x, y)) spots.push(x, y, intoRoom);
+    const [x, y] = standingInside(out, place.floor, poly, fr);
+    if (!Number.isNaN(x) && out.withinWalls(x, y)) spots.push(x, y, intoRoom);
   }
   out.spots(place.id, spots);
 }
@@ -2593,6 +2678,25 @@ function lounge(out: Layouter, place: Place, poly: PolygonData, fr: Front): void
       out.group('lounge', floor, place.id, chairs);
     }
   }
-  const [x, y] = at(fr, D / 2, 0);
-  out.spots(place.id, [x, y, intoRoom]);
+  const [x, y] = standingInside(out, floor, poly, fr);
+  if (!Number.isNaN(x)) out.spots(place.id, [x, y, intoRoom]);
+}
+
+/**
+ * Where to stand in a room, on its floor's walking floor: the point of a metre's grid over it
+ * nearest its middle; NaN, NaN where none of it is walking floor. A shop, café or lounge with no
+ * such point has no spot, and nobody is sent to it (`Terminals`): the map draws a dozen where the
+ * walking floor is not.
+ */
+function standingInside(out: Layouter, floor: number, poly: PolygonData, fr: Front): [number, number] {
+  let best: [number, number] = [NaN, NaN];
+  let nearest = Infinity;
+  for (let d = 0.5; d < fr.depth; d += 1) {
+    for (let c = -fr.width / 2 + 0.5; c < fr.width / 2; c += 1) {
+      const [x, y] = at(fr, d, c);
+      const far = Math.hypot(d - fr.depth / 2, c);
+      if (far < nearest && insidePolygon(poly, x, y) && out.withinWalls(x, y) && out.cellAt(floor, x, y) >= 0) [best, nearest] = [[x, y], far];
+    }
+  }
+  return best;
 }
