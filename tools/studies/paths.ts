@@ -29,7 +29,7 @@ import { CONFIG } from '../../src/sim/config.ts';
 import { departureClosed, type Visit } from '../../src/sim/airside/flights.ts';
 import type { NavGrid } from '../../src/sim/behaviour/walking/grid.ts';
 import type { Obstacles } from '../../src/sim/behaviour/walking/obstacles.ts';
-import { EDGE, seatSolids } from '../../src/sim/terminal/fittings.ts';
+import { EDGE, roomWalls, seatSolids } from '../../src/sim/terminal/fittings.ts';
 import { ACT, ROLE, type PathVertex } from '../../src/sim/terminal/people.ts';
 import type { Place } from '../../src/sim/terminal/plan.ts';
 import type { ServiceQueue } from '../../src/sim/terminal/queue.ts';
@@ -170,13 +170,9 @@ export function watchPaths(sim: Sim, every = 12, steps = 300, keep = 8): { study
   const walls = wallsByFloor(t.plan);
   const named = [new SegmentIndex<string>(4), new SegmentIndex<string>(4), new SegmentIndex<string>(4)];
   for (const r of t.fittings.rooms) {
-    const ring = sim.layout.terminals.areas[r.room].poly.outer;
-    const n = ring.length / 2;
-    for (let i = 0; i < n; i += 1) {
-      if (r.edges[i] === EDGE.door || r.edges[i] === EDGE.open) continue;
-      const j = (i + 1) % n;
-      const tag = `${r.kind} ${r.edges[i] === EDGE.glass ? 'glass' : 'wall'}`;
-      eachInTheWay(t.plan.piecesOn, r.floor, [ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1]], (floor, ax, ay, bx, by) => named[floor].add(ax, ay, bx, by, tag));
+    for (const wall of roomWalls(r, sim.layout.terminals.areas[r.room].poly.outer)) {
+      const tag = `${r.kind} ${wall.kind === EDGE.glass ? 'glass' : 'wall'}`;
+      eachInTheWay(t.plan.piecesOn, r.floor, wall.pts, (floor, ax, ay, bx, by) => named[floor].add(ax, ay, bx, by, tag));
     }
   }
   const sides = (f: { x: number; y: number; heading: number; length: number; width: number }): number[][] => {

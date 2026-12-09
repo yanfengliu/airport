@@ -2,7 +2,8 @@ import { configDefaults, defineConfig } from 'vitest/config';
 
 /**
  * The order the tests run in is what the suite's length comes to. The longest thing by far is the
- * people day (some two minutes), which judges no time, so it and the roads day start first and the
+ * people day (some three minutes alone, twice that beside the other tests on this machine's slower
+ * cores), which judges no time, so it and the roads day start first and the
  * other tests run alongside them: the runner takes the projects of one group in the order of their
  * names, which is what the numbers in the names are for. Left to follow the others it began a
  * minute in, and left for a group of its own, as it was until 1 December, the suite took 5.8

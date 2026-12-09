@@ -720,6 +720,12 @@ export class People {
     return exit ? { queue: exit.queue, server: exit.server } : null;
   }
 
+  /** Whether anyone served at a server is still on their way out from it, by the points of its way out. */
+  anyLeaving(queue: number, server: number): boolean {
+    for (const exit of this.exits.values()) if (exit.queue === queue && exit.server === server) return true;
+    return false;
+  }
+
   /** What someone does with their hands from now until `until` on the clock (a `DOING`): for drawing them by. */
   setDoing(id: number, doing: number, until: number): void {
     this.doing[id] = doing;

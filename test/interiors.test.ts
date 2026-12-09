@@ -14,10 +14,10 @@ import { describe, expect, it } from 'vitest';
 import { terminal3ClaimHall } from '../src/shared/terminal3-claim.ts';
 import { arrivalsFootprint } from '../src/render/static/arrivals-floor.ts';
 import { pointOnClaimRing } from '../src/shared/claim-track.ts';
-import { MODEL_OF, STANCHIONS } from '../src/render/static/interiors.ts';
+import { MODEL_OF, STANCHIONS, TOILET_MODEL } from '../src/render/static/interiors.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
-import { EDGE, InnerWalls, SIZE, boothAcross, insidePolygon, type Fitting, type FittingKind } from '../src/sim/terminal/fittings.ts';
+import { EDGE, InnerWalls, SIZE, TOILET, boothAcross, insidePolygon, isOpenFloor, roomWalls, type Fitting, type FittingKind, type WalledRoom } from '../src/sim/terminal/fittings.ts';
 import { ACT, POSE, ROLE } from '../src/sim/terminal/people.ts';
 import { FLOOR } from '../src/sim/terminal/plan.ts';
 import { ROPE_FOOT, ServiceQueue, type LineSpot } from '../src/sim/terminal/queue.ts';
@@ -141,6 +141,74 @@ describe('the terminals, furnished', () => {
     expect(f.groups.filter((g) => g.kind === 'food').length).toBeGreaterThan(100);
   });
 
+  it('opens every shop, café and lounge onto the concourse where it can, its till by its door and its counter or bar across from it', () => {
+    // On 9 December, with the door in the longest edge that had any floor outside, 37 of the 134
+    // opened only into the room next door, and those going in and out walked through its glass. What
+    // stands in a room was laid out from the side of it with most floor outside, which in half of
+    // them was not the door's: a shop's till at its far end, a café's counter by its door.
+    const { t, f } = fitted();
+    const areas = layout.terminals.areas;
+    const arrivals = (floor: number): boolean => floor === FLOOR.arrivals;
+    const standing = f.rooms.filter((r) => !isOpenFloor(r));
+    // Rooms to a door, besides those standing: those that lanes, desks or a gate have taken, whose floor is theirs.
+    const rooms = [...standing.map((r) => ({ room: r.room, arrivals: arrivals(r.floor) })), ...f.roomsTaken.map((room) => ({ room, arrivals: t.plan.mappedFloors.rooms[room] === 'arrivals' }))];
+    /** Metres of a room's edge with floor of its own floor outside it, a step and two steps out, in no other room on its level. */
+    const outside = (record: WalledRoom, edge: number): number => {
+      const ring = areas[record.room].poly.outer;
+      const n = ring.length / 2;
+      const [ax, ay, bx, by] = [ring[edge * 2], ring[edge * 2 + 1], ring[((edge + 1) % n) * 2], ring[((edge + 1) % n) * 2 + 1]];
+      const length = Math.hypot(bx - ax, by - ay);
+      const [tx, ty] = [(bx - ax) / length, (by - ay) / length];
+      const out = insidePolygon(areas[record.room].poly, (ax + bx) / 2 + ty * 0.2, (ay + by) / 2 - tx * 0.2) ? -1 : 1;
+      const free = (x: number, y: number): boolean =>
+        t.plan.grids[record.floor].cellAt(x, y) >= 0 && !rooms.some((o) => o.arrivals === arrivals(record.floor) && insidePolygon(areas[o.room].poly, x, y));
+      let clear = 0;
+      for (let s = 0.25; s < length; s += 0.5) {
+        const [px, py] = [ax + tx * s, ay + ty * s];
+        if (free(px + ty * out * 0.8, py - tx * out * 0.8) && free(px + ty * out * 1.6, py - tx * out * 1.6)) clear += 0.5;
+      }
+      return clear;
+    };
+    const problems: string[] = [];
+    const [tills, counters]: number[][] = [[], []];
+    let shut = 0;
+    for (const record of standing) {
+      if (record.kind !== 'shop' && record.kind !== 'food' && record.kind !== 'lounge') continue;
+      const poly = areas[record.room].poly;
+      const ring = poly.outer;
+      const n = ring.length / 2;
+      const name = `${record.kind} ${record.room} ${areas[record.room].name}`;
+      const length = (i: number): number => Math.hypot(ring[((i + 1) % n) * 2] - ring[i * 2], ring[((i + 1) % n) * 2 + 1] - ring[i * 2 + 1]);
+      const door = record.edges.indexOf(EDGE.door);
+      if (door < 0 || outside(record, door) < 1) {
+        const could = [...Array(n).keys()].find((i) => record.edges[i] !== EDGE.open && length(i) >= 2.4 && outside(record, i) >= 1);
+        if (could !== undefined) problems.push(`${name}: its door is not where the concourse is, though edge ${could} has ${outside(record, could)} m of it outside`);
+        else shut += 1;
+        continue;
+      }
+      // How far in from the door's edge, as a share of the room's depth from it, the room's tills or counters stand.
+      const [ax, ay] = [ring[door * 2], ring[door * 2 + 1]];
+      const [tx, ty] = [(ring[((door + 1) % n) * 2] - ax) / length(door), (ring[((door + 1) % n) * 2 + 1] - ay) / length(door)];
+      const sign = insidePolygon(poly, (ax + ring[((door + 1) % n) * 2]) / 2 - ty * 0.2, (ay + ring[((door + 1) % n) * 2 + 1]) / 2 + tx * 0.2) ? 1 : -1;
+      const into = (x: number, y: number): number => ((x - ax) * -ty + (y - ay) * tx) * sign;
+      const depth = Math.max(...Array.from({ length: n }, (_, i) => into(ring[i * 2], ring[i * 2 + 1])));
+      const want = record.kind === 'shop' ? 'till' : 'counter';
+      const these = f.items.filter((i) => i.kind === want && arrivals(i.floor) === arrivals(record.floor) && insidePolygon(poly, i.x, i.y));
+      if (!these.length) continue;
+      const share = these.reduce((sum, i) => sum + into(i.x, i.y), 0) / these.length / depth;
+      (want === 'till' ? tills : counters).push(share);
+      if (want === 'till' && share > 0.6) problems.push(`${name}: its till ${share.toFixed(2)} of the way in from its door`);
+      if (want === 'counter' && share < 0.4) problems.push(`${name}: its ${record.kind === 'food' ? 'counter' : 'bar'} ${share.toFixed(2)} of the way in from its door`);
+    }
+    expect(problems.slice(0, 8)).toEqual([]);
+    // Those with no edge onto the concourse at all, off the walking floor or shut in among others (work unit 11, milestone 4).
+    expect(shut).toBeLessThanOrEqual(8);
+    // Of those opening onto the concourse, 45 shops with a till and 66 cafés and lounges with a
+    // counter or bar on 9 December; the till of a shop tries either side of its front.
+    expect(tills.length).toBeGreaterThanOrEqual(42);
+    expect(counters.length).toBeGreaterThanOrEqual(64);
+  });
+
   it("keeps everything within the terminals' walls as drawn: the furniture, carousels and seats, and wherever people stand, queue, crowd or walk on to", () => {
     const { t, f } = fitted();
     const buildings = layout.terminals.buildings.map((b) => b.poly);
@@ -254,13 +322,8 @@ describe('the terminals, furnished', () => {
       const area = layout.terminals.areas[room.room];
       const actualLevel = level(room.floor);
       expect(actualLevel).toBe(t.plan.mappedFloors.rooms[room.room] === 'arrivals' ? 0 : 1);
-      const ring = area.poly.outer;
-      const n = ring.length / 2;
-      room.edges.forEach((edge, i) => {
-        if (edge !== EDGE.solid && edge !== EDGE.glass) return;
-        const j = (i + 1) % n;
-        walls.push({ ax: ring[i * 2], ay: ring[i * 2 + 1], bx: ring[j * 2], by: ring[j * 2 + 1], level: actualLevel });
-      });
+      // What stands of it: the wall to either side of a doorway too.
+      for (const { pts } of roomWalls(room, area.poly.outer)) walls.push({ ax: pts[0], ay: pts[1], bx: pts[2], by: pts[3], level: actualLevel });
     }
     expect(walls.length).toBeGreaterThan(300);
     expect(walls.some((wall) => wall.level === 0)).toBe(true);
@@ -375,6 +438,16 @@ describe('the terminals, furnished', () => {
       expect(Math.abs(size![2] - width) / width, `${kind} depth`).toBeLessThan(0.02);
       expect(Math.abs(size![1] - height) / height, `${kind} height`).toBeLessThan(0.02);
     }
+    // The toilet at the back of each stall is no fitting of its own: the stall is laid out, and
+    // the toilet drawn in it, of the size its place in the stall is reckoned at.
+    const toilet = sizeOf.get(TOILET_MODEL);
+    expect(toilet, `${TOILET_MODEL} is in the library`).toBeDefined();
+    expect(Math.abs(toilet![0] - TOILET.width) / TOILET.width, 'toilet width').toBeLessThan(0.02);
+    expect(Math.abs(toilet![2] - TOILET.depth) / TOILET.depth, 'toilet depth').toBeLessThan(0.02);
+    expect(Math.abs(toilet![1] - TOILET.height) / TOILET.height, 'toilet height').toBeLessThan(0.02);
+    // It stands within its stall, off the back wall, with room to stand before it.
+    expect(TOILET.width).toBeLessThan(SIZE.stall[0] - 0.2);
+    expect(TOILET.off + TOILET.depth).toBeLessThan(SIZE.stall[1] / 2);
   });
 });
 

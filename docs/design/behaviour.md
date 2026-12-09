@@ -111,7 +111,7 @@ Crews (`crews.ts`, parameters `CrewHours`):
 
 Who takes a job (`dispatch.ts`, jobs for a pool of crews as `CrewJob`):
 
-- `nearestFree`: the nearest worker free for a job, the first of any as near. A restroom used 25 times since it was last cleaned (`CONFIG.restrooms.cleanAfter`) gets the nearest cleaner on its floor not at another; it closes to newcomers when the cleaner comes, is cleaned once its stalls are empty, a few stalls at a time and then the basins, and opens again (the routine is the terminals').
+- `nearestFree`: the nearest worker free for a job, the first of any as near. A restroom used 25 times since it was last cleaned (`CONFIG.restrooms.cleanAfter`) gets the nearest cleaner on its floor not at another; it closes to newcomers when the cleaner comes, is cleaned once its stalls are empty, a few places at a time, the stalls used since the last cleaning and then every basin, and opens again (the routine is the terminals'; how a restroom is laid out and why only the stalls used are cleaned is in [rooms](rooms.md)).
 - `assignEarliest`: a job for a pool of crews that go from job to job goes to the crew free soonest, the first of any as soon, and starts once both are ready; the crew is free again after the way to its next. A pool has a crew at least. The airport's fuel, inspection and cabin cleaning crews (`CONFIG.groundService.crews`, `transferSeconds`), the jobs taken in the order asked for.
 
 Wandering a beat (`wander.ts`):

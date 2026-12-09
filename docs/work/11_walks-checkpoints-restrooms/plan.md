@@ -19,11 +19,12 @@ Excluded: new sources of the unexpected (accidents, medical calls); the map's ow
 
 ## Approach
 
-Three milestones, each gated, looked at in the real app and merged to main.
+Four milestones, each gated, looked at in the real app and merged to main. The third was planned as restrooms and every room's doors together; the restrooms were enough for one, and the other rooms' doors became the fourth. Their doors' going where the concourse is went with the restrooms after all, which needed it: a café that opened only into the café next door sent its cleaner out through a restroom's wall.
 
 1. Walking. The way shown is a dry run of the walk itself, asked ahead with the same code that walks the person (`People.plannedPath`, `Terminals.expectedNext`), and walkers choose a whole straight stretch at a time (`nextStretch`), so where they walk does not turn on when they were asked. Seats and furniture are solid, and going to a point goes round what stands between (`WaysRound`). [The behaviour note](../../design/behaviour.md) has the design, what was tried and what it costs. The owner allowed a looser promise (the exact way only a few seconds ahead) if the whole way were too dear; the whole way was kept and the cost of looking for ways round cut instead.
 2. Checkpoints. Each open lane gets the officers a real lane has, standing where their work is and drawn doing it, and each passenger goes through the steps: documents checked at a podium, bags onto the belt, through the scanner, some stopped beyond it for a hand search or a wand, bags collected; now and then police take someone aside. Small scenes first, then the airport.
-3. Restrooms and doors. A restroom is built of stalls, basins and solid walls with a doorway the walking grid uses, and people use a stall and then a basin; every room the map draws gets a usable doorway, and a room across a way is open on both sides.
+3. Restrooms. A restroom is a room with solid walls and one doorway that opens on the concourse, laid out with a screen inside the doorway, basins, and stalls along its walls and in rows down its middle; people walk in by the doorway, use the nearest free stall and then a basin, and a cleaner cleans what was used. A restroom that lies across a way, on any floor its walls stand on, or that a gate's people are sent into, is left open floor. With them, every shop's, café's and lounge's door is where the concourse is, and what stands in it is laid out from the door; and a shop, café or lounge that a place of the airport's own lies in is no room, its floor the place's (Checkpoint C's place lies in the Delta Sky Club's lobby, gate E7's hold room in Klein's Deli). [The rooms note](../../design/rooms.md) has the design and what was tried.
+4. The rest of the other rooms. A shop, café or lounge that lies across a way is open on both sides, one that another shop's or café's place lies in is seen to, and so are the few with no door, or off the walking floor.
 
 ## Acceptance criteria
 
@@ -31,14 +32,16 @@ Three milestones, each gated, looked at in the real app and merged to main.
 - Nobody steps through a seat, a rope or furniture that is not their own, in made-up scenes and in the airport (`test/walking-clear.test.ts`, `test/behaviour-ways-round.test.ts`, `test/behaviour-walking.test.ts`).
 - Every open lane of an open checkpoint has its officers at their posts, each drawn at work, and passengers go through each step in order; some are searched, a few taken aside and none lost: everyone who joins a line comes out airside or is accounted for (tests named in the milestone's commit).
 - A checkpoint's line is no slower for it than a real one: the waits the operations panel shows stay within the plan's bounds for the day (`test/day.test.ts`).
-- A restroom has stalls, basins and a doorway, people in it use a stall and a basin, and nobody passes through its walls; of the legs walked in the airport, none crosses a room's wall where the room has a door.
+- A restroom has stalls, basins and a doorway, people in it use a stall and a basin, and nobody passes through its walls (`test/restroom-fit.test.ts`, `test/concourse.test.ts`, `test/restrooms.test.ts`, `test/walking-clear.test.ts`).
+- Of the steps walked in the airport, few cross the wall or glass of a shop, café or lounge: the ten-minute study's count, 71 on the morning of 9 December and 45 with the doors where the concourse is, comes down to a handful, and its limit in `test/walking-clear.test.ts` with it.
 - `npm run typecheck`, `npm test`, `npm run build`, `npm run audit` and `npm run visual` pass on the tree that reaches main, with the captures looked at.
 
 ## Implementation steps
 
 - [x] Milestone 1, walking: d9bbe6b2148454c6764f4d232751157bac040392 on main. Independent review: round 0.
 - [x] Milestone 2, checkpoint officers and their work: 10c1f2db713d14da905aa6d7b2aad9c90bd3751b on main. With it the mend of review round 1 (F2). Independent review: with milestone 3's.
-- [ ] Milestone 3, restrooms and doorways.
+- [ ] Milestone 3, restrooms.
+- [ ] Milestone 4, the rest of the shops, cafés and lounges.
 
 ## Outcome
 

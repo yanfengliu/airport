@@ -14,7 +14,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { loadLayoutFromDisk } from '../../test/helpers/layout.ts';
-import { EDGE } from '../../src/sim/terminal/fittings.ts';
+import { EDGE, roomOpenings, roomWalls } from '../../src/sim/terminal/fittings.ts';
 import type { Sim } from '../../src/sim/sim.ts';
 import { eachInTheWay } from '../../src/shared/storeys.ts';
 import { activityName, appSim, clockOf, Drawing, hhmm, parseClock, SegmentIndex, STEP_SECONDS } from './study.ts';
@@ -57,13 +57,9 @@ export function studyShops(sim: Sim, steps: number, keep = 40): ShopStudy {
   // way on (0 arrivals, 1 check-in, 2 the gates; both of the last where they are one slab).
   const walls = [new SegmentIndex<string>(), new SegmentIndex<string>(), new SegmentIndex<string>()];
   for (const r of t.fittings.rooms) {
-    const ring = areas[r.room].poly.outer;
-    const n = ring.length / 2;
-    for (let i = 0; i < n; i += 1) {
-      if (r.edges[i] === EDGE.door || r.edges[i] === EDGE.open) continue;
-      const j = (i + 1) % n;
-      const tag = `${r.kind} ${r.edges[i] === EDGE.glass ? 'glass' : 'wall'}`;
-      eachInTheWay(t.plan.piecesOn, r.floor, [ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1]], (floor, ax, ay, bx, by) => walls[floor].add(ax, ay, bx, by, tag));
+    for (const wall of roomWalls(r, areas[r.room].poly.outer)) {
+      const tag = `${r.kind} ${wall.kind === EDGE.glass ? 'glass' : 'wall'}`;
+      eachInTheWay(t.plan.piecesOn, r.floor, wall.pts, (floor, ax, ay, bx, by) => walls[floor].add(ax, ay, bx, by, tag));
     }
   }
   // The furniture standing in those rooms.
@@ -171,12 +167,8 @@ function main(): void {
     const [cx, cy] = [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
     const draw = new Drawing(cx - size / 2, cy - size / 2, cx + size / 2, cy + size / 2, 900);
     if (room) {
-      const n = ring.length / 2;
-      for (let i = 0; i < n; i += 1) {
-        const j = (i + 1) % n;
-        const colour = room.edges[i] === EDGE.door ? '#3a7d44' : room.edges[i] === EDGE.open ? '#bbb' : room.edges[i] === EDGE.glass ? '#6aa9d8' : '#333';
-        draw.line([ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1]], `stroke:${colour};stroke-width:${room.edges[i] === EDGE.door ? 6 : 4}`);
-      }
+      for (const wall of roomWalls(room, ring)) draw.line(wall.pts, `stroke:${wall.kind === EDGE.glass ? '#6aa9d8' : '#333'};stroke-width:4`);
+      for (const way of roomOpenings(room, ring)) draw.line(way.pts, `stroke:${way.kind === EDGE.door ? '#3a7d44' : '#bbb'};stroke-width:${way.kind === EDGE.door ? 6 : 4}`);
     }
     for (const f of t.fittings.items) {
       if ((f.floor === 0) !== (shop.floor === 0) || Math.hypot(f.x - cx, f.y - cy) > size) continue;

@@ -559,7 +559,7 @@ export const CONFIG = {
     wash: [12, 30] as [number, number],
     /** Seconds someone waits for a stall before giving up and going on. */
     patience: 600,
-    /** Uses of a restroom's stalls after which a janitor comes to clean it, and seconds a janitor spends at each stall and basin. */
+    /** Uses of a restroom's stalls after which a janitor comes to clean it, and seconds a janitor spends at each stall used since the last time and at each basin. */
     cleanAfter: 25,
     cleanStall: [25, 50] as [number, number],
     cleanSink: [10, 20] as [number, number],

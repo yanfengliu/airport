@@ -138,6 +138,8 @@ const MODELS: Wanted[] = [
   { id: 'floor-houseplant-8fad17', role: 'prop' },
   { id: 'vending-machine-471c29', role: 'prop' },
   { id: 'street-bin-770173', role: 'prop' },
+  { id: 'toilet-2edbd9', role: 'prop' },
+  { id: 'vanity-basin-unit-3becd9', role: 'prop' },
   { id: 'atm-terminal-3b84f5', role: 'prop' },
   { id: 'water-fountain-bottle-filler-919fbb', role: 'prop' },
   { id: 'traveller-92f20c', role: 'character', drop: HELD, dropped: 'the suitcase held in the hand removed' },

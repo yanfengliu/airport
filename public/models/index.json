@@ -1255,6 +1255,89 @@
    ]
   },
   {
+   "id": "toilet-2edbd9",
+   "name": "Toilet",
+   "role": "prop",
+   "source": "polyfork",
+   "category": "prop",
+   "credit": "Toilet by Polyfork (https://polyfork.dev/asset/toilet-2edbd9), CC BY 4.0",
+   "page": "https://polyfork.dev/asset/toilet-2edbd9",
+   "changed": "converted to a compact form for this app (vertices welded and quantized, colours as slots)",
+   "size": [
+    0.4,
+    0.8,
+    0.7
+   ],
+   "file": "toilet-2edbd9.bin",
+   "vertices": 272,
+   "triangles": 480,
+   "box": [
+    -0.20000000298023224,
+    0,
+    -0.3499999940395355,
+    0.4000000059604645,
+    0.800000011920929,
+    0.6999999892711639
+   ],
+   "palette": [
+    0.956,
+    0.9387,
+    0.8963,
+    0.7454,
+    0.5271,
+    0.1878,
+    0.8963,
+    0.855,
+    0.807
+   ]
+  },
+  {
+   "id": "vanity-basin-unit-3becd9",
+   "name": "Vanity Basin Unit",
+   "role": "prop",
+   "source": "polyfork",
+   "category": "prop",
+   "credit": "Vanity Basin Unit by Polyfork (https://polyfork.dev/asset/vanity-basin-unit-3becd9), CC BY 4.0",
+   "page": "https://polyfork.dev/asset/vanity-basin-unit-3becd9",
+   "changed": "converted to a compact form for this app (vertices welded and quantized, colours as slots)",
+   "size": [
+    1,
+    1.03,
+    0.5
+   ],
+   "file": "vanity-basin-unit-3becd9.bin",
+   "vertices": 351,
+   "triangles": 454,
+   "box": [
+    -0.5,
+    0,
+    -0.25,
+    1,
+    1.0272833700478077,
+    0.5
+   ],
+   "palette": [
+    0.6445,
+    0.4342,
+    0.2307,
+    0.2542,
+    0.1221,
+    0.0578,
+    0.956,
+    0.9387,
+    0.8963,
+    0.9387,
+    0.9047,
+    0.8632,
+    0.8963,
+    0.855,
+    0.807,
+    0.5841,
+    0.3613,
+    0.0704
+   ]
+  },
+  {
    "id": "atm-terminal-3b84f5",
    "name": "ATM Terminal",
    "role": "prop",

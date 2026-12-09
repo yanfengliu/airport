@@ -23,6 +23,8 @@ import { Obstacles } from '../behaviour/walking/obstacles.ts';
 import { FLOOR, type Place, type TerminalPlan } from './plan.ts';
 import { wayToServer, type ServiceQueue } from './queue.ts';
 import { arrivalAmenities } from './arrival-amenities.ts';
+import { planRestroom, RESTROOM, thresholdClear, type RestroomPlan, type RoomChecks } from './restroom-fit.ts';
+import { boxedRoom, concourseOf, doorOnConcourse, liesAcrossAWay, onTheConcourse, type BoxedRoom, type Concourse } from './concourse.ts';
 
 export type FittingKind =
   | 'desk'
@@ -51,6 +53,8 @@ export type FittingKind =
   | 'bottlefiller'
   | 'stall'
   | 'sink'
+  | 'screen'
+  | 'dryer'
   | 'ticketmachine'
   | 'servicedesk'
   | 'exitdesk'
@@ -107,9 +111,14 @@ export const SIZE: Record<FittingKind, readonly [number, number, number]> = {
   plant: [0.82, 0.75, 1.5],
   bin: [0.59, 0.58, 0.9],
   trolleys: [0.57, 3.0, 1.1],
-  // A toilet stall: its partitions and door, drawn here, not from a model; and a vanity of one basin.
+  // A toilet stall: its partitions and door, drawn here, not from a model, with the toilet's model
+  // inside at its back (`TOILET`); and a vanity of one basin, the model's size.
   stall: [1.0, 1.6, 2.0],
-  sink: [0.75, 0.6, 0.9],
+  sink: [1.0, 0.5, 1.03],
+  // The wall inside a restroom's doorway that hides the room from the concourse, as long as its
+  // doorway makes it (this is the longest); and a hand dryer on the wall. Both drawn here.
+  screen: [RESTROOM.doorway + 2 * RESTROOM.screen.over, RESTROOM.screen.thick, RESTROOM.screen.height],
+  dryer: [RESTROOM.dryer.length, RESTROOM.dryer.depth, 0.35],
   // A station's ticket machine: drawn with the self-service kiosk's model, at its size.
   ticketmachine: [0.6, 0.57, 1.6],
   /** A baggage service office's counter: the gates' desk. */
@@ -222,6 +231,91 @@ export interface WalledRoom {
   kind: AreaKind;
   /** Per edge of the outer ring, from corner i to corner i + 1: an EDGE. */
   edges: number[];
+  /**
+   * A doorway within the edge that is its way in, where the room is shut but for that (a restroom):
+   * from where to where along that edge, metres from its first corner. Without one the whole of
+   * the door's edge is the way in, as a shop's front is. What stands of a room is asked of
+   * `roomWalls`, which knows both.
+   */
+  doorway?: { edge: number; from: number; to: number };
+  /** Of a restroom with nothing in it, why: one of `BARE`. */
+  bare?: string;
+}
+
+/** The kinds of place that are a room's own, where people are sent to the room: what is not, is the airport's. */
+const ROOM_KINDS: ReadonlySet<string> = new Set(['shop', 'food', 'lounge', 'restroom']);
+
+/** Why a restroom the map draws has nothing in it. */
+export const BARE = {
+  /** It shares floor with another room kept on its level. */
+  shared: 'shares floor with another room',
+  /** Something stands across the line of one of its walls, which is left open there. */
+  open: 'something stands across a wall',
+  /** Less than half of it is on the walking floor of its level. */
+  offFloor: 'mostly off the floor',
+  /** None of its walls has concourse outside it with a clear way through a doorway: it is shut all round. */
+  noDoor: 'no wall a doorway can be in',
+  /** It lies across a way (concourse.ts): walled, it would be walked through. It is left open floor, with no walls. */
+  across: 'a way runs through it',
+  /**
+   * A place of the plan that is not its own lies in it, where people are sent for something else:
+   * gate C3's door is in the outer wall of one, and its hold room's place a step inside. Walled,
+   * everyone for that gate walked through the wall. It is left open floor too.
+   */
+  place: 'another place is in it',
+  /** No stall with a basin and somewhere to wait fits it, walked to from a doorway. */
+  noRoom: 'nothing fits',
+} as const;
+
+/** Whether a room is left as open floor, with no walls and nothing in it: one a way runs through (`Layouter.acrossAWay`), or one people are sent into for something else. */
+export const isOpenFloor = (room: WalledRoom): boolean => room.bare === BARE.across || room.bare === BARE.place;
+
+/** A stretch of a room's outline that stands: the edge it is of, whether it is a solid wall or glass (an EDGE), and its ends. */
+export interface RoomWall {
+  edge: number;
+  kind: number;
+  pts: [number, number, number, number];
+}
+
+/**
+ * What stands of a room's outline, as walls or glass: every edge but its way in and those left
+ * open; and of the edge a doorway is in, what is to either side of the doorway. The one place that
+ * says so: the walking grid, what walkers keep clear of, the drawing, the studies and the tests
+ * all ask here, so that a wall drawn is a wall kept to and a doorway drawn is one walked through.
+ */
+export function roomWalls(room: WalledRoom, ring: readonly number[]): RoomWall[] {
+  const n = ring.length / 2;
+  const out: RoomWall[] = [];
+  for (let i = 0; i < n; i += 1) {
+    const [ax, ay, bx, by] = [ring[i * 2], ring[i * 2 + 1], ring[((i + 1) % n) * 2], ring[((i + 1) % n) * 2 + 1]];
+    const edge = room.edges[i];
+    if (edge === EDGE.solid || edge === EDGE.glass) out.push({ edge: i, kind: edge, pts: [ax, ay, bx, by] });
+    else if (edge === EDGE.door && room.doorway?.edge === i) {
+      // The wall to either side of the doorway: solid, as the rest of such a room is.
+      const length = Math.hypot(bx - ax, by - ay) || 1;
+      const at = (s: number): [number, number] => [ax + ((bx - ax) * s) / length, ay + ((by - ay) * s) / length];
+      if (room.doorway.from > 0.01) out.push({ edge: i, kind: EDGE.solid, pts: [ax, ay, ...at(room.doorway.from)] });
+      if (room.doorway.to < length - 0.01) out.push({ edge: i, kind: EDGE.solid, pts: [...at(room.doorway.to), bx, by] });
+    }
+  }
+  return out;
+}
+
+/** The ways into a room across its outline: its door's edge, or the doorway in it, and every edge left open; each with the edge it is of and its ends. */
+export function roomOpenings(room: WalledRoom, ring: readonly number[]): { edge: number; kind: number; pts: [number, number, number, number] }[] {
+  const n = ring.length / 2;
+  const out: { edge: number; kind: number; pts: [number, number, number, number] }[] = [];
+  for (let i = 0; i < n; i += 1) {
+    const edge = room.edges[i];
+    if (edge !== EDGE.door && edge !== EDGE.open) continue;
+    const [ax, ay, bx, by] = [ring[i * 2], ring[i * 2 + 1], ring[((i + 1) % n) * 2], ring[((i + 1) % n) * 2 + 1]];
+    if (edge === EDGE.door && room.doorway?.edge === i) {
+      const length = Math.hypot(bx - ax, by - ay) || 1;
+      const at = (s: number): [number, number] => [ax + ((bx - ax) * s) / length, ay + ((by - ay) * s) / length];
+      out.push({ edge: i, kind: edge, pts: [...at(room.doorway.from), ...at(room.doorway.to)] });
+    } else out.push({ edge: i, kind: edge, pts: [ax, ay, bx, by] });
+  }
+  return out;
 }
 
 export interface Fittings {
@@ -243,6 +337,8 @@ export interface Fittings {
   /** The stanchion lines of the queues, as polylines of x, y pairs. */
   ropes: { floor: number; pts: number[] }[];
   rooms: WalledRoom[];
+  /** The mapped rooms that are not rooms any more, by their place in the layout's areas: the desks or lanes of a line stand in them, or something else does. */
+  roomsTaken: number[];
   /** In each restroom, by place id: x, y and facing, three numbers each. */
   restrooms: Map<number, RestroomFit>;
   /** At each station's ticket machines, by the place id of the way in from it: where people use each machine, and wait. */
@@ -285,6 +381,14 @@ export const CAROUSEL_WIDTH = 5;
 const CAROUSEL_LENGTH = CAROUSEL_STRAIGHT + CAROUSEL_WIDTH;
 /** Resolution of the record of what floor is taken, metres. */
 const TAKEN_CELL = 0.5;
+/** Metres to a side of the squares of floor that what is taken is looked up by, exactly (`Layouter.overlapsTaken`). */
+const CLAIM_SQUARE = 4;
+
+/** A rectangle's corners: its middle, the unit vector its length runs along, its half length and half width. */
+function rectCorners(x: number, y: number, ux: number, uy: number, halfL: number, halfW: number): [number, number][] {
+  const [lx, ly, wx, wy] = [ux * halfL, uy * halfL, -uy * halfW, ux * halfW];
+  return [[x - lx - wx, y - ly - wy], [x + lx - wx, y + ly - wy], [x + lx + wx, y + ly + wy], [x - lx + wx, y - ly + wy]];
+}
 
 /** A rectangle's frame: its middle, the unit vector its length runs along, and its half sizes. */
 interface Frame {
@@ -600,13 +704,28 @@ class Layouter {
   /** Mapped rooms (shops, cafés, lounges and restrooms) on each floor that concourse furniture and gate seats must keep clear of. */
   readonly mappedRooms: PolygonData[][] = [[], [], []];
   private readonly mappedRoomBoxes: Float64Array[] = [new Float64Array(0), new Float64Array(0), new Float64Array(0)];
+  /** The mapped rooms of the arrivals level and of the departures level with their boxes, and each floor's cells on a concourse: worked out when first asked for, once every room is known. */
+  private readonly roomsOfLevel: (BoxedRoom[] | null)[] = [null, null];
+  private readonly concourses: (Concourse | null)[] = [null, null, null];
+  /** Mapped rooms left open floor, their floor the concourse's (`notRooms`). */
+  private open: ReadonlySet<PolygonData> = new Set();
   readonly carousels: Carousel[] = [];
   readonly carouselsOf = new Map<number, number[]>();
   readonly claimSpots: number[][] = [];
   readonly aisles = new Map<number, number[]>();
   readonly ropes: { floor: number; pts: number[] }[] = [];
   readonly rooms: WalledRoom[] = [];
+  readonly roomsTaken: number[] = [];
   private readonly taken = new Set<number>();
+  /**
+   * Every rectangle taken, as it is: its storey (`storeyOf`), its middle, the unit vector its length
+   * runs along and its half sizes, seven numbers each; and which lie where, by squares of floor
+   * `CLAIM_SQUARE` to a side. The half-metre squares of `taken` say a thing stands where it only
+   * stands near, which is right for keeping furniture apart and wrong for what is built against a
+   * wall with a neighbour's shelf beyond it: a restroom's walls and what stands along them ask here.
+   */
+  private readonly claimed: number[] = [];
+  private readonly claimedAt = new Map<number, number[]>();
   private readonly grids: NavGrid[];
   /** The terminals' outside walls, as drawn: nothing stands beyond them. */
   private readonly walls: ((x: number, y: number) => boolean) | null;
@@ -658,6 +777,76 @@ class Layouter {
     return storey * 1e12 + square;
   }
 
+  /** The storey a point of a floor is on, as `key` has it: 0 arrivals, 1 where check-in's floor is, 2 the gates' where that is another. */
+  private storeyOf(floor: number, x: number, y: number): number {
+    if (floor === FLOOR.arrivals) return 0;
+    return this.floorsAt(floor, x, y) & (1 << FLOOR.landside) ? 1 : 2;
+  }
+
+  /** The rectangles taken on a point's storey within `reach` of it, by their places in `claimed`. */
+  private claimedNear(storey: number, x: number, y: number, reach: number): number[] {
+    const found: number[] = [];
+    for (let r = Math.floor((y - reach) / CLAIM_SQUARE); r <= Math.floor((y + reach) / CLAIM_SQUARE); r += 1) {
+      for (let c = Math.floor((x - reach) / CLAIM_SQUARE); c <= Math.floor((x + reach) / CLAIM_SQUARE); c += 1) {
+        for (const at of this.claimedAt.get((r + 50_000) * 1e6 + (c + 50_000)) ?? []) if (this.claimed[at] === storey && !found.includes(at)) found.push(at);
+      }
+    }
+    return found;
+  }
+
+  /** Whether a rectangle shares floor with anything taken, exactly: more than touches it along a side. */
+  overlapsTaken(floor: number, x: number, y: number, heading: number, halfL: number, halfW: number): boolean {
+    const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
+    const q = this.claimed;
+    const mine = rectCorners(x, y, ux, uy, halfL, halfW);
+    for (const at of this.claimedNear(this.storeyOf(floor, x, y), x, y, Math.hypot(halfL, halfW))) {
+      const theirs = rectCorners(q[at + 1], q[at + 2], q[at + 3], q[at + 4], q[at + 5], q[at + 6]);
+      let apart = false;
+      for (const [ax, ay] of [[ux, uy], [-uy, ux], [q[at + 3], q[at + 4]], [-q[at + 4], q[at + 3]]]) {
+        let [a0, a1, b0, b1] = [Infinity, -Infinity, Infinity, -Infinity];
+        for (const [px, py] of mine) [a0, a1] = [Math.min(a0, px * ax + py * ay), Math.max(a1, px * ax + py * ay)];
+        for (const [px, py] of theirs) [b0, b1] = [Math.min(b0, px * ax + py * ay), Math.max(b1, px * ax + py * ay)];
+        if (a1 - b0 < 0.01 || b1 - a0 < 0.01) {
+          apart = true;
+          break;
+        }
+      }
+      if (!apart) return true;
+    }
+    return false;
+  }
+
+  /** Whether a stretch runs through anything taken, exactly: into it by more than `inset`, as a wall there would stand in it. */
+  throughTaken(floor: number, ax: number, ay: number, bx: number, by: number, inset = 0.08): boolean {
+    const length = Math.hypot(bx - ax, by - ay);
+    const q = this.claimed;
+    const near = this.claimedNear(this.storeyOf(floor, (ax + bx) / 2, (ay + by) / 2), (ax + bx) / 2, (ay + by) / 2, length / 2);
+    if (!near.length) return false;
+    const steps = Math.max(1, Math.ceil(length / 0.1));
+    for (let k = 0; k <= steps; k += 1) {
+      const [x, y] = [ax + ((bx - ax) * k) / steps, ay + ((by - ay) * k) / steps];
+      for (const at of near) {
+        const [dx, dy] = [x - q[at + 1], y - q[at + 2]];
+        if (Math.abs(dx * q[at + 3] + dy * q[at + 4]) < q[at + 5] - inset && Math.abs(-dx * q[at + 4] + dy * q[at + 3]) < q[at + 6] - inset) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether a rectangle in a room may stand there, asked exactly: across no wall inside, within
+   * the terminals' walls (on the arrivals level a room may reach past them, as `fits` allows),
+   * and sharing floor with nothing taken. That it is in its room is for whoever asks to know.
+   */
+  fitsExactly(floor: number, x: number, y: number, heading: number, halfL: number, halfW: number): boolean {
+    for (const f of floorsIn(this.floorsAt(floor, x, y) | (1 << floor))) {
+      if (this.inner?.across(f, x, y, heading, halfL, halfW)) return false;
+      if (f !== FLOOR.arrivals) for (const [px, py] of rectCorners(x, y, Math.cos(heading), Math.sin(heading), halfL, halfW)) if (!this.withinWalls(px, py)) return false;
+      if (this.overlapsTaken(f, x, y, heading, halfL, halfW)) return false;
+    }
+    return true;
+  }
+
   /** Points over a rectangle, about `step` apart, corners and edges included. */
   private samples(x: number, y: number, heading: number, halfL: number, halfW: number, step: number): number[] {
     const ux = Math.cos(heading);
@@ -693,6 +882,49 @@ class Layouter {
       }
     }
     return inside ? on / inside : 0;
+  }
+
+  /** The mapped rooms of a floor's level that stand as rooms, each with the box it lies in. */
+  private levelRooms(floor: number): BoxedRoom[] {
+    const level = floor === FLOOR.arrivals ? 0 : 1;
+    let rooms = this.roomsOfLevel[level];
+    if (!rooms) {
+      const polys = level === 0 ? this.mappedRooms[FLOOR.arrivals] : [...new Set([...this.mappedRooms[FLOOR.landside], ...this.mappedRooms[FLOOR.airside]])];
+      rooms = this.roomsOfLevel[level] = polys.filter((poly) => !this.open.has(poly)).map(boxedRoom);
+    }
+    return rooms;
+  }
+
+  /**
+   * The mapped rooms left open floor, restrooms with no walls and nothing in them: their floor is
+   * the concourse's as much as the floor round them is. The concourses are made anew without them.
+   */
+  notRooms(polys: ReadonlySet<PolygonData>): void {
+    this.open = polys;
+    this.roomsOfLevel.fill(null);
+    this.concourses.fill(null);
+  }
+
+  /** A floor's concourses (concourse.ts): made once, with the walls the map draws on the grid and no room's. */
+  private concourseOf(floor: number): Concourse {
+    return (this.concourses[floor] ??= concourseOf(this.grids[floor], this.levelRooms(floor)));
+  }
+
+  /**
+   * Whether a room lies across a way (concourse.ts): walled, it would be walked through all the
+   * same. The map draws a few so: a restroom over the neck between a hall and the passage on from it.
+   */
+  acrossAWay(floor: number, poly: PolygonData): boolean {
+    return liesAcrossAWay(this.grids[floor], this.concourseOf(floor), poly, CONFIG.walking.roomWallThrough);
+  }
+
+  /**
+   * Whether a point is on a concourse of a floor (concourse.ts): what a room's doorway may open
+   * on. Not the room next door, not a pocket left between rooms that nobody can come to, and not
+   * floor with a wall the map draws between it and the concourse.
+   */
+  onConcourse(floor: number, x: number, y: number): boolean {
+    return onTheConcourse(this.grids[floor], this.concourseOf(floor), this.levelRooms(floor), x, y, (ax, ay, bx, by) => !!this.inner?.across(floor, (ax + bx) / 2, (ay + by) / 2, Math.atan2(by - ay, bx - ax), Math.hypot(bx - ax, by - ay) / 2, 0.01));
   }
 
   /** Floor anyone can stand on, on this floor's storey; `inner` asks for a cell not against a wall. */
@@ -817,6 +1049,17 @@ class Layouter {
 
   /** Mark a rectangle as taken, and the cells under it as furnished for walkers. */
   claim(floor: number, x: number, y: number, heading: number, halfL: number, halfW: number, furnish: boolean, footprint?: PolygonData): void {
+    const at = this.claimed.length;
+    this.claimed.push(this.storeyOf(floor, x, y), x, y, Math.cos(heading), Math.sin(heading), halfL, halfW);
+    const around = Math.hypot(halfL, halfW);
+    for (let r = Math.floor((y - around) / CLAIM_SQUARE); r <= Math.floor((y + around) / CLAIM_SQUARE); r += 1) {
+      for (let c = Math.floor((x - around) / CLAIM_SQUARE); c <= Math.floor((x + around) / CLAIM_SQUARE); c += 1) {
+        const square = (r + 50_000) * 1e6 + (c + 50_000);
+        const list = this.claimedAt.get(square);
+        if (list) list.push(at);
+        else this.claimedAt.set(square, [at]);
+      }
+    }
     const pts = this.samples(x, y, heading, halfL, halfW, TAKEN_CELL * 0.8);
     for (let i = 0; i < pts.length; i += 2) {
       if (!footprint || insidePolygon(footprint, pts[i], pts[i+1])) this.taken.add(this.key(floor, pts[i], pts[i+1]));
@@ -906,6 +1149,7 @@ class Layouter {
       claimSpots: this.claimSpots,
       aisles: this.aisles,
       ropes: this.ropes,
+      roomsTaken: this.roomsTaken,
       rooms: this.rooms,
       restrooms: this.restrooms,
       ticketMachines: this.ticketMachines,
@@ -1040,22 +1284,76 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
   const lobbyCafe = arrivalsCafeFittings(layout.terminals, evidence);
   const byRoom = new Map<number, Place>();
   for (const p of plan.places) if (p.room >= 0 && (p.kind === 'shop' || p.kind === 'food' || p.kind === 'lounge' || p.kind === 'restroom')) byRoom.set(p.room, p);
-  // Restrooms are fitted out once every room's walls are known: their stalls and basins stand
-  // against their walls, and the half-metre cells they take reach across them, where a neighbour's
-  // wall would then be taken for one with something standing across it, and left open (the wall
-  // between restrooms back to back, on 30 November).
+  // Restrooms are walled and fitted out once every other room is: their stalls and basins stand
+  // against their walls, and the half-metre squares they take reach across them, where a
+  // neighbour's wall would then be taken for one with something standing across it, and left open
+  // (the wall between restrooms back to back, on 30 November). Their own walls, and what stands
+  // along them, are asked exactly instead (`restroom`).
   const restrooms: (() => void)[] = [];
+  const areas = layout.terminals.areas;
+  const floorOf = (room: number): number => byRoom.get(room)?.floor ?? (plan.mappedFloors.rooms[room] === 'arrivals' ? FLOOR.arrivals : FLOOR.airside);
+  const lobby = (room: number): boolean => byRoom.get(room)?.kind === 'food' && areas[room].name === 'Starbucks' && floorOf(room) === FLOOR.arrivals && lobbyCafe.length > 0;
+  // Which rooms stand as rooms is settled before anything asks where the concourse is: the floor of
+  // a restroom left open is the concourse as much as the floor round it (`Layouter.notRooms`). A
+  // room the desks or lanes already stand in is not a room any more: no walls, no fittings. Nor is
+  // a shop, café or lounge that a place of the airport's own lies in, where people are sent for
+  // something else: Checkpoint C's lies in the Delta Sky Club's lobby and gate E7's hold room in
+  // Klein's Deli. (On 9 December, with the lobby's door moved to where the concourse is, the
+  // checkpoint's officers walked to their posts through its glass.) The floor of either is no
+  // concourse: it is the lanes', the desks' or the gate's.
+  const ownPlaces = plan.places.filter((p) => !ROOM_KINDS.has(p.kind));
+  const holdsOne = (room: number): boolean => {
+    const arrivals = plan.mappedFloors.rooms[room] === 'arrivals';
+    return areas[room].kind !== 'toilets' && ownPlaces.some((p) => (p.floor === FLOOR.arrivals) === arrivals && insidePolygon(areas[room].poly, p.x, p.y));
+  };
+  const taken = new Set(kept.filter((room) => !lobby(room) && (out.takenShare(floorOf(room), areas[room].poly) > 0.05 || holdsOne(room))));
+  // Nor is a restroom that people are sent into for something else (gate C3's hold room is a step
+  // inside one), nor, once those are floor, one that lies across a way; and so on until no more
+  // are found. Until 9 December restrooms were asked whether they lie across a way with those
+  // still rooms: whoever came from the hall to gate C3 walked in by the doorway of the restroom
+  // beside the one its hold room is in, and out through its far wall, the only way.
+  const toilets = kept.filter((room) => !taken.has(room) && areas[room].kind === 'toilets');
+  // Not fitted out where it shares floor with another room kept on its level, a shop's or another
+  // restroom's: what stands in the one would stand in the other.
+  const shares = new Set(toilets.filter((room) => kept.some((other) => other !== room && plan.mappedFloors.rooms[other] === plan.mappedFloors.rooms[room] && polygonsMeet(areas[room].poly, areas[other].poly))));
+  const open = new Map<number, string>();
+  for (const room of toilets) {
+    // Somewhere on its level that people are sent to for something else: a gate's hold room, a way down.
+    const level = plan.mappedFloors.rooms[room];
+    if (!shares.has(room) && plan.places.some((p) => p.kind !== 'restroom' && (p.floor === FLOOR.arrivals) === (level === 'arrivals') && insidePolygon(areas[room].poly, p.x, p.y))) open.set(room, BARE.place);
+  }
+  // Asked of every floor its walls stand on: check-in's and the gates' where they are one slab. The
+  // restroom beside gate C3 is mostly on check-in's, round which there is a way, and its walls were
+  // the gates' too, round which there is none.
+  const wallFloors = new Map(toilets.map((room) => {
+    const [ring, floors] = [areas[room].poly.outer, new Set<number>()];
+    const on = restroomFloor(out, areas[room].poly, floorOf(room));
+    for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) eachInTheWay(plan.piecesOn, on, [ring[j], ring[j + 1], ring[i], ring[i + 1]], (floor) => floors.add(floor));
+    return [room, [...floors]] as const;
+  }));
+  for (;;) {
+    out.notRooms(new Set([...open.keys()].map((room) => areas[room].poly)));
+    const across = toilets.filter((room) => !open.has(room) && !shares.has(room) && wallFloors.get(room)!.some((floor) => out.acrossAWay(floor, areas[room].poly)));
+    if (!across.length) break;
+    for (const room of across) open.set(room, BARE.across);
+  }
   for (const room of kept) {
-    const area = layout.terminals.areas[room];
+    const area = areas[room];
     const place = byRoom.get(room);
-    const floor = place?.floor ?? (plan.mappedFloors.rooms[room] === 'arrivals' ? FLOOR.arrivals : FLOOR.airside);
-    // A room the desks or lanes already stand in is not a room any more: no walls, no fittings.
-    const cafe = place?.kind === 'food' && area.name === 'Starbucks' && floor === FLOOR.arrivals && lobbyCafe.length > 0;
-    if (!cafe && out.takenShare(floor, area.poly) > 0.05) continue;
-    const front = frontOf(out, area.poly, floor);
-    out.rooms.push({ room, kind: area.kind, floor, edges: walls(out, area.poly, floor) });
+    const floor = floorOf(room);
+    if (taken.has(room)) {
+      out.roomsTaken.push(room);
+      continue;
+    }
+    const record: WalledRoom = { room, kind: area.kind, floor, edges: walls(out, area.poly, floor) };
+    const front = frontOf(out, area.poly, floor, record.edges);
+    out.rooms.push(record);
+    if (area.kind === 'toilets') {
+      restrooms.push(() => restroom(out, record, place?.kind === 'restroom' ? place : undefined, area.poly, shares.has(room), open.get(room)));
+      continue;
+    }
     if (!place) continue;
-    if (cafe) {
+    if (lobby(room)) {
       for (const item of lobbyCafe) {
         out.add(item);
         if (item.kind !== 'counter') continue;
@@ -1064,16 +1362,7 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
       }
     } else if (place.kind === 'shop') shop(out, place, area.poly, front);
     else if (place.kind === 'food') food(out, place, area.poly, front);
-    else if (place.kind === 'restroom') {
-      // Not one that shares floor with another room kept on its level, a shop's or another
-      // restroom's: what stands in the one would stand in the other.
-      const level = plan.mappedFloors.rooms[room];
-      const shared = kept.some((other) => other !== room && plan.mappedFloors.rooms[other] === level && polygonsMeet(area.poly, layout.terminals.areas[other].poly));
-      // Nor one left open on a side, where something already stands across its line: a restroom in use is shut but for its way in.
-      const edges = out.rooms[out.rooms.length - 1].edges;
-      const fr = shared || edges.includes(EDGE.open) ? null : doorFront(area.poly, edges);
-      if (fr) restrooms.push(() => restroom(out, place, area.poly, fr));
-    }
+    else if (place.kind === 'restroom') continue;
     else lounge(out, place, area.poly, front);
   }
   for (const fit of restrooms) fit();
@@ -1112,10 +1401,17 @@ export function keptRooms(layout: Layout, plan: TerminalPlan): number[] {
 }
 
 /**
- * Which side of a room is its front, open to the concourse: of the four sides of the rectangle
- * round it, the one with most open floor just outside.
+ * Which side of a room is its front, the one what is in it is laid out from: of the four sides of
+ * the smallest rectangle round it, the one with most open floor just outside, of those turned
+ * within 60 degrees of the way its door faces out (the one turned most nearly so, if none is);
+ * with no door, of all four. Until 9 December the door was not asked after, and in half the rooms
+ * it was in another side: a shop's till at its far end, a café's counter by its door with the
+ * tables behind it. (The side turned most nearly the door's way, always, lost shelves where the
+ * door is in a corner: of the two sides it is between, it took the one with less room in front.
+ * Laid out square to the door instead, a room whose back wall does not run the way its door does
+ * took half the shelves and kitchens it does now: they stand along the rectangle's sides.)
  */
-function frontOf(out: Layouter, poly: PolygonData, floor: number): Front {
+function frontOf(out: Layouter, poly: PolygonData, floor: number, edges: readonly number[]): Front {
   const f = orient(poly);
   const sides = [
     { nx: f.ux, ny: f.uy, half: f.halfL, span: f.halfW },
@@ -1123,26 +1419,42 @@ function frontOf(out: Layouter, poly: PolygonData, floor: number): Front {
     { nx: -f.uy, ny: f.ux, half: f.halfW, span: f.halfL },
     { nx: f.uy, ny: -f.ux, half: f.halfW, span: f.halfL },
   ];
-  let best = sides[0];
-  let bestScore = -1;
-  for (const s of sides) {
-    let score = 0;
+  const frame = (s: (typeof sides)[number]): Front => ({ x: f.x + s.nx * s.half, y: f.y + s.ny * s.half, ux: -s.nx, uy: -s.ny, depth: 2 * s.half, width: 2 * s.span });
+  // Open floor just outside a side, asked at five points along it; a longer side wins a tie: shops face the concourse along their length.
+  const score = (s: (typeof sides)[number]): number => {
+    let open = 0;
     for (const t of [-0.6, -0.3, 0, 0.3, 0.6]) {
       const x = f.x + s.nx * (s.half + 2.2) + -s.ny * t * s.span;
       const y = f.y + s.ny * (s.half + 2.2) + s.nx * t * s.span;
-      if (out.walkable(floor, x, y) && !insidePolygon(poly, x, y)) score += 1;
+      if (out.walkable(floor, x, y) && !insidePolygon(poly, x, y)) open += 1;
     }
-    // A longer side wins a tie: shops face the concourse along their length.
-    const total = score + s.span * 0.001;
-    if (total > bestScore) {
-      bestScore = total;
-      best = s;
-    }
+    return open + s.span * 0.001;
+  };
+  let candidates = sides;
+  const door = edges.indexOf(EDGE.door);
+  if (door >= 0) {
+    const r = poly.outer;
+    const n = r.length / 2;
+    const [dx, dy] = [r[((door + 1) % n) * 2] - r[door * 2], r[((door + 1) % n) * 2 + 1] - r[door * 2 + 1]];
+    const length = Math.hypot(dx, dy) || 1;
+    const ccw = signedArea(r) > 0;
+    const [ox, oy] = [(ccw ? dy : -dy) / length, (ccw ? -dx : dx) / length];
+    const turned = (s: (typeof sides)[number]): number => s.nx * ox + s.ny * oy;
+    const facing = sides.filter((s) => turned(s) >= 0.5);
+    candidates = facing.length ? facing : [sides.reduce((a, b) => (turned(b) > turned(a) + 1e-9 ? b : a))];
   }
-  return { x: f.x + best.nx * best.half, y: f.y + best.ny * best.half, ux: -best.nx, uy: -best.ny, depth: 2 * best.half, width: 2 * best.span };
+  return frame(candidates.reduce((a, b) => (score(b) > score(a) ? b : a)));
 }
 
-/** Each edge of a room's outline: glass where open floor lies outside it, the longest of those the way in. */
+/**
+ * Each edge of a room's outline: left open where something stands across its line, glass where
+ * open floor lies outside it, solid elsewhere; and the way in, a door, in the edge at least 2.4 m
+ * long with the most concourse outside it (`doorOnConcourse`). Until 9 December the door was in the
+ * longest edge with any floor outside, the room next door's among it: 37 of the 134 shops, cafés
+ * and lounges opened only into another, and whoever was in one walked out through its glass. With
+ * no concourse outside any edge, as of a room the map draws standing in another, it is still in
+ * the longest with open floor outside.
+ */
 function walls(out: Layouter, poly: PolygonData, floor: number): number[] {
   const r = poly.outer;
   const ccw = signedArea(r) > 0;
@@ -1170,6 +1482,9 @@ function walls(out: Layouter, poly: PolygonData, floor: number): number[] {
       door = i;
     }
   }
+  const concourse = (x: number, y: number): boolean => !insidePolygon(poly, x, y) && out.onConcourse(floor, x, y);
+  const onIt = doorOnConcourse(r, (i) => edges[i] !== EDGE.open && Math.hypot(r[((i + 1) % n) * 2] - r[i * 2], r[((i + 1) % n) * 2 + 1] - r[i * 2 + 1]) >= 2.4, concourse);
+  if (onIt >= 0) door = onIt;
   if (door >= 0) edges[door] = EDGE.door;
   return edges;
 }
@@ -2004,12 +2319,17 @@ function shop(out: Layouter, place: Place, poly: PolygonData, fr: Front): void {
     out.spots(place.id, spots);
     return;
   }
-  // The till, to one side of the way in, facing into the shop.
+  // The till, to one side of the way in, facing into the shop; to the other where it does not fit the first.
   const tillAt = Math.min(1.6, D / 3);
   if (modules(out, place, poly, fr, 'till', tillAt, -W / 2 + 0.6, -W / 2 + 2.8, false, intoRoom, tint)) spot(tillAt + 1.0, -W / 2 + 1.7, intoRoom + Math.PI);
-  // Shelves along the back wall and down the sides.
-  if (modules(out, place, poly, fr, 'shelf', D - SIZE.shelf[1] / 2 - 0.05, -W / 2 + 0.5, W / 2 - 0.5, false, intoRoom + Math.PI, tint)) {
-    for (let c = -W / 2 + 1.5; c <= W / 2 - 1.5; c += 1.8) spot(D - 1.5, c, intoRoom);
+  else if (modules(out, place, poly, fr, 'till', tillAt, W / 2 - 2.8, W / 2 - 0.6, false, intoRoom, tint)) spot(tillAt + 1.0, W / 2 - 1.7, intoRoom + Math.PI);
+  // Shelves along the back wall, or as near the back as they fit in the back half of the room
+  // (where the back wall is no straight line, as in a shop whose door is along its length), and
+  // down the sides.
+  for (let back = D - SIZE.shelf[1] / 2 - 0.05; back >= D / 2; back -= 0.5) {
+    if (!modules(out, place, poly, fr, 'shelf', back, -W / 2 + 0.5, W / 2 - 0.5, false, intoRoom + Math.PI, tint)) continue;
+    for (let c = -W / 2 + 1.5; c <= W / 2 - 1.5; c += 1.8) spot(back - 1.2, c, intoRoom);
+    break;
   }
   if (D > 6) {
     for (const side of [-1, 1]) {
@@ -2046,7 +2366,13 @@ function food(out: Layouter, place: Place, poly: PolygonData, fr: Front): void {
     counterAt = D - SIZE.kitchen[1] - 1.1 - SIZE.counter[1] / 2;
   }
   const span = Math.min(W - 1.2, 6.2);
-  if (modules(out, place, poly, fr, 'counter', counterAt, -span / 2, span / 2, false, intoRoom + Math.PI, tint)) {
+  // At the back, or as near it as the counter fits in the back half of the room.
+  let counters = 0;
+  for (let back = counterAt; back >= D / 2 && !counters; back -= 0.5) {
+    counters = modules(out, place, poly, fr, 'counter', back, -span / 2, span / 2, false, intoRoom + Math.PI, tint);
+    if (counters) counterAt = back;
+  }
+  if (counters) {
     for (let c = -Math.min(W / 2 - 1, 2.4); c <= Math.min(W / 2 - 1, 2.4); c += 0.9) {
       const [x, y] = at(fr, counterAt - SIZE.counter[1] / 2 - 0.8, c);
       if (insidePolygon(poly, x, y) && out.withinWalls(x, y)) spots.push(x, y, intoRoom);
@@ -2116,136 +2442,130 @@ function polygonsMeet(a: PolygonData, b: PolygonData): boolean {
   return shared > inside * 0.02;
 }
 
+/** The footprints a restroom is laid out with, length along the wall by depth out from it. */
+const RESTROOM_SIZES = { stall: [SIZE.stall[0], SIZE.stall[1]], basin: [SIZE.sink[0], SIZE.sink[1]], bin: [SIZE.bin[0], SIZE.bin[1]] } as const;
+/** The toilet in a stall, as its model is: how wide, how deep and how tall, and how far off the stall's back it stands. */
+export const TOILET = { width: 0.4, depth: 0.7, height: 0.8, off: 0.06 } as const;
+/** Where whoever uses a stall stands in it, metres towards its door from its middle: before the toilet. */
+const IN_STALL = 0.3;
+/** How far apart along a wall the floor outside it is asked about, for where a doorway may be, metres. */
+const DOOR_SAMPLE = 0.5;
+
 /**
- * A room's frame from its way in: the front is the edge that is its door, the depth runs straight
- * in from it to the room's far side, and across it the room's full width.
+ * A restroom (restroom-fit.ts): walls all round, asked exactly, with a doorway in the wall that
+ * has the most concourse outside it (concourse.ts) and room inside; a screen inside the doorway,
+ * basins along the wall nearest it, stalls along the others, hand dryers by the doorway and a bin
+ * by the basins. Every restroom the map draws is fitted out so, whoever uses it; those with a
+ * place on the gates' floor are the ones people are sent to (`Fittings.restrooms`). One that lies
+ * across a way, or that another place of the plan lies in, is left open floor instead, and one
+ * with no wall a doorway can be in is shut all round (`BARE`). Until 9 December a restroom was open along one whole side with glass round the
+ * rest, and only those on the gates' floor that a row of stalls fitted the far wall of had
+ * anything in them: 17 of 71.
  */
-function doorFront(poly: PolygonData, edges: readonly number[]): (Front & { doorX: number; doorY: number }) | null {
-  const r = poly.outer;
-  const n = r.length / 2;
-  const door = edges.indexOf(EDGE.door);
-  if (door < 0) return null;
-  const [ax, ay, bx, by] = [r[door * 2], r[door * 2 + 1], r[((door + 1) % n) * 2], r[((door + 1) % n) * 2 + 1]];
-  const length = Math.hypot(bx - ax, by - ay);
-  if (length < 0.5) return null;
-  const [mx, my] = [(ax + bx) / 2, (ay + by) / 2];
-  // Inward: the side of the door the room is on.
-  let [ux, uy] = [-(by - ay) / length, (bx - ax) / length];
-  if (!insidePolygon(poly, mx + ux * 0.2, my + uy * 0.2)) [ux, uy] = [-ux, -uy];
-  let [depth, lo, hi] = [0, Infinity, -Infinity];
-  for (let i = 0; i < r.length; i += 2) {
-    const [dx, dy] = [r[i] - mx, r[i + 1] - my];
-    depth = Math.max(depth, dx * ux + dy * uy);
-    const c = -dx * uy + dy * ux;
-    [lo, hi] = [Math.min(lo, c), Math.max(hi, c)];
-  }
-  const mid = (lo + hi) / 2;
-  return { x: mx - uy * mid, y: my + ux * mid, ux, uy, depth, width: hi - lo, doorX: mx, doorY: my };
+/** The floor a restroom is on: on the departures level, whichever of check-in's and the gates' most of it is on. The plan takes every room of that level for the gates'. */
+function restroomFloor(out: Layouter, poly: PolygonData, floor: number): number {
+  return floor === FLOOR.arrivals ? FLOOR.arrivals : out.floorShare(FLOOR.landside, poly) > out.floorShare(FLOOR.airside, poly) ? FLOOR.landside : FLOOR.airside;
 }
 
-/** How far in from the way in the first stall, basin or waiting place stands, metres: room to come in and turn. */
-const RESTROOM_ENTRY = 1.4;
-/** At most so many stalls in a restroom's row, basins along its side, and places to wait for a stall. */
-const STALLS_MOST = 10;
-const SINKS_MOST = 6;
-const WAITS_MOST = 6;
-
-/**
- * A restroom: a row of stalls along the back, their doors to the room; basins along one side; and
- * along the other, places to wait in turn for a stall, nearest the way in first.
- */
-function restroom(out: Layouter, place: Place, poly: PolygonData, fr: Front & { doorX: number; doorY: number }): void {
-  const W = fr.width;
-  const floor = place.floor;
-  const alongFront = Math.atan2(fr.ux, -fr.uy);
-  const intoRoom = headingOf(fr.ux, fr.uy);
-  const fit: RestroomFit = { stalls: [], doors: [], sinks: [], waits: [], entry: [fr.doorX + fr.ux, fr.doorY + fr.uy, headingOf(fr.ux, fr.uy)], outside: [fr.doorX - fr.ux * 0.8, fr.doorY - fr.uy * 0.8, headingOf(fr.ux, fr.uy)] };
-  // Those who use restrooms are departing passengers through security (Terminals.afterSecurity), so
-  // only those on the gates' floor are fitted out; and only one on that floor's walking grid, which
-  // they walk to and stand in, not on the landside half of the departures level or across the line
-  // between the halves: its way in on the grid, most of it, and every place in it someone stands
-  // at (checked below) not on the landside half alone.
-  if (floor !== FLOOR.airside) return;
-  if (!out.onFloor(floor, fit.outside[0], fit.outside[1]) || !out.onFloor(floor, fit.entry[0], fit.entry[1]) || out.floorShare(floor, poly) < 0.5) return;
-  const landsideOnly = ([x, y]: readonly number[]): boolean => out.onFloor(FLOOR.landside, x, y) && !out.onFloor(floor, x, y);
-  const [sl, sd] = SIZE.stall;
-  // How far in from the way in the room's far wall is, straight in at `c` across: the first of its
-  // edges a line in from the door meets.
-  const wallAt = (c: number): number => {
-    const [ox, oy] = at(fr, 0, c);
-    let nearest = Infinity;
-    const r = poly.outer;
-    for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
-      const [ex, ey] = [r[i] - r[j], r[i + 1] - r[j + 1]];
-      const den = fr.ux * ey - fr.uy * ex;
-      if (Math.abs(den) < 1e-9) continue;
-      const t = ((r[j] - ox) * ey - (r[j + 1] - oy) * ex) / den;
-      const u = ((r[j] - ox) * fr.uy - (r[j + 1] - oy) * fr.ux) / den;
-      if (t > 0.3 && u >= 0 && u <= 1) nearest = Math.min(nearest, t);
+/** A restroom: walled, its doorway on the concourse, and fitted out where it can be; or left open floor, `open` saying why (one of `BARE`). */
+function restroom(out: Layouter, record: WalledRoom, place: Place | undefined, poly: PolygonData, shared: boolean, open: string | undefined): void {
+  const ring = poly.outer;
+  const n = ring.length / 2;
+  const own = restroomFloor(out, poly, record.floor);
+  record.floor = own;
+  // A room across a way is left open floor: nothing in it, and no walls for those passing to go
+  // through. So is one that people are sent into for something else.
+  if (open) {
+    record.edges.fill(EDGE.open);
+    record.bare = open;
+    return;
+  }
+  // Floor a doorway may open on: its own floor's, and no other room's. Until 9 December a doorway
+  // went in the longest wall with any floor outside, and that of the room next door counted: one
+  // restroom opened into a café, through its glass, and two side by side only into each other.
+  // And not a pocket between rooms either (`Layouter.onConcourse`).
+  const concourse = (x: number, y: number): boolean => !insidePolygon(poly, x, y) && out.onConcourse(own, x, y);
+  // Its walls: solid all round, but where something stands across a wall's line; and the walls a
+  // doorway could be in, by how much of each has the concourse outside, the most first.
+  const ccw = signedArea(ring) > 0;
+  const doors: { edge: number; length: number }[] = [];
+  for (let i = 0; i < n; i += 1) {
+    const [ax, ay, bx, by] = [ring[i * 2], ring[i * 2 + 1], ring[((i + 1) % n) * 2], ring[((i + 1) % n) * 2 + 1]];
+    const length = Math.hypot(bx - ax, by - ay) || 1;
+    const [ox, oy] = [((ccw ? 1 : -1) * (by - ay)) / length, ((ccw ? -1 : 1) * (bx - ax)) / length];
+    const across = out.throughTaken(own, ax, ay, bx, by);
+    record.edges[i] = across ? EDGE.open : EDGE.solid;
+    let clear = 0;
+    for (let s = DOOR_SAMPLE / 2; s < length; s += DOOR_SAMPLE) {
+      const [px, py] = [ax + ((bx - ax) * s) / length, ay + ((by - ay) * s) / length];
+      if (concourse(px + ox * RESTROOM.outside, py + oy * RESTROOM.outside) && concourse(px + ox * 2 * RESTROOM.outside, py + oy * 2 * RESTROOM.outside)) clear += DOOR_SAMPLE;
     }
-    return nearest;
+    if (!across && clear >= 1.2 + 2 * RESTROOM.jamb) doors.push({ edge: i, length: clear });
+  }
+  doors.sort((a, b) => b.length - a.length || a.edge - b.edge);
+  // Fitted out where it is a room of its own, shut but for its doorway, and most of it on its floor.
+  let plan: RestroomPlan | null = null;
+  const why = shared ? BARE.shared : record.edges.includes(EDGE.open) ? BARE.open : out.floorShare(own, poly) < 0.5 ? BARE.offFloor : !doors.length ? BARE.noDoor : null;
+  const checks: RoomChecks = {
+    fits: (x: number, y: number, heading: number, halfL: number, halfW: number): boolean => out.fitsExactly(own, x, y, heading, halfL, halfW),
+    // In the room, on its floor; outside it, on the concourse.
+    stands: (x: number, y: number): boolean => (insidePolygon(poly, x, y) ? out.onFloor(own, x, y) : concourse(x, y)),
   };
-  // A row of stalls against the far wall: where each could stand, as deep in as the wall is there;
-  // then one straight row, at the depth most of them can stand at. A stall deeper in than its
-  // neighbours would have its door behind theirs, and the way out of it through them.
-  const row = Math.min(STALLS_MOST, Math.floor((W - 0.6) / sl));
-  const could: { c: number; back: number }[] = [];
-  for (let k = 0; k < row; k += 1) {
-    const c = (k - (row - 1) / 2) * sl;
-    // The wall behind the whole stall: the nearest of it across the stall's width.
-    const wall = Math.min(wallAt(c - sl / 2 + 0.05), wallAt(c), wallAt(c + sl / 2 - 0.05));
-    if (!Number.isFinite(wall)) continue;
-    const back = wall - sd / 2 - 0.05;
-    if (back - sd / 2 < RESTROOM_ENTRY + 1.2 || !within(poly, fr, back, c, false, sl, sd)) continue;
-    const [x, y] = at(fr, back, c);
-    if (out.fitsLevel(floor, x, y, alongFront, sl / 2, sd / 2, poly)) could.push({ c, back });
+  if (!why) {
+    const walls = record.edges.map((e) => e === EDGE.solid);
+    // The longest wall that leaves room for a screen inside its doorway; failing that, the longest that anything fits by.
+    for (const door of doors) {
+      const made = planRestroom(poly, door.edge, walls, RESTROOM_SIZES, checks);
+      if (made && (!plan || made.screen)) plan = made;
+      if (plan?.screen) break;
+    }
   }
-  // The shallowest depth that the most can stand at: each stands there, the wall behind it no nearer.
-  let depth = -1;
-  let most = 0;
-  for (const { back } of could) {
-    const fit = could.filter((o) => o.back >= back - 1e-6 && o.back - back <= 0.3).length;
-    if (fit > most || (fit === most && back < depth)) [depth, most] = [back, fit];
+  if (!plan) {
+    // Nothing in it; a doorway all the same where it can have one: in the wall with the most
+    // concourse outside, as near its middle as opens on that with nothing in the way, and as wide
+    // as leaves the way clear. With none, it is a room shut all round.
+    record.bare = why ?? BARE.noRoom;
+    for (const door of doors) {
+      const i = door.edge;
+      const [ax, ay, bx, by] = [ring[i * 2], ring[i * 2 + 1], ring[((i + 1) % n) * 2], ring[((i + 1) % n) * 2 + 1]];
+      const length = Math.hypot(bx - ax, by - ay);
+      const [ox, oy] = [((ccw ? 1 : -1) * (by - ay)) / length, ((ccw ? -1 : 1) * (bx - ax)) / length];
+      for (let off = 0; off <= length / 2; off += DOOR_SAMPLE / 2) {
+        for (const s of off ? [length / 2 - off, length / 2 + off] : [length / 2]) {
+          const [px, py] = [ax + ((bx - ax) * s) / length, ay + ((by - ay) * s) / length];
+          if (!concourse(px + ox * RESTROOM.outside, py + oy * RESTROOM.outside)) continue;
+          let width = Math.min(RESTROOM.doorway, 2 * (Math.min(s, length - s) - RESTROOM.jamb));
+          while (width >= RESTROOM.narrowest - 1e-9 && !thresholdClear(poly, px, py, -ox, -oy, width, checks)) width -= 0.1;
+          if (width < RESTROOM.narrowest - 1e-9) continue;
+          record.edges[i] = EDGE.door;
+          record.doorway = { edge: i, from: s - width / 2, to: s + width / 2 };
+          return;
+        }
+      }
+    }
+    if (!why) record.bare = BARE.noDoor;
+    return;
   }
-  // Each is checked before any is put: stalls side by side share a side, and putting one would
-  // leave the next no room (every other stall went missing so, on 30 November).
-  const stalls = could.filter(({ c, back }) => back >= depth - 1e-6 && back - depth <= 0.3 && out.fitsLevel(floor, ...at(fr, depth, c), alongFront, sl / 2, sd / 2, poly)).map(({ c }) => c);
-  if (!stalls.length) return;
-  // Basins along the left, from a little in from the way in to short of the stalls' doors, side by
-  // side the same way.
-  const [kl, kd] = SIZE.sink;
-  const left = -W / 2 + kd / 2 + 0.05;
-  const room = depth - sd / 2 - 1.2 - RESTROOM_ENTRY;
-  const sinks: number[] = [];
-  for (let k = 0; k < Math.min(SINKS_MOST, Math.floor(room / kl)); k += 1) {
-    const d = RESTROOM_ENTRY + kl / 2 + k * kl;
-    if (within(poly, fr, d, left, true, kl, kd) && out.fitsLevel(floor, ...at(fr, d, left), intoRoom, kl / 2, kd / 2, poly)) sinks.push(d);
-  }
-  // Places to wait along the right, the first nearest the way in, all facing the stalls.
-  for (let k = 0; k < WAITS_MOST; k += 1) {
-    const d = RESTROOM_ENTRY + 0.4 + k * 0.8;
-    if (d > depth - sd / 2 - 1.0) break;
-    const [x, y] = at(fr, d, W / 2 - 0.55);
-    if (!insidePolygon(poly, x, y) || !out.withinWalls(x, y)) continue;
-    fit.waits.push(x, y, intoRoom);
-  }
-  // Fitted out only if it can be used, with somewhere to wash and to wait: no stalls nobody comes to.
-  if (!sinks.length || !fit.waits.length) return;
-  const standAt = [...stalls.flatMap((c) => [at(fr, depth, c), at(fr, depth - sd / 2 - 0.55, c)]), ...sinks.map((d) => at(fr, d, left + kd / 2 + 0.4)), ...Array.from({ length: fit.waits.length / 3 }, (_, k) => [fit.waits[k * 3], fit.waits[k * 3 + 1]])];
-  if (standAt.some(landsideOnly)) return;
-  for (const c of stalls) {
-    const [x, y] = at(fr, depth, c);
-    out.put('stall', floor, x, y, intoRoom + Math.PI);
-    const [dx, dy] = at(fr, depth - sd / 2 - 0.55, c);
-    fit.stalls.push(x, y, intoRoom + Math.PI);
-    fit.doors.push(dx, dy, intoRoom);
-  }
-  for (const d of sinks) {
-    const [x, y] = at(fr, d, left);
-    out.put('sink', floor, x, y, alongFront);
-    const [px, py] = at(fr, d, left + kd / 2 + 0.4);
-    fit.sinks.push(px, py, alongFront + Math.PI);
-  }
+  record.edges[plan.doorway.edge] = EDGE.door;
+  record.doorway = plan.doorway;
+  // The screen inside the doorway, and the walls down the middle of a deep room: walls of one kind.
+  for (const wall of [...(plan.screen ? [plan.screen] : []), ...plan.partitions]) out.add({ kind: 'screen', floor: own, x: wall.x, y: wall.y, heading: wall.facing + Math.PI / 2, length: wall.length, width: SIZE.screen[1], height: SIZE.screen[2], tint: 0 });
+  for (const stall of plan.stalls) out.put('stall', own, stall.x, stall.y, stall.facing);
+  for (const basin of plan.basins) out.put('sink', own, basin.x, basin.y, basin.facing);
+  // On the wall, off the floor: nothing for walkers to be led round.
+  for (const dryer of plan.dryers) out.put('dryer', own, dryer.x, dryer.y, dryer.facing, 0, false);
+  if (plan.bin) out.put('bin', own, plan.bin.x, plan.bin.y, plan.bin.facing);
+  // People are sent to those with a place on the gates' floor: departing passengers through
+  // security use them (`Terminals.afterSecurity`), and nobody yet those before it or downstairs.
+  if (!place || place.floor !== own || own !== FLOOR.airside) return;
+  const fit: RestroomFit = { stalls: [], doors: [], sinks: [], waits: [], entry: [plan.entry.x, plan.entry.y, plan.entry.facing], outside: [plan.outside.x, plan.outside.y, plan.outside.facing] };
+  plan.stalls.forEach((stall, k) => {
+    // In it before the toilet, facing that; and in front of its door, facing in.
+    fit.stalls.push(stall.x + Math.cos(stall.facing) * IN_STALL, stall.y + Math.sin(stall.facing) * IN_STALL, stall.facing + Math.PI);
+    fit.doors.push(plan.doors[k].x, plan.doors[k].y, plan.doors[k].facing);
+  });
+  for (const at of plan.washing) fit.sinks.push(at.x, at.y, at.facing);
+  for (const at of plan.waits) fit.waits.push(at.x, at.y, at.facing);
   out.restrooms.set(place.id, fit);
 }
 

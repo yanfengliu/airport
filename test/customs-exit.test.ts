@@ -630,16 +630,23 @@ describe('customs at the airport, over a morning', () => {
   it('takes nobody more at a desk closing for a break with nobody to cover it, and finishes with the party at it', () => {
     // The morning as it runs on 4 December has no post close (it had on 3 December, a bench at A
     // from 08:20:36), so one is closed here: the first desk seen serving a party with others in
-    // its line, as `shifts.ts` closes one whose break is due with nobody come to cover it.
+    // its line, as `shifts.ts` closes one whose break is due with nobody come to cover it. A post
+    // closing goes on its break once the break is due and the party at it is done, so the desk is
+    // one whose officer's break is not due for two minutes and a half: two minutes of the closing
+    // are watched. (Until 9 December it was the first desk seen, whose officer's break was that far
+    // off by chance; with the shops' doors moved, the first desk seen was another's, due in 98 s.)
     const sim = new Sim(loadLayoutFromDisk(), { seed: 7, startTime: 7.5 * 3600, people: true });
     const t = sim.terminals!;
     const customs = t['customsOf'] as Map<string, { desks: Facility }>;
-    const posts = t['posts'] as Map<string, { onBreak: 'no' | 'closing' | 'yes' }>;
+    const posts = t['posts'] as Map<string, { onBreak: 'no' | 'closing' | 'yes'; breaks: { at: number }[] }>;
     let found: { area: string; desk: number; party: number } | null = null;
     for (let s = 0; s < 3600 && !found; s += 2) {
       sim.run(2);
       for (const [area, c] of customs) {
-        const desk = c.desks.servers.findIndex((p, k) => p >= 0 && posts.get(`cbp:${area}:${k}`)?.onBreak === 'no');
+        const desk = c.desks.servers.findIndex((p, k) => {
+          const held = posts.get(`cbp:${area}:${k}`);
+          return p >= 0 && held?.onBreak === 'no' && (held.breaks[0]?.at ?? Infinity) > sim.time + 150;
+        });
         if (desk >= 0 && c.desks.line.length >= 2) {
           found = { area, desk, party: c.desks.servers[desk] };
           break;

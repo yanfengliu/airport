@@ -75,8 +75,21 @@
 // everyone in the terminals: asking changes nothing, no step of those followed ends off the way
 // shown before it, and the ways turn where something is in the way.
 
+// On 9 December (owner report: "This is how the restroom looks? It looks like shit.") every
+// restroom the map draws became a room shut but for a doorway (src/sim/terminal/restroom-fit.ts).
+// Walled so, forty people in these ten minutes cut the corner of one that lies across the only way
+// from a landside hall to the passage on from it, and a dozen more went through three others the
+// walking grid has no way round; those four are left open floor (src/sim/terminal/concourse.ts),
+// and nobody steps through a restroom's wall. Then the door of every shop, café and lounge was put
+// where the concourse is, as a restroom's doorway is, not in its longest edge with any floor
+// outside: a cleaner leaving a café that opened only into the café next door went out through a
+// restroom's wall, and steps through rooms' glass fell from 71 to 45. Asked again with that, a
+// fifth restroom lay across a way: its walls stand on the gates' floor as well as check-in's, where
+// they are one slab, and there is no way round it on the gates'. It is open floor too.
+
 import { describe, expect, it } from 'vitest';
 import type { Sim } from '../src/sim/sim.ts';
+import { insidePolygon, roomWalls } from '../src/sim/terminal/fittings.ts';
 import { POSE } from '../src/sim/terminal/people.ts';
 import { appSim } from '../tools/studies/study.ts';
 import { watchEveryone, type EveryoneStudy } from '../tools/studies/everyone.ts';
@@ -128,7 +141,26 @@ describe('everyone walking in the terminals, ten minutes from 07:00', () => {
 
   it('keeps walls between rooms, held where the map gives them no door', () => {
     expect(total('wall')).toBeLessThan(260);
-    expect(total('room')).toBeLessThan(180);
+    // 45 on 9 December, all through the glass of shops, cafés and lounges; 71 before their doors
+    // were put where the concourse is, and 120 the day before.
+    expect(total('room')).toBeLessThan(70);
+  });
+
+  it('walks nobody through a restroom\'s wall: in and out by its doorway, and round it otherwise', () => {
+    const { sim, everyone } = studies();
+    const t = sim.terminals!;
+    // The restrooms stand walled, with people in them as the ten minutes end.
+    const walled = t.fittings.rooms.filter((r) => r.kind === 'toilets' && roomWalls(r, sim.layout.terminals.areas[r.room].poly.outer).length >= 3);
+    expect(walled.length).toBeGreaterThan(60);
+    const p = t.people;
+    let inside = 0;
+    for (let id = 0; id < p.high; id += 1) {
+      if (p.alive[id] && walled.some((r) => (r.floor === 0) === (p.floor[id] === 0) && insidePolygon(sim.layout.terminals.areas[r.room].poly, p.x[id], p.y[id]))) inside += 1;
+    }
+    expect(inside).toBeGreaterThan(10);
+    expect(Object.entries(everyone.rooms).filter(([what]) => what.startsWith('toilets'))).toEqual([]);
+    // What the study calls a restroom's wall, so that none found is none there: the other rooms' are found.
+    expect(Object.keys(everyone.rooms).every((what) => /^(shop|food|lounge|toilets) (wall|glass)$/.test(what))).toBe(true);
   });
 
   it('moves nobody more than a step at a time on a floor', () => {

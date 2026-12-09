@@ -190,7 +190,7 @@ describe('a security checkpoint at work', () => {
     const p = t.people;
     const checkpoints = checkpointsOf(t);
     const faults: string[] = [];
-    const seen: Record<string, number> = { show: 0, load: 0, scan: 0, arms: 0, collect: 0, watch: 0, attended: 0, trays: 0, stowed: 0 };
+    const seen: Record<string, number> = { show: 0, load: 0, scan: 0, arms: 0, collect: 0, watch: 0, attended: 0, trays: 0, stowed: 0, leaving: 0 };
     // Seconds each passenger has been in a lane, by serial; and those held meanwhile.
     const inLaneFor = new Map<number, number>();
     const wasHeld = new Set<number>();
@@ -243,6 +243,8 @@ describe('a security checkpoint at work', () => {
           });
         }
       }
+      // The posts someone stands at: whoever works one, and a holder seeing its work out before a break nobody covers.
+      const stoodAt = new Set(t.postHolders().filter((h) => h.worked || (h.onBreak === 'closing' && h.atPost)).map((h) => h.key));
       // The steps: whoever does something with their hands stands where it is done, and the officer whose step it is answers.
       for (let id = 0; id < p.high; id += 1) {
         if (!p.alive[id] || p.role[id] !== ROLE.passenger || p.act[id] === ACT.away) continue;
@@ -252,6 +254,11 @@ describe('a security checkpoint at work', () => {
         if (!where) continue;
         const serial = p.serial[id];
         if (!wasHeld.has(serial)) inLaneFor.set(serial, (inLaneFor.get(serial) ?? 0) + DT);
+        // Nobody walks off from a lane with someone still on their way out of it: in the scanner, at the belt's end, by an opened bag.
+        if (p.act[id] === ACT.exit) {
+          seen.leaving += 1;
+          for (const key of t.lanePosts(where.at.place, where.lane)) if (!stoodAt.has(key)) faults.push(`#${serial} at ${where.at.place.name} lane ${where.lane + 1}: on their way out of it, and nobody at post ${key}`);
+        }
         const step = stepOf[busy];
         if (!step || busy === DOING.held) continue;
         const [spot, name, job, answer] = step;
@@ -291,7 +298,7 @@ describe('a security checkpoint at work', () => {
     expect(faults.slice(0, 12)).toEqual([]);
     // Enough of each seen for the above to have held of something.
     expect(seen.attended).toBeGreaterThan(5000);
-    for (const [name, least] of [['show', 2000], ['load', 10000], ['scan', 1000], ['collect', 3000], ['arms', 300], ['watch', 600], ['trays', 2000], ['stowed', 2000]] as const) expect(seen[name], name).toBeGreaterThan(least);
+    for (const [name, least] of [['show', 2000], ['load', 10000], ['scan', 1000], ['collect', 3000], ['arms', 300], ['watch', 600], ['trays', 2000], ['stowed', 2000], ['leaving', 20000]] as const) expect(seen[name], name).toBeGreaterThan(least);
     expect(t.screened.wanded).toBeGreaterThan(60);
     expect(t.screened.searched).toBeGreaterThan(40);
     // Officers seen on their feet: those come to lanes opened in the fifty minutes, covers, and those let go.
@@ -320,14 +327,14 @@ describe('a security checkpoint at work', () => {
       const p = t.people;
       const faults: string[] = [];
       // Each one held: by serial, what was seen of them.
-      const cases = new Map<number, { id: number; place: Place; waitedFrom: number; led: number; gone: number; back: number; apart: number[]; behind: number; airside: boolean; ledWith: number }>();
+      const cases = new Map<number, { id: number; place: Place; waitedFrom: number; led: number; gone: number; back: number; apart: number[]; behind: number; airside: boolean; left: boolean; ledWith: number }>();
       for (let k = 0; k < (75 * 60) / DT; k += 1) {
         sim.step();
         const now = sim.time;
         for (const h of t.heldNow()) {
           const serial = p.serial[h.person];
           let c = cases.get(serial);
-          if (!c) cases.set(serial, c = { id: h.person, place: h.place, waitedFrom: -1, led: -1, gone: -1, back: -1, apart: [], behind: 0, airside: false, ledWith: -1 });
+          if (!c) cases.set(serial, c = { id: h.person, place: h.place, waitedFrom: -1, led: -1, gone: -1, back: -1, apart: [], behind: 0, airside: false, left: false, ledWith: -1 });
           if (h.state === 'waiting' && c.waitedFrom < 0) c.waitedFrom = now;
           if (h.state === 'waiting') {
             // By their opened bag, not moving, until they are come for.
@@ -352,7 +359,10 @@ describe('a security checkpoint at work', () => {
           }
         }
         for (const [serial, c] of cases) {
-          if (!p.alive[c.id] || p.serial[c.id] !== serial) continue;
+          if (!p.alive[c.id] || p.serial[c.id] !== serial) {
+            c.left = true;
+            continue;
+          }
           if (c.gone >= 0 && c.back < 0 && p.act[c.id] !== ACT.away) c.back = now;
           if (c.gone >= 0 && c.back < 0) c.behind += DT;
           if (p.floor[c.id] === FLOOR.airside) c.airside = true;
@@ -376,15 +386,22 @@ describe('a security checkpoint at work', () => {
         expect(c.back, `${who}: out again`).toBeGreaterThan(0);
         expect(c.behind, `${who}: behind the door`).toBeGreaterThanOrEqual(240 - 2 * DT);
         expect(c.behind, `${who}: behind the door`).toBeLessThanOrEqual(420 + 2 * DT);
-        // The officer kept a step behind: never on top of them, never left behind.
-        expect(c.apart.length, `${who}: led`).toBeGreaterThan(2);
+        // The officer kept a step behind: never on top of them, never left behind, and with them at
+        // every step of the walk from two seconds into it. Few steps, at the lane by the door: a quick
+        // walker is through it three and a half seconds after they are come for. (Until 9 December
+        // this asked for more than two steps seen, whoever walked and wherever from.)
+        expect(c.apart.length, `${who}: led`).toBe(Math.round((c.gone - c.led - 2) / DT) - 1);
+        expect(c.apart.length, `${who}: led`).toBeGreaterThan(0);
         expect(Math.min(...c.apart), `${who}: the officer's nearest`).toBeGreaterThan(0.45);
         expect(Math.max(...c.apart), `${who}: the officer's furthest`).toBeLessThan(2.2);
       }
-      // Let go, they went on airside, or were on their way there when the run ended; nobody is held for ever.
+      // Let go, they went on airside, or home if their flight shut while they were held; nobody is
+      // held for ever. (Until 9 December this asked after whoever had their place among the people
+      // at the end: one let go at Checkpoint C after their flight had shut went home by the curb,
+      // and the next to be given the place, on their way in, was asked.)
       const longAgo = all.filter((c) => c.back >= 0 && c.back < sim.time - 6 * 60);
       expect(longAgo.length).toBeGreaterThan(3);
-      for (const c of longAgo) expect(c.airside || !p.alive[c.id], `#${p.serial[c.id]}: airside after being let go`).toBe(true);
+      for (const [serial, c] of cases) if (longAgo.includes(c)) expect(c.airside || c.left, `#${serial}: airside after being let go, or gone`).toBe(true);
       expect(t.screened.held).toBe(all.filter((c) => c.led >= 0).length);
       expect(t.screened.released).toBeGreaterThanOrEqual(through.length - 1);
       expect(t.heldNow().length).toBeLessThanOrEqual(7);

@@ -19,7 +19,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { loadLayoutFromDisk } from '../../test/helpers/layout.ts';
-import { EDGE, seatSolids, type Fitting } from '../../src/sim/terminal/fittings.ts';
+import { EDGE, roomWalls, seatSolids, type Fitting } from '../../src/sim/terminal/fittings.ts';
 import { ACT, ROLE } from '../../src/sim/terminal/people.ts';
 import type { Sim } from '../../src/sim/sim.ts';
 import { isOnCurbCrosswalk } from '../../src/shared/curb-decks.ts';
@@ -55,6 +55,8 @@ export interface Finding {
 export interface EveryoneStudy {
   findings: Finding[];
   counts: Record<string, number>;
+  /** Steps through rooms' walls, by the kind of room and of wall: `toilets wall`, `shop glass`. */
+  rooms: Record<string, number>;
   /** Steps walked, by who and what they were doing, for rates. */
   steps: Record<string, number>;
   /** How many changes of floor it looked at. */
@@ -88,13 +90,10 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
   t.plan.roadside.forEach((w, i) => eachInTheWay(t.plan.piecesOn, w.floor, w.pts, (floor, ax, ay, bx, by) => roadside[floor].add(ax, ay, bx, by, i), w.h));
   const rooms = [new SegmentIndex<string>(), new SegmentIndex<string>(), new SegmentIndex<string>()];
   for (const r of t.fittings.rooms) {
-    const ring = sim.layout.terminals.areas[r.room].poly.outer;
-    const n = ring.length / 2;
-    for (let i = 0; i < n; i += 1) {
-      if (r.edges[i] === EDGE.door || r.edges[i] === EDGE.open) continue;
-      const j = (i + 1) % n;
-      const tag = `${r.kind} ${r.edges[i] === EDGE.glass ? 'glass' : 'wall'}`;
-      eachInTheWay(t.plan.piecesOn, r.floor, [ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1]], (floor, ax, ay, bx, by) => rooms[floor].add(ax, ay, bx, by, tag));
+    // What stands of it, the doorway of a room shut but for one left out (`roomWalls`).
+    for (const wall of roomWalls(r, sim.layout.terminals.areas[r.room].poly.outer)) {
+      const tag = `${r.kind} ${wall.kind === EDGE.glass ? 'glass' : 'wall'}`;
+      eachInTheWay(t.plan.piecesOn, r.floor, wall.pts, (floor, ax, ay, bx, by) => rooms[floor].add(ax, ay, bx, by, tag));
     }
   }
   const furniture = [new SegmentIndex<Fitting>(4), new SegmentIndex<Fitting>(4), new SegmentIndex<Fitting>(4)];
@@ -192,7 +191,7 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
   const py = new Float32Array(cap);
   const pf = new Int8Array(cap).fill(-1);
   const ps = new Float64Array(cap);
-  const study: EveryoneStudy = { findings: [], counts: {}, steps: {}, landed: 0 };
+  const study: EveryoneStudy = { findings: [], counts: {}, rooms: {}, steps: {}, landed: 0 };
   const kept = new Map<string, number>();
   const told = new Set<string>();
   const report = (f: Omit<Finding, 'time' | 'serial'>, once?: string): void => {
@@ -202,6 +201,7 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
     }
     const k = `${f.rule}: ${f.key}`;
     study.counts[k] = (study.counts[k] ?? 0) + 1;
+    if (f.rule === 'room') study.rooms[f.note] = (study.rooms[f.note] ?? 0) + 1;
     if ((kept.get(k) ?? 0) >= keep) return;
     kept.set(k, (kept.get(k) ?? 0) + 1);
     study.findings.push({ ...f, time: sim.time, serial: people.serial[f.person] });

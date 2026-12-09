@@ -17,7 +17,7 @@ import { bridgeLines } from '../../shared/jet-bridge.ts';
 import { splitGateWalls, GATE_DOOR_HEIGHT } from '../../shared/gate-openings.ts';
 import { courtyard3 } from '../../shared/courtyard3.ts';
 import type { AreaKind, Layout, PolygonData } from '../../shared/layout.ts';
-import { CAROUSEL_STRAIGHT, CAROUSEL_WIDTH, EDGE, SIZE, type Carousel, type Fitting, type FittingKind } from '../../sim/terminal/fittings.ts';
+import { CAROUSEL_STRAIGHT, CAROUSEL_WIDTH, EDGE, isOpenFloor, roomOpenings, roomWalls, SIZE, TOILET, type Carousel, type Fitting, type FittingKind } from '../../sim/terminal/fittings.ts';
 import type { BaggageService } from '../../sim/terminal/baggage-office.ts';
 import { FLOOR } from '../../sim/terminal/plan.ts';
 import type { Terminals } from '../../sim/terminal/terminals.ts';
@@ -59,6 +59,26 @@ const WALL: Partial<Record<AreaKind, RGB>> = {
   lounge: rgb(0x8c7f94),
 };
 const CUT: RGB = rgb(0x3b3f45);
+/**
+ * A restroom's walls, inside and out: tile to a dado's height in a blue-grey, a pale band over
+ * it, and white above. Its doorway is as tall as `DOORWAY_HEAD`, with the wall over it and a sign
+ * on that: a dark plate with two white figures.
+ */
+const WALL_TILE: RGB = rgb(0x86a9b6);
+const TILE_BAND: RGB = rgb(0xdfe7ea);
+const DADO = 1.25;
+const DOORWAY_HEAD = 2.3;
+const SIGN_PLATE: RGB = rgb(0x1d3557);
+const SIGN_FIGURE: RGB = rgb(0xf7f9fb);
+/** A stall's partitions and door, the steel they hang on, a mirror and its frame, and a hand dryer. */
+const PARTITION: RGB = rgb(0xdad5ca);
+const STALL_DOOR: RGB = rgb(0x5f7f93);
+/** How far a stall's door stands open, radians from shut across its front, swung in. */
+const STALL_DOOR_OPEN = (85 * Math.PI) / 180;
+const STEEL: RGB = rgb(0xaab1b8);
+const MIRROR: RGB = rgb(0xc9e2ec);
+const MIRROR_FRAME: RGB = rgb(0x6d767d);
+const DRYER: RGB = rgb(0xf3f5f6);
 /** The walls the map draws inside, those round rooms closed to travellers, and those rooms' floors. */
 const INNER_WALL: RGB = rgb(0xd9d6cf);
 const BACK_WALL: RGB = rgb(0xc4c0b8);
@@ -131,13 +151,17 @@ export const MODEL_OF: Record<FittingKind, string | null> = {
   bin: 'street-bin-770173',
   trolleys: 'passenger-luggage-trolley-2e11d7',
   stall: null,
-  sink: null,
+  sink: 'vanity-basin-unit-3becd9',
+  screen: null,
+  dryer: null,
   ticketmachine: 'self-check-in-kiosk-3fe1c1',
   servicedesk: 'gate-boarding-desk-8e0555',
   exitdesk: 'gate-boarding-desk-8e0555',
   bench: null,
   idstand: null,
 };
+/** The toilet at the back of each stall. */
+export const TOILET_MODEL = 'toilet-2edbd9';
 const SEAT_ROW = 'gate-seating-row-cc0ff3';
 const TUB_CHAIR = 'velvet-tub-chair-b0b5f8';
 const CAROUSEL = 'baggage-reclaim-carousel-7ceef0';
@@ -228,6 +252,33 @@ function wallAlong(b: MeshBuilder, x0: number, y0: number, x1: number, y1: numbe
   const len = Math.hypot(x1 - x0, y1 - y0);
   if (len < 0.05) return;
   box(b, (x0 + x1) / 2, (y0 + y1) / 2, h0, h1, len / 2, thick / 2, Math.atan2(y1 - y0, x1 - x0), side, top);
+}
+
+/** A restroom's wall along an edge, from `h0` up to `h1`: tile to the dado, a band, and white above with the cut on top. */
+function tiledWall(b: MeshBuilder, x0: number, y0: number, x1: number, y1: number, h0: number, h1: number, base = h0): void {
+  const dado = base + DADO;
+  if (h0 < dado) wallAlong(b, x0, y0, x1, y1, h0, Math.min(h1, dado), 0.18, WALL_TILE, shade(WALL_TILE, 0.85));
+  if (h1 > dado && h0 < dado + 0.07) wallAlong(b, x0, y0, x1, y1, Math.max(h0, dado), Math.min(h1, dado + 0.07), 0.2, TILE_BAND, TILE_BAND);
+  if (h1 > dado + 0.07) wallAlong(b, x0, y0, x1, y1, Math.max(h0, dado + 0.07), h1, 0.16, WALL.toilets!, CUT);
+}
+
+/** The sign over a restroom's doorway, read from either side: a dark plate across the wall over it, a figure to each side of a line. */
+function restroomSign(b: MeshBuilder, x0: number, y0: number, x1: number, y1: number, h: number): void {
+  const [mx, my] = [(x0 + x1) / 2, (y0 + y1) / 2];
+  const heading = Math.atan2(y1 - y0, x1 - x0);
+  const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
+  const wide = Math.min(0.72, Math.hypot(x1 - x0, y1 - y0) / 2 - 0.1);
+  if (wide < 0.4) return;
+  box(b, mx, my, h + 0.1, h + 0.6, wide, 0.115, heading, SIGN_PLATE, SIGN_PLATE);
+  const figure = (along: number, skirt: boolean): void => {
+    const [x, y] = [mx + ux * along, my + uy * along];
+    box(b, x, y, h + 0.45, h + 0.53, 0.04, 0.13, heading, SIGN_FIGURE, SIGN_FIGURE);
+    box(b, x, y, h + 0.3, h + 0.43, 0.06, 0.13, heading, SIGN_FIGURE, SIGN_FIGURE);
+    box(b, x, y, h + 0.17, h + 0.3, skirt ? 0.1 : 0.05, 0.13, heading, SIGN_FIGURE, SIGN_FIGURE);
+  };
+  figure(-wide / 2, false);
+  figure(wide / 2, true);
+  box(b, mx, my, h + 0.17, h + 0.53, 0.008, 0.13, heading, SIGN_FIGURE, SIGN_FIGURE);
 }
 
 /** A pane of glass along an edge, both faces. */
@@ -471,37 +522,46 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     };
     drawHeaders(gateHeaders, GATE_DOOR_HEIGHT, false);
     drawHeaders(curbHeaders, CURB_DOOR_HEIGHT, true);
-    const rooms = fittings.rooms.filter(room => room.kind === 'toilets'
+    // Not a room left as open floor: there is nothing of it to draw, and the walls the map draws along it stand as the map's.
+    const rooms = fittings.rooms.filter(room => !isOpenFloor(room) && (room.kind === 'toilets'
       ? lower.roomFloors[room.room] === (lv === 'down' ? 'arrivals' : 'departures')
-      : level(room.floor) === lv);
+      : level(room.floor) === lv));
     for (const room of rooms) {
       const area = layout.terminals.areas[room.room];
       const building = plan.buildingAt(...middle(area.poly));
       const r = area.poly.outer;
-      const n = r.length / 2;
       const wall = WALL[room.kind] ?? WALL.shop!;
       const finish = finishAt(r[0], r[1]);
       const concession = room.kind === 'shop' || room.kind === 'food';
       const fascia = FASCIA[(room.room * 5) % FASCIA.length];
-      for (let i = 0; i < n; i += 1) {
-        const j = (i + 1) % n;
-        const edge = room.edges[i];
-        // None of a room's wall stands where its floor is not, and each piece of it on the floor under it.
-        for (const { wall: [x0, y0, x1, y1], h, tall } of stand([r[i * 2], r[i * 2 + 1], r[j * 2], r[j * 2 + 1]], ROOM_WALL, building)) {
-          if (edge === EDGE.solid) {
-            if (concession && finish.panel === 'limestone') panelledWall(frame, x0, y0, x1, y1, h, h + tall, 0.16, finish, CUT);
+      const toilets = room.kind === 'toilets';
+      // What stands of it (`roomWalls`): none of a room's wall stands where its floor is not, and each piece of it on the floor under it.
+      for (const piece of roomWalls(room, r)) {
+        for (const { wall: [x0, y0, x1, y1], h, tall } of stand(piece.pts, ROOM_WALL, building)) {
+          if (piece.kind === EDGE.solid) {
+            if (toilets) tiledWall(frame, x0, y0, x1, y1, h, h + tall);
+            else if (concession && finish.panel === 'limestone') panelledWall(frame, x0, y0, x1, y1, h, h + tall, 0.16, finish, CUT);
             else wallAlong(frame, x0, y0, x1, y1, h, h + tall, 0.16, wall, CUT);
             continue;
           }
-          // A shop front: a fascia band over glass, or over the way in.
+          // A shop front: a fascia band over glass.
           if (concession && finish.panel === 'timber') panelledWall(frame, x0, y0, x1, y1, h + tall - 0.45, h + tall, 0.2, finish, CUT);
-          else wallAlong(frame, x0, y0, x1, y1, h + tall - 0.45, h + tall, 0.2, room.kind === 'toilets' ? wall : fascia, CUT);
-          if (edge === EDGE.glass) {
-            pane(glass, x0, y0, x1, y1, h + 0.05, h + tall - 0.45, rgb(0xffffff));
-            const len = Math.hypot(x1 - x0, y1 - y0);
-            const bays = Math.max(1, Math.round(len / 1.6));
-            for (let k = 0; k <= bays; k += 1) box(frame, x0 + ((x1 - x0) * k) / bays, y0 + ((y1 - y0) * k) / bays, h, h + tall - 0.45, 0.04, 0.05, Math.atan2(y1 - y0, x1 - x0), MULLION, MULLION);
-          }
+          else wallAlong(frame, x0, y0, x1, y1, h + tall - 0.45, h + tall, 0.2, fascia, CUT);
+          pane(glass, x0, y0, x1, y1, h + 0.05, h + tall - 0.45, rgb(0xffffff));
+          const len = Math.hypot(x1 - x0, y1 - y0);
+          const bays = Math.max(1, Math.round(len / 1.6));
+          for (let k = 0; k <= bays; k += 1) box(frame, x0 + ((x1 - x0) * k) / bays, y0 + ((y1 - y0) * k) / bays, h, h + tall - 0.45, 0.04, 0.05, Math.atan2(y1 - y0, x1 - x0), MULLION, MULLION);
+        }
+      }
+      // Over each way in, and each side left open: the band of the front; over a restroom's doorway, the wall above it and its sign.
+      for (const opening of roomOpenings(room, r)) {
+        for (const { wall: [x0, y0, x1, y1], h, tall } of stand(opening.pts, ROOM_WALL, building)) {
+          if (toilets && room.doorway && opening.kind === EDGE.door) {
+            if (tall <= DOORWAY_HEAD) continue;
+            tiledWall(frame, x0, y0, x1, y1, h + DOORWAY_HEAD, h + tall, h);
+            restroomSign(frame, x0, y0, x1, y1, h + DOORWAY_HEAD);
+          } else if (concession && finish.panel === 'timber') panelledWall(frame, x0, y0, x1, y1, h + tall - 0.45, h + tall, 0.2, finish, CUT);
+          else wallAlong(frame, x0, y0, x1, y1, h + tall - 0.45, h + tall, 0.2, toilets ? wall : fascia, CUT);
         }
       }
     }
@@ -580,12 +640,19 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       }
       return;
     }
+    const b = own[lv];
+    if (f.kind === 'sink') {
+      // A mirror on the wall behind the basin, in its frame: proud of the wall's face, which is half the wall's thickness in from the room's outline.
+      const [fx, fy] = [Math.cos(facing), Math.sin(facing)];
+      const back = f.width / 2 - 0.075;
+      box(b, f.x - fx * back, f.y - fy * back, h + 1.38, h + 2.04, f.length / 2 - 0.06, 0.012, f.heading, MIRROR_FRAME, MIRROR_FRAME);
+      box(b, f.x - fx * (back - 0.012), f.y - fy * (back - 0.012), h + 1.41, h + 2.01, f.length / 2 - 0.09, 0.008, f.heading, MIRROR, MIRROR);
+    }
     if (m) {
       const [sx, sy, sz] = m.info.size;
       at(lv, m.info.id, { x: f.x, y: f.y, h, facing, sx: f.length / sx, sy: f.height / sy, sz: f.width / sz });
       return;
     }
-    const b = own[lv];
     if (f.kind === 'backwall') {
       const c = f.tint >= 0 ? BRAND[f.tint] : NO_BRAND;
       box(b, f.x, f.y, h, h + f.height - 0.4, f.length / 2, f.width / 2, f.heading, rgb(0xe4e2dd), rgb(0xd0cdc6));
@@ -596,20 +663,35 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       // A stack of grey trays.
       box(b, f.x, f.y, h, h + f.height, f.length / 2, f.width / 2, f.heading, rgb(0x8f959c), rgb(0x6f757c));
     } else if (f.kind === 'stall') {
-      // Partitions either side and a door at the front, standing a little off the floor.
+      // Partitions either side on short legs, a pilaster at each front corner under a head rail,
+      // the door hung on one and open into the stall along its partition, and the toilet at the back.
       const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
       const [fx, fy] = [uy, -ux];
-      const [low, high] = [h + 0.15, h + f.height - 0.05];
+      const [low, high] = [h + 0.15, h + f.height - 0.08];
+      const front = f.width / 2 - 0.02;
       for (const side of [-1, 1]) {
-        const off = side * (f.length / 2 - 0.025);
-        box(b, f.x + ux * off, f.y + uy * off, low, high, 0.025, f.width / 2, f.heading, rgb(0xd6d0c4), rgb(0xb9b2a4));
+        const off = side * (f.length / 2 - 0.02);
+        box(b, f.x + ux * off, f.y + uy * off, low, high, 0.02, f.width / 2, f.heading, PARTITION, shade(PARTITION, 0.85));
+        const pilaster = side * (f.length / 2 - 0.09);
+        box(b, f.x + ux * pilaster + fx * front, f.y + uy * pilaster + fy * front, h, high, 0.09, 0.02, f.heading, PARTITION, shade(PARTITION, 0.85));
       }
-      const front = f.width / 2 - 0.025;
-      box(b, f.x + fx * front, f.y + fy * front, low, high, f.length / 2 - 0.05, 0.025, f.heading, rgb(0xa9b8c4), rgb(0x8796a3));
-    } else if (f.kind === 'sink') {
-      // A vanity with its basin.
-      box(b, f.x, f.y, h, h + f.height, f.length / 2, f.width / 2, f.heading, rgb(0xf2f1ee), rgb(0xc9c7c2));
-      box(b, f.x, f.y, h + f.height, h + f.height + 0.04, 0.2, 0.14, f.heading, rgb(0xd5dde3), rgb(0xb5bec5));
+      box(b, f.x + fx * front, f.y + fy * front, high, high + 0.05, f.length / 2, 0.03, f.heading, STEEL, STEEL);
+      // The door stands open, swung in from its hinge on the left pilaster to just short of square: clear of whoever walks in down the middle.
+      const hinge = -(f.length / 2 - 0.18);
+      // Into the stall is a quarter turn anticlockwise from the way its length runs.
+      const swing = f.heading + STALL_DOOR_OPEN;
+      const [hx, hy] = [f.x + ux * hinge + fx * front, f.y + uy * hinge + fy * front];
+      box(b, hx + Math.cos(swing) * 0.31, hy + Math.sin(swing) * 0.31, low, high - 0.1, 0.31, 0.015, swing, STALL_DOOR, shade(STALL_DOOR, 0.8));
+      if (model(TOILET_MODEL)) {
+        const back = f.width / 2 - TOILET.off - TOILET.depth / 2;
+        at(lv, TOILET_MODEL, { x: f.x - fx * back, y: f.y - fy * back, h, facing });
+      }
+    } else if (f.kind === 'screen') {
+      tiledWall(b, f.x - Math.cos(f.heading) * (f.length / 2), f.y - Math.sin(f.heading) * (f.length / 2), f.x + Math.cos(f.heading) * (f.length / 2), f.y + Math.sin(f.heading) * (f.length / 2), h, h + f.height);
+    } else if (f.kind === 'dryer') {
+      // On the wall at hand height, its spout under it.
+      box(b, f.x, f.y, h + 1.0, h + 1.0 + f.height, f.length / 2, f.width / 2, f.heading, DRYER, shade(DRYER, 0.85));
+      box(b, f.x, f.y, h + 0.95, h + 1.0, 0.06, f.width / 2 - 0.04, f.heading, MIRROR_FRAME, MIRROR_FRAME);
     } else if (f.kind === 'idstand') {
       // A slim pedestal on a foot, a dark top, and a document reader's screen standing on it, turned to the officer behind.
       const [fx, fy] = [Math.cos(facing), Math.sin(facing)];

@@ -9,7 +9,7 @@
 import { writeFileSync } from 'node:fs';
 import { loadLayoutFromDisk } from '../../test/helpers/layout.ts';
 import { AIRLINES } from '../../src/sim/fleet.ts';
-import { EDGE } from '../../src/sim/terminal/fittings.ts';
+import { EDGE, roomOpenings, roomWalls } from '../../src/sim/terminal/fittings.ts';
 import { buildTerminalPlan } from '../../src/sim/terminal/plan.ts';
 import { appSim, Drawing, parseClock } from './study.ts';
 
@@ -38,11 +38,8 @@ for (const r of t.fittings.rooms) {
   if ((r.floor === 0) !== (place.floor === 0)) continue;
   const ring = layout.terminals.areas[r.room].poly.outer;
   if (!near(ring)) continue;
-  const n = ring.length / 2;
-  for (let i = 0; i < n; i += 1) {
-    const j = (i + 1) % n;
-    d.line([ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1]], `fill:none;stroke:${r.edges[i] === EDGE.door ? '#1a9e3a' : r.edges[i] === EDGE.open ? '#9ad' : '#2a6fd6'};stroke-width:3`);
-  }
+  for (const wall of roomWalls(r, ring)) d.line(wall.pts, 'fill:none;stroke:#2a6fd6;stroke-width:3');
+  for (const way of roomOpenings(r, ring)) d.line(way.pts, `fill:none;stroke:${way.kind === EDGE.door ? '#1a9e3a' : '#9ad'};stroke-width:3`);
   d.text(ring[0], ring[1], `${r.kind} ${layout.terminals.areas[r.room].name ?? ''}`, 'font:12px sans-serif;fill:#2a6fd6');
 }
 for (const w of t.plan.walls) if (w.floor === level && near(w.pts)) d.line(w.pts, 'fill:none;stroke:#111;stroke-width:2.5');

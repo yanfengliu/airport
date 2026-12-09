@@ -15,10 +15,16 @@ import { CONFIG } from '../src/sim/config.ts';
 import { DAY_RUNS, readFingerprints, readGoldens } from '../tools/sim/fingerprint.ts';
 import { repoRoot } from './helpers/layout.ts';
 
-/** Run one of the benchmark tools to its end: its exit status and everything it printed. */
+/**
+ * Run one of the benchmark tools to its end: its exit status and everything it printed. A run is
+ * stopped after ten minutes, a guard against one that never ends, as the runs judge no time: the
+ * people day takes some three minutes alone, and beside the other tests, on this machine's slower
+ * cores, more than seven (it was stopped at seven on 9 December, twice, with every other test
+ * passing; on 1 December it took 99 s alone).
+ */
 const tool = (name: string, args: string[]): Promise<{ status: number | null; output: string }> =>
   new Promise((done) => {
-    const child = spawn(process.execPath, [join(repoRoot, 'tools', 'sim', name), ...args], { timeout: 420_000 });
+    const child = spawn(process.execPath, [join(repoRoot, 'tools', 'sim', name), ...args], { timeout: 600_000 });
     let output = '';
     child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
     child.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()));
@@ -35,7 +41,7 @@ describe.concurrent('a day on the roads and a day of people', () => {
     expect(run.output).toMatch(/^pass:/m);
     expect(run.status).toBe(0);
     expect(readFingerprints(run.output), `${ROADS} ${PIN}`).toEqual(goldens[ROADS]);
-  }, 480_000);
+  }, 660_000);
 
   it('passes the people benchmark on seed 7, exactly as pinned', async () => {
     const run = await tool(DAY_RUNS[PEOPLE].tool, DAY_RUNS[PEOPLE].args);
@@ -61,5 +67,5 @@ describe.concurrent('a day on the roads and a day of people', () => {
     expect(customs.xrayed).toBeGreaterThan(0);
     expect(customs.opened).toBeGreaterThan(0);
     expect(customs.bags).toBeGreaterThanOrEqual(customs.xrayed + customs.opened);
-  }, 480_000);
+  }, 660_000);
 });

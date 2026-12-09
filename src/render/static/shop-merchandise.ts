@@ -75,8 +75,11 @@ function pick(list: readonly string[], index: number): string {
   return list[index % list.length];
 }
 
-/** Choose a display model for one fixture inside a mapped SFO shop, or null to keep the default toy shelf (Lego only). */
-function pickShopDisplay(name: string, slot: FixtureSlot): string | null {
+/**
+ * Choose a display model for one fixture inside a mapped SFO shop, or null to keep the default toy
+ * shelf (Lego only). `turn` gives a list's displays in turn, each list counted on its own.
+ */
+function pickShopDisplay(name: string, slot: FixtureSlot, turn: (list: readonly string[]) => string): string | null {
   const { f, nu, nv, idx } = slot;
   const wall = f.kind === 'shelf';
 
@@ -94,14 +97,17 @@ function pickShopDisplay(name: string, slot: FixtureSlot): string | null {
     return pick([glasses, vitrine], idx);
   }
 
-  // Duty-Free emporiums: four spatial departments (Beauty, Wine & Spirits, Luxury/Eyewear, Confections & SF Gifts).
+  // Duty-Free emporiums: four spatial departments (Beauty, Wine & Spirits, Luxury/Eyewear, Confections & SF Gifts),
+  // each taking its displays in turn. (By the fixture's place in the whole shop, until 9 December, a
+  // department's fixtures could take the same display each time: in a small one laid out from its
+  // door, five of twelve fixtures were luxury vitrines.)
   if (/DFS/i.test(name)) {
     const east = nu >= 0.5;
     const north = nv >= 0.5;
-    if (!east && !north) return wall ? pick([beautyBar, vitrine], idx) : pick([beautyBar, beauty, beautyBar, vitrine], idx);
-    if (east && !north) return wall ? pick([spirits, vitrine], idx) : pick([spirits, spirits, vitrine], idx);
-    if (!east && north) return wall ? pick([vitrine, apparel], idx) : pick([vitrine, apparel, glasses, vitrine], idx);
-    return wall ? pick([spirits, market], idx) : pick([sweets, gifts, spirits, sweets], idx);
+    if (!east && !north) return wall ? turn([beautyBar, vitrine]) : turn([beautyBar, beauty, beautyBar, vitrine]);
+    if (east && !north) return wall ? turn([spirits, vitrine]) : turn([spirits, spirits, vitrine]);
+    if (!east && north) return wall ? turn([vitrine, apparel]) : turn([vitrine, apparel, glasses, vitrine]);
+    return wall ? turn([spirits, market]) : turn([sweets, gifts, spirits, sweets]);
   }
 
   // Luxury fashion houses & footwear.
@@ -181,8 +187,15 @@ export function shopMerchandise(layout: Layout, places: readonly Place[], items:
       continue;
     }
     const slots = projectFixtures(room, available);
+    const turns = new Map<string, number>();
+    const turn = (list: readonly string[]): string => {
+      const key = list.join();
+      const k = turns.get(key) ?? 0;
+      turns.set(key, k + 1);
+      return list[k % list.length];
+    };
     for (const slot of slots) {
-      const id = pickShopDisplay(place.name, slot);
+      const id = pickShopDisplay(place.name, slot, turn);
       if (id) result.set(slot.f, id);
     }
   }

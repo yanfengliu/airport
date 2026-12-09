@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { CONFIG } from '../src/sim/config.ts';
 import type { Visit } from '../src/sim/airside/flights.ts';
 import { Sim } from '../src/sim/sim.ts';
-import { EDGE, insidePolygon, type Fitting } from '../src/sim/terminal/fittings.ts';
+import { insidePolygon, roomWalls, type Fitting } from '../src/sim/terminal/fittings.ts';
 import { ROLE } from '../src/sim/terminal/people.ts';
 import { FLOOR, type Place } from '../src/sim/terminal/plan.ts';
 import { percentile } from '../src/sim/behaviour/lines/waits.ts';
@@ -295,9 +295,8 @@ function obstacleSegments(t: NonNullable<Sim['terminals']>, level = 1, furniture
   for (const f of furniture ? t.fittings.items : []) if (onLevel(f.floor)) segs.push(...sidesOf(f));
   for (const r of t.fittings.rooms) {
     if (!onLevel(r.floor)) continue;
-    const ring = layout.terminals.areas[r.room].poly.outer;
-    const n = ring.length / 2;
-    for (let i = 0; i < n; i += 1) if (r.edges[i] !== EDGE.door && r.edges[i] !== EDGE.open) segs.push(ring[i * 2], ring[i * 2 + 1], ring[((i + 1) % n) * 2], ring[((i + 1) % n) * 2 + 1]);
+    // What stands of it: every edge but its way in and those left open, and the wall to either side of a doorway.
+    for (const wall of roomWalls(r, layout.terminals.areas[r.room].poly.outer)) segs.push(...wall.pts);
   }
   return segs;
 }
