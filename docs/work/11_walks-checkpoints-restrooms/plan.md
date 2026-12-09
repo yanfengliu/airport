@@ -37,9 +37,11 @@ Three milestones, each gated, looked at in the real app and merged to main.
 ## Implementation steps
 
 - [x] Milestone 1, walking: d9bbe6b2148454c6764f4d232751157bac040392 on main. Independent review: round 0.
-- [ ] Milestone 2, checkpoint officers and their work.
+- [x] Milestone 2, checkpoint officers and their work: 10c1f2db713d14da905aa6d7b2aad9c90bd3751b on main. With it the mend of review round 1 (F2). Independent review: with milestone 3's.
 - [ ] Milestone 3, restrooms and doorways.
 
 ## Outcome
 
 Pending. Milestone 1 is on main at d9bbe6b2148454c6764f4d232751157bac040392: typecheck, 1407 tests, build, audit and the visual run (54 of 54 control checks) passed, the people's day and the app's opening goldens re-pinned, and the people's day runs in 163 s against 137 s before.
+
+Milestone 2 is on main at 10c1f2db713d14da905aa6d7b2aad9c90bd3751b: typecheck, 1430 tests, build, audit and the visual run (54 of 54) passed, the same two goldens re-pinned. Every open lane is worked by three officers at their posts, passengers go through each step, and the police lead someone away now and then; security's 95th percentile wait over the day stays 11 min and the people's day runs in 167 s. Left as it is: someone held whose officer is taken off the post walks on to the door alone, and nobody is held at a lane with no clear walk for it.
