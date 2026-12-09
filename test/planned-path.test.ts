@@ -398,4 +398,34 @@ describe('asking the way', () => {
     expect(asked).toBeGreaterThan(500);
     expect(seen).toBeGreaterThan(400);
   });
+
+  // Review 0 of work unit 11 (F1): what their owner expects to tell them next may be a way it makes
+  // the first time it is wanted and keeps, as Terminals.entryWay keeps a line's way in with the
+  // point it ends at. Made while a way was being shown, that point was cleared away with the
+  // asking's own, and the way kept went by a point that was no longer there, or by whichever point
+  // was made next.
+  it('leaves a point its owner makes and keeps while it is asked, and clears away only its own', () => {
+    const { people, way, q, toAway } = hallWithALine(30);
+    const id = people.add(ROLE.passenger, 0, 3, 2.5, 1.3, 0, 77);
+    people.setScript(id, [...way, STEP.queue, q, STEP.walk, toAway]);
+    const kept: number[] = [];
+    const ask = (): PathVertex[] =>
+      people.plannedPath(id, (_x, _y, _floor, point) => {
+        // The owner's own way, made once and kept; and a point for this asking alone.
+        if (!kept.length) kept.push(people.addPoint(7, 9));
+        return [STEP.point, kept[0], STEP.point, point(2, 2)];
+      });
+    const first = ask();
+    expect(off(first, 7, 9)).toBeLessThan(1e-6);
+    expect(people.pointAt(kept[0])).toEqual([7, 9]);
+    // The next point anyone makes is another, and the one kept is where it was.
+    const next = people.addPoint(40, 40);
+    expect(next).not.toBe(kept[0]);
+    expect(people.pointAt(kept[0])).toEqual([7, 9]);
+    // Asked again, with the way already kept, nothing is left behind: the count goes up by the one made here to count by.
+    const again = ask();
+    expect(off(again, 7, 9)).toBeLessThan(1e-6);
+    expect(people.addPoint(0, 0)).toBe(next + 1);
+    expect(people.pointAt(kept[0])).toEqual([7, 9]);
+  });
 });

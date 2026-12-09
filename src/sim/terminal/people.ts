@@ -287,6 +287,9 @@ export class People {
    */
   private dry = false;
   private dryOver = false;
+  /** Whether the point being made is the showing's own (`plannedPath`'s `point`), and whether any other has been made while it showed. */
+  private dryOwn = false;
+  private dryKept = false;
   /** Steps of the scripts already done with in the walk ahead, before the one now being followed. */
   private dryStep = 0;
   private trail: PathVertex[] | null = null;
@@ -482,8 +485,13 @@ export class People {
     for (let i = 0; i < drop; i += 1) this.goalCache.delete(idle[i][0]);
   }
 
-  /** A point people can be sent to, and the way they face once there (NaN: the way they came). */
+  /**
+   * A point people can be sent to, and the way they face once there (NaN: the way they came). One
+   * made while a way is being shown, by anyone but the showing itself, is its maker's to keep, and
+   * the showing then clears none away (`plannedPath`).
+   */
   addPoint(x: number, y: number, facing = NaN, own = false): number {
+    if (this.dry && !this.dryOwn) this.dryKept = true;
     this.points.push(x, y);
     this.pointFacing.push(facing);
     this.pointOwn.push(own);
@@ -1763,7 +1771,8 @@ export class People {
    * of a walk in from a curb or along a jet bridge, all that is left of their script, and then what
    * `onward` says their owner expects to tell them where it runs out, asked once, of where they
    * then are; steps as a script's, which may go by points made for the asking (`point`), gone again
-   * once the way is drawn. It is worked out by walking them along it, by the same rules that move them
+   * once the way is drawn (but left where their owner made a point by `addPoint` meanwhile, which
+   * it may keep). It is worked out by walking them along it, by the same rules that move them
    * (`advance`) in steps long enough to end each stretch at once, and putting them back: so it is
    * the way they do walk, unless told otherwise before they have. Waits are passed over. In a line
    * they go up it place by place, along its lanes and round its turns, and from its head to the
@@ -1813,7 +1822,15 @@ export class People {
       script: this.script.slice(base, base + STEPS * 2), route: this.routes.get(id)?.slice(),
     };
     const pointsMade = this.points.length / 2;
+    // A point for this showing alone, cleared away after it.
+    const ownPoint = (x: number, y: number): number => {
+      this.dryOwn = true;
+      const point = this.addPoint(x, y);
+      this.dryOwn = false;
+      return point;
+    };
     this.dry = true;
+    this.dryKept = false;
     this.dryOver = false;
     this.dryStep = 0;
     this.trail = out;
@@ -1835,7 +1852,7 @@ export class People {
       for (let n = 0; n < PLAN_MOST && stuck < PLAN_STUCK && !this.dryOver; n += 1) {
         if (this.act[id] === ACT.idle && this.pc[id] >= this.length[id]) {
           // The script has run out: on by what their owner expects to tell them here, asked once.
-          const steps = then ? then(this.x[id], this.y[id], this.floor[id], (x, y) => this.addPoint(x, y)) : [];
+          const steps = then ? then(this.x[id], this.y[id], this.floor[id], ownPoint) : [];
           then = undefined;
           if (!steps.length || steps.length % 2 !== 0 || steps.length / 2 > STEPS) break;
           for (let i = 0; i < steps.length; i += 1) this.script[base + i] = steps[i];
@@ -1861,9 +1878,15 @@ export class People {
       this.dry = false;
       this.dryOver = false;
       this.trail = null;
-      this.points.length = pointsMade * 2;
-      this.pointFacing.length = pointsMade;
-      this.pointOwn.length = pointsMade;
+      // The showing's own points, gone again; unless their owner made one meanwhile, as a way it
+      // makes the first time it is wanted and keeps (`Terminals.entryWay`): that one is among them,
+      // and whoever keeps its number must find it where it was (until 9 December it was cleared
+      // away with the rest, and the way kept went by whichever point was made next).
+      if (!this.dryKept) {
+        this.points.length = pointsMade * 2;
+        this.pointFacing.length = pointsMade;
+        this.pointOwn.length = pointsMade;
+      }
       this.curb[id] = kept.curb;
       this.bridge[id] = kept.bridge;
       this.act[id] = kept.act;
