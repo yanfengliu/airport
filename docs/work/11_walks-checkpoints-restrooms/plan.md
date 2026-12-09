@@ -1,6 +1,6 @@
 # Show the way a person will walk, staff the checkpoints, and rebuild the restrooms
 
-Status: active
+Status: complete
 Owner: Claude, main session
 Created: 2026-12-09
 Updated: 2026-12-09
@@ -45,7 +45,9 @@ Four milestones, each gated, looked at in the real app and merged to main. The t
 
 ## Outcome
 
-Pending. Milestone 1 is on main at d9bbe6b2148454c6764f4d232751157bac040392: typecheck, 1407 tests, build, audit and the visual run (54 of 54 control checks) passed, the people's day and the app's opening goldens re-pinned, and the people's day runs in 163 s against 137 s before.
+Complete: the four milestones are on main, the last at 4a37c0a76111e9f684af8b390946b0c732149ceb, and reviewed: milestone 1 in rounds 0 and 1, milestones 2 to 4 in round 2 ([reviews](reviews/)), approved, with no finding open; one lane each, Claude's standalone CLI not being logged in on this machine. Limitations: the ten-minute study still has a handful of steps through the glass of shops, cafés and lounges (7, the test's limit 10); eight shops, cafés and lounges drawn where the walking floor is not have no customers, and their places stay in the rooms next door; two lounges the map draws across walkways, the Centurion Lounge and a United Club, are walked through by their two doors; and the people's day, the longest thing in the suite, takes some three minutes alone, nearly twice what it took on 1 December.
+
+Milestone 1 is on main at d9bbe6b2148454c6764f4d232751157bac040392: typecheck, 1407 tests, build, audit and the visual run (54 of 54 control checks) passed, the people's day and the app's opening goldens re-pinned, and the people's day runs in 163 s against 137 s before.
 
 Milestone 2 is on main at 10c1f2db713d14da905aa6d7b2aad9c90bd3751b: typecheck, 1430 tests, build, audit and the visual run (54 of 54) passed, the same two goldens re-pinned. Every open lane is worked by three officers at their posts, passengers go through each step, and the police lead someone away now and then; security's 95th percentile wait over the day stays 11 min and the people's day runs in 167 s. Left as it is: someone held whose officer is taken off the post walks on to the door alone, and nobody is held at a lane with no clear walk for it.
 
