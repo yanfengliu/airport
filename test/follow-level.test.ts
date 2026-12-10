@@ -10,7 +10,7 @@ import { LevelFollower } from '../src/app/follow-level.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { floorHintForEntity, levelOfEntity, type FloorLevelHint, type SimEntityRef } from '../src/sim/planned-path.ts';
 import { Sim } from '../src/sim/sim.ts';
-import { ROLE } from '../src/sim/terminal/people.ts';
+import { CURB_FLOW, ROLE } from '../src/sim/terminal/people.ts';
 import { INSIDE, type Inside } from '../src/ui/hud.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 
@@ -62,14 +62,15 @@ describe('following onto another level', () => {
 
 describe('the level of what is followed, over its way through the airport', () => {
   // Ten minutes of a morning, following travellers in from the departures curbs, travellers out to
-  // the arrivals curbs and the garages, and bags from the check-in belts into the baggage halls.
-  // Started as the app starts the airport, so that there are travellers out of doors going each way.
+  // the arrivals curbs and the garages, travellers in from their cars across a garage's deck and down
+  // its elevator, and bags from the check-in belts into the baggage halls. Started as the app starts
+  // the airport, so that there are travellers out of doors going each way.
   const sim = new Sim(loadLayoutFromDisk(), { seed: 7, startTime: 8.5 * 3600, roads: true, people: true });
   sim.warmUp(CONFIG.warmUp.seconds, CONFIG.warmUp.roads);
   const t = sim.terminals!;
   const p = t.people;
 
-  interface Journey { kind: 'in' | 'out' | 'bag'; ref: SimEntityRef; levels: (FloorLevelHint | null)[]; there: boolean[]; outdoors: boolean[] }
+  interface Journey { kind: 'in' | 'out' | 'bag' | 'garage'; ref: SimEntityRef; levels: (FloorLevelHint | null)[]; there: boolean[]; outdoors: boolean[] }
   const journeys: Journey[] = [];
   const taken = { in: 0, out: 0 };
   for (let i = 0; i < p.high && (taken.in < 8 || taken.out < 8); i += 1) {
@@ -81,10 +82,24 @@ describe('the level of what is followed, over its way through the airport', () =
     taken[kind] += 1;
     journeys.push({ kind, ref: { kind: 'person', serial: p.serial[i] }, levels: [], there: [], outdoors: [] });
   }
+  /** Travellers walking from their cars across a garage's deck to its elevator, as many as there are, up to six. */
+  const fromDecks = new Set<number>();
+  const takeFromDecks = (): void => {
+    for (let i = 0; i < p.high && fromDecks.size < 6; i += 1) {
+      if (!p.alive[i] || p.role[i] !== ROLE.passenger || p.curb[i] !== CURB_FLOW.entering || !t.garageWalks.isWalking(i) || fromDecks.has(p.serial[i])) continue;
+      const end = p.curbTarget(i);
+      if (!end || Math.hypot(end.x - p.x[i], end.y - p.y[i]) < 3) continue;
+      fromDecks.add(p.serial[i]);
+      journeys.push({ kind: 'garage', ref: { kind: 'person', serial: p.serial[i] }, levels: [], there: [], outdoors: [] });
+    }
+  };
+  takeFromDecks();
   const bags = new Set<number>();
   const stepsTaken = 1200;
   for (let step = 0; step < stepsTaken; step += 1) {
     sim.step();
+    // More from the garages' decks as they step out of their cars, in the first two minutes.
+    if (step < 240) takeFromDecks();
     // Bags as they are put on the belt, in the first two minutes.
     if (step < 240 && bags.size < 8) {
       for (const drop of t.recentCheckinCases()) {
@@ -112,6 +127,7 @@ describe('the level of what is followed, over its way through the airport', () =
     expect(journeys.filter((j) => j.kind === 'in').length).toBe(8);
     expect(journeys.filter((j) => j.kind === 'out').length).toBe(8);
     expect(journeys.filter((j) => j.kind === 'bag').length).toBe(8);
+    expect(journeys.filter((j) => j.kind === 'garage').length).toBe(6);
   });
 
   it('is the level of the curb out of doors and of the floor inside, and nothing once they are gone', () => {
@@ -127,6 +143,22 @@ describe('the level of what is followed, over its way through the airport', () =
   it('goes from the curb onto the departures level with a traveller walking in', () => {
     const walkedIn = journeys.filter((j) => j.kind === 'in' && runs(j.levels).join() === 'off,departures');
     expect(walkedIn.length, journeys.filter((j) => j.kind === 'in').map((j) => runs(j.levels).join('>')).join(' | ')).toBeGreaterThanOrEqual(4);
+  });
+
+  it('goes from a garage deck onto the departures level with a traveller walking in from their car, through its elevator', () => {
+    const fromDeck = journeys.filter((j) => j.kind === 'garage');
+    // From the deck straight onto the level they come out on, never nothing between: until
+    // 9 December they were gone at the elevator, someone new made in the hall, and the view stayed out.
+    for (const j of fromDeck) expect(runs(j.levels).slice(0, 2).join(), runs(j.levels).join('>')).toBe('off,departures');
+    const inside = fromDeck.filter((j) => runs(j.levels).join() === 'off,departures');
+    expect(inside.length, fromDeck.map((j) => runs(j.levels).join('>')).join(' | ')).toBeGreaterThanOrEqual(4);
+    // The view following them from the roofs is on the departures level with them.
+    for (const j of inside) {
+      const follower = new LevelFollower();
+      let shown: Inside = 'off';
+      for (const level of j.levels) shown = follower.next(level, shown) ?? shown;
+      expect(shown, JSON.stringify(j.ref)).toBe('departures');
+    }
   });
 
   it('stays on the curb with a traveller walking out until they are gone, and is nothing after', () => {

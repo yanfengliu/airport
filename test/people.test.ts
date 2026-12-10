@@ -15,7 +15,7 @@ import { CONFIG } from '../src/sim/config.ts';
 import type { Visit } from '../src/sim/airside/flights.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { insidePolygon, roomWalls, type Fitting } from '../src/sim/terminal/fittings.ts';
-import { ROLE } from '../src/sim/terminal/people.ts';
+import { ACT, ROLE } from '../src/sim/terminal/people.ts';
 import { FLOOR, type Place } from '../src/sim/terminal/plan.ts';
 import { percentile } from '../src/sim/behaviour/lines/waits.ts';
 import { makeUpOpen } from '../src/sim/behaviour/baggage/sorting.ts';
@@ -29,13 +29,17 @@ const layout = loadLayoutFromDisk();
  * ends of a step who moved further in it than their pace allows (in a line a fifth over their
  * walking speed), give or take the rounding of where they stand, was put down somewhere rather
  * than walking there. Not counted: a change of floor, by stairs, escalators and lifts the model
- * does not have; and those bussed from a gate with no customs hall to the nearest, put down at its
+ * does not have; those bussed from a gate with no customs hall to the nearest, put down at its
  * hall as they come off the jet bridge, the bus not being modelled either (defect register, 5
- * December: still to mend).
+ * December: still to mend); and those riding a garage's elevator between its deck and the
+ * terminal, which the model does not walk them through either: put down out of sight at the door
+ * they will step out of as they go in (down), or on the deck as they come out (up), the same
+ * traveller all the way (`Terminals.garageRideOf`).
  */
 function jumpWatch(t: NonNullable<Sim['terminals']>): { jumps: string[]; look(now: number): void } {
   const p = t.people, n = p.capacity;
   const serial = new Float64Array(n).fill(-1), floor = new Int16Array(n), bridge = new Int8Array(n), lastX = new Float64Array(n), lastY = new Float64Array(n);
+  const rode = new Int8Array(n);
   const customs = [...t.plan.customs.values()];
   const jumps: string[] = [];
   return {
@@ -47,11 +51,14 @@ function jumpWatch(t: NonNullable<Sim['terminals']>): { jumps: string[]; look(no
           continue;
         }
         const moved = Math.hypot(p.x[i] - lastX[i], p.y[i] - lastY[i]);
+        const riding = t.garageRideOf(i) !== null;
         if (serial[i] === p.serial[i] && floor[i] === p.floor[i] && moved > p.speed[i] * 1.2 * CONFIG.dt + 0.01) {
           const bussed = bridge[i] !== 0 && customs.some((c) => p.x[i] === c.x && p.y[i] === c.y);
-          if (!bussed) jumps.push(`${moved.toFixed(2)} m from (${lastX[i].toFixed(1)}, ${lastY[i].toFixed(1)}) on floor ${p.floor[i]} at ${now} s`);
+          const lifted = (riding && p.act[i] === ACT.away) || (rode[i] === 1 && t.garageWalks.isWalking(i));
+          if (!bussed && !lifted) jumps.push(`${moved.toFixed(2)} m from (${lastX[i].toFixed(1)}, ${lastY[i].toFixed(1)}) on floor ${p.floor[i]} at ${now} s`);
         }
         [serial[i], floor[i], bridge[i], lastX[i], lastY[i]] = [p.serial[i], p.floor[i], p.bridge[i], p.x[i], p.y[i]];
+        rode[i] = riding ? 1 : 0;
       }
     },
   };

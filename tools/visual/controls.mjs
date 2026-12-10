@@ -459,11 +459,12 @@ try {
   await page.keyboard.press('Escape');
   await page.click('[data-speed="0"]');
   await run(300);
-  const curbWalkers = await page.evaluate(() => {
+  /** Travellers out of doors now, walking in to a terminal's door and out to their ride, those nearest the end of their walk first. */
+  const findCurbWalkers = () => page.evaluate(() => {
     const t = window.__sfo.sim().terminals;
     const p = t.people;
-    // A walk in from a curb ends at one of the terminal's doors; one across a garage ends at its
-    // elevator, where the traveller is handed on to someone new inside.
+    // A walk in from a curb ends at one of the terminal's doors; one across a garage's deck ends at
+    // its elevator, and has a check of its own below.
     const atDoor = (end) => t.curbWalks.doors.some((d) => Math.hypot(d.cx - end.x, d.cy - end.y) < 0.5 || (d.entry.length > 0 && Math.hypot(d.entry.at(-1).x - end.x, d.entry.at(-1).y - end.y) < 0.5));
     const walkIn = [];
     const walkOut = [];
@@ -479,6 +480,7 @@ try {
     const nearest = (a, b) => a.left - b.left;
     return { walkIn: walkIn.sort(nearest).slice(0, 4), walkOut: walkOut.sort(nearest).slice(0, 4) };
   });
+  const curbWalkers = await findCurbWalkers();
   /** Pick the first of `candidates` a click on them picks, and follow them with the inspector's Follow, starting from inside the departures level; the one followed, or null. */
   const pickAndFollow = async (candidates) => {
     for (const who of candidates) {
@@ -539,7 +541,9 @@ try {
     await check('following a traveller in from the curb shows the curb, then the departures level as they come in', false, `none of ${curbWalkers.walkIn.length} travellers walking in could be picked and followed`);
   }
   await page.keyboard.press('Escape');
-  const goingOut = await pickAndFollow(curbWalkers.walkOut);
+  // Picked afresh: those nearest their ride when the first was followed may have gone in it since.
+  const walkingOut = (await findCurbWalkers()).walkOut;
+  const goingOut = await pickAndFollow(walkingOut);
   if (goingOut) {
     const shownAtStart = await sfo('window.__sfo.insideLevel()');
     const frames = await followFrames(() => !window.__sfo.followingEntity());
@@ -551,7 +555,61 @@ try {
       `traveller ${goingOut.serial}: shown on following ${shownAtStart}; ${frames.length} frames, following at the end ${frames.at(-1)?.f}, their level at the end ${levelAtEnd}; ${notCurb.length} frames showing ${[...new Set(notCurb.map((x) => x.shown))].join(', ') || 'another level'}`,
     );
   } else {
-    await check('following a traveller out to their ride keeps the curb shown once they are gone', false, `none of ${curbWalkers.walkOut.length} travellers walking out could be picked and followed`);
+    await check('following a traveller out to their ride keeps the curb shown once they are gone', false, `none of ${walkingOut.length} travellers walking out could be picked and followed`);
+  }
+  await page.keyboard.press('Escape');
+  // One walking in from their car across a garage's deck: the deck, then the departures level from
+  // its elevator on, and the same traveller followed, and in the inspector, until they walk on in the
+  // hall. Until 9 December someone new was made in the hall, and following ended at the elevator.
+  await page.evaluate(() => {
+    window.__deckWalkers = () => {
+      const t = window.__sfo.sim().terminals;
+      const p = t.people;
+      const found = [];
+      for (let id = 0; id < p.high; id += 1) {
+        if (!p.alive[id] || p.role[id] !== 0 || p.curb[id] !== 1 || !t.garageWalks.isWalking(id)) continue;
+        const end = p.curbTarget(id);
+        if (!end) continue;
+        const left = Math.hypot(end.x - p.x[id], end.y - p.y[id]);
+        if (left >= 5 && left <= 40) found.push({ serial: p.serial[id], x: p.x[id], y: p.y[id], h: p.h[id], left });
+      }
+      return found.sort((a, b) => a.left - b.left).slice(0, 4);
+    };
+  });
+  if ((await sfo('window.__deckWalkers().length')) === 0) {
+    // Nobody on a deck just now: on until someone steps out of their car.
+    await page.click('[data-speed="15"]');
+    await page.waitForFunction(() => window.__deckWalkers().length > 0, null, { timeout: 60_000 }).catch(() => {});
+    await page.click('[data-speed="0"]');
+  }
+  const deckWalkers = await sfo('window.__deckWalkers()');
+  const fromDeck = await pickAndFollow(deckWalkers);
+  if (fromDeck) {
+    const shownAtStart = await sfo('window.__sfo.insideLevel()');
+    /** In the hall on their own feet: out of the elevator, off the deck and walking in. */
+    const inHall = () => {
+      const f = window.__sfo.followingEntity();
+      const t = window.__sfo.sim().terminals;
+      const id = f?.kind === 'person' ? t.personBySerial(f.serial) : -1;
+      return id >= 0 && t.people.act[id] !== 8 && t.people.curb[id] === 0 && !t.garageWalks.isWalking(id) && t.garageWalks.rideOf(id) === null;
+    };
+    const frames = await followFrames(`(${inHall})() || !window.__sfo.followingEntity()`);
+    // The inspector, refreshed once a second, says who they are and what they do now in the hall.
+    await run(1100);
+    const atEnd = await page.evaluate(`({ inHall: (${inHall})(), selected: window.__sfo.selectedEntity()?.serial ?? null })`);
+    const inspectorText = (await page.isVisible('.inspector')) ? await page.textContent('.inspector') : '';
+    const inspectorOn = inspectorText.includes(`#${fromDeck.serial}`) && !/Riding the elevator/.test(inspectorText);
+    const following = frames.filter((x) => x.f !== null && x.level !== null);
+    const elsewhere = following.filter((x) => x.shown !== x.level);
+    const levels = [...new Set(following.map((x) => x.level))];
+    const lost = frames.filter((x) => x.f !== fromDeck.serial).length;
+    await check(
+      'following a traveller in from a garage deck shows the deck, then the departures level, and follows them out of its elevator into the hall',
+      shownAtStart === 'off' && levels.join() === 'off,departures' && elsewhere.length === 0 && lost === 0 && atEnd.inHall && atEnd.selected === fromDeck.serial && inspectorOn,
+      `traveller ${fromDeck.serial}: shown on following ${shownAtStart}; their levels ${levels.join(' > ')}; ${elsewhere.length} of ${following.length} frames showing another level; ${lost} of ${frames.length} frames following someone else or nobody; in the hall at the end ${atEnd.inHall}; inspector on ${atEnd.selected}: ${inspectorText.slice(0, 140)}`,
+    );
+  } else {
+    await check('following a traveller in from a garage deck shows the deck, then the departures level, and follows them out of its elevator into the hall', false, `none of ${deckWalkers.length} travellers walking in across a garage deck could be picked and followed`);
   }
   await page.keyboard.press('Escape');
   await page.click('[data-speed="1"]');

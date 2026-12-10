@@ -101,7 +101,16 @@ export interface GarageDepartingRider {
   since: number;
 }
 
+/**
+ * A departing party in a garage's elevator and skybridge, on the way down into the terminal hall.
+ * Whoever walked across the deck to it is kept in `People`, out of sight where they will come out
+ * (`People.stepAway`), and steps out into the hall as themselves: the same serial, party and bags.
+ */
 export interface GarageElevatorIn {
+  /** Who rides, by their index in `People`; -1 for a party that never stepped out onto the deck, to be made in the hall. */
+  person: number;
+  /** Their serial, by which they are known again when the ride ends. */
+  serial: number;
   visit: number;
   size: number;
   bags: number;
@@ -114,15 +123,19 @@ export interface GarageElevatorIn {
   readyAt: number;
 }
 
+/**
+ * An arriving party in a garage's elevator and skybridge, on the way up to their parked car: kept
+ * in `People` out of sight where they went in (`People.stepAway`), to step out onto the deck as
+ * themselves.
+ */
 export interface GarageElevatorOut {
+  /** Who rides, by their index in `People`. */
+  person: number;
+  /** Their serial, by which they are known again when the ride ends. */
+  serial: number;
   garageName: string;
-  size: number;
-  colour: number;
-  speed: number;
   luggage: number;
   cabinLuggage: number;
-  flags: number;
-  visit: number;
   readyAt: number;
 }
 
@@ -146,7 +159,7 @@ export interface GarageWalkCallbacks {
   onCarParked(car: GarageCar, rider: GarageDepartingRider, points: CurbWaypoint[], unloadsBags: boolean): number;
   /** Called when a departing party finishes the elevator/skybridge ride into the terminal hall. */
   onDepartingAtTerminal(rider: GarageElevatorIn): void;
-  /** Called when an arriving party steps out of the garage roof elevator core to walk to their parked car. */
+  /** Called when an arriving party steps out of the garage roof elevator core to walk to their parked car: who walks, or -1. */
   onArrivingOnDeck(car: GarageCar, rider: GarageElevatorOut, points: CurbWaypoint[]): number;
 }
 
@@ -486,20 +499,29 @@ export class GarageWalks {
     return { garageName: car?.garageName ?? 'Parking Garage', direction: w.direction === 'departing' ? 'entering' : 'leaving', carId: w.carId };
   }
 
-  /** Departing passengers currently inside a car driving up the ramp, waiting for a free ramp, or riding the elevator into the terminal. */
+  /**
+   * Departing passengers currently inside a car driving up the ramp, waiting for a free ramp, or
+   * riding the elevator into the terminal without having stepped out onto the deck. Those riding it
+   * from the deck are still in `People`, and counted there.
+   */
   departingInTransit(): number {
     let n = 0;
     for (const r of this.pendingCars) n += r.size;
     for (const c of this.activeCars) if (c.departingRider) n += c.departingRider.size;
-    for (const r of this.elevatorIn) n += r.size;
+    for (const r of this.elevatorIn) if (r.person < 0) n += r.size;
     return n;
   }
 
-  /** Arriving passengers currently riding the elevator/skybridge from the terminal up to their parking garage roof. */
-  arrivingInTransit(): number {
-    let n = 0;
-    for (const r of this.elevatorOut) n += r.size;
-    return n;
+  /**
+   * The elevator ride `person` is on, between a garage's deck and its terminal, and who it was
+   * started for (`serial`), or null for anyone not riding one: `entering` the terminal, down from the
+   * deck, or `leaving` it, up to their car.
+   */
+  rideOf(person: number): { garageName: string; direction: 'entering' | 'leaving'; serial: number } | null {
+    if (person < 0) return null;
+    for (const r of this.elevatorIn) if (r.person === person) return { garageName: r.garageName, direction: 'entering', serial: r.serial };
+    for (const r of this.elevatorOut) if (r.person === person) return { garageName: r.garageName, direction: 'leaving', serial: r.serial };
+    return null;
   }
 
   /** Observe live road cars entering `Domestic Garage`, `Garage A`, or `Garage G` without mutating road traffic. */
@@ -542,28 +564,36 @@ export class GarageWalks {
     return true;
   }
 
-  /** Called when a departing roof walker reaches the garage's elevator/stair core door. */
-  enterElevator(person: number, now: number): void {
+  /**
+   * Called when a departing roof walker reaches the garage's elevator/stair core door: into the
+   * elevator, `person` of serial `serial`, to step out into the terminal hall when the ride ends
+   * (`GarageWalkCallbacks.onDepartingAtTerminal`). The ride, or null for anyone not walking in
+   * from a car parked here.
+   */
+  enterElevator(person: number, serial: number, now: number): GarageElevatorIn | null {
     const w = this.walkers.get(person);
-    if (!w) return;
+    if (!w) return null;
     this.walkers.delete(person);
     const car = this.carById.get(w.carId);
     if (car && car.person === person) car.person = -1;
-    if (w.direction === 'departing' && w.rider) {
-      const transit = this.rng.range(...CONFIG.garageParking.elevatorTransit);
-      this.elevatorIn.push({
-        visit: w.rider.visit,
-        size: w.rider.size,
-        bags: w.rider.bags,
-        checkin: w.rider.checkin,
-        way: w.rider.way,
-        garageName: w.rider.garageName,
-        colour: w.rider.colour,
-        speed: w.rider.speed,
-        seed: w.rider.seed,
-        readyAt: now + transit,
-      });
-    }
+    if (w.direction !== 'departing' || !w.rider) return null;
+    const transit = this.rng.range(...CONFIG.garageParking.elevatorTransit);
+    const ride: GarageElevatorIn = {
+      person,
+      serial,
+      visit: w.rider.visit,
+      size: w.rider.size,
+      bags: w.rider.bags,
+      checkin: w.rider.checkin,
+      way: w.rider.way,
+      garageName: w.rider.garageName,
+      colour: w.rider.colour,
+      speed: w.rider.speed,
+      seed: w.rider.seed,
+      readyAt: now + transit,
+    };
+    this.elevatorIn.push(ride);
+    return ride;
   }
 
   /** Called when an arriving roof walker steps into their parked car (starts the car's departure if not already scheduled). */
@@ -647,6 +677,8 @@ export class GarageWalks {
         if (parked) this.alightDepartingFromCar(parked, rider, cb);
         else {
           this.elevatorIn.push({
+            person: -1,
+            serial: -1,
             visit: rider.visit,
             size: rider.size,
             bags: rider.bags,
@@ -781,6 +813,8 @@ export class GarageWalks {
     const stall = this.stallByKey.get(`${car.surface}:${car.stallIndex}`);
     if (!mod || !stall) {
       this.elevatorIn.push({
+        person: -1,
+        serial: -1,
         visit: rider.visit,
         size: rider.size,
         bags: rider.bags,

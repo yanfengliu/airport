@@ -46,7 +46,7 @@ import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
 import { PassengerBridges, type ParkedAircraft, type Passage } from './passenger-bridges.ts';
 import { ACT, BRIDGE_FLOW, CURB_FLOW, DOING, People, POSE, ROLE, STEP, STEPS, type CurbAction, type PathVertex } from './people.ts';
 import { CurbWalks } from './curb-walk.ts';
-import { GarageWalks, type GarageCar, type GarageDepartingRider, type GarageElevatorIn, type GarageElevatorOut } from './garage-walk.ts';
+import { GarageWalks, type GarageDepartingRider, type GarageElevatorIn, type GarageElevatorOut } from './garage-walk.ts';
 import type { RoadSim } from '../roads/roads.ts';
 import { FLOOR, WALL_THROUGH, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
 import { LANE_WIDTH, LINE_GAP, lanesFor, ROPE_FOOT, ServiceQueue, TURN_IN, wayToServer, wayFromServer, type ServerAt } from './queue.ts';
@@ -1015,11 +1015,8 @@ export class Terminals {
       },
       curbEnded: (person, direction) => {
         if (this.garageWalks.isWalking(person)) {
-          if (direction === CURB_FLOW.entering) {
-            this.pendingCurbLuggage.delete(person);
-            this.garageWalks.enterElevator(person, this.now);
-            this.people.remove(person);
-          } else if (direction === CURB_FLOW.leaving) {
+          if (direction === CURB_FLOW.entering) this.intoGarageElevator(person);
+          else if (direction === CURB_FLOW.leaving) {
             this.garageWalks.finishBoardingCar(person, this.now);
             this.finishCurbLeave(person);
           }
@@ -2699,9 +2696,9 @@ export class Terminals {
     this.now = now;
     this.curbWalks.step(now);
     this.garageWalks.step(now, dt, {
-      onCarParked: (car, rider, points, unloadsBags) => this.spawnOnGarageDeck(car, rider, points, unloadsBags),
+      onCarParked: (_car, rider, points, unloadsBags) => this.spawnOnGarageDeck(rider, points, unloadsBags),
       onDepartingAtTerminal: (rider) => this.enterFromGarageElevator(rider),
-      onArrivingOnDeck: (car, rider, points) => this.spawnReturningOnGarageDeck(car, rider, points),
+      onArrivingOnDeck: (_car, rider, points) => this.spawnReturningOnGarageDeck(rider, points),
     });
     this.dispatchPendingDropOffs(now);
     const housekeeping = now >= this.nextHousekeeping;
@@ -2957,8 +2954,13 @@ export class Terminals {
     this.enterAt(visit, size, bags, way, checkin);
   }
 
-  /** A departing party comes in at a way into the building and sets off for kiosks, check-in and security. */
-  private enterAt(visit: Visit, size: number, bags: number, way: Place, checkin: Place | undefined, identity?: { speed: number; colour: number; seed: number }): void {
+  /**
+   * A departing party comes in at a way into the building and sets off for kiosks, check-in and
+   * security: made there, looking as `identity` says if it says, or, when it names a `person`,
+   * someone already in `People` who comes in as they are, with the bags they have (out of a
+   * garage's elevator, `enterFromGarageElevator`).
+   */
+  private enterAt(visit: Visit, size: number, bags: number, way: Place, checkin: Place | undefined, identity?: { speed: number; colour: number; seed: number } | { person: number }): void {
     const area = this.areaOf(visit);
     const checkpoint = this.divertedTo.get(area) ?? this.plan.checkpoint.get(area) ?? [...this.plan.checkpoint.values()][0];
     const wayBuilding = this.plan.buildingAt(way.x, way.y);
@@ -2970,19 +2972,31 @@ export class Terminals {
         : undefined;
     const wantsKiosk = Boolean(kioskState && this.kioskRng.chance(bags > 0 ? CONFIG.kiosks.useWithBags : CONFIG.kiosks.useCarryOn));
     const firstTarget = (bags || wantsKiosk) && checkin ? checkin : checkpoint;
-    const id = checkpoint ? this.addParty(KIND.departing, way.floor, way.x, way.y, size, visit, identity) : -1;
+    const kept = identity && 'person' in identity ? identity.person : -1;
+    const looks = identity && !('person' in identity) ? identity : undefined;
+    if (kept >= 0 && checkpoint) this.partiesOf.get(visit.id)?.add(kept);
+    const id = !checkpoint ? -1 : kept >= 0 ? kept : this.addParty(KIND.departing, way.floor, way.x, way.y, size, visit, looks);
     if (id < 0) {
       // No room for another walker: taken to board unseen, bags and all, so the books still balance.
       visit.boarded += size;
       this.stats.departing.boarded += size;
-      this.ramp.accept(visit, bags, this.now, false);
+      this.ramp.accept(visit, (kept >= 0 ? this.people.departureCases.get(kept) : undefined) ?? bags, this.now, false);
+      if (kept >= 0) {
+        this.people.events?.left(kept);
+        this.people.remove(kept);
+      }
       return;
     }
     this.bags[id] = bags;
     let targetLuggage = 0;
     let targetCabin = 0;
-    // The bags to be checked are pulled along until then; for vehicle drop-offs they appear once unloaded from the trunk.
-    if (bags && checkin) {
+    // The bags to be checked are pulled along until then; for vehicle drop-offs they appear once
+    // unloaded from the trunk. Someone in from a garage's deck has theirs already, taken out of the
+    // trunk there (`spawnOnGarageDeck`), the cases they check in numbered as they will be.
+    if (kept >= 0) {
+      targetLuggage = this.people.luggage[id];
+      targetCabin = this.people.cabinLuggage[id];
+    } else if (bags && checkin) {
       const ids = Array.from({ length: bags }, () => this.ramp.caseId());
       this.people.departureCases.set(id, ids);
       const serial = this.people.serial[id];
@@ -3369,7 +3383,7 @@ export class Terminals {
   }
 
   /** Step a newly parked departing party out of their garage car empty-handed to unload the trunk and walk to the elevator core. */
-  private spawnOnGarageDeck(car: GarageCar, rider: GarageDepartingRider, points: readonly import('./people.ts').CurbWaypoint[], unloadsBags: boolean): number {
+  private spawnOnGarageDeck(rider: GarageDepartingRider, points: readonly import('./people.ts').CurbWaypoint[], unloadsBags: boolean): number {
     const visit = this.book.visits.get(rider.visit);
     if (!visit || departureClosed(visit)) {
       if (visit?.outboundCancelled) this.stats.departing.cancelled += rider.size;
@@ -3396,11 +3410,14 @@ export class Terminals {
     this.kioskNextCheckin[id] = -1;
     const targetLuggage = Math.min(LUGGAGE_SHOWN, rider.bags);
     const targetCabin = rider.bags > 0 ? 0 : rider.cabin;
-    if (targetLuggage > 0) {
-      const ids = Array.from({ length: targetLuggage }, (_, k) => 10_000_000 + car.id * 16 + k);
+    if (rider.bags > 0 && rider.checkin >= 0) {
+      // The cases they check in, by the numbers they go by from the trunk to the aircraft's hold:
+      // carried in through the elevator to check-in (`enterAt`). Until 9 December they had numbers
+      // of their own on the deck, and others again in the hall.
+      const ids = Array.from({ length: rider.bags }, () => this.ramp.caseId());
       this.people.departureCases.set(id, ids);
       const serial = this.people.serial[id];
-      for (const caseId of ids) this.recordCaseOwner(caseId, { serial, visitId: visit.id, direction: 'departing', checkinPlace: rider.checkin >= 0 ? rider.checkin : undefined, recordedAt: this.now });
+      for (const caseId of ids) this.recordCaseOwner(caseId, { serial, visitId: visit.id, direction: 'departing', checkinPlace: rider.checkin, recordedAt: this.now });
     }
     if (unloadsBags && (targetLuggage > 0 || targetCabin > 0)) {
       this.people.luggage[id] = 0;
@@ -3415,15 +3432,49 @@ export class Terminals {
     return id;
   }
 
+  /**
+   * From a garage's deck into its elevator, on the way down into the hall: out of sight where they
+   * will step out, at the terminal's end of the ride, until it ends (`enterFromGarageElevator`), and
+   * the same traveller all the way, serial, party and bags. Until 9 December they were taken out of
+   * `People` here and someone new made in the hall, so that the inspector and the camera following
+   * them let go at the elevator.
+   */
+  private intoGarageElevator(person: number): void {
+    const people = this.people;
+    // Bags not yet out of the trunk come with them.
+    const pending = this.pendingCurbLuggage.get(person);
+    if (pending) {
+      this.pendingCurbLuggage.delete(person);
+      people.luggage[person] = pending.luggage;
+      people.cabinLuggage[person] = pending.cabinLuggage;
+    }
+    const ride = this.garageWalks.enterElevator(person, people.serial[person], this.now);
+    const way = ride ? this.plan.places[ride.way] : undefined;
+    if (!way) {
+      people.remove(person);
+      return;
+    }
+    people.stepAway(person, way.floor, way.x, way.y, this.plan.heightAt(way.floor, way.x, way.y));
+  }
+
   /** Step a departing garage party out of the garage skybridge/elevator inside the terminal hall toward kiosks, check-in and security. */
   private enterFromGarageElevator(rider: GarageElevatorIn): void {
+    const people = this.people;
+    // Who walked into the elevator on the deck, kept out of sight since (`intoGarageElevator`).
+    const person = rider.person >= 0 && people.alive[rider.person] && people.serial[rider.person] === rider.serial ? rider.person : -1;
     const visit = this.book.visits.get(rider.visit);
     if (!visit || departureClosed(visit)) {
       if (visit?.outboundCancelled) this.stats.departing.cancelled += rider.size;
       else this.stats.departing.missed += rider.size;
+      if (person >= 0) {
+        people.events?.left(person);
+        people.remove(person);
+      }
       return;
     }
-    this.enterAt(visit, rider.size, rider.bags, this.plan.places[rider.way], rider.checkin >= 0 ? this.plan.places[rider.checkin] : undefined, { speed: rider.speed, colour: rider.colour, seed: rider.seed });
+    const way = this.plan.places[rider.way];
+    const checkin = rider.checkin >= 0 ? this.plan.places[rider.checkin] : undefined;
+    this.enterAt(visit, rider.size, rider.bags, way, checkin, person >= 0 ? { person } : { speed: rider.speed, colour: rider.colour, seed: rider.seed });
   }
 
   /** Enter the enclosed garage skybridge/elevator from the terminal hall on the way to a parked car. */
@@ -3437,17 +3488,11 @@ export class Terminals {
       this.finishCurbLeave(person);
       return;
     }
-    const rider: Omit<GarageElevatorOut, 'readyAt'> = {
-      garageName: way.name,
-      size: people.size[person],
-      colour: people.colour[person],
-      speed: people.speed[person],
-      luggage: people.luggage[person],
-      cabinLuggage: people.cabinLuggage[person],
-      flags: people.flags[person],
-      visit: people.visit[person],
-    };
-    this.reclaim.forget(people.serial[person]);
+    const serial = people.serial[person];
+    // The cases they carry out to the car, by their numbers: as handed them at an office, or as
+    // they took them off the belts.
+    const carried = people.departureCases.get(person) ?? this.reclaim.partyCases(serial, this.now).filter((c) => c.carried && !c.lost).map((c) => c.id);
+    this.reclaim.forget(serial);
     this.leaveRestroom(person);
     this.ticketWay[person] = -1;
     this.kioskPlace[person] = -1;
@@ -3455,20 +3500,23 @@ export class Terminals {
     this.homeWay[person] = -1;
     this.curbExitDoor[person] = -1;
     this.pendingCurbLuggage.delete(person);
-    people.remove(person);
-    this.garageWalks.enterReturnElevator(rider, this.now);
+    if (!this.garageWalks.enterReturnElevator({ person, serial, garageName: way.name, luggage: people.luggage[person], cabinLuggage: people.cabinLuggage[person] }, this.now)) {
+      this.finishCurbLeave(person);
+      return;
+    }
+    if (carried.length) people.departureCases.set(person, [...carried]);
+    // Up to the deck, the same traveller all the way: out of sight where they went in until the
+    // ride ends (`spawnReturningOnGarageDeck`).
+    people.stepAway(person, people.floor[person], people.x[person], people.y[person], people.h[person]);
   }
 
   /** Step an arriving garage party out of the garage roof elevator core to walk to their parked car, load the trunk and drive off. */
-  private spawnReturningOnGarageDeck(car: GarageCar, rider: GarageElevatorOut, points: readonly import('./people.ts').CurbWaypoint[]): number {
-    const id = this.people.add(ROLE.passenger, FLOOR.landside, points[0].x, points[0].y, rider.speed, rider.colour, 0, rider.size);
-    if (id < 0) {
-      this.stats.arriving.left += rider.size;
-      return -1;
-    }
-    this.people.flags[id] = rider.flags | LEAVING;
-    this.people.visit[id] = rider.visit;
-    this.bags[id] = 0;
+  private spawnReturningOnGarageDeck(rider: GarageElevatorOut, points: readonly import('./people.ts').CurbWaypoint[]): number {
+    const people = this.people;
+    // Who rode up, kept out of sight since they went in (`exitByGarage`), with what they carry.
+    const id = rider.person;
+    if (id < 0 || !people.alive[id] || people.serial[id] !== rider.serial) return -1;
+    people.stepAway(id, FLOOR.landside, points[0].x, points[0].y, points[0].height);
     this.activityPlace[id] = -1;
     this.carouselOf[id] = -1;
     this.leaveBy[id] = -1;
@@ -3477,16 +3525,8 @@ export class Terminals {
     this.garageExitWay[id] = -1;
     this.kioskPlace[id] = -1;
     this.kioskNextCheckin[id] = -1;
-    this.people.luggage[id] = rider.luggage;
-    this.people.cabinLuggage[id] = rider.cabinLuggage;
-    if (rider.luggage > 0) {
-      const ids = Array.from({ length: rider.luggage }, (_, k) => 20_000_000 + car.id * 16 + k);
-      this.people.departureCases.set(id, ids);
-      const serial = this.people.serial[id];
-      for (const caseId of ids) this.recordCaseOwner(caseId, { serial, visitId: rider.visit, direction: 'arriving', recordedAt: this.now });
-    }
-    this.people.setScript(id, []);
-    this.people.followCurb(id, points, CURB_FLOW.leaving);
+    people.setScript(id, []);
+    people.followCurb(id, points, CURB_FLOW.leaving);
     return id;
   }
 
@@ -6290,7 +6330,6 @@ export class Terminals {
       else if (kind === KIND.arriving) arrivingHere += people.size[id];
       else if (kind === KIND.staff) staffHere += 1;
     }
-    arrivingHere += this.garageWalks.arrivingInTransit();
     return { departingHere, departingRiding: this.riding, arrivingHere, staffHere };
   }
 
@@ -6448,9 +6487,21 @@ export class Terminals {
     return name || 'SFO Terminal';
   }
 
+  /**
+   * The ride `person` is on between a garage's deck and its terminal, out of sight (`GarageWalks.rideOf`), or null.
+   * Put down where they will step out as they go in (down), or as they come out (up): a lift the
+   * model does not walk them through, so that checks of how far anyone moves in a step pass them by.
+   */
+  garageRideOf(person: number): { garageName: string; direction: 'entering' | 'leaving' } | null {
+    const ride = this.garageWalks.rideOf(person);
+    return ride && ride.serial === this.people.serial[person] ? ride : null;
+  }
+
   private floorLabel(person: number): string {
     const p = this.people;
     if (p.bridge[person] !== 0) return 'Jet bridge';
+    const ride = this.garageRideOf(person);
+    if (ride) return `${ride.garageName} elevator`;
     const garage = this.garageWalks.walkerInfo(person);
     if (garage) return `${garage.garageName} roof deck`;
     if (p.curb[person] !== 0) {
@@ -6678,6 +6729,7 @@ export class Terminals {
     let doing = 'Walking through terminal';
     let headingTo = brief ? `Gate ${brief.gate}` : location;
 
+    const ride = this.garageRideOf(id);
     const garage = this.garageWalks.walkerInfo(id);
     const curbStage = p.curbStage(id);
     const curbBound = this.curbWalks.boundInfo(id);
@@ -6712,7 +6764,16 @@ export class Terminals {
       return 'Terminal exit';
     };
 
-    if (garage) {
+    if (ride) {
+      // Out of sight in the elevator and skybridge between a garage's deck and the terminal.
+      if (ride.direction === 'entering') {
+        doing = `Riding the elevator from ${ride.garageName} into the terminal`;
+        headingTo = brief ? `Terminal check-in → Gate ${brief.gate}` : 'Terminal departures';
+      } else {
+        doing = `Riding the elevator up to ${ride.garageName}`;
+        headingTo = `Parked car in ${ride.garageName}`;
+      }
+    } else if (garage) {
       if (garage.direction === 'entering') {
         if (curbStage?.dwelling && curbStage.action === 'unloadBags') doing = `Unloading luggage from parked car at ${garage.garageName}`;
         else if (curbStage?.dwelling) doing = `Locking parked car at ${garage.garageName}`;

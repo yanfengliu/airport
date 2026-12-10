@@ -728,6 +728,36 @@ export class People {
     this.count -= 1;
   }
 
+  /**
+   * Out of sight until given a script or a walk again (`setScript`, `followCurb`), as someone
+   * riding a lift is: at (`x`, `y`, `h`) on `floor`, where they will come out, off its cells and not
+   * drawn (`ACT.away`), and the same person all the while, serial, party and bags. For the ride
+   * between a garage's deck and its terminal, which until 9 December took them out of the store at
+   * one end and made someone new at the other, so that whoever followed them lost them there.
+   */
+  stepAway(id: number, floor: number, x: number, y: number, h: number): void {
+    this.leaveCell(id);
+    if (this.queue[id] >= 0) this.queues[this.queue[id]].leave(id);
+    this.queue[id] = -1;
+    this.crossings.delete(id);
+    this.bridge[id] = 0;
+    this.curbCrossings.delete(id);
+    this.curb[id] = 0;
+    this.routes[id] = undefined;
+    this.exits.delete(id);
+    this.seat[id] = -1;
+    this.pose[id] = POSE.standing;
+    this.floor[id] = floor;
+    this.x[id] = this.px[id] = x;
+    this.y[id] = this.py[id] = y;
+    this.h[id] = this.ph[id] = h;
+    this.pc[id] = 0;
+    this.length[id] = 0;
+    this.act[id] = ACT.away;
+    // Back only when told what to do next: `setScript` takes them out from behind the door.
+    this.until[id] = Infinity;
+  }
+
   syncFloorCell(id: number): void {
     this.leaveCell(id);
     this.enterCell(id);

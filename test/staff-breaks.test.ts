@@ -158,6 +158,8 @@ describe('staff through their breaks', () => {
         if (!p.alive[id]) continue;
         const serial = p.serial[id];
         alive.add(serial);
+        // Out of sight in a garage's elevator, riding between its deck and the terminal: not behind a door.
+        if (t.garageRideOf(id) !== null) continue;
         // Behind a door for someone held, or held: not on a break, and its length is the holding's.
         if (p.act[id] === ACT.away && !behind.has(serial) && (heldBehind.has(serial) || t.withHeld(id) || heldNow.has(id))) {
           if (!heldBehind.has(serial)) heldBehind.set(serial, { since: sim.time, police: !heldNow.has(id) });

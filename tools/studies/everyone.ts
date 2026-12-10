@@ -191,6 +191,8 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
   const py = new Float32Array(cap);
   const pf = new Int8Array(cap).fill(-1);
   const ps = new Float64Array(cap);
+  /** Riding a garage's elevator at the last look (`Terminals.garageRideOf`). */
+  const pr = new Int8Array(cap);
   const study: EveryoneStudy = { findings: [], counts: {}, rooms: {}, steps: {}, landed: 0 };
   const kept = new Map<string, number>();
   const told = new Set<string>();
@@ -254,8 +256,12 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
         const key = `${role} · ${activityName(people.act[p])} · ${where}`;
         const lv = people.floor[p];
         if (d > 0.001) study.steps[key] = (study.steps[key] ?? 0) + 1;
-        if (d > 2.5) report({ rule: 'jump', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: `${d.toFixed(1)} m in one step` }, `jump ${people.serial[p]}`);
-        else if (d > 0.001) {
+        // Into a garage's elevator, put down out of sight at the door into the hall they will step
+        // out of, or out of it onto the deck: a lift the model does not walk them through.
+        const lifted = (t.garageRideOf(p) !== null && people.act[p] === ACT.away) || (pr[p] === 1 && t.garageWalks.isWalking(p));
+        if (d > 2.5) {
+          if (!lifted) report({ rule: 'jump', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: `${d.toFixed(1)} m in one step` }, `jump ${people.serial[p]}`);
+        } else if (d > 0.001) {
           const wall = walls[lv].crossing(x0, y0, x1, y1);
           if (wall) report({ rule: 'wall', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: `indoor wall ${wall.tag}` });
           if (roadside[lv].crossing(x0, y0, x1, y1)) report({ rule: 'road', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: 'through the glass along a road' });
@@ -277,6 +283,7 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
       py[p] = people.y[p];
       pf[p] = people.floor[p];
       ps[p] = people.serial[p];
+      pr[p] = t.garageRideOf(p) !== null ? 1 : 0;
     }
   };
   return { study, look };

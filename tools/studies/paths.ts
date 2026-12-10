@@ -235,7 +235,7 @@ export function watchPaths(sim: Sim, every = 12, steps = 300, keep = 8): { study
   const holdroomOf = (t['holdroomOf'] as (visit: Visit) => Place | undefined).bind(t);
   const gateOf = (person: number): Place | undefined => {
     // Departing is the first of the kinds a party's flags carry (terminals.ts, KIND).
-    if (people.role[person] !== ROLE.passenger || (people.flags[person] & 3) !== 1 || people.curb[person] || t.garageWalks.isWalking(person)) return undefined;
+    if (people.role[person] !== ROLE.passenger || (people.flags[person] & 3) !== 1 || people.curb[person] || t.garageWalks.isWalking(person) || t.garageRideOf(person)) return undefined;
     const visit = t['book'].visits.get(people.visit[person]);
     return visit && !departureClosed(visit) ? holdroomOf(visit) : undefined;
   };
@@ -256,7 +256,8 @@ export function watchPaths(sim: Sim, every = 12, steps = 300, keep = 8): { study
     study.asked += 1;
     // A departing passenger's way goes all the way: to their gate, or along its bridge to the
     // aircraft's door. Not asked of someone walking from their car across a car park's deck,
-    // whose walk ends at its lift, nor once their flight has closed.
+    // whose walk ends at its lift, nor of someone riding it down out of sight, whose way begins
+    // as they step out into the hall, nor once their flight has closed.
     const gate = gateOf(p);
     const end = path[path.length - 1];
     if (gate && end) {
