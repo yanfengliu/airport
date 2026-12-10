@@ -10,10 +10,11 @@
 import { describe, expect, it } from 'vitest';
 import { ServiceLine, counter } from '../src/sim/behaviour/lines/line.ts';
 import { meanService, serviceTime } from '../src/sim/behaviour/lines/service.ts';
-import { countersFor, openHeld, openNext, type HeldOpen } from '../src/sim/behaviour/lines/staffing.ts';
+import { SPREAD_EXACT, countersFor, openHeld, openNext, spreadOrder, type HeldOpen } from '../src/sim/behaviour/lines/staffing.ts';
 import { newWaits, percentile, recordWait } from '../src/sim/behaviour/lines/waits.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { SITUATIONS, exploreServiceLine } from './helpers/service-line.ts';
+import { leastReach, reach } from './helpers/spread.ts';
 
 /** A line at `desks` counters and nothing else: no ropes, no floor. */
 const bare = (desks: number): ServiceLine => new ServiceLine(Array.from({ length: desks }, counter), { recent: 3, atDesk: 0.5 });
@@ -33,6 +34,17 @@ describe('a line served at a row of counters', () => {
     // Three people cannot keep three counters busy and wait besides.
     expect(reached).toEqual(SITUATIONS.filter((s) => s !== 'every desk busy with people waiting'));
     expect(explored.states).toBe(30_844);
+  });
+
+  it('keeps every rule for counters that open in another order than they stand in: four people at two, the second first, and three at three', () => {
+    // A checkpoint's lanes open spread along their row (`spreadOrder`). Whoever is called goes to the
+    // first free counter that is open, wherever it comes in the order they open in.
+    const two = exploreServiceLine({ people: 4, desks: 2, order: [1, 0] }, bare);
+    expect(two.reached).toEqual(SITUATIONS);
+    expect(two.explored.states).toBe(18_231);
+    const three = exploreServiceLine({ people: 3, desks: 3, order: [2, 0, 1] }, bare);
+    expect(three.reached).toEqual(SITUATIONS.filter((s) => s !== 'every desk busy with people waiting'));
+    expect(three.explored.states).toBe(30_844);
   });
 
   it('counts the states of the smallest line by hand: two people at one counter reach 82', () => {
@@ -134,6 +146,20 @@ describe('a line served at a row of counters', () => {
     expect(line.servers.map((s) => s.open)).toEqual([true, true, false]);
   });
 
+  it('opens its counters in the order it is given, one more each time and none closed, and is given no other than an order of them all', () => {
+    const line = bare(4);
+    expect(line.openingOrder).toEqual([0, 1, 2, 3]);
+    line.openInOrder([2, 0, 3, 1]);
+    expect(line.openingOrder).toEqual([2, 0, 3, 1]);
+    const seen: string[] = [];
+    for (let open = 0; open <= 4; open += 1) {
+      line.setOpen(open);
+      seen.push(line.servers.map((s) => (s.open ? '#' : '.')).join(''));
+    }
+    expect(seen).toEqual(['....', '..#.', '#.#.', '#.##', '####']);
+    for (const wrong of [[2, 0, 3], [2, 0, 3, 3], [2, 0, 3, 4], [2, 0, 3, -1], [2, 0, 3, 1.5], [2, 0, 3, 1, 4]]) expect(() => line.openInOrder(wrong)).toThrow(/is not an order of its 4 counters/);
+  });
+
   it('tells whatever keeps places in the line of everyone who leaves it, called or giving up', () => {
     class Kept extends ServiceLine {
       readonly forgotten: number[] = [];
@@ -214,6 +240,62 @@ describe('counters open for the load', () => {
         lastClose = now;
       }
       held = next;
+    }
+  });
+});
+
+describe('the order a row of counters opens in', () => {
+  /** A row of `n` counters 3 m apart. */
+  const even = (n: number): number[] => Array.from({ length: n }, (_, i) => 3 * i);
+
+  it('is an order of every counter, wherever they stand and in whatever order they are given', () => {
+    const rng = new Rng(3);
+    for (let n = 0; n <= 24; n += 1) {
+      const along = Array.from({ length: n }, () => rng.range(0, 60));
+      expect([...spreadOrder(along)].sort((a, b) => a - b)).toEqual([...along.keys()]);
+    }
+    // One, or all in one place: no counter is any farther along the row than another.
+    expect(spreadOrder([7])).toEqual([0]);
+    expect(spreadOrder([4, 4, 4])).toEqual([0, 1, 2]);
+    expect(spreadOrder([])).toEqual([]);
+  });
+
+  it('keeps however many are open spread along the row: the farthest point from one no more than half as far again as the most spread so many could leave it', () => {
+    // Every row it weighs every order of, evenly spaced; one with a gap in it, as at Checkpoint E;
+    // and one at uneven spacings, given out of order.
+    const rows = [...Array.from({ length: SPREAD_EXACT - 1 }, (_, k) => even(k + 2)), [0, 3, 6, 9, 12, 15, 24, 27, 30], [33, 0, 2.5, 6, 9.5, 21, 12, 15, 18.5, 30, 35.5]];
+    for (const along of rows) {
+      const order = spreadOrder(along);
+      const least = leastReach(along);
+      for (let n = 1; n <= along.length; n += 1) expect(reach(along, order.slice(0, n)), `${n} of [${along.join(', ')}] open in the order [${order.join(', ')}]`).toBeLessThanOrEqual(1.5 * least[n] + 1e-9);
+    }
+    // A checkpoint of 15 lanes with two open, the least by day, at its third and tenth: not at one
+    // end of it, nor at its middle and a quarter of the way along with the rest of the far half idle.
+    expect(spreadOrder(even(15)).slice(0, 2)).toEqual([9, 2]);
+  });
+
+  it('opens counters a hair from where their spacing puts them, as on the map, in the order it would open them in there', () => {
+    const rng = new Rng(11);
+    for (const n of [9, 10, 13, 15, 16]) {
+      const along = even(n);
+      expect(spreadOrder(along.map((x) => x + rng.range(-1e-12, 1e-12))), `${n} counters`).toEqual(spreadOrder(along));
+    }
+  });
+
+  it('opens a row longer than it weighs every order of a counter at a time where it spreads them most: no count further than twice the most spread', () => {
+    // The least reach n of N counters evenly spaced can have, in spacings: the least r, by half
+    // spacings, for which ends of up to r - 1/2 closed counters and stretches of up to 2r - 1
+    // between open ones hold all N - n closed. Which is so, of every set of a row of 2 to 12 (one has no spacing to reach by).
+    const best = (N: number, n: number): number => {
+      for (let r = 0.5; ; r += 0.5) if (2 * Math.floor(r - 0.5) + (n - 1) * Math.floor(2 * r - 1) >= N - n) return r;
+    };
+    for (let N = 2; N <= 12; N += 1) {
+      const least = leastReach(even(N));
+      for (let n = 1; n <= N; n += 1) expect(least[n] / 3, `${n} of ${N}`).toBeCloseTo(best(N, n), 9);
+    }
+    for (let N = SPREAD_EXACT + 1; N <= 40; N += 1) {
+      const order = spreadOrder(even(N));
+      for (let n = 1; n <= N; n += 1) expect(reach(even(N), order.slice(0, n)) / 3, `${n} of ${N} open in the order [${order.join(', ')}]`).toBeLessThanOrEqual(2 * best(N, n) + 1e-9);
     }
   });
 });

@@ -270,8 +270,10 @@ describe('staff through their breaks', () => {
   });
 
   it('lets go someone on a break whose post closes, out by the door they went behind and gone through it at once', () => {
-    // An officer behind the door of a checkpoint's last open lane, and the checkpoint closed: its lanes
-    // shut from the last as its line empties, before the officer's break is over.
+    // An officer behind the door of the lane of a checkpoint that shuts first, the last of its open
+    // lanes in the order they open in (`openingOrder`; spread along the row since 10 December), and
+    // the checkpoint closed: its lanes shut from the last opened as its line empties, before the
+    // officer's break is over.
     const sim = new Sim(layout, { seed: 4, startTime: START, people: true });
     const t = sim.terminals!;
     const p = t.people;
@@ -281,7 +283,9 @@ describe('staff through their breaks', () => {
       sim.run(5);
       for (const h of t.postHolders()) {
         const { place, server: lane } = t.placeOfPost(h.key)!;
-        if (place.kind !== 'checkpoint' || p.act[h.holder] !== ACT.away || lane !== t.queues.get(place.id)!.openServers - 1) continue;
+        if (place.kind !== 'checkpoint' || p.act[h.holder] !== ACT.away) continue;
+        const queue = t.queues.get(place.id)!;
+        if (lane !== queue.openingOrder[queue.openServers - 1]) continue;
         if (sim.setCheckpointClosed(place.id, true) !== null || !t.closedCheckpoints.has(place.id)) continue;
         const way = t.staffWayOf(place).ways[t.placeOfPost(h.key)!.way ?? lane];
         const legs = way.reduce((sum, [x, y], i) => sum + (i ? Math.hypot(x - way[i - 1][0], y - way[i - 1][1]) : 0), 0);

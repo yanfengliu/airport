@@ -348,9 +348,19 @@ try {
   const samplePassenger = await page.evaluate(() => {
     const t = window.__sfo.sim().terminals;
     const p = t.people;
+    // Standing apart, nobody else on their level within 1.5 m, so that a click where they are drawn
+    // picks them: in a line, someone in front of them from the camera's side is drawn over them and
+    // picked (on 10 December one in Checkpoint E's line was clicked, and one of a party in front of
+    // them picked, whose card had no bag or flight to jump to).
+    const apart = (id) => {
+      for (let j = 0; j < p.high; j += 1) {
+        if (j !== id && p.alive[j] && p.floor[j] === p.floor[id] && Math.hypot(p.x[j] - p.x[id], p.y[j] - p.y[id]) < 1.5) return false;
+      }
+      return true;
+    };
     let fallback = null;
     for (let id = 0; id < p.high; id += 1) {
-      if (!p.alive[id] || p.role[id] !== 0 || p.floor[id] === 0 || p.act[id] === 8 || p.curb[id] !== 0) continue;
+      if (!p.alive[id] || p.role[id] !== 0 || p.floor[id] === 0 || p.act[id] === 8 || p.curb[id] !== 0 || !apart(id)) continue;
       const info = t.inspectPerson(p.serial[id]);
       if (!info || !info.flightSummary) continue;
       const candidate = { serial: p.serial[id], x: p.x[id], y: p.y[id], h: p.h[id], bhsBagId: -1 };

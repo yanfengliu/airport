@@ -61,7 +61,7 @@ import { oddCaseId } from '../../shared/odd-size.ts';
 import { stayFor } from '../behaviour/time/keeping.ts';
 import type { BaggageService } from './baggage-office.ts';
 import { meanService, serviceTime } from '../behaviour/lines/service.ts';
-import { countersFor, openHeld, openNext, type HeldOpen } from '../behaviour/lines/staffing.ts';
+import { countersFor, openHeld, openNext, spreadOrder, type HeldOpen } from '../behaviour/lines/staffing.ts';
 import { newWaits, recordWait, type WaitStats } from '../behaviour/lines/waits.ts';
 import { crewAt, resizeCrew } from '../behaviour/work/crews.ts';
 import { nearestFree } from '../behaviour/work/dispatch.ts';
@@ -198,6 +198,21 @@ function cornersOf(f: Pick<Fitting, 'x' | 'y' | 'heading' | 'length' | 'width'>)
   const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
   const [a, b] = [f.length / 2, f.width / 2];
   return [[a, b], [a, -b], [-a, -b], [-a, b]].map(([p, q]) => [f.x + ux * p - uy * q, f.y + uy * p + ux * q]);
+}
+
+/**
+ * Where each of a row of counters stands along it, metres from the first, along the way from the
+ * first to the one farthest from it: a checkpoint's lanes stand in a row, with a gap in it at E.
+ */
+function alongRow(row: readonly { x: number; y: number }[]): number[] {
+  if (!row.length) return [];
+  const [x0, y0] = [row[0].x, row[0].y];
+  let [ux, uy, far] = [0, 0, 0];
+  for (const c of row) {
+    const d = Math.hypot(c.x - x0, c.y - y0);
+    if (d > far) [ux, uy, far] = [(c.x - x0) / d, (c.y - y0) / d, d];
+  }
+  return row.map((c) => (c.x - x0) * ux + (c.y - y0) * uy);
 }
 
 /** Whether a point is under a piece of furniture. */
@@ -634,6 +649,12 @@ interface HeldAside {
   policeSerial: number;
   /** Chosen as they left the belt; standing by their opened bag for the police; led to the staff door; behind it. */
   state: 'chosen' | 'waiting' | 'led';
+  /**
+   * Their own pace, m/s, given back when they are let go (`forgetHeld`): they are led away at a
+   * walk however fast they came (`leadAway`), and one whose flight's doors are about to close
+   * while they are held runs for it only then (`hurry`).
+   */
+  pace: number;
 }
 
 /** Seconds someone held stands by their bag for an officer before they are let go: longer than any walk along a checkpoint's aisle. */
@@ -1819,6 +1840,10 @@ export class Terminals {
     this.lineAreas[id] = turned({ x: laid.area.x, y: laid.area.y, heading: laid.area.heading, halfL: laid.area.length / 2, halfW: laid.area.width / 2, ropeHalfW: (lanesFor(laid.area.width) * LANE_WIDTH) / 2, floor: place.floor });
     this.lineAreaGrid = null;
     this.lineWays[id] = { floor: place.floor, legs: servingWays(queue) };
+    // A checkpoint opens its lanes spread along their row, however few it has open, not from one end of
+    // it, which left the far end of each checkpoint idle all day (the owner, 9 December: "What about
+    // the stations on the left? Are they never used?").
+    if (place.kind === 'checkpoint') queue.openInOrder(spreadOrder(alongRow(laid.front)));
     queue.setOpen(place.kind === 'holdroom' ? laid.front.length : Math.min(STAFFING.least, laid.front.length));
     this.queues.set(place.id, queue);
     return queue;
@@ -4845,7 +4870,7 @@ export class Terminals {
     if (holding !== undefined && this.now - (this.held.get(holding)?.since ?? -Infinity) > HELD_KEPT) this.forgetHeld(holding);
     if (held >= S.held.share || people.size[person] !== 1 || this.holding.has(place.id) || this.workerAt(`${place.id}:police`) < 0) return;
     this.holding.set(place.id, person);
-    this.held.set(person, { serial: people.serial[person], place, server, since: this.now, rest: [], police: -1, policeSerial: -1, state: 'chosen' });
+    this.held.set(person, { serial: people.serial[person], place, server, since: this.now, rest: [], police: -1, policeSerial: -1, state: 'chosen', pace: people.speed[person] });
   }
 
   private trayOf(person: number): Tray | undefined {
@@ -5000,8 +5025,12 @@ export class Terminals {
     people.setDoing(person, DOING.held, this.now + 180);
     people.setDoing(police, DOING.escort, this.now + 180);
     people.setScript(person, [...there, STEP.away, Math.round(this.screenRng.range(...S.away)), STEP.notify, EVENT.released, ...h.rest]);
-    // A step behind them, at their pace; with them behind the door a while, and back to the post.
-    people.speed[police] = people.speed[person];
+    // A step behind them, at a walk: the officer's own pace, or theirs if slower, however fast they
+    // came, as one running for their flight does (until 10 December they were led at a run, the
+    // officer five metres behind); with them behind the door a while, and back to the post.
+    const pace = Math.min(people.speed[person], STAFF_PACE);
+    people.speed[person] = pace;
+    people.speed[police] = pace;
     people.setScript(police, [STEP.wait, 1, ...there, STEP.away, S.police, ...toPost]);
     this.screened.held += 1;
   }
@@ -5014,7 +5043,11 @@ export class Terminals {
     if (this.holding.get(h.place.id) === person) this.holding.delete(h.place.id);
     const key = h.place.id * 1024 + h.server;
     if (this.searchUntil.get(key) === Infinity) this.searchUntil.set(key, this.now);
-    if (this.people.alive[person] && this.people.serial[person] === h.serial) this.people.setDoing(person, DOING.none, 0);
+    if (this.people.alive[person] && this.people.serial[person] === h.serial) {
+      this.people.setDoing(person, DOING.none, 0);
+      // Their own pace again, led away at a walk as they were (`leadAway`).
+      this.people.speed[person] = h.pace;
+    }
   }
 
   /** Arriving bags not yet collected or reported lost: on their way to a belt, or on one. */
@@ -5233,7 +5266,11 @@ export class Terminals {
       if (gate && people.floor[person] === FLOOR.airside && Math.hypot(people.x[person] - gate.x, people.y[person] - gate.y) <= GATE_REACH) continue;
       people.flags[person] |= HURRIED;
       const [slow, fast] = people.size[person] >= 3 ? CONFIG.turnaround.brisk : CONFIG.turnaround.run;
-      people.speed[person] = Math.max(people.speed[person], this.rng.range(slow, fast));
+      const run = this.rng.range(slow, fast);
+      // Held for the police, they run once let go, not while they are led away (`forgetHeld`).
+      const held = this.held.get(person);
+      if (held && held.serial === people.serial[person]) held.pace = Math.max(held.pace, run);
+      else people.speed[person] = Math.max(people.speed[person], run);
       this.stats.departing.hurried += people.size[person];
     }
   }

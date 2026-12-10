@@ -222,9 +222,14 @@ describe('the way shown of everyone in the terminals, at 07:00', () => {
   it('is the way they walk: no step ends off the way shown before it', () => {
     // Every twelfth person for 300 steps, each step of theirs against the way shown before it; a
     // step in which they were told something new, or called to a counter, is not the way's to know.
+    // How many steps they move is down to who the twelfth people are: 9,313 when this was written
+    // on 9 December, 9,105 on the morning of 10 December, and 7,000 once the lanes at security
+    // opened spread along their rows that day, with 9 of those followed walking for most of the
+    // 300 steps where 16 had, though of everyone in the terminals as many were moving at each step of the ten
+    // minutes (26.4% of them where it had been 26.2%).
     const { followed, moved, off, findings } = studies().paths;
     expect(followed).toBeGreaterThan(120);
-    expect(moved).toBeGreaterThan(7_000);
+    expect(moved).toBeGreaterThan(6_000);
     expect(findings.filter((f) => f.rule === 'off').map((f) => `serial ${f.serial} at step ${f.step}: ${f.note}`)).toEqual([]);
     expect(off).toBe(0);
   });

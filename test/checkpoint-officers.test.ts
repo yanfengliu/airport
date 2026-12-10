@@ -415,6 +415,72 @@ describe('a security checkpoint at work', () => {
     }
   }, 180_000);
 
+  it('leads someone held away at a walk, the officer a step behind, however fast they came; and lets them go at their own pace again', () => {
+    // Until 10 December one running for a flight whose doors were about to close was led away at
+    // their run, the officer running too and five metres behind them (at Checkpoint E, seed 8 from
+    // 07:00, once its lanes opened spread along their row). Here everyone of a boarding flight not
+    // yet at its gate runs for it, so that some of those held come running, and the flights of
+    // some begin to close while they are held.
+    const held = CONFIG.screening.held as { share: number; away: [number, number]; police: number };
+    const kept = { ...held };
+    const turnaround = CONFIG.turnaround as { hurryFrom: number };
+    const hurryFrom = turnaround.hurryFrom;
+    Object.assign(held, { share: 1, away: [240, 420], police: 120 });
+    turnaround.hurryFrom = 60;
+    try {
+      const sim = new Sim(layout, { seed: 8, startTime: 7 * 3600, people: true });
+      const t = sim.terminals!;
+      const p = t.people;
+      const [walk, run] = [CONFIG.staff.pace, CONFIG.turnaround.run[0]];
+      // Each one held, by serial: their pace as they stood by their bag, and as they were led; the
+      // officer's distance from them at each step of it from two seconds in; their pace once let go.
+      const cases = new Map<number, { id: number; place: string; came: number; led: number; ledAt: number; apart: number[]; behind: boolean; out: number }>();
+      for (let k = 0; k < (75 * 60) / DT; k += 1) {
+        sim.step();
+        const now = sim.time;
+        const holding = new Set<number>();
+        for (const h of t.heldNow()) {
+          const serial = p.serial[h.person];
+          holding.add(serial);
+          let c = cases.get(serial);
+          if (!c) cases.set(serial, (c = { id: h.person, place: h.place.name, came: -1, led: -1, ledAt: 0, apart: [], behind: false, out: -1 }));
+          if (h.state === 'waiting') c.came = p.speed[h.person];
+          if (h.state !== 'led' || c.behind) continue;
+          if (p.act[h.person] === ACT.away) {
+            c.behind = true;
+            continue;
+          }
+          if (c.led < 0) c.led = now;
+          c.ledAt = Math.max(c.ledAt, p.speed[h.person]);
+          const officer = [...Array(p.high).keys()].find((id) => p.alive[id] && p.role[id] === ROLE.officer && now < p.doingUntil[id] && p.doing[id] === DOING.escort && p.floor[id] === h.place.floor && Math.hypot(p.x[id] - p.x[h.person], p.y[id] - p.y[h.person]) < 6);
+          if (officer !== undefined && p.act[officer] !== ACT.away && now - c.led > 2) c.apart.push(Math.hypot(p.x[officer] - p.x[h.person], p.y[officer] - p.y[h.person]));
+        }
+        // Out from behind the door, and let go.
+        for (const [serial, c] of cases) if (c.behind && c.out < 0 && !holding.has(serial) && p.alive[c.id] && p.serial[c.id] === serial && p.act[c.id] !== ACT.away) c.out = p.speed[c.id];
+      }
+      const led = [...cases.values()].filter((c) => c.led >= 0);
+      expect(led.filter((c) => c.came >= run && c.out >= 0).length, 'held who came running, led away and let go').toBeGreaterThanOrEqual(3);
+      // Those who walked in and were let go running: their flight began to close while they were held.
+      expect(led.filter((c) => c.came < run && c.out >= run).length, 'held who walked in and ran once let go').toBeGreaterThanOrEqual(1);
+      for (const c of led) {
+        const who = `#${p.serial[c.id]} at ${c.place}, come at ${c.came.toFixed(2)} m/s`;
+        expect(c.came, who).toBeGreaterThan(0);
+        // At a walk: the officer's own pace, or theirs if slower (as paces are kept, in single
+        // precision); and the officer a step behind.
+        expect(c.ledAt, `${who}: led away at`).toBe(Math.fround(Math.min(c.came, walk)));
+        if (c.apart.length > 0) {
+          expect(Math.min(...c.apart), `${who}: the officer's nearest`).toBeGreaterThan(0.45);
+          expect(Math.max(...c.apart), `${who}: the officer's furthest`).toBeLessThan(2.2);
+        }
+        // Let go, at their own pace again: one running for their flight runs on for it.
+        if (c.out >= 0) expect(c.out, `${who}: let go at`).toBeGreaterThanOrEqual(c.came);
+      }
+    } finally {
+      Object.assign(held, kept);
+      turnaround.hurryFrom = hurryFrom;
+    }
+  }, 180_000);
+
   it('leaves nobody standing by their bag for an officer who is no longer coming: they go on', () => {
     const held = CONFIG.screening.held as { share: number; away: [number, number]; police: number };
     const kept = { ...held };

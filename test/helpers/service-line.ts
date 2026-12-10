@@ -2,10 +2,10 @@
 // podium), checked against a line in every state a small one can reach: the library's own
 // (src/sim/behaviour/lines/line.ts, test/behaviour-lines.test.ts) or the airport's, roped
 // (src/sim/terminal/queue.ts, test/service-line-states.test.ts). People join, give up, are called
-// away from a desk and come back; desks open and close; service takes one tick or two; someone
-// finishing may join the same line again from inside the line's own callback, as `People.next`
-// can when a script's next step is that line. Every one of those, in every order, until no state
-// is left unseen.
+// away from a desk and come back; desks open and close, in the order they stand in or in another
+// they are given; service takes one tick or two; someone finishing may join the same line again
+// from inside the line's own callback, as `People.next` can when a script's next step is that
+// line. Every one of those, in every order, until no state is left unseen.
 //
 // The rules keep their own account of who should be where, written from what a line is for rather
 // than from how ServiceQueue does it, and the queue must agree with it after everything that
@@ -24,6 +24,8 @@ import { explore, type Explored, type System } from './explore.ts';
 export interface LineSize {
   people: number;
   desks: number;
+  /** The order the desks open in, the first to open first (`ServiceLine.openInOrder`); unless given, the order they stand in. */
+  order?: readonly number[];
 }
 
 /** What an exploration must reach, so that a rule cannot pass for want of the case that breaks it. */
@@ -80,6 +82,11 @@ function rule(holds: boolean, broken: () => string): void {
 export function exploreServiceLine(size: LineSize, make: (desks: number) => ServiceLine): { explored: Explored; reached: string[] } {
   const reached = new Set<string>();
   const everyone = Array.from({ length: size.people }, (_, i) => i);
+  // Where each desk comes in the order the desks open in: the first so many of it are open.
+  const rank = Array.from({ length: size.desks }, (_, i) => i);
+  size.order?.forEach((desk, k) => {
+    rank[desk] = k;
+  });
 
   const tell = (w: World, line: string): void => {
     w.story?.push(line);
@@ -88,6 +95,11 @@ export function exploreServiceLine(size: LineSize, make: (desks: number) => Serv
   // A situation the exploration reached, so a test can tell it went where it should.
   const note = (w: World, situation: string): void => {
     if (!w.draining) reached.add(situation);
+  };
+
+  const ordered = (queue: ServiceLine): ServiceLine => {
+    if (size.order) queue.openInOrder(size.order);
+    return queue;
   };
 
   const inLine = (w: World, person: number): boolean => w.waiting.includes(person) || w.desks.some((d) => d?.person === person);
@@ -157,9 +169,9 @@ export function exploreServiceLine(size: LineSize, make: (desks: number) => Serv
         break;
       }
       case 'open': {
-        tell(w, a.desks === 0 ? 'every desk is closed' : a.desks === size.desks ? 'every desk is open' : `the first ${a.desks === 1 ? 'desk is' : `${a.desks} desks are`} open, the rest closed`);
+        tell(w, a.desks === 0 ? 'every desk is closed' : a.desks === size.desks ? 'every desk is open' : `the first ${a.desks === 1 ? 'desk is' : `${a.desks} desks are`} open${size.order ? ` in the order they open in, ${size.order.slice(0, a.desks).map((d) => d + 1).join(' and ')}` : ''}, the rest closed`);
         w.queue.setOpen(a.desks);
-        w.open = w.open.map((_, i) => i < a.desks);
+        w.open = w.open.map((_, i) => rank[i] < a.desks);
         if (w.desks.some((d, i) => d && !w.open[i])) note(w, 'a desk closed while serving');
         break;
       }
@@ -226,7 +238,7 @@ export function exploreServiceLine(size: LineSize, make: (desks: number) => Serv
 
   const system: System<World, Action> = {
     start: (telling) => ({
-      queue: make(size.desks),
+      queue: ordered(make(size.desks)),
       now: 0,
       waiting: [],
       since: new Map(),

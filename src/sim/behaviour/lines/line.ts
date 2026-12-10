@@ -51,20 +51,44 @@ export class ServiceLine<C extends Counter = Counter> {
   /** Seconds of waiting summed over everyone served. */
   totalWait = 0;
   longestWait = 0;
+  /** The order the counters open in, the first to open first (`openInOrder`): the first so many of it are open (`setOpen`). */
+  private order: readonly number[];
+  /** Where each counter comes in that order. */
+  private readonly rank: number[];
 
   constructor(servers: C[], terms: LineTerms) {
     this.servers = servers;
     this.terms = terms;
+    this.order = servers.map((_, i) => i);
+    this.rank = servers.map((_, i) => i);
+  }
+
+  /** The order the counters open in, the first to open first; so the last open of it is the first to close as fewer are open. */
+  get openingOrder(): readonly number[] {
+    return this.order;
   }
 
   get openServers(): number {
     return this.servers.reduce((n, s) => n + (s.open ? 1 : 0), 0);
   }
 
-  /** Open the first `count` counters and close the rest; a closing counter finishes its customer. */
+  /**
+   * Have the counters open in `order`, the first of it first, not in the order they stand in: each
+   * of them once. A checkpoint's lanes open spread along their row (`spreadOrder`).
+   */
+  openInOrder(order: readonly number[]): void {
+    const n = this.servers.length;
+    if (order.length !== n || new Set(order).size !== n || order.some((i) => !Number.isInteger(i) || i < 0 || i >= n)) throw new Error(`ServiceLine.openInOrder: [${order.join(', ')}] is not an order of its ${n} counters`);
+    this.order = [...order];
+    order.forEach((server, k) => {
+      this.rank[server] = k;
+    });
+  }
+
+  /** Open the first `count` counters in the order they open in, and close the rest; a closing counter finishes its customer. */
   setOpen(count: number): void {
     this.servers.forEach((s, i) => {
-      s.open = i < count;
+      s.open = this.rank[i] < count;
     });
   }
 
