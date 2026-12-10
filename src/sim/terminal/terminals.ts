@@ -892,6 +892,16 @@ export class Terminals {
   private readonly caseOwners = new Map<number, CaseOwnerRecord>();
   /** Read-only reverse index for entity inspection: owner serial -> checked/arriving caseIds. */
   private readonly ownedBySerial = new Map<number, number[]>();
+  /**
+   * The cases of `caseOwners` in the order their records were given the time they hold, the case and
+   * the time in pairs, from `ownerTimesAt` on: the records `pruneDrops` may forget are those it has
+   * come to. Until 9 December it went through all of them, some 30,000 most of the day, every five
+   * seconds: more than half of the terminals' housekeeping, and a twentieth of a day of people.
+   */
+  private readonly ownerTimes: number[] = [];
+  private ownerTimesAt = 0;
+  /** Cases recorded longer ago than `pruneDrops` forgets, kept since their bags were still about when it last looked, in pairs as `ownerTimes`. */
+  private readonly oldOwners: number[] = [];
   /** Owner data per walker. */
   private readonly bags = new Uint8Array(CAPACITY);
   /** Shop visited by a shopper, or the public entrance used by an arriving claimant. */
@@ -3218,6 +3228,7 @@ export class Terminals {
   }
 
   private recordCaseOwner(id: number, record: CaseOwnerRecord): void {
+    if (this.caseOwners.get(id)?.recordedAt !== record.recordedAt) this.ownerTimes.push(id, record.recordedAt);
     this.caseOwners.set(id, record);
     if (record.serial > 0) {
       let list = this.ownedBySerial.get(record.serial);
@@ -5063,13 +5074,33 @@ export class Terminals {
     while (stale < this.checkinCases.length && this.checkinCases[stale].at < this.now - DROPS_KEPT) stale++;
     if (stale) this.checkinCases.splice(0,stale);
     if (this.caseOwners.size > 24_000) {
+      // Every record older than the cutoff whose bag has gone from the bag room and the claim halls
+      // is forgotten. Those older than it are the ones looked at before and kept, and those come to
+      // since in the order the records were given their times, which is the order of the times; any
+      // of either given a later time since, or forgotten, is passed over.
       const cutoff = this.now - 8 * 3600;
-      for (const [caseId, rec] of this.caseOwners) {
-        if (rec.recordedAt >= cutoff) continue;
-        if (this.ramp.inspectCase(caseId, this.now) || this.reclaim.inspectCase(caseId, this.now)) continue;
+      const [times, old] = [this.ownerTimes, this.oldOwners];
+      let at = this.ownerTimesAt;
+      for (; at < times.length && times[at + 1] < cutoff; at += 2) old.push(times[at], times[at + 1]);
+      if (at > 1 << 16) {
+        times.splice(0, at);
+        at = 0;
+      }
+      this.ownerTimesAt = at;
+      let kept = 0;
+      for (let i = 0; i < old.length; i += 2) {
+        const [caseId, recordedAt] = [old[i], old[i + 1]];
+        const rec = this.caseOwners.get(caseId);
+        if (!rec || rec.recordedAt !== recordedAt) continue;
+        if (this.ramp.inspectCase(caseId, this.now) || this.reclaim.inspectCase(caseId, this.now)) {
+          old[kept++] = caseId;
+          old[kept++] = recordedAt;
+          continue;
+        }
         this.caseOwners.delete(caseId);
         if (rec.serial > 0) this.ownedBySerial.delete(rec.serial);
       }
+      old.length = kept;
     }
   }
 

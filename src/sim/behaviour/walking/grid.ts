@@ -73,6 +73,16 @@ export class NavGrid {
   readonly through: Uint16Array;
   /** Lazily computed connected components and whether each component's diameter is strictly below UNREACHABLE. */
   private reachInfo: { comp: Int32Array; safe: Uint8Array } | null = null;
+  /**
+   * What `field` counts for each step (cell * 8 + k), the walls included, as `stepCost` and
+   * `through` say: worked out when first asked after `addWall`, or after `extra` has changed since,
+   * which is written from outside as fittings are put on the floor, so the copy of it they were worked
+   * out from is kept to be checked. Adding them up again at every step it looked at was a third of
+   * a field's time, and fields were a twentieth of a day of people (9 December).
+   */
+  private steps: Uint32Array | null = null;
+  private stepsExtra: Uint8Array | null = null;
+  private stepsEdge = NaN;
 
   /**
    * A grid of `cell` metres over the floor of `polygons`, its walkers finding their way by `way`.
@@ -237,6 +247,7 @@ export class NavGrid {
   /** Make every step between neighbouring cells that crosses the wall from (ax, ay) to (bx, by) cost `cost` more, both ways, up to UNREACHABLE. */
   addWall(ax: number, ay: number, bx: number, by: number, cost: number): void {
     this.reachInfo = null;
+    this.steps = null;
     const [c0, c1] = [Math.floor((Math.min(ax, bx) - this.x0) / this.cell) - 1, Math.floor((Math.max(ax, bx) - this.x0) / this.cell) + 1];
     const [r0, r1] = [Math.floor((Math.min(ay, by) - this.y0) / this.cell) - 1, Math.floor((Math.max(ay, by) - this.y0) / this.cell) + 1];
     const crosses = (px: number, py: number, qx: number, qy: number): boolean => {
@@ -428,6 +439,7 @@ export class NavGrid {
     const head = DIAL_HEAD;
     const prev = dialPrev;
     const next = dialNext;
+    const steps = this.stepCosts();
     let remaining = 0;
     let maxCost = 0;
     // Dial's algorithm with doubly-linked buckets: improving a cell unlinks it from its old bucket
@@ -443,11 +455,7 @@ export class NavGrid {
       head[0] = g;
       remaining += 1;
     }
-    const edgeCost = this.way.edge;
     const neighbours = this.neighbours;
-    const edge = this.edge;
-    const extra = this.extra;
-    const through = this.through;
     for (let cost = 0; cost <= maxCost && remaining > 0; cost += 1) {
       let id = head[cost];
       if (id < 0) continue;
@@ -459,8 +467,8 @@ export class NavGrid {
         for (let k = 0; k < 8; k += 1) {
           const n = neighbours[base + k];
           if (n < 0) continue;
-          // stepCost, written out: this is the loop a field spends its time in.
-          const step = cost + (k < 4 ? STRAIGHT : DIAGONAL) + (edge[n] ? edgeCost : 0) + extra[n] + through[base + k];
+          // This is the loop a field spends its time in: what the step counts, walls and all, worked out once (`stepCosts`).
+          const step = cost + steps[base + k];
           const old = distance[n];
           if (step < old && step < UNREACHABLE) {
             if (old < UNREACHABLE) {
@@ -485,6 +493,35 @@ export class NavGrid {
       }
     }
     return distance;
+  }
+
+  /**
+   * What `field` counts for each step, cell * 8 + k: `stepCost` and the walls (`through`), the
+   * numbers it added up at every step until 9 December, added up once while they hold (`steps`).
+   * Whole numbers, tenths of a cell: `field` keeps its cells in buckets by what they count.
+   */
+  private stepCosts(): Uint32Array {
+    const { extra, edge, through, neighbours, count } = this;
+    const edgeCost = this.way.edge;
+    if (!Number.isInteger(edgeCost)) throw new Error(`way.edge is ${edgeCost}: a walking field counts whole tenths of a cell`);
+    const kept = this.steps;
+    const was = this.stepsExtra;
+    if (kept && was && this.stepsEdge === edgeCost) {
+      let same = true;
+      for (let i = 0; i < count && same; i += 1) same = extra[i] === was[i];
+      if (same) return kept;
+    }
+    const steps = new Uint32Array(count * 8);
+    for (let id = 0; id < count; id += 1) {
+      for (let k = 0; k < 8; k += 1) {
+        const n = neighbours[id * 8 + k];
+        if (n >= 0) steps[id * 8 + k] = (k < 4 ? STRAIGHT : DIAGONAL) + (edge[n] ? edgeCost : 0) + extra[n] + through[id * 8 + k];
+      }
+    }
+    this.steps = steps;
+    this.stepsExtra = extra.slice();
+    this.stepsEdge = edgeCost;
+    return steps;
   }
 
   /** What the walls add to the step from cell `a` to cell `b`: 0 for the same cell, UNREACHABLE when they are not neighbours. */

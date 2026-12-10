@@ -15,7 +15,7 @@
 //   `cls === 'airside'` road edges, bridged cleanly to every BHS portal, inbound dock and stand.
 
 import { claimBeltPoint } from './claim-belt.ts';
-import { pointInFlatRing } from './geo.ts';
+import { hypot, pointInFlatRing } from './geo.ts';
 import type { Layout, PolygonData } from './layout.ts';
 import { pavingOf } from './paving.ts';
 import type { Carousel } from '../sim/terminal/fittings.ts';
@@ -40,6 +40,14 @@ export interface Path3D {
   segCos?: Float64Array;
   segSin?: Float64Array;
   segInvLen?: Float64Array;
+  /**
+   * For each stretch of `segStep` metres from the start, the first segment that ends at or beyond
+   * where the stretch begins: where `samplePath3DInto` begins to look for the segment a distance
+   * is on, which it found by halving the whole path every time until 9 December, when sampling
+   * paths was a fiftieth of a day of people. test/sample-path.test.ts holds the two the same.
+   */
+  segAt?: Int32Array;
+  segStep?: number;
 }
 
 export interface SampledPose {
@@ -235,7 +243,7 @@ export function buildPath3D(raw: readonly Pt3[]): Path3D {
     const a = pts[i - 1], b = pts[i];
     const dx = b.x - a.x, dy = b.y - a.y, dh = b.h - a.h;
     const segLen = Math.hypot(dx, dy, dh);
-    const horiz = Math.hypot(dx, dy);
+    const horiz = hypot(dx, dy);
     total += segLen;
     cum.push(total);
     segInvLen[i - 1] = segLen > 1e-6 ? 1 / segLen : 0;
@@ -251,7 +259,14 @@ export function buildPath3D(raw: readonly Pt3[]): Path3D {
       segSin[i - 1] = 0;
     }
   }
-  return { pts, cum, length: total, segHeading, segPitch, segCos, segSin, segInvLen };
+  // As many stretches as segments, each as long as the segments are on average.
+  const segStep = total / (n - 1);
+  const segAt = new Int32Array(n);
+  for (let b = 0, i = 0; b < n; b += 1) {
+    while (i < n - 2 && cum[i + 1] < b * segStep) i += 1;
+    segAt[b] = i;
+  }
+  return { pts, cum, length: total, segHeading, segPitch, segCos, segSin, segInvLen, segAt, segStep };
 }
 
 /** Sample world position, heading (radians from east) and slope pitch along a Path3D at `dist` metres into `out` (zero allocations, zero trig). */
@@ -268,8 +283,23 @@ export function samplePath3DInto(path: Path3D, dist: number, out: SampledPose): 
     return;
   }
   const d = dist <= 0 ? 0 : dist >= length ? length : dist;
+  // The segment it is on: the first that ends at or beyond `d`, or the last. Found by halving,
+  // between where the table says the stretch `d` is in begins and where the next one does; a
+  // stretch where belts curve holds many short segments, which were walked one by one on 9 December.
+  const last = pts.length - 2;
   let lo = 0;
-  let hi = pts.length - 2;
+  let hi = last;
+  const { segAt, segStep } = path;
+  if (segAt && segStep !== undefined && segStep > 0) {
+    const b = (d / segStep) | 0;
+    if (b < segAt.length) {
+      lo = segAt[b];
+      if (b + 1 < segAt.length) hi = segAt[b + 1];
+    }
+    // Where rounding has put `d` just outside the stretch, out to where it is inside.
+    while (lo > 0 && cum[lo] >= d) lo -= 1;
+    while (hi < last && cum[hi + 1] < d) hi += 1;
+  }
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
     if (cum[mid + 1] < d) lo = mid + 1;
@@ -288,7 +318,7 @@ export function samplePath3DInto(path: Path3D, dist: number, out: SampledPose): 
     out.sinH = segSin[lo];
   } else {
     const dx = b.x - a.x, dy = b.y - a.y, dh = b.h - a.h;
-    const horiz = Math.hypot(dx, dy);
+    const horiz = hypot(dx, dy);
     out.heading = horiz > 1e-5 ? Math.atan2(dy, dx) : 0;
     out.pitch = horiz > 1e-5 ? Math.atan2(dh, horiz) : 0;
     out.cosH = horiz > 1e-5 ? dx / horiz : 1;
@@ -327,8 +357,8 @@ export function smoothPath3D(raw: Path3D, cornerRadius = 0.9, arcSteps = 6): Pat
     const next = raw.pts[i + 1];
     const d1x = cur.x - prev.x, d1y = cur.y - prev.y;
     const d2x = next.x - cur.x, d2y = next.y - cur.y;
-    const l1 = Math.hypot(d1x, d1y);
-    const l2 = Math.hypot(d2x, d2y);
+    const l1 = hypot(d1x, d1y);
+    const l2 = hypot(d2x, d2y);
     if (l1 < 0.08) continue;
     if (l2 > 0.08) {
       const dot = (d1x * d2x + d1y * d2y) / (l1 * l2);
@@ -348,8 +378,8 @@ export function smoothPath3D(raw: Path3D, cornerRadius = 0.9, arcSteps = 6): Pat
     const next = clean[i + 1];
     const d1x = p.x - prev.x, d1y = p.y - prev.y, d1h = p.h - prev.h;
     const d2x = next.x - p.x, d2y = next.y - p.y, d2h = next.h - p.h;
-    const l1 = Math.hypot(d1x, d1y);
-    const l2 = Math.hypot(d2x, d2y);
+    const l1 = hypot(d1x, d1y);
+    const l2 = hypot(d2x, d2y);
     if (l1 < 0.1 || l2 < 0.1) { out.push(p); continue; }
     const dot = (d1x * d2x + d1y * d2y) / (l1 * l2);
     if (dot > 0.99) { out.push(p); continue; }
@@ -433,14 +463,14 @@ function siteBhsHall(
   const nearestAir = (px: number, py: number): { d: number; x: number; y: number } => {
     let best = Infinity, bx = px, by = py;
     for (const a of airsidePts) {
-      const d = Math.hypot(a.x - px, a.y - py);
+      const d = hypot(a.x - px, a.y - py);
       if (d < best) { best = d; bx = a.x; by = a.y; }
     }
     return { d: best, x: bx, y: by };
   };
   const nearestCheckin = (px: number, py: number): number => {
     let best = Infinity;
-    for (const c of checkins) best = Math.min(best, Math.hypot(c.x - px, c.y - py));
+    for (const c of checkins) best = Math.min(best, hypot(c.x - px, c.y - py));
     return Number.isFinite(best) ? best : 0;
   };
 
@@ -746,7 +776,7 @@ function buildApronRoadGraph(
         if (comp[i] !== c) continue;
         for (let j = 0; j < nodes.length; j += 1) {
           if (comp[j] !== mainComp) continue;
-          const d = Math.hypot(nodes[i].x - nodes[j].x, nodes[i].y - nodes[j].y);
+          const d = hypot(nodes[i].x - nodes[j].x, nodes[i].y - nodes[j].y);
           if (d < bestD) { bestD = d; bestA = i; bestB = j; }
         }
       }
@@ -760,7 +790,7 @@ function buildApronRoadGraph(
     let best = 0, bestD = Infinity;
     for (let i = 0; i < nodes.length; i += 1) {
       if (!nodes[i].osm && nodes.length > 1) continue;
-      const d = Math.hypot(nodes[i].x - x, nodes[i].y - y);
+      const d = hypot(nodes[i].x - x, nodes[i].y - y);
       if (d < bestD) { bestD = d; best = i; }
     }
     return best;
@@ -937,7 +967,7 @@ export function buildBaggageNetwork(
     if (buildingName.startsWith('International')) {
       const siteA = sited.find((s) => s.spec.id === 'INTL_A')!.site;
       const siteG = sited.find((s) => s.spec.id === 'INTL_G')!.site;
-      return Math.hypot(x - siteA.x, y - siteA.y) <= Math.hypot(x - siteG.x, y - siteG.y) ? 'INTL_A' : 'INTL_G';
+      return hypot(x - siteA.x, y - siteA.y) <= hypot(x - siteG.x, y - siteG.y) ? 'INTL_A' : 'INTL_G';
     }
     return 'T1';
   };
@@ -965,7 +995,7 @@ export function buildBaggageNetwork(
     let lastRoadD = -1;
     for (let d = 0; d <= total; d += 1.0) {
       const p = samplePath3D(raw2D, d);
-      let hitsAnyRoad = portal ? Math.hypot(p.x - portal.x, p.y - portal.y) < 18 : false;
+      let hitsAnyRoad = portal ? hypot(p.x - portal.x, p.y - portal.y) < 18 : false;
       for (let th = endH; !hitsAnyRoad && th <= Math.max(startH, mezzH); th += 1.0) {
         if (!paving.clear(p.x, p.y, th, 1.1)) {
           hitsAnyRoad = true;
@@ -1070,7 +1100,7 @@ export function buildBaggageNetwork(
     let best = airsidePts[0] ?? { x: x + 20, y };
     let bestD = Infinity;
     for (const p of airsidePts) {
-      const d = Math.hypot(p.x - x, p.y - y);
+      const d = hypot(p.x - x, p.y - y);
       if (d < bestD) { bestD = d; best = p; }
     }
     return best;
@@ -1090,7 +1120,7 @@ export function buildBaggageNetwork(
     claimPlaceSlot.set(c.place, slot + 1);
     const air = nearestAirPt(c.x, c.y);
     const adx = air.x - c.x, ady = air.y - c.y;
-    const ad = Math.max(1, Math.hypot(adx, ady));
+    const ad = Math.max(1, hypot(adx, ady));
     const ux = adx / ad, uy = ady / ad;
     const px = -uy, py = ux;
     const climbH = Math.max(0, hoodRear.h - (HALL_GROUND_H + 0.82));
@@ -1172,14 +1202,14 @@ export function buildBaggageNetwork(
     // Extend collector 1.6 m past the last desk before curving into the glass-walled decline chute.
     const collectorEnd: Pt3 = { x: last.x + lx * 1.6, y: last.y + ly * 1.6, h: floorH + 0.55 };
     const collector = buildPath3D([first, last, collectorEnd]);
-    const serverOffsets = serverExits.map((ex) => Math.hypot(ex.x - first.x, ex.y - first.y));
+    const serverOffsets = serverExits.map((ex) => hypot(ex.x - first.x, ex.y - first.y));
 
     // Gentle glass-walled decline chute (<= 16° slope) drops smoothly in arc-length from Departures to sub-deck mezzanine.
     const chuteMid2D: Pt3 = { x: collectorEnd.x + c * 1.6 + lx * 1.4, y: collectorEnd.y + s * 1.6 + ly * 1.4, h: collectorEnd.h };
     const headerEntry = hallPt(hall.x, hall.y, hall.h, hall.heading, -hall.halfL - 3.5, -2.0, BELT_DH);
     const dropDx = headerEntry.x - chuteMid2D.x;
     const dropDy = headerEntry.y - chuteMid2D.y;
-    const dropDist = Math.max(1, Math.hypot(dropDx, dropDy));
+    const dropDist = Math.max(1, hypot(dropDx, dropDy));
     const isIntlMain = floorH >= 10.0;
     let chuteTargetH = isIntlMain ? 11.4 : Math.max(5.2, floorH - 1.55);
     const chuteRun = Math.max(8.0, Math.abs(collectorEnd.h - chuteTargetH) / 0.24 + 3.0);

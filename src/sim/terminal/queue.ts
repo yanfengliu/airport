@@ -4,6 +4,7 @@
 // (src/sim/behaviour/lines/line.ts); where each of them stands follows from how much line is ahead
 // of them, and is held here.
 
+import { hypot } from '../behaviour/geometry.ts';
 import { ServiceLine, counter, type Counter } from '../behaviour/lines/line.ts';
 import { CONFIG } from '../config.ts';
 
@@ -138,7 +139,11 @@ const spiralRadius = (k: number): number => 0.67 * Math.sqrt(k + 0.5);
 /** Metres the crowd past the file keeps off the file itself. */
 const CROWD_OFF_FILE = 0.6;
 /** Where someone in the crowd past the file may stand instead of on their own way out: metres further out, and radians round, all the way round the file's end, nearest first. */
-const CROWD_BENDS: readonly (readonly [number, number])[] = [0, 1, 2, 4, 6].flatMap((dr) => [0, 0.15, -0.15, 0.3, -0.3, 0.5, -0.5, 0.8, -0.8, 1.2, -1.2, 1.7, -1.7, 2.3, -2.3, 3, -3].map((da) => [dr, da] as const));
+const CROWD_TURNS: readonly number[] = [0, 0.15, -0.15, 0.3, -0.3, 0.5, -0.5, 0.8, -0.8, 1.2, -1.2, 1.7, -1.7, 2.3, -2.3, 3, -3];
+const CROWD_BENDS: readonly (readonly [number, number])[] = [0, 1, 2, 4, 6].flatMap((dr) => CROWD_TURNS.map((da) => [dr, da] as const));
+/** The cosine and sine of each of `CROWD_TURNS` from one ticket's own way out, for `crowdPlaceAt`: each turn's, the same at every reach out (bend `b`'s turn is `b % CROWD_TURNS.length`). */
+const CROWD_COS = new Float64Array(CROWD_TURNS.length);
+const CROWD_SIN = new Float64Array(CROWD_TURNS.length);
 /** Flat scratch buffers for `crowdPlaceAt`, reused across calls (synchronous, non-reentrant). */
 const CROWD_CAND_X = new Float64Array(CROWD_BENDS.length);
 const CROWD_CAND_Y = new Float64Array(CROWD_BENDS.length);
@@ -164,6 +169,22 @@ const FRONT_OUT = 0.35;
  * kept it on the line, its holder stepped back and forth across the back rope between the two.
  */
 const PAST_ROPES = 0.01;
+
+/**
+ * The way a line faces along each stretch of `points` (x, y pairs from its head back), as x, y
+ * pairs: back along the stretch, the way the line goes. Worked out once for `spotAt`, which was
+ * asked it for everyone in every line at every step; the same numbers it worked out each time.
+ */
+function facingAlong(points: readonly number[]): Float64Array {
+  const out = new Float64Array(Math.max(0, points.length - 2));
+  for (let k = 2; k < points.length; k += 2) {
+    const [x0, y0, x1, y1] = [points[k - 2], points[k - 1], points[k], points[k + 1]];
+    const len = hypot(x1 - x0, y1 - y0) || 1;
+    out[k - 2] = (x0 - x1) / len;
+    out[k - 1] = (y0 - y1) / len;
+  }
+  return out;
+}
 
 export class ServiceQueue extends ServiceLine<Server> {
   /** Where the line stands, which stays as given: the way it faces is worked out once from it, below. */
@@ -211,6 +232,9 @@ export class ServiceQueue extends ServiceLine<Server> {
   private tailMaxX = -Infinity;
   private tailMaxY = -Infinity;
   private tailSegs: Float64Array | null = null;
+  /** The way the line faces along each stretch of `path`, and of `tail` once traced: x, y in pairs (`facingAlong`). */
+  private readonly pathFacing: Float64Array;
+  private tailFacing: Float64Array | null = null;
   /** The order each person in the line joined it in: their way out from the middle of the crowd past the file. */
   private readonly tickets = new Map<number, number>();
   private nextTicket = 0;
@@ -265,6 +289,7 @@ export class ServiceQueue extends ServiceLine<Server> {
       this.addPoint(second[0], second[1]);
     }
     this.capacity = Math.max(4, Math.floor(this.cum[this.cum.length - 1] / SPACING));
+    this.pathFacing = facingAlong(this.path);
     const segCount = this.cum.length - 1;
     this.pathSegs = new Float64Array(segCount * 6);
     for (let i = 1; i <= segCount; i += 1) {
@@ -294,7 +319,7 @@ export class ServiceQueue extends ServiceLine<Server> {
 
   private addPoint(x: number, y: number): void {
     const n = this.path.length;
-    if (n) this.cum.push(this.cum[this.cum.length - 1] + Math.hypot(x - this.path[n - 2], y - this.path[n - 1]));
+    if (n) this.cum.push(this.cum[this.cum.length - 1] + hypot(x - this.path[n - 2], y - this.path[n - 1]));
     this.path.push(x, y);
   }
 
@@ -372,7 +397,7 @@ export class ServiceQueue extends ServiceLine<Server> {
       const ey = y0 + dy * t - y;
       const d2 = ex * ex + ey * ey;
       if (d2 > best2 * (1 + 1e-12)) continue;
-      const d = Math.hypot(ex, ey);
+      const d = hypot(ex, ey);
       if (d < best) {
         best = d;
         best2 = d * d;
@@ -431,7 +456,7 @@ export class ServiceQueue extends ServiceLine<Server> {
       for (let i = lo - 1; i >= 1; i -= 1) {
         const c = cum[i];
         if (c <= loVal) break;
-        if (Math.hypot(path[i * 2] - x, path[i * 2 + 1] - y) < 0.3) continue;
+        if (hypot(path[i * 2] - x, path[i * 2 + 1] - y) < 0.3) continue;
         pick = i;
         break;
       }
@@ -449,7 +474,7 @@ export class ServiceQueue extends ServiceLine<Server> {
       for (let i = lo; i < last; i += 1) {
         const c = cum[i];
         if (c >= hiVal || c > pickC) break;
-        if (Math.hypot(path[i * 2] - x, path[i * 2 + 1] - y) < 0.3) continue;
+        if (hypot(path[i * 2] - x, path[i * 2 + 1] - y) < 0.3) continue;
         pick = i;
         pickC = c;
       }
@@ -464,10 +489,10 @@ export class ServiceQueue extends ServiceLine<Server> {
     const n = this.path.length;
     const [ex, ey] = [this.path[n - 2], this.path[n - 1]];
     const [lx, ly] = [ex - this.path[n - 4], ey - this.path[n - 3]];
-    const length = Math.hypot(lx, ly) || 1;
+    const length = hypot(lx, ly) || 1;
     const [ux, uy] = [lx / length, ly / length];
     // Short of the entrance, to it; level with it or past it, on out.
-    if ((x - ex) * ux + (y - ey) * uy < -0.3 && Math.hypot(ex - x, ey - y) > 0.3) {
+    if ((x - ex) * ux + (y - ey) * uy < -0.3 && hypot(ex - x, ey - y) > 0.3) {
       out.x = ex;
       out.y = ey;
       return true;
@@ -475,7 +500,7 @@ export class ServiceQueue extends ServiceLine<Server> {
     if (!this.tail) this.traceTail();
     out.x = this.tail![2];
     out.y = this.tail![3];
-    return Math.hypot(out.x - x, out.y - y) > 0.05;
+    return hypot(out.x - x, out.y - y) > 0.05;
   }
 
   /**
@@ -514,7 +539,7 @@ export class ServiceQueue extends ServiceLine<Server> {
     // Where they make for outside the ropes: their place in the file past them, or the way in.
     const [da, db] = past ? local(spotX, spotY) : [ia > 0 ? A : -A, ib];
     const [pa, pb] = local(x, y);
-    if (!past && Math.hypot(pa - da, pb - db) < 0.35) {
+    if (!past && hypot(pa - da, pb - db) < 0.35) {
       world(ia, ib);
       return true;
     }
@@ -597,11 +622,11 @@ export class ServiceQueue extends ServiceLine<Server> {
     let bestWay = Infinity;
     for (const [ka, kb] of [[A, B], [-A, B], [-A, -B], [A, -B]] as const) {
       // Not the corner they stand at: from there, the next.
-      if (Math.hypot(ka - pa, kb - pb) < 0.05 || !clear(pa, pb, ka, kb)) continue;
+      if (hypot(ka - pa, kb - pb) < 0.05 || !clear(pa, pb, ka, kb)) continue;
       // A way to the corner through what stands round the line counts as much longer: the other
       // way round, if clear, rather than through the trays along the front of a checkpoint's lanes.
       const through = this.blocked?.(x, y, cx + ux * ka - uy * kb, cy + uy * ka + ux * kb) ? CONFIG.lines.blockedLeg : 0;
-      const way = Math.hypot(ka - pa, kb - pb) + round(along(ka, kb), door) + through;
+      const way = hypot(ka - pa, kb - pb) + round(along(ka, kb), door) + through;
       if (way < bestWay) [best, bestWay] = [[ka, kb], way];
     }
     if (best) world(best[0], best[1]);
@@ -645,10 +670,12 @@ export class ServiceQueue extends ServiceLine<Server> {
       this.crowdAt(d - this.roped - this.tailRoom, out, person, showing);
       return;
     }
-    const [path, cum] = past ? [this.tail!, this.tailCum] : [this.path, this.cum];
+    const path = past ? this.tail! : this.path;
+    const cum = past ? this.tailCum : this.cum;
     const at = past ? d - this.roped : d;
     // The stretch it is on: the first whose far end is as far along, or the last.
-    let [lo, hi] = [1, cum.length - 1];
+    let lo = 1;
+    let hi = cum.length - 1;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
       if (cum[mid] < at) lo = mid + 1;
@@ -664,9 +691,9 @@ export class ServiceQueue extends ServiceLine<Server> {
     out.x = x0 + (x1 - x0) * t;
     out.y = y0 + (y1 - y0) * t;
     // The path runs from the head back to the tail; the line faces the other way.
-    const len = Math.hypot(x1 - x0, y1 - y0) || 1;
-    out.dx = (x0 - x1) / len;
-    out.dy = (y0 - y1) / len;
+    const facing = past ? this.tailFacing! : this.pathFacing;
+    out.dx = facing[(lo - 1) * 2];
+    out.dy = facing[(lo - 1) * 2 + 1];
   }
 
   /** Metres of line past the ropes the floor has room for, in one file. */
@@ -704,7 +731,7 @@ export class ServiceQueue extends ServiceLine<Server> {
     // Facing the file's end, where the line goes on from.
     const ex = this.tailEndX;
     const ey = this.tailEndY;
-    const far = Math.hypot(ex - out.x, ey - out.y);
+    const far = hypot(ex - out.x, ey - out.y);
     if (far > 0.3) {
       out.dx = (ex - out.x) / far;
       out.dy = (ey - out.y) / far;
@@ -763,17 +790,21 @@ export class ServiceQueue extends ServiceLine<Server> {
           // Minimise `moved` (tie-breaking on smallest bend index) while calling `crowdMay` only
           // on bends that can beat the best found so far. Checking the previous bend first sets a
           // tight bound immediately so almost every other bend is rejected in arithmetic alone.
+          // Each turn's cosine and sine once, not once for each reach out (until 9 December).
+          for (let k = 0; k < CROWD_TURNS.length; k += 1) {
+            CROWD_COS[k] = Math.cos(baseA + CROWD_TURNS[k]);
+            CROWD_SIN[k] = Math.sin(baseA + CROWD_TURNS[k]);
+          }
           for (let b = 0; b < CROWD_BENDS.length; b += 1) {
-            const bend = CROWD_BENDS[b];
-            const rb = r + bend[0];
-            const a = baseA + bend[1];
-            const on = rb * Math.cos(a);
-            const side = rb * Math.sin(a);
+            const rb = r + CROWD_BENDS[b][0];
+            const turn = b % CROWD_TURNS.length;
+            const on = rb * CROWD_COS[turn];
+            const side = rb * CROWD_SIN[turn];
             const x = ex + ox * on - oy * side;
             const y = ey + oy * on + ox * side;
             CROWD_CAND_X[b] = x;
             CROWD_CAND_Y[b] = y;
-            CROWD_CAND_D[b] = Math.hypot(x - wx, y - wy);
+            CROWD_CAND_D[b] = hypot(x - wx, y - wy);
           }
           let best = Infinity;
           let bestIdx = CROWD_BENDS.length;
@@ -846,7 +877,7 @@ export class ServiceQueue extends ServiceLine<Server> {
         const dx = segs[o + 2];
         const dy = segs[o + 3];
         const t = Math.max(0, Math.min(1, ((x - x0) * dx + (y - y0) * dy) / segs[o + 4]));
-        if (Math.hypot(x0 + dx * t - x, y0 + dy * t - y) < CROWD_OFF_FILE) return false;
+        if (hypot(x0 + dx * t - x, y0 + dy * t - y) < CROWD_OFF_FILE) return false;
       }
     }
     return true;
@@ -891,7 +922,7 @@ export class ServiceQueue extends ServiceLine<Server> {
     const n = this.path.length;
     const [ex, ey] = [this.path[n - 2], this.path[n - 1]];
     const [lx, ly] = [ex - this.path[n - 4], ey - this.path[n - 3]];
-    const ll = Math.hypot(lx, ly) || 1;
+    const ll = hypot(lx, ly) || 1;
     const front = lx * ux + ly * uy > 0;
     const out = TURN_IN + (front ? FRONT_OUT : ROUND_OUT);
     const tail = [ex, ey, ex + (lx / ll) * out, ey + (ly / ll) * out];
@@ -902,13 +933,13 @@ export class ServiceQueue extends ServiceLine<Server> {
       tail.push(cx + ux * a - uy * b, cy + uy * a + ux * b);
     }
     const cum = [0];
-    for (let k = 2; k < tail.length; k += 2) cum.push(cum[cum.length - 1] + Math.hypot(tail[k] - tail[k - 2], tail[k + 1] - tail[k - 1]));
+    for (let k = 2; k < tail.length; k += 2) cum.push(cum[cum.length - 1] + hypot(tail[k] - tail[k - 2], tail[k + 1] - tail[k - 1]));
     // Every half metre of it as it is traced on from there, as x, y and how far along: what it
     // keeps clear of further on. Not the way out of the ropes before it, which it runs on from
     // alongside them.
     const kept: number[] = [];
     const keep = (x0: number, y0: number, x1: number, y1: number, from: number): void => {
-      const span = Math.hypot(x1 - x0, y1 - y0);
+      const span = hypot(x1 - x0, y1 - y0);
       const steps = Math.max(1, Math.ceil(span / TAIL_STEP));
       for (let s = 0; s <= steps; s += 1) kept.push(x0 + ((x1 - x0) * s) / steps, y0 + ((y1 - y0) * s) / steps, from + (span * s) / steps);
     };
@@ -921,7 +952,7 @@ export class ServiceQueue extends ServiceLine<Server> {
       const [ax, ay] = [x + dx * TAIL_SIDE, y + dy * TAIL_SIDE];
       if (this.standable && !(this.standable(x, y) && this.standable(x + sx, y + sy) && this.standable(x - sx, y - sy) && this.standable(ax, ay))) return false;
       if (this.blocked && (this.blocked(px, py, ax, ay) || this.blocked(x - sx, y - sy, x + sx, y + sy))) return false;
-      for (let k = 0; k < kept.length && kept[k + 2] < at - 2 * TAIL_APART; k += 3) if (Math.hypot(kept[k] - x, kept[k + 1] - y) < TAIL_APART) return false;
+      for (let k = 0; k < kept.length && kept[k + 2] < at - 2 * TAIL_APART; k += 3) if (hypot(kept[k] - x, kept[k + 1] - y) < TAIL_APART) return false;
       return true;
     };
     // Whether at (x, y), going (dx, dy), the file has a wall beside it: the floor's edge, something
@@ -971,10 +1002,11 @@ export class ServiceQueue extends ServiceLine<Server> {
     }
     this.tail = tail;
     this.tailCum.push(...cum);
+    this.tailFacing = facingAlong(tail);
     const tn = tail.length;
     this.tailEndX = tail[tn - 2];
     this.tailEndY = tail[tn - 1];
-    const endLen = Math.hypot(this.tailEndX - tail[tn - 4], this.tailEndY - tail[tn - 3]) || 1;
+    const endLen = hypot(this.tailEndX - tail[tn - 4], this.tailEndY - tail[tn - 3]) || 1;
     this.tailOutX = (this.tailEndX - tail[tn - 4]) / endLen;
     this.tailOutY = (this.tailEndY - tail[tn - 3]) / endLen;
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;

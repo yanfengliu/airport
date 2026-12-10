@@ -6,6 +6,7 @@ import type { Layout } from '../../shared/layout.ts';
 import type { Aircraft } from '../airside/aircraft.ts';
 import type { Visit } from '../airside/flights.ts';
 import { insidePolygon, InnerWalls, type Fittings } from './fittings.ts';
+import { hypot } from '../behaviour/geometry.ts';
 import { UNREACHABLE } from '../behaviour/walking/grid.ts';
 import { BRIDGE_FLOW, STEP, type People } from './people.ts';
 import { FLOOR, type TerminalPlan } from './plan.ts';
@@ -92,13 +93,13 @@ export class PassengerBridges {
   /** A short straight walk beside the gate must remain inside the hall and clear its furniture and walls. */
   private clearRunAt(at: BridgeThreshold) {
     const building = this.layout.terminals.buildings.find((b) => b.id === at.building)!;
-    const fittings = this.fittings.items.filter((f) => f.floor !== FLOOR.arrivals && f.kind !== 'board' && Math.hypot(f.x - at.x, f.y - at.y) < 20);
+    const fittings = this.fittings.items.filter((f) => f.floor !== FLOOR.arrivals && f.kind !== 'board' && hypot(f.x - at.x, f.y - at.y) < 20);
     const seats: number[] = [];
     for (const group of this.fittings.groups) {
       if (group.floor === FLOOR.arrivals) continue;
       for (let i = group.first; i < group.first + group.count; i++) {
         const x = this.fittings.seats[i * 3], y = this.fittings.seats[i * 3 + 1];
-        if (Math.hypot(x - at.x, y - at.y) < 16) seats.push(x, y);
+        if (hypot(x - at.x, y - at.y) < 16) seats.push(x, y);
       }
     }
     const clear = (x: number, y: number): boolean => {
@@ -107,11 +108,11 @@ export class PassengerBridges {
         const dx = x - f.x, dy = y - f.y, c = Math.cos(f.heading), s = Math.sin(f.heading);
         if (Math.abs(dx * c + dy * s) < f.length / 2 + 0.02 && Math.abs(-dx * s + dy * c) < f.width / 2 + 0.02) return false;
       }
-      for (let i = 0; i < seats.length; i += 2) if (Math.hypot(x - seats[i], y - seats[i + 1]) < 0.33) return false;
+      for (let i = 0; i < seats.length; i += 2) if (hypot(x - seats[i], y - seats[i + 1]) < 0.33) return false;
       return true;
     };
     return (ax: number, ay: number, bx: number, by: number): boolean => {
-      const dx = bx - ax, dy = by - ay, distance = Math.hypot(dx, dy);
+      const dx = bx - ax, dy = by - ay, distance = hypot(dx, dy);
       if (this.approachWalls.across(FLOOR.airside, (ax + bx) / 2, (ay + by) / 2, Math.atan2(dy, dx), distance / 2 + 0.09, 0.28)) return false;
       const steps = Math.max(1, Math.ceil(distance / 0.2));
       for (let i = 1; i <= steps; i++) if (!clear(ax + dx * i / steps, ay + dy * i / steps)) return false;
@@ -130,7 +131,7 @@ export class PassengerBridges {
     for (let j = Math.max(0, row - radius); j <= Math.min(grid.rows - 1, row + radius); j++) {
       for (let i = Math.max(0, col - radius); i <= Math.min(grid.cols - 1, col + radius); i++) {
         const cell = grid.index[j * grid.cols + i];
-        if (cell >= 0 && reach[cell] !== UNREACHABLE) near.push({ cell, distance: Math.hypot(grid.cx[cell] - at.x, grid.cy[cell] - at.y) });
+        if (cell >= 0 && reach[cell] !== UNREACHABLE) near.push({ cell, distance: hypot(grid.cx[cell] - at.x, grid.cy[cell] - at.y) });
       }
     }
     near.sort((a, b) => a.distance - b.distance);
@@ -153,10 +154,10 @@ export class PassengerBridges {
         if (!clearRun(ax, ay, bx, by)) return false;
         if (!room) return true;
         if (level!.crosses(ax, ay, bx, by)) return false;
-        const distance = Math.hypot(bx - ax, by - ay);
+        const distance = hypot(bx - ax, by - ay);
         for (let s = 0; s <= distance; s += 0.2) {
           const [x, y] = [ax + ((bx - ax) * s) / (distance || 1), ay + ((by - ay) * s) / (distance || 1)];
-          if (Math.hypot(x - at.x, y - at.y) > APPROACH_DOOR && level!.clearance(x, y, APPROACH_SIDE) < APPROACH_SIDE) return false;
+          if (hypot(x - at.x, y - at.y) > APPROACH_DOOR && level!.clearance(x, y, APPROACH_SIDE) < APPROACH_SIDE) return false;
         }
         return true;
       };
@@ -194,7 +195,7 @@ export class PassengerBridges {
    * from its reader, which keeps nothing.
    */
   scannerWay(visit: Visit, passage: Passage, x: number, y: number, point: (x: number, y: number) => number): readonly number[] {
-    const at = passage.points[0], dx = at.x - x, dy = at.y - y, length = Math.hypot(dx, dy);
+    const at = passage.points[0], dx = at.x - x, dy = at.y - y, length = hypot(dx, dy);
     let steps: readonly number[] = [STEP.walk, passage.field, STEP.point, passage.anchor];
     if (length <= 12) {
       const clear = this.clearRunAt(this.lines.get(visit.stand)!.threshold);

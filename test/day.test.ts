@@ -28,12 +28,13 @@ function processorSeconds(pid: number): number {
 
 /**
  * How much of the processor's time a run may take before it is stopped, seconds: a guard against
- * one that never ends, as the runs judge no time. The people day takes some three minutes of it
- * alone on this machine's faster cores, seven and a half on its slower ones. Not the clock's time,
- * which other sessions on the machine stretch past any guard: a run was stopped at seven minutes
- * of the clock on 9 December, twice, and at ten the same day, with another session's tests on the
- * machine, every other test passing, and the people day taking 451 s side by side with the last
- * commit's 451 s (on 1 December it took 99 s alone).
+ * one that never ends, as the runs judge no time. The people day takes some two and a half minutes
+ * of it alone on this machine's faster cores (9 December, three before that day's speed-up), and
+ * more than twice that on its slower ones. Not the clock's time, which other sessions on the
+ * machine stretch past any guard: a run was stopped at seven minutes of the clock on 9 December,
+ * twice, and at ten the same day, with another session's tests on the machine, every other test
+ * passing, and the people day taking 451 s side by side with the last commit's 451 s (on
+ * 1 December it took 99 s alone).
  */
 const RUN_MOST_PROCESSOR = 900;
 

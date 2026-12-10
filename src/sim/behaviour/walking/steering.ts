@@ -8,6 +8,7 @@
 // src/sim/terminal/people.ts). Among ways nearly as good, a preference of its own spreads a crowd
 // across a hall instead of filing it down one line of cells.
 
+import { hypot } from '../geometry.ts';
 import { UNREACHABLE, type NavGrid } from './grid.ts';
 import type { Obstacles } from './obstacles.ts';
 import type { WaysRound } from './ways-round.ts';
@@ -49,7 +50,7 @@ export function cellToTake(grid: NavGrid, x: number, y: number, reach: number, l
   const nearest = grid.nearestCell(x, y, reach);
   if (nearest < 0 || !level || grid.cellAt(x, y) >= 0 || !level.crosses(x, y, grid.cx[nearest], grid.cy[nearest])) return nearest;
   // Every cell within reach, nearest first, and the first of them in sight.
-  const far = (id: number): number => Math.hypot(grid.cx[id] - x, grid.cy[id] - y);
+  const far = (id: number): number => hypot(grid.cx[id] - x, grid.cy[id] - y);
   const within: number[] = [];
   const [c0, c1] = [Math.max(0, Math.floor((x - reach - grid.x0) / grid.cell)), Math.min(grid.cols - 1, Math.floor((x + reach - grid.x0) / grid.cell))];
   const [r0, r1] = [Math.max(0, Math.floor((y - reach - grid.y0) / grid.cell)), Math.min(grid.rows - 1, Math.floor((y + reach - grid.y0) / grid.cell))];
@@ -167,7 +168,15 @@ export function nextStretch(grid: NavGrid, field: Uint16Array, x: number, y: num
     return !also || also(x, y, px, py);
   };
   const width = level ? Math.min(look.clear, level.clearance(x, y, look.clear) * 0.98) : 0;
-  const wide = (j: number): boolean => standsIn(grid, WAY[j - 1], ox, oy, level, look.clear, also, HERE) && sees(HERE.x, HERE.y, width);
+  // Where it stands in the cell of the last look found clear: the cell picked, since the looks
+  // below move `pick` only to a cell just found clear. Until 9 December that cell was looked at
+  // once more at the end, to find again where it stands there.
+  let [pickX, pickY] = [0, 0];
+  const wide = (j: number): boolean => {
+    if (!standsIn(grid, WAY[j - 1], ox, oy, level, look.clear, also, HERE) || !sees(HERE.x, HERE.y, width)) return false;
+    [pickX, pickY] = [HERE.x, HERE.y];
+    return true;
+  };
   let pick = 0;
   // The nearest cell known not to be in clear sight; one past the last, with none known.
   let far = n;
@@ -190,12 +199,10 @@ export function nextStretch(grid: NavGrid, field: Uint16Array, x: number, y: num
     if (wide(mid)) pick = mid;
     else far = mid;
   }
-  // The answer is where it stands in the cell picked, which a later look may have written over.
-  if (pick) wide(pick);
   if (pick) {
     out.cell = WAY[pick - 1];
-    out.x = HERE.x;
-    out.y = HERE.y;
+    out.x = pickX;
+    out.y = pickY;
     return true;
   }
   // Nothing a body's width clear: what it can see straight, of the next cell or two. To where it

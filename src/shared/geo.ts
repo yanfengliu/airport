@@ -159,6 +159,9 @@ export function heading(a: Vec2, b: Vec2): number {
 /** Smallest signed difference a - b, in (-pi, pi]: the library of behaviour's, which its rules use without the map. */
 export { angleDiff } from '../sim/behaviour/geometry.ts';
 
+/** `Math.hypot` of two numbers, the same to the last bit and quicker: the library of behaviour's. */
+export { hypot } from '../sim/behaviour/geometry.ts';
+
 /** Compass bearing in degrees (0 = north, clockwise) of a heading given in radians from east. */
 export function compassDeg(headingRad: number): number {
   const deg = 90 - (headingRad * 180) / Math.PI;

@@ -4,6 +4,7 @@
 
 import type { ClaimAisles } from './claim-aisles.ts';
 import type { WalkwayPoint } from '../../shared/jet-bridge.ts';
+import { hypot } from '../behaviour/geometry.ts';
 import { UNREACHABLE, type NavGrid } from '../behaviour/walking/grid.ts';
 import type { Obstacles } from '../behaviour/walking/obstacles.ts';
 import { cellToTake, nextStretch, paceIn, preference, type LookAhead, type Stretch } from '../behaviour/walking/steering.ts';
@@ -143,6 +144,8 @@ export interface PathVertex {
 type BoardingDoor = WalkwayPoint & { ux: number; uy: number; index: number };
 type Crossing = { points: readonly WalkwayPoint[]; next: number; transfer?: { x: number; y: number }; door?: BoardingDoor };
 type CurbCrossing = { points: readonly CurbWaypoint[]; next: number; waited: number; dwellLeft: number; dwelling: boolean };
+/** A goal field worked out and kept (`People.goalCache`): its distances, the sweep it was last walked in, and whether it has since been dropped. */
+type GoalField = { data: Uint16Array; seen: number; dropped: boolean };
 
 export interface PeopleEvents {
   bridgeEnded?(person: number, direction: number): void;
@@ -175,6 +178,8 @@ const IDLE_FIELD_CACHE = 256;
 const FIELD_SWEEP_STEPS = 120;
 /** Steps without a walker before a cached goal field counts as idle (240 steps = 120 s). */
 const FIELD_IDLE_STEPS = 240;
+/** Numbers kept a person of where they stand in a line (`People.lineSpots`). */
+const LINE_SPOT = 6;
 
 export class People {
   readonly capacity: number;
@@ -270,8 +275,12 @@ export class People {
   /** Where in that cell the stretch ends, settled as it was chosen. */
   private placeX: Float32Array;
   private placeY: Float32Array;
-  /** The corners someone goes by on the way to where they are making for, round what stands between, x, y in pairs, nearest first; for those with any. */
-  private readonly routes = new Map<number, number[]>();
+  /**
+   * The corners someone goes by on the way to where they are making for, round what stands between,
+   * x, y in pairs, nearest first, by id; for those with any. Looked up at every step of every walk:
+   * by id in a list, not in a table by key (9 December).
+   */
+  private readonly routes: (number[] | undefined)[] = [];
   /** The server of their line someone has been called to; -1 for none. */
   private server: Int32Array;
   /** A point someone called to a server goes by on the way there, the mouth of a lane, or on the way out from it, beside a booth; NaN for none. */
@@ -298,7 +307,13 @@ export class People {
   private readonly fieldFloor: number[] = [];
   private readonly fieldGoal: number[] = [];
   /** Cache of lazily computed goal fields, keyed by `floor:goals`, swept of idle entries periodically. */
-  private readonly goalCache = new Map<string, { data: Uint16Array; seen: number }>();
+  private readonly goalCache = new Map<string, GoalField>();
+  /**
+   * The entry of `goalCache` each field was last found in, by field id: asked of at every step of
+   * every walk, it is looked up by its key only once dropped from the cache, not at every asking (a
+   * sixtieth of a day of people, 9 December, went on making and looking up the keys).
+   */
+  private readonly fieldEntry: (GoalField | undefined)[] = [];
   private sweepTick = 0;
   private readonly points: number[] = [];
   /** The way to face at each point, or NaN to keep facing the way one came. */
@@ -314,6 +329,16 @@ export class People {
   private readonly queues: ServiceQueue[] = [];
   private readonly signals: Uint8Array;
   private readonly spot: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
+  /**
+   * Where each person in a line last stood by `stepQueues`, LINE_SPOT numbers each by id: their
+   * serial (0, nothing kept), the line's number, the metres of line ahead of them, and the place and
+   * facing `standAt` found. Of everyone in every line at every step, most have as much line ahead
+   * as at the step before, and their place, which follows from that alone, is where it was: in the
+   * hour from 10:00 they were twenty million askings of the line, and asking was a sixteenth of a
+   * day of people (9 December). Not kept in the crowd past a line's file, where a place follows from
+   * where its people stood before (`ServiceQueue.crowdPlaceAt`).
+   */
+  private lineSpots = new Float64Array(0);
   /** The next point of someone's way along a line or out of it. */
   private readonly way: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
   events: PeopleEvents | null = null;
@@ -474,6 +499,7 @@ export class People {
     this.fieldKey.push(null);
     this.fieldFloor.push(floor);
     this.fieldGoal.push(goalX, goalY);
+    this.fieldEntry.push(undefined);
     return this.fields.length - 1;
   }
 
@@ -489,6 +515,7 @@ export class People {
     this.fieldKey.push(key);
     this.fieldFloor.push(floor);
     this.fieldGoal.push(goalX, goalY);
+    this.fieldEntry.push(undefined);
     return this.fields.length - 1;
   }
 
@@ -496,15 +523,22 @@ export class People {
   private fieldOf(id: number): Uint16Array {
     const direct = this.fields[id];
     if (direct) return direct;
-    const key = this.fieldKey[id]!;
-    const hit = this.goalCache.get(key);
-    if (hit) {
-      hit.seen = this.sweepTick;
-      return hit.data;
+    let entry = this.fieldEntry[id];
+    if (entry === undefined || entry.dropped) {
+      const key = this.fieldKey[id]!;
+      entry = this.goalCache.get(key);
+      if (entry === undefined) this.goalCache.set(key, (entry = { data: this.grids[this.fieldFloor[id]].field(this.fieldGoals[id]!), seen: this.sweepTick, dropped: false }));
+      this.fieldEntry[id] = entry;
     }
-    const data = this.grids[this.fieldFloor[id]].field(this.fieldGoals[id]!);
-    this.goalCache.set(key, { data, seen: this.sweepTick });
-    return data;
+    entry.seen = this.sweepTick;
+    return entry.data;
+  }
+
+  /** Drops a goal field from the cache, to be worked out again when next walked. */
+  private dropField(key: string): void {
+    const entry = this.goalCache.get(key);
+    if (entry) entry.dropped = true;
+    this.goalCache.delete(key);
   }
 
   /** Drop every cached goal field not currently walked by an alive walker, keeping at most `keepIdle` recently used idle ones. */
@@ -523,7 +557,7 @@ export class People {
     if (idle.length <= keepIdle) return;
     idle.sort((a, b) => a[1] - b[1]);
     const drop = idle.length - keepIdle;
-    for (let i = 0; i < drop; i += 1) this.goalCache.delete(idle[i][0]);
+    for (let i = 0; i < drop; i += 1) this.dropField(idle[i][0]);
   }
 
   /** Drop idle goal fields beyond `IDLE_FIELD_CACHE` while keeping every field actively walked right now. */
@@ -537,7 +571,7 @@ export class People {
     if (idle.length <= IDLE_FIELD_CACHE) return;
     idle.sort((a, b) => a[1] - b[1]);
     const drop = idle.length - IDLE_FIELD_CACHE;
-    for (let i = 0; i < drop; i += 1) this.goalCache.delete(idle[i][0]);
+    for (let i = 0; i < drop; i += 1) this.dropField(idle[i][0]);
   }
 
   /**
@@ -615,6 +649,7 @@ export class People {
   /** Put a queue laid out again in place of the one numbered `id`, before anyone has joined it. */
   replaceQueue(id: number, queue: ServiceQueue): void {
     this.queues[id] = queue;
+    this.lineSpots.fill(0);
   }
 
   queueAt(id: number): ServiceQueue {
@@ -660,7 +695,7 @@ export class People {
     this.doingUntil[id] = 0;
     this.exits.delete(id);
     this.lineAt[id] = OFF_LINE;
-    this.routes.delete(id);
+    this.routes[id] = undefined;
     this.viaX[id] = NaN;
     this.pc[id] = 0;
     this.length[id] = 0;
@@ -683,7 +718,7 @@ export class People {
     this.curbCrossings.delete(id);
     this.curb[id] = 0;
     this.departureCases.delete(id);
-    this.routes.delete(id);
+    this.routes[id] = undefined;
     this.exits.delete(id);
     this.alive[id] = 0;
     this.queue[id] = -1;
@@ -758,7 +793,7 @@ export class People {
     this.pc[id] = 0;
     // Whatever way they were going by is given up with the script it was for: round something, or
     // out from the server that served them.
-    this.routes.delete(id);
+    this.routes[id] = undefined;
     this.exits.delete(id);
     // Called back from behind a door: back on the floor where they went through it.
     if (this.act[id] === ACT.away) this.enterCell(id);
@@ -786,7 +821,7 @@ export class People {
     const crossing: Crossing = { points, next: at + (arriving ? -1 : 1), transfer };
     if (!arriving) {
       const sill = points.at(-1)!, plate = points.at(-2)!;
-      const dx = sill.x - plate.x, dy = sill.y - plate.y, span = Math.hypot(dx, dy);
+      const dx = sill.x - plate.x, dy = sill.y - plate.y, span = hypot(dx, dy);
       if (span > 0) {
         crossing.door = { ...sill, ux: dx / span, uy: dy / span, index: points.length - 1 };
         crossing.points = this.boardingWalk(id, points);
@@ -806,7 +841,7 @@ export class People {
     const lastBag = (Math.max(this.luggage[id],this.cabinLuggage[id]) - 1) * BRIDGE_FILE_SPACING + TRAILING_BAG;
     const clearance = Math.max(lastPerson, lastBag);
     const sill = points.at(-1)!, plate = points.at(-2)!;
-    const dx = sill.x - plate.x, dy = sill.y - plate.y, span = Math.hypot(dx, dy);
+    const dx = sill.x - plate.x, dy = sill.y - plate.y, span = hypot(dx, dy);
     if (span <= 0 || clearance <= 0) return points;
     return [...points, { x: sill.x + (dx / span) * clearance, y: sill.y + (dy / span) * clearance, height: sill.height }];
   }
@@ -831,7 +866,7 @@ export class People {
       const goal = crossing.points[crossing.next];
       const dx = goal.x - this.x[id], dy = goal.y - this.y[id], dh = goal.height - this.h[id];
       const length = Math.hypot(dx, dy, dh);
-      if (Math.hypot(dx, dy) > 0.001) this.facing[id] = Math.atan2(dy, dx);
+      if (hypot(dx, dy) > 0.001) this.facing[id] = Math.atan2(dy, dx);
       if (length > distance) {
         const fraction = distance / length;
         this.x[id] += dx * fraction;
@@ -890,7 +925,7 @@ export class People {
     } else if (points.length >= 2) {
       const dx = points[1].x - first.x;
       const dy = points[1].y - first.y;
-      if (Math.hypot(dx, dy) > 0.001) this.facing[id] = Math.atan2(dy, dx);
+      if (hypot(dx, dy) > 0.001) this.facing[id] = Math.atan2(dy, dx);
     }
     this.curb[id] = direction;
     this.act[id] = ACT.curb;
@@ -934,11 +969,11 @@ export class People {
       if (
         prev?.crosswalk &&
         crossing.waited < MAX_CROSSWALK_WAIT &&
-        Math.hypot(this.x[id] - prev.x, this.y[id] - prev.y) < 0.15 &&
+        hypot(this.x[id] - prev.x, this.y[id] - prev.y) < 0.15 &&
         this.events?.crosswalkClear &&
         !this.events.crosswalkClear(prev.crosswalk.innerEdge, prev.crosswalk.innerS)
       ) {
-        if (Math.hypot(goal.x - this.x[id], goal.y - this.y[id]) > 0.001) {
+        if (hypot(goal.x - this.x[id], goal.y - this.y[id]) > 0.001) {
           this.facing[id] = Math.atan2(goal.y - this.y[id], goal.x - this.x[id]);
         }
         crossing.waited += dt;
@@ -949,7 +984,7 @@ export class People {
       const dy = goal.y - this.y[id];
       const dh = goal.height - this.h[id];
       const length = Math.hypot(dx, dy, dh);
-      if (Math.hypot(dx, dy) > 0.001) this.facing[id] = Math.atan2(dy, dx);
+      if (hypot(dx, dy) > 0.001) this.facing[id] = Math.atan2(dy, dx);
       if (length > distance) {
         const fraction = distance / length;
         this.x[id] += dx * fraction;
@@ -1010,12 +1045,21 @@ export class People {
       this.sweepTick += 1;
       if (this.sweepTick % FIELD_SWEEP_STEPS === 0) this.sweepGoalCache();
     }
+    // The arrays, held here: only `grow` puts new ones in their place, all of them at once, as
+    // someone is added during a turn, which is looked for after each.
+    let { alive, x, y, h, px, py, ph, act, until, pc, length } = this;
     for (let id = phase; id < this.high; id += phases) {
-      if (!this.alive[id]) continue;
-      this.px[id] = this.x[id];
-      this.py[id] = this.y[id];
-      this.ph[id] = this.h[id];
+      if (!alive[id]) continue;
+      px[id] = x[id];
+      py[id] = y[id];
+      ph[id] = h[id];
+      // Standing or away until a time not yet come, or at the end of their script: `advance` does
+      // nothing for them, and over half of everyone at every step is one of these (9 December).
+      const doing = act[id];
+      if ((doing === ACT.wait || doing === ACT.away) && now < until[id]) continue;
+      if (doing === ACT.idle && pc[id] >= length[id]) continue;
       this.advance(id, now, dt);
+      if (this.alive !== alive) ({ alive, x, y, h, px, py, ph, act, until, pc, length } = this);
     }
   }
 
@@ -1039,11 +1083,11 @@ export class People {
         break;
       case ACT.toPoint: {
         // By the corners of the way round what stands between, where there is something; then there.
-        const way = this.routes.get(id);
+        const way = this.routes[id];
         if (way) {
           if (this.moveTowards(id, way[0], way[1], this.speed[id] * dt)) {
             way.splice(0, 2);
-            if (!way.length) this.routes.delete(id);
+            if (!way.length) this.routes[id] = undefined;
           }
         } else if (this.moveTowards(id, this.tx[id], this.ty[id], this.speed[id] * dt)) this.reached(id);
         break;
@@ -1173,13 +1217,13 @@ export class People {
    * round what does, by corners it then keeps to (`routes`). False where there is no way round near.
    */
   private routeTo(id: number, x: number, y: number): boolean {
-    this.routes.delete(id);
+    this.routes[id] = undefined;
     const floor = this.floor[id];
     const level = this.obstacles?.[floor];
     if (!level || !level.crosses(this.x[id], this.y[id], x, y)) return true;
     const way = this.roundOn(floor)?.route(this.x[id], this.y[id], x, y);
     if (!way) return false;
-    if (way.length > 2) this.routes.set(id, way.slice(0, -2));
+    if (way.length > 2) this.routes[id] = way.slice(0, -2);
     if (!this.dry) this.rounded += 1;
     return true;
   }
@@ -1221,7 +1265,7 @@ export class People {
    * between (`ServiceQueue.approach`). True once at (gx, gy).
    */
   private goRound(id: number, gx: number, gy: number, distance: number, line: ServiceQueue): boolean {
-    let way = this.routes.get(id);
+    let way = this.routes[id];
     if (!way) {
       const floor = this.floor[id];
       const level = this.obstacles?.[floor];
@@ -1233,14 +1277,14 @@ export class People {
         else this.forced += 1;
       }
       way = found ?? [gx, gy];
-      this.routes.set(id, way);
+      this.routes[id] = way;
     }
     if (!this.moveTowards(id, way[0], way[1], distance)) return false;
     if (way.length > 2) {
       way.splice(0, 2);
       return false;
     }
-    this.routes.delete(id);
+    this.routes[id] = undefined;
     return way[0] === gx && way[1] === gy;
   }
 
@@ -1274,7 +1318,7 @@ export class People {
       const [x, y] = [this.x[id], this.y[id]];
       const within = (d: number): boolean => {
         this.standAt(id, line, d);
-        return Math.hypot(this.spot.x - x, this.spot.y - y) <= distance + 1e-6;
+        return hypot(this.spot.x - x, this.spot.y - y) <= distance + 1e-6;
       };
       if (!within(at)) {
         // Not at their place yet, having cut across a turn: on to it.
@@ -1310,7 +1354,7 @@ export class People {
   /** A step of `distance` metres straight towards a place, or onto it when that near. */
   private stepTo(id: number, x: number, y: number, distance: number): void {
     const [dx, dy] = [x - this.x[id], y - this.y[id]];
-    const d = Math.hypot(dx, dy);
+    const d = hypot(dx, dy);
     const share = d > distance ? distance / d : 1;
     this.x[id] += dx * share;
     this.y[id] += dy * share;
@@ -1344,10 +1388,10 @@ export class People {
         this.seat[id] = -1;
         this.aim[id] = -1;
         const walks = kind === STEP.walk || kind === STEP.point || kind === STEP.sit || kind === STEP.queue;
-        if (walks && seat >= 0 && this.entries.length > seat * 2 + 1 && Math.hypot(this.entries[seat * 2] - this.x[id], this.entries[seat * 2 + 1] - this.y[id]) > 0.05) {
+        if (walks && seat >= 0 && this.entries.length > seat * 2 + 1 && hypot(this.entries[seat * 2] - this.x[id], this.entries[seat * 2 + 1] - this.y[id]) > 0.05) {
           this.tx[id] = this.entries[seat * 2];
           this.ty[id] = this.entries[seat * 2 + 1];
-          this.routes.delete(id);
+          this.routes[id] = undefined;
           this.aim[id] = RISE;
           this.act[id] = ACT.toPoint;
           return false;
@@ -1370,11 +1414,11 @@ export class People {
         const [last, here] = [this.cell[id], grid ? grid.cellAt(this.x[id], this.y[id]) : -1];
         let near = false;
         if (grid && last >= 0 && here >= 0) for (let k = -1; k < 8 && !near; k += 1) near = (k < 0 ? last : grid.neighbours[last * 8 + k]) === here;
-        else if (grid && last >= 0) near = Math.hypot(this.x[id] - grid.cx[last], this.y[id] - grid.cy[last]) < grid.cell * 1.5;
+        else if (grid && last >= 0) near = hypot(this.x[id] - grid.cx[last], this.y[id] - grid.cy[last]) < grid.cell * 1.5;
         if (!near) this.syncFloorCell(id);
         this.tx[id] = arg;
         this.toward[id] = -1;
-        this.routes.delete(id);
+        this.routes[id] = undefined;
         this.act[id] = ACT.walk;
         return false;
       case STEP.point:
@@ -1382,7 +1426,7 @@ export class People {
         if (this.pointOwn[arg]) {
           // Along a way of their own: straight, through the desks they work behind, which stand
           // in everyone else's way and which the way round, down the hall, is no way of theirs.
-          this.routes.delete(id);
+          this.routes[id] = undefined;
           this.tx[id] = this.points[arg * 2];
           this.ty[id] = this.points[arg * 2 + 1];
           this.act[id] = ACT.toPoint;
@@ -1391,9 +1435,9 @@ export class People {
       case STEP.sit: {
         const [sx, sy] = [this.seats[arg * 3], this.seats[arg * 3 + 1]];
         this.seat[id] = arg;
-        this.routes.delete(id);
+        this.routes[id] = undefined;
         // In it already, as a party put in its seats at the start of a day.
-        if (Math.hypot(this.x[id] - sx, this.y[id] - sy) < 0.05) {
+        if (hypot(this.x[id] - sx, this.y[id] - sy) < 0.05) {
           this.aim[id] = SEAT;
           this.arrive(id);
           this.next(id);
@@ -1417,7 +1461,7 @@ export class People {
         let ahead = 0;
         for (const other of queue.line) ahead += this.room(other);
         this.queue[id] = arg;
-        this.routes.delete(id);
+        this.routes[id] = undefined;
         if (this.dry) {
           // Shown, not joined: called at once where nobody waits and a counter is free, as they would be.
           const free = queue.servers.findIndex((s) => s.open && s.attended && s.serving < 0);
@@ -1492,7 +1536,7 @@ export class People {
           // too, 4 to 9 m on at the checkpoints and exits, through what was between).
           if (grid.cellAt(x0, y0) !== nearest || this.obstacles?.[arg]?.crosses(grid.cx[nearest], grid.cy[nearest], x0, y0)) {
             [this.x[id], this.y[id]] = [grid.cx[nearest], grid.cy[nearest]];
-            const moved = Math.hypot(this.x[id] - x0, this.y[id] - y0);
+            const moved = hypot(this.x[id] - x0, this.y[id] - y0);
             landings.moved += 1;
             if (moved > grid.cell) landings.far += 1;
             landings.longest = Math.max(landings.longest, moved);
@@ -1566,11 +1610,11 @@ export class People {
       }
       if (!this.setOut(id, grid, field, cell)) return;
     }
-    const way = this.routes.get(id);
+    const way = this.routes[id];
     const [gx, gy] = way ? [way[0], way[1]] : [this.placeX[id], this.placeY[id]];
     // Crowding in the cell just ahead slows the pace.
     const [dx, dy] = [gx - this.x[id], gy - this.y[id]];
-    const far = Math.hypot(dx, dy);
+    const far = hypot(dx, dy);
     const ahead = far > grid.cell ? grid.cellAt(this.x[id] + (dx / far) * grid.cell, this.y[id] + (dy / far) * grid.cell) : grid.cellAt(gx, gy);
     const pace = ahead >= 0 ? paceIn(CROWD, grid.occupancy[ahead]) : 1;
     const there = this.moveTowards(id, gx, gy, this.speed[id] * pace * dt);
@@ -1585,7 +1629,7 @@ export class People {
     if (!there) return;
     if (way) {
       way.splice(0, 2);
-      if (!way.length) this.routes.delete(id);
+      if (!way.length) this.routes[id] = undefined;
       // At a corner of a way round, and already nearer the goal by the field than the place it is
       // the way round to: on from here. The way round a wall to the next cell, the other side of
       // it, can be all round what the wall is part of, past cells much nearer the goal: whoever
@@ -1593,7 +1637,7 @@ export class People {
       // 8 m back along its far side to the cell behind the wall, and back again.
       const [here, to] = [this.cell[id], this.toward[id]];
       if (here >= 0 && to >= 0 && here !== to && field[here] < field[to]) {
-        this.routes.delete(id);
+        this.routes[id] = undefined;
         if (field[here] <= ARRIVED) this.walked(id);
         else this.setOut(id, grid, field, here);
       }
@@ -1610,7 +1654,7 @@ export class People {
    */
   private walked(id: number): void {
     this.toward[id] = -1;
-    this.routes.delete(id);
+    this.routes[id] = undefined;
     const aim = this.aim[id];
     const seat = this.seat[id];
     if (aim === TO_SEAT && seat >= 0) {
@@ -1656,7 +1700,7 @@ export class People {
     // boarding line, inside them).
     if (s.forced && this.aim[id] === -1 && this.pc[id] + 1 < this.length[id] && this.script[id * STEPS * 2 + (this.pc[id] + 1) * 2] === STEP.queue) {
       const f = this.tx[id] | 0;
-      if (Math.hypot(this.fieldGoal[f * 2] - this.x[id], this.fieldGoal[f * 2 + 1] - this.y[id]) < LINE_NEAR) {
+      if (hypot(this.fieldGoal[f * 2] - this.x[id], this.fieldGoal[f * 2 + 1] - this.y[id]) < LINE_NEAR) {
         this.walked(id);
         return false;
       }
@@ -1664,8 +1708,8 @@ export class People {
     this.toward[id] = s.cell;
     this.placeX[id] = s.x;
     this.placeY[id] = s.y;
-    if (s.via) this.routes.set(id, s.via);
-    else this.routes.delete(id);
+    if (s.via) this.routes[id] = s.via;
+    else this.routes[id] = undefined;
     if (!this.dry) {
       if (s.forced) this.forced += 1;
       if (s.via) this.rounded += 1;
@@ -1777,7 +1821,7 @@ export class People {
     }
     const dx = x - this.x[id];
     const dy = y - this.y[id];
-    const d = Math.hypot(dx, dy);
+    const d = hypot(dx, dy);
     if (d <= distance || d < 0.05) {
       this.x[id] = x;
       this.y[id] = y;
@@ -1834,8 +1878,41 @@ export class People {
     this.facing[id] = Math.atan2(this.spot.dy, this.spot.dx) + this.ox[id] * this.oy[id] * 0.5;
   }
 
+  /**
+   * `standAt` for someone in line `q` with `ahead` metres of it in front of them, as kept from the
+   * last time while it is the same (`lineSpots`): only the place and the facing, which is all
+   * `stepQueues` asks of it. Out of the crowd past the file a place is the line's alone, the same
+   * for anyone with as much line ahead (`ServiceQueue.spotAt`), and the same person's own offset.
+   */
+  private placeInLine(id: number, q: number, queue: ServiceQueue, ahead: number): void {
+    const kept = this.lineSpots;
+    const o = id * LINE_SPOT;
+    if (kept[o] === this.serial[id] && kept[o + 1] === q && kept[o + 2] === ahead && !this.dry) {
+      this.spot.x = kept[o + 3];
+      this.spot.y = kept[o + 4];
+      this.facing[id] = kept[o + 5];
+      return;
+    }
+    this.standAt(id, queue, ahead);
+    if (this.dry || queue.inCrowd(ahead)) {
+      kept[o] = 0;
+      return;
+    }
+    kept[o] = this.serial[id];
+    kept[o + 1] = q;
+    kept[o + 2] = ahead;
+    kept[o + 3] = this.spot.x;
+    kept[o + 4] = this.spot.y;
+    kept[o + 5] = this.facing[id];
+  }
+
   /** Run every queue: call people forward and finish those whose service is over. */
   stepQueues(now: number): void {
+    if (this.lineSpots.length < this.allocated * LINE_SPOT) {
+      const more = new Float64Array(this.allocated * LINE_SPOT);
+      more.set(this.lineSpots);
+      this.lineSpots = more;
+    }
     for (let q = 0; q < this.queues.length; q += 1) {
       const queue = this.queues[q];
       if (!queue.size) continue;
@@ -1846,12 +1923,12 @@ export class People {
       let ahead = 0;
       for (let place = 0; place < line.length; place += 1) {
         const id = line[place];
-        this.standAt(id, queue, ahead);
+        this.placeInLine(id, q, queue, ahead);
         if (this.lineAt[id] === JOINING) {
           // Still on the way to where they joined: that is where they walk to; this is their place once there.
           this.queueAhead[id] = ahead;
         } else {
-          const gap = Math.hypot(this.spot.x - this.tx[id], this.spot.y - this.ty[id]);
+          const gap = hypot(this.spot.x - this.tx[id], this.spot.y - this.ty[id]);
           if (place === 0 || gap > 0.5 + 0.55 * Math.abs(this.ox[id] / 0.9)) {
             this.tx[id] = this.spot.x;
             this.ty[id] = this.spot.y;
@@ -1866,7 +1943,7 @@ export class People {
         (person, server, waited) => {
           this.callTo(person, queue, server);
           // Called while already standing at the server: there from the call.
-          if (Math.hypot(this.x[person] - this.tx[person], this.y[person] - this.ty[person]) < 0.05) queue.arrive(person, now);
+          if (hypot(this.x[person] - this.tx[person], this.y[person] - this.ty[person]) < 0.05) queue.arrive(person, now);
           this.events?.called(person, q, server, waited);
         },
         (person, server) => {
@@ -1895,7 +1972,7 @@ export class People {
     this.server[person] = server;
     this.checked[person] = 0;
     this.lineAt[person] = OFF_LINE;
-    this.routes.delete(person);
+    this.routes[person] = undefined;
     // Out of the line the way it goes, from between its ropes; from outside them, round them
     // to the step beyond the head, but to a server with its own approach (a security lane),
     // whose way from the side goes behind the lanes' mouths and in (`approachServer`).
@@ -1929,7 +2006,7 @@ export class People {
     const c = this.curbCrossings.get(id);
     if (!c) return { flow, dwelling: false, waitingCrosswalk: false };
     const goal = c.points[c.next];
-    const waitingCrosswalk = Boolean(!c.dwelling && goal?.crosswalk && Math.hypot(goal.x - this.x[id], goal.y - this.y[id]) < 0.35);
+    const waitingCrosswalk = Boolean(!c.dwelling && goal?.crosswalk && hypot(goal.x - this.x[id], goal.y - this.y[id]) < 0.35);
     return { flow, dwelling: c.dwelling, action: goal?.action, waitingCrosswalk };
   }
 
@@ -1987,7 +2064,7 @@ export class People {
       facing: this.facing[id], seat: this.seat[id], aim: this.aim[id], toward: this.toward[id], placeX: this.placeX[id], placeY: this.placeY[id],
       viaX: this.viaX[id], viaY: this.viaY[id], server: this.server[id], pc: this.pc[id], length: this.length[id],
       checked: this.checked[id], exit: this.exits.has(id) ? { ...this.exits.get(id)! } : undefined,
-      script: this.script.slice(base, base + STEPS * 2), route: this.routes.get(id)?.slice(),
+      script: this.script.slice(base, base + STEPS * 2), route: this.routes[id]?.slice(),
     };
     // A point for this showing alone, cleared away after it.
     const ownPoint = (x: number, y: number): number => {
@@ -2012,7 +2089,7 @@ export class People {
         this.enterCell(id);
         if (indoors.fromCurb && this.cell[id] >= 0) this.h[id] = this.floorHeight(this.floor[id], this.cell[id]);
         const last = out[out.length - 1];
-        if (Math.hypot(last.x - this.x[id], last.y - this.y[id]) < 0.02) last.floor = this.floor[id];
+        if (hypot(last.x - this.x[id], last.y - this.y[id]) < 0.02) last.floor = this.floor[id];
         else this.mark(id);
       }
       let then = onward;
@@ -2029,14 +2106,14 @@ export class People {
           this.pc[id] = 0;
         }
         const [x, y, f, act, pc, ahead, leaving] = [this.x[id], this.y[id], this.floor[id], this.act[id], this.pc[id], this.lineAt[id], this.leavingLine[id]];
-        const corners = this.routes.get(id)?.length ?? 0;
+        const corners = this.routes[id]?.length ?? 0;
         this.advance(id, Infinity, PLAN_STRIDE);
-        const same = x === this.x[id] && y === this.y[id] && f === this.floor[id] && act === this.act[id] && pc === this.pc[id] && ahead === this.lineAt[id] && leaving === this.leavingLine[id] && corners === (this.routes.get(id)?.length ?? 0);
+        const same = x === this.x[id] && y === this.y[id] && f === this.floor[id] && act === this.act[id] && pc === this.pc[id] && ahead === this.lineAt[id] && leaving === this.leavingLine[id] && corners === (this.routes[id]?.length ?? 0);
         stuck = same ? stuck + 1 : 0;
         // Back and forth between the same two places twice over is no way anyone walks: where two
         // rules each send them to the other's place, the way shown ends at the first of them.
         const m = out.length;
-        const at = (a: PathVertex, b: PathVertex): boolean => a.floor === b.floor && Math.hypot(a.x - b.x, a.y - b.y) < 0.01;
+        const at = (a: PathVertex, b: PathVertex): boolean => a.floor === b.floor && hypot(a.x - b.x, a.y - b.y) < 0.01;
         if (m >= 4 && at(out[m - 1], out[m - 3]) && at(out[m - 2], out[m - 4])) {
           out.length = m - 2;
           break;
@@ -2095,8 +2172,8 @@ export class People {
       this.pc[id] = kept.pc;
       this.length[id] = kept.length;
       this.script.set(kept.script, base);
-      if (kept.route) this.routes.set(id, kept.route);
-      else this.routes.delete(id);
+      if (kept.route) this.routes[id] = kept.route;
+      else this.routes[id] = undefined;
     }
     return out;
   }
