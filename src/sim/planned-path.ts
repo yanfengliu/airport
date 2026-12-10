@@ -5,7 +5,7 @@
 import { claimBeltPoint } from '../shared/claim-belt.ts';
 import { laneOffset } from '../shared/road-spec.ts';
 import { DESTINATIONS } from './fleet.ts';
-import { PURPOSE } from './roads/airport.ts';
+import { PURPOSE, kerbAlong } from './roads/airport.ts';
 import type { Link } from './roads/net.ts';
 import type { Vehicle, VehicleKind } from './roads/traffic.ts';
 import type { Sim } from './sim.ts';
@@ -257,12 +257,16 @@ export function inspectGarageCar(sim: Sim, carId: number): GarageCarInspection |
  */
 export function floorHintForEntity(sim: Sim, entity: SimEntityRef): FloorLevelHint {
   if (entity.kind === 'vehicle') {
-    // On an arrivals curb's road, under the departures roadway, the Arrivals view sees it from
-    // above, leaving out the roadway over the curb (src/shared/over-arrivals-curbs.ts); anywhere
-    // else on the roads, the view with the roofs on.
+    // Beside an arrivals curb, under the departures roadway, the Arrivals view sees it from above,
+    // leaving out the roadway over the curb (src/shared/over-arrivals-curbs.ts); anywhere else on
+    // the roads, the curb's road before and after the curb too, the view with the roofs on.
     const v = sim.roads?.traffic.vehicles.find((w) => w.id === entity.id && !w.gone);
     const link = v ? sim.roads?.net.links[v.link] : undefined;
-    return link && sim.layout.roads.edges[link.edge]?.curb?.floor === 'arrivals' ? 'arrivals' : 'off';
+    const edge = link ? sim.layout.roads.edges[link.edge] : undefined;
+    if (!v || !link || !edge?.curb || edge.curb.floor !== 'arrivals') return 'off';
+    // Some of it, from its front bumper back, along the link beside the curb.
+    const [from, to] = kerbAlong(link, edge, edge.curb);
+    return v.s >= from && v.s - v.length <= to ? 'arrivals' : 'off';
   }
   if (entity.kind === 'aircraft' || entity.kind === 'rampCrew' || entity.kind === 'garageCar') {
     return 'off';

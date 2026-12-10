@@ -4,7 +4,7 @@
 // a traveller followed out of baggage claim to Terminal 1's curb and the view on the top of the deck.
 // Now the Arrivals view leaves out what lies over the arrivals curbs, and what stands on that, and
 // the other views draw everything as they did (src/shared/over-arrivals-curbs.ts, drawn by
-// src/render/static/cut-away.ts); and someone at an arrivals curb, or a car on its road, is on the
+// src/render/static/cut-away.ts); and someone at an arrivals curb, or a car beside one, is on the
 // arrivals level, so that jumping to them and following them show them (`floorHintForEntity`).
 // Through real clicks, tools/visual/controls.mjs follows a traveller out of baggage claim to the
 // curb and on until they are gone, and finds them picked where they are drawn all the way, and seen
@@ -22,6 +22,7 @@ import { ELEVATED_FROM, buildRoads } from '../src/render/static/roads.ts';
 import { facadeTextures } from '../src/render/textures.ts';
 import { buildStaticWorld, type StaticWorld } from '../src/render/world.ts';
 import { curbDecksOf } from '../src/shared/curb-decks.ts';
+import { alongLine } from '../src/shared/curbs.ts';
 import { KIT_BUILDINGS } from '../src/shared/kit-buildings.ts';
 import { CUT_ABOVE, overArrivalsCurbs, type OverArrivalsCurbs } from '../src/shared/over-arrivals-curbs.ts';
 import { pavingOf } from '../src/shared/paving.ts';
@@ -239,7 +240,7 @@ describe('what is at an arrivals curb', () => {
   const roads = sim.roads!;
   const poser = new VehiclePoser(roads.net);
   const pose: Pose = { x: 0, y: 0, z: 0, heading: 0 };
-  const counts = { atCurb: 0, onGround: 0, inTerminal: 0, elsewhere: 0, peopleLeftOut: 0, carsAtCurb: 0, carsLeftOut: 0 };
+  const counts = { atCurb: 0, onGround: 0, inTerminal: 0, elsewhere: 0, peopleLeftOut: 0, carsAtCurb: 0, carsOffCurb: 0, carsLeftOut: 0 };
   const wrong: string[] = [];
   const terminals = layout.terminals.buildings.map((b) => b.poly.outer);
   const inside = (ring: readonly number[], x: number, y: number): boolean => {
@@ -318,16 +319,27 @@ describe('what is at an arrivals curb', () => {
       poser.pose(v, 1, pose);
       const level = floorHintForEntity(sim, { kind: 'vehicle', id: v.id });
       const leftOut = over.standsOn(pose.x, pose.y, pose.z);
-      const atCurb = layout.roads.edges[roads.net.links[v.link].edge].curb?.floor === 'arrivals';
+      // Where its middle is along the road, on the line the map draws, against where the curb is
+      // along that line: well within it, beside the curb; well clear of it, on the road before or
+      // after the curb, or on another road altogether.
+      const edge = layout.roads.edges[roads.net.links[v.link].edge];
+      const curb = edge.curb?.floor === 'arrivals' ? edge.curb : null;
+      const along = curb ? alongLine((edge.mapped ?? edge).pts, pose.x, pose.y) : 0;
+      const atCurb = curb !== null && along >= curb.from + 3 && along <= curb.to - 3;
+      const offCurb = curb !== null && (along < curb.from - 15 || along > curb.to + 15);
       if (atCurb) counts.carsAtCurb += 1;
+      if (offCurb) counts.carsOffCurb += 1;
       if (leftOut) counts.carsLeftOut += 1;
-      if (atCurb !== (level === 'arrivals') || (leftOut && level === 'arrivals')) wrong.push(`vehicle ${v.id} on road ${roads.net.links[v.link].edge} on ${level}${leftOut ? ', left out' : ''} at step ${step}`);
+      const should = atCurb ? 'arrivals' : curb === null || offCurb ? 'off' : level;
+      if (level !== should || (leftOut && level === 'arrivals')) wrong.push(`vehicle ${v.id} on road ${roads.net.links[v.link].edge}${curb ? ` ${along.toFixed(0)} m along, its curb from ${curb.from.toFixed(0)} to ${curb.to.toFixed(0)}` : ''} on ${level}${leftOut ? ', left out' : ''} at step ${step}`);
     }
   }
 
   it('has travellers and cars at the arrivals curbs, and people and cars over them', () => {
     expect(counts.atCurb).toBeGreaterThan(3000);
     expect(counts.carsAtCurb).toBeGreaterThan(3000);
+    // And on an arrivals curb's road before or after its curb, not under the roadway over it.
+    expect(counts.carsOffCurb, JSON.stringify(counts)).toBeGreaterThan(100);
     expect(counts.peopleLeftOut).toBeGreaterThan(100);
     expect(counts.carsLeftOut).toBeGreaterThan(1000);
   });
