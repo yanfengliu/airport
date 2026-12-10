@@ -15,6 +15,7 @@ import {
   floorHintForEntity,
   inspectGarageCar,
   inspectRoadVehicle,
+  levelOfEntity,
   plannedPathForEntity,
   type EntityPlannedPath,
   type FloorLevelHint,
@@ -340,6 +341,12 @@ export function entityWorldPosition(sim: Sim, entity: SelectedEntity, sources: P
 export function entityFloorHint(sim: Sim, entity: SelectedEntity): FloorLevelHint {
   if (entity.kind === 'destination') return entity.floorHint;
   return floorHintForEntity(sim, entity);
+}
+
+/** The level `entity` is on now, for the view that follows it; null once it is gone (`levelOfEntity`). */
+export function entityLevel(sim: Sim, entity: SelectedEntity): FloorLevelHint | null {
+  if (entity.kind === 'destination') return entity.floorHint;
+  return levelOfEntity(sim, entity);
 }
 
 /** Live 3D planned route & destination marker for `entity`. */

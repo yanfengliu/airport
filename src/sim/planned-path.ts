@@ -314,6 +314,43 @@ export function floorHintForEntity(sim: Sim, entity: SimEntityRef): FloorLevelHi
   return 'departures';
 }
 
+/**
+ * The level `entity` is on now, as `floorHintForEntity` has it, or null once it is nowhere in the
+ * airport: a traveller gone in a car, a bag gone with its owner, an aircraft flown off. For the view
+ * that follows it from level to level, which must not take the level `floorHintForEntity` guesses
+ * for what it cannot find: on 9 December, following someone out to a car, the view went down onto
+ * the departures level as they drove off.
+ */
+export function levelOfEntity(sim: Sim, entity: SimEntityRef): FloorLevelHint | null {
+  return isSomewhere(sim, entity) ? floorHintForEntity(sim, entity) : null;
+}
+
+/**
+ * Whether the simulation has `entity` anywhere now. A ramp crew is drawn round an aircraft at its
+ * stand and kept by nothing here, and is always on the apron: it is taken to be there.
+ */
+function isSomewhere(sim: Sim, entity: SimEntityRef): boolean {
+  const t = sim.terminals;
+  switch (entity.kind) {
+    case 'aircraft': {
+      const a = sim.airside.byIdMap.get(entity.id);
+      return a !== undefined && a.phase !== 'gone';
+    }
+    case 'vehicle':
+      return sim.roads !== null && sim.roads.traffic.vehicles.some((v) => v.id === entity.id && !v.gone);
+    case 'garageCar':
+      return t !== null && t.garageWalks.cars.some((c) => c.id === entity.id);
+    case 'rampCrew':
+      return true;
+    case 'baggageWorker':
+      return t !== null && t.baggageLogistics.worker(entity.id) !== undefined;
+    case 'person':
+      return t !== null && t.personBySerial(entity.serial) >= 0;
+    case 'bag':
+      return t !== null && t.bagWorldHint(entity.id, sim.time) !== null;
+  }
+}
+
 function pathLength(pts: readonly PathPoint3D[]): number {
   let len = 0;
   for (let i = 1; i < pts.length; i += 1) {

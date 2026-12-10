@@ -444,6 +444,110 @@ try {
   } else {
     await check('clicking a staff member opens a grounded staff inspector', false, 'no staffed post found');
   }
+  // Following someone onto another level shows that level, and once they are gone keeps the one
+  // they were last on (the owner, 9 December). Two travellers out of doors, picked and followed
+  // through the inspector from inside the departures level: one walking in from a departures curb,
+  // followed until they are inside, and one walking out to their ride, followed until they are gone.
+  // Every frame while following, the view must show the level of what it follows.
+  await page.keyboard.press('Escape');
+  await page.click('[data-speed="0"]');
+  await run(300);
+  const curbWalkers = await page.evaluate(() => {
+    const t = window.__sfo.sim().terminals;
+    const p = t.people;
+    // A walk in from a curb ends at one of the terminal's doors; one across a garage ends at its
+    // elevator, where the traveller is handed on to someone new inside.
+    const atDoor = (end) => t.curbWalks.doors.some((d) => Math.hypot(d.cx - end.x, d.cy - end.y) < 0.5 || (d.entry.length > 0 && Math.hypot(d.entry.at(-1).x - end.x, d.entry.at(-1).y - end.y) < 0.5));
+    const walkIn = [];
+    const walkOut = [];
+    for (let id = 0; id < p.high; id += 1) {
+      if (!p.alive[id] || p.role[id] !== 0 || p.curb[id] === 0) continue;
+      const end = p.curbTarget(id);
+      if (!end) continue;
+      const left = Math.hypot(end.x - p.x[id], end.y - p.y[id]);
+      const who = { serial: p.serial[id], x: p.x[id], y: p.y[id], h: p.h[id], left };
+      if (p.curb[id] === 1 && left >= 5 && left <= 40 && atDoor(end)) walkIn.push(who);
+      if (p.curb[id] === 2 && left >= 3) walkOut.push(who);
+    }
+    const nearest = (a, b) => a.left - b.left;
+    return { walkIn: walkIn.sort(nearest).slice(0, 4), walkOut: walkOut.sort(nearest).slice(0, 4) };
+  });
+  /** Pick the first of `candidates` a click on them picks, and follow them with the inspector's Follow, starting from inside the departures level; the one followed, or null. */
+  const pickAndFollow = async (candidates) => {
+    for (const who of candidates) {
+      await page.click('[data-inside="departures"]');
+      await page.evaluate((s) => window.__sfo.camera.setView({ x: s.x, y: s.y, h: s.h, distance: 16, tilt: 50, bearing: 20 }, true), who);
+      await page.waitForFunction(() => window.__sfo.settled(), null, { timeout: 15_000 });
+      await run(300);
+      const pt = await sfo(`window.__sfo.screenOfPerson(${who.serial})`);
+      if (!pt || !pt.onScreen) continue;
+      await page.mouse.click(pt.x, pt.y);
+      await run(200);
+      const picked = await sfo('window.__sfo.selectedEntity()');
+      if (picked?.kind !== 'person' || picked.serial !== who.serial || !(await page.isVisible('.inspector [data-action="follow"]'))) continue;
+      await page.click('.inspector [data-action="follow"]');
+      await run(200);
+      const followed = await sfo('window.__sfo.followingEntity()');
+      if (followed?.kind === 'person' && followed.serial === who.serial) return who;
+    }
+    return null;
+  };
+  /** Run on at 15× until `done` holds in the page, then pause: every frame, what is followed, the level it is on and the level shown. */
+  const followFrames = async (done) => {
+    await page.evaluate(() => {
+      const frames = (window.__followFrames = []);
+      const tick = () => {
+        const f = window.__sfo.followingEntity();
+        frames.push({ f: f ? (f.serial ?? f.id ?? null) : null, level: f ? window.__sfo.levelOf(f) : null, shown: window.__sfo.insideLevel() });
+        if (frames.length < 20_000 && window.__followFrames === frames) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    await page.click('[data-speed="15"]');
+    await page.waitForFunction(done, null, { timeout: 120_000 }).catch(() => {});
+    await run(300);
+    await page.click('[data-speed="0"]');
+    return page.evaluate(() => {
+      const frames = window.__followFrames;
+      window.__followFrames = null;
+      return frames;
+    });
+  };
+  const comingIn = await pickAndFollow(curbWalkers.walkIn);
+  if (comingIn) {
+    const shownAtStart = await sfo('window.__sfo.insideLevel()');
+    const frames = await followFrames(() => {
+      const f = window.__sfo.followingEntity();
+      return !f || window.__sfo.levelOf(f) === 'departures';
+    });
+    const following = frames.filter((x) => x.f !== null && x.level !== null);
+    const elsewhere = following.filter((x) => x.shown !== x.level);
+    const levels = [...new Set(following.map((x) => x.level))];
+    await check(
+      'following a traveller in from the curb shows the curb, then the departures level as they come in',
+      shownAtStart === 'off' && levels.join() === 'off,departures' && elsewhere.length === 0 && frames.at(-1)?.f === comingIn.serial,
+      `traveller ${comingIn.serial}: shown on following ${shownAtStart}; their levels ${levels.join(' > ')}; ${elsewhere.length} of ${following.length} frames showing another level; following at the end ${frames.at(-1)?.f}`,
+    );
+  } else {
+    await check('following a traveller in from the curb shows the curb, then the departures level as they come in', false, `none of ${curbWalkers.walkIn.length} travellers walking in could be picked and followed`);
+  }
+  await page.keyboard.press('Escape');
+  const goingOut = await pickAndFollow(curbWalkers.walkOut);
+  if (goingOut) {
+    const shownAtStart = await sfo('window.__sfo.insideLevel()');
+    const frames = await followFrames(() => !window.__sfo.followingEntity());
+    const levelAtEnd = await page.evaluate((serial) => window.__sfo.levelOf({ kind: 'person', serial }), goingOut.serial);
+    const notCurb = frames.filter((x) => x.shown !== 'off');
+    await check(
+      'following a traveller out to their ride keeps the curb shown once they are gone',
+      shownAtStart === 'off' && frames.some((x) => x.f === goingOut.serial) && frames.at(-1)?.f === null && levelAtEnd === null && notCurb.length === 0,
+      `traveller ${goingOut.serial}: shown on following ${shownAtStart}; ${frames.length} frames, following at the end ${frames.at(-1)?.f}, their level at the end ${levelAtEnd}; ${notCurb.length} frames showing ${[...new Set(notCurb.map((x) => x.shown))].join(', ') || 'another level'}`,
+    );
+  } else {
+    await check('following a traveller out to their ride keeps the curb shown once they are gone', false, `none of ${curbWalkers.walkOut.length} travellers walking out could be picked and followed`);
+  }
+  await page.keyboard.press('Escape');
+  await page.click('[data-speed="1"]');
   await page.click('[data-inside="arrivals"]');
   await run(400);
   const sampleBag = await page.evaluate(() => {

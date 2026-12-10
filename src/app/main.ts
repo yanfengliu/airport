@@ -40,6 +40,7 @@ import type { EntityPlannedPath } from '../sim/planned-path.ts';
 import {
   describeEntity,
   entityFloorHint,
+  entityLevel,
   entityPlannedPath,
   entityWorldPosition,
   pickAircraft,
@@ -50,6 +51,7 @@ import {
   type PickSources,
   type SelectedEntity,
 } from './inspect.ts';
+import { LevelFollower } from './follow-level.ts';
 import { loadLayout } from './layout-loader.ts';
 import { opsSnapshot } from './ops-source.ts';
 import { PRESETS, presetById } from './presets.ts';
@@ -269,6 +271,8 @@ async function start(): Promise<void> {
   /** The entity shown in the inspector, the one the camera follows, and navigation back-history stack. */
   let selected: SelectedEntity | null = null;
   let followed: SelectedEntity | null = null;
+  /** The view onto each level what it follows goes onto (`LevelFollower`), looked at every frame. */
+  const levelFollower = new LevelFollower();
   let activePath: EntityPlannedPath | null = null;
   const history: { entity: SelectedEntity; label: string; inside: Inside }[] = [];
   const destPinDot = el('span', { class: 'dest-pin-dot' });
@@ -314,6 +318,7 @@ async function start(): Promise<void> {
     inspector.show(info);
   };
   const follow = (on: boolean): void => {
+    levelFollower.reset();
     if (on && selected !== null && selected.kind !== 'destination') {
       const target = selected;
       followed = target;
@@ -564,6 +569,10 @@ async function start(): Promise<void> {
     if (dt > 0) fps += (1 / dt - fps) * 0.05;
     advance(dt * speed);
     camera.update(dt);
+    // Following someone or something onto another level, the view goes there with them; once they
+    // are gone, it stays where they were last seen.
+    const show = levelFollower.next(camera.isFollowing && followed !== null ? entityLevel(sim, followed) : null, inside);
+    if (show !== null) showLevel(show);
     drawFrame(now / 1000, elapsed);
     requestAnimationFrame(frame);
   };
@@ -616,6 +625,8 @@ async function start(): Promise<void> {
     insideLevel: () => inside,
     following: () => (camera.isFollowing && followed?.kind === 'aircraft' ? followed.id : null),
     followingEntity: () => (camera.isFollowing ? followed : null),
+    /** The level an entity is on, as the view that follows it takes it; null once it is gone (`entityLevel`). */
+    levelOf: (entity: SelectedEntity) => entityLevel(sim, entity),
     operator: () => ({ weather: operator.weather, runways: [...operator.runways], checkpoints: [...operator.checkpoints] }),
     /** The aircraft a click at a screen position would pick, by id; null for none. */
     pickAt: (x: number, y: number) => pickAircraft(sim, stage.camera, canvas, x, y, aircraftLayer)?.id ?? null,
