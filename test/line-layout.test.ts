@@ -18,7 +18,7 @@ import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
 import { cellToTake } from '../src/sim/behaviour/walking/steering.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { doorFacing, FLOOR, squaredTo, type Place } from '../src/sim/terminal/plan.ts';
-import { LANE_WIDTH, wayToServer, wayFromServer, type ServiceQueue } from '../src/sim/terminal/queue.ts';
+import { LANE_WIDTH, SPACING, wayToServer, wayFromServer, type ServiceQueue } from '../src/sim/terminal/queue.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 
 const layout = loadLayoutFromDisk();
@@ -192,6 +192,86 @@ describe('the service lines, as laid out', () => {
     });
     expect(placed).toBeGreaterThan(25_000);
     expect([...wrong]).toEqual([]);
+  });
+
+  it('steps the crowd past every line\'s file up in towards its end, never back, seldom round it, and leaves nobody behind', () => {
+    // Where the floor has no more room for a line's file, the rest bunch up round its end, each in
+    // a place of their own, and as the line moves up they step in towards the end
+    // (ServiceQueue.crowdPlaceAt). Until 9 December someone with none of their own ways out on floor
+    // they could stand on took a place of the crowd's order, a new one at every step up, across the
+    // crowd: at 10:00 on seed 7, at Checkpoints E and F, they went round and round it as the line
+    // moved up (the owner: "These people keep walking in circle while in queue as if they cannot
+    // find a good spot to stand still"). Filled as here, 138 of the 139 lines stepped someone back
+    // from the file's end, up to 85 m; 13,214 steps up went more than 2.5 m round it, one person's
+    // at 60 steps up in 60; and on 54 lines they walked more than half as far again as it took them
+    // in. Kept to a stride at every step up, as first fixed, someone on a patch of floor of their own
+    // among a hold room's seats stood there as the crowd moved up, and walked 62 m to the file when
+    // it was their turn. Each line filled 150 past its file and moved up 60 places; every place
+    // stood at, at every third step up, one the line lets its crowd stand at (`crowdMay`: on floor,
+    // off the file, out of the ropes and in sight of the file's end).
+    const spot = { x: 0, y: 0, dx: 0, dy: 0 };
+    const faults: string[] = [];
+    let [moves, crowds, stood, round, into] = [0, 0, 0, 0, 0];
+    for (const { place, queue } of lines) {
+      const may = (queue as unknown as { crowdMay(x: number, y: number): boolean }).crowdMay.bind(queue);
+      let barred = 0;
+      queue.spotAt(queue.roped + queue.tailRoom, spot);
+      const [ex, ey] = [spot.x, spot.y];
+      const people = Math.ceil((queue.roped + queue.tailRoom) / SPACING) + 150;
+      for (let p = 0; p < people; p += 1) queue.join(1_000_000 + p, 0);
+      const inCrowd = (i: number): boolean => queue.inCrowd(i * SPACING);
+      // Where each stands, as People places them: as much line ahead as those before them take.
+      const stand = (asked: boolean): number[][] =>
+        queue.line.map((p, i) => {
+          queue.spotAt(i * SPACING, spot, p);
+          if (asked && inCrowd(i)) {
+            stood += 1;
+            if (!may(spot.x, spot.y)) barred += 1;
+          }
+          return [spot.x, spot.y];
+        });
+      let before = stand(true);
+      let [back, walked, nearer, n, intoFile] = [0, 0, 0, 0, 0];
+      const rounds = new Map<number, number>();
+      for (let up = 0; up < 60; up += 1) {
+        // The head is served and gone: everyone moves up a place.
+        queue.leave(queue.line[0]);
+        const after = stand(up % 3 === 2);
+        for (let i = 1; i < before.length; i += 1) {
+          if (!inCrowd(i)) continue;
+          const [[x0, y0], [x1, y1]] = [before[i], after[i - 1]];
+          const step = Math.hypot(x1 - x0, y1 - y0);
+          if (!inCrowd(i - 1)) {
+            // The first of the crowd, into the file's last place.
+            intoFile = Math.max(intoFile, step);
+            into += 1;
+            continue;
+          }
+          const closer = Math.hypot(x0 - ex, y0 - ey) - Math.hypot(x1 - ex, y1 - ey);
+          [back, walked, nearer, n] = [Math.max(back, -closer), walked + step, nearer + closer, n + 1];
+          if (Math.sqrt(Math.max(0, step * step - closer * closer)) > 2.5) rounds.set(queue.line[i - 1], (rounds.get(queue.line[i - 1]) ?? 0) + 1);
+        }
+        before = after;
+      }
+      while (queue.line.length) queue.leave(queue.line[0]);
+      moves += n;
+      if (n) crowds += 1;
+      for (const times of rounds.values()) round += times;
+      // Never further from the file's end; on the whole in towards it, not round it; more than a
+      // stride round it seldom and by nobody often (to a place of the crowd's order once on a patch
+      // of floor of their own, with nowhere nearer the end within a stride); and nobody left so far
+      // behind that they walk far to the file.
+      if (back > 0.01 || walked > 1.5 * nearer + 0.01 * n) faults.push(`${place.name}: ${back.toFixed(2)} m back at most, ${walked.toFixed(0)} m walked for ${nearer.toFixed(0)} m nearer the file's end`);
+      if (Math.max(0, ...rounds.values()) > 2) faults.push(`${place.name}: someone more than a stride round the file's end at ${Math.max(...rounds.values())} steps up`);
+      if (intoFile > 12) faults.push(`${place.name}: someone walked ${intoFile.toFixed(1)} m from the crowd to the file`);
+      if (barred) faults.push(`${place.name}: ${barred} places stood at where its crowd may not stand`);
+    }
+    expect(crowds).toBeGreaterThan(100);
+    expect(moves).toBeGreaterThan(900_000);
+    expect(stood).toBeGreaterThan(300_000);
+    expect(into).toBeGreaterThan(5_000);
+    expect(round).toBeLessThan(moves / 1000);
+    expect(faults.slice(0, 8)).toEqual([]);
   });
 
   it('ropes a customs line as wide as there is room for in front of its booths', () => {

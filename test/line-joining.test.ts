@@ -120,6 +120,59 @@ describe('joining a line from outside its ropes', () => {
     expect(failures.slice(0, 8)).toEqual([]);
   });
 
+  it('gets someone to a place in the file just out of the ropes, within the margin the walk round keeps from them, walking or running, from anywhere round', () => {
+    // The file past a line's ropes comes out of its entrance, at a line of one lane out of its back:
+    // its first places are within 0.3 m of the ropes, the margin the walk round them keeps, and the
+    // way straight to one was never clear. Until 9 December, from each back corner of the walk round
+    // the way to it went by the other: at 08:07 on seed 7 a passenger running to gate D11's boarding
+    // line, the first place past its ropes theirs, went from one corner behind them to the other and
+    // back for 28 s, 0.7 to 1.5 m from it, until called.
+    const failures: string[] = [];
+    let walks = 0;
+    let inMargin = 0;
+    for (const lanes of [1, 2, 3, 4, 5]) {
+      for (const heading of [0, 0.7, Math.PI / 2 + 0.2, Math.PI]) {
+        const queue = new ServiceQueue({ x: 50, y: 30, heading, length: 10, width: lanes * LANE_WIDTH }, [{ x: 0, y: 0 }]);
+        const ropes = new Obstacles();
+        for (const rope of queue.ropes()) for (let i = 2; i < rope.length; i += 2) ropes.add(rope[i - 2], rope[i - 1], rope[i], rope[i + 1]);
+        const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
+        const [halfL, halfW] = [5, (lanes * LANE_WIDTH) / 2];
+        const local = (x: number, y: number): [number, number] => [(x - 50) * ux + (y - 30) * uy, -(x - 50) * uy + (y - 30) * ux];
+        const spot: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
+        // Every place of the file's first 2 m, a tenth of a metre apart.
+        for (let to = queue.roped + 0.05; to < queue.roped + 2; to += 0.1) {
+          queue.spotAt(to, spot);
+          const [sa, sb] = local(spot.x, spot.y);
+          if (Math.abs(sa) < halfL + 0.3 && Math.abs(sb) < halfW + 0.3) inMargin += 1;
+          for (const out of [0.45, 1.2, 3]) {
+            for (let t = 0; t < 1; t += 1 / 16) {
+              const perimeter = 4 * (halfL + halfW + 2 * out);
+              let s = t * perimeter;
+              const [A, B] = [halfL + out, halfW + out];
+              let a: number, b: number;
+              if (s < 2 * B) [a, b] = [A, -B + s];
+              else if ((s -= 2 * B) < 2 * A) [a, b] = [A - s, B];
+              else if ((s -= 2 * A) < 2 * B) [a, b] = [-A, B - s];
+              else [a, b] = [-A + (s - 2 * B), -B];
+              const [x, y] = [50 + ux * a - uy * b, 30 + uy * a + ux * b];
+              // At a walk, and running for a flight, as someone late does: 2 m a step.
+              for (const step of [0.6, 2.02]) {
+                walks += 1;
+                const { path, there } = walk(queue, x, y, to, step);
+                let through = 0;
+                for (let i = 2; i + 1 < path.length; i += 2) if (ropes.crosses(path[i - 2], path[i - 1], path[i], path[i + 1])) through += 1;
+                if (through || !there) failures.push(`${lanes} lanes, heading ${heading.toFixed(2)}, from ${a.toFixed(1)},${b.toFixed(1)} at ${step} m a step to ${(to - queue.roped).toFixed(2)} m past the ropes: ${through} through the ropes, ${there ? 'there' : 'not there'}`);
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(walks).toBeGreaterThan(10_000);
+    expect(inMargin).toBeGreaterThan(20);
+    expect(failures.slice(0, 8)).toEqual([]);
+  });
+
   it('comes round the clear way where something stands across the walk round one side, and gets in, from anywhere round', () => {
     // On 30 November the walk round a line came to count a leg to a corner through something
     // standing by the ropes as 30 m longer, but only the first leg: a step off the corner, the way
