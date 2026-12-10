@@ -10,7 +10,7 @@ import { claimBeltPoint } from '../src/shared/claim-belt.ts';
 import { pointInFlatRing } from '../src/shared/geo.ts';
 import { pavingOf } from '../src/shared/paving.ts';
 import { BaggageLogisticsLayer } from '../src/render/dynamic/baggage-logistics-layer.ts';
-import { buildBaggageStatic } from '../src/render/static/baggage-halls.ts';
+import { buildBaggageHalls, buildCheckinCollectors, buildClaimFeeders } from '../src/render/static/baggage-halls.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { DESK_FROM_PASSENGER } from '../src/sim/terminal/fittings.ts';
 import { FLOOR } from '../src/sim/terminal/plan.ts';
@@ -164,11 +164,11 @@ describe('SFO visible end-to-end baggage lifecycle, logistics and personnel', ()
     }
 
     // Static BHS 3D meshes build cleanly with concrete terminal basement slabs and real Polyfork 3D-maker props.
-    const staticBhs = buildBaggageStatic(net, models, layout);
-    expect(staticBhs.departures.children.length).toBeGreaterThan(0);
-    expect(staticBhs.arrivals.children.length).toBeGreaterThan(0);
-    expect(staticBhs.baggage.children.length).toBeGreaterThan(0);
-    const propNames = new Set(staticBhs.baggage.children.map((c) => c.name));
+    const halls = buildBaggageHalls(net, models, layout);
+    expect(buildCheckinCollectors(net, models).children.length).toBeGreaterThan(0);
+    expect(buildClaimFeeders(net, models).children.length).toBeGreaterThan(0);
+    expect(halls.children.length).toBeGreaterThan(0);
+    const propNames = new Set(halls.children.map((c) => c.name));
     for (const requiredProp of [
       'bhs-prop-x-ray-baggage-conveyor-b3d1cc',
       'bhs-prop-walk-through-security-arch-5c2a43',

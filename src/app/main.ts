@@ -154,12 +154,13 @@ async function start(): Promise<void> {
   const trainLayer = new TrainLayer(models);
   const selectionPathLayer = new SelectionPathLayer();
   // Walkers draw outdoor curbside travellers even with roofs on (crowds are allocated lazily on
-  // first near draw); terminal interiors remain lazy on the first cutaway so outside load stays light.
+  // first near draw). Each level inside the terminals is built the first time it is shown
+  // (`Interiors.show`), so the outside loads light and the first look inside waits for that level alone.
   const peopleLayer = new PeopleLayer(60_000, models);
   let interiors: ReturnType<typeof buildInteriors> | null = null;
   const ensureInteriors = (): void => {
     if (interiors) return;
-    interiors = buildInteriors(layout, sim.terminals!, models);
+    interiors = buildInteriors(layout, sim.terminals!, models, []);
     stage.scene.add(interiors.departures, interiors.arrivals, interiors.baggage);
   };
   stage.scene.add(aircraftLayer.group, gseLayer.group, baggageLogisticsLayer.group, bridgeLayer.group, vehicleLayer.group, garageCarLayer.group, parked.group, trainLayer.group, peopleLayer.group, selectionPathLayer.group);
@@ -171,9 +172,7 @@ async function start(): Promise<void> {
     showBridgeInterior(next !== 'off');
     if (next !== 'off') ensureInteriors();
     if (interiors) {
-      interiors.departures.visible = next === 'departures';
-      interiors.arrivals.visible = next === 'arrivals';
-      interiors.baggage.visible = next === 'baggage';
+      interiors.show(next);
       if (next === 'off' || next === 'baggage') interiors.clearDrawnBags();
     }
     baggageLogisticsLayer.setInside(next);

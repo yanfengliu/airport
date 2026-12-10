@@ -1,14 +1,15 @@
-// Static 3D hardware for SFO's Baggage Handling System (BHS) built from generalized Polyfork
-// 3D-maker models (`roller-conveyor-run-738ae2`, `x-ray-baggage-conveyor-b3d1cc`,
+// Static 3D hardware for SFO's Baggage Handling System (BHS): roller conveyors along every belt,
+// drawn light after Polyfork's `roller-conveyor-run-738ae2` (roller-belt.ts), and Polyfork
+// 3D-maker models (`x-ray-baggage-conveyor-b3d1cc`,
 // `walk-through-security-arch-5c2a43`, `computer-bench-run-lit-87d9cf`, `packing-bench-302f02`,
 // `office-desk-021eb3`, `desk-monitor-32cfce`, `shipping-label-printer-ba8a6a`,
 // `carton-flow-rack-da4815`, `rack-end-guard-98aff9`, `overhead-wayfinding-sign-64d4e8`,
 // `dock-bumper-94978d`, `dock-traffic-light-7ccd77`):
-// - Departures cutaway: smooth Polyfork rear check-in collector conveyors & upper glass chute mouths.
+// - Departures cutaway: rear check-in collector conveyors & upper glass chute mouths.
 // - Arrivals cutaway: short inbound feeder belt stub inside each claimFeed hood.
 // - Baggage cutaway: full road-cutout concrete basement/apron slabs under all SFO terminal buildings,
 //   enclosed mezzanine transfer bridge decks over International Terminal access roads, all five
-//   apron-level SFO BHS halls (T1, T2, T3, Intl A, Intl G), smooth spline-bent Polyfork conveyors,
+//   apron-level SFO BHS halls (T1, T2, T3, Intl A, Intl G), conveyors along their spline-smoothed paths,
 //   and all 27 gentle-slope inbound claim-intake docks & feeders.
 
 import * as THREE from 'three';
@@ -24,19 +25,11 @@ import {
 import type { Layout } from '../../shared/layout.ts';
 import { pavingOf } from '../../shared/paving.ts';
 import { MeshBuilder, box, rgb, type RGB } from '../builder.ts';
-import { flatMaterial, propInstances, type Model, type Models } from '../models/library.ts';
+import { flatMaterial, propInstances, type Models } from '../models/library.ts';
 import { solidMesh } from './common.ts';
-import { addConveyorSupports, facingForAxis, sweepModelAlongPath } from './polyfork-path.ts';
+import { addConveyorSupports, facingForAxis } from './polyfork-path.ts';
+import { beltLook, rollerBelt, type BeltLook } from './roller-belt.ts';
 import { fillClear } from './split-floor.ts';
-
-export interface BaggageStatic {
-  /** Rear check-in collector conveyors and top chute mouths (added to Departures cutaway). */
-  departures: THREE.Group;
-  /** Rear inbound feeder belts meeting public claim feed hoods (added to Arrivals cutaway). */
-  arrivals: THREE.Group;
-  /** Complete apron-level BHS halls, concrete terminal basement slabs, trunks & claim-intake conveyors (Baggage cutaway). */
-  baggage: THREE.Group;
-}
 
 const BASEMENT_SLAB: RGB = rgb(0xa5acb2);
 const HALL_SLAB_TOP: RGB = rgb(0x888f96);
@@ -45,7 +38,6 @@ const MEZZ_DECK_TOP: RGB = rgb(0x9ea5ac);
 const MEZZ_DECK_SIDE: RGB = rgb(0x6e767e);
 const WALL_SIDE: RGB = rgb(0xc2c8ce);
 const WALL_TOP: RGB = rgb(0xdbe0e4);
-const BELT_DARK: RGB = rgb(0x282d33);
 const FRAME_STEEL: RGB = rgb(0x5e6670);
 const RAIL_STEEL: RGB = rgb(0x8e97a0);
 const SAFETY_YELLOW: RGB = rgb(0xe5b82e);
@@ -63,29 +55,6 @@ interface PropPlace {
 }
 
 const POSE_TMP: SampledPose = { x: 0, y: 0, h: 0, heading: 0, pitch: 0 };
-
-/** Fallback smooth sloped ribbon if the Polyfork roller-conveyor GLB is absent in synthetic minimal tests. */
-function drawFallbackRibbon(solid: MeshBuilder, path: Path3D, halfW: number, trimStart = 0, trimEnd = 0): void {
-  const usable = path.length - trimStart - trimEnd;
-  if (usable < 0.15) return;
-  const steps = Math.max(2, Math.ceil(usable / 1.5));
-  const pts: SampledPose[] = [];
-  for (let i = 0; i <= steps; i += 1) {
-    const p: SampledPose = { x: 0, y: 0, h: 0, heading: 0, pitch: 0 };
-    samplePath3DInto(path, trimStart + (usable * i) / steps, p);
-    pts.push(p);
-  }
-  for (let i = 1; i < pts.length; i += 1) {
-    const a = pts[i - 1], b = pts[i];
-    const axR = Math.sin(a.heading) * halfW, ayR = -Math.cos(a.heading) * halfW;
-    const bxR = Math.sin(b.heading) * halfW, byR = -Math.cos(b.heading) * halfW;
-    const v0 = solid.vertex(a.x - axR, a.y - ayR, a.h, 0, 0, 1, BELT_DARK);
-    const v1 = solid.vertex(a.x + axR, a.y + ayR, a.h, 0, 0, 1, BELT_DARK);
-    const v2 = solid.vertex(b.x + bxR, b.y + byR, b.h, 0, 0, 1, BELT_DARK);
-    const v3 = solid.vertex(b.x - bxR, b.y - byR, b.h, 0, 0, 1, BELT_DARK);
-    solid.quad(v0, v1, v2, v3);
-  }
-}
 
 /** Smooth continuous translucent chute glass walls along a sloped chute polyline. */
 function addChuteGlass(glass: MeshBuilder, path: Path3D, halfW: number): void {
@@ -148,30 +117,25 @@ function addMezzanineBridgeDeck(solid: MeshBuilder, path: Path3D): void {
   }
 }
 
-/** Sweep a smooth Polyfork roller-conveyor along `path`, falling back cleanly if the model is unavailable. */
-function drawPolyforkConveyor(
+/** Lay a roller conveyor along `path` (roller-belt.ts); one `overhead` stands on no legs of its own. */
+function drawConveyor(
   solid: MeshBuilder,
-  roller: Model | undefined,
+  look: BeltLook,
   path: Path3D,
-  opts: { widthScale?: number; trimStart?: number; trimEnd?: number; dropBelowY?: number } = {},
+  opts: { widthScale?: number; trimStart?: number; trimEnd?: number; overhead?: boolean } = {},
 ): void {
-  if (!roller) {
-    drawFallbackRibbon(solid, path, 0.42, opts.trimStart, opts.trimEnd);
-    return;
-  }
-  sweepModelAlongPath(solid, roller, path, {
+  rollerBelt(solid, path, look, {
     widthScale: opts.widthScale ?? 1.24,
-    surfaceY: 0.85,
     trimStart: opts.trimStart ?? 0,
     trimEnd: opts.trimEnd ?? 0,
-    dropBelowY: opts.dropBelowY ?? 0,
+    legs: !opts.overhead,
   });
 }
 
 /** Split an EDS lane cleanly around the 4.65 m Polyfork inline X-ray scanner at u = -7.0 so nothing overlaps inside the tunnel. */
-function drawEdsSplitLane(solid: MeshBuilder, roller: Model | undefined, lane: Path3D): void {
+function drawEdsSplitLane(solid: MeshBuilder, look: BeltLook, lane: Path3D): void {
   if (lane.length < 6) {
-    drawPolyforkConveyor(solid, roller, lane, { trimStart: 0.48, trimEnd: 0.48 });
+    drawConveyor(solid, look, lane, { trimStart: 0.48, trimEnd: 0.48 });
     return;
   }
   const mid = lane.length * 0.5;
@@ -179,9 +143,9 @@ function drawEdsSplitLane(solid: MeshBuilder, roller: Model | undefined, lane: P
   const inEnd = Math.max(0.8, mid - halfScan);
   const outStart = Math.min(lane.length - 0.8, mid + halfScan);
   // Infeed curved run stopping flush at the scanner's -u mouth
-  drawPolyforkConveyor(solid, roller, lane, { trimStart: 0.48, trimEnd: lane.length - inEnd });
+  drawConveyor(solid, look, lane, { trimStart: 0.48, trimEnd: lane.length - inEnd });
   // Outfeed curved run starting flush at the scanner's +u mouth
-  drawPolyforkConveyor(solid, roller, lane, { trimStart: outStart, trimEnd: 0.48 });
+  drawConveyor(solid, look, lane, { trimStart: outStart, trimEnd: 0.48 });
 }
 
 /** Flush roller-transfer steel merge deck underneath a T- or Y-junction so bags cross cleanly with zero guardrail walls. */
@@ -189,11 +153,11 @@ function transferHub(solid: MeshBuilder, x: number, y: number, h: number, headin
   box(solid, x, y, h - 0.14, h - 0.01, halfL, halfW, heading, FRAME_STEEL, TRANSFER_PLATE);
 }
 
-/** Build one apron-level SFO BHS hall using real Polyfork 3D-maker props and spline-swept roller conveyors. */
+/** Build one apron-level SFO BHS hall using real Polyfork 3D-maker props and roller conveyors along its paths. */
 function buildHallGeometry(
   hall: BhsHall,
   solid: MeshBuilder,
-  roller: Model | undefined,
+  look: BeltLook,
   props: Map<string, PropPlace[]>,
 ): void {
   const pushProp = (id: string, p: PropPlace): void => {
@@ -225,17 +189,17 @@ function buildHallGeometry(
   const [southX, southY] = toWorld(-3.5, -halfW + 0.15);
   box(solid, southX, southY, ch, ch + 1.85, halfL - 3.5, 0.15, heading, WALL_SIDE, WALL_TOP);
 
-  // Continuous smooth Polyfork roller-conveyor loops & trimmed spurs (ZERO guardrails crossing merges!)
-  drawPolyforkConveyor(solid, roller, hall.induction, { widthScale: 1.24 });
-  drawPolyforkConveyor(solid, roller, hall.mainConnect, { widthScale: 1.24 });
-  drawPolyforkConveyor(solid, roller, hall.transferBelt, { widthScale: 1.22, trimEnd: 0.46 });
-  drawPolyforkConveyor(solid, roller, hall.encodeSpur, { widthScale: 1.18, trimStart: 0.46, trimEnd: 0.46 });
-  for (const lane of hall.edsLanes) drawEdsSplitLane(solid, roller, lane);
-  drawPolyforkConveyor(solid, roller, hall.tsaScreenSpur, { widthScale: 1.18, trimStart: 0.46, trimEnd: 0.46 });
-  drawPolyforkConveyor(solid, roller, hall.tsaSearchSpur, { widthScale: 1.18, trimStart: 0.46, trimEnd: 0.46 });
-  for (const lane of hall.ebsLanes) drawPolyforkConveyor(solid, roller, lane, { widthScale: 1.12, trimStart: 0.46, trimEnd: 0.46 });
-  drawPolyforkConveyor(solid, roller, hall.sorterLoop, { widthScale: 1.28 });
-  for (const pier of hall.piers) drawPolyforkConveyor(solid, roller, pier.belt, { widthScale: 1.22, trimStart: 0.48 });
+  // Continuous roller-conveyor loops & trimmed spurs (ZERO guardrails crossing merges!)
+  drawConveyor(solid, look, hall.induction, { widthScale: 1.24 });
+  drawConveyor(solid, look, hall.mainConnect, { widthScale: 1.24 });
+  drawConveyor(solid, look, hall.transferBelt, { widthScale: 1.22, trimEnd: 0.46 });
+  drawConveyor(solid, look, hall.encodeSpur, { widthScale: 1.18, trimStart: 0.46, trimEnd: 0.46 });
+  for (const lane of hall.edsLanes) drawEdsSplitLane(solid, look, lane);
+  drawConveyor(solid, look, hall.tsaScreenSpur, { widthScale: 1.18, trimStart: 0.46, trimEnd: 0.46 });
+  drawConveyor(solid, look, hall.tsaSearchSpur, { widthScale: 1.18, trimStart: 0.46, trimEnd: 0.46 });
+  for (const lane of hall.ebsLanes) drawConveyor(solid, look, lane, { widthScale: 1.12, trimStart: 0.46, trimEnd: 0.46 });
+  drawConveyor(solid, look, hall.sorterLoop, { widthScale: 1.28 });
+  for (const pier of hall.piers) drawConveyor(solid, look, pier.belt, { widthScale: 1.22, trimStart: 0.48 });
 
   // Clean steel transfer plates at every diverge/merge junction
   for (const [ju, jv] of [[-19.5, -2], [-15.5, -2], [-13.0, -2], [-12.0, -2], [-2.0, -2], [-1.5, -2], [1.8, -2], [3.0, -2], [10.8, -2]]) {
@@ -331,22 +295,21 @@ function buildHallGeometry(
   pushProp('dock-traffic-light-7ccd77', { x: pX, y: pY, h: ch, facing: heading });
 }
 
-export function buildBaggageStatic(network: BaggageNetwork, models: Models, layout?: Layout): BaggageStatic {
-  const flat = flatMaterial();
-  const roller = models.get('roller-conveyor-run-738ae2');
-  const glassMat = new THREE.MeshLambertMaterial({
-    vertexColors: true,
-    transparent: true,
-    opacity: 0.34,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
+const ROLLER = 'roller-conveyor-run-738ae2';
 
-  // ---- 1. Departures cutaway: smooth Polyfork rear check-in collector conveyors + upper glass chute mouths ----
+/** The glass the chutes are walled with. */
+function chuteGlass(): THREE.MeshLambertMaterial {
+  return new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.34, side: THREE.DoubleSide, depthWrite: false });
+}
+
+/** Departures cutaway: the check-in collector conveyors behind the desks, and the top of each chute down through the floor, walled in glass. */
+export function buildCheckinCollectors(network: BaggageNetwork, models: Models): THREE.Group {
+  const flat = flatMaterial();
+  const look = beltLook(models.get(ROLLER));
   const depSolid = new MeshBuilder();
   const depGlass = new MeshBuilder();
   for (const conv of network.checkins) {
-    drawPolyforkConveyor(depSolid, roller, conv.collector, { widthScale: 1.18 });
+    drawConveyor(depSolid, look, conv.collector, { widthScale: 1.18 });
     // Top 3.5 m of the gentle decline chute descending cleanly through the Departures floor opening
     if (conv.chute.length > 0.5) {
       const topLen = Math.min(3.6, conv.chute.length * 0.45);
@@ -356,7 +319,7 @@ export function buildBaggageStatic(network: BaggageNetwork, models: Models, layo
         pts.push({ x: POSE_TMP.x, y: POSE_TMP.y, h: POSE_TMP.h });
       }
       const topChute = buildPath3D(pts);
-      drawPolyforkConveyor(depSolid, roller, topChute, { widthScale: 1.2, dropBelowY: 0.56 });
+      drawConveyor(depSolid, look, topChute, { widthScale: 1.2, overhead: true });
       addChuteGlass(depGlass, topChute, 0.42);
     }
   }
@@ -364,26 +327,36 @@ export function buildBaggageStatic(network: BaggageNetwork, models: Models, layo
   departures.name = 'baggage-departures-collectors';
   if (depSolid.vertexCount > 0) departures.add(solidMesh(depSolid, flat, 'baggage-checkin-collectors'));
   if (depGlass.vertexCount > 0) {
-    const gm = new THREE.Mesh(depGlass.build(), glassMat);
+    const gm = new THREE.Mesh(depGlass.build(), chuteGlass());
     gm.name = 'baggage-chute-glass-departures';
     departures.add(gm);
   }
+  return departures;
+}
 
-  // ---- 2. Arrivals cutaway: short feeder stub strictly inside each claimFeed hood ----
+/** Arrivals cutaway: the short stub of each inbound feeder belt inside its claim feed hood. */
+export function buildClaimFeeders(network: BaggageNetwork, models: Models): THREE.Group {
+  const flat = flatMaterial();
+  const look = beltLook(models.get(ROLLER));
   const arrSolid = new MeshBuilder();
   for (const intake of network.claimIntakes) {
     const pts = intake.feeder.pts;
     if (pts.length >= 2) {
       const a = pts[pts.length - 2];
       const b = pts[pts.length - 1];
-      drawPolyforkConveyor(arrSolid, roller, buildPath3D([a, b]), { widthScale: 1.14, dropBelowY: 0.56 });
+      drawConveyor(arrSolid, look, buildPath3D([a, b]), { widthScale: 1.14, overhead: true });
     }
   }
   const arrivals = new THREE.Group();
   arrivals.name = 'baggage-arrivals-feeders';
   if (arrSolid.vertexCount > 0) arrivals.add(solidMesh(arrSolid, flat, 'baggage-claim-feeders'));
+  return arrivals;
+}
 
-  // ---- 3. Baggage cutaway: full SFO terminal concrete basement slabs + BHS halls + smooth chutes/trunks/feeders ----
+/** Baggage cutaway: concrete slabs under the terminal buildings, the five BHS halls, and every chute, trunk and claim feeder between them. */
+export function buildBaggageHalls(network: BaggageNetwork, models: Models, layout?: Layout): THREE.Group {
+  const flat = flatMaterial();
+  const look = beltLook(models.get(ROLLER));
   const bhsSolid = new MeshBuilder();
   const bhsGlass = new MeshBuilder();
   const props = new Map<string, PropPlace[]>();
@@ -405,29 +378,28 @@ export function buildBaggageStatic(network: BaggageNetwork, models: Models, layo
   };
 
   for (const hall of network.halls) {
-    buildHallGeometry(hall, bhsSolid, roller, props);
+    buildHallGeometry(hall, bhsSolid, look, props);
   }
   for (const conv of network.checkins) {
-    drawPolyforkConveyor(bhsSolid, roller, conv.collector, { widthScale: 1.18, dropBelowY: 0.56 });
-    drawPolyforkConveyor(bhsSolid, roller, conv.chute, { widthScale: 1.2, dropBelowY: 0.56 });
+    drawConveyor(bhsSolid, look, conv.collector, { widthScale: 1.18, overhead: true });
+    drawConveyor(bhsSolid, look, conv.chute, { widthScale: 1.2, overhead: true });
     addChuteGlass(bhsGlass, conv.chute, 0.42);
-    drawPolyforkConveyor(bhsSolid, roller, conv.trunk, { widthScale: 1.22, dropBelowY: 0.56 });
+    drawConveyor(bhsSolid, look, conv.trunk, { widthScale: 1.22, overhead: true });
     // Architectural mezzanine deck under elevated Level-2 International trunks crossing access roads
     addMezzanineBridgeDeck(bhsSolid, conv.trunk);
     addConveyorSupports(bhsSolid, conv.trunk, floorHForSupport, 0.42, 4.8, FRAME_STEEL);
   }
   for (const intake of network.claimIntakes) {
     box(bhsSolid, intake.dockSpot.x, intake.dockSpot.y, 0.56, 0.62, 1.9, 1.2, intake.dockSpot.heading, SAFETY_YELLOW, rgb(0x697078));
-    drawPolyforkConveyor(bhsSolid, roller, intake.feeder, { widthScale: 1.18, dropBelowY: 0.56 });
+    drawConveyor(bhsSolid, look, intake.feeder, { widthScale: 1.18, overhead: true });
     addConveyorSupports(bhsSolid, intake.feeder, floorHForSupport, 0.4, 4.2, FRAME_STEEL);
   }
 
   const baggage = new THREE.Group();
   baggage.name = 'baggage-handling-halls';
-  baggage.visible = false;
   if (bhsSolid.vertexCount > 0) baggage.add(solidMesh(bhsSolid, flat, 'bhs-halls-structure'));
   if (bhsGlass.vertexCount > 0) {
-    const gm = new THREE.Mesh(bhsGlass.build(), glassMat);
+    const gm = new THREE.Mesh(bhsGlass.build(), chuteGlass());
     gm.name = 'bhs-chutes-glass';
     baggage.add(gm);
   }
@@ -438,5 +410,5 @@ export function buildBaggageStatic(network: BaggageNetwork, models: Models, layo
     }
   }
 
-  return { departures, arrivals, baggage };
+  return baggage;
 }

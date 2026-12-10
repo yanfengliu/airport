@@ -4,7 +4,8 @@
 // inside (see src/sim/terminal/fittings.ts), drawn with the low-poly models of the library:
 // check-in desks, kiosks, security lanes, passport booths, gate desks and seats, carousels,
 // shelves, counters, tables, plants and stanchions. Bags ride the carousels and the check-in
-// belts, and trays the x-ray belts. One group per level; the view shows one at a time.
+// belts, and trays the x-ray belts. One group per level, built the first time the view shows it;
+// the view shows one at a time.
 
 import * as THREE from 'three';
 import { CheckinBelt } from '../dynamic/checkin-case.ts';
@@ -37,7 +38,7 @@ import { GATE_SIGN_MODEL, gateSignFaces, gateSigns } from './gate-signs.ts';
 import { baggageServiceFaces, baggageServicePanels } from './baggage-service.ts';
 import { merchandiseGlass, merchandisePlacement, shopMerchandise } from './shop-merchandise.ts';
 import { buildingFinishes, finishFor, panelledWall } from './terminal-finishes.ts';
-import { buildBaggageStatic } from './baggage-halls.ts';
+import { buildBaggageHalls, buildCheckinCollectors, buildClaimFeeders } from './baggage-halls.ts';
 
 /** Floors of the rooms, by what they are for: tile, carpet or wood, in the colours they come in. */
 const ROOM_FLOOR: Partial<Record<AreaKind, { colour: RGB; carpet?: boolean }>> = {
@@ -176,10 +177,21 @@ const BAGS_ON_CAROUSEL = 48;
 const PEN_CASE_SCALE = 0.8;
 const BAGS_AT_CHECKIN = 600;
 
+/** The levels the inside view shows, one at a time: the two people walk on, and the baggage halls under them. */
+export type InsideLevel = 'departures' | 'arrivals' | 'baggage';
+export const INSIDE_LEVELS: readonly InsideLevel[] = ['departures', 'arrivals', 'baggage'];
+
 export interface Interiors {
+  /** Each level's group, hidden until it is shown, and empty until the level is built. */
   departures: THREE.Group;
   arrivals: THREE.Group;
   baggage: THREE.Group;
+  /** Build a level, if it is not built yet, without showing it. */
+  build(level: InsideLevel): void;
+  /** Whether a level is built. */
+  built(level: InsideLevel): boolean;
+  /** Show one level, building it first if it is not built yet, and hide the others; 'off' hides them all. */
+  show(level: InsideLevel | 'off'): void;
   /** Move the bags and trays; `time` is the simulation's clock, seconds; furniture shows when the camera is near enough. */
   update(terminals: Terminals, time: number, cameraDistance?: number): void;
   /** Drawn claim-belt, baggage-office-pen and check-in-belt bags on the last frame. */
@@ -344,7 +356,14 @@ function middle(poly: PolygonData): [number, number] {
   return [x / n, y / n];
 }
 
-export function buildInteriors(layout: Layout, terminals: Terminals, models: Models): Interiors {
+/**
+ * The inside of the terminals, a group for each level. The levels in `now` are built at once and
+ * the rest when they are first shown or built: the app builds none at once, so that the first look
+ * inside waits for the level it shows and no other (the owner, 9 December: the first click into
+ * departures held the page still for five or six seconds, most of them spent on the baggage halls
+ * it did not show).
+ */
+export function buildInteriors(layout: Layout, terminals: Terminals, models: Models, now: readonly InsideLevel[] = INSIDE_LEVELS): Interiors {
   const fittings = terminals.fittings;
   const plan = terminals.plan;
   const finishAt = buildingFinishes(layout.terminals.buildings);
@@ -382,16 +401,27 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   const flat = flatMaterial();
   const model = (id: string): Model | null => models.get(id) ?? null;
 
-  const groups = { up: new THREE.Group(), down: new THREE.Group() };
+  const groups = { up: new THREE.Group(), down: new THREE.Group(), baggage: new THREE.Group() };
   groups.up.name = 'interior-departures';
   groups.down.name = 'interior-arrivals';
+  groups.baggage.name = 'interior-baggage';
+  for (const group of Object.values(groups)) group.visible = false;
+  /** What is drawn only when the camera is near: the fittings, and the faces of the signs. */
+  const detail: THREE.Object3D[] = [];
 
-  const lower = arrivalsFootprint(layout.terminals, terminals.plan);
-  const gallery = courtyard3(layout.terminals);
+  // What both levels people walk on are drawn from, worked out when the first of them is built.
+  let shared: { lower: ReturnType<typeof arrivalsFootprint>; gallery: ReturnType<typeof courtyard3>; merchandise: ReturnType<typeof shopMerchandise> } | null = null;
+  const common = (): NonNullable<typeof shared> =>
+    (shared ??= {
+      lower: arrivalsFootprint(layout.terminals, terminals.plan),
+      gallery: courtyard3(layout.terminals),
+      merchandise: shopMerchandise(layout, terminals.plan.places, fittings.items),
+    });
 
   // ---- floors -----------------------------------------------------------------------------
   const UV = 1 / 4.8;
-  for (const lv of ['up', 'down'] as const) {
+  const floorsOf = (lv: 'up' | 'down'): void => {
+    const { lower, gallery } = common();
     const floor = new MeshBuilder();
     if (lv === 'down') lower.fill(floor, -0.05, UV);
     // Each building's at its own height all over it, and none where a road runs through it.
@@ -457,9 +487,9 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       m.matrixAutoUpdate = false;
       groups[lv].add(m);
     }
-  }
+  };
   // Carpet where people sit at the gates: under each row and a little round it.
-  {
+  const gateCarpet = (): void => {
     const rug = new MeshBuilder();
     const seats = fittings.seats;
     for (const row of fittings.groups) {
@@ -482,10 +512,11 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     m.renderOrder = ORDER.paintText + 12;
     m.matrixAutoUpdate = false;
     groups.up.add(m);
-  }
+  };
 
   // ---- walls ------------------------------------------------------------------------------
-  for (const lv of ['up', 'down'] as const) {
+  const wallsOf = (lv: 'up' | 'down'): void => {
+    const { lower, gallery } = common();
     const glass = new MeshBuilder();
     const frame = new MeshBuilder();
     // What stands on the floor stands on the slab of the building it is in, as high as the slab is
@@ -601,222 +632,221 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     glassMesh.renderOrder = 50;
     glassMesh.matrixAutoUpdate = false;
     groups[lv].add(glassMesh);
-  }
+  };
 
   // ---- fittings, by model -----------------------------------------------------------------
-  const placed = { up: new Map<string, Placed[]>(), down: new Map<string, Placed[]>() };
-  const at = (lv: 'up' | 'down', id: string, p: Placed): void => {
-    const list = placed[lv].get(id) ?? [];
-    list.push(p);
-    placed[lv].set(id, list);
-  };
-  const own = { up: new MeshBuilder(), down: new MeshBuilder() };
-  const merchandise = shopMerchandise(layout, terminals.plan.places, fittings.items);
-  const fitting = (f: Fitting): void => {
-    const lv = level(f.floor);
-    const h = plan.heightAt(f.floor, f.x, f.y);
-    const facing = f.heading - Math.PI / 2;
-    const display = merchandise.get(f);
-    const stocked = display ? model(display) : null;
-    if (stocked) {
-      at(lv, stocked.info.id, merchandisePlacement(f, stocked.info, h));
-      return;
-    }
-    const id = MODEL_OF[f.kind];
-    const m = id ? model(id) : null;
-    if (f.kind === 'gondola' && m) {
-      // Two shelf units back to back.
-      for (const s of [1, -1]) {
-        const off = (SIZE.gondola[1] / 4) * s;
-        at(lv, m.info.id, { x: f.x + Math.cos(facing) * off, y: f.y + Math.sin(facing) * off, h, facing: s > 0 ? facing : facing + Math.PI });
+  /** What the simulation lays out on one level: the library's models where it has them, made here where not. */
+  const fittingsOf = (lv: 'up' | 'down'): void => {
+    const placed = new Map<string, Placed[]>();
+    const at = (id: string, p: Placed): void => {
+      const list = placed.get(id) ?? [];
+      list.push(p);
+      placed.set(id, list);
+    };
+    const own = new MeshBuilder();
+    const { merchandise } = common();
+    const fitting = (f: Fitting): void => {
+      const h = plan.heightAt(f.floor, f.x, f.y);
+      const facing = f.heading - Math.PI / 2;
+      const display = merchandise.get(f);
+      const stocked = display ? model(display) : null;
+      if (stocked) {
+        at(stocked.info.id, merchandisePlacement(f, stocked.info, h));
+        return;
       }
-      return;
-    }
-    if (f.kind === 'trolleys' && m) {
-      // A row of trolleys nested one into the next.
-      for (let k = 0; k < 5; k += 1) {
-        const off = (k - 2) * 0.5;
-        at(lv, m.info.id, { x: f.x + Math.cos(facing) * off, y: f.y + Math.sin(facing) * off, h, facing });
-      }
-      return;
-    }
-    const b = own[lv];
-    if (f.kind === 'sink') {
-      // A mirror on the wall behind the basin, in its frame: proud of the wall's face, which is half the wall's thickness in from the room's outline.
-      const [fx, fy] = [Math.cos(facing), Math.sin(facing)];
-      const back = f.width / 2 - 0.075;
-      box(b, f.x - fx * back, f.y - fy * back, h + 1.38, h + 2.04, f.length / 2 - 0.06, 0.012, f.heading, MIRROR_FRAME, MIRROR_FRAME);
-      box(b, f.x - fx * (back - 0.012), f.y - fy * (back - 0.012), h + 1.41, h + 2.01, f.length / 2 - 0.09, 0.008, f.heading, MIRROR, MIRROR);
-    }
-    if (m) {
-      const [sx, sy, sz] = m.info.size;
-      at(lv, m.info.id, { x: f.x, y: f.y, h, facing, sx: f.length / sx, sy: f.height / sy, sz: f.width / sz });
-      return;
-    }
-    if (f.kind === 'backwall') {
-      const c = f.tint >= 0 ? BRAND[f.tint] : NO_BRAND;
-      box(b, f.x, f.y, h, h + f.height - 0.4, f.length / 2, f.width / 2, f.heading, rgb(0xe4e2dd), rgb(0xd0cdc6));
-      box(b, f.x, f.y, h + f.height - 0.4, h + f.height, f.length / 2, f.width / 2 + 0.02, f.heading, c, shade(c, 0.8));
-    } else if (f.kind === 'reader') {
-      box(b, f.x, f.y, h, h + f.height, 0.12, 0.12, f.heading, rgb(0x3a3f45), rgb(0x22262b));
-    } else if (f.kind === 'bins') {
-      // A stack of grey trays.
-      box(b, f.x, f.y, h, h + f.height, f.length / 2, f.width / 2, f.heading, rgb(0x8f959c), rgb(0x6f757c));
-    } else if (f.kind === 'stall') {
-      // Partitions either side on short legs, a pilaster at each front corner under a head rail,
-      // the door hung on one and open into the stall along its partition, and the toilet at the back.
-      const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
-      const [fx, fy] = [uy, -ux];
-      const [low, high] = [h + 0.15, h + f.height - 0.08];
-      const front = f.width / 2 - 0.02;
-      for (const side of [-1, 1]) {
-        const off = side * (f.length / 2 - 0.02);
-        box(b, f.x + ux * off, f.y + uy * off, low, high, 0.02, f.width / 2, f.heading, PARTITION, shade(PARTITION, 0.85));
-        const pilaster = side * (f.length / 2 - 0.09);
-        box(b, f.x + ux * pilaster + fx * front, f.y + uy * pilaster + fy * front, h, high, 0.09, 0.02, f.heading, PARTITION, shade(PARTITION, 0.85));
-      }
-      box(b, f.x + fx * front, f.y + fy * front, high, high + 0.05, f.length / 2, 0.03, f.heading, STEEL, STEEL);
-      // The door stands open, swung in from its hinge on the left pilaster to just short of square: clear of whoever walks in down the middle.
-      const hinge = -(f.length / 2 - 0.18);
-      // Into the stall is a quarter turn anticlockwise from the way its length runs.
-      const swing = f.heading + STALL_DOOR_OPEN;
-      const [hx, hy] = [f.x + ux * hinge + fx * front, f.y + uy * hinge + fy * front];
-      box(b, hx + Math.cos(swing) * 0.31, hy + Math.sin(swing) * 0.31, low, high - 0.1, 0.31, 0.015, swing, STALL_DOOR, shade(STALL_DOOR, 0.8));
-      if (model(TOILET_MODEL)) {
-        const back = f.width / 2 - TOILET.off - TOILET.depth / 2;
-        at(lv, TOILET_MODEL, { x: f.x - fx * back, y: f.y - fy * back, h, facing });
-      }
-    } else if (f.kind === 'screen') {
-      tiledWall(b, f.x - Math.cos(f.heading) * (f.length / 2), f.y - Math.sin(f.heading) * (f.length / 2), f.x + Math.cos(f.heading) * (f.length / 2), f.y + Math.sin(f.heading) * (f.length / 2), h, h + f.height);
-    } else if (f.kind === 'dryer') {
-      // On the wall at hand height, its spout under it.
-      box(b, f.x, f.y, h + 1.0, h + 1.0 + f.height, f.length / 2, f.width / 2, f.heading, DRYER, shade(DRYER, 0.85));
-      box(b, f.x, f.y, h + 0.95, h + 1.0, 0.06, f.width / 2 - 0.04, f.heading, MIRROR_FRAME, MIRROR_FRAME);
-    } else if (f.kind === 'idstand') {
-      // A slim pedestal on a foot, a dark top, and a document reader's screen standing on it, turned to the officer behind.
-      const [fx, fy] = [Math.cos(facing), Math.sin(facing)];
-      box(b, f.x, f.y, h, h + 0.03, 0.2, 0.17, f.heading, rgb(0x4a5058), rgb(0x343a41));
-      box(b, f.x, f.y, h + 0.03, h + f.height - 0.1, 0.07, 0.07, f.heading, rgb(0x59606a), rgb(0x3f454d));
-      box(b, f.x, f.y, h + f.height - 0.1, h + f.height - 0.05, f.length / 2, f.width / 2, f.heading, rgb(0x2f3439), rgb(0x23272c));
-      box(b, f.x - fx * 0.1, f.y - fy * 0.1, h + f.height - 0.05, h + f.height + 0.2, 0.15, 0.02, f.heading, rgb(0x1a2a3a), rgb(0x15181c));
-      box(b, f.x + fx * 0.08, f.y + fy * 0.08, h + f.height - 0.05, h + f.height - 0.03, 0.1, 0.07, f.heading, rgb(0x3f7fbf), rgb(0x2a567f));
-    } else if (f.kind === 'bench') {
-      // A steel table: its top, a shelf low down, and a leg at each corner.
-      const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
-      const [fx, fy] = [uy, -ux];
-      box(b, f.x, f.y, h + f.height - 0.04, h + f.height, f.length / 2, f.width / 2, f.heading, rgb(0xc7ccd1), rgb(0x9aa1a8));
-      box(b, f.x, f.y, h + 0.18, h + 0.21, f.length / 2 - 0.05, f.width / 2 - 0.05, f.heading, rgb(0xb3b9bf), rgb(0x8c939a));
-      for (const [s, t] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
-        const [a, c] = [s * (f.length / 2 - 0.05), t * (f.width / 2 - 0.05)];
-        box(b, f.x + ux * a + fx * c, f.y + uy * a + fy * c, h, h + f.height - 0.04, 0.02, 0.02, f.heading, rgb(0xa7aeb5), rgb(0x8c939a));
-      }
-    }
-  };
-  for (const f of fittings.items) fitting(f);
-
-  const signLocations = model(GATE_SIGN_MODEL) ? gateSigns(terminals) : [];
-  for (const sign of signLocations) at('up', GATE_SIGN_MODEL, sign);
-
-  // Seats at the gates: rows of two four-seat modules; armchairs in the lounges.
-  const seats = fittings.seats;
-  for (const g of fittings.groups) {
-    const lv = level(g.floor);
-    const h = plan.heightAt(g.floor, seats[g.first * 3], seats[g.first * 3 + 1]);
-    if (g.kind === 'gate') {
-      // T1 B and T2 D mix individual lounge chairs with beam seating. Keep every simulated
-      // seat centre, its pitch and the back-to-back clearance of the original bank.
-      const area = terminals.plan.places[g.place].area;
-      if ((area === 'B' || area === 'D') && Math.floor(g.first / 8) % 4 === 0 && model(TUB_CHAIR)) {
-        for (let k = 0; k < g.count; k += 1) {
-          const s = (g.first + k) * 3;
-          at(lv, TUB_CHAIR, { x: seats[s], y: seats[s + 1], h, facing: seats[s + 2], sx: 0.78, sz: 0.8 });
+      const id = MODEL_OF[f.kind];
+      const m = id ? model(id) : null;
+      if (f.kind === 'gondola' && m) {
+        // Two shelf units back to back.
+        for (const s of [1, -1]) {
+          const off = (SIZE.gondola[1] / 4) * s;
+          at(m.info.id, { x: f.x + Math.cos(facing) * off, y: f.y + Math.sin(facing) * off, h, facing: s > 0 ? facing : facing + Math.PI });
         }
+        return;
+      }
+      if (f.kind === 'trolleys' && m) {
+        // A row of trolleys nested one into the next.
+        for (let k = 0; k < 5; k += 1) {
+          const off = (k - 2) * 0.5;
+          at(m.info.id, { x: f.x + Math.cos(facing) * off, y: f.y + Math.sin(facing) * off, h, facing });
+        }
+        return;
+      }
+      const b = own;
+      if (f.kind === 'sink') {
+        // A mirror on the wall behind the basin, in its frame: proud of the wall's face, which is half the wall's thickness in from the room's outline.
+        const [fx, fy] = [Math.cos(facing), Math.sin(facing)];
+        const back = f.width / 2 - 0.075;
+        box(b, f.x - fx * back, f.y - fy * back, h + 1.38, h + 2.04, f.length / 2 - 0.06, 0.012, f.heading, MIRROR_FRAME, MIRROR_FRAME);
+        box(b, f.x - fx * (back - 0.012), f.y - fy * (back - 0.012), h + 1.41, h + 2.01, f.length / 2 - 0.09, 0.008, f.heading, MIRROR, MIRROR);
+      }
+      if (m) {
+        const [sx, sy, sz] = m.info.size;
+        at(m.info.id, { x: f.x, y: f.y, h, facing, sx: f.length / sx, sy: f.height / sy, sz: f.width / sz });
+        return;
+      }
+      if (f.kind === 'backwall') {
+        const c = f.tint >= 0 ? BRAND[f.tint] : NO_BRAND;
+        box(b, f.x, f.y, h, h + f.height - 0.4, f.length / 2, f.width / 2, f.heading, rgb(0xe4e2dd), rgb(0xd0cdc6));
+        box(b, f.x, f.y, h + f.height - 0.4, h + f.height, f.length / 2, f.width / 2 + 0.02, f.heading, c, shade(c, 0.8));
+      } else if (f.kind === 'reader') {
+        box(b, f.x, f.y, h, h + f.height, 0.12, 0.12, f.heading, rgb(0x3a3f45), rgb(0x22262b));
+      } else if (f.kind === 'bins') {
+        // A stack of grey trays.
+        box(b, f.x, f.y, h, h + f.height, f.length / 2, f.width / 2, f.heading, rgb(0x8f959c), rgb(0x6f757c));
+      } else if (f.kind === 'stall') {
+        // Partitions either side on short legs, a pilaster at each front corner under a head rail,
+        // the door hung on one and open into the stall along its partition, and the toilet at the back.
+        const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
+        const [fx, fy] = [uy, -ux];
+        const [low, high] = [h + 0.15, h + f.height - 0.08];
+        const front = f.width / 2 - 0.02;
+        for (const side of [-1, 1]) {
+          const off = side * (f.length / 2 - 0.02);
+          box(b, f.x + ux * off, f.y + uy * off, low, high, 0.02, f.width / 2, f.heading, PARTITION, shade(PARTITION, 0.85));
+          const pilaster = side * (f.length / 2 - 0.09);
+          box(b, f.x + ux * pilaster + fx * front, f.y + uy * pilaster + fy * front, h, high, 0.09, 0.02, f.heading, PARTITION, shade(PARTITION, 0.85));
+        }
+        box(b, f.x + fx * front, f.y + fy * front, high, high + 0.05, f.length / 2, 0.03, f.heading, STEEL, STEEL);
+        // The door stands open, swung in from its hinge on the left pilaster to just short of square: clear of whoever walks in down the middle.
+        const hinge = -(f.length / 2 - 0.18);
+        // Into the stall is a quarter turn anticlockwise from the way its length runs.
+        const swing = f.heading + STALL_DOOR_OPEN;
+        const [hx, hy] = [f.x + ux * hinge + fx * front, f.y + uy * hinge + fy * front];
+        box(b, hx + Math.cos(swing) * 0.31, hy + Math.sin(swing) * 0.31, low, high - 0.1, 0.31, 0.015, swing, STALL_DOOR, shade(STALL_DOOR, 0.8));
+        if (model(TOILET_MODEL)) {
+          const back = f.width / 2 - TOILET.off - TOILET.depth / 2;
+          at(TOILET_MODEL, { x: f.x - fx * back, y: f.y - fy * back, h, facing });
+        }
+      } else if (f.kind === 'screen') {
+        tiledWall(b, f.x - Math.cos(f.heading) * (f.length / 2), f.y - Math.sin(f.heading) * (f.length / 2), f.x + Math.cos(f.heading) * (f.length / 2), f.y + Math.sin(f.heading) * (f.length / 2), h, h + f.height);
+      } else if (f.kind === 'dryer') {
+        // On the wall at hand height, its spout under it.
+        box(b, f.x, f.y, h + 1.0, h + 1.0 + f.height, f.length / 2, f.width / 2, f.heading, DRYER, shade(DRYER, 0.85));
+        box(b, f.x, f.y, h + 0.95, h + 1.0, 0.06, f.width / 2 - 0.04, f.heading, MIRROR_FRAME, MIRROR_FRAME);
+      } else if (f.kind === 'idstand') {
+        // A slim pedestal on a foot, a dark top, and a document reader's screen standing on it, turned to the officer behind.
+        const [fx, fy] = [Math.cos(facing), Math.sin(facing)];
+        box(b, f.x, f.y, h, h + 0.03, 0.2, 0.17, f.heading, rgb(0x4a5058), rgb(0x343a41));
+        box(b, f.x, f.y, h + 0.03, h + f.height - 0.1, 0.07, 0.07, f.heading, rgb(0x59606a), rgb(0x3f454d));
+        box(b, f.x, f.y, h + f.height - 0.1, h + f.height - 0.05, f.length / 2, f.width / 2, f.heading, rgb(0x2f3439), rgb(0x23272c));
+        box(b, f.x - fx * 0.1, f.y - fy * 0.1, h + f.height - 0.05, h + f.height + 0.2, 0.15, 0.02, f.heading, rgb(0x1a2a3a), rgb(0x15181c));
+        box(b, f.x + fx * 0.08, f.y + fy * 0.08, h + f.height - 0.05, h + f.height - 0.03, 0.1, 0.07, f.heading, rgb(0x3f7fbf), rgb(0x2a567f));
+      } else if (f.kind === 'bench') {
+        // A steel table: its top, a shelf low down, and a leg at each corner.
+        const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
+        const [fx, fy] = [uy, -ux];
+        box(b, f.x, f.y, h + f.height - 0.04, h + f.height, f.length / 2, f.width / 2, f.heading, rgb(0xc7ccd1), rgb(0x9aa1a8));
+        box(b, f.x, f.y, h + 0.18, h + 0.21, f.length / 2 - 0.05, f.width / 2 - 0.05, f.heading, rgb(0xb3b9bf), rgb(0x8c939a));
+        for (const [s, t] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+          const [a, c] = [s * (f.length / 2 - 0.05), t * (f.width / 2 - 0.05)];
+          box(b, f.x + ux * a + fx * c, f.y + uy * a + fy * c, h, h + f.height - 0.04, 0.02, 0.02, f.heading, rgb(0xa7aeb5), rgb(0x8c939a));
+        }
+      }
+    };
+    for (const f of fittings.items) if (level(f.floor) === lv) fitting(f);
+
+    const signLocations = lv === 'up' && model(GATE_SIGN_MODEL) ? gateSigns(terminals) : [];
+    for (const sign of signLocations) at(GATE_SIGN_MODEL, sign);
+
+    // Seats at the gates: rows of two four-seat modules; armchairs in the lounges.
+    const seats = fittings.seats;
+    for (const g of fittings.groups) {
+      if (level(g.floor) !== lv) continue;
+      const h = plan.heightAt(g.floor, seats[g.first * 3], seats[g.first * 3 + 1]);
+      if (g.kind === 'gate') {
+        // T1 B and T2 D mix individual lounge chairs with beam seating. Keep every simulated
+        // seat centre, its pitch and the back-to-back clearance of the original bank.
+        const area = terminals.plan.places[g.place].area;
+        if ((area === 'B' || area === 'D') && Math.floor(g.first / 8) % 4 === 0 && model(TUB_CHAIR)) {
+          for (let k = 0; k < g.count; k += 1) {
+            const s = (g.first + k) * 3;
+            at(TUB_CHAIR, { x: seats[s], y: seats[s + 1], h, facing: seats[s + 2], sx: 0.78, sz: 0.8 });
+          }
+          continue;
+        }
+        for (let k = 0; k + 3 < g.count; k += 4) {
+          const a = g.first + k;
+          const z = a + 3;
+          at(SEAT_ROW, { x: (seats[a * 3] + seats[z * 3]) / 2, y: (seats[a * 3 + 1] + seats[z * 3 + 1]) / 2, h, facing: seats[a * 3 + 2] });
+        }
+      } else if (g.kind === 'lounge') {
+        for (let k = 0; k < g.count; k += 1) {
+          const s = g.first + k;
+          at(TUB_CHAIR, { x: seats[s * 3], y: seats[s * 3 + 1], h, facing: seats[s * 3 + 2] });
+        }
+      }
+    }
+
+    // Carousels: four modules of belt along each side, facing out, and an island and half circles of belt made here to match.
+    const carouselModel = model(CAROUSEL);
+    const plate = carouselModel ? extreme(carouselModel, 1) : rgb(0xb9bcc0);
+    const base = carouselModel ? extreme(carouselModel, -1) : rgb(0x3a3f45);
+    const mappedBelts = new MeshBuilder(), feeds = new MeshBuilder();
+    const claimSigns: Record<2 | 3, Carousel[]> = { 2: [], 3: [] };
+    for (const c of fittings.carousels) {
+      if (level(c.floor) !== lv) continue;
+      const h = c.level;
+      const inlet = claimFeed(feeds, c, h);
+      at(CAROUSEL, inlet);
+      if ((c.track || c.publicNumber !== undefined) && model(GATE_SIGN_MODEL)) {
+        at(GATE_SIGN_MODEL, { x: c.x, y: c.y, h, facing: c.heading + Math.PI / 2 });
+        claimSigns[c.publicTerminal ?? 2].push(c);
+      }
+      if (c.track) {
+        mappedClaimBelt(mappedBelts, c.track, h, carouselModel);
         continue;
       }
-      for (let k = 0; k + 3 < g.count; k += 4) {
-        const a = g.first + k;
-        const z = a + 3;
-        at(lv, SEAT_ROW, { x: (seats[a * 3] + seats[z * 3]) / 2, y: (seats[a * 3 + 1] + seats[z * 3 + 1]) / 2, h, facing: seats[a * 3 + 2] });
+      const ux = Math.cos(c.heading);
+      const uy = Math.sin(c.heading);
+      const off = CAROUSEL_WIDTH / 2 - 0.6;
+      for (let k = 0; k < 4; k += 1) {
+        const along = -CAROUSEL_STRAIGHT / 2 + 2 + k * 4;
+        for (const side of [1, -1]) {
+          at(CAROUSEL, { x: c.x + ux * along - uy * off * side, y: c.y + uy * along + ux * off * side, h, facing: c.heading + (side > 0 ? Math.PI / 2 : -Math.PI / 2) });
+        }
       }
-    } else if (g.kind === 'lounge') {
-      for (let k = 0; k < g.count; k += 1) {
-        const s = g.first + k;
-        at(lv, TUB_CHAIR, { x: seats[s * 3], y: seats[s * 3 + 1], h, facing: seats[s * 3 + 2] });
-      }
+      carouselEnds(own, c, h, plate, base, carouselModel);
     }
-  }
 
-  // Carousels: four modules of belt along each side, facing out, and an island and half circles of belt made here to match.
-  const carouselModel = model(CAROUSEL);
-  const plate = carouselModel ? extreme(carouselModel, 1) : rgb(0xb9bcc0);
-  const base = carouselModel ? extreme(carouselModel, -1) : rgb(0x3a3f45);
-  const mappedBelts = new MeshBuilder(), feeds = new MeshBuilder();
-  const claimSigns: Record<2 | 3, Carousel[]> = { 2: [], 3: [] };
-  for (const c of fittings.carousels) {
-    const lv = level(c.floor);
-    const h = c.level;
-    const inlet = claimFeed(feeds, c, h);
-    at(lv, CAROUSEL, inlet);
-    if ((c.track || c.publicNumber !== undefined) && model(GATE_SIGN_MODEL)) {
-      at(lv, GATE_SIGN_MODEL, { x: c.x, y: c.y, h, facing: c.heading + Math.PI / 2 });
-      claimSigns[c.publicTerminal ?? 2].push(c);
-    }
-    if (c.track) {
-      mappedClaimBelt(mappedBelts, c.track, h, carouselModel);
-      continue;
-    }
-    const ux = Math.cos(c.heading);
-    const uy = Math.sin(c.heading);
-    const off = CAROUSEL_WIDTH / 2 - 0.6;
-    for (let k = 0; k < 4; k += 1) {
-      const along = -CAROUSEL_STRAIGHT / 2 + 2 + k * 4;
-      for (const side of [1, -1]) {
-        at(lv, CAROUSEL, { x: c.x + ux * along - uy * off * side, y: c.y + uy * along + ux * off * side, h, facing: c.heading + (side > 0 ? Math.PI / 2 : -Math.PI / 2) });
-      }
-    }
-    carouselEnds(own[lv], c, h, plate, base, carouselModel);
-  }
+    // The baggage service offices' panels and doors.
+    if (lv === 'down') baggageServicePanels(own, fittings.baggageServices, serviceLevel);
 
-  // The baggage service offices' panels and doors.
-  baggageServicePanels(own.down, fittings.baggageServices, serviceLevel);
-
-  // Stanchions along every rope, stretched a little to fit each run.
-  const stanchion = model(STANCHIONS);
-  if (stanchion) {
-    const length = stanchion.info.size[0];
-    for (const rope of fittings.ropes) {
-      const lv = level(rope.floor);
-      const h = plan.heightAt(rope.floor, rope.pts[0], rope.pts[1]);
-      for (let i = 2; i < rope.pts.length; i += 2) {
-        const [x0, y0, x1, y1] = [rope.pts[i - 2], rope.pts[i - 1], rope.pts[i], rope.pts[i + 1]];
-        const len = Math.hypot(x1 - x0, y1 - y0);
-        if (len < 0.5) continue;
-        const n = Math.max(1, Math.round(len / length));
-        const heading = Math.atan2(y1 - y0, x1 - x0);
-        for (let k = 0; k < n; k += 1) {
-          const t = (k + 0.5) / n;
-          at(lv, STANCHIONS, { x: x0 + (x1 - x0) * t, y: y0 + (y1 - y0) * t, h, facing: heading - Math.PI / 2, sx: len / n / length });
+    // Stanchions along every rope, stretched a little to fit each run.
+    const stanchion = model(STANCHIONS);
+    if (stanchion) {
+      const length = stanchion.info.size[0];
+      for (const rope of fittings.ropes) {
+        if (level(rope.floor) !== lv) continue;
+        const h = plan.heightAt(rope.floor, rope.pts[0], rope.pts[1]);
+        for (let i = 2; i < rope.pts.length; i += 2) {
+          const [x0, y0, x1, y1] = [rope.pts[i - 2], rope.pts[i - 1], rope.pts[i], rope.pts[i + 1]];
+          const len = Math.hypot(x1 - x0, y1 - y0);
+          if (len < 0.5) continue;
+          const n = Math.max(1, Math.round(len / length));
+          const heading = Math.atan2(y1 - y0, x1 - x0);
+          for (let k = 0; k < n; k += 1) {
+            const t = (k + 0.5) / n;
+            at(STANCHIONS, { x: x0 + (x1 - x0) * t, y: y0 + (y1 - y0) * t, h, facing: heading - Math.PI / 2, sx: len / n / length });
+          }
         }
       }
     }
-  }
 
-  const detail: THREE.Object3D[] = [];
-  if (feeds.vertexCount) groups.down.add(solidMesh(feeds, flat, 'interior-down-claim-feed-hoods', false));
-  if (mappedBelts.vertexCount) groups.down.add(solidMesh(mappedBelts, flat, 'interior-down-mapped-claim-belts', false));
-  for (const terminal of [2, 3] as const) {
-    const faces = claimSignFaces(claimSigns[terminal], terminal);
-    if (faces) { groups.down.add(faces); detail.push(faces); }
-  }
-  const officeFaces = baggageServiceFaces(fittings.baggageServices, serviceLevel);
-  if (officeFaces) { groups.down.add(officeFaces); detail.push(officeFaces); }
-  const faces = gateSignFaces(signLocations);
-  if (faces) {
-    groups.up.add(faces);
-    detail.push(faces);
-  }
-  for (const lv of ['up', 'down'] as const) {
-    for (const [id, list] of placed[lv]) {
+    if (feeds.vertexCount) groups[lv].add(solidMesh(feeds, flat, `interior-${lv}-claim-feed-hoods`, false));
+    if (mappedBelts.vertexCount) groups[lv].add(solidMesh(mappedBelts, flat, `interior-${lv}-mapped-claim-belts`, false));
+    for (const terminal of [2, 3] as const) {
+      const faces = claimSignFaces(claimSigns[terminal], terminal);
+      if (faces) { groups[lv].add(faces); detail.push(faces); }
+    }
+    const officeFaces = lv === 'down' ? baggageServiceFaces(fittings.baggageServices, serviceLevel) : null;
+    if (officeFaces) { groups[lv].add(officeFaces); detail.push(officeFaces); }
+    const faces = gateSignFaces(signLocations);
+    if (faces) {
+      groups[lv].add(faces);
+      detail.push(faces);
+    }
+    for (const [id, list] of placed) {
       const m = model(id);
       if (!m || !list.length) continue;
       // In tiles, so that what is out of view is not drawn: each tile's copies are one mesh, culled whole.
@@ -840,19 +870,13 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
         groups[lv].add(mesh);
       }
     }
-    groups[lv].add(solidMesh(own[lv], flat, `interior-${lv}-own`, false));
-    groups[lv].visible = false;
-  }
+    groups[lv].add(solidMesh(own, flat, `interior-${lv}-own`, false));
+  };
 
   // ---- what moves: bags and trays ---------------------------------------------------------
   const claimBags = new LuggageBatches(models, 'interior-claim-bags', BAGS_ON_CAROUSEL * Math.max(1, fittings.carousels.length));
   const checkinBags = new LuggageBatches(models, 'interior-checkin-bags', BAGS_AT_CHECKIN);
   const checkinBelt = new CheckinBelt(models.get(MODEL_OF.desk!)?.geometry);
-  groups.down.add(claimBags.group);
-  groups.up.add(checkinBags.group);
-  const baggageStatic = buildBaggageStatic(terminals.baggageLogistics.network, models, layout);
-  groups.up.add(baggageStatic.departures);
-  groups.down.add(baggageStatic.arrivals);
   const trayBuilder = new MeshBuilder();
   box(trayBuilder, 0, 0, 0, 0.1, 0.3, 0.22, 0, rgb(0x8f959c), rgb(0x9fa5ab));
   box(trayBuilder, 0.05, 0, 0.1, 0.3, 0.17, 0.12, 0, rgb(0x2b2f36), rgb(0x3b4049));
@@ -864,7 +888,6 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   trays.count = 0;
   trays.frustumCulled = false;
   trays.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  groups.up.add(trays);
   const matrix = new THREE.Matrix4();
   let pickBagCap = 2048;
   let pickBagCount = 0;
@@ -891,10 +914,38 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     pickBagCount = i + 1;
   };
 
+  // ---- each level, when it is first wanted -----------------------------------------------
+  const network = terminals.baggageLogistics.network;
+  /** A level people walk on, with what moves on it and the belts of the baggage system they see there. */
+  const buildLevel = (lv: 'up' | 'down'): void => {
+    floorsOf(lv);
+    if (lv === 'up') gateCarpet();
+    wallsOf(lv);
+    fittingsOf(lv);
+    if (lv === 'up') groups.up.add(checkinBags.group, buildCheckinCollectors(network, models), trays);
+    else groups.down.add(claimBags.group, buildClaimFeeders(network, models));
+  };
+  const ready = new Set<InsideLevel>();
+  const build = (which: InsideLevel): void => {
+    if (ready.has(which)) return;
+    ready.add(which);
+    if (which === 'baggage') groups.baggage.add(buildBaggageHalls(network, models, layout));
+    else buildLevel(which === 'departures' ? 'up' : 'down');
+  };
+  for (const which of now) build(which);
+
   return {
     departures: groups.up,
     arrivals: groups.down,
-    baggage: baggageStatic.baggage,
+    baggage: groups.baggage,
+    build,
+    built: (which) => ready.has(which),
+    show(which): void {
+      if (which !== 'off') build(which);
+      groups.up.visible = which === 'departures';
+      groups.down.visible = which === 'arrivals';
+      groups.baggage.visible = which === 'baggage';
+    },
     drawnBags(): { count: number; id: Float64Array; pos: Float32Array } {
       return { count: pickBagCount, id: pickBagId, pos: pickBagPos };
     },
@@ -914,7 +965,8 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       pickBagCount = 0;
       const near = cameraDistance <= DETAIL_DISTANCE;
       for (const mesh of detail) mesh.visible = near;
-      if (groups.down.visible && claimBags.available) {
+      // Only a level that is built and shown has bags to move: one shown by hand before it is built has none.
+      if (ready.has('arrivals') && groups.down.visible && claimBags.available) {
         claimBags.begin();
         world.fittings.carousels.forEach((belt, index) => {
           for (const item of world.carouselCases(index, time)) {
@@ -936,7 +988,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
         });
         claimBags.end();
       }
-      if (!groups.up.visible) return;
+      if (!ready.has('departures') || !groups.up.visible) return;
       if (checkinBags.available) {
         // Each receipt is visible from its own release at the desk onto the transverse rear conveyor.
         checkinBags.begin();

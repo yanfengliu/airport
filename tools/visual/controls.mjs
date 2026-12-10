@@ -320,6 +320,11 @@ try {
   await run(600);
   const departuresLevel = await sfo('window.__sfo.layers()');
   await check('I lifts the roofs onto the departures level', (await page.isVisible('[data-inside="departures"].on')) && !departuresLevel.roofs && departuresLevel.departures && !departuresLevel.arrivals && departuresLevel.people, JSON.stringify(departuresLevel));
+  // Each level is built the first time it is shown (`setInside` in src/app/main.ts), so the first
+  // look inside waits for the departures level alone, not for the arrivals level and the baggage halls too.
+  const builtLevels = () => sfo(`['departures', 'arrivals', 'baggage'].map((level) => window.__sfo.stage.scene.getObjectByName('interior-' + level)?.children.length ?? -1)`);
+  const builtFirst = await builtLevels();
+  await check('the first look inside builds the departures level and no other', builtFirst[0] > 0 && builtFirst[1] === 0 && builtFirst[2] === 0, `parts in the departures, arrivals and baggage levels: ${builtFirst.join(', ')}`);
   await page.keyboard.press('KeyI');
   await run(600);
   const arrivalsLevel = await sfo('window.__sfo.layers()');
@@ -328,6 +333,8 @@ try {
   await run(600);
   const baggageLevel = await sfo('window.__sfo.layers()');
   await check('I a third time shows the baggage handling level', (await page.isVisible('[data-inside="baggage"].on')) && !baggageLevel.roofs && baggageLevel.baggage && !baggageLevel.departures && !baggageLevel.arrivals, JSON.stringify(baggageLevel));
+  const builtShown = await builtLevels();
+  await check('each level is built once it has been shown', builtShown.every((parts) => parts > 0), `parts in the departures, arrivals and baggage levels: ${builtShown.join(', ')}`);
   await page.keyboard.press('KeyI');
   await run(300);
   const roofsBack = await sfo('window.__sfo.layers()');
