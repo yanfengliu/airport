@@ -68,6 +68,8 @@ export class VehicleLayer {
   private readonly pose: Pose = { x: 0, y: 0, z: 0, heading: 0 };
   /** Vehicles are skipped when the camera is too far for them to cover a pixel. */
   maxDistance = 9000;
+  /** Where not to draw a vehicle: at (x, y), `z` metres up, as on a deck the Arrivals view leaves out (static/cut-away.ts). */
+  hidden: ((x: number, y: number, z: number) => boolean) | null = null;
 
   constructor(models: Models = new Map()) {
     this.group.name = 'vehicles';
@@ -126,6 +128,7 @@ export class VehicleLayer {
       for (const v of vehicles) {
         poseOf(v, alpha, pose);
         const { x, y, z, heading } = pose;
+        if (this.hidden?.(x, y, z)) continue;
         const c = Math.cos(heading);
         const s = Math.sin(heading);
         const list = this.fleets.get(v.kind);

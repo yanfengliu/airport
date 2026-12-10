@@ -46,6 +46,8 @@ export interface PickSources {
   } | null;
   poseOf?: (v: Vehicle, share: number, out: Pose) => void;
   share?: number;
+  /** Where a road vehicle is not drawn, and so not picked: as on a deck the Arrivals view leaves out. */
+  vehicleHidden?: ((x: number, y: number, z: number) => boolean) | null;
 }
 
 export function sameEntity(a: SelectedEntity | null, b: SelectedEntity | null): boolean {
@@ -233,6 +235,7 @@ export function pickEntity(
     for (const v of sim.roads.traffic.vehicles) {
       if (v.gone) continue;
       sources.poseOf(v, share, vehiclePoseScratch);
+      if (sources.vehicleHidden?.(vehiclePoseScratch.x, vehiclePoseScratch.y, vehiclePoseScratch.z)) continue;
       const proj = projectWorld(camera, box, vehiclePoseScratch.x, vehiclePoseScratch.y, vehiclePoseScratch.z + 1.0, scratch);
       if (!proj || proj.dist > 1400) continue;
       const radius = Math.max(10, Math.min(34, ((v.length * 0.42) * pxPerRad) / Math.max(1, proj.dist) + 5));

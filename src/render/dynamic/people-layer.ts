@@ -173,6 +173,11 @@ export class PeopleLayer {
   floors: boolean[] = [true, true, true];
   /** Whether to draw outdoor curbside walkers (sidewalks, center islands, crosswalks) even with roofs on. */
   showCurb = true;
+  /**
+   * Where not to draw a curbside walker drawn for being one, not for the floor they are on: at
+   * (x, y), `h` metres up, as on a walk the Arrivals view leaves out (static/cut-away.ts).
+   */
+  curbHidden: ((x: number, y: number, h: number) => boolean) | null = null;
   /** The seats the simulation sits people in, for drawing a party seated in a row. */
   fittings: Fittings | null = null;
   claims: ClaimProvider | null = null;
@@ -556,6 +561,12 @@ export class PeopleLayer {
     return false;
   }
 
+  /** Whether person `id`, at (x, y) and drawn for walking a curb, not for their floor, stands where `curbHidden` says. */
+  private leftOut(people: People, id: number, x: number, y: number, alpha: number): boolean {
+    if (!this.curbHidden || people.curb[id] === 0 || this.floors[people.floor[id]]) return false;
+    return this.curbHidden(x, y, people.ph[id] + (people.h[id] - people.ph[id]) * alpha);
+  }
+
   private drawNear(people: People, alpha: number): void {
     const seats = this.fittings?.seats;
     const showBridges = this.floors[0] || this.floors[1] || this.floors[2];
@@ -566,6 +577,7 @@ export class PeopleLayer {
       if (!people.alive[id] || people.act[id] === ACT.away || !shown) continue;
       const x = people.px[id] + (people.x[id] - people.px[id]) * alpha;
       const y = people.py[id] + (people.y[id] - people.py[id]) * alpha;
+      if (this.leftOut(people, id, x, y, alpha)) continue;
       const fx = x - this.nearX;
       const fy = y - this.nearY;
       if (fx * fx + fy * fy > this.reach2) continue;
@@ -818,6 +830,7 @@ export class PeopleLayer {
         if (!people.alive[id] || people.act[id] === ACT.away || this.drawnNear[id] || !shown) continue;
         const x = people.px[id] + (people.x[id] - people.px[id]) * alpha;
         const y = people.py[id] + (people.y[id] - people.py[id]) * alpha;
+        if (this.leftOut(people, id, x, y, alpha)) continue;
         const h = people.ph[id] + (people.h[id] - people.ph[id]) * alpha;
         // Face the way they are moving; standing people face the way the simulation turns them.
         const dx = people.x[id] - people.px[id];

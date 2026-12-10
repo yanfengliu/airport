@@ -179,6 +179,12 @@ async function start(): Promise<void> {
     peopleLayer.group.visible = true;
     peopleLayer.showCurb = true;
     peopleLayer.floors = [next === 'arrivals', next === 'departures', next === 'departures'];
+    // The Arrivals view leaves out what lies over the arrivals curbs and what stands on it, so that
+    // those at the curbs are seen from above (static/cut-away.ts).
+    const cutAway = next === 'arrivals';
+    world.cutAway.show(cutAway);
+    vehicleLayer.hidden = cutAway ? world.cutAway.over.standsOn : null;
+    peopleLayer.curbHidden = cutAway ? world.cutAway.over.standsOn : null;
   };
   const asked = params.get('inside');
   setInside(asked === 'departures' || asked === 'arrivals' || asked === 'baggage' ? asked : 'off');
@@ -266,6 +272,7 @@ async function start(): Promise<void> {
     interiors,
     poseOf,
     share: owed / CONFIG.dt,
+    vehicleHidden: vehicleLayer.hidden,
   });
   /** The entity shown in the inspector, the one the camera follows, and navigation back-history stack. */
   let selected: SelectedEntity | null = null;

@@ -62,7 +62,8 @@ function withBreakpoints(pts: readonly number[], suppress: ParapetSuppression): 
 
 /**
  * Sides, underside and parapets of a deck following a polyline of (x, y, z) triples. The running
- * surface itself is drawn by the caller, at z plus a small lift.
+ * surface itself is drawn by the caller, at z plus a small lift. `marks` gives the mark of each
+ * stretch from one of the points to the next (`MeshBuilder.mark`).
  */
 export function deck(
   b: MeshBuilder,
@@ -71,6 +72,7 @@ export function deck(
   c: RGB,
   parapet = 1.05,
   suppress?: ParapetSuppression,
+  marks?: ArrayLike<number>,
 ): void {
   const hasSuppress = Boolean(suppress && (suppress.left.length || suppress.right.length));
   const sub = hasSuppress ? withBreakpoints(pts, suppress!) : null;
@@ -78,6 +80,17 @@ export function deck(
   const cum = sub ? sub.cum : null;
   const n = line.length / 3;
   const half = width / 2 + 0.25;
+  const mark = b.mark;
+  // The stretch of `pts` each stretch of the line drawn is part of, where the parapets' breaks have added points to it.
+  const along: number[] = [0];
+  if (marks && cum) for (let i = 1; i < pts.length / 3; i += 1) along.push(along[i - 1] + Math.hypot(pts[i * 3] - pts[i * 3 - 3], pts[i * 3 + 1] - pts[i * 3 - 2]));
+  const stretchOf = (i: number): number => {
+    if (!cum) return i - 1;
+    const middle = (cum[i - 1] + cum[i]) / 2;
+    let k = 0;
+    while (k < along.length - 2 && along[k + 1] < middle) k += 1;
+    return k;
+  };
   let prev: number[] | null = null;
   for (let i = 0; i < n; i += 1) {
     const x = line[i * 3];
@@ -117,6 +130,7 @@ export function deck(
       b.vertex(x - lx * (half - 0.25), y - ly * (half - 0.25), inBotR, lx, ly, 0, c),
     ];
     if (prev) {
+      if (marks) b.mark = marks[stretchOf(i)];
       // Each quad is wound counter-clockwise as seen from the side its normal points to.
       b.quad(ring[1], prev[1], prev[0], ring[0]);
       b.quad(prev[3], ring[3], ring[2], prev[2]);
@@ -126,14 +140,25 @@ export function deck(
     }
     prev = ring;
   }
+  b.mark = mark;
 }
 
 /**
  * Columns under a deck, one bent every `spacing` metres wherever it is high enough to need them,
- * and not where `carried` says a building carries the deck instead.
+ * and not where `carried` says a building carries the deck instead. A bent takes the mark of the
+ * stretch of `marks` it stands under, going with the deck it holds.
  */
-export function piers(b: MeshBuilder, pts: readonly number[], width: number, c: RGB, spacing = 28, carried: (x: number, y: number) => boolean = () => false): void {
+export function piers(
+  b: MeshBuilder,
+  pts: readonly number[],
+  width: number,
+  c: RGB,
+  spacing = 28,
+  carried: (x: number, y: number) => boolean = () => false,
+  marks?: ArrayLike<number>,
+): void {
   const n = pts.length / 3;
+  const mark = b.mark;
   let over = spacing / 2;
   for (let i = 1; i < n; i += 1) {
     const x0 = pts[(i - 1) * 3];
@@ -156,6 +181,7 @@ export function piers(b: MeshBuilder, pts: readonly number[], width: number, c: 
       const [ux, uy, nx, ny] = [Math.cos(heading), Math.sin(heading), -Math.sin(heading), Math.cos(heading)];
       const footprint = [-1, 1].flatMap((a) => [-1, 1].map((c) => [x + ux * 0.9 * a + nx * across * c, y + uy * 0.9 * a + ny * across * c]));
       if (z > PIER_FROM && !footprint.some(([fx, fy]) => carried(fx, fy))) {
+        if (marks) b.mark = marks[i - 1];
         if (width > 13) {
           const ox = -Math.sin(heading) * width * 0.27;
           const oy = Math.cos(heading) * width * 0.27;
@@ -165,6 +191,7 @@ export function piers(b: MeshBuilder, pts: readonly number[], width: number, c: 
         } else {
           box(b, x, y, 0, z - DECK_THICKNESS, 0.9, Math.min(1.4, Math.max(0.6, width * 0.2)), heading, c, c);
         }
+        b.mark = mark;
       }
       s += spacing;
     }

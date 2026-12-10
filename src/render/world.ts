@@ -7,6 +7,7 @@ import { buildCurbDoors } from '../shared/curb-doors.ts';
 import { courtyard3 } from '../shared/courtyard3.ts';
 import type { Building, Layout, TerminalBuilding } from '../shared/layout.ts';
 import { pavingOf } from '../shared/paving.ts';
+import { overArrivalsCurbs } from '../shared/over-arrivals-curbs.ts';
 import { cuttingFloors, cuttings } from '../shared/road-cuttings.ts';
 import { insidePolygon, withinAny } from '../sim/terminal/fittings.ts';
 import { Lights } from './lights.ts';
@@ -16,6 +17,7 @@ import { buildAirfieldGround } from './static/airfield.ts';
 import { buildBridges, type BridgeEnd } from './static/bridges.ts';
 import { buildBuildings, type NightGlow } from './static/buildings.ts';
 import { buildCurbDeckMeshes } from './static/curb-decks.ts';
+import { CUT_AWAY, CutAway } from './static/cut-away.ts';
 import { buildCuttings } from './static/cuttings.ts';
 import { buildGroundGlow } from './static/glow.ts';
 import { buildKitBuildings, kitBuildings } from './static/kit-buildings.ts';
@@ -47,6 +49,8 @@ export interface StaticWorld {
   kit: ReturnType<typeof kitBuildings> | null;
   /** Fixed lights, and the moving ones other layers add each frame between `begin` and `end`. */
   lights: Lights;
+  /** What the Arrivals view leaves out, as it lies over the arrivals curbs, and leaving it out. */
+  cutAway: CutAway;
   /**
    * Advance animated parts: `seconds` is the simulation's time as drawn, so that they stand still
    * while it is paused; `day` runs from 0 (night) to 1.
@@ -111,8 +115,9 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map()): St
   const noPier = (x: number, y: number): boolean => inTerminal(x, y) || floors(x, y).length > 0;
   const paving = pavingOf(layout.roads.edges);
   const curbDecks = curbDecksOf(layout, paving);
-  group.add(buildRoads(layout.roads, noPier, cut.ends, curbDecks.suppressParapet));
-  group.add(buildCurbDeckMeshes(curbDecks));
+  const cutAway = new CutAway(overArrivalsCurbs(layout.roads.edges, curbDecks, layout.buildings.buildings));
+  group.add(buildRoads(layout.roads, noPier, cut.ends, curbDecks.suppressParapet, cutAway));
+  group.add(buildCurbDeckMeshes(curbDecks, cutAway));
   group.add(buildRail(layout.rail, noPier));
   // The airfield's furniture, drawn with the models: the gates' floodlights are on its masts.
   const furniture = models.size ? airfieldFurniture(layout) : null;
@@ -123,7 +128,7 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map()): St
   const kit = models.size ? kitBuildings(layout, new Map([...models].map(([id, m]) => [id, m.info.box]))) : null;
   if (kit) group.add(buildKitBuildings(kit.placements, models));
   const drawn = mappedBuildings(layout, kit?.replaced);
-  const buildings = buildBuildings({ ...layout.buildings, buildings: drawn.own }, facades);
+  const buildings = buildBuildings({ ...layout.buildings, buildings: drawn.own }, facades, undefined, true, cutAway);
   group.add(buildings.group);
   glows.push(...buildings.glows);
 
@@ -146,14 +151,15 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map()): St
 
   const lights = new Lights(layout.airfield, layout.roads, layout.land, undefined, furniture ? airfieldLamps(furniture) : null);
   group.add(lights.group);
-  const glow = buildGroundGlow(layout.airfield, layout.roads);
+  const glow = buildGroundGlow(layout.airfield, layout.roads, cutAway);
   group.add(glow.mesh);
 
   let meshes = 0;
   let triangles = 0;
   group.traverse((object) => {
     const mesh = object as THREE.Mesh;
-    if (!mesh.isMesh) return;
+    // What one view draws: a mesh or its twin without what is over the arrivals curbs, not both.
+    if (!mesh.isMesh || mesh.name.endsWith(CUT_AWAY)) return;
     meshes += 1;
     const geometry = mesh.geometry;
     triangles += (geometry.index ? geometry.index.count : geometry.attributes.position.count) / 3;
@@ -167,6 +173,7 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map()): St
     bridgeEnds: bridges.ends,
     kit,
     lights,
+    cutAway,
     update(seconds: number, day: number, view: FrameView): void {
       ground.animate(seconds);
       const night = Math.pow(1 - day, 1.5);

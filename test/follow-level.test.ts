@@ -72,6 +72,8 @@ describe('the level of what is followed, over its way through the airport', () =
 
   interface Journey { kind: 'in' | 'out' | 'bag' | 'garage'; ref: SimEntityRef; levels: (FloorLevelHint | null)[]; there: boolean[]; outdoors: boolean[] }
   const journeys: Journey[] = [];
+  /** The travellers walking out to a garage's deck, not to an arrivals curb. */
+  const toGarage = new Set<SimEntityRef>();
   const taken = { in: 0, out: 0 };
   for (let i = 0; i < p.high && (taken.in < 8 || taken.out < 8); i += 1) {
     if (!p.alive[i] || p.role[i] !== ROLE.passenger || p.curb[i] === 0) continue;
@@ -81,6 +83,7 @@ describe('the level of what is followed, over its way through the airport', () =
     if (taken[kind] >= 8) continue;
     taken[kind] += 1;
     journeys.push({ kind, ref: { kind: 'person', serial: p.serial[i] }, levels: [], there: [], outdoors: [] });
+    if (kind === 'out' && t.garageWalks.isWalking(i)) toGarage.add(journeys.at(-1)!.ref);
   }
   /** Travellers walking from their cars across a garage's deck to its elevator, as many as there are, up to six. */
   const fromDecks = new Set<number>();
@@ -132,10 +135,14 @@ describe('the level of what is followed, over its way through the airport', () =
 
   it('is the level of the curb out of doors and of the floor inside, and nothing once they are gone', () => {
     for (const j of journeys) {
+      // At an arrivals curb, under the departures roadway, the Arrivals view, which leaves the
+      // roadway out over it (src/shared/over-arrivals-curbs.ts); at a departures curb or on a
+      // garage's deck, the roofs.
+      const outdoors = j.kind === 'out' && !toGarage.has(j.ref) ? 'arrivals' : 'off';
       for (let i = 0; i < j.levels.length; i += 1) {
         if (!j.there[i]) expect(j.levels[i], `${JSON.stringify(j.ref)} gone at step ${i}`).toBeNull();
         else expect(j.levels[i], `${JSON.stringify(j.ref)} there at step ${i}`).not.toBeNull();
-        if (j.outdoors[i]) expect(j.levels[i], `${JSON.stringify(j.ref)} out of doors at step ${i}`).toBe('off');
+        if (j.outdoors[i]) expect(j.levels[i], `${JSON.stringify(j.ref)} out of doors at step ${i}`).toBe(outdoors);
       }
     }
   });
@@ -161,10 +168,15 @@ describe('the level of what is followed, over its way through the airport', () =
     }
   });
 
-  it('stays on the curb with a traveller walking out until they are gone, and is nothing after', () => {
-    for (const j of journeys.filter((x) => x.kind === 'out')) expect(['off', 'off,'].includes(runs(j.levels).join()), runs(j.levels).join('>')).toBe(true);
-    const gone = journeys.filter((j) => j.kind === 'out' && runs(j.levels).join() === 'off,');
-    expect(gone.length, 'travellers who left by car within the ten minutes').toBeGreaterThanOrEqual(3);
+  it('stays on the arrivals level with a traveller walking out to an arrivals curb until they are gone, on the roofs with one out to a garage, and is nothing after', () => {
+    const out = journeys.filter((x) => x.kind === 'out');
+    for (const j of out) {
+      const level = toGarage.has(j.ref) ? 'off' : 'arrivals';
+      expect([level, `${level},`].includes(runs(j.levels).join()), runs(j.levels).join('>')).toBe(true);
+    }
+    expect(out.filter((j) => !toGarage.has(j.ref)).length, 'travellers walking out to an arrivals curb').toBeGreaterThanOrEqual(4);
+    const gone = out.filter((j) => runs(j.levels).at(-1) === null);
+    expect(gone.filter((j) => !toGarage.has(j.ref)).length, 'travellers who left an arrivals curb by car within the ten minutes').toBeGreaterThanOrEqual(3);
     // What a jump to them takes, by contrast, is a guess for someone it cannot find.
     for (const j of gone) expect(floorHintForEntity(sim, j.ref)).toBe('departures');
   });

@@ -20,6 +20,7 @@ import { cuttingsSeen } from './cuttings-seen.mjs';
 import { roadZoomCoverage } from './road-visibility.mjs';
 import { pausedPictures, stoodStill } from './paused.mjs';
 import { BOARD_STATUSES } from '../../src/sim/airside/flights.ts';
+import { KIT_BUILDINGS } from '../../src/shared/kit-buildings.ts';
 import { ARTIFACTS, controlsFolder, prune, report } from './prune.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -475,16 +476,16 @@ try {
       const left = Math.hypot(end.x - p.x[id], end.y - p.y[id]);
       const who = { serial: p.serial[id], x: p.x[id], y: p.y[id], h: p.h[id], left };
       if (p.curb[id] === 1 && left >= 5 && left <= 40 && atDoor(end)) walkIn.push(who);
-      if (p.curb[id] === 2 && left >= 3) walkOut.push(who);
+      // Out to an arrivals curb, not across a garage's deck to their car, whose level is the roofs'.
+      if (p.curb[id] === 2 && left >= 3 && !t.garageWalks.isWalking(id)) walkOut.push(who);
     }
     const nearest = (a, b) => a.left - b.left;
     return { walkIn: walkIn.sort(nearest).slice(0, 4), walkOut: walkOut.sort(nearest).slice(0, 4) };
   });
-  const curbWalkers = await findCurbWalkers();
-  /** Pick the first of `candidates` a click on them picks, and follow them with the inspector's Follow, starting from inside the departures level; the one followed, or null. */
-  const pickAndFollow = async (candidates) => {
+  /** Pick the first of `candidates` a click on them picks, and follow them with the inspector's Follow, starting from inside `level`; the one followed, or null. */
+  const pickAndFollow = async (candidates, level = 'departures') => {
     for (const who of candidates) {
-      await page.click('[data-inside="departures"]');
+      await page.click(`[data-inside="${level}"]`);
       await page.evaluate((s) => window.__sfo.camera.setView({ x: s.x, y: s.y, h: s.h, distance: 16, tilt: 50, bearing: 20 }, true), who);
       await page.waitForFunction(() => window.__sfo.settled(), null, { timeout: 15_000 });
       await run(300);
@@ -522,6 +523,7 @@ try {
       return frames;
     });
   };
+  const curbWalkers = await findCurbWalkers();
   const comingIn = await pickAndFollow(curbWalkers.walkIn);
   if (comingIn) {
     const shownAtStart = await sfo('window.__sfo.insideLevel()');
@@ -542,20 +544,22 @@ try {
   }
   await page.keyboard.press('Escape');
   // Picked afresh: those nearest their ride when the first was followed may have gone in it since.
+  // The level of someone at an arrivals curb is the arrivals level, whose view leaves out the
+  // departures roadway over the curb (src/shared/over-arrivals-curbs.ts).
   const walkingOut = (await findCurbWalkers()).walkOut;
   const goingOut = await pickAndFollow(walkingOut);
   if (goingOut) {
     const shownAtStart = await sfo('window.__sfo.insideLevel()');
     const frames = await followFrames(() => !window.__sfo.followingEntity());
     const levelAtEnd = await page.evaluate((serial) => window.__sfo.levelOf({ kind: 'person', serial }), goingOut.serial);
-    const notCurb = frames.filter((x) => x.shown !== 'off');
+    const notCurb = frames.filter((x) => x.shown !== 'arrivals');
     await check(
-      'following a traveller out to their ride keeps the curb shown once they are gone',
-      shownAtStart === 'off' && frames.some((x) => x.f === goingOut.serial) && frames.at(-1)?.f === null && levelAtEnd === null && notCurb.length === 0,
+      'following a traveller out to their ride keeps the arrivals curb shown once they are gone',
+      shownAtStart === 'arrivals' && frames.some((x) => x.f === goingOut.serial) && frames.at(-1)?.f === null && levelAtEnd === null && notCurb.length === 0,
       `traveller ${goingOut.serial}: shown on following ${shownAtStart}; ${frames.length} frames, following at the end ${frames.at(-1)?.f}, their level at the end ${levelAtEnd}; ${notCurb.length} frames showing ${[...new Set(notCurb.map((x) => x.shown))].join(', ') || 'another level'}`,
     );
   } else {
-    await check('following a traveller out to their ride keeps the curb shown once they are gone', false, `none of ${walkingOut.length} travellers walking out could be picked and followed`);
+    await check('following a traveller out to their ride keeps the arrivals curb shown once they are gone', false, `none of ${walkingOut.length} travellers walking out could be picked and followed`);
   }
   await page.keyboard.press('Escape');
   // One walking in from their car across a garage's deck: the deck, then the departures level from
@@ -610,6 +614,135 @@ try {
     );
   } else {
     await check('following a traveller in from a garage deck shows the deck, then the departures level, and follows them out of its elevator into the hall', false, `none of ${deckWalkers.length} travellers walking in across a garage deck could be picked and followed`);
+  }
+  await page.keyboard.press('Escape');
+  // A traveller followed out of baggage claim to an arrivals curb and on until they are gone is
+  // seen, and picked by a click where they are drawn, the whole way. The arrivals curbs lie under
+  // the departures roadway, which hid them from every view above it until the Arrivals view left it
+  // out over the curbs (10 December). Every frame: the level they are on and the one shown, and
+  // what a click where they are drawn picks; every few frames drawn, whether they are seen there,
+  // by drawing the picture with the people and without them and reading the two back. Looked at
+  // from straight over them, so that only what lies over them can hide them: from aside, so can a
+  // column standing between, as one of the AirTrain's on Terminal 3's curb once did. The marks of
+  // their planned path are left out of the looks: the pin over where they are going stands over
+  // them once they are there. Two things the Arrivals view draws stand over some of the curbs, both
+  // found on 10 December and left as they are, and a look that they alone hide them in is counted
+  // apart: the Domestic Garage's car park, laid in copies of the kit's model over the whole box
+  // round its footprint, over some of the islands and outer roads; and the arrivals level's own
+  // halls, whose walls, glass and signs stand over the walks beside them where the map has a hall
+  // reach past its terminal's outline, and over the doorway they go out by.
+  await page.click('[data-inside="arrivals"]');
+  await run(300);
+  const leaving = await page.evaluate(() => {
+    const t = window.__sfo.sim().terminals;
+    const p = t.people;
+    const out = [];
+    for (let id = 0; id < p.high; id += 1) {
+      if (!p.alive[id] || p.role[id] !== 0 || p.curb[id] !== 0 || p.floor[id] !== 0) continue;
+      // Making for a door out to an arrivals curb, and a car there (`toWay`).
+      const door = t.curbWalks.doorAt(t.curbExitDoor[id]);
+      if (!door) continue;
+      const left = Math.hypot(door.cx - p.x[id], door.cy - p.y[id]);
+      if (left >= 6 && left <= 40) out.push({ serial: p.serial[id], x: p.x[id], y: p.y[id], h: p.h[id], left });
+    }
+    return out.sort((a, b) => a.left - b.left).slice(0, 6);
+  });
+  const outOfClaim = await pickAndFollow(leaving, 'arrivals');
+  if (outOfClaim) {
+    await page.evaluate(() => window.__sfo.camera.setView({ tilt: 0, distance: 16 }, true));
+    await page.evaluate(({ serial, carParkName }) => {
+      const { stage } = window.__sfo;
+      const { renderer } = stage;
+      const gl = renderer.getContext();
+      const people = stage.scene.getObjectByName('people');
+      const carPark = stage.scene.getObjectByName(carParkName);
+      const halls = stage.scene.getObjectByName('interior-arrivals');
+      const path = stage.scene.getObjectByName('selection-planned-path');
+      const canvas = renderer.domElement;
+      const BLOCK = 9;
+      /** The middle of the picture round (x, y) on the page, drawn as it is now. */
+      const block = (x, y) => {
+        renderer.render(stage.scene, stage.camera);
+        const rect = canvas.getBoundingClientRect();
+        const bx = Math.round(((x - rect.left) / rect.width) * gl.drawingBufferWidth) - (BLOCK >> 1);
+        const by = Math.round(gl.drawingBufferHeight - ((y - rect.top) / rect.height) * gl.drawingBufferHeight) - (BLOCK >> 1);
+        const data = new Uint8Array(BLOCK * BLOCK * 4);
+        gl.readPixels(bx, by, BLOCK, BLOCK, gl.RGBA, gl.UNSIGNED_BYTE, data);
+        return data;
+      };
+      /** The share of the block round (x, y) that the people drawn there change. */
+      const seen = (x, y) => {
+        const marked = path?.visible ?? false;
+        if (path) path.visible = false;
+        const shown = block(x, y);
+        people.visible = false;
+        const without = block(x, y);
+        people.visible = true;
+        if (path) path.visible = marked;
+        renderer.render(stage.scene, stage.camera);
+        let n = 0;
+        for (let i = 0; i < shown.length; i += 4) if (Math.abs(shown[i] - without[i]) + Math.abs(shown[i + 1] - without[i + 1]) + Math.abs(shown[i + 2] - without[i + 2]) > 24) n += 1;
+        return n / (shown.length / 4);
+      };
+      const frames = (window.__seenFrames = []);
+      let drawn = 0;
+      const tick = () => {
+        const f = window.__sfo.followingEntity();
+        const t = window.__sfo.sim().terminals;
+        const i = t.personBySerial(serial);
+        const pt = f ? window.__sfo.screenOfPerson(serial) : null;
+        const frame = { f: f ? (f.serial ?? null) : null, level: f ? window.__sfo.levelOf(f) : null, shown: window.__sfo.insideLevel(), alive: i >= 0, out: i >= 0 && t.people.curb[i] !== 0, picked: null, seen: null };
+        if (pt?.onScreen) {
+          const pick = window.__sfo.pickEntityAt(pt.x, pt.y);
+          frame.picked = pick?.kind === 'person' ? pick.serial : (pick?.kind ?? null);
+          if (drawn % 6 === 0) {
+            frame.seen = seen(pt.x, pt.y);
+            // What alone hides them, of the car park and the halls, if they do: each, then both.
+            if (frame.seen < 0.3) {
+              for (const hiders of [[carPark], [halls], [carPark, halls]]) {
+                if (!hiders.every((x) => x?.visible)) continue;
+                for (const x of hiders) x.visible = false;
+                const shown = seen(pt.x, pt.y) >= 0.3;
+                for (const x of hiders) x.visible = true;
+                if (!shown) continue;
+                frame.hiddenBy = hiders.map((x) => x.name).join(' and ');
+                break;
+              }
+            }
+          }
+          drawn += 1;
+        }
+        frames.push(frame);
+        if (frames.length < 20_000 && window.__seenFrames === frames) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    }, { serial: outOfClaim.serial, carParkName: `kit-${KIT_BUILDINGS.garage.id}` });
+    await page.click('[data-speed="5"]');
+    await page.waitForFunction(() => !window.__sfo.followingEntity(), null, { timeout: 240_000 }).catch(() => {});
+    await run(300);
+    await page.click('[data-speed="0"]');
+    const frames = await page.evaluate(() => {
+      const frames = window.__seenFrames;
+      window.__seenFrames = null;
+      return frames;
+    });
+    // The frame they are gone in can still be following them: the view lets go in the next.
+    const there = frames.filter((x) => x.f === outOfClaim.serial && x.alive);
+    const drawnFrames = there.filter((x) => x.picked !== null || x.seen !== null);
+    const outFrames = there.filter((x) => x.out);
+    const missed = drawnFrames.filter((x) => x.picked !== outOfClaim.serial);
+    const samples = drawnFrames.filter((x) => x.seen !== null);
+    const hidden = samples.filter((x) => x.seen < 0.3 && !x.hiddenBy);
+    const knownHiders = Object.entries(Object.groupBy(samples.filter((x) => x.hiddenBy), (x) => x.hiddenBy)).map(([by, list]) => `${list.length} by ${by}`);
+    const outSamples = samples.filter((x) => x.out && x.seen >= 0.3);
+    const offLevel = there.filter((x) => x.level !== 'arrivals' || x.shown !== 'arrivals');
+    await check(
+      'a traveller followed out of baggage claim to the arrivals curb is seen and picked where drawn the whole way',
+      outFrames.length >= 30 && outSamples.length >= 5 && missed.length === 0 && hidden.length === 0 && offLevel.length === 0 && frames.at(-1)?.f === null && frames.at(-1)?.shown === 'arrivals',
+      `traveller ${outOfClaim.serial}: ${there.length} frames followed, ${outFrames.length} of them out of doors; ${missed.length} of ${drawnFrames.length} frames drawn picking someone or something else (${[...new Set(missed.map((x) => x.picked))].join(', ')}); ${hidden.length} of ${samples.length} looks not seeing them, and ${knownHiders.join(', ') || 'none'} alone (${outSamples.length} seeing them out of doors, least seen ${Math.min(...samples.map((x) => x.seen)).toFixed(2)}); ${offLevel.length} frames on or showing another level; following at the end ${frames.at(-1)?.f}, showing ${frames.at(-1)?.shown}`,
+    );
+  } else {
+    await check('a traveller followed out of baggage claim to the arrivals curb is seen and picked where drawn the whole way', false, `none of ${leaving.length} travellers making for a curb door could be picked and followed`);
   }
   await page.keyboard.press('Escape');
   await page.click('[data-speed="1"]');

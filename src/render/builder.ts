@@ -28,6 +28,16 @@ export class MeshBuilder {
   private uvs: number[] = [];
   private indices: number[] = [];
   private count = 0;
+  /**
+   * The mark of the triangles added from now on: 0, or 1 for one that a view leaves out, as the
+   * Arrivals view leaves out what lies over the arrivals curbs (src/render/static/cut-away.ts).
+   * Marking adds nothing and moves nothing: the mesh is built as it would be without.
+   */
+  mark = 0;
+  /** Where the mark changed, as pairs: the triangle from which on, and the mark from there. */
+  private readonly markRuns: number[] = [];
+  private lastMark = 0;
+  private anyMarked = false;
 
   get vertexCount(): number {
     return this.count;
@@ -35,6 +45,29 @@ export class MeshBuilder {
 
   get triangleCount(): number {
     return this.indices.length / 3;
+  }
+
+  private marked(): void {
+    if (this.mark === this.lastMark) return;
+    this.markRuns.push(this.indices.length / 3, this.mark);
+    this.lastMark = this.mark;
+    if (this.mark !== 0) this.anyMarked = true;
+  }
+
+  /** The index of the triangles not marked, in the order they were added; null if none is marked. */
+  unmarkedIndex(): number[] | null {
+    if (!this.anyMarked) return null;
+    const out: number[] = [];
+    const keep = (from: number, to: number): void => {
+      for (let i = from * 3; i < to * 3; i += 1) out.push(this.indices[i]);
+    };
+    let [from, mark] = [0, 0];
+    for (let i = 0; i < this.markRuns.length; i += 2) {
+      if (mark === 0) keep(from, this.markRuns[i]);
+      [from, mark] = [this.markRuns[i], this.markRuns[i + 1]];
+    }
+    if (mark === 0) keep(from, this.indices.length / 3);
+    return out;
   }
 
   /** Add a vertex given in map coordinates with a map-space normal (nx east, ny north, nz up). */
@@ -48,11 +81,13 @@ export class MeshBuilder {
   }
 
   tri(a: number, b: number, c: number): void {
+    this.marked();
     this.indices.push(a, b, c);
   }
 
   /** Two triangles a-b-c, a-c-d; give the corners counter-clockwise seen from the front. */
   quad(a: number, b: number, c: number, d: number): void {
+    this.marked();
     this.indices.push(a, b, c, a, c, d);
   }
 
@@ -229,6 +264,8 @@ export interface RibbonOptions {
   to?: number;
   /** How far a corner's mitre may lengthen the strip's width, as the least cosine of half its turn. */
   mitre?: number;
+  /** The mark of the stretch from each point to the next (`MeshBuilder.mark`); unmarked without. */
+  marks?: ArrayLike<number>;
 }
 
 /**
@@ -238,6 +275,8 @@ export interface RibbonOptions {
 export function ribbon(b: MeshBuilder, pts: readonly number[], stride: 2 | 3, width: number, c: RGB, options: RibbonOptions = {}): void {
   const n = pts.length / stride;
   if (n < 2) return;
+  const mark = b.mark;
+  const marks = options.marks;
   const half = width / 2;
   const lift = options.lift ?? 0;
   const offset = options.offset ?? 0;
@@ -262,10 +301,14 @@ export function ribbon(b: MeshBuilder, pts: readonly number[], stride: 2 | 3, wi
     const toRight = options.rights ? options.rights[i] : w - offset;
     const left = b.vertex(x + lx * toLeft, y + ly * toLeft, h, 0, 0, 1, c, options.lefts ? (half - toLeft) / width : 0, v);
     const right = b.vertex(x - lx * toRight, y - ly * toRight, h, 0, 0, 1, c, options.rights ? (half + toRight) / width : 1, v);
-    if (i > from) b.quad(prevRight, right, left, prevLeft);
+    if (i > from) {
+      if (marks) b.mark = marks[i - 1];
+      b.quad(prevRight, right, left, prevLeft);
+    }
     prevLeft = left;
     prevRight = right;
   }
+  b.mark = mark;
 }
 
 /** An upward-facing disc, for covering the gap where ribbons meet. */

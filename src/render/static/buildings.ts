@@ -6,6 +6,7 @@ import type { Building, BuildingKind, Buildings } from '../../shared/layout.ts';
 import { MeshBuilder, box, fillPolygon, rgb, shade, wallPolygon, type RGB } from '../builder.ts';
 import type { FacadeTextures } from '../textures.ts';
 import { solidMesh } from './common.ts';
+import type { CutAway } from './cut-away.ts';
 
 /** A material whose emissive channel is switched on at night, and how bright it gets. */
 export interface NightGlow {
@@ -95,9 +96,17 @@ function gableHouse(walls: MeshBuilder, roofs: MeshBuilder, x: number, y: number
 
 /**
  * The mapped buildings, but those `skip` says not to; and the houses, drawn as boxes, unless
- * `houses` is false, as when building only the parts of a terminal's roof.
+ * `houses` is false, as when building only the parts of a terminal's roof. `cut` gives each mesh
+ * with a building over an arrivals curb in it a twin without it, which the Arrivals view draws
+ * instead (cut-away.ts).
  */
-export function buildBuildings(data: Buildings, facades: FacadeTextures, skip: (b: Building) => boolean = () => false, houses = true): { group: THREE.Group; glows: NightGlow[] } {
+export function buildBuildings(
+  data: Buildings,
+  facades: FacadeTextures,
+  skip: (b: Building) => boolean = () => false,
+  houses = true,
+  cut?: CutAway,
+): { group: THREE.Group; glows: NightGlow[] } {
   const group = new THREE.Group();
   group.name = 'buildings';
   const plain = new MeshBuilder();
@@ -105,8 +114,11 @@ export function buildBuildings(data: Buildings, facades: FacadeTextures, skip: (
   const decks = new MeshBuilder();
   const roofs = new MeshBuilder();
 
+  const builders = [plain, windowed, decks, roofs];
   for (const b of data.buildings) {
     if (skip(b)) continue;
+    const mark = cut?.over.buildings.has(b) ? 1 : 0;
+    for (const builder of builders) builder.mark = mark;
     const h = hash(b.poly.outer[0], b.poly.outer[1]);
     const wall = pick(WALLS[b.kind], h);
     const roof = pick(ROOFS[b.kind], (h * 7.31) % 1);
@@ -125,6 +137,8 @@ export function buildBuildings(data: Buildings, facades: FacadeTextures, skip: (
       wallPolygon(plain, b.poly, b.height, b.height + 0.6, shade(wall, 0.92));
     }
   }
+
+  for (const builder of builders) builder.mark = 0;
 
   for (let i = 0; houses && i < data.boxes.length; i += 6) {
     const x = data.boxes[i];
@@ -161,9 +175,15 @@ export function buildBuildings(data: Buildings, facades: FacadeTextures, skip: (
     roughness: 0.9,
     metalness: 0,
   });
-  group.add(solidMesh(plain, plainMaterial, 'building-walls'));
-  group.add(solidMesh(windowed, windowMaterial, 'building-windows'));
-  group.add(solidMesh(decks, deckMaterial, 'building-decks'));
-  group.add(solidMesh(roofs, roofMaterial, 'building-roofs'));
+  for (const [builder, material, name] of [
+    [plain, plainMaterial, 'building-walls'],
+    [windowed, windowMaterial, 'building-windows'],
+    [decks, deckMaterial, 'building-decks'],
+    [roofs, roofMaterial, 'building-roofs'],
+  ] as const) {
+    const mesh = solidMesh(builder, material, name);
+    group.add(mesh);
+    cut?.twin(mesh, builder);
+  }
   return { group, glows: [{ material: windowMaterial, strength: 1.1 }, { material: deckMaterial, strength: 0.7 }] };
 }

@@ -3,9 +3,12 @@
 
 import * as THREE from 'three';
 import { KERB_RISE, type CurbCrosswalk, type CurbDecks, type CurbStrip } from '../../shared/curb-decks.ts';
+import { CUT_BELOW } from '../../shared/road-cuttings.ts';
 import { ELEVATED_FROM } from '../../shared/road-spec.ts';
 import { MeshBuilder, shade, type RGB } from '../builder.ts';
-import { ORDER, PALETTE, decalMaterial, decalMesh, slabTexture, solidMesh } from './common.ts';
+import { OPENED, ORDER, PALETTE, decalMaterial, decalMesh, slabTexture, solidMesh } from './common.ts';
+import type { CutAway } from './cut-away.ts';
+import { mark } from './cuttings.ts';
 
 /** World-space metres per repeat of the concrete sidewalk slab texture. */
 const SLAB_TILE = 8;
@@ -53,15 +56,22 @@ function addStrip(
   kerbTone: RGB,
   fasciaTone: RGB,
   soffitTone: RGB,
+  marks?: ArrayLike<number>,
 ): void {
   const secs = strip.sections;
   const n = secs.length;
   if (n < 2) return;
   const isIsland = strip.kind === 'island';
+  // The mark of each stretch between two sections, and of the cap at either end its stretch's.
+  const [topMark, sideMark] = [topMesh.mark, sideMesh.mark];
+  const mark = (i: number): void => {
+    topMesh.mark = sideMesh.mark = marks ? marks[i] : topMark;
+  };
 
   for (let i = 0; i < n - 1; i += 1) {
     const s0 = secs[i];
     const s1 = secs[i + 1];
+    mark(i);
     // Top walking surface: (A0, B0, B1, A1), normal = normalize((B0 - A0) x (A1 - A0)) pointing +Z.
     const ux = s0.bx - s0.ax;
     const uy = s0.by - s0.ay;
@@ -179,6 +189,7 @@ function addStrip(
   }
 
   // Start end cap (facing -T) and finish end cap (facing +T).
+  mark(0);
   const first = secs[0];
   const next = secs[1];
   const fl = Math.hypot(next.ax - first.ax, next.ay - first.ay) || 1;
@@ -198,6 +209,7 @@ function addStrip(
     strip.elevated ? fasciaTone : kerbTone,
   );
 
+  mark(n - 2);
   const prev = secs[n - 2];
   const last = secs[n - 1];
   const ll = Math.hypot(last.ax - prev.ax, last.ay - prev.ay) || 1;
@@ -216,6 +228,8 @@ function addStrip(
     0,
     strip.elevated ? fasciaTone : kerbTone,
   );
+  topMesh.mark = topMark;
+  sideMesh.mark = sideMark;
 }
 
 function addCrosswalk(builder: MeshBuilder, cw: CurbCrosswalk, lift: number, paint: RGB): void {
@@ -243,8 +257,12 @@ function addCrosswalk(builder: MeshBuilder, cw: CurbCrosswalk, lift: number, pai
   }
 }
 
-/** Build the 3D meshes for all terminal sidewalks, center islands and crosswalks. */
-export function buildCurbDeckMeshes(decks: CurbDecks): THREE.Group {
+/**
+ * Build the 3D meshes for all terminal sidewalks, center islands and crosswalks. `cut` gives each
+ * that has some over an arrivals curb a twin without it, which the Arrivals view draws instead
+ * (cut-away.ts).
+ */
+export function buildCurbDeckMeshes(decks: CurbDecks, cut?: CutAway): THREE.Group {
   const group = new THREE.Group();
   group.name = 'curb-decks';
 
@@ -259,7 +277,10 @@ export function buildCurbDeckMeshes(decks: CurbDecks): THREE.Group {
   const fasciaTone = PALETTE.concrete;
   const soffitTone = shade(PALETTE.concrete, 0.7);
 
-  for (const strip of decks.sidewalks) addStrip(topBuilder, sideBuilder, strip, sidewalkTop, kerbTone, fasciaTone, soffitTone);
+  const marksOf = (strip: CurbStrip): Uint8Array | undefined => cut?.over.strips.get(strip);
+  /** Each strip whose top is drawn, the pieces bridging two of them too. */
+  const drawn: CurbStrip[] = [...decks.sidewalks, ...decks.islands];
+  for (const strip of decks.sidewalks) addStrip(topBuilder, sideBuilder, strip, sidewalkTop, kerbTone, fasciaTone, soffitTone, marksOf(strip));
   // Bridge tiny angular pie-slice seams where two consecutive curb edges of the same building and
   // floor meet at a bend (e.g. lane-count transitions along a curved terminal frontage).
   for (const a of decks.sidewalks) {
@@ -270,26 +291,56 @@ export function buildCurbDeckMeshes(decks: CurbDecks): THREE.Group {
       const gapA = Math.hypot(start.ax - end.ax, start.ay - end.ay);
       const gapB = Math.hypot(start.bx - end.bx, start.by - end.by);
       if (gapA > 3 || gapB > 8 || (gapA < 0.05 && gapB < 0.05)) continue;
-      addStrip(topBuilder, sideBuilder, { ...a, sections: [end, start] }, sidewalkTop, kerbTone, fasciaTone, soffitTone);
+      // Left out with either stretch it bridges.
+      const bridged = (marksOf(a)?.[a.sections.length - 2] ?? 0) || (marksOf(b)?.[0] ?? 0);
+      const bridge = { ...a, sections: [end, start] };
+      addStrip(topBuilder, sideBuilder, bridge, sidewalkTop, kerbTone, fasciaTone, soffitTone, [bridged]);
+      drawn.push(bridge);
     }
   }
-  for (const strip of decks.islands) addStrip(topBuilder, sideBuilder, strip, islandTop, kerbTone, fasciaTone, soffitTone);
+  for (const strip of decks.islands) addStrip(topBuilder, sideBuilder, strip, islandTop, kerbTone, fasciaTone, soffitTone, marksOf(strip));
 
   for (const cw of decks.crosswalks) {
+    raisedWalks.mark = cut?.over.crosswalks.has(cw) ? 1 : 0;
     if (cw.z > ELEVATED_FROM) addCrosswalk(raisedWalks, cw, ELEVATED_STRIPE_LIFT, PALETTE.paintWhite);
     else addCrosswalk(groundWalks, cw, 0, PALETTE.paintWhite);
   }
+  raisedWalks.mark = 0;
 
   if (topBuilder.vertexCount) {
     const topMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: slabTexture(), roughness: 0.9, metalness: 0 });
-    group.add(solidMesh(topBuilder, topMat, 'curb-sidewalks'));
+    const tops = solidMesh(topBuilder, topMat, 'curb-sidewalks');
+    group.add(tops);
+    cut?.twin(tops, topBuilder);
   }
   if (sideBuilder.vertexCount) {
     const sideMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 });
-    group.add(solidMesh(sideBuilder, sideMat, 'curb-structures'));
+    const sides = solidMesh(sideBuilder, sideMat, 'curb-structures');
+    group.add(sides);
+    cut?.twin(sides, sideBuilder);
   }
   if (groundWalks.vertexCount) {
     group.add(decalMesh(groundWalks, ORDER.paintText + 1, decalMaterial(), 'curb-crosswalks-ground'));
+  }
+  // With what lies over the arrivals curbs left out, an arrivals walk that lies below the ground,
+  // as Terminal 1's sidewalk does down to its sunken road, is seen with the ground left undrawn
+  // over it, as over a road in a cutting (cuttings.ts): marked where it is seen, at its own height,
+  // so that no gap opens at its edges.
+  const sunken = new MeshBuilder();
+  for (const strip of cut ? drawn : []) {
+    if (strip.floor !== 'arrivals' || strip.elevated || !strip.sections.some((q) => Math.min(q.za, q.zb) < -CUT_BELOW)) continue;
+    for (let i = 0; i + 1 < strip.sections.length; i += 1) {
+      const [s0, s1] = [strip.sections[i], strip.sections[i + 1]];
+      addQuad(sunken, [s0.ax, s0.ay, s0.za], [s0.bx, s0.by, s0.zb], [s1.bx, s1.by, s1.zb], [s1.ax, s1.ay, s1.za], 0, 0, 1, sidewalkTop);
+    }
+  }
+  if (cut && sunken.vertexCount) {
+    const opening = new THREE.Mesh(sunken.build(), mark(OPENED));
+    opening.name = 'curb-sunken-openings';
+    opening.renderOrder = -1000;
+    opening.matrixAutoUpdate = false;
+    group.add(opening);
+    cut.only(opening);
   }
   if (raisedWalks.vertexCount) {
     const walkMat = new THREE.MeshLambertMaterial({
@@ -303,6 +354,7 @@ export function buildCurbDeckMeshes(decks: CurbDecks): THREE.Group {
     mesh.receiveShadow = true;
     mesh.matrixAutoUpdate = false;
     group.add(mesh);
+    cut?.twin(mesh, raisedWalks);
   }
 
   return group;

@@ -32,7 +32,7 @@ const FOOT = shade(PALETTE.concrete, 0.74);
 const DARK = rgb(0x0b0c0e);
 
 /** Drawn into the stencil and nowhere else, whatever is in front of it. */
-function mark(ref: number): THREE.Material {
+export function mark(ref: number): THREE.Material {
   return new THREE.MeshBasicMaterial({
     colorWrite: false,
     depthWrite: false,

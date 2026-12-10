@@ -256,7 +256,15 @@ export function inspectGarageCar(sim: Sim, carId: number): GarageCarInspection |
  * navigating back through inspector history.
  */
 export function floorHintForEntity(sim: Sim, entity: SimEntityRef): FloorLevelHint {
-  if (entity.kind === 'aircraft' || entity.kind === 'rampCrew' || entity.kind === 'vehicle' || entity.kind === 'garageCar') {
+  if (entity.kind === 'vehicle') {
+    // On an arrivals curb's road, under the departures roadway, the Arrivals view sees it from
+    // above, leaving out the roadway over the curb (src/shared/over-arrivals-curbs.ts); anywhere
+    // else on the roads, the view with the roofs on.
+    const v = sim.roads?.traffic.vehicles.find((w) => w.id === entity.id && !w.gone);
+    const link = v ? sim.roads?.net.links[v.link] : undefined;
+    return link && sim.layout.roads.edges[link.edge]?.curb?.floor === 'arrivals' ? 'arrivals' : 'off';
+  }
+  if (entity.kind === 'aircraft' || entity.kind === 'rampCrew' || entity.kind === 'garageCar') {
     return 'off';
   }
   const t = sim.terminals;
@@ -271,7 +279,10 @@ export function floorHintForEntity(sim: Sim, entity: SimEntityRef): FloorLevelHi
   if (entity.kind === 'person') {
     const idx = t.personBySerial(entity.serial);
     if (idx < 0 || !t.people.alive[idx]) return 'departures';
-    if (t.people.curb[idx] > 0) return 'off';
+    // At an arrivals curb, under the departures roadway, the Arrivals view sees them from above,
+    // leaving out the roadway over the curb (src/shared/over-arrivals-curbs.ts); at any other
+    // curb or out on a garage's deck, the view with the roofs on.
+    if (t.people.curb[idx] > 0) return t.people.floor[idx] === FLOOR.arrivals ? 'arrivals' : 'off';
     if (t.people.bridge[idx] > 0) return 'departures';
     const floor = t.people.floor[idx];
     return floor === FLOOR.arrivals ? 'arrivals' : 'departures';

@@ -10,6 +10,7 @@ import { MeshBuilder, disc, ribbon, shade, type RGB } from '../builder.ts';
 import { LANE_PERIOD, laneRibbonWidth, laneTexture, type LaneSpec } from '../textures.ts';
 import { ORDER, PALETTE, decalMaterial, decalMesh, grainTexture, solidMesh } from './common.ts';
 import { roadSurface } from './road-surface.ts';
+import type { CutAway } from './cut-away.ts';
 import { deck, piers } from './structures.ts';
 
 /** Classes drawn as plain asphalt, without lane paint. */
@@ -164,13 +165,15 @@ export function junctionDiscs(roads: Roads): { x: number; y: number; z: number; 
  * The roads. `carried` says where a deck needs no pier under it, as where a building carries it,
  * and `open` gives the ends of the tunnels that are in the open (shared/road-cuttings.ts): the rest
  * of a tunnel is not drawn, but for the airside passages through the terminals' ground floors,
- * which are on the ground (shared/apron-roads.ts).
+ * which are on the ground (shared/apron-roads.ts). `cut` gives each deck that lies over an arrivals
+ * curb a twin without it, which the Arrivals view draws instead (cut-away.ts).
  */
 export function buildRoads(
   roads: Roads,
   carried: (x: number, y: number) => boolean = () => false,
   open: Cuttings['ends'] = [],
   suppressParapet?: ReadonlyMap<number, ParapetSuppression>,
+  cut?: CutAway,
 ): THREE.Group {
   const group = new THREE.Group();
   group.name = 'roads';
@@ -184,14 +187,16 @@ export function buildRoads(
   const concrete = PALETTE.concrete;
   const white: RGB = [1, 1, 1];
 
-  const lay = (e: RoadEdge, suppress?: ParapetSuppression): void => {
+  // `marks`: the stretches of its deck over an arrivals curb, which the Arrivals view leaves out
+  // with the bents that hold them up.
+  const lay = (e: RoadEdge, suppress?: ParapetSuppression, marks?: Uint8Array): void => {
     const spec = laneSpec(e);
     const width = laneRibbonWidth(spec);
     const runs = heightRuns(e);
     const up = runs.some((run) => run.up);
     if (up) {
-      deck(structure, e.pts, width, concrete, 1.05, suppress);
-      piers(structure, e.pts, width, concrete, undefined, carried);
+      deck(structure, e.pts, width, concrete, 1.05, suppress, marks);
+      piers(structure, e.pts, width, concrete, undefined, carried, marks);
     } else if (maxZ(e) > RAISED_FROM) {
       // Raised a little, as where a road comes off a deck or onto one: its sides down to the
       // ground, so that it does not float.
@@ -206,7 +211,7 @@ export function buildRoads(
       const tone = e.cls === 'airside' ? shade(PALETTE.asphalt, 1.25) : PALETTE.asphalt;
       for (const run of runs) {
         const stretch = { from: run.from, to: run.to };
-        if (run.up) ribbon(plainDeck, surface, 3, width, tone, { vLength: width, ...sides, ...stretch });
+        if (run.up) ribbon(plainDeck, surface, 3, width, tone, { vLength: width, ...sides, ...stretch, marks });
         else {
           if (e.cls === 'local') ribbon(casing, e.pts, 3, width + 2.4, PALETTE.roadCasing, { ...cased, ...stretch });
           ribbon(plain, e.pts, 3, width, tone, { vLength: width, ...sides, ...stretch });
@@ -229,14 +234,14 @@ export function buildRoads(
       }
       for (const run of heightRuns(e, strip.from, strip.to)) {
         const laid = { vLength: LANE_PERIOD, lefts: strip.lefts, rights: strip.rights, from: run.from, to: run.to };
-        if (run.up) ribbon(entry.raised, surface, 3, width, white, laid);
+        if (run.up) ribbon(entry.raised, surface, 3, width, white, { ...laid, marks });
         else ribbon(entry.ground, e.pts, 3, width, white, laid);
       }
     }
   };
   for (let i = 0; i < roads.edges.length; i += 1) {
     const e = roads.edges[i];
-    if (!e.tunnel || passageOnTheGround(e)) lay(e, suppressParapet?.get(i));
+    if (!e.tunnel || passageOnTheGround(e)) lay(e, suppressParapet?.get(i), cut?.over.segments.get(i));
   }
   // The open end of a tunnel is the tunnel's road for as far as it is open, with its own edge lines.
   for (const end of open) {
@@ -307,11 +312,15 @@ export function buildRoads(
   group.add(roadSurface(plain, decalMaterial({ map: grain }), 'road-plain'));
   group.add(decalMesh(junction, ORDER.junction, decalMaterial({ map: grain }), 'road-junctions'));
   const deckMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 });
-  group.add(solidMesh(structure, deckMaterial, 'road-structures'));
+  const structures = solidMesh(structure, deckMaterial, 'road-structures');
+  group.add(structures);
+  cut?.twin(structures, structure);
   // A deck's running surface is lit as the ground's is, so that a road is one colour where it comes
   // down off a deck: the sky's light on the solid things of the scene is not on what is painted
   // on the ground, and would make every deck paler than the road either side of it.
-  group.add(roadSurface(plainDeck, new THREE.MeshLambertMaterial({ vertexColors: true, map: grain }), 'road-plain-decks', true));
+  const plainDecks = roadSurface(plainDeck, new THREE.MeshLambertMaterial({ vertexColors: true, map: grain }), 'road-plain-decks', true);
+  group.add(plainDecks);
+  cut?.twin(plainDecks, plainDeck);
   // The layers in their order: on the ground by being drawn one after another, on a deck by each
   // standing a hair nearer the eye than the one below. Entries that differ only in `layer` share
   // one CanvasTexture so identical road specs are neither painted nor uploaded twice.
@@ -328,7 +337,9 @@ export function buildRoads(
     if (entry.raised.vertexCount) {
       const nearer = entry.layer - LAYER.lesser;
       const material = new THREE.MeshLambertMaterial({ map: texture, polygonOffset: nearer !== 0, polygonOffsetFactor: -nearer, polygonOffsetUnits: -2 * nearer });
-      group.add(roadSurface(entry.raised, material, `road-deck-${key}`, true));
+      const raised = roadSurface(entry.raised, material, `road-deck-${key}`, true);
+      group.add(raised);
+      cut?.twin(raised, entry.raised);
     }
   }
   return group;
