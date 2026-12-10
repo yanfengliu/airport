@@ -164,8 +164,9 @@ try {
     }
 
     // The terminals inside, close up, cut away: the busiest gate's seating, checkpoint and check-in,
-    // and the claim hall carousel with most bags on it.
-    for (const [inside, kind, distance] of [['departures', 'holdroom', 60], ['departures', 'checkpoint', 70], ['departures', 'checkin', 55], ['arrivals', 'claim', 60]]) {
+    // the claim hall carousel with most bags on it, and the arrivals curb where most are waiting for
+    // a ride, seen from over the roadway the Arrivals view leaves out there.
+    for (const [inside, kind, distance] of [['departures', 'holdroom', 60], ['departures', 'checkpoint', 70], ['departures', 'checkin', 55], ['arrivals', 'claim', 60], ['arrivals', 'curb', 70]]) {
       await page.click(`[data-inside="${inside}"]`);
       await page.evaluate(([kind, distance]) => {
         const t = window.__sfo.sim().terminals;
@@ -175,6 +176,20 @@ try {
             const n = t.bagsOnCarousel(i);
             if (!best || n > best.n) best = { x: c.x, y: c.y, h: c.level, n };
           });
+        } else if (kind === 'curb') {
+          // Out of doors on the arrivals level: at an arrivals curb, or walking out to one.
+          const p = t.people;
+          const out = [];
+          for (let id = 0; id < p.high; id += 1) if (p.alive[id] && p.curb[id] !== 0 && p.floor[id] === 0) out.push(id);
+          for (const id of out) {
+            let n = 0;
+            for (const other of out) if (Math.hypot(p.x[other] - p.x[id], p.y[other] - p.y[id]) < 30) n += 1;
+            if (!best || n > best.n) best = { x: p.x[id], y: p.y[id], h: p.h[id], n };
+          }
+          // Nobody there, late at night: the middle of the first arrivals curb's road.
+          const road = window.__sfo.sim().layout.roads.edges.find((e) => e.curb?.floor === 'arrivals');
+          const mid = 3 * Math.floor(road.pts.length / 6);
+          best ??= { x: road.pts[mid], y: road.pts[mid + 1], h: road.pts[mid + 2], n: 0 };
         } else {
           for (const [id, q] of t.queues) {
             const p = t.plan.places[id];

@@ -48,6 +48,10 @@
     {
       "id": 11,
       "theme": "walks-checkpoints-restrooms"
+    },
+    {
+      "id": 12,
+      "theme": "arrivals-curbs-seen"
     }
   ]
 }
