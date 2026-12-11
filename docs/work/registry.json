@@ -56,6 +56,10 @@
     {
       "id": 13,
       "theme": "car-parks-within-outlines"
+    },
+    {
+      "id": 14,
+      "theme": "people-tests-every-seed"
     }
   ]
 }
