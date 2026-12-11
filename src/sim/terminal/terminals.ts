@@ -669,9 +669,15 @@ interface HeldAside {
    * they go home once let go (`missed`), not before.
    */
   missed?: boolean;
-  /** The pace they are led at, m/s, and whether their officer walks briskly to be a step behind them again (`keepEscorts`). */
+  /**
+   * When they were led off, seconds on the clock, the pace they are led at, m/s, and their officer
+   * leading them: standing until a second after they set off, walking at that pace, walking briskly
+   * to be a step behind them again, or no longer kept a step behind them, there or gone on
+   * (`keepEscorts`).
+   */
+  leading?: number;
   led?: number;
-  brisk?: boolean;
+  escort?: 'standing' | 'walking' | 'brisk' | 'done';
 }
 
 /** Seconds someone held stands by their bag for an officer before they are let go: longer than any walk along a checkpoint's aisle. */
@@ -5099,32 +5105,39 @@ export class Terminals {
     // officer five metres behind); with them behind the door a while, and back to the post.
     const pace = Math.min(people.speed[person], STAFF_PACE);
     people.speed[person] = pace;
-    people.speed[police] = pace;
+    // Standing until a second after they set off, and on after them by the same points (`keepEscorts`).
+    people.speed[police] = 0;
+    h.leading = this.now;
     h.led = pace;
-    people.setScript(police, withinScript([STEP.wait, 1, ...there, STEP.away, S.police, ...toPost]));
+    h.escort = 'standing';
+    people.setScript(police, withinScript([...there, STEP.away, S.police, ...toPost]));
     this.screened.held += 1;
   }
 
   /**
-   * Each officer leading someone held to the staff door a step behind them (`leadAway`): at the pace
-   * they are led at, and briskly while further back. They set off a second after them by the same
-   * points, and until 11 December walked at that pace all the way, so that where each stood from
-   * the first point, and the part of a step each lost arriving at it, could leave the officer two
-   * seconds behind, 2.34 m at 1.17 m/s (Checkpoint C, seed 5 from 07:00, in
-   * test/checkpoint-officers.test.ts).
+   * Each officer leading someone held to the staff door a step behind them (`leadAway`): standing
+   * until a second after they set off, then at the pace they are led at, and briskly while further
+   * back. Until 11 December the officer's script waited a second and walked at that pace all the
+   * way, and setting off after the wait cost them a step; where each stood from the first point,
+   * and the part of a step each lost arriving at it, could leave them two seconds behind, 2.34 m at
+   * 1.17 m/s (Checkpoint C, seed 5 from 07:00, in test/checkpoint-officers.test.ts). Only their own
+   * pace is changed, and once the one held is behind the door, or the officer there or gone on, it
+   * is the pace they were led at again.
    */
   private keepEscorts(): void {
     const people = this.people;
-    const { behind, brisk } = CONFIG.screening.held;
+    const { setOffAfter, behind, brisk } = CONFIG.screening.held;
     for (const [person, h] of this.held) {
       const police = h.police;
-      if (h.state !== 'led' || h.led === undefined || police < 0 || people.alive[police] !== 1 || people.serial[police] !== h.policeSerial) continue;
-      // Behind the door, or the officer there or gone on: led there, at the pace they were led at.
-      const far = people.alive[person] === 1 && people.serial[person] === h.serial && people.act[person] !== ACT.away && people.act[police] !== ACT.away
-        && people.floor[police] === people.floor[person] && Math.hypot(people.x[police] - people.x[person], people.y[police] - people.y[person]) > behind;
-      if (far === (h.brisk === true)) continue;
-      h.brisk = far;
-      people.speed[police] = far ? h.led * brisk : h.led;
+      if (h.state !== 'led' || h.leading === undefined || h.led === undefined || h.escort === undefined || h.escort === 'done') continue;
+      if (police < 0 || people.alive[police] !== 1 || people.serial[police] !== h.policeSerial) continue;
+      const along = people.alive[person] === 1 && people.serial[person] === h.serial && people.act[person] !== ACT.away && people.act[police] !== ACT.away && people.floor[police] === people.floor[person];
+      const apart = along ? Math.hypot(people.x[police] - people.x[person], people.y[police] - people.y[person]) : 0;
+      const standing = h.escort === 'standing' && this.now < h.leading + setOffAfter;
+      const escort = !along ? 'done' : standing ? 'standing' : apart > behind ? 'brisk' : 'walking';
+      if (escort === h.escort) continue;
+      h.escort = escort;
+      people.speed[police] = escort === 'standing' ? 0 : escort === 'brisk' ? h.led * brisk : h.led;
     }
   }
 
@@ -5133,8 +5146,8 @@ export class Terminals {
     const h = this.held.get(person);
     if (!h) return;
     this.held.delete(person);
-    // Their officer no longer walking briskly to be a step behind them (`keepEscorts`).
-    if (h.brisk && h.led !== undefined && this.people.alive[h.police] === 1 && this.people.serial[h.police] === h.policeSerial) this.people.speed[h.police] = h.led;
+    // Their officer at the pace they were led at, if not so already (`keepEscorts`).
+    if ((h.escort === 'standing' || h.escort === 'brisk') && h.led !== undefined && this.people.alive[h.police] === 1 && this.people.serial[h.police] === h.policeSerial) this.people.speed[h.police] = h.led;
     if (this.holding.get(h.place.id) === person) this.holding.delete(h.place.id);
     const key = h.place.id * 1024 + h.server;
     if (this.searchUntil.get(key) === Infinity) this.searchUntil.set(key, this.now);

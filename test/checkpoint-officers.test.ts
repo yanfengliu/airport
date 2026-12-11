@@ -494,13 +494,17 @@ describe('a security checkpoint at work', () => {
     }
   }, 180_000);
 
-  it('brings an officer who falls behind the one they lead back to a step behind them, at a brisk walk', () => {
-    // Until 11 December the officer leading someone held to the staff door walked at the pace they
-    // were led at all the way there, a second behind them by the same points; and where each stood
-    // from the first point, and the part of a step each lost arriving at it, could leave the
-    // officer two seconds behind the whole way, 2.34 m at 1.17 m/s (Checkpoint C, seed 5 from
-    // 07:00, in 'sees someone held through…' below). Here each officer sets off three seconds
-    // after the one they lead rather than one, so that every one of them falls behind.
+  it('sets the officer leading someone held off a second after them, and brings one who falls behind back to a step behind them at a brisk walk', () => {
+    // Until 11 December the officer leading someone held to the staff door had a second's wait in
+    // their script, lost a step setting off after it, and walked at the pace the one held was led
+    // at all the way there. Where each stood from the first point, and the part of a step each lost
+    // arriving at it, could leave them two seconds behind the whole way (2.34 m at 1.17 m/s at
+    // Checkpoint C, seed 5 from 07:00, in 'sees someone held through…' below), or once they walked
+    // briskly while further back, over two metres behind for the first seconds of it (Checkpoint F,
+    // seed 8 from 07:00, with the walk that looks on past its next stretch). Here each one led
+    // hurries on at twice that pace for their first two seconds, so that every officer falls two
+    // to three metres behind: they are to set off a second after the one held sets off, half a
+    // second after being called to lead them, and be a step behind them again twelve seconds in.
     const held = CONFIG.screening.held as { share: number; away: [number, number]; police: number };
     const kept = { ...held };
     const search = CONFIG.screening.search as { share: number };
@@ -511,9 +515,10 @@ describe('a security checkpoint at work', () => {
       const sim = new Sim(layout, { seed: 8, startTime: 7 * 3600, people: true });
       const t = sim.terminals!;
       const p = t.people;
-      // Each one led, by serial: their officer, when they were first seen led, and the officer's
-      // distance from them at each step of the way from ten seconds in.
-      const cases = new Map<number, { id: number; place: string; officer: number; led: number; apart: number[]; away: boolean }>();
+      // Each one led, by serial: their officer, where the officer stood and when they set off, when
+      // the one held was first seen led and at what pace, and the officer's distance from them at
+      // each step of the way from twelve seconds in.
+      const cases = new Map<number, { id: number; place: string; officer: number; x: number; y: number; setOff: number; led: number; pace: number; apart: number[]; away: boolean }>();
       for (let k = 0; k < (45 * 60) / DT; k += 1) {
         sim.step();
         const now = sim.time;
@@ -521,19 +526,24 @@ describe('a security checkpoint at work', () => {
           if (h.state !== 'led' || h.police < 0) continue;
           const serial = p.serial[h.person];
           let c = cases.get(serial);
-          if (!c) {
-            // The officer is to set off a second after them: two seconds later still.
-            if (p.act[h.police] !== ACT.wait) continue;
-            p.until[h.police] += 2;
-            cases.set(serial, (c = { id: h.person, place: h.place.name, officer: h.police, led: now, apart: [], away: false }));
-          }
+          const o = h.police;
+          if (!c) cases.set(serial, (c = { id: h.person, place: h.place.name, officer: o, x: p.x[o], y: p.y[o], setOff: -1, led: now, pace: p.speed[h.person], apart: [], away: false }));
+          if (c.setOff < 0 && Math.hypot(p.x[o] - c.x, p.y[o] - c.y) > 0.05) c.setOff = now;
           if (c.away) continue;
-          if (p.act[h.person] === ACT.away) c.away = true;
-          else if (now - c.led > 10 && p.act[c.officer] !== ACT.away) c.apart.push(Math.hypot(p.x[c.officer] - p.x[h.person], p.y[c.officer] - p.y[h.person]));
+          if (p.act[h.person] === ACT.away) {
+            c.away = true;
+            continue;
+          }
+          // Hurrying on for two seconds, and at the pace they are led at after.
+          p.speed[h.person] = now - c.led < 2 ? 2 * c.pace : c.pace;
+          if (now - c.led > 12 && p.act[o] !== ACT.away) c.apart.push(Math.hypot(p.x[o] - p.x[h.person], p.y[o] - p.y[h.person]));
         }
       }
+      const set = [...cases.values()].filter((c) => c.setOff >= 0);
+      expect(set.length, 'officers seen setting off').toBeGreaterThanOrEqual(10);
+      for (const c of set) expect(c.setOff - c.led, `#${p.serial[c.id]} at ${c.place}: the officer set off after, seconds`).toBeLessThanOrEqual(1.5);
       const seen = [...cases.values()].filter((c) => c.apart.length > 0);
-      expect(seen.length, 'led long enough to be seen ten seconds in').toBeGreaterThanOrEqual(3);
+      expect(seen.length, 'led long enough to be seen twelve seconds in').toBeGreaterThanOrEqual(10);
       for (const c of seen) {
         const who = `#${p.serial[c.id]} at ${c.place}`;
         expect(Math.min(...c.apart), `${who}: the officer's nearest`).toBeGreaterThan(0.45);
