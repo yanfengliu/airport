@@ -212,14 +212,19 @@ describe('SFO visible end-to-end baggage lifecycle, logistics and personnel', ()
         if (!b || b.stage === 'stowed') continue;
         rec.seenPastSix = true;
         rec.stages.add(b.stage);
-        if (b.zone !== 'hidden') {
-          if (rec.lastPos) {
-            const jump = Math.hypot(b.x - rec.lastPos.x, b.y - rec.lastPos.y, b.h - rec.lastPos.h);
-            // At 2 s sampling intervals on 1.35 m/s belts or 6 m/s tugs, smooth step motion stays < 18 m.
-            if (jump > rec.maxJump) rec.maxJump = jump;
-          }
-          rec.lastPos = { x: b.x, y: b.y, h: b.h };
+        // At 2 s sampling intervals on 1.35 m/s belts or 6 m/s tugs, smooth step motion stays < 18 m,
+        // from one sample to the next, seen or not. A bag out of sight goes on meanwhile: one kept out
+        // of sight while its belt is too full to show it clear of the bags around it
+        // (`resolveBeltBagOverlaps`) goes on along the belt. Measured from the last sample it was seen
+        // at, a bag 20 s out of sight on a trunk belt on seed 7, 27 m on along it at 1.35 m/s, was
+        // taken for one that jumped (with the walk that looks on past its next stretch, 11 December).
+        // One held where it is while out of sight, as in the early bag store's overflow, and then set
+        // down far off, is caught in the sample it is set down in.
+        if (rec.lastPos) {
+          const jump = Math.hypot(b.x - rec.lastPos.x, b.y - rec.lastPos.y, b.h - rec.lastPos.h);
+          if (jump > rec.maxJump) rec.maxJump = jump;
         }
+        rec.lastPos = { x: b.x, y: b.y, h: b.h };
       }
 
       for (const b of logi.bags()) stagesSeenAirportWide.add(b.stage);
