@@ -499,7 +499,11 @@ describe('a security checkpoint at work', () => {
     // door sent them home from behind it at once, 357.5 s into a hold of 480 s at the least
     // (Checkpoint F, seed 4 from 09:35, in test/staff-breaks.test.ts). Here everyone screened is
     // held, for 20 to 25 minutes, and comes half an hour to an hour before their flight, so that
-    // the doors of some close while they are behind the door.
+    // the doors of some close while they are behind the door. A checkpoint holds one at a time, so
+    // two hours of it: over the 75 minutes it ran until 11 December only seed 8 let more than ten
+    // go, and seeds 1 to 7 let 5, 6, 7, 9, 8, 8 and 10 go. Over two hours seeds 1 to 8 let 15, 10,
+    // 14, 17, 18, 18, 17 and 18 go, and the flights of 6, 0, 2, 2, 2, 5, 1 and 4 of them close
+    // meanwhile: on seed 2's quiet morning too few to count.
     const held = CONFIG.screening.held as { share: number; away: [number, number]; police: number };
     const kept = { ...held };
     const showUps = Object.values(CONFIG.travellers.showUp) as { errand: number; lateShare: number; late: [number, number] }[];
@@ -514,7 +518,7 @@ describe('a security checkpoint at work', () => {
       // Each one behind the door, by serial: when they went in and came out, and whether their
       // flight's doors closed between.
       const cases = new Map<number, { id: number; place: string; inAt: number; outAt: number; flight?: { doorsClosed: boolean }; closedIn: boolean; closed: boolean }>();
-      for (let k = 0; k < (75 * 60) / DT; k += 1) {
+      for (let k = 0; k < (120 * 60) / DT; k += 1) {
         sim.step();
         const now = sim.time;
         const holding = new Set<number>();
