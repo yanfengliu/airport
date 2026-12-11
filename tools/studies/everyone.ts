@@ -13,6 +13,8 @@
 //   height     standing, off the bridges, at another height than the floor's where they are (once a person)
 //   landing    come onto another floor, at the end of that step: over no walking floor at their height,
 //              over a road's paving, or beyond the glass along a road from the middle of the cell they take
+//   pier       in a column of a viaduct, below its top, or a step through one (src/shared/piers.ts):
+//              once a person, once a column, on any floor and on the curbs, bridges and garages' decks
 //
 //   node tools/studies/everyone.ts [--seed 8] [--at 07:00] [--minutes 20] [--out artifacts/studies/everyone]
 
@@ -24,10 +26,11 @@ import { ACT, ROLE } from '../../src/sim/terminal/people.ts';
 import type { Sim } from '../../src/sim/sim.ts';
 import { isOnCurbCrosswalk } from '../../src/shared/curb-decks.ts';
 import { isOnGarageDeck } from '../../src/shared/garage-decks.ts';
+import { inColumn, viaductColumns, type ViaductColumn } from '../../src/shared/piers.ts';
 import { eachInTheWay, floorsIn } from '../../src/shared/storeys.ts';
 import { activityName, appSim, clockOf, hhmm, parseClock, SegmentIndex, STEP_SECONDS, wallsByFloor, type AppMoment } from './study.ts';
 
-export type Rule = 'wall' | 'room' | 'furniture' | 'inside' | 'seat' | 'jump' | 'road' | 'height' | 'landing';
+export type Rule = 'wall' | 'room' | 'furniture' | 'inside' | 'seat' | 'jump' | 'road' | 'height' | 'landing' | 'pier';
 /** Steps for which the seat someone got up from still counts as their own: the step out of it to the floor in front, and a few more. */
 const OWN_SEAT_STEPS = 20;
 /** Metres inside a seat's outline that count as in it: walkers keep a hand's breadth and more clear of the outline itself. */
@@ -138,6 +141,33 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
   // The seats that are solid to all but their sitters (`seatSolids`): by where their middles are,
   // as the furniture is, and each seat's own.
   const solids = seatSolids(t.fittings);
+  // The viaducts' columns, by the squares their middles are in, as the furniture is.
+  const columns = viaductColumns(sim.layout);
+  const columnsAt = new Map<number, number[]>();
+  columns.forEach((c, i) => {
+    const list = columnsAt.get(square(c.x, c.y));
+    if (list) list.push(i);
+    else columnsAt.set(square(c.x, c.y), [i]);
+  });
+  /** The first column, below its top, that a point is in or a step from (x0, y0) to (x1, y1) passes through, at height h; or null. */
+  const columnIn = (x0: number, y0: number, x1: number, y1: number, h: number): ViaductColumn | null => {
+    const looked = new Set<number>();
+    const size = 2 * BOX_REACH;
+    for (let sx = Math.min(x0, x1) - BOX_REACH; sx < Math.max(x0, x1) + BOX_REACH + size; sx += size) {
+      for (let sy = Math.min(y0, y1) - BOX_REACH; sy < Math.max(y0, y1) + BOX_REACH + size; sy += size) {
+        for (const i of columnsAt.get(square(Math.min(sx, Math.max(x0, x1) + BOX_REACH), Math.min(sy, Math.max(y0, y1) + BOX_REACH))) ?? []) {
+          if (looked.has(i)) continue;
+          looked.add(i);
+          const c = columns[i];
+          if (h >= c.top) continue;
+          // Along the step, a tenth of a metre at a time: a step is under a metre.
+          const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 0.1));
+          for (let k = 0; k <= n; k += 1) if (inColumn(c, x0 + ((x1 - x0) * k) / n, y0 + ((y1 - y0) * k) / n)) return c;
+        }
+      }
+    }
+    return null;
+  };
   const solidOf = new Int32Array(t.fittings.seats.length / 3).fill(-1);
   const solidsAt: Map<number, number[]>[] = [new Map(), new Map(), new Map()];
   // As far as the middle of a solid can be from the middle of a step that touches it: its own half
@@ -217,6 +247,18 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
       const onBridge = people.act[p] === ACT.bridge || people.bridge[p] !== 0;
       const onCurb = people.act[p] === ACT.curb || people.curb[p] !== 0;
       const same = pf[p] === people.floor[p] && ps[p] === people.serial[p] && !onBridge;
+      // In a column of a viaduct, or through one since the last look, on whatever floor, curb,
+      // bridge or deck they are: anyone in sight. A move of more than a step is a lift, or a jump.
+      if (people.act[p] !== ACT.away) {
+        const [x1, y1] = [people.x[p], people.y[p]];
+        const walked = ps[p] === people.serial[p] && pf[p] >= 0 && Math.hypot(x1 - px[p], y1 - py[p]) <= 2.5;
+        const column = walked ? columnIn(px[p], py[p], x1, y1, people.h[p]) : columnIn(x1, y1, x1, y1, people.h[p]);
+        if (column) {
+          const role = ROLES[people.role[p]] ?? `role ${people.role[p]}`;
+          const note = `in a column of the ${column.of === 'road' ? 'road' : column.of === 'airtrain' ? 'AirTrain' : column.of === 'bart' ? 'BART' : 'Caltrain'} at ${column.x.toFixed(1)}, ${column.y.toFixed(1)}, ${column.top.toFixed(1)} m high, at ${people.h[p].toFixed(1)} m`;
+          report({ rule: 'pier', step, person: p, x: x1, y: y1, floor: people.floor[p], key: `${role} · ${activityName(people.act[p])}`, note }, `pier ${people.serial[p]} ${column.x} ${column.y}`);
+        }
+      }
       // Their own seat: the one held, and for a few steps the one got up from; nobody else's since.
       if (ps[p] !== people.serial[p]) ownSeat[p] = -1;
       if (people.seat[p] >= 0) [ownSeat[p], ownUntil[p]] = [solidOf[people.seat[p]], step + OWN_SEAT_STEPS];

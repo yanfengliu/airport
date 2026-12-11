@@ -2,11 +2,10 @@
 
 import type { ParapetSuppression } from '../../shared/curb-decks.ts';
 import { DECK_THICKNESS } from '../../shared/paving.ts';
+import { BENT_BEAM_DEPTH, PIER_FROM, PIER_HALF_ALONG, ROAD_PIER_SPACING, onBents, pierColumns, pierReach, pierSpots, type Carried } from '../../shared/piers.ts';
 import { MeshBuilder, box, shade, type RGB } from '../builder.ts';
 
-export { DECK_THICKNESS };
-/** Below this height a structure is drawn as a solid ramp down to the ground. */
-export const PIER_FROM = 3.6;
+export { DECK_THICKNESS, PIER_FROM };
 /** A deck's parapet starts at this height and reaches its full height this much higher, metres. */
 const PARAPET_FROM = 0.6;
 const PARAPET_OVER = 1.5;
@@ -145,56 +144,25 @@ export function deck(
 
 /**
  * Columns under a deck, one bent every `spacing` metres wherever it is high enough to need them,
- * and not where `carried` says a building carries the deck instead. A bent takes the mark of the
- * stretch of `marks` it stands under, going with the deck it holds.
+ * and not where `carried` says a building carries the deck instead: where the walkers go round
+ * them too (src/shared/piers.ts). A bent takes the mark of the stretch of `marks` it stands under,
+ * going with the deck it holds.
  */
 export function piers(
   b: MeshBuilder,
   pts: readonly number[],
   width: number,
   c: RGB,
-  spacing = 28,
-  carried: (x: number, y: number) => boolean = () => false,
+  spacing = ROAD_PIER_SPACING,
+  carried: Carried = () => false,
   marks?: ArrayLike<number>,
 ): void {
-  const n = pts.length / 3;
   const mark = b.mark;
-  let over = spacing / 2;
-  for (let i = 1; i < n; i += 1) {
-    const x0 = pts[(i - 1) * 3];
-    const y0 = pts[(i - 1) * 3 + 1];
-    const z0 = pts[(i - 1) * 3 + 2];
-    const x1 = pts[i * 3];
-    const y1 = pts[i * 3 + 1];
-    const z1 = pts[i * 3 + 2];
-    const len = Math.hypot(x1 - x0, y1 - y0);
-    if (len < 0.01) continue;
-    const heading = Math.atan2(y1 - y0, x1 - x0);
-    let s = spacing - over;
-    while (s <= len) {
-      const t = s / len;
-      const z = z0 + (z1 - z0) * t;
-      const x = x0 + (x1 - x0) * t;
-      const y = y0 + (y1 - y0) * t;
-      // Its footprint's corners, along the deck and across it: a bent's beam reaches furthest across.
-      const across = width > 13 ? width * 0.42 : Math.min(1.4, Math.max(0.6, width * 0.2));
-      const [ux, uy, nx, ny] = [Math.cos(heading), Math.sin(heading), -Math.sin(heading), Math.cos(heading)];
-      const footprint = [-1, 1].flatMap((a) => [-1, 1].map((c) => [x + ux * 0.9 * a + nx * across * c, y + uy * 0.9 * a + ny * across * c]));
-      if (z > PIER_FROM && !footprint.some(([fx, fy]) => carried(fx, fy))) {
-        if (marks) b.mark = marks[i - 1];
-        if (width > 13) {
-          const ox = -Math.sin(heading) * width * 0.27;
-          const oy = Math.cos(heading) * width * 0.27;
-          box(b, x + ox, y + oy, 0, z - DECK_THICKNESS, 0.9, 0.9, heading, c, c);
-          box(b, x - ox, y - oy, 0, z - DECK_THICKNESS, 0.9, 0.9, heading, c, c);
-          box(b, x, y, z - DECK_THICKNESS - 1.1, z - DECK_THICKNESS, 0.9, width * 0.42, heading, c, c);
-        } else {
-          box(b, x, y, 0, z - DECK_THICKNESS, 0.9, Math.min(1.4, Math.max(0.6, width * 0.2)), heading, c, c);
-        }
-        b.mark = mark;
-      }
-      s += spacing;
-    }
-    over = (over + len) % spacing;
+  for (const spot of pierSpots(pts, width, spacing, carried)) {
+    if (marks) b.mark = marks[spot.segment];
+    for (const column of pierColumns(spot, width)) box(b, column.x, column.y, 0, column.top, column.halfAlong, column.halfAcross, column.heading, c, c);
+    // A bent's beam across its deck, between and beyond its columns.
+    if (onBents(width)) box(b, spot.x, spot.y, spot.z - DECK_THICKNESS - BENT_BEAM_DEPTH, spot.z - DECK_THICKNESS, PIER_HALF_ALONG, pierReach(width), spot.heading, c, c);
+    b.mark = mark;
   }
 }

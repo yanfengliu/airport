@@ -44,13 +44,14 @@ import { cellBeside, linkNear, type Link } from './staff-commutes.ts';
 import { STRAIGHT, UNREACHABLE } from '../behaviour/walking/grid.ts';
 import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
 import { PassengerBridges, type ParkedAircraft, type Passage } from './passenger-bridges.ts';
-import { ACT, BRIDGE_FLOW, CURB_FLOW, DOING, People, POSE, ROLE, STEP, STEPS, type CurbAction, type PathVertex } from './people.ts';
+import { ACT, BRIDGE_FLOW, CURB_FLOW, DOING, People, POSE, ROLE, STEP, STEPS, type CurbAction, type CurbWaypoint, type PathVertex } from './people.ts';
 import { CurbWalks } from './curb-walk.ts';
 import { GarageWalks, type GarageDepartingRider, type GarageElevatorIn, type GarageElevatorOut } from './garage-walk.ts';
 import type { RoadSim } from '../roads/roads.ts';
 import { FLOOR, WALL_THROUGH, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
 import { LANE_WIDTH, LINE_GAP, lanesFor, ROPE_FOOT, ServiceQueue, TURN_IN, wayToServer, wayFromServer, type ServerAt } from './queue.ts';
 import { Obstacles, Solids } from '../behaviour/walking/obstacles.ts';
+import { PierClearance } from '../behaviour/walking/piers.ts';
 import { Facility } from '../behaviour/lines/facility.ts';
 import { sweep } from '../behaviour/baggage/unclaimed.ts';
 import { bagFliesAlone } from '../behaviour/baggage/match.ts';
@@ -58,6 +59,7 @@ import { oddItem, oddLater } from '../behaviour/baggage/odd-size.ts';
 import { exitTime, liftedOff, liftTimes, referral, searchTime, type Look } from '../behaviour/baggage/customs.ts';
 import { ROOM_COLLECT, ROOM_DOOR, ROOM_LOAD, roomBench, roomWait, type CustomsExit } from './customs-exit.ts';
 import { oddCaseId } from '../../shared/odd-size.ts';
+import { viaductColumns } from '../../shared/piers.ts';
 import { stayFor } from '../behaviour/time/keeping.ts';
 import type { BaggageService } from './baggage-office.ts';
 import { meanService, serviceTime } from '../behaviour/lines/service.ts';
@@ -941,6 +943,8 @@ export class Terminals {
   readonly curbWalks: CurbWalks;
   /** Parking-garage car-to-terminal and terminal-to-car driving and walking on SFO's terminal garages. */
   readonly garageWalks: GarageWalks;
+  /** The viaducts' columns, which every way walked on the curbs and the garages' decks goes round (`followCurb`). */
+  readonly piers: PierClearance;
   /** Choices on the curb (vehicles, doors, kerb spots), apart from the rest so unrelated streams stay fixed. */
   private readonly curbRng: Rng;
   /** Choices for garage-deck walkers, kept separate from both main and curb streams. */
@@ -1195,6 +1199,7 @@ export class Terminals {
     this.bridges = new PassengerBridges(layout, this.plan, this.people, this.fittings, parked);
     this.curbWalks = new CurbWalks(layout, this.plan, this.people, obstacles);
     this.garageWalks = new GarageWalks(layout, rng.fork('garage'));
+    this.piers = new PierClearance(viaductColumns(layout), CONFIG.walking.piers);
     this.people.setSeats(this.fittings.seats, this.fittings.entries);
     this.seatHolder = new Int32Array(this.fittings.seats.length / 3).fill(-1);
     for (const [wayId, fit] of this.fittings.ticketMachines) {
@@ -3057,7 +3062,7 @@ export class Terminals {
     this.people.setScript(id, steps);
     if (curbRoute) {
       if (curbRoute.vehicleId >= 0) this.curbWalks.bindPerson(id, curbRoute.vehicleId, 'dropOff', this.now);
-      this.people.followCurb(id, curbRoute.points, CURB_FLOW.entering);
+      this.followCurb(id, curbRoute.points, CURB_FLOW.entering);
     }
   }
 
@@ -3369,6 +3374,20 @@ export class Terminals {
     return steps;
   }
 
+  /**
+   * Walk someone along a way of waypoints on a curb or a garage's deck, bent round the viaducts'
+   * columns in it, on the walk and out of the walls where there is such a way round (`PierClearance`).
+   */
+  private followCurb(id: number, points: readonly CurbWaypoint[], flow: typeof CURB_FLOW.entering | typeof CURB_FLOW.leaving): void {
+    const walls = this.people.obstacles?.[this.people.floor[id]];
+    const paving = this.plan.paving;
+    const round = this.piers.round(points, {
+      clear: (x, y, h) => paving.clear(x, y, h, CONFIG.walking.piers.walkMargin),
+      blocked: walls ? (ax, ay, bx, by) => walls.crosses(ax, ay, bx, by) : undefined,
+    });
+    this.people.followCurb(id, round, flow);
+  }
+
   /** Step out through the chosen Arrivals door onto the sidewalk and walk to a waiting pick-up vehicle. */
   private exitByCurb(person: number): void {
     const anchor = this.curbWalks.doorAt(this.curbExitDoor[person]);
@@ -3381,7 +3400,7 @@ export class Terminals {
     const route = this.curbWalks.outwardRoute(anchor, this.curbRng, hasBags);
     this.people.setScript(person, []);
     if (route.vehicleId >= 0) this.curbWalks.bindPerson(person, route.vehicleId, 'pickUp', this.now);
-    this.people.followCurb(person, route.points, CURB_FLOW.leaving);
+    this.followCurb(person, route.points, CURB_FLOW.leaving);
   }
 
   /** Handle trunk unloading/loading and farewell/boarding actions during an outdoor curb or garage deck walk. */
@@ -3453,7 +3472,7 @@ export class Terminals {
       this.people.cabinLuggage[id] = targetCabin;
     }
     this.people.setScript(id, []);
-    this.people.followCurb(id, points, CURB_FLOW.entering);
+    this.followCurb(id, points, CURB_FLOW.entering);
     return id;
   }
 
@@ -3551,7 +3570,7 @@ export class Terminals {
     this.kioskPlace[id] = -1;
     this.kioskNextCheckin[id] = -1;
     people.setScript(id, []);
-    people.followCurb(id, points, CURB_FLOW.leaving);
+    this.followCurb(id, points, CURB_FLOW.leaving);
     return id;
   }
 

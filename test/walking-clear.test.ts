@@ -178,6 +178,12 @@ describe('everyone walking in the terminals, ten minutes from 07:00', () => {
     expect(total('height')).toBe(0);
   });
 
+  it('keeps everyone out of the viaducts\' columns, on the curbs and in the halls under them', () => {
+    // Until 10 December nobody knew of them but the renderer: in these ten minutes travellers walked
+    // into a column on the curbs fifteen times, and a road's columns stood in Baggage Claim D (test/piers.test.ts).
+    expect(total('pier')).toBe(0);
+  });
+
   it('lands everyone who comes onto another floor on it, off the roads, on their side of the glass along them', () => {
     // 390 changes of floor on 4 December, as many again before the ten minutes.
     expect(studies().everyone.landed).toBeGreaterThan(250);

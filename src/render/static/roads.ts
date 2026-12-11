@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import type { ParapetSuppression } from '../../shared/curb-decks.ts';
 import type { RoadClass, RoadEdge, Roads } from '../../shared/layout.ts';
 import { passageOnTheGround } from '../../shared/apron-roads.ts';
+import type { Carried } from '../../shared/piers.ts';
 import type { Cuttings } from '../../shared/road-cuttings.ts';
 import { DECK_LIFT, ELEVATED_FROM, LANE_WIDTH, SHOULDER, pavedSides, surfaceHeight } from '../../shared/road-spec.ts';
 import { MeshBuilder, disc, ribbon, shade, type RGB } from '../builder.ts';
@@ -170,7 +171,7 @@ export function junctionDiscs(roads: Roads): { x: number; y: number; z: number; 
  */
 export function buildRoads(
   roads: Roads,
-  carried: (x: number, y: number) => boolean = () => false,
+  carried: Carried = () => false,
   open: Cuttings['ends'] = [],
   suppressParapet?: ReadonlyMap<number, ParapetSuppression>,
   cut?: CutAway,

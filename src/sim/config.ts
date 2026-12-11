@@ -541,6 +541,15 @@ export const CONFIG = {
      */
     round: { step: 0.25, clear: 0.25, tight: 0.1, reach: 8 },
     /**
+     * The ways walked on the curbs and the garages' decks round the viaducts' columns (`PierSpec`,
+     * src/sim/behaviour/walking/piers.ts): `clear` metres between a walker's middle and a column's
+     * face, half a body and a little; the turns round one `turnOut` further out, so that the legs
+     * pass clear of it; a turn on a road's paving, or a leg across a wall, `offTheWalk` metres more,
+     * taken only where no other way round is clear; and a point on the walk if `walkMargin` metres
+     * clear of a road's paving (`Terminals.followCurb`, src/sim/terminal/terminals.ts).
+     */
+    piers: { clear: 0.45, turnOut: 0.05, offTheWalk: 40, walkMargin: 0.2 },
+    /**
      * Metres from where a walk ends within which someone whose next step would be through
      * something, and who is to join a line there, joins it from where they stand instead: the line
      * takes them round its own ropes. A gate's door stands at the head of its boarding line, inside

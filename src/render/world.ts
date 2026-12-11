@@ -8,8 +8,9 @@ import { courtyard3 } from '../shared/courtyard3.ts';
 import type { Building, Layout, TerminalBuilding } from '../shared/layout.ts';
 import { pavingOf } from '../shared/paving.ts';
 import { overArrivalsCurbs } from '../shared/over-arrivals-curbs.ts';
-import { cuttingFloors, cuttings } from '../shared/road-cuttings.ts';
-import { insidePolygon, withinAny } from '../sim/terminal/fittings.ts';
+import { pierless } from '../shared/piers.ts';
+import { cuttings } from '../shared/road-cuttings.ts';
+import { insidePolygon } from '../sim/terminal/fittings.ts';
 import { Lights } from './lights.ts';
 import type { Models } from './models/library.ts';
 import { airfieldFurniture, airfieldLamps, buildAirfieldProps } from './static/airfield-props.ts';
@@ -107,12 +108,10 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map()): St
   group.add(buildAirfieldGround(layout.airfield));
   // The roads below the ground that are not in a tunnel: the ground is opened over them.
   const cut = cuttings(layout.roads, ELEVATED_FROM);
-  const floors = cuttingFloors(cut);
   group.add(buildCuttings(cut));
   // Where a road or a railway passes through a terminal, the building carries it: no piers in the
-  // halls. And none in a cutting, on the road below.
-  const inTerminal = withinAny(layout.terminals.buildings.map((b) => b.poly));
-  const noPier = (x: number, y: number): boolean => inTerminal(x, y) || floors(x, y).length > 0;
+  // halls. And none in a cutting, on the road below (src/shared/piers.ts).
+  const noPier = pierless(layout, cut);
   const paving = pavingOf(layout.roads.edges);
   const curbDecks = curbDecksOf(layout, paving);
   const cutAway = new CutAway(overArrivalsCurbs(layout.roads.edges, curbDecks, layout.buildings.buildings));

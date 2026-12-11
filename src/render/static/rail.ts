@@ -1,67 +1,18 @@
 // Rail: the AirTrain guideway, BART's aerial structure and the Caltrain corridor.
 
 import * as THREE from 'three';
-import type { Rail, RailLine, RailStation } from '../../shared/layout.ts';
+import type { Rail, RailStation } from '../../shared/layout.ts';
+import { RAIL_PIER_SPACING, RAIL_WIDTH, type Carried } from '../../shared/piers.ts';
+import { BURIED_BELOW, onViaduct, visibleRuns, type Portal } from '../../shared/rail-runs.ts';
 import { MeshBuilder, box, ribbon, rgb, type RGB } from '../builder.ts';
 import { ORDER, PALETTE, decalMaterial, decalMesh, solidMesh } from './common.ts';
 import { deck, piers } from './structures.ts';
 
-const WIDTH: Record<RailLine['kind'], number> = { airtrain: 3.1, bart: 4, caltrain: 4.4 };
-const ELEVATED_FROM = 0.6;
-const BURIED_BELOW = -0.4;
 /** A tunnel mouth's headwall, metres above the ground, and the dark of the tunnel in it. */
 const PORTAL_HEIGHT = 5.4;
 const TUNNEL_DARK = rgb(0x1b1d20);
 
-/** Where a run of track goes into the ground: the tunnel's mouth, and the way into it. */
-export interface Portal {
-  x: number;
-  y: number;
-  ux: number;
-  uy: number;
-}
-
-/**
- * Split a line into the runs that are above ground, dropping what is in tunnel. A run ends where
- * the track goes into the ground, between its points if need be, so that a viaduct comes down to
- * its tunnel mouth rather than stopping in the air at its last point above ground; and each such
- * end is a tunnel's mouth.
- */
-export function visibleRuns(pts: readonly number[]): { pts: number[]; portals: Portal[] }[] {
-  const runs: { pts: number[]; portals: Portal[] }[] = [];
-  let current: number[] = [];
-  let portals: Portal[] = [];
-  /** Where the track between points `a` and `b` (indices) is at the ground, facing from `a` to `b`. */
-  const portal = (a: number, b: number, into: number): Portal => {
-    const t = (BURIED_BELOW - pts[a + 2]) / (pts[b + 2] - pts[a + 2]);
-    const length = Math.hypot(pts[b] - pts[a], pts[b + 1] - pts[a + 1]) || 1;
-    return { x: pts[a] + (pts[b] - pts[a]) * t, y: pts[a + 1] + (pts[b + 1] - pts[a + 1]) * t, ux: (into * (pts[b] - pts[a])) / length, uy: (into * (pts[b + 1] - pts[a + 1])) / length };
-  };
-  for (let i = 0; i < pts.length; i += 3) {
-    const buried = pts[i + 2] < BURIED_BELOW;
-    const before = i >= 3 ? pts[i - 1] < BURIED_BELOW : buried;
-    if (buried) {
-      if (!before && current.length) {
-        const p = portal(i - 3, i, 1);
-        const n = current.length;
-        if (Math.hypot(p.x - current[n - 3], p.y - current[n - 2]) > 0.01) current.push(p.x, p.y, BURIED_BELOW);
-        portals.push(p);
-      }
-      if (current.length >= 6) runs.push({ pts: current, portals });
-      current = [];
-      portals = [];
-    } else {
-      if (before && i >= 3) {
-        const p = portal(i - 3, i, -1);
-        if (Math.hypot(p.x - pts[i], p.y - pts[i + 1]) > 0.01) current.push(p.x, p.y, BURIED_BELOW);
-        portals.push(p);
-      }
-      current.push(pts[i], pts[i + 1], pts[i + 2]);
-    }
-  }
-  if (current.length >= 6) runs.push({ pts: current, portals });
-  return runs;
-}
+export { visibleRuns, type Portal };
 
 /**
  * A tunnel's mouth where track goes into the ground: a concrete headwall across it with the dark
@@ -98,7 +49,7 @@ function trackHeading(rail: Rail, station: RailStation): number {
 }
 
 /** The railways; `carried` says where a building carries a viaduct, so that no pier stands there. */
-export function buildRail(rail: Rail, carried: (x: number, y: number) => boolean = () => false): THREE.Group {
+export function buildRail(rail: Rail, carried: Carried = () => false): THREE.Group {
   const group = new THREE.Group();
   group.name = 'rail';
   const structure = new MeshBuilder();
@@ -112,14 +63,12 @@ export function buildRail(rail: Rail, carried: (x: number, y: number) => boolean
   const railTone = rgb(0x9da3a8);
 
   for (const line of rail.lines) {
-    const width = WIDTH[line.kind];
+    const width = RAIL_WIDTH[line.kind];
     for (const { pts: run, portals } of visibleRuns(line.pts)) {
       for (const p of portals) portalAt(structure, p, width, concrete);
-      let top = 0;
-      for (let i = 2; i < run.length; i += 3) top = Math.max(top, run[i]);
-      if (top > ELEVATED_FROM) {
+      if (onViaduct(run)) {
         deck(structure, run, width, concrete, 0.55);
-        piers(columns, run, width, concrete, 24, carried);
+        piers(columns, run, width, concrete, RAIL_PIER_SPACING, carried);
         ribbon(running, run, 3, width, guideway, { lift: 0.1 });
       } else {
         ribbon(ballast, run, 3, width, gravel);

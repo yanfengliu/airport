@@ -570,6 +570,41 @@ describe('crowds that are not machine-made', () => {
       return null;
     };
     const misplaced: string[] = [];
+    // Every line of a dozen or more, every five minutes over the last half hour: where three of its
+    // people in a row stand in their places, how far apart they stand, how far each stands off the
+    // line through the two either side, and how far from the place ahead each faces. Standing in
+    // their place, not on the way to it: a line just formed, a flight's passengers all walking to
+    // their places in it at once, faces every way they come from, and says nothing of how a line
+    // stands (Customs G on this run, 114 of them come in together, of whom half faced away from the
+    // place ahead of theirs as they walked round to their own).
+    const lineLooks: { place: number; kind: string; name: string; minute: number; spacing: number; off: number; turn: number }[] = [];
+    const standing = (id: number): boolean => Math.hypot(p.x[id] - p.tx[id], p.y[id] - p.ty[id]) < 0.05;
+    const lookAtLines = (minute: number): void => {
+      for (const [place, queue] of t.queues) {
+        const line = queue.line;
+        if (line.length < 12) continue;
+        const gaps: number[] = [];
+        const off: number[] = [];
+        const turn: number[] = [];
+        for (let i = 1; i + 1 < line.length && i < 40; i += 1) {
+          const [a, b, c] = [line[i - 1], line[i], line[i + 1]];
+          if (!standing(a) || !standing(b) || !standing(c)) continue;
+          gaps.push(Math.hypot(p.tx[b] - p.tx[a], p.ty[b] - p.ty[a]));
+          // How far each stands off the line through the people either side of them.
+          const dx = p.tx[c] - p.tx[a];
+          const dy = p.ty[c] - p.ty[a];
+          const len = Math.hypot(dx, dy) || 1;
+          off.push(Math.abs((p.tx[b] - p.tx[a]) * dy - (p.ty[b] - p.ty[a]) * dx) / len);
+          const ahead = Math.atan2(p.ty[a] - p.ty[b], p.tx[a] - p.tx[b]);
+          turn.push(Math.abs(Math.atan2(Math.sin(p.facing[b] - ahead), Math.cos(p.facing[b] - ahead))));
+        }
+        if (gaps.length < 10) continue;
+        const mean = gaps.reduce((s, g) => s + g, 0) / gaps.length;
+        const sd = Math.sqrt(gaps.reduce((s, g) => s + (g - mean) ** 2, 0) / gaps.length);
+        const where = t.plan.places[place];
+        lineLooks.push({ place, kind: where.kind, name: where.name ?? String(place), minute, spacing: sd / mean, off: off.reduce((s, o) => s + o, 0) / off.length, turn: turn.reduce((s, a) => s + a, 0) / turn.length });
+      }
+    };
     for (let k = 0; k < 75; k += 1) {
       sim.run(60);
       for (let id = 0; id < p.high; id += 1) {
@@ -587,8 +622,9 @@ describe('crowds that are not machine-made', () => {
         const visit = sim.airside.book.visits.get(p.visit[id]);
         if (!visit || sim.time < visit.etd - (doorsClose + hurryFrom) * 60) early += 1;
       }
+      if (k + 1 >= 45 && (k + 1) % 5 === 0) lookAtLines(k + 1);
     }
-    return { t, p, longestBoarding, hurrying, early, misplaced };
+    return { t, p, longestBoarding, hurrying, early, misplaced, lineLooks };
   });
 
   it("puts nobody where they have no business: a traveller called to a lane not through the lanes beside it, nor shop staff or cleaners in the shelves", () => {
@@ -596,43 +632,20 @@ describe('crowds that are not machine-made', () => {
   });
 
   it('keeps no line to one spacing, one centreline or one way of facing', () => {
-    const { t, p } = crowds();
-    let lines = 0;
-    // Standing in their place, not on the way to it: a line just formed, a flight's passengers
-    // all walking to their places in it at once, faces every way they come from, and says nothing
-    // of how a line stands (Customs G on this run, 114 of them come in together, of whom half
-    // faced away from the place ahead of theirs as they walked round to their own).
-    const standing = (id: number): boolean => Math.hypot(p.x[id] - p.tx[id], p.y[id] - p.ty[id]) < 0.05;
-    for (const queue of t.queues.values()) {
-      const line = queue.line;
-      if (line.length < 12) continue;
-      const gaps: number[] = [];
-      const off: number[] = [];
-      const turn: number[] = [];
-      for (let i = 1; i + 1 < line.length && i < 40; i += 1) {
-        const [a, b, c] = [line[i - 1], line[i], line[i + 1]];
-        if (!standing(a) || !standing(b) || !standing(c)) continue;
-        gaps.push(Math.hypot(p.tx[b] - p.tx[a], p.ty[b] - p.ty[a]));
-        // How far each stands off the line through the people either side of them.
-        const dx = p.tx[c] - p.tx[a];
-        const dy = p.ty[c] - p.ty[a];
-        const len = Math.hypot(dx, dy) || 1;
-        off.push(Math.abs((p.tx[b] - p.tx[a]) * dy - (p.ty[b] - p.ty[a]) * dx) / len);
-        const ahead = Math.atan2(p.ty[a] - p.ty[b], p.tx[a] - p.tx[b]);
-        turn.push(Math.abs(Math.atan2(Math.sin(p.facing[b] - ahead), Math.cos(p.facing[b] - ahead))));
-      }
-      if (gaps.length < 10) continue;
-      lines += 1;
-      const mean = gaps.reduce((s, g) => s + g, 0) / gaps.length;
-      const sd = Math.sqrt(gaps.reduce((s, g) => s + (g - mean) ** 2, 0) / gaps.length);
-      expect(sd / mean, 'spacing varies').toBeGreaterThan(0.1);
-      expect(off.reduce((s, o) => s + o, 0) / off.length, 'off the centreline').toBeGreaterThan(0.05);
-      const meanTurn = turn.reduce((s, a) => s + a, 0) / turn.length;
-      expect(meanTurn, 'facing varies').toBeGreaterThan(0.05);
-      expect(meanTurn, 'but mostly faces the front').toBeLessThan(1.2);
+    const { lineLooks } = crowds();
+    for (const look of lineLooks) {
+      const where = `${look.name} at minute ${look.minute}`;
+      expect(look.spacing, `spacing varies, ${where}`).toBeGreaterThan(0.1);
+      expect(look.off, `off the centreline, ${where}`).toBeGreaterThan(0.05);
+      expect(look.turn, `facing varies, ${where}`).toBeGreaterThan(0.05);
+      expect(look.turn, `but mostly faces the front, ${where}`).toBeLessThan(1.2);
     }
-    // The lines of more than one kind of place: security's, and a check-in counter's.
-    expect(lines).toBeGreaterThanOrEqual(4);
+    // Many lines, of more than one kind of place: security's, and check-in counters'. Until
+    // 10 December the lines were looked at in the last minute alone, where four were long enough on
+    // one draw of the run and three on another; every five minutes, 47 looks at 11 lines and 52 at 12.
+    expect(lineLooks.length).toBeGreaterThanOrEqual(25);
+    expect(new Set(lineLooks.map((l) => l.place)).size).toBeGreaterThanOrEqual(6);
+    expect([...new Set(lineLooks.map((l) => l.kind))]).toEqual(expect.arrayContaining(['checkpoint', 'checkin']));
   });
 
   it('puts nobody in a hat much wider than a head: seen from above, a crowd indoors is people, not umbrellas', () => {
