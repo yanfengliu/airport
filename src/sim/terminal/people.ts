@@ -1701,11 +1701,36 @@ export class People {
     this.act[id] = ACT.toPoint;
   }
 
+  /** Whether any floor has walking floor at (x, y), at height `h`. */
+  private overFloor(x: number, y: number, h: number): boolean {
+    for (let f = 0; f < this.grids.length; f += 1) {
+      const c = this.grids[f]?.cellAt(x, y) ?? -1;
+      if (c >= 0 && Math.abs(this.floorHeight(f, c) - h) < 0.01) return true;
+    }
+    return false;
+  }
+
+  /** Whether a straight line is over walking floor at height `h` all along, of any floor, by `grid`'s columns and rows. */
+  private overFloorAlong(grid: NavGrid, h: number): (ax: number, ay: number, bx: number, by: number) => boolean {
+    const on = (c: number, r: number): boolean => this.overFloor(grid.x0 + (c + 0.5) * grid.cell, grid.y0 + (r + 0.5) * grid.cell, h);
+    return (ax, ay, bx, by) => grid.alongFloor(ax, ay, bx, by, on);
+  }
+
   /** Chooses the next stretch of someone's walk down a field, from where they stand; false, and the walk over, with nowhere to go. */
   private setOut(id: number, grid: NavGrid, field: Uint16Array, cell: number): boolean {
     const floor = this.floor[id];
     const s = this.stretch;
-    const also = floor === 0 && this.claimAisles ? this.aisleClear : undefined;
+    const aisles = floor === 0 && this.claimAisles ? this.aisleClear : undefined;
+    // Off this floor's grid a stretch counts only what stands between (`nextStretch`). Where they
+    // stand over another floor at their height, as just come onto this one from it on one slab,
+    // each stretch it picks keeps over floor all along, of the one or the other; its last resort,
+    // the field's next cell straight through whatever is in the way, is as it is for everyone. Out
+    // of the gates by Checkpoint F's way out, from the gates' floor at the edge of the hall's, a
+    // walk went straight across a corner where neither floor is (seed 8 from 07:00, 10 December),
+    // and past Checkpoint B onto the gates' floor the way to Gate B4 across a gap where neither is.
+    const [x, y, h] = [this.x[id], this.y[id], this.h[id]];
+    const slab = grid.cellAt(x, y) < 0 && this.overFloor(x, y, h) ? this.overFloorAlong(grid, h) : undefined;
+    const also = aisles && slab ? (ax: number, ay: number, bx: number, by: number): boolean => aisles(ax, ay, bx, by) && slab(ax, ay, bx, by) : aisles ?? slab;
     if (!nextStretch(grid, field, this.x[id], this.y[id], cell, this.ox[id], this.oy[id], preference(id), this.obstacles?.[floor], this.roundOn(floor), LOOK, also, s)) {
       this.walked(id);
       return false;

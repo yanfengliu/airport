@@ -360,9 +360,10 @@ export class NavGrid {
    * stretch past the corner of a square with no floor can cut across it between them, as a way about
    * customs' secondary room at A did on 4 December.
    */
-  alongFloor(ax: number, ay: number, bx: number, by: number): boolean {
+  alongFloor(ax: number, ay: number, bx: number, by: number, walkable?: (col: number, row: number) => boolean): boolean {
     const g = this.cell;
-    const on = (c: number, r: number): boolean => c >= 0 && r >= 0 && c < this.cols && r < this.rows && this.index[r * this.cols + c] >= 0;
+    // Or on whatever floor `walkable` says is there, by this grid's columns and rows.
+    const on = walkable ?? ((c: number, r: number): boolean => c >= 0 && r >= 0 && c < this.cols && r < this.rows && this.index[r * this.cols + c] >= 0);
     let [col, row] = [Math.floor((ax - this.x0) / g), Math.floor((ay - this.y0) / g)];
     const [lastCol, lastRow] = [Math.floor((bx - this.x0) / g), Math.floor((by - this.y0) / g)];
     if (!on(col, row) || !on(lastCol, lastRow)) return false;
