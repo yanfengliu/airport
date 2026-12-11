@@ -74,10 +74,15 @@ export interface PathStudy {
   followed: number;
   moved: number;
   compared: number;
-  /** Steps and ways left out of `off` and `shifted`: told something new, called to a counter, or going by a line. */
+  /**
+   * Steps and ways left out of `off` and `shifted`: told something new, called to a counter, going
+   * by a line, or lifted into a garage's elevator or out of it, which the model does not walk them
+   * through (as tools/studies/everyone.ts has it).
+   */
   told: number;
   called: number;
   byLine: number;
+  lifted: number;
   off: number;
   shifted: number;
   /** Departing passengers indoors with their flight still open: those whose way ends at their gate or on its jet bridge, and those whose way ends short of it. */
@@ -157,7 +162,7 @@ export function watchPaths(sim: Sim, every = 12, steps = 300, keep = 8): { study
   const t = sim.terminals!;
   const people = t.people;
   const levels = people.obstacles!;
-  const study: PathStudy = { asked: 0, legs: 0, turns: 0, metres: 0, outOfTheWay: 0, worstTurn: 0, through: {}, seatSteps: 0, laneBacks: 0, needless: 0, longest: 0, pure: true, followed: 0, moved: 0, compared: 0, told: 0, called: 0, byLine: 0, off: 0, shifted: 0, toGate: 0, toAircraft: 0, shortOfGate: 0, findings: [] };
+  const study: PathStudy = { asked: 0, legs: 0, turns: 0, metres: 0, outOfTheWay: 0, worstTurn: 0, through: {}, seatSteps: 0, laneBacks: 0, needless: 0, longest: 0, pure: true, followed: 0, moved: 0, compared: 0, told: 0, called: 0, lifted: 0, byLine: 0, off: 0, shifted: 0, toGate: 0, toAircraft: 0, shortOfGate: 0, findings: [] };
   const kept: Record<PathRule, number> = { through: 0, turn: 0, off: 0, shifted: 0, short: 0 };
   const report = (rule: PathRule, step: number, person: number, x: number, y: number, floor: number, note: string): void => {
     if (kept[rule] >= keep) return;
@@ -303,9 +308,9 @@ export function watchPaths(sim: Sim, every = 12, steps = 300, keep = 8): { study
   study.pure = stateOf() === before;
 
   // Every `every`th of them, followed: the way shown of each before a step, and where the step took them.
-  interface Followed { serial: number; path: PathVertex[]; script: string; act: number; server: number; x: number; y: number; floor: number }
+  interface Followed { serial: number; path: PathVertex[]; script: string; act: number; server: number; riding: boolean; x: number; y: number; floor: number }
   const scriptOf = (person: number): string => people.scriptOf(person).join(',');
-  const snap = (person: number): Followed => ({ serial: people.serial[person], path: ask(person), script: scriptOf(person), act: people.act[person], server: people['server'][person], x: people.x[person], y: people.y[person], floor: people.floor[person] });
+  const snap = (person: number): Followed => ({ serial: people.serial[person], path: ask(person), script: scriptOf(person), act: people.act[person], server: people['server'][person], riding: t.garageRideOf(person) !== null, x: people.x[person], y: people.y[person], floor: people.floor[person] });
   const following = new Map<number, Followed>();
   for (let p = 0; p < people.high; p += every) if (people.alive[p]) following.set(p, snap(p));
   study.followed = following.size;
@@ -334,6 +339,9 @@ export function watchPaths(sim: Sim, every = 12, steps = 300, keep = 8): { study
       // What they were told in the step is in their script: the same steps, and they were told nothing.
       const toldNew = was.script !== scriptOf(p);
       const calledNow = people.act[p] === ACT.served && (was.act !== ACT.served || people['server'][p] !== was.server);
+      // Into a garage's elevator, put down out of sight at the door into the hall they will step out
+      // of, or out of it onto the deck: a lift, not a step.
+      const lifted = (t.garageRideOf(p) !== null && people.act[p] === ACT.away) || (was.riding && t.garageWalks.isWalking(p));
       const [x, y, floor] = [people.x[p], people.y[p], people.floor[p]];
       const now = snap(p);
       if (floor === was.floor && Math.hypot(x - was.x, y - was.y) > 1e-6) {
@@ -341,6 +349,7 @@ export function watchPaths(sim: Sim, every = 12, steps = 300, keep = 8): { study
         const d = offWay(was.path, x, y);
         if (toldNew) study.told += 1;
         else if (calledNow) study.called += 1;
+        else if (lifted) study.lifted += 1;
         else if (d > OFF) {
           study.off += 1;
           report('off', step, p, x, y, floor, `${who(p)}: ${d.toFixed(2)} m off the way shown before the step, from ${was.x.toFixed(2)}, ${was.y.toFixed(2)}`);
@@ -352,7 +361,7 @@ export function watchPaths(sim: Sim, every = 12, steps = 300, keep = 8): { study
         const d = offWay(was.path, now.path[k].x, now.path[k].y);
         if (d > worst) [worst, at] = [d, k];
       }
-      if (worst > SHIFTED && !toldNew && !calledNow) {
+      if (worst > SHIFTED && !toldNew && !calledNow && !lifted) {
         if (byLine(was.path) || byLine(now.path)) study.byLine += 1;
         else {
           study.shifted += 1;
