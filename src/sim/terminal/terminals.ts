@@ -196,6 +196,13 @@ const BODY = 0.25;
 const STAND_CLEAR = 0.3;
 
 /** The corners of a piece of furniture, in turn round it; the side from the second to the third is its front. */
+/** A script cut to what one holds (`STEPS`): past that, gone from behind the last door it goes behind before then, or from where it is cut. */
+function withinScript(steps: number[]): number[] {
+  if (steps.length / 2 <= STEPS) return steps;
+  for (let i = (STEPS - 2) * 2; i >= 0; i -= 2) if (steps[i] === STEP.away) return [...steps.slice(0, i + 2), STEP.leave, 0];
+  return [...steps.slice(0, (STEPS - 1) * 2), STEP.leave, 0];
+}
+
 function cornersOf(f: Pick<Fitting, 'x' | 'y' | 'heading' | 'length' | 'width'>): [number, number][] {
   const [ux, uy] = [Math.cos(f.heading), Math.sin(f.heading)];
   const [a, b] = [f.length / 2, f.width / 2];
@@ -807,6 +814,8 @@ export class Terminals {
   readonly screened = { wanded: 0, searched: 0, held: 0, released: 0 };
   /** The officers out from their posts for someone held, from when they are called until they are back: by person, who that is. */
   private readonly out = new Map<number, number>();
+  /** The officers let go from their posts while out for someone held, who see it through and then go: by person, who that is, the post and the steps on from behind the door. */
+  private readonly offAfterHold = new Map<number, { serial: number; key: string; home: number[] }>();
   private readonly postPoints = new Map<string, PostPoints>();
   /** The post each member of staff was brought for, by person, until let go from it. */
   private readonly staffPost = new Map<number, string>();
@@ -5027,13 +5036,18 @@ export class Terminals {
     const people = this.people;
     const key = this.staffPost.get(police);
     const post = key ? this.postOf.get(key) : undefined;
-    const toPost = key && post ? [...this.pointsOf(key, post).to.flatMap((p) => [STEP.point, p]), STEP.notify, EVENT.atPost, STEP.wait, 1e8] : [STEP.leave, 0];
+    // Let go from the post on the way to them: on from behind the door once they are let go (`release`).
+    const off = this.offAfterHoldOf(police);
+    const toPost = key && post ? [...this.pointsOf(key, post).to.flatMap((p) => [STEP.point, p]), STEP.notify, EVENT.atPost, STEP.wait, 1e8] : off ? off.home : [STEP.leave, 0];
     const found = [...this.held].find(([, h]) => h.police === police && h.state === 'waiting');
     // Gone meanwhile, as with their flight called off: nobody to lead away, and back to the post.
     const waiting = found && people.alive[found[0]] === 1 && people.serial[found[0]] === found[1].serial && people.scriptOf(found[0]).join() === [STEP.wait, 1e8].join();
     if (!found || !waiting) {
       if (found) this.forgetHeld(found[0]);
       if (key) people.setScript(police, toPost);
+      // Let go from the post on the way to them: back to the door by the post's way back, and on.
+      const was = off ? this.postOf.get(off.key) : undefined;
+      if (off && was) people.setScript(police, withinScript([...this.pointsOf(off.key, was).back.flatMap((p) => [STEP.point, p]), ...off.home]));
       return;
     }
     const [person, h] = found;
@@ -5050,7 +5064,7 @@ export class Terminals {
     const pace = Math.min(people.speed[person], STAFF_PACE);
     people.speed[person] = pace;
     people.speed[police] = pace;
-    people.setScript(police, [STEP.wait, 1, ...there, STEP.away, S.police, ...toPost]);
+    people.setScript(police, withinScript([STEP.wait, 1, ...there, STEP.away, S.police, ...toPost]));
     this.screened.held += 1;
   }
 
@@ -5446,6 +5460,30 @@ export class Terminals {
       },
       release: (hand, key, why) => {
         const id = hand.id;
+        // Let go while out for someone held, on the way to them or leading them to the door and
+        // behind it (relieved, done covering a break, or the post no longer wanted): they see it
+        // through, and from behind the door go on as anyone let go from it does, home if relieved,
+        // not back to the post (`leadAway`). Until 10 December the hold ended there: done covering
+        // as the post's holder came back from a break, the officer leading someone away at
+        // Checkpoint B turned back, and the one held went on to the door and behind it alone (seed
+        // 8 from 07:00, with everyone on their own whose bag is opened held); and one still waiting
+        // for an officer let go had their bag closed and went on (`keepHeld`). Out from behind the
+        // door on the way back to the post, they are let go as anyone is.
+        const rest = this.people.restOf(id);
+        let door = -1;
+        for (let i = 0; i < rest.length && door < 0; i += 2) if (rest[i] === STEP.away) door = i;
+        const toThem = [...this.held.values()].some((h) => h.police === id && h.state === 'waiting');
+        if (this.withHeld(id) && (door >= 0 || toThem)) {
+          this.people.flags[id] &= ~AT_POST;
+          this.staffPost.delete(id);
+          const post = this.postOf.get(key);
+          const route = why === 'relieved' && post ? this.routeOf(key, post) : null;
+          const way = route ? this.cameBy(id) : null;
+          const home = [...(post && route && way ? [...(route.floor !== post.place.floor ? [STEP.floor, route.floor] : []), ...this.stepsOut(route, way)] : []), STEP.leave, 0];
+          this.offAfterHold.set(id, { serial: this.people.serial[id], key, home });
+          if (door >= 0) this.people.setScript(id, withinScript([...rest.slice(0, door + 2), ...home]));
+          return;
+        }
         this.handOver(id, key);
         this.people.flags[id] &= ~AT_POST;
         this.staffPost.delete(id);
@@ -5528,7 +5566,9 @@ export class Terminals {
         continue;
       }
       if (h.state !== 'waiting') continue;
-      const coming = people.alive[h.police] === 1 && people.serial[h.police] === h.policeSerial && this.withHeld(h.police) && this.staffPost.get(h.police) === `${h.place.id}:police`;
+      // An officer let go from the post on the way to them still comes (`release`): until 10
+      // December one waiting for an officer let go had their bag closed and went on.
+      const coming = people.alive[h.police] === 1 && people.serial[h.police] === h.policeSerial && this.withHeld(h.police);
       if (coming && now - h.since < HELD_WAIT) continue;
       people.setScript(person, h.rest);
       this.forgetHeld(person);
@@ -6050,6 +6090,15 @@ export class Terminals {
   /** Whether a member of staff is out from their post for someone held: from when they are called for them until they are back at it. */
   withHeld(id: number): boolean {
     return this.people.alive[id] === 1 && this.out.get(id) === this.people.serial[id];
+  }
+
+  /** An officer let go from their post while out for someone held, who sees it through and then goes (`release`): the post and the steps on from behind the door; undefined for anyone else. */
+  private offAfterHoldOf(id: number): { key: string; home: number[] } | undefined {
+    const off = this.offAfterHold.get(id);
+    if (!off) return undefined;
+    if (this.people.alive[id] === 1 && this.people.serial[id] === off.serial) return off;
+    this.offAfterHold.delete(id);
+    return undefined;
   }
 
   /** The way into the building a member of staff at a post came to work by, and goes home by once relieved: null for anyone else, and for one whose post has no way in. */

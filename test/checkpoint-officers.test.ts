@@ -534,4 +534,62 @@ describe('a security checkpoint at work', () => {
       Object.assign(held, kept);
     }
   }, 120_000);
+
+  it('sees someone held through though the officer with them is let go from the post meanwhile, relieved at a change of shift or done covering a break', () => {
+    // Until 10 December the hold ended with the officer's time at the post: done covering a break
+    // as its holder came back, the officer leading someone away at Checkpoint B turned back, and
+    // the one held went on to the door and behind it alone (seed 8 from 07:00, with everyone on
+    // their own whose bag is opened held, as above); and one waiting for an officer let go had
+    // their bag closed and went on. Here everyone at a post has a four-minute rest every quarter of
+    // an hour, none staggered, so that the covers at the checkpoints' police posts are sent back
+    // while out for someone held, at checkpoints that hold one after another from 07:00: as it was,
+    // one led away at Checkpoint D went the last of the way to the door without their officer.
+    const held = CONFIG.screening.held as { share: number; away: [number, number]; police: number };
+    const kept = { ...held };
+    const breaks = CONFIG.staff.breaks as { rest: { minutes: number; every: number; least: number }; stagger: number };
+    const [rest, stagger] = [{ ...breaks.rest }, breaks.stagger];
+    Object.assign(held, { share: 1, away: [240, 420], police: 120 });
+    Object.assign(breaks.rest, { minutes: 4, every: 0.25, least: 0.2 });
+    breaks.stagger = 0;
+    try {
+      const sim = new Sim(layout, { seed: 8, startTime: 7 * 3600, people: true });
+      const t = sim.terminals!;
+      const p = t.people;
+      // Each one held, by serial, from when their officer is called: whether the officer was let go
+      // from the post while with them, when they were led away and whether behind the door, and the
+      // steps of the way there, from two seconds into it as above, without the officer a step
+      // behind them leading them.
+      const cases = new Map<number, { id: number; place: string; key: string; from: number; officer: number; serial: number; handed: boolean; led: number; away: boolean; alone: number }>();
+      for (let k = 0; k < (75 * 60) / DT; k += 1) {
+        sim.step();
+        const posts = new Map(t.postHolders().map((h) => [h.key, h]));
+        for (const h of t.heldNow()) {
+          let c = cases.get(p.serial[h.person]);
+          if (!c && h.state === 'waiting' && h.police >= 0) {
+            const key = `${h.place.id}:police`;
+            cases.set(p.serial[h.person], (c = { id: h.person, place: h.place.name, key, from: sim.time, officer: h.police, serial: p.serial[h.police], handed: false, led: -1, away: false, alone: 0 }));
+          }
+          if (!c) continue;
+          const post = posts.get(c.key);
+          if (!post || (post.holder !== c.officer && post.cover !== c.officer)) c.handed = true;
+          if (h.state !== 'led') continue;
+          if (c.led < 0) c.led = sim.time;
+          const o = c.officer;
+          if (p.act[h.person] === ACT.away) c.away = true;
+          else if (!c.away && sim.time - c.led > 2 && !(p.alive[o] === 1 && p.serial[o] === c.serial && sim.time < p.doingUntil[o] && p.doing[o] === DOING.escort && (p.act[o] === ACT.away || Math.hypot(p.x[o] - p.x[h.person], p.y[o] - p.y[h.person]) < 2.2))) c.alone += 1;
+        }
+      }
+      const handed = [...cases.values()].filter((c) => c.handed && c.from < sim.time - 15 * 60);
+      expect(handed.length).toBeGreaterThan(2);
+      for (const c of handed) {
+        const who = `#${p.serial[c.id]} at ${c.place}`;
+        expect(c.led >= 0 && c.away, `${who}: led away and behind the door`).toBe(true);
+        expect(c.alone, `${who}: steps led with their officer not a step behind`).toBe(0);
+      }
+    } finally {
+      Object.assign(held, kept);
+      Object.assign(breaks.rest, rest);
+      breaks.stagger = stagger;
+    }
+  }, 180_000);
 });

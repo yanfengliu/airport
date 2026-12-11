@@ -527,9 +527,13 @@ describe('staff through a change of shift', () => {
         const was = where.get(serial);
         const key = posts.get(serial) ?? was?.key;
         const [x, y, floor] = [p.x[id], p.y[id], p.floor[id]];
-        // Nobody holding no post stands about: they walk out by a door, or home by a way.
+        // Nobody holding no post stands about: they walk out by a door, or home by a way. Behind a
+        // door is not about: a checkpoint's officer let go from the post while behind its door with
+        // someone held stays with them there, as long as one at the post would, before going home
+        // (test/checkpoint-officers.test.ts, 'sees someone held through though the officer with
+        // them is let go from the post meanwhile').
         const stood = still.get(serial);
-        if (posts.has(serial)) still.delete(serial);
+        if (posts.has(serial) || p.act[id] === ACT.away) still.delete(serial);
         else if (!stood || Math.hypot(x - stood.x, y - stood.y) > 2) still.set(serial, { x, y, t: sim.time });
         else if (sim.time - stood.t > 5 * 60) lingering.add(serial);
         if (was && walking.has(serial)) walking.get(serial)!.walked += Math.hypot(x - was.x, y - was.y);
