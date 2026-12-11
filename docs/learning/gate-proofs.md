@@ -1,5 +1,7 @@
 # Gate proofs
 
+2026-12-11 · An officer who falls behind the one they lead to a checkpoint's staff door comes back to a step behind them (`keepEscorts` in `src/sim/terminal/terminals.ts`; `screening.held.behind` and `brisk` in `src/sim/config.ts`): `test/checkpoint-officers.test.ts` 'brings an officer who falls behind the one they lead back to a step behind them, at a brisk walk' is red on c9f554f, before the change, with #495 at Checkpoint A 3.90 m behind ten seconds and more into the walk.
+
 2026-12-11 · A walk from off its floor's grid over another floor at the walker's height keeps over floor (`People.setOut`, `overFloor` and `overFloorAlong` in `src/sim/terminal/people.ts`; `NavGrid.alongFloor` in `src/sim/behaviour/walking/grid.ts`): `test/walk-onto-floor.test.ts` is red on 22c58d4, before the change, with walkers set at the gates' floor's east edge by Checkpoint F's way out stepping over no floor from -1054.98, -26.62 on, 40 steps in all.
 
 2026-12-10 · Someone held behind a checkpoint's door stays there for the hold though their flight's doors close meanwhile (`missed` and `EVENT.released` in `src/sim/terminal/terminals.ts`): `test/checkpoint-officers.test.ts` 'keeps someone held behind the door as long as the hold is, though their flight's doors close meanwhile' is red on 8bf82ce, before the change, with #4925 at Checkpoint C, their flight closed meanwhile, out after 1,045 s of a hold of 1,200 s at the least.

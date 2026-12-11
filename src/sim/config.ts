@@ -487,9 +487,11 @@ export const CONFIG = {
     /**
      * Of those travelling alone whose bag is opened, the share held for the police, one at a time
      * at a checkpoint; how long they are kept behind the staff door before they are let go, and how
-     * long the officer who led them there stays with them, seconds.
+     * long the officer who led them there stays with them, seconds. And the officer leading them
+     * there a step behind them: further back than `behind`, metres, they walk at `brisk` times the
+     * pace they are led at until they are a step behind again.
      */
-    held: { share: 0.02, away: [480, 1200] as [number, number], police: 300 },
+    held: { share: 0.02, away: [480, 1200] as [number, number], police: 300, behind: 1.4, brisk: 1.3 },
     /** How long a party's trays on a lane's belt are kept track of at the most, seconds. */
     trayKept: 240,
   },

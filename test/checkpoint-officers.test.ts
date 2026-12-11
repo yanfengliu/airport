@@ -494,6 +494,57 @@ describe('a security checkpoint at work', () => {
     }
   }, 180_000);
 
+  it('brings an officer who falls behind the one they lead back to a step behind them, at a brisk walk', () => {
+    // Until 11 December the officer leading someone held to the staff door walked at the pace they
+    // were led at all the way there, a second behind them by the same points; and where each stood
+    // from the first point, and the part of a step each lost arriving at it, could leave the
+    // officer two seconds behind the whole way, 2.34 m at 1.17 m/s (Checkpoint C, seed 5 from
+    // 07:00, in 'sees someone held through…' below). Here each officer sets off three seconds
+    // after the one they lead rather than one, so that every one of them falls behind.
+    const held = CONFIG.screening.held as { share: number; away: [number, number]; police: number };
+    const kept = { ...held };
+    const search = CONFIG.screening.search as { share: number };
+    const searched = search.share;
+    Object.assign(held, { share: 1, away: [240, 420], police: 120 });
+    search.share = 0.3;
+    try {
+      const sim = new Sim(layout, { seed: 8, startTime: 7 * 3600, people: true });
+      const t = sim.terminals!;
+      const p = t.people;
+      // Each one led, by serial: their officer, when they were first seen led, and the officer's
+      // distance from them at each step of the way from ten seconds in.
+      const cases = new Map<number, { id: number; place: string; officer: number; led: number; apart: number[]; away: boolean }>();
+      for (let k = 0; k < (45 * 60) / DT; k += 1) {
+        sim.step();
+        const now = sim.time;
+        for (const h of t.heldNow()) {
+          if (h.state !== 'led' || h.police < 0) continue;
+          const serial = p.serial[h.person];
+          let c = cases.get(serial);
+          if (!c) {
+            // The officer is to set off a second after them: two seconds later still.
+            if (p.act[h.police] !== ACT.wait) continue;
+            p.until[h.police] += 2;
+            cases.set(serial, (c = { id: h.person, place: h.place.name, officer: h.police, led: now, apart: [], away: false }));
+          }
+          if (c.away) continue;
+          if (p.act[h.person] === ACT.away) c.away = true;
+          else if (now - c.led > 10 && p.act[c.officer] !== ACT.away) c.apart.push(Math.hypot(p.x[c.officer] - p.x[h.person], p.y[c.officer] - p.y[h.person]));
+        }
+      }
+      const seen = [...cases.values()].filter((c) => c.apart.length > 0);
+      expect(seen.length, 'led long enough to be seen ten seconds in').toBeGreaterThanOrEqual(3);
+      for (const c of seen) {
+        const who = `#${p.serial[c.id]} at ${c.place}`;
+        expect(Math.min(...c.apart), `${who}: the officer's nearest`).toBeGreaterThan(0.45);
+        expect(Math.max(...c.apart), `${who}: the officer's furthest`).toBeLessThan(2.2);
+      }
+    } finally {
+      Object.assign(held, kept);
+      search.share = searched;
+    }
+  }, 180_000);
+
   it("keeps someone held behind the door as long as the hold is, though their flight's doors close meanwhile", () => {
     // Until 10 December the doors closing on the flight of someone held behind a checkpoint's staff
     // door sent them home from behind it at once, 357.5 s into a hold of 480 s at the least
