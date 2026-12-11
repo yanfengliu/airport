@@ -43,6 +43,7 @@ The two land as one commit, because on 18b2abf neither passed the suite alone.
 - [x] A walk whose way comes back into clear sight past a cell out of it, by the walker, goes straight to it: `test/way-back-in-sight.test.ts`, red without the change.
 - [x] `npm run typecheck`, `npm test`, `npm run build`, `npm run audit` and `npm run visual` pass on the tree that reaches main, and the captures are looked at.
 - [x] The walking change is reviewed independently, in one lane.
+- [x] The car parks are reviewed independently, in one lane, after landing, as the owner asked.
 - [x] The change is on main and pushed.
 
 ## Implementation steps
@@ -51,6 +52,7 @@ The two land as one commit, because on 18b2abf neither passed the suite alone.
 - [x] The walking change and its test: the same commit.
 - [x] Review round 0 of the walking change: [reviews/0_implementation.md](reviews/0_implementation.md).
 - [x] This record: the commit after it.
+- [x] Review round 1 of the car parks, after they landed: [reviews/1_implementation.md](reviews/1_implementation.md).
 
 ## Outcome
 
@@ -67,7 +69,7 @@ Two counts in the docs were set after those runs, docs only:
 - the defect register's count of cars put straight into a stall, from a people day on that tree;
 - seed 8's worst turn in the gate-proofs entry.
 
-The walking change was reviewed in one lane, Codex: approved to ship, with one minor finding, noted and not mended. The car parks had no independent review.
+The walking change was reviewed in one lane, Codex: approved to ship, with one minor finding, noted and not mended. The car parks landed with no independent review. At the owner's asking they were reviewed after landing, in one lane, Codex (round 1). Its one finding on the code is minor and noted: the search for a copy of the least size tries places 0.25 m apart. It did not approve, because it could not run the visual run; that run, made again on the revision for the round, passes. No material finding is open.
 
 Each change alone failed tests on 18b2abf, tipped past their thresholds by where people were when the tests looked, not by either change's logic. The two together pass. Left for the owner:
 
