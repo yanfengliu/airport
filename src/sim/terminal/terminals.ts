@@ -664,6 +664,11 @@ interface HeldAside {
    * while they are held runs for it only then (`hurry`).
    */
   pace: number;
+  /**
+   * Their flight gone while they were led away or behind the door, and whether it was called off:
+   * they go home once let go (`missed`), not before.
+   */
+  missed?: boolean;
 }
 
 /** Seconds someone held stands by their bag for an officer before they are let go: longer than any walk along a checkpoint's aisle. */
@@ -3260,6 +3265,15 @@ export class Terminals {
   /** The flight left without this departing party, or never came: it goes home. */
   private missed(person: number, cancelled = false): void {
     const people = this.people;
+    // Led away by an officer at a checkpoint, or behind its door with them: as long as the hold
+    // lasts, whatever becomes of their flight, and home once let go (`EVENT.released`). Until 10
+    // December the doors closing on their flight sent them home from behind the door at once,
+    // 357.5 s into a hold of 480 s at the least (Checkpoint F, seed 4 from 09:35).
+    const held = this.held.get(person);
+    if (held && held.state === 'led' && held.serial === people.serial[person]) {
+      held.missed = cancelled || held.missed === true;
+      return;
+    }
     const within = this.withinRestroom(person);
     this.leaveRestroom(person);
     this.forgetHeld(person);
@@ -4576,11 +4590,15 @@ export class Terminals {
       case EVENT.policeThere:
         this.leadAway(person);
         return;
-      case EVENT.released:
-        // Let go, out by the door they were led in by: on to where they were going.
-        if (this.held.has(person)) this.screened.released += 1;
+      case EVENT.released: {
+        // Let go, out by the door they were led in by: on to where they were going, or home with
+        // their flight gone meanwhile (`missed`).
+        const held = this.held.get(person);
+        if (held) this.screened.released += 1;
         this.forgetHeld(person);
+        if (held?.missed !== undefined && held.serial === people.serial[person]) this.missed(person, held.missed);
         return;
+      }
       case EVENT.atDoor:
         people.flags[person] |= AT_DOOR;
         // Let go on the way in, their post no longer wanted: in by the door, and off the floor.

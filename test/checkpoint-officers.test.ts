@@ -494,6 +494,54 @@ describe('a security checkpoint at work', () => {
     }
   }, 180_000);
 
+  it("keeps someone held behind the door as long as the hold is, though their flight's doors close meanwhile", () => {
+    // Until 10 December the doors closing on the flight of someone held behind a checkpoint's staff
+    // door sent them home from behind it at once, 357.5 s into a hold of 480 s at the least
+    // (Checkpoint F, seed 4 from 09:35, in test/staff-breaks.test.ts). Here everyone screened is
+    // held, for 20 to 25 minutes, and comes half an hour to an hour before their flight, so that
+    // the doors of some close while they are behind the door.
+    const held = CONFIG.screening.held as { share: number; away: [number, number]; police: number };
+    const kept = { ...held };
+    const showUps = Object.values(CONFIG.travellers.showUp) as { errand: number; lateShare: number; late: [number, number] }[];
+    const shownUp = showUps.map((s) => ({ ...s }));
+    Object.assign(held, { share: 1, away: [1200, 1500], police: 120 });
+    for (const s of showUps) Object.assign(s, { errand: 0, lateShare: 1, late: [1800, 3600] });
+    try {
+      const sim = new Sim(layout, { seed: 8, startTime: 7 * 3600, people: true });
+      const t = sim.terminals!;
+      const p = t.people;
+      const visits = (t as unknown as { book: { visits: Map<number, { doorsClosed: boolean }> } }).book.visits;
+      // Each one behind the door, by serial: when they went in and came out, and whether their
+      // flight's doors closed between.
+      const cases = new Map<number, { id: number; place: string; inAt: number; outAt: number; flight?: { doorsClosed: boolean }; closedIn: boolean; closed: boolean }>();
+      for (let k = 0; k < (75 * 60) / DT; k += 1) {
+        sim.step();
+        const now = sim.time;
+        const holding = new Set<number>();
+        for (const h of t.heldNow()) {
+          const serial = p.serial[h.person];
+          holding.add(serial);
+          if (h.state !== 'led' || p.act[h.person] !== ACT.away || cases.has(serial)) continue;
+          const flight = visits.get(p.visit[h.person]);
+          cases.set(serial, { id: h.person, place: h.place.name, inAt: now, outAt: -1, flight, closedIn: flight?.doorsClosed ?? false, closed: false });
+        }
+        for (const [serial, c] of cases) {
+          if (c.outAt >= 0 || holding.has(serial) && p.act[c.id] === ACT.away) continue;
+          if (p.alive[c.id] !== 1 || p.serial[c.id] !== serial || p.act[c.id] === ACT.away) continue;
+          c.outAt = now;
+          c.closed = !c.closedIn && (c.flight?.doorsClosed ?? false);
+        }
+      }
+      const out = [...cases.values()].filter((c) => c.outAt >= 0);
+      expect(out.length, 'held behind the door and let go').toBeGreaterThan(10);
+      expect(out.filter((c) => c.closed).length, "held whose flight's doors closed while they were behind the door").toBeGreaterThanOrEqual(1);
+      for (const c of out) expect(c.outAt - c.inAt, `#${p.serial[c.id]} at ${c.place}${c.closed ? ', their flight closed meanwhile' : ''}: behind the door`).toBeGreaterThanOrEqual(held.away[0]);
+    } finally {
+      Object.assign(held, kept);
+      showUps.forEach((s, k) => Object.assign(s, shownUp[k]));
+    }
+  }, 180_000);
+
   it('leaves nobody standing by their bag for an officer who is no longer coming: they go on', () => {
     const held = CONFIG.screening.held as { share: number; away: [number, number]; police: number };
     const kept = { ...held };
