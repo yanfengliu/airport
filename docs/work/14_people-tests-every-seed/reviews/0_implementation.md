@@ -45,7 +45,7 @@ This was a read-only code review; I did not run tests.
 Pre/post `git --no-optional-locks status --porcelain` and `git diff HEAD` matched with zero mutations.
 
 - The author ran the tests that pin each change before and after it: `test/line-layout.test.ts` and `test/line-joining.test.ts` (C) red on 5fc2546 and green with it; `test/walk-past-pocket.test.ts` (D) red on 5fc2546 and with `look.on` 0, green with it.
-- The line fix landed as `8bf82ce69e2127aa4c392183f0e004dfab5c0f7c`, its gates in its message. The look-on did not land: its draw fails three tests it does not touch, and it is held back, as the plan's Outcome says.
+- The line fix landed as `8bf82ce69e2127aa4c392183f0e004dfab5c0f7c`, its gates in its message. The look-on did not land then: its draw failed three tests it does not touch, and it was held back. It landed as `a85a8c498459da5e5ec2b75e17556905e558ee47`, once the escort's spacing (87671fd, 5afbb69) and the baggage test's measure (5d022b7) were mended.
 
 ## Round outcome
 

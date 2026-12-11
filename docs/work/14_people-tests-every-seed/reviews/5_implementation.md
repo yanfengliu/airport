@@ -4,7 +4,7 @@
 
 - Reviewed revision: `568ea423402e3ea8fb05856195d5d204d1276989`, a commit in a scratch clone that is not on main: round 4's `187117b` with its finding F3 mended.
 - Scope: `git diff 187117b 568ea42` alone: the last resort of a walk from over another floor sent to the middle of the cell the walker is counted in where the way to the field's next cell leaves the floor and the way to that middle does not, with its comment, the place by MAC Cosmetics added to `test/walk-onto-floor.test.ts`, and the goldens re-pinned for it.
-- Not landed: held back after this round, as below.
+- Held back after this round, as below; landed as `a3061d7f904e6826f25f200518969b3fbc455f49`, the same change on `a85a8c498459da5e5ec2b75e17556905e558ee47`.
 
 ## Reviewers and coverage
 
@@ -35,4 +35,4 @@ Pre/post `git --no-optional-locks status --porcelain` and `git diff HEAD` matche
 
 ## Round outcome
 
-The mend is approved, and held back: landing it needs the escort's spacing mended first, which is more than this work's change. Both are reported for later, with the mend and its test in hand.
+The mend is approved, and held back: landing it needs the escort's spacing mended first, which is more than this work's change. Both are reported for later, with the mend and its test in hand. Both landed later: the escort's spacing as 87671fd and 5afbb69, the mend as `a3061d7f904e6826f25f200518969b3fbc455f49`.

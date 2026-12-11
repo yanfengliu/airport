@@ -4,7 +4,7 @@
 
 - Reviewed revision: `4023105febf6a571fb27f28c753d58ec577258a2`, a commit in a scratch clone that is not on main: round 0's `4db5f9d` with the quarter-metre check taken out of the look-on.
 - Scope: `git diff 4db5f9d 4023105` alone. After round 0 the session that set the task chose to keep the walk as the look-on makes it, joining wherever a place further on is in clear sight, and to re-pin the walking test's count of turns, which only guards that its study saw enough of them, rather than keep a check that held the count up. So the change takes `look.join` out of `nextStretch`, `LookAhead`, `CONFIG.walking.look`, the people's and two tests' settings and the docs, rewords one sentence of `nextStretch`'s doc comment, and asks the study for more than 9,000 turns, not 12,000, with the counts by seed in the test's comment. The test's bounds on how good the turns are stay.
-- Not landed: the look-on is held back, as the plan's Outcome says.
+- Held back after this round; landed as `a85a8c498459da5e5ec2b75e17556905e558ee47`, this revision's code but for one comment, once the escort's spacing and the baggage test's measure were mended.
 
 ## Reviewers and coverage
 
