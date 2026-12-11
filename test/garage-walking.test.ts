@@ -23,7 +23,7 @@ import { ACT } from '../src/sim/terminal/people.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 import { once } from './helpers/once.ts';
-import { overlapping, rectangleAt } from './helpers/rectangles.ts';
+import { overlap, overlapping, rectangleAt } from './helpers/rectangles.ts';
 
 const layout = loadLayoutFromDisk();
 
@@ -55,9 +55,15 @@ describe('SFO terminal parking garage decks', () => {
 
     for (const deck of decks) {
       expect(deck.modules.length, deck.name).toBeGreaterThanOrEqual(3);
+      // Every car park's copies of the kit's model lie within its outline since 10 December: the
+      // Domestic Garage has 255 open stalls where it had 391, Garage A 56 where it had 86, Garage G
+      // its 45. Each has more than the cars a garage keeps, so that a driver always finds one free:
+      // Garage A, cut back further as the copies were first laid within it, had 27, and over a day
+      // 230 drivers to it went in without parking.
       const totalOpen = deck.modules.reduce((sum, m) => sum + m.openStalls.length, 0);
       expect(totalOpen, `${deck.name} open stalls`).toBeGreaterThanOrEqual(30);
-      if (deck.name === 'Domestic Garage') expect(totalOpen).toBeGreaterThanOrEqual(300);
+      expect(totalOpen, `${deck.name} open stalls, against the cars it keeps`).toBeGreaterThan(CONFIG.garageParking.maxCarsPerGarage);
+      if (deck.name === 'Domestic Garage') expect(totalOpen).toBeGreaterThanOrEqual(250);
 
       const staticRects = (bySurface.get(deck.surface) ?? []).map((c) => carRect(c.x, c.y, c.heading, c.model));
       const sampleOpenRects: [number, number][][] = [];
@@ -155,17 +161,15 @@ describe('coupled parking-garage car-to-terminal and terminal-to-car lifecycle',
         if (car.state === 'drivingIn' || car.state === 'drivingOut') {
           const mk = `${car.surface}:${car.moduleIndex}`;
           moversByMod.set(mk, (moversByMod.get(mk) ?? 0) + 1);
-          // Every moving car's corners must stay strictly clear of the ramp's side curb walls (|mz| ∈ [2.95, 3.25], mx ∈ [-12.2, 12.0]).
+          // Every moving car must stay strictly clear of the ramp's side curb walls (|mz| ∈ [2.95, 3.25], mx ∈ [-12.2, 12.0]),
+          // its whole outline in the module's own frame, not its corners alone, which miss a wall
+          // across a car's side with no corner on it. On a copy cut back across to lie within its car
+          // park's outline (10 December), a car turned across the aisle at the model's own measure
+          // from the ramp's middle came onto the wall (`buildDriveOutPath`).
           const mod = modByKey.get(mk);
           if (mod) {
-            for (const [cx, cy] of carRect(car.x, car.y, car.heading, car.model)) {
-              const mx = ((cx - mod.x) * mod.lx + (cy - mod.y) * mod.ly) / mod.sx;
-              const mz = ((cx - mod.x) * mod.fx + (cy - mod.y) * mod.fy) / mod.sz;
-              if (mx >= -12.1 && mx <= 11.95 && Math.abs(mz) >= 2.85 && Math.abs(mz) <= 3.25) {
-                rampWallHits += 1;
-                break;
-              }
-            }
+            const outline = carRect(car.x, car.y, car.heading, car.model).map(([cx, cy]): [number, number] => [((cx - mod.x) * mod.lx + (cy - mod.y) * mod.ly) / mod.sx, ((cx - mod.x) * mod.fx + (cy - mod.y) * mod.fy) / mod.sz]);
+            if ([1, -1].some((side) => overlap(outline, [[-12.1, side * 2.85], [11.95, side * 2.85], [11.95, side * 3.25], [-12.1, side * 3.25]], 0))) rampWallHits += 1;
           }
         }
       }

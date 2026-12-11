@@ -190,6 +190,10 @@ describe('the roofs of the airport\'s car parks', () => {
         expect(lot.h, name).toBeCloseTo((b.height * KIT_DECK.height) / models.get(GARAGE)!.info.box[4], 6);
         expect(lot.out, name).toBeGreaterThanOrEqual(OUT_MOST);
         expect(lot.out, name).toBeLessThanOrEqual(KIT_OUT_MOST);
+        // A car stands out of a stall the model paints, into the aisle, as far as a stall of the
+        // usual depth would hold it, from OUT_MOST to KIT_OUT_MOST: so no further out of a copy laid
+        // deep than of one cut back across to lie within its outline, whichever copy is laid last.
+        for (const p of modules) expect(lot.out!, `${name}: out past a copy of depth ${p.sz.toFixed(2)}`).toBeLessThanOrEqual(Math.max(OUT_MOST, Math.min(KIT_OUT_MOST, STALL.depth - (KIT_DECK.parapet - KIT_DECK.aisle) * p.sz)) + 1e-9);
       } else {
         ruled += 1;
         expect(lot.painted ?? false, name).toBe(false);

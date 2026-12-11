@@ -152,6 +152,8 @@ export interface GarageWalkStats {
   carsBackedOut: number;
   carsDrivenOut: number;
   coupledFromRoads: number;
+  /** Departing riders whose car found no stall free, after waiting for a ramp, who went in without parking. */
+  departingWithoutCar: number;
 }
 
 export interface GarageWalkCallbacks {
@@ -305,10 +307,14 @@ function buildDriveOutPath(mod: GarageModule, stall: OpenStall, mzParked: number
     );
   } else {
     const backMx = Math.max(-20.4, stall.mx - 2.4);
+    // Turned across the aisle at the end of the reverse as far from the ramp's side wall, in metres,
+    // as on a copy of the model's own depth or deeper: on one cut back across to lie within its car
+    // park's outline (10 December), the model's own measure brought a car's rear onto the wall.
+    const turn = Math.max(5.6, KIT_DECK.rampHalfZ + (5.6 - KIT_DECK.rampHalfZ) / mod.sz);
     raw.push(
       { mx: Math.max(-20.4, stall.mx - 0.9), mz: stall.row * 6.5, speed: rev, reverse: true },
-      { mx: backMx, mz: stall.row * 5.6, speed: rev, reverse: true, pause: shift },
-      { mx: Math.max(backMx + 1.0, 15.8), mz: stall.row * 5.6, speed: spd, reverse: false },
+      { mx: backMx, mz: stall.row * turn, speed: rev, reverse: true, pause: shift },
+      { mx: Math.max(backMx + 1.0, 15.8), mz: stall.row * turn, speed: spd, reverse: false },
       { mx: 18.0, mz: stall.row * 3.8, speed: slow, reverse: false },
       { mx: 18.0, mz: stall.row * 1.2, speed: slow, reverse: false },
       { mx: 15.6, mz: 0, speed: slow, reverse: false },
@@ -441,6 +447,7 @@ export class GarageWalks {
     carsBackedOut: 0,
     carsDrivenOut: 0,
     coupledFromRoads: 0,
+    departingWithoutCar: 0,
   };
   private readonly deckByName = new Map<string, GarageDeck>();
   private readonly moduleByKey = new Map<string, GarageModule>();
@@ -676,6 +683,7 @@ export class GarageWalks {
         this.pendingCars.splice(i, 1);
         if (parked) this.alightDepartingFromCar(parked, rider, cb);
         else {
+          this.stats.departingWithoutCar += 1;
           this.elevatorIn.push({
             person: -1,
             serial: -1,

@@ -148,7 +148,9 @@ const WAY: number[] = [];
  * sight it looks as far again, and again, to `look.most`: looking 40 m ahead and no further, a
  * walk down a long hall aslant the grid was two straight stretches with a bend of up to 27 degrees
  * between them, in the middle of an empty floor, since the field's way to somewhere far off runs
- * aslant first and straight after. From close by something it sets off as close by it as it stands.
+ * aslant first and straight after. Where the way comes back into clear sight past a cell out of it,
+ * nearer the walker than the cell found, it goes to the furthest such cell instead, not out and
+ * back. From close by something it sets off as close by it as it stands.
  * With none so clear, the nearest cell or two ahead whose place or middle it can at least see
  * straight; else by the middle of its own cell, from where the field's next step is in sight
  * unless a wall is across it; else round what stands between (`round`), to the nearest cell
@@ -198,6 +200,26 @@ export function nextStretch(grid: NavGrid, field: Uint16Array, x: number, y: num
     const mid = (pick + far) >> 1;
     if (wide(mid)) pick = mid;
     else far = mid;
+  }
+  // Halving takes the cells in clear sight for a run from the first, but past one out of sight the
+  // field's way can come back into sight by the walker. Among a shop's shelves it ran a cell north,
+  // a cell east out of sight and a cell south, a metre from where the shopper stood: halving found
+  // the cell north, so they walked 4 m north and 5 m back south past where they set out (seed 8
+  // from 07:00 with the car parks laid within their outlines, 10 December). So past the nearest
+  // cell found out of sight, the cells whose middle is nearer the walker than the place picked are
+  // looked at too, from the furthest on: going to that place first would take them more than its
+  // own length out of their way. The others, on beyond it as the way runs, are not looked at, which
+  // keeps a walk down a hall to the looks it took before.
+  if (pick) {
+    const [px, py] = [pickX, pickY];
+    for (let j = n - 1; j > far; j -= 1) {
+      const c = WAY[j - 1];
+      if (Math.hypot(grid.cx[c] - x, grid.cy[c] - y) >= Math.hypot(grid.cx[c] - px, grid.cy[c] - py)) continue;
+      if (wide(j)) {
+        pick = j;
+        break;
+      }
+    }
   }
   if (pick) {
     out.cell = WAY[pick - 1];

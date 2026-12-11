@@ -96,11 +96,13 @@ export function garageRoofs(layout: Pick<Layout, 'buildings' | 'terminals'>, pla
     }
     const stalls: Stall[] = [];
     let h = b.height;
-    let out: number = OUT_MOST;
+    // As far out as the deepest of its stalls lets a car stand: a copy cut back across, to lie
+    // within the footprint, paints its stalls shallower, and they take only the shorter cars.
+    let out = Infinity;
     for (const p of placements) {
       if (p.building !== b || p.id !== KIT_BUILDINGS.garage.id) continue;
       h = p.h + KIT_DECK.height * p.sy;
-      out = Math.min(KIT_OUT_MOST, Math.max(OUT_MOST, STALL.depth - (KIT_DECK.parapet - KIT_DECK.aisle) * p.sz));
+      out = Math.min(out, KIT_OUT_MOST, Math.max(OUT_MOST, STALL.depth - (KIT_DECK.parapet - KIT_DECK.aisle) * p.sz));
       // The model's +z runs along the way it faces, its +x to the left of that.
       const [fx, fy] = [Math.cos(p.facing), Math.sin(p.facing)];
       const z = ((KIT_DECK.aisle + KIT_DECK.parapet) / 2) * p.sz;

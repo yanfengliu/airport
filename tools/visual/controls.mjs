@@ -20,7 +20,6 @@ import { cuttingsSeen } from './cuttings-seen.mjs';
 import { roadZoomCoverage } from './road-visibility.mjs';
 import { pausedPictures, stoodStill } from './paused.mjs';
 import { BOARD_STATUSES } from '../../src/sim/airside/flights.ts';
-import { KIT_BUILDINGS } from '../../src/shared/kit-buildings.ts';
 import { ARTIFACTS, controlsFolder, prune, report } from './prune.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -635,12 +634,13 @@ try {
   // from straight over them, so that only what lies over them can hide them: from aside, so can a
   // column standing between, as one of the AirTrain's on Terminal 3's curb once did. The marks of
   // their planned path are left out of the looks: the pin over where they are going stands over
-  // them once they are there. Two things the Arrivals view draws stand over some of the curbs, both
-  // found on 10 December and left as they are, and a look that they alone hide them in is counted
-  // apart: the Domestic Garage's car park, laid in copies of the kit's model over the whole box
-  // round its footprint, over some of the islands and outer roads; and the arrivals level's own
-  // halls, whose walls, glass and signs stand over the walks beside them where the map has a hall
-  // reach past its terminal's outline, and over the doorway they go out by.
+  // them once they are there. One thing the Arrivals view draws stands over some of the curbs, found
+  // on 10 December and left as it is, and a look that it alone hides them in is counted apart: the
+  // arrivals level's own halls, whose walls, glass and signs stand over the walks beside them where
+  // the map has a hall reach past its terminal's outline, and over the doorway they go out by. The
+  // Domestic Garage's car park stood over some of the islands and outer roads too, laid in copies of
+  // the kit's model over the whole box round its footprint, until its copies were laid within the
+  // footprint itself (10 December): a look it hid them in would be counted as not seeing them.
   await page.click('[data-inside="arrivals"]');
   await run(300);
   const leaving = await page.evaluate(() => {
@@ -660,12 +660,11 @@ try {
   const outOfClaim = await pickAndFollow(leaving, 'arrivals');
   if (outOfClaim) {
     await page.evaluate(() => window.__sfo.camera.setView({ tilt: 0, distance: 16 }, true));
-    await page.evaluate(({ serial, carParkName }) => {
+    await page.evaluate((serial) => {
       const { stage } = window.__sfo;
       const { renderer } = stage;
       const gl = renderer.getContext();
       const people = stage.scene.getObjectByName('people');
-      const carPark = stage.scene.getObjectByName(carParkName);
       const halls = stage.scene.getObjectByName('interior-arrivals');
       const path = stage.scene.getObjectByName('selection-planned-path');
       const canvas = renderer.domElement;
@@ -707,17 +706,12 @@ try {
           frame.picked = pick?.kind === 'person' ? pick.serial : (pick?.kind ?? null);
           if (drawn % 6 === 0) {
             frame.seen = seen(pt.x, pt.y);
-            // What alone hides them, of the car park and the halls, if they do: each, then both.
-            if (frame.seen < 0.3) {
-              for (const hiders of [[carPark], [halls], [carPark, halls]]) {
-                if (!hiders.every((x) => x?.visible)) continue;
-                for (const x of hiders) x.visible = false;
-                const shown = seen(pt.x, pt.y) >= 0.3;
-                for (const x of hiders) x.visible = true;
-                if (!shown) continue;
-                frame.hiddenBy = hiders.map((x) => x.name).join(' and ');
-                break;
-              }
+            // Whether the halls alone hide them, if they do.
+            if (frame.seen < 0.3 && halls?.visible) {
+              halls.visible = false;
+              const shown = seen(pt.x, pt.y) >= 0.3;
+              halls.visible = true;
+              if (shown) frame.hiddenBy = halls.name;
             }
           }
           drawn += 1;
@@ -726,7 +720,7 @@ try {
         if (frames.length < 20_000 && window.__seenFrames === frames) requestAnimationFrame(tick);
       };
       requestAnimationFrame(tick);
-    }, { serial: outOfClaim.serial, carParkName: `kit-${KIT_BUILDINGS.garage.id}` });
+    }, outOfClaim.serial);
     await page.click('[data-speed="5"]');
     await page.waitForFunction(() => !window.__sfo.followingEntity(), null, { timeout: 240_000 }).catch(() => {});
     await run(300);

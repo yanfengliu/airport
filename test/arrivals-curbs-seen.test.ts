@@ -8,7 +8,9 @@
 // arrivals level, so that jumping to them and following them show them (`floorHintForEntity`).
 // Through real clicks, tools/visual/controls.mjs follows a traveller out of baggage claim to the
 // curb and on until they are gone, and finds them picked where they are drawn all the way, and seen
-// but where the Domestic Garage's car park or the arrivals level's halls stand over them.
+// but where the arrivals level's halls stand over them. The Domestic Garage's car park stood over
+// some of the curbs too until its copies of the kit's model were laid within its footprint (10
+// December), not over the whole box round it (src/shared/kit-buildings.ts).
 
 import * as THREE from 'three';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -139,20 +141,20 @@ describe('the Arrivals view', () => {
   });
   afterAll(() => vi.unstubAllGlobals());
 
-  it(`draws nothing over an arrivals curb more than ${CUT_ABOVE} m over it but the AirTrain and the Domestic Garage's car park, where every other view draws the roadway`, () => {
+  it(`draws nothing over an arrivals curb more than ${CUT_ABOVE} m over it but the AirTrain, where every other view draws the roadway`, () => {
     // As the view with the roofs lifted draws the static world: the terminals' shells left out.
     world.terminalShell.visible = false;
     world.cutAway.show(true);
     // The AirTrain's guideway crosses over some of the curbs of Terminals 1, 2 and 3, and runs along
     // the outer road of Terminal 3's, 18.7 m up and more: a camera lower than that, as one that
     // follows someone there is, sees everyone under it, and the Arrivals view draws it whole, with
-    // the trains on it. And the Domestic Garage's car park, laid in copies of the kit's model over
-    // the whole box round its footprint, stands over the islands and outer roads of those curbs
-    // (found on 10 December, left as it is: docs/learning/defect-register.md).
-    const carPark = `kit-${KIT_BUILDINGS.garage.id}`;
+    // the trains on it. The Domestic Garage's car park, laid in copies of the kit's model over the
+    // whole box round its footprint, stood over the islands and outer roads of those curbs until its
+    // copies were laid over the footprint itself (10 December): it is among what is drawn here.
     const left = drawnOver(world.group, over);
-    expect([...left.keys()].filter((name) => !name.startsWith('rail-') && name !== carPark)).toEqual([]);
-    for (const [name, { lowest }] of left) if (name !== carPark) expect(lowest, name).toBeGreaterThan(18);
+    expect(meshesOf(world.group).some((mesh) => mesh.name === `kit-${KIT_BUILDINGS.garage.id}`)).toBe(true);
+    expect([...left.keys()].filter((name) => !name.startsWith('rail-'))).toEqual([]);
+    for (const [name, { lowest }] of left) expect(lowest, name).toBeGreaterThan(18);
     world.cutAway.show(false);
     const before = drawnOver(world.group, over);
     for (const name of ['road-structures', 'curb-sidewalks', 'curb-structures', 'curb-crosswalks-raised', 'building-walls', 'ground-glow']) expect(before.get(name)?.triangles ?? 0, name).toBeGreaterThan(0);

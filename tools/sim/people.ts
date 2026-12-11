@@ -167,5 +167,9 @@ if (b.carted > b.carts * CONFIG.sorting.cart) failures.push('carts out of the ma
 // A bag sent on a later flight, having missed its own, reaches its owner late: mishandled too.
 if (share(b.leftBehind + b.misrouted + b.lost + b.sentOn, b.checked + b.transferAccepted + b.arrived) >= 0.01) failures.push('1% or more of bags mishandled');
 if (percentile(t.waitsWithLines('checkpoint'), 0.95) >= 30 * 60) failures.push('the 95th-percentile security wait, those still in line counted, is 30 minutes or more');
-console.log(failures.length ? `FAIL: ${failures.join('; ')}` : `pass: everyone and every bag accounted for${hours >= 24 ? ', every reclaim belt used, bags looked in at secondary, bags through the make-ups and changing planes both ways' : ''}, nobody walking stuck or cut off or off the floor's height or coming onto a floor with none in reach, misses, mishandling and security waits within their limits`);
+// Everyone who drives to a terminal's garage parks in it: Garage A, its copies of the kit's car park
+// cut back further as they were first laid within its outline (10 December), had fewer open stalls
+// than the cars a garage keeps, and 230 a day went in without parking.
+if (t.garageWalks.stats.departingWithoutCar > 0) failures.push(`${t.garageWalks.stats.departingWithoutCar} drove to a garage and went in without parking, no stall free`);
+console.log(failures.length ? `FAIL: ${failures.join('; ')}` : `pass: everyone and every bag accounted for${hours >= 24 ? ', every reclaim belt used, bags looked in at secondary, bags through the make-ups and changing planes both ways' : ''}, everyone driving to a garage parked, nobody walking stuck or cut off or off the floor's height or coming onto a floor with none in reach, misses, mishandling and security waits within their limits`);
 process.exit(failures.length ? 1 : 0);
