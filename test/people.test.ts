@@ -73,16 +73,22 @@ const morningRun = (close: boolean) => {
   const t = sim.terminals!;
   if (close) expect(t.setCheckpointClosed(t.plan.checkpoint.get('C')!.id, true)).toBeNull();
   const watch = jumpWatch(t);
+  // The most gate agents at work at once, looked at each minute.
+  let gateAgents = 0;
   const run = (seconds: number): void => {
     for (let k = 0; k < Math.round(seconds / CONFIG.dt); k += 1) {
       sim.step();
       watch.look(sim.time);
+      if (k % Math.round(60 / CONFIG.dt) !== 0) continue;
+      let n = 0;
+      for (let id = 0; id < t.people.high; id += 1) if (t.people.alive[id] && t.people.role[id] === ROLE.gate) n += 1;
+      gateAgents = Math.max(gateAgents, n);
     }
   };
   run(10 * 60);
   const early = { placed: t.stats.departing.placed, created: t.stats.departing.created };
   run(80 * 60);
-  return { sim, t, s: t.stats, here: t.audit(), early, jumps: watch.jumps };
+  return { sim, t, s: t.stats, here: t.audit(), early, jumps: watch.jumps, gateAgents };
 };
 const morning = once(() => morningRun(false));
 const closedMorning = once(() => morningRun(true));
@@ -191,10 +197,16 @@ describe('people in the terminals, over a morning', () => {
   });
 
   it('has staff of each kind at work, and shops taking money', () => {
-    const { t, s } = morning();
+    const { t, s, gateAgents } = morning();
     const roles = new Map<number, number>();
     for (let id = 0; id < t.people.high; id += 1) if (t.people.alive[id]) roles.set(t.people.role[id], (roles.get(t.people.role[id]) ?? 0) + 1);
-    for (const role of [ROLE.security, ROLE.agent, ROLE.gate, ROLE.shop, ROLE.cleaner, ROLE.officer]) expect(roles.get(role) ?? 0).toBeGreaterThan(0);
+    for (const role of [ROLE.security, ROLE.agent, ROLE.shop, ROLE.cleaner, ROLE.officer]) expect(roles.get(role) ?? 0).toBeGreaterThan(0);
+    // Gate agents are posted to a gate only while someone is in its boarding line (`boardingAt`), so
+    // how many are at work rises and falls with the boarding: up to 24 at once this morning. At its
+    // last moment, 08:30, whether any are depends on whether a boarding line then has anyone in it:
+    // until 10 December Gate D3's did, and its two agents were at work; with TripTel's shop on a curb
+    // no longer walled, none did. So at work at some minute of the morning.
+    expect(gateAgents).toBeGreaterThan(0);
     const takings = Object.values(s.takings).reduce((a, b) => a + b, 0);
     const concessions = t.concessionSummary();
     expect(takings).toBeGreaterThan(1000);

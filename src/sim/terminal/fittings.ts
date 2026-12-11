@@ -1398,7 +1398,30 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
   return out.done();
 }
 
-/** The rooms that get walls and furniture: shops, cafés, lounges and toilets, upper mapped levels first within each passenger floor. */
+/**
+ * Whether the map draws a room with most of its floor outside the terminals' walls, as it draws
+ * TripTel's shop on the sidewalk of a departures curb, wholly outside the building: no room that
+ * gets walls (`keptRooms`), nor a shop that people go to (`Terminals`). Walled, it stood across the
+ * sidewalk, and until 10 December those walking it between their car and the doors walked through
+ * its walls (seed 6 from 08:00).
+ */
+export function outsideTheWalls(layout: Layout, room: number): boolean {
+  const withinWalls = withinAny(layout.terminals.buildings.map((b) => b.poly));
+  const poly = layout.terminals.areas[room].poly;
+  const f = orient(poly);
+  let [cells, within] = [0, 0];
+  for (let s = -f.halfL; s <= f.halfL; s += 1) {
+    for (let t = -f.halfW; t <= f.halfW; t += 1) {
+      const [x, y] = at(f, s, t);
+      if (!insidePolygon(poly, x, y)) continue;
+      cells += 1;
+      if (withinWalls(x, y)) within += 1;
+    }
+  }
+  return within < cells / 2;
+}
+
+/** The rooms that get walls and furniture: shops, cafés, lounges and toilets, upper mapped levels first within each passenger floor; none the map draws outside the terminals' walls (`outsideTheWalls`). */
 export function keptRooms(layout: Layout, plan: TerminalPlan): number[] {
   const kinds = new Set<AreaKind>(['shop', 'food', 'lounge', 'toilets']);
   const order = layout.terminals.areas
@@ -1422,7 +1445,7 @@ export function keptRooms(layout: Layout, plan: TerminalPlan): number[] {
         if (covered.has(k)) overlap += 1;
       }
     }
-    if (!cells.length || overlap > cells.length * 0.25) continue;
+    if (!cells.length || overlap > cells.length * 0.25 || outsideTheWalls(layout, i)) continue;
     for (const k of cells) covered.add(k);
     kept.push(i);
   }

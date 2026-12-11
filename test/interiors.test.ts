@@ -363,6 +363,35 @@ describe('the terminals, furnished', () => {
     expect(out.slice(0, 10)).toEqual([]);
   });
 
+  it("walls no room the map draws outside the terminals' walls, and sends nobody to its shop", () => {
+    // The map draws TripTel's shop on the sidewalk of a departures curb, wholly outside the
+    // building. Until 10 December it was walled there all the same, across the sidewalk, and those
+    // walking it between their car and the doors walked through its walls (seed 6 from 08:00).
+    const { t, f } = fitted();
+    const buildings = layout.terminals.buildings.map((b) => b.poly);
+    const inside = (x: number, y: number): boolean => buildings.some((poly) => insidePolygon(poly, x, y));
+    const share = (poly: Parameters<typeof insidePolygon>[0]): number => {
+      const ring = poly.outer;
+      const xs = ring.filter((_, k) => k % 2 === 0);
+      const ys = ring.filter((_, k) => k % 2 === 1);
+      let [n, w] = [0, 0];
+      for (let x = Math.min(...xs); x <= Math.max(...xs); x += 0.5) {
+        for (let y = Math.min(...ys); y <= Math.max(...ys); y += 0.5) {
+          if (!insidePolygon(poly, x, y)) continue;
+          n += 1;
+          if (inside(x, y)) w += 1;
+        }
+      }
+      return n ? w / n : 1;
+    };
+    const outside = f.rooms.filter((r) => share(layout.terminals.areas[r.room].poly) < 0.5).map((r) => layout.terminals.areas[r.room].name ?? `room ${r.room}`);
+    expect(outside).toEqual([]);
+    // And the map does draw one so: the shop is there, and nobody is sent to it.
+    const tripTel = t.plan.places.find((p) => p.name === 'TripTel');
+    expect(tripTel && share(layout.terminals.areas[tripTel.room].poly)).toBe(0);
+    expect((t['shops'] as Place[]).includes(tripTel!)).toBe(false);
+  });
+
   it("keeps the map's indoor walls and closed rooms: nobody walks in a closed room, and nothing set out where there is room stands across a wall", () => {
     const { t, f } = fitted();
     const walls = layout.terminals.walls ?? [];
