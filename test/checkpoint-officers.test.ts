@@ -420,13 +420,24 @@ describe('a security checkpoint at work', () => {
     // their run, the officer running too and five metres behind them (at Checkpoint E, seed 8 from
     // 07:00, once its lanes opened spread along their row). Here everyone of a boarding flight not
     // yet at its gate runs for it, so that some of those held come running, and the flights of
-    // some begin to close while they are held.
+    // some begin to close while they are held. Everyone comes with no bags to check in, half an
+    // hour to an hour before their flight, about when it begins to board: some reach the
+    // checkpoint after it has begun, running, and some just before, and are held as it begins. And
+    // three in ten have a bag opened at the belt's end, so that each checkpoint holds someone again
+    // soon after it lets the last one go. (Until 10 December everyone came as on any day, and the
+    // cases came about on seed 8 alone: on each of seeds 1 to 4 one count or the other fell short.)
     const held = CONFIG.screening.held as { share: number; away: [number, number]; police: number };
     const kept = { ...held };
     const turnaround = CONFIG.turnaround as { hurryFrom: number };
     const hurryFrom = turnaround.hurryFrom;
+    const search = CONFIG.screening.search as { share: number };
+    const searched = search.share;
+    const showUps = Object.values(CONFIG.travellers.showUp) as { errand: number; lateShare: number; late: [number, number] }[];
+    const shownUp = showUps.map((s) => ({ ...s }));
     Object.assign(held, { share: 1, away: [240, 420], police: 120 });
     turnaround.hurryFrom = 60;
+    search.share = 0.3;
+    for (const s of showUps) Object.assign(s, { errand: 0, lateShare: 1, late: [1800, 3600] });
     try {
       const sim = new Sim(layout, { seed: 8, startTime: 7 * 3600, people: true });
       const t = sim.terminals!;
@@ -478,6 +489,8 @@ describe('a security checkpoint at work', () => {
     } finally {
       Object.assign(held, kept);
       turnaround.hurryFrom = hurryFrom;
+      search.share = searched;
+      showUps.forEach((s, k) => Object.assign(s, shownUp[k]));
     }
   }, 180_000);
 
