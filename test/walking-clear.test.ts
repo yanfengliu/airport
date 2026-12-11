@@ -251,12 +251,19 @@ describe('the way shown of everyone in the terminals, at 07:00', () => {
   });
 
   it('turns where something is in the way, seldom out of it', () => {
-    // Of 15,000 turns between two stretches of one walk, 1,046 could have been walked straight
-    // past, 579 m of 381 km of way and 4.9 m at the worst: the step to the middle of a cell to
-    // see on from, and the corners of ways round things. Shown as the grid's cells from middle
-    // to middle, as until 8 December, every way stepped from side to side all along it.
+    // Of 11,958 turns between two stretches of one walk, 27 could have been walked straight past,
+    // 12.2 m of 362 km of way and 1.5 m at the worst. Shown as the grid's cells from middle to
+    // middle, as until 8 December, every way stepped from side to side all along it.
+    // How many turns there are says only that the study saw enough of them for its share and its
+    // worst to mean something, not how good they are. Since 10 December a walk goes straight on
+    // past the stretch it picks to the furthest place of the next few in clear sight
+    // (`nextStretch`), and so turns less: over these ten minutes on seeds 1 to 8, 13,225, 8,982,
+    // 17,806, 21,480, 13,273, 15,047, 17,263 and 15,618 turns before, and 10,953, 7,565, 14,230,
+    // 18,855, 11,078, 12,268, 14,033 and 11,958 after. So more than 9,000 now, not 12,000, with
+    // room under every seed but seed 2, whose light morning is short of nearly every count this
+    // study asks for, before and after.
     const { turns, metres, outOfTheWay, worstTurn } = studies().paths;
-    expect(turns).toBeGreaterThan(12_000);
+    expect(turns).toBeGreaterThan(9_000);
     expect(outOfTheWay / metres).toBeLessThan(0.0025);
     expect(worstTurn).toBeLessThan(7);
   });

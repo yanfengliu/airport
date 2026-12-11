@@ -58,7 +58,7 @@ const OFF_LINE = -2;
 /** Distance-field value below which a walk has arrived (tenths of a cell); how far, metres, from where someone comes onto a floor the cell they take there may be. */
 const { arrived: ARRIVED, enterReach: ENTER_REACH, lineNear: LINE_NEAR } = CONFIG.walking;
 const CROWD = CONFIG.walking.crowd;
-const LOOK: LookAhead = { cells: CONFIG.walking.look.cells, most: CONFIG.walking.look.most, past: CONFIG.walking.look.past, clear: CONFIG.walking.look.clear, arrived: ARRIVED };
+const LOOK: LookAhead = { cells: CONFIG.walking.look.cells, most: CONFIG.walking.look.most, past: CONFIG.walking.look.past, clear: CONFIG.walking.look.clear, arrived: ARRIVED, on: CONFIG.walking.look.on };
 /**
  * The way someone is going to walk, worked out by walking them along it (`People.plannedPath`):
  * seconds a step of that is, long enough to reach the end of any stretch at once; the most steps
@@ -1658,19 +1658,10 @@ export class People {
     }
     if (!there) return;
     if (way) {
+      // On to the next corner. A stretch ends at the first corner of its way round nearer the goal
+      // than where it was to end (`nextStretch`), so none on the way is.
       way.splice(0, 2);
       if (!way.length) this.routes[id] = undefined;
-      // At a corner of a way round, and already nearer the goal by the field than the place it is
-      // the way round to: on from here. The way round a wall to the next cell, the other side of
-      // it, can be all round what the wall is part of, past cells much nearer the goal: whoever
-      // came to Checkpoint 8's line from the hall south of it went round the line by its mouth,
-      // 8 m back along its far side to the cell behind the wall, and back again.
-      const [here, to] = [this.cell[id], this.toward[id]];
-      if (here >= 0 && to >= 0 && here !== to && field[here] < field[to]) {
-        this.routes[id] = undefined;
-        if (field[here] <= ARRIVED) this.walked(id);
-        else this.setOut(id, grid, field, here);
-      }
       return;
     }
     // At the end of the stretch: there, or on by the next.

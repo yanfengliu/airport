@@ -533,9 +533,12 @@ export const CONFIG = {
      * ahead, a walk across an open hall aslant the grid bent a twentieth longer than straight;
      * 40 m and no further, it was two straight stretches with a bend of up to 27 degrees between.
      * Where the field's next step is through something with no way round into it, the corner of a
-     * line's ropes, it looks for a way round to one of the next `past` cells instead.
+     * line's ropes, it looks for a way round to one of the next `past` cells instead. And from the
+     * end of the stretch it picks it looks on at the next, and goes straight to somewhere of that
+     * in clear sight, to `on` stretches on: picking from what it saw where it stood alone, a walk
+     * to Checkpoint F's line went into a pocket whose way out went back past where it had been.
      */
-    look: { cells: 16, most: 128, past: 5, clear: 0.25 },
+    look: { cells: 16, most: 128, past: 5, clear: 0.25, on: 4 },
     /**
      * The ways round what stands between a walker and a place near it (`RoundSpec`,
      * src/sim/behaviour/walking/ways-round.ts): looked for over points `step` metres apart, within

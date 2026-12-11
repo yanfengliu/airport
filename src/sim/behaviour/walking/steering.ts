@@ -77,6 +77,8 @@ export interface LookAhead {
   readonly clear: number;
   /** A field's value at or below which a walk has arrived, tenths of a cell: the way ahead is looked along no further. */
   readonly arrived: number;
+  /** How many stretches on it looks, at the most, from the end of the one it picks, for somewhere further on in clear sight. */
+  readonly on: number;
 }
 
 /** The next stretch of a walk down a field. */
@@ -136,10 +138,112 @@ export function standsIn(grid: NavGrid, cell: number, ox: number, oy: number, le
 
 const WAY: number[] = [];
 
+/** The stretches after the one picked, looked at as it is picked (`nextStretch`): as many as `look.on`, made as first needed. */
+const CHAIN: Stretch[] = [];
+
+/**
+ * `s` cut short at the first corner of its way round whose cell is nearer the goal by the field
+ * than the cell it ends in: the walker sets out anew from there. The way round a wall to the next
+ * cell, the other side of it, can be all round what the wall is part of, past cells much nearer
+ * the goal: whoever came to Checkpoint 8's line from the hall south of it went round the line by
+ * its mouth, 8 m back along its far side to the cell behind the wall, and back again. (Until 10
+ * December the walk set out anew as it came to such a corner, `People.walk`, and the stretch
+ * looked on from was the one it would not finish.)
+ */
+function cutAtCorner(grid: NavGrid, field: Uint16Array, s: Stretch): void {
+  const via = s.via;
+  if (!via) return;
+  for (let i = 0; i < via.length; i += 2) {
+    const c = grid.cellAt(via[i], via[i + 1]);
+    if (c < 0 || c === s.cell || field[c] >= field[s.cell]) continue;
+    [s.cell, s.x, s.y] = [c, via[i], via[i + 1]];
+    s.via = i ? via.slice(0, i) : null;
+    return;
+  }
+}
+
+/**
+ * Whether (bx, by) is in clear sight from (ax, ay): on the floor all along, where (ax, ay) is on
+ * it, and a body's width clear of what walkers keep clear of, or as near it as either end stands;
+ * and clear of whatever else there is.
+ */
+function inSight(grid: NavGrid, level: Obstacles | undefined, clear: number, also: ((ax: number, ay: number, bx: number, by: number) => boolean) | undefined, ax: number, ay: number, bx: number, by: number): boolean {
+  if (grid.cellAt(ax, ay) >= 0 && !grid.alongFloor(ax, ay, bx, by)) return false;
+  if (level) {
+    const r = Math.min(clear, level.clearance(ax, ay, clear), level.clearance(bx, by, clear)) * 0.98;
+    if (r > 0.001 ? level.within(ax, ay, bx, by, r) : level.crosses(ax, ay, bx, by)) return false;
+  }
+  return !also || also(ax, ay, bx, by);
+}
+
 /**
  * The next stretch of the walk of someone at (x, y), counted in `cell`, down `field`, into `out`;
  * false with nowhere to go, at the goal or cut off from it. A walker asks on setting out and at
  * the end of each stretch, never between, so where it walks does not turn on when it is asked.
+ *
+ * It picks a stretch from what it can see from where it stands (`stretchFrom`), and looks on at
+ * the `look.on` stretches it would pick after it, each from where the one before ends. Where a
+ * corner or the end of one of them is in clear sight from where it stands or from a corner of this
+ * stretch, it goes straight on from the first of those it is in sight from to the furthest of
+ * them, and on by the rest of that stretch, as one; and looks on again from there. Picking from
+ * what it could see alone, a walk to Checkpoint F's line went into a pocket, the one cell of its
+ * way it could see, and from the middle of that cell round what stood beyond it, back past where
+ * it had been: 10.8 m out of its way (seed 6 from 07:00, near -1058.8, -38.8, 10 December;
+ * test/walk-past-pocket.test.ts). And a passenger up from a seat went round what stood between
+ * them and their way by a way that overshot the cell it went to and came back, where from its last
+ * corner the next stretch's end was in sight: 9.8 m (seed 5 from 07:00, near -593.8, -191.3, on
+ * 9c4001b).
+ */
+export function nextStretch(grid: NavGrid, field: Uint16Array, x: number, y: number, cell: number, ox: number, oy: number, choice: number, level: Obstacles | undefined, round: WaysRound | undefined, look: LookAhead, also: ((ax: number, ay: number, bx: number, by: number) => boolean) | undefined, out: Stretch): boolean {
+  if (!stretchFrom(grid, field, x, y, cell, ox, oy, choice, level, round, look, also, out)) return false;
+  cutAtCorner(grid, field, out);
+  if (out.forced) return true;
+  while (CHAIN.length < look.on) CHAIN.push({ cell: -1, x: 0, y: 0, via: null, forced: false });
+  let have = 0;
+  for (let guard = 0; guard < 2 * look.on; guard += 1) {
+    // The chain on from this stretch's end, to `look.on` stretches; none past the goal.
+    while (have < look.on) {
+      const from = have ? CHAIN[have - 1] : out;
+      if (field[from.cell] <= look.arrived || !stretchFrom(grid, field, from.x, from.y, from.cell, ox, oy, choice, level, round, look, also, CHAIN[have])) break;
+      cutAtCorner(grid, field, CHAIN[have]);
+      have += 1;
+    }
+    // The furthest place of the chain in clear sight from where the walker stands or a corner of
+    // this stretch, and the first of those it is in sight from. (From the end of this stretch, the
+    // walker looks on as it comes there.)
+    const via = out.via;
+    const kept = via ? via.length : 0;
+    let [found, at, from] = [-1, -1, -2];
+    search: for (let i = have - 1; i >= 0; i -= 1) {
+      const s = CHAIN[i];
+      const m = s.via ? s.via.length : 0;
+      for (let j = m; j >= 0; j -= 2) {
+        const wx = j === m ? s.x : s.via![j];
+        const wy = j === m ? s.y : s.via![j + 1];
+        for (let k = -2; k < kept; k += 2) {
+          if (!inSight(grid, level, look.clear, also, k < 0 ? x : via![k], k < 0 ? y : via![k + 1], wx, wy)) continue;
+          [found, at, from] = [i, j, k];
+          break search;
+        }
+      }
+    }
+    if (found < 0) break;
+    const s = CHAIN[found];
+    const m = s.via ? s.via.length : 0;
+    const corners = via ? via.slice(0, from + 2) : [];
+    for (let i = at; i < m; i += 1) corners.push(s.via![i]);
+    out.via = corners.length ? corners : null;
+    [out.cell, out.x, out.y, out.forced] = [s.cell, s.x, s.y, false];
+    // The chain on from there is what was left of it past that stretch.
+    for (let i = found + 1; i < have; i += 1) [CHAIN[i - found - 1], CHAIN[i]] = [CHAIN[i], CHAIN[i - found - 1]];
+    have -= found + 1;
+  }
+  return true;
+}
+
+/**
+ * The next stretch of a walk as far as the walker can see from (x, y), counted in `cell`, down
+ * `field`, into `out`; false with nowhere to go, at the goal or cut off from it.
  *
  * It looks along the field's way ahead (`cellsAhead`) for the furthest cell it can walk straight to,
  * to where it stands in it (`standsIn`), on the floor all along and a body's width clear of what
@@ -157,7 +261,7 @@ const WAY: number[] = [];
  * ahead there is a way round to. Only where the field itself steps through something, with no way
  * round near, does it go through: where the map draws a wall and no door.
  */
-export function nextStretch(grid: NavGrid, field: Uint16Array, x: number, y: number, cell: number, ox: number, oy: number, choice: number, level: Obstacles | undefined, round: WaysRound | undefined, look: LookAhead, also: ((ax: number, ay: number, bx: number, by: number) => boolean) | undefined, out: Stretch): boolean {
+function stretchFrom(grid: NavGrid, field: Uint16Array, x: number, y: number, cell: number, ox: number, oy: number, choice: number, level: Obstacles | undefined, round: WaysRound | undefined, look: LookAhead, also: ((ax: number, ay: number, bx: number, by: number) => boolean) | undefined, out: Stretch): boolean {
   let n = cellsAhead(grid, field, cell, choice, look.arrived, look.cells, WAY);
   if (!n) return false;
   out.via = null;

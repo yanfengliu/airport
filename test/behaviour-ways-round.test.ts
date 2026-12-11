@@ -15,7 +15,7 @@ import { WaysRound, type RoundSpec } from '../src/sim/behaviour/walking/ways-rou
 
 const WAY: Wayfinding = { edge: 7, within: 4, share: 0.4 };
 const ROUND: RoundSpec = { step: 0.25, clear: 0.25, tight: 0.1, reach: 8 };
-const LOOK: LookAhead = { cells: 16, most: 128, past: 5, clear: 0.25, arrived: 12 };
+const LOOK: LookAhead = { cells: 16, most: 128, past: 5, clear: 0.25, arrived: 12, on: 4 };
 /** Of the 150 walks set anyhow among walls and furniture, the most that may end beside a last cell with no way into it. */
 const SHORT_MOST = 2;
 /** And the most stretches, of all those walks', that may go to the middle of a cell beside one no nearer the goal: only from behind a wall through the walker's own cell. */
@@ -375,12 +375,18 @@ describe('the next stretch of a walk down a field', () => {
   });
 
   it('always arrives among short walls and furniture set anyhow, each stretch nearer the goal or by the middle of its own cell', () => {
-    // A made-up generator, the same every run.
-    let seed = 12345;
-    const rnd = (): number => {
+    // Made-up generators, the same every run: one for the floors and where the walkers set out
+    // from, and one for which way each leans at each stretch, so that the floors are the same
+    // however the walks go. Until 10 December one drew both, and the floors of each trial turned on
+    // how many stretches the walks before had taken: with a walk that looks on past the stretch it
+    // picks taking fewer, the 150 walks were others, and 6 of them ended short. On 2,400 walks on
+    // the same floors, 24 end short and 10 stretches go aside whether a walk looks on or not.
+    const generator = (seed: number) => (): number => {
       seed = (seed * 1103515245 + 12345) & 0x7fffffff;
       return seed / 0x7fffffff;
     };
+    const rnd = generator(12345);
+    const lean = generator(54321);
     let [walks, short, aside] = [0, 0, 0];
     for (let trial = 0; trial < 25; trial += 1) {
       const grid = hall();
@@ -396,13 +402,13 @@ describe('the next stretch of a walk down a field', () => {
       const round = new WaysRound(grid, level, ROUND);
       const goal = grid.cellAt(36.25 - Math.floor(rnd() * 3) * 2.5, 21.25);
       const field = grid.field([goal]);
-      for (let w = 0; w < 6; w += 1) {
-        const [x, y] = [1 + rnd() * 6, 1 + rnd() * 22];
+      const starts = Array.from({ length: 6 }, () => [1 + rnd() * 6, 1 + rnd() * 22]);
+      for (const [x, y] of starts) {
         const out: Stretch = { cell: -1, x: 0, y: 0, via: null, forced: false };
         let [px, py, cell] = [x, y, grid.cellAt(x, y)];
         let steps = 0;
         while (field[cell] > LOOK.arrived) {
-          const [ox, oy, choice] = [rnd() * 1.8 - 0.9, rnd() * 1.8 - 0.9, rnd()];
+          const [ox, oy, choice] = [lean() * 1.8 - 0.9, lean() * 1.8 - 0.9, lean()];
           if (!nextStretch(grid, field, px, py, cell, ox, oy, choice, level, round, LOOK, undefined, out)) {
             // Over short of the goal only with the way's last cell next and its middle behind something.
             const ahead: number[] = [];

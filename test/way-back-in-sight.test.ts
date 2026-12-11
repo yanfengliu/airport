@@ -9,13 +9,12 @@
 // and 5 m back south past where they had set out: 7.9 m out of their way, where the walking test
 // (test/walking-clear.test.ts, 'turns where something is in the way, seldom out of it') allows 7.
 //
-// Not mended, and not held here: a walk looks no further than its next stretch. On seeds 5 and 6
-// of that test from 07:00, main walked 9.8 m and 10.8 m out of the way before this change. On seed
-// 6 the walkers at check-in go into a pocket, the one cell ahead in sight, and from there round
-// what stands beyond it, back past where they were: still 10.8 m with this change. On seed 5 a
-// passenger up from a seat, with nothing ahead in sight, went round to a cell past what was in the
-// way by a way that overshot it and came back. With this change people are elsewhere by 07:00, and
-// the worst on seed 5 is 6.9 m, but that cause is still there.
+// Not held here: a walk that looked no further than its next stretch. On seeds 5 and 6 of that
+// test from 07:00 walks went 9.8 m and 10.8 m out of the way: on seed 6 walkers to Checkpoint F's
+// line went into a pocket, the one cell ahead in sight, and from there round what stood beyond it,
+// back past where they were; on seed 5 a passenger up from a seat, with nothing ahead in sight,
+// went round to a cell past what was in the way by a way that overshot it and came back. Since 10
+// December a walk looks on past the stretch it picks (test/walk-past-pocket.test.ts).
 //
 // Bound: one hall 40 m by 25 m in cells of 2.5 m, a shelf and a wall.
 
@@ -25,7 +24,7 @@ import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
 import { cellsAhead, nextStretch, standsIn, type LookAhead, type Stretch } from '../src/sim/behaviour/walking/steering.ts';
 
 const WAY: Wayfinding = { edge: 7, within: 4, share: 0.4 };
-const LOOK: LookAhead = { cells: 16, most: 128, past: 5, clear: 0.25, arrived: 12 };
+const LOOK: LookAhead = { cells: 16, most: 128, past: 5, clear: 0.25, arrived: 12, on: 4 };
 const rect = (x0: number, y0: number, x1: number, y1: number): number[] => [x0, y0, x1, y0, x1, y1, x0, y1];
 
 describe('the next stretch of a walk whose way ahead comes back into sight by the walker', () => {
