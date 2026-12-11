@@ -129,6 +129,15 @@ describe('a floor as a grid', () => {
     expect(g.nearestCell(5.8, 3.9, 2)).toBe(g.cellAt(4.5, 2.5));
     expect(g.nearestCell(-30, 1.5, 10)).toBe(-1);
     expect(g.nearestCell(-30, 1.5, 31)).toBe(g.cellAt(0.5, 1.5));
+    // Only of the cells asked for, where it is told which: a line's way in takes the nearest with no
+    // furniture in it, and on a cell of its own the point is passed over for the next.
+    g.extra[g.cellAt(0.5, 1.5)] = 50;
+    const clear = (c: number): boolean => g.extra[c] === 0;
+    expect(g.nearestCell(-0.7, 1.4, 2)).toBe(g.cellAt(0.5, 1.5));
+    expect([g.cellAt(0.5, 0.5), g.cellAt(0.5, 2.5)]).toContain(g.nearestCell(-0.7, 1.4, 2, clear));
+    expect(g.nearestCell(0.5, 1.5, 2, clear)).not.toBe(g.cellAt(0.5, 1.5));
+    expect(clear(g.nearestCell(0.5, 1.5, 2, clear))).toBe(true);
+    expect(g.nearestCell(-30, 1.5, 31, () => false)).toBe(-1);
   });
 
   it('steps downhill, what a wall adds counted, a walker of its own preference under 0.4 taking a second way as good, and stays at the goal', () => {

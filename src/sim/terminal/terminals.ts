@@ -1704,7 +1704,8 @@ export class Terminals {
       for (const along of [1.5, 1.0, 2.0, 2.5, 3.0]) for (const side of [0, -0.6, 0.6, -1.2, 1.2, -1.8, 1.8, -2.4, 2.4]) candidates.push([queue.entrance.x + out * ux * along - uy * side, queue.entrance.y + out * uy * along + ux * side]);
       const [nx, ny] = [queue.entrance.x + out * ux * 1.5, queue.entrance.y + out * uy * 1.5];
       candidates.sort((a, b) => Math.hypot(a[0] - nx, a[1] - ny) - Math.hypot(b[0] - nx, b[1] - ny));
-      const [ex, ey] = candidates.find(([px, py]) => clear(px, py)) ?? [nx, ny];
+      const clearAt = candidates.find(([px, py]) => clear(px, py));
+      const [ex, ey] = clearAt ?? [nx, ny];
       // The cell the walk ends at: the nearest clear of furniture and in sight of the point, and
       // outside the line's ropes if one is, since a cell's middle near the entrance can be in the
       // line's own lanes and still be in sight of the point through it (whoever came to Checkpoint
@@ -1727,12 +1728,23 @@ export class Terminals {
           if (d < nearest) [cell, nearest] = [id, d];
         }
       }
-      if (cell < 0) cell = grid.nearestCell(ex, ey, 30);
+      // Failing any, the nearest further out with no furniture in it either, since where no point by
+      // the entrance is clear the way ends at its middle. No line on the airport's layout takes its
+      // cell from here on seeds 1 to 8 (10 December).
+      if (cell < 0) cell = grid.nearestCell(ex, ey, 30, (c) => grid.extra[c] === 0);
       // Then on to the point, straight from wherever the walk leaves them in sight of it, and
       // round what stands between where it does not (`People.toPoint`). Until 8 December by the
       // middle of that cell first, since nobody went round anything on the way to a point: a turn
       // out of everyone's way at every line, and a step back for those the walk had taken past it.
-      if (cell >= 0) way = [STEP.walk, this.people.addGoalField(place.floor, [cell], grid.cx[cell], grid.cy[cell]), STEP.point, this.people.addPoint(ex, ey)];
+      // Where no point by the entrance is on floor that can be walked, as where a line is laid past
+      // the edge of the walking floor, on to the middle of the cell instead, and the line brings them
+      // round its ropes and in from there (`ServiceQueue.approach`): to a point off that floor there
+      // is no way round, and the walk to one went straight, through the end of the line's rope
+      // (Checkpoint C from 07:00 on every seed, Checkpoint E on seeds 1 to 7, 10 December). Not from
+      // wherever the walk leaves them, within a cell of that one, which at Checkpoint C can be in a
+      // stand of bins; the cell has no furniture in it.
+      const [px, py] = clearAt ?? [grid.cx[cell], grid.cy[cell]];
+      if (cell >= 0) way = [STEP.walk, this.people.addGoalField(place.floor, [cell], grid.cx[cell], grid.cy[cell]), STEP.point, this.people.addPoint(px, py)];
     }
     this.entryWays.set(place.id, way);
     return way;

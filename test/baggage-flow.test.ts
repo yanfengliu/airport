@@ -299,8 +299,21 @@ it('walks an arriving claimant to its real belt edge, then walks away and exits 
     expect(open.length, 'unobstructed pickup aisles at belt ' + i).toBeGreaterThanOrEqual(3);
     expect(line.waits.length, 'mapped holding positions at belt ' + i).toBeGreaterThanOrEqual(12);
   }
-  let person=-1, serial=-1, caseId=-1, originX=0,originY=0, travelled=0, exited=false;
-  const notify=p.events!.notify;
+  let person=-1, serial=-1, caseId=-1, originX=0,originY=0, travelled=0, exited=false, loaded=false;
+  // The case is theirs to the end: in hand as the claim hall has it, or as they carry it out to a
+  // parked car by a garage's elevator (`exitByGarage`), until they put it in the trunk of the car
+  // they leave in, by a kerb or on a garage's deck. Until 10 December the first on this morning to
+  // take a case off a belt left by a kerb, with it in hand to the last; now it is someone who walks
+  // out to a car on the Domestic Garage's deck, loads it and then walks round to the door.
+  const holds=(id:number)=>t.passengerCases(id,sim.time).some(h=>h.id===caseId) || Boolean(p.departureCases.get(id)?.includes(caseId));
+  const notify=p.events!.notify, curbAction=p.events!.curbAction!;
+  p.events!.curbAction=(id,action)=>{
+    if(id===person && p.serial[id]===serial && action==='loadBags') {
+      expect(holds(id)).toBe(true);
+      loaded=true;
+    }
+    curbAction(id,action);
+  };
   p.events!.notify=(id,event)=>{
     if(person<0 && event===4) {
       const acquired=t.passengerCases(id,sim.time);
@@ -318,7 +331,7 @@ it('walks an arriving claimant to its real belt edge, then walks away and exits 
     if(person<0) continue;
     if(!p.alive[person] || p.serial[person]!==serial) exited=true;
     else {
-      expect(t.passengerCases(person,sim.time).some(h=>h.id===caseId)).toBe(true);
+      if(!loaded) expect(holds(person)).toBe(true);
       travelled=Math.max(travelled,Math.hypot(p.x[person]-originX,p.y[person]-originY));
     }
   }

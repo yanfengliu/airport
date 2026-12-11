@@ -346,6 +346,67 @@ describe('joining a line from outside its ropes', () => {
     expect(served).toBe(40);
     expect(through).toBe(0);
   });
+
+  it('calls someone on their way round the outside of a short line to its desk round the ropes, never across its lanes', () => {
+    // As above, but people come every 15 to 35 s and take 25 s at the desk, so most find it busy
+    // as they join and are called while still walking round the outside of the ropes to the back
+    // of the first lane: some from behind the line or beside its back, with the line between them
+    // and the desk. The desk has its own way in, as a security lane does, and until 10 December
+    // those called there went for it straight, across the lanes and through the ropes (Checkpoint
+    // C, seed 1 from 07:00).
+    const grid = new NavGrid([{ outer: [0, 0, 40, 0, 40, 30, 0, 30] }], 2.5, CONFIG.walking.way);
+    const desk = { x: 27, y: 15 - 1.5 * LANE_WIDTH, approachX: 26, approachY: 15 - 1.5 * LANE_WIDTH };
+    const queue = new ServiceQueue({ x: 20, y: 15, heading: 0, length: 10, width: 4 * LANE_WIDTH }, [desk]);
+    queue.setOpen(1);
+    const ropes = new Obstacles();
+    for (const rope of queue.ropes()) {
+      for (let i = 2; i < rope.length; i += 2) {
+        grid.addWall(rope[i - 2], rope[i - 1], rope[i], rope[i + 1], WALL_THROUGH);
+        ropes.add(rope[i - 2], rope[i - 1], rope[i], rope[i + 1]);
+      }
+    }
+    const people = new People(64, [grid], () => 0);
+    people.obstacles = [ropes, ropes];
+    let served = 0;
+    people.events = { notify: () => {}, called: () => {}, served: () => (served += 1), left: () => {}, serviceTime: () => 25 };
+    const q = people.addQueue(queue);
+    const { x: ex, y: ey } = queue.entrance;
+    const out = Math.sign(ex - 20) || -1;
+    const door = grid.cellAt(ex + out * 1.5, ey);
+    const toLine = people.addField(0, grid.field([door]), grid.cx[door], grid.cy[door]);
+    const away = grid.cellAt(1.25, 28.75);
+    const toAway = people.addField(0, grid.field([away]), grid.cx[away], grid.cy[away]);
+    const rng = new Rng(5);
+    const comers: number[] = [];
+    let [through, across] = [0, 0];
+    const was = new Map<number, [number, number, number]>();
+    for (let now = 0, next = 0; now < 1800; now += CONFIG.dt) {
+      if (now >= next && comers.length < 60) {
+        let [x, y] = [0, 0];
+        do [x, y] = [rng.range(1, 39), rng.range(1, 29)];
+        while (Math.abs(x - 20) < 7 && Math.abs(y - 15) < 5);
+        const id = people.add(ROLE.passenger, 0, x, y, rng.range(1.1, 1.5), 0, rng.int(200) | (rng.int(200) << 8));
+        people.setScript(id, [STEP.walk, toLine, STEP.queue, q, STEP.walk, toAway, STEP.leave, 0]);
+        comers.push(id);
+        next = now + rng.range(15, 35);
+      }
+      people.step(now, CONFIG.dt, 0, 1);
+      people.stepQueues(now);
+      for (const id of comers) {
+        if (!people.alive[id]) continue;
+        const before = was.get(id);
+        const [x, y, act] = [people.x[id], people.y[id], people.act[id]];
+        // Called from outside the ropes with the line between them and the desk's way in.
+        if (before && before[2] !== ACT.served && act === ACT.served && !queue.between(x, y) && ropes.crosses(x, y, desk.approachX, desk.approachY)) across += 1;
+        // In the line or on the way to the desk from it, nobody steps through a rope.
+        if (before && (act === ACT.queued || act === ACT.served) && ropes.crosses(before[0], before[1], x, y)) through += 1;
+        was.set(id, [x, y, act]);
+      }
+    }
+    expect(served).toBeGreaterThan(50);
+    expect(across).toBeGreaterThan(2);
+    expect(through).toBe(0);
+  });
 });
 
 describe('leaving a server once served', () => {

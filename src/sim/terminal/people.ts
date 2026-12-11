@@ -1996,6 +1996,21 @@ export class People {
     }
   }
 
+  /**
+   * Whether the way someone at (x, y) called to a server takes to its approach keeps clear of
+   * their line's ropes (`ServiceQueue.clearOfRopes`): as `approachServer` walks it, back to the row
+   * of the servers' mouths first where they stand in front of it, then along it.
+   */
+  private clearToApproach(queue: ServiceQueue, s: Readonly<{ x: number; y: number; approachX: number; approachY: number }>, x: number, y: number): boolean {
+    const [mx, my] = [s.approachX, s.approachY];
+    const [dx, dy] = [s.x - mx, s.y - my];
+    const length2 = dx * dx + dy * dy;
+    const ahead = length2 ? ((x - mx) * dx + (y - my) * dy) / length2 : 0;
+    if (ahead <= 0.01) return queue.clearOfRopes(x, y, mx, my);
+    const [bx, by] = [x - ahead * dx, y - ahead * dy];
+    return queue.clearOfRopes(x, y, bx, by) && queue.clearOfRopes(bx, by, mx, my);
+  }
+
   /** Someone is called to a server of their line: the way there is `approachServer`'s. */
   private callTo(person: number, queue: ServiceQueue, server: number): void {
     this.act[person] = ACT.served;
@@ -2004,9 +2019,14 @@ export class People {
     this.lineAt[person] = OFF_LINE;
     this.routes[person] = undefined;
     // Out of the line the way it goes, from between its ropes; from outside them, round them
-    // to the step beyond the head, but to a server with its own approach (a security lane),
-    // whose way from the side goes behind the lanes' mouths and in (`approachServer`).
-    this.leavingLine[person] = queue.between(this.x[person], this.y[person]) ? 1 : Number.isNaN(queue.servers[server].approachX) ? 2 : 0;
+    // to the step beyond the head, but to a server with its own approach (a security lane) where
+    // the way to it keeps clear of the ropes: from the side it goes behind the lanes' mouths and
+    // in (`approachServer`). From the far side of the line, called on the way round it to the back
+    // of its first lane, that way went across its lanes, through both its ropes (Checkpoint C,
+    // seed 1 from 07:00, 10 December).
+    const s = queue.servers[server];
+    const [x, y] = [this.x[person], this.y[person]];
+    this.leavingLine[person] = queue.between(x, y) ? 1 : Number.isNaN(s.approachX) || !this.clearToApproach(queue, s, x, y) ? 2 : 0;
     this.tx[person] = queue.servers[server].x;
     this.ty[person] = queue.servers[server].y;
     this.viaX[person] = queue.servers[server].approachX;

@@ -557,22 +557,7 @@ export class ServiceQueue extends ServiceLine<Server> {
     }
     // Round the outside: straight there where nothing of the ropes is in the way, else by the corner
     // of the walk round them that makes the way shortest.
-    const clear = (a0: number, b0: number, a1: number, b1: number): boolean => {
-      // Whether the segment keeps out of the ropes' rectangle, with a margin (Liang and Barsky).
-      const [ra, rb] = [halfL + 0.3, halfW + 0.3];
-      let [t0, t1] = [0, 1];
-      for (const [p, q] of [[-(a1 - a0), a0 + ra], [a1 - a0, ra - a0], [-(b1 - b0), b0 + rb], [b1 - b0, rb - b0]]) {
-        if (Math.abs(p) < 1e-12) {
-          if (q < 0) return true;
-          continue;
-        }
-        const t = q / p;
-        if (p < 0) t0 = Math.max(t0, t);
-        else t1 = Math.min(t1, t);
-        if (t0 > t1) return true;
-      }
-      return false;
-    };
+    const clear = (a0: number, b0: number, a1: number, b1: number): boolean => this.clearAlong(a0, b0, a1, b1);
     if (clear(pa, pb, da, db)) {
       // Nothing in the way: straight there, which for a place in the file past the ropes is theirs to walk to.
       if (past && !near) return false;
@@ -649,6 +634,33 @@ export class ServiceQueue extends ServiceLine<Server> {
       else world(Math.max(-A, Math.min(A, pa)), Math.sign(pb) * B);
     }
     return true;
+  }
+
+  /**
+   * Whether the way straight from (ax, ay) to (bx, by) keeps out of the ropes' rectangle and the
+   * 0.3 m round it that the walk round them keeps clear of (`approach`).
+   */
+  clearOfRopes(ax: number, ay: number, bx: number, by: number): boolean {
+    const { x: cx, y: cy } = this.shape;
+    const { ux, uy } = this;
+    return this.clearAlong((ax - cx) * ux + (ay - cy) * uy, -(ax - cx) * uy + (ay - cy) * ux, (bx - cx) * ux + (by - cy) * uy, -(bx - cx) * uy + (by - cy) * ux);
+  }
+
+  /** `clearOfRopes` for the way given as along the line from its middle and across it at each end (Liang and Barsky). */
+  private clearAlong(a0: number, b0: number, a1: number, b1: number): boolean {
+    const [ra, rb] = [this.shape.length / 2 + 0.3, (this.lanes * LANE_WIDTH) / 2 + 0.3];
+    let [t0, t1] = [0, 1];
+    for (const [p, q] of [[-(a1 - a0), a0 + ra], [a1 - a0, ra - a0], [-(b1 - b0), b0 + rb], [b1 - b0, rb - b0]]) {
+      if (Math.abs(p) < 1e-12) {
+        if (q < 0) return true;
+        continue;
+      }
+      const t = q / p;
+      if (p < 0) t0 = Math.max(t0, t);
+      else t1 = Math.min(t1, t);
+      if (t0 > t1) return true;
+    }
+    return false;
   }
 
   /** Metres of line in its first lane, the one open at the head. */

@@ -387,10 +387,10 @@ export class NavGrid {
     return true;
   }
 
-  /** The walkable cell nearest a point, searching outwards up to `reach` metres, or -1. */
-  nearestCell(x: number, y: number, reach: number): number {
+  /** The walkable cell nearest a point, searching outwards up to `reach` metres, or -1; only of the cells `keep` takes, where it is given. */
+  nearestCell(x: number, y: number, reach: number, keep?: (cell: number) => boolean): number {
     const direct = this.cellAt(x, y);
-    if (direct >= 0) return direct;
+    if (direct >= 0 && (!keep || keep(direct))) return direct;
     const col = Math.floor((x - this.x0) / this.cell);
     const row = Math.floor((y - this.y0) / this.cell);
     const rings = Math.ceil(reach / this.cell);
@@ -404,7 +404,7 @@ export class NavGrid {
           const r = row + dr;
           if (c < 0 || r < 0 || c >= this.cols || r >= this.rows) continue;
           const id = this.index[r * this.cols + c];
-          if (id < 0) continue;
+          if (id < 0 || (keep && !keep(id))) continue;
           const d = Math.hypot(this.cx[id] - x, this.cy[id] - y);
           if (d < bestD) {
             bestD = d;

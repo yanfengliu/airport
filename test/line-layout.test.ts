@@ -13,7 +13,7 @@
 
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Sim } from '../src/sim/sim.ts';
-import { ACT } from '../src/sim/terminal/people.ts';
+import { ACT, STEP } from '../src/sim/terminal/people.ts';
 import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
 import { cellToTake } from '../src/sim/behaviour/walking/steering.ts';
 import { CONFIG } from '../src/sim/config.ts';
@@ -413,6 +413,44 @@ describe('the service lines, as laid out', () => {
       expect(steps).toBeGreaterThan(40_000);
       expect(through.slice(0, 5)).toEqual([]);
     }
+  });
+
+  it('brings those joining a line laid past the edge of the walking floor round its ropes from the floor, to no point off it', () => {
+    // A line's way in ends at a cell near its entrance and then a point a metre and a half out from
+    // it, or the nearest round about on floor that can be walked (`Terminals.entryWay`). Where none
+    // is, as where a line is laid out past the edge of the walking floor, the walk went on to a
+    // point off it all the same, and from there straight in: through the end of the line's rope, at
+    // Checkpoint C from 07:00 on every seed and at Checkpoint E on seeds 1 to 7, until 10 December.
+    // Now it ends at the middle of the cell, which has no furniture in it, and the line brings them
+    // round its ropes and in from there: no point a way in goes to is off the floor or in furniture.
+    const t = sim.terminals!;
+    const points = (t.people as unknown as { points: number[] }).points;
+    const furniture = t.fittings.items.filter((f) => f.kind !== 'board');
+    const inFurniture = (floor: number, x: number, y: number): string | undefined => furniture.find((f) => {
+      if ((f.floor === 0) !== (floor === 0) || Math.abs(f.x - x) > 6 || Math.abs(f.y - y) > 6) return false;
+      const [c, sn] = [Math.cos(f.heading), Math.sin(f.heading)];
+      return Math.abs((x - f.x) * c + (y - f.y) * sn) < f.length / 2 && Math.abs(-(x - f.x) * sn + (y - f.y) * c) < f.width / 2;
+    })?.kind;
+    const off: string[] = [];
+    let middles = 0;
+    // The lines joined by their way in: check-in's and the checkpoints'.
+    const joined = lines.filter(({ place }) => place.kind === 'checkin' || place.kind === 'checkpoint');
+    for (const { place } of joined) {
+      const way = (t as unknown as { entryWay(place: Place): number[] }).entryWay(place);
+      for (let i = 0; i < way.length; i += 2) {
+        if (way[i] !== STEP.point) continue;
+        const [x, y] = [points[way[i + 1] * 2], points[way[i + 1] * 2 + 1]];
+        const grid = t.plan.grids[place.floor];
+        const cell = grid.cellAt(x, y);
+        if (cell < 0) off.push(`${place.name}: to ${x.toFixed(1)},${y.toFixed(1)}`);
+        else if (inFurniture(place.floor, x, y)) off.push(`${place.name}: into a ${inFurniture(place.floor, x, y)} at ${x.toFixed(1)},${y.toFixed(1)}`);
+        if (cell >= 0 && grid.cx[cell] === x && grid.cy[cell] === y) middles += 1;
+      }
+    }
+    expect(joined.length).toBeGreaterThan(30);
+    // Checkpoint C's on this morning, laid past the edge of the floor.
+    expect(middles).toBeGreaterThan(0);
+    expect(off).toEqual([]);
   });
 
   it('has nobody join a line from inside furniture', () => {
