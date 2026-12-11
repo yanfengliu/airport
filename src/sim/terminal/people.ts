@@ -1714,17 +1714,25 @@ export class People {
     const aisles = floor === 0 && this.claimAisles ? this.aisleClear : undefined;
     // Off this floor's grid a stretch counts only what stands between (`nextStretch`). Where they
     // stand over another floor at their height, as just come onto this one from it on one slab,
-    // each stretch it picks keeps over floor all along, of the one or the other; its last resort,
-    // the field's next cell straight through whatever is in the way, is as it is for everyone. Out
-    // of the gates by Checkpoint F's way out, from the gates' floor at the edge of the hall's, a
-    // walk went straight across a corner where neither floor is (seed 8 from 07:00, 10 December),
-    // and past Checkpoint B onto the gates' floor the way to Gate B4 across a gap where neither is.
+    // each stretch it picks keeps over floor all along, of the one or the other. Out of the gates by
+    // Checkpoint F's way out, from the gates' floor at the edge of the hall's, a walk went straight
+    // across a corner where neither floor is (seed 8 from 07:00, 10 December), and past Checkpoint
+    // B onto the gates' floor the way to Gate B4 across a gap where neither is.
     const [x, y, h] = [this.x[id], this.y[id], this.h[id]];
     const slab = grid.cellAt(x, y) < 0 && this.overFloor(x, y, h) ? this.overFloorAlong(grid, h) : undefined;
     const also = aisles && slab ? (ax: number, ay: number, bx: number, by: number): boolean => aisles(ax, ay, bx, by) && slab(ax, ay, bx, by) : aisles ?? slab;
     if (!nextStretch(grid, field, this.x[id], this.y[id], cell, this.ox[id], this.oy[id], preference(id), this.obstacles?.[floor], this.roundOn(floor), LOOK, also, s)) {
       this.walked(id);
       return false;
+    }
+    // Its last resort, where nothing in sight is clear of what stands between, is the field's next
+    // cell straight through it. From over another floor, where the way to that cell leaves the floor
+    // and the way to the middle of the cell they are counted in does not, it is to that middle: by
+    // MAC Cosmetics, where the hall's floor reaches in between the gates' floor's walls, those come
+    // onto the gates' floor there went through those walls and across the gap beside the hall's
+    // floor (seeds 3 and 6 from 07:00, 11 December).
+    if (slab && s.forced && cell >= 0 && !slab(x, y, s.x, s.y) && slab(x, y, grid.cx[cell], grid.cy[cell])) {
+      [s.cell, s.x, s.y, s.via] = [cell, grid.cx[cell], grid.cy[cell], null];
     }
     // The last stretch of a walk that a point is next after, and the point in clear sight on the
     // floor from here: straight to the point. The walk was only the way to somewhere near it, and
