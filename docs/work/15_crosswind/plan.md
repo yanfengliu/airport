@@ -1,6 +1,6 @@
 # Aircraft and windsocks respond to the same SFO wind
 
-Status: active
+Status: complete
 Owner: Codex
 Created: 2026-12-11
 Updated: 2026-12-11
@@ -32,4 +32,8 @@ Use the tower's magnetic bearings and the mapped runway direction to put the win
 
 ## Outcome
 
-Pending.
+Implemented and checked in `46a4ccd21a3985f4ce63d3ce6e1dfaffc704aa93`. Aircraft point into the wind in flight and straighten during the flare. All eight windsocks follow the same wind. The aircraft card reports ground speed, magnetic heading, track and crosswind. Departures taxi onto the centreline before the takeoff roll. The route accounts for displaced landing thresholds, and both the route and the follow camera track the aircraft between simulation steps.
+
+The type check, production build and dependency audit passed. The full suite passed all 1,547 tests, including the simulated days for road traffic, passengers and aircraft. Chromium completed 87 views at 2560 × 1440, all 61 control checks and ten morning performance checks without a browser error. In the southeast storm, UA 5097 held a 194° track on 19R with a 187° heading and a 17 kt crosswind from the left. Its heading reached 194° on the runway. [Independent review and verification](reviews/0_integration.md) cover the change and the fix to the browser test.
+
+The wind is uniform at all altitudes. The simulation retains its scheduled ground speeds. It does not model gusts, wind shear, bank or wind-dependent runway distances. The low-speed bend of the windsocks is an estimate.
