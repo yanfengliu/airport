@@ -2955,7 +2955,7 @@ export class Terminals {
     // Reconstruct only stages that could already have finished before a mid-day start.
     // Use the nearest curb, typical party walking speed and service times at the desk and lane.
     let gateAt = Infinity;
-    const speed = size >= 3 ? 1.1 : 1.25;
+    const speed = size >= 3 ? 1.1 : CONFIG.travellers.warmWalk;
     if (late > 0 && (late > WARM_THROUGH || this.now > boardingAt - 1800)) {
       const desks = bags ? this.plan.checkin.get(visit.rotation.airline) : undefined;
       const desk = desks?.reduce((best, d) => Math.hypot(d.x - checkpoint.x, d.y - checkpoint.y) < Math.hypot(best.x - checkpoint.x, best.y - checkpoint.y) ? d : best);
@@ -4432,8 +4432,34 @@ export class Terminals {
         visit.deplaned = visit.rotation.paxIn;
         continue;
       }
-      // Doors open once the bridge or the stairs are on.
-      this.deplaning.set(visit.id, Math.max(now, visit.onBlockAt + this.rng.range(CONFIG.turnaround.bridgeOn[0], CONFIG.turnaround.bridgeOn[1])));
+      const open = visit.onBlockAt + this.rng.range(...CONFIG.turnaround.bridgeOn);
+      if (first && visit.rotation.customs && open < now) this.arrivalsBeforeStart(visit, open, now);
+      if (visit.deplaned < visit.rotation.paxIn) this.deplaning.set(visit.id, Math.max(now, open));
+    }
+  }
+
+  /**
+   * At a mid-day start some parties could already be past passport control. Estimate their walk
+   * from the gate, half the target queue wait and a booth visit. Start them on the claim side of
+   * the booths, with their bags, flight and onward journey still handled normally. Replay everyone
+   * else from the aircraft at the usual pace, never as a backlog due on the first tick.
+   */
+  private arrivalsBeforeStart(visit: Visit, open: number, now: number): void {
+    const gate = this.holdroomOf(visit);
+    if (!gate) return;
+    const hall = this.plan.customs.get(arrivalStart(this.plan, gate, true).area);
+    if (!hall) return;
+    const servers = this.queues.get(hall.id)!.servers;
+    const walk = Math.hypot(gate.x - hall.x, gate.y - hall.y) / CONFIG.travellers.warmWalk;
+    const atBooth = open + walk + STAFFING.target / 2;
+    const pace = CONFIG.turnaround.deplaning.international;
+    while (visit.deplaned < visit.rotation.paxIn && this.people.count < this.people.capacity) {
+      const size = Math.min(visit.rotation.paxIn - visit.deplaned, this.partySize());
+      const cleared = atBooth + (visit.deplaned + size) * pace + meanService(SERVICE.customs, size);
+      if (cleared > now) break;
+      const booth = servers[visit.deplaned % servers.length];
+      visit.deplaned += size;
+      this.spawnArriving(visit, size, undefined, [booth.exitX, booth.exitY]);
     }
   }
 
@@ -4450,8 +4476,9 @@ export class Terminals {
       }
       const passage = this.bridges.passage(visit, now);
       if (this.bridges.contact(visit) && !passage) continue;
+      const pace = CONFIG.turnaround.deplaning;
+      const seconds = visit.rotation.customs ? pace.international : pace.domesticPerDoor / AIRCRAFT[visit.rotation.type].doors;
       let at = next;
-      const doors = AIRCRAFT[visit.rotation.type].doors;
       if (this.people.count >= this.people.capacity) {
         this.deplaning.set(id, now + 1);
         continue;
@@ -4460,7 +4487,7 @@ export class Terminals {
         const size = Math.min(visit.rotation.paxIn - visit.deplaned, this.partySize());
         visit.deplaned += size;
         this.spawnArriving(visit, size, passage);
-        at += (size * 1.3) / doors;
+        at += size * seconds;
       }
       this.deplaning.set(id, at);
     }
@@ -4490,7 +4517,7 @@ export class Terminals {
     return open.length ? this.rng.pick(open) : null;
   }
 
-  private spawnArriving(visit: Visit, size: number, passage?: Passage): void {
+  private spawnArriving(visit: Visit, size: number, passage?: Passage, pastBooth?: [number, number]): void {
     const holdroom = this.holdroomOf(visit);
     if (!holdroom) return;
     const international = visit.rotation.customs;
@@ -4529,7 +4556,9 @@ export class Terminals {
     // nearest one, and leave the building from there.
     const start = arrivalStart(this.plan, holdroom, international);
     const area = start.area;
-    const id = this.addParty(KIND.arriving, start.floor, start.x, start.y, size, visit);
+    const id = pastBooth
+      ? this.addParty(KIND.arriving, FLOOR.arrivals, ...pastBooth, size, visit)
+      : this.addParty(KIND.arriving, start.floor, start.x, start.y, size, visit);
     this.stats.arriving.created += size;
     if (id < 0) {
       this.stats.arriving.left += size;
@@ -4544,8 +4573,10 @@ export class Terminals {
     const customs = international ? this.plan.customs.get(area) ?? [...this.plan.customs.values()][0] : undefined;
     let entrancePlace: Place | undefined;
     if (customs) {
-      if (start.floor !== customs.floor) steps.push(...this.sterileEntry(start, customs));
-      steps.push(...this.entryWay(customs), STEP.queue, this.queueAt(customs));
+      if (!pastBooth) {
+        if (start.floor !== customs.floor) steps.push(...this.sterileEntry(start, customs));
+        steps.push(...this.entryWay(customs), STEP.queue, this.queueAt(customs));
+      }
       entrancePlace = customs;
     } else {
       // With no bags to collect and no customs to clear, they know their way out as they come off the
@@ -6995,6 +7026,18 @@ export class Terminals {
     const carousel = this.carouselOf[id];
     const actPlace = this.activityPlace[id] >= 0 ? this.plan.places[this.activityPlace[id]] : undefined;
     const stationIdx = this.boardAt[id];
+    // An inbound bag gets its carousel at the aircraft. The next queue tells us whether its
+    // owner still has to walk to passport control, even if the bag has reached the belt first.
+    let passport: Place | undefined;
+    if (kind === KIND.arriving && (flags & INTERNATIONAL) && !activeQueue) {
+      const steps = p.restOf(id);
+      for (let k = 0; k < steps.length; k += 2) {
+        if (steps[k] !== STEP.queue) continue;
+        const next = this.placeOfQueue(steps[k + 1]);
+        if (next?.kind === 'customs') passport = next;
+        break;
+      }
+    }
 
     const exitDestination = (): string => {
       if (this.garageExitWay[id] >= 0) {
@@ -7080,12 +7123,15 @@ export class Terminals {
             : served ? `Passing through Security Checkpoint ${activeQueue.name}` : `Queuing at Security Checkpoint ${activeQueue.name}`;
         headingTo = brief ? `Gate ${brief.gate}` : 'Airside concourse';
       } else if (activeQueue.kind === 'customs') {
-        doing = served ? `Clearing Passport Control at Customs ${activeQueue.name}` : `Queuing at Customs ${activeQueue.name}`;
-        headingTo = carousel >= 0 ? this.carouselLabel(carousel).hallName : 'Baggage Claim';
+        doing = served ? `Clearing passport control in Hall ${activeQueue.area}` : `Queuing for passport control in Hall ${activeQueue.area}`;
+        headingTo = carousel >= 0 ? this.carouselLabel(carousel).hallName : 'Customs declarations';
       } else if (activeQueue.kind === 'holdroom') {
         doing = served ? `Scanning boarding pass at Gate ${activeQueue.name}` : `Queuing to board at Gate ${activeQueue.name}`;
         headingTo = brief ? `${brief.flight} (${brief.route})` : `Gate ${activeQueue.name}`;
       }
+    } else if (passport) {
+      doing = `Walking to passport control in Hall ${passport.area}`;
+      headingTo = `Passport control ${passport.area}`;
     } else if (kioskId >= 0) {
       const place = this.plan.places[kioskId];
       const ks = this.kiosks.get(kioskId);
