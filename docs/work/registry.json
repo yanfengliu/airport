@@ -60,6 +60,10 @@
     {
       "id": 14,
       "theme": "people-tests-every-seed"
+    },
+    {
+      "id": 15,
+      "theme": "crosswind"
     }
   ]
 }
