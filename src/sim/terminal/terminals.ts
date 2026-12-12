@@ -503,6 +503,11 @@ interface CustomsState {
   benchesOpen: HeldOpen;
 }
 
+/** Looking from the queue, the first desk in the layout is on the right. */
+function customsDeskId(s: CustomsState, desk: number): string {
+  return s.place.area + (s.exit.desks.length - desk);
+}
+
 /**
  * A party from abroad passing customs on the way out: whether it was sent to secondary and how its
  * bags are looked at there, and how many; the desk, bench or X-ray it is at, -1 for none yet, and
@@ -3793,6 +3798,21 @@ export class Terminals {
 
   // ---- customs at the way out ---------------------------------------------------------------
 
+  /** Fixed locations and public numbers of the declaration desks, independent of staffing order. */
+  customsDesks() {
+    return [...this.customsOf.values()].flatMap((s) => s.exit.desks.map(({ at }, desk) => ({
+      at, floor: s.exit.floor, area: s.place.area, desk, label: customsDeskId(s, desk),
+    })));
+  }
+
+  /** A desk serves the party called to it even while closing for a break. */
+  customsDeskStatus(area: string, desk: number): 'open' | 'serving' | 'closed' {
+    const desks = this.customsOf.get(area)?.desks;
+    if (!desks || desks.servers[desk] === undefined) return 'closed';
+    if (desks.servers[desk] >= 0) return 'serving';
+    return desks.open && desks.inUse(desk) ? 'open' : 'closed';
+  }
+
   /** How many officers' posts customs at a hall's way out has: its desks, its benches, and its X-ray, numbered so. */
   private customsPosts(c: CustomsState): number {
     return c.exit.desks.length + c.exit.benches.length + 1;
@@ -6755,6 +6775,10 @@ export class Terminals {
       const label = /^customs\b/i.test(place.name) ? place.name : `Customs ${place.name}`;
       return `${label}${n ? ` · Booth ${n}` : ''}`;
     }
+    if (place.kind === 'secondary') {
+      const s = this.customsOf.get(place.area);
+      if (s?.exit.desks[server]) return `Customs desk ${customsDeskId(s, server)}`;
+    }
     if (place.kind === 'holdroom') {
       const label = /^gate\b/i.test(place.name) ? place.name : `Gate ${place.name}`;
       return `${label}${n ? ` · Reader ${n}` : ''}`;
@@ -6834,6 +6858,7 @@ export class Terminals {
         if (post) {
           postLabel = this.formatPlacePost(post.place, post.server);
           if (post.place.kind === 'claim') roleLabel = 'Baggage Service Agent';
+          if (post.place.kind === 'secondary') roleLabel = 'Customs Officer';
         }
         if (held) {
           const start = shiftStart(held.shift, SHIFTS_FROM, SHIFT_HOURS);
@@ -6873,6 +6898,10 @@ export class Terminals {
               }
               else if (post?.place.kind === 'checkin') doing = `Checking in passengers & bags at ${postLabel}`;
               else if (post?.place.kind === 'customs') doing = `Processing arriving passengers at ${postLabel}`;
+              else if (post?.place.kind === 'secondary' && this.customsOf.get(post.place.area)?.exit.desks[post.server]) {
+                doing = this.customsDeskStatus(post.place.area, post.server) === 'serving'
+                  ? `Checking a declaration at ${postLabel}` : `Staffing ${postLabel}`;
+              }
               else if (post?.place.kind === 'holdroom') doing = `Boarding flight at ${postLabel}`;
               else if (post?.place.kind === 'claim') doing = `Assisting passengers at ${postLabel}`;
               else doing = `Staffing ${postLabel ?? 'counter'}`;
@@ -7065,7 +7094,14 @@ export class Terminals {
       headingTo = this.kioskNextCheckin[id] >= 0 ? `${place?.name || 'Check-in'} bag drop` : brief ? `Security → Gate ${brief.gate}` : 'Security checkpoint';
     } else if (clear) {
       const area = clear.customs.place.area || 'International';
-      doing = clear.station >= 0 ? `Undergoing Customs secondary inspection (${area})` : `Passing through Customs exit (${area})`;
+      if (clear.look) {
+        doing = clear.station >= 0 ? `Undergoing Customs secondary inspection (${area})` : `Awaiting Customs secondary inspection (${area})`;
+      } else if (clear.station >= 0) {
+        const desk = customsDeskId(clear.customs, clear.station);
+        doing = p.act[id] === ACT.wait ? `Handing in a declaration at Customs desk ${desk}` : `Walking to Customs desk ${desk}`;
+      } else {
+        doing = `Joining the Customs declarations line (${area})`;
+      }
       headingTo = exitDestination();
     } else if (collect) {
       doing = collect.waiting ? `Waiting for offloaded bags at ${collect.office.place.name} Baggage Service Office` : `Heading to ${collect.office.place.name} Baggage Service Office for offloaded bags`;
@@ -7301,7 +7337,7 @@ export class Terminals {
       }
       if (claim.carried && ownerIdx >= 0) {
         const clear = this.clearing.get(ownerIdx);
-        if (clear && clear.station >= 0) {
+        if (clear?.look && clear.station >= 0) {
           const area = clear.customs.place.area || 'International';
           doing = `Undergoing Customs secondary baggage inspection (${area})`;
           handler = `Customs Officer (${area})`;

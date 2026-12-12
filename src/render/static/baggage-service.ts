@@ -5,10 +5,11 @@
 // model carries. The counter is drawn with the furniture, the pen's rope with the lines' ropes, and
 // the bags held in the pen with the bags on the belts.
 
-import * as THREE from 'three';
+import type * as THREE from 'three';
 import { OFFICE, officePoint, type BaggageService } from '../../sim/terminal/baggage-office.ts';
 import { SIZE } from '../../sim/terminal/fittings.ts';
 import { MeshBuilder, box, rgb } from '../builder.ts';
+import { deskScreen, printedSigns, signFace } from './sign-face.ts';
 
 /** The panel's height, and its sign's middle and half height, metres above the floor. */
 const PANEL_HEIGHT = 2.8;
@@ -66,32 +67,13 @@ export function baggageServiceFaces(services: readonly BaggageService[], levelOf
   ctx.fillText('Baggage', screenWidth / 2, signHeight + screenHeight * 0.3);
   ctx.fillText('Service', screenWidth / 2, signHeight + screenHeight * 0.7);
   const b = new MeshBuilder();
-  const white = rgb(0xffffff);
-  const rows = canvas.height;
-  // A face standing at (x, y), its middle `z` up, facing `facing`, `depth` out from there, its texture from u0 to u1 across and v0 to v1 down the atlas.
-  const face = (x: number, y: number, z: number, facing: number, depth: number, halfW: number, halfH: number, u0: number, u1: number, v0: number, v1: number): void => {
-    const [nx, ny] = [Math.cos(facing), Math.sin(facing)];
-    const vertex = (side: number, up: number) => b.vertex(
-      x + nx * depth - side * ny * halfW,
-      y + ny * depth + side * nx * halfW,
-      z + up * halfH, nx, ny, 0, white,
-      side < 0 ? u0 : u1, 1 - (up < 0 ? v1 : v0) / rows,
-    );
-    b.quad(vertex(-1, -1), vertex(1, -1), vertex(1, 1), vertex(-1, 1));
-  };
+  const split = signHeight / canvas.height;
   for (const s of services) {
     const h = levelOf(s);
     const facing = Math.atan2(s.ny, s.nx);
     const [sx, sy] = officePoint(s, OFFICE.gap + SIZE.servicedesk[0] / 2, 0);
-    face(sx, sy, h + SIGN_HEIGHT, facing, PANEL_HALF + 0.005, SIGN_HALF_WIDTH, SIGN_HALF_HEIGHT, 0, 1, 0, signHeight);
-    // The desk model's screen, as at the gates.
-    face(s.counter[0], s.counter[1], h + 2.12, s.counter[2], -0.355, 0.614, 0.211, 0, screenWidth / width, signHeight, signHeight + screenHeight);
+    signFace(b, sx, sy, h + SIGN_HEIGHT, facing, PANEL_HALF + 0.005, SIGN_HALF_WIDTH, SIGN_HALF_HEIGHT, [0, 1, 0, split]);
+    deskScreen(b, s.counter[0], s.counter[1], h, s.counter[2], [0, screenWidth / width, split, 1]);
   }
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
-  const mesh = new THREE.Mesh(b.build(), new THREE.MeshBasicMaterial({ map: texture }));
-  mesh.name = 'interior-baggage-service-signs';
-  mesh.matrixAutoUpdate = false;
-  return mesh;
+  return printedSigns(b, canvas, 'interior-baggage-service-signs');
 }

@@ -36,6 +36,7 @@ import type { FloorRect } from '../../sim/terminal/arrival-cells.ts';
 import { terminalGlazing, type Wall } from './gallery-walls.ts';
 import { GATE_SIGN_MODEL, gateSignFaces, gateSigns } from './gate-signs.ts';
 import { baggageServiceFaces, baggageServicePanels } from './baggage-service.ts';
+import { customsSigns } from './customs-signs.ts';
 import { merchandiseGlass, merchandisePlacement, shopMerchandise } from './shop-merchandise.ts';
 import { buildingFinishes, finishFor, panelledWall } from './terminal-finishes.ts';
 import { buildBaggageHalls, buildCheckinCollectors, buildClaimFeeders } from './baggage-halls.ts';
@@ -411,6 +412,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   for (const group of Object.values(groups)) group.visible = false;
   /** What is drawn only when the camera is near: the fittings, and the faces of the signs. */
   const detail: THREE.Object3D[] = [];
+  let declarations: ReturnType<typeof customsSigns> = null;
 
   // What both levels people walk on are drawn from, worked out when the first of them is built.
   let shared: { lower: ReturnType<typeof arrivalsFootprint>; gallery: ReturnType<typeof courtyard3>; merchandise: ReturnType<typeof shopMerchandise> } | null = null;
@@ -849,6 +851,10 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     }
     const officeFaces = lv === 'down' ? baggageServiceFaces(fittings.baggageServices, serviceLevel) : null;
     if (officeFaces) { groups[lv].add(officeFaces); detail.push(officeFaces); }
+    if (lv === 'down' && model(MODEL_OF.exitdesk!)) {
+      declarations = customsSigns(terminals);
+      if (declarations) { groups[lv].add(declarations.mesh); detail.push(declarations.mesh); }
+    }
     const faces = gateSignFaces(signLocations);
     if (faces) {
       groups[lv].add(faces);
@@ -973,6 +979,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       pickBagCount = 0;
       const near = cameraDistance <= DETAIL_DISTANCE;
       for (const mesh of detail) mesh.visible = near;
+      if (near && groups.down.visible) declarations?.update(world);
       // Only a level that is built and shown has bags to move: one shown by hand before it is built has none.
       if (ready.has('arrivals') && groups.down.visible && claimBags.available) {
         claimBags.begin();

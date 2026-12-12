@@ -37,7 +37,7 @@ import { Sim } from '../src/sim/sim.ts';
 import { CUSTOMS, customsExitAt, lineBack, ROOM_COLLECT, ROOM_DOOR, ROOM_LOAD, roomBench, roomPlacesOf, roomWait, wallsWithDoors, type CustomsExit } from '../src/sim/terminal/customs-exit.ts';
 import { customsLineClear, insidePolygon, SIZE } from '../src/sim/terminal/fittings.ts';
 import { Rng } from '../src/sim/rng.ts';
-import { ROLE } from '../src/sim/terminal/people.ts';
+import { ACT, ROLE } from '../src/sim/terminal/people.ts';
 import { FLOOR, FLOOR_HEIGHT } from '../src/sim/terminal/plan.ts';
 import type { Terminals } from '../src/sim/terminal/terminals.ts';
 import type { Layout } from '../src/shared/layout.ts';
@@ -620,6 +620,7 @@ describe('customs at the airport, over a morning', () => {
     // a post, by party and post. A post closing takes nobody more: a party first seen at it after it
     // was seen closing was given it while it closed.
     const closingFrom = new Map<string, number>(), givenAt = new Map<string, number>();
+    const inspected = new Set<string>();
     for (let s = 0; s < 2.5 * 3600; s += 2) {
       sim.run(2);
       const now = sim.time;
@@ -652,6 +653,28 @@ describe('customs at the airport, over a morning', () => {
             const c = customs.get(i.area)!, desks = c.exit.desks.length, benches = c.exit.benches.length;
             const post = i.look === null ? i.station : i.look === 'open' ? desks + i.station : desks + benches;
             const key = `cbp:${i.area}:${post}`, held = posts.get(key);
+            // The first party with a checked bag stopped at each kind of post. The declaration
+            // desk and secondary use the same station indices, but only the latter searches bags.
+            const stage = i.look ?? `desk ${i.area}`;
+            if (!inspected.has(stage) && p.act[id] === ACT.wait && held && atPost(held.holder)) {
+              const bag = t.passengerCases(id, now)[0];
+              if (bag) {
+                const passenger = t.inspectPerson(serial, now)!;
+                const officer = t.inspectPerson(t['posts'].get(key)!.holder.serial, now)!;
+                const item = t.inspectBag(bag.id, now)!;
+                expect(officer.roleLabel).toBe('Customs Officer');
+                if (i.look) {
+                  expect(passenger.now).toContain('secondary inspection');
+                  expect(item.now).toContain('secondary baggage inspection');
+                } else {
+                  const label = `Customs desk ${i.area}${desks - i.station}`;
+                  expect(passenger.now).toContain(`declaration at ${label}`);
+                  expect(officer.post).toBe(label);
+                  expect(item.handler).toBe('Owner');
+                }
+                inspected.add(stage);
+              }
+            }
             const given = givenAt.get(`${serial} ${key}`) ?? givenAt.set(`${serial} ${key}`, now).get(`${serial} ${key}`)!;
             if (i.since <= now) {
               const finishing = held?.onBreak === 'closing' && atPost(held.holder);
@@ -680,7 +703,11 @@ describe('customs at the airport, over a morning', () => {
         left.push(serial);
       }
     }
-    return { t, due, seen, sent, left, faults, longest, through, draws, roomed, stats: t.stats.customsExit };
+    return { t, due, seen, sent, left, faults, longest, through, draws, roomed, inspected, stats: t.stats.customsExit };
+  });
+
+  it('identifies both halls’ declaration desks and distinguishes actual secondary inspections', () => {
+    expect(morning().inspected).toEqual(new Set(['desk A', 'desk G', 'xray', 'open']));
   });
 
   it('takes nobody more at a desk closing for a break with nobody to cover it, and finishes with the party at it', () => {
