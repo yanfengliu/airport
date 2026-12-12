@@ -169,8 +169,9 @@ export class PeopleLayer {
   private readonly skin: THREE.Color[];
   /** Beyond this camera distance nobody is drawn. */
   maxDistance = 3200;
-  /** Which interior floors to draw. People on the raised bridge deck appear in either cutaway. */
+  /** Which interior floors to draw. Bridge passengers follow the deck, even at a floor transition. */
   floors: boolean[] = [true, true, true];
+  showBridges = true;
   /** Whether to draw outdoor curbside walkers (sidewalks, center islands, crosswalks) even with roofs on. */
   showCurb = true;
   /**
@@ -567,14 +568,17 @@ export class PeopleLayer {
     return this.curbHidden(x, y, people.ph[id] + (people.h[id] - people.ph[id]) * alpha);
   }
 
+  private shown(people: People, id: number): boolean {
+    if (people.bridge[id]) return this.showBridges && (this.floors[0] || this.floors[1] || this.floors[2]);
+    return this.floors[people.floor[id]] || (this.showCurb && people.curb[id] !== 0);
+  }
+
   private drawNear(people: People, alpha: number): void {
     const seats = this.fittings?.seats;
-    const showBridges = this.floors[0] || this.floors[1] || this.floors[2];
     let drawn = 0;
     this.drawnNear.fill(0, 0, people.high);
     for (let id = 0; id < people.high && drawn < NEAR_MOST; id += 1) {
-      const shown = this.floors[people.floor[id]] || (showBridges && people.bridge[id] !== 0) || (this.showCurb && people.curb[id] !== 0);
-      if (!people.alive[id] || people.act[id] === ACT.away || !shown) continue;
+      if (!people.alive[id] || people.act[id] === ACT.away || !this.shown(people, id)) continue;
       const x = people.px[id] + (people.x[id] - people.px[id]) * alpha;
       const y = people.py[id] + (people.y[id] - people.py[id]) * alpha;
       if (this.leftOut(people, id, x, y, alpha)) continue;
@@ -823,11 +827,9 @@ export class PeopleLayer {
     this.farBags.begin();
     let count = 0;
     if (show) {
-      const showBridges = this.floors[0] || this.floors[1] || this.floors[2];
       let matrices = this.bodies.instanceMatrix.array as Float32Array;
       for (let id = 0; id < people.high && count < this.capacity; id += 1) {
-        const shown = this.floors[people.floor[id]] || (showBridges && people.bridge[id] !== 0) || (this.showCurb && people.curb[id] !== 0);
-        if (!people.alive[id] || people.act[id] === ACT.away || this.drawnNear[id] || !shown) continue;
+        if (!people.alive[id] || people.act[id] === ACT.away || this.drawnNear[id] || !this.shown(people, id)) continue;
         const x = people.px[id] + (people.x[id] - people.px[id]) * alpha;
         const y = people.py[id] + (people.y[id] - people.py[id]) * alpha;
         if (this.leftOut(people, id, x, y, alpha)) continue;

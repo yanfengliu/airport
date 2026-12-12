@@ -447,6 +447,7 @@ const KIT = {
 
 export function buildAirfieldProps(furniture: Furniture, models: Models) {
   let updateWind: ((wind: Wind) => void) | undefined;
+  let displays: THREE.InstancedMesh | undefined;
   const group = new THREE.Group();
   group.name = 'airfield-props';
   const material = flatMaterial();
@@ -455,8 +456,9 @@ export function buildAirfieldProps(furniture: Furniture, models: Models) {
     if (!model || !furniture[kind].length) continue;
     const mesh = propInstances(model, material, furniture[kind], `airfield-${kind}`);
     if (kind === 'socks') updateWind = animateWindsocks(mesh);
+    if (kind === 'displays') displays = mesh;
     mesh.castShadow = true;
     group.add(mesh);
   }
-  return { group, updateWind };
+  return { group, updateWind, displays };
 }

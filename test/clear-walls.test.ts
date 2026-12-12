@@ -43,6 +43,15 @@ describe('a wall standing on a floor', () => {
     expect(byHeight([0, 0, 3.3, 1.7], () => 7.2)).toEqual([{ wall: [0, 0, 3.3, 1.7], h: 7.2 }]);
   });
 
+  it('stops at a gallery edge and resumes only where there is floor again', () => {
+    const paving = pavingOf([]);
+    const pieces = standing([0, 0, 15, 0], x => x < 3.47 || x > 10.28 ? 7.2 : NaN, 3, paving);
+    expect(pieces.map(p => p.h)).toEqual([7.2, 7.2]);
+    expect(Math.abs(pieces[0].wall[2] - 3.47)).toBeLessThan(0.01);
+    expect(Math.abs(pieces[1].wall[0] - 10.28)).toBeLessThan(0.01);
+    expect(standing([0, 0, 15, 0], () => NaN, 3, paving)).toEqual([]);
+  });
+
   it('stands only where the floor is, and under a road’s deck no taller than the room under it', () => {
     // A floor at 7.2 m; a road 5 m up across it at x = 20, too near it, and one on a deck whose
     // line is 11 m up across it at x = 50, far enough over it, its deck's underside 9.7 m up.

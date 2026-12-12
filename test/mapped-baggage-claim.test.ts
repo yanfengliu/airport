@@ -21,7 +21,7 @@ let scene: ReturnType<typeof buildInteriors>;
 
 beforeAll(() => {
   const ctx = { createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w*h*4) }),
-    fillText: (text: string, x: number, y: number) => { words.push(text); ink.push({ text, x, y }); }, putImageData() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {} };
+    fillText: (text: string, x: number, y: number) => { words.push(text); ink.push({ text, x, y }); }, putImageData() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, stroke() {} };
   vi.stubGlobal('document', { createElement: () => ({ getContext: () => ctx }) });
   try { scene = buildInteriors(layout, t, models); }
   finally { vi.unstubAllGlobals(); }

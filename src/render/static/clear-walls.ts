@@ -55,13 +55,14 @@ export interface Standing {
 
 /**
  * The pieces of a wall standing on a floor whose height `heightAt` gives: broken where the floor
- * under it changes height, as at the edge between two buildings' floors (split-floor.ts), each
+ * under it changes height, omitting runs with no floor (NaN), each
  * piece on the floor under it, clear of the roads (`wallsClear`), and no taller than `tall` nor
  * than the room under a road's deck over it (`roomUnder`).
  */
 export function standing(wall: Wall, heightAt: (x: number, y: number) => number, tall: number, paving: Paving): Standing[] {
   const out: Standing[] = [];
   for (const { wall: piece, h } of byHeight(wall, heightAt)) {
+    if (Number.isNaN(h)) continue;
     for (const w of wallsClear(piece, h, paving)) out.push({ wall: w, h, tall: Math.min(tall, roomUnder(w, h, tall, paving)) });
   }
   return out;

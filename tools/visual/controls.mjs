@@ -367,6 +367,14 @@ try {
   await page.keyboard.press('KeyI');
   await run(600);
   const departuresLevel = await sfo('window.__sfo.layers()');
+  const gateMeshes = () => page.evaluate(() => {
+    const names = [];
+    window.__sfo.stage.scene.traverseVisible(o => {
+      if (o.isMesh && (o.name.startsWith('jet-bridge-') || o.name === 'airfield-displays')) names.push(o.name);
+    });
+    return names;
+  });
+  const atGates = await gateMeshes();
   await check('I lifts the roofs onto the departures level', (await page.isVisible('[data-inside="departures"].on')) && !departuresLevel.roofs && departuresLevel.departures && !departuresLevel.arrivals && departuresLevel.people, JSON.stringify(departuresLevel));
   // Each level is built the first time it is shown (`setInside` in src/app/main.ts), so the first
   // look inside waits for the departures level alone, not for the arrivals level and the baggage halls too.
@@ -376,6 +384,7 @@ try {
   await page.keyboard.press('KeyI');
   await run(600);
   const arrivalsLevel = await sfo('window.__sfo.layers()');
+  const downstairs = await gateMeshes();
   await check('I again shows the arrivals level', !arrivalsLevel.roofs && arrivalsLevel.arrivals && !arrivalsLevel.departures && !arrivalsLevel.baggage && arrivalsLevel.people, JSON.stringify(arrivalsLevel));
   await page.keyboard.press('KeyI');
   await run(600);
@@ -386,6 +395,11 @@ try {
   await page.keyboard.press('KeyI');
   await run(300);
   const roofsBack = await sfo('window.__sfo.layers()');
+  const restored = await gateMeshes();
+  const gateParts = ['jet-bridge-links', 'jet-bridge-tunnels', 'jet-bridge-cabs', 'airfield-displays'];
+  await check('Arrivals hides both ends of the jet bridges and their docking displays, and Roofs restores them',
+    downstairs.length === 0 && gateParts.every(name => atGates.includes(name) && restored.includes(name)),
+    JSON.stringify({ atGates, downstairs, restored }));
   await check('I a fourth time puts the roofs back', roofsBack.roofs && !roofsBack.departures && !roofsBack.arrivals && !roofsBack.baggage);
 
   // Clicking a real passenger, a real staff member, a claim-belt suitcase, and a BHS bag & baggage worker opens grounded inspector cards.

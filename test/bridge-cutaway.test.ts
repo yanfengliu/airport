@@ -71,7 +71,10 @@ describe('looking into jet bridges', () => {
     for (let i = 0; i < samples.length; i++) expect(top(i)).toBeGreaterThan(samples[i].deck + 1.8);
     cutaway(true);
     for (let i = 0; i < samples.length; i++) expect(Math.abs(top(i) - samples[i].deck), samples[i].part).toBeLessThan(0.15);
+    cutaway(true, false);
+    expect([fixed.visible, moving.visible]).toEqual([false, false]);
     cutaway(false);
+    expect([fixed.visible, moving.visible]).toEqual([true, true]);
     for (const { mesh, original } of meshes) expect(mesh.geometry).toBe(original);
   });
 
@@ -79,7 +82,7 @@ describe('looking into jet bridges', () => {
     const people = new People(8, [], () => 0);
     const family = people.add(ROLE.passenger, FLOOR.airside, 0, 0, 1.4, 1, 0, 4);
     people.luggage[family] = 2;
-    // A non-crossing passenger on the same floor must be hidden in the arrivals view.
+    // Isolate the deck from the rest of the gate floor.
     people.add(ROLE.passenger, FLOOR.airside, 1, 0, 1.4, 1, 0);
     people.followBridge(family, [{ x: 0, y: 0, height: 4 }, { x: 16, y: 0, height: 6 }], direction);
     people.step(2, 2, 0, 1);
@@ -108,9 +111,22 @@ describe('looking into jet bridges', () => {
     const distantBags = placements(layer.group.getObjectByName('luggage-far') as THREE.InstancedMesh);
     expect(distantBags).toHaveLength(2);
     distantBags.forEach(onDeck);
+    // Switching to Arrivals removes the whole party, including its pick targets, at both distances.
+    layer.showBridges = false;
+    for (const distance of [50, 600]) {
+      layer.update(people, 0.5, distance);
+      expect(meshes[0].count).toBe(0);
+      expect(meshes.filter(m => m.name.startsWith('crowd-')).flatMap(placements)).toHaveLength(0);
+      for (const name of ['luggage', 'luggage-far']) expect((layer.group.getObjectByName(name) as THREE.InstancedMesh).count).toBe(0);
+      expect(layer.drawnPeople().count).toBe(0);
+      expect(layer.drawnBags().count).toBe(0);
+      expect(layer.positionOfPerson(people.serial[family])).toBeNull();
+    }
+    layer.showBridges = true;
     layer.floors = [false, true, true];
     layer.update(people, 0.5, 600);
     expect(meshes[0].count).toBe(5);
+    expect((layer.group.getObjectByName('luggage-far') as THREE.InstancedMesh).count).toBe(2);
     layer.group.visible = false;
     layer.update(people, 0.5, 600);
     expect(meshes[0].count).toBe(0);

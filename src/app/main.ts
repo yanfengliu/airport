@@ -170,7 +170,10 @@ async function start(): Promise<void> {
   const setInside = (next: Inside): void => {
     inside = next;
     world.terminalShell.visible = next === 'off';
-    showBridgeInterior(next !== 'off');
+    // Even at the same height, the arrivals galleries are separate from the gate floor.
+    const cutAway = next === 'arrivals';
+    showBridgeInterior(next !== 'off', !cutAway);
+    peopleLayer.showBridges = !cutAway;
     if (next !== 'off') ensureInteriors();
     if (interiors) {
       interiors.show(next);
@@ -179,10 +182,9 @@ async function start(): Promise<void> {
     baggageLogisticsLayer.setInside(next);
     peopleLayer.group.visible = true;
     peopleLayer.showCurb = true;
-    peopleLayer.floors = [next === 'arrivals', next === 'departures', next === 'departures'];
+    peopleLayer.floors = [cutAway, next === 'departures', next === 'departures'];
     // The Arrivals view leaves out what lies over the arrivals curbs and what stands on it, so that
     // those at the curbs are seen from above (static/cut-away.ts).
-    const cutAway = next === 'arrivals';
     world.cutAway.show(cutAway);
     vehicleLayer.hidden = cutAway ? world.cutAway.over.standsOn : null;
     peopleLayer.curbHidden = cutAway ? world.cutAway.over.standsOn : null;

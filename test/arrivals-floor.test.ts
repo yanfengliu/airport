@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { arrivalsFootprint } from '../src/render/static/arrivals-floor.ts';
 import { buildInteriors } from '../src/render/static/interiors.ts';
 import { pointOnClaimRing } from '../src/shared/claim-track.ts';
+import { flatRingDistance } from '../src/shared/geo.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { insidePolygon, withinAny } from '../src/sim/terminal/fittings.ts';
@@ -13,6 +14,19 @@ import { FLOOR } from '../src/sim/terminal/plan.ts';
 import { standInCanvases } from './helpers/canvas.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
+
+// The low curb glass of Terminal 1 shares a corner with A. Its frame extends up to 15 cm past
+// the edge of the slab. Measure to the actual triangles, including at non-square corners.
+function atDomesticSlab(floor: THREE.Object3D, x: number, y: number): boolean {
+  const geometry = (floor as THREE.Mesh).geometry;
+  const index = geometry.index!, vertices = geometry.getAttribute('position');
+  const point = new THREE.Vector3(x, 0.6 - 0.05, -y), near = new THREE.Vector3(), triangle = new THREE.Triangle();
+  for (let k = 0; k < index.count; k += 3) {
+    triangle.setFromAttributeAndIndices(vertices, index.getX(k), index.getX(k + 1), index.getX(k + 2));
+    if (triangle.closestPointToPoint(point, near).distanceTo(point) <= 0.16) return true;
+  }
+  return false;
+}
 
 it('draws the real lower public halls, including claim extensions, while leaving the projecting upper storeys clear', () => {
   const layout = loadLayoutFromDisk(), data = layout.terminals;
@@ -53,20 +67,57 @@ it('draws the real lower public halls, including claim extensions, while leaving
       expect(cast(upper, x, y), name).toBe(true);
       expect(cast(floor, x, y), name).toBe(false);
     }
+    const wings = data.buildings.filter(b => b.name.startsWith('International Boarding Area'));
+    expect(wings.map(b => b.name).sort()).toEqual(['International Boarding Area A', 'International Boarding Area G']);
+    const walls = scene.arrivals.getObjectByName('interior-down-walls')!;
+    const glass = scene.arrivals.getObjectByName('interior-down-glass')!;
+    const apron = scene.arrivals.getObjectByName('arrivals-apron')!;
+    // Inspect actual vertices. A walking cell sticking out through a diagonal wall, a detached
+    // service room and a partition without a floor all lie outside the surveyed passenger areas.
+    const areas = [...lower.rooms, ...t.plan.walkways.map(outer => ({ outer: [...outer] })),
+      ...lower.raised.map(i => data.buildings[i].poly)];
+    const surveyed = withinAny(areas);
     let wingShown = 0, totalWing = 0;
-    for (const b of data.buildings.filter(b => b.name.startsWith('International Boarding Area'))) {
+    for (const b of wings) {
+      const inWing = withinAny([b.poly]);
+      const wingBase = t.plan.storeys[data.buildings.indexOf(b)][FLOOR.arrivals] - 0.05;
+      const unsupported = new Set<string>();
+      for (const mesh of [floor, walls, glass]) {
+        const pos = (mesh as THREE.Mesh).geometry.getAttribute('position');
+        const tolerance = mesh === floor ? 0.03 : 0.32; // Wall width plus survey rounding.
+        let count = 0;
+        for (let k = 0; k < pos.count; k++) {
+          const x = pos.getX(k), y = -pos.getZ(k);
+          if (!inWing(x, y)) continue;
+          count++;
+          if (surveyed(x, y) || areas.some(p => flatRingDistance(x, y, p.outer) <= tolerance)) continue;
+          if (mesh !== floor && pos.getY(k) < wingBase && atDomesticSlab(floor, x, y)) continue;
+          unsupported.add(`${mesh.name} at ${x.toFixed(2)}, ${y.toFixed(2)}`);
+        }
+        if (mesh !== glass) expect(count, b.name + ' ' + mesh.name).toBeGreaterThan(0);
+      }
+      expect([...unsupported].slice(0, 10), b.name).toEqual([]);
       const samples = new NavGrid([b.poly], 10, CONFIG.walking.way);
       for (let i = 0; i < samples.count; i++) {
         // Off the corners of the walking floor's cells, which these samples fall on: at a corner the
         // floor drawn for any of four cells is struck, and `contains` asks of one.
         const x = samples.cx[i] + 0.7, y = samples.cy[i] + 0.4;
         const supported = lower.contains(x, y);
-        if (i % 11 === 0) expect(cast(floor, x, y), b.name + ' rendered footprint').toBe(supported);
+        if (i % 11 === 0) {
+          expect(cast(floor, x, y), b.name + ' rendered footprint').toBe(supported);
+          expect(cast(apron, x, y), b.name + ' apron beneath the gates').toBe(true);
+        }
         wingShown += Number(supported);
         totalWing++;
       }
     }
     expect(wingShown / totalWing).toBeLessThan(0.5);
+    // The stray partition next to G1 was assigned to an adjoining elevated walkway, outside
+    // the wing. Check it at both buildings' floor heights.
+    for (const h of [0.6, 7.2]) {
+      const ray = new THREE.Raycaster(new THREE.Vector3(-1255.1, h + 1, 179.9), new THREE.Vector3(0, 0, -1), 0, 2);
+      expect(ray.intersectObject(walls, false)).toHaveLength(0);
+    }
     const groundBuildings = withinAny(data.buildings.filter(b => b.minHeight === 0).map(b => b.poly));
     const grid = t.plan.grids[FLOOR.arrivals];
     for (let i = 0; i < grid.count; i += 89) {
@@ -75,7 +126,6 @@ it('draws the real lower public halls, including claim extensions, while leaving
 
     // Four T3 curb doors sit exactly on vertices (two adjacent facade runs). Both runs
     // must stop short of the opening, and the real neighbouring panels remain present.
-    const glass = scene.arrivals.getObjectByName('interior-down-glass')!;
     // Inside the terminal these claim boundaries are crossed en route from the gates.
     // No second exterior pane may stand across the indoor route.
     for (const [name, x, y] of [

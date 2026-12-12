@@ -428,7 +428,10 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   const floorsOf = (lv: 'up' | 'down'): void => {
     const { lower, gallery } = common();
     const floor = new MeshBuilder();
-    if (lv === 'down') lower.fill(floor, -0.05, UV);
+    if (lv === 'down') {
+      lower.fill(floor, -0.05, UV);
+      groups.down.add(lower.apron());
+    }
     // Each building's at its own height all over it, and none where a road runs through it.
     else layout.terminals.buildings.forEach((b, i) => fillClear(floor, b.poly, plan.paving, slabOf('up', i), -0.05, finishFor(b.name).slab, UV));
     if (lv === 'up') {
@@ -535,8 +538,17 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     // What stands on the floor stands on the slab of the building it is in, as high as the slab is
     // under each piece of it, only where the floor is, clear of the roads, and no taller than the
     // room under a road's deck (clear-walls.ts).
-    const stand = (w: Wall, tall: number, i = plan.buildingAt((w[0] + w[2]) / 2, (w[1] + w[3]) / 2)): Standing[] =>
-      standing(w, lv === 'up' ? (x, y) => levelAt('up', x, y) : () => slabOf(lv, i), tall, plan.paving);
+    const stand = (w: Wall, tall: number, building?: number, partition = false): Standing[] => {
+      if (lv === 'up') return standing(w, (x, y) => levelAt('up', x, y), tall, plan.paving);
+      const i = building ?? plan.buildingAt((w[0] + w[2]) / 2, (w[1] + w[3]) / 2);
+      const h = slabOf(lv, i);
+      if (!partition && !lower.wings.includes(i)) return standing(w, () => h, tall, plan.paving);
+      // A mapped wall may run past the edge of an arrivals hall into the gate area.
+      // Keep the stretches with floor on either side, allowing for survey rounding.
+      const scale = 0.15 / Math.hypot(w[2] - w[0], w[3] - w[1]);
+      const dx = (w[3] - w[1]) * scale, dy = (w[0] - w[2]) * scale;
+      return standing(w, (x, y) => lower.contains(x, y) || lower.contains(x + dx, y + dy) || lower.contains(x - dx, y - dy) ? h : NaN, tall, plan.paving);
+    };
     const floorName = lv === 'up' ? 'departures' : 'arrivals';
     const grids = lv === 'up' ? [terminals.plan.grids[FLOOR.landside], terminals.plan.grids[FLOOR.airside]] : [terminals.plan.grids[FLOOR.arrivals]];
     const floorAt = (x: number, y: number): boolean => grids.some((g) => g.cellAt(x, y) >= 0);
@@ -620,7 +632,8 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     };
     const wall = (x0: number, y0: number, x1: number, y1: number, colour: RGB, building?: number): void => {
       if (Math.hypot(x1 - x0, y1 - y0) < 0.2 || alongDrawn(x0, y0, x1, y1)) return;
-      for (const { wall: [ax, ay, bx, by], h, tall } of stand([x0, y0, x1, y1], ROOM_WALL, building)) wallAlong(frame, ax, ay, bx, by, h, h + tall, 0.16, colour, CUT);
+      const partition = building === undefined || lower.raised.includes(building);
+      for (const { wall: [ax, ay, bx, by], h, tall } of stand([x0, y0, x1, y1], ROOM_WALL, building, partition)) wallAlong(frame, ax, ay, bx, by, h, h + tall, 0.16, colour, CUT);
       drawn.push(x0, y0, x1, y1);
     };
     for (const w of terminals.plan.walls) {
@@ -630,7 +643,9 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     for (const room of terminals.plan.closed) {
       if (room.floor !== floorName) continue;
       const building = plan.buildingAt(...middle(room.poly));
-      lay(frame, room.poly, lv, 0.02, BACK_OF_HOUSE, 0);
+      if (lv === 'down' && lower.raised.includes(building)) {
+        fillOver(frame, room.poly, layout.terminals.buildings[building].poly, slabOf(lv, building), 0.02, BACK_OF_HOUSE, 0, plan.paving);
+      } else if (lv === 'up' || !lower.wings.includes(building)) lay(frame, room.poly, lv, 0.02, BACK_OF_HOUSE, 0);
       const r = room.poly.outer;
       for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
         for (const [x0, y0, x1, y1] of withDoors(r[j], r[j + 1], r[i], r[i + 1], room.doors)) wall(x0, y0, x1, y1, BACK_WALL, building);

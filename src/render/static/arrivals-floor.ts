@@ -2,13 +2,16 @@
 // walked halls and mapped passenger rooms. A surveyed hall may project beyond a roof outline.
 import { ShapeUtils, Vector2 } from 'three';
 import type { PolygonData, Terminals as TerminalData } from '../../shared/layout.ts';
-import { arrivalEnvelope, type FloorPlan } from '../../sim/terminal/arrival-envelope.ts';
+import { arrivalEnvelope } from '../../sim/terminal/arrival-envelope.ts';
 import type { FloorRect } from '../../sim/terminal/arrival-cells.ts';
-import { FLOOR } from '../../sim/terminal/plan.ts';
+import { withinAny } from '../../sim/terminal/fittings.ts';
+import { FLOOR, type TerminalPlan } from '../../sim/terminal/plan.ts';
 import { minusConvex } from '../../shared/convex.ts';
-import { FLOOR_EDGE } from '../../shared/paving.ts';
-import { shade, type MeshBuilder, type RGB } from '../builder.ts';
+import { FLOOR_EDGE, pavedOutline } from '../../shared/paving.ts';
+import { fillPolygon, MeshBuilder, rgb, shade, wallPolygon, type RGB } from '../builder.ts';
+import { decalMaterial, decalMesh, ofTheGround, ORDER, PALETTE, slabTexture } from './common.ts';
 import { boxOf, fillClear } from './split-floor.ts';
+import { roadPortals } from './terminals.ts';
 import { finishFor } from './terminal-finishes.ts';
 
 type Point = [number, number];
@@ -71,25 +74,55 @@ function middle(poly: PolygonData): Point {
   return [x / n, y / n];
 }
 
-export function arrivalsFootprint(data: TerminalData, plan: FloorPlan) {
+export function arrivalsFootprint(data: TerminalData, plan: TerminalPlan) {
   const outline = arrivalEnvelope(data, plan);
   const { lowerAt, raised, cells, rooms } = outline;
+  // Where the gates and arrivals share an elevation, the surveyed halls, galleries and
+  // connecting walks define the entire arrivals floor. Filling the walking grid as well
+  // left a row of square corners sticking through each diagonal corridor wall.
+  const wings = lowerAt.filter(i => !raised.includes(i) && plan.storeys[i][FLOOR.arrivals] === plan.storeys[i][FLOOR.airside]);
+  const halls = [...rooms, ...plan.walkways.map(outer => ({ outer: [...outer] }))];
+  const surveyed = withinAny([...halls, ...raised.map(i => data.buildings[i].poly)]);
+  const other = withinAny(lowerAt.filter(i => !wings.includes(i) && !raised.includes(i)).map(i => data.buildings[i].poly));
   return {
     ...outline,
+    wings,
+    contains(x: number, y: number) {
+      return (surveyed(x, y) || (cells.contains(x, y) && other(x, y))) &&
+        plan.paving.clear(x, y, plan.levelHeightAt('arrivals', x, y), FLOOR_EDGE);
+    },
+    /** The apron at grade, visible through the cutaway where the gate buildings stood. */
+    apron() {
+      const b = new MeshBuilder();
+      // Meet the stand pavement across the small gaps by the ends of the buildings.
+      for (const i of wings) fillPolygon(b, { outer: pavedOutline(data.buildings[i].poly.outer, 5) }, 0, PALETTE.apron, 1 / 30);
+      return decalMesh(b, ORDER.apron, ofTheGround(decalMaterial({ map: slabTexture() })), 'arrivals-apron');
+    },
     /** The floor, `lift` metres off the arrivals floor of each building and hall where it is, and none where a road runs through it. */
     fill(b: MeshBuilder, lift: number, uv: number) {
+      // Expose the sides of the elevated halls and galleries, leaving the same openings
+      // for service roads as the exterior shell. The floor continues over each opening.
+      const sides = (poly: PolygonData, h: number) =>
+        wallPolygon(b, poly, 0, h + lift, rgb(0x747e85), 1 / 6, edge => roadPortals(plan.paving, edge));
       for (const i of lowerAt) {
+        if (wings.includes(i)) continue;
         const building = data.buildings[i];
         const h = plan.storeys[i][FLOOR.arrivals];
         const colour = shade(finishFor(building.name).slab, 0.9);
         const box = boxOf(building.poly);
         fillWithin(b, building.poly, raised.includes(i) ? [box] : cells.rectangles, h + lift, colour, uv, plan.paving.cuts(...box, h, h, FLOOR_EDGE));
+        if (raised.includes(i)) sides(building.poly, h);
       }
       // Several mapped claim halls extend beyond the generalized building footprint. The
       // measured room boundary is stronger evidence there. Raising this base 5 mm avoids seams.
       // Each is on the arrivals floor of the building it is in, as that building's slab is.
       const hallColour = shade(finishFor('').slab, 0.9);
-      for (const room of rooms) fillClear(b, room, plan.paving, plan.storeys[plan.buildingAt(...middle(room))][FLOOR.arrivals], lift + 0.005, hallColour, uv);
+      for (const room of halls) {
+        const i = plan.buildingAt(...middle(room));
+        const h = plan.storeys[i][FLOOR.arrivals];
+        fillClear(b, room, plan.paving, h, lift + 0.005, hallColour, uv);
+        if (wings.includes(i)) sides(room, h);
+      }
     },
   };
 }

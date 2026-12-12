@@ -271,10 +271,12 @@ export function pickEntity(
   const personHit = bestPerson as { entity: SelectedEntity; dist: number; px: number } | null;
   const vehHit = bestVehicle as { entity: SelectedEntity; dist: number; px: number } | null;
   if (bagHit && (!aircraftMesh || bagHit.dist <= aircraftMesh.dist + 3) && (!vehHit || bagHit.dist <= vehHit.dist + 2)) {
-    const personWins =
-      personHit !== null &&
-      bagHit.carried &&
-      (bagHit.dist > 85 || personHit.px + 2 < bagHit.px);
+    // A bag's padded target can sweep across the traveller in front of it. At the
+    // centre of the body favour the nearer person unless the pointer is closer to the bag.
+    const personWins = personHit !== null && (
+      (personHit.px <= 2 && personHit.px <= bagHit.px && personHit.dist < bagHit.dist) ||
+      (bagHit.carried && (bagHit.dist > 85 || personHit.px + 2 < bagHit.px))
+    );
     if (!personWins) return { kind: 'bag', id: bagHit.id };
   }
   if (personHit && (!aircraftMesh || personHit.dist <= aircraftMesh.dist + 2.5) && (!vehHit || personHit.dist <= vehHit.dist + 2)) {

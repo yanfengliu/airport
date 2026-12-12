@@ -142,8 +142,9 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map()): St
   // The parts of the terminals above their roofs only: the houses are in the buildings above already.
   const roofParts = buildBuildings({ buildings: drawn.aboveRoofs, boxes: [] }, facades, () => false, false);
   terminals.shell.add(roofParts.group);
-  // The bridges stay when the roofs come off for the cut-away view.
+  // The docking displays hang from the gate facade. They leave the view with the fixed links.
   const bridges = buildBridges(layout, models, lines);
+  if (props?.displays) bridges.group.add(props.displays);
   group.add(terminals.shell, bridges.group);
   glows.push(...terminals.glows, ...roofParts.glows);
 

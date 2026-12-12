@@ -66,13 +66,15 @@ function section(mesh: THREE.Mesh): THREE.BufferGeometry {
 }
 
 /** Swap only the enclosed parts. Both views share every original instance and its live transform. */
-export function bridgeCutaway(fixed: THREE.Group, moving: THREE.Group): (open: boolean) => void {
+export function bridgeCutaway(fixed: THREE.Group, moving: THREE.Group): (open: boolean, visible?: boolean) => void {
   const walls = moving.children.filter(child => child.name === 'jet-bridge-joint-walls');
   const enclosed = new Set(['jet-bridge-links', 'jet-bridge-rotundas', 'jet-bridge-tunnels', 'jet-bridge-cabs', 'jet-bridge-fallback-tunnels', 'jet-bridge-fallback-cabs']);
   const parts = [...fixed.children, ...moving.children]
     .filter((object): object is THREE.Mesh => object instanceof THREE.Mesh && (enclosed.has(object.name) || !!object.geometry.getAttribute('deckOffset')))
     .map((mesh) => ({ mesh, closed: mesh.geometry, cut: null as THREE.BufferGeometry | null }));
-  return (open) => {
+  return (open, visible = true) => {
+    fixed.visible = moving.visible = visible;
+    if (!visible) return;
     for (const group of walls) group.visible = !open;
     for (const part of parts) {
       if (open) part.cut ??= section(part.mesh);

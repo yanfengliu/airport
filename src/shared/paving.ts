@@ -395,6 +395,11 @@ const ROUND_SIDES = 16;
 function grown(piece: Piece, margin: number): number[] {
   const xy: number[] = [];
   for (let i = 0; i < piece.length; i += 4) xy.push(piece[i], piece[i + 1]);
+  return pavedOutline(xy, margin);
+}
+
+/** The convex outline of a footprint of x, y pairs, paved out to a margin on all sides. */
+export function pavedOutline(xy: readonly number[], margin: number): number[] {
   if (margin <= 0) return hull(xy);
   const far = margin / Math.cos(Math.PI / ROUND_SIDES);
   const all: number[] = [];
