@@ -7,6 +7,8 @@ import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { insidePolygon, withinAny } from '../src/sim/terminal/fittings.ts';
 import { NavGrid } from '../src/sim/behaviour/walking/grid.ts';
+import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
+import { ROLE, STEP } from '../src/sim/terminal/people.ts';
 import { FLOOR } from '../src/sim/terminal/plan.ts';
 import { standInCanvases } from './helpers/canvas.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
@@ -74,6 +76,17 @@ it('draws the real lower public halls, including claim extensions, while leaving
     // Four T3 curb doors sit exactly on vertices (two adjacent facade runs). Both runs
     // must stop short of the opening, and the real neighbouring panels remain present.
     const glass = scene.arrivals.getObjectByName('interior-down-glass')!;
+    // Inside the terminal these claim boundaries are crossed en route from the gates.
+    // No second exterior pane may stand across the indoor route.
+    for (const [name, x, y] of [
+      ['Baggage claim A', -1198.94, -510.64], ['Baggage claim G', -1281.81, -236.79],
+    ] as const) {
+      expect(shells(x, y)).toBe(true);
+      const claim = data.areas.find((a) => a.name === name)!.poly;
+      expect(insidePolygon(claim, x, y - 0.5)).not.toBe(insidePolygon(claim, x, y + 0.5));
+      const start = new THREE.Vector3(x, t.plan.levelHeightAt('arrivals', x, y) + 1.2, -y + 0.5);
+      expect(new THREE.Raycaster(start, new THREE.Vector3(0, 0, -1), 0, 1).intersectObject(glass, false)).toHaveLength(0);
+    }
     for (const [x, y] of [[-980.2, -108.4], [-961.4, -111.7], [-939.1, -118], [-908.7, -133.9]]) {
       expect(data.pois.some(p => p.kind === 'door' && p.x === x && p.y === y)).toBe(true);
       const ring = data.buildings.find(b => b.name === 'Terminal 3')!.poly.outer;
@@ -123,4 +136,54 @@ it('draws the real lower public halls, including claim extensions, while leaving
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it('routes indoor walks around the glass at claim corners and on both sides of the raised road ramps', () => {
+  const t = new Sim(loadLayoutFromDisk(), { seed: 7, startTime: 8 * 3600, people: true }).terminals!;
+  const p = t.people, floor = FLOOR.arrivals, grid = t.plan.grids[floor];
+  const glass = new Obstacles();
+  for (const pane of t.curbWalks.arrivalFront.panels) glass.add(...pane);
+  for (const w of t.plan.roadside) if (w.floor === 'arrivals') glass.add(w.pts[0], w.pts[1], w.pts[2], w.pts[3]);
+  function walk(id: number, script: number[], x: number, y: number) {
+    p.setScript(id, [...script, STEP.leave, 0]);
+    const path = p.plannedPath(id);
+    const end = path.at(-1)!;
+    expect(Math.hypot(end.x - x, end.y - y)).toBeLessThan(0.05);
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1], b = path[i];
+      expect(glass.crosses(a.x, a.y, b.x, b.y), `from ${a.x},${a.y} to ${b.x},${b.y}`).toBe(false);
+    }
+    p.remove(id);
+    return path;
+  }
+  // From a carousel in Claim B, the long shortcut to the exit clipped the outside corner.
+  const x = -891.25, y = -468.75;
+  const goal = p.addGoalField(floor, [grid.cellAt(x, y)], x, y);
+  expect(glass.crosses(-946.26, -485.85, -942.83, -485.7)).toBe(true);
+  for (const offset of [-0.6, 0, 0.6]) {
+    const id = p.add(ROLE.passenger, floor, -957.92, -486.36, 1.3, 0, 0);
+    p.oy[id] = offset;
+    walk(id, [STEP.walk, goal, STEP.point, p.addPoint(x, y)], x, y);
+  }
+
+  // The staff paths to the desks in A used to go straight across the ramp in both directions.
+  let obstructed = 0;
+  for (const [area, { place, exit }] of t['customsOf']) {
+    exit.desks.forEach((_, server) => {
+      const { door, post, to, back, legs } = t['pointsOf'](`cbp:${area}:${server}`, { place, server, role: ROLE.officer });
+      if (glass.crosses(...exit.doorOut, ...post)) obstructed++;
+      const steps = (points: number[]) => points.flatMap((point) => [STEP.point, point]);
+      // Breaks and shifts use this distance. Count every turn, including those out in the hall.
+      const route = t.staffWayOf(place).ways[server];
+      const out = walk(p.add(ROLE.officer, floor, ...door, 1.3, 0, 0), steps(to), ...post);
+      const home = walk(p.add(ROLE.officer, floor, ...post, 1.3, 0, 0), steps(back), ...door);
+      for (const path of [out, home.reverse()]) {
+        expect(path).toHaveLength(route.length);
+        path.forEach(({ x, y }, i) => expect(Math.hypot(x - route[i][0], y - route[i][1])).toBeLessThan(0.01));
+        const walked = path.slice(1).reduce((sum, { x, y }, i) => sum + Math.hypot(x - path[i].x, y - path[i].y), 0);
+        expect(Math.abs(walked - legs)).toBeLessThan(0.01);
+      }
+    });
+  }
+  expect(obstructed).toBeGreaterThan(0);
 });

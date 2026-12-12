@@ -2,6 +2,7 @@
 // curbside sidewalks (curb-decks.ts) and terminal building outlines. Pure geometry (no three.js or
 // DOM), shared by the exterior shells, cutaway interiors, navigation plan, simulation and tests.
 
+import { withinConvex } from './convex.ts';
 import { flatRingDistance } from './geo.ts';
 import type { Building, ClosedRoom, IndoorFloor, IndoorWall, Layout, TerminalBuilding } from './layout.ts';
 import { pavingOf, type Paving } from './paving.ts';
@@ -386,11 +387,27 @@ export function isEntranceVestibule(room: ClosedRoom, doors: readonly CurbDoor[]
   return false;
 }
 
+/** A clear passage as wide as the door along each leg from the sidewalk to the hall.
+ * The arrivals glazing can follow a projecting claim hall far past the mapped doorway. */
+export function curbPassage(points: readonly { x: number; y: number }[], half = CURB_DOOR_HALF): number[][] {
+  const cuts: number[][] = [];
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i];
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const length = Math.hypot(dx, dy);
+    if (length < 0.01) continue;
+    const x = -dy * half / length, y = dx * half / length;
+    cuts.push([a.x - x, a.y - y, b.x - x, b.y - y, b.x + x, b.y + y, a.x + x, a.y + y]);
+  }
+  return cuts;
+}
+
 /** Fractions `[from, to]` of wall edge `[ax, ay, bx, by]` opened by a list of doorway centres. */
 export function curbDoorOpenings(
   [ax, ay, bx, by]: Wall,
   doors: readonly { x: number; y: number }[],
   half = CURB_DOOR_HALF,
+  passages: readonly number[][] = [],
 ): Interval[] {
   const dx = bx - ax;
   const dy = by - ay;
@@ -410,6 +427,10 @@ export function curbDoorOpenings(
     const to = Math.min(1, (along + reach) / length);
     if (from < to) intervals.push([from, to]);
   }
+  for (const passage of passages) {
+    const cut = withinConvex(ax, ay, bx, by, passage);
+    if (cut) intervals.push(cut);
+  }
   intervals.sort((a, b) => a[0] - b[0]);
   const merged: Interval[] = [];
   for (const interval of intervals) {
@@ -425,6 +446,7 @@ export function splitCurbWalls(
   walls: readonly Wall[],
   doors: readonly { x: number; y: number }[],
   half = CURB_DOOR_HALF,
+  passages: readonly number[][] = [],
 ): { panels: Wall[]; headers: Wall[] } {
   const panels: Wall[] = [];
   const headers: Wall[] = [];
@@ -437,7 +459,7 @@ export function splitCurbWalls(
       ay + (by - ay) * to,
     ];
     let at = 0;
-    for (const [from, to] of curbDoorOpenings(wall, doors, half)) {
+    for (const [from, to] of curbDoorOpenings(wall, doors, half, passages)) {
       if (from > at) panels.push(segment(at, from));
       headers.push(segment(from, to));
       at = to;
@@ -455,6 +477,9 @@ export function indoorCurbWalls(walls: readonly IndoorWall[], doors: readonly Cu
   };
   for (const d of doors) {
     byFloor[d.floor].push({ x: d.x, y: d.y });
+    // A second partition can run diagonally across the outside landing, as it
+    // does beside Claim D. Leave room on both sides of the group walking out.
+    if (d.floor === 'arrivals') byFloor.arrivals.push({ x: d.outsideX, y: d.outsideY });
     if (Math.hypot(d.shellX - d.x, d.shellY - d.y) > 0.25) {
       byFloor[d.floor].push({ x: d.shellX, y: d.shellY });
     }

@@ -86,7 +86,7 @@ export function minusConvex(piece: readonly number[], cuts: readonly (readonly n
  * The stretch of the line from (ax, ay) to (bx, by) inside a convex outline, its edges and all, as
  * fractions along it, or null if none is. A line along an edge, to within `ON_EDGE`, is on it.
  */
-function within(ax: number, ay: number, bx: number, by: number, ring: readonly number[]): [number, number] | null {
+export function withinConvex(ax: number, ay: number, bx: number, by: number, ring: readonly number[]): [number, number] | null {
   let [t0, t1] = [0, 1];
   const n = ring.length / 2;
   for (let i = 0; i < n; i += 1) {
@@ -112,7 +112,7 @@ function within(ax: number, ay: number, bx: number, by: number, ring: readonly n
  * along it, in order: [0, 1] when none of them touches it.
  */
 export function outsideConvex(ax: number, ay: number, bx: number, by: number, cuts: readonly (readonly number[])[]): [number, number][] {
-  return untaken(cuts.map((c) => within(ax, ay, bx, by, c)));
+  return untaken(cuts.map((c) => withinConvex(ax, ay, bx, by, c)));
 }
 
 /** What of [0, 1] none of the stretches takes, in order. */
@@ -171,7 +171,7 @@ export function unionSide(cuts: readonly (readonly number[])[], c: number, i: nu
     const box = boxes[k];
     if (k === c || box[0] > x1 || box[2] < x0 || box[1] > y1 || box[3] < y0) continue;
     others.push(k);
-    const s = within(ax, ay, bx, by, cuts[k]);
+    const s = withinConvex(ax, ay, bx, by, cuts[k]);
     if (s) ts.push(s[0], s[1]);
   }
   ts.sort((p, q) => p - q);

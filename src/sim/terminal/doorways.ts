@@ -349,6 +349,8 @@ export interface FloorArea {
   heading: number;
   halfL: number;
   halfW: number;
+  /** A storefront replaces a wall running along it, leaving cross walls meeting it intact. */
+  alongOnly?: boolean;
 }
 
 /** The part of a segment inside an area, as fractions along it; null when none is. */
@@ -357,6 +359,8 @@ function insideArea(s: Segment, area: FloorArea): [number, number] | null {
   const local = (px: number, py: number): [number, number] => [(px - area.x) * ux + (py - area.y) * uy, -(px - area.x) * uy + (py - area.y) * ux];
   const [ax, ay] = local(s.ax, s.ay);
   const [bx, by] = local(s.bx, s.by);
+  // Allow the two mapped lines to drift apart by up to 10 cm per metre.
+  if (area.alongOnly && Math.abs(by - ay) > Math.abs(bx - ax) * 0.1) return null;
   let [t0, t1] = [0, 1];
   // Clip to each side of the rectangle in turn (Liang and Barsky).
   for (const [p, q] of [[-(bx - ax), ax + area.halfL], [bx - ax, area.halfL - ax], [-(by - ay), ay + area.halfW], [by - ay, area.halfW - ay]]) {
@@ -369,6 +373,9 @@ function insideArea(s: Segment, area: FloorArea): [number, number] | null {
     else t1 = Math.min(t1, t);
     if (t0 >= t1) return null;
   }
+  // Rotating a shared endpoint into the storefront's frame can leave a sliver
+  // of wall a few trillionths of a metre long.
+  if (area.alongOnly) return [t0 < 1e-10 ? 0 : t0, t1 > 1 - 1e-10 ? 1 : t1];
   return [t0, t1];
 }
 

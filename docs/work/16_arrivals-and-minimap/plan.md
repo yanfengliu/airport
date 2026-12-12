@@ -26,12 +26,12 @@ Use each party's size to assign shared rides and test actual time spent boarding
 
 ## Implementation steps
 
-- [ ] Bus worker implements pickup changes and regression coverage.
-- [ ] Coordinator traces arrival paths and fixes blocked crossings.
-- [ ] Storefront worker reconciles openings and mapped walls and tests access.
-- [ ] Minimap worker builds the HUD map and verifies camera updates.
+- [x] Bus worker implements pickup changes and regression coverage.
+- [x] Coordinator traces arrival paths and fixes blocked crossings.
+- [x] Storefront worker reconciles openings and mapped walls and tests access.
+- [x] Minimap worker builds the HUD map and verifies camera updates.
 - [ ] Coordinator integrates the four changes, inspects screenshots, runs the repository gates and arranges bounded independent review.
 
 ## Outcome
 
-Pending.
+All four changes are implemented. The first two checks against the International lobby reproduced both reported obstructions. The desktop captures show the openings and the minimap. Verification and independent review are in progress.

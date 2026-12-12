@@ -1367,7 +1367,10 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
       out.roomsTaken.push(room);
       continue;
     }
-    const record: WalledRoom = { room, kind: area.kind, floor, edges: walls(out, area.poly, floor) };
+    // The lobby café's counters already face the public waiting hall. Its kitchen side
+    // also has floor outside and is a few centimetres longer.
+    const counter = lobby(room) ? lobbyCafe.find((i) => i.kind === 'counter') : undefined;
+    const record: WalledRoom = { room, kind: area.kind, floor, edges: walls(out, area.poly, floor, counter) };
     record.door = record.edges.indexOf(EDGE.door);
     const front = frontOf(out, area.poly, floor, record.edges);
     out.rooms.push(record);
@@ -1386,7 +1389,8 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
       for (const item of lobbyCafe) {
         out.add(item);
         if (item.kind !== 'counter') continue;
-        const toward = item.heading - Math.PI / 2;
+        // Customers face into the counter from its front, opposite the staff aisle.
+        const toward = item.heading + Math.PI / 2;
         out.spots(place.id, [item.x - 1.15 * Math.cos(toward), item.y - 1.15 * Math.sin(toward), toward]);
       }
     } else if (place.kind === 'shop') shop(out, place, area.poly, front);
@@ -1507,10 +1511,11 @@ function frontOf(out: Layouter, poly: PolygonData, floor: number, edges: readonl
  * no concourse outside any edge, as of a room the map draws standing in another, it is still in
  * the longest with open floor outside.
  */
-function walls(out: Layouter, poly: PolygonData, floor: number): number[] {
+function walls(out: Layouter, poly: PolygonData, floor: number, counter?: Fitting): number[] {
   const r = poly.outer;
   const ccw = signedArea(r) > 0;
   const edges: number[] = [];
+  const usable: boolean[] = [];
   let door = -1;
   let doorLength = 0;
   const n = r.length / 2;
@@ -1529,13 +1534,15 @@ function walls(out: Layouter, poly: PolygonData, floor: number): number[] {
     let across = false;
     for (let s = 0; s <= len && !across; s += 0.25) across = out.isTaken(floor, r[i * 2] + (dx / len) * s, r[i * 2 + 1] + (dy / len) * s);
     edges.push(across ? EDGE.open : open ? EDGE.glass : EDGE.solid);
-    if (open && !across && len > doorLength && len >= 2.4) {
+    const faces = !counter || ox * Math.sin(counter.heading) - oy * Math.cos(counter.heading) >= 0.5;
+    usable.push(!across && len >= 2.4 && faces);
+    if (open && usable[i] && len > doorLength) {
       doorLength = len;
       door = i;
     }
   }
   const concourse = (x: number, y: number): boolean => !insidePolygon(poly, x, y) && out.onConcourse(floor, x, y);
-  const onIt = doorOnConcourse(r, (i) => edges[i] !== EDGE.open && Math.hypot(r[((i + 1) % n) * 2] - r[i * 2], r[((i + 1) % n) * 2 + 1] - r[i * 2 + 1]) >= 2.4, concourse);
+  const onIt = doorOnConcourse(r, (i) => usable[i], concourse);
   if (onIt >= 0) door = onIt;
   if (door >= 0) edges[door] = EDGE.door;
   return edges;

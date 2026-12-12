@@ -18,6 +18,7 @@ The page takes a few parameters: `t=14:30` starts at that time of day, `seed=7` 
 ## Controls
 
 - Drag to pan; right-drag, or drag with Shift held, to turn and tilt; wheel to zoom. The number keys go to the camera presets along the bottom. W, A, S and D pan, Q and E turn, R and V tilt, Z and X zoom.
+- Click the minimap at the bottom right to move the camera. North stays up. The arrow marks the focus and the outline shows the visible ground. A hollow arrow at the edge means the focus is beyond the map.
 - Space pauses; `[` and `]` change speed (1×, 5×, 15×, 60×); the top bar jumps to dawn, day, dusk or night.
 - `I` lifts the terminal roofs to show the departures level, then the arrivals level. Open `?gate=B20&t=08:30&ops=0` to watch a specific bridge. The departures cutaway reveals the walk from the gate reader to the aircraft. Families finish boarding when their last member and bag clear the sill.
 - `M` opens the passenger map. Select a terminal, floor and destination to locate it in the cutaway. Each terminal links to its official printable SFO map.

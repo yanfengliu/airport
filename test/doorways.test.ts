@@ -404,6 +404,21 @@ describe('opening drawn walls where a line needs a way through and room', () => 
     expect(open.filter((w) => w.floor === 'arrivals')).toEqual([{ floor: 'arrivals', pts: [0, 5, 20, 5] }]);
   });
 
+  it('opens just the length of a storefront, preserving its returns, the walls past it and the other floor', () => {
+    const door = { floor: 'arrivals' as const, x: 8, y: 10, heading: 0, halfL: 4, halfW: 0.35, alongOnly: true };
+    const keep: IndoorWall[] = [
+      { floor: 'arrivals', pts: [4, 10, 4, 15] },
+      { floor: 'arrivals', pts: [4, 10.5, 12, 10.5] },
+      { floor: 'departures', pts: [4, 10, 12, 10] },
+    ];
+    const { walls } = openWhereCrossed([{ floor: 'arrivals', pts: [16, 10.1, 0, 10.1] }, ...keep], [], [door]);
+    expect(walls).toEqual([
+      { floor: 'arrivals', pts: [16, 10.1, 12, 10.1] },
+      { floor: 'arrivals', pts: [4, 10.1, 0, 10.1] },
+      ...keep,
+    ]);
+  });
+
   it('takes away what of a wall stands where a desk and its agent stand, however the wall runs', () => {
     // A desk's room, 2 m by 3 m turned a quarter, and walls through it, along it, past it and inside it.
     const area = { floor: 'departures' as const, x: 10, y: 10, heading: Math.PI / 2, halfL: 1.5, halfW: 1 };

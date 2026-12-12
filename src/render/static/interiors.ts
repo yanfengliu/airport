@@ -528,31 +528,28 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     const grids = lv === 'up' ? [terminals.plan.grids[FLOOR.landside], terminals.plan.grids[FLOOR.airside]] : [terminals.plan.grids[FLOOR.arrivals]];
     const floorAt = (x: number, y: number): boolean => grids.some((g) => g.cellAt(x, y) >= 0);
     // The buildings' glass; and along the floor's edge where a road runs through it, on the floor it was made for.
-    const exterior = lv === 'down' ? lower.glazing() : terminalGlazing(layout.terminals.buildings.map((b) => b.poly), gallery, floorAt);
+    const exterior = lv === 'down' ? [] : terminalGlazing(layout.terminals.buildings.map((b) => b.poly), gallery, floorAt);
     const gateDoors = lv === 'up' ? bridgeLines(layout).map((line) => line.threshold) : [];
     const { panels: afterGates, headers: gateHeaders } = splitGateWalls(exterior, gateDoors);
-    const floorCurbDoors = plan.curbDoors.filter((d) => d.floor === floorName);
-    const { panels, headers: curbHeaders } = splitCurbWalls(afterGates, floorCurbDoors);
+    const { panels, headers: curbHeaders } = lv === 'down' ? terminals.curbWalks.arrivalFront
+      : splitCurbWalls(afterGates, plan.curbDoors.filter((d) => d.floor === floorName));
     glassWalls(glass, frame, panels.flatMap((w) => stand(w, GLASS_HEIGHT + CUT_DEPTH)), 3.0);
     glassWalls(glass, frame, plan.roadside.filter((w) => w.floor === floorName).map((w): Standing => {
       const wall: Wall = [w.pts[0], w.pts[1], w.pts[2], w.pts[3]];
       return { wall, h: w.h, tall: roomUnder(wall, w.h, GLASS_HEIGHT + CUT_DEPTH, plan.paving) };
     }), 3.0);
-    const drawHeaders = (list: readonly Wall[], doorHeight: number, withJambs: boolean): void => {
+    const drawHeaders = (list: readonly Wall[], doorHeight: number): void => {
       for (const { wall: [ax, ay, bx, by], h, tall } of list.flatMap((w) => stand(w, GLASS_HEIGHT + CUT_DEPTH))) {
         const height = tall - CUT_DEPTH;
         if (doorHeight < height) pane(glass, ax, ay, bx, by, h + doorHeight, h + height, rgb(0xffffff));
         wallAlong(frame, ax, ay, bx, by, h + doorHeight, h + doorHeight + 0.14, 0.18, MULLION, MULLION);
         wallAlong(frame, ax, ay, bx, by, h + height, h + height + CUT_DEPTH, 0.3, CUT, CUT);
-        if (withJambs) {
-          const angle = Math.atan2(by - ay, bx - ax);
-          box(frame, ax, ay, h, h + doorHeight, 0.06, 0.1, angle, MULLION, MULLION);
-          box(frame, bx, by, h, h + doorHeight, 0.06, 0.1, angle, MULLION, MULLION);
-        }
       }
     };
-    drawHeaders(gateHeaders, GATE_DOOR_HEIGHT, false);
-    drawHeaders(curbHeaders, CURB_DOOR_HEIGHT, true);
+    // glassWalls already frames both ends of every pane. Framing every header as well
+    // put a post in the opening wherever a doorway straddled a corner of the facade.
+    drawHeaders(gateHeaders, GATE_DOOR_HEIGHT);
+    drawHeaders(curbHeaders, CURB_DOOR_HEIGHT);
     // Not a room left as open floor: there is nothing of it to draw, and the walls the map draws along it stand as the map's.
     const rooms = fittings.rooms.filter(room => !isOpenFloor(room) && (room.kind === 'toilets'
       ? lower.roomFloors[room.room] === (lv === 'down' ? 'arrivals' : 'departures')

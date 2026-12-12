@@ -37,7 +37,7 @@ import { CONFIG } from '../config.ts';
 import { AIRCRAFT, AIRLINES, AIRLINE_BY_CODE } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
 import { Concessions, tradingHours, type ConcessionSummary } from './concessions.ts';
-import { BOOTH_FROM_PASSENGER, boothAcross, BRANDS, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, keptRooms, orient, outsideTheWalls, readerAt, roomWalls, seatSolids, withinAny, type Fitting, type Fittings, type SeatKind } from './fittings.ts';
+import { BOOTH_FROM_PASSENGER, boothAcross, BRANDS, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, keptRooms, orient, outsideTheWalls, readerAt, roomOpenings, roomWalls, seatSolids, withinAny, type Fitting, type Fittings, type SeatKind } from './fittings.ts';
 import { postAt, staffWay, type Floor, type Point, type StaffWay } from './staff-doors.ts';
 import { AISLE, BELT, JOB, SPOT, atBelt, documentsStop, laneSpot, postOf as lanePost, screeningWays, wayIndex, wayOut, type Lane } from './screening.ts';
 import { cellBeside, linkNear, type Link } from './staff-commutes.ts';
@@ -52,6 +52,7 @@ import { FLOOR, WALL_THROUGH, buildTerminalPlan, type Place, type PlaceKind, typ
 import { LANE_WIDTH, LINE_GAP, lanesFor, ROPE_FOOT, ServiceQueue, TURN_IN, wayToServer, wayFromServer, type ServerAt } from './queue.ts';
 import { Obstacles, Solids } from '../behaviour/walking/obstacles.ts';
 import { PierClearance } from '../behaviour/walking/piers.ts';
+import { WaysRound } from '../behaviour/walking/ways-round.ts';
 import { Facility } from '../behaviour/lines/facility.ts';
 import { sweep } from '../behaviour/baggage/unclaimed.ts';
 import { bagFliesAlone } from '../behaviour/baggage/match.ts';
@@ -1148,6 +1149,20 @@ export class Terminals {
       if (!room && p.room >= 0 && outsideTheWalls(layout, p.room)) return false;
       return !room || (this.fittings.aisles.has(p.id) && room.edges.some((e) => e === EDGE.door || e === EDGE.open));
     });
+    // The map can trace a second wall along a shop's open front. At the arrivals café it
+    // continued 3 m beyond it. Keep that extension, opening only the length of the door
+    // in the walls both walkers and the cutaway use. Allow the same 0.35 m as alongDrawn.
+    const fronts: FloorArea[] = [];
+    for (const shop of this.shops) {
+      const room = standing.get(shop.room);
+      if (!room) continue;
+      const floor = room.floor === FLOOR.arrivals ? 'arrivals' : 'departures';
+      for (const { kind, pts: [ax, ay, bx, by] } of roomOpenings(room, layout.terminals.areas[shop.room].poly.outer)) {
+        if (kind !== EDGE.door) continue;
+        fronts.push({ floor, x: (ax + bx) / 2, y: (ay + by) / 2, heading: Math.atan2(by - ay, bx - ax), halfL: Math.hypot(bx - ax, by - ay) / 2, halfW: 0.35, alongOnly: true });
+      }
+    }
+    this.applyDoorways(openWhereCrossed(this.plan.walls, [], fronts));
     // Customs' secondary rooms are walled, but for their doors: those passing go round them, and
     // those sent there, and its officers, go in and out by the doors. Walls inside as the map's are,
     // to be drawn and walked round with them, kept from as a shop's are.
@@ -1223,6 +1238,9 @@ export class Terminals {
     }
     this.bridges = new PassengerBridges(layout, this.plan, this.people, this.fittings, parked);
     this.curbWalks = new CurbWalks(layout, this.plan, this.people, obstacles);
+    // Keep the indoor shortcuts between cells inside, especially across the corner
+    // where a projecting claim hall meets the building. The curb walks leave by the cuts.
+    for (const panel of this.curbWalks.arrivalFront.panels) obstacles[FLOOR.arrivals].add(...panel);
     this.garageWalks = new GarageWalks(layout, rng.fork('garage'));
     this.piers = new PierClearance(viaductColumns(layout), CONFIG.walking.piers);
     this.people.setSeats(this.fittings.seats, this.fittings.entries);
@@ -1917,7 +1935,11 @@ export class Terminals {
         if (room) areas.push({ floor, x: s.x + ux * room.along - uy * across, y: s.y + uy * room.along + ux * across, heading: place.heading, halfL: room.halfL, halfW: room.halfW });
       }
     }
-    const opened = openWhereCrossed(this.plan.walls, steps, areas);
+    this.applyDoorways(openWhereCrossed(this.plan.walls, steps, areas));
+  }
+
+  /** Only while the grid holds mapped walls alone, before adding ropes, furniture and room walls. */
+  private applyDoorways(opened: ReturnType<typeof openWhereCrossed>): void {
     if (!opened.doors.length) return;
     this.plan.walls = opened.walls;
     for (const grid of this.plan.grids) grid.through.fill(0);
@@ -3394,7 +3416,7 @@ export class Terminals {
   /** On to a way out, and out: by train, waiting at the station until one stands there with its doors open, and getting on; at Arrivals curb, walking out through an open door to a pick-up car; by garage, heading to the garage skybridge/elevator to walk out to their parked car. */
   private toWay(person: number, way: Place | null): number[] {
     if (way?.kind === 'pickup' && way.floor === FLOOR.arrivals) {
-      const anchor = this.curbWalks.pickArrivalsDoor(way, this.plan.field(way), this.curbRng);
+      const anchor = this.curbWalks.pickArrivalsDoor(way, this.plan.field(way), this.curbRng, this.people.size[person]);
       if (anchor) {
         this.curbExitDoor[person] = anchor.index;
         return [STEP.walk, anchor.fieldId, STEP.point, anchor.pointId, STEP.notify, EVENT.exitCurb];
@@ -3444,7 +3466,7 @@ export class Terminals {
       return;
     }
     const hasBags = this.people.luggage[person] > 0 || this.people.cabinLuggage[person] > 0;
-    const route = this.curbWalks.outwardRoute(anchor, this.curbRng, hasBags);
+    const route = this.curbWalks.outwardRoute(anchor, this.curbRng, hasBags, this.people.size[person]);
     this.people.setScript(person, []);
     if (route.vehicleId >= 0) this.curbWalks.bindPerson(person, route.vehicleId, 'pickUp', this.now);
     this.followCurb(person, route.points, CURB_FLOW.leaving);
@@ -5970,16 +5992,25 @@ export class Terminals {
     if (points) return points;
     // From the post's door, the first point of its way, along the rest; and back, to the door.
     const [door, ...walk] = this.staffWayOf(post.place).ways[post.way ?? Math.max(0, post.server)];
-    // Points of the staff's own way: laid clear of the walls and of all furniture but what the
-    // place's staff stand in (`staffWay`), and walked straight, behind the counters.
-    const back = [...walk.slice(0, -1).reverse(), door].map(([x, y]) => this.people.addPoint(x, y, NaN, true));
     let legs = 0;
     walk.forEach(([x, y], i) => (legs += Math.hypot(x - (walk[i - 1] ?? door)[0], y - (walk[i - 1] ?? door)[1])));
     // At an office's counter, the agent faces the hall; at customs, each officer as their spot is turned.
     // At a security lane, each to their work: the belt, the scanner's way out, the stand; the police, the lanes.
     const atLane = post.place.kind !== 'checkpoint' ? undefined : post.job === JOB.police ? post.place.heading + Math.PI : lanePost(this.laneAt(post.place, post.server), post.job ?? JOB.belt).facing;
     const facing = this.serviceOfHall.get(post.place.id)?.service.agent[2] ?? this.customsOfficer(post)?.[2] ?? atLane ?? NaN;
-    points = { door, post: walk.at(-1) ?? door, facing, to: walk.map(([x, y], i) => this.people.addPoint(x, y, i === walk.length - 1 ? facing : NaN, true)), back, doorAt: back[back.length - 1], legs };
+    // A break script holds the way out and back. Keep the walk across the public hall
+    // as one step in either direction, counting all its turns in the time to the post.
+    const end = walk.at(-1) ?? door;
+    const exit = post.place.kind === 'secondary' ? this.customsOf.get(post.place.area)?.exit : undefined;
+    const hall = exit ? walk.indexOf(exit.doorOut) : -1;
+    const turns = hall >= 0 ? walk.splice(hall + 1, walk.length - hall - 2) : [];
+    const back = [...walk.slice(0, -1).reverse(), door].map((at, i) => hall >= 0 && i === 0
+      ? this.people.addWay(end, turns.toReversed(), at)
+      : this.people.addPoint(...at, NaN, true));
+    const to = walk.map((at, i) => hall >= 0 && i === walk.length - 1
+      ? this.people.addWay(walk[hall], turns, at, facing)
+      : this.people.addPoint(...at, i === walk.length - 1 ? facing : NaN, true));
+    points = { door, post: end, facing, to, back, doorAt: back[back.length - 1], legs };
     this.postPoints.set(key, points);
     return points;
   }
@@ -6002,9 +6033,19 @@ export class Terminals {
     if (customs) {
       const e = customs.exit;
       const two = (p: readonly number[]): Point => [p[0], p[1]];
+      // Plan this once, in both directions along the same path. At A the road ramp
+      // projects beyond the search area for a walk round a nearby obstacle.
+      const round = new WaysRound(this.plan.grids[place.floor], this.people.obstacles![place.floor],
+        { ...CONFIG.walking.round, reach: CONFIG.staff.hallReach }, (ax, ay, bx, by) => this.plan.claimAisles.clear(ax, ay, bx, by));
       way = {
         ways: [
-          ...e.desks.map((d): Point[] => [e.staffDoor, e.aisle, e.door, e.doorOut, two(d.officer)]),
+          ...e.desks.map((d): Point[] => {
+            const path = round.route(...e.doorOut, ...two(d.officer));
+            if (!path) throw new Error(`No clear staff walk from customs in ${place.area} to the desk`);
+            const way = [e.staffDoor, e.aisle, e.door, e.doorOut];
+            for (let i = 0; i < path.length; i += 2) way.push([path[i], path[i + 1]]);
+            return way;
+          }),
           ...e.benches.map((b): Point[] => [e.staffDoor, two(b.officer)]),
           [e.staffDoor, e.aisle, two(e.xray.officer)],
         ],

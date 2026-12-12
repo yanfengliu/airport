@@ -34,15 +34,38 @@ it('matches the signed arrivals floor to its local OSM level at each passenger t
   expect(evidence.locate(0, 0, 1)).toBeUndefined();
 });
 
-it('renders the arrivals-lobby café counters and shelves inside the mapped footprint only downstairs', () => {
+it('renders the arrivals-lobby café only downstairs and leaves the way from the lobby to every counter open', () => {
   standInCanvases();
   const ids = ['cafe-counter-d8b226', 'back-bar-shelf-unit-11ab89'];
   try {
     const terminal = new Sim(layout, {seed: 7, startTime: 8 * 3600, people: true}).terminals!;
     const shop = terminal.plan.places.find(p => p.room === data.areas.indexOf(cafe))!;
     expect(shop.floor).toBe(FLOOR.arrivals);
-    expect(terminal.fittings.aisles.get(shop.id)?.length).toBeGreaterThan(0);
+    const spots = terminal.fittings.aisles.get(shop.id)!;
+    expect(spots).toHaveLength(4 * 3);
     const scene = buildInteriors(layout, terminal, loadModelsFromDisk(ids));
+    // The map draws a partition along the whole 15 m opening and 3 m past it. Test the
+    // approach from the hall, through what walkers see and through both cutaway meshes.
+    const barriers = ['interior-down-walls', 'interior-down-glass'].map(name => scene.arrivals.getObjectByName(name)!);
+    const floor = terminal.plan.grids[FLOOR.arrivals];
+    const lobby = orient(data.areas.find(a => a.name === 'International arrival waiting area')!.poly);
+    let gridEntries = 0;
+    for (let i = 0; i < spots.length; i += 3) {
+      const [x, y, heading] = spots.slice(i, i + 3);
+      const [dx, dy] = [Math.cos(heading), Math.sin(heading)];
+      const [ax, ay] = [x - 3 * dx, y - 3 * dy];
+      expect((lobby.x - x) * dx + (lobby.y - y) * dy).toBeLessThan(0);
+      expect(insidePolygon(cafe.poly, ax, ay)).toBe(false);
+      expect(insidePolygon(cafe.poly, x, y)).toBe(true);
+      const [from, to] = [floor.cellAt(ax, ay), floor.cellAt(x, y)];
+      expect(Math.min(from, to)).toBeGreaterThanOrEqual(0);
+      if (!insidePolygon(cafe.poly, floor.cx[from], floor.cy[from]) && insidePolygon(cafe.poly, floor.cx[to], floor.cy[to]) && floor.wallBetween(from, to) === 0) gridEntries += 1;
+      const start = new THREE.Vector3(ax, terminal.plan.heightAt(shop.floor, x, y) + 1.2, -ay);
+      const ray = new THREE.Raycaster(start, new THREE.Vector3(dx, 0, -dy), 0, 3);
+      expect(ray.intersectObjects(barriers, false).map(h => h.object.name)).toEqual([]);
+      expect(terminal.people.obstacles![shop.floor].within(ax, ay, x, y, 0.25)).toBe(false);
+    }
+    expect(gridEntries).toBeGreaterThan(0);
     for (const id of ids) {
       const expected = [0, 0];
       [scene.arrivals, scene.departures].forEach((group, level) => {

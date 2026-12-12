@@ -17,7 +17,8 @@ import { pointOnClaimRing } from '../src/shared/claim-track.ts';
 import { MODEL_OF, STANCHIONS, TOILET_MODEL } from '../src/render/static/interiors.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
-import { EDGE, InnerWalls, SIZE, TOILET, boothAcross, insidePolygon, isOpenFloor, roomWalls, type Fitting, type FittingKind, type WalledRoom } from '../src/sim/terminal/fittings.ts';
+import { EDGE, InnerWalls, SIZE, TOILET, boothAcross, insidePolygon, isOpenFloor, roomOpenings, roomWalls, type Fitting, type FittingKind, type WalledRoom } from '../src/sim/terminal/fittings.ts';
+import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
 import { ACT, POSE, ROLE } from '../src/sim/terminal/people.ts';
 import { buildTerminalPlan, FLOOR, type Place } from '../src/sim/terminal/plan.ts';
 import { besideRoom, boxedRoom, cellsOutside, concourseOf, roundFrom, type Concourse } from '../src/sim/terminal/concourse.ts';
@@ -211,6 +212,42 @@ describe('the terminals, furnished', () => {
     // counter or bar on 9 December; the till of a shop tries either side of its front.
     expect(tills.length).toBeGreaterThanOrEqual(42);
     expect(counters.length).toBeGreaterThanOrEqual(64);
+  });
+
+  it('keeps mapped partitions from sealing the doors of shops, cafés and lounges', () => {
+    const { t, f, places } = fitted();
+    const walls = { departures: new Obstacles(), arrivals: new Obstacles() };
+    for (const { floor, pts } of t.plan.walls) {
+      for (let i = 2; i < pts.length; i += 2) walls[floor].add(pts[i - 2], pts[i - 1], pts[i], pts[i + 1]);
+    }
+    const blocked: string[] = [];
+    let checked = 0;
+    for (const room of f.rooms) {
+      if (room.kind === 'toilets' || !places.some(p => p.room === room.room && f.aisles.has(p.id))) continue;
+      const area = layout.terminals.areas[room.room];
+      const obstacles = room.floor === FLOOR.arrivals ? walls.arrivals : walls.departures;
+      // EDGE.open can mean there is furniture across the edge. Every active room needs
+      // a true door, including those with open sides.
+      const doors = roomOpenings(room, area.poly.outer).filter(d => d.kind === EDGE.door);
+      expect(doors.length, area.name).toBeGreaterThan(0);
+      for (const { pts: [ax, ay, bx, by] } of doors) {
+        checked += 1;
+        const length = Math.hypot(bx - ax, by - ay);
+        const [dx, dy] = [(bx - ax) / length, (by - ay) / length];
+        // A dividing wall can meet a door at a point. A wall along it blocks a run of probes.
+        let run = 0;
+        for (let s = 0.25; s < length; s += 0.5) {
+          const [x, y] = [ax + s * dx, ay + s * dy];
+          run = obstacles.crosses(x - dy * 0.3, y + dx * 0.3, x + dy * 0.3, y - dx * 0.3) ? run + 1 : 0;
+          if (run === 3) {
+            blocked.push(`${area.name} (${room.room})`);
+            break;
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(110);
+    expect(blocked).toEqual([]);
   });
 
   it('gives every shop, café and lounge a way in near all the concourse beside it, going round it, on every floor its walls stand on: a door on each side of one across a way', () => {

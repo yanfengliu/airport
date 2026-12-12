@@ -3,9 +3,11 @@ import { describe, expect, it } from 'vitest';
 import { isOnCurbCrosswalk } from '../src/shared/curb-decks.ts';
 import { PeopleLayer } from '../src/render/dynamic/people-layer.ts';
 import { NavGrid } from '../src/sim/behaviour/walking/grid.ts';
+import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { ACT, BRIDGE_FLOW, CURB_FLOW, People, ROLE } from '../src/sim/terminal/people.ts';
+import { FLOOR } from '../src/sim/terminal/plan.ts';
 import { watchEveryone } from '../tools/studies/everyone.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
@@ -89,6 +91,11 @@ describe('curbside walking, vehicle handoff and roofs-on visibility', () => {
       const prevX = new Float32Array(p.capacity);
       const prevY = new Float32Array(p.capacity);
       const prevCurb = new Uint8Array(p.capacity);
+      const prevFloor = new Int8Array(p.capacity).fill(-1);
+      const arrivalsGlass = new Obstacles();
+      for (const panel of t.curbWalks.arrivalFront.panels) arrivalsGlass.add(...panel);
+      for (const w of t.plan.roadside) if (w.floor === 'arrivals') arrivalsGlass.add(w.pts[0], w.pts[1], w.pts[2], w.pts[3]);
+      const throughGlass: string[] = [];
       const offRoadCurb: string[] = [];
       const curbJumps: string[] = [];
       const badHeight: string[] = [];
@@ -123,6 +130,13 @@ describe('curbside walking, vehicle handoff and roofs-on visibility', () => {
             continue;
           }
           const ser = p.serial[i];
+          // Include indoor approaches to the curb, bends along the sidewalk and staff
+          // crossing the hall. A check only at the mapped door missed all three.
+          if (p.floor[i] === FLOOR.arrivals && prevFloor[i] === FLOOR.arrivals && prevSerial[i] === ser &&
+            arrivalsGlass.crosses(prevX[i], prevY[i], p.x[i], p.y[i])) {
+            throughGlass.push(`#${ser} at ${p.x[i].toFixed(1)}, ${p.y[i].toFixed(1)} on step ${step}`);
+          }
+          prevFloor[i] = p.floor[i];
           const vid = t.curbWalks.vehicleFor(i);
           const bagsNow = p.luggage[i] + p.cabinLuggage[i];
           if (vid >= 0 && !tracked.has(ser)) {
@@ -238,6 +252,7 @@ describe('curbside walking, vehicle handoff and roofs-on visibility', () => {
 
       // 5. Zero unsafe curb steps, zero curb/kiosk obstacle crossings, and exact passenger accounting balance.
       expect(offRoadCurb).toEqual([]);
+      expect(throughGlass).toEqual([]);
       expect(curbJumps).toEqual([]);
       expect(badHeight).toEqual([]);
       const curbAuditFindings = study.findings.filter((f) => f.key.includes('curb'));

@@ -763,6 +763,10 @@ export const CONFIG = {
     maxDropHold: 85,
     /** Hard cap on how long a pick-up vehicle may be held waiting for an arriving party walking out, seconds. */
     maxPickUpHold: 125,
+    /** Seconds to leave for the last party to walk out and board after a pick-up stops taking new parties. */
+    pickUpMargin: 45,
+    /** People per vehicle at Arrivals, including those still walking to it. Each party travels together. */
+    pickUpSeats: { bus: 40, shuttle: 14 },
     /** A vehicle at its cap stays for someone within `within` metres of the end of their walk to it, `wait` seconds more at the most. */
     lastSteps: { within: 25, wait: 40 },
   },
@@ -795,6 +799,8 @@ export const CONFIG = {
   },
 
   staff: {
+    /** Look this far to either side of an officer's route across the hall to clear the road ramps, in metres. */
+    hallReach: 20,
     /** Shifts start at this hour of the day and last this many hours: at each start the posts change hands. */
     shiftsFrom: 6,
     shiftHours: 8,

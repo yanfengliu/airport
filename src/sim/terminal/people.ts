@@ -318,8 +318,8 @@ export class People {
   private readonly points: number[] = [];
   /** The way to face at each point, or NaN to keep facing the way one came. */
   private readonly pointFacing: number[] = [];
-  /** Whether each point is one of a way of the walker's own, laid clear of all but what they themselves stand in, as a post's way from its staff door behind its row of desks: walked to straight (`addPoint`'s `own`). */
-  private readonly pointOwn: boolean[] = [];
+  /** Staff ways laid clear of what they work at. True for a straight leg, otherwise a fixed walk from a known point. */
+  private readonly pointOwn: (boolean | { from: [number, number]; via: number[] })[] = [];
   /** Seats: x, y and the way the sitter faces, three numbers each. */
   private seats: ArrayLike<number> = [];
   /** The floor in front of each seat, from where its sitter steps into it and to where they step out of it: x, y, two numbers each. */
@@ -594,6 +594,13 @@ export class People {
     this.pointOwn.push(own);
     if (showing) this.dryMade.push(this.points.length / 2 - 1);
     return this.points.length / 2 - 1;
+  }
+
+  /** A fixed walk as one script step, including all the corners of the way round an obstacle. */
+  addWay(from: [number, number], via: [number, number][], to: [number, number], facing = NaN): number {
+    const id = this.addPoint(...to, facing);
+    this.pointOwn[id] = { from, via: via.flat() };
+    return id;
   }
 
   /** How many points the table holds, those given out again counted once: for holding that asking after a way leaves none behind. */
@@ -1451,17 +1458,18 @@ export class People {
         this.routes[id] = undefined;
         this.act[id] = ACT.walk;
         return false;
-      case STEP.point:
+      case STEP.point: {
         this.aim[id] = arg;
-        if (this.pointOwn[arg]) {
-          // Along a way of their own: straight, through the desks they work behind, which stand
-          // in everyone else's way and which the way round, down the hall, is no way of theirs.
-          this.routes[id] = undefined;
+        const own = this.pointOwn[arg];
+        // Someone sent back halfway along a fixed walk needs a route from where they actually are.
+        if (own && (own === true || hypot(this.x[id] - own.from[0], this.y[id] - own.from[1]) < 0.01)) {
+          this.routes[id] = own === true || !own.via.length ? undefined : own.via.slice();
           this.tx[id] = this.points[arg * 2];
           this.ty[id] = this.points[arg * 2 + 1];
           this.act[id] = ACT.toPoint;
         } else this.toPoint(id, this.points[arg * 2], this.points[arg * 2 + 1]);
         return false;
+      }
       case STEP.sit: {
         const [sx, sy] = [this.seats[arg * 3], this.seats[arg * 3 + 1]];
         this.seat[id] = arg;

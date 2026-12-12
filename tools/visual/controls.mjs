@@ -118,7 +118,18 @@ try {
 
   // The camera, by hand: drag pans, right-drag turns, the wheel zooms, a number key goes to a preset.
   const view = () => sfo('window.__sfo.view()');
+  const minimap = () => page.locator('.minimap svg').evaluate((map) => {
+    const view = window.__sfo.view();
+    const marker = map.getScreenCTM().inverse().multiply(map.querySelector('.minimap-focus').getScreenCTM());
+    const angle = Math.atan2(marker.b, marker.a) * 180 / Math.PI;
+    const points = map.querySelector('polygon').points;
+    return {
+      centred: Math.hypot(marker.e - view.x, marker.f + view.y) < 1 && Math.abs((angle - view.bearing + 540) % 360 - 180) < 0.1,
+      span: points[1].x - points[0].x,
+    };
+  });
   const v0 = await view();
+  const startMap = await minimap();
   await page.mouse.move(width / 2, height / 2);
   await page.mouse.down();
   await page.mouse.move(width / 2 - 300, height / 2, { steps: 8 });
@@ -132,11 +143,25 @@ try {
   await page.mouse.up({ button: 'right' });
   await run(300);
   const v2 = await view();
+  const turnedMap = await minimap();
   await check('right-dragging turns the view', Math.abs(((v2.bearing - v1.bearing + 540) % 360) - 180) > 10, `${Math.round(v1.bearing)}° to ${Math.round(v2.bearing)}°`);
   await page.mouse.wheel(0, -500);
   await run(900);
   const v3 = await view();
   await check('the wheel zooms in', v3.distance < v2.distance * 0.8, `${Math.round(v2.distance)} m to ${Math.round(v3.distance)} m`);
+  const zoomedMap = await minimap();
+  await check('minimap tracks the view through pan, turn and zoom', startMap.centred && turnedMap.centred && zoomedMap.centred && zoomedMap.span < turnedMap.span * 0.8);
+  const end = await page.locator('.minimap svg').evaluate((map) => {
+    const lines = map.querySelectorAll('line');
+    const runways = window.__sfo.layout.airfield.runways;
+    const point = lines[0].getPointAtLength(0).matrixTransform(lines[0].getScreenCTM());
+    return { x: point.x, y: point.y, all: lines.length === runways.length, target: runways[0].ends[0] };
+  });
+  await page.mouse.click(end.x, end.y);
+  await page.waitForFunction(() => window.__sfo.settled(), null, { timeout: 30_000 });
+  const jumped = await view();
+  const error = Math.hypot(jumped.x - end.target.x, jumped.y - end.target.y);
+  await check('clicking a runway end on the minimap centres the view there', end.all && error < 50 && (await minimap()).centred, `${Math.round(error)} m from ${end.target.name}`);
   await page.keyboard.press('Digit2');
   await page.waitForFunction(() => window.__sfo.settled(), null, { timeout: 30_000 });
   const v4 = await view();
@@ -149,12 +174,20 @@ try {
   const slower = await sfo('JSON.parse(window.render_game_to_text()).speed');
   await check('] goes faster and [ slower, never to a stop', faster === 5 && slower === 1, `1× then ] ${faster}×, then [ [ ${slower}×`);
   await page.keyboard.press('KeyH');
-  await check('H hides the bars and panels but not the map credit', !(await page.isVisible('.bar.top')) && !(await page.isVisible('.ops')) && (await page.isVisible('.credit')));
+  await check('H hides the bars and panels but not the map credit', !(await page.isVisible('.bar.top')) && !(await page.isVisible('.ops')) && !(await page.isVisible('.minimap')) && (await page.isVisible('.credit')));
   await page.keyboard.press('KeyH');
 
   // Panels: Operations starts hidden and opens on demand via O or the Operations chip.
   await page.keyboard.press('KeyO');
   await check('O opens the operations panel', await page.isVisible('.ops'));
+  const clear = await page.locator('.minimap').evaluate((map) => {
+    const rect = map.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && [...document.querySelectorAll('.bar, .credit, .ops')].every((element) => {
+      const r = element.getBoundingClientRect();
+      return rect.left >= r.right || rect.right <= r.left || rect.bottom <= r.top || rect.top >= r.bottom;
+    });
+  });
+  await check('minimap clears Operations, presets and attribution', clear && (await minimap()).centred);
   await page.keyboard.press('KeyO');
   await check('O hides the operations panel', !(await page.isVisible('.ops')));
   await page.click('[data-panel="ops"]');
@@ -190,7 +223,7 @@ try {
       if (a.alt > 1 || (a.phase !== 'taxiIn' && a.phase !== 'taxiOut') || a.speed < 3) continue;
       if (!a.mover.path || a.mover.path.total - a.mover.s < 300) continue;
       const s = window.__sfo.screenOf(a.id);
-      if (s && s.onScreen && s.x > 650 && s.x < ${width} - 420 && s.y > 160 && s.y < ${height} - 160) return { id: a.id, x: s.x, y: s.y, span: a.type.span };
+      if (s && s.onScreen && s.x > 650 && s.x < ${width} - 420 && s.y > 160 && s.y < ${height} - 160 && document.elementFromPoint(s.x, s.y)?.id === 'view') return { id: a.id, x: s.x, y: s.y, span: a.type.span };
     }
     return null;
   })()`;
@@ -233,7 +266,7 @@ try {
       moved = Math.hypot(after.x - before.x, after.y - before.y);
     }
     const off = Math.hypot(after.cx - after.x, after.cy - after.y);
-    await check('F follows it: the camera stays on it as it moves', (await sfo('window.__sfo.following()')) === target.id && moved > 10 && off < 25, `it moved ${Math.round(moved)} m; the view is ${Math.round(off)} m from it`);
+    await check('F follows it: the camera and minimap stay on it as it moves', (await sfo('window.__sfo.following()')) === target.id && moved > 10 && off < 25 && (await minimap()).centred, `it moved ${Math.round(moved)} m; the view is ${Math.round(off)} m from it`);
     // Follow and the route ribbon must agree with the interpolated aircraft, even at 5×.
     const centred = await page.evaluate((id) => {
       const s = window.__sfo;
@@ -430,6 +463,8 @@ try {
         await run(300);
         const destSel = await sfo('window.__sfo.selectedEntity()');
         await check('clicking Go to destination jumps to destination marker with Back available', destSel?.kind === 'destination' && (await page.isVisible('.inspector [data-action="back"]')), JSON.stringify(destSel));
+        const passive = await page.locator('.dest-pin-label').evaluate((pin) => getComputedStyle(pin).pointerEvents === 'none');
+        await check('a projected destination label lets clicks through to the minimap', passive);
         await page.click('.inspector [data-action="back"]');
         await run(300);
       }
@@ -442,8 +477,10 @@ try {
         backSel?.kind === 'person' && backSel.serial === sel.serial && backInside === 'departures',
         `sel=${JSON.stringify(backSel)} inside=${backInside}`,
       );
-      await page.keyboard.press('Escape');
-      await run(200);
+      await page.locator('.minimap svg').click();
+      await page.waitForFunction(() => window.__sfo.settled(), null, { timeout: 30_000 });
+      await check('clicking the minimap leaves the inspected route', !(await page.isVisible('.inspector')) &&
+        !(await page.isVisible('.dest-pin-label')) && (await minimap()).centred);
     } else {
       await check('jumping to an associated entity switches to its floor level and shows Back', false, 'no bag or flight link on sampled passenger');
     }

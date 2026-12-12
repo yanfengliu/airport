@@ -94,6 +94,42 @@ describe('curbside terminal entrance doors (synthetic class)', () => {
   });
 });
 
+// Hundreds of short rays against a whole terminal's walls. Bin the actual drawn
+// triangles once so each ray only tests the tiles its horizontal bounds touch.
+function probes(group: THREE.Group, name: string) {
+  const mesh = group.getObjectByName(name) as THREE.Mesh;
+  mesh.updateMatrixWorld(true);
+  const g = mesh.geometry, indices = g.getIndex()!, positions = g.getAttribute('position');
+  const bins = new Map<number, number[]>();
+  const tile = (x: number) => Math.floor(x / 16);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), hit = new THREE.Vector3();
+  const vertex = (p: THREE.Vector3, i: number) => p.fromBufferAttribute(positions, indices.getX(i)).applyMatrix4(mesh.matrixWorld);
+  const triangle = (i: number) => { vertex(a, i); vertex(b, i + 1); vertex(c, i + 2); };
+  const start = g.drawRange.start, end = Math.min(indices.count, start + g.drawRange.count);
+  for (let i = start; i < end; i += 3) {
+    triangle(i);
+    for (let x = tile(Math.min(a.x, b.x, c.x)); x <= tile(Math.max(a.x, b.x, c.x)); x++) {
+      for (let z = tile(Math.min(a.z, b.z, c.z)); z <= tile(Math.max(a.z, b.z, c.z)); z++) {
+        const key = x * 10000 + z;
+        const bin = bins.get(key) ?? bins.set(key, []).get(key)!;
+        bin.push(i);
+      }
+    }
+  }
+  return ({ ray, far }: THREE.Raycaster) => {
+    const from = ray.origin, to = ray.at(far, new THREE.Vector3());
+    for (let x = tile(Math.min(from.x, to.x)); x <= tile(Math.max(from.x, to.x)); x++) {
+      for (let z = tile(Math.min(from.z, to.z)); z <= tile(Math.max(from.z, to.z)); z++) {
+        for (const i of bins.get(x * 10000 + z) ?? []) {
+          triangle(i);
+          if (ray.intersectTriangle(a, b, c, false, hit) && from.distanceTo(hit) <= far) return true;
+        }
+      }
+    }
+    return false;
+  };
+}
+
 describe('SFO terminal curbside entrance doors', () => {
   it('opens every curb doorway in roofs-on glazing, cutaway glazing and navigation across all four SFO terminals', () => {
     standInCanvases();
@@ -113,16 +149,11 @@ describe('SFO terminal curbside entrance doors', () => {
       const textures: FacadeTextures = { glass: facade, glassLit: facade, windows: facade, windowsLit: facade, decks: facade, decksLit: facade };
       const { shell } = buildTerminalShells(layout.terminals, textures, mainHallParts, bridgeLines(layout), paving, shellDoors);
 
-      const prep = (group: THREE.Group, name: string): THREE.Mesh => {
-        const m = group.getObjectByName(name) as THREE.Mesh;
-        (m.material as THREE.Material).side = THREE.DoubleSide;
-        m.updateMatrixWorld(true);
-        return m;
-      };
-      const shellGlass = prep(shell, 'terminal-glass');
-      const shellTrim = prep(shell, 'terminal-trim');
-      const upGlass = prep(floors.departures, 'interior-up-glass');
-      const downGlass = prep(floors.arrivals, 'interior-down-glass');
+      const shellGlass = probes(shell, 'terminal-glass');
+      const shellTrim = probes(shell, 'terminal-trim');
+      const upGlass = probes(floors.departures, 'interior-up-glass');
+      const downGlass = probes(floors.arrivals, 'interior-down-glass');
+      const downWalls = probes(floors.arrivals, 'interior-down-walls');
 
       // Every one of SFO's four terminals has departures and arrivals curb entrance doors,
       // and the International Terminal's five circular drum vestibules are all open.
@@ -148,28 +179,28 @@ describe('SFO terminal curbside entrance doors', () => {
         for (const [side, h] of [[-0.6, 0.4], [0, 1.4], [0.6, 2.3]]) {
           const ox = d.shellX + d.nx * 0.5 + tx * side;
           const oy = d.shellY + d.ny * 0.5 + ty * side;
-          const hits = new THREE.Raycaster(new THREE.Vector3(ox, d.height + h, -oy), dir, 0, 1.0).intersectObject(shellGlass, false);
-          if (hits.length) blockedShell.push(`${label} @(${side},${h})`);
+          const hits = shellGlass(new THREE.Raycaster(new THREE.Vector3(ox, d.height + h, -oy), dir, 0, 1.0));
+          if (hits) blockedShell.push(`${label} @(${side},${h})`);
         }
         // Door transom header (and upper glazing wherever no overhead road portal runs through the wall) stays intact.
         const headerH = paving.clear(d.shellX, d.shellY, d.height + CURB_DOOR_HEIGHT + 0.8, 0.7)
           ? d.height + CURB_DOOR_HEIGHT + 0.8
           : d.height + CURB_DOOR_HEIGHT + 0.1;
-        const headerHits = new THREE.Raycaster(
+        const headerRay = new THREE.Raycaster(
           new THREE.Vector3(d.shellX + d.nx * 0.5, headerH, -(d.shellY + d.ny * 0.5)),
           dir,
           0,
           1.2,
-        ).intersectObjects([shellGlass, shellTrim], false);
-        if (!headerHits.length) missingHeader.push(label);
+        );
+        if (!shellGlass(headerRay) && !shellTrim(headerRay)) missingHeader.push(label);
 
         // 2. Cutaway exterior glazing is open across the doorway.
         const cutGlass = d.floor === 'departures' ? upGlass : downGlass;
         for (const [side, h] of [[-0.6, 0.4], [0, 1.4], [0.6, 2.3]]) {
           const ox = d.x + d.nx * 0.5 + tx * side;
           const oy = d.y + d.ny * 0.5 + ty * side;
-          const hits = new THREE.Raycaster(new THREE.Vector3(ox, d.height + h, -oy), dir, 0, 1.0).intersectObject(cutGlass, false);
-          if (hits.length) blockedCutaway.push(`${label} @(${side},${h})`);
+          const hits = cutGlass(new THREE.Raycaster(new THREE.Vector3(ox, d.height + h, -oy), dir, 0, 1.0));
+          if (hits) blockedCutaway.push(`${label} @(${side},${h})`);
         }
 
         // 3. Walkable indoor NavGrid cell exists right inside the doorway.
@@ -181,6 +212,51 @@ describe('SFO terminal curbside entrance doors', () => {
       expect(blockedCutaway).toEqual([]);
       expect(missingHeader).toEqual([]);
       expect(unreachable).toEqual([]);
+
+      // Walk the whole way from the hall to the sidewalk. At International the arrivals
+      // hall projects several metres past the building outline, where the short rays above
+      // passed through empty air while a continuous wall of glass stood in the way outside.
+      const exits = sim.terminals!.curbWalks.doors.filter((a) => a.door.floor === 'arrivals');
+      const blockedWalks = new Set<string>();
+      const projected = exits.filter(({ door: d }) => Math.hypot(d.x - d.shellX, d.y - d.shellY) > 1);
+      expect(projected.length).toBeGreaterThanOrEqual(4);
+      for (const { door: d, entry, promenade } of exits) {
+        for (const side of [-0.6, 0, 0.6]) {
+          const path = [promenade, ...entry].map((p) => new THREE.Vector3(p.x - side * d.ny, p.height + 1.2, -p.y - side * d.nx));
+          for (let i = 1; i < path.length; i++) {
+            const start = path[i];
+            const delta = path[i - 1].clone().sub(start);
+            const length = delta.length();
+            const ray = new THREE.Raycaster(start, delta.normalize(), 0, length);
+            if (downGlass(ray) || downWalls(ray)) {
+              blockedWalks.add(`${names(d.building)} at ${d.x.toFixed(1)},${d.y.toFixed(1)} at offset ${side}`);
+            }
+          }
+        }
+      }
+      expect([...blockedWalks]).toEqual([]);
+      // A corner of Claim D also crossed the route between exits, putting a party
+      // back inside the glazing for nine metres on the way to their ride.
+      const promenades = sim.terminals!.curbWalks.arrivalPromenades;
+      expect(promenades).toHaveLength(new Set(exits.map((a) => a.stripIndex)).size);
+      for (const path of promenades) {
+        for (let i = 1; i < path.length; i++) {
+          const a = path[i - 1], b = path[i];
+          const delta = new THREE.Vector3(b.x - a.x, b.height - a.height, a.y - b.y);
+          const length = delta.length();
+          const ray = new THREE.Raycaster(new THREE.Vector3(a.x, a.height + 1.2, -a.y), delta.normalize(), 0, length);
+          expect(downGlass(ray), `sidewalk at ${a.x},${a.y}`).toBe(false);
+        }
+      }
+      // The opening still has a lintel, with glazing on either side.
+      for (const { door: d } of projected) {
+        const dir = new THREE.Vector3(-d.nx, 0, d.ny);
+        for (const [side, height] of [[-2, 1.2], [2, 1.2], [0, CURB_DOOR_HEIGHT + 0.05]]) {
+          const start = new THREE.Vector3(d.shellX - side * d.ny, d.height + height, -d.shellY - side * d.nx);
+          const ray = new THREE.Raycaster(start.addScaledVector(dir, -0.5), dir, 0, 1);
+          expect(side ? downGlass(ray) : downWalls(ray)).toBe(true);
+        }
+      }
     } finally {
       vi.unstubAllGlobals();
     }

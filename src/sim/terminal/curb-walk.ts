@@ -6,7 +6,7 @@
 // completely untouched.
 
 import { KERB_RISE, type CurbCrosswalk, type CurbStrip } from '../../shared/curb-decks.ts';
-import type { CurbDoor } from '../../shared/curb-doors.ts';
+import { CURB_DOOR_HALF, curbPassage, splitCurbWalls, type CurbDoor } from '../../shared/curb-doors.ts';
 import type { IndoorFloor, Layout } from '../../shared/layout.ts';
 import type { Paving } from '../../shared/paving.ts';
 import { UNREACHABLE } from '../behaviour/walking/grid.ts';
@@ -18,6 +18,7 @@ import { PURPOSE } from '../roads/airport.ts';
 import type { RoadSim } from '../roads/roads.ts';
 import type { Vehicle, VehicleKind } from '../roads/traffic.ts';
 import type { CurbAction, CurbWaypoint, People } from './people.ts';
+import { arrivalEnvelope } from './arrival-envelope.ts';
 import { FLOOR, type Place, type TerminalPlan } from './plan.ts';
 
 /** Lateral offset from a kerb rim when alighting from or boarding a stopped vehicle, metres. */
@@ -48,6 +49,8 @@ export interface DoorAnchor {
   pointId: number;
   /** Inward threshold waypoints from sidewalk `outside` through the open doorway to `(cx, cy)`. */
   entry: readonly CurbWaypoint[];
+  /** Where the walk out of the doorway joins the walk along the curb. */
+  promenade: CurbWaypoint;
 }
 
 interface CrosswalkLink {
@@ -77,6 +80,9 @@ interface VehicleCurbHold {
   sDoor: number;
   sTrunk: number;
   stoppedAt: number;
+  closesAt: number;
+  /** Capacity and claims count people on bus and shuttle pick-ups, parties elsewhere. */
+  bySeat: boolean;
   capacity: number;
   claimed: number;
   active: Set<number>;
@@ -116,7 +122,7 @@ export interface CurbWalkStats {
   pickUpsReleased: number;
 }
 
-function vehicleCapacity(kind: VehicleKind): number {
+function partyCapacity(kind: VehicleKind): number {
   if (kind === 'bus') return 5;
   if (kind === 'shuttle') return 3;
   if (kind === 'van') return 2;
@@ -389,6 +395,8 @@ function cleanRoute(points: readonly CurbWaypoint[]): CurbWaypoint[] {
 
 export class CurbWalks {
   readonly doors: DoorAnchor[] = [];
+  readonly arrivalFront: ReturnType<typeof splitCurbWalls>;
+  readonly arrivalPromenades: CurbWaypoint[][];
   readonly stats: CurbWalkStats = {
     fromVehicle: 0,
     fromKerb: 0,
@@ -556,6 +564,7 @@ export class CurbWalks {
         fieldId: -1,
         pointId: -1,
         entry,
+        promenade: clearStripPoint(decks.sidewalks[stripIndex], stripS, PROMENADE_OFFSET, 'A', paving, obs),
       };
       this.doors.push(anchor);
       const key = `${door.building}:${door.floor}`;
@@ -566,6 +575,17 @@ export class CurbWalks {
       byStrip.push(anchor);
       this.doorsByStrip.set(stripIndex, byStrip);
     }
+
+    // A projecting hall can cross the threshold, and even the promenade between
+    // doors at a bend in the sidewalk. Leave the walk open through both.
+    this.arrivalPromenades = decks.sidewalks
+      .filter((sw, i) => sw.floor === 'arrivals' && this.doorsByStrip.has(i))
+      .map((sw) => traceStrip(sw, sw.from, sw.to, PROMENADE_OFFSET, paving, obstacles[FLOOR.arrivals]));
+    const passages = this.doors.filter((a) => a.door.floor === 'arrivals')
+      .flatMap((a) => curbPassage([a.promenade, ...a.entry]));
+    for (const path of this.arrivalPromenades) passages.push(...curbPassage(path, 1));
+    const glass = arrivalEnvelope(layout.terminals, plan).glazing();
+    this.arrivalFront = splitCurbWalls(glass, plan.curbDoors.filter((d) => d.floor === 'arrivals'), CURB_DOOR_HALF, passages);
   }
 
   /** Attach live road traffic so curbside walkers alight from stopped drop-off vehicles, unload/load trunks, say goodbye, release vehicles to drive off, and yield at crosswalks. */
@@ -627,6 +647,10 @@ export class CurbWalks {
       if (v.gone || v.stoppedUntil < 0) {
         this.holds.delete(id);
         continue;
+      }
+      // A partly filled bus may have boarded its last party some time ago.
+      if (hold.bySeat && !hold.released && hold.claimed > 0 && !hold.active.size && now >= hold.closesAt) {
+        this.releaseVehicle(hold, now);
       }
       if (hold.active.size > 0 && !hold.released && v.stoppedUntil < now + 3) {
         const cap = hold.stoppedAt + (hold.purpose === PURPOSE.dropOff ? CONFIG.curbDropOff.maxDropHold : CONFIG.curbDropOff.maxPickUpHold);
@@ -691,6 +715,8 @@ export class CurbWalks {
     }
     if (kind === null || stripIndex < 0) return;
 
+    const cfg = CONFIG.curbDropOff;
+    const seats = v.purpose === PURPOSE.pickUp && (v.kind === 'bus' || v.kind === 'shuttle') ? cfg.pickUpSeats[v.kind] : undefined;
     this.holds.set(v.id, {
       vehicle: v,
       building: e.curb.building,
@@ -701,7 +727,9 @@ export class CurbWalks {
       sDoor,
       sTrunk,
       stoppedAt: now,
-      capacity: vehicleCapacity(v.kind),
+      closesAt: now + (v.purpose === PURPOSE.dropOff ? cfg.maxDropHold - 22 : cfg.maxPickUpHold - cfg.pickUpMargin),
+      bySeat: seats !== undefined,
+      capacity: seats ?? partyCapacity(v.kind),
       claimed: 0,
       active: new Set(),
       released: false,
@@ -719,12 +747,14 @@ export class CurbWalks {
   /** Bind `person` to its coupled curb vehicle and hold the vehicle while they unload/load or walk out. */
   bindPerson(person: number, vehicleId: number, direction: 'dropOff' | 'pickUp', now: number): void {
     const hold = this.holds.get(vehicleId);
-    if (!hold || hold.vehicle.gone || hold.vehicle.stoppedUntil < 0) return;
-    hold.claimed += 1;
+    if (!hold || hold.released || hold.vehicle.gone || hold.vehicle.stoppedUntil < 0) return;
+    const spaces = hold.bySeat ? this.people.size[person] : 1;
+    if (hold.claimed + spaces > hold.capacity) return;
+    hold.claimed += spaces;
     hold.active.add(person);
     this.personHold.set(person, { vehicleId, direction });
     const cap = hold.stoppedAt + (direction === 'dropOff' ? CONFIG.curbDropOff.maxDropHold : CONFIG.curbDropOff.maxPickUpHold);
-    const need = now + (direction === 'dropOff' ? 24 : 45);
+    const need = now + (direction === 'dropOff' ? 24 : CONFIG.curbDropOff.pickUpMargin);
     if (hold.vehicle.stoppedUntil < need) hold.vehicle.stoppedUntil = Math.min(cap, need);
   }
 
@@ -757,14 +787,19 @@ export class CurbWalks {
     if (!hold) return;
     hold.active.delete(person);
     if (hold.active.size > 0 || hold.released || hold.vehicle.gone || hold.vehicle.stoppedUntil < 0) return;
-    // Release private cars/taxis immediately after farewell or boarding; multi-party shuttles/vans
-    // release once they reach capacity or after a brief loading window.
-    if (hold.capacity === 1 || hold.claimed >= hold.capacity || now - hold.stoppedAt >= 12) {
-      hold.released = true;
-      hold.vehicle.stoppedUntil = now + CONFIG.curbDropOff.driveOffDelay;
-      if (link.direction === 'dropOff') this.stats.dropOffsReleased += 1;
-      else this.stats.pickUpsReleased += 1;
+    if (hold.bySeat && hold.claimed < hold.capacity && now < hold.closesAt) {
+      // Keep taking groups through gaps between walks, even if the first one has already boarded.
+      hold.vehicle.stoppedUntil = hold.closesAt + CONFIG.curbDropOff.driveOffDelay;
+      return;
     }
+    if (hold.claimed >= hold.capacity || now - hold.stoppedAt >= 12) this.releaseVehicle(hold, now);
+  }
+
+  private releaseVehicle(hold: VehicleCurbHold, now: number): void {
+    hold.released = true;
+    hold.vehicle.stoppedUntil = now + CONFIG.curbDropOff.driveOffDelay;
+    if (hold.purpose === PURPOSE.dropOff) this.stats.dropOffsReleased += 1;
+    else this.stats.pickUpsReleased += 1;
   }
 
   doorAt(index: number): DoorAnchor | undefined {
@@ -799,17 +834,16 @@ export class CurbWalks {
     floor: IndoorFloor,
     purpose: number,
     allowedSidewalks: ReadonlySet<number>,
+    partySize = 1,
   ): VehicleCurbHold[] {
     if (!this.roads) return [];
     const out: VehicleCurbHold[] = [];
-    const maxHold = purpose === PURPOSE.dropOff ? CONFIG.curbDropOff.maxDropHold : CONFIG.curbDropOff.maxPickUpHold;
-    const minMargin = purpose === PURPOSE.dropOff ? 22 : 45;
     for (const hold of this.holds.values()) {
       const v = hold.vehicle;
-      if (hold.released || hold.claimed >= hold.capacity) continue;
+      if (hold.released || hold.claimed + (hold.bySeat ? partySize : 1) > hold.capacity) continue;
       if (v.gone || v.stoppedUntil < 0 || v.v > 0.1) continue;
       if (hold.building !== building || hold.floor !== floor || hold.purpose !== purpose) continue;
-      if (this.now - hold.stoppedAt > maxHold - minMargin) continue;
+      if (this.now > hold.closesAt) continue;
       if (hold.kind === 'sidewalk') {
         if (allowedSidewalks.has(hold.stripIndex)) out.push(hold);
       } else {
@@ -968,7 +1002,7 @@ export class CurbWalks {
    * Pick an Arrivals entrance door reachable in `way`'s connected component, lazily registering its
    * indoor distance field and threshold point on `People`.
    */
-  pickArrivalsDoor(way: Place, wayField: Uint16Array, rng: Rng): DoorAnchor | null {
+  pickArrivalsDoor(way: Place, wayField: Uint16Array, rng: Rng, partySize: number): DoorAnchor | null {
     const building = this.plan.buildingAt(way.x, way.y);
     let pool = (this.doorsByBF.get(`${building}:arrivals`) ?? []).filter((a) => wayField[a.cell] !== UNREACHABLE);
     if (!pool.length) {
@@ -977,7 +1011,7 @@ export class CurbWalks {
     if (!pool.length) return null;
 
     const allowedSw = new Set(pool.map((a) => a.stripIndex));
-    const open = this.openHolds(building, 'arrivals', PURPOSE.pickUp, allowedSw);
+    const open = this.openHolds(building, 'arrivals', PURPOSE.pickUp, allowedSw, partySize);
     let chosen: DoorAnchor;
     if (open.length) {
       const car = rng.pick(open);
@@ -1012,14 +1046,12 @@ export class CurbWalks {
    * a waiting pick-up vehicle, pausing at the rear trunk to load luggage and stepping in to release
    * the vehicle to drive off.
    */
-  outwardRoute(anchor: DoorAnchor, rng: Rng, hasBags = false): CurbOutRoute {
+  outwardRoute(anchor: DoorAnchor, rng: Rng, hasBags: boolean, partySize: number): CurbOutRoute {
     const decks = this.plan.curbDecks;
     const paving = this.plan.paving;
     const sw = decks.sidewalks[anchor.stripIndex];
     const allowedSw = new Set([anchor.stripIndex]);
-    const open = this.openHolds(anchor.door.building, 'arrivals', PURPOSE.pickUp, allowedSw);
-    const fresh = open.filter((h) => h.claimed === 0);
-    const pool = fresh.length ? fresh : open;
+    const open = this.openHolds(anchor.door.building, 'arrivals', PURPOSE.pickUp, allowedSw, partySize);
 
     const waypoints: CurbWaypoint[] = [...anchor.entry].reverse().map((pt) => ({ x: pt.x, y: pt.y, height: pt.height }));
     let toVehicle = false;
@@ -1031,11 +1063,12 @@ export class CurbWalks {
     let targetS = anchor.stripS;
     let sTrunk = anchor.stripS;
 
-    if (pool.length) {
+    if (open.length) {
       let best: VehicleCurbHold | null = null;
-      let bestScore = Infinity;
+      let bestDistance = Infinity;
+      let bestPreferred = false;
       const maxHold = CONFIG.curbDropOff.maxPickUpHold;
-      for (const c of pool) {
+      for (const c of open) {
         let walkDist = Infinity;
         let usesCrosswalk = false;
         if (c.kind === 'sidewalk') {
@@ -1053,8 +1086,12 @@ export class CurbWalks {
         // Only couple to a pick-up vehicle the passenger can reach, load and board before `maxPickUpHold`.
         const estSeconds = walkDist / 1.1 + (usesCrosswalk ? 11 : 0) + (hasBags ? 10 : 4);
         if (walkDist > 85 || this.now - c.stoppedAt + estSeconds + 11 > maxHold) continue;
-        if (walkDist < bestScore) {
-          bestScore = walkDist;
+        // Only rank reachable rides. A bus with spare seats competes with unclaimed
+        // cars, and a partly filled van is still available if none of those is in reach.
+        const preferred = c.bySeat || c.claimed === 0;
+        if (preferred !== bestPreferred ? preferred : walkDist < bestDistance) {
+          bestDistance = walkDist;
+          bestPreferred = preferred;
           best = c;
         }
       }

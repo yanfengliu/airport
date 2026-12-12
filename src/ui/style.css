@@ -45,12 +45,13 @@ body {
 }
 
 #hud {
+  --footer: 60px;
   position: fixed;
   inset: 0;
   pointer-events: none;
 }
 
-#hud > * {
+#hud > :not(.dest-pin-label) {
   pointer-events: auto;
 }
 
@@ -181,6 +182,21 @@ body {
 .fps {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* On laptop displays the presets and full map attribution wrap alongside each other.
+   Leave the same space above them for the minimap and whichever panels are open. */
+@media (max-width: 1860px) {
+  #hud {
+    --footer: 96px;
+  }
+  .bar.bottom {
+    max-width: calc(100% - 430px);
+  }
+  .credit {
+    max-width: 390px;
+  }
 }
 
 #loading {
@@ -269,10 +285,52 @@ body {
   top: 64px;
   right: 12px;
   width: 352px;
-  max-height: calc(100% - 64px - 56px);
+  max-height: calc(100% - 64px - var(--footer));
   overflow-y: auto;
   padding: 12px 14px 10px;
   scrollbar-width: thin;
+}
+
+.minimap {
+  right: 12px;
+  bottom: var(--footer);
+  width: clamp(178px, 20vh, 240px);
+  overflow: hidden;
+  background: #102438;
+  border-color: rgba(196, 221, 242, 0.35);
+  cursor: crosshair;
+  user-select: none;
+}
+
+.minimap:hover {
+  border-color: var(--accent);
+}
+
+.minimap svg {
+  display: block;
+  width: 100%;
+}
+
+.minimap text {
+  font: 600 245px var(--mono);
+  fill: #edf5fd;
+  stroke: #152334;
+  stroke-width: 65;
+  paint-order: stroke;
+}
+
+.minimap-focus {
+  fill: var(--accent);
+  stroke: #182030;
+}
+
+.minimap-focus.outside {
+  fill: #182030;
+  stroke: var(--accent);
+}
+
+.ops:not([hidden]) ~ .minimap {
+  right: 376px;
 }
 
 .ops-section {
@@ -510,9 +568,9 @@ body {
 
 .inspector {
   left: 12px;
-  bottom: 60px;
+  bottom: var(--footer);
   width: 375px;
-  max-height: calc(100vh - 128px);
+  max-height: calc(100vh - 68px - var(--footer));
   overflow-y: auto;
   padding: 12px 14px;
 }

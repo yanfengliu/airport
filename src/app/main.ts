@@ -31,6 +31,7 @@ import { WEATHER_PRESETS, type Weather } from '../sim/weather.ts';
 import { createBoard } from '../ui/board.ts';
 import { INSIDE, SPEEDS, createHud, type Inside, type PanelId } from '../ui/hud.ts';
 import { createInspector } from '../ui/inspector.ts';
+import { createMinimap } from '../ui/minimap.ts';
 import { passengerMaps } from '../ui/terminal-map-data.ts';
 import { createTerminalMap } from '../ui/terminal-map.ts';
 import { createBaggageRoom } from '../render/baggage-room.ts';
@@ -439,7 +440,13 @@ async function start(): Promise<void> {
     setInside: showLevel,
     togglePanel,
   });
-  hudRoot.append(board.root, ops.root, inspector.root, map.root, destPin);
+  const minimap = createMinimap(layout, camera.area, (x, y) => {
+    select(null);
+    presetId = null;
+    // Bring a whole-airport view in, and rise clear of the roofs when jumping from close up.
+    camera.setView({ x, y, h: 0, distance: Math.max(300, Math.min(1400, camera.distance)), tilt: Math.min(60, camera.view().tilt) });
+  });
+  hudRoot.append(board.root, ops.root, inspector.root, map.root, destPin, minimap.root);
   refreshPanels();
   if (params.get('hud') === '0') hud.setVisible(false);
 
@@ -532,6 +539,7 @@ async function start(): Promise<void> {
     stage.render();
     if (baggageRoom.isOpen) baggageRoom.draw(realSeconds);
     hud.update({ secondsOfDay, speed, fps, presetId, inside, panels });
+    if (hud.visible) minimap.update(camera.view(), stage.camera);
     // Position the floating destination pill cleanly over the 3D destination beacon (respecting H hide).
     const dest = activePath?.destination;
     if (hud.visible && dest) {
