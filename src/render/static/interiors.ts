@@ -125,6 +125,7 @@ const NO_BRAND: RGB = rgb(0x6f7780);
 const GLASS_HEIGHT = 4.2;
 const ROOM_WALL = 3.0;
 
+const SEAT_ROW = 'gate-seating-row-cc0ff3';
 /** The model each kind of fitting is drawn with; null for those drawn here from boxes. */
 export const MODEL_OF: Record<FittingKind, string | null> = {
   atm: 'atm-terminal-3b84f5',
@@ -159,11 +160,13 @@ export const MODEL_OF: Record<FittingKind, string | null> = {
   servicedesk: 'gate-boarding-desk-8e0555',
   exitdesk: 'gate-boarding-desk-8e0555',
   bench: null,
+  waitingSeats: SEAT_ROW,
+  packingTable: 'packing-bench-302f02',
+  workstation: 'computer-bench-run-lit-87d9cf',
   idstand: null,
 };
 /** The toilet at the back of each stall. */
 export const TOILET_MODEL = 'toilet-2edbd9';
-const SEAT_ROW = 'gate-seating-row-cc0ff3';
 const TUB_CHAIR = 'velvet-tub-chair-b0b5f8';
 const CAROUSEL = 'baggage-reclaim-carousel-7ceef0';
 export const STANCHIONS = 'queue-barrier-stanchion-run-1836c8';
@@ -477,7 +480,8 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       if (!entry) byLevel.set(key, (entry = { builder: new MeshBuilder(), rank: a.level ?? 0, carpet: Boolean(look.carpet) }));
       const finish = finishAt(a.poly.outer[0], a.poly.outer[1]);
       const colour = a.kind === 'gate' ? finish.carpet : a.kind === 'checkin' || a.kind === 'claim' ? finish.slab : look.colour;
-      lay(entry.builder, a.poly as PolygonData, lv, 0.02, colour, UV);
+      const room = a.kind === 'customs' && fittings.customsExits.find((e) => e.room === i);
+      lay(entry.builder, room ? { outer: room.outline } : a.poly, lv, 0.02, colour, UV);
     }
     const ranks = [...new Set([...byLevel.values()].map((e) => e.rank))].sort((p, q) => p - q);
     for (const [key, e] of byLevel) {
@@ -488,12 +492,12 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       groups[lv].add(m);
     }
   };
-  // Carpet where people sit at the gates: under each row and a little round it.
-  const gateCarpet = (): void => {
+  // Carpet under seating at the gates and in the waiting bays at customs.
+  const seatingCarpet = (lv: 'up' | 'down'): void => {
     const rug = new MeshBuilder();
     const seats = fittings.seats;
     for (const row of fittings.groups) {
-      if (row.kind !== 'gate') continue;
+      if (row.kind !== 'gate' || level(row.floor) !== lv) continue;
       const a = row.first;
       const z = row.first + row.count - 1;
       const [x0, y0, x1, y1] = [seats[a * 3], seats[a * 3 + 1], seats[z * 3], seats[z * 3 + 1]];
@@ -507,11 +511,18 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       const outer = [[-half, -1], [half, -1], [half, 1], [-half, 1]].flatMap(([u, v]) => [cx + ux * u - uy * v, cy + uy * u + ux * v]);
       fillPolygon(rug, { outer }, h + 0.035, finishAt(cx, cy).carpet, UV);
     }
+    for (const f of fittings.items) {
+      if (f.kind !== 'waitingSeats' || level(f.floor) !== lv) continue;
+      const [c, s] = [Math.cos(f.heading), Math.sin(f.heading)];
+      const half = f.length / 2 + 0.5;
+      const outer = [[-half, -2], [half, -2], [half, 1], [-half, 1]].flatMap(([u, v]) => [f.x + c * u - s * v, f.y + s * u + c * v]);
+      fillPolygon(rug, { outer }, plan.heightAt(f.floor, f.x, f.y) + 0.035, finishAt(f.x, f.y).carpet, UV);
+    }
     const m = new THREE.Mesh(rug.build(), carpetOverlay);
-    m.name = 'interior-gate-carpet';
+    m.name = lv === 'up' ? 'interior-gate-carpet' : 'interior-customs-carpet';
     m.renderOrder = ORDER.paintText + 12;
     m.matrixAutoUpdate = false;
-    groups.up.add(m);
+    groups[lv].add(m);
   };
 
   // ---- walls ------------------------------------------------------------------------------
@@ -916,7 +927,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   /** A level people walk on, with what moves on it and the belts of the baggage system they see there. */
   const buildLevel = (lv: 'up' | 'down'): void => {
     floorsOf(lv);
-    if (lv === 'up') gateCarpet();
+    seatingCarpet(lv);
     wallsOf(lv);
     fittingsOf(lv);
     if (lv === 'up') groups.up.add(checkinBags.group, buildCheckinCollectors(network, models), trays);

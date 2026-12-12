@@ -187,7 +187,7 @@ const DROPS_KEPT = 150;
 const NEAR_SEATS = 30;
 
 /** Furniture a walker goes round, as round a wall: everything that stands on the floor but the seats, and the body scanners and arches a lane takes people through. */
-const WALKED_ROUND = new Set(['desk', 'kiosk', 'xray', 'bins', 'booth', 'podium', 'reader', 'shelf', 'gondola', 'till', 'newsstand', 'counter', 'kitchen', 'table', 'lowtable', 'plant', 'bin', 'trolleys', 'atm', 'bottlefiller', 'sink', 'stall', 'screen', 'servicedesk', 'exitdesk', 'bench', 'idstand']);
+const WALKED_ROUND = new Set(['desk', 'kiosk', 'xray', 'bins', 'booth', 'podium', 'reader', 'shelf', 'gondola', 'till', 'newsstand', 'counter', 'kitchen', 'table', 'lowtable', 'plant', 'bin', 'trolleys', 'atm', 'bottlefiller', 'sink', 'stall', 'screen', 'servicedesk', 'exitdesk', 'bench', 'waitingSeats', 'packingTable', 'workstation', 'idstand']);
 /** Furniture with an open front, its sides and back walls to walkers but not its front: a toilet stall, whose door its user goes in by. */
 const OPEN_FRONT = new Set(['stall']);
 

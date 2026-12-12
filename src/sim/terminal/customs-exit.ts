@@ -6,14 +6,16 @@
 // on at the end nearer the door through to the far end, its officer at the screen on the far side;
 // and further across the room a row of benches, an officer behind each, the party in front.
 //
-// The room has walls round it as mapped, with its door and the staff's door in them. Those in it
+// The room follows its mapped walls around the ramps, with passenger and staff doors. Those in it
 // walk between its places only along ways whose floor has been looked at all along (`roomWays`).
 //
 // The desks are laid out from where the hall's way out crosses its edge, `d` the way it runs on out
 // and `n` across it; the room in a frame of its own, from its middle, `u` along it towards the end
 // nearer the desks and `w` across it towards the side nearer them.
 
+import { boxOf, insidePolygonRuns, outsideConvex, twiceArea, unionSide } from '../../shared/convex.ts';
 import { pointInFlatRing } from '../../shared/geo.ts';
+import { EDGE_GLASS, type Paving } from '../../shared/paving.ts';
 import { roomWays, type RoomWays } from '../behaviour/walking/room-ways.ts';
 
 /** A point, and the way someone standing there faces, radians from east. */
@@ -73,6 +75,8 @@ export interface CustomsExit {
   roomWaits: number[];
   xray: CustomsXray;
   benches: CustomsBench[];
+  /** The mapped room after setting its walls back from the glass around the ramps. */
+  outline: number[];
   /** The room's walls, but for its two doors: x0, y0, x1, y1 in fours. */
   walls: number[];
   /** The ways about the room between its places, each stretch of them clear all along. */
@@ -125,7 +129,7 @@ export const CUSTOMS = {
   lineFrom: 2.4,
   roomWaits: 14,
   /** The X-ray's middle this far in from the room's end and this far in from its side nearer the desks; its length and depth (the security lanes' X-ray); the run of its belt to either side of its middle; the party this far from its side. */
-  xrayAlong: 9,
+  xrayAlong: 10, // Leave the walk from the officers’ aisle to the door clear of the near end at G.
   xrayIn: 5.9,
   xrayLength: 7.5,
   xrayDepth: 1.24,
@@ -152,6 +156,49 @@ const angle = (v: V): number => Math.atan2(v[1], v[0]);
 
 /** Whether the stretch of floor from one point to another is free to stand along. */
 export type Clear = (ax: number, ay: number, bx: number, by: number) => boolean;
+
+/**
+ * A ramp can cut into the side of a room (G) or run up the middle of its far end (A).
+ * Follow the edge of the same paving cuts as the glass, a further 1.2 m into the room.
+ * Keep one closed outline so the doors, queue, furniture and walking floor all agree.
+ */
+export function customsOutline(ring: number[], paving: Paving, h: number): number[] | null {
+  const [x0, y0, x1, y1] = boxOf(ring);
+  const cuts = paving.cuts(x0, y0, x1, y1, h, h, EDGE_GLASS + 1.2);
+  if (!cuts.length) return ring;
+  const boxes = cuts.map(boxOf);
+  const edges: number[][] = [];
+  const reverse = twiceArea(ring) > 0;
+  // Walk the mapped sides in order, and the exposed sides of the cuts the opposite way.
+  for (const [k, poly] of [ring, ...cuts].entries()) {
+    for (let i = 0; i < poly.length; i += 2) {
+      const j = (i + 2) % poly.length;
+      const [x, y, u, v] = [poly[i], poly[i + 1], poly[j], poly[j + 1]];
+      const add = (a: number, b: number): void => {
+        if (b - a < 1e-8) return;
+        if (k && reverse) [a, b] = [b, a];
+        edges.push([x + a * (u - x), y + a * (v - y), x + b * (u - x), y + b * (v - y)]);
+      };
+      if (!k) {
+        for (const [a, b] of outsideConvex(x, y, u, v, cuts)) add(a, b);
+      } else {
+        for (const [a, b] of insidePolygonRuns(x, y, u, v, [ring])) {
+          for (const [s, t] of unionSide(cuts, k - 1, i / 2, boxes)) add(Math.max(a, s), Math.min(b, t));
+        }
+      }
+    }
+  }
+  if (!edges.length) return null;
+  const outline: number[] = [];
+  let [x, y] = edges[0];
+  while (edges.length) {
+    const next = edges.findIndex(([a, b]) => Math.hypot(x - a, y - b) < 1e-5);
+    if (next < 0) return null;
+    outline.push(x, y);
+    [, , x, y] = edges.splice(next, 1)[0];
+  }
+  return Math.hypot(x - outline[0], y - outline[1]) < 1e-5 ? outline : null;
+}
 
 /**
  * Customs at a hall's way out: `desks` desks across it where it crosses the hall's edge at `x`, `y`
@@ -249,7 +296,7 @@ export function customsExitAt(
   const ways = roomWays(places, walk, (x, y) => pointInFlatRing(x, y, ring), box);
   return {
     hall, room, floor, x: exit.x, y: exit.y, dx: exit.dx, dy: exit.dy,
-    desks: row, waits, beyond, doorOut, door, staffDoor, aisle, roomWaits, xray, benches: row2, walls, ways,
+    desks: row, waits, beyond, doorOut, door, staffDoor, aisle, roomWaits, xray, benches: row2, outline: [...ring], walls, ways,
   };
 }
 

@@ -25,6 +25,8 @@
 import type { Group, InstancedMesh } from 'three';
 import { Matrix4, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
+import { wallsClear } from '../src/render/static/clear-walls.ts';
+import { twiceArea } from '../src/shared/convex.ts';
 import { CASE_SCALE } from '../src/render/dynamic/claim-case.ts';
 import { setDown, XRAY_BELT } from '../src/render/dynamic/customs-case.ts';
 import { PeopleLayer, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
@@ -434,7 +436,9 @@ describe('customs at the airport\'s ways out', () => {
     const t = sim().terminals!;
     for (const e of exits()) {
       const room = (t['layout'] as Layout).terminals.areas[e.room].poly;
-      const ring = room.outer;
+      const ring = e.outline;
+      // Keep the mapped room, including both wings of A, while making space for the ramps.
+      expect(Math.abs(twiceArea(ring))).toBeGreaterThan(0.8 * Math.abs(twiceArea(room.outer)));
       let perimeter = 0;
       for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) perimeter += Math.hypot(ring[i] - ring[j], ring[i + 1] - ring[j + 1]);
       let walls = 0;
@@ -451,7 +455,56 @@ describe('customs at the airport\'s ways out', () => {
       expect(insidePolygon(room, ...e.door)).toBe(true);
       expect(insidePolygon(room, ...e.doorOut)).toBe(false);
       const inside = [e.staffDoor, e.aisle, e.xray.load, e.xray.collect, e.xray.officer, e.xray.on, e.xray.off, ...e.benches.flatMap((b) => [b.at, b.officer, b.party]), ...placesOf(e.roomWaits)];
-      for (const [x, y] of inside) expect(insidePolygon(room, x, y)).toBe(true);
+      for (const [x, y] of inside) {
+        expect(insidePolygon(room, x, y)).toBe(true);
+        expect(insidePolygon({ outer: ring }, x, y)).toBe(true);
+      }
+    }
+  });
+
+  it('keeps every wall clear of ramp glass for its full drawn length', () => {
+    const { plan } = sim().terminals!;
+    for (const e of exits()) {
+      const h = plan.heightAt(e.floor, ...e.door);
+      const glass = plan.roadside.filter((w) => w.floor === 'arrivals' && w.h === h);
+      // Both rooms really are beside glass. Catch a missing ramp as well as a wall running through one.
+      let beside = false;
+      for (let i = 0; i < e.walls.length; i += 4) {
+        const wall: [number, number, number, number] = [e.walls[i], e.walls[i + 1], e.walls[i + 2], e.walls[i + 3]];
+        expect(Math.hypot(wall[2] - wall[0], wall[3] - wall[1])).toBeGreaterThan(0.2);
+        expect(wallsClear(wall, h, plan.paving)).toEqual([wall]);
+        for (const { pts: [ax, ay, bx, by] } of glass) {
+          if (!near(...wall, ax, ay, bx, by, 2)) continue;
+          beside = true;
+          expect(near(...wall, ax, ay, bx, by, 1)).toBe(false);
+        }
+      }
+      expect(beside).toBe(true);
+    }
+  });
+
+  it('furnishes each waiting area and the far end beyond the inspection benches, off the officers’ paths', () => {
+    const t = sim().terminals!;
+    for (const e of exits()) {
+      const room = { outer: e.outline };
+      const items = t.fittings.items.filter((f) => f.floor === e.floor && insidePolygon(room, f.x, f.y));
+      const [x, y] = e.benches[0].at, [u, v] = e.benches.at(-1)!.at;
+      const rear = items.filter((f) => ((f.x - u) * (u - x) + (f.y - v) * (v - y)) / Math.hypot(u - x, v - y) > 5);
+      expect(items.filter((f) => f.kind === 'waitingSeats').length).toBeGreaterThanOrEqual(5);
+      expect(rear.filter((f) => f.kind === 'packingTable').length).toBeGreaterThanOrEqual(8);
+      expect(rear.filter((f) => f.kind === 'workstation').length).toBeGreaterThanOrEqual(6);
+      expect(rear.filter((f) => f.kind === 'trolleys').length).toBeGreaterThanOrEqual(2);
+      const walks = [[e.staffDoor, e.aisle], [e.aisle, e.door], [e.aisle, e.xray.officer], ...e.benches.map((b) => [e.staffDoor, b.officer])];
+      for (const f of items) {
+        const [c, s] = [Math.cos(f.heading), Math.sin(f.heading)];
+        const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) =>
+          [f.x + (i * f.length * c - j * f.width * s) / 2, f.y + (i * f.length * s + j * f.width * c) / 2]);
+        for (const [i, [a, b]] of corners.entries()) {
+          expect(insidePolygon(room, a, b)).toBe(true);
+          const [p, q] = corners[(i + 1) % 4];
+          for (const [[ax, ay], [bx, by]] of walks) expect(near(ax, ay, bx, by, a, b, p, q, 0.25), f.kind).toBe(false);
+        }
+      }
     }
   });
 
@@ -476,7 +529,10 @@ describe('customs at the airport\'s ways out', () => {
     for (const e of exits()) {
       const room = (t['layout'] as Layout).terminals.areas[e.room].poly, grid = t.plan.grids[e.floor];
       const things = t.fittings.items.filter((f) => f.floor === e.floor && insidePolygon(room, f.x, f.y));
-      expect(things.map((f) => f.kind).sort()).toEqual([...e.benches.map(() => 'bench'), 'xray'].sort());
+      expect(things.filter((f) => f.kind === 'bench')).toHaveLength(CONFIG.customs.benches);
+      expect(things.filter((f) => f.kind === 'xray')).toHaveLength(1);
+      expect(e.roomWaits).toHaveLength(3 * CUSTOMS.roomWaits);
+      const fitted = { outer: e.outline };
       const inThing = (x: number, y: number): boolean => things.some((f) => {
         const [c, s] = [Math.cos(f.heading), Math.sin(f.heading)];
         return Math.abs((x - f.x) * c + (y - f.y) * s) < f.length / 2 && Math.abs(-(x - f.x) * s + (y - f.y) * c) < f.width / 2;
@@ -498,9 +554,9 @@ describe('customs at the airport\'s ways out', () => {
           const [bx, by] = [way[i], way[i + 1]], n = Math.ceil(Math.hypot(bx - ax, by - ay) / 0.05);
           for (let j = 0; j <= n; j += 1) {
             const [x, y] = [ax + ((bx - ax) * j) / n, ay + ((by - ay) * j) / n], at = `from ${from} to ${to} at ${x.toFixed(2)}, ${y.toFixed(2)}`;
-            if (!insidePolygon(room, x, y)) wrong.push(`${at}: out of the room`);
+            if (!insidePolygon(room, x, y) || !insidePolygon(fitted, x, y)) wrong.push(`${at}: out of the room`);
             if (grid.cellAt(x, y) < 0) wrong.push(`${at}: off the walking floor`);
-            if (inThing(x, y)) wrong.push(`${at}: through the X-ray or a bench`);
+            if (inThing(x, y)) wrong.push(`${at}: through a fitting`);
           }
           [ax, ay] = [bx, by];
         }

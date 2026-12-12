@@ -13,7 +13,7 @@ import { arrivalsCafeFittings } from './arrivals-cafe.ts';
 import { passengerFloorEvidence } from '../../shared/passenger-floor-evidence.ts';
 import { hasTerminal3ClaimLayout, terminal3ClaimBelts, terminal3ClaimHall } from '../../shared/terminal3-claim.ts';
 import { officeAt, officeRects, type BaggageService, type OfficeRect } from './baggage-office.ts';
-import { CUSTOMS, customsExitAt, roomPlacesOf, squaredOut, type Clear, type CustomsExit } from './customs-exit.ts';
+import { CUSTOMS, customsExitAt, customsOutline, roomPlacesOf, squaredOut, type Clear, type CustomsExit } from './customs-exit.ts';
 import { CONFIG } from '../config.ts';
 import { claimTrack, pointOnClaimRing, ringLength, terminal2ClaimNumber, type ClaimTrack } from '../../shared/claim-track.ts';
 import type { AreaKind, ClosedRoom, IndoorFloor, IndoorWall, Layout, PolygonData } from '../../shared/layout.ts';
@@ -59,6 +59,9 @@ export type FittingKind =
   | 'servicedesk'
   | 'exitdesk'
   | 'bench'
+  | 'waitingSeats'
+  | 'packingTable'
+  | 'workstation'
   | 'idstand';
 
 /**
@@ -127,6 +130,9 @@ export const SIZE: Record<FittingKind, readonly [number, number, number]> = {
   exitdesk: [CUSTOMS.deskLength, CUSTOMS.deskDepth, 2.44],
   /** A steel bench in customs' secondary room, where bags are opened: drawn here, not from a model. */
   bench: [CUSTOMS.benchLength, CUSTOMS.benchDepth, 0.9],
+  waitingSeats: [2.47, 0.6, 0.85],
+  packingTable: [1.8, 0.92, 2],
+  workstation: [2, 1.5, 1.34],
   /** The stand at a security lane's mouth where an officer looks at documents: drawn here, not from a model. */
   idstand: [0.5, 0.4, 1.15],
 };
@@ -2024,7 +2030,11 @@ export function customsLineClear(
 function customsExit(out: Layouter, layout: Layout, plan: TerminalPlan, hall: Place, room: Place): void {
   const grid = plan.grids[hall.floor];
   const hallPoly = layout.terminals.areas[hall.room].poly;
-  const roomPoly = layout.terminals.areas[room.room].poly;
+  const mapped = layout.terminals.areas[room.room].poly;
+  const frame = orient(mapped);
+  const outer = customsOutline(mapped.outer, plan.paving, plan.heightAt(room.floor, frame.x, frame.y));
+  if (!outer) return;
+  const roomPoly = { ...mapped, outer };
   // The walks to the curbs as the floor is now, kept by nobody: the plan's own are made once the
   // lines' ropes and the furniture are walls to walkers too, and are not to be made before.
   let field: Uint16Array | null = null;
@@ -2056,7 +2066,7 @@ function customsExit(out: Layouter, layout: Layout, plan: TerminalPlan, hall: Pl
   const edges = new Obstacles();
   for (const ring of [roomPoly.outer, ...(roomPoly.holes ?? [])]) for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) edges.add(ring[j], ring[j + 1], ring[i], ring[i + 1]);
   const roomClear: Clear = (ax, ay, bx, by) => insidePolygon(roomPoly, bx, by) && !edges.crosses(ax, ay, bx, by) && out.walkableAlong(hall.floor, ax, ay, bx, by);
-  const c = customsExitAt(hall.id, room.room, hall.floor, exit, orient(roomPoly), roomPoly.outer, CONFIG.customs.desks, CONFIG.customs.benches, clear, roomClear);
+  const c = customsExitAt(hall.id, room.room, hall.floor, exit, frame, roomPoly.outer, CONFIG.customs.desks, CONFIG.customs.benches, clear, roomClear);
   if (c.waits.length / 3 < LEAST_WAITS) return;
   const floor = c.floor;
   const inRoom = (x: number, y: number): boolean => insidePolygon(roomPoly, x, y);
@@ -2094,7 +2104,49 @@ function customsExit(out: Layouter, layout: Layout, plan: TerminalPlan, hall: Pl
       [x, y] = [way[i], way[i + 1]];
     }
   });
+  // Officers use direct walks from the staff door, separate from the passengers' ways.
+  for (const b of c.benches) stretch(...c.staffDoor, b.officer[0], b.officer[1]);
+  stretch(...c.staffDoor, ...c.aisle);
+  stretch(...c.aisle, c.xray.officer[0], c.xray.officer[1]);
+  stretch(...c.aisle, ...c.door);
+  furnishCustoms(out, roomPoly, c);
   out.customsExits.push(c);
+}
+
+/**
+ * From the first inspection bench, `across` towards the X-ray and `along` towards the
+ * back. The two rooms are mirror images. Fit the bays only after reserving every walk,
+ * and test them individually since the ramp cuts through the rear of one room.
+ */
+function furnishCustoms(out: Layouter, room: PolygonData, e: CustomsExit): void {
+  const [x, y, front] = e.benches[0].at;
+  const [c, s] = [Math.cos(front), Math.sin(front)];
+  const inward = Math.atan2(y - e.door[1], x - e.door[0]);
+  const back = front + (Math.sin(inward - front) > 0 ? Math.PI / 2 : -Math.PI / 2);
+  const put = (kind: FittingKind, across: number, along: number, facing: number): void => {
+    const px = x + across * c + along * Math.cos(back), py = y + across * s + along * Math.sin(back);
+    const [length, width] = SIZE[kind];
+    const box = [e.floor, px, py, facing + Math.PI / 2, length / 2 + 0.25, width / 2 + 0.25] as const;
+    if (out.fits(...box, false, room) && out.onOwnFloor(...box)) out.put(kind, e.floor, px, py, facing);
+  };
+  // Waiting beyond the conveyor. Leave an aisle between the banks and a cross aisle behind.
+  for (const along of [14, 17, 20]) {
+    for (const across of [6.8, 11.1]) put('waitingSeats', across, along, back + Math.PI);
+  }
+  for (const along of [11.7, 21]) put('plant', 13.6, along, front);
+  put('plant', 3.5, 20, front);
+  put('bin', 11.1, 11.7, front);
+  // Workstations behind the officers and on the back wall.
+  for (const along of [6, 9, 12, 24.5, 28, 31.5]) put('workstation', -4.45, along, front);
+  for (const across of [-3.6, 0, 3, 7.2, 10.2, 13.2]) put('workstation', across, 41, back + Math.PI);
+  // Repacking stations in pairs, with trolley parking at the far end.
+  for (const along of [24, 27.2, 31.4, 34.6]) {
+    put('packingTable', 1.2, along, front);
+    put('packingTable', 7.4, along, front);
+    put('packingTable', 13, along, front + Math.PI);
+  }
+  for (const across of [7.6, 12.4]) put('trolleys', across, 37.8, front);
+  put('trolleys', -4, 37.8, back);
 }
 
 /**
