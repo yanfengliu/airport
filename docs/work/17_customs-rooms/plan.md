@@ -1,6 +1,6 @@
 # Clear the ramp glass and furnish the customs rooms
 
-Status: active
+Status: complete
 Owner: Codex
 Created: 2026-12-12
 Updated: 2026-12-12
@@ -26,8 +26,12 @@ Inset the perimeter around the same paving that defines the glass. Use that peri
 ## Implementation steps
 
 - [x] Fit the room outline and fixtures and test both layouts.
-- [ ] Verify the running airport, review the change and record the results.
+- [x] Verify the running airport, review the change and record the results.
 
 ## Outcome
 
-The geometry and aisle tests pass, including the diagonal walk by the conveyor. Full checks are in progress.
+Shipped in `1eee41e6cd0a4740749438d30bb20e2a38b70918`. Both walls follow the road ramps at a minimum of 1.2 m between wall and glass lines. Both rooms keep the passenger door, staff door, six inspection benches and 14 queue positions. Each now has 20 seats, with workstations, repacking tables and trolley bays beyond the inspection area. Passengers and officers walk around those fixtures. The new seats and tables have no service or seating assignments.
+
+The [independent local review](reviews/0_implementation.md) passed. Typechecking, build, audit, all 1,554 tests, 87 visual captures, ten performance checks and 66 control checks passed. Inspected full-resolution fixed and random views as well as both rooms from above, behind the glass and at the reported angle. One capture at 08:41 shows seven travellers in three groups in G. The initial clearance test caught a tight diagonal path by the conveyor, which now stands a metre farther inside. All 529 pairs of passenger stops per room, including each stop to itself, have a clear route. GitHub reported no CI runs for this revision.
+
+Repeated the earlier [arrivals checks](../16_arrivals-and-minimap/plan.md) with the changed timing. On seed 7 from 08:30 to 09:00, no tracked step on the arrivals floor crossed the exterior or ramp glass. One bus took six riders from four parties and one shuttle took fourteen from nine. The café counter was open to the hall and the minimap followed the camera.
