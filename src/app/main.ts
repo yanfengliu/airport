@@ -9,6 +9,7 @@ import { BridgeLayer } from '../render/dynamic/bridge-layer.ts';
 import { GseLayer } from '../render/dynamic/gse-layer.ts';
 import { PeopleLayer } from '../render/dynamic/people-layer.ts';
 import { SelectionPathLayer } from '../render/dynamic/selection-path-layer.ts';
+import { RailPassengers } from '../render/dynamic/rail-passengers.ts';
 import { TrainLayer } from '../render/dynamic/train-layer.ts';
 import { buildInteriors } from '../render/static/interiors.ts';
 import { VehicleLayer } from '../render/dynamic/vehicle-layer.ts';
@@ -55,7 +56,7 @@ import {
 import { LevelFollower } from './follow-level.ts';
 import { loadLayout } from './layout-loader.ts';
 import { opsSnapshot } from './ops-source.ts';
-import { PRESETS, presetById } from './presets.ts';
+import { airTrainView, PRESETS, presetById } from './presets.ts';
 
 declare global {
   interface Window {
@@ -153,6 +154,7 @@ async function start(): Promise<void> {
   const lots = [...parkingLots(layout), ...garageRoofs(layout, kit?.placements ?? [], kit?.replaced ?? new Set())];
   const parked = new ParkedCars(lots, parkedCars(lots), models);
   const trainLayer = new TrainLayer(models);
+  const railPassengers = new RailPassengers(models);
   const selectionPathLayer = new SelectionPathLayer();
   // Walkers draw outdoor curbside travellers even with roofs on (crowds are allocated lazily on
   // first near draw). Each level inside the terminals is built the first time it is shown
@@ -164,7 +166,7 @@ async function start(): Promise<void> {
     interiors = buildInteriors(layout, sim.terminals!, models, []);
     stage.scene.add(interiors.departures, interiors.arrivals, interiors.baggage);
   };
-  stage.scene.add(aircraftLayer.group, gseLayer.group, baggageLogisticsLayer.group, bridgeLayer.group, vehicleLayer.group, garageCarLayer.group, parked.group, trainLayer.group, peopleLayer.group, selectionPathLayer.group);
+  stage.scene.add(aircraftLayer.group, gseLayer.group, baggageLogisticsLayer.group, bridgeLayer.group, vehicleLayer.group, garageCarLayer.group, parked.group, trainLayer.group, railPassengers.group, peopleLayer.group, selectionPathLayer.group);
   let inside: Inside = 'off';
   /** Lift the terminal roofs and show one level inside, or put them back. */
   const setInside = (next: Inside): void => {
@@ -206,7 +208,8 @@ async function start(): Promise<void> {
     if (!preset) return;
     presetId = id;
     camera.setFollow(null);
-    camera.setView({ h: 0, ...preset.view }, immediate);
+    const view = id === 'airtrain' && sim.transit ? airTrainView(sim.transit, sim.time, preset.view) : preset.view;
+    camera.setView({ h: 0, ...view }, immediate);
   };
   // Moved by hand, the view is no longer a preset; panned by hand, it no longer follows.
   camera.onUserMove = () => {
@@ -269,6 +272,7 @@ async function start(): Promise<void> {
   });
   const pickSources = (): PickSources => ({
     aircraft: aircraftLayer,
+    trains: trainLayer,
     people: peopleLayer,
     gse: gseLayer,
     baggageLogistics: baggageLogisticsLayer,
@@ -332,7 +336,7 @@ async function start(): Promise<void> {
       const target = selected;
       followed = target;
       presetId = null;
-      camera.setFollow(() => entityWorldPosition(sim, target, pickSources()), target.kind === 'aircraft');
+      camera.setFollow(() => entityWorldPosition(sim, target, pickSources()), target.kind === 'aircraft' || target.kind === 'train');
     } else {
       camera.setFollow(null);
       followed = null;
@@ -366,8 +370,9 @@ async function start(): Promise<void> {
         const viewTilt = camera.view().tilt;
         camera.setView({ x: next.x, y: next.y, h: next.h, distance: Math.min(Math.max(camera.distance, 34), 95), tilt: Math.max(32, Math.min(58, viewTilt)) });
       } else {
-        const minDist = next.kind === 'aircraft' ? 75 : next.kind === 'vehicle' || next.kind === 'garageCar' ? 28 : 20;
-        const maxDist = next.kind === 'aircraft' ? 220 : next.kind === 'vehicle' || next.kind === 'garageCar' ? 110 : 62;
+        const vehicle = next.kind === 'vehicle' || next.kind === 'garageCar' || next.kind === 'train';
+        const minDist = next.kind === 'aircraft' ? 75 : vehicle ? 28 : 20;
+        const maxDist = next.kind === 'aircraft' ? 220 : vehicle ? 110 : 62;
         if (camera.distance < minDist || camera.distance > maxDist) {
           camera.setView({ distance: Math.max(minDist, Math.min(maxDist, camera.distance)) });
         }
@@ -523,7 +528,10 @@ async function start(): Promise<void> {
     bridgeLayer.update(sim.airside.aircraft, sim.time + owed);
     if (sim.roads) vehicleLayer.update(sim.roads.traffic.vehicles, poseOf, owed / CONFIG.dt, camera.distance, lamps, camera.x, camera.y);
     parked.update(stage.camera);
-    if (sim.transit) trainLayer.update(sim.transit, owed / CONFIG.dt, sim.time + owed);
+    if (sim.transit) {
+      trainLayer.update(sim.transit, owed / CONFIG.dt, sim.time + owed);
+      railPassengers.update(sim.transit, sim.terminals?.airTrain ?? null, owed / CONFIG.dt, sim.time + owed, stage.camera);
+    }
     if (sim.terminals) {
       garageCarLayer.update(sim.terminals.garageWalks.cars, owed / CONFIG.dt, camera.distance, lamps);
       baggageLogisticsLayer.update(sim.terminals.baggageLogistics, owed / CONFIG.dt, camera.distance, poseTime);
@@ -647,6 +655,10 @@ async function start(): Promise<void> {
     /** The aircraft a click at a screen position would pick, by id; null for none. */
     pickAt: (x: number, y: number) => pickAircraft(sim, stage.camera, canvas, x, y, aircraftLayer)?.id ?? null,
     pickEntityAt: (x: number, y: number) => pickEntity(sim, stage.camera, canvas, x, y, pickSources()),
+    screenOfTrain: (id: number, car: number) => {
+      const pos = entityWorldPosition(sim, { kind: 'train', id, car }, pickSources());
+      return pos ? screenOfWorld(stage.camera, canvas, pos.x, pos.y, pos.h) : null;
+    },
     screenOfPerson: (serial: number) => {
       const pos = peopleLayer.positionOfPerson(serial);
       return pos ? screenOfWorld(stage.camera, canvas, pos.x, pos.y, pos.h + 0.9) : null;

@@ -4,7 +4,7 @@
 
 import type { Rail, RailStation } from '../../shared/layout.ts';
 import { CONFIG } from '../config.ts';
-import { Transit, makeRoute, type Stop } from './trains.ts';
+import { Transit, makeRoute, type Stop, type TransitRoute } from './trains.ts';
 
 type Kind = Rail['lines'][number]['kind'];
 
@@ -279,10 +279,9 @@ function loopRoute(track: Track, id: string, calls: RailStation[], taken: Set<st
   return { route: makeRoute(id, 'airtrain', pts, true, stops, speed, cars), used: new Set(best.map(anchorKey)) };
 }
 
-/** Every train service on the map, with its trains on the line. */
-export function buildTransit(rail: Rail): Transit {
-  const transit = new Transit();
-
+/** The served tracks, also used to fit the platforms to the actual stopping positions. */
+export function airTrainRoutes(rail: Rail): { route: TransitRoute; count: number }[] {
+  const services: { route: TransitRoute; count: number }[] = [];
   // ---- AirTrain: the Red Line round the terminals, the Blue Line round them and out to the car parks.
   const airtrain = new Track(rail, 'airtrain');
   const stations = rail.stations.filter((s) => s.kind === 'airtrain');
@@ -311,9 +310,17 @@ export function buildTransit(rail: Rail): Transit {
     // the ring, a train can only turn one way onto it. Of the two, the pair with the shorter lines.
     const options = [lines(counter, clockwise), lines(clockwise, counter)];
     const { red, blue } = options[0].length <= options[1].length ? options[0] : options[1];
-    if (red) transit.addTrains(transit.addRoute(red.route), 4);
-    if (blue) transit.addTrains(transit.addRoute(blue.route), 5);
+    if (red) services.push({ route: red.route, count: 4 });
+    if (blue) services.push({ route: blue.route, count: 5 });
   }
+
+  return services;
+}
+
+/** Every train service on the map, with its trains on the line. */
+export function buildTransit(rail: Rail): Transit {
+  const transit = new Transit();
+  for (const { route, count } of airTrainRoutes(rail)) transit.addTrains(transit.addRoute(route), count);
 
   // ---- BART: from where the line leaves the map to each of its two termini here, and back.
   const bart = new Track(rail, 'bart');

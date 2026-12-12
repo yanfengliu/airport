@@ -1,6 +1,6 @@
 // Pure simulation-grounded planned-route, destination, and floor-level resolver for every
 // selectable entity in SFO (aircraft, passengers, terminal/ramp/baggage staff, baggage items,
-// road vehicles, and parking garage cars). Imports neither three.js nor DOM globals.
+// trains, road vehicles, and parking garage cars). Imports neither three.js nor DOM globals.
 
 import { claimBeltPoint } from '../shared/claim-belt.ts';
 import { laneOffset } from '../shared/road-spec.ts';
@@ -12,11 +12,13 @@ import type { Sim } from './sim.ts';
 import { decodeCarryOnKey } from './terminal/inspect.ts';
 import type { PathVertex } from './terminal/people.ts';
 import { FLOOR } from './terminal/plan.ts';
+import { carIndex, pointOn } from './transit/trains.ts';
 
 export type FloorLevelHint = 'off' | 'departures' | 'arrivals' | 'baggage';
 
 export type SimEntityRef =
   | { kind: 'aircraft'; id: number }
+  | { kind: 'train'; id: number; car: number }
   | { kind: 'person'; serial: number }
   | { kind: 'bag'; id: number }
   | { kind: 'rampCrew'; key: string }
@@ -83,6 +85,18 @@ const COLOR_PERSON = 0xf59e0b; // Warm SFO amber
 const COLOR_STAFF = 0x22c55e; // Crisp emerald
 const COLOR_BAG = 0xf43f5e; // Coral rose
 const COLOR_VEHICLE = 0xa78bfa; // Soft violet
+
+/** Follow the physical car clicked, even when it becomes the opposite end of the train. */
+export function trainCar(sim: Sim, entity: Extract<SimEntityRef, { kind: 'train' }>, alpha = 1) {
+  const transit = sim.transit;
+  const train = transit?.trains.find(t => t.id === entity.id);
+  if (!transit || !train) return null;
+  const route = transit.routes[train.route];
+  if (!Number.isInteger(entity.car) || entity.car < 0 || entity.car >= route.cars) return null;
+  const pose = { x: 0, y: 0, z: 0, heading: 0, visible: false };
+  transit.carPose(train, carIndex(train, route, entity.car), pose, alpha);
+  return pose.visible ? { train, route, pose } : null;
+}
 
 function sampleRoadLinkSegment(
   link: Link,
@@ -268,7 +282,7 @@ export function floorHintForEntity(sim: Sim, entity: SimEntityRef): FloorLevelHi
     const [from, to] = kerbAlong(link, edge, edge.curb);
     return v.s >= from && v.s - v.length <= to ? 'arrivals' : 'off';
   }
-  if (entity.kind === 'aircraft' || entity.kind === 'rampCrew' || entity.kind === 'garageCar') {
+  if (entity.kind === 'aircraft' || entity.kind === 'train' || entity.kind === 'rampCrew' || entity.kind === 'garageCar') {
     return 'off';
   }
   const t = sim.terminals;
@@ -351,6 +365,8 @@ function isSomewhere(sim: Sim, entity: SimEntityRef): boolean {
       const a = sim.airside.byIdMap.get(entity.id);
       return a !== undefined && a.phase !== 'gone';
     }
+    case 'train':
+      return trainCar(sim, entity) !== null;
     case 'vehicle':
       return sim.roads !== null && sim.roads.traffic.vehicles.some((v) => v.id === entity.id && !v.gone);
     case 'garageCar':
@@ -411,6 +427,39 @@ export function plannedPathForEntity(
   crewPos?: { x: number; y: number; h: number; aircraftId: number },
 ): EntityPlannedPath | null {
   const floorHint = floorHintForEntity(sim, entity);
+
+  if (entity.kind === 'train') {
+    const car = trainCar(sim, entity);
+    if (!car) return null;
+    const { train, route, pose } = car;
+    const stop = route.stops[train.target];
+    const points = [{ x: pose.x, y: pose.y, h: pose.z + 0.45 }];
+    const color = route.id === 'AirTrain Red Line' ? 0xf43f5e : 0x38bdf8;
+    if (!stop) return { points, destination: null, active: false, color, floorHint };
+    // Follow the actual track up to the stop. Car and stop can be on opposite sides
+    // of the join of a loop, and commuter trains also run backwards along the route.
+    const start = train.s - train.direction * (carIndex(train, route, entity.car) + 0.5) * route.carLength;
+    const end = route.loop && stop.s < start ? stop.s + route.total : stop.s;
+    const at = (s: number) => {
+      pointOn(route, s, pose);
+      return { x: pose.x, y: pose.y, h: pose.z + 0.45 };
+    };
+    if (train.doorsUntil < 0) {
+      // The first vertex of a loop is also its last. Include that join just once.
+      const n = route.loop ? route.cum.length - 1 : route.cum.length;
+      for (let lap = start < 0 ? -1 : 0; lap <= (end > route.total ? 1 : 0); lap++) {
+        for (let k = 0; k < n; k++) {
+          const s = route.cum[train.direction === 1 ? k : n - k - 1] + lap * route.total;
+          if ((s - start) * train.direction > 0 && (end - s) * train.direction > 0) points.push(at(s));
+        }
+      }
+      points.push(at(end));
+    }
+    return {
+      points, color, floorHint, active: points.length > 1,
+      destination: { ...at(stop.s), label: stop.name, floorHint },
+    };
+  }
 
   if (entity.kind === 'aircraft') {
     const a = sim.airside.byIdMap.get(entity.id);

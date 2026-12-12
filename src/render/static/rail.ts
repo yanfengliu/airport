@@ -4,6 +4,8 @@ import * as THREE from 'three';
 import type { Rail, RailStation } from '../../shared/layout.ts';
 import { RAIL_PIER_SPACING, RAIL_WIDTH, type Carried } from '../../shared/piers.ts';
 import { BURIED_BELOW, onViaduct, visibleRuns, type Portal } from '../../shared/rail-runs.ts';
+import { airTrainRoutes } from '../../sim/transit/routes.ts';
+import { PLATFORM_BACK, PLATFORM_EDGE, SHUTTLE_FLOOR, platformPose, underRailLights } from '../airtrain-platform.ts';
 import { MeshBuilder, box, ribbon, rgb, type RGB } from '../builder.ts';
 import { ORDER, PALETTE, decalMaterial, decalMesh, solidMesh } from './common.ts';
 import { deck, piers } from './structures.ts';
@@ -81,7 +83,44 @@ export function buildRail(rail: Rail, carried: Carried = () => false): THREE.Gro
   // Stations: platforms either side of the tracks under a canopy, open at the sides.
   const canopyTone = rgb(0xdfe3e6);
   const platformTone = rgb(0xb9bbb8);
+  // One platform for each direction of service. The canopy covers the back of the platform
+  // so people can see the train and the doors from above as well as from across the track.
+  const platforms = new MeshBuilder();
+  const lamps = new MeshBuilder();
+  const served = new Set<string>();
+  const frame = rgb(0x425366);
+  const edge = rgb(0xf1c450);
+  for (const { route } of airTrainRoutes(rail)) {
+    const stripe = rgb(route.id.includes('Red') ? 0xad3742 : 0x2578b1);
+    for (const stop of route.stops) {
+      served.add(stop.name);
+      for (let car = 0; car < route.cars; car += 1) {
+        const { x, y, z, heading } = platformPose(route, stop, car);
+        const c = Math.cos(heading), s = Math.sin(heading);
+        const part = (along: number, across: number, low: number, high: number, length: number, width: number, tone: RGB) => {
+          box(platforms, x + c * along + s * across, y + s * along - c * across, z + SHUTTLE_FLOOR + low, z + SHUTTLE_FLOOR + high, length / 2, width / 2, heading, tone, tone);
+        };
+        const l = route.carLength;
+        const strip = PLATFORM_BACK - 2.14;
+        box(lamps, x + s * strip, y - c * strip, z + SHUTTLE_FLOOR + 3.32, z + SHUTTLE_FLOOR + 3.39, l * 0.29, 0.07, heading, canopyTone, canopyTone);
+        part(0, (PLATFORM_EDGE + PLATFORM_BACK) / 2, -1.1, 0, l, PLATFORM_BACK - PLATFORM_EDGE, platformTone);
+        part(0, PLATFORM_EDGE + 0.29, 0, 0.018, l, 0.21, edge);
+        part(0, PLATFORM_BACK - 0.14, 0, 0.18, l, 0.14, frame);
+        for (const h of [0.56, 1.03]) part(0, PLATFORM_BACK - 0.14, h, h + 0.06, l, 0.08, frame);
+        for (let post = 0; post < 5; post += 1) {
+          part(l * (post / 5 - 0.5), PLATFORM_BACK - 0.14, 0.18, 1.03, 0.07, 0.07, frame);
+        }
+        part(0, PLATFORM_BACK - 1, 3.55, 3.78, l, 2.35, canopyTone);
+        part(0, PLATFORM_BACK - 2.17, 3.39, 3.6, l, 0.09, stripe);
+        for (const end of [-1, 1]) {
+          part(end * l * 0.32, PLATFORM_BACK - 0.6, 0, 3.55, 0.24, 0.25, frame);
+          part(end * l * 0.32, PLATFORM_BACK - 1.1, 3.32, 3.55, 0.24, 1.87, frame);
+        }
+      }
+    }
+  }
   for (const s of rail.stations) {
+    if (s.kind === 'airtrain' && served.has(s.name)) continue;
     const heading = trackHeading(rail, s);
     const length = s.kind === 'airtrain' ? 34 : s.kind === 'bart' ? 110 : 120;
     const halfWidth = s.kind === 'airtrain' ? 9 : 11;
@@ -113,6 +152,12 @@ export function buildRail(rail: Rail, carried: Carried = () => false): THREE.Gro
     if (s.kind !== 'caltrain') box(structure, s.x, s.y, roof, roof + 0.6, length / 2 + 2, halfWidth + 1, heading, canopyTone, canopyTone);
   }
 
+  if (platforms.vertexCount) {
+    const lit = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 });
+    underRailLights(lit, 0.085);
+    group.add(solidMesh(platforms, lit, 'rail-platforms'));
+    group.add(solidMesh(lamps, new THREE.MeshBasicMaterial({ color: 0xfff3dd, toneMapped: false }), 'rail-platform-lamps', false));
+  }
   const structureMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0 });
   group.add(solidMesh(structure, structureMaterial, 'rail-structures'));
   if (columns.vertexCount) group.add(solidMesh(columns, structureMaterial, 'rail-piers'));

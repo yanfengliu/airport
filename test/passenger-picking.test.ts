@@ -18,6 +18,7 @@ it.each(['carried', 'carousel'])('picks the traveller over a partly hidden %s ca
   const bags = { count: 1, id: Float64Array.of(3), pos: Float32Array.of(0, 0, 0.9) };
   const sources = {
     aircraft: { pick: () => null },
+    trains: { pick: () => null },
     people: {
       drawnPeople: () => ({ count: 1, serial: Float64Array.of(7), pos: Float32Array.of(0, 0, 0.6, 1.8) }),
       drawnBags: () => kind === 'carried' ? bags : null,

@@ -1,5 +1,5 @@
-// The inspector: a live simulation-grounded card about the aircraft, person (passenger or staff)
-// or baggage item picked on the map or flight board, with cross-links and camera Follow.
+// The inspector: a live simulation-grounded card about the entity picked on the map or flight
+// board, with cross-links and camera Follow.
 
 import { el, setText } from './dom.ts';
 
@@ -12,7 +12,7 @@ export interface InspectorLink {
 export type InspectorValue = string | { text?: string; links: InspectorLink[] };
 
 export interface InspectorInfo {
-  kind?: 'aircraft' | 'person' | 'bag' | 'vehicle' | 'destination';
+  kind?: 'aircraft' | 'person' | 'bag' | 'vehicle' | 'train' | 'destination';
   badge?: string;
   title: string;
   subtitle: string;

@@ -74,7 +74,8 @@ import { wanderTo } from '../behaviour/work/wander.ts';
 import { showUp } from '../behaviour/arrivals/show-up.ts';
 import { hourIndex, hourOfDay } from '../behaviour/time/day.ts';
 import { openWhereCrossed, type FloorArea } from './doorways.ts';
-import type { Transit } from '../transit/trains.ts';
+import type { Stop, Train, Transit, TransitRoute } from '../transit/trains.ts';
+import { AirTrainPassengers, type Rider } from './airtrain.ts';
 
 /**
  * Points round a security lane's furniture, metres along the way through and across it from its
@@ -612,21 +613,12 @@ interface Pending {
   bags: number;
 }
 
-/** A party coming to the airport by train: it steps off the next one to open its doors at the station. */
-interface Rider {
-  visit: number;
-  size: number;
-  bags: number;
-  /** The check-in hall it is making for, by place id; -1 for none. */
-  checkin: number;
-}
-
 /** A station the trains call at with a way into the terminals. */
 interface Station {
   way: Place;
   signal: number;
   /** Trains standing there with their doors open. */
-  trains: { load: number }[];
+  trains: Train[];
   /** Departing parties on their way here by train. */
   coming: Rider[];
   /** When a train last opened its doors here. */
@@ -988,6 +980,7 @@ export class Terminals {
   private readonly stationOfWay = new Map<number, Station>();
   /** Trains run in this simulation: people come and go by them, not just by the station door. */
   private trainsRun = false;
+  airTrain: AirTrainPassengers | null = null;
   private nextHousekeeping = 0;
   private now: number;
   /** When the simulation started: only those due before it are placed already on their way. */
@@ -2693,8 +2686,9 @@ export class Terminals {
    */
   connectTrains(transit: Transit): void {
     this.trainsRun = true;
-    transit.onDoorsOpen = (train, route, stop) => this.trainDoors(route.kind, stop.name, train, true);
-    transit.onDoorsClose = (train, route, stop) => this.trainDoors(route.kind, stop.name, train, false);
+    this.airTrain = new AirTrainPassengers(transit, (name) => this.stations.has(`airtrain:${name}`), this.rng.fork('airtrain'));
+    transit.onDoorsOpen = (train, route, stop) => this.trainDoors(train, route, stop, true);
+    transit.onDoorsClose = (train, route, stop) => this.trainDoors(train, route, stop, false);
   }
 
   /** Run with the public roads: curbside travellers step out beside stopped drop-off cars, walk out to waiting pick-up cars, and yield at zebra crosswalks. */
@@ -2703,11 +2697,14 @@ export class Terminals {
     this.garageWalks.connectRoads(roads);
   }
 
-  private trainDoors(kind: string, name: string, train: { load: number }, open: boolean): void {
-    const station = this.stations.get(`${kind}:${name}`);
+  private trainDoors(train: Train, route: TransitRoute, stop: Stop, open: boolean): void {
+    const station = this.stations.get(`${route.kind}:${stop.name}`);
+    if (route.kind === 'airtrain' && open) {
+      const arrivals = this.airTrain!.open(train, stop);
+      station?.coming.push(...arrivals);
+    }
     if (!station) {
-      // A station with no way into the terminals: those who rode from them get off here.
-      if (open) train.load = 0;
+      if (open && route.kind !== 'airtrain') train.load = 0;
       return;
     }
     if (!open) {
@@ -2749,7 +2746,7 @@ export class Terminals {
 
   /** Departing people on their way to the airport by train, drop-off car or parking garage, not yet stepped into the hall. */
   get riding(): number {
-    let n = 0;
+    let n = this.airTrain?.coming ?? 0;
     for (const station of this.stationList) for (const rider of station.coming) n += rider.size;
     for (const rider of this.pendingDropOffs) n += rider.size;
     n += this.garageWalks.departingInTransit();
@@ -3009,7 +3006,8 @@ export class Terminals {
     // By train: on board until one opens its doors at the station.
     const station = this.trainsRun ? this.stationOfWay.get(way.id) : undefined;
     if (station) {
-      station.coming.push({ visit: visit.id, size, bags, checkin: checkin ? checkin.id : -1 });
+      const rider = { visit: visit.id, size, bags, checkin: checkin ? checkin.id : -1 };
+      if (way.kind !== 'airtrain' || !this.airTrain?.wait(way.name, rider)) station.coming.push(rider);
       return;
     }
     // By parking garage (fresh arrivals only; warm-start `late > 0` parties already parked before startTime):
@@ -4897,7 +4895,8 @@ export class Terminals {
         this.boardAt[person] = -1;
         const train = station?.trains[station.trains.length - 1];
         if (train) {
-          train.load += people.size[person];
+          if (station.way.kind === 'airtrain') this.airTrain!.fromTerminal(train, people.size[person], this.now);
+          else train.load += people.size[person];
           this.stats.byTrain.on += people.size[person];
         }
         return;

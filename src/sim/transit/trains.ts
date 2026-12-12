@@ -42,16 +42,26 @@ export interface Train {
   ps: number;
   /** +1 running out along the route, -1 running back. */
   direction: 1 | -1;
+  /** The original rear car is leading, including after changing ends on an AirTrain loop. */
+  reversed: boolean;
   /** Index of the stop it is heading for or standing at. */
   target: number;
   /** Simulation time until which it stands with doors open; negative when moving. */
   doorsUntil: number;
   /** People aboard. */
   load: number;
+  /** Passengers who got on and off during the current stop. */
+  boarded: number;
+  alighted: number;
   /** While away past the end of a route: when it comes back. */
   awayUntil: number;
   /** Blocks of shared track it is in, or has been cleared into. */
   blocks: number[];
+}
+
+/** Convert between the car counted from the leading end and its permanent zero-based number, either way. */
+export function carIndex(train: Train, route: TransitRoute, car: number): number {
+  return train.reversed ? route.cars - 1 - car : car;
 }
 
 const ACCEL = 0.9;
@@ -146,7 +156,7 @@ const REVERSE_LOOK = 8;
  * A point `s` along a route, which on a loop may be past its length or short of its start, and
  * the heading of the track there: a car whose middle is there is drawn pointing that way.
  */
-function pointOn(route: TransitRoute, s: number, out: { x: number; y: number; z: number; heading: number }): void {
+export function pointOn(route: TransitRoute, s: number, out: { x: number; y: number; z: number; heading: number }): void {
   const d = route.loop ? ((s % route.total) + route.total) % route.total : Math.max(0, Math.min(route.total, s));
   const cum = route.cum;
   let lo = 0;
@@ -210,7 +220,7 @@ export class Transit {
   checksum(): number {
     let h = 2166136261;
     for (const t of this.trains) {
-      h ^= (t.id * 31 + Math.round(t.s * 4) * 7 + (t.doorsUntil >= 0 ? 1 : 0) + t.load * 13) | 0;
+      h ^= (t.id * 31 + Math.round(t.s * 4) * 7 + (t.doorsUntil >= 0 ? 1 : 0) + t.load * 13 + (t.reversed ? 17 : 0) + t.boarded * 23 + t.alighted * 29) | 0;
       h = Math.imul(h, 16777619);
     }
     return h >>> 0;
@@ -443,7 +453,7 @@ export class Transit {
     const route = this.routes[routeIndex];
     for (let k = 0; k < count; k += 1) {
       const s = route.loop ? (route.total * k) / count : (route.total * (k + 0.5)) / count;
-      const train: Train = { id: this.nextId, route: routeIndex, s, ps: s, v: 0, direction: 1, target: 0, doorsUntil: -1, load: 0, awayUntil: -1, blocks: [] };
+      const train: Train = { id: this.nextId, route: routeIndex, s, ps: s, v: 0, direction: 1, reversed: false, target: 0, doorsUntil: -1, load: 0, boarded: 0, alighted: 0, awayUntil: -1, blocks: [] };
       this.nextId += 1;
       train.target = this.stopAhead(route, train);
       this.trains.push(train);
@@ -492,12 +502,14 @@ export class Transit {
             train.s -= train.direction * route.cars * route.carLength;
             train.ps = train.s;
             train.direction = train.direction === 1 ? -1 : 1;
+            train.reversed = !train.reversed;
           }
         } else if (stop?.reverses) {
           // On a loop that doubles back here: what was the back of the train leads out along the
           // track it came in on, the length of the train further round the loop.
           train.s = (train.s + route.cars * route.carLength) % route.total;
           train.ps = train.s;
+          train.reversed = !train.reversed;
         }
         train.target = this.stopAhead(route, train);
       }
@@ -526,6 +538,7 @@ export class Transit {
           train.s = stop.s;
           train.v = 0;
           train.doorsUntil = now + stop.dwell;
+          train.boarded = train.alighted = 0;
           this.onDoorsOpen?.(train, route, stop);
         }
       } else if (!route.loop && (train.s > route.total + 300 || train.s < -300)) {
@@ -534,6 +547,7 @@ export class Transit {
         this.releaseBlocks(train);
         train.load = 0;
         train.direction = train.direction === 1 ? -1 : 1;
+        train.reversed = !train.reversed;
         train.s = train.direction === 1 ? -280 : route.total + 280;
         train.v = route.speed * 0.8;
         train.awayUntil = now + 240;

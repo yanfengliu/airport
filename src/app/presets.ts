@@ -1,5 +1,6 @@
 // Named camera views. The number keys 1 to 9 go to the first nine in this order.
 
+import type { Transit } from '../sim/transit/trains.ts';
 import type { CameraView } from '../render/camera.ts';
 
 export interface Preset {
@@ -19,9 +20,33 @@ export const PRESETS: Preset[] = [
   { id: 'highway', label: 'US-101', view: { x: -1950, y: -700, distance: 950, bearing: 335, tilt: 62 } },
   { id: 'interchange', label: 'I-380', view: { x: -2250, y: 1650, distance: 1500, bearing: 10, tilt: 52 } },
   { id: 'gates', label: 'Gates', view: { x: -1270, y: 160, distance: 300, bearing: 110, tilt: 58 } },
-  { id: 'airtrain', label: 'AirTrain', view: { x: -1000, y: -200, distance: 260, bearing: 200, tilt: 62 } },
+  { id: 'airtrain', label: 'AirTrain', view: { x: -842, y: -235, h: 21.5, distance: 40, bearing: 245, tilt: 80 } },
   { id: 'longhaul', label: 'Long-haul', view: { x: -1560, y: -40, distance: 460, bearing: 240, tilt: 56 } },
 ];
+
+/** Frame a live AirTrain beside the platform, preferring a loaded train with time to board.
+ * A fixed view of the closed Terminal 3 stop could sit empty for minutes. */
+export function airTrainView(transit: Transit, now: number, fallback: CameraView): CameraView {
+  let best = -Infinity, view = fallback;
+  for (const train of transit.trains) {
+    const route = transit.routes[train.route];
+    if (route.kind !== 'airtrain' || train.awayUntil >= 0) continue;
+    const pose = { x: 0, y: 0, z: 0, heading: 0, visible: false };
+    transit.carPose(train, Math.floor(route.cars / 2), pose);
+    if (!pose.visible) continue;
+    const stopped = train.doorsUntil - now > 3;
+    const score = (stopped ? 100 : 0) + (train.load ? 50 : 0) + Math.min(train.load, 30) + (stopped ? train.doorsUntil - now : -train.v);
+    if (score <= best) continue;
+    best = score;
+    const offset = route.cars % 2 ? 0 : route.carLength / 2;
+    view = {
+      x: pose.x + Math.cos(pose.heading) * offset, y: pose.y + Math.sin(pose.heading) * offset,
+      h: pose.z + 1.5, bearing: -pose.heading * 180 / Math.PI - 8,
+      distance: fallback.distance, tilt: stopped ? fallback.tilt : 67,
+    };
+  }
+  return view;
+}
 
 export function presetById(id: string): Preset | undefined {
   return PRESETS.find((p) => p.id === id);

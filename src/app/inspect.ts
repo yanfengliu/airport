@@ -1,4 +1,4 @@
-// Picking any aircraft, person (passenger, terminal staff or ramp crew) or baggage item under
+// Picking any aircraft, train, vehicle, person or baggage item under
 // the pointer, and building simulation-grounded inspector cards with cross-entity links.
 
 import * as THREE from 'three';
@@ -6,6 +6,7 @@ import type { AircraftLayer } from '../render/dynamic/aircraft-layer.ts';
 import type { BaggageLogisticsLayer } from '../render/dynamic/baggage-logistics-layer.ts';
 import type { DrawnRampCrew, GseLayer } from '../render/dynamic/gse-layer.ts';
 import type { PeopleLayer } from '../render/dynamic/people-layer.ts';
+import type { TrainLayer } from '../render/dynamic/train-layer.ts';
 import { formatClock } from '../shared/sun.ts';
 import type { Aircraft } from '../sim/airside/aircraft.ts';
 import { NOT_YET } from '../sim/airside/flights.ts';
@@ -17,8 +18,10 @@ import {
   inspectRoadVehicle,
   levelOfEntity,
   plannedPathForEntity,
+  trainCar,
   type EntityPlannedPath,
   type FloorLevelHint,
+  type SimEntityRef,
 } from '../sim/planned-path.ts';
 import type { Pose } from '../sim/roads/pose.ts';
 import type { Vehicle } from '../sim/roads/traffic.ts';
@@ -27,17 +30,12 @@ import { magneticBearing } from '../sim/weather.ts';
 import type { InspectorInfo, InspectorLink, InspectorValue } from '../ui/inspector.ts';
 
 export type SelectedEntity =
-  | { kind: 'aircraft'; id: number }
-  | { kind: 'person'; serial: number }
-  | { kind: 'bag'; id: number }
-  | { kind: 'rampCrew'; key: string }
-  | { kind: 'baggageWorker'; id: string }
-  | { kind: 'vehicle'; id: number }
-  | { kind: 'garageCar'; id: number }
+  | SimEntityRef
   | { kind: 'destination'; x: number; y: number; h: number; label: string; floorHint: FloorLevelHint; color: number; fromLabel: string };
 
 export interface PickSources {
   aircraft: AircraftLayer;
+  trains: TrainLayer;
   people: PeopleLayer;
   gse: GseLayer;
   baggageLogistics: BaggageLogisticsLayer;
@@ -54,6 +52,7 @@ export interface PickSources {
 export function sameEntity(a: SelectedEntity | null, b: SelectedEntity | null): boolean {
   if (!a || !b || a.kind !== b.kind) return false;
   if (a.kind === 'aircraft' && b.kind === 'aircraft') return a.id === b.id;
+  if (a.kind === 'train' && b.kind === 'train') return a.id === b.id && a.car === b.car;
   if (a.kind === 'person' && b.kind === 'person') return a.serial === b.serial;
   if (a.kind === 'bag' && b.kind === 'bag') return a.id === b.id;
   if (a.kind === 'rampCrew' && b.kind === 'rampCrew') return a.key === b.key;
@@ -126,7 +125,7 @@ export function pickAircraft(sim: Sim, camera: THREE.Camera, canvas: HTMLCanvasE
 
 /**
  * Pick the visible entity under `(clientX, clientY)`: baggage item, person (passenger, terminal
- * staff or outdoor ramp worker) or aircraft, resolved by 3D camera depth and tight hitboxes.
+ * staff or outdoor ramp worker), vehicle, train or aircraft, resolved by camera depth and tight hitboxes.
  */
 export function pickEntity(
   sim: Sim,
@@ -140,8 +139,10 @@ export function pickEntity(
   pointer.set(((clientX - box.left) / box.width) * 2 - 1, -((clientY - box.top) / box.height) * 2 + 1);
   raycaster.setFromCamera(pointer, camera);
 
-  // 1. Aircraft mesh hit (exact 3D distance).
+  // 1. Aircraft and rail car mesh hits (exact 3D distance).
   const meshHit = sources.aircraft.pick(raycaster);
+  const rail = sources.trains.pick(raycaster);
+  const railDepth = rail?.distance ?? Infinity;
   const hitAircraft = meshHit ? sim.airside.byIdMap.get(meshHit.id) : undefined;
   const aircraftMesh = hitAircraft && hitAircraft.phase !== 'gone' ? { aircraft: hitAircraft, dist: meshHit!.distance } : null;
 
@@ -270,7 +271,7 @@ export function pickEntity(
   const bagHit = bestBag as { id: number; dist: number; px: number; carried: boolean } | null;
   const personHit = bestPerson as { entity: SelectedEntity; dist: number; px: number } | null;
   const vehHit = bestVehicle as { entity: SelectedEntity; dist: number; px: number } | null;
-  if (bagHit && (!aircraftMesh || bagHit.dist <= aircraftMesh.dist + 3) && (!vehHit || bagHit.dist <= vehHit.dist + 2)) {
+  if (bagHit && bagHit.dist < railDepth && (!aircraftMesh || bagHit.dist <= aircraftMesh.dist + 3) && (!vehHit || bagHit.dist <= vehHit.dist + 2)) {
     // A bag's padded target can sweep across the traveller in front of it. At the
     // centre of the body favour the nearer person unless the pointer is closer to the bag.
     const personWins = personHit !== null && (
@@ -279,12 +280,13 @@ export function pickEntity(
     );
     if (!personWins) return { kind: 'bag', id: bagHit.id };
   }
-  if (personHit && (!aircraftMesh || personHit.dist <= aircraftMesh.dist + 2.5) && (!vehHit || personHit.dist <= vehHit.dist + 2)) {
+  if (personHit && personHit.dist < railDepth && (!aircraftMesh || personHit.dist <= aircraftMesh.dist + 2.5) && (!vehHit || personHit.dist <= vehHit.dist + 2)) {
     return personHit.entity;
   }
-  if (vehHit && (!aircraftMesh || vehHit.dist <= aircraftMesh.dist + 2.5)) {
+  if (vehHit && vehHit.dist < railDepth && (!aircraftMesh || vehHit.dist <= aircraftMesh.dist + 2.5)) {
     return vehHit.entity;
   }
+  if (rail && (!aircraftMesh || rail.distance < aircraftMesh.dist)) return { kind: 'train', id: rail.id, car: rail.car };
   if (aircraftMesh) return { kind: 'aircraft', id: aircraftMesh.aircraft.id };
 
   // 5. Fallback small-aircraft center reach when zoomed far out.
@@ -296,6 +298,11 @@ export function pickEntity(
 export function entityWorldPosition(sim: Sim, entity: SelectedEntity, sources: PickSources): { x: number; y: number; h: number } | null {
   if (entity.kind === 'destination') {
     return { x: entity.x, y: entity.y, h: entity.h };
+  }
+  if (entity.kind === 'train') {
+    // Camera Follow runs before the layer updates. Sample the frame about to be drawn.
+    const car = trainCar(sim, entity, sources.share);
+    return car ? { x: car.pose.x, y: car.pose.y, h: car.pose.z + 1.8 } : null;
   }
   if (entity.kind === 'aircraft') {
     const a = sim.airside.byIdMap.get(entity.id);
@@ -381,6 +388,7 @@ export function entityPlannedPath(sim: Sim, entity: SelectedEntity, sources: Pic
 /** Short human label for an entity shown on the inspector's `← Back` button. */
 export function shortEntityLabel(sim: Sim, entity: SelectedEntity): string {
   if (entity.kind === 'destination') return entity.label;
+  if (entity.kind === 'train') return `Train #${entity.id} · Car ${entity.car + 1}`;
   if (entity.kind === 'aircraft') {
     const a = sim.airside.byIdMap.get(entity.id);
     if (!a) return `Aircraft #${entity.id}`;
@@ -604,6 +612,29 @@ export function describeEntity(
   const plan = entityPlannedPath(sim, entity, sources);
   const fromLabel = shortEntityLabel(sim, entity);
 
+  if (entity.kind === 'train') {
+    const car = trainCar(sim, entity, sources.share);
+    if (!car) return null;
+    const { train, route } = car;
+    const stopped = train.doorsUntil >= 0;
+    const stop = route.stops[train.target];
+    const rows: [string, InspectorValue][] = [
+      ['Now', stopped ? `At station · ${Math.max(0, Math.ceil(train.doorsUntil - sim.time))} s to departure` : train.v > 0 ? 'In service' : 'Waiting for clearance'],
+      [stopped ? 'Station' : 'Next stop', headingToValue(stop?.name ?? 'Beyond the map', plan, fromLabel, onSelect)],
+    ];
+    if (route.kind !== 'caltrain') rows.push(['On board', `${train.load} ${train.load === 1 ? 'passenger' : 'passengers'}`]);
+    if (stopped && route.kind === 'airtrain') rows.push(['This stop', `${train.boarded} on · ${train.alighted} off`]);
+    rows.push(['Speed', `${Math.round(train.v * 2.237)} mph`]);
+    return {
+      kind: 'train',
+      badge: 'Train',
+      title: route.kind === 'airtrain' ? route.id : route.kind === 'bart' ? 'BART' : 'Caltrain',
+      subtitle: `${fromLabel} of ${route.cars}`,
+      rows,
+      following,
+      backLabel,
+    };
+  }
   if (entity.kind === 'aircraft') {
     const a = sim.airside.byIdMap.get(entity.id);
     if (!a || a.phase === 'gone') return null;

@@ -6,8 +6,9 @@
 
 import * as THREE from 'three';
 import { CONFIG } from '../../sim/config.ts';
-import type { Train, Transit, TransitRoute } from '../../sim/transit/trains.ts';
+import { carIndex, type Train, type Transit, type TransitRoute } from '../../sim/transit/trains.ts';
 import { MeshBuilder, box, rgb, type RGB } from '../builder.ts';
+import { shuttleMeshes } from './shuttle.ts';
 import { Crowd, flatMaterial, outfitTable, placement, type Models } from '../models/library.ts';
 
 type Kind = TransitRoute['kind'];
@@ -75,6 +76,7 @@ function carGeometry(style: CarStyle): THREE.BufferGeometry {
 interface Line {
   /** For a static model or the slabs: one instanced mesh for every car. */
   mesh?: THREE.InstancedMesh;
+  leaves?: THREE.InstancedMesh[];
   /** The static model's scale, to the car's length and width. */
   scale?: [number, number, number];
   /** For rigged models: the cars and the cab cars, posed per car. */
@@ -86,10 +88,12 @@ interface Line {
 export class TrainLayer {
   readonly group = new THREE.Group();
   private readonly lines = new Map<Kind, Line>();
+  /** Instance numbers are local to a mesh, and skip cars in tunnels or off the map. */
+  private readonly drawn = new Map<THREE.InstancedMesh, { ids: number[]; cars: number[] }>();
   private readonly matrix = new THREE.Matrix4();
   private readonly pose = { x: 0, y: 0, z: 0, heading: 0, visible: true };
-  /** When each train standing at a stop was first seen with its doors open, simulation seconds. */
-  private readonly opened = new Map<number, number>();
+  private readonly slide = new THREE.Matrix4();
+  private readonly panel = new THREE.Matrix4();
 
   constructor(models: Models = new Map()) {
     this.group.name = 'trains';
@@ -113,33 +117,29 @@ export class TrainLayer {
       } else if (car) {
         // A model to its line's car: as long as the car less the gap, as wide as it.
         const [mx, , mz] = [car.info.box[3], car.info.box[4], car.info.box[5]];
-        const mesh = new THREE.InstancedMesh(car.geometry, flatMaterial(), style.capacity);
-        line = { mesh, scale: [style.width / mx, 1, (style.length - GAP) / mz], count: 0 };
+        const [mesh, ...leaves] = kind === 'airtrain' ? shuttleMeshes(car, style.capacity) : [new THREE.InstancedMesh(car.geometry, flatMaterial(), style.capacity)];
+        line = { mesh, leaves, scale: [style.width / mx, 1, (style.length - GAP) / mz], count: 0 };
       } else {
         line = { mesh: new THREE.InstancedMesh(carGeometry(style), slabs, style.capacity), count: 0 };
       }
       if (line.mesh) {
-        line.mesh.count = 0;
-        line.mesh.castShadow = true;
-        line.mesh.receiveShadow = true;
-        line.mesh.frustumCulled = false;
-        line.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        line.mesh.name = `trains-${kind}`;
-        this.group.add(line.mesh);
+        const drawn = { ids: [] as number[], cars: [] as number[] };
+        for (const [i, mesh] of [line.mesh, ...line.leaves ?? []].entries()) {
+          mesh.count = 0;
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          mesh.frustumCulled = false;
+          mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+          mesh.name = i ? 'trains-' + kind + '-door-' + i : 'trains-' + kind;
+          this.group.add(mesh);
+          this.drawn.set(mesh, drawn);
+        }
       }
       this.lines.set(kind, line);
+      for (const mesh of [line.car?.mesh, line.cab?.mesh]) {
+        if (mesh) this.drawn.set(mesh, { ids: [], cars: [] });
+      }
     }
-  }
-
-  /** How far open a train's doors are, 0 shut to 1 open, at `now`. */
-  private doors(train: Train, now: number): number {
-    if (train.doorsUntil < 0) {
-      this.opened.delete(train.id);
-      return 0;
-    }
-    const since = this.opened.get(train.id) ?? now;
-    if (!this.opened.has(train.id)) this.opened.set(train.id, now);
-    return doorShare(since, train.doorsUntil, now);
   }
 
   /**
@@ -155,7 +155,7 @@ export class TrainLayer {
     for (const train of transit.trains) {
       const route = transit.routes[train.route];
       const line = this.lines.get(route.kind)!;
-      const open = line.car ? this.doors(train, now) : 0;
+      const open = train.doorsUntil < 0 ? 0 : doorShare(train.doorsUntil - route.stops[train.target].dwell, train.doorsUntil, now);
       for (let car = 0; car < route.cars; car += 1) {
         transit.carPose(train, car, this.pose, alpha);
         if (!this.pose.visible) continue;
@@ -167,7 +167,9 @@ export class TrainLayer {
           const facing = car === route.cars - 1 && car !== 0 ? heading + Math.PI : heading;
           const [first, count] = crowd.pose('doors');
           const frame = open <= 0 ? crowd.pose('rest')[0] : first + Math.min(count - 1, Math.floor(open * count));
-          crowd.add(x, y, z, facing, frame, 0);
+          if (crowd.add(x, y, z, facing, frame, 0)) {
+            this.record(crowd.mesh, crowd.count - 1, train, route, car);
+          }
           continue;
         }
         if (line.count >= line.mesh!.instanceMatrix.count) break;
@@ -180,16 +182,45 @@ export class TrainLayer {
           this.matrix.set(c, 0, s, x, 0, 1, 0, z, -s, 0, c, -y, 0, 0, 0, 1);
         }
         line.mesh!.setMatrixAt(line.count, this.matrix);
+        line.leaves?.forEach((leaf, i) => {
+          this.slide.makeTranslation(0, 0, (i ? 1 : -1) * open * 0.96);
+          leaf.setMatrixAt(line.count, this.panel.multiplyMatrices(this.matrix, this.slide));
+        });
+        this.record(line.mesh!, line.count, train, route, car);
         line.count += 1;
       }
     }
     for (const line of this.lines.values()) {
       if (line.mesh) {
-        line.mesh.count = line.count;
-        line.mesh.instanceMatrix.needsUpdate = true;
+        for (const mesh of [line.mesh, ...line.leaves ?? []]) {
+          mesh.count = line.count;
+          mesh.instanceMatrix.needsUpdate = true;
+        }
       }
       line.car?.end();
       line.cab?.end();
     }
+  }
+
+  private record(mesh: THREE.InstancedMesh, index: number, train: Train, route: TransitRoute, car: number): void {
+    const drawn = this.drawn.get(mesh)!;
+    drawn.ids[index] = train.id;
+    drawn.cars[index] = carIndex(train, route, car);
+  }
+
+  /** The closest car surface under the pointer, with the car number kept through changes of direction. */
+  pick(raycaster: THREE.Raycaster): { id: number; car: number; distance: number } | null {
+    if (!this.group.visible) return null;
+    let best: { id: number; car: number; distance: number } | null = null;
+    for (const [mesh, { ids, cars }] of this.drawn) {
+      if (!mesh.visible || !mesh.count) continue;
+      // InstancedMesh caches bounds even as the trains move.
+      mesh.computeBoundingSphere();
+      const hit = raycaster.intersectObject(mesh, false)[0];
+      if (hit?.instanceId !== undefined && (!best || hit.distance < best.distance)) {
+        best = { id: ids[hit.instanceId], car: cars[hit.instanceId], distance: hit.distance };
+      }
+    }
+    return best;
   }
 }

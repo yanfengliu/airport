@@ -944,6 +944,76 @@ try {
   const clock = await sfo('window.__sfo.time()');
   await check('a jump in time goes to dusk and keeps the closed checkpoints', Math.abs(clock - 19 * 3600) < 120 && after.checkpoints.filter((cp) => cp.closed).length === 6, `${(clock / 3600).toFixed(2)} h; closed: ${after.checkpoints.filter((cp) => cp.closed).map((cp) => cp.name).join(' ')}`);
 
+  // Recreate the view down the side of a three-car AirTrain. Click each rendered
+  // car in turn, then follow the last selection into the next station.
+  await page.click('[data-speed="0"]');
+  await page.click('[data-inside="off"]');
+  const rail = await page.evaluate(() => {
+    const s = window.__sfo;
+    const transit = s.sim().transit;
+    const choices = [];
+    for (const train of transit.trains) {
+      const route = transit.routes[train.route];
+      if (route.kind !== 'airtrain' || route.cars !== 3 || train.v < 3) continue;
+      const stop = route.stops[train.target];
+      const remaining = (stop.s - train.s + route.total) % route.total;
+      const pose = {};
+      transit.carPose(train, 1, pose);
+      if (pose.visible && remaining > 40) choices.push({ id: train.id, line: route.id, cars: route.cars, load: train.load, station: stop.name, remaining, pose });
+    }
+    const choice = choices.sort((a, b) => a.remaining - b.remaining)[0];
+    if (!choice) return null;
+    const { x, y, z, heading } = choice.pose;
+    s.camera.setView({ x, y, h: z + 1.8, distance: 58, tilt: 50, bearing: -heading * 180 / Math.PI }, true);
+    return choice;
+  });
+  const pickedCars = [];
+  if (rail) {
+    await run(300);
+    for (let car = 0; car < rail.cars; car++) {
+      const p = await page.evaluate(([id, car]) => window.__sfo.screenOfTrain(id, car), [rail.id, car]);
+      if (p?.onScreen) await page.mouse.click(p.x, p.y);
+      const picked = await sfo('window.__sfo.selectedEntity()');
+      if (picked?.kind === 'train' && picked.id === rail.id && picked.car === car) pickedCars.push(car);
+    }
+  }
+  const readTrain = () => page.locator('.inspector').evaluate(card => ({
+    title: card.querySelector('.inspect-title').textContent,
+    rows: Object.fromEntries([...card.querySelectorAll('dt')].map(dt => [dt.textContent, dt.nextElementSibling.textContent])),
+  }));
+  const loadLabel = n => n + (n === 1 ? ' passenger' : ' passengers');
+  const railCard = await readTrain();
+  const destination = await sfo('window.__sfo.plannedPath()?.destination?.label');
+  await check('each AirTrain car opens the inspector for its train and route',
+    rail && pickedCars.length === rail.cars && railCard.title === rail.line && railCard.rows['On board'] === loadLabel(rail.load) && destination === rail.station,
+    JSON.stringify({ rail, pickedCars, destination, railCard }));
+  if (rail && pickedCars.length === rail.cars) {
+    await page.click('.inspector [data-action="follow"]');
+    await page.waitForFunction(() => window.__sfo.settled());
+    const beforeStop = await view();
+    await page.click('[data-speed="15"]');
+    await page.waitForFunction(id => window.__sfo.sim().transit.trains.find(t => t.id === id).doorsUntil >= 0, rail.id, { timeout: 30_000 });
+    await page.click('[data-speed="0"]');
+    await run(1100); // The panel refreshes once a second, including while paused.
+    const stop = await page.evaluate(({ id, cars }) => {
+      const s = window.__sfo;
+      const train = s.sim().transit.trains.find(t => t.id === id);
+      const p = s.screenOfTrain(id, cars - 1);
+      return { following: s.followingEntity(), load: train.load, boarded: train.boarded, alighted: train.alighted,
+        offset: p ? Math.hypot(p.x - innerWidth / 2, p.y - innerHeight / 2) : null };
+    }, rail);
+    const atStop = await view();
+    const moved = Math.hypot(atStop.x - beforeStop.x, atStop.y - beforeStop.y);
+    const card = await readTrain();
+    await check('Follow keeps the selected car centred to the stop and reports the live rider exchange',
+      stop.following?.kind === 'train' && stop.following.id === rail.id && stop.following.car === rail.cars - 1 &&
+      moved > 20 && stop.offset !== null && stop.offset < 2 && card.rows.Station?.includes(rail.station) &&
+      card.rows['On board'] === loadLabel(stop.load) && card.rows['This stop'] === stop.boarded + ' on · ' + stop.alighted + ' off',
+      JSON.stringify({ moved, stop, card }));
+    await page.keyboard.press('Escape');
+    await check('Escape releases the train and closes the inspector', !(await sfo('window.__sfo.followingEntity()')) && !(await page.isVisible('.inspector')));
+  }
+
   // Paused, nothing drawn moves: people standing about and walking, the water, the lights that flash.
   await pausedPictures(page, `http://127.0.0.1:${server.address().port}`, (r) =>
     check(`paused, nothing moves: ${r.name}`, stoodStill(r),
