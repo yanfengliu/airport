@@ -5,7 +5,7 @@ import { SERVICE_KINDS } from '../sim/airside/ground-service.ts';
 import { NOT_YET, TAXI_IN_NOMINAL } from '../sim/airside/flights.ts';
 import { secondsOfDay } from '../sim/behaviour/time/day.ts';
 import type { Sim } from '../sim/sim.ts';
-import { tailwindOn28 } from '../sim/weather.ts';
+import { magneticBearing, tailwindOn28 } from '../sim/weather.ts';
 import type { OpsSnapshot } from '../ui/ops.ts';
 
 const HOUR = 3600;
@@ -122,7 +122,8 @@ export function opsSnapshot(sim: Sim): OpsSnapshot {
   }
 
   const events = [...airside.events, ...(t?.events ?? [])].sort((a, b) => b.time - a.time).slice(0, 14).map((e) => ({ time: secondsOfDay(e.time), kind: e.kind, text: e.text }));
-  const w = airside.weather;
+  const wind = airside.wind.at(sim.time);
+  const w = { ...airside.weather, windFrom: magneticBearing(wind.direction - Math.PI), windKnots: wind.knots };
   return {
     plan: tower.plan.name,
     landing: tower.arrivalEnds,

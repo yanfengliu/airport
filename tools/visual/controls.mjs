@@ -182,11 +182,13 @@ try {
   // Picking an aircraft on the map: one taxiing in view, brought close, and clicked on its wing,
   // well away from its middle. Which are taxiing where the drive gets to this hangs on how long the
   // checks before it took on the machine, so it looks again each second for up to half a minute:
-  // looked for once, with the machine busy, none was in view (2026-12-05).
+  // looked for once, with the machine busy, none was in view (2026-12-05). Leave enough taxiway
+  // for the follow check at 5×. A route legitimately disappears when the aircraft reaches its stand.
   const taxiing = `(() => {
     const sim = window.__sfo.sim();
     for (const a of sim.airside.aircraft) {
       if (a.alt > 1 || (a.phase !== 'taxiIn' && a.phase !== 'taxiOut') || a.speed < 3) continue;
+      if (!a.mover.path || a.mover.path.total - a.mover.s < 300) continue;
       const s = window.__sfo.screenOf(a.id);
       if (s && s.onScreen && s.x > 650 && s.x < ${width} - 420 && s.y > 160 && s.y < ${height} - 160) return { id: a.id, x: s.x, y: s.y, span: a.type.span };
     }
@@ -232,6 +234,19 @@ try {
     }
     const off = Math.hypot(after.cx - after.x, after.cy - after.y);
     await check('F follows it: the camera stays on it as it moves', (await sfo('window.__sfo.following()')) === target.id && moved > 10 && off < 25, `it moved ${Math.round(moved)} m; the view is ${Math.round(off)} m from it`);
+    // Follow and the route ribbon must agree with the interpolated aircraft, even at 5×.
+    const centred = await page.evaluate((id) => {
+      const s = window.__sfo;
+      const view = s.view();
+      const point = s.screenOf(id, 0, 0, 0);
+      const path = s.plannedPath();
+      const start = path?.points[0];
+      return {
+        pixels: Math.hypot(point.x - innerWidth / 2, point.y - innerHeight / 2),
+        metres: path?.active ? Math.hypot(start.x - view.x, start.y - view.y, start.h - view.h) : null,
+      };
+    }, target.id);
+    await check('Follow centres the drawn aircraft and its route', centred.pixels < 2 && centred.metres !== null && centred.metres < 0.1, JSON.stringify(centred));
     await page.click('[data-speed="1"]');
     await page.keyboard.press('Escape');
     await check('Escape closes the card', !(await page.isVisible('.inspector')));

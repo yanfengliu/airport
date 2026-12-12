@@ -23,6 +23,7 @@ import {
 import type { Pose } from '../sim/roads/pose.ts';
 import type { Vehicle } from '../sim/roads/traffic.ts';
 import type { Sim } from '../sim/sim.ts';
+import { magneticBearing } from '../sim/weather.ts';
 import type { InspectorInfo, InspectorLink, InspectorValue } from '../ui/inspector.ts';
 
 export type SelectedEntity =
@@ -296,7 +297,10 @@ export function entityWorldPosition(sim: Sim, entity: SelectedEntity, sources: P
   }
   if (entity.kind === 'aircraft') {
     const a = sim.airside.byIdMap.get(entity.id);
-    return a && a.phase !== 'gone' ? { x: a.x, y: a.y, h: a.alt } : null;
+    if (!a || a.phase === 'gone') return null;
+    // Match AircraftLayer's frame. On final the next step can be a whole fuselage ahead.
+    const t = sources.share ?? 1;
+    return { x: a.px + (a.x - a.px) * t, y: a.py + (a.y - a.py) * t, h: a.palt + (a.alt - a.palt) * t };
   }
   if (entity.kind === 'vehicle') {
     const v = sim.roads?.traffic.vehicles.find((x) => x.id === entity.id && !x.gone);
@@ -364,7 +368,12 @@ export function entityPlannedPath(sim: Sim, entity: SelectedEntity, sources: Pic
     };
   }
   const crew = entity.kind === 'rampCrew' ? sources.gse.positionOfCrew(entity.key) : undefined;
-  return plannedPathForEntity(sim, entity, crew ? { x: crew.x, y: crew.y, h: crew.h, aircraftId: crew.aircraftId } : undefined);
+  const path = plannedPathForEntity(sim, entity, crew ? { x: crew.x, y: crew.y, h: crew.h, aircraftId: crew.aircraftId } : undefined);
+  if (entity.kind === 'aircraft' && path?.active) {
+    const start = entityWorldPosition(sim, entity, sources);
+    if (start) path.points[0] = start;
+  }
+  return path;
 }
 
 /** Short human label for an entity shown on the inspector's `← Back` button. */
@@ -412,6 +421,8 @@ const PHASES: Record<string, string> = {
 
 const clock = (t: number): string => (Number.isFinite(t) ? formatClock(secondsOfDay(t)) : '—');
 
+const bearing = (angle: number): string => String(Math.round(magneticBearing(angle)) % 360).padStart(3, '0') + '°';
+
 export function describeAircraft(sim: Sim, a: Aircraft, following: boolean): InspectorInfo {
   const v = a.visit;
   const r = v.rotation;
@@ -431,8 +442,14 @@ export function describeAircraft(sim: Sim, a: Aircraft, following: boolean): Ins
     ['Arrival', `${r.arrFlight} from ${from.city}: due ${clock(v.sta)}, ${v.onBlockAt !== NOT_YET ? `on stand ${clock(v.onBlockAt)}` : `expected ${clock(Math.max(v.eta, v.queuedEta))}`}`],
     ['Departure', `${r.depFlight} to ${to.city}: due ${clock(v.std)}, ${v.offBlockAt !== NOT_YET ? `off stand ${clock(v.offBlockAt)}` : `expected ${clock(v.etd)}`}`],
     ['Passengers', `${Math.round(v.deplaned)} of ${r.paxIn} off, ${Math.round(v.boarded)} of ${r.paxOut} on`],
-    ['Speed', a.speed > 0.5 ? `${Math.round(a.speed * 1.944)} kt${a.alt > 3 ? `, ${Math.round(a.alt * 3.281).toLocaleString('en-US')} ft` : ''}` : 'Standing'],
+    ['Ground speed', a.groundSpeed > 0.5 ? `${Math.round(a.groundSpeed * 1.944)} kt${a.alt > 3 ? `, ${Math.round(a.alt * 3.281).toLocaleString('en-US')} ft` : ''}` : 'Standing'],
   ];
+  if (a.phase === 'approach' || a.phase === 'climb' || a.phase === 'goAround' || a.phase === 'landing' || a.phase === 'takeoff') {
+    const wind = sim.airside.wind.at(sim.time);
+    const cross = Math.round(wind.knots * Math.sin(a.track - wind.direction));
+    rows.push(['Heading / track', `${bearing(a.heading)} / ${bearing(a.track)}`],
+      ['Crosswind', cross ? `${Math.abs(cross)} kt from the ${cross > 0 ? 'left' : 'right'}` : '0 kt']);
+  }
   if (sim.terminals) {
     const b = sim.terminals.flightBaggageSummary(v.id, sim.time);
     const parts: string[] = [];

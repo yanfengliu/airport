@@ -6,14 +6,14 @@ import type { Layout } from '../../src/shared/layout.ts';
 import { THRESHOLD_HEIGHT } from '../../src/sim/airside/flight.ts';
 import { CONFIG } from '../../src/sim/config.ts';
 
-/** What the judge needs to know of an aircraft: where it is, how high and fast, which way it faces (radians from east), and what it is doing. */
+/** What the judge needs to know of an aircraft: where it is, how high and fast, its ground track (radians from east), and what it is doing. */
 export interface Placed {
   id: number;
   x: number;
   y: number;
   alt: number;
   speed: number;
-  heading: number;
+  track: number;
   phase: string;
 }
 
@@ -71,7 +71,7 @@ export function runwayConflicts<T extends Placed>(strips: readonly Strip[], list
       const along = dx * s.ux + dy * s.uy;
       const lateral = Math.abs(-dx * s.uy + dy * s.ux);
       if (lateral > STRIP || along < -60 || along > s.length + 60) continue;
-      on.push({ a, along, v: a.speed * (Math.cos(a.heading) * s.ux + Math.sin(a.heading) * s.uy) });
+      on.push({ a, along, v: a.speed * (Math.cos(a.track) * s.ux + Math.sin(a.track) * s.uy) });
     }
     for (const p of on) {
       // Landing in the flare or just off the ground counts: the runway ahead must be clear. Rolling
@@ -106,9 +106,9 @@ export function headOnInAir(list: readonly Placed[], found: Set<string>): void {
       const b = list[j];
       if (b.alt <= 3 || b.phase === 'gone') continue;
       if (Math.hypot(a.x - b.x, a.y - b.y) > 6000 || Math.abs(a.alt - b.alt) > 450) continue;
-      const turn = Math.abs(Math.atan2(Math.sin(a.heading - b.heading), Math.cos(a.heading - b.heading)));
-      const ux = Math.cos(a.heading);
-      const uy = Math.sin(a.heading);
+      const turn = Math.abs(Math.atan2(Math.sin(a.track - b.track), Math.cos(a.track - b.track)));
+      const ux = Math.cos(a.track);
+      const uy = Math.sin(a.track);
       const across = Math.abs(-(b.x - a.x) * uy + (b.y - a.y) * ux);
       const ahead = (b.x - a.x) * ux + (b.y - a.y) * uy;
       if (turn > 2.6 && across < 400 && ahead > 0) found.add(`${a.id}:${b.id}`);

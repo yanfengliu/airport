@@ -9,6 +9,19 @@
 
 import { CONFIG } from '../config.ts';
 import type { AircraftType } from '../fleet.ts';
+import type { Wind } from '../weather.ts';
+
+/**
+ * Heading offset to hold a ground track. In the track frame, subtract the wind velocity from
+ * the scheduled horizontal velocity to get the direction through the air. A positive offset
+ * points the nose left. Fade the correction during the flare and just after lift-off.
+ */
+export function crabAngle(track: number, groundSpeed: number, wind: Wind, fraction = 1): number {
+  const speed = wind.knots * (1852 / 3600);
+  const angle = wind.direction - track;
+  const correction = Math.atan2(-speed * Math.sin(angle), groundSpeed - speed * Math.cos(angle));
+  return correction * fraction * fraction * (3 - 2 * fraction);
+}
 
 const TAN_GLIDE = Math.tan(CONFIG.approach.glideSlope);
 const TOUCH_SLOPE = CONFIG.approach.touchdownSlope;

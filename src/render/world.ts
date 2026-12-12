@@ -11,6 +11,7 @@ import { overArrivalsCurbs } from '../shared/over-arrivals-curbs.ts';
 import { pierless } from '../shared/piers.ts';
 import { cuttings } from '../shared/road-cuttings.ts';
 import { insidePolygon } from '../sim/terminal/fittings.ts';
+import type { Wind } from '../sim/weather.ts';
 import { Lights } from './lights.ts';
 import type { Models } from './models/library.ts';
 import { airfieldFurniture, airfieldLamps, buildAirfieldProps } from './static/airfield-props.ts';
@@ -30,6 +31,7 @@ import { INTERNATIONAL_MAIN_HALL, buildTerminalShells } from './static/terminals
 import { facadeTextures } from './textures.ts';
 
 export interface FrameView {
+  wind: Wind;
   /** Height of the drawing area in pixels, vertical field of view in degrees, fog density. */
   height: number;
   fov: number;
@@ -120,7 +122,8 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map()): St
   group.add(buildRail(layout.rail, noPier));
   // The airfield's furniture, drawn with the models: the gates' floodlights are on its masts.
   const furniture = models.size ? airfieldFurniture(layout) : null;
-  if (furniture) group.add(buildAirfieldProps(furniture, models));
+  const props = furniture && buildAirfieldProps(furniture, models);
+  if (props) group.add(props.group);
 
   const [towerX, towerY] = layout.airfield.tower;
   // The kit's buildings where the map has one of their kind of near their shape, in place of it.
@@ -175,6 +178,7 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map()): St
     cutAway,
     update(seconds: number, day: number, view: FrameView): void {
       ground.animate(seconds);
+      props?.updateWind?.(view.wind);
       const night = Math.pow(1 - day, 1.5);
       // Lights come on through dusk, a little before the sky is fully dark.
       const lit = Math.min(1, Math.max(0, (0.8 - day) / 0.5));

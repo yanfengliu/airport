@@ -182,6 +182,12 @@ export const CONFIG = {
   },
 
   weather: {
+    /** Mapped 28L and 28R run at 297.9° true, the tower uses 284° magnetic. */
+    variationEast: 14,
+    /** Seconds for the wind on the field to change between weather presets. */
+    windChange: 10,
+    /** Seconds after lift-off to establish the full wind correction. */
+    crabAfterLiftOff: 4,
     /** Tailwind on the 28s, knots, beyond which the airport turns to the Southeast Plan, and below which it turns back. */
     turnSoutheast: 8,
     turnWest: 3,

@@ -14,7 +14,7 @@ import { Aircraft, approachSeconds, leadInPath, pushPlansFor, standPath, wayInPa
 import { closePassengerDoors, departureClosed, FlightBook, NOT_YET, TAXI_IN_NOMINAL, type Visit } from './flights.ts';
 import { GroundService } from './ground-service.ts';
 import { flowCosts } from './flows.ts';
-import { CLEAR_WEST, pairedApproaches, planFor, type Weather } from '../weather.ts';
+import { CLEAR_WEST, SurfaceWind, pairedApproaches, planFor, type Weather } from '../weather.ts';
 import type { UsableStands } from './stands.ts';
 import { Tower } from './tower.ts';
 
@@ -83,6 +83,7 @@ export class Airside {
   private readonly passengersElsewhere: boolean;
   /** The weather the runways are run for; set with `setWeather`. */
   weather: Weather = CLEAR_WEST;
+  readonly wind = new SurfaceWind();
   /** Totals for the tests and the operations panel. */
   totals = { arrived: 0, departed: 0, gateChanges: 0, longestWait: 0, heldForStand: 0 };
 
@@ -111,6 +112,7 @@ export class Airside {
       tower: this.tower,
       rng: rng.fork('aircraft'),
       now: startTime,
+      wind: this.wind.at(startTime),
       arcCost: (arc) => flow[arc] + (routed[arc ^ 1] ? AGAINST_TRAFFIC : 0),
       planFor: (aircraft) => {
         routed.fill(0);
@@ -382,6 +384,7 @@ export class Airside {
   step(dt: number): void {
     this.now += dt;
     this.svc.now = this.now;
+    this.svc.wind = this.wind.at(this.now);
     if (this.now >= this.nextHousekeeping) {
       this.nextHousekeeping = this.now + 5;
       this.schedule();
@@ -530,6 +533,7 @@ export class Airside {
    */
   setWeather(weather: Weather, immediate = false): void {
     this.weather = weather;
+    this.wind.set(weather, this.now, immediate);
     const plan = planFor(weather, this.tower.plan);
     const paired = pairedApproaches(weather);
     if (plan === this.tower.plan && paired === this.tower.visual) return;

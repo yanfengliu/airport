@@ -6,7 +6,7 @@
 // not yet far enough down the runway (review 0, F56). Bound: one straight runway strip.
 
 import { describe, expect, it } from 'vitest';
-import { THRESHOLD_HEIGHT, runwayConflicts, type Placed, type Strip } from '../tools/sim/conflicts.ts';
+import { THRESHOLD_HEIGHT, headOnInAir, runwayConflicts, type Placed, type Strip } from '../tools/sim/conflicts.ts';
 
 /** A runway 3,000 m long running east from the origin. */
 const strip: Strip = { id: 'test', x: 0, y: 0, ux: 1, uy: 0, length: 3000 };
@@ -15,7 +15,7 @@ const NORTH = Math.PI / 2;
 
 let nextId = 1;
 /** An aircraft `along` metres down the runway and `across` metres north of its centreline. */
-const at = (along: number, across: number, phase: string, speed: number, heading: number, alt = 0): Placed => ({ id: nextId++, x: along, y: across, alt, speed, heading, phase });
+const at = (along: number, across: number, phase: string, speed: number, track: number, alt = 0): Placed => ({ id: nextId++, x: along, y: across, alt, speed, track, phase });
 
 const conflicts = (list: Placed[]): string[] => {
   const found = new Set<string>();
@@ -69,4 +69,15 @@ describe('the runway-conflict judge', () => {
     const short = at(400, 75, 'taxiOut', 0, -NORTH);
     expect(conflicts([flaring, short])).toEqual([]);
   });
+});
+
+it('detects opposing ground tracks even when the noses point upwind past each other', () => {
+  const inbound = { ...at(0, 0, 'approach', 75, EAST, 200), heading: 0.14 };
+  const outbound = { ...at(4500, 0, 'climb', 90, Math.PI, 500), heading: Math.PI - 0.12 };
+  const found = new Set<string>();
+  headOnInAir([inbound, outbound], found);
+  expect([...found]).toEqual([`${inbound.id}:${outbound.id}`]);
+  found.clear();
+  headOnInAir([inbound, { ...outbound, y: 630 }], found);
+  expect(found.size).toBe(0);
 });

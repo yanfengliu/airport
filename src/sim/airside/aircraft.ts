@@ -5,8 +5,9 @@ import { arcPieces, buildPath, coveredPieces, fuselageAt, newFuselage, speedFor,
 import { newMover, type Mover, type Traffic } from '../airfield/traffic.ts';
 import { CONFIG } from '../config.ts';
 import type { AircraftType, Airline } from '../fleet.ts';
-import { approachHeight, approachPitch, approachSlope, climbPitch, climbSpeed, flareProgress, touchdownSpeed, towards } from './flight.ts';
+import { approachHeight, approachPitch, approachSlope, climbPitch, climbSpeed, crabAngle, flareProgress, touchdownSpeed, towards } from './flight.ts';
 import type { Rng } from '../rng.ts';
+import type { Wind } from '../weather.ts';
 import { NOT_YET, type Visit } from './flights.ts';
 import { pushPieces, pushbackOptions, type PushbackOption } from './pushback.ts';
 import type { Tower } from './tower.ts';
@@ -30,6 +31,7 @@ export interface AirsideServices {
   tower: Tower;
   rng: Rng;
   now: number;
+  wind: Wind;
   /** Extra cost of using an arc: against the habitual flow, or against where others are routed. */
   arcCost(arc: number): number;
   /** Mark the arcs every other aircraft has still to taxi along, for choosing a route that meets few of them. */
@@ -289,6 +291,16 @@ export class Aircraft {
   ppitch = 0;
   speed = 0;
 
+  /** Airborne, the ground track follows the runway even when the nose points into a crosswind. */
+  get track(): number {
+    return this.info && (this.phase === 'approach' || this.phase === 'climb' || this.phase === 'goAround') ? this.info.heading : this.heading;
+  }
+
+  /** The approach profile gives horizontal speed directly. Climb profiles include the vertical component. */
+  get groundSpeed(): number {
+    return this.phase === 'climb' || this.phase === 'goAround' ? Math.sqrt(Math.max(0, this.speed * this.speed - this.climb * this.climb)) : this.speed;
+  }
+
   /** Runway end in use; distance to go to touchdown on approach; distance along the runway on it. */
   runwayEnd = '';
   distance = 0;
@@ -344,7 +356,6 @@ export class Aircraft {
   /** Taxiway arcs the pushback runs along, tail first. */
   private pushArcs: number[] = [];
   private taxiStops: Stop[] = [];
-  private lineUpNodeAlong = 0;
   private rollFrom = 0;
   private clearOfRunway = false;
   /** While parked: the ways of pushing back from the stand, and the ways out already worked out. */
@@ -415,7 +426,7 @@ export class Aircraft {
     };
 
     if (this.phase === 'approach' && this.info) {
-      const touch = CONFIG.approach.touchdownBeyondThreshold;
+      const touch = this.info.end.displaced + CONFIG.approach.touchdownBeyondThreshold;
       const dist = Math.max(0, this.distance);
       const steps = Math.max(6, Math.min(24, Math.ceil(dist / 220)));
       for (let i = 1; i <= steps; i += 1) {
@@ -459,7 +470,7 @@ export class Aircraft {
     }
 
     if (this.phase === 'takeoff' || this.phase === 'climb' || this.phase === 'goAround') {
-      const c = Math.cos(this.heading), s = Math.sin(this.heading);
+      const c = Math.cos(this.track), s = Math.sin(this.track);
       const rwyLen = this.info?.runway.length ?? 2200;
       if (this.phase === 'takeoff' && this.info) {
         const lift = Math.min(rwyLen, Math.max(this.along + 400, 1800));
@@ -589,7 +600,7 @@ export class Aircraft {
     const along = touchdownAlong - this.distance;
     this.x = info.end.x + info.ux * along;
     this.y = info.end.y + info.uy * along;
-    this.heading = info.heading;
+    this.heading = info.heading + crabAngle(info.heading, this.speed, svc.wind, 1 - flareProgress(this.distance));
     // Down the glide path to the aiming point, then the flare: the path flattens, the nose comes up
     // with it, and the wheels meet the runway beyond the point aimed at.
     this.alt = approachHeight(this.distance);
@@ -649,7 +660,8 @@ export class Aircraft {
     this.climb = towards(this.climb, go.climbRate, CONFIG.flight.verticalAccel * dt);
     this.alt += this.climb * dt;
     this.pitch = towards(this.pitch, Math.asin(this.climb / this.speed) + go.attitude, CONFIG.flight.pitchRate * dt);
-    this.distance -= Math.sqrt(Math.max(0, this.speed * this.speed - this.climb * this.climb)) * dt;
+    this.heading = info.heading + crabAngle(info.heading, this.groundSpeed, svc.wind);
+    this.distance -= this.groundSpeed * dt;
     const along = info.end.displaced + CONFIG.approach.touchdownBeyondThreshold - this.distance;
     this.x = info.end.x + info.ux * along;
     this.y = info.end.y + info.uy * along;
@@ -916,7 +928,7 @@ export class Aircraft {
         this.phase = 'lineUp';
         this.waitingSince = -1;
         mover.waitingSince = -1;
-        this.along = this.lineUpNodeAlong + this.body + LINE_UP_RUN - FRONT - this.type.length / 2;
+        this.along = (this.x - info.end.x) * info.ux + (this.y - info.end.y) * info.uy;
         this.rollFrom = this.along;
         this.speed = 0;
         this.heading = info.heading;
@@ -1059,7 +1071,11 @@ export class Aircraft {
       let way = this.taxiPaths.get(key);
       if (!way) {
         const covered = coveredPieces(net, pushPath, pushEnd, push.joinAt, 12);
-        const onRunway: Piece = { pts: [last.x, last.y, last.x + info.ux * run, last.y + info.uy * run], speed: 8 };
+        // A mapped junction may lie metres off the centreline. Join it while taxiing so
+        // both sets of wheels are straight before stopping, with no sideways jump on release.
+        const along = (last.x - info.end.x) * info.ux + (last.y - info.end.y) * info.uy;
+        const at = (d: number) => [info.end.x + info.ux * (along + d), info.end.y + info.uy * (along + d)];
+        const onRunway: Piece = { pts: [last.x, last.y, ...at(LINE_UP_RUN), ...at(run)], speed: 8 };
         const built = buildPath(net, [...covered, ...(push.link ?? []), ...arcPieces(net, option.route), onRunway], this.shape(false), origin);
         const found = this.findStops(net, built, origin, 'depart', null);
         way = { path: built, stops: found.stops, ok: found.ok };
@@ -1102,7 +1118,6 @@ export class Aircraft {
       this.taxiPaths.clear();
       this.taxiStops = [...way.stops];
       if (!this.taxiStops.some((s) => s.kind === 'lineUp')) this.taxiStops.splice(this.taxiStops.length - 1, 0, { s: Math.max(origin + 1, taxiPath.total - run - CONFIG.runway.holdDistance), kind: 'lineUp' });
-      this.lineUpNodeAlong = (last.x - info.end.x) * info.ux + (last.y - info.end.y) * info.uy;
       this.visit.state = 'pushback';
       this.visit.offBlockAt = svc.now;
       this.visit.departureRunway = end;
@@ -1169,10 +1184,14 @@ export class Aircraft {
       this.alt += this.climb * dt;
       this.pitch = towards(this.pitch, climbPitch(type, this.speed, this.climb), CONFIG.flight.pitchRate * dt);
     }
-    this.along += Math.sqrt(Math.max(0, this.speed * this.speed - this.climb * this.climb)) * dt;
+    this.along += this.groundSpeed * dt;
     this.x = info.end.x + info.ux * this.along;
     this.y = info.end.y + info.uy * this.along;
     this.heading = info.heading;
+    if (this.phase === 'climb') {
+      const fraction = Math.min(1, (svc.now - this.visit.airborneAt) / CONFIG.weather.crabAfterLiftOff);
+      this.heading += crabAngle(info.heading, this.groundSpeed, svc.wind, fraction);
+    }
     // The ground it lined up on is its own until the tail has rolled well off it.
     if (this.mover.path && this.along - this.rollFrom > this.type.length + 25) svc.traffic.remove(this.mover);
     if (!this.clearOfRunway && this.along > info.runway.length + 350) {

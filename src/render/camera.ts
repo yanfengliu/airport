@@ -41,6 +41,7 @@ export class MapCamera {
   private goal = { x: 0, y: 0, h: 0, distance: 5000, bearing: 0, tilt: 45 * DEG };
   private stiffness = 9;
   private follow: (() => FollowTarget | null) | null = null;
+  private previousTarget: FollowTarget | null = null;
   private readonly keys = new Set<string>();
   private drag: { mode: 'pan' | 'orbit'; anchor: THREE.Vector3 | null; lastX: number; lastY: number; moved: number } | null = null;
   private readonly raycaster = new THREE.Raycaster();
@@ -112,8 +113,9 @@ export class MapCamera {
   }
 
   /** Keep the look-at point on a moving thing; pass null to stop. */
-  setFollow(source: (() => FollowTarget | null) | null): void {
+  setFollow(source: (() => FollowTarget | null) | null, matchMotion = false): void {
     this.follow = source;
+    this.previousTarget = matchMotion && source ? source() : null;
   }
 
   update(dt: number): void {
@@ -121,11 +123,19 @@ export class MapCamera {
     if (this.follow) {
       const target = this.follow();
       if (target) {
+        // For fast aircraft, ease out the initial offset while carrying the camera
+        // with the target. Easing each new position falls far behind at high speeds.
+        if (this.previousTarget) {
+          this.x += target.x - this.previousTarget.x;
+          this.y += target.y - this.previousTarget.y;
+          this.h += target.h - this.previousTarget.h;
+          this.previousTarget = target;
+        }
         this.goal.x = target.x;
         this.goal.y = target.y;
         this.goal.h = target.h;
       } else {
-        this.follow = null;
+        this.setFollow(null);
       }
     }
     const k = 1 - Math.exp(-dt * this.stiffness);
@@ -194,7 +204,7 @@ export class MapCamera {
   private userPanned(): void {
     this.onUserMove?.();
     if (this.follow) {
-      this.follow = null;
+      this.setFollow(null);
       this.onUserPan?.();
     }
   }

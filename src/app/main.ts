@@ -329,7 +329,7 @@ async function start(): Promise<void> {
       const target = selected;
       followed = target;
       presetId = null;
-      camera.setFollow(() => entityWorldPosition(sim, target, pickSources()));
+      camera.setFollow(() => entityWorldPosition(sim, target, pickSources()), target.kind === 'aircraft');
     } else {
       camera.setFollow(null);
       followed = null;
@@ -528,7 +528,7 @@ async function start(): Promise<void> {
     selectionPathLayer.update(activePath, camera.distance, poseTime);
     // Whatever moves on its own, the water and the lights that flash, keeps the simulation's time
     // as drawn, as people standing about do, so that nothing moves while it is paused.
-    world.update(poseTime, stage.day, { height: canvas.height, fov: stage.camera.fov, fog: stage.fogDensity, lamp: stage.lampGain });
+    world.update(poseTime, stage.day, { wind: sim.airside.wind.at(poseTime), height: canvas.height, fov: stage.camera.fov, fog: stage.fogDensity, lamp: stage.lampGain });
     stage.render();
     if (baggageRoom.isOpen) baggageRoom.draw(realSeconds);
     hud.update({ secondsOfDay, speed, fps, presetId, inside, panels });

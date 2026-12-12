@@ -1,7 +1,7 @@
 // The airfield's furniture, from Polyfork's airport kit, placed from the mapped runways, taxiways,
 // roads, buildings and stands, each where such things usually stand, or moved as little as keeps it
 // clear of what is there, as a real one is; where nowhere near is clear, it is left out:
-// - beside each runway end, a windsock streaming downwind in the prevailing west-north-west wind and
+// - beside each runway end, a windsock that follows the wind and
 //   the four light units of the approach-slope indicator on the left of the landing direction,
 //   facing down the approach (on the right where the left has no room);
 // - for each runway end the simulation lands on, the ILS: the localizer's antenna array across the
@@ -21,6 +21,8 @@ import { fuselageAt, newFuselage } from '../../sim/airfield/path.ts';
 import { standPath } from '../../sim/airside/aircraft.ts';
 import { SOUTHEAST_PLAN, WEST_PLAN } from '../../sim/airside/tower.ts';
 import { AIRCRAFT, type AircraftType } from '../../sim/fleet.ts';
+import type { Wind } from '../../sim/weather.ts';
+import { animateWindsocks } from '../dynamic/windsocks.ts';
 import type { AirfieldLamps } from '../lights.ts';
 import { flatMaterial, propInstances, type Models } from '../models/library.ts';
 import { BRIDGE_SHORTEST, JET_BRIDGE, bridgeLines, parkedReach } from './bridges.ts';
@@ -54,8 +56,6 @@ export const BEACON_CLEAR = { building: 60, way: 30, taxi: 60, stand: 90 };
 /** How far along the runway a prop may be moved from where it usually stands, and in what steps, metres. */
 const SHIFT = 150;
 const STEP = 10;
-/** The prevailing wind at SFO blows from about 290°: the socks stream towards 110°, map radians from east. */
-export const DOWNWIND = ((90 - 110) * Math.PI) / 180;
 /** The runway ends the simulation lands on, in either plan: those with an ILS. */
 export const ILS_ENDS = [...new Set([...WEST_PLAN.arrivals, ...SOUTHEAST_PLAN.arrivals])];
 /**
@@ -264,7 +264,7 @@ export function airfieldFurniture(layout: Pick<Layout, 'airfield' | 'roads' | 'r
       const sock = nearest(WINDSOCK_IN, WINDSOCK_OUT, (along, side, off) => clear(...at(along, side * (out + off)), WINDSOCK_CLEAR));
       if (sock) {
         const [x, y] = at(sock[0], sock[1] * (out + sock[2]));
-        furniture.socks.push({ x, y, h: 0, facing: DOWNWIND });
+        furniture.socks.push({ x, y, h: 0, facing: 0 });
       }
       // The units in a row out from the runway's edge, the first nearest it.
       const units = (along: number, side: number): [number, number][] => Array.from({ length: 4 }, (_, k) => at(along, side * (out + PAPI_OUT + k * PAPI_SPACING)));
@@ -445,7 +445,8 @@ const KIT = {
   displays: 'stand-docking-guidance-display-2a0b05',
 } as const satisfies Record<Exclude<keyof Furniture, 'floodlights'>, string>;
 
-export function buildAirfieldProps(furniture: Furniture, models: Models): THREE.Group {
+export function buildAirfieldProps(furniture: Furniture, models: Models) {
+  let updateWind: ((wind: Wind) => void) | undefined;
   const group = new THREE.Group();
   group.name = 'airfield-props';
   const material = flatMaterial();
@@ -453,8 +454,9 @@ export function buildAirfieldProps(furniture: Furniture, models: Models): THREE.
     const model = models.get(id);
     if (!model || !furniture[kind].length) continue;
     const mesh = propInstances(model, material, furniture[kind], `airfield-${kind}`);
+    if (kind === 'socks') updateWind = animateWindsocks(mesh);
     mesh.castShadow = true;
     group.add(mesh);
   }
-  return group;
+  return { group, updateWind };
 }

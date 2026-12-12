@@ -8,7 +8,7 @@ import { SOUTHEAST_PLAN, WEST_PLAN, type RunwayPlan } from './airside/tower.ts';
 import { CONFIG } from './config.ts';
 
 export interface Weather {
-  /** Direction the wind blows from, degrees, and its speed, knots. */
+  /** Direction the wind blows from, degrees magnetic, and its speed, knots. */
   windFrom: number;
   windKnots: number;
   /** Visibility, statute miles, and the cloud ceiling, feet. */
@@ -27,7 +27,48 @@ export const WEATHER_PRESETS: { id: string; label: string; weather: Weather }[] 
   { id: 'storm', label: 'Southeast storm', weather: { windFrom: 150, windKnots: 24, visibility: 4, ceiling: 1_800 } },
 ];
 
-/** Heading of runway 28L/28R, degrees. */
+/** Surface wind in map coordinates, pointing downwind in radians from east. */
+export interface Wind {
+  direction: number;
+  knots: number;
+}
+
+export function windOnMap(weather: Weather): Wind {
+  const fromTrue = weather.windFrom + CONFIG.weather.variationEast;
+  return { direction: ((270 - fromTrue) * Math.PI) / 180, knots: weather.windKnots };
+}
+
+/** Magnetic bearing of a map direction, degrees clockwise from magnetic north. */
+export function magneticBearing(direction: number): number {
+  return (450 - CONFIG.weather.variationEast - (direction * 180) / Math.PI) % 360;
+}
+
+/** The wind the aircraft and windsocks feel. Turn the short way, even across north or on a second change mid-turn. */
+export class SurfaceWind {
+  private target = windOnMap(CLEAR_WEST);
+  private start = this.target;
+  private since = -Infinity;
+
+  set(weather: Weather, now: number, immediate: boolean): void {
+    this.start = this.at(now);
+    this.target = windOnMap(weather);
+    this.since = immediate ? -Infinity : now;
+  }
+
+  at(time: number): Wind {
+    const t = (time - this.since) / CONFIG.weather.windChange;
+    if (t >= 1) return this.target;
+    if (t <= 0) return this.start;
+    const angle = this.target.direction - this.start.direction;
+    const f = t * t * (3 - 2 * t);
+    return {
+      direction: this.start.direction + Math.atan2(Math.sin(angle), Math.cos(angle)) * f,
+      knots: this.start.knots + (this.target.knots - this.start.knots) * f,
+    };
+  }
+}
+
+/** Heading of runway 28L/28R, degrees magnetic. */
 const HEADING_28 = 284;
 const { turnSoutheast: TURN_SOUTHEAST, turnWest: TURN_WEST, pairedCeiling: PAIRED_CEILING, pairedVisibility: PAIRED_VISIBILITY } = CONFIG.weather;
 

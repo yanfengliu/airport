@@ -144,8 +144,11 @@ export class TaxiNet {
     }
     for (const runway of airfield.runways) {
       for (const [end, other] of [[runway.ends[0], runway.ends[1]], [runway.ends[1], runway.ends[0]]] as const) {
-        const ux = (other.x - end.x) / runway.length;
-        const uy = (other.y - end.y) / runway.length;
+        // The mapped length is rounded to decimetres. Use the endpoints themselves for
+        // the unit vector so a metre of ground speed is a metre along the runway.
+        const length = Math.hypot(other.x - end.x, other.y - end.y);
+        const ux = (other.x - end.x) / length;
+        const uy = (other.y - end.y) / length;
         const nodes: { node: number; along: number }[] = [];
         this.nodes.forEach((n, index) => {
           if (!n.rwy.includes(runway.id)) return;
