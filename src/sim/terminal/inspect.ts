@@ -31,6 +31,8 @@ export interface PersonInspection {
   flightSummary: string | null;
   routeSummary: string | null;
   gate: string | null;
+  /** The terminal entrance for an international arrival parked at a remote stand. */
+  arrivalVia?: string;
   post: string | null;
   shift: string | null;
   bags: InspectedBagLink[];

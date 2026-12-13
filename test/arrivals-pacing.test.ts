@@ -1,6 +1,7 @@
 // The morning opening used to send all 1,307 passengers on five parked flights back through
 // their cabin doors at once. Count people, including everyone in each travel party.
 import { expect, it } from 'vitest';
+import { describeEntity, type PickSources } from '../src/app/inspect.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { ACT, BRIDGE_FLOW, STEP } from '../src/sim/terminal/people.ts';
@@ -43,6 +44,18 @@ it('opens with people coming off their aircraft, walking to each passport hall a
   const waiting = (line: number[]) => line.reduce((n, id) => n + p.size[id], 0);
   const unloading = [...sim.airside.book.visits.values()].filter(v => v.rotation.customs && v.deplaned > 0 && v.deplaned < v.rotation.paxIn);
   expect(unloading.reduce((n, v) => n + v.rotation.paxIn - v.deplaned, 0)).toBeGreaterThan(300);
+  // A remote aircraft and its terminal doorway have different identifiers. A traveller
+  // selected at the apparent dead end of G used to say only “Gate R80”.
+  const remote = [...t['fromAbroad']].find(([id, { serial }]) =>
+    p.serial[id] === serial && p.floor[id] === FLOOR.airside && sim.airside.book.visits.get(p.visit[id])?.stand === 'R80');
+  expect(remote).toBeDefined();
+  const [id, { serial }] = remote!;
+  const gate = t.plan.holdroom.get('G8')!;
+  const door = t.galleryDoors.get(gate.id)!;
+  const start = p.plannedPath(id).find(point => point.floor === FLOOR.arrivals)!;
+  expect(Math.hypot(start.x - door.approach.x, start.y - door.approach.y)).toBeLessThan(0.01);
+  const card = describeEntity(sim, { kind: 'person', serial }, true, {} as PickSources, () => {})!;
+  expect(JSON.stringify(card.rows.find(([key]) => key === 'Flight'))).toContain('Stand R80 → Gate G8');
   const crossing = new Set<number>();
   for (const [i, q] of queues.entries()) {
     const hall = halls[i];

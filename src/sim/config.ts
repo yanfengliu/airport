@@ -539,6 +539,9 @@ export const CONFIG = {
      */
     arrived: 12,
     enterReach: 30,
+    // International gallery entrances, metres from the wall to each end of the crossing,
+    // extra depth under cover, half the opening, clearance to a corner, search step and body clearance.
+    gallery: { outside: 2.5, inside: 2.2, cover: 1.5, halfWidth: 2, margin: 0.5, step: 0.5, clear: 0.6 },
     /**
      * How a walker picks its way ahead (`LookAhead`, src/sim/behaviour/walking/steering.ts): of the
      * next `cells` cells down the field, 40 m of it, it walks straight to the furthest it can reach

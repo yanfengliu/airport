@@ -18,7 +18,6 @@ import { PURPOSE } from '../roads/airport.ts';
 import type { RoadSim } from '../roads/roads.ts';
 import type { Vehicle, VehicleKind } from '../roads/traffic.ts';
 import type { CurbAction, CurbWaypoint, People } from './people.ts';
-import { arrivalEnvelope } from './arrival-envelope.ts';
 import { FLOOR, type Place, type TerminalPlan } from './plan.ts';
 
 /** Lateral offset from a kerb rim when alighting from or boarding a stopped vehicle, metres. */
@@ -426,7 +425,7 @@ export class CurbWalks {
   private readonly personHold = new Map<number, { vehicleId: number; direction: 'dropOff' | 'pickUp' }>();
   private now = 0;
 
-  constructor(layout: Layout, plan: TerminalPlan, people: People, obstacles: readonly Obstacles[]) {
+  constructor(layout: Layout, plan: TerminalPlan, people: People, obstacles: readonly Obstacles[], glass: readonly [number, number, number, number][]) {
     this.layout = layout;
     this.plan = plan;
     this.people = people;
@@ -584,7 +583,6 @@ export class CurbWalks {
     const passages = this.doors.filter((a) => a.door.floor === 'arrivals')
       .flatMap((a) => curbPassage([a.promenade, ...a.entry]));
     for (const path of this.arrivalPromenades) passages.push(...curbPassage(path, 1));
-    const glass = arrivalEnvelope(layout.terminals, plan).glazing();
     this.arrivalFront = splitCurbWalls(glass, plan.curbDoors.filter((d) => d.floor === 'arrivals'), CURB_DOOR_HALF, passages);
   }
 

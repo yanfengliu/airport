@@ -45,6 +45,7 @@ import { STRAIGHT, UNREACHABLE } from '../behaviour/walking/grid.ts';
 import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
 import { PassengerBridges, type ParkedAircraft, type Passage } from './passenger-bridges.ts';
 import { ACT, BRIDGE_FLOW, CURB_FLOW, DOING, People, POSE, ROLE, STEP, STEPS, type CurbAction, type CurbWaypoint, type PathVertex } from './people.ts';
+import { arrivalEnvelope } from './arrival-envelope.ts';
 import { CurbWalks } from './curb-walk.ts';
 import { GarageWalks, type GarageDepartingRider, type GarageElevatorIn, type GarageElevatorOut } from './garage-walk.ts';
 import type { RoadSim } from '../roads/roads.ts';
@@ -73,6 +74,7 @@ import { keepPosts, shiftCount, shiftDue, shiftStart, worked, type Duty, type He
 import { wanderTo } from '../behaviour/work/wander.ts';
 import { showUp } from '../behaviour/arrivals/show-up.ts';
 import { hourIndex, hourOfDay } from '../behaviour/time/day.ts';
+import { galleryDoors, type GalleryDoor } from './gallery-doors.ts';
 import { openWhereCrossed, type FloorArea } from './doorways.ts';
 import type { Stop, Train, Transit, TransitRoute } from '../transit/trains.ts';
 import { AirTrainPassengers, type Rider } from './airtrain.ts';
@@ -754,6 +756,7 @@ interface StaffRoute {
 
 export class Terminals {
   readonly plan: TerminalPlan;
+  readonly galleryDoors: ReadonlyMap<number, GalleryDoor>;
   readonly people: People;
   readonly stats: TerminalStats;
   readonly bridges: PassengerBridges;
@@ -1161,19 +1164,6 @@ export class Terminals {
       }
     }
     this.applyDoorways(openWhereCrossed(this.plan.walls, [], fronts));
-    // Customs' secondary rooms are walled, but for their doors: those passing go round them, and
-    // those sent there, and its officers, go in and out by the doors. Walls inside as the map's are,
-    // to be drawn and walked round with them, kept from as a shop's are.
-    const customsWalls = this.fittings.customsExits.flatMap((e) => {
-      const walls: IndoorWall[] = [];
-      for (let i = 0; i < e.walls.length; i += 4) walls.push({ floor: e.floor === FLOOR.arrivals ? 'arrivals' : 'departures', pts: e.walls.slice(i, i + 4) });
-      return walls;
-    });
-    for (const w of customsWalls) this.eachPiece(w.floor, w.pts, (floor, ax, ay, bx, by) => this.plan.grids[floor].addWall(ax, ay, bx, by, CONFIG.walking.roomWallThrough));
-    if (customsWalls.length) {
-      this.plan.walls = [...this.plan.walls, ...customsWalls];
-      this.innerWalls = new InnerWalls(this.plan.walls, this.plan.closed, this.plan.piecesOn);
-    }
     // The lines' ropes are walls to walkers: someone passing goes round a line, and someone joining
     // it comes round the outside to its entrance rather than across its lanes. So are the sides of
     // the furniture nobody walks through: a 2.5 m cell is counted furnished only when its middle is
@@ -1182,8 +1172,11 @@ export class Terminals {
     // it is in the way on (`TerminalPlan.floorsAt`), both of check-in and the gates where they are
     // one slab, and its own alone where check-in is a storey over the gates.
     const obstacles = [new Obstacles(), new Obstacles(), new Obstacles()];
+    // Locate the entrances with the fittings in place. Recutting the mapped walls resets
+    // the grids, so apply these walking costs once the last openings are in.
+    const fittedWalls: [number, number, number, number, number, number][] = [];
     const wall = (through: number) => (floor: number, ax: number, ay: number, bx: number, by: number): void => {
-      this.plan.grids[floor].addWall(ax, ay, bx, by, through);
+      fittedWalls.push([floor, ax, ay, bx, by, through]);
       obstacles[floor].add(ax, ay, bx, by);
     };
     for (const rope of this.fittings.ropes) this.eachPiece(rope.floor, rope.pts, wall(WALL_THROUGH));
@@ -1219,13 +1212,41 @@ export class Terminals {
       for (const floor of floorsIn(this.plan.floorsAt(f.floor, f.x, f.y))) this.solids[floor].add(f.x, f.y, f.heading, f.length, f.width);
     }
     // The walls, and the glass along the floors' edges where a road runs through them, each at the height it was made for.
-    for (const w of this.plan.walls) this.eachPiece(w.floor, w.pts, (floor, ax, ay, bx, by) => obstacles[floor].add(ax, ay, bx, by));
+    for (const w of this.plan.walls) if (w.floor === 'departures') this.eachPiece(w.floor, w.pts, onlyStoodRound);
     for (const w of this.plan.roadside) this.eachPiece(w.floor, w.pts, (floor, ax, ay, bx, by) => obstacles[floor].add(ax, ay, bx, by), w.h);
     // The walls and glass drawn round shops, cafés, lounges and restrooms are walls to walkers too,
     // who go in and out by their doors, doorways and open sides (`roomWalls`).
     for (const r of this.fittings.rooms) {
       for (const piece of roomWalls(r, layout.terminals.areas[r.room].poly.outer)) this.eachPiece(r.floor, piece.pts, wall(CONFIG.walking.roomWallThrough));
     }
+    const glass = arrivalEnvelope(layout.terminals, this.plan).glazing();
+    const frontage = new Obstacles();
+    for (const panel of glass) frontage.add(...panel);
+    this.galleryDoors = galleryDoors(layout.terminals, this.plan, obstacles, frontage);
+    const { outside, inside, cover, halfWidth } = CONFIG.walking.gallery;
+    // Cut through the whole approach, including the overlapping returns near the tip of A.
+    const offset = (inside - outside - cover) / 2;
+    const openings: FloorArea[] = [...new Set(this.galleryDoors.values())].map(({ x, y, heading }) => ({
+      floor: 'arrivals', heading, halfL: inside - offset, halfW: halfWidth,
+      x: x + offset * Math.cos(heading), y: y + offset * Math.sin(heading),
+    }));
+    this.applyDoorways(openWhereCrossed(this.plan.walls, [], openings));
+    for (const w of this.plan.walls) if (w.floor === 'arrivals') this.eachPiece(w.floor, w.pts, onlyStoodRound);
+    // Customs' secondary rooms are walled, but for their doors: those passing go round them, and
+    // those sent there, and its officers, go in and out by the doors. Walls inside as the map's are,
+    // to be drawn and walked round with them, kept from as a shop's are.
+    const customsWalls = this.fittings.customsExits.flatMap((e) => {
+      const walls: IndoorWall[] = [];
+      for (let i = 0; i < e.walls.length; i += 4) walls.push({ floor: e.floor === FLOOR.arrivals ? 'arrivals' : 'departures', pts: e.walls.slice(i, i + 4) });
+      return walls;
+    });
+    for (const w of customsWalls) this.eachPiece(w.floor, w.pts, (floor, ax, ay, bx, by) => this.plan.grids[floor].addWall(ax, ay, bx, by, CONFIG.walking.roomWallThrough));
+    if (customsWalls.length) {
+      this.plan.walls = [...this.plan.walls, ...customsWalls];
+      this.innerWalls = new InnerWalls(this.plan.walls, this.plan.closed, this.plan.piecesOn);
+    }
+    for (const w of customsWalls) this.eachPiece(w.floor, w.pts, onlyStoodRound);
+    for (const [floor, ax, ay, bx, by, through] of fittedWalls) this.plan.grids[floor].addWall(ax, ay, bx, by, through);
     this.people.obstacles = obstacles;
     // Every exit stands where those leaving the airside walk to it through nothing (`clearExit`).
     for (const [area, exit] of this.plan.exit) this.clearExit(area, exit, obstacles[FLOOR.landside]);
@@ -1235,7 +1256,7 @@ export class Terminals {
       queue.blocked = (x0, y0, x1, y1) => kept.crosses(x0, y0, x1, y1);
     }
     this.bridges = new PassengerBridges(layout, this.plan, this.people, this.fittings, parked);
-    this.curbWalks = new CurbWalks(layout, this.plan, this.people, obstacles);
+    this.curbWalks = new CurbWalks(layout, this.plan, this.people, obstacles, glass);
     // Keep the indoor shortcuts between cells inside, especially across the corner
     // where a projecting claim hall meets the building. The curb walks leave by the cuts.
     for (const panel of this.curbWalks.arrivalFront.panels) obstacles[FLOOR.arrivals].add(...panel);
@@ -1668,6 +1689,22 @@ export class Terminals {
     return id;
   }
 
+  /** Switch cutaways under the gate canopy, then walk through the opening before
+   * taking the field to passport control. The two floors meet at the same height. */
+  private sterileEntry(holdroom: Place): number[] {
+    let steps = this.sterileWays.get(holdroom.id);
+    if (steps) return steps;
+    const { approach: a, inside: b } = this.galleryDoors.get(holdroom.id)!;
+    steps = [
+      STEP.walk, this.people.addGoalField(FLOOR.airside, [a.cell], a.x, a.y),
+      STEP.point, this.people.addPoint(a.x, a.y),
+      STEP.floor, FLOOR.arrivals,
+      STEP.point, this.people.addPoint(b.x, b.y),
+    ];
+    this.sterileWays.set(holdroom.id, steps);
+    return steps;
+  }
+
   /**
    * The way to a place's line: on the walking grid, then straight to just outside its entrance, so
    * that the walk ends at the entrance, not between its ropes. A checkpoint's line may be joined at
@@ -1676,38 +1713,6 @@ export class Terminals {
    * about that is clear of furniture, and the grid walk ends at the cell nearest it whose middle
    * is clear of furniture and in sight of it.
    */
-  /**
-   * Steps from an international gate (`FLOOR.airside`) into the sterile corridor (`FLOOR.arrivals`)
-   * leading to `customs`: walk to the nearest cell on both floors that reaches `customs` on foot,
-   * then switch floor in place (both floors are at 7.2 m in Boarding Areas A and G, so zero jump).
-   */
-  private sterileEntry(holdroom: Place, customs: Place): number[] {
-    let steps = this.sterileWays.get(holdroom.id);
-    if (steps) return steps;
-    const airGrid = this.plan.grids[FLOOR.airside];
-    const arrGrid = this.plan.grids[FLOOR.arrivals];
-    const fromGate = this.plan.field(holdroom);
-    const toCustoms = this.plan.field(customs);
-    let bestCell = -1;
-    let bestCost = UNREACHABLE;
-    for (let c = 0; c < airGrid.count; c += 1) {
-      const d = fromGate[c];
-      if (d >= bestCost) continue;
-      const ac = arrGrid.cellAt(airGrid.cx[c], airGrid.cy[c]);
-      if (ac < 0 || toCustoms[ac] === UNREACHABLE) continue;
-      bestCost = d;
-      bestCell = c;
-    }
-    if (bestCell >= 0) {
-      const [x, y] = [airGrid.cx[bestCell], airGrid.cy[bestCell]];
-      steps = [STEP.walk, this.people.addGoalField(FLOOR.airside, [bestCell], x, y), STEP.point, this.people.addPoint(x, y), STEP.floor, FLOOR.arrivals];
-    } else {
-      steps = [STEP.floor, FLOOR.arrivals];
-    }
-    this.sterileWays.set(holdroom.id, steps);
-    return steps;
-  }
-
   private entryWay(place: Place): number[] {
     let way = this.entryWays.get(place.id);
     if (way) return way;
@@ -4572,7 +4577,7 @@ export class Terminals {
     let entrancePlace: Place | undefined;
     if (customs) {
       if (!pastBooth) {
-        if (start.floor !== customs.floor) steps.push(...this.sterileEntry(start, customs));
+        if (start.floor !== customs.floor) steps.push(...this.sterileEntry(start));
         steps.push(...this.entryWay(customs), STEP.queue, this.queueAt(customs));
       }
       entrancePlace = customs;
@@ -7000,6 +7005,8 @@ export class Terminals {
     const visit = visitId !== null ? this.book.visits.get(visitId) : undefined;
     const dir: 'departing' | 'arriving' = kind === KIND.arriving ? 'arriving' : 'departing';
     const brief = formatFlightBrief(visit, dir);
+    const transfer = dir === 'arriving' && visit?.rotation.customs && !this.plan.holdroom.has(visit.stand)
+      ? this.holdroomOfStand.get(visit.stand) : undefined;
     const roleLabel = connecting
       ? size > 1 ? `Connecting party (${size})` : 'Connecting passenger'
       : kind === KIND.arriving
@@ -7221,6 +7228,7 @@ export class Terminals {
       flightSummary: brief?.flight ?? null,
       routeSummary: brief?.route ?? null,
       gate: brief?.gate ?? null,
+      arrivalVia: transfer && this.galleryDoors.has(transfer.id) ? transfer.name : undefined,
       post: null,
       shift: null,
       bags,

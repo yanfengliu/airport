@@ -36,6 +36,7 @@ import type { FloorRect } from '../../sim/terminal/arrival-cells.ts';
 import { terminalGlazing, type Wall } from './gallery-walls.ts';
 import { GATE_SIGN_MODEL, gateSignFaces, gateSigns } from './gate-signs.ts';
 import { baggageServiceFaces, baggageServicePanels } from './baggage-service.ts';
+import { galleryEntrances } from './gallery-entrances.ts';
 import { customsSigns } from './customs-signs.ts';
 import { merchandiseGlass, merchandisePlacement, shopMerchandise } from './shop-merchandise.ts';
 import { buildingFinishes, finishFor, panelledWall } from './terminal-finishes.ts';
@@ -952,7 +953,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     wallsOf(lv);
     fittingsOf(lv);
     if (lv === 'up') groups.up.add(checkinBags.group, buildCheckinCollectors(network, models), trays);
-    else groups.down.add(claimBags.group, buildClaimFeeders(network, models));
+    else groups.down.add(claimBags.group, buildClaimFeeders(network, models), ...galleryEntrances(terminals, material));
   };
   const ready = new Set<InsideLevel>();
   const build = (which: InsideLevel): void => {

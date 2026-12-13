@@ -756,7 +756,8 @@ export function describeEntity(
     if (p.category === 'passenger') {
       if (p.flightSummary) {
         const plane = aircraftForVisit(sim, p.visitId);
-        const detail = [p.routeSummary, p.gate ? `Gate ${p.gate}` : null].filter(Boolean).join(' · ');
+        const gate = p.arrivalVia ? `Stand ${p.gate} → ${p.arrivalVia}` : p.gate ? `Gate ${p.gate}` : null;
+        const detail = [p.routeSummary, gate].filter(Boolean).join(' · ');
         rows.push([
           'Flight',
           plane
