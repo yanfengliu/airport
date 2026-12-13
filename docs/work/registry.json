@@ -84,6 +84,10 @@
     {
       "id": 20,
       "theme": "airtrain"
+    },
+    {
+      "id": 21,
+      "theme": "gallery-entrances"
     }
   ]
 }
