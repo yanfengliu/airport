@@ -26,6 +26,7 @@ import { buildKitBuildings, kitBuildings } from './static/kit-buildings.ts';
 import { buildGround } from './static/ground.ts';
 import { buildTower } from './static/landmarks.ts';
 import { buildRail } from './static/rail.ts';
+import { buildRoadLamps } from './static/road-lamps.ts';
 import { ELEVATED_FROM, buildRoads } from './static/roads.ts';
 import { INTERNATIONAL_MAIN_HALL, buildTerminalShells } from './static/terminals.ts';
 import { facadeTextures } from './textures.ts';
@@ -152,7 +153,9 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map()): St
   group.add(tower.group);
   glows.push({ material: tower.glass, strength: 0.5 });
 
-  const lights = new Lights(layout.airfield, layout.roads, layout.land, undefined, furniture ? airfieldLamps(furniture) : null);
+  const lamps = buildRoadLamps(layout, cutAway, paving);
+  group.add(lamps.mesh);
+  const lights = new Lights(layout.airfield, layout.roads, layout.land, undefined, furniture ? airfieldLamps(furniture) : null, lamps);
   group.add(lights.group);
   const glow = buildGroundGlow(layout.airfield, layout.roads, cutAway);
   group.add(glow.mesh);

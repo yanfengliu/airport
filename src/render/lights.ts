@@ -4,6 +4,7 @@
 
 import * as THREE from 'three';
 import type { Airfield, Land, Roads } from '../shared/layout.ts';
+import type { RoadLamps } from './static/road-lamps.ts';
 
 const vertexShader = /* glsl */ `
   attribute vec3 colour;
@@ -20,6 +21,9 @@ const vertexShader = /* glsl */ `
     float distance = -mv.z;
     float on = 1.0;
     if (flash.x > 0.0) on = step(fract((uTime - flash.z) / flash.x), flash.y);
+    // A road light shines from below its opaque housing. Fade the halo as the view
+    // crosses the horizontal, so it cannot surround a dark metal cap from overhead.
+    if (flash.x < 0.0) on = 1.0 - smoothstep(0.0, 0.13, (cameraPosition.y - position.y) / max(1.0, length(mv.xyz)));
     float fog = exp(-uFog * uFog * distance * distance);
     // Size in pixels: true size when near, never smaller than a dot when far.
     float px = size * uScale / max(1.0, distance);
@@ -103,6 +107,8 @@ const GREEN: [number, number, number] = [0.15, 1, 0.35];
 const BLUE: [number, number, number] = [0.2, 0.42, 1];
 const AMBER: [number, number, number] = [1, 0.72, 0.2];
 const SODIUM: [number, number, number] = [1, 0.74, 0.42];
+/** A negative flash period denotes a steady light with a shield above it. */
+const SHIELDED = -1;
 
 /** Points every `spacing` metres along a polyline of x, y pairs, offset sideways by `offset`. */
 function along(pts: readonly number[], stride: number, spacing: number, offset: number, each: (x: number, y: number, h: number, distance: number) => void): void {
@@ -143,6 +149,7 @@ export class Lights {
   readonly group = new THREE.Group();
   private readonly material = makeMaterial();
   private readonly dynamic: THREE.Points;
+  private readonly street?: { mesh: THREE.Mesh; geometry: THREE.BufferGeometry; kept: number };
   private readonly capacity: number;
   private used = 0;
 
@@ -152,7 +159,7 @@ export class Lights {
    * nearer the runway as a pilot on the slope sees them; and the rotating beacon. Without it each
    * floodlight hangs ahead of its gate's stop point.
    */
-  constructor(airfield: Airfield, roads: Roads, land: Land, capacity = 24_000, furniture: AirfieldLamps | null = null) {
+  constructor(airfield: Airfield, _roads: Roads, land: Land, capacity = 24_000, furniture: AirfieldLamps | null = null, lamps?: RoadLamps) {
     this.group.name = 'lights';
     this.capacity = capacity;
     const list = new LightList();
@@ -233,15 +240,13 @@ export class Lights {
     // ---- approach-light piers in the bay --------------------------------------------------
     for (const pier of land.piers) along(pier, 2, 30, 0, (x, y) => list.add(x, y, 3.4, WHITE, 2.2));
 
-    // ---- street lighting on the bigger roads ----------------------------------------------
-    for (const e of roads.edges) {
-      if (e.tunnel || e.cls === 'airside' || e.cls === 'service' || e.cls === 'local') continue;
-      const spacing = e.cls.startsWith('motorway') ? 55 : 42;
-      const side = (e.lanes + e.back) * 1.9 + 2;
-      along(e.pts, 3, spacing, side, (x, y, h) => list.add(x, y, h + 9, SODIUM, 5));
-    }
+    // The lamps on omitted decks come last. Shorten the same draw in the Arrivals view.
+    for (const s of lamps?.sites ?? []) if (!s.cut) list.add(s.x, s.y, s.h, SODIUM, 1.55, SHIELDED);
+    const kept = list.positions.length / 3;
+    for (const s of lamps?.sites ?? []) if (s.cut) list.add(s.x, s.y, s.h, SODIUM, 1.55, SHIELDED);
 
     const fixed = new THREE.Points(list.geometry(), this.material);
+    if (lamps) this.street = { mesh: lamps.mesh, geometry: fixed.geometry, kept };
     fixed.name = 'fixed-lights';
     fixed.frustumCulled = false;
     fixed.renderOrder = 20;
@@ -290,6 +295,10 @@ export class Lights {
 
   /** Finish the frame: `night` is 0 by day and 1 in full dark; `seconds` drives the flashing. */
   end(seconds: number, night: number, viewportHeight: number, fovDegrees: number, fogDensity: number): void {
+    if (this.street) {
+      const { mesh, geometry, kept } = this.street;
+      geometry.setDrawRange(0, mesh.visible ? geometry.attributes.position.count : kept);
+    }
     const g = this.dynamic.geometry;
     g.setDrawRange(0, this.used);
     for (const name of ['position', 'colour', 'size', 'flash'] as const) g.attributes[name].needsUpdate = true;
