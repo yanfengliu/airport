@@ -1,8 +1,29 @@
-import { Matrix4, Quaternion, Vector3 } from 'three';
+import { BufferGeometry, Matrix4, Quaternion, Vector3 } from 'three';
 import source from './claim-motion-v1.json' with { type: 'json' };
 import type { Model } from './library.ts';
 import { seatPassenger, type PassengerSeat } from './seated-pose.ts';
 import { cafeFrames, fitCafeMotion } from './cafe-motion.ts';
+import { fitRegisterMotion, registerFrames } from './register-motion.ts';
+import { foundryStaff } from './foundry-wardrobe.ts';
+
+/** The shop uniform includes a pitcher welded to its right palm. A cashier
+ * needs an empty hand. Keep the same trim on the jacket and leave the
+ * original model and its shared vertex buffers intact. */
+function workingHands(model: Model): BufferGeometry {
+  const source = model.geometry;
+  if (model.info.id !== foundryStaff.shop || !source.index) return source;
+  const { bone, slot } = source.attributes;
+  const keep: number[] = [];
+  const triangles = source.index.array;
+  const prop = (i: number) => bone.getX(i) === 13 && slot.getX(i) >= 13;
+  for (let i = 0; i < triangles.length; i += 3) {
+    const a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
+    if (!(prop(a) && prop(b) && prop(c))) keep.push(a, b, c);
+  }
+  const uniform = new BufferGeometry();
+  for (const [name, attribute] of Object.entries(source.attributes)) uniform.setAttribute(name, attribute);
+  return uniform.setIndex(keep);
+}
 
 export function claimRig(model: Model, rigId = model.info.id): readonly number[] | undefined {
   return model.info.claimRest ?? source.rigs[(source.actors as Record<string, number>)[rigId]];
@@ -27,7 +48,8 @@ export function withClaimMotions(model: Model, seat?: PassengerSeat): Model {
   const walk = model.info.poses!.walk, held = 2*walk[1]+2, lifts = 5*10;
   const run = model.info.poses!.run, running = run && run[1] > 1 ? run[1] : 0, idle = model.info.poses!.idle, own = 2*walk[1]+running+2*idle[1];
   const sip = seat && model.info.poses?.sit ? cafeFrames(seat) : 0;
-  const atlas = new Float32Array(existing.length + (count+source.clips.pickup.hips.length/3+held+lifts+own+ACT_STILL+2*walk[1]+sip)*stride);
+  const till = registerFrames(model, seat);
+  const atlas = new Float32Array(existing.length + (count+source.clips.pickup.hips.length/3+held+lifts+own+ACT_STILL+2*walk[1]+sip+till)*stride);
   atlas.set(existing);
   const poses = { ...model.info.poses }, rot = new Quaternion(), offset = new Vector3(), unit = new Vector3(1,1,1);
   const world = source.joints.map(() => new Matrix4()), inverse = restWorld.map(v => new Matrix4().makeTranslation(-v.x,-v.y,-v.z));
@@ -131,11 +153,12 @@ export function withClaimMotions(model: Model, seat?: PassengerSeat): Model {
   poses.actEscortWalk=acting(walk[0], walk[1], false, ESCORT_ARMS);
   // The original seated row is also a source for the baggage hold worker's reach.
   if (seat && poses.sit) seatPassenger(model, atlas, poses.sit[0] * stride, restWorld, seat);
-  const derived = { ...model, poses: atlas, info: { ...model.info, poses } };
+  const derived = { ...model, geometry: workingHands(model), poses: atlas, info: { ...model.info, poses } };
   if (seat && sip) {
     poses.sip = [start, sip];
     fitCafeMotion(derived, restWorld, seat);
   }
+  if (till) fitRegisterMotion(derived, restWorld, start + sip);
   result.set(model,derived);
   return derived;
 }
