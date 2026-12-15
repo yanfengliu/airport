@@ -6,6 +6,7 @@
 // gives a crowd of people dressed differently: the customizable part of the library.
 
 import * as THREE from 'three';
+import { fitChest } from './chest-fit.ts';
 
 export interface ModelInfo {
   id: string;
@@ -101,6 +102,9 @@ export function decode(info: ModelInfo, data: ArrayBuffer): Model {
   at += count * (wide ? 4 : 2);
   at = Math.ceil(at / 4) * 4;
   const poses = info.bones ? new Float32Array(data.slice(at)) : null;
+  if (info.source === 'form-foundry' && info.humanBase && info.parts && bones) {
+    fitChest(info.id, info.parts, position, bones, slots);
+  }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
   geometry.setAttribute('slot', new THREE.BufferAttribute(slots.slice(), 1));
