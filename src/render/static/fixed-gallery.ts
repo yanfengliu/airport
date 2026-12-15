@@ -3,8 +3,24 @@
 import * as THREE from 'three';
 import { splitLink } from '../bridge-geometry.ts';
 import { JET_BRIDGE, type BridgeLine } from '../../shared/jet-bridge.ts';
+import type { Layout } from '../../shared/layout.ts';
 
-export function fixedGallery(lines: readonly BridgeLine[], source: THREE.BufferGeometry, sourceFloor: number, material: THREE.Material): THREE.Mesh {
+/** The two outward directions along the wall as seen from the middle of the
+ * doorway. A gate on a vertex has a different wall on either side. */
+function jambAxes(line: BridgeLine, buildings: Layout['terminals']['buildings']) {
+  const { x, y, edge, building } = line.threshold;
+  const ring = buildings.find(b => b.id === building)!.poly.outer;
+  const axis = (step: number) => {
+    let i = step < 0 ? edge : (edge + 2) % ring.length;
+    if (Math.hypot(ring[i] - x, ring[i + 1] - y) < 0.001) i = (i + step + ring.length) % ring.length;
+    const dx = ring[i] - x, dy = ring[i + 1] - y, length = Math.hypot(dx, dy);
+    return { x: dx / length, y: dy / length };
+  };
+  const a = axis(2), b = axis(-2), { heading } = line.fixed[0];
+  return a.x * Math.sin(heading) > a.y * Math.cos(heading) ? [a, b] : [b, a];
+}
+
+export function fixedGallery(lines: readonly BridgeLine[], buildings: Layout['terminals']['buildings'], source: THREE.BufferGeometry, sourceFloor: number, material: THREE.Material): THREE.Mesh {
   source = splitLink(source);
   const vertex = source.getAttribute('position');
   const color = source.getAttribute('color');
@@ -13,6 +29,8 @@ export function fixedGallery(lines: readonly BridgeLine[], source: THREE.BufferG
   const tileLength = max.x - min.x;
   const positions: number[] = [], colours: number[] = [], offsets: number[] = [], indices: number[] = [];
   for (const line of lines) {
+    if (!line.fixed.length) continue;
+    const [rightJamb, leftJamb] = jambAxes(line, buildings);
     line.fixed.forEach((length, index) => {
       const last = index === line.fixed.length - 1;
       const end = last ? length.run : length.length;
@@ -38,7 +56,15 @@ export function fixedGallery(lines: readonly BridgeLine[], source: THREE.BufferG
           const x = along + vertex.getZ(v) * (startMitre * t0 * left + endMitre * t1 * right);
           const offset = vertex.getY(v) - sourceFloor;
           const h = THREE.MathUtils.lerp(length.startHeight, length.endHeight, Math.min(1, along / Math.max(0.001, length.run)));
-          positions.push(length.x0 + ux * x + uy * across, h + offset, -(length.y0 + uy * x - ux * across));
+          // A link can leave at 68 degrees to the normal. A square end then
+          // puts one sidewall in the queue and leaves a gap over the apron on
+          // the other side. Fit the first cross-section to the jambs, leaving
+          // the centreline, slope and the joint at the far end unchanged.
+          const axis = across < 0 ? leftJamb : rightJamb;
+          const mouth = index === 0 ? left : 0;
+          const east = uy * across * (1 - mouth) + axis.x * Math.abs(across) * mouth;
+          const north = -ux * across * (1 - mouth) + axis.y * Math.abs(across) * mouth;
+          positions.push(length.x0 + ux * x + east, h + offset, -(length.y0 + uy * x + north));
           colours.push(color.getX(v), color.getY(v), color.getZ(v));
           offsets.push(offset);
         }

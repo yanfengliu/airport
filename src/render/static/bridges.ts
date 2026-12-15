@@ -133,7 +133,7 @@ export function buildBridges(layout: Pick<Layout, 'airfield' | 'terminals'>, mod
   }
   if (drawn) {
     const material = flatMaterial();
-    const links = fixedGallery(lines, link.geometry, JET_BRIDGE.linkFloor, material);
+    const links = fixedGallery(lines, layout.terminals.buildings, link.geometry, JET_BRIDGE.linkFloor, material);
     const { upper, pedestal } = rotundaParts(rotunda);
     upper.geometry = jointRoofAndFloor(upper.geometry, JET_BRIDGE.linkFloor);
     const parts = [
@@ -149,7 +149,7 @@ export function buildBridges(layout: Pick<Layout, 'airfield' | 'terminals'>, mod
     const source = new MeshBuilder();
     fallbackGallery(source, 0, 0, 3.35, JET_BRIDGE.linkHalf, 0);
     const landings = fallbackFixed(lines);
-    group.add(landings, fixedGallery(lines, source.build(), 0, landings.material as THREE.Material));
+    group.add(landings, fixedGallery(lines, layout.terminals.buildings, source.build(), 0, landings.material as THREE.Material));
   }
   return { group, ends };
 }
