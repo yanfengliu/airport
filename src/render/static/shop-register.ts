@@ -59,7 +59,7 @@ const ACTIONS = [rgb(0xd95746), rgb(0xe6b847), GREEN];
 function register(b: MeshBuilder, f: Fitting, floor: number, { keys, reader }: Surfaces) {
   const c = Math.cos(f.heading), s = Math.sin(f.heading);
   function panel(x: number, y: number, z: number, width: number, length: number, thickness: number,
-    pitch = 0, colour = CASE) {
+    pitch = 0, colour = CASE, slotted = false) {
     const a = Math.sin(pitch), d = Math.cos(pitch), w = width / 2, l = length / 2;
     // u across the panel, v along it, n normal to its visible face.
     function vertex(u: number, v: number, n: number, nx: number, ny: number, nz: number, paint: RGB) {
@@ -73,12 +73,34 @@ function register(b: MeshBuilder, f: Fitting, floor: number, { keys, reader }: S
     }
     face(0, 0, width, length, colour, 0);
     const under = (u: number, v: number) => vertex(u, v, -thickness, 0, -d, a, CASE);
-    b.quad(under(-w, -l), under(w, -l), under(w, l), under(-w, l));
+    // The horizontal pieces sit flush on a solid support.
+    if (pitch) b.quad(under(-w, -l), under(w, -l), under(w, l), under(-w, l));
     for (const side of [-1, 1]) {
       const end = (v: number, n: number) => vertex(side * w, side * v, n, side, 0, 0, CASE);
       b.quad(end(l, 0), end(l, -thickness), end(-l, -thickness), end(-l, 0));
       const edge = (u: number, n: number) => vertex(side * u, side * l, n, 0, side * a, side * d, EDGE);
-      b.quad(edge(-w, 0), edge(-w, -thickness), edge(w, -thickness), edge(w, 0));
+      const strip = (x0: number, x1: number, top: number, bottom: number) =>
+        b.quad(edge(x0, top), edge(x0, bottom), edge(x1, bottom), edge(x1, top));
+      if (side < 0 || !slotted) {
+        strip(-w, w, 0, -thickness);
+        continue;
+      }
+      // A 54 mm card slides into the public end of the reader, parallel to
+      // its key face. The back of the opening lies beyond the inserted tip.
+      const half = 0.029, top = -0.009, bottom = -0.013;
+      strip(-w, -half, 0, -thickness);
+      strip(half, w, 0, -thickness);
+      strip(-half, half, 0, top);
+      strip(-half, half, bottom, -thickness);
+      const rim = [[-half, top], [-half, bottom], [half, bottom], [half, top]];
+      const back = rim.map(([u, n]) => vertex(u, l - 0.018, n, 0, a, d, GUTTER));
+      b.quad(back[0], back[1], back[2], back[3]);
+      for (let i = 0; i < 4; i++) {
+        const j = (i + 1) % 4;
+        const nx = [1, 0, -1, 0][i], ny = [0, 1, 0, -1][i];
+        const wall = (k: number, into: number) => vertex(rim[k][0], l - into, rim[k][1], nx, ny * d, -ny * a, GUTTER);
+        b.quad(wall(i, 0), wall(j, 0), wall(j, 0.018), wall(i, 0.018));
+      }
     }
     return face;
   }
@@ -117,7 +139,7 @@ function register(b: MeshBuilder, f: Fitting, floor: number, { keys, reader }: S
   // The public pad tips towards its user, 3 cm rise per 10 cm back from the
   // edge. Its front row carries the cancel, correct and confirm keys.
   panel(reader.x, deck + 0.045, reader.z, 0.077, 0.065, 0.045);
-  const pad = panel(reader.x, reader.y - 0.002, reader.z, 0.104, 0.144, 0.023, -Math.atan(0.30));
+  const pad = panel(reader.x, reader.y - 0.002, reader.z, 0.104, 0.144, 0.023, -Math.atan(0.30), CASE, true);
   pad(0, -0.035, 0.078, 0.046, GLASS);
   pad(0, -0.032, 0.048, 0.009, CYAN, 0.004);
   for (let row = 0; row < 4; row++) {

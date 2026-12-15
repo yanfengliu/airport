@@ -103,6 +103,14 @@ it('fits the two reachable surfaces and clerk-facing display on every bare staff
     expect(Math.abs(keys.x - clerk.x)).toBeLessThan(0.38);
     expect(customer.z - reader.z).toBeCloseTo(0.59, 4);
     expect(customer.x - reader.x).toBeCloseTo(0.08, 4);
+    const outward = new Vector3(0, -0.30, 1).normalize();
+    const normal = new Vector3(0, 1, 0.30).normalize();
+    const slot = reader.clone().setY(reader.y - 0.002).addScaledVector(outward, 0.072).addScaledVector(normal, -0.011);
+    for (const dx of [-0.032, -0.027, 0, 0.027, 0.032]) {
+      const ray = new Raycaster(slot.clone().setX(slot.x + dx).addScaledVector(outward, 0.01), outward.clone().negate());
+      const hit = ray.intersectObject(mesh)[0];
+      expect(hit.distance, p.name).toBeCloseTo(Math.abs(dx) < 0.029 ? 0.028 : 0.01, 3);
+    }
     for (const target of [keys, reader]) {
       const ray = new Raycaster(target.clone().addScaledVector(down, -0.1), down);
       const hit = ray.intersectObject(mesh)[0];
