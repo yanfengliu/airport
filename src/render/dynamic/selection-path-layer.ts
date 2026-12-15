@@ -148,8 +148,11 @@ export class SelectionPathLayer {
     this.ringMat.color.setHex(path.color);
     this.pinMat.color.setHex(path.color);
 
-    // Adaptive visual scale so paths read crisply both at 15 m close-up and 1,500 m overview!
-    const distScale = Math.max(0.65, Math.min(7.5, cameraDistance * 0.0042));
+    // Keep the walking route between the shoes. At street level a ribbon lifted
+    // for the overview used to cut through the shins of everyone crossing it.
+    const near = path.walker !== undefined ? Math.max(0, Math.min(1, (150 - cameraDistance) / 120)) : 0;
+    const lift = 1 - 0.92 * near;
+    const distScale = Math.max(0.65 - 0.26 * near, Math.min(7.5, cameraDistance * 0.0042));
     const coreHalfW = 0.24 * distScale;
     const haloHalfW = 0.62 * distScale;
 
@@ -181,17 +184,17 @@ export class SelectionPathLayer {
         const o = i * 6;
         // World (x, y, h) -> Three.js (x, h, -y)
         this.corePos[o] = p.x - rx * coreHalfW;
-        this.corePos[o + 1] = p.h + 0.04;
+        this.corePos[o + 1] = p.h + 0.04 * lift;
         this.corePos[o + 2] = -(p.y - ry * coreHalfW);
         this.corePos[o + 3] = p.x + rx * coreHalfW;
-        this.corePos[o + 4] = p.h + 0.04;
+        this.corePos[o + 4] = p.h + 0.04 * lift;
         this.corePos[o + 5] = -(p.y + ry * coreHalfW);
 
         this.haloPos[o] = p.x - rx * haloHalfW;
-        this.haloPos[o + 1] = p.h + 0.01;
+        this.haloPos[o + 1] = p.h + 0.01 * lift;
         this.haloPos[o + 2] = -(p.y - ry * haloHalfW);
         this.haloPos[o + 3] = p.x + rx * haloHalfW;
-        this.haloPos[o + 4] = p.h + 0.01;
+        this.haloPos[o + 4] = p.h + 0.01 * lift;
         this.haloPos[o + 5] = -(p.y + ry * haloHalfW);
       }
       this.coreGeo.setDrawRange(0, (n - 1) * 6);
@@ -207,7 +210,7 @@ export class SelectionPathLayer {
       const speed = spacing * 0.45;
       const offset = (((poseTime * speed) % spacing) + spacing) % spacing;
       let count = 0;
-      const chevScale = Math.max(0.55, distScale * 0.72);
+      const chevScale = Math.max(0.55 - 0.22 * near, distScale * 0.72);
       for (let d = offset + spacing * 0.3; d < total - spacing * 0.25 && count < MAX_CHEVRONS; d += spacing) {
         let lo = 0;
         let hi = n - 2;
@@ -223,9 +226,10 @@ export class SelectionPathLayer {
         const y = a.y + (b.y - a.y) * t;
         const h = a.h + (b.h - a.h) * t;
         const heading = Math.atan2(b.y - a.y, b.x - a.x);
-        this.dummy.position.set(x, h + 0.12, -y);
+        this.dummy.position.set(x, h + 0.12 * lift, -y);
         // Local chevron points toward -Z after rotateX(-PI/2); align -Z with (cos(heading), 0, -sin(heading))
-        this.dummy.rotation.set(0, heading - Math.PI / 2, 0);
+        const pitch = Math.atan2(b.h - a.h, Math.hypot(b.x - a.x, b.y - a.y));
+        this.dummy.rotation.set(pitch, heading - Math.PI / 2, 0, 'YXZ');
         this.dummy.scale.setScalar(chevScale);
         this.dummy.updateMatrix();
         this.chevrons.setMatrixAt(count++, this.dummy.matrix);
@@ -248,11 +252,11 @@ export class SelectionPathLayer {
       this.ringMesh.visible = true;
       this.pinStem.visible = true;
       this.pinHead.visible = true;
-      this.ringMesh.position.set(dest.x, dest.h + 0.08, -dest.y);
+      this.ringMesh.position.set(dest.x, dest.h + 0.08 * lift, -dest.y);
       this.ringMesh.scale.setScalar(pinScale * 1.35 * pulse);
-      this.pinStem.position.set(dest.x, dest.h + 0.08, -dest.y);
+      this.pinStem.position.set(dest.x, dest.h + 0.08 * lift, -dest.y);
       this.pinStem.scale.setScalar(pinScale);
-      this.pinHead.position.set(dest.x, dest.h + 0.08 + 0.15 * Math.sin(poseTime * 2.4) * pinScale, -dest.y);
+      this.pinHead.position.set(dest.x, dest.h + 0.08 * lift + 0.15 * Math.sin(poseTime * 2.4) * pinScale, -dest.y);
       this.pinHead.rotation.set(0, poseTime * 1.1, 0);
       this.pinHead.scale.setScalar(pinScale);
     } else {

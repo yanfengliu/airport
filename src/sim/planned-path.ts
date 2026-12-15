@@ -33,6 +33,8 @@ export interface PathPoint3D {
 }
 
 export interface EntityPlannedPath {
+  /** Walker's serial, also for the route of a carried bag. */
+  walker?: number;
   /** Ordered 3D world polyline along the entity's actual remaining simulation trajectory. */
   points: PathPoint3D[];
   /** Destination marker at the end of the planned route (or active stand/post when stationary). */
@@ -391,7 +393,7 @@ function pathLength(pts: readonly PathPoint3D[]): number {
 }
 
 /** Metres the ribbon of someone's way is drawn over the floor, and metres between the heights it takes from the floor along a stretch. */
-const PATH_LIFT = 0.25;
+export const PATH_LIFT = 0.012;
 const PATH_SAMPLE = 1.25;
 
 /**
@@ -576,12 +578,13 @@ export function plannedPathForEntity(
     // the middle of one cell to the middle of the next, which nobody walks: a staircase down every
     // hall that runs aslant the grid, straight across the ropes of a line.
     const points = overTheFloor((floor, x, y) => t.plan.heightAt(floor, x, y), t.plannedPath(idx));
-    const last = points[points.length - 1] ?? { x: t.people.x[idx], y: t.people.y[idx], h: t.people.h[idx] + 0.25 };
+    const last = points[points.length - 1] ?? { x: t.people.x[idx], y: t.people.y[idx], h: t.people.h[idx] + PATH_LIFT };
     const destFloor: FloorLevelHint = last.h < 2.2 ? (t.people.curb[idx] > 0 ? 'off' : 'arrivals') : 'departures';
     return {
       points,
       destination: { x: last.x, y: last.y, h: last.h, label: info?.headingTo ?? 'Destination', floorHint: destFloor },
       color: info?.category === 'staff' ? COLOR_STAFF : COLOR_PERSON,
+      walker: entity.serial,
       active: pathLength(points) > 1.5,
       floorHint,
     };

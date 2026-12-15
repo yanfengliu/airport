@@ -5,6 +5,7 @@
 
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { entityPlannedPath, type PickSources } from '../src/app/inspect.ts';
 import { SelectionPathLayer } from '../src/render/dynamic/selection-path-layer.ts';
 import {
   floorHintForEntity,
@@ -148,6 +149,20 @@ describe('Entity planned paths, destinations, and floor-level switching', () => 
 
       const plan = plannedPathForEntity(sim, item.ref);
       expect(plan, `${item.label} planned path non-null`).not.toBeNull();
+      if (item.ref.kind === 'person') {
+        expect(plan!.walker).toBe(item.ref.serial);
+        const t = sim.terminals!;
+        const h = t.people.h[t.personBySerial(item.ref.serial)];
+        expect(plan!.points[0].h - h).toBeGreaterThan(0);
+        expect(plan!.points[0].h - h).toBeLessThan(0.02);
+        if (plan!.active) {
+          const feet = { x: plan!.points[0].x - 0.7, y: plan!.points[0].y + 0.1, h };
+          const sources = { people: { positionOfPerson: () => feet } } as unknown as PickSources;
+          const drawn = entityPlannedPath(sim, item.ref, sources)!;
+          expect(drawn.points[0]).toEqual({ ...feet, h: h + 0.012 });
+          expect(drawn.points.slice(1)).toEqual(plan!.points.slice(1));
+        }
+      }
       expect(VALID_FLOORS.has(plan!.floorHint), `${item.label} plan floorHint valid`).toBe(true);
       expect(plan!.points.length, `${item.label} has points`).toBeGreaterThanOrEqual(1);
       expect(plan!.destination, `${item.label} has destination`).not.toBeNull();
@@ -198,6 +213,30 @@ describe('Entity planned paths, destinations, and floor-level switching', () => 
       if (v.gone) continue;
       expect(floorHintForEntity(sim, { kind: 'vehicle', id: v.id })).toBe('off');
     }
+  });
+
+  it('lays a walking route and its moving arrows within a shoe sole of sloping pavement', () => {
+    const layer = new SelectionPathLayer();
+    const points = [{ x: 0, y: 0, h: 7.212 }, { x: 20, y: 15, h: 8.212 }];
+    layer.update({ points, destination: null, color: 0, walker: 1, active: true, floorHint: 'departures' }, 6, 2);
+    const floor = (p: THREE.Vector3) => 7.2 + (0.8 * p.x - 0.6 * p.z) / 25;
+    const lengths: number[] = [];
+    for (const child of layer.group.children) {
+      if (!(child instanceof THREE.Mesh) || !child.visible) continue;
+      const p = child.geometry.getAttribute('position');
+      const arrows = child instanceof THREE.InstancedMesh;
+      const m = new THREE.Matrix4();
+      for (let i = 0; i < (arrows ? child.count : 1); i++) {
+        if (arrows) child.getMatrixAt(i, m);
+        for (let j = 0; j < (arrows ? p.count : points.length * 2); j++) {
+          const q = new THREE.Vector3().fromBufferAttribute(p, j).applyMatrix4(m);
+          lengths.push(q.y - floor(q));
+        }
+      }
+    }
+    expect(lengths.length).toBeGreaterThan(8);
+    expect(Math.min(...lengths)).toBeGreaterThan(0);
+    expect(Math.max(...lengths)).toBeLessThan(0.025);
   });
 
   it('renders 3D planned-path ribbons, marching chevrons, and destination beacon with zero pause drift', () => {

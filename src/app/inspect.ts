@@ -17,6 +17,7 @@ import {
   inspectGarageCar,
   inspectRoadVehicle,
   levelOfEntity,
+  PATH_LIFT,
   plannedPathForEntity,
   trainCar,
   type EntityPlannedPath,
@@ -381,6 +382,10 @@ export function entityPlannedPath(sim: Sim, entity: SelectedEntity, sources: Pic
   if (entity.kind === 'aircraft' && path?.active) {
     const start = entityWorldPosition(sim, entity, sources);
     if (start) path.points[0] = start;
+  } else if (path?.active && path.walker !== undefined) {
+    // The display interpolates the last half second. Start at the shoes we actually see.
+    const feet = sources.people.positionOfPerson(path.walker);
+    if (feet) path.points[0] = { ...feet, h: feet.h + PATH_LIFT };
   }
   return path;
 }
