@@ -1963,11 +1963,14 @@ export class BaggageLogistics {
           return true;
         }
         bag.stage = 'intakeBelt';
-        // Near the feed hood (last 25% of feeder) make it visible in BOTH Arrivals and Baggage cutaways; once inside the hood (`frac >= 0.99`), hide until carousel release!
+        // Only the final segment under the hood is drawn on the public floor (buildClaimFeeders).
+        // Keep the camera in Baggage for the private run, whose length varies by dock.
         const frac = Math.max(0, Math.min(1, (now - beltStart) / Math.max(1, targetFeed - beltStart)));
-        bag.zone = frac >= 0.99 ? 'hidden' : frac >= 0.72 ? 'arrivals' : 'baggage';
+        const distance = frac * intake.feeder.length;
+        const hood = intake.feeder.cum[intake.feeder.pts.length - 2];
+        bag.zone = frac >= 0.99 ? 'hidden' : distance >= hood ? 'arrivals' : 'baggage';
         bag.workerId = intakeWorkerId;
-        samplePath3DInto(intake.feeder, frac * intake.feeder.length, pose);
+        samplePath3DInto(intake.feeder, distance, pose);
         this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
         if (frac < 0.99) {
           bag.onBelt = true;

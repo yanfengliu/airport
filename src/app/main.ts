@@ -181,7 +181,7 @@ async function start(): Promise<void> {
       interiors.show(next);
       if (next === 'off' || next === 'baggage') interiors.clearDrawnBags();
     }
-    baggageLogisticsLayer.setInside(next);
+    baggageLogisticsLayer.setInside(next, interiors?.arrivalsFloorAt);
     peopleLayer.group.visible = true;
     peopleLayer.showCurb = true;
     peopleLayer.floors = [cutAway, next === 'departures', next === 'departures'];

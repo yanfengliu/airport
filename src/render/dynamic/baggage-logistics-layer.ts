@@ -18,6 +18,8 @@ import { withClaimMotions } from '../models/claim-motion.ts';
 import { foundryStaff, rampWorker } from '../models/foundry-wardrobe.ts';
 import { Crowd, OUTFITS, flatMaterial, outfitTable, placement, uploadInstances, type Models } from '../models/library.ts';
 import { LuggageBatches, checkedBack } from '../models/luggage.ts';
+import { BELT_PART } from '../static/roller-belt.ts';
+import { GSE_MODELS } from './gse-places.ts';
 import { emptyBaggageCart } from './rig-geometry.ts';
 
 const MAX_TUGS = 256;
@@ -27,6 +29,15 @@ const MAX_BAGS_APRON = 2400;
 const MAX_BAGS_INTERIOR = 3200;
 const IDLE_SECONDS = 2.5;
 const BAG_SCALE = 0.64;
+const DOLLY_BED = 0.52;
+
+type ArrivalsFloor = (x: number, y: number) => number | null;
+
+/** A low claim hall can cut through a tug. A gallery well over its roof leaves it visible from below. */
+function cutsFloor(floor: ArrivalsFloor, x: number, y: number, h: number, height: number): boolean {
+  const slab = floor(x, y);
+  return slab !== null && h < slab && h + height > slab;
+}
 
 function mix(seed: number, salt: number): number {
   let h = (Math.imul(seed >>> 0, 2654435761) ^ Math.imul(salt + 1, 40503)) >>> 0;
@@ -71,6 +82,8 @@ export class BaggageLogisticsLayer {
   private readonly clerkCrowd: Crowd | null;
   private readonly matrix = new THREE.Matrix4();
   private inside: Inside = 'off';
+  private arrivalsFloor?: ArrivalsFloor;
+  private readonly underFloor = new Set<number>();
   maxDistance = 2600;
 
   // Zero-allocation pick caches populated on each rendered frame.
@@ -126,8 +139,9 @@ export class BaggageLogisticsLayer {
     this.clerkCrowd = makeCrowd(models.get(foundryStaff.agent) ?? models.get('check-in-agent-229fce'), 43, 'logistics-clerks', false);
   }
 
-  setInside(next: Inside): void {
+  setInside(next: Inside, arrivalsFloor?: ArrivalsFloor): void {
     this.inside = next;
+    this.arrivalsFloor = next === 'arrivals' ? arrivalsFloor : undefined;
   }
 
   drawnBags(): { count: number; id: Float64Array; pos: Float32Array } {
@@ -175,6 +189,7 @@ export class BaggageLogisticsLayer {
   update(logistics: BaggageLogistics, alpha: number, cameraDistance: number, poseTime: number): void {
     this.pickBagCount = 0;
     this.pickWorkers.length = 0;
+    this.underFloor.clear();
 
     let tugCount = 0;
     let cartCount = 0;
@@ -208,6 +223,17 @@ export class BaggageLogisticsLayer {
         const ch = tug.pcartH + (tug.cartH - tug.pcartH) * alpha;
         const chdg = lerpAngle(tug.pcartHeading, tug.cartHeading, alpha);
 
+        // An intake dock can share a footprint with a public hall. Keep the hitched train,
+        // its driver and its load together in the Baggage view when the floor cuts either half.
+        const floor = this.arrivalsFloor;
+        const container = tug.wide && tug.phase !== 'returning' && tug.phase !== 'approach';
+        const trailerHeight = container ? DOLLY_BED + GSE_MODELS.uld.top : tug.wide ? GSE_MODELS.dolly.top : GSE_MODELS.cart.top;
+        if (floor && (cutsFloor(floor, tx, ty, th, GSE_MODELS.bagtug.top) ||
+            cutsFloor(floor, cx, cy, ch, trailerHeight))) {
+          this.underFloor.add(tug.id);
+          continue;
+        }
+
         if (this.tugMesh && tugCount < MAX_TUGS) {
           this.tugMesh.setMatrixAt(tugCount++, placement(this.matrix, tx, ty, th, thdg));
         }
@@ -215,8 +241,8 @@ export class BaggageLogisticsLayer {
           if (this.dollyMesh && dollyCount < MAX_DOLLIES) {
             this.dollyMesh.setMatrixAt(dollyCount++, placement(this.matrix, cx, cy, ch, chdg));
           }
-          if (this.uldMesh && uldCount < MAX_DOLLIES && tug.phase !== 'returning' && tug.phase !== 'approach') {
-            this.uldMesh.setMatrixAt(uldCount++, placement(this.matrix, cx, cy, ch + 0.52, chdg));
+          if (this.uldMesh && uldCount < MAX_DOLLIES && container) {
+            this.uldMesh.setMatrixAt(uldCount++, placement(this.matrix, cx, cy, ch + DOLLY_BED, chdg));
           }
         } else if (this.cartMesh && cartCount < MAX_CARTS) {
           this.cartMesh.setMatrixAt(cartCount++, placement(this.matrix, cx, cy, ch, chdg));
@@ -242,7 +268,7 @@ export class BaggageLogisticsLayer {
         // Skip bags riding a tug that is still queued inside a portal/stand (`!tug.visible`).
         if (bag.zone === 'apron' && bag.tugId >= 0) {
           const tug = logistics.tug(bag.tugId);
-          if (tug && !tug.visible) continue;
+          if (tug && (!tug.visible || this.underFloor.has(tug.id))) continue;
         }
         // Wide-body bags riding inside a closed ULD container on the apron are carried inside the ULD
         if (bag.zone === 'apron' && bag.wide && (bag.stage === 'apronTug' || bag.stage === 'inboundTug')) continue;
@@ -256,6 +282,14 @@ export class BaggageLogisticsLayer {
         const bx = bag.px + (bag.x - bag.px) * alpha;
         const by = bag.py + (bag.y - bag.py) * alpha;
         const bh = bag.ph + (bag.h - bag.ph) * alpha;
+        if (showArrivals && bag.zone === 'arrivals') {
+          // The last tick can straddle the turn into the hood. An interpolated or queued case
+          // still behind its back wall or outside the nominal rail opening belongs downstairs.
+          const pts = logistics.network.claimIntakes[bag.carousel].feeder.pts;
+          const rear = pts[pts.length - 2], end = pts[pts.length - 1];
+          const dx = end.x - rear.x, dy = end.y - rear.y, x = bx - rear.x, y = by - rear.y;
+          if (x * dx + y * dy < 0 || Math.abs(x * dy - y * dx) > BELT_PART.rail.inner * Math.hypot(dx, dy)) continue;
+        }
         const hdg = lerpAngle(bag.pheading, bag.heading, alpha);
         const pitch = bag.ppitch + (bag.pitch - bag.ppitch) * alpha;
         const back = checkedBack(this.models, bag.id);
@@ -276,7 +310,7 @@ export class BaggageLogisticsLayer {
         if (w.zone === 'baggage' && !showBhs) continue;
         if (w.zone === 'apron') {
           const tug = w.activeTugId !== null ? logistics.tug(w.activeTugId) : undefined;
-          if (!tug || !tug.visible || tug.phase === 'atStandWork' || tug.phase === 'done' || (tug.phase === 'unloadingAtDock' && this.inside === 'off')) continue;
+          if (!tug || !tug.visible || this.underFloor.has(tug.id) || tug.phase === 'atStandWork' || tug.phase === 'done' || (tug.phase === 'unloadingAtDock' && this.inside === 'off')) continue;
         }
         this.drawWorker(w, alpha, poseTime);
       }

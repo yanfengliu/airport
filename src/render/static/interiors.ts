@@ -197,6 +197,8 @@ export interface Interiors {
   build(level: InsideLevel): void;
   /** Whether a level is built. */
   built(level: InsideLevel): boolean;
+  /** Height of the public arrivals floor where drawn, leaving apron and road openings clear. */
+  arrivalsFloorAt(x: number, y: number): number | null;
   /** Show one level, building it first if it is not built yet, and hide the others; 'off' hides them all. */
   show(level: InsideLevel | 'off'): void;
   /** Move the bags and trays; `time` is the simulation's clock, seconds; furniture shows when the camera is near enough. */
@@ -980,6 +982,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     baggage: groups.baggage,
     build,
     built: (which) => ready.has(which),
+    arrivalsFloorAt: (x, y) => common().lower.contains(x, y) ? levelAt('down', x, y) : null,
     show(which): void {
       if (which !== 'off') build(which);
       groups.up.visible = which === 'departures';
