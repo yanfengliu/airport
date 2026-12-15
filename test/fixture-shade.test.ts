@@ -2,6 +2,7 @@ import { Matrix4, Raycaster, ShaderMaterial, Vector3, type Mesh } from 'three';
 import { expect, it } from 'vitest';
 import { placement } from '../src/render/models/library.ts';
 import { fixtureShade } from '../src/render/static/fixture-shade.ts';
+import { cafeTable } from '../src/render/static/cafe-table.ts';
 import { MODEL_OF } from '../src/render/static/interiors.ts';
 import { claimBeltPoint } from '../src/shared/claim-belt.ts';
 import { Sim } from '../src/sim/sim.ts';
@@ -32,7 +33,7 @@ function contacts(mesh: Mesh, x: number, y: number) {
   });
 }
 
-it('covers the café pedestal, all twelve chair feet, counter plinth and trestles of a four-seat bank at their actual model positions', () => {
+it('shades every displayed café leg, pedestal, counter plinth and trestle at its actual model position, leaving the aisle clear', () => {
   const { fittings, plan } = terminals();
   for (const kind of ['table', 'counter', 'waitingSeats'] as const) {
     const f = fittings.items.find(f => f.kind === kind)!;
@@ -41,10 +42,13 @@ it('covers the café pedestal, all twelve chair feet, counter plinth and trestle
     const mesh = fixtureShade(t, lv)!;
     expect(fixtureShade(t, lv === 'up' ? 'down' : 'up')).toBeNull();
     const id = MODEL_OF[kind]!;
-    const p = loadModelsFromDisk([id]).get(id)!.geometry.attributes.position;
+    const model = loadModelsFromDisk([id]).get(id)!;
+    const p = model.geometry.attributes.position;
+    const visible = kind === 'table' ? new Set(cafeTable(model).furniture.index!.array) : null;
     const h = plan.heightAt(f.floor, f.x, f.y);
     const world = placement(new Matrix4(), f.x, f.y, h, f.heading - Math.PI / 2);
     const feet: Vector3[] = [];
+    const removed: Vector3[] = [];
     let plinth = 0;
     for (let i = 0; i < p.count; i++) {
       if (p.getY(i) > 0.025) continue;
@@ -52,6 +56,12 @@ it('covers the café pedestal, all twelve chair feet, counter plinth and trestle
       const leg = kind === 'waitingSeats' || (kind === 'table' && local.length() > 0.3);
       const { x, z } = local.clone().applyMatrix4(world);
       const hits = contacts(mesh, x, -z).filter(hit => Math.abs(hit.h - h - 0.04) < 0.001);
+      if (visible && !visible.has(i)) {
+        expect(local.z).toBeGreaterThan(0.35);
+        expect(hits.every(hit => hit.foot >= 0.06)).toBe(true);
+        if (!removed.some(pad => pad.distanceTo(local) < 0.12)) removed.push(local);
+        continue;
+      }
       if (leg) {
         expect(hits.some(hit => hit.foot < 0.06), kind).toBe(true);
         // Group corners of the same metal pad or chair leg, each at most 8 cm square.
@@ -62,7 +72,11 @@ it('covers the café pedestal, all twelve chair feet, counter plinth and trestle
       }
     }
     if (kind !== 'waitingSeats') expect(plinth).toBeGreaterThan(0);
-    if (kind !== 'counter') expect(feet).toHaveLength(kind === 'table' ? 12 : 4);
+    if (kind === 'table') {
+      expect([...feet, ...removed]).toHaveLength(12);
+      expect(feet).toHaveLength(8);
+      expect(removed).toHaveLength(4);
+    } else if (kind === 'waitingSeats') expect(feet).toHaveLength(4);
   }
 });
 

@@ -67,13 +67,11 @@ export function fixtureShade(t: Terminals, lv: 'up' | 'down'): THREE.Mesh | null
     const h = plan.heightAt(f.floor, x, y), a = f.length / 2, b = f.width / 2;
     const c = Math.cos(heading), s = Math.sin(heading);
     if (f.kind === 'table') {
-      // The café mesh includes a third chair, facing the table from the front,
-      // as well as the two places at its ends. The end chairs turn in by 7°.
+      // The two end chairs used by cafeTable turn in by 7°.
       base(x, y, h, heading, 0.2, 0.2, 0.2, 0.3);
       for (const side of [-1, 1]) {
         base(x + side * c * 0.59, y + side * s * 0.59, h, heading + side * 0.122, 0.14, 0.14, 0.12, 0.16, 0.178, 0.178);
       }
-      base(x + s * 0.59, y - c * 0.59, h, heading, 0.14, 0.14, 0.12, 0.16, 0.178, 0.178);
     } else if (f.kind === 'waitingSeats') {
       beam(x, y, h, heading);
     } else if (f.kind === 'lowtable' || f.kind === 'plant' || f.kind === 'bin') {

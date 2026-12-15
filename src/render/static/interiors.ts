@@ -14,6 +14,8 @@ import { caseLie } from '../../shared/claim-belt.ts';
 import { claimFeed } from './claim-feed.ts';
 import { claimDisplays } from './claim-displays.ts';
 import { fixtureShade, gateArmchairs } from './fixture-shade.ts';
+import { CafeCups, cafeTable } from './cafe-table.ts';
+import { CONFIG } from '../../sim/config.ts';
 import { claimBeltArc, mappedClaimBelt, claimSignFaces } from './arrival-claim.ts';
 import { CURB_DOOR_HEIGHT, splitCurbWalls } from '../../shared/curb-doors.ts';
 import { bridgeLines } from '../../shared/jet-bridge.ts';
@@ -419,6 +421,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   const detail: THREE.Object3D[] = [];
   let declarations: ReturnType<typeof customsSigns> = null;
   let displays: ReturnType<typeof claimDisplays> = null;
+  let cups: CafeCups | undefined;
 
   // What both levels people walk on are drawn from, worked out when the first of them is built.
   let shared: { lower: ReturnType<typeof arrivalsFootprint>; gallery: ReturnType<typeof courtyard3>; merchandise: ReturnType<typeof shopMerchandise> } | null = null;
@@ -895,8 +898,15 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
         tiles.set(key, tile);
       }
       const surfaces = merchandiseGlass(m, flat);
+      const table = id === MODEL_OF.table ? cafeTable(m) : null;
+      if (table && lv === 'up') {
+        cups = new CafeCups(fittings, table.cup, flat, plan.heightAt);
+        groups.up.add(cups.mesh);
+        detail.push(cups.mesh);
+      }
       for (const [key, tile] of tiles) {
         const mesh = propInstances(m, flat, tile, `interior-${lv}-${id}-${key}`);
+        if (table) mesh.geometry = table.furniture;
         if (surfaces) {
           mesh.geometry = surfaces.geometry;
           mesh.material = surfaces.materials;
@@ -1036,6 +1046,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
         claimBags.end();
       }
       if (!ready.has('departures') || !groups.up.visible) return;
+      if (near) cups?.update(world.people, Math.floor(time / CONFIG.dt));
       if (checkinBags.available) {
         // Each receipt is visible from its own release at the desk onto the transverse rear conveyor.
         checkinBags.begin();
