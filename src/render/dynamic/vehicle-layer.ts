@@ -5,6 +5,7 @@
 
 import * as THREE from 'three';
 import type { Roads } from '../../shared/layout.ts';
+import { CONFIG } from '../../sim/config.ts';
 import type { Pose } from '../../sim/roads/pose.ts';
 import { VEHICLE_LENGTH, type Vehicle, type VehicleKind } from '../../sim/roads/traffic.ts';
 import { LIGHT_COLOURS, type Lights } from '../lights.ts';
@@ -52,6 +53,7 @@ const EYE_REACH = 55;
 const MODEL_CAPACITY = 900;
 
 const HEADLIGHT: readonly [number, number, number] = [1, 0.93, 0.78];
+const TAIL: readonly [number, number, number] = [0.40, 0.019, 0.01];
 
 const CAPACITY: Record<VehicleKind, number> = { car: 3200, suv: 1800, van: 700, taxi: 500, shuttle: 260, bus: 160, truck: 500 };
 
@@ -183,7 +185,7 @@ export class VehicleLayer {
         if (this.contact.roll) this.matrix.multiply(this.bank.makeRotationX(this.contact.roll));
         mesh.setMatrixAt(index, this.matrix);
         mesh.setColorAt(index, this.colour.set(v.colour));
-        if (lights) this.lamps(lights, this.farLamps.get(v.kind)!);
+        if (lights) this.lamps(lights, this.farLamps.get(v.kind)!, v, heading);
       }
     }
     for (const [kind, mesh] of this.meshes) {
@@ -217,7 +219,7 @@ export class VehicleLayer {
     if (roll) this.matrix.multiply(this.bank.makeRotationZ(roll));
     f.mesh.setMatrixAt(f.count, this.matrix);
     f.mesh.setColorAt(f.count, this.colour);
-    if (lights) this.lamps(lights, f.lamps);
+    if (lights) this.lamps(lights, f.lamps, v, heading);
     f.count += 1;
     if (v.kind === 'truck' && this.trailer && this.trailer.count < MODEL_CAPACITY) {
       const t = this.trailer;
@@ -226,22 +228,28 @@ export class VehicleLayer {
       if (roll) this.matrix.multiply(this.bank);
       t.mesh.setMatrixAt(t.count, this.matrix);
       t.mesh.setColorAt(t.count, this.colour);
-      if (lights) this.lamps(lights, t.lamps);
+      if (lights) this.lamps(lights, t.lamps, v, heading);
       t.count += 1;
     }
     return true;
   }
 
   /** Use each body's actual placement, including the bank, pitch, and trailer stretch. */
-  private lamps(lights: Lights, lamps: VehicleLights): void {
+  private lamps(lights: Lights, lamps: VehicleLights, v: Vehicle, heading: number): void {
     const p = this.lens;
-    for (const lens of lamps.front) {
+    if (lights.running) for (const lens of lamps.front) {
       p.copy(lens).applyMatrix4(this.matrix);
-      lights.add(p.x, -p.z, p.y, HEADLIGHT, 0.72);
+      lights.road(p, HEADLIGHT, 0.72, heading, this.contact.pitch);
     }
+    // There is no pedal sensor. Infer active braking from the actual loss of
+    // speed (including a last-moment stop). Hold the brake in a queue, not
+    // throughout a parked passenger pickup. Ignore slight coasting losses.
+    const brake = v.pv - v.v >= 0.7 * CONFIG.dt || (v.v < 0.15 && v.stoppedUntil < 0);
+    if (!lights.running && !brake) return;
+    const size = (lamps.rear.length === 4 ? 0.32 : 0.45) * (brake ? 1.38 : 1);
     for (const lens of lamps.rear) {
       p.copy(lens).applyMatrix4(this.matrix);
-      lights.add(p.x, -p.z, p.y, LIGHT_COLOURS.RED, lamps.rear.length === 4 ? 0.32 : 0.45);
+      lights.road(p, brake ? LIGHT_COLOURS.RED : TAIL, size, heading + Math.PI, -this.contact.pitch, brake);
     }
   }
 }

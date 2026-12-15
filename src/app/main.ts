@@ -526,15 +526,15 @@ async function start(): Promise<void> {
     const haze = hazeFor(sim.airside.weather);
     stage.haze = approachHaze(stage.haze, haze, elapsed);
     stage.update(secondsOfDay, focus, Math.max(160, camera.distance * 0.9));
-    world.lights.begin();
-    // Moving lights are only worth placing once it is dark enough to see them.
+    // Brake lights are visible even with the running lights switched off.
+    world.lights.begin(stage.day < 0.85);
     const lamps = stage.day < 0.85 ? world.lights : null;
     const poseTime = sim.time - CONFIG.dt + owed;
     aircraftLayer.update(sim.airside.aircraft, owed / CONFIG.dt, lamps, poseTime, rampJob);
     gseLayer.update(sim.airside.aircraft, poseTime, owed / CONFIG.dt, camera.distance, rampJob);
     bridgeLayer.update(sim.airside.aircraft, sim.time + owed);
     if (sim.roads) {
-      vehicleLayer.update(sim.roads.traffic.vehicles, poseOf, owed / CONFIG.dt, camera.distance, lamps, camera.x, camera.y, stage.camera.position);
+      vehicleLayer.update(sim.roads.traffic.vehicles, poseOf, owed / CONFIG.dt, camera.distance, world.lights, camera.x, camera.y, stage.camera.position);
       roadSignals.update(sim.roads.traffic.signals, camera.distance);
     }
     parked.update(stage.camera);

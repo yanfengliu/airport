@@ -5,6 +5,7 @@ import { afterAll, expect, it } from 'vitest';
 import { TRAILER, VEHICLE_MODELS, VehicleLayer } from '../src/render/dynamic/vehicle-layer.ts';
 import { Lights } from '../src/render/lights.ts';
 import { vehicleLights } from '../src/render/models/vehicle-lights.ts';
+import { CONFIG } from '../src/sim/config.ts';
 import { VEHICLE_LENGTH, type Vehicle, type VehicleKind } from '../src/sim/roads/traffic.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
@@ -58,6 +59,39 @@ function show(kind: VehicleKind, id: number, distance: number): void {
   const v = { id, kind, length: VEHICLE_LENGTH[kind], colour: 0xffffff } as Vehicle;
   layer.update([v], (_, __, p) => Object.assign(p, { x: 0, y: 0, z: 0, heading: 0 }), 1, distance);
 }
+
+it('shows the two rear stop lamps in daylight, holds them in a queue and releases them for a parked pickup', () => {
+  const { airfield, roads, land } = loadLayoutFromDisk();
+  const lights = new Lights(airfield, roads, land, 8);
+  const g = (lights.group.getObjectByName('moving-lights') as THREE.Points).geometry;
+  const heading = -1.5;
+  const draw = (speed: number, accel: number, day = true, curb = false) => {
+    const v = { id: 0, kind: 'taxi', length: VEHICLE_LENGTH.taxi, colour: 0xffffff,
+      pv: speed - CONFIG.dt * accel, v: speed, stoppedUntil: curb ? 120 : -1 } as Vehicle;
+    lights.begin(!day);
+    layer.update([v], (_, __, p) => Object.assign(p, { x: 0, y: 0, z: 0, heading }), 1, 75, lights);
+    lights.end(30, day ? 0 : 1, 1080, 42, 0);
+    expect(lights.group.getObjectByName('fixed-lights')!.visible).toBe(!day);
+    expect(lights.group.visible).toBe(g.drawRange.count > 0);
+    return g.drawRange.count;
+  };
+  const aim = g.getAttribute('flash');
+  expect(draw(10, -0.1)).toBe(0);
+  expect(draw(10, -1.5)).toBe(2);
+  expect(aim.getY(0)).toBeCloseTo(heading + Math.PI, 5);
+  expect(aim.getX(0)).toBe(-3);
+  expect(draw(0, 0)).toBe(2);
+  expect(draw(0, 0, true, true)).toBe(0);
+  expect(draw(1.5, 1)).toBe(0);
+  expect(draw(10, -0.1, false)).toBe(4);
+  expect(aim.getX(0)).toBe(-2);
+  expect(aim.getY(0)).toBeCloseTo(heading, 5);
+  const tail = g.getAttribute('colour').getX(2);
+  const size = g.getAttribute('size').getX(2);
+  expect(draw(8, -3, false)).toBe(4);
+  expect(g.getAttribute('colour').getX(2)).toBeGreaterThan(2 * tail);
+  expect(g.getAttribute('size').getX(2)).toBeGreaterThan(size);
+});
 
 it('lights the actual lens faces of every car, cab, van, bus, tractor and coupled trailer', () => {
   for (const kind of kinds) for (const [index, model] of VEHICLE_MODELS[kind].entries()) {

@@ -23,17 +23,27 @@ const vertexShader = /* glsl */ `
     if (flash.x > 0.0) on = step(fract((uTime - flash.z) / flash.x), flash.y);
     // A road light shines from below its opaque housing. Fade the halo as the view
     // crosses the horizontal, so it cannot surround a dark metal cap from overhead.
-    if (flash.x < 0.0) on = 1.0 - smoothstep(0.0, 0.13, (cameraPosition.y - position.y) / max(1.0, length(mv.xyz)));
+    float gain = uNight;
+    if (flash.x == -1.0) on = 1.0 - smoothstep(0.0, 0.13, (cameraPosition.y - position.y) / max(1.0, length(mv.xyz)));
+    if (flash.x <= -2.0) {
+      // The other two components hold the heading and slope of this lens.
+      // Looking at the side, the lens is still visible but the halo fades.
+      vec3 aim = vec3(cos(flash.y) * cos(flash.z), sin(flash.z), -sin(flash.y) * cos(flash.z));
+      float forward = dot(aim, cameraPosition - position) / max(0.01, length(mv.xyz));
+      on = smoothstep(-0.08, 0.68, forward);
+      if (flash.x == -3.0) gain = max(0.70, uNight);
+    }
     float fog = exp(-uFog * uFog * distance * distance);
     // Size in pixels: true size when near, never smaller than a dot when far.
     float px = size * uScale / max(1.0, distance);
     float shown = max(px, 2.0);
     // A light too small to resolve dims instead of vanishing.
     float dim = clamp(px / 2.0, 0.4, 1.0);
+    if (flash.x == -3.0) dim *= mix(smoothstep(0.35, 1.2, px), 1.0, min(1.0, uNight));
     gl_PointSize = min(shown, 96.0);
     gl_Position = projectionMatrix * mv;
     vColour = colour;
-    vAlpha = on * uNight * fog * dim;
+    vAlpha = on * gain * fog * dim;
   }
 `;
 
@@ -46,7 +56,7 @@ const fragmentShader = /* glsl */ `
     if (r2 > 1.0) discard;
     float glow = (1.0 - r2);
     glow = glow * glow;
-    float core = smoothstep(0.35, 0.0, r2);
+    float core = 1.0 - smoothstep(0.0, 0.35, r2);
     gl_FragColor = vec4(vColour * (glow * 1.3 + core * 1.5) * vAlpha, 1.0);
   }
 `;
@@ -107,8 +117,10 @@ const GREEN: [number, number, number] = [0.15, 1, 0.35];
 const BLUE: [number, number, number] = [0.2, 0.42, 1];
 const AMBER: [number, number, number] = [1, 0.72, 0.2];
 const SODIUM: [number, number, number] = [1, 0.74, 0.42];
-/** A negative flash period denotes a steady light with a shield above it. */
+/** Steady lamps share the flash attribute with the beacons. */
 const SHIELDED = -1;
+const DIRECTIONAL = -2;
+const STOP = -3;
 
 /** Points every `spacing` metres along a polyline of x, y pairs, offset sideways by `offset`. */
 function along(pts: readonly number[], stride: number, spacing: number, offset: number, each: (x: number, y: number, h: number, distance: number) => void): void {
@@ -148,10 +160,14 @@ export interface DynamicLight {
 export class Lights {
   readonly group = new THREE.Group();
   private readonly material = makeMaterial();
+  private readonly fixed: THREE.Points;
   private readonly dynamic: THREE.Points;
   private readonly street?: { mesh: THREE.Mesh; geometry: THREE.BufferGeometry; kept: number };
   private readonly capacity: number;
   private used = 0;
+  private stops = 0;
+  /** Running lights are switched off in daylight. Brake lights remain visible. */
+  running = true;
 
   /**
    * `furniture`, when the airfield's furniture is drawn: where the gates' floodlights are, on
@@ -246,6 +262,7 @@ export class Lights {
     for (const s of lamps?.sites ?? []) if (s.cut) list.add(s.x, s.y, s.h, SODIUM, 1.55, SHIELDED);
 
     const fixed = new THREE.Points(list.geometry(), this.material);
+    this.fixed = fixed;
     if (lamps) this.street = { mesh: lamps.mesh, geometry: fixed.geometry, kept };
     fixed.name = 'fixed-lights';
     fixed.frustumCulled = false;
@@ -266,8 +283,16 @@ export class Lights {
   }
 
   /** Start a new frame's worth of moving lights. */
-  begin(): void {
+  begin(running = true): void {
+    this.running = running;
     this.used = 0;
+    this.stops = 0;
+  }
+
+  /** Lens location in the renderer's coordinate system, aim in map radians. */
+  road(point: THREE.Vector3, colour: readonly [number, number, number], size: number, yaw: number, slope: number, brake = false): void {
+    if (brake) this.stops++;
+    this.add(point.x, -point.z, point.y, colour, size, brake ? STOP : DIRECTIONAL, yaw, slope);
   }
 
   /** Add one moving light for this frame, in map coordinates. */
@@ -301,13 +326,19 @@ export class Lights {
     }
     const g = this.dynamic.geometry;
     g.setDrawRange(0, this.used);
-    for (const name of ['position', 'colour', 'size', 'flash'] as const) g.attributes[name].needsUpdate = true;
+    if (this.used) for (const name of ['position', 'colour', 'size', 'flash'] as const) {
+      const attribute = g.attributes[name] as THREE.BufferAttribute;
+      attribute.clearUpdateRanges();
+      attribute.addUpdateRange(0, this.used * attribute.itemSize);
+      attribute.needsUpdate = true;
+    }
     const u = this.material.uniforms;
     u.uTime.value = seconds;
     u.uNight.value = night;
     u.uScale.value = viewportHeight / (2 * Math.tan((fovDegrees * Math.PI) / 360));
     u.uFog.value = fogDensity;
-    this.group.visible = night > 0.02;
+    this.fixed.visible = night > 0.02;
+    this.group.visible = this.fixed.visible || this.stops > 0;
   }
 }
 
