@@ -149,7 +149,7 @@ export const TURN_IN = LANE_WIDTH / 2;
 /** Metres beyond the ropes' front that someone called out of the line steps before heading for their server. */
 const HEAD_OUT = 0.8;
 /** Metres out from the ropes that someone walks round them to the way in, and stands at it before stepping in. */
-const ROUND_OUT = 0.6;
+export const ROUND_OUT = 0.6;
 /**
  * Metres beyond the ropes' front that the line past them comes out of an entrance there, beside
  * the head, to turn along their side: short of a checkpoint's lanes' bins, 0.75 m beyond the ropes,

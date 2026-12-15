@@ -10,7 +10,7 @@ import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { withinAny } from '../src/sim/terminal/fittings.ts';
 import { FLOOR } from '../src/sim/terminal/plan.ts';
-import { wayFromServer, wayToServer } from '../src/sim/terminal/queue.ts';
+import { ROUND_OUT, TURN_IN, wayFromServer, wayToServer } from '../src/sim/terminal/queue.ts';
 import { standInCanvases } from './helpers/canvas.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 
@@ -72,6 +72,13 @@ it('keeps all reader approaches and family turns inside the terminal and clear o
   for (const { stand, threshold } of lines) {
     expect(threshold.height).toBe(floor);
     const gate = t.plan.holdroom.get(stand)!, queue = t.queues.get(gate.id)!;
+    // The first stretch behind the ropes is fixed. Before the line can bend
+    // around an obstacle people clipped partitions at A10, F5 and F6.
+    const outside = { x: 0, y: 0, dx: 0, dy: 0 };
+    queue.spotAt(queue.roped + TURN_IN + ROUND_OUT, outside);
+    const { x, y } = queue.entrance;
+    expect(Math.hypot(outside.x - x, outside.y - y), stand).toBeCloseTo(TURN_IN + ROUND_OUT, 4);
+    if (leg.within(x, y, outside.x, outside.y, 0.12) || shoulder.within(x, y, outside.x, outside.y, 0.26)) faults.add(stand + ' at queue entrance');
     const agents = t.staffWayOf(gate);
     expect(agents.makeshift, stand).toBe(false);
     if (stand === 'A11') {

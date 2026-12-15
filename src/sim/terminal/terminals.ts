@@ -52,7 +52,7 @@ import { CurbWalks } from './curb-walk.ts';
 import { GarageWalks, type GarageDepartingRider, type GarageElevatorIn, type GarageElevatorOut } from './garage-walk.ts';
 import type { RoadSim } from '../roads/roads.ts';
 import { FLOOR, WALL_THROUGH, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
-import { LANE_WIDTH, LINE_GAP, lanesFor, ROPE_FOOT, ServiceQueue, TURN_IN, wayToServer, wayFromServer, type ServerAt } from './queue.ts';
+import { LANE_WIDTH, LINE_GAP, lanesFor, ROPE_FOOT, ROUND_OUT, ServiceQueue, TURN_IN, wayToServer, wayFromServer, type ServerAt } from './queue.ts';
 import { Obstacles, Solids } from '../behaviour/walking/obstacles.ts';
 import { PierClearance } from '../behaviour/walking/piers.ts';
 import { WaysRound } from '../behaviour/walking/ways-round.ts';
@@ -2445,9 +2445,15 @@ export class Terminals {
       }).length;
     };
     let reachingAll = true;
+    // A single boarding lane is joined at the back. The first step outside
+    // its ropes is fixed before the file can turn (ServiceQueue.traceTail).
+    // A10 and F5 had that step on the far side of a wall. Leave a person
+    // room to stand there, keeping the head by its readers.
+    const entrance = (ROUND_OUT + STAND_CLEAR) / 2;
     // The walls and the servers reached asked first, as the quickest to answer.
     const covers = (cx: number, cy: number, len: number, wide: number, h = heading): boolean =>
       (!clearOfWalls || !this.innerWalls.across(place.floor, cx, cy, h, len / 2, wide / 2)) &&
+      (!clearOfWalls || place.kind !== 'holdroom' || !this.innerWalls.across(place.floor, cx - Math.cos(h) * (len / 2 + entrance), cy - Math.sin(h) * (len / 2 + entrance), h, entrance, STAND_CLEAR)) &&
       (!reachingAll || reached(cx, cy, len, wide, h) === front.length) &&
       share(cx, cy, len, wide, h) === 1 &&
       (!clearOfLines || (!overlapsLine(cx, cy, len, wide, h) && !crossesWays(cx, cy, len, wide, h))) &&
