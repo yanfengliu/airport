@@ -111,6 +111,41 @@ it.each([50, 600])('shows the rest of the family only as each reaches the aircra
   expect(seen).toEqual([1, 2, 3, 4]);
 });
 
+it.each([50, 600])('rounds tight reader and swivel turns with room between bodies at %i m', (distance) => {
+  // The E11 reader and the G1 rotunda turn back through 151 and 138 degrees.
+  // Keep the approach long enough to measure the entire file in either direction.
+  const layer = new PeopleLayer(16, models);
+  for (const angle of [138, -151]) for (const direction of [BRIDGE_FLOW.boarding, BRIDGE_FLOW.arriving]) {
+    const yaw = angle * Math.PI / 180;
+    const path = line([[-7, 0], [0, 0], [7 * Math.cos(yaw), 7 * Math.sin(yaw)]]);
+    const p = walkers([]), id = add(p, 1.2, 4);
+    p.followBridge(id, path, direction);
+    let min = Infinity, maxSpeed = 0, frames = 0;
+    let prev: number[] | undefined;
+    for (let t = 0; t < 8; t += 0.5) {
+      p.step(t, 0.5, 0, 1);
+      for (let k = 0; k < 10; k++) {
+        const now = t + k * 0.05;
+        if (now * 1.2 < 6.5 || now * 1.2 > 9.05) continue;
+        layer.update(p, k / 10, distance, 0, 0, now);
+        const { count, pos } = layer.drawnPeople();
+        expect(count).toBe(4);
+        for (let i = 0; i < 16; i += 4) {
+          for (let j = 0; j < i; j += 4) {
+            min = Math.min(min, Math.hypot(pos[i] - pos[j], pos[i + 1] - pos[j + 1]));
+          }
+          if (prev) maxSpeed = Math.max(maxSpeed, 20 * Math.hypot(prev[i] - pos[i], prev[i + 1] - pos[i + 1]));
+        }
+        prev = Array.from(pos.slice(0, 16));
+        frames++;
+      }
+    }
+    expect(frames).toBeGreaterThan(40);
+    expect(min).toBeGreaterThan(0.45);
+    expect(maxSpeed).toBeLessThan(2);
+  }
+});
+
 it('merges opposing reader exits, lets distant parties approach, and finishes the accepted walks', () => {
   const exits: number[] = [], joins: number[] = [];
   const p = walkers(exits, { notify(id) {

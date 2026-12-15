@@ -9,6 +9,45 @@ interface Turn {
   start: number;
   along: number;
   narrow: number;
+  bends?: Bend[];
+}
+
+interface Bend {
+  back: number;
+  face: number;
+  turn: number;
+  outward: number;
+}
+
+// A file spaced along a centreline can still fold into itself. For two people astride
+// a corner the shortest chord is spacing × cos(turn / 2). Move both steps a little
+// towards the outside of the turn to recover the missing distance. The change is
+// shared between the two legs and tapers back to the centreline within one metre.
+const BODY_GAP = 0.475;
+const PIVOT = 0.39;
+const FADE = 0.58;
+
+function bendsBehind(turn: Turn, file: number): Bend[] | undefined {
+  const { points, start, step } = turn;
+  let back = turn.along;
+  let bends: Bend[] | undefined;
+  for (let i = start; points[i - step] && back < file + 1; i -= step) {
+    const a = points[i - step], b = points[i], c = points[i + step];
+    const dx = b.x - a.x, dy = b.y - a.y, ex = c.x - b.x, ey = c.y - b.y;
+    const dot = dx * ex + dy * ey;
+    if (dot < 0) {
+      const angle = Math.atan2(dx * ey - dy * ex, dot);
+      const missing = BODY_GAP - BRIDGE_FILE_SPACING * Math.cos(angle / 2);
+      if (missing > 0) {
+        // Ease in when a leader starts a new leg. At a scanner that next leg is
+        // recorded as the leader walks, so there may be no advance sight of it.
+        const outward = Math.min(1, back / 0.28) * missing / (2 * Math.sin(angle / 2));
+        (bends ??= []).push({ back, face: Math.atan2(dy, dx), turn: angle, outward });
+      }
+    }
+    back += Math.hypot(dx, dy, b.height - a.height);
+  }
+  return bends;
 }
 
 export function turningParty(people: People, id: number, x: number, y: number, alpha: number): Turn | null {
@@ -44,7 +83,9 @@ export function turningParty(people: People, id: number, x: number, y: number, a
     along -= length;
     start += step;
   }
-  return { points, step, start, along, narrow: Math.min(1, 3.15 - near) };
+  const turn: Turn = { points, step, start, along, narrow: Math.min(1, 3.15 - near) };
+  if (fileLength) turn.bends = bendsBehind(turn, fileLength);
+  return turn;
 }
 
 export function memberOnTurn(turn: Turn, member: number, size: number) {
@@ -60,10 +101,20 @@ export function memberOnTurn(turn: Turn, member: number, size: number) {
   const a = points[start], b = points[start + step];
   const dx = b.x - a.x, dy = b.y - a.y, dh = b.height - a.height;
   const t = Math.max(0, along) / (Math.hypot(dx, dy, dh) || 1);
-  const face = Math.atan2(dy, dx);
+  let face = Math.atan2(dy, dx);
+  let x = a.x + t * dx, y = a.y + t * dy;
+  if (turn.bends) for (const b of turn.bends) {
+    const s = b.back - back;
+    if (Math.abs(s) >= 1) continue;
+    const yaw = b.face + b.turn * Math.max(0, Math.min(1, 0.5 + s / (2 * PIVOT)));
+    const outside = narrow * b.outward * Math.min(1, (1 - Math.abs(s)) / FADE);
+    x += outside * Math.sin(yaw);
+    y -= outside * Math.cos(yaw);
+    if (Math.abs(s) < PIVOT) face = yaw;
+  }
   const left = (1 - narrow) * (member % 2 - (Math.min(size, 2) - 1) / 2) * 0.62;
   return {
-    x: a.x + t * dx - Math.sin(face) * left, y: a.y + t * dy + Math.cos(face) * left, feet: a.height + t * dh, face,
+    x: x - Math.sin(face) * left, y: y + Math.cos(face) * left, feet: a.height + t * dh, face,
     // Arriving companions are still inside until each reaches the aircraft door in turn.
     inside: step < 0 && along < -0.0001,
   };
