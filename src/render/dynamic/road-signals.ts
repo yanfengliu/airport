@@ -1,13 +1,10 @@
 // One batch each for stop bars, steelwork and illuminated lenses. Only a change in a simulated
 // signal updates the lens colours. The housing faces the driver, not the camera.
 import * as THREE from 'three';
-import type { Roads } from '../../shared/layout.ts';
-import type { PierColumn } from '../../shared/piers.ts';
 import { AMBER, GREEN, RED } from '../../sim/behaviour/driving/signals.ts';
-import type { RoadNet } from '../../sim/roads/net.ts';
 import type { Signals } from '../../sim/roads/signals.ts';
 import { MeshBuilder, box, rgb, type RGB } from '../builder.ts';
-import { mastTop, signalSites, type Mast, type SignalSite } from '../road-signal-sites.ts';
+import { mastTop, type Mast, type SignalSite } from '../road-signal-sites.ts';
 import { ORDER, decalMaterial, decalMesh, solidMesh } from '../static/common.ts';
 import type { CutAway } from '../static/cut-away.ts';
 
@@ -85,13 +82,13 @@ function hardware(b: MeshBuilder, lenses: MeshBuilder, mast: Mast): void {
 
 export class RoadSignals {
   readonly group = new THREE.Group();
-  readonly sites: SignalSite[];
+  readonly sites: readonly SignalSite[];
   private readonly lenses: THREE.BufferAttribute;
   private readonly shown: Int8Array;
 
-  constructor(roads: Roads, net: RoadNet, cut?: CutAway, supports?: readonly PierColumn[]) {
+  constructor(sites: readonly SignalSite[], cut?: CutAway) {
     this.group.name = 'road-signals';
-    this.sites = signalSites(roads, net, supports);
+    this.sites = sites;
     this.shown = new Int8Array(this.sites.length).fill(-1);
     const lines = new MeshBuilder(), steel = new MeshBuilder(), lenses = new MeshBuilder();
     for (const { link, segment, line, mast } of this.sites) {

@@ -12,6 +12,7 @@ import { ELEVATED_FROM, pavedSides, roadWidth, SHOULDER, surfaceHeight } from '.
 import { mitredNormal } from '../../shared/strip.ts';
 import { MeshBuilder, rgb, type RGB } from '../builder.ts';
 import { roadJunctions } from '../road-junctions.ts';
+import { mastTop, type SignalSite } from '../road-signal-sites.ts';
 import { solidMesh } from './common.ts';
 import type { CutAway } from './cut-away.ts';
 
@@ -21,13 +22,15 @@ interface Point {
   h: number;
 }
 
-/** The emitting face in map metres, and the shoulder carrying it, on segment k to k+1 at t. */
+/** The emitting face in map metres and its post on road segment k to k+1 at fraction t. */
 export interface RoadLamp extends Point {
   foot: Point;
   edge: number;
   segment: number;
   t: number;
   cut: boolean;
+  /** Absolute height of the signal post on which this arm is mounted, when shared. */
+  mastTop?: number;
 }
 
 export interface RoadLamps {
@@ -39,12 +42,15 @@ export interface RoadLamps {
 // Manual, ch. 205 part 1, 205-4). The footprint includes the shell projecting past the emitter.
 const HEIGHT = 9;
 const ARM = 2.44;
+/** The same table gives a standard 12 ft arm on a Type 15 or 21 pole. */
+const SIGNAL_ARM = 3.66;
 const BASE = 0.095;
 const mix = (a: number, b: number, t: number): number => a + (b - a) * t;
 
 type Obstacle = (ring: number[], foot: Point, edge: RoadEdge) => boolean;
+type Clearance = (foot: Point, ring: number[], heading: number, edge: RoadEdge, mount?: number) => boolean;
 
-function clearance(layout: Layout, paving: Paving): (foot: Point, ring: number[], heading: number, edge: RoadEdge) => boolean {
+function clearance(layout: Layout, paving: Paving): Clearance {
   const traffic = pierLanes(layout.roads, true);
   const columns = viaductColumns(layout);
   const walls = [...layout.buildings.buildings, ...layout.terminals.buildings, ...layout.terminals.areas].map((b) => b.poly.outer);
@@ -53,7 +59,10 @@ function clearance(layout: Layout, paving: Paving): (foot: Point, ring: number[]
   for (const c of columns) {
     const d = Math.hypot(c.halfAlong, c.halfAcross);
     boxes.push([c.x - d, c.y - d, c.x + d, c.y + d]);
-    obstacles.push((ring, { h }) => c.top > h && inColumn(c, (ring[0] + ring[4]) / 2, (ring[1] + ring[5]) / 2, 1.8));
+    obstacles.push((ring, { h }) => {
+      const reach = Math.hypot(ring[2] - ring[0], ring[3] - ring[1]) / 2 + 0.23;
+      return c.top > h && inColumn(c, (ring[0] + ring[4]) / 2, (ring[1] + ring[5]) / 2, reach);
+    });
   }
   for (const { kind, pts } of layout.rail.lines) {
     const d = RAIL_WIDTH[kind] / 2 + 0.35;
@@ -65,6 +74,8 @@ function clearance(layout: Layout, paving: Paving): (foot: Point, ring: number[]
       obstacles.push((ring, { h }) => Math.max(a, b) + 5 > h && Math.min(a, b) - 2 < h + HEIGHT + 0.5 && polygonGap(line, ring) < d);
     }
   }
+  // A signal already has a footing. Only an independent post needs the ground checks below.
+  const overheadCount = obstacles.length;
   // Adjacent ramps can have overlapping shoulders. Stay outside the other road's entire
   // paved width and its parapet, including the short end of a merging strip.
   for (const road of layout.roads.edges) {
@@ -93,15 +104,26 @@ function clearance(layout: Layout, paving: Paving): (foot: Point, ring: number[]
     obstacles.push((_, { h }) => Math.abs(h - z) < 5);
   }
   const nearby = boxFile(boxes);
-  return (foot, ring, heading, edge) => {
+  return (foot, ring, heading, edge, mount) => {
     const { x, y, h } = foot;
     const middleX = (ring[0] + ring[4]) / 2, middleY = (ring[1] + ring[5]) / 2;
-    // The bounding circle fits inside this square. Allow room under a deck's cross-beam too.
-    if (paving.underside(middleX, middleY, h + 0.8, 1.9) < h + HEIGHT + 1.6) return false;
-    if (traffic({ x, y, heading, halfAlong: BASE, halfAcross: BASE, top: h + HEIGHT + 0.25 }, h)) return false;
+    // Allow room under a deck's cross-beam.
+    const top = h + HEIGHT + 0.25;
+    if (mount === undefined) {
+      if (paving.underside(middleX, middleY, h + 0.8, 1.9) < h + HEIGHT + 1.6) return false;
+      if (traffic({ x, y, heading, halfAlong: BASE, halfAcross: BASE, top }, h)) return false;
+    } else {
+      // Follow the longer arm closely, so a parallel deck beside it is not taken for a roof.
+      const u = Math.cos(heading), v = Math.sin(heading);
+      for (let d = 0; d < SIGNAL_ARM + 0.6; d += 0.5) {
+        if (paving.underside(x + u * d, y + v * d, h + 0.8, 0.65) < h + HEIGHT + 1.6) return false;
+      }
+      const arm = { x: middleX, y: middleY, heading, halfAlong: SIGNAL_ARM / 2 + 0.35, halfAcross: 0.28, top };
+      if (traffic(arm, mount - 0.08)) return false;
+    }
     const [x0, y0, x1, y1] = boxOf(ring);
     const bounds = [x0 - 0.2, y0 - 0.2, x1 + 0.2, y1 + 0.2];
-    return !nearby(bounds).some((i) => boxesOverlap(bounds, boxes[i]) && obstacles[i](ring, foot, edge));
+    return !nearby(bounds).some((i) => (mount === undefined || i < overheadCount) && boxesOverlap(bounds, boxes[i]) && obstacles[i](ring, foot, edge));
   };
 }
 
@@ -135,7 +157,57 @@ function shoulder(e: RoadEdge, k: number, t: number, side: number, sides: Return
   return { x, y, h };
 }
 
-function lampSites(layout: Layout, cutAway: CutAway, paving: Paving): RoadLamp[] {
+function footprint(foot: Point, u: number, v: number, arm: number): number[] {
+  const ring: number[] = [];
+  for (const [a, b] of [[-0.2, -0.28], [arm + 0.5, -0.28], [arm + 0.5, 0.28], [-0.2, 0.28]]) {
+    ring.push(foot.x + u * a - v * b, foot.y + v * a + u * b);
+  }
+  return ring;
+}
+
+/** Share a full-height signal mast. Aim towards the mean of the junction's incoming nodes,
+ * including the opposite carriageways of a divided road. Prefer the nearest clear arm, then
+ * light the other corners only if the lenses would be far enough apart. */
+function signalLamps(layout: Layout, cutAway: CutAway, signals: readonly SignalSite[], clear: Clearance, sites: RoadLamp[]): void {
+  const { roads } = layout;
+  const centres = new Map<number, { x: number; y: number; n: number }>();
+  for (const { link } of signals) {
+    const q = centres.get(link.junction) ?? { x: 0, y: 0, n: 0 };
+    q.x += roads.nodes[link.to].x;
+    q.y += roads.nodes[link.to].y;
+    q.n++;
+    centres.set(link.junction, q);
+  }
+  const candidates: { site: RoadLamp; distance: number }[] = [];
+  for (const { link, mast } of signals) {
+    if (!mast || mast.roadside) continue;
+    const { foot, edge, segment } = mast;
+    const q = centres.get(link.junction)!;
+    const dx = q.x / q.n - foot.x, dy = q.y / q.n - foot.y, distance = Math.hypot(dx, dy);
+    if (distance < 1) continue;
+    const u = dx / distance, v = dy / distance;
+    const x = foot.x + u * SIGNAL_ARM, y = foot.y + v * SIGNAL_ARM, h = foot.h + HEIGHT;
+    const ring = footprint(foot, u, v, SIGNAL_ARM);
+    const top = mastTop(mast);
+    const road = roads.edges[edge];
+    if (top > foot.h + 7.5 || !clear(foot, ring, Math.atan2(v, u), road, top)) continue;
+    const k = 3 * segment, p = road.pts, a = p[k + 3] - p[k], b = p[k + 4] - p[k + 1];
+    const t = Math.min(1, Math.max(0, ((foot.x - p[k]) * a + (foot.y - p[k + 1]) * b) / (a * a + b * b || 1)));
+    const cut = !!cutAway.over.segments.get(edge)?.[segment] || cutAway.over.over(ring, h + 0.25);
+    candidates.push({ site: { x, y, h, foot, edge, segment, t, cut, mastTop: top }, distance });
+  }
+  for (const { site } of candidates.sort((a, b) => a.distance - b.distance)) {
+    // A short arm on another level does not illuminate this crossing. Keep clear of an
+    // independent post through its full height and a neighbouring arm on the same level.
+    if (sites.some((q) => {
+      const dz = Math.abs(q.h - site.h), d2 = (q.x - site.x) ** 2 + (q.y - site.y) ** 2;
+      return q.mastTop === undefined ? dz < HEIGHT && d2 < 8 ** 2 : dz < 4 && d2 < 14 ** 2;
+    })) continue;
+    sites.push(site);
+  }
+}
+
+function lampSites(layout: Layout, cutAway: CutAway, paving: Paving, signals: readonly SignalSite[]): RoadLamp[] {
   const clear = clearance(layout, paving);
   const junctions = new Set(roadJunctions(layout.roads).flatMap((patch) => [...patch.edges]));
   const sites: RoadLamp[] = [];
@@ -156,10 +228,7 @@ function lampSites(layout: Layout, cutAway: CutAway, paving: Paving): RoadLamp[]
           const foot = shoulder(e, segment, t, side, sides);
           if (!foot) continue;
           const u = side * dy / length, v = -side * dx / length;
-          const ring: number[] = [];
-          for (const [a, b] of [[-0.2, -0.28], [ARM + 0.5, -0.28], [ARM + 0.5, 0.28], [-0.2, 0.28]]) {
-            ring.push(foot.x + u * a - v * b, foot.y + v * a + u * b);
-          }
+          const ring = footprint(foot, u, v, ARM);
           if (!clear(foot, ring, Math.atan2(dy, dx), e)) continue;
           if (sites.some(({ foot: q }) => Math.abs(foot.h - q.h) < HEIGHT && (foot.x - q.x) ** 2 + (foot.y - q.y) ** 2 < 64)) continue;
           const h = foot.h + HEIGHT;
@@ -171,6 +240,7 @@ function lampSites(layout: Layout, cutAway: CutAway, paving: Paving): RoadLamp[]
       carried = (carried + length) % spacing;
     }
   }
+  signalLamps(layout, cutAway, signals, clear, sites);
   return sites;
 }
 
@@ -181,7 +251,8 @@ const circle = Array.from({ length: SIDES }, (_, i) => [Math.cos(2 * Math.PI * i
 /** Follow the tube round its elbow with shared, smoothly shaded rings. The toothed edge of a
  * light sprite must never be the only thing visible from underneath or in daylight. */
 function addLamp(b: MeshBuilder, site: RoadLamp): void {
-  const f = site.foot, u = (site.x - f.x) / ARM, v = (site.y - f.y) / ARM;
+  const arm = site.mastTop === undefined ? ARM : SIGNAL_ARM;
+  const f = site.foot, u = (site.x - f.x) / arm, v = (site.y - f.y) / arm;
   function vertex(a: number, r: number, h: number, nx: number, ny: number, nz: number, c: RGB): number {
     return b.vertex(f.x + u * a - v * r, f.y + v * a + u * r, f.h + h, u * nx - v * ny, v * nx + u * ny, nz, c);
   }
@@ -199,30 +270,35 @@ function addLamp(b: MeshBuilder, site: RoadLamp): void {
     if (last >= 0) join(last, start);
     last = start;
   }
-  tube(0, -0.025, BASE, 0, COLLAR);
-  tube(0, 0.32, BASE, 0, COLLAR);
-  tube(0, 0.38, 0.078, 0, STEEL);
+  if (site.mastTop === undefined) {
+    tube(0, -0.025, BASE, 0, COLLAR);
+    tube(0, 0.32, BASE, 0, COLLAR);
+    tube(0, 0.38, 0.078, 0, STEEL);
+  } else {
+    // The steel already extends up to mastTop. Seat the narrower riser inside its tip.
+    tube(0, site.mastTop - f.h - 0.08, 0.072, 0, STEEL);
+  }
   tube(0, 7.75, 0.055, 0, STEEL);
   tube(0.16, 8.4, 0.052, 0.5, STEEL);
   tube(0.62, 8.92, 0.047, 1.05, STEEL);
   tube(1.25, 9.12, 0.043, Math.PI / 2, STEEL);
-  tube(2.22, 9.12, 0.043, Math.PI / 2, STEEL);
+  tube(arm - 0.22, 9.12, 0.043, Math.PI / 2, STEEL);
   // A compact luminaire with a downward lens, recessed slightly behind the halo's centre.
   const rim = b.vertexCount;
-  for (const [x, y] of circle) vertex(ARM + 0.45 * x, 0.24 * y, HEIGHT + 0.055, x, y, 0, COLLAR);
-  for (const [x, y] of circle) vertex(ARM + 0.4 * x, 0.21 * y, HEIGHT + 0.17, x * 0.8, y * 0.8, 0.6, STEEL);
+  for (const [x, y] of circle) vertex(arm + 0.45 * x, 0.24 * y, HEIGHT + 0.055, x, y, 0, COLLAR);
+  for (const [x, y] of circle) vertex(arm + 0.4 * x, 0.21 * y, HEIGHT + 0.17, x * 0.8, y * 0.8, 0.6, STEEL);
   join(rim, rim + SIDES);
   const lens = b.vertexCount;
-  for (const [x, y] of circle) vertex(ARM + 0.39 * x, 0.2 * y, HEIGHT + 0.018, 0, 0, -1, GLASS);
+  for (const [x, y] of circle) vertex(arm + 0.39 * x, 0.2 * y, HEIGHT + 0.018, 0, 0, -1, GLASS);
   join(lens, rim);
-  const top = vertex(ARM, 0, HEIGHT + 0.23, 0, 0, 1, STEEL);
+  const top = vertex(arm, 0, HEIGHT + 0.23, 0, 0, 1, STEEL);
   for (let i = 0; i < SIDES; i++) b.tri(rim + SIDES + i, rim + SIDES + (i + 1) % SIDES, top);
   for (let i = 1; i < SIDES - 1; i++) b.tri(lens, lens + i + 1, lens + i);
 }
 
 /** One opaque batch for the airport. CutAway shares its vertices, excluding complete lamps. */
-export function buildRoadLamps(layout: Layout, cutAway: CutAway, paving: Paving): RoadLamps {
-  const sites = lampSites(layout, cutAway, paving);
+export function buildRoadLamps(layout: Layout, cutAway: CutAway, paving: Paving, signals: readonly SignalSite[] = []): RoadLamps {
+  const sites = lampSites(layout, cutAway, paving, signals);
   const builder = new MeshBuilder();
   for (const site of sites) {
     builder.mark = site.cut ? 1 : 0;

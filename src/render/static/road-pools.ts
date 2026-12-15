@@ -15,10 +15,13 @@ function footprint(site: RoadLamp) {
   const dx = site.x - site.foot.x, dy = site.y - site.foot.y;
   const d = Math.hypot(dx, dy);
   const ax = dx / d, ay = dy / d;
-  // Aim a little beyond the bulb, into the adjacent lanes.
-  const x = site.x + 2.8 * ax, y = site.y + 2.8 * ay;
-  const ex = Math.hypot(ACROSS * ax, ALONG * ay), ey = Math.hypot(ACROSS * ay, ALONG * ax);
-  return { ax, ay, x, y, box: [x - ex, y - ey, x + ex, y + ey], site };
+  // A road optic spreads its light lengthwise. A high mast at an intersection
+  // throws a wider, round pool towards the crossing lanes.
+  const signal = site.mastTop !== undefined;
+  const aim = signal ? 5 : 2.8, across = signal ? 32 : ACROSS, along = signal ? 32 : ALONG;
+  const x = site.x + aim * ax, y = site.y + aim * ay;
+  const ex = Math.hypot(across * ax, along * ay), ey = Math.hypot(across * ay, along * ax);
+  return { ax, ay, x, y, across, along, box: [x - ex, y - ey, x + ex, y + ey], site };
 }
 
 interface Corner {
@@ -73,13 +76,13 @@ export function roadPools(builder: MeshBuilder, streets: THREE.Group, lamps: rea
       const y0 = -Math.max(p.getZ(a), p.getZ(b), p.getZ(c)), y1 = -Math.min(p.getZ(a), p.getZ(b), p.getZ(c));
       const low = Math.min(p.getY(a), p.getY(b), p.getY(c)), high = Math.max(p.getY(a), p.getY(b), p.getY(c));
       for (const k of nearby([x0, y0, x1, y1])) {
-        const { ax, ay, x, y, site, box } = pools[k];
+        const { ax, ay, x, y, across, along, site, box } = pools[k];
         if (x1 < box[0] || x0 > box[2] || y1 < box[1] || y0 > box[3]) continue;
         const level = site.foot.h;
         if (high <= level - HEIGHT_LIMIT || low >= level + HEIGHT_LIMIT) continue;
         let face = [a, b, c].map(q => {
           const dx = p.getX(q) - x, dy = -p.getZ(q) - y;
-          return { x: p.getX(q), y: -p.getZ(q), h: p.getY(q), u: (dx * ax + dy * ay) / ACROSS, v: (dy * ax - dx * ay) / ALONG };
+          return { x: p.getX(q), y: -p.getZ(q), h: p.getY(q), u: (dx * ax + dy * ay) / across, v: (dy * ax - dx * ay) / along };
         });
         for (const key of ['u', 'v'] as const) for (const sign of [-1, 1]) {
           if (face.some(q => q[key] * sign > 1)) face = clip(face, key, sign, sign);

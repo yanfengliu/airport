@@ -27,6 +27,7 @@ import { buildGround } from './static/ground.ts';
 import { buildTower } from './static/landmarks.ts';
 import { buildRail } from './static/rail.ts';
 import { buildRoadLamps } from './static/road-lamps.ts';
+import type { SignalSite } from './road-signal-sites.ts';
 import { ELEVATED_FROM, buildRoads } from './static/roads.ts';
 import { INTERNATIONAL_MAIN_HALL, buildTerminalShells } from './static/terminals.ts';
 import { facadeTextures } from './textures.ts';
@@ -100,7 +101,7 @@ export function mappedBuildings(layout: Layout, replaced: ReadonlySet<Building> 
 }
 
 /** `models`: the library's models, for what is drawn with them; without them it is drawn plainly. */
-export function buildStaticWorld(layout: Layout, models: Models = new Map()): StaticWorld {
+export function buildStaticWorld(layout: Layout, models: Models = new Map(), signals: readonly SignalSite[] = []): StaticWorld {
   const group = new THREE.Group();
   group.name = 'static-world';
   const facades = facadeTextures();
@@ -154,7 +155,7 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map()): St
   group.add(tower.group);
   glows.push({ material: tower.glass, strength: 0.5 });
 
-  const lamps = buildRoadLamps(layout, cutAway, paving);
+  const lamps = buildRoadLamps(layout, cutAway, paving, signals);
   group.add(lamps.mesh);
   const lights = new Lights(layout.airfield, layout.roads, layout.land, undefined, furniture ? airfieldLamps(furniture) : null, lamps);
   group.add(lights.group);

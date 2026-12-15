@@ -3,9 +3,10 @@ import { expect, it } from 'vitest';
 import { MeshBuilder } from '../src/render/builder.ts';
 import { Lights } from '../src/render/lights.ts';
 import { roadJunctions } from '../src/render/road-junctions.ts';
-import { signalSites } from '../src/render/road-signal-sites.ts';
+import { mastTop, signalSites } from '../src/render/road-signal-sites.ts';
 import { CutAway } from '../src/render/static/cut-away.ts';
 import { buildRoadLamps } from '../src/render/static/road-lamps.ts';
+import { roadPools } from '../src/render/static/road-pools.ts';
 import { deck } from '../src/render/static/structures.ts';
 import { boxFile } from '../src/shared/convex.ts';
 import { curbDecksOf } from '../src/shared/curb-decks.ts';
@@ -24,6 +25,7 @@ const curbs = curbDecksOf(layout, paving);
 const cutAway = new CutAway(overArrivalsCurbs(roads.edges, curbs, layout.buildings.buildings));
 const lamps = buildRoadLamps(layout, cutAway, paving);
 const { mesh, sites } = lamps;
+const signals = signalSites(roads, new RoadNet(roads), viaductColumns(layout));
 const position = mesh.geometry.attributes.position;
 const stride = position.count / sites.length;
 
@@ -66,7 +68,6 @@ it('plants the full base on the correct shoulder and aims the head back over its
 it('leaves vehicle lanes, viaduct columns, signal masts and curb crossings clear', () => {
   const traffic = pierLanes(roads, true);
   const columns = viaductColumns(layout);
-  const signals = signalSites(roads, new RoadNet(roads), columns);
   expect(signals.filter((s) => s.mast).length).toBeGreaterThan(150);
   const blocked = sites.filter(({ foot: f, edge, segment, h }) => {
     const p = roads.edges[edge].pts, k = segment * 3;
@@ -154,4 +155,73 @@ it('hides the corresponding glows with their steel in Arrivals and turns off the
   expect(fixed.geometry.drawRange.count).toBe(p.count);
   frame(0);
   expect([mesh.visible, twin.visible, lights.group.visible]).toEqual([true, false, false]);
+});
+
+it('seats the longer arms on the existing overhead signal steel and lights Millbrae from several corners', () => {
+  const shared = buildRoadLamps(layout, new CutAway(cutAway.over), paving, signals);
+  expect(shared.sites.slice(0, sites.length)).toEqual(sites);
+  const extensions = shared.sites.slice(sites.length);
+  expect(extensions.length).toBeGreaterThan(70);
+  const added = shared.mesh.geometry.index!.count - mesh.geometry.index!.count;
+  expect(added / 3).toBeLessThanOrEqual(100 * extensions.length);
+  const p = shared.mesh.geometry.attributes.position;
+  const perArm = (p.count - position.count) / extensions.length;
+  const junctions = new Set<number>();
+  const traffic = pierLanes(roads, true);
+  const patch = roadJunctions(roads).find((p) => signals.some((s) => s.link.junction === 1542 && s.mast && p.edges.has(roads.edges[s.mast.edge])))!;
+  const [cx, cy] = patch.triangles[0];
+  let millbrae = 0;
+  for (const [i, s] of extensions.entries()) {
+    const signal = signals.find((q) => q.mast?.foot === s.foot)!;
+    const mast = signal.mast!;
+    expect(mast.roadside).toBe(false);
+    expect(s.mastTop).toBe(mastTop(mast));
+    const f = s.foot;
+    const u = (s.x - f.x) / 3.66, v = (s.y - f.y) / 3.66;
+    expect(Math.hypot(u, v)).toBeCloseTo(1, 5);
+    const arm = { x: f.x + 2 * u, y: f.y + 2 * v, heading: Math.atan2(v, u), halfAlong: 2.2, halfAcross: 0.28, top: s.h + 0.25 };
+    expect(traffic(arm, mastTop(mast) - 0.08)).toBe(false);
+    expect(paving.underside(s.x, s.y, f.h + 0.8, 0.5)).toBeGreaterThan(s.h + 0.5);
+    // Only the short, narrower riser sits inside the signal tip. No extra post to the ground.
+    const start = position.count + i * perArm;
+    let low = Infinity;
+    for (let k = start; k < start + perArm; k++) low = Math.min(low, p.getY(k));
+    expect(low).toBeCloseTo(mastTop(mast) - 0.08, 4);
+    expect(Math.hypot(p.getX(start) - f.x, -p.getZ(start) - f.y)).toBeLessThan(0.08);
+    junctions.add(signal.link.junction);
+    if (signal.link.junction === 1542) {
+      // Centre of the shared pavement. These heads should aim into the junction.
+      expect(Math.hypot(s.x - cx, s.y - cy)).toBeLessThan(Math.hypot(f.x - cx, f.y - cy));
+      millbrae++;
+    }
+  }
+  // A nearby post on a different level must not leave the crossing under it in darkness.
+  const crossings = new Set(signals.filter((s) => s.mast && !s.mast.roadside).map((s) => s.link.junction));
+  expect(crossings.size).toBeGreaterThan(40);
+  expect(junctions).toEqual(crossings);
+  expect(millbrae).toBeGreaterThanOrEqual(3);
+
+  // Exercise the junction surface with only its own signal lights. The
+  // centre and every triangle centroid must be inside a pool's visible disc.
+  const asphalt = new MeshBuilder(), light = new MeshBuilder();
+  const triangles = patch.triangles.slice(0, patch.plain);
+  expect(triangles.length).toBeGreaterThan(80);
+  for (const t of triangles) {
+    const v = (i: number) => asphalt.vertex(t[i], t[i + 1], t[i + 2], 0, 0, 1, [1, 1, 1]);
+    asphalt.tri(v(0), v(4), v(8));
+  }
+  const surface = new THREE.Mesh(asphalt.build());
+  surface.name = 'road-raised-junctions';
+  roadPools(light, new THREE.Group().add(surface), extensions.filter(s =>
+    signals.some(q => q.link.junction === 1542 && q.mast?.foot === s.foot)));
+  const pool = new THREE.Mesh(light.build());
+  const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0));
+  const inside = (x: number, y: number, h: number) => {
+    ray.ray.origin.set(x, 20, -y);
+    return ray.intersectObject(pool, false).some(({ uv, point }) =>
+      uv && Math.hypot(uv.x - 0.5, uv.y - 0.5) < 0.5 && Math.abs(point.y - h - 0.004) < 0.001);
+  };
+  expect(inside(cx, cy, triangles[0][2])).toBe(true);
+  expect(triangles.filter(t => !inside((t[0] + t[4] + t[8]) / 3,
+    (t[1] + t[5] + t[9]) / 3, (t[2] + t[6] + t[10]) / 3))).toEqual([]);
 });

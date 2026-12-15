@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { RoadSignals } from '../src/render/dynamic/road-signals.ts';
+import { signalSites } from '../src/render/road-signal-sites.ts';
 import { CutAway } from '../src/render/static/cut-away.ts';
 import { buildRoads } from '../src/render/static/roads.ts';
 import { inColumn, pierless, viaductColumns } from '../src/shared/piers.ts';
@@ -19,7 +20,7 @@ const layout = loadLayoutFromDisk();
 const { roads } = layout;
 const supports = viaductColumns(layout);
 const net = new RoadNet(roads);
-const layer = new RoadSignals(roads, net, undefined, supports);
+const layer = new RoadSignals(signalSites(roads, net, supports));
 const [bars, steel, lenses] = layer.group.children as THREE.Mesh[];
 const colours = lenses.geometry.getAttribute('color') as THREE.BufferAttribute;
 const lensesAt = lenses.geometry.getAttribute('position');
@@ -201,7 +202,7 @@ it('leaves the marked deck out with its bars and live lights when switching leve
     ground: [], segments: new Map([[0, Uint8Array.of(1)], [1, Uint8Array.of(1)]]),
     strips: new Map(), crosswalks: new Set(), buildings: new Set(), over: () => false, standsOn: () => false,
   });
-  const signals = new RoadSignals(graph, roads, cut);
+  const signals = new RoadSignals(signalSites(graph, roads), cut);
   const traffic = new RoadTraffic(roads);
   expect(signals.sites).toHaveLength(2);
   expect(signals.sites[0].mast!.foot.h).toBeCloseTo(6 + DECK_LIFT, 6);

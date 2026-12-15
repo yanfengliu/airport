@@ -23,6 +23,7 @@ import { wingOver } from '../render/models/aircraft.ts';
 import { loadModels, type Models } from '../render/models/library.ts';
 import { Stage, approachHaze, hazeFor } from '../render/stage.ts';
 import { buildStaticWorld } from '../render/world.ts';
+import { signalSites } from '../render/road-signal-sites.ts';
 import { formatClock } from '../shared/sun.ts';
 import { CONFIG } from '../sim/config.ts';
 import { AIRLINE_BY_CODE } from '../sim/fleet.ts';
@@ -100,10 +101,6 @@ async function start(): Promise<void> {
   });
   const { layout, provenance } = await loadLayout((done, total) => progress((done / total) * 0.6, 'Loading the airport…'));
   const models = await modelsLoading;
-  progress(0.7, 'Building the scene…');
-  await nextFrame();
-  const world = buildStaticWorld(layout, models);
-  stage.scene.add(world.group);
   const [west, south, east, north] = layout.land.bounds;
   // The camera looks at mapped ground, short of its edges, never past them at nothing.
   const EDGE = 500;
@@ -131,9 +128,14 @@ async function start(): Promise<void> {
     fresh.warmUp(WARM_UP, ROAD_WARM_UP);
     return fresh;
   };
-  progress(0.85, 'Starting the day…');
+  progress(0.7, 'Starting the day…');
   await nextFrame();
   let sim = startSim(secondsOfDay);
+  progress(0.85, 'Building the scene…');
+  await nextFrame();
+  const signals = signalSites(layout.roads, sim.roads!.net, viaductColumns(layout));
+  const world = buildStaticWorld(layout, models, signals);
+  stage.scene.add(world.group);
   /** Simulated seconds owed to the simulation, less than one step. */
   let owed = 0;
   const aircraftLayer = new AircraftLayer(models, world.bridgeEnds);
@@ -143,7 +145,7 @@ async function start(): Promise<void> {
   const bridgeLayer = new BridgeLayer(world.bridgeEnds, models);
   const showBridgeInterior = bridgeCutaway(world.fixedBridges, bridgeLayer.group);
   const vehicleLayer = new VehicleLayer(models, layout.roads);
-  const roadSignals = new RoadSignals(layout.roads, sim.roads!.net, world.cutAway, viaductColumns(layout));
+  const roadSignals = new RoadSignals(signals, world.cutAway);
   stage.scene.add(roadSignals.group);
   const garageCarLayer = new GarageCarLayer(models);
   // The traffic keeps how far along its road each vehicle is; where that is on the ground is
