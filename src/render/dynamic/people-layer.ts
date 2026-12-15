@@ -7,7 +7,8 @@
 import * as THREE from 'three';
 import { foundryPassengers, foundryStaff } from '../models/foundry-wardrobe.ts';
 import { withClaimMotions } from '../models/claim-motion.ts';
-import { registerMotion } from '../models/register-motion.ts';
+import { passFrame, registerMotion } from '../models/register-motion.ts';
+import { MobilePasses, presentPass } from './mobile-pass.ts';
 import { Payments } from './payment.ts';
 import { ClaimRows, placeInClaimRow } from './claim-row.ts';
 import { carryingPlace, ClaimTravellers } from './claim-travellers.ts';
@@ -198,6 +199,7 @@ export class PeopleLayer {
   claims: ClaimProvider | null = null;
   counters: Pick<Terminals, 'counterParty'> & Partial<Pick<Terminals, 'activeCheckout'>> | null = null;
   private readonly payments: Payments;
+  private readonly passes: MobilePasses;
   cafeCups?: CafeCups;
   private readonly checked: ClaimTravellers;
   private readonly footShadows: FootShadows;
@@ -308,7 +310,8 @@ export class PeopleLayer {
     this.group.add(this.bags.group,this.farBags.group);
     this.footShadows = new FootShadows(Math.min(capacity, NEAR_MOST + MAX_PARTY_MEMBERS));
     this.payments = new Payments(Math.min(capacity, NEAR_MOST));
-    this.group.add(this.footShadows.mesh, this.payments.group);
+    this.passes = new MobilePasses(Math.min(capacity, NEAR_MOST));
+    this.group.add(this.footShadows.mesh, this.payments.group, this.passes.mesh);
   }
 
   private makeFarMeshes(cap: number): [THREE.InstancedMesh, THREE.InstancedMesh] {
@@ -501,6 +504,7 @@ export class PeopleLayer {
     this.bags.begin();
     this.cafeCups?.begin();
     this.payments.begin();
+    this.passes.mesh.count = 0;
     if (near) this.drawNear(people, alpha);
     else this.drawnNear.fill(0, 0, people.high);
     this.footShadows.update(this.crowds.values());
@@ -509,6 +513,7 @@ export class PeopleLayer {
     for (const crowd of this.crowds.values()) crowd.end();
     this.bags.end();
     this.payments.end();
+    this.passes.end();
   }
 
   /** Moves on how far through the walk they are, by the distance walked since last drawn; true for someone new in the place. */
@@ -649,6 +654,8 @@ export class PeopleLayer {
       const door = people.bridge[id] ? people.boardingDoor(id) : undefined;
       const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
       const turn = turningParty(people, id, x, y, alpha);
+      const scan = people.boardingScan(id);
+      const pass = scan && presentPass(scan, size, this.time, facing);
       const cases = this.claims?.passengerCases(id, this.time);
       const owned = this.inHand(id, cases, people.h[id]);
       const atTill = !walking && !sitting && people.role[id] === ROLE.passenger ? this.counters?.counterParty(id, serial) : undefined;
@@ -761,10 +768,11 @@ export class PeopleLayer {
         const place = row ? placeInClaimRow(row, member, size, x, y) : undefined;
         const corner = turn ? memberOnTurn(turn, member, size) : null;
         if (corner?.inside) continue;
-        const mx = corner ? corner.x : pose.x;
-        const my = corner ? corner.y : pose.y;
-        let face = corner ? corner.face : pose.face;
-        const memberWalking = !sitting && pose.walking;
+        const reading = !member && pass && crowd.model.info.poses?.showPass ? pass : undefined;
+        const mx = reading?.x ?? corner?.x ?? pose.x;
+        const my = reading?.y ?? corner?.y ?? pose.y;
+        let face = reading?.face ?? corner?.face ?? pose.face;
+        const memberWalking = !sitting && !reading && pose.walking;
         // A bag of their own, as many members as the party has bags: a checked case until bag drop,
         // then a cabin bag; none while the claim draws cases they have taken off a belt, in their
         // hands or set down for customs.
@@ -780,7 +788,10 @@ export class PeopleLayer {
         let frame: number;
         let fitted = false;
         let cycle = 0;
-        if (sitting) {
+        if (reading && reading.phase >= 0) {
+          frame = passFrame(crowd.model, bodyScale, reading.phase);
+          fitted = true;
+        } else if (sitting) {
           frame = this.cafeCups?.pose(people, id, member, crowd.model, bodyScale, this.time) ?? crowd.pose('sit')[0];
         } else if (memberWalking) {
           // Each member's walk/run cycle is timed to THEIR OWN ground distance covered and personal
@@ -835,6 +846,7 @@ export class PeopleLayer {
             : 0;
           const hipHeight = freeHanded ? 0.92 * bodyScale : 0;
           crowd.add(px, py, ph, face, frame, outfit, bodyScale, hipPitch, hipHeight);
+          if (reading && reading.phase >= 0) this.passes.present(crowd.model, frame, bodyScale, px, py, ph, face);
           if (checkout && atTill && !member && this.time >= checkout.tender) {
             const { method, site, tender, due } = checkout;
             const inserted = method === 'chip' && this.time >= tender + reach / 2 && this.time < due - reach / 2;
@@ -913,6 +925,8 @@ export class PeopleLayer {
         const door = bridge ? people.boardingDoor(id) : undefined;
         const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
         const turn = turningParty(people, id, x, y, alpha);
+        const scan = people.boardingScan(id);
+        const pass = scan && presentPass(scan, size, this.time, heading);
         const grade = (bridge || people.curb[id]) && walking ? (people.h[id] - people.ph[id]) / Math.hypot(dx, dy) : 0;
         const cases = this.claims?.passengerCases(id, this.time);
         const owned = this.inHand(id, cases, people.h[id]);
@@ -935,11 +949,12 @@ export class PeopleLayer {
             : owned?.length ? carryingPlace(member,size,x,y,heading,dx*dx+dy*dy>0.0004) : undefined;
           const seat = (people.seat[id] + member) * 3;
           const spot = atTill?.[member];
-          const footX = sitting ? seats[seat] : corner?.x ?? place?.[0] ?? spot?.[0] ?? x - s * across - c * back;
-          const footY = sitting ? seats[seat+1] : corner?.y ?? place?.[1] ?? spot?.[1] ?? y + c * across - s * back;
+          const reading = member ? undefined : pass;
+          const footX = sitting ? seats[seat] : reading?.x ?? corner?.x ?? place?.[0] ?? spot?.[0] ?? x - s * across - c * back;
+          const footY = sitting ? seats[seat+1] : reading?.y ?? corner?.y ?? place?.[1] ?? spot?.[1] ?? y + c * across - s * back;
           const feet = corner?.feet ?? h - grade * back;
-          const face = sitting ? seats[seat+2] : member && spot ? Math.atan2(y - footY, x - footX) : corner?.face ?? heading;
-          const faceCos = corner || sitting || spot ? Math.cos(face) : c, faceSin = corner || sitting || spot ? Math.sin(face) : s;
+          const face = sitting ? seats[seat+2] : member && spot ? Math.atan2(y - footY, x - footX) : reading?.face ?? corner?.face ?? heading;
+          const faceCos = reading || corner || sitting || spot ? Math.cos(face) : c, faceSin = reading || corner || sitting || spot ? Math.sin(face) : s;
           if (hasBag) {
             const trail = walking || bridge ? TRAILING_BAG : -.05;
             const right = (walking ? .30 : .42)*(1-(turn?.narrow??0));

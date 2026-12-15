@@ -4,6 +4,7 @@ import type { Server } from '../../sim/terminal/queue.ts';
 import type { Terminals } from '../../sim/terminal/terminals.ts';
 import { MeshBuilder, box, rgb } from '../builder.ts';
 import { printedSigns } from './sign-face.ts';
+import { CONFIG } from '../../sim/config.ts';
 
 const CASE = rgb(0x495669), EDGE = rgb(0x202930), STEEL = rgb(0xabbac5), RIM = rgb(0xd9e1e7);
 const DARK = rgb(0x111a25), GLASS = rgb(0x5fadc4), WHITE = rgb(0xffffff);
@@ -14,6 +15,7 @@ const COLOURS = ['#253848', '#23b6ed', '#ffb423', '#00ed93'];
  * service may finish after cutoff, and a counter call precedes the walk up. */
 export function readerSignal(s: Server, time: number) {
   const elapsed = time - (s.reader?.acceptedAt ?? -Infinity);
+  if (elapsed < 0 && elapsed >= -CONFIG.dt) return 'reading';
   if (elapsed >= 0 && elapsed < 1.1 && (s.serving < 0 || !s.arrived)) return 'accepted';
   if (s.serving < 0) return 'standby';
   return s.arrived && time >= s.arrivedAt ? 'reading' : 'ready';

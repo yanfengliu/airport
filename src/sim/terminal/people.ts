@@ -10,7 +10,7 @@ import type { Obstacles } from '../behaviour/walking/obstacles.ts';
 import { cellToTake, nextStretch, paceIn, preference, type LookAhead, type Stretch } from '../behaviour/walking/steering.ts';
 import { WaysRound } from '../behaviour/walking/ways-round.ts';
 import { CONFIG } from '../config.ts';
-import { SPACING, stopFor, wayFromServer, wayToServer, type LineSpot, type ServiceQueue, type Stop } from './queue.ts';
+import { SPACING, stopFor, wayFromServer, wayToServer, type LineSpot, type Server, type ServiceQueue, type Stop } from './queue.ts';
 
 export const ROLE = { passenger: 0, security: 1, agent: 2, gate: 3, shop: 4, cleaner: 5, ramp: 6, crew: 7, officer: 8 } as const;
 export type RoleName = keyof typeof ROLE;
@@ -153,6 +153,13 @@ interface Approach {
   route: PassageLine;
   /** Where the leader has actually walked since their scan. Only the rest of the file needs it. */
   trail?: WalkwayPoint[];
+}
+
+/** A boarding scan is timed from the actual arrival at the reader. */
+export interface PassScan {
+  lane: Server;
+  arrivedAt: number;
+  until: number;
 }
 
 function trackReader(trail: WalkwayPoint[], x: number, y: number, height: number): void {
@@ -362,6 +369,7 @@ export class People {
   /** The walking fields to single cells, by floor and cell, made as someone goes the long way to a point in one (`longWay`). */
   private readonly cellFields = new Map<number, number>();
   private readonly queues: ServiceQueue[] = [];
+  private readonly lastScans = new Map<number, PassScan>();
   private readonly signals: Uint8Array;
   private readonly spot: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
   /**
@@ -699,6 +707,15 @@ export class People {
 
   queueAt(id: number): ServiceQueue {
     return this.queues[id];
+  }
+
+  /** Include the fraction of a scan left within the last step, even when the
+   * lane has already called the next traveller. */
+  boardingScan(id: number): PassScan | undefined {
+    if (this.act[id] === ACT.exit) return this.lastScans.get(id);
+    if (this.act[id] !== ACT.served) return;
+    const lane = this.queues[this.queue[id]]?.servers[this.server[id]];
+    if (lane?.reader && lane.arrived && lane.serving === id) return { lane, arrivedAt: lane.arrivedAt, until: lane.until };
   }
 
   setSignal(id: number, raised: boolean): void {
@@ -2118,6 +2135,7 @@ export class People {
 
   /** Run every queue: call people forward and finish those whose service is over. */
   stepQueues(now: number): void {
+    this.lastScans.clear();
     if (this.lineSpots.length < this.allocated * LINE_SPOT) {
       const more = new Float64Array(this.allocated * LINE_SPOT);
       more.set(this.lineSpots);
@@ -2162,6 +2180,7 @@ export class People {
           this.queue[person] = -1;
           this.next(person);
           const s = queue.servers[server];
+          if (s.reader) this.lastScans.set(person, { lane: s, arrivedAt: s.arrivedAt, until: s.until });
           if (!Number.isNaN(s.exitX)) {
             this.act[person] = ACT.exit;
             this.tx[person] = s.exitX;

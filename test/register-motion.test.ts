@@ -6,7 +6,7 @@ import { CHILD, PeopleLayer, TRAVELLERS } from '../src/render/dynamic/people-lay
 import { claimRig, withClaimMotions } from '../src/render/models/claim-motion.ts';
 import { foundryStaff } from '../src/render/models/foundry-wardrobe.ts';
 import type { Model } from '../src/render/models/library.ts';
-import { placePayment, registerFrames, registerMotion } from '../src/render/models/register-motion.ts';
+import { PASS, passFrame, placeHeld, placePayment, registerFrames, registerMotion } from '../src/render/models/register-motion.ts';
 import { registerSurfaces, shopRegisters } from '../src/render/static/shop-register.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { DOING, People, ROLE } from '../src/sim/terminal/people.ts';
@@ -142,7 +142,13 @@ it('connects every shoulder, elbow and wrist through the whole fitted atlas, wit
   for (const id of [...travellers, ...staff]) {
     const clerk = staff.includes(id), m = withClaimMotions(models.get(id)!, clerk ? undefined : 'adult');
     const poses = m.info.poses!, data = m.poses!, stride = m.info.bones! * 12;
-    const [first, count] = clerk ? poses.registerRing : poses.registerPay;
+    const [first, money] = clerk ? poses.registerRing : poses.registerPay;
+    expect(money).toBeGreaterThan(0);
+    if (!clerk) {
+      expect(poses.showPass[0]).toBe(first + money);
+      expect(poses.showPass[1]).toBeGreaterThan(0);
+    }
+    const count = money + (clerk ? 0 : poses.showPass[1]);
     expect(count).toBeGreaterThan(0);
     expect((first + count) * stride).toBe(data.length);
     bytes += count * stride * data.BYTES_PER_ELEMENT;
@@ -166,6 +172,40 @@ it('connects every shoulder, elbow and wrist through the whole fitted atlas, wit
     expect(angle, id).toBeLessThan(Math.PI / 3);
   }
   expect(bytes).toBeLessThan(10 * 1024 * 1024);
+});
+
+it('keeps the handset in the left hand and clear of clothes, even at the hip and the cuff', () => {
+  const phone = new Box3();
+  phone.max.set(PASS.width / 2, PASS.depth / 2, PASS.length / 2);
+  phone.min.copy(phone.max).negate();
+  const tri = new Triangle(), item = new Matrix4(), inverse = new Matrix4();
+  for (const id of travellers) {
+    const m = withClaimMotions(models.get(id)!, 'adult');
+    const { position, bone: joint } = m.geometry.attributes, faces = m.geometry.index!.array;
+    const ids = [...new Set(faces)];
+    const points = Array.from({ length: position.count }, () => new Vector3());
+    const hand = ids.filter(i => joint.getX(i) === 9);
+    let gap = 0, hits = 0;
+    for (const scale of [0.94, 1, 1.059]) {
+      const frames = new Set(scales.map((_, i) => passFrame(m, scale, i / 119)));
+      expect(frames.size).toBeGreaterThanOrEqual(13);
+      for (const f of frames) {
+        expect(placeHeld(item, m, f, scale)).toBe(true);
+        expect(placePayment(item, m, f, scale)).toBe(false);
+        inverse.copy(item).invert().scale(new Vector3(scale, scale, scale));
+        const matrices = Array.from({ length: m.info.bones! }, (_, j) => bone(m, f, j).premultiply(inverse));
+        for (const i of ids) points[i].fromBufferAttribute(position, i).applyMatrix4(matrices[joint.getX(i)]);
+        gap = Math.max(gap, Math.min(...hand.map(i => phone.distanceToPoint(points[i]))));
+        for (let i = 0; i < faces.length; i += 3) {
+          const a = faces[i], b = faces[i + 1], c = faces[i + 2];
+          if (joint.getX(a) === 9 || joint.getX(b) === 9 || joint.getX(c) === 9) continue;
+          if (phone.intersectsTriangle(tri.set(points[a], points[b], points[c]))) hits++;
+        }
+      }
+    }
+    expect(gap, id).toBeLessThan(0.001);
+    expect(hits, id).toBe(0);
+  }
 });
 
 it('touches the keycaps on the actual register at every scale and offset without going through them', () => {

@@ -1,10 +1,18 @@
-import { Vector3 } from 'three';
+import { Box3, type BufferAttribute, Matrix4, Vector3 } from 'three';
+import { OBB } from 'three/addons/math/OBB.js';
 import { expect, it, vi } from 'vitest';
 import { MeshBuilder } from '../src/render/builder.ts';
+import { presentPass } from '../src/render/dynamic/mobile-pass.ts';
+import { TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
+import { withClaimMotions } from '../src/render/models/claim-motion.ts';
+import { placement } from '../src/render/models/library.ts';
+import { PASS, passFrame, placeHeld } from '../src/render/models/register-motion.ts';
 import { boardingReaders, readerGlass, readerSignal } from '../src/render/static/boarding-reader.ts';
 import { Sim } from '../src/sim/sim.ts';
+import { wayToServer } from '../src/sim/terminal/queue.ts';
 import { standInCanvases } from './helpers/canvas.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
+import { loadModelsFromDisk } from './helpers/models.ts';
 
 it('aims a real 3.5 inch panel and a reachable 80 by 60 mm window at each lane and only changes that lane', () => {
   const layout = loadLayoutFromDisk(), t = new Sim(layout, { seed: 7, startTime: 0, people: true }).terminals!;
@@ -52,10 +60,10 @@ it('aims a real 3.5 inch panel and a reachable 80 by 60 mm window at each lane a
     readers.update(t, 5);
     expect(uv.getX(0)).toBeGreaterThan(0.5);
     expect(uv.getX(uv.count - 1)).toBeLessThan(0.25);
-    const version = readers.mesh.geometry.attributes.uv;
-    const old = 'version' in version ? version.version : -1;
+    const buffer = uv as BufferAttribute;
+    const old = buffer.version;
     readers.update(t, 5);
-    expect('version' in version && version.version).toBe(old);
+    expect(buffer.version).toBe(old);
     s.serving = -1;
     s.reader!.acceptedAt = 7;
     expect(readerSignal(s, 6.9)).not.toBe('accepted');
@@ -64,6 +72,53 @@ it('aims a real 3.5 inch panel and a reachable 80 by 60 mm window at each lane a
     expect(readerSignal(s, 7.6)).toBe('accepted');
     readers.update(t, 8.2);
     expect(uv.getX(0)).toBeLessThan(0.25);
+    // The handset follows a common curve in the actor's frame. Sweep a
+    // slightly oversize case through every lane, including all the turns.
+    const id = TRAVELLERS[0][0];
+    const actor = withClaimMotions(loadModelsFromDisk([id]).get(id)!, 'adult');
+    const hand = new Matrix4(), body = new Matrix4(), glass = new Matrix4();
+    const mobile = new OBB(), size = new Vector3(PASS.width / 2, PASS.depth / 2 + 0.0008, PASS.length / 2);
+    const head = new Box3(new Vector3(-0.09, -0.112, -0.073), new Vector3(0.09, 0, 0.15));
+    const display = new Box3(new Vector3(-0.075, 0, 0.056), new Vector3(0.075, 0.094, 0.143));
+    const centre = new Vector3();
+    let hits = 0, align = 0, gap = Infinity, height = 0, scans = 0;
+    for (const q of t.queues.values()) for (const lane of q.servers) {
+      if (!lane.reader) continue;
+      const g = readerGlass(lane);
+      placement(glass, g.x, g.y, g.height, g.heading + Math.PI).invert();
+      const [a, b, x, y] = wayToServer(q, lane).at(-1)!;
+      const approach = Math.atan2(y - b, x - a);
+      const scan = { lane, arrivedAt: 100, until: 108 };
+      let shown = false;
+      for (let i = 0; i < 800; i++) {
+        const pose = presentPass(scan, 4, 100 + i / 100, approach)!;
+        if (pose.phase < 0) continue;
+        if (!shown && pose.phase === 1) scans++;
+        shown = pose.phase === 1;
+        if (i > 100) continue;
+        placement(body, pose.x, pose.y, 0, pose.face).premultiply(glass);
+        for (const scale of [0.94, 0.95, 0.975, 1, 1.025, 1.059]) {
+          const f = passFrame(actor, scale, pose.phase);
+          if (!placeHeld(hand, actor, f, scale)) throw new Error('missing mobile pass');
+          hand.premultiply(body);
+          mobile.center.set(0, 0, 0);
+          mobile.halfSize.copy(size);
+          mobile.rotation.identity();
+          mobile.applyMatrix4(hand);
+          if (mobile.intersectsBox3(head) || mobile.intersectsBox3(display)) hits++;
+          if (!shown) continue;
+          centre.set(0, -size.y, PASS.code).applyMatrix4(hand);
+          align = Math.max(align, Math.hypot(centre.x, centre.z));
+          gap = Math.min(gap, centre.y);
+          height = Math.max(height, centre.y);
+        }
+      }
+    }
+    expect(scans).toBe(lanes.length * 4);
+    expect(hits).toBe(0);
+    expect(gap).toBeGreaterThan(0.001);
+    expect(height).toBeLessThan(0.015);
+    expect(align).toBeLessThan(0.003);
   } finally {
     vi.unstubAllGlobals();
   }
