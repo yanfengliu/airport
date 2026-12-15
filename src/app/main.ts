@@ -13,6 +13,7 @@ import { RailPassengers } from '../render/dynamic/rail-passengers.ts';
 import { TrainLayer } from '../render/dynamic/train-layer.ts';
 import { buildInteriors } from '../render/static/interiors.ts';
 import { VehicleLayer } from '../render/dynamic/vehicle-layer.ts';
+import { RoadSignals } from '../render/dynamic/road-signals.ts';
 import { GarageCarLayer } from '../render/dynamic/garage-car-layer.ts';
 import { garageRoofs } from '../render/static/garage-decks.ts';
 import { ParkedCars } from '../render/static/parked-cars.ts';
@@ -141,6 +142,8 @@ async function start(): Promise<void> {
   const bridgeLayer = new BridgeLayer(world.bridgeEnds, models);
   const showBridgeInterior = bridgeCutaway(world.fixedBridges, bridgeLayer.group);
   const vehicleLayer = new VehicleLayer(models, layout.roads);
+  const roadSignals = new RoadSignals(layout.roads, sim.roads!.net, world.cutAway);
+  stage.scene.add(roadSignals.group);
   const garageCarLayer = new GarageCarLayer(models);
   // The traffic keeps how far along its road each vehicle is; where that is on the ground is
   // worked out for the instant drawn. One poser for each run of the day, since each has its roads.
@@ -527,7 +530,10 @@ async function start(): Promise<void> {
     aircraftLayer.update(sim.airside.aircraft, owed / CONFIG.dt, lamps, poseTime, rampJob);
     gseLayer.update(sim.airside.aircraft, poseTime, owed / CONFIG.dt, camera.distance, rampJob);
     bridgeLayer.update(sim.airside.aircraft, sim.time + owed);
-    if (sim.roads) vehicleLayer.update(sim.roads.traffic.vehicles, poseOf, owed / CONFIG.dt, camera.distance, lamps, camera.x, camera.y);
+    if (sim.roads) {
+      vehicleLayer.update(sim.roads.traffic.vehicles, poseOf, owed / CONFIG.dt, camera.distance, lamps, camera.x, camera.y);
+      roadSignals.update(sim.roads.traffic.signals, camera.distance);
+    }
     parked.update(stage.camera);
     if (sim.transit) {
       trainLayer.update(sim.transit, owed / CONFIG.dt, sim.time + owed);
