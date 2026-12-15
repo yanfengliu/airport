@@ -1,8 +1,9 @@
 // Both fixed lamps and vehicle beams must see each patch of asphalt only once.
 // A build has static pavement and a fixed set of Arrivals owners. Only their visibility changes.
 import * as THREE from 'three';
-import { boxFile, boxOf, boxesOverlap, minusConvex } from '../../shared/convex.ts';
-import { convexOverlap } from '../../shared/over-arrivals-curbs.ts';
+import { boxFile, boxOf, boxesOverlap, half, minusConvex, twiceArea } from '../../shared/convex.ts';
+import { DECK_THICKNESS } from '../../shared/paving.ts';
+import { convexOverlap, CUT_ABOVE } from '../../shared/over-arrivals-curbs.ts';
 import { CUT_AWAY, type CutAway } from './cut-away.ts';
 
 /** The actual asphalt triangles and the ones omitted in Arrivals. Painted and plain strips
@@ -46,6 +47,41 @@ export function pavementHeight(p: Panel, x: number, y: number): number {
   return p.height + p.east * (x - p.ring[0]) + p.north * (y - p.ring[1]);
 }
 
+function overlap(p: Panel, q: Panel): boolean {
+  // Test the smaller panel on the larger one's plane, whichever is being visited.
+  for (let k = 0; k < p.ring.length; k += 2) {
+    const x = p.ring[k], y = p.ring[k + 1];
+    if (Math.abs(pavementHeight(q, x, y) - pavementHeight(p, x, y)) > 0.008) return false;
+  }
+  return convexOverlap(p.ring, q.ring);
+}
+
+function fragment(p: Panel, ring: number[], whole: THREE.Mesh | undefined): Panel {
+  return { ...p, ring, whole, height: pavementHeight(p, ring[0], ring[1]) };
+}
+
+/** Split the leading deck at every later owner even without a cutaway. The shared
+ * interior disappears only if both owners are removed. */
+function share(parts: Panel[], other: Panel): Panel[] {
+  const result: Panel[] = [], cut = other.ring;
+  for (const p of parts) {
+    if (!convexOverlap(p.ring, cut)) {
+      result.push(p);
+      continue;
+    }
+    let inside = p.ring;
+    for (let i = 0; i < cut.length && inside.length >= 6; i += 2) {
+      const j = (i + 2) % cut.length;
+      if (cut[i] === cut[j] && cut[i + 1] === cut[j + 1]) continue;
+      const out = half(inside, cut[i], cut[i + 1], cut[j], cut[j + 1], false);
+      if (twiceArea(out) > 2e-6) result.push(fragment(p, out, p.whole));
+      inside = half(inside, cut[i], cut[i + 1], cut[j], cut[j + 1], true);
+    }
+    if (twiceArea(inside) > 2e-6) result.push(fragment(p, inside, other.whole && p.whole));
+  }
+  return result;
+}
+
 const prepared = new WeakMap<THREE.Group, { cut?: CutAway; panels: Panel[] }>();
 
 /** At a junction the disc and two strips may cover the same pavement. Remove coplanar
@@ -54,6 +90,7 @@ export function roadPavement(streets: THREE.Group, cut?: CutAway): readonly Pane
   const cached = prepared.get(streets);
   if (cached && cached.cut === cut) return cached.panels;
   const panels: Panel[] = [];
+  let lastMesh: THREE.Mesh | undefined, lastA = -1, lastC = -1;
   forEachRoadTriangle(streets, cut, (mesh, p, a, b, c, hidden) => {
     const ax = p.getX(a), ay = -p.getZ(a), ah = p.getY(a);
     const bx = p.getX(b), by = -p.getZ(b), bh = p.getY(b);
@@ -61,43 +98,49 @@ export function roadPavement(streets: THREE.Group, cut?: CutAway): readonly Pane
     const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
     if (area < 1e-6) return;
     const whole = hidden ? mesh : undefined;
-    // Keep the two triangles of a flat ribbon panel together while cutting it. Both
-    // turns at the shared diagonal must face outwards for the quad to stay convex.
+    // The two halves of a flat ribbon quad share vertex indices and one visibility
+    // mark. Coincident corners of different strips may have different owners.
     const prev = panels[panels.length - 1], r = prev?.ring;
-    if (r?.length === 6 && prev.whole === whole && prev.height === ah && bh === ah && ch === ah &&
-        !prev.east && !prev.north && r[0] === ax && r[1] === ay && r[4] === bx && r[5] === by &&
+    if (r?.length === 6 && lastMesh === mesh && lastA === a && lastC === b &&
+        prev.height === ah && bh === ah && ch === ah && !prev.east && !prev.north &&
         (bx - r[2]) * (cy - by) > (by - r[3]) * (cx - bx) && (ax - cx) * (r[3] - ay) > (ay - cy) * (r[2] - ax)) {
       r.push(cx, cy);
       prev.area += area;
       return;
     }
+    lastMesh = mesh;
+    lastA = a;
+    lastC = c;
     panels.push({
       ring: [ax, ay, bx, by, cx, cy], height: ah, whole, area,
       east: ((bh - ah) * (cy - ay) - (ch - ah) * (by - ay)) / area,
       north: ((ch - ah) * (bx - ax) - (bh - ah) * (cx - ax)) / area,
     });
   });
-  // Always keep the pavement that remains in Arrivals when a cut strip overlaps it.
-  panels.sort((a, b) => Number(!!a.whole) - Number(!!b.whole) || b.area - a.area);
+  // Visibility never affects the full mesh, even when a larger deck will be hidden.
+  panels.sort((a, b) => b.area - a.area);
   const pieces: Panel[] = [];
   const boxes = panels.map((p) => boxOf(p.ring));
   const nearby = boxFile(boxes);
   panels.forEach((p, i) => {
-    const cuts: number[][] = [];
+    const cuts: number[][] = [], owners: Panel[] = [];
+    // overArrivalsCurbs removes a stretch only when its whole underside clears
+    // the curb. Anything lower is permanent and can own an overlap unchanged.
+    const canHide = p.height > CUT_ABOVE + DECK_THICKNESS;
     for (const j of nearby(boxes[i])) {
-      if (j >= i || !boxesOverlap(boxes[i], boxes[j])) continue;
+      if (i === j || (j > i && !canHide) || !boxesOverlap(boxes[i], boxes[j])) continue;
       const q = panels[j];
-      let coplanar = true;
-      for (let k = 0; k < p.ring.length; k += 2) {
-        const x = p.ring[k], y = p.ring[k + 1];
-        if (Math.abs(pavementHeight(q, x, y) - pavementHeight(p, x, y)) > 0.008) { coplanar = false; break; }
-      }
-      if (coplanar && convexOverlap(p.ring, q.ring)) cuts.push(q.ring);
+      if (j < i) {
+        if (overlap(p, q)) cuts.push(q.ring);
+      } else if (overlap(q, p)) owners.push(q);
     }
-    if (!cuts.length) pieces.push(p);
-    else for (const ring of minusConvex(p.ring, cuts)) {
-      pieces.push({ ...p, ring, height: pavementHeight(p, ring[0], ring[1]) });
+    if (!cuts.length && !owners.length) {
+      pieces.push(p);
+      return;
     }
+    let parts = cuts.length ? minusConvex(p.ring, cuts).map(r => fragment(p, r, p.whole)) : [p];
+    for (const owner of owners) parts = share(parts, owner);
+    pieces.push(...parts);
   });
   prepared.set(streets, { cut, panels: pieces });
   return pieces;

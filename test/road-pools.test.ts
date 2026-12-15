@@ -103,14 +103,15 @@ it('adds one pool where a flat junction disc and both strips cover the same pave
   }
 });
 
-it('keeps the shared part of a smaller visible deck lit when the larger one is hidden', () => {
+it.each([[true, false], [false, true], [true, true]])(
+  'preserves the uncut pool and lights any remaining deck (hide larger %s, smaller %s)', (larger, smaller) => {
   standInCanvases();
   const roads = roadsOf([
     { pts: [[-70, 0, 6], [70, 0, 6]], bridge: true },
     { pts: [[0, -25, 6], [0, 25, 6]], bridge: true },
   ], 18);
   const cut = new CutAway({
-    ground: [], segments: new Map([[0, Uint8Array.of(1)]]),
+    ground: [], segments: new Map([[0, Uint8Array.of(+larger)], [1, Uint8Array.of(+smaller)]]),
     strips: new Map(), crosswalks: new Set(), buildings: new Set(), over: () => false, standsOn: () => false,
   });
   const streets = buildRoads(roads, () => false, [], undefined, cut);
@@ -118,13 +119,18 @@ it('keeps the shared part of a smaller visible deck lit when the larger one is h
   const projected = roadPavement(streets, cut);
   expect(projected).not.toBe(bare);
   const light = singlePool(streets, 6 + DECK_LIFT, cut);
+  const full = singlePool(buildRoads(roads), 6 + DECK_LIFT);
+  for (const name of Object.keys(full.geometry.attributes)) {
+    expect(light.geometry.getAttribute(name).array).toEqual(full.geometry.getAttribute(name).array);
+  }
+  expect(light.geometry.index!.array).toEqual(full.geometry.index!.array);
   const arrivals = cut.twins.find(t => t.whole === light)!.cut;
   for (const hide of [false, true, false]) {
     cut.show(hide);
     expect(roadPavement(streets, cut)).toBe(projected);
     const visible = light.visible ? light : arrivals;
-    expect(hits(visible, 0.3, 0.48)).toHaveLength(1);
-    expect(hits(visible, 4.31, 0.48)).toHaveLength(hide ? 0 : 1);
-    expect(hits(visible, 0.3, 6.71)).toHaveLength(1);
+    expect(hits(visible, 0.3, 0.48)).toHaveLength(hide && larger && smaller ? 0 : 1);
+    expect(hits(visible, 4.31, 0.48)).toHaveLength(hide && larger ? 0 : 1);
+    expect(hits(visible, 0.3, 6.71)).toHaveLength(hide && smaller ? 0 : 1);
   }
 });
