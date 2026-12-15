@@ -24,6 +24,7 @@ import { uploadInstances, Crowd, OUTFITS, outfitTable, placement, type Model, ty
 
 import { checkedStyle, personalStyle, LuggageBatches } from '../models/luggage.ts';
 import { placeTravelBag, travelClip } from './travel-bag.ts';
+import { FootShadows } from './foot-shadows.ts';
 
 /** Clothing colours by palette index, for the far figures. The first entries are uniforms, by staff role. */
 export const CLOTHING: number[] = [
@@ -38,6 +39,8 @@ const WHITE: RGB = [1, 1, 1];
 const NEAR = 420;
 /** How far from what the camera looks at people are drawn as characters, as a share of the camera's distance, and at most. */
 const NEAR_REACH = 1.4;
+/** A low close camera can see across the entire hall behind the person it follows. */
+const NEAR_REACH_MIN = 65;
 const NEAR_REACH_MOST = 260;
 /** Characters drawn at most in all; beyond that, people are figures. */
 const NEAR_MOST = 3000;
@@ -183,6 +186,7 @@ export class PeopleLayer {
   fittings: Fittings | null = null;
   claims: ClaimProvider | null = null;
   private readonly checked: ClaimTravellers;
+  private readonly footShadows: FootShadows;
   private readonly claimRows = new ClaimRows();
   /** Character blueprints keyed by id; each Crowd + claim-motion atlas is built lazily on first draw. */
   private readonly crowdDefs = new Map<string, { model: Model; uniform: boolean; seed: number }>();
@@ -288,6 +292,8 @@ export class PeopleLayer {
     this.bags=new LuggageBatches(models,'luggage',PER_MODEL*2,'personal');
     this.farBags=new LuggageBatches(models,'luggage-far',capacity,'distant');
     this.group.add(this.bags.group,this.farBags.group);
+    this.footShadows = new FootShadows(Math.min(capacity, NEAR_MOST + MAX_PARTY_MEMBERS));
+    this.group.add(this.footShadows.mesh);
   }
 
   private makeFarMeshes(cap: number): [THREE.InstancedMesh, THREE.InstancedMesh] {
@@ -472,7 +478,7 @@ export class PeopleLayer {
     this.time = time;
     const visible = this.group.visible && cameraDistance <= this.maxDistance;
     const near = visible && this.crowdDefs.size > 0 && cameraDistance <= NEAR;
-    const reach = near ? Math.min(NEAR_REACH_MOST, cameraDistance * NEAR_REACH) : -1;
+    const reach = near ? Math.min(NEAR_REACH_MOST, Math.max(NEAR_REACH_MIN, cameraDistance * NEAR_REACH)) : -1;
     this.nearX = focusX;
     this.nearY = focusY;
     this.reach2 = reach * Math.abs(reach);
@@ -480,6 +486,7 @@ export class PeopleLayer {
     this.bags.begin();
     if (near) this.drawNear(people, alpha);
     else this.drawnNear.fill(0, 0, people.high);
+    this.footShadows.update(this.crowds.values());
     this.drawFar(people, alpha, visible);
     this.checked.end();
     for (const crowd of this.crowds.values()) crowd.end();
