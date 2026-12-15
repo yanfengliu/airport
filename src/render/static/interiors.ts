@@ -13,6 +13,7 @@ import { beltCaseMatrix } from '../dynamic/claim-case.ts';
 import { caseLie } from '../../shared/claim-belt.ts';
 import { claimFeed } from './claim-feed.ts';
 import { claimDisplays } from './claim-displays.ts';
+import { boardingReaders } from './boarding-reader.ts';
 import { fixtureShade, gateArmchairs } from './fixture-shade.ts';
 import { CafeCups, cafeTable } from './cafe-table.ts';
 import { CONFIG } from '../../sim/config.ts';
@@ -424,6 +425,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   const detail: THREE.Object3D[] = [];
   let declarations: ReturnType<typeof customsSigns> = null;
   let displays: ReturnType<typeof claimDisplays> = null;
+  let readers: ReturnType<typeof boardingReaders> = null;
   let cups: CafeCups | undefined;
 
   // What both levels people walk on are drawn from, worked out when the first of them is built.
@@ -754,8 +756,6 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
         const c = f.tint >= 0 ? BRAND[f.tint] : NO_BRAND;
         box(b, f.x, f.y, h, h + f.height - 0.4, f.length / 2, f.width / 2, f.heading, rgb(0xe4e2dd), rgb(0xd0cdc6));
         box(b, f.x, f.y, h + f.height - 0.4, h + f.height, f.length / 2, f.width / 2 + 0.02, f.heading, c, shade(c, 0.8));
-      } else if (f.kind === 'reader') {
-        box(b, f.x, f.y, h, h + f.height, 0.12, 0.12, f.heading, rgb(0x3a3f45), rgb(0x22262b));
       } else if (f.kind === 'bins') {
         // A stack of grey trays.
         box(b, f.x, f.y, h, h + f.height, f.length / 2, f.width / 2, f.heading, rgb(0x8f959c), rgb(0x6f757c));
@@ -900,6 +900,9 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     if (lv === 'down') {
       displays = claimDisplays(terminals, own);
       if (displays) { groups.down.add(displays.mesh); detail.push(displays.mesh); }
+    } else {
+      readers = boardingReaders(terminals, own);
+      if (readers) { groups.up.add(readers.mesh); detail.push(readers.mesh); }
     }
     if (feeds.vertexCount) groups[lv].add(solidMesh(feeds, flat, `interior-${lv}-claim-feed-hoods`, false));
     if (mappedBelts.vertexCount) groups[lv].add(solidMesh(mappedBelts, flat, `interior-${lv}-mapped-claim-belts`, false));
@@ -1055,6 +1058,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       if (groups.down.visible) sections.down?.(eye, focus);
       const near = cameraDistance <= DETAIL_DISTANCE;
       for (const mesh of detail) mesh.visible = near;
+      if (near && groups.up.visible) readers?.update(world, time);
       if (near && groups.down.visible) {
         declarations?.update(world);
         displays?.update(world, time);

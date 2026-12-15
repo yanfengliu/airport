@@ -7,6 +7,7 @@
 import { hypot } from '../behaviour/geometry.ts';
 import { ServiceLine, counter, type Counter } from '../behaviour/lines/line.ts';
 import { CONFIG } from '../config.ts';
+import type { Fitting } from './fittings.ts';
 
 export interface QueueShape {
   /** Centre of the waiting area, the direction people face while queuing, and its size. */
@@ -19,6 +20,8 @@ export interface QueueShape {
 
 /** A desk, lane, booth or reader at the head of a line, and where it stands. */
 export interface Server extends Counter {
+  /** The actual pedestal beside this boarding lane and the last successful scan. */
+  reader?: { fixture: Fitting; acceptedAt: number };
   x: number;
   y: number;
   /** Where someone served here walks to before going on: through the lane, past the booth; NaN for nowhere. */

@@ -20,13 +20,15 @@ export interface Counter {
   until: number;
   /** Whether the person being served has reached the counter, and how long their service was to take, seconds. */
   arrived: boolean;
+  /** The first instant actually at the counter on this turn, for timed gestures. */
+  arrivedAt: number;
   takes: number;
   /** People served since the counter was made, for throughput figures. */
   served: number;
 }
 
 /** A counter, closed and idle. */
-export const counter = (): Counter => ({ open: false, attended: true, serving: -1, until: 0, arrived: false, takes: 0, served: 0 });
+export const counter = (): Counter => ({ open: false, attended: true, serving: -1, until: 0, arrived: false, arrivedAt: Infinity, takes: 0, served: 0 });
 
 /** How a line keeps its account. */
 export interface LineTerms {
@@ -149,6 +151,7 @@ export class ServiceLine<C extends Counter = Counter> {
         s.takes = serviceTime(person);
         s.until = now + s.takes;
         s.arrived = false;
+        s.arrivedAt = Infinity;
         called(person, i, waited);
       }
     }
@@ -162,6 +165,7 @@ export class ServiceLine<C extends Counter = Counter> {
     for (const s of this.servers) {
       if (s.serving !== person || s.arrived) continue;
       s.arrived = true;
+      s.arrivedAt = now;
       s.until = Math.max(s.until, now + s.takes * this.terms.atDesk);
     }
   }

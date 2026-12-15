@@ -84,11 +84,14 @@ describe('a line served at a row of counters', () => {
     expect(line.servers[0].until).toBe(50);
     line.arrive(0, 45);
     expect(line.servers[0].until).toBe(50);
+    expect(line.servers[0].arrivedAt).toBe(30);
     // Up early, the call's own time stands.
     line.leave(0);
     line.join(1, 50);
     line.step(50, () => 40, () => {}, () => {});
+    expect(line.servers[0].arrivedAt).toBe(Infinity);
     line.arrive(1, 55);
+    expect(line.servers[0].arrivedAt).toBe(55);
     expect(line.servers[0].until).toBe(90);
     // A line whose terms keep a quarter of a service at the counter.
     const quarter = new ServiceLine([counter()], { recent: 3, atDesk: 0.25 });

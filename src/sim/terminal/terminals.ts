@@ -5108,9 +5108,13 @@ export class Terminals {
     if (place?.kind === 'holdroom') {
       const visit = this.book.visits.get(this.people.visit[person]);
       if (visit?.boardingOpen && !departureClosed(visit) && this.holdroomOf(visit) === place && this.bridges.contact(visit)) {
-        const completedAt = this.people.queueAt(queue).servers[server].until;
+        const lane = this.people.queueAt(queue).servers[server];
+        const completedAt = lane.until;
         const passage = completedAt < visit.etd - 120 ? this.bridges.passage(visit, this.now) : undefined;
-        if (passage) this.bridges.begin(person, visit, passage);
+        if (passage) {
+          this.bridges.begin(person, visit, passage);
+          if (lane.reader) lane.reader.acceptedAt = completedAt;
+        }
       }
       return;
     }

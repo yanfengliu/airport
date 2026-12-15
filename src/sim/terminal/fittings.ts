@@ -1871,7 +1871,7 @@ function podium(out: Layouter, place: Place, queue: ServiceQueue, wideReaderSpac
   const f = frameAt(place.x, place.y, h);
   for (const s of queue.servers) {
     const [x, y] = fittedReader(out, place, queue, s, door, wideReaderSpacing);
-    out.put('reader', place.floor, x, y, h + Math.PI, 0, false);
+    s.reader = { fixture: out.put('reader', place.floor, x, y, h + Math.PI, 0, false), acceptedAt: -Infinity };
   }
   // A metre into the hall from the door, on whichever side of the lanes there is floor for it.
   const [pl, pw] = SIZE.podium;

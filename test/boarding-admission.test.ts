@@ -91,6 +91,7 @@ it('accepts the E4 scan completed a quarter second before cutoff while the party
   }
   expect(scanner.serving).toBe(person);
   expect(scanner.arrived).toBe(true);
+  expect(scanner.reader!.acceptedAt).toBe(-Infinity);
   const cutoff = scanner.until + 0.25;
   visit.etd = cutoff + 120;
   const boarded = visit.boarded;
@@ -99,6 +100,7 @@ it('accepts the E4 scan completed a quarter second before cutoff while the party
   t.step(cutoff, 0.5);
   expect(p.act[person]).toBe(ACT.exit);
   expect(t.bridges.flightOf(person)).toBe(visit);
+  expect(scanner.reader!.acceptedAt).toBe(cutoff - 0.25);
   expect(visit.doorsClosed).toBe(false);
   expect(visit.boarded).toBe(boarded);
   let crossed = false;
@@ -108,6 +110,23 @@ it('accepts the E4 scan completed a quarter second before cutoff while the party
   }
   expect(crossed).toBe(true);
   expect(visit.boarded).toBe(boarded + 1);
+});
+
+it('never signals a successful scan on or beyond the cutoff, or at the wrong gate', () => {
+  const sim = new Sim(layout, { seed: 7, startTime: start, people: true });
+  const t = sim.terminals!, visit = sim.airside.aircraft.find(a => a.visit.stand === 'E4')!.visit;
+  visit.boardingOpen = true;
+  visit.etd = start + 120;
+  for (const [stand, instant] of [['E4', start], ['E4', start + 0.25], ['B21', start - 1]] as const) {
+    const gate = t.plan.holdroom.get(stand)!, queue = t.queues.get(gate.id)!;
+    const s = queue.servers[0], person = t['addParty'](1, FLOOR.airside, s.x, s.y, 1, visit);
+    const q = t['placeByQueue'].indexOf(gate);
+    expect(t.people.queueAt(q)).toBe(queue);
+    s.until = instant;
+    t['onServed'](person, q, 0);
+    expect(s.reader!.acceptedAt).toBe(-Infinity);
+    expect(t.bridges.flightOf(person)).toBeUndefined();
+  }
 });
 
 it('leaves the recent C5 warm-start arrival at the entrance and requires time for a gate scan and bridge crossing after cabin release', () => {
