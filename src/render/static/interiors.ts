@@ -12,6 +12,7 @@ import { CheckinBelt } from '../dynamic/checkin-case.ts';
 import { beltCaseMatrix } from '../dynamic/claim-case.ts';
 import { caseLie } from '../../shared/claim-belt.ts';
 import { claimFeed } from './claim-feed.ts';
+import { claimDisplays } from './claim-displays.ts';
 import { claimBeltArc, mappedClaimBelt, claimSignFaces } from './arrival-claim.ts';
 import { CURB_DOOR_HEIGHT, splitCurbWalls } from '../../shared/curb-doors.ts';
 import { bridgeLines } from '../../shared/jet-bridge.ts';
@@ -414,6 +415,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   /** What is drawn only when the camera is near: the fittings, and the faces of the signs. */
   const detail: THREE.Object3D[] = [];
   let declarations: ReturnType<typeof customsSigns> = null;
+  let displays: ReturnType<typeof claimDisplays> = null;
 
   // What both levels people walk on are drawn from, worked out when the first of them is built.
   let shared: { lower: ReturnType<typeof arrivalsFootprint>; gallery: ReturnType<typeof courtyard3>; merchandise: ReturnType<typeof shopMerchandise> } | null = null;
@@ -815,8 +817,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       const h = c.level;
       const inlet = claimFeed(feeds, c, h);
       at(CAROUSEL, inlet);
-      if ((c.track || c.publicNumber !== undefined) && model(GATE_SIGN_MODEL)) {
-        at(GATE_SIGN_MODEL, { x: c.x, y: c.y, h, facing: c.heading + Math.PI / 2 });
+      if (c.track || c.publicNumber !== undefined) {
         claimSigns[c.publicTerminal ?? 2].push(c);
       }
       if (c.track) {
@@ -859,6 +860,10 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       }
     }
 
+    if (lv === 'down') {
+      displays = claimDisplays(terminals, own);
+      if (displays) { groups.down.add(displays.mesh); detail.push(displays.mesh); }
+    }
     if (feeds.vertexCount) groups[lv].add(solidMesh(feeds, flat, `interior-${lv}-claim-feed-hoods`, false));
     if (mappedBelts.vertexCount) groups[lv].add(solidMesh(mappedBelts, flat, `interior-${lv}-mapped-claim-belts`, false));
     for (const terminal of [2, 3] as const) {
@@ -995,7 +1000,10 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       pickBagCount = 0;
       const near = cameraDistance <= DETAIL_DISTANCE;
       for (const mesh of detail) mesh.visible = near;
-      if (near && groups.down.visible) declarations?.update(world);
+      if (near && groups.down.visible) {
+        declarations?.update(world);
+        displays?.update(world, time);
+      }
       // Only a level that is built and shown has bags to move: one shown by hand before it is built has none.
       if (ready.has('arrivals') && groups.down.visible && claimBags.available) {
         claimBags.begin();

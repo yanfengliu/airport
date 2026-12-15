@@ -129,7 +129,7 @@ export function claimSignFaces(belts: readonly Carousel[], terminal: 2 | 3): THR
     for (const turn of [-1, 1]) {
       const face = c.heading + turn * Math.PI / 2, nx = Math.cos(face), ny = Math.sin(face);
       const corner = (side: number, up: number) => b.vertex(c.x + 0.152 * nx - side * 1.16 * ny,
-        c.y + 0.152 * ny + side * 1.16 * nx, c.level + 2.9 + 0.167 * up, nx, ny, 0, white,
+        c.y + 0.152 * ny + side * 1.16 * nx, c.level + 3.31 + 0.167 * up, nx, ny, 0, white,
         (side + 1) / 2, 1 - (row + (1 - up) / 2) / belts.length);
       b.quad(corner(-1,-1), corner(1,-1), corner(1,1), corner(-1,1));
     }

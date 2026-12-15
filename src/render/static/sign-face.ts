@@ -21,7 +21,7 @@ export function deskScreen(b: MeshBuilder, x: number, y: number, floor: number, 
   signFace(b, x, y, floor + 2.12, facing, -0.355, 0.614, 0.211, print);
 }
 
-export function printedSigns(b: MeshBuilder, canvas: HTMLCanvasElement, name: string): THREE.Mesh {
+export function printedSigns(b: MeshBuilder, canvas: HTMLCanvasElement, name: string) {
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 8;
