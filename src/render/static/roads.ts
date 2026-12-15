@@ -8,6 +8,7 @@ import type { Carried } from '../../shared/piers.ts';
 import type { Cuttings } from '../../shared/road-cuttings.ts';
 import { DECK_LIFT, ELEVATED_FROM, LANE_WIDTH, SHOULDER, pavedSides, surfaceHeight } from '../../shared/road-spec.ts';
 import { MeshBuilder, disc, ribbon, shade, type RGB } from '../builder.ts';
+import { roadJunctions, type Corner } from '../road-junctions.ts';
 import { LANE_PERIOD, laneRibbonWidth, laneTexture, type LaneSpec } from '../textures.ts';
 import { ORDER, PALETTE, decalMaterial, decalMesh, grainTexture, solidMesh } from './common.ts';
 import { roadSurface } from './road-surface.ts';
@@ -183,10 +184,22 @@ export function buildRoads(
   const plain = new MeshBuilder();
   const plainDeck = new MeshBuilder();
   const junction = new MeshBuilder();
+  const raisedJunction = new MeshBuilder();
   const structure = new MeshBuilder();
   const painted = new Map<string, { spec: LaneSpec; layer: number; ground: MeshBuilder; raised: MeshBuilder }>();
   const concrete = PALETTE.concrete;
   const white: RGB = [1, 1, 1];
+
+  const paint = (spec: LaneSpec, left: number, right: number, layer: number) => {
+    const key = `${spec.forward}|${spec.back}|${spec.laneWidth}|${spec.shoulder}|${left}|${right}|${layer}`;
+    let entry = painted.get(key);
+    if (!entry) {
+      const l = LEFT_PAINT[left], r = RIGHT_PAINT[right];
+      entry = { spec: { ...spec, ...(l ? { left: l } : {}), ...(r ? { right: r } : {}) }, layer, ground: new MeshBuilder(), raised: new MeshBuilder() };
+      painted.set(key, entry);
+    }
+    return entry;
+  };
 
   // `marks`: the stretches of its deck over an arrivals curb, which the Arrivals view leaves out
   // with the bents that hold them up.
@@ -225,14 +238,7 @@ export function buildRoads(
     }
     // Its paint, with the line along whatever lies against another road as the two of them have it.
     for (const strip of strips(e)) {
-      const key = `${spec.forward}|${spec.back}|${spec.laneWidth}|${spec.shoulder}|${strip.left}|${strip.right}|${strip.layer}`;
-      let entry = painted.get(key);
-      if (!entry) {
-        const left = LEFT_PAINT[strip.left];
-        const right = RIGHT_PAINT[strip.right];
-        entry = { spec: { ...spec, ...(left ? { left } : {}), ...(right ? { right } : {}) }, layer: strip.layer, ground: new MeshBuilder(), raised: new MeshBuilder() };
-        painted.set(key, entry);
-      }
+      const entry = paint(spec, strip.left, strip.right, strip.layer);
       for (const run of heightRuns(e, strip.from, strip.to)) {
         const laid = { vLength: LANE_PERIOD, lefts: strip.lefts, rights: strip.rights, from: run.from, to: run.to };
         if (run.up) ribbon(entry.raised, surface, 3, width, white, { ...laid, marks });
@@ -240,8 +246,46 @@ export function buildRoads(
       }
     }
   };
+  // A raised surface intersection carries no barriers across its lanes. Close just its outer
+  // boundary down to grade. The approaching paint ends exactly at the plain asphalt.
+  const joined = new Set<RoadEdge>();
+  const skirt = (a: Corner, b: Corner): void => {
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    const nx = (b.y - a.y) / length, ny = (a.x - b.x) / length;
+    const vertex = (v: Corner, h: number) => structure.vertex(v.x, v.y, h, nx, ny, 0, concrete);
+    structure.quad(vertex(a, 0), vertex(b, 0), vertex(b, b.h), vertex(a, a.h));
+  };
+  // A full repeating tile of the same asphalt grain as the lane strips, without edge lines.
+  const tileWidth = 3.2;
+  for (const j of roadJunctions(roads)) {
+    for (const e of j.edges) joined.add(e);
+    for (let i = 0; i < j.plain; i += 1) {
+      const p = j.triangles[i];
+      const top = (k: number) => raisedJunction.vertex(p[k], p[k + 1], p[k + 2], 0, 0, 1, white, p[k] / tileWidth, p[k + 1] / LANE_PERIOD);
+      raisedJunction.tri(top(0), top(4), top(8));
+    }
+    for (const [i, arm] of j.arms.entries()) {
+      const next = j.arms[(i + 1) % j.arms.length].right;
+      skirt(arm.left, next);
+      const b = paint(laneSpec(arm.edge), 0, 0, LAYER.top).raised;
+      const corner = (v: Corner) => b.vertex(v.x, v.y, v.h, 0, 0, 1, white, v.u, v.s / LANE_PERIOD);
+      let l = -1, r = -1;
+      for (const [k, [a, d]] of arm.sections.entries()) {
+        const left = corner(a), right = corner(d);
+        if (k) {
+          b.quad(r, right, left, l);
+          const [prevL, prevR] = arm.sections[k - 1];
+          skirt(prevR, d);
+          skirt(a, prevL);
+        }
+        l = left;
+        r = right;
+      }
+    }
+  }
   for (let i = 0; i < roads.edges.length; i += 1) {
     const e = roads.edges[i];
+    if (joined.has(e)) continue;
     if (!e.tunnel || passageOnTheGround(e)) lay(e, suppressParapet?.get(i), cut?.over.segments.get(i));
   }
   // The open end of a tunnel is the tunnel's road for as far as it is open, with its own edge lines.
@@ -309,6 +353,11 @@ export function buildRoads(
   }
 
   const grain = grainTexture();
+  if (raisedJunction.vertexCount) {
+    const map = laneTexture({ forward: 1, back: 0, laneWidth: tileWidth, shoulder: 0, left: 'none', right: 'none' });
+    map.wrapS = THREE.RepeatWrapping;
+    group.add(solidMesh(raisedJunction, new THREE.MeshLambertMaterial({ map }), 'road-raised-junctions', false));
+  }
   group.add(decalMesh(casing, ORDER.roadCasing, decalMaterial(), 'road-casing'));
   group.add(roadSurface(plain, decalMaterial({ map: grain }), 'road-plain'));
   group.add(decalMesh(junction, ORDER.junction, decalMaterial({ map: grain }), 'road-junctions'));

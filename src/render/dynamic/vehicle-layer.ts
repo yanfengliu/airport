@@ -66,6 +66,7 @@ export class VehicleLayer {
   private readonly fleets = new Map<VehicleKind, Fleet[]>();
   private trailer: Fleet | null = null;
   private readonly matrix = new THREE.Matrix4();
+  private readonly bank = new THREE.Matrix4();
   private readonly colour = new THREE.Color();
   private readonly pose: Pose = { x: 0, y: 0, z: 0, heading: 0 };
   private readonly contact: RoadContact;
@@ -136,7 +137,7 @@ export class VehicleLayer {
         const c = Math.cos(heading);
         const s = Math.sin(heading);
         // Outer wheel groups on both sets of models, including the truck's trailer.
-        this.contact.fit(x, y, pose.z, c, s, v.length * (v.kind === 'truck' ? 0.42 : 0.3));
+        this.contact.fit(x, y, pose.z, c, s, v.length * (v.kind === 'truck' ? 0.42 : 0.3), v.kind === 'truck');
         const { height: z, cos, sin } = this.contact;
         const list = this.fleets.get(v.kind);
         if (list && reach >= 0 && (x - focusX) ** 2 + (y - focusY) ** 2 <= reach * reach && this.model(v, list, x, y, z, heading, c, s)) {
@@ -164,6 +165,7 @@ export class VehicleLayer {
         m[13] = z;
         m[14] = -y;
         m[15] = 1;
+        if (this.contact.roll) this.matrix.multiply(this.bank.makeRotationX(this.contact.roll));
         mesh.setMatrixAt(index, this.matrix);
         mesh.setColorAt(index, this.colour.set(v.colour));
         if (lights) this.lamps(lights, v, x, y, z, c, s);
@@ -193,14 +195,19 @@ export class VehicleLayer {
     // Where the model's middle goes, ahead of the vehicle's point; its origin is that less its middle.
     const middle = v.kind === 'truck' ? v.length / 2 - f.half : 0;
     const along = middle - f.middle;
-    const { pitch, cos, sin } = this.contact;
-    f.mesh.setMatrixAt(f.count, placement(this.matrix, x + c * cos * along, y + s * cos * along, z + sin * along, heading, f.scale[0], f.scale[1], f.scale[2], -pitch));
+    const { pitch, cos, sin, roll } = this.contact;
+    placement(this.matrix, x + c * cos * along, y + s * cos * along, z + sin * along, heading, f.scale[0], f.scale[1], f.scale[2], -pitch);
+    // These models face +Z. The tractor and trailer share the same roll about that axis.
+    if (roll) this.matrix.multiply(this.bank.makeRotationZ(roll));
+    f.mesh.setMatrixAt(f.count, this.matrix);
     f.mesh.setColorAt(f.count, this.colour);
     f.count += 1;
     if (v.kind === 'truck' && this.trailer && this.trailer.count < MODEL_CAPACITY) {
       const t = this.trailer;
       const back = -v.length / 2 + t.half - t.middle;
-      t.mesh.setMatrixAt(t.count, placement(this.matrix, x + c * cos * back, y + s * cos * back, z + sin * back, heading, t.scale[0], t.scale[1], t.scale[2], -pitch));
+      placement(this.matrix, x + c * cos * back, y + s * cos * back, z + sin * back, heading, t.scale[0], t.scale[1], t.scale[2], -pitch);
+      if (roll) this.matrix.multiply(this.bank);
+      t.mesh.setMatrixAt(t.count, this.matrix);
       t.mesh.setColorAt(t.count, this.colour);
       t.count += 1;
     }
@@ -212,19 +219,21 @@ export class VehicleLayer {
     const front = v.length / 2 + 0.4;
     const back = v.length / 2 + 0.3;
     const side = v.kind === 'bus' || v.kind === 'truck' || v.kind === 'shuttle' ? 1 : 0.72;
-    const nx = -s * side;
-    const ny = c * side;
-    const { cos, sin } = this.contact;
-    const fx = x + c * (front * cos - 0.7 * sin);
-    const fy = y + s * (front * cos - 0.7 * sin);
-    const fz = z + front * sin + 0.7 * cos;
-    const bx = x - c * (back * cos + 0.8 * sin);
-    const by = y - s * (back * cos + 0.8 * sin);
-    const bz = z - back * sin + 0.8 * cos;
+    const { cos, sin, roll } = this.contact;
+    const cr = Math.cos(roll), sr = Math.sin(roll);
+    // The lamps sit above and to each side of the tilted contact plane.
+    const nx = side * (-s * cr - c * sin * sr), ny = side * (c * cr - s * sin * sr), nz = side * cos * sr;
+    const ux = s * sr - c * sin * cr, uy = -c * sr - s * sin * cr, uz = cos * cr;
+    const fx = x + c * front * cos + 0.7 * ux;
+    const fy = y + s * front * cos + 0.7 * uy;
+    const fz = z + front * sin + 0.7 * uz;
+    const bx = x - c * back * cos + 0.8 * ux;
+    const by = y - s * back * cos + 0.8 * uy;
+    const bz = z - back * sin + 0.8 * uz;
     // Larger than the lamps themselves: a headlight is small but far brighter than its size.
-    lights.add(fx + nx, fy + ny, fz, HEADLIGHT, 1.7);
-    lights.add(fx - nx, fy - ny, fz, HEADLIGHT, 1.7);
-    lights.add(bx + nx, by + ny, bz, LIGHT_COLOURS.RED, 1.1);
-    lights.add(bx - nx, by - ny, bz, LIGHT_COLOURS.RED, 1.1);
+    lights.add(fx + nx, fy + ny, fz + nz, HEADLIGHT, 1.7);
+    lights.add(fx - nx, fy - ny, fz - nz, HEADLIGHT, 1.7);
+    lights.add(bx + nx, by + ny, bz + nz, LIGHT_COLOURS.RED, 1.1);
+    lights.add(bx - nx, by - ny, bz - nz, LIGHT_COLOURS.RED, 1.1);
   }
 }
