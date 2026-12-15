@@ -5,7 +5,7 @@
 
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { KEEP, controlsFolder, prune, report, sweepFolder } from '../tools/visual/prune.ts';
 
@@ -35,11 +35,14 @@ function run(folder: string, from: number, count: number, extra?: string): Recor
   if (extra) files[`${folder}/${extra}`] = from + count;
   return files;
 }
+/** Compare with the same fixture names on Windows and Unix. */
+const nameIn = (root: string, path: string): string => relative(root, path).split(sep).join('/');
+
 /** Every file and folder left, relative to the root, folders ending in a slash. */
 function left(root: string, dir = root): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const path = join(dir, entry.name);
-    const name = relative(root, path);
+    const name = nameIn(root, path);
     return entry.isDirectory() ? [`${name}/`, ...left(root, path)] : [name];
   }).sort();
 }
@@ -64,7 +67,7 @@ describe('pruning the images under artifacts/', () => {
     const result = prune(root);
     expect(left(root).filter((f) => f.endsWith('.png'))).toEqual(Array.from({ length: 100 }, (_, i) => `lab/shots/${51 + i}.png`).sort());
     expect(result).toMatchObject({ kept: 100, bytes: 50 * 'not really a picture'.length });
-    expect(result.deleted.map((f) => relative(root, f))).toEqual(Array.from({ length: 50 }, (_, i) => `lab/shots/${String(50 - i).padStart(2, '0')}.png`));
+    expect(result.deleted.map((f) => nameIn(root, f))).toEqual(Array.from({ length: 50 }, (_, i) => `lab/shots/${String(50 - i).padStart(2, '0')}.png`));
   });
 
   it('keeps the last sweep and the last controls run whole, though they come to more than 100, and takes away the older runs with what they wrote', () => {
@@ -128,19 +131,30 @@ describe('pruning the images under artifacts/', () => {
   it('follows no link out of the folder', () => {
     const outside = artifacts(run('elsewhere', 0, 5));
     const root = artifacts(run('updates/latest', 10, 100));
-    symlinkSync(join(outside, 'elsewhere'), join(root, 'lab-link'));
-    symlinkSync(join(outside, 'elsewhere/01.png'), join(root, 'updates/linked.png'));
+    const folder = join(outside, 'elsewhere');
+    const linkedImage = join(root, 'updates/linked.png');
+    // An ordinary Windows account can make directory junctions even when
+    // Windows disallows file symlinks. Still exercise both a tree escape and
+    // a real symbolic link whose name matches the image filter on that host.
+    symlinkSync(folder, join(root, 'lab-link'), process.platform === 'win32' ? 'junction' : 'dir');
+    try {
+      symlinkSync(join(folder, '01.png'), linkedImage);
+    } catch (e) {
+      if (process.platform !== 'win32' || (e as NodeJS.ErrnoException).code !== 'EPERM') throw e;
+      symlinkSync(folder, linkedImage, 'junction');
+    }
+    expect(lstatSync(linkedImage).isSymbolicLink()).toBe(true);
     const result = prune(root);
     expect(result.deleted).toEqual([]);
     expect(left(outside).filter((f) => f.endsWith('.png'))).toHaveLength(5);
-    expect(lstatSync(join(root, 'updates/linked.png')).isSymbolicLink()).toBe(true);
+    expect(lstatSync(linkedImage).isSymbolicLink()).toBe(true);
   });
 
   it('says in a dry run what it would delete and deletes nothing', () => {
     const root = artifacts(run('lab/shots', 0, 103));
     const before = left(root);
     const result = prune(root, { dryRun: true });
-    expect(result.deleted.map((f) => relative(root, f))).toEqual(['lab/shots/03.png', 'lab/shots/02.png', 'lab/shots/01.png']);
+    expect(result.deleted.map((f) => nameIn(root, f))).toEqual(['lab/shots/03.png', 'lab/shots/02.png', 'lab/shots/01.png']);
     expect(left(root)).toEqual(before);
     expect(report(result, true)).toBe('prune: 100 images kept under artifacts/, 3 older would be deleted (0 MB)');
   });
