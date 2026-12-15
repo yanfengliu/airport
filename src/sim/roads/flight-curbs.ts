@@ -3,6 +3,7 @@
 import type { Stand } from '../../shared/layout.ts';
 import { departureClosed, NOT_YET, type FlightBook } from '../airside/flights.ts';
 import { waveShare } from '../behaviour/arrivals/rates.ts';
+import { showUpShare } from '../behaviour/arrivals/show-up.ts';
 import { CONFIG } from '../config.ts';
 import { AIRLINE_BY_CODE } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
@@ -105,16 +106,17 @@ export class FlightCurbDemand {
       // A flight marked done at startup had already departed before any aircraft were simulated.
       const parked = visit.onBlockAt === NOT_YET && visit.state === 'done' ? visit.sta : visit.onBlockAt;
       const since = minute - parked / 60;
-      const departure = r.internationalOut ? settings.internationalDeparture : settings.domesticDeparture;
+      const departure = r.internationalOut ? CONFIG.travellers.showUp.international : CONFIG.travellers.showUp.domestic;
       const arrival = r.customs ? settings.customsArrival : settings.domesticArrival;
-      const out = lead > departure[0] && lead - 1 < departure[2] && !departureClosed(visit) && visit.state !== 'done';
+      const out = lead > 0 && !departureClosed(visit) && visit.state !== 'done'
+        ? showUpShare(lead * 60, departure) - showUpShare((lead - 1) * 60, departure) : 0;
       const into = since + 1 > arrival[0] && since < arrival[2];
       if (!out && !into) continue;
       const curb = this.byStand.get(visit.stand);
       if (!curb) continue;
       const local = 1 - (AIRLINE_BY_CODE[r.airline]?.connecting ?? 0);
       const vehiclesPerHour = 60 * settings.tripsPerPassenger;
-      if (out) this.add('dropOff', curb.departures, r.paxOut * local * vehiclesPerHour * (waveShare(lead, departure) - waveShare(lead - 1, departure)));
+      if (out) this.add('dropOff', curb.departures, r.paxOut * local * vehiclesPerHour * out);
       if (into) this.add('pickUp', r.customs ? curb.international : curb.domestic, r.paxIn * (r.customs ? 1 : local) * vehiclesPerHour * (waveShare(since + 1, arrival) - waveShare(since, arrival)));
     }
   }

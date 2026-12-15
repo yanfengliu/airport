@@ -407,9 +407,7 @@ export const CONFIG = {
   curbTraffic: {
     /** Curb vehicles represented per local passenger, including shared rides and shuttles. */
     tripsPerPassenger: 0.14,
-    /** Minimum, peak and maximum time differences, in minutes before departure or after parking. */
-    domesticDeparture: [45, 105, 180],
-    internationalDeparture: [90, 160, 240],
+    /** Minutes after parking. Departure traffic uses the local travellers' leads below. */
     domesticArrival: [6, 22, 55],
     customsArrival: [18, 45, 90],
     /** Eligible curb frontages extend up to this far beyond the one closest to the hall, metres. */
@@ -430,16 +428,23 @@ export const CONFIG = {
     /** Walking speed used to estimate how far a typical party got before a mid-day start. */
     warmWalk: 1.25,
     /**
-     * How early departing parties come (src/sim/behaviour/arrivals/show-up.ts), for a flight at home
-     * and abroad: the share with bags to check in, their errand; most at a lead, seconds before
-     * departure, drawn from a normal mean and deviation and kept between least and most; and, of
-     * those with no bags, the share who cut it fine, coming at a lead drawn evenly between `late`:
-     * 20 to 45 minutes before for a flight at home, half as much again for one abroad. Some of
-     * them run for the gate.
+     * Minutes before scheduled departure, converted to seconds. The weighted SFO 2018 survey
+     * gives separate lead times for local travellers with and without checked bags. Knots
+     * cover the bounds and the 5th, 10th, 25th, 50th, 75th and 90th percentiles.
+     * The short tail is 2% of parties without checked bags. The ordinary curve allows for
+     * that tail. The upper limits keep local traffic inside each flight's planning window.
      */
     showUp: {
-      domestic: { errand: 0.55, lead: [6300, 1500, 3000, 12000] as [number, number, number, number], lateShare: 0.12, late: [1200, 2700] as [number, number] },
-      international: { errand: 0.85, lead: [9600, 1800, 5400, 15000] as [number, number, number, number], lateShare: 0.12, late: [1800, 4050] as [number, number] },
+      domestic: {
+        errand: 0.473, lateShare: 0.02, late: [1200, 2700] as [number, number],
+        withErrand: [50 * 60, 75 * 60, 85 * 60, 101 * 60, 125 * 60, 155 * 60, 185 * 60, 205 * 60] as const,
+        ordinary: [45 * 60, 64 * 60, 72 * 60, 88 * 60, 111 * 60, 146 * 60, 181 * 60, 205 * 60] as const,
+      },
+      international: {
+        errand: 0.804, lateShare: 0.02, late: [1800, 4050] as [number, number],
+        withErrand: [90 * 60, 105 * 60, 120 * 60, 140 * 60, 175 * 60, 210 * 60, 250 * 60, 295 * 60] as const,
+        ordinary: [67.5 * 60, 96 * 60, 107 * 60, 127 * 60, 156 * 60, 192 * 60, 236 * 60, 295 * 60] as const,
+      },
     },
     /**
      * How long a departing party stays in a lounge or at a café table before its gate

@@ -2,6 +2,7 @@
 // from one terminal to another without changing freeway demand.
 import { expect, it } from 'vitest';
 import { FlightBook } from '../src/sim/airside/flights.ts';
+import { showUp } from '../src/sim/behaviour/arrivals/show-up.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { AIRLINE_BY_CODE } from '../src/sim/fleet.ts';
 import { Rng } from '../src/sim/rng.ts';
@@ -64,6 +65,42 @@ it('preserves each flight’s represented local demand across midnight, with pic
   expect(dropOffs).toBeCloseTo(visit.rotation.paxOut * represented, 9);
   expect(pickUps).toBeCloseTo(visit.rotation.paxIn * represented, 9);
   expect(Math.abs((peakTime - visit.onBlockAt) / 60 - CONFIG.curbTraffic.domesticArrival[1])).toBeLessThanOrEqual(1);
+});
+
+it('matches local arrival times by bag and market, and sends the same wave to the curbs across midnight', () => {
+  for (const international of [false, true]) {
+    const { visit, demand } = scenario();
+    visit.rotation = { ...base, internationalOut: international };
+    const p = international ? CONFIG.travellers.showUp.international : CONFIG.travellers.showUp.domestic;
+    const rng = new Rng(7).fork(international ? 'international' : 'domestic');
+    const parties = Array.from({ length: 50_000 }, () => showUp(p, rng)).sort((a, b) => a.lead - b.lead);
+    // SFO 2018, valid bag answers among passengers starting here. The
+    // quartiles and 90th percentile include the parties who cut it fine.
+    const checked = parties.filter((r) => r.errand);
+    expect(Math.abs(checked.length / parties.length - (international ? 0.804 : 0.473))).toBeLessThan(0.01);
+    expect(checked[0].lead).toBeGreaterThanOrEqual((international ? 90 : 50) * 60);
+    expect(checked.some((r) => r.late)).toBe(false);
+    expect(parties.some((r) => r.late)).toBe(true);
+    for (const group of [checked, parties.filter((r) => !r.errand)]) {
+      const target = international ? (group === checked ? [140, 175, 210, 250] : [125, 155, 190, 235])
+        : (group === checked ? [101, 125, 155, 185] : [86, 110, 145, 180]);
+      for (const [i, fraction] of [0.25, 0.5, 0.75, 0.9].entries()) {
+        expect(Math.abs(group[Math.floor(fraction * group.length)].lead / 60 - target[i])).toBeLessThan(5);
+      }
+    }
+    const cars = base.paxOut * (1 - AIRLINE_BY_CODE.UA.connecting) * CONFIG.curbTraffic.tripsPerPassenger;
+    let cumulative = 0, index = 0, error = 0;
+    for (let minute = 1; minute <= 300; minute++) {
+      demand.update(visit.std - minute * 60);
+      expect(demand.perHour.dropOff).toBeGreaterThanOrEqual(0);
+      cumulative += demand.perHour.dropOff / (cars * 60);
+      while (index < parties.length && parties[index].lead <= minute * 60) index++;
+      error = Math.max(error, Math.abs(cumulative - index / parties.length));
+    }
+    expect(index).toBe(parties.length);
+    expect(cumulative).toBeCloseTo(1, 10);
+    expect(error).toBeLessThan(0.012);
+  }
 });
 
 it('brings international departures earlier and gives arriving parties longer to clear customs', () => {
