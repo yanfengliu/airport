@@ -34,6 +34,15 @@ function file(seconds: number, start: { gap: number; v: number }, lead: (t: numb
 }
 
 describe('following', () => {
+  it('keeps exactly the same free-road term on engines with different power functions', () => {
+    // A last-bit difference here produces different traffic in the first hour.
+    for (const v of [10, 12, 14.25, 17, 20.5, 22.75, 24]) {
+      const r = v / 30;
+      const square = r * r;
+      expect(follow(DRIVER, v, 30, Infinity, 0)).toBe(DRIVER.accel * (1 - square * square));
+    }
+  });
+
   it('speeds up to the speed it wants on an empty road, and no faster', () => {
     let v = 0;
     let fastest = 0;

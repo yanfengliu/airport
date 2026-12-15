@@ -57,7 +57,11 @@ export function follow(p: Following, v: number, desired: number, gap: number, le
   if (gap <= 0.1) return -p.hardest;
   const dv = v - leadV;
   const wanted = p.minGap + Math.max(0, v * p.headway + (v * dv) / (2 * Math.sqrt(p.accel * p.brake)));
-  const free = Math.max(1 - Math.pow(v / Math.max(p.slowest, desired), 4), -p.brake / p.accel);
+  // The fourth power in the intelligent driver model. A general pow can vary
+  // by an ulp between runtimes and eventually change a lane or merge decision.
+  const ratio = v / Math.max(p.slowest, desired);
+  const square = ratio * ratio;
+  const free = Math.max(1 - square * square, -p.brake / p.accel);
   const idm = p.accel * (free - (wanted / gap) * (wanted / gap));
   if (leadAccel === undefined || p.coolness <= 0 || !Number.isFinite(gap)) return Math.max(-p.hardest, idm);
   const aLead = Math.min(leadAccel, p.accel);
