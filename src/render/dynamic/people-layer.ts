@@ -648,7 +648,7 @@ export class PeopleLayer {
       const entered = people.bridge[id] ? people.pastSill(id, x, y) : -Infinity;
       const door = people.bridge[id] ? people.boardingDoor(id) : undefined;
       const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
-      const turn = turningParty(people, id, x, y, h);
+      const turn = turningParty(people, id, x, y, alpha);
       const cases = this.claims?.passengerCases(id, this.time);
       const owned = this.inHand(id, cases, people.h[id]);
       const atTill = !walking && !sitting && people.role[id] === ROLE.passenger ? this.counters?.counterParty(id, serial) : undefined;
@@ -760,6 +760,7 @@ export class PeopleLayer {
         const pose = this.memberPoses[Math.min(member, MAX_PARTY_MEMBERS - 1)];
         const place = row ? placeInClaimRow(row, member, size, x, y) : undefined;
         const corner = turn ? memberOnTurn(turn, member, size) : null;
+        if (corner?.inside) continue;
         const mx = corner ? corner.x : pose.x;
         const my = corner ? corner.y : pose.y;
         let face = corner ? corner.face : pose.face;
@@ -911,7 +912,7 @@ export class PeopleLayer {
         const entered = bridge ? people.pastSill(id, x, y) : -Infinity;
         const door = bridge ? people.boardingDoor(id) : undefined;
         const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
-        const turn = turningParty(people, id, x, y, h);
+        const turn = turningParty(people, id, x, y, alpha);
         const grade = (bridge || people.curb[id]) && walking ? (people.h[id] - people.ph[id]) / Math.hypot(dx, dy) : 0;
         const cases = this.claims?.passengerCases(id, this.time);
         const owned = this.inHand(id, cases, people.h[id]);
@@ -929,6 +930,7 @@ export class PeopleLayer {
           if (previous >= backInFile - 0.0001 && !hasBag) continue;
           const at = entered >= backInFile - 0.0001 ? door : undefined;
           const corner = turn ? memberOnTurn(turn, member, size) : null;
+          if (corner?.inside) continue;
           const place = row ? placeInClaimRow(row,member,size,x,y,!owned?.length)
             : owned?.length ? carryingPlace(member,size,x,y,heading,dx*dx+dy*dy>0.0004) : undefined;
           const seat = (people.seat[id] + member) * 3;

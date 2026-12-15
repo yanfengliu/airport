@@ -11,38 +11,43 @@ interface Turn {
   narrow: number;
 }
 
-export function turningParty(people: People, id: number, x: number, y: number, height: number): Turn | null {
-  if (!people.bridge[id]) return null;
-  const points = people.bridgePoints(id);
+export function turningParty(people: People, id: number, x: number, y: number, alpha: number): Turn | null {
+  if (!people.bridge[id] && people.size[id] < 2) return null;
+  const passage = people.bridge[id] ? people.bridgePoints(id) : undefined;
+  const points = people.readerWalk(id) ?? passage;
   if (!points || points.length < 2) return null;
   const door = people.boardingDoor(id);
   if (!door && people.size[id] < 2) return null;
   // The whole file straightens before its leader enters the narrow aircraft doorway and
   // stays centred until its last suitcase has crossed.
   const fileLength = (people.size[id] - 1) * BRIDGE_FILE_SPACING;
-  let near = door ? Math.max(0, Math.hypot(x - door.x, y - door.y) - fileLength) : Infinity;
-  for (let i = 1; i + 1 < points.length; i++) {
+  const step = people.bridge[id] === BRIDGE_FLOW.arriving ? -1 : 1;
+  const first = points.length - (passage?.length ?? 2);
+  const entrance = step === -1 ? points.at(-1)! : points[first];
+  const sill = door ?? entrance;
+  let near = Math.min(Math.hypot(x - sill.x, y - sill.y), Math.hypot(x - entrance.x, y - entrance.y));
+  near = passage ? Math.max(0, near - fileLength) : 0;
+  for (let i = first + 1; i + 1 < points.length; i++) {
     const a = points[i - 1], b = points[i], c = points[i + 1];
     const ax = b.x - a.x, ay = b.y - a.y, bx = c.x - b.x, by = c.y - b.y;
     if (ax * bx + ay * by < 0.85 * Math.hypot(ax, ay) * Math.hypot(bx, by)) near = Math.min(near, Math.hypot(x - b.x, y - b.y));
   }
   if (near >= 3.15) return null;
-  const step = people.bridge[id] === BRIDGE_FLOW.arriving ? -1 : 1;
-  let closest = Infinity, start = 0, along = 0;
-  for (let i = 1; i < points.length; i++) {
-    const j = step === 1 ? i - 1 : i;
-    const a = points[j], b = points[j + step], dx = b.x - a.x, dy = b.y - a.y, dh = b.height - a.height;
-    const length = Math.hypot(dx, dy, dh);
-    if (length < 0.001) continue;
-    const s = Math.max(0, Math.min(length, ((x - a.x) * dx + (y - a.y) * dy + (height - a.height) * dh) / length));
-    const t = s / length;
-    const distance = Math.hypot(x - a.x - t * dx, y - a.y - t * dy, height - a.height - t * dh);
-    if (distance < closest) { closest = distance; start = j; along = s; }
+  // A reader can be closer to the turn than the length of a single stride. Follow
+  // the distance walked so the family cannot jump across a bend between ticks.
+  let start = step < 0 ? points.length - 1 : first;
+  let along = passage ? people.bridgeDistance(id, alpha) : Math.hypot(x - entrance.x, y - entrance.y);
+  while (points[start + 2 * step]) {
+    const a = points[start], b = points[start + step];
+    const length = Math.hypot(b.x - a.x, b.y - a.y, b.height - a.height);
+    if (along <= length) break;
+    along -= length;
+    start += step;
   }
   return { points, step, start, along, narrow: Math.min(1, 3.15 - near) };
 }
 
-export function memberOnTurn(turn: Turn, member: number, size: number): { x: number; y: number; feet: number; face: number } {
+export function memberOnTurn(turn: Turn, member: number, size: number) {
   const { points, step, narrow } = turn;
   let start = turn.start;
   const back = (1 - narrow) * Math.floor(member / 2) * BRIDGE_ROW_DEPTH + narrow * member * BRIDGE_FILE_SPACING;
@@ -57,5 +62,9 @@ export function memberOnTurn(turn: Turn, member: number, size: number): { x: num
   const t = Math.max(0, along) / (Math.hypot(dx, dy, dh) || 1);
   const face = Math.atan2(dy, dx);
   const left = (1 - narrow) * (member % 2 - (Math.min(size, 2) - 1) / 2) * 0.62;
-  return { x: a.x + t * dx - Math.sin(face) * left, y: a.y + t * dy + Math.cos(face) * left, feet: a.height + t * dh, face };
+  return {
+    x: a.x + t * dx - Math.sin(face) * left, y: a.y + t * dy + Math.cos(face) * left, feet: a.height + t * dh, face,
+    // Arriving companions are still inside until each reaches the aircraft door in turn.
+    inside: step < 0 && along < -0.0001,
+  };
 }

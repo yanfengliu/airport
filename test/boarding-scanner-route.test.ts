@@ -27,7 +27,7 @@ it('walks from each scanner lane to the bridge entrance clear of the drawn parti
     const figures = new PeopleLayer(p.capacity, loadModelsFromDisk(['traveller-92f20c', 'neighborhood-child-8cc5ac']));
     const faults: string[] = [];
     let next = -1;
-    for (const stand of ['E3', 'B23', 'G3', 'E4']) {
+    for (const stand of ['E3', 'B21', 'B23', 'G3', 'E4']) {
       const gate = t.plan.holdroom.get(stand)!, queue = t.queues.get(gate.id)!;
       if (stand === 'E3') {
         const readers = t.fittings.items.filter((f) => f.kind === 'reader' && Math.hypot(f.x - gate.x, f.y - gate.y) < 3);
@@ -75,7 +75,7 @@ it('walks from each scanner lane to the bridge entrance clear of the drawn parti
         expect(crossed, stand + ' lane ' + lane + ' reaches the bridge').toBe(true);
         t.bridges.finish(person);
         p.remove(person);
-        if (stand === 'E3') {
+        if (stand === 'E3' || stand === 'B21') {
           // Check the two adults' actual rendered placements from the scan until both clear the reader by the doorway.
           const family = t['addParty'](1, FLOOR.airside, server.x, server.y, 4, visit);
           const onlyFamily: People = Object.create(p);
@@ -84,6 +84,7 @@ it('walks from each scanner lane to the bridge entrance clear of the drawn parti
           t['atGate'](family, visit);
           const previous: THREE.Vector3[] = [];
           let frames = 0;
+          let min = Infinity;
           for (let k = 0; k < 400; k++) {
             const now = 300 + k * 0.5;
             t['now'] = now;
@@ -93,6 +94,15 @@ it('walks from each scanner lane to the bridge entrance clear of the drawn parti
             if (p.bridge[family] && Math.hypot(p.x[family] - start.x, p.y[family] - start.y) > 4) break;
             for (const alpha of [0, 0.25, 0.5, 0.75, 1]) {
               figures.update(onlyFamily, alpha, 50, gate.x, gate.y);
+              if (p.readerWalk(family)) {
+                // At B21 the reader is less than one file length from the entrance.
+                // Three family members used to occupy the same spot for over a second.
+                const { count, pos } = figures.drawnPeople();
+                expect(count).toBe(4);
+                for (let i = 0; i < count; i++) for (let j = 0; j < i; j++) {
+                  min = Math.min(min, Math.hypot(pos[i * 4] - pos[j * 4], pos[i * 4 + 1] - pos[j * 4 + 1]));
+                }
+              }
               const adults = figures.group.getObjectByName('crowd-traveller-92f20c') as THREE.InstancedMesh;
               expect(adults.count).toBe(2);
               for (let i = 0; i < adults.count; i++) {
@@ -117,6 +127,8 @@ it('walks from each scanner lane to the bridge entrance clear of the drawn parti
             }
           }
           expect(frames).toBeGreaterThan(35);
+          expect(Number.isFinite(min)).toBe(true);
+          expect(min, stand + ' lane ' + lane).toBeGreaterThan(0.1);
           expect(Boolean(p.bridge[family])).toBe(true);
           t.bridges.finish(family);
           p.remove(family);

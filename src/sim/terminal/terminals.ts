@@ -4911,7 +4911,7 @@ export class Terminals {
           people.syncFloorCell(person);
           const approach = this.bridges.fromScanner(visit, passage, people.x[person], people.y[person]);
           people.setScript(person, [...approach, STEP.notify, EVENT.enterBridge]);
-          people.approachBridge(person, passage.points);
+          people.approachBridge(person, passage.points, gate ? this.queues.get(gate.id) : undefined);
         } else {
           this.finishBoarding(person, visit);
         }

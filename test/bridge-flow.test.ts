@@ -92,6 +92,25 @@ it('protects the cabin threshold until the previous party and its trailing bag c
   expect(p.canEnterBridge(straight)).toBe(true);
 });
 
+it.each([50, 600])('shows the rest of the family only as each reaches the aircraft sill at %i m', (distance) => {
+  const p = walkers([]), layer = new PeopleLayer(16, models);
+  const id = add(p, 1, 4);
+  p.followBridge(id, straight, BRIDGE_FLOW.arriving);
+  const seen: number[] = [];
+  for (let t = 0; t < 3; t += 0.5) {
+    p.step(t, 0.5, 0, 1);
+    for (const alpha of [0, 0.25, 0.5, 0.75]) {
+      layer.update(p, alpha, distance, 45.6, 0, t + alpha * 0.5);
+      const { count, pos } = layer.drawnPeople();
+      const walked = t + alpha * 0.5;
+      expect(count).toBe(Math.min(4, 1 + Math.floor(walked / 0.68)));
+      if (seen.at(-1) !== count) seen.push(count);
+      for (let i = 0; i < count; i++) expect(pos[4 * i]).toBeCloseTo(45.6 - walked + i * 0.68, 3);
+    }
+  }
+  expect(seen).toEqual([1, 2, 3, 4]);
+});
+
 it('merges opposing reader exits, lets distant parties approach, and finishes the accepted walks', () => {
   const exits: number[] = [], joins: number[] = [];
   const p = walkers(exits, { notify(id) {

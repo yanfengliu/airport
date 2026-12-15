@@ -10,7 +10,7 @@ import type { Obstacles } from '../behaviour/walking/obstacles.ts';
 import { cellToTake, nextStretch, paceIn, preference, type LookAhead, type Stretch } from '../behaviour/walking/steering.ts';
 import { WaysRound } from '../behaviour/walking/ways-round.ts';
 import { CONFIG } from '../config.ts';
-import { SPACING, stopFor, type LineSpot, type ServiceQueue, type Stop } from './queue.ts';
+import { SPACING, stopFor, wayFromServer, wayToServer, type LineSpot, type ServiceQueue, type Stop } from './queue.ts';
 
 export const ROLE = { passenger: 0, security: 1, agent: 2, gate: 3, shop: 4, cleaner: 5, ramp: 6, crew: 7, officer: 8 } as const;
 export type RoleName = keyof typeof ROLE;
@@ -149,10 +149,23 @@ export interface PathVertex {
 
 type BoardingDoor = WalkwayPoint & { ux: number; uy: number; index: number };
 type PassageLine = readonly WalkwayPoint[];
+interface Approach {
+  route: PassageLine;
+  /** Where the leader has actually walked since their scan. Only the rest of the file needs it. */
+  trail?: WalkwayPoint[];
+}
+
+function trackReader(trail: WalkwayPoint[], x: number, y: number, height: number): void {
+  const prev = trail.at(-1);
+  if (!prev || hypot(x - prev.x, y - prev.y) > 0.001) trail.push({ x, y, height });
+}
+
 interface Crossing {
   /** Common line of this visit, even for parties with different distances into the cabin. */
   route: PassageLine;
   points: PassageLine;
+  /** Include the reader approach for members still on the terminal floor. */
+  file?: PassageLine;
   next: number;
   transfer?: { x: number; y: number };
   door?: BoardingDoor;
@@ -207,7 +220,7 @@ export class People {
   bridge: Uint8Array;
   private readonly crossings = new Map<number, Crossing>();
   private readonly bridgeRoom = new Map<PassageLine, number>();
-  private readonly approaches = new Map<number, PassageLine>();
+  private readonly approaches = new Map<number, Approach>();
   private readonly atMerge = new WeakMap<PassageLine, Set<number>>();
   /** 0 inside the terminal, 1 walking in from a departures curb, 2 walking out to an arrivals curb. */
   curb: Uint8Array;
@@ -871,19 +884,27 @@ export class People {
 
   /** Scanned parties keep walking independently until the reader exits merge. A waiting
    * party stays on its own side of the entrance, with the accepted boarding script intact. */
-  approachBridge(id: number, points: PassageLine): void {
-    this.approaches.set(id, points);
+  approachBridge(id: number, route: PassageLine, queue?: ServiceQueue): void {
+    const approach: Approach = { route };
+    const reader = queue?.servers[this.server[id]];
+    if (this.size[id] > 1 && queue && reader) {
+      const trail: WalkwayPoint[] = [];
+      for (const [x, y] of [...wayToServer(queue, reader), ...wayFromServer(reader)]) trackReader(trail, x, y, this.h[id]);
+      trackReader(trail, this.x[id], this.y[id], this.h[id]);
+      approach.trail = trail;
+    }
+    this.approaches.set(id, approach);
   }
 
   private leaveApproach(id: number): void {
-    const route = this.approaches.get(id);
-    if (!route) return;
-    this.atMerge.get(route)?.delete(id);
+    const approach = this.approaches.get(id);
+    if (!approach) return;
+    this.atMerge.get(approach.route)?.delete(id);
     this.approaches.delete(id);
   }
 
   private waitsAtMerge(id: number, stride: number): boolean {
-    const route = this.approaches.get(id);
+    const route = this.approaches.get(id)?.route;
     if (!route) return false;
     const first = route[0];
     if (hypot(this.x[id] - first.x, this.y[id] - first.y) > CONFIG.turnaround.bridge.merge + stride) return false;
@@ -907,6 +928,7 @@ export class People {
     const arriving = direction === BRIDGE_FLOW.arriving;
     const at = arriving ? points.length - 1 : 0;
     const first = points[at];
+    const trail = this.approaches.get(id)?.trail;
     this.leaveApproach(id);
     this.leaveCell(id);
     this.x[id] = this.px[id] = first.x;
@@ -926,6 +948,10 @@ export class People {
       if (span > 0) {
         crossing.door = { ...sill, ux: dx / span, uy: dy / span, index: points.length - 1 };
         crossing.points = this.boardingWalk(id, points);
+      }
+      if (trail?.length) {
+        // The walk ends at points[0]. Keep one copy of the threshold at full precision.
+        crossing.file = [...trail.slice(0, -1), ...crossing.points];
       }
     }
     for (let i = 1; i < crossing.points.length; i++) {
@@ -957,6 +983,17 @@ export class People {
 
   bridgePoints(id: number): readonly WalkwayPoint[] | undefined { return this.crossings.get(id)?.points; }
 
+  /** The leader's path back through the reader, for placing companions still coming through. */
+  readerWalk(id: number): PassageLine | undefined {
+    return this.bridge[id] ? this.crossings.get(id)?.file : this.approaches.get(id)?.trail;
+  }
+
+  /** Metres along the passage at the drawing time, including turns within one stride. */
+  bridgeDistance(id: number, alpha: number): number {
+    const c = this.crossings.get(id)!;
+    return c.progress - (1 - alpha) * Math.max(0, c.move);
+  }
+
   boardingDoor(id: number): BoardingDoor | undefined { return this.crossings.get(id)?.door; }
 
   /** Signed distance the leader has walked into the cabin, once the route has reached this door. */
@@ -980,6 +1017,9 @@ export class People {
     // A party finishing the reader approach in this tick joined after the planning pass.
     if (crossing.move < 0) this.bridgeStride(crossing, this.speed[id] * dt);
     let distance = crossing.move;
+    // Retain only the used stride for interpolation. The walk itself still snaps to its
+    // final point despite a few millimetres of drift in the Float32 coordinates.
+    crossing.move = Math.min(distance, crossing.limit - crossing.progress);
     crossing.progress = Math.min(crossing.limit, crossing.progress + distance);
     const direction = this.bridge[id];
     const arriving = direction === BRIDGE_FLOW.arriving;
@@ -1186,6 +1226,10 @@ export class People {
       if (doing === ACT.idle && pc[id] >= length[id]) continue;
       this.advance(id, now, dt);
       if (this.alive !== alive) ({ alive, x, y, h, px, py, ph, act, until, pc, length } = this);
+    }
+    // Includes detours on the walking grid. Previewing a planned walk never comes through here.
+    for (const [id, { trail }] of this.approaches) {
+      if (trail) trackReader(trail, x[id], y[id], h[id]);
     }
   }
 
