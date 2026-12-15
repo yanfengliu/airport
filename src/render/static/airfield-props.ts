@@ -92,7 +92,7 @@ export interface Furniture {
   masts: (PropPlace & { stand: string })[];
   displays: (PropPlace & { stand: string })[];
   /** Each gate's floodlight: on its mast's head, or on the terminal's face under its roof's edge, above the stand. */
-  floodlights: { x: number; y: number; h: number; stand: string }[];
+  floodlights: { x: number; y: number; h: number; stand: string; wall: boolean }[];
 }
 
 /** Height of the beacon's lamps, metres: in the head of the 10 m model. */
@@ -401,7 +401,7 @@ export function airfieldFurniture(layout: Pick<Layout, 'airfield' | 'roads' | 'r
         if (!mastFits(x, y)) continue;
         // Its lamps look back down the stand.
         furniture.masts.push({ x, y, h: 0, facing: stand.heading + Math.PI, stand: stand.id });
-        furniture.floodlights.push({ x, y, h: MAST_LAMP, stand: stand.id });
+        furniture.floodlights.push({ x, y, h: MAST_LAMP, stand: stand.id, wall: false });
         break mast;
       }
     }
@@ -415,7 +415,7 @@ export function airfieldFurniture(layout: Pick<Layout, 'airfield' | 'roads' | 'r
     // No room for a mast: the floodlight on the terminal's face there, under the roof's edge, a
     // little out from the glass on its bracket.
     if (!furniture.masts.some((m) => m.stand === stand.id) && hit <= DISPLAY_REACH[1]) {
-      furniture.floodlights.push({ x: stand.x + c * (hit - FACE_LAMP_OUT), y: stand.y + s * (hit - FACE_LAMP_OUT), h: roof - 0.6, stand: stand.id });
+      furniture.floodlights.push({ x: stand.x + c * (hit - FACE_LAMP_OUT), y: stand.y + s * (hit - FACE_LAMP_OUT), h: roof - 0.6, stand: stand.id, wall: true });
     }
     // The display on the face, a little in front of it, clear of a bridge's walkway leaving the face
     // there: on the stand's line, or beside it, where a line parallel to it meets the face.

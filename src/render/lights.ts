@@ -87,7 +87,7 @@ function makeMaterial(): THREE.ShaderMaterial {
 
 /** Lamps of the airfield's furniture, where it is drawn (src/render/static/airfield-props.ts). */
 export interface AirfieldLamps {
-  floodlights: readonly { x: number; y: number; h: number }[];
+  floodlights: readonly { x: number; y: number; h: number; wall: boolean }[];
   slopes: readonly { x: number; y: number; red: boolean }[];
   beacons: readonly { x: number; y: number; h: number }[];
 }
@@ -174,7 +174,8 @@ export class Lights {
   private readonly material = makeMaterial();
   private readonly fixed: THREE.Points;
   private readonly dynamic: THREE.Points;
-  private readonly street?: { mesh: THREE.Mesh; geometry: THREE.BufferGeometry; kept: number };
+  private readonly wallLights: number;
+  private readonly street?: { mesh: THREE.Mesh; kept: number };
   private readonly capacity: number;
   private used = 0;
   private stops = 0;
@@ -191,6 +192,16 @@ export class Lights {
     this.group.name = 'lights';
     this.capacity = capacity;
     const list = new LightList();
+    // In cutaway views omit the lamps that hang from the missing walls.
+    // Put these first, independent of the road deck cut at the far end of the draw.
+    if (furniture) {
+      for (const f of furniture.floodlights) if (f.wall) list.add(f.x, f.y, f.h, WHITE, 1.4);
+    } else {
+      for (const s of airfield.stands) if (s.contact) {
+        list.add(s.x + Math.cos(s.heading) * 14, s.y + Math.sin(s.heading) * 14, 18, WHITE, 1.4);
+      }
+    }
+    this.wallLights = list.positions.length / 3;
 
     // ---- runways ------------------------------------------------------------------------
     for (const r of airfield.runways) {
@@ -256,14 +267,8 @@ export class Lights {
       list.add(b.x, b.y, b.h, GREEN, 8, BEACON_TURN, 0.12, BEACON_TURN / 2);
     }
 
-    // ---- stands: a floodlight on each gate's mast, or ahead of its stop point --------------
-    if (furniture) for (const f of furniture.floodlights) list.add(f.x, f.y, f.h, WHITE, 9);
-    else {
-      for (const s of airfield.stands) {
-        if (!s.contact) continue;
-        list.add(s.x + Math.cos(s.heading) * 14, s.y + Math.sin(s.heading) * 14, 18, WHITE, 9);
-      }
-    }
+    // Masts stand on the apron even when the terminal walls are cut away.
+    for (const f of furniture?.floodlights ?? []) if (!f.wall) list.add(f.x, f.y, f.h, WHITE, 1.4);
 
     // ---- approach-light piers in the bay --------------------------------------------------
     for (const pier of land.piers) along(pier, 2, 30, 0, (x, y) => list.add(x, y, 3.4, WHITE, 2.2));
@@ -275,7 +280,7 @@ export class Lights {
 
     const fixed = new THREE.Points(list.geometry(), this.material);
     this.fixed = fixed;
-    if (lamps) this.street = { mesh: lamps.mesh, geometry: fixed.geometry, kept };
+    if (lamps) this.street = { mesh: lamps.mesh, kept };
     fixed.name = 'fixed-lights';
     fixed.frustumCulled = false;
     fixed.renderOrder = 20;
@@ -331,11 +336,11 @@ export class Lights {
   }
 
   /** Finish the frame: `night` is 0 by day and 1 in full dark; `seconds` drives the flashing. */
-  end(seconds: number, night: number, viewportHeight: number, fovDegrees: number, fogDensity: number): void {
-    if (this.street) {
-      const { mesh, geometry, kept } = this.street;
-      geometry.setDrawRange(0, mesh.visible ? geometry.attributes.position.count : kept);
-    }
+  end(seconds: number, night: number, viewportHeight: number, fovDegrees: number, fogDensity: number, roofs = true): void {
+    const first = roofs ? 0 : this.wallLights;
+    const fixed = this.fixed.geometry;
+    const limit = this.street && !this.street.mesh.visible ? this.street.kept : fixed.attributes.position.count;
+    fixed.setDrawRange(first, limit - first);
     const g = this.dynamic.geometry;
     g.setDrawRange(0, this.used);
     if (this.used) for (const name of ['position', 'colour', 'size', 'flash'] as const) {

@@ -196,7 +196,7 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map(), sig
       const night = Math.pow(1 - day, 1.5);
       const lit = lampLevel(day);
       for (const g of glows) g.material.emissiveIntensity = g.strength * Math.max(night, lit * 0.8) * view.lamp;
-      lights.end(seconds, lit * view.lamp, view.height, view.fov, view.fog);
+      lights.end(seconds, lit * view.lamp, view.height, view.fov, view.fog, terminals.shell.visible);
       glow.set(lit * lit * view.lamp);
     },
     stats: { meshes, triangles: Math.round(triangles) },

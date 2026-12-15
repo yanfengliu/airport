@@ -11,7 +11,9 @@
 // looking down the stand. Bound: every piece placed from the committed layout; the moving bridges
 // are kept off the masts by test/bridges.test.ts.
 
+import type { Points } from 'three';
 import { describe, expect, it } from 'vitest';
+import { Lights } from '../src/render/lights.ts';
 import { BEACON_CLEAR, GLIDE_CLEAR, ILS_ENDS, LOCALIZER_CLEAR, MAST_CLEAR, MAST_LAMP, PAPI_CLEAR, RAIL_CLEAR, ROAD_CLEAR, WINDSOCK_CLEAR, airfieldFurniture, airfieldLamps } from '../src/render/static/airfield-props.ts';
 import { JET_BRIDGE, bridgeLines } from '../src/render/static/bridges.ts';
 import { AIRCRAFT } from '../src/sim/fleet.ts';
@@ -214,6 +216,28 @@ describe('the airfield furniture', () => {
     for (const b of lamps.beacons) expect(b.h).toBeLessThan(10.1);
     const rings = layout.terminals.buildings.map((t) => t.poly.outer);
     for (const l of lamps.floodlights) expect(Math.min(...rings.map((r) => ringReach(r, l.x, l.y))), 'outside the terminal').toBeGreaterThan(0.5);
+  });
+
+  it('removes roof lamps with the walls without extinguishing the lights on the masts', () => {
+    const sites = airfieldLamps(furniture());
+    const lights = new Lights(layout.airfield, layout.roads, layout.land, 1, sites);
+    const fixed = (lights.group.getObjectByName('fixed-lights') as Points).geometry;
+    const p = fixed.getAttribute('position');
+    const visible = (roofs: boolean) => {
+      lights.end(0, 1, 1440, 42, 0, roofs);
+      const { start, count } = fixed.drawRange;
+      const seen = new Set<string>();
+      for (let i = start; i < start + count; i++) seen.add([p.getX(i), p.getY(i), p.getZ(i)].join(','));
+      return sites.floodlights.filter(l => seen.has([l.x, l.h, -l.y].map(Math.fround).join(',')));
+    };
+    // F8 projected onto the cabin roof at F10 in the night cutaway.
+    const masts = new Set(furniture().masts.map(m => m.stand));
+    expect(masts.size).toBeGreaterThan(0);
+    expect(masts.size).toBeLessThan(furniture().floodlights.length);
+    for (const f of furniture().floodlights) expect(f.wall, f.stand).toBe(!masts.has(f.stand));
+    expect(visible(true)).toEqual(sites.floodlights);
+    expect(visible(false)).toEqual(sites.floodlights.filter(l => !l.wall));
+    expect(visible(true)).toEqual(sites.floodlights);
   });
 
   it('hangs each docking display on the face of the terminal where the line of its stand meets it, looking down the stand', () => {
