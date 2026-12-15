@@ -25,6 +25,7 @@ import type { Wind } from '../../sim/weather.ts';
 import { animateWindsocks } from '../dynamic/windsocks.ts';
 import type { AirfieldLamps } from '../lights.ts';
 import { flatMaterial, propInstances, type Models } from '../models/library.ts';
+import { floodMaterial, mastLenses, type Floodlight } from './apron-lamps.ts';
 import { BRIDGE_SHORTEST, JET_BRIDGE, bridgeLines, parkedReach } from './bridges.ts';
 
 /** Metres into the runway from the landing threshold, and out from its edge, of each kind: the windsock's the first of these with room. */
@@ -92,7 +93,7 @@ export interface Furniture {
   masts: (PropPlace & { stand: string })[];
   displays: (PropPlace & { stand: string })[];
   /** Each gate's floodlight: on its mast's head, or on the terminal's face under its roof's edge, above the stand. */
-  floodlights: { x: number; y: number; h: number; stand: string; wall: boolean }[];
+  floodlights: (Floodlight & { stand: string })[];
 }
 
 /** Height of the beacon's lamps, metres: in the head of the 10 m model. */
@@ -104,7 +105,7 @@ const BEACON_LAMP = 9.6;
  */
 export function airfieldLamps(f: Furniture): AirfieldLamps {
   return {
-    floodlights: f.floodlights,
+    floodlights: f.floodlights.flatMap(l => l.wall ? [l] : mastLenses(l)),
     slopes: f.lights.map((l) => ({ x: l.x, y: l.y, red: l.unit < 2 })),
     beacons: f.beacons.map((b) => ({ x: b.x, y: b.y, h: BEACON_LAMP })),
   };
@@ -401,7 +402,7 @@ export function airfieldFurniture(layout: Pick<Layout, 'airfield' | 'roads' | 'r
         if (!mastFits(x, y)) continue;
         // Its lamps look back down the stand.
         furniture.masts.push({ x, y, h: 0, facing: stand.heading + Math.PI, stand: stand.id });
-        furniture.floodlights.push({ x, y, h: MAST_LAMP, stand: stand.id, wall: false });
+        furniture.floodlights.push({ x, y, h: MAST_LAMP, stand: stand.id, wall: false, facing: stand.heading + Math.PI });
         break mast;
       }
     }
@@ -415,7 +416,8 @@ export function airfieldFurniture(layout: Pick<Layout, 'airfield' | 'roads' | 'r
     // No room for a mast: the floodlight on the terminal's face there, under the roof's edge, a
     // little out from the glass on its bracket.
     if (!furniture.masts.some((m) => m.stand === stand.id) && hit <= DISPLAY_REACH[1]) {
-      furniture.floodlights.push({ x: stand.x + c * (hit - FACE_LAMP_OUT), y: stand.y + s * (hit - FACE_LAMP_OUT), h: roof - 0.6, stand: stand.id, wall: true });
+      furniture.floodlights.push({ x: stand.x + c * (hit - FACE_LAMP_OUT), y: stand.y + s * (hit - FACE_LAMP_OUT), h: roof - 0.6,
+        stand: stand.id, wall: true, facing: stand.heading + Math.PI });
     }
     // The display on the face, a little in front of it, clear of a bridge's walkway leaving the face
     // there: on the stand's line, or beside it, where a line parallel to it meets the face.
@@ -451,14 +453,15 @@ export function buildAirfieldProps(furniture: Furniture, models: Models) {
   const group = new THREE.Group();
   group.name = 'airfield-props';
   const material = flatMaterial();
+  const flood = floodMaterial();
   for (const [kind, id] of Object.entries(KIT) as [keyof typeof KIT, string][]) {
     const model = models.get(id);
     if (!model || !furniture[kind].length) continue;
-    const mesh = propInstances(model, material, furniture[kind], `airfield-${kind}`);
+    const mesh = propInstances(model, kind === 'masts' ? flood : material, furniture[kind], `airfield-${kind}`);
     if (kind === 'socks') updateWind = animateWindsocks(mesh);
     if (kind === 'displays') displays = mesh;
     mesh.castShadow = true;
     group.add(mesh);
   }
-  return { group, updateWind, displays };
+  return { group, updateWind, displays, flood };
 }

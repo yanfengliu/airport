@@ -11,14 +11,16 @@
 // looking down the stand. Bound: every piece placed from the committed layout; the moving bridges
 // are kept off the masts by test/bridges.test.ts.
 
-import type { Points } from 'three';
+import { Matrix4, Vector3, type InstancedMesh, type Points } from 'three';
 import { describe, expect, it } from 'vitest';
 import { Lights } from '../src/render/lights.ts';
-import { BEACON_CLEAR, GLIDE_CLEAR, ILS_ENDS, LOCALIZER_CLEAR, MAST_CLEAR, MAST_LAMP, PAPI_CLEAR, RAIL_CLEAR, ROAD_CLEAR, WINDSOCK_CLEAR, airfieldFurniture, airfieldLamps } from '../src/render/static/airfield-props.ts';
+import { BEACON_CLEAR, GLIDE_CLEAR, ILS_ENDS, LOCALIZER_CLEAR, MAST_CLEAR, MAST_LAMP, PAPI_CLEAR, RAIL_CLEAR, ROAD_CLEAR, WINDSOCK_CLEAR, airfieldFurniture, airfieldLamps, buildAirfieldProps } from '../src/render/static/airfield-props.ts';
+import { FLOOD_TILT } from '../src/render/static/apron-lamps.ts';
 import { JET_BRIDGE, bridgeLines } from '../src/render/static/bridges.ts';
 import { AIRCRAFT } from '../src/sim/fleet.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
+import { loadModelsFromDisk } from './helpers/models.ts';
 import { once } from './helpers/once.ts';
 
 function toSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
@@ -216,6 +218,42 @@ describe('the airfield furniture', () => {
     for (const b of lamps.beacons) expect(b.h).toBeLessThan(10.1);
     const rings = layout.terminals.buildings.map((t) => t.poly.outer);
     for (const l of lamps.floodlights) expect(Math.min(...rings.map((r) => ringReach(r, l.x, l.y))), 'outside the terminal').toBeGreaterThan(0.5);
+  });
+
+  it('faces each mast light out through the centre of its own glass', () => {
+    const f = furniture();
+    const models = loadModelsFromDisk(['apron-floodlight-mast-e0d04a']);
+    const props = buildAirfieldProps(f, models);
+    const masts = props.group.getObjectByName('airfield-masts') as InstancedMesh;
+    const { position, slot } = masts.geometry.attributes;
+    const glass: Vector3[] = [];
+    for (let i = 0; i < position.count; i++) if (slot.getX(i) === 6) {
+      glass.push(new Vector3().fromBufferAttribute(position, i));
+    }
+    const matrix = new Matrix4();
+    const lights = airfieldLamps(f).floodlights.filter(l => !l.wall);
+    expect(masts.count).toBe(f.masts.length);
+    expect(lights.length).toBe(masts.count * 8);
+    for (let i = 0; i < masts.count; i++) {
+      masts.getMatrixAt(i, matrix);
+      matrix.invert();
+      const seen = new Set<Vector3>();
+      const lens = lights.slice(i * 8, i * 8 + 8);
+      for (const l of lens) {
+        const p = new Vector3(l.x, l.h, -l.y).applyMatrix4(matrix);
+        const vertices = glass.filter(v => v.distanceTo(p) < 0.27);
+        expect(vertices.length).toBe(4);
+        const centre = vertices.reduce((a, b) => a.add(b), new Vector3()).multiplyScalar(0.25);
+        const ray = new Vector3(Math.cos(l.facing) * Math.cos(FLOOD_TILT), Math.sin(FLOOD_TILT), -Math.sin(l.facing) * Math.cos(FLOOD_TILT));
+        const aim = ray.transformDirection(matrix);
+        for (const v of vertices) {
+          seen.add(v);
+          expect(Math.abs(aim.dot(v.clone().sub(centre)))).toBeLessThan(0.001);
+        }
+        expect(p.distanceTo(centre.addScaledVector(aim, 0.01))).toBeLessThan(0.001);
+      }
+      expect(seen.size).toBe(glass.length);
+    }
   });
 
   it('removes roof lamps with the walls without extinguishing the lights on the masts', () => {

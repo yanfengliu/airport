@@ -4,6 +4,7 @@
 
 import * as THREE from 'three';
 import type { Airfield, Land, Roads } from '../shared/layout.ts';
+import { FLOOD_TILT, type Floodlight } from './static/apron-lamps.ts';
 import type { RoadLamps } from './static/road-lamps.ts';
 
 const vertexShader = /* glsl */ `
@@ -45,6 +46,8 @@ const vertexShader = /* glsl */ `
     // A light too small to resolve dims instead of vanishing.
     float dim = clamp(px / 2.0, 0.4, 1.0);
     if (flash.x == -3.0) dim *= mix(smoothstep(0.35, 1.2, px), 1.0, min(1.0, uNight));
+    // At long range the eight adjacent lenses fall on the same pixels.
+    if (flash.x == -4.0) dim *= mix(0.16, 1.0, smoothstep(0.6, 2.4, px));
     gl_PointSize = min(shown, 96.0);
     gl_Position = projectionMatrix * mv;
     // Test the soft halo just in front of its glass. Keep its projected
@@ -87,7 +90,7 @@ function makeMaterial(): THREE.ShaderMaterial {
 
 /** Lamps of the airfield's furniture, where it is drawn (src/render/static/airfield-props.ts). */
 export interface AirfieldLamps {
-  floodlights: readonly { x: number; y: number; h: number; wall: boolean }[];
+  floodlights: readonly Floodlight[];
   slopes: readonly { x: number; y: number; red: boolean }[];
   beacons: readonly { x: number; y: number; h: number }[];
 }
@@ -133,6 +136,7 @@ const SODIUM: [number, number, number] = [1, 0.74, 0.42];
 const SHIELDED = -1;
 const DIRECTIONAL = -2;
 const STOP = -3;
+const FLOOD = -4;
 
 /** Points every `spacing` metres along a polyline of x, y pairs, offset sideways by `offset`. */
 function along(pts: readonly number[], stride: number, spacing: number, offset: number, each: (x: number, y: number, h: number, distance: number) => void): void {
@@ -268,7 +272,7 @@ export class Lights {
     }
 
     // Masts stand on the apron even when the terminal walls are cut away.
-    for (const f of furniture?.floodlights ?? []) if (!f.wall) list.add(f.x, f.y, f.h, WHITE, 1.4);
+    for (const f of furniture?.floodlights ?? []) if (!f.wall) list.add(f.x, f.y, f.h, WHITE, 0.86, FLOOD, f.facing, FLOOD_TILT);
 
     // ---- approach-light piers in the bay --------------------------------------------------
     for (const pier of land.piers) along(pier, 2, 30, 0, (x, y) => list.add(x, y, 3.4, WHITE, 2.2));

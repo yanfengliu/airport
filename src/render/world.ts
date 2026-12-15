@@ -133,7 +133,10 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map(), sig
   // The airfield's furniture, drawn with the models: the gates' floodlights are on its masts.
   const furniture = models.size ? airfieldFurniture(layout) : null;
   const props = furniture && buildAirfieldProps(furniture, models);
-  if (props) group.add(props.group);
+  if (props) {
+    group.add(props.group);
+    glows.push({ material: props.flood, strength: 1 });
+  }
 
   const [towerX, towerY] = layout.airfield.tower;
   // The kit's buildings where the map has one of their kind of near their shape, in place of it.
