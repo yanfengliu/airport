@@ -122,6 +122,99 @@ function gradedRings(arms: Arm[], centre: Corner, plane: (x: number, y: number) 
   return [...rings, rim];
 }
 
+/** Adjust only the elevations of the shared corners. Fit the mapped lines, keeping the
+ * outside cuts fixed and penalising changes to the existing grade and its smoothness. */
+function fitGrade(faces: [Corner, Corner, Corner][], arms: Arm[], edges: Set<RoadEdge>): void {
+  const fixed = new Set(arms.flatMap((a) => a.sections[a.sections[0][0] === a.left ? a.sections.length - 1 : 0]));
+  const points = [...new Set(faces.flat())].filter((p) => !fixed.has(p));
+  const n = points.length;
+  const index = new Map(points.map((p, i) => [p, i]));
+  // Normal equations for increments to the starting surface, with only the upper half used.
+  const h = points.map(() => new Float64Array(n + 1));
+  const row = new Float64Array(n);
+  function term(p: Corner, coefficient: number): void {
+    const i = index.get(p);
+    if (i !== undefined) row[i] += coefficient;
+  }
+  function equation(weight: number, target = 0): void {
+    for (let i = 0; i < n; i += 1) if (row[i]) {
+      for (let j = i; j < n; j += 1) h[i][j] += weight * row[i] * row[j];
+      h[i][n] += weight * row[i] * target;
+    }
+    row.fill(0);
+  }
+  // Barycentric derivatives convert three height changes into east and north slopes.
+  const cells = faces.map((f) => {
+    const [a, b, c] = f;
+    const ux = b.x - a.x, uy = b.y - a.y, vx = c.x - a.x, vy = c.y - a.y;
+    const area = ux * vy - vx * uy;
+    const gradient = [[uy - vy, vy, -uy], [vx - ux, -vx, ux]].map((v) => v.map((x) => x / area));
+    return { f, gradient, area };
+  });
+  // Stiffen larger triangles and resist abrupt changes of slope across shared edges.
+  // Scale the doubled area against a 5 m square. The weights were compared at the
+  // eight Millbrae approaches and checked on a separate set of whole vehicles.
+  const seen = new Map<Corner, Map<Corner, typeof cells[number]>>();
+  for (const cell of cells) {
+    const { f, gradient, area } = cell;
+    for (const g of gradient) {
+      for (let i = 0; i < 3; i += 1) term(f[i], g[i]);
+      equation(0.5 * (area / 25) ** 2);
+    }
+    for (let k = 0; k < 3; k += 1) {
+      const u = f[k], v = f[(k + 1) % 3];
+      const other = seen.get(v)?.get(u);
+      if (!seen.has(u)) seen.set(u, new Map());
+      seen.get(u)!.set(v, cell);
+      if (!other) continue;
+      for (let d = 0; d < 2; d += 1) {
+        for (let i = 0; i < 3; i += 1) {
+          term(f[i], gradient[d][i]);
+          term(other.f[i], -other.gradient[d][i]);
+        }
+        equation(1.5);
+      }
+    }
+  }
+  // Equal weight per mapped segment. Where the initial pavement already sits above the
+  // lifted line it has less clearance to spare, so double the residual before squaring.
+  // Sample within eight equal intervals. Their boundaries, including the segment
+  // midpoint used to verify the final mesh, are never used as targets.
+  const count = 8;
+  for (const { pts: p } of edges) for (let i = 0; i + 5 < p.length; i += 3) {
+    for (let j = 0; j < count; j += 1) {
+      const t = (j + 0.5) / count;
+      const x = p[i] + t * (p[i + 3] - p[i]), y = p[i + 1] + t * (p[i + 4] - p[i + 1]);
+      const z = p[i + 2] + t * (p[i + 5] - p[i + 2]) + DECK_LIFT;
+      for (const { f: [a, b, c], gradient: [gx, gy] } of cells) {
+        const u = gx[1] * (x - a.x) + gy[1] * (y - a.y), v = gx[2] * (x - a.x) + gy[2] * (y - a.y);
+        if (u < -1e-7 || v < -1e-7 || u + v > 1 + 1e-7) continue;
+        const delta = z - ((1 - u - v) * a.h + u * b.h + v * c.h);
+        term(a, 1 - u - v);
+        term(b, u);
+        term(c, v);
+        equation((delta < 0 ? 4 : 1) / count, delta);
+        break;
+      }
+    }
+  }
+  // The gradient penalties and fixed cuts make the system positive definite.
+  // Solve once at construction. Shared face and marking vertices move together.
+  for (let i = 0; i < n; i += 1) {
+    for (let j = i + 1; j < n; j += 1) if (h[i][j]) {
+      const ratio = h[i][j] / h[i][i];
+      for (let k = j; k <= n; k += 1) h[j][k] -= ratio * h[i][k];
+    }
+  }
+  for (let i = n - 1; i >= 0; i -= 1) {
+    let z = h[i][n];
+    for (let k = i + 1; k < n; k += 1) z -= h[i][k] * row[k];
+    row[i] = z / h[i][i];
+    if (!Number.isFinite(row[i])) return;
+  }
+  for (let i = 0; i < n; i += 1) points[i].h += row[i];
+}
+
 function junction(nodes: RoadNode[], edges: Set<RoadEdge>, inside: Set<number>, incident: Map<number, RoadEdge[]>): RoadJunction | null {
   const average = (k: 'x' | 'y' | 'z'): number => nodes.reduce((sum, n) => sum + n[k], 0) / nodes.length;
   const centre: Corner = { x: average('x'), y: average('y'), h: average('z') + DECK_LIFT, u: 0, s: 0 };
@@ -154,11 +247,11 @@ function junction(nodes: RoadNode[], edges: Set<RoadEdge>, inside: Set<number>, 
   }
   const angle = (a: Arm): number => Math.atan2(a.right.y + a.left.y - 2 * centre.y, a.right.x + a.left.x - 2 * centre.x);
   arms.sort((a, b) => angle(a) - angle(b));
-  const triangles: number[][] = [];
+  const faces: [Corner, Corner, Corner][] = [];
   function face(a: Corner, b: Corner, c: Corner): boolean {
     // Folded or overlapping mouths are ambiguous. Leave such roads as mapped.
     if ((b.x - a.x) * (c.y - a.y) <= (b.y - a.y) * (c.x - a.x)) return false;
-    triangles.push([a.x, a.y, a.h, a.h - DECK_LIFT, b.x, b.y, b.h, b.h - DECK_LIFT, c.x, c.y, c.h, c.h - DECK_LIFT]);
+    faces.push([a, b, c]);
     return true;
   }
   let previous: Corner[] | undefined;
@@ -170,13 +263,15 @@ function junction(nodes: RoadNode[], edges: Set<RoadEdge>, inside: Set<number>, 
     }
     previous = ring;
   }
-  const plain = triangles.length;
+  const plain = faces.length;
   for (const arm of arms) {
     for (let k = 1; k < arm.sections.length; k += 1) {
       const [l, r] = arm.sections[k - 1], [left, right] = arm.sections[k];
       if (!face(r, right, left) || !face(r, left, l)) return null;
     }
   }
+  fitGrade(faces, arms, edges);
+  const triangles = faces.map((f) => f.flatMap((p) => [p.x, p.y, p.h, p.h - DECK_LIFT]));
   return { arms, edges, triangles, plain };
 }
 

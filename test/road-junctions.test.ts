@@ -103,6 +103,35 @@ it('matches the paving and lane paint on both sides of every continuing approach
   expect(worst).toBeLessThan(0.005);
 });
 
+it('stays aligned with the mapped grades both inside the junction and on the approaches', () => {
+  const { below } = build(extended);
+  const errors: number[] = [];
+  for (const { pts } of roads.edges) for (let i = 0; i + 5 < pts.length; i += 3) {
+    const x = (pts[i] + pts[i + 3]) / 2, y = (pts[i + 1] + pts[i + 4]) / 2;
+    const hits = below(x, y);
+    expect(hits.length).toBeGreaterThan(0);
+    const expected = surfaceHeight((pts[i + 2] + pts[i + 5]) / 2);
+    errors.push(hits[0].point.y - expected);
+  }
+  expect(errors).toHaveLength(18);
+  expect(Math.max(...errors)).toBeLessThan(0.05);
+  expect(Math.min(...errors)).toBeGreaterThan(-0.14);
+  expect(Math.sqrt(errors.reduce((sum, d) => sum + d * d, 0) / errors.length)).toBeLessThan(0.055);
+});
+
+it('keeps the same fitted slopes after a change of datum and road order', () => {
+  const lifted: Roads = {
+    nodes: extended.nodes.map((p) => ({ ...p, z: p.z + 7 })),
+    edges: [...extended.edges].reverse().map((e) => ({ ...e, pts: e.pts.map((x, i) => i % 3 === 2 ? x + 7 : x) })),
+  };
+  const original = roadJunctions(extended)[0].triangles;
+  const changed = roadJunctions(lifted)[0].triangles;
+  expect(changed).toHaveLength(original.length);
+  for (const [i, face] of changed.entries()) {
+    for (const [k, value] of face.entries()) expect(value - original[i][k]).toBeCloseTo(k % 4 < 2 ? 0 : 7, 8);
+  }
+});
+
 it('has one level across the junction and no concrete wall inside the crossing', () => {
   const { below, group } = build();
   const walls = group.getObjectByName('road-structures')!;
@@ -130,28 +159,37 @@ it('has one level across the junction and no concrete wall inside the crossing',
   }
 });
 
-it('supports the actual wheels on both sides of every mouth and through the crossing', () => {
+function contactCheck() {
   const { below } = build(extended);
   const layer = new VehicleLayer(models, extended);
   const wheel = new THREE.Vector3(), matrix = new THREE.Matrix4();
+  return (pose: Pose, v: Vehicle, distance: number) => {
+    layer.update([v], (_, __, out) => Object.assign(out, pose), 1, distance, null, pose.x, pose.y);
+    const surfaces = new Set<string>();
+    let error = -Infinity;
+    for (const m of layer.group.children) {
+      if (!(m instanceof THREE.InstancedMesh) || !m.count) continue;
+      m.getMatrixAt(0, matrix);
+      const p = m.geometry.getAttribute('position');
+      for (let i = 0; i < p.count; i += 1) {
+        if (p.getY(i) > 0.005) continue;
+        wheel.fromBufferAttribute(p, i).applyMatrix4(matrix);
+        const hit = below(wheel.x, -wheel.z)[0];
+        surfaces.add(hit.object.name);
+        error = Math.max(error, Math.abs(wheel.y - hit.point.y));
+      }
+    }
+    expect(error).toBeGreaterThanOrEqual(0);
+    return { surfaces, error };
+  };
+}
+
+it('supports the actual wheels on both sides of every mouth and through the crossing', () => {
+  const check = contactCheck();
   const measure = (pose: Pose, id: number, kind: 'car' | 'truck', part: 'inside' | 'mouth' | 'continuation') => {
     const v = { id, kind, length: VEHICLE_LENGTH[kind], colour: 0xffffff } as Vehicle;
     for (const distance of [200, 2500]) {
-      layer.update([v], (_, __, out) => Object.assign(out, pose), 1, distance, null, pose.x, pose.y);
-      const surfaces = new Set<string>();
-      let error = -Infinity;
-      for (const m of layer.group.children) {
-        if (!(m instanceof THREE.InstancedMesh) || !m.count) continue;
-        m.getMatrixAt(0, matrix);
-        const p = m.geometry.getAttribute('position');
-        for (let i = 0; i < p.count; i += 1) {
-          if (p.getY(i) > 0.005) continue;
-          wheel.fromBufferAttribute(p, i).applyMatrix4(matrix);
-          const hit = below(wheel.x, -wheel.z)[0];
-          surfaces.add(hit.object.name);
-          error = Math.max(error, Math.abs(wheel.y - hit.point.y));
-        }
-      }
+      const { surfaces, error } = check(pose, v, distance);
       expect(surfaces.has(plain)).toBe(part !== 'continuation');
       if (part === 'mouth') expect(surfaces.size).toBe(2);
       expect(error, `${kind} ${id} at ${distance} m`).toBeLessThan(0.02);
@@ -169,4 +207,21 @@ it('supports the actual wheels on both sides of every mouth and through the cros
   // wheel was 59 cm inside East Millbrae Avenue and 48 cm above El Camino Real respectively.
   measure({ x: -1077.20560, y: -2281.78383, z: 1.90636, heading: 1.90305 }, 3015, 'car', 'inside');
   measure({ x: -1081.37560, y: -2282.00635, z: 2.01180, heading: 1.37019 }, 1027, 'truck', 'inside');
+});
+
+it('carries the longest vehicles over the grade change at both levels of detail', () => {
+  // Four demanding poses in a separate ten-minute replay, every 20 s from 07:30.
+  const check = contactCheck();
+  const cases = [
+    [545, -1076.985045, -2279.657599, 2.373190, 0.315160],
+    [772, -1073.038701, -2278.583666, 2.635155, 0.207206],
+    [2069, -1102.011596, -2272.862629, 1.520659, -2.580795],
+    [3330, -1079.871503, -2298.293193, 1.387977, 2.149671],
+  ];
+  for (const [id, x, y, z, heading] of cases) for (const distance of [200, 2500]) {
+    const kind = id === 3330 ? 'car' : 'truck';
+    const v = { id, kind, length: VEHICLE_LENGTH[kind], colour: 0xffffff } as Vehicle;
+    const { error } = check({ x, y, z, heading }, v, distance);
+    expect(error, `${kind} ${id} at ${distance} m`).toBeLessThan(0.05);
+  }
 });
