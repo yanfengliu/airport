@@ -88,7 +88,12 @@ it('protects the cabin threshold until the previous party and its trailing bag c
   p.step(2.5, 0.5, 0, 1);
   expect(p.canEnterBridge(straight, BRIDGE_FLOW.boarding)).toBe(true);
   expect(p.canEnterBridge(straight, BRIDGE_FLOW.arriving)).toBe(false);
+  // The arrival walk continues beyond the door to an indoor cell. Both directions
+  // still share this aircraft sill, even though they have different route arrays.
+  const arrivals = [...line([[-4, 3]]), ...straight];
+  expect(p.canEnterBridge(arrivals)).toBe(false);
   p.remove(lead);
+  expect(p.canEnterBridge(arrivals)).toBe(true);
   expect(p.canEnterBridge(straight)).toBe(true);
 });
 

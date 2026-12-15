@@ -1,15 +1,19 @@
 // The passenger handoff between the furnished terminal grid and each docked bridge.
-// Fixed threshold fields are shared by every visit and every party at that stand.
+// Fixed threshold approaches are shared by every visit and every party at that stand.
 import { bridgeLines, dockedWalkway, BRIDGE_TRAVEL_SECONDS, type BridgeThreshold, type WalkwayPoint } from '../../shared/jet-bridge.ts';
 import { splitGateWalls } from '../../shared/gate-openings.ts';
 import type { Layout } from '../../shared/layout.ts';
 import type { Aircraft } from '../airside/aircraft.ts';
 import type { Visit } from '../airside/flights.ts';
-import { insidePolygon, InnerWalls, type Fittings } from './fittings.ts';
+import { insidePolygon, InnerWalls, withinAny, type Fittings } from './fittings.ts';
 import { hypot } from '../behaviour/geometry.ts';
-import { UNREACHABLE } from '../behaviour/walking/grid.ts';
+import { NavGrid, UNREACHABLE } from '../behaviour/walking/grid.ts';
+import { Obstacles } from '../behaviour/walking/obstacles.ts';
+import { WaysRound } from '../behaviour/walking/ways-round.ts';
+import { CONFIG } from '../config.ts';
 import { BRIDGE_FLOW, STEP, type People } from './people.ts';
 import { FLOOR, type TerminalPlan } from './plan.ts';
+import type { Server, ServiceQueue } from './queue.ts';
 
 export type ParkedAircraft = (visit: Visit) => Aircraft | undefined;
 /** Metres clear of everything walkers keep clear of that the place those coming in by a gate step onto the floor has: room to walk on from, more than a boarding line's lane has between its ropes; and the least, a body's width. */
@@ -19,12 +23,56 @@ const APPROACH_BODY = 0.3;
 const APPROACH_SIDE = 0.2;
 const APPROACH_DOOR = 0.6;
 
-export interface Passage { field: number; anchor: number; points: readonly WalkwayPoint[] }
+/** Short walks can be checked against the doorway's local set of fittings and seats. */
+const LOCAL_WALK = CONFIG.walking.gateAisle.local;
+type Wall = [number, number, number, number];
+const readerKey = (stand: string, x: number, y: number) => stand + ':' + Math.fround(x) + ':' + Math.fround(y);
+
+/** Try a single bend on either side of the direct walk. On a hairpin, approach
+ * the reader at right angles first, leaving the return path clear of the queue.
+ * On a chord of length d the perpendicular at fraction f is d √(f (1 − f)). */
+function elbow(ax: number, ay: number, bx: number, by: number, fits: (x: number, y: number) => boolean, hairpin = false): [number, number] | undefined {
+  const dx = bx - ax, dy = by - ay, d = hypot(dx, dy);
+  if (d < 0.01) return;
+  const offsets = hairpin ? [d * 0.4, 0.675, 0.45] : [0.45, 0.9, 1.35, 1.8, 2.7, 3.6];
+  for (const offset of offsets) {
+    for (const f of [0.5, 0.2, 0.8, 0, 1]) for (const side of [-1, 1]) {
+      const x = ax + f * dx - side * offset * dy / d, y = ay + f * dy + side * offset * dx / d;
+      if (fits(x, y)) return [x, y];
+    }
+  }
+}
+
+function wallsOf(poly: Layout['terminals']['buildings'][number]['poly']): Wall[] {
+  const walls: Wall[] = [];
+  for (const ring of [poly.outer, ...(poly.holes ?? [])]) {
+    for (let i = 0, prev = ring.length - 2; i < ring.length; prev = i, i += 2) {
+      walls.push([ring[prev], ring[prev + 1], ring[i], ring[i + 1]]);
+    }
+  }
+  return walls;
+}
+
+interface Entrance {
+  approach: WalkwayPoint[];
+  via: number[];
+  door: number;
+}
+
+export interface Passage {
+  /** Arrivals walk off the bridge onto a reachable grid cell, sometimes well inside the hall. */
+  points: readonly WalkwayPoint[];
+  /** Departures join the same bridge at the actual doorway, possibly right beside the reader. */
+  boarding: readonly WalkwayPoint[];
+  door: number;
+  via: readonly number[];
+}
 
 export class PassengerBridges {
   private readonly lines: Map<string, ReturnType<typeof bridgeLines>[number]>;
-  private readonly doors = new Map<string, { field: number; anchor: number; approach: WalkwayPoint[] }>();
+  private readonly doors = new Map<string, Entrance>();
   private readonly scannerSteps = new Map<string, readonly number[]>();
+  private readonly distant = new Map<string, [number, number][]>();
   private readonly passages = new WeakMap<Visit, Passage>();
   private readonly journeys = new Map<number, { visit: Visit; passage: Passage }>();
   private readonly accepted = new Map<number, number>();
@@ -41,14 +89,7 @@ export class PassengerBridges {
     this.layout = layout;
     this.fittings = fittings;
     const doors = [...this.lines.values()].map((line) => line.threshold);
-    const facades: [number, number, number, number][] = [];
-    for (const building of layout.terminals.buildings) {
-      for (const ring of [building.poly.outer, ...(building.poly.holes ?? [])]) {
-        for (let i = 0, prev = ring.length - 2; i < ring.length; prev = i, i += 2) {
-          facades.push([ring[prev], ring[prev + 1], ring[i], ring[i + 1]]);
-        }
-      }
-    }
+    const facades = layout.terminals.buildings.flatMap(b => wallsOf(b.poly));
     // The mullions at both edges of a doorway still occupy space. A shallow diagonal
     // from the nearest cell can clip one even when its centre line remains inside the hall.
     const panels = splitGateWalls(facades, doors).panels;
@@ -59,6 +100,94 @@ export class PassengerBridges {
 
   contact(visit: Visit): boolean {
     return !!this.parked && this.lines.has(visit.stand);
+  }
+
+  /** Once the hall is furnished, keep a reader's straight exit if it leads towards the
+   * door. Where it overshoots, runs up against furniture, or the gate is across the hall,
+   * let the walker turn at the reader. The exit always stays inside its reserved space. */
+  fitReaderExits(queues: ReadonlyMap<number, ServiceQueue>): void {
+    for (const [stand, { threshold: at }] of this.lines) {
+      const gate = this.plan.holdroom.get(stand);
+      const queue = gate && queues.get(gate.id);
+      if (!queue) continue;
+      const head = { x: 0, y: 0, dx: 0, dy: 0 };
+      queue.headExit(head);
+      let clear: ReturnType<PassengerBridges['clearRunAt']> | undefined;
+      for (const s of queue.servers) {
+        const dx = s.exitX - s.x, dy = s.exitY - s.y;
+        if (dx || dy) {
+          clear ??= this.clearRunAt(at);
+          if ((at.x - s.x) * dx + (at.y - s.y) * dy < 0 || hypot(at.x - s.exitX, at.y - s.exitY) > LOCAL_WALK ||
+              (!clear(at.x, at.y, s.exitX, s.exitY) && clear(at.x, at.y, s.x, s.y))) {
+            s.exitX = s.x;
+            s.exitY = s.y;
+          }
+        }
+        this.approachReader(head.x, head.y, s, at);
+      }
+      const starts = queue.servers.filter(s => hypot(at.x - s.exitX, at.y - s.exitY) > LOCAL_WALK);
+      if (starts.length) this.distant.set(stand, starts.map(s => [Math.fround(s.exitX), Math.fround(s.exitY)]));
+    }
+  }
+
+  /** F22's line ends around a corner of the glass. At E11 the first lane doubles
+   * back across itself. Put the turn in the shared queue walk, so both the next
+   * person called and companions still behind the reader take the same path. */
+  private approachReader(ax: number, ay: number, s: Server, door: BridgeThreshold): void {
+    if (!Number.isNaN(s.approachX)) return;
+    const floor = this.people.obstacles?.[FLOOR.airside];
+    const across = (x: number, y: number, u: number, v: number, width: number) =>
+      this.approachWalls.across(FLOOR.airside, (x + u) / 2, (y + v) / 2, Math.atan2(v - y, u - x), hypot(u - x, v - y) / 2, width);
+    const dx = door.x - s.x, dy = door.y - s.y;
+    const facing = (x: number, y: number) => ((s.x - x) * dx + (s.y - y) * dy) / (hypot(s.x - x, s.y - y) * hypot(dx, dy) || 1);
+    const hairpin = s.x === s.exitX && s.y === s.exitY && facing(ax, ay) < -0.85;
+    if (!hairpin && !across(ax, ay, s.x, s.y, 0.01)) return;
+    const poly = this.layout.terminals.buildings.find(b => b.id === door.building)!.poly;
+    const clear = (x: number, y: number, u: number, v: number) =>
+      !across(x, y, u, v, CONFIG.walking.gateAisle.clear) && !floor?.within(x, y, u, v, APPROACH_SIDE);
+    const bend = elbow(ax, ay, s.x, s.y, (x, y) => {
+      if (hairpin && facing(x, y) < -0.3) return false;
+      // Keep the head behind the final leg. Otherwise the line first steps
+      // backwards towards the row of readers, as at a security lane.
+      if ((ax - x) * (s.x - x) + (ay - y) * (s.y - y) > 1e-6) return false;
+      return insidePolygon(poly, x, y) && clear(ax, ay, x, y) && clear(x, y, s.x, s.y);
+    }, hairpin);
+    if (bend) [s.approachX, s.approachY] = bend;
+  }
+
+  /** F5 has a 1.74 m aisle between the restroom and the glass. The 2.5 m hall grid
+   * misses much of it. Resolve just the space from the readers to the door against
+   * the real outline and furniture. Only the turns survive the first visit. */
+  private fitAisle(stand: string, at: BridgeThreshold, starts: [number, number][]): void {
+    const floor = this.people.obstacles?.[FLOOR.airside];
+    if (!floor) return;
+    const { poly } = this.layout.terminals.buildings.find(b => b.id === at.building)!;
+    const inside = withinAny([poly]);
+    const spec = CONFIG.walking.gateAisle;
+    const margin = spec.reach + 2;
+    const x0 = Math.min(at.x, ...starts.map(p => p[0])) - margin, x1 = Math.max(at.x, ...starts.map(p => p[0])) + margin;
+    const y0 = Math.min(at.y, ...starts.map(p => p[1])) - margin, y1 = Math.max(at.y, ...starts.map(p => p[1])) + margin;
+    const closed = withinAny(this.plan.closed.filter(r => r.floor === 'departures').map(r => r.poly));
+    const grid = new NavGrid([{ outer: [x0, y0, x1, y0, x1, y1, x0, y1] }], spec.step,
+      this.plan.grids[FLOOR.airside].way, (x, y) => inside(x, y) && !closed(x, y));
+    const walls = new Obstacles();
+    floor.each(x0, y0, x1, y1, (ax, ay, bx, by) => walls.add(ax, ay, bx, by));
+    for (const panel of splitGateWalls(wallsOf(poly), [at]).panels) walls.add(...panel);
+    const round = new WaysRound(grid, walls, spec);
+    const ring = poly.outer, j = (at.edge + 2) % ring.length;
+    const dx = ring[j] - ring[at.edge], dy = ring[j + 1] - ring[at.edge + 1];
+    let offset = spec.landing / Math.hypot(dx, dy);
+    if (!inside(at.x - offset * dy, at.y + offset * dx)) offset *= -1;
+    const x = at.x - offset * dy, y = at.y + offset * dx;
+    if (!inside(x, y) || walls.within(x, y, at.x, at.y, spec.clear)) return;
+    for (const start of starts) {
+      const path = round.route(...start, x, y);
+      if (!path) continue;
+      const corners: [number, number][] = [];
+      for (let i = 0; i < path.length; i += 2) corners.push([path[i], path[i + 1]]);
+      const walk = this.people.addWay(start, corners, [at.x, at.y]);
+      this.scannerSteps.set(readerKey(stand, ...start), [STEP.point, walk]);
+    }
   }
 
   passage(visit: Visit, now: number): Passage | undefined {
@@ -78,20 +207,26 @@ export class PassengerBridges {
       if (!approach) return;
       const { cell, landing } = approach;
       const position = { x: grid.cx[cell], y: grid.cy[cell], height: this.plan.heights[FLOOR.airside][cell] };
+      const wayIn = landing ? [position, landing] : [position];
+      const starts = this.distant.get(visit.stand);
+      if (starts) this.fitAisle(visit.stand, threshold, starts);
       door = {
-        approach: landing ? [position, landing] : [position],
-        field: this.people.addGoalField(FLOOR.airside, [cell], position.x, position.y),
-        anchor: this.people.addPoint(position.x, position.y),
+        approach: wayIn,
+        via: wayIn.flatMap(p => [STEP.point, this.people.addPoint(p.x, p.y)]),
+        // The last walk to the door is already checked against the actual jambs. A
+        // generic grid walk here could turn the traveller back inside at the facade.
+        door: this.people.addPoint(threshold.x, threshold.y, NaN, true),
       };
       this.doors.set(visit.stand, door);
     }
-    passage = { field: door.field, anchor: door.anchor, points: [...door.approach, ...dockedWalkway(line, aircraft)] };
+    const boarding = dockedWalkway(line, aircraft);
+    passage = { door: door.door, via: door.via, boarding, points: [...door.approach, ...boarding] };
     this.passages.set(visit, passage);
     return passage;
   }
 
   /** A short straight walk beside the gate must remain inside the hall and clear its furniture and walls. */
-  private clearRunAt(at: BridgeThreshold) {
+  private clearRunAt(at: BridgeThreshold, jamb = 0.28) {
     const building = this.layout.terminals.buildings.find((b) => b.id === at.building)!;
     const fittings = this.fittings.items.filter((f) => f.floor !== FLOOR.arrivals && f.kind !== 'board' && hypot(f.x - at.x, f.y - at.y) < 20);
     const seats: number[] = [];
@@ -113,7 +248,7 @@ export class PassengerBridges {
     };
     return (ax: number, ay: number, bx: number, by: number): boolean => {
       const dx = bx - ax, dy = by - ay, distance = hypot(dx, dy);
-      if (this.approachWalls.across(FLOOR.airside, (ax + bx) / 2, (ay + by) / 2, Math.atan2(dy, dx), distance / 2 + 0.09, 0.28)) return false;
+      if (this.approachWalls.across(FLOOR.airside, (ax + bx) / 2, (ay + by) / 2, Math.atan2(dy, dx), distance / 2 + 0.09, jamb)) return false;
       const steps = Math.max(1, Math.ceil(distance / 0.2));
       for (let i = 1; i <= steps; i++) if (!clear(ax + dx * i / steps, ay + dy * i / steps)) return false;
       return true;
@@ -126,7 +261,7 @@ export class PassengerBridges {
     const grid = this.plan.grids[FLOOR.airside];
     const building = this.layout.terminals.buildings.find((b) => b.id === at.building)!;
     const near: { cell: number; distance: number }[] = [];
-    const radius = Math.ceil(12 / grid.cell);
+    const radius = Math.ceil(LOCAL_WALK / grid.cell);
     const col = Math.floor((at.x - grid.x0) / grid.cell), row = Math.floor((at.y - grid.y0) / grid.cell);
     for (let j = Math.max(0, row - radius); j <= Math.min(grid.rows - 1, row + radius); j++) {
       for (let i = Math.max(0, col - radius); i <= Math.min(grid.cols - 1, col + radius); i++) {
@@ -178,10 +313,10 @@ export class PassengerBridges {
     }
   }
 
-  /** Connect a fixed scanner exit to the bridge anchor. Near a reader a grid cell is wider
+  /** Connect a fixed scanner exit to the bridge door. Near a reader a grid cell is wider
    * than the clearance, so check both sides of the reader before choosing the short walk. */
   fromScanner(visit: Visit, passage: Passage, x: number, y: number): readonly number[] {
-    const key = visit.stand + ':' + x + ':' + y;
+    const key = readerKey(visit.stand, x, y);
     const kept = this.scannerSteps.get(key);
     if (kept) return kept;
     const steps = this.scannerWay(visit, passage, x, y, (bx, by) => this.people.addPoint(bx, by));
@@ -195,25 +330,19 @@ export class PassengerBridges {
    * from its reader, which keeps nothing.
    */
   scannerWay(visit: Visit, passage: Passage, x: number, y: number, point: (x: number, y: number) => number): readonly number[] {
-    const at = passage.points[0], dx = at.x - x, dy = at.y - y, length = hypot(dx, dy);
-    let steps: readonly number[] = [STEP.walk, passage.field, STEP.point, passage.anchor];
-    if (length <= 12) {
-      const clear = this.clearRunAt(this.lines.get(visit.stand)!.threshold);
-      if (length < 0.01 || clear(x, y, at.x, at.y)) steps = [STEP.point, passage.anchor];
-      else {
-        // Start on the direct line and offset it either way until one turning point clears both legs.
-        search: for (const offset of [0.45, 0.9, 1.35, 1.8, 2.7, 3.6]) {
-          for (const fraction of [0.5, 0.2, 0.8, 0, 1]) for (const side of [-1, 1]) {
-            const bx = x + fraction * dx - side * offset * dy / length;
-            const by = y + fraction * dy + side * offset * dx / length;
-            if (!clear(x, y, bx, by) || !clear(bx, by, at.x, at.y)) continue;
-            steps = [STEP.point, point(bx, by), STEP.point, passage.anchor];
-            break search;
-          }
-        }
-      }
+    const fixed = this.scannerSteps.get(readerKey(visit.stand, x, y));
+    if (fixed) return fixed;
+    const at = passage.boarding[0], dx = at.x - x, dy = at.y - y, length = hypot(dx, dy);
+    if (length <= LOCAL_WALK) {
+      const clear = this.clearRunAt(this.lines.get(visit.stand)!.threshold, CONFIG.walking.gateAisle.clear);
+      // Check from the doorway inwards. The doorway itself lies on the polygon boundary.
+      if (length < 0.01 || clear(at.x, at.y, x, y)) return [STEP.point, passage.door];
+      const bend = elbow(x, y, at.x, at.y, (bx, by) => clear(x, y, bx, by) && clear(at.x, at.y, bx, by));
+      if (bend) return [STEP.point, point(...bend), STEP.point, passage.door];
     }
-    return steps;
+    // A distant or screened reader takes the indoor route, with the same obstacle
+    // detours as other point walks, then the verified path out through the opening.
+    return [...passage.via, STEP.point, passage.door];
   }
 
   /**
@@ -237,7 +366,7 @@ export class PassengerBridges {
 
   board(person: number): void {
     const journey = this.journeys.get(person);
-    if (journey) this.people.followBridge(person, journey.passage.points, BRIDGE_FLOW.boarding);
+    if (journey) this.people.followBridge(person, journey.passage.boarding, BRIDGE_FLOW.boarding);
   }
 
   finish(person: number): Visit | undefined {

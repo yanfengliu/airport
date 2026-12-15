@@ -161,6 +161,15 @@ export function staffWay(place: Place, servers: readonly { x: number; y: number 
         if (way) return way;
       }
     }
+    if (place.kind === 'holdroom') {
+      // Beside an angled reader the open aisle can fall between all eight
+      // compass bearings (A11). Follow the window away from the lane.
+      const side = sideOf(place, servers[i]);
+      for (const r of ROUND) {
+        const way = walkFrom(from(place, { x: post[0], y: post[1] }, 0, side * r), -1, i);
+        if (way) return way;
+      }
+    }
     makeshift = true;
     return tidy([aisle[i], post]);
   });

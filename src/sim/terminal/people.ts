@@ -917,7 +917,8 @@ export class People {
   /** Keep travellers inside the cabin or at the reader until the preceding file clears. */
   canEnterBridge(route: PassageLine, direction: 1 | 2 = BRIDGE_FLOW.arriving): boolean {
     for (const [id, c] of this.crossings) {
-      if (c.route === route && (this.bridge[id] !== direction || c.progress - c.tail < CONFIG.turnaround.bridge.gap)) return false;
+      // Opposite walks through this visit share the aircraft sill but begin at different indoor points.
+      if (c.route.at(-1) === route.at(-1) && (this.bridge[id] !== direction || c.progress - c.tail < CONFIG.turnaround.bridge.gap)) return false;
     }
     return true;
   }

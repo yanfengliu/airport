@@ -46,7 +46,7 @@ it('walks from each scanner lane to the bridge entrance clear of the drawn parti
       plane.x = parking.x; plane.y = parking.y; plane.heading = parking.heading;
       sim.airside['byId'].set(plane.id, plane);
       sim.airside.book.visits.set(visit.id, visit);
-      const start = t.bridges.passage(visit, 300)!.points[0];
+      const start = t.bridges.passage(visit, 300)!.boarding[0];
       for (const [lane, server] of queue.servers.entries()) {
         // The people and the lines are stepped by hand here, so nobody is brought to the readers: they are taken as staffed.
         for (const s of queue.servers) [s.open, s.attended] = [s === server, true];

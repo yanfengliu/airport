@@ -565,6 +565,9 @@ export const CONFIG = {
      * body only just passes, as between the armchairs of two lounge tables.
      */
     round: { step: 0.25, clear: 0.25, tight: 0.1, reach: 8 },
+    /** A distant boarding reader can feed an aisle narrower than a terminal grid cell.
+     * Fit this walk once, in metres, through to a landing inside the door. */
+    gateAisle: { local: 12, step: 0.1, clear: 0.4, tight: 0.4, reach: 9, landing: 0.8 },
     /**
      * The ways walked on the curbs and the garages' decks round the viaducts' columns (`PierSpec`,
      * src/sim/behaviour/walking/piers.ts): `clear` metres between a walker's middle and a column's

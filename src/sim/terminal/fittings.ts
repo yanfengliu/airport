@@ -10,6 +10,7 @@
 // rooms come from the map; what stands in them is laid out here by rule, the same every time.
 
 import { arrivalsCafeFittings } from './arrivals-cafe.ts';
+import { bridgeLines } from '../../shared/jet-bridge.ts';
 import { passengerFloorEvidence } from '../../shared/passenger-floor-evidence.ts';
 import { hasTerminal3ClaimLayout, terminal3ClaimBelts, terminal3ClaimHall } from '../../shared/terminal3-claim.ts';
 import { officeAt, officeRects, type BaggageService, type OfficeRect } from './baggage-office.ts';
@@ -1201,6 +1202,7 @@ const SERVED_HALF = 0.3;
 /** Everything inside the terminals, laid out from the plan, its queues and the mapped rooms. */
 export function buildFittings(layout: Layout, plan: TerminalPlan, queues: ReadonlyMap<number, ServiceQueue>, brandOf: (place: Place) => number, island: (place: Place) => boolean = () => false): Fittings {
   const out = new Layouter(plan.grids, plan.heightAt, plan.floorsAt, layout.terminals.buildings.map((b) => b.poly), new InnerWalls(plan.walls, plan.closed, plan.piecesOn));
+  const gatesByDoor = new Map(bridgeLines(layout).map(b => [plan.holdroom.get(b.stand), b.threshold]));
   const span = new Map(layout.airfield.stands.map((s) => [s.id, s.span] as const));
   const gateSpan = new Map<number, number>();
   for (const [stand, place] of plan.holdroom) gateSpan.set(place.id, Math.max(gateSpan.get(place.id) ?? 0, span.get(stand) ?? 36));
@@ -1246,7 +1248,7 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
     else if (place.kind === 'customs') customs(out, place, queue);
     else if (place.kind === 'holdroom') {
       // E3's short turn past the partition needs space for the outside member of a walking pair.
-      podium(out, place, queue, place === plan.holdroom.get('E3'));
+      podium(out, place, queue, place === plan.holdroom.get('E3'), gatesByDoor.get(place) ?? place);
     }
   }
   // Then what stands about them, where there is room left: kiosks, and boards where lines are joined.
@@ -1822,12 +1824,53 @@ export function readerAt(door: { x: number; y: number }, heading: number, s: { x
   return at(g, along, across);
 }
 
+/** The grid locates the gate's queue. The doorway in the glass may lie to
+ * one side of that point. Leave room for both lanes to turn, and keep the whole pedestal
+ * inside the glass. The lane reservations already include the walks to each server. */
+function fittedReader(out: Layouter, place: Place, queue: ServiceQueue, s: { x: number; y: number }, door: { x: number; y: number }, wide: boolean): [number, number] {
+  const h = place.heading, half = SIZE.reader[0] / 2 + 0.02;
+  const direction = frameAt(s.x, s.y, h);
+  const side = Math.sign((s.x - place.x) * -direction.uy + (s.y - place.y) * direction.ux) || 1;
+  const clear = (x: number, y: number) => out.fitsExactly(place.floor, x, y, h, half, half)
+    && !out.inMappedRoom(place.floor, x, y, h, half, half);
+  const path = new Obstacles();
+  for (const lane of queue.servers) {
+    const { x, y, exitX, exitY } = lane;
+    for (const [ax, ay, bx, by] of wayToServer(queue, lane)) path.add(ax, ay, bx, by);
+    path.add(x, y, exitX, exitY);
+    // A distant gate takes the indoor route around rooms and walls. A local one
+    // may walk straight from either end of the lane's short forward step.
+    if (Math.hypot(door.x - x, door.y - y) > CONFIG.walking.gateAisle.local) continue;
+    path.add(x, y, door.x, door.y);
+    path.add(exitX, exitY, door.x, door.y);
+    const dx = door.x - x, dy = door.y - y;
+    const lateral = -dx * direction.uy + dy * direction.ux;
+    // Leave room to start a sideways turn when the door is farther along the wall than ahead.
+    if (lane === s && Math.abs(lateral) > dx * direction.ux + dy * direction.uy) {
+      path.add(x, y, x - direction.uy * lateral, y + direction.ux * lateral);
+    }
+  }
+  const normal = readerAt(place, h, s, wide, (px, py) => out.withinWalls(px, py) && !out.inMappedRoom(place.floor, px, py, h, SIZE.reader[0] / 2, SIZE.reader[1] / 2));
+  const usable = (x: number, y: number) => path.clearance(x, y, 1) >= SIZE.reader[0] / 2 + SERVED_HALF && clear(x, y);
+  // Keep the original position with a full base's width to the lane and all four corners indoors.
+  if (path.clearance(...normal, 1) >= 2 * half && rectCorners(...normal, direction.ux, direction.uy, half, half).every(([x, y]) => out.withinWalls(x, y))) return normal;
+  // Prefer the outside of this lane, next to the hand or just ahead. On a short turn, pull back before the bend.
+  for (const hand of [side, -side]) for (const along of [0.05, 0.2, -0.6]) {
+    for (const across of [0.42, 0.48, 0.54, 0.6, 0.7, 0.78]) {
+      if (Math.hypot(along, across) > 0.85) continue;
+      const p = at(direction, along, hand * across);
+      if (usable(...p)) return p;
+    }
+  }
+  return normal;
+}
+
 /** The gate: a reader at each boarding lane, the podium beside them. */
-function podium(out: Layouter, place: Place, queue: ServiceQueue, wideReaderSpacing: boolean): void {
+function podium(out: Layouter, place: Place, queue: ServiceQueue, wideReaderSpacing: boolean, door: { x: number; y: number }): void {
   const h = place.heading;
   const f = frameAt(place.x, place.y, h);
   for (const s of queue.servers) {
-    const [x, y] = readerAt(place, h, s, wideReaderSpacing, (px, py) => out.withinWalls(px, py) && !out.inMappedRoom(place.floor, px, py, h + Math.PI / 2, SIZE.reader[0] / 2, SIZE.reader[1] / 2));
+    const [x, y] = fittedReader(out, place, queue, s, door, wideReaderSpacing);
     out.put('reader', place.floor, x, y, h + Math.PI, 0, false);
   }
   // A metre into the hall from the door, on whichever side of the lanes there is floor for it.

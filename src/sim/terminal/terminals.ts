@@ -1269,6 +1269,7 @@ export class Terminals {
       queue.blocked = (x0, y0, x1, y1) => kept.crosses(x0, y0, x1, y1);
     }
     this.bridges = new PassengerBridges(layout, this.plan, this.people, this.fittings, parked);
+    this.bridges.fitReaderExits(this.queues);
     this.curbWalks = new CurbWalks(layout, this.plan, this.people, obstacles, glass);
     // Keep the indoor shortcuts between cells inside, especially across the corner
     // where a projecting claim hall meets the building. The curb walks leave by the cuts.
@@ -2998,7 +2999,7 @@ export class Terminals {
         const passage = this.bridges.passage(visit, this.now);
         if (passage || !this.bridges.contact(visit)) {
           let walk = 0, x = holdroom.x, y = holdroom.y;
-          for (const p of passage?.points ?? []) {
+          for (const p of passage?.boarding ?? []) {
             walk += Math.hypot(p.x - x, p.y - y);
             x = p.x; y = p.y;
           }
@@ -4911,7 +4912,7 @@ export class Terminals {
           people.syncFloorCell(person);
           const approach = this.bridges.fromScanner(visit, passage, people.x[person], people.y[person]);
           people.setScript(person, [...approach, STEP.notify, EVENT.enterBridge]);
-          people.approachBridge(person, passage.points, gate ? this.queues.get(gate.id) : undefined);
+          people.approachBridge(person, passage.boarding, gate ? this.queues.get(gate.id) : undefined);
         } else {
           this.finishBoarding(person, visit);
         }
@@ -6842,8 +6843,8 @@ export class Terminals {
     // they were on the bridge.
     const aboard = this.boardingBy(person);
     const end = path[path.length - 1];
-    if (aboard && end && end.floor === FLOOR.airside && Math.hypot(end.x - aboard.points[0].x, end.y - aboard.points[0].y) < 0.5) {
-      for (const at of this.people.boardingWalk(person, aboard.points)) {
+    if (aboard && end && end.floor === FLOOR.airside && Math.hypot(end.x - aboard.boarding[0].x, end.y - aboard.boarding[0].y) < 0.5) {
+      for (const at of this.people.boardingWalk(person, aboard.boarding)) {
         const last = path[path.length - 1];
         if (Math.hypot(at.x - last.x, at.y - last.y, at.height - last.h) > 0.25) path.push({ x: at.x, y: at.y, h: at.height, floor: -1, act: ACT.bridge, step: end.step + 1 });
       }
