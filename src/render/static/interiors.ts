@@ -13,6 +13,7 @@ import { beltCaseMatrix } from '../dynamic/claim-case.ts';
 import { caseLie } from '../../shared/claim-belt.ts';
 import { claimFeed } from './claim-feed.ts';
 import { claimDisplays } from './claim-displays.ts';
+import { fixtureShade, gateArmchairs } from './fixture-shade.ts';
 import { claimBeltArc, mappedClaimBelt, claimSignFaces } from './arrival-claim.ts';
 import { CURB_DOOR_HEIGHT, splitCurbWalls } from '../../shared/curb-doors.ts';
 import { bridgeLines } from '../../shared/jet-bridge.ts';
@@ -785,8 +786,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       if (g.kind === 'gate') {
         // T1 B and T2 D mix individual lounge chairs with beam seating. Keep every simulated
         // seat centre, its pitch and the back-to-back clearance of the original bank.
-        const area = terminals.plan.places[g.place].area;
-        if ((area === 'B' || area === 'D') && Math.floor(g.first / 8) % 4 === 0 && model(TUB_CHAIR)) {
+        if (gateArmchairs(terminals, g) && model(TUB_CHAIR)) {
           for (let k = 0; k < g.count; k += 1) {
             const s = (g.first + k) * 3;
             at(TUB_CHAIR, { x: seats[s], y: seats[s + 1], h, facing: seats[s + 2], sx: 0.78, sz: 0.8 });
@@ -957,6 +957,11 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     seatingCarpet(lv);
     wallsOf(lv);
     fittingsOf(lv);
+    const shade = fixtureShade(terminals, lv);
+    if (shade) {
+      groups[lv].add(shade);
+      detail.push(shade);
+    }
     if (lv === 'up') groups.up.add(checkinBags.group, buildCheckinCollectors(network, models), trays);
     else groups.down.add(claimBags.group, buildClaimFeeders(network, models), ...galleryEntrances(terminals, material));
   };
