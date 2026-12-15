@@ -10,6 +10,7 @@ import { VEHICLE_LENGTH, type Vehicle, type VehicleKind } from '../../sim/roads/
 import { LIGHT_COLOURS, type Lights } from '../lights.ts';
 import { paintedMaterial, placement, type Models } from '../models/library.ts';
 import { buildVehicleGeometry } from '../models/vehicles.ts';
+import { coupledTrailer } from '../models/trailer.ts';
 import { RoadContact } from './road-contact.ts';
 import { VehicleShade } from './vehicle-shade.ts';
 
@@ -90,7 +91,8 @@ export class VehicleLayer {
       const box = model.info.box;
       const k = length / box[5];
       const scale: [number, number, number] = stretchOnly ? [1, 1, k] : [k, k, k];
-      const mesh = new THREE.InstancedMesh(model.geometry, paintedMaterial(paint), MODEL_CAPACITY);
+      const geometry = id === TRAILER.id ? coupledTrailer(model.geometry, scale[2]) : model.geometry;
+      const mesh = new THREE.InstancedMesh(geometry, paintedMaterial(paint), MODEL_CAPACITY);
       mesh.count = 0;
       mesh.castShadow = true;
       mesh.receiveShadow = true;

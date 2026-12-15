@@ -4,7 +4,8 @@ import { uploadInstances } from '../models/library.ts';
 /**
  * The chassis and up to three pairs of contacts, each a centre and two half extents in XZ.
  * Fold the paired tyres (or grounded support pads) together. The lowest ring of tread vertices
- * lies within 8 mm of the ground. A single tread spans at most 34 cm, a tandem gap over 90 cm.
+ * lies within 8 mm of the ground. In mesh space a tread spans up to 57 cm before the short
+ * trailer's length scale is applied. The smallest gap between tandem treads exceeds 90 cm.
  */
 function footprint(geometry: THREE.BufferGeometry): Float32Array {
   const p = geometry.getAttribute('position');
@@ -24,7 +25,7 @@ function footprint(geometry: THREE.BufferGeometry): Float32Array {
   for (let i = 0, k = 4; i < tread.length; k += 4) {
     const z = p.getZ(tread[i]);
     let inside = Infinity, outside = 0;
-    while (i < tread.length && p.getZ(tread[i]) - z < 0.5) {
+    while (i < tread.length && p.getZ(tread[i]) - z < 0.65) {
       const x = Math.abs(p.getX(tread[i++]));
       inside = Math.min(inside, x);
       outside = Math.max(outside, x);

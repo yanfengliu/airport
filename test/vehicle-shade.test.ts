@@ -25,25 +25,32 @@ function contacts(geometry: THREE.BufferGeometry): THREE.Vector3[] {
   return bottom;
 }
 
-it('fits both edges of each grounded tyre or support in the source meshes', () => {
+it('fits both edges of each grounded tyre or support, including the coupled and parked trailers', () => {
+  const layer = new VehicleLayer(models);
+  const moving = layer.group.getObjectByName('vehicles-' + TRAILER.id) as THREE.InstancedMesh;
+  const scale = TRAILER.length / models.get(TRAILER.id)!.info.box[5];
+  // The tractor has three axles. Only the parked trailer rests on its support pads.
+  const parts = ids.map(id => ({
+    id, geometry: models.get(id)!.geometry, lengthScale: 1,
+    pairs: id === TRAILER.id || id === VEHICLE_MODELS.truck[0].id ? 3 : 2,
+  }));
+  parts.push({ id: moving.name, geometry: moving.geometry, lengthScale: scale, pairs: 2 });
   const shade = new VehicleShade();
-  for (const id of ids) shade.register(new THREE.InstancedMesh(models.get(id)!.geometry, new THREE.MeshBasicMaterial(), 1));
+  for (const { geometry } of parts) shade.register(new THREE.InstancedMesh(geometry, new THREE.MeshBasicMaterial(), 1));
   shade.update();
   const g = shade.mesh.geometry;
-  expect(g.instanceCount).toBe(ids.length);
+  expect(g.instanceCount).toBe(parts.length);
   expect(g.index?.count).toBe(6);
   expect(shade.mesh.material).toMatchObject({ transparent: true, depthWrite: false, depthTest: true, side: THREE.FrontSide });
   const shapes = g.getAttribute('footprint');
-  for (const [i, id] of ids.entries()) {
+  for (const [i, { id, geometry, lengthScale, pairs }] of parts.entries()) {
     const shape = shapes.array.subarray(16 * i, 16 * (i + 1));
-    const bottom = contacts(models.get(id)!.geometry);
-    // The tractor has three axles. The uncoupled trailer rests on two axles and two support pads.
-    const pairs = id === TRAILER.id || id === VEHICLE_MODELS.truck[0].id ? 3 : 2;
+    const bottom = contacts(geometry);
     const seen = new Set<THREE.Vector3>();
     for (let a = 1; a <= pairs; a++) {
       const [x, z, width, length] = shape.subarray(a * 4);
       for (const sign of [-1, 1]) {
-        const tread = bottom.filter(p => p.x * sign > 0 && Math.abs(p.z - z) < 0.2);
+        const tread = bottom.filter(p => p.x * sign > 0 && Math.abs(p.z - z) * lengthScale < 0.2);
         expect(tread.length, id).toBeGreaterThan(0);
         const xs = tread.map(p => p.x * sign), zs = tread.map(p => p.z);
         expect(Math.min(...xs)).toBeCloseTo(x - width, 4);
