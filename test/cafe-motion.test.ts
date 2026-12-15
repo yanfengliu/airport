@@ -1,8 +1,8 @@
 import { Box3, Matrix4, Triangle, Vector3 } from 'three';
 import { expect, it } from 'vitest';
 import { CHILD, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
-import { cafeMotion, CAFE_SIP_SECONDS, placeCafeCup } from '../src/render/models/cafe-motion.ts';
-import { withClaimMotions } from '../src/render/models/claim-motion.ts';
+import { cafeFrames, cafeMotion, CAFE_SIP_SECONDS, placeCafeCup } from '../src/render/models/cafe-motion.ts';
+import { claimRig, withClaimMotions } from '../src/render/models/claim-motion.ts';
 import { foundryStaff } from '../src/render/models/foundry-wardrobe.ts';
 import type { Model } from '../src/render/models/library.ts';
 import { cafeTable } from '../src/render/static/cafe-table.ts';
@@ -54,6 +54,37 @@ it('staggered sips finish on the same seat and table before the diner gets up', 
   expect(staff.info.poses!.sip).toBeUndefined();
   expect(cafeMotion(staff, peak, serial, 0)).toBe(staff.info.poses!.sit[0]);
   expect(placeCafeCup(new Matrix4(), at, m, sit).equals(at)).toBe(true);
+});
+
+it('connects both arm segments and keeps the hand aligned with the forearm at the lip', () => {
+  for (const id of ids) {
+    const m = passenger(id), joints = claimRig(m)!, poses = m.poses!;
+    const [start, count] = m.info.poses!.sip;
+    const shoulder = new Vector3();
+    for (const joint of [0, 1, 2, 3, 10, 11]) shoulder.add(new Vector3().fromArray(joints, joint * 3));
+    const elbow = shoulder.clone().add(new Vector3().fromArray(joints, 12 * 3));
+    const wrist = elbow.clone().add(new Vector3().fromArray(joints, 13 * 3));
+    let tilt = 0, gap = 0;
+    for (let frame = start; frame < start + count; frame++) {
+      const bone = (b: number) => {
+        const k = (frame * m.info.bones! + b) * 12;
+        return new Matrix4().set(poses[k], poses[k+1], poses[k+2], poses[k+3],
+          poses[k+4], poses[k+5], poses[k+6], poses[k+7], poses[k+8], poses[k+9], poses[k+10], poses[k+11], 0, 0, 0, 1);
+      };
+      const upper = bone(11), arm = bone(12), hand = bone(13);
+      const e = elbow.clone().applyMatrix4(arm), w = wrist.clone().applyMatrix4(hand);
+      gap = Math.max(gap, elbow.clone().applyMatrix4(upper).distanceTo(e), wrist.clone().applyMatrix4(arm).distanceTo(w));
+      // The passenger meshes have fingers extending toward -X in the bind pose.
+      // The old reach touched the handle but pointed up to 54° past the rim.
+      if ((frame - start + 1) % cafeFrames('child') === 0) {
+        const fingers = new Vector3(-1, 0, 0).transformDirection(hand);
+        tilt = Math.max(tilt, w.sub(e).angleTo(fingers));
+      }
+    }
+    expect(gap, id).toBeLessThan(0.0001);
+    expect(tilt, id).toBeGreaterThan(0);
+    expect(tilt, id).toBeLessThan(Math.PI / 5);
+  }
 });
 
 /** Nearest distance from the actual hexagonal rim to the posed mouth triangles. */

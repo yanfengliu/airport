@@ -18,7 +18,12 @@ export function cafeFrames(seat: PassengerSeat): number {
 // left mug from cafeTable is centred at (-.26, .7915, .10) in the table mesh.
 const REST = new Vector3(-0.10, 0.7915, CHAIR_OUT - 0.26);
 const CENTRE = new Matrix4().makeTranslation(0.26, -REST.y, REST.x);
-const HAND = new Quaternion().setFromEuler(new Euler(0.26, Math.PI / 2 - 0.12, 0));
+// Roll the thumb towards the handle. Keep the wrist in line with the
+// forearm as the cup tilts, instead of pointing the fingers past the rim.
+const HAND = new Quaternion().setFromEuler(new Euler(-0.15, Math.PI / 2, 0))
+  .multiply(new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), 0.30));
+// A shorter forearm reaches the handle by rotating the palm farther in.
+const CHILD_HAND = new Quaternion().setFromEuler(new Euler(0.90, Math.PI / 2, 0, 'YXZ'));
 const mouths = new WeakMap<Model, Vector3>();
 const smooth = (t: number) => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
 const frames = Array.from({ length: FRAMES }, (_, i) => {
@@ -73,14 +78,27 @@ export function placeCafeCup(out: Matrix4, at: Matrix4, model: Model, frame: num
  * and cuff for the table. The installed hands and coat sleeves differ in size. */
 function grip(model: Model, wrist: Vector3, height: number, child: boolean): Vector3 {
   const { position, bone } = model.geometry.attributes, v = new Vector3();
-  const back = child ? 0.092 : 0.086;
-  let thumb = 0, lowest = 0;
+  const hand: Vector3[] = [];
+  let lowest = 0;
   for (let i = 0; i < position.count; i++) if (bone.getX(i) === 13) {
-    v.fromBufferAttribute(position, i).sub(wrist).applyQuaternion(HAND).multiplyScalar(height);
-    if (Math.abs(v.z - back) < 0.021) thumb = Math.max(thumb, v.x);
+    v.fromBufferAttribute(position, i).sub(wrist).applyQuaternion(child ? CHILD_HAND : HAND).multiplyScalar(height);
+    hand.push(v.clone());
     lowest = Math.min(lowest, v.y);
   }
-  return new Vector3(-0.046 - thumb, Math.max(0.024, -0.019 - lowest), -back);
+  // Contact has to be inside the 48 mm high handle. A fixed offset can
+  // send the nearest point above it, particularly on a thick sleeve.
+  const up = Math.max(0.024, -0.019 - lowest);
+  const back = child ? 0.07 : 0.096;
+  let cost = Infinity;
+  const contact = new Vector3();
+  for (const p of hand) {
+    if (p.y + up > 0.025) continue;
+    // Prefer the middle of the handle so a traveller a little taller than
+    // the band's nominal height still makes contact at the table.
+    const score = Math.abs(p.z - back) - p.x + 1.5 * Math.max(0, p.y + up - 0.013);
+    if (score < cost) { contact.copy(p); cost = score; }
+  }
+  return new Vector3(-0.052 - contact.x, up, -contact.z);
 }
 
 /** Bake once per passenger model, after fitting the seated legs. Only the right
@@ -99,7 +117,7 @@ export function fitCafeMotion(model: Model, rest: readonly Vector3[], seat: Pass
   const child = seat === 'child', arc = child ? new Vector3(-0.032, 0.060, 0) : new Vector3(-0.065, 0.115, -0.02);
   const head = seated[5], shoulder = seated[11];
   const upper = rest[11].distanceTo(rest[12]), lower = rest[12].distanceTo(rest[13]);
-  const elbowOut = new Vector3(-0.26, -0.25, 0.05);
+  const elbowOut = child ? new Vector3(-0.28, -0.12, -0.24) : new Vector3(-0.26, -0.25, -0.25);
   const hand = new Quaternion().setFromRotationMatrix(read(13));
   const face = [5, ...rest.slice(22).map((_, i) => i + 22)].map(b => [b, read(b)] as const);
   let dst = poses.sip[0] * stride;
@@ -133,7 +151,7 @@ export function fitCafeMotion(model: Model, rest: readonly Vector3[], seat: Pass
       const elbow = shoulder.clone().addScaledVector(axis, along).addScaledVector(bend, across);
       aim(11, shoulder, elbow);
       aim(12, elbow, wrist);
-      const q = hand.clone().slerp(turn.clone().multiply(HAND), reach);
+      const q = hand.clone().slerp(turn.clone().multiply(child ? CHILD_HAND : HAND), reach);
       const r = rest[13];
       write(13, new Matrix4().makeRotationFromQuaternion(q).setPosition(wrist)
         .multiply(new Matrix4().makeTranslation(-r.x, -r.y, -r.z)));
