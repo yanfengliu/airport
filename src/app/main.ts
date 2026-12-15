@@ -140,7 +140,7 @@ async function start(): Promise<void> {
   const rampJob = (visitId: number, now: number) => sim.terminals?.currentRampJob(visitId, now);
   const bridgeLayer = new BridgeLayer(world.bridgeEnds, models);
   const showBridgeInterior = bridgeCutaway(world.fixedBridges, bridgeLayer.group);
-  const vehicleLayer = new VehicleLayer(models);
+  const vehicleLayer = new VehicleLayer(models, layout.roads);
   const garageCarLayer = new GarageCarLayer(models);
   // The traffic keeps how far along its road each vehicle is; where that is on the ground is
   // worked out for the instant drawn. One poser for each run of the day, since each has its roads.

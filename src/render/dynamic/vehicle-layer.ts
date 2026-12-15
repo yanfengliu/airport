@@ -4,11 +4,13 @@
 // light shape of its kind, tinted: one instanced mesh per kind.
 
 import * as THREE from 'three';
+import type { Roads } from '../../shared/layout.ts';
 import type { Pose } from '../../sim/roads/pose.ts';
 import { VEHICLE_LENGTH, type Vehicle, type VehicleKind } from '../../sim/roads/traffic.ts';
 import { LIGHT_COLOURS, type Lights } from '../lights.ts';
 import { paintedMaterial, placement, type Models } from '../models/library.ts';
 import { buildVehicleGeometry } from '../models/vehicles.ts';
+import { RoadContact } from './road-contact.ts';
 
 /**
  * Polyfork's vehicles for each kind, with the colour slots that take a vehicle's paint (its body).
@@ -66,12 +68,14 @@ export class VehicleLayer {
   private readonly matrix = new THREE.Matrix4();
   private readonly colour = new THREE.Color();
   private readonly pose: Pose = { x: 0, y: 0, z: 0, heading: 0 };
+  private readonly contact: RoadContact;
   /** Vehicles are skipped when the camera is too far for them to cover a pixel. */
   maxDistance = 9000;
   /** Where not to draw a vehicle: at (x, y), `z` metres up, as on a deck the Arrivals view leaves out (static/cut-away.ts). */
   hidden: ((x: number, y: number, z: number) => boolean) | null = null;
 
-  constructor(models: Models = new Map()) {
+  constructor(models: Models = new Map(), roads?: Roads) {
+    this.contact = new RoadContact(roads);
     this.group.name = 'vehicles';
     const fleet = (id: string, paint: number[], length: number, stretchOnly = false): Fleet | null => {
       const model = models.get(id);
@@ -127,12 +131,15 @@ export class VehicleLayer {
       const pose = this.pose;
       for (const v of vehicles) {
         poseOf(v, alpha, pose);
-        const { x, y, z, heading } = pose;
-        if (this.hidden?.(x, y, z)) continue;
+        const { x, y, heading } = pose;
+        if (this.hidden?.(x, y, pose.z)) continue;
         const c = Math.cos(heading);
         const s = Math.sin(heading);
+        // Outer wheel groups on both sets of models, including the truck's trailer.
+        this.contact.fit(x, y, pose.z, c, s, v.length * (v.kind === 'truck' ? 0.42 : 0.3));
+        const { height: z, cos, sin } = this.contact;
         const list = this.fleets.get(v.kind);
-        if (list && (x - focusX) ** 2 + (y - focusY) ** 2 <= reach * reach && this.model(v, list, x, y, z, heading, c, s)) {
+        if (list && reach >= 0 && (x - focusX) ** 2 + (y - focusY) ** 2 <= reach * reach && this.model(v, list, x, y, z, heading, c, s)) {
           if (lights) this.lamps(lights, v, x, y, z, c, s);
           continue;
         }
@@ -140,21 +147,21 @@ export class VehicleLayer {
         const index = this.counts.get(v.kind)!;
         if (index >= CAPACITY[v.kind]) continue;
         this.counts.set(v.kind, index + 1);
-        // Rotation about the vertical by `heading`, then translation: forward (+X) turns towards -Z.
-        m[0] = c;
-        m[1] = 0;
-        m[2] = -s;
+        // The simple models face +X. Pitch forward up the grade, then turn towards -Z.
+        m[0] = c * cos;
+        m[1] = sin;
+        m[2] = -s * cos;
         m[3] = 0;
-        m[4] = 0;
-        m[5] = 1;
-        m[6] = 0;
+        m[4] = -c * sin;
+        m[5] = cos;
+        m[6] = s * sin;
         m[7] = 0;
         m[8] = s;
         m[9] = 0;
         m[10] = c;
         m[11] = 0;
         m[12] = x;
-        m[13] = z + 0.14;
+        m[13] = z;
         m[14] = -y;
         m[15] = 1;
         mesh.setMatrixAt(index, this.matrix);
@@ -186,13 +193,14 @@ export class VehicleLayer {
     // Where the model's middle goes, ahead of the vehicle's point; its origin is that less its middle.
     const middle = v.kind === 'truck' ? v.length / 2 - f.half : 0;
     const along = middle - f.middle;
-    f.mesh.setMatrixAt(f.count, placement(this.matrix, x + c * along, y + s * along, z, heading, f.scale[0], f.scale[1], f.scale[2]));
+    const { pitch, cos, sin } = this.contact;
+    f.mesh.setMatrixAt(f.count, placement(this.matrix, x + c * cos * along, y + s * cos * along, z + sin * along, heading, f.scale[0], f.scale[1], f.scale[2], -pitch));
     f.mesh.setColorAt(f.count, this.colour);
     f.count += 1;
     if (v.kind === 'truck' && this.trailer && this.trailer.count < MODEL_CAPACITY) {
       const t = this.trailer;
       const back = -v.length / 2 + t.half - t.middle;
-      t.mesh.setMatrixAt(t.count, placement(this.matrix, x + c * back, y + s * back, z, heading, t.scale[0], t.scale[1], t.scale[2]));
+      t.mesh.setMatrixAt(t.count, placement(this.matrix, x + c * cos * back, y + s * cos * back, z + sin * back, heading, t.scale[0], t.scale[1], t.scale[2], -pitch));
       t.mesh.setColorAt(t.count, this.colour);
       t.count += 1;
     }
@@ -206,14 +214,17 @@ export class VehicleLayer {
     const side = v.kind === 'bus' || v.kind === 'truck' || v.kind === 'shuttle' ? 1 : 0.72;
     const nx = -s * side;
     const ny = c * side;
-    const fx = x + c * front;
-    const fy = y + s * front;
-    const bx = x - c * back;
-    const by = y - s * back;
+    const { cos, sin } = this.contact;
+    const fx = x + c * (front * cos - 0.7 * sin);
+    const fy = y + s * (front * cos - 0.7 * sin);
+    const fz = z + front * sin + 0.7 * cos;
+    const bx = x - c * (back * cos + 0.8 * sin);
+    const by = y - s * (back * cos + 0.8 * sin);
+    const bz = z - back * sin + 0.8 * cos;
     // Larger than the lamps themselves: a headlight is small but far brighter than its size.
-    lights.add(fx + nx, fy + ny, z + 0.7, HEADLIGHT, 1.7);
-    lights.add(fx - nx, fy - ny, z + 0.7, HEADLIGHT, 1.7);
-    lights.add(bx + nx, by + ny, z + 0.8, LIGHT_COLOURS.RED, 1.1);
-    lights.add(bx - nx, by - ny, z + 0.8, LIGHT_COLOURS.RED, 1.1);
+    lights.add(fx + nx, fy + ny, fz, HEADLIGHT, 1.7);
+    lights.add(fx - nx, fy - ny, fz, HEADLIGHT, 1.7);
+    lights.add(bx + nx, by + ny, bz, LIGHT_COLOURS.RED, 1.1);
+    lights.add(bx - nx, by - ny, bz, LIGHT_COLOURS.RED, 1.1);
   }
 }
