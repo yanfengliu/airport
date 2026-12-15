@@ -22,7 +22,7 @@ Measure actual meshes over sampled flight paths. Use the existing assignment and
 - [x] Check every fleet type through roll, rotation and landing against the rendered runway, then inspect actual flights.
 - [x] Identify the belt and inbound flights from either side of each carousel and in the inspector. Include shared belts, changing loads and idle periods.
 - [x] Measure vehicle contact on decks and grades from the tyre surface, and replay the same traffic under two power-function implementations.
-- [ ] Clear the traffic lanes of bridge supports, check driver sightlines and compare day and night.
+- [x] Clear the traffic lanes of bridge supports, check driver sightlines and compare day and night.
 - [ ] Follow the same staff through relief, the walk back and departure. Check work and rest for cleaners.
 - [ ] Check people and furnishings in close views. Time staffed purchases and verify boarding, passenger, stock and money balances.
 - [ ] Run the repository gates, inspect fixed and random views and review the exact change.
@@ -33,7 +33,8 @@ Measure actual meshes over sampled flight paths. Use the existing assignment and
 - [x] Connect bag assignments to displays and verify the signs and physical supports in the cutaway.
 - [x] Fit aircraft wheel contact and improve floor contact for people.
 - [x] Verify the paths and poses around belts, café tables and graded roads, including near and far views.
-- [ ] Align activity at the till and check the restocking journey by floor.
+- [x] Align activity at the till and show each payment method in close views.
+- [ ] Check the restocking journey by floor.
 - [ ] Follow purchases through to the gate and measure the effect on the day.
 - [ ] Review, check and deliver.
 
@@ -48,3 +49,9 @@ Shop receipts now reconcile with category and area totals. The [counter model](.
 At the Millbrae junction, 1,616 vertical rays across a 20-road scene found 302 holes and 332 overlaps, now zero. In a sample of 139 vehicles, the 95th percentile tyre height error fell from 407 to 25 mm. Two long vehicles still exceeded 50 mm. The driver's view then exposed supports standing in traffic on North Access Road. Signal and lamp placement depend on the fitted supports.
 
 At the café a party of four now stands together at the counter. All 23 diner rigs can bring the rim within 3 mm of the lip. Of 120 staffed selling positions, 99 have room for a display, keyboard and payment terminal. In a separate handover scene 240 staff reached their exits but lost the shift description on the way out. A two-day roster check found 14 cleaners working the entire period.
+
+The first delivery covers physical contact, claim hall information, counters and the road network. The next covers shift coverage and supply. Separate checks keep the road and airside days independent of the shop day. The economy baseline sold 19,060 units from 11,628 on opening and 14,266 delivered, leaving 6,834. Gross receipts of $519,999.50 include an estimated $72,866.70 in airport rent.
+
+In the support check, 486,210 sampled vehicle poses went from 1,910 intersections with supports to none. A driver at 1.45 m has a visible signal in all 772 sampled lane views. At night, headlight footprints project from the fitted lenses and stop at the first vehicle on the centre ray. The game assumes a 54 m maximum footprint and favours the right shoulder, informed by the [IIHS approach and glare tests](https://www.iihs.org/ratings/about-our-tests/headlights). It does not estimate illuminance. In 7,000 ray samples, 6,498 hit lit pavement and duplicate hits at the same height dropped from 252 to zero. The night view also prompted a check on a truck close to the median.
+
+The checkout replay showed a bare patch on the bent elbow of a passenger inserting her card. The repair fits the 25 long-sleeved outfits, including the Foundry uniforms. The regression casts through the whole character from six directions. The till now uses actual item, payment and collection times. Where a counter does not fit, the gesture is generic. The staff inspector retains the shift description through the walk home.
