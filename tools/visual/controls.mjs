@@ -303,7 +303,7 @@ try {
   await check('parked aircraft card shows fuel, maintenance and cabin cleaning', parked !== undefined && /Fuel uplift/.test(await page.textContent('.inspector')) && /inspection/i.test(await page.textContent('.inspector')) && /Cabin cleaning/.test(await page.textContent('.inspector')));
   await page.keyboard.press('Escape');
   await page.keyboard.press('KeyB');
-  for (const [cell, label] of [['cleaning', 'ground handling'], ['takings', 'staffed concessions'], ['curbFlow', 'flight-driven curb demand']]) {
+  for (const [cell, label] of [['cleaning', 'ground handling'], ['takings', 'staffed concessions'], ['rent', 'estimated airport rent'], ['curbFlow', 'flight-driven curb demand']]) {
     const value = page.locator(`.ops [data-stat="${cell}"]`);
     await value.scrollIntoViewIfNeeded();
     await check(`operations shows ${label}`, /[0-9]/.test(await value.textContent()));

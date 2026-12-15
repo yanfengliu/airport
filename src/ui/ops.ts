@@ -3,6 +3,7 @@
 // checkpoints are open. It shows a snapshot (src/app/ops-source.ts) and calls back for changes.
 
 import { formatClock } from '../shared/sun.ts';
+import type { ConcessionSummary } from '../sim/terminal/concessions.ts';
 import { el, setText } from './dom.ts';
 
 /** Everything the panel shows, as plain numbers and words. */
@@ -36,7 +37,7 @@ export interface OpsSnapshot {
     mishandled: number;
   };
   crews: { fuel: number; inspection: number; cleaning: number; queued: number };
-  concessions: { open: number; outlets: number; soldOut: number; unitsSold: number; deliveries: number; revenue: number } | null;
+  concessions: ConcessionSummary | null;
   curbs: { dropOff: number; pickUp: number } | null;
   roads: { name: string; mph: number; vehicles: number }[];
   vehicles: number;
@@ -59,6 +60,8 @@ export interface OpsPanel {
 }
 
 const minutes = (seconds: number): string => `${Math.round(seconds / 60)} min`;
+// Let the three visible amounts add up to the dollar and cent.
+const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 
 function section(title: string, children: HTMLElement[]): HTMLElement {
   return el('section', { class: 'ops-section' }, [el('h3', { text: title }), ...children]);
@@ -127,7 +130,12 @@ export function createOpsPanel(presets: readonly { id: string; label: string }[]
     ['mishandled', 'Mishandled today'],
   ]);
   const crews = stats([['fuel', 'Stands refuelling'], ['inspection', 'Aircraft in inspection'], ['cleaning', 'Cabins being cleaned'], ['crewQueue', 'Jobs awaiting a crew']]);
-  const retail = stats([['open', 'Staffed outlets'], ['soldOut', 'Out of stock'], ['sales', 'Items sold'], ['takings', 'Takings'], ['loads', 'Concourse deliveries']]);
+  const retail = stats([
+    ['open', 'Staffed outlets'], ['soldOut', 'Out of stock'], ['loads', 'Concourse deliveries'],
+    ['stock', 'Items on hand'], ['sales', 'Items sold'],
+    ['food', 'Food & drink'], ['retail', 'Retail'], ['dutyFree', 'Duty free'],
+    ['takings', 'Gross sales'], ['rent', 'Est. airport rent'],
+  ]);
   const roads = stats([
     ['curbFlow', 'Curb demand per hour'],
     ['US-101', 'US-101'],
@@ -195,9 +203,12 @@ export function createOpsPanel(presets: readonly { id: string; label: string }[]
     const c = s.concessions;
     retail.set('open', c ? `${c.open} of ${c.outlets}` : '—');
     retail.set('soldOut', c ? String(c.soldOut) : '—');
-    retail.set('sales', c ? c.unitsSold.toLocaleString('en-US') : '—');
-    retail.set('takings', c ? c.revenue.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }) : '—');
     retail.set('loads', c ? String(c.deliveries) : '—');
+    retail.set('stock', c ? c.stock.toLocaleString('en-US') : '—');
+    retail.set('sales', c ? c.unitsSold.toLocaleString('en-US') : '—');
+    for (const kind of ['food', 'retail', 'dutyFree'] as const) retail.set(kind, c ? dollars.format(c.sales[kind]) : '—');
+    retail.set('takings', c ? dollars.format(c.revenue) : '—');
+    retail.set('rent', c ? dollars.format(c.estimatedRent) : '—');
     roads.set('curbFlow', s.curbs ? `${Math.round(s.curbs.dropOff)} drop-off · ${Math.round(s.curbs.pickUp)} pickup` : '—');
 
     for (const c of s.checkpoints) {

@@ -36,10 +36,16 @@ describe('operations panel numbers', () => {
   }
 });
 
-it('counts each occupied claim slot and parked ramp team once, including shared claim halls', () => {
+it('reconciles concessions, occupied claim slots and parked ramp teams at the morning peak', () => {
   const sim = new Sim(layout, {seed:7, startTime:8*3600, people:true});
   sim.warmUp(30*60, 0);
   const t = sim.terminals!, ids = new Set<number>();
+  const outlets = opsSnapshot(sim).concessions!;
+  expect(outlets).toEqual(t.concessionSummary());
+  expect(outlets.stock + outlets.unitsSold).toBe(outlets.openingStock + outlets.unitsDelivered);
+  expect(outlets.estimatedRent).toBeGreaterThan(0);
+  expect(outlets.estimatedRent).toBeLessThan(outlets.revenue);
+  expect(outlets.revenue).toBeCloseTo(Object.values(t.stats.takings).reduce((a, b) => a + b, 0), 2);
   for (let i=0; i<t.fittings.carousels.length; i++) {
     for (const bag of t.carouselCases(i, sim.time)) {
       expect(ids.has(bag.id)).toBe(false);
