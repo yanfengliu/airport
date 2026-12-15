@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { MeshBuilder } from '../src/render/builder.ts';
 import { CutAway } from '../src/render/static/cut-away.ts';
 import type { RoadLamp } from '../src/render/static/road-lamps.ts';
+import { roadPavement } from '../src/render/static/road-pavement.ts';
 import { roadPools } from '../src/render/static/road-pools.ts';
 import { buildRoads } from '../src/render/static/roads.ts';
 import { DECK_LIFT } from '../src/shared/road-spec.ts';
@@ -65,5 +66,65 @@ it('takes away the parts over an omitted deck and every part of an omitted lamp'
       expect(kept.length).toBeGreaterThan(0);
       expect(Array.from(kept).every(i => p.getX(i) >= 0)).toBe(true);
     }
+  }
+});
+
+function singlePool(streets: THREE.Group, h: number, cut?: CutAway) {
+  const lamp: RoadLamp = {
+    foot: { x: 0, y: -5.24, h }, x: 0, y: -2.8, h: h + 9,
+    edge: 0, segment: 0, t: 0, cut: false,
+  };
+  const b = new MeshBuilder();
+  roadPools(b, streets, [lamp], cut);
+  const light = new THREE.Mesh(b.build());
+  cut?.twin(light, b);
+  return light;
+}
+
+const hits = (mesh: THREE.Object3D, x: number, y: number) =>
+  new THREE.Raycaster(new THREE.Vector3(x, 25, -y), new THREE.Vector3(0, -1, 0)).intersectObject(mesh);
+
+it('adds one pool where a flat junction disc and both strips cover the same pavement', () => {
+  standInCanvases();
+  const roads = roadsOf([
+    { pts: [[-60, 0], [0, 0]] }, { pts: [[0, 0], [60, 0]] },
+    { pts: [[0, -40], [0, 0]] }, { pts: [[0, 0], [0, 40]] },
+  ], 18);
+  const streets = buildRoads(roads);
+  const raw = hits(streets, -0.41, 0.27).filter(({ object }) => object instanceof THREE.Mesh &&
+    (object.name === 'road-junctions' || object.geometry.hasAttribute('roadOffset')));
+  expect(raw).toHaveLength(3);
+  expect(raw.some(({ object }) => object.name === 'road-junctions')).toBe(true);
+  for (const { point } of raw) expect(point.y).toBeCloseTo(0, 8);
+  const light = singlePool(streets, 0);
+  for (let d = -7.13; d < 7; d += 0.25) {
+    expect(hits(light, d, 0.27)).toHaveLength(1);
+    expect(hits(light, -0.41, d)).toHaveLength(1);
+  }
+});
+
+it('keeps the shared part of a smaller visible deck lit when the larger one is hidden', () => {
+  standInCanvases();
+  const roads = roadsOf([
+    { pts: [[-70, 0, 6], [70, 0, 6]], bridge: true },
+    { pts: [[0, -25, 6], [0, 25, 6]], bridge: true },
+  ], 18);
+  const cut = new CutAway({
+    ground: [], segments: new Map([[0, Uint8Array.of(1)]]),
+    strips: new Map(), crosswalks: new Set(), buildings: new Set(), over: () => false, standsOn: () => false,
+  });
+  const streets = buildRoads(roads, () => false, [], undefined, cut);
+  const bare = roadPavement(streets);
+  const projected = roadPavement(streets, cut);
+  expect(projected).not.toBe(bare);
+  const light = singlePool(streets, 6 + DECK_LIFT, cut);
+  const arrivals = cut.twins.find(t => t.whole === light)!.cut;
+  for (const hide of [false, true, false]) {
+    cut.show(hide);
+    expect(roadPavement(streets, cut)).toBe(projected);
+    const visible = light.visible ? light : arrivals;
+    expect(hits(visible, 0.3, 0.48)).toHaveLength(1);
+    expect(hits(visible, 4.31, 0.48)).toHaveLength(hide ? 0 : 1);
+    expect(hits(visible, 0.3, 6.71)).toHaveLength(1);
   }
 });

@@ -1,10 +1,8 @@
 // Low beams in the fitted vehicle frame, clipped to the asphalt that the camera actually sees.
 // Metres throughout. The light patterns approximate dipped beams for this scene.
 import * as THREE from 'three';
-import { boxFile, boxOf, boxesOverlap, minusConvex } from '../../shared/convex.ts';
-import { convexOverlap } from '../../shared/over-arrivals-curbs.ts';
 import type { CutAway } from '../static/cut-away.ts';
-import { forEachRoadTriangle } from '../static/road-pools.ts';
+import { pavementHeight, roadPavement } from '../static/road-pavement.ts';
 
 export const BEAM_REACH = 54;
 export const BEAM_DISTANCE = 520;
@@ -46,69 +44,6 @@ function clip(src: Float64Array, dst: Float64Array, count: number, axis: number,
     before = after;
   }
   return out / STRIDE;
-}
-
-interface Panel {
-  ring: number[];
-  /** Height at the first corner, and slopes east and north. */
-  height: number;
-  east: number;
-  north: number;
-  whole?: THREE.Mesh;
-  /** Twice the plan area, used only for sorting. */
-  area: number;
-}
-
-function level(p: Panel, x: number, y: number): number {
-  return p.height + p.east * (x - p.ring[0]) + p.north * (y - p.ring[1]);
-}
-
-/** At a junction the disc and two strips may cover the same pavement. Remove coplanar
- * overlaps before adding any light. Larger panels go first to minimise fragmentation. */
-function pavement(streets: THREE.Group, cut: CutAway | undefined, add: (p: Panel, ring: number[]) => void): void {
-  const panels: Panel[] = [];
-  forEachRoadTriangle(streets, cut, (mesh, p, a, b, c, hidden) => {
-    const ax = p.getX(a), ay = -p.getZ(a), ah = p.getY(a);
-    const bx = p.getX(b), by = -p.getZ(b), bh = p.getY(b);
-    const cx = p.getX(c), cy = -p.getZ(c), ch = p.getY(c);
-    const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-    if (area < 1e-6) return;
-    const whole = hidden ? mesh : undefined;
-    // Keep the two triangles of a flat ribbon panel together while cutting it. Both
-    // turns at the shared diagonal must face outwards for the quad to stay convex.
-    const prev = panels[panels.length - 1], r = prev?.ring;
-    if (r?.length === 6 && prev.whole === whole && prev.height === ah && bh === ah && ch === ah &&
-        !prev.east && !prev.north && r[0] === ax && r[1] === ay && r[4] === bx && r[5] === by &&
-        (bx - r[2]) * (cy - by) > (by - r[3]) * (cx - bx) && (ax - cx) * (r[3] - ay) > (ay - cy) * (r[2] - ax)) {
-      r.push(cx, cy);
-      prev.area += area;
-      return;
-    }
-    panels.push({
-      ring: [ax, ay, bx, by, cx, cy], height: ah, whole, area,
-      east: ((bh - ah) * (cy - ay) - (ch - ah) * (by - ay)) / area,
-      north: ((ch - ah) * (bx - ax) - (bh - ah) * (cx - ax)) / area,
-    });
-  });
-  // Always keep the pavement that remains in Arrivals when a cut strip overlaps it.
-  panels.sort((a, b) => Number(!!a.whole) - Number(!!b.whole) || b.area - a.area);
-  const boxes = panels.map((p) => boxOf(p.ring));
-  const nearby = boxFile(boxes);
-  panels.forEach((p, i) => {
-    const cuts: number[][] = [];
-    for (const j of nearby(boxes[i])) {
-      if (j >= i || !boxesOverlap(boxes[i], boxes[j])) continue;
-      const q = panels[j];
-      let coplanar = true;
-      for (let k = 0; k < p.ring.length; k += 2) {
-        const x = p.ring[k], y = p.ring[k + 1];
-        if (Math.abs(level(q, x, y) - level(p, x, y)) > 0.008) { coplanar = false; break; }
-      }
-      if (coplanar && convexOverlap(p.ring, q.ring)) cuts.push(q.ring);
-    }
-    if (!cuts.length) add(p, p.ring);
-    else for (const part of minusConvex(p.ring, cuts)) add(p, part);
-  });
 }
 
 function beamMaterial(): THREE.ShaderMaterial {
@@ -178,13 +113,13 @@ export class HeadlightBeams {
 
     // A moving partial buffer cannot keep the bounding sphere of its first visible frame.
     const bounds = new THREE.Box3(), point = new THREE.Vector3();
-    pavement(streets, cut, (panel, ring) => {
-      const { whole, east, north } = panel;
-      const ax = ring[0], ay = ring[1], ah = level(panel, ax, ay);
+    for (const panel of roadPavement(streets, cut)) {
+      const { whole, east, north, ring } = panel;
+      const ax = ring[0], ay = ring[1], ah = pavementHeight(panel, ax, ay);
       bounds.expandByPoint(point.set(ax, ah + LIFT, -ay));
       for (let k = 4; k < ring.length; k += 2) {
-        const bx = ring[k - 2], by = ring[k - 1], bh = level(panel, bx, by);
-        const cx = ring[k], cy = ring[k + 1], ch = level(panel, cx, cy);
+        const bx = ring[k - 2], by = ring[k - 1], bh = pavementHeight(panel, bx, by);
+        const cx = ring[k], cy = ring[k + 1], ch = pavementHeight(panel, cx, cy);
         bounds.expandByPoint(point.set(bx, bh + LIFT, -by));
         bounds.expandByPoint(point.set(cx, ch + LIFT, -cy));
         this.file({
@@ -194,7 +129,7 @@ export class HeadlightBeams {
           east, north, whole, seen: 0,
         });
       }
-    });
+    }
     geometry.boundingSphere = bounds.getBoundingSphere(new THREE.Sphere());
   }
 

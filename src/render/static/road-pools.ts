@@ -1,10 +1,13 @@
 // Project each luminaire onto the paving actually drawn, including the non-planar
 // intersection patches. A flat ribbon crosses the surface every time the grade changes.
-import * as THREE from 'three';
-import { boxFile } from '../../shared/convex.ts';
+import type * as THREE from 'three';
+import { boxFile, boxOf } from '../../shared/convex.ts';
 import type { MeshBuilder, RGB } from '../builder.ts';
-import { CUT_AWAY, type CutAway } from './cut-away.ts';
+import type { CutAway } from './cut-away.ts';
+import { pavementHeight, roadPavement } from './road-pavement.ts';
 import type { RoadLamp } from './road-lamps.ts';
+
+export { forEachRoadTriangle } from './road-pavement.ts';
 
 const WARM: RGB = [0.091, 0.063, 0.035];
 const HEIGHT_LIMIT = 4;
@@ -54,49 +57,33 @@ function clip(points: Corner[], key: 'u' | 'v' | 'h', bound: number, sign: numbe
   return out;
 }
 
-/** The actual asphalt triangles and the ones omitted in Arrivals. Painted and plain strips
- * carry roadOffset. Grade-separated junctions and surface intersection discs have their own mesh. */
-export function forEachRoadTriangle(
-  streets: THREE.Group,
-  cut: CutAway | undefined,
-  visit: (mesh: THREE.Mesh, p: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
-    a: number, b: number, c: number, hidden: boolean) => void,
-): void {
-  for (const mesh of streets.children) {
-    if (!(mesh instanceof THREE.Mesh) || mesh.name.endsWith(CUT_AWAY)) continue;
-    const geometry: THREE.BufferGeometry = mesh.geometry;
-    if (!geometry.hasAttribute('roadOffset') && mesh.name !== 'road-raised-junctions' && mesh.name !== 'road-junctions') continue;
-    const p = geometry.getAttribute('position');
-    const index = geometry.index!.array;
-    const kept = cut?.twins.find(t => t.whole === mesh)?.cut.geometry.index!.array;
-    // The cut-away twin draws a subsequence of the whole triangles in their original order.
-    let j = 0;
-    for (let i = 0; i < index.length; i += 3) {
-      const a = index[i], b = index[i + 1], c = index[i + 2];
-      const hidden = !!kept && (kept[j] !== a || kept[j + 1] !== b || kept[j + 2] !== c);
-      if (kept && !hidden) j += 3;
-      visit(mesh, p, a, b, c, hidden);
-    }
-  }
-}
-
 /** Return the lamp base level per new vertex so the light fades before reaching another deck. */
 export function roadPools(builder: MeshBuilder, streets: THREE.Group, lamps: readonly RoadLamp[], cut?: CutAway): number[] {
   const pools = lamps.map(footprint);
   const nearby = boxFile(pools.map(p => p.box));
   const heights: number[] = [];
-  forEachRoadTriangle(streets, cut, (_, p, a, b, c, hidden) => {
-    const x0 = Math.min(p.getX(a), p.getX(b), p.getX(c)), x1 = Math.max(p.getX(a), p.getX(b), p.getX(c));
-    const y0 = -Math.max(p.getZ(a), p.getZ(b), p.getZ(c)), y1 = -Math.min(p.getZ(a), p.getZ(b), p.getZ(c));
-    const low = Math.min(p.getY(a), p.getY(b), p.getY(c)), high = Math.max(p.getY(a), p.getY(b), p.getY(c));
-    for (const k of nearby([x0, y0, x1, y1])) {
+  for (const panel of roadPavement(streets, cut)) {
+    const { ring, whole } = panel;
+    const bounds = boxOf(ring);
+    const candidates = nearby(bounds);
+    if (!candidates.length) continue;
+    const [x0, y0, x1, y1] = bounds;
+    let low = Infinity, high = -Infinity;
+    const points = [];
+    for (let i = 0; i < ring.length; i += 2) {
+      const x = ring[i], y = ring[i + 1], h = pavementHeight(panel, x, y);
+      low = Math.min(low, h);
+      high = Math.max(high, h);
+      points.push({ x, y, h });
+    }
+    for (const k of candidates) {
       const { ax, ay, x, y, across, along, site, box } = pools[k];
       if (x1 < box[0] || x0 > box[2] || y1 < box[1] || y0 > box[3]) continue;
       const level = site.foot.h;
       if (high <= level - HEIGHT_LIMIT || low >= level + HEIGHT_LIMIT) continue;
-      let face = [a, b, c].map(q => {
-        const dx = p.getX(q) - x, dy = -p.getZ(q) - y;
-        return { x: p.getX(q), y: -p.getZ(q), h: p.getY(q), u: (dx * ax + dy * ay) / across, v: (dy * ax - dx * ay) / along };
+      let face = points.map(q => {
+        const dx = q.x - x, dy = q.y - y;
+        return { x: q.x, y: q.y, h: q.h, u: (dx * ax + dy * ay) / across, v: (dy * ax - dx * ay) / along };
       });
       for (const key of ['u', 'v'] as const) for (const sign of [-1, 1]) {
         if (face.some(q => q[key] * sign > 1)) face = clip(face, key, sign, sign);
@@ -104,7 +91,7 @@ export function roadPools(builder: MeshBuilder, streets: THREE.Group, lamps: rea
       if (low < level - HEIGHT_LIMIT) face = clip(face, 'h', level - HEIGHT_LIMIT, -1);
       if (high > level + HEIGHT_LIMIT) face = clip(face, 'h', level + HEIGHT_LIMIT, 1);
       if (face.length < 3) continue;
-      builder.mark = hidden || site.cut ? 1 : 0;
+      builder.mark = whole || site.cut ? 1 : 0;
       const at = builder.vertexCount;
       for (const q of face) {
         builder.vertex(q.x, q.y, q.h + 0.004, 0, 0, 1, WARM, (q.u + 1) / 2, (q.v + 1) / 2);
@@ -112,7 +99,7 @@ export function roadPools(builder: MeshBuilder, streets: THREE.Group, lamps: rea
       }
       for (let r = 2; r < face.length; r++) builder.tri(at, at + r - 1, at + r);
     }
-  });
+  }
   builder.mark = 0;
   return heights;
 }
