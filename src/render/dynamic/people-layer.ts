@@ -363,7 +363,7 @@ export class PeopleLayer {
     const def = this.crowdDefs.get(id);
     if (!def) return null;
     // Staff lift bags off the belts too: a baggage service office's runner.
-    crowd = new Crowd(withClaimMotions(def.model), PER_MODEL, outfitTable(def.model, def.uniform, def.seed));
+    crowd = new Crowd(withClaimMotions(def.model, def.uniform ? undefined : id === CHILD ? 'child' : 'adult'), PER_MODEL, outfitTable(def.model, def.uniform, def.seed));
     crowd.mesh.userData.crowdOrder = def.seed;
     this.crowds.set(id, crowd);
     this.group.add(crowd.mesh);

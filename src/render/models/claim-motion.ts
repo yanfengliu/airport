@@ -1,15 +1,17 @@
 import { Matrix4, Quaternion, Vector3 } from 'three';
 import source from './claim-motion-v1.json' with { type: 'json' };
 import type { Model } from './library.ts';
+import { seatPassenger, type PassengerSeat } from './seated-pose.ts';
 
 export function claimRig(model: Model, rigId = model.info.id): readonly number[] | undefined {
   return model.info.claimRest ?? source.rigs[(source.actors as Record<string, number>)[rigId]];
 }
 
-const result = new WeakMap<Model, Model>();
+const results = { original: new WeakMap<Model, Model>(), adult: new WeakMap<Model, Model>(), child: new WeakMap<Model, Model>() };
 /** Append registered CC0 pickup and carrying frames to a private pose atlas.
  * Each character keeps its original bind skeleton, limb lengths and native clips. */
-export function withClaimMotions(model: Model): Model {
+export function withClaimMotions(model: Model, seat?: PassengerSeat): Model {
+  const result = results[seat ?? 'original'];
   const cached = result.get(model);
   if (cached) return cached;
   const rest = claimRig(model), existing = model.poses;
@@ -125,6 +127,8 @@ export function withClaimMotions(model: Model): Model {
   for (const [name, frames, arms] of ACTS) poses[name]=acting(stand, frames, true, arms);
   poses.actHeldWalk=acting(walk[0], walk[1], false, HELD_ARMS);
   poses.actEscortWalk=acting(walk[0], walk[1], false, ESCORT_ARMS);
+  // The original seated row is also a source for the baggage hold worker's reach.
+  if (seat && poses.sit) seatPassenger(model, atlas, poses.sit[0] * stride, restWorld, seat);
   const derived = { ...model, poses: atlas, info: { ...model.info, poses } };
   result.set(model,derived);
   return derived;
