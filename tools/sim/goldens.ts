@@ -34,7 +34,7 @@ const day = (tool: string, args: string[]): Promise<Golden> =>
           const tail = lines.slice(-16).map(line => line.slice(0, 600)).join('\n');
           return fail(new Error(`${tool} did not complete a passing day (exit ${status}):\n${tail}`));
         }
-        for (const line of lines) if (/^(ran |balance:|concessions:|pass:)/.test(line)) console.log(`${tool}: ${line}`);
+        for (const line of lines) if (/^(ran |balance:|bags:|departing:|concessions:|pass:)/.test(line)) console.log(`${tool}: ${line}`);
         done(found);
       } catch (error) {
         fail(error);
