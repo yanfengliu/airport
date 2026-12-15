@@ -41,6 +41,10 @@ export const TRAILER = { id: 'box-trailer-2743e6', paint: [16, 14, 0], length: 8
 const NEAR_REACH = 0.9;
 const NEAR_REACH_MOST = 900;
 const NEAR = 2200;
+// A broadside vehicle at 55 body lengths still spans ~26 px at 1080p,
+// 42° FOV. A short orbit radius can put this traffic far outside the
+// focus circle even though the viewer is in the same intersection.
+const EYE_REACH = 55;
 /** Of each model, drawn at most. */
 const MODEL_CAPACITY = 900;
 
@@ -120,9 +124,10 @@ export class VehicleLayer {
   /**
    * Draw the vehicles `alpha` of the way through the step last made, each where `poseOf` puts it
    * then (`VehiclePoser.pose`). With `lights`, each also shows head and tail lights. (`focusX`,
-   * `focusY`) is what the camera looks at: vehicles near it are drawn as models.
+   * `focusY`) is what the camera looks at. Keep detail both there and
+   * near the lens itself (`eye` in the renderer's world coordinates).
    */
-  update(vehicles: readonly Vehicle[], poseOf: (vehicle: Vehicle, share: number, out: Pose) => unknown, alpha: number, cameraDistance: number, lights: Lights | null = null, focusX = 0, focusY = 0): void {
+  update(vehicles: readonly Vehicle[], poseOf: (vehicle: Vehicle, share: number, out: Pose) => unknown, alpha: number, cameraDistance: number, lights: Lights | null = null, focusX = 0, focusY = 0, eye?: THREE.Vector3): void {
     for (const kind of this.meshes.keys()) this.counts.set(kind, 0);
     for (const list of this.fleets.values()) for (const f of list) f.count = 0;
     if (this.trailer) this.trailer.count = 0;
@@ -140,7 +145,9 @@ export class VehicleLayer {
         this.contact.fit(x, y, pose.z, c, s, v.length * (v.kind === 'truck' ? 0.42 : 0.3), v.kind === 'truck');
         const { height: z, cos, sin } = this.contact;
         const list = this.fleets.get(v.kind);
-        if (list && reach >= 0 && (x - focusX) ** 2 + (y - focusY) ** 2 <= reach * reach && this.model(v, list, x, y, z, heading, c, s)) {
+        const inFocus = reach >= 0 && (x - focusX) ** 2 + (y - focusY) ** 2 <= reach * reach;
+        const nearEye = eye && (x - eye.x) ** 2 + (y + eye.z) ** 2 + (z - eye.y) ** 2 <= (v.length * EYE_REACH) ** 2;
+        if (list && (inFocus || nearEye) && this.model(v, list, x, y, z, heading, c, s)) {
           if (lights) this.lamps(lights, v, x, y, z, c, s);
           continue;
         }

@@ -48,6 +48,25 @@ function extent(layer: VehicleLayer, id: string, v: Pose): { back: number; front
 describe('road vehicles drawn as models', () => {
   const narrowest = Math.min(...Object.values(LANE_WIDTH));
 
+  it('keeps nearby traffic detailed when looking across a junction or down a long approach', () => {
+    const layer = new VehicleLayer(models);
+    const eye = new THREE.Vector3(-1117, 2.4, 2303);
+    const count = (name: string) => (layer.group.getObjectByName('vehicles-' + name) as THREE.InstancedMesh).count;
+    for (const kind of Object.keys(VEHICLE_MODELS) as VehicleKind[]) {
+      const v = { id: 0, kind, colour: 0xffffff, length: VEHICLE_LENGTH[kind] } as Vehicle;
+      const id = VEHICLE_MODELS[kind][0].id;
+      for (const distance of [4, 2500]) {
+        for (const [away, detailed] of [[8, 1], [60, 1], [v.length * 50, 1], [v.length * 60, 0]]) {
+          const pose = { x: eye.x + away, y: -eye.z, z: 0.9, heading: 0 };
+          layer.update([v], (_, __, out) => Object.assign(out, pose), 1, distance, null, eye.x + distance, -eye.z, eye);
+          expect(count(id)).toBe(detailed);
+          expect(count(kind)).toBe(1 - detailed);
+          expect(count(TRAILER.id)).toBe(kind === 'truck' ? detailed : 0);
+        }
+      }
+    }
+  });
+
   it('are the length the simulation moves them at, centred where they are, on the road', () => {
     for (const [kind, list] of Object.entries(VEHICLE_MODELS) as [VehicleKind, { id: string }[]][]) {
       list.forEach((m, k) => {
