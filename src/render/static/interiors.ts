@@ -43,6 +43,7 @@ import { baggageServiceFaces, baggageServicePanels } from './baggage-service.ts'
 import { galleryEntrances } from './gallery-entrances.ts';
 import { customsSigns } from './customs-signs.ts';
 import { merchandiseGlass, merchandisePlacement, shopMerchandise } from './shop-merchandise.ts';
+import { HEADER_HEIGHT, shopSections, type ShopFront } from './shop-section.ts';
 import { buildingFinishes, finishFor, panelledWall } from './terminal-finishes.ts';
 import { buildBaggageHalls, buildCheckinCollectors, buildClaimFeeders } from './baggage-halls.ts';
 
@@ -204,7 +205,7 @@ export interface Interiors {
   /** Show one level, building it first if it is not built yet, and hide the others; 'off' hides them all. */
   show(level: InsideLevel | 'off'): void;
   /** Move the bags and trays; `time` is the simulation's clock, seconds; furniture shows when the camera is near enough. */
-  update(terminals: Terminals, time: number, cameraDistance?: number): void;
+  update(terminals: Terminals, time: number, cameraDistance?: number, eye?: THREE.Vector3, focus?: THREE.Vector3): void;
   /** Drawn claim-belt, baggage-office-pen and check-in-belt bags on the last frame. */
   drawnBags(): { count: number; id: Float64Array; pos: Float32Array };
   /** Last drawn world position of bag `id` inside the terminals, or null. */
@@ -540,6 +541,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   };
 
   // ---- walls ------------------------------------------------------------------------------
+  const sections: Partial<Record<'up' | 'down', ReturnType<typeof shopSections>>> = {};
   const wallsOf = (lv: 'up' | 'down'): void => {
     const { lower, gallery } = common();
     const glass = new MeshBuilder();
@@ -588,6 +590,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     const rooms = fittings.rooms.filter(room => !isOpenFloor(room) && (room.kind === 'toilets'
       ? lower.roomFloors[room.room] === (lv === 'down' ? 'arrivals' : 'departures')
       : level(room.floor) === lv));
+    const fronts: ShopFront[] = [];
     for (const room of rooms) {
       const area = layout.terminals.areas[room.room];
       const building = plan.buildingAt(...middle(area.poly));
@@ -607,23 +610,27 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
             continue;
           }
           // A shop front: a fascia band over glass.
-          if (concession && finish.panel === 'timber') panelledWall(frame, x0, y0, x1, y1, h + tall - 0.45, h + tall, 0.2, finish, CUT);
-          else wallAlong(frame, x0, y0, x1, y1, h + tall - 0.45, h + tall, 0.2, fascia, CUT);
-          pane(glass, x0, y0, x1, y1, h + 0.05, h + tall - 0.45, rgb(0xffffff));
+          const start = frame.vertexCount, paneStart = glass.vertexCount, head = h + tall - HEADER_HEIGHT;
+          if (concession && finish.panel === 'timber') panelledWall(frame, x0, y0, x1, y1, head, h + tall, 0.2, finish, CUT);
+          else wallAlong(frame, x0, y0, x1, y1, head, h + tall, 0.2, fascia, CUT);
+          pane(glass, x0, y0, x1, y1, h + 0.05, head, rgb(0xffffff));
           const len = Math.hypot(x1 - x0, y1 - y0);
           const bays = Math.max(1, Math.round(len / 1.6));
-          for (let k = 0; k <= bays; k += 1) box(frame, x0 + ((x1 - x0) * k) / bays, y0 + ((y1 - y0) * k) / bays, h, h + tall - 0.45, 0.04, 0.05, Math.atan2(y1 - y0, x1 - x0), MULLION, MULLION);
+          for (let k = 0; k <= bays; k += 1) box(frame, x0 + ((x1 - x0) * k) / bays, y0 + ((y1 - y0) * k) / bays, h, head, 0.04, 0.05, Math.atan2(y1 - y0, x1 - x0), MULLION, MULLION);
+          if (concession) fronts.push({ wall: [x0, y0, x1, y1], h, tall, frame: [start, frame.vertexCount], glass: [paneStart, glass.vertexCount] });
         }
       }
       // Over each way in, and each side left open: the band of the front; over a restroom's doorway, the wall above it and its sign.
       for (const opening of roomOpenings(room, r)) {
         for (const { wall: [x0, y0, x1, y1], h, tall } of stand(opening.pts, ROOM_WALL, building)) {
+          const start = frame.vertexCount;
           if (toilets && room.doorway && opening.kind === EDGE.door) {
             if (tall <= DOORWAY_HEAD) continue;
             tiledWall(frame, x0, y0, x1, y1, h + DOORWAY_HEAD, h + tall, h);
             restroomSign(frame, x0, y0, x1, y1, h + DOORWAY_HEAD);
-          } else if (concession && finish.panel === 'timber') panelledWall(frame, x0, y0, x1, y1, h + tall - 0.45, h + tall, 0.2, finish, CUT);
-          else wallAlong(frame, x0, y0, x1, y1, h + tall - 0.45, h + tall, 0.2, toilets ? wall : fascia, CUT);
+          } else if (concession && finish.panel === 'timber') panelledWall(frame, x0, y0, x1, y1, h + tall - HEADER_HEIGHT, h + tall, 0.2, finish, CUT);
+          else wallAlong(frame, x0, y0, x1, y1, h + tall - HEADER_HEIGHT, h + tall, 0.2, toilets ? wall : fascia, CUT);
+          if (concession && frame.vertexCount > start) fronts.push({ wall: [x0, y0, x1, y1], h, tall, frame: [start, frame.vertexCount], glass: [glass.vertexCount, glass.vertexCount] });
         }
       }
     }
@@ -660,8 +667,10 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
         for (const [x0, y0, x1, y1] of withDoors(r[j], r[j + 1], r[i], r[i + 1], room.doors)) wall(x0, y0, x1, y1, BACK_WALL, building);
       }
     }
-    groups[lv].add(solidMesh(frame, material, `interior-${lv}-walls`, false));
+    const frameMesh = solidMesh(frame, material, `interior-${lv}-walls`, false);
+    groups[lv].add(frameMesh);
     const glassMesh = new THREE.Mesh(glass.build(), glassMaterial);
+    sections[lv] = shopSections(frameMesh.geometry, glassMesh.geometry, fronts);
     glassMesh.name = `interior-${lv}-glass`;
     glassMesh.renderOrder = 50;
     glassMesh.matrixAutoUpdate = false;
@@ -998,6 +1007,8 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       groups.up.visible = which === 'departures';
       groups.down.visible = which === 'arrivals';
       groups.baggage.visible = which === 'baggage';
+      if (!groups.up.visible) sections.up?.();
+      if (!groups.down.visible) sections.down?.();
     },
     drawnBags(): { count: number; id: Float64Array; pos: Float32Array } {
       return { count: pickBagCount, id: pickBagId, pos: pickBagPos };
@@ -1014,8 +1025,10 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     clearDrawnBags(): void {
       pickBagCount = 0;
     },
-    update(world: Terminals, time: number, cameraDistance = 0): void {
+    update(world: Terminals, time: number, cameraDistance = 0, eye?: THREE.Vector3, focus?: THREE.Vector3): void {
       pickBagCount = 0;
+      if (groups.up.visible) sections.up?.(eye, focus);
+      if (groups.down.visible) sections.down?.(eye, focus);
       const near = cameraDistance <= DETAIL_DISTANCE;
       for (const mesh of detail) mesh.visible = near;
       if (near && groups.down.visible) {
