@@ -113,6 +113,8 @@ console.log(`customs at the way out: ${JSON.stringify(s.customsExit)}`);
 const idle = t.idleBelts();
 console.log(`reclaim belts: ${t.fittings.carousels.length - idle.length} of ${t.fittings.carousels.length} brought bags round${idle.length ? `; none came onto ${idle.join(', ')}` : ''}`);
 console.log(`takings: ${Object.entries(s.takings).map(([k, v]) => `${k} $${Math.round(v)}`).join(', ')}`);
+const shops = t.concessionSummary();
+console.log(`concessions: ${JSON.stringify(shops)}`);
 const departingBalance = s.departing.created - s.departing.boarded - s.departing.missed - s.departing.cancelled - a.departingHere - a.departingRiding;
 console.log(`departing: ${JSON.stringify(s.departing)}; arriving: ${JSON.stringify(s.arriving)}; connecting, among the departing: ${JSON.stringify(s.connecting)}`);
 const lines = [...t.queues.entries()].map(([id, q]) => ({ name: t.plan.places[id].name, line: q.line.length, open: q.openServers, of: q.servers.length, longest: Math.round(q.longestWait / 60) })).filter((q) => q.longest > 0).sort((p, q) => q.longest - p.longest).slice(0, 8);
@@ -127,6 +129,11 @@ console.log(`ran ${hours} h in ${((performance.now() - started) / 1000).toFixed(
 // The acceptance criteria for people and bags, judged on this run; exit code 1 if any fails.
 const b = s.bags;
 const failures: string[] = [];
+if (shops.stock + shops.unitsSold !== shops.openingStock + shops.unitsDelivered) failures.push('missing or extra stock at concessions');
+const gross = Math.round(shops.revenue * 100);
+const cents = (dollars: number[]) => dollars.reduce((sum, x) => sum + Math.round(x * 100), 0);
+if (gross !== cents(Object.values(shops.sales)) || gross !== cents(Object.values(s.takings))) failures.push('concession sales disagree across categories and concourses');
+if (shops.estimatedRent < 0 || shops.estimatedRent > shops.revenue) failures.push('percentage rent outside gross sales');
 const share = (part: number, whole: number): number => part / Math.max(1, whole);
 if (departingBalance !== 0) failures.push(`${departingBalance} departing unaccounted`);
 if (t.lingering() > 0) failures.push(`${t.lingering()} departing people still inside an hour after their flight left`);

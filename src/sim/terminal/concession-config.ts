@@ -8,6 +8,10 @@ export const CONCESSION_CONFIG = {
   deliveryHours: [4.5, 7.5, 10.5, 13.5, 16.5, 19.5, 22.5],
   unitsPerLoad: 300,
   retailPurchaseChance: 0.35,
+  /** Approximate percentage rent, basis points of category sales. Food
+   * and retail use FY25 effective rates, duty free the 2026 first tier.
+   * This short-run estimate excludes annual guarantees and adjustments. */
+  rentBps: { food: 1050, retail: 1620, dutyFree: 2800 },
   /** Counter time in seconds. At 1.7 customers per order the food model
    * averages about 58 s including tender, near Torres (2019), table 8.
    * Retail handling time, party effects and payment mix are assumptions. */

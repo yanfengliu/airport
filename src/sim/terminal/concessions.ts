@@ -5,10 +5,12 @@ import { DAY } from '../schedule.ts';
 import type { Place } from './plan.ts';
 
 type OutletKind = 'shop' | 'food';
+type Category = keyof typeof CONFIG.concessions.rentBps;
 
 interface Outlet {
   id: number;
   kind: OutletKind;
+  category: Category;
   area: string;
   capacity: number;
   stock: number;
@@ -21,12 +23,16 @@ export interface ConcessionSummary {
   open: number;
   soldOut: number;
   stock: number;
+  /** Stock at the start, before any truck unloads. */
+  openingStock: number;
   unitsSold: number;
   unitsDelivered: number;
   /** Concourse delivery loads received since the start. */
   deliveries: number;
-  /** Dollars taken since the start. */
+  /** Gross sales in dollars. Percentage rent is included, never added on top. */
   revenue: number;
+  sales: Record<Category, number>;
+  estimatedRent: number;
 }
 
 const settings = CONFIG.concessions;
@@ -54,9 +60,10 @@ export class Concessions {
   private deliveries = 0;
   private unitsDelivered = 0;
   private unitsSold = 0;
-  private revenueCents = 0;
+  private readonly cents: Record<Category, number> = { food: 0, retail: 0, dutyFree: 0 };
+  private openingStock = 0;
 
-  constructor(places: readonly Pick<Place, 'id' | 'kind' | 'area' | 'size'>[], rng: Rng, now: number) {
+  constructor(places: readonly (Pick<Place, 'id' | 'kind' | 'area' | 'size'> & { name?: string })[], rng: Rng, now: number) {
     this.rng = rng;
     this.nextDelivery = nextDelivery(now, true);
     for (const place of places) {
@@ -64,7 +71,11 @@ export class Concessions {
       const sizes = settings[place.kind];
       const capacity = Math.round(Math.max(sizes.minCapacity, Math.min(sizes.maxCapacity, place.size * sizes.unitsPerSquareMetre)));
       const stock = Math.round(capacity * rng.range(...settings.openingFill));
-      const outlet = { id: place.id, kind: place.kind, area: place.area, capacity, stock, lastDelivery: -Infinity };
+      // A retailer can also run duty-paid stores. Only classify a duty-free
+      // shop as such when the mapped outlet explicitly identifies itself.
+      const category = place.kind === 'food' ? 'food' : /\bduty[ -]free\b/i.test(place.name ?? '') ? 'dutyFree' : 'retail';
+      const outlet: Outlet = { id: place.id, kind: place.kind, category, area: place.area, capacity, stock, lastDelivery: -Infinity };
+      this.openingStock += stock;
       this.outlets.set(place.id, outlet);
       const route = this.routes.get(place.area) ?? [];
       route.push(outlet);
@@ -108,7 +119,7 @@ export class Concessions {
     const cents = size * Math.round(this.rng.range(low, high) * 100);
     outlet.stock -= size;
     this.unitsSold += size;
-    this.revenueCents += cents;
+    this.cents[outlet.category] += cents;
     return { area: outlet.area, cents };
   }
 
@@ -123,6 +134,16 @@ export class Concessions {
       open += 1;
       if (!outlet.stock) soldOut += 1;
     }
-    return { outlets: this.outlets.size, open, soldOut, stock, unitsSold: this.unitsSold, unitsDelivered: this.unitsDelivered, deliveries: this.deliveries, revenue: this.revenueCents / 100 };
+    const { food, retail, dutyFree } = this.cents;
+    const rent = settings.rentBps;
+    // Round once at the end of the period. Rounding each coffee separately
+    // biases what the lease earns over thousands of sales.
+    const rentCents = Math.round((food * rent.food + retail * rent.retail + dutyFree * rent.dutyFree) / 10_000);
+    return {
+      outlets: this.outlets.size, open, soldOut, stock, openingStock: this.openingStock,
+      unitsSold: this.unitsSold, unitsDelivered: this.unitsDelivered, deliveries: this.deliveries,
+      revenue: (food + retail + dutyFree) / 100, estimatedRent: rentCents / 100,
+      sales: { food: food / 100, retail: retail / 100, dutyFree: dutyFree / 100 },
+    };
   }
 }

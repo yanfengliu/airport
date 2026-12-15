@@ -8,6 +8,25 @@ const staffed = () => true;
 const cafe = { id: 1, kind: 'food', size: 120, area: 'F' } as const;
 
 describe('concessions', () => {
+  it('separates gross purchases from the airport share and duty-paid from duty-free shops', () => {
+    const now = 14 * HOUR;
+    const shops = new Concessions([
+      cafe,
+      { ...cafe, id: 2, kind: 'shop', name: 'DFS Watches' },
+      { ...cafe, id: 3, kind: 'shop', name: 'DFS Duty Free' },
+      { ...cafe, id: 4, kind: 'shop', name: 'Duty-free shop' },
+    ], new Rng(7), now);
+    const sale = (id: number) => shops.sell(id, 3, now, true)!.cents;
+    const food = sale(1), retail = sale(2), dutyFree = sale(3) + sale(4);
+    const result = shops.summary(now, staffed);
+    expect(result.revenue).toBe((food + retail + dutyFree) / 100);
+    expect(result.sales).toEqual({ food: food / 100, retail: retail / 100, dutyFree: dutyFree / 100 });
+    expect(result.estimatedRent).toBe(Math.round((food * 1050 + retail * 1620 + dutyFree * 2800) / 10000) / 100);
+    expect(result.stock).toBe(result.openingStock - 12);
+    expect(shops.sell(3, 2, now, false)).toBeNull();
+    expect(shops.summary(now, staffed)).toEqual(result);
+  });
+
   it('sells only available stock, while staffed and trading, and charges whole cents', () => {
     const now = 14 * HOUR;
     const shops = new Concessions([cafe], new Rng(7), now);
