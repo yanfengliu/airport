@@ -34,6 +34,10 @@ Measure actual meshes over sampled flight paths. Use the existing assignment and
 - [x] Fit aircraft wheel contact and improve floor contact for people.
 - [x] Verify the paths and poses around belts, café tables and graded roads, including near and far views.
 - [x] Align activity at the till and show each payment method in close views.
+- [x] Trace the light and tyre contacts through a raised crossing and the Arrivals cutaway.
+- [ ] Check clearance through the full turning arc of long vehicles and restore the edge of the median.
+- [ ] Verify boarding and deplaning from the aircraft door to the terminal in both directions. Include companion spacing and carried equipment.
+- [ ] Compare arrival time, checked bags and shopping choices with the 2018 SFO survey.
 - [ ] Check the restocking journey by floor.
 - [ ] Follow purchases through to the gate and measure the effect on the day.
 - [ ] Review, check and deliver.
@@ -55,3 +59,7 @@ The first delivery covers physical contact, claim hall information, counters and
 In the support check, 486,210 sampled vehicle poses went from 1,910 intersections with supports to none. A driver at 1.45 m has a visible signal in all 772 sampled lane views. At night, headlight footprints project from the fitted lenses and stop at the first vehicle on the centre ray. The game assumes a 54 m maximum footprint and favours the right shoulder, informed by the [IIHS approach and glare tests](https://www.iihs.org/ratings/about-our-tests/headlights). It does not estimate illuminance. In 7,000 ray samples, 6,498 hit lit pavement and duplicate hits at the same height dropped from 252 to zero. The night view also prompted a check on a truck close to the median.
 
 The checkout replay showed a bare patch on the bent elbow of a passenger inserting her card. The repair fits the 25 long-sleeved outfits, including the Foundry uniforms. The regression casts through the whole character from six directions. The till now uses actual item, payment and collection times. Where a counter does not fit, the gesture is generic. The staff inspector retains the shift description through the walk home.
+
+The integrated checks found a high edge at Millbrae. The same 20-road scene compared three fits against the unchanged grade, tyre and lighting checks. Blending a centre height left wheel errors up to 70 mm and adjusting a ring every metre left 56 mm. Fitting corrections at the surveyed sections brought the error across 18 centreline midpoints from 80.6 to 51.8 mm RMS. At 139 replay positions the tyres now fall within 47 mm of the pavement in both levels of detail. A second test moves the tractor a centimetre at a time across eight approaches and checks 11,208 positions. The lighting geometry now stays identical until the Arrivals cut removes an upper deck. The visible shared sections keep just one pool from a lamp. See [the initial independent review](reviews/0_implementation.md), [the verification of its findings](reviews/1_implementation.md) and [the additional integration checks](reviews/2_implementation.md).
+
+The first stage also exposed a truck turning across the painted median, two passengers at F14 passing through one another and a backpack 9 cm off the wearer's coat. The road, passenger and clothing investigators own the isolated measurement scenes. Codex owns the integrations. The same airport-day gallery keeps the captures and timings across these stages.
