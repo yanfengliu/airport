@@ -1,0 +1,122 @@
+import { expect, it } from 'vitest';
+import { PeopleLayer } from '../src/render/dynamic/people-layer.ts';
+import type { WalkwayPoint } from '../src/shared/jet-bridge.ts';
+import { BRIDGE_FLOW, People, ROLE, STEP, type PeopleEvents } from '../src/sim/terminal/people.ts';
+import { FLOOR } from '../src/sim/terminal/plan.ts';
+import { loadModelsFromDisk } from './helpers/models.ts';
+
+const models = loadModelsFromDisk(['traveller-92f20c', 'neighborhood-child-8cc5ac']);
+const line = (points: number[][]): WalkwayPoint[] => points.map(([x, y = 0, height = 0]) => ({ x, y, height }));
+const straight = line([[0], [45.6]]);
+// D3 has back-to-back bends. A gap that looks ample on a straight segment can cut the corner.
+const bent = line([
+  [-588.75, -211.25, 7.2], [-588.376, -212.955, 7.2], [-589.944, -215.859, 6.794],
+  [-586.424, -217.759, 6.301], [-588.467, -221.543, 5.771], [-590.227, -220.593, 5.525],
+  [-591.371, -219.975, 5.525], [-591.445, -221.353, 5.525], [-592.751, -245.744, 3.379],
+  [-592.808, -246.822, 3.379], [-589.691, -247.546, 3.379], [-589.134, -247.676, 3.379],
+]);
+
+function walkers(ends: number[], methods: Partial<PeopleEvents> = {}): People {
+  const p = new People(16, [], () => 0);
+  p.events = {
+    notify() {}, served() {}, called() {}, left() {}, serviceTime: () => 0,
+    bridgeEnded(id) { ends.push(id); p.remove(id); }, ...methods,
+  };
+  return p;
+}
+
+function add(p: People, speed: number, size = 1, x = 0, y = 0): number {
+  return p.add(ROLE.passenger, FLOOR.airside, x, y, speed, 1, 0, size);
+}
+
+it.each([false, true])('keeps the F14 exit order independent of recycled slots (follower first %s)', (reverse) => {
+  const exits: number[] = [], p = walkers(exits);
+  const slow = 1.313392, fast = 1.361289;
+  const a = add(p, reverse ? fast : slow), b = add(p, reverse ? slow : fast);
+  const [lead, next] = reverse ? [b, a] : [a, b];
+  const free = add(p, fast);
+  p.followBridge(lead, straight, BRIDGE_FLOW.arriving);
+  let min = Infinity;
+  for (let t = 0; t < 45; t += 0.5) {
+    if (t === 1) {
+      expect(p.canEnterBridge(straight)).toBe(true);
+      p.followBridge(next, straight, BRIDGE_FLOW.arriving);
+      p.followBridge(free, line([[0, 12], [45.6, 12]]), BRIDGE_FLOW.arriving);
+    }
+    p.step(t, 0.5, 0, 1);
+    if (p.bridge[next] && p.bridge[lead]) min = Math.min(min, p.x[next] - p.x[lead]);
+  }
+  expect(min).toBeCloseTo(0.85, 3);
+  expect(exits).toEqual([free, lead, next]);
+  expect(p.speed[next]).toBeCloseTo(fast);
+  expect(p.canEnterBridge(straight)).toBe(true);
+});
+
+it('leaves room around the last member of the file at the swivel, between simulation ticks', () => {
+  const exits: number[] = [], p = walkers(exits), layer = new PeopleLayer(16, models);
+  const lead = add(p, 0.985, 4), fast = add(p, 1.42);
+  p.followBridge(lead, bent, BRIDGE_FLOW.arriving);
+  let min = Infinity, samples = 0;
+  for (let t = 0; t < 60; t += 0.5) {
+    if (t === 5) p.followBridge(fast, bent, BRIDGE_FLOW.arriving);
+    p.step(t, 0.5, 0, 1);
+    if (!p.bridge[fast] || !p.bridge[lead]) continue;
+    for (const alpha of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+      layer.update(p, alpha, 60, -590, -225, t + alpha * 0.5);
+      const { pos, serial, count } = layer.drawnPeople();
+      for (let i = 0; i < count; i++) for (let j = 0; j < i; j++) {
+        if (serial[i] === serial[j]) continue;
+        const a = 4 * i, b = 4 * j;
+        min = Math.min(min, Math.hypot(pos[a] - pos[b], pos[a + 1] - pos[b + 1], pos[a + 2] - pos[b + 2]));
+        samples++;
+      }
+    }
+  }
+  expect(samples).toBeGreaterThan(1500);
+  expect(min).toBeGreaterThan(0.4);
+  expect(exits).toEqual([lead, fast]);
+});
+
+it('protects the cabin threshold until the previous party and its trailing bag clear', () => {
+  const p = walkers([]);
+  const lead = add(p, 1, 3);
+  p.cabinLuggage[lead] = 3;
+  p.followBridge(lead, straight, BRIDGE_FLOW.boarding);
+  expect(p.bridgePoints(lead)!.at(-1)!.x).toBeCloseTo(45.6 + 2 * 0.68 + 0.5);
+  for (let t = 0; t < 2.5; t += 0.5) p.step(t, 0.5, 0, 1);
+  expect(p.canEnterBridge(straight, BRIDGE_FLOW.boarding)).toBe(false);
+  p.step(2.5, 0.5, 0, 1);
+  expect(p.canEnterBridge(straight, BRIDGE_FLOW.boarding)).toBe(true);
+  expect(p.canEnterBridge(straight, BRIDGE_FLOW.arriving)).toBe(false);
+  p.remove(lead);
+  expect(p.canEnterBridge(straight)).toBe(true);
+});
+
+it('merges opposing reader exits, lets distant parties approach, and finishes the accepted walks', () => {
+  const exits: number[] = [], joins: number[] = [];
+  const p = walkers(exits, { notify(id) {
+    expect(p.canEnterBridge(straight, BRIDGE_FLOW.boarding)).toBe(true);
+    joins.push(id);
+    p.followBridge(id, straight, BRIDGE_FLOW.boarding);
+  } });
+  const anchor = p.addPoint(0, 0, NaN, true);
+  const distant = add(p, 1.5, 1, -30);
+  const family = add(p, 0.9, 4, 0, 0.8), other = add(p, 1.5, 1, 0, -0.8);
+  for (const id of [distant, family, other]) {
+    p.setScript(id, [STEP.point, anchor, STEP.notify, 1]);
+    p.approachBridge(id, straight);
+  }
+  let min = Infinity;
+  for (let t = 0; t < 100; t += 0.5) {
+    p.step(t, 0.5, 0, 1);
+    if (p.bridge[family] && p.bridge[other]) min = Math.min(min, p.x[family] - 3 * 0.68 - p.x[other]);
+    if (t === 2) {
+      expect(p.y[other]).toBeCloseTo(-0.8);
+      expect(p.x[distant]).toBeGreaterThan(-28);
+    }
+  }
+  expect(min).toBeGreaterThan(0.84);
+  expect(joins).toEqual([family, other, distant]);
+  expect(exits).toEqual(joins);
+  expect(p.count).toBe(0);
+});

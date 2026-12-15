@@ -24,6 +24,7 @@ it('walks the docked bridge both ways, hands arrivals and connections back to th
     expect(visit.doorsClosed).toBe(false);
     const walk = dockedWalkway(lines.get(visit.stand)!, aircraft);
     const before = visit.boarded;
+    expect(p.canEnterBridge(points, direction), visit.stand + ' enters a clear passage').toBe(true);
     start(person, points, direction, transfer);
     active.set(person, { serial: p.serial[person], direction, visit });
     expect(p.cell[person]).toBe(-1);

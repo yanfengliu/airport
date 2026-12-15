@@ -4616,6 +4616,7 @@ export class Terminals {
         continue;
       }
       while (at <= now && visit.deplaned < visit.rotation.paxIn && this.people.count < this.people.capacity) {
+        if (passage && !this.people.canEnterBridge(passage.points)) break;
         const size = Math.min(visit.rotation.paxIn - visit.deplaned, this.partySize());
         visit.deplaned += size;
         this.spawnArriving(visit, size, passage);
@@ -4910,6 +4911,7 @@ export class Terminals {
           people.syncFloorCell(person);
           const approach = this.bridges.fromScanner(visit, passage, people.x[person], people.y[person]);
           people.setScript(person, [...approach, STEP.notify, EVENT.enterBridge]);
+          people.approachBridge(person, passage.points);
         } else {
           this.finishBoarding(person, visit);
         }

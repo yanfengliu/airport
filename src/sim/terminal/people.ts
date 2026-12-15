@@ -148,7 +148,20 @@ export interface PathVertex {
 }
 
 type BoardingDoor = WalkwayPoint & { ux: number; uy: number; index: number };
-type Crossing = { points: readonly WalkwayPoint[]; next: number; transfer?: { x: number; y: number }; door?: BoardingDoor };
+type PassageLine = readonly WalkwayPoint[];
+interface Crossing {
+  /** Common line of this visit, even for parties with different distances into the cabin. */
+  route: PassageLine;
+  points: PassageLine;
+  next: number;
+  transfer?: { x: number; y: number };
+  door?: BoardingDoor;
+  /** Metres along the 3D line, total length, trailing file length and budget for this tick. */
+  progress: number;
+  limit: number;
+  tail: number;
+  move: number;
+}
 type CurbCrossing = { points: readonly CurbWaypoint[]; next: number; waited: number; dwellLeft: number; dwelling: boolean };
 /** A goal field worked out and kept (`People.goalCache`): its distances, the sweep it was last walked in, and whether it has since been dropped. */
 type GoalField = { data: Uint16Array; seen: number; dropped: boolean };
@@ -193,6 +206,9 @@ export class People {
   /** 0 on a terminal floor, 1 walking to an aircraft, 2 walking from it. */
   bridge: Uint8Array;
   private readonly crossings = new Map<number, Crossing>();
+  private readonly bridgeRoom = new Map<PassageLine, number>();
+  private readonly approaches = new Map<number, PassageLine>();
+  private readonly atMerge = new WeakMap<PassageLine, Set<number>>();
   /** 0 inside the terminal, 1 walking in from a departures curb, 2 walking out to an arrivals curb. */
   curb: Uint8Array;
   private readonly curbCrossings = new Map<number, CurbCrossing>();
@@ -730,6 +746,7 @@ export class People {
     this.leaveCell(id);
     if (this.queue[id] >= 0) this.queues[this.queue[id]].leave(id);
     this.crossings.delete(id);
+    this.leaveApproach(id);
     this.bridge[id] = 0;
     this.curbCrossings.delete(id);
     this.curb[id] = 0;
@@ -756,6 +773,7 @@ export class People {
     if (this.queue[id] >= 0) this.queues[this.queue[id]].leave(id);
     this.queue[id] = -1;
     this.crossings.delete(id);
+    this.leaveApproach(id);
     this.bridge[id] = 0;
     this.curbCrossings.delete(id);
     this.curb[id] = 0;
@@ -841,6 +859,7 @@ export class People {
     // out from the server that served them.
     this.routes[id] = undefined;
     this.exits.delete(id);
+    if (!this.dry) this.leaveApproach(id);
     // Called back from behind a door: back on the floor where they went through it.
     if (this.act[id] === ACT.away) this.enterCell(id);
     this.act[id] = this.bridge[id] ? ACT.bridge : this.curb[id] ? ACT.curb : ACT.idle;
@@ -850,12 +869,45 @@ export class People {
     }
   }
 
+  /** Scanned parties keep walking independently until the reader exits merge. A waiting
+   * party stays on its own side of the entrance, with the accepted boarding script intact. */
+  approachBridge(id: number, points: PassageLine): void {
+    this.approaches.set(id, points);
+  }
+
+  private leaveApproach(id: number): void {
+    const route = this.approaches.get(id);
+    if (!route) return;
+    this.atMerge.get(route)?.delete(id);
+    this.approaches.delete(id);
+  }
+
+  private waitsAtMerge(id: number, stride: number): boolean {
+    const route = this.approaches.get(id);
+    if (!route) return false;
+    const first = route[0];
+    if (hypot(this.x[id] - first.x, this.y[id] - first.y) > CONFIG.turnaround.bridge.merge + stride) return false;
+    let line = this.atMerge.get(route);
+    if (!line) this.atMerge.set(route, line = new Set());
+    line.add(id);
+    return line.values().next().value !== id || !this.canEnterBridge(route, BRIDGE_FLOW.boarding);
+  }
+
+  /** Keep travellers inside the cabin or at the reader until the preceding file clears. */
+  canEnterBridge(route: PassageLine, direction: 1 | 2 = BRIDGE_FLOW.arriving): boolean {
+    for (const [id, c] of this.crossings) {
+      if (c.route === route && (this.bridge[id] !== direction || c.progress - c.tail < CONFIG.turnaround.bridge.gap)) return false;
+    }
+    return true;
+  }
+
   /** Enter the shared centreline at its end. Local passengers resume on the threshold's indoor
    * cell. Customs bus transfers begin after the arriving party has left the bridge. */
   followBridge(id: number, points: readonly WalkwayPoint[], direction: 1 | 2, transfer?: { x: number; y: number }): void {
     const arriving = direction === BRIDGE_FLOW.arriving;
     const at = arriving ? points.length - 1 : 0;
     const first = points[at];
+    this.leaveApproach(id);
     this.leaveCell(id);
     this.x[id] = this.px[id] = first.x;
     this.y[id] = this.py[id] = first.y;
@@ -864,7 +916,10 @@ export class People {
     this.act[id] = ACT.bridge;
     this.pose[id] = POSE.standing;
     this.seat[id] = -1;
-    const crossing: Crossing = { points, next: at + (arriving ? -1 : 1), transfer };
+    const crossing: Crossing = {
+      route: points, points, next: at + (arriving ? -1 : 1), transfer,
+      progress: 0, limit: 0, tail: this.fileLength(id), move: -1,
+    };
     if (!arriving) {
       const sill = points.at(-1)!, plate = points.at(-2)!;
       const dx = sill.x - plate.x, dy = sill.y - plate.y, span = hypot(dx, dy);
@@ -873,7 +928,17 @@ export class People {
         crossing.points = this.boardingWalk(id, points);
       }
     }
+    for (let i = 1; i < crossing.points.length; i++) {
+      const a = crossing.points[i - 1], b = crossing.points[i];
+      crossing.limit += Math.hypot(b.x - a.x, b.y - a.y, b.height - a.height);
+    }
     this.crossings.set(id, crossing);
+  }
+
+  private fileLength(id: number): number {
+    const lastPerson = (this.size[id] - 1) * BRIDGE_FILE_SPACING;
+    const lastBag = (Math.max(this.luggage[id], this.cabinLuggage[id]) - 1) * BRIDGE_FILE_SPACING + TRAILING_BAG;
+    return Math.max(lastPerson, lastBag);
   }
 
   /**
@@ -883,9 +948,7 @@ export class People {
    * someone not yet on the bridge ends with.
    */
   boardingWalk(id: number, points: readonly WalkwayPoint[]): readonly WalkwayPoint[] {
-    const lastPerson = (this.size[id] - 1) * BRIDGE_FILE_SPACING;
-    const lastBag = (Math.max(this.luggage[id],this.cabinLuggage[id]) - 1) * BRIDGE_FILE_SPACING + TRAILING_BAG;
-    const clearance = Math.max(lastPerson, lastBag);
+    const clearance = this.fileLength(id);
     const sill = points.at(-1)!, plate = points.at(-2)!;
     const dx = sill.x - plate.x, dy = sill.y - plate.y, span = hypot(dx, dy);
     if (span <= 0 || clearance <= 0) return points;
@@ -903,8 +966,21 @@ export class People {
     return (x - door.x) * door.ux + (y - door.y) * door.uy;
   }
 
-  private crossBridge(id: number, distance: number): void {
+  /** Plan one stride in admission order, independently of recycled person slots. The leader's
+   * last stride stops at the end of the private cabin walk for the interpolation frame. */
+  private bridgeStride(c: Crossing, stride: number): void {
+    const room = this.bridgeRoom.get(c.route) ?? Infinity;
+    c.move = Math.max(0, Math.min(stride, room - c.progress));
+    const end = Math.min(c.progress + c.move, c.limit);
+    this.bridgeRoom.set(c.route, end - c.tail - CONFIG.turnaround.bridge.gap);
+  }
+
+  private crossBridge(id: number, dt: number): void {
     const crossing = this.crossings.get(id)!;
+    // A party finishing the reader approach in this tick joined after the planning pass.
+    if (crossing.move < 0) this.bridgeStride(crossing, this.speed[id] * dt);
+    let distance = crossing.move;
+    crossing.progress = Math.min(crossing.limit, crossing.progress + distance);
     const direction = this.bridge[id];
     const arriving = direction === BRIDGE_FLOW.arriving;
     while (crossing.next >= 0 && crossing.next < crossing.points.length) {
@@ -1087,6 +1163,10 @@ export class People {
 
   /** Advance the people whose turn it is: those with `id % phases === phase`, by `dt` seconds. */
   step(now: number, dt: number, phase: number, phases: number): void {
+    this.bridgeRoom.clear();
+    for (const [id, c] of this.crossings) {
+      this.bridgeStride(c, phases === 1 || id % phases === phase ? this.speed[id] * dt : 0);
+    }
     if (phase === 0) {
       this.sweepTick += 1;
       if (this.sweepTick % FIELD_SWEEP_STEPS === 0) this.sweepGoalCache();
@@ -1117,9 +1197,11 @@ export class People {
       if (!this.begin(id, now)) break;
     }
     if (!this.alive[id] || this.dryOver) return;
+    if (this.approaches.size && !this.dry && (this.act[id] === ACT.walk || this.act[id] === ACT.toPoint) &&
+        this.waitsAtMerge(id, this.speed[id] * dt)) return;
     switch (this.act[id]) {
       case ACT.bridge:
-        this.crossBridge(id, this.speed[id] * dt);
+        this.crossBridge(id, dt);
         break;
       case ACT.curb:
         this.crossCurb(id, this.speed[id] * dt, dt);

@@ -210,6 +210,8 @@ export const CONFIG = {
     brisk: [1.5, 1.7] as [number, number],
     /** Seconds from parking until the jet bridge is on and doors open. */
     bridgeOn: [70, 130] as [number, number],
+    /** Metres between parties in file. Reserve just the last approach where readers merge. */
+    bridge: { gap: 0.85, merge: 1.2 },
     /**
      * Seconds per traveller leaving the cabin. An international arrival feeds one route to
      * passport control, with time to retrieve carry-ons and file out together. Domestic arrivals
