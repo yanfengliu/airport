@@ -1,5 +1,5 @@
-// In a close cutaway the near pane can put the header directly over the till. Take a
-// low section through that shop front only. The two existing meshes still draw the
+// In a close cutaway a partition or a shop header can hide the till. Take a
+// low section through only the obstructing shop walls. The two existing meshes still draw the
 // entire floor, with a small position upload only where the view changed the cut.
 import { DynamicDrawUsage, MathUtils, Vector3, type BufferAttribute, type BufferGeometry } from 'three';
 import type { Standing } from './clear-walls.ts';
@@ -10,10 +10,11 @@ const SAMPLE = 0.2;
 // The lip on each side of the line measured down the middle of a shop header.
 const LIP = 0.1;
 
-/** The vertices of one shop window in the opaque and glass batches. An opening has only a header. */
+/** A partition, glazed wall or open entrance in the existing batches. */
 export interface ShopFront extends Standing {
   frame: [number, number];
-  glass: [number, number];
+  glass?: [number, number];
+  headerOnly?: boolean;
 }
 
 /** Look from the eye to the people around the focus, from shoe to head. At the focus
@@ -24,7 +25,7 @@ function across(front: ShopFront, eye: Vector3, focus: Vector3, dx: number, dy: 
   if (focus.y < h - 0.2 || focus.y > h + tall || Math.min(ax, bx) > Math.max(eye.x, focus.x) + 2 ||
       Math.max(ax, bx) < Math.min(eye.x, focus.x) - 2 || Math.min(ay, by) > Math.max(-eye.z, -focus.z) + 2 ||
       Math.max(ay, by) < Math.min(-eye.z, -focus.z) - 2) return 0;
-  const bottom = front.glass[0] === front.glass[1] ? tall - HEADER_HEIGHT : 0;
+  const bottom = front.headerOnly ? tall - HEADER_HEIGHT : 0;
   const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / SAMPLE));
   let margin = 0;
   for (let i = 0; i <= steps; ++i) {
@@ -51,7 +52,7 @@ function section(position: BufferAttribute, [start, end]: [number, number], fron
   const { wall: [ax, ay, bx, by], h, tall } = front;
   const dx = bx - ax, dy = by - ay;
   for (let i = 0; i < cut.length; i += 3) {
-    if (front.glass[0] === front.glass[1]) {
+    if (front.headerOnly) {
       const u = ((full[i] - ax) * dx + (-full[i + 2] - ay) * dy) / (dx * dx + dy * dy);
       cut[i] = ax + u * dx;
       cut[i + 1] = h + tall;
@@ -74,7 +75,7 @@ export function shopSections(frame: BufferGeometry, glass: BufferGeometry, front
   const windows = fronts.map(front => ({
     front, amount: 0,
     frame: section(solid, front.frame, front),
-    glass: front.glass[0] !== front.glass[1] ? section(clear, front.glass, front) : null,
+    glass: front.glass ? section(clear, front.glass, front) : null,
   }));
   const lastEye = new Vector3(), lastFocus = new Vector3();
   let active = false;

@@ -604,9 +604,11 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       for (const piece of roomWalls(room, r)) {
         for (const { wall: [x0, y0, x1, y1], h, tall } of stand(piece.pts, ROOM_WALL, building)) {
           if (piece.kind === EDGE.solid) {
+            const start = frame.vertexCount;
             if (toilets) tiledWall(frame, x0, y0, x1, y1, h, h + tall);
             else if (concession && finish.panel === 'limestone') panelledWall(frame, x0, y0, x1, y1, h, h + tall, 0.16, finish, CUT);
             else wallAlong(frame, x0, y0, x1, y1, h, h + tall, 0.16, wall, CUT);
+            if (concession) fronts.push({ wall: [x0, y0, x1, y1], h, tall, frame: [start, frame.vertexCount] });
             continue;
           }
           // A shop front: a fascia band over glass.
@@ -630,7 +632,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
             restroomSign(frame, x0, y0, x1, y1, h + DOORWAY_HEAD);
           } else if (concession && finish.panel === 'timber') panelledWall(frame, x0, y0, x1, y1, h + tall - HEADER_HEIGHT, h + tall, 0.2, finish, CUT);
           else wallAlong(frame, x0, y0, x1, y1, h + tall - HEADER_HEIGHT, h + tall, 0.2, toilets ? wall : fascia, CUT);
-          if (concession && frame.vertexCount > start) fronts.push({ wall: [x0, y0, x1, y1], h, tall, frame: [start, frame.vertexCount], glass: [glass.vertexCount, glass.vertexCount] });
+          if (concession && frame.vertexCount > start) fronts.push({ wall: [x0, y0, x1, y1], h, tall, frame: [start, frame.vertexCount], headerOnly: true });
         }
       }
     }
@@ -638,9 +640,18 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     // walls round it, open where its doors are. Where a wall runs along a shop's own, or along
     // another of the map's, it is drawn once.
     const drawn: number[] = [];
+    const shopVertices = new Map<string, number[]>();
     for (const room of rooms) {
       const r = layout.terminals.areas[room.room].poly.outer;
-      for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) drawn.push(r[j], r[j + 1], r[i], r[i + 1]);
+      for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+        drawn.push(r[j], r[j + 1], r[i], r[i + 1]);
+        if (room.kind === 'food' || room.kind === 'shop') {
+          const key = r[i] + ',' + r[i + 1];
+          const ids = shopVertices.get(key) ?? [];
+          ids.push(room.room);
+          shopVertices.set(key, ids);
+        }
+      }
     }
     const alongDrawn = (x0: number, y0: number, x1: number, y1: number): boolean => {
       for (let k = 0; k < drawn.length; k += 4) if (nearSegment(x0, y0, drawn, k) < 0.35 && nearSegment(x1, y1, drawn, k) < 0.35) return true;
@@ -649,7 +660,16 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     const wall = (x0: number, y0: number, x1: number, y1: number, colour: RGB, building?: number): void => {
       if (Math.hypot(x1 - x0, y1 - y0) < 0.2 || alongDrawn(x0, y0, x1, y1)) return;
       const partition = building === undefined || lower.raised.includes(building);
-      for (const { wall: [ax, ay, bx, by], h, tall } of stand([x0, y0, x1, y1], ROOM_WALL, building, partition)) wallAlong(frame, ax, ay, bx, by, h, h + tall, 0.16, colour, CUT);
+      // At a recessed shop front the map can join the same two corners
+      // with a straight partition. Keep it with the bays it backs when
+      // the camera cuts through them. Leave separate building walls intact.
+      const ends = shopVertices.get(x1 + ',' + y1);
+      const backsShop = building === undefined && ends && shopVertices.get(x0 + ',' + y0)?.some(id => ends.includes(id));
+      for (const part of stand([x0, y0, x1, y1], ROOM_WALL, building, partition)) {
+        const start = frame.vertexCount;
+        wallAlong(frame, ...part.wall, part.h, part.h + part.tall, 0.16, colour, CUT);
+        if (backsShop) fronts.push({ ...part, frame: [start, frame.vertexCount] });
+      }
       drawn.push(x0, y0, x1, y1);
     };
     for (const w of terminals.plan.walls) {

@@ -52,6 +52,13 @@ it('clears the view to both sides of the Andalé till and restores the same fron
     expect(hits(customer, grazing).length).toBeGreaterThan(0);
     update(grazing);
     expect(hits(customer, grazing)).toHaveLength(0);
+    // Swing 36 degrees round the register. Its solid rear partition
+    // used to hide the cashier and reader even with the windows lowered.
+    const side = new Vector3().setFromSphericalCoords(12, 59 * Math.PI / 180, -82.8 * Math.PI / 180).add(focus);
+    update(eye.clone().sub(focus).multiplyScalar(3).add(focus));
+    expect(hits(focus, side).length).toBeGreaterThan(0);
+    update(side);
+    for (const at of [focus, clerk, customer]) expect(hits(at, side)).toHaveLength(0);
     update(eye);
     scene.show('arrivals');
     expect(restored()).toBe(true);
@@ -71,7 +78,7 @@ it('keeps a low sill, clears an open doorway and leaves the other side of the su
     const a = frame.vertexCount, b = glass.vertexCount;
     box(frame, x, y, 2.55, 3, 1, 0.1, 0, c, c);
     if (!open) box(glass, x, y, 0.05, 2.55, 1, 0.01, 0, c, c);
-    if (shop) fronts.push({ wall: [x - 1, y, x + 1, y], h: 0, tall: 3, frame: [a, frame.vertexCount], glass: [b, glass.vertexCount] });
+    if (shop) fronts.push({ wall: [x - 1, y, x + 1, y], h: 0, tall: 3, frame: [a, frame.vertexCount], glass: open ? undefined : [b, glass.vertexCount], headerOnly: open });
   }
   add(0, 6);
   add(0, 12);
