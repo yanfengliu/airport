@@ -2,7 +2,7 @@
 // its mast stands across a large intersection made of several links.
 import type { RoadEdge, Roads } from '../shared/layout.ts';
 import { pavingOf, pavingPieces, type Paving } from '../shared/paving.ts';
-import { pierColumns, pierSpots, roadOnDeck, type PierColumn } from '../shared/piers.ts';
+import { inColumn, pierColumns, pierSpots, roadOnDeck, type PierColumn } from '../shared/piers.ts';
 import { ELEVATED_FROM, LANE_WIDTH, pavedSides, roadWidth, surfaceHeight } from '../shared/road-spec.ts';
 import type { Link, RoadNet } from '../sim/roads/net.ts';
 import { roadJunctions } from './road-junctions.ts';
@@ -38,6 +38,11 @@ export interface SignalSite {
   segment: number;
   line: (Section & { points: Point[] })[];
   mast: Mast | null;
+}
+
+/** Top of the steel post, just above its horizontal arm, in map metres. */
+export function mastTop(mast: Mast): number {
+  return mast.bottom + 0.87 + 0.32;
 }
 
 const distance = (a: Point, b: Point): number => Math.hypot(a.x - b.x, a.y - b.y);
@@ -126,13 +131,14 @@ function mount(roads: Roads, paving: Paving, l: Link, across: Section, occupied:
 }
 
 /** Check the line from a driver's seat to the middle of the mast for low bridges and their piers. */
-function visibleFrom(paving: Paving, columns: PierColumn[], mast: Mast, from: Point): boolean {
+function visibleFrom(paving: Paving, columns: readonly PierColumn[], mast: Mast, from: Point): boolean {
   const d = (mast.heads[0] + mast.heads[mast.heads.length - 1]) / 2;
   const height = mast.roadside ? 2.6 : 5.25;
   const end = { x: mast.foot.x - d * mast.rx, y: mast.foot.y - d * mast.ry, h: mast.bottom - height };
   const length = distance(from, end);
   const dx = end.x - from.x, dy = end.y - from.y;
   for (const q of columns) {
+    if (q.top > mast.foot.h && inColumn(q, mast.foot.x, mast.foot.y, 0.25)) return false;
     const t = ((q.x - from.x) * dx + (q.y - from.y) * dy) / (length * length);
     if (t <= 0 || t >= 1 || q.top < mix(from.h + 1.45, mast.bottom, t)) continue;
     if (Math.hypot(from.x + t * dx - q.x, from.y + t * dy - q.y) < Math.hypot(q.halfAlong, q.halfAcross)) return false;
@@ -146,9 +152,9 @@ function visibleFrom(paving: Paving, columns: PierColumn[], mast: Mast, from: Po
 
 /** A mast on the receiving street, facing the approaching traffic. Follow the straight path through
  * the junction rather than extending the incoming line across a bend or an unrelated bridge. */
-export function signalSites(roads: Roads, net: RoadNet): SignalSite[] {
+export function signalSites(roads: Roads, net: RoadNet, supports?: readonly PierColumn[]): SignalSite[] {
   const paving = pavingOf(roads.edges);
-  const columns = roads.edges.filter(roadOnDeck).flatMap((e) => {
+  const columns = supports ?? roads.edges.filter(roadOnDeck).flatMap((e) => {
     const width = roadWidth(e);
     return pierSpots(e.pts, width).flatMap((spot) => pierColumns(spot, width));
   });

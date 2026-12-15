@@ -2,11 +2,12 @@
 // signal updates the lens colours. The housing faces the driver, not the camera.
 import * as THREE from 'three';
 import type { Roads } from '../../shared/layout.ts';
+import type { PierColumn } from '../../shared/piers.ts';
 import { AMBER, GREEN, RED } from '../../sim/behaviour/driving/signals.ts';
 import type { RoadNet } from '../../sim/roads/net.ts';
 import type { Signals } from '../../sim/roads/signals.ts';
 import { MeshBuilder, box, rgb, type RGB } from '../builder.ts';
-import { signalSites, type Mast, type SignalSite } from '../road-signal-sites.ts';
+import { mastTop, signalSites, type Mast, type SignalSite } from '../road-signal-sites.ts';
 import { ORDER, decalMaterial, decalMesh, solidMesh } from '../static/common.ts';
 import type { CutAway } from '../static/cut-away.ts';
 
@@ -52,7 +53,7 @@ function hardware(b: MeshBuilder, lenses: MeshBuilder, mast: Mast): void {
   const arm = bottom + 0.87;
   const reach = heads[heads.length - 1] + 0.32;
   tube(b, [x, y, h - 0.04], [x, y, h + 0.23], 0.183, 0.158, COLLAR);
-  tube(b, [x, y, h + 0.2], [x, y, arm + 0.32], 0.136, 0.089, STEEL);
+  tube(b, [x, y, h + 0.2], [x, y, mastTop(mast)], 0.136, 0.089, STEEL);
   tube(b, [x, y, arm - 0.16], [x, y, arm + 0.16], 0.15, 0.15, COLLAR);
   if (!mast.roadside) tube(b, [x, y, arm], [x - rx * reach, y - ry * reach, arm], 0.111, 0.058, STEEL);
   for (const d of heads) {
@@ -88,9 +89,9 @@ export class RoadSignals {
   private readonly lenses: THREE.BufferAttribute;
   private readonly shown: Int8Array;
 
-  constructor(roads: Roads, net: RoadNet, cut?: CutAway) {
+  constructor(roads: Roads, net: RoadNet, cut?: CutAway, supports?: readonly PierColumn[]) {
     this.group.name = 'road-signals';
-    this.sites = signalSites(roads, net);
+    this.sites = signalSites(roads, net, supports);
     this.shown = new Int8Array(this.sites.length).fill(-1);
     const lines = new MeshBuilder(), steel = new MeshBuilder(), lenses = new MeshBuilder();
     for (const { link, segment, line, mast } of this.sites) {

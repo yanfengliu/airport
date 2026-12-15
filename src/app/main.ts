@@ -14,6 +14,7 @@ import { TrainLayer } from '../render/dynamic/train-layer.ts';
 import { buildInteriors } from '../render/static/interiors.ts';
 import { VehicleLayer } from '../render/dynamic/vehicle-layer.ts';
 import { RoadSignals } from '../render/dynamic/road-signals.ts';
+import { viaductColumns } from '../shared/piers.ts';
 import { GarageCarLayer } from '../render/dynamic/garage-car-layer.ts';
 import { garageRoofs } from '../render/static/garage-decks.ts';
 import { ParkedCars } from '../render/static/parked-cars.ts';
@@ -142,7 +143,7 @@ async function start(): Promise<void> {
   const bridgeLayer = new BridgeLayer(world.bridgeEnds, models);
   const showBridgeInterior = bridgeCutaway(world.fixedBridges, bridgeLayer.group);
   const vehicleLayer = new VehicleLayer(models, layout.roads);
-  const roadSignals = new RoadSignals(layout.roads, sim.roads!.net, world.cutAway);
+  const roadSignals = new RoadSignals(layout.roads, sim.roads!.net, world.cutAway, viaductColumns(layout));
   stage.scene.add(roadSignals.group);
   const garageCarLayer = new GarageCarLayer(models);
   // The traffic keeps how far along its road each vehicle is; where that is on the ground is

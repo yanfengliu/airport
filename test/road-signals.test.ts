@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { RoadSignals } from '../src/render/dynamic/road-signals.ts';
 import { CutAway } from '../src/render/static/cut-away.ts';
 import { buildRoads } from '../src/render/static/roads.ts';
+import { inColumn, pierless, viaductColumns } from '../src/shared/piers.ts';
 import { DECK_LIFT, LANE_WIDTH, surfaceHeight } from '../src/shared/road-spec.ts';
 import { AMBER, GREEN, RED } from '../src/sim/behaviour/driving/signals.ts';
 import { CONFIG } from '../src/sim/config.ts';
@@ -14,9 +15,11 @@ import { standInCanvases } from './helpers/canvas.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { lightsAt, roadsOf } from './helpers/small-roads.ts';
 
-const { roads } = loadLayoutFromDisk();
+const layout = loadLayoutFromDisk();
+const { roads } = layout;
+const supports = viaductColumns(layout);
 const net = new RoadNet(roads);
-const layer = new RoadSignals(roads, net);
+const layer = new RoadSignals(roads, net, undefined, supports);
 const [bars, steel, lenses] = layer.group.children as THREE.Mesh[];
 const colours = lenses.geometry.getAttribute('color') as THREE.BufferAttribute;
 const lensesAt = lenses.geometry.getAttribute('position');
@@ -27,7 +30,7 @@ let streets: THREE.Group;
 
 beforeAll(() => {
   standInCanvases();
-  streets = buildRoads(roads);
+  streets = buildRoads(roads, pierless(layout));
 });
 afterAll(() => vi.unstubAllGlobals());
 
@@ -38,6 +41,9 @@ it('draws each visible approach at the driver stop line, without exposing the un
   expect(millbrae).toHaveLength(4);
   expect(layer.group.children).toHaveLength(3);
   expect(layer.sites.every((s) => s.mast)).toBe(true);
+  const collisions = layer.sites.filter(({ mast }) => mast && supports.some((q) =>
+    q.top > mast.foot.h && inColumn(q, mast.foot.x, mast.foot.y, 0.25)));
+  expect(collisions.map((s) => s.link.id)).toEqual([]);
   const p = bars.geometry.getAttribute('position');
   const surfaces = streets.children.filter((m): m is THREE.Mesh => m instanceof THREE.Mesh && !!m.geometry.getAttribute('roadOffset'));
   const ray = new THREE.Raycaster();
