@@ -21,12 +21,13 @@ export interface Column {
  * walker's middle and a column's face; their turns `turnOut` metres further out than that, so
  * that their legs pass clear of a column and not along its edge; and a turn off the walk, or a leg
  * across a wall, costing `offTheWalk` metres more, so that it is taken only where no other way
- * round is clear.
+ * round is clear. In a tight turn the paving margin may fall to half of `walkMargin`.
  */
 export interface PierSpec {
   clear: number;
   turnOut: number;
   offTheWalk: number;
+  walkMargin: number;
 }
 
 /** A point of a way, at a height. */
@@ -38,7 +39,7 @@ export interface WayPoint {
 
 /** What a way round may not do: stand off the walk at a point (on a road's paving), or cross a wall from one point to another. */
 export interface Walk {
-  clear?: (x: number, y: number, h: number) => boolean;
+  clear?: (x: number, y: number, h: number, margin?: number) => boolean;
   blocked?: (ax: number, ay: number, bx: number, by: number) => boolean;
 }
 
@@ -149,12 +150,12 @@ export class PierClearance {
       const t = Math.max(0, Math.min(1, ((x - a.x) * (b.x - a.x) + (y - a.y) * (b.y - a.y)) / (along * along)));
       return a.height + (b.height - a.height) * t;
     };
-    const nodes: { x: number; y: number; cost: number }[] = [{ x: a.x, y: a.y, cost: 0 }, { x: b.x, y: b.y, cost: 0 }];
+    const nodes: { x: number; y: number; cost: number; pier?: Grown }[] = [{ x: a.x, y: a.y, cost: 0 }, { x: b.x, y: b.y, cost: 0 }];
     for (const g of around) {
       for (const [su, sv] of [[1, 1], [-1, 1], [-1, -1], [1, -1]]) {
         const [x, y] = world(g, su * (g.a + this.spec.turnOut), sv * (g.b + this.spec.turnOut));
         if (around.some((o) => o !== g && insideGrown(o, x, y))) continue;
-        nodes.push({ x, y, cost: walk.clear && !walk.clear(x, y, heightAt(x, y)) ? this.spec.offTheWalk : 0 });
+        nodes.push({ x, y, pier: g, cost: walk.clear && !walk.clear(x, y, heightAt(x, y)) ? this.spec.offTheWalk : 0 });
       }
     }
     const open = (i: number, j: number): boolean => !around.some((g) => crosses(g, nodes[i].x, nodes[i].y, nodes[j].x, nodes[j].y));
@@ -177,8 +178,65 @@ export class PierClearance {
     }
     if (prev[1] < 0) return [];
     const turns: WayPoint[] = [];
-    for (let v = prev[1]; v > 0; v = prev[v]) turns.unshift({ x: nodes[v].x, y: nodes[v].y, height: heightAt(nodes[v].x, nodes[v].y) });
+    for (let v = prev[1]; v > 0; v = prev[v]) {
+      const { x, y, cost, pier } = nodes[v];
+      const turn = { x, y, height: heightAt(x, y) };
+      // Keep ordinary turns unchanged. A narrow gap can admit a walker but not the square
+      // corner of their clearance box. Try a tangent path before going off the sidewalk.
+      if (cost && pier && walk.clear) {
+        const before = nodes[prev[v]];
+        const arc = this.tightTurn(pier, turn, { ...before, height: heightAt(before.x, before.y) },
+          turns[0] ?? b, around, walk, heightAt);
+        if (arc) {
+          turns.unshift(...arc);
+          continue;
+        }
+      }
+      turns.unshift(turn);
+    }
     return turns;
+  }
+
+  private tightTurn(
+    pier: Grown, turn: WayPoint, before: WayPoint, after: WayPoint, around: Grown[],
+    walk: Walk, heightAt: (x: number, y: number) => number,
+  ): WayPoint[] | null {
+    const { clear, walkMargin } = this.spec;
+    if (!walk.clear || walkMargin <= 0) return null;
+    const [u, v] = local(pier, turn.x, turn.y).map(Math.sign);
+    const [ua, va] = local(pier, before.x, before.y);
+    const [ub, vb] = local(pier, after.x, after.y);
+    // Enter and leave along opposite tangents of this quarter turn. This keeps both
+    // adjoining legs entirely outside their respective column faces plus clearance.
+    const fromU = u * ua >= pier.a && v * vb >= pier.b;
+    if (!fromU && !(v * va >= pier.b && u * ub >= pier.a)) return null;
+    // The vertices halfway between successive 30° tangents lie slightly farther out.
+    // Even at the middle of every chord the full body clearance is preserved.
+    const arc: WayPoint[] = [];
+    const radius = clear / Math.cos(Math.PI / 12);
+    for (let i = 0; i < 3; i++) {
+      const angle = (0.5 + i) * Math.PI / 6;
+      const [x, y] = world(pier, u * (pier.column.halfAlong + radius * Math.cos(angle)),
+        v * (pier.column.halfAcross + radius * Math.sin(angle)));
+      arc.push({ x, y, height: heightAt(x, y) });
+    }
+    if (!fromU) arc.reverse();
+    // Validate the whole approach and exit, including the last leg to a vehicle door.
+    // Keep half the usual paving margin even halfway between successive samples.
+    const step = walkMargin / 4;
+    let start = before;
+    for (const end of [...arc, after]) {
+      if (walk.blocked?.(start.x, start.y, end.x, end.y) ||
+          around.some(g => g !== pier && crosses(g, start.x, start.y, end.x, end.y))) return null;
+      const n = Math.max(1, Math.ceil(Math.hypot(end.x - start.x, end.y - start.y) / step));
+      for (let k = 0; k <= n; k++) {
+        const t = k / n;
+        if (!walk.clear(start.x + t * (end.x - start.x), start.y + t * (end.y - start.y),
+          start.height + t * (end.height - start.height), (walkMargin + step) / 2)) return null;
+      }
+      start = end;
+    }
+    return arc;
   }
 }
 

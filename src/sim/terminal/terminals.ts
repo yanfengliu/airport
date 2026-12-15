@@ -3588,7 +3588,7 @@ export class Terminals {
     const walls = this.people.obstacles?.[this.people.floor[id]];
     const paving = this.plan.paving;
     const round = this.piers.round(points, {
-      clear: (x, y, h) => paving.clear(x, y, h, CONFIG.walking.piers.walkMargin),
+      clear: (x, y, h, margin = CONFIG.walking.piers.walkMargin) => paving.clear(x, y, h, margin),
       blocked: walls ? (ax, ay, bx, by) => walls.crosses(ax, ay, bx, by) : undefined,
     });
     this.people.followCurb(id, round, flow);

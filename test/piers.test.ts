@@ -12,6 +12,7 @@ import { buildRail } from '../src/render/static/rail.ts';
 import { heightRuns, laneSpec } from '../src/render/static/roads.ts';
 import { piers } from '../src/render/static/structures.ts';
 import { laneRibbonWidth } from '../src/render/textures.ts';
+import { pavingOf } from '../src/shared/paving.ts';
 import { pierless, roadOnDeck, viaductColumns, type PierColumn } from '../src/shared/piers.ts';
 import { roadWidth } from '../src/shared/road-spec.ts';
 import { PierClearance, type Walk, type WayPoint } from '../src/sim/behaviour/walking/piers.ts';
@@ -46,6 +47,40 @@ function nearest(column: PierColumn, way: readonly WayPoint[]): number {
 describe('the viaducts\' columns', () => {
   const layout = loadLayoutFromDisk();
   const columns = viaductColumns(layout);
+
+  it('turns between adjacent AirTrain supports and a live Arrivals lane, including the final walk to the car door', () => {
+    // Real kerb in the morning pickup run. The corners are 0.604 and 0.620 m from the road.
+    // A square turn put the pedestrian centre up to 9.5 cm into the lane. Include both
+    // approaches and reverse the journeys to test the same clearance on the way in.
+    const near = columns.filter(c => Math.hypot(c.x + 1110.4, c.y + 187.9) < 8);
+    expect(near.filter(c => c.of === 'airtrain')).toHaveLength(2);
+    const clearance = new PierClearance(near, CONFIG.walking.piers);
+    const paving = pavingOf(layout.roads.edges);
+    const walks: CurbWaypoint[][] = [
+      [
+        { x: -1108.9505, y: -187.4058, height: -0.047, action: 'loadBags', dwell: 7 },
+        { x: -1110.303, y: -189.9484, height: -0.041, action: 'farewellDone', dwell: 2 },
+      ], [
+        { x: -1109.7697, y: -186.0106, height: 0.009 },
+        { x: -1109.2263, y: -188.8569, height: -0.045, action: 'loadBags', dwell: 5 },
+        { x: -1110.6332, y: -191.3916, height: -0.039, action: 'farewellDone', dwell: 2 },
+      ],
+    ];
+    for (const way of walks) for (const path of [way, [...way].reverse()]) {
+      const round = clearance.round(path, { clear: (x, y, h, margin = CONFIG.walking.piers.walkMargin) => paving.clear(x, y, h, margin) });
+      expect(round.length).toBeGreaterThan(path.length);
+      expect(round.filter(p => p.action)).toEqual(path.filter(p => p.action));
+      for (const c of near) expect(nearest(c, round)).toBeGreaterThan(PIER_CLEARANCE - 0.001);
+      for (let i = 1; i < round.length; i++) {
+        const a = round[i - 1], b = round[i];
+        const n = Math.ceil(Math.hypot(a.x - b.x, a.y - b.y) / 0.01);
+        for (let j = 0; j <= n; ++j) {
+          const mix = (u: number, v: number) => u + (v - u) * j / n;
+          expect(paving.clear(mix(a.x, b.x), mix(a.y, b.y), mix(a.height, b.height), CONFIG.walking.piers.walkMargin / 2)).toBe(true);
+        }
+      }
+    }
+  });
 
   it('that walkers go round are the ones drawn: as many under the railways as the renderer stands, and the roads\' on the same decks, as wide', () => {
     const one = new MeshBuilder();
