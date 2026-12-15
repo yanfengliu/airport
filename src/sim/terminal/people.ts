@@ -99,6 +99,9 @@ export const DOING = {
   escort: 11,
   /** Standing by while a bag of theirs is gone through. */
   watch: 12,
+  /** The cashier entering an order, and the lead customer making one payment. */
+  ring: 13,
+  pay: 14,
 } as const;
 
 export const BRIDGE_FLOW = { boarding: 1, arriving: 2 } as const;

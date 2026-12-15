@@ -28,5 +28,7 @@ export const CONCESSION_CONFIG = {
      * in addition to their walk back, even if they skip sitting to eat. */
     patience: [90, 240],
     gateBuffer: 120,
+    /** One movement of the payer's hand within the tender interval. */
+    reachSeconds: 2.4,
   },
 } as const;

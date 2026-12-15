@@ -67,6 +67,8 @@ export const ACT_CLIP: Record<number, readonly [string, number, string?]> = {
   [DOING.search]: ['actSearch', 2],
   [DOING.held]: ['actHeld', 1, 'actHeldWalk'],
   [DOING.escort]: ['actEscort', 1, 'actEscortWalk'],
+  [DOING.ring]: ['actRing', 2.6],
+  [DOING.pay]: ['actPay', CONFIG.concessions.checkout.reachSeconds],
 };
 /**
  * Seconds of the simulation's time a party takes to fall from one way of walking or standing
@@ -626,7 +628,7 @@ export class PeopleLayer {
       // Their bags are not with them while they ride a security lane's belt; and what they do with
       // their hands meanwhile, as long as the simulation says.
       const luggage = this.claims?.thingsOnBelt?.(id, this.time) ? 0 : Math.max(people.cabinLuggage[id],people.luggage[id]);
-      const acting = !sitting && this.time < people.doingUntil[id] ? ACT_CLIP[people.doing[id]] : undefined;
+      const partyAct = !sitting && this.time < people.doingUntil[id] ? ACT_CLIP[people.doing[id]] : undefined;
       const entered = people.bridge[id] ? people.pastSill(id, x, y) : -Infinity;
       const door = people.bridge[id] ? people.boardingDoor(id) : undefined;
       const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
@@ -721,6 +723,7 @@ export class PeopleLayer {
       // Pass 2: draw each member with their own async walk/idle cycle, gait cadence, posture and luggage.
       for (let member = 0; member < size; member += 1) {
         const crowd = this.crowdOf(people, id, member);
+        const acting = member > 0 && people.doing[id] === DOING.pay ? undefined : partyAct;
         if (!crowd) continue;
         const outfit = mix(serial, 23 + member) % OUTFITS;
         const tall = 0.94 + (mix(serial, 31 + member) % 120) / 1000;
@@ -762,7 +765,12 @@ export class PeopleLayer {
         } else if (acting && crowd.model.info.poses?.[acting[0]]) {
           // At what they are doing with their hands, played through over its own time.
           const [first, count] = crowd.pose(acting[0]);
-          frame = first + (Math.floor((((this.time / acting[1]) % 1) + 1) % 1 * count) % count);
+          // A single reach and withdrawal when the customer pays. Cashiers
+          // work at different rhythms and are not synchronised to the clock.
+          const period = acting[1];
+          const phase = people.doing[id] === DOING.pay ? Math.max(0, 1 - (people.doingUntil[id] - this.time) / period)
+            : this.time / period + (people.doing[id] === DOING.ring ? pose.traits.idleOffset : 0);
+          frame = first + (Math.floor((((phase % 1) + 1) % 1) * count) % count);
         } else {
           // Each standing person breathes and shifts weight at their own idle tempo and phase.
           const [first, count] = crowd.pose(held('idle', false, false));

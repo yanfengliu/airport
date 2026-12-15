@@ -178,6 +178,21 @@ const ACTS: readonly (readonly [string, number, (f: number) => readonly ArmAim[]
   ['actSearch', 4, (f) => [0, 1].map((side): ArmAim => [side as 0|1, [0.2, -0.7, 0.68], [-0.3-0.15*swing(f + side*2, 4), -0.45, 0.85]])],
   ['actHeld', 1, HELD_ARMS],
   ['actEscort', 1, ESCORT_ARMS],
+  // Tap a few keys with the right hand, left hand resting near the edge.
+  ['actRing', 20, (f) => {
+    const tap = Math.max(0, Math.sin(2 * Math.PI * f / 20)) * (1 - Math.cos(6 * Math.PI * f / 10));
+    return [
+      [0, [0.13, -0.76, 0.64], [-0.12, 0.28, 0.96]],
+      [1, [0.12, -0.62, 0.78], [-0.25 + 0.12 * swing(f, 20), 0.36 - 0.16 * tap, 0.93]],
+    ];
+  }],
+  // Keep the right hand clear for a traveller's own case. Raise the left
+  // forearm first and reach across the counter only after clearing the lip.
+  ['actPay', 24, (f) => {
+    const reach = Math.min(1, (1 - Math.cos(2 * Math.PI * f / 23)) * 0.7);
+    const lift = Math.min(1, reach * 3);
+    return [[0, [0.16, -1 + 0.44 * reach, 0.12 + 0.72 * reach], [-0.12, -0.75 + 1.52 * lift - 0.53 * reach, 0.45 + 0.52 * reach]]];
+  }],
 ];
 /** How many frames those are in all. */
 const ACT_STILL = ACTS.reduce((n, a) => n + a[1], 0);
