@@ -425,6 +425,10 @@ export const CONFIG = {
   },
 
   travellers: {
+    /** Seconds from leaving the aircraft to onward departure. Moderate
+     * waits are more common than the extremes (SFO survey, 2018).
+     * The preference and width are fitted parameters, not survey quantiles. */
+    connection: { least: 45 * 60, most: 4 * 3600, preferred: 105 * 60, width: 100 * 60 },
     /** Walking speed used to estimate how far a typical party got before a mid-day start. */
     warmWalk: 1.25,
     /**

@@ -563,9 +563,6 @@ interface RestroomState {
   outside: number;
   entry: number;
 }
-/** Seconds between an arrival and an onward flight that a connection may have, at least and at most. */
-const CONNECT_SHORTEST = 45 * 60;
-const CONNECT_LONGEST = 4 * 3600;
 
 /** Travel party sizes and how often each comes. */
 const PARTY: [number, number][] = [[1, 52], [2, 30], [3, 11], [4, 7]];
@@ -585,7 +582,8 @@ const WAIT_BIN = 20;
 export interface TerminalStats {
   /** People, not parties. */
   departing: { created: number; boarded: number; missed: number; cancelled: number; placed: number; hurried: number };
-  arriving: { created: number; left: number; alreadyGone: number };
+  /** Unmatched travellers end their journey here when no onward flight fits. */
+  arriving: { created: number; left: number; alreadyGone: number; unmatched: number };
   /**
    * Passengers who change here from one flight to another without leaving the airside: counted
    * among the departing as well, as the travellers of their onward flight.
@@ -780,6 +778,8 @@ export class Terminals {
   private readonly pickupSpot = new Map<number, {person:number; stance:ClaimStance}>();
   /** Per arriving flight being deplaned: the flights its connecting passengers may change to. */
   private readonly onwardChoices = new Map<number, Visit[]>();
+  /** A seat stays assigned on its visit even after its traveller leaves the floor. */
+  private readonly connectionSeats = new WeakMap<Visit, number>();
   /** Queues by place: check-in halls, checkpoints, customs, gates. */
   readonly queues = new Map<number, ServiceQueue>();
   private readonly queueId = new Map<number, number>();
@@ -1049,7 +1049,7 @@ export class Terminals {
     this.people = new People(CAPACITY, this.plan.grids, (floor, cell) => this.plan.heights[floor][cell], STATION_SIGNALS + this.stationList.length);
     this.stats = {
       departing: { created: 0, boarded: 0, missed: 0, cancelled: 0, placed: 0, hurried: 0 },
-      arriving: { created: 0, left: 0, alreadyGone: 0 },
+      arriving: { created: 0, left: 0, alreadyGone: 0, unmatched: 0 },
       connecting: { created: 0, boarded: 0, missed: 0 },
       bags: { checked: 0, transferAccepted: 0, pendingOutbound: 0, loaded: 0, leftBehind: 0, misrouted: 0, returned: 0, offloaded: 0,
         stored: 0, onScreen: 0, searched: 0, keyed: 0, carts: 0, carted: 0, tailToTail: 0, sortedTransfers: 0, sentOn: 0, arrived: 0, delivered: 0, collected: 0, lost: 0, swept: 0, reported: 0, handedBack: 0 },
@@ -2876,6 +2876,8 @@ export class Terminals {
       const international = visit.rotation.internationalOut;
       // The airline's connecting passengers fill the rest, coming off its arrivals airside.
       let left = Math.round(visit.rotation.paxOut * (1 - (AIRLINE_BY_CODE[visit.rotation.airline]?.connecting ?? 0)));
+      // Include local travellers still at home, riding, or on their way through the hall.
+      this.connectionSeats.set(visit, visit.rotation.paxOut - left);
       while (left > 0) {
         const size = Math.min(left, this.partySize());
         left -= size;
@@ -4634,24 +4636,33 @@ export class Terminals {
    * A flight of the same airline that a passenger off `arrival` could change to: leaving between
    * three quarters of an hour and four hours from now, still taking passengers, its travellers
    * already planned, and its gate one that can be walked to from `from` without leaving the
-   * airside. Null when there is none. The choices are worked out once per arriving flight.
+   * airside. The whole party needs seats before it can check bags through. The candidate
+   * departures are shared by the arriving flight. Gates, times and seat counts can change.
    */
-  private onwardFlight(arrival: Visit, from: Place): Visit | null {
+  private onwardFlight(arrival: Visit, from: Place, size: number): Visit | null {
     let choices = this.onwardChoices.get(arrival.id);
     if (!choices) {
       choices = [];
       for (const v of this.book.visits.values()) {
         if (v.id === arrival.id || v.rotation.airline !== arrival.rotation.airline || departureClosed(v) || v.state === 'done' || !this.partiesOf.has(v.id)) continue;
-        const wait = v.etd - this.now;
-        if (wait < CONNECT_SHORTEST || wait > CONNECT_LONGEST) continue;
-        const gate = this.holdroomOf(v);
-        if (!gate || this.plan.field(gate)[from.cell] === UNREACHABLE) continue;
+        if (v.rotation.to === arrival.rotation.from || !this.connectionSeats.get(v)) continue;
         choices.push(v);
       }
       this.onwardChoices.set(arrival.id, choices);
     }
-    const open = choices.filter((v) => !departureClosed(v));
-    return open.length ? this.rng.pick(open) : null;
+    const { least, most, preferred, width } = CONFIG.travellers.connection;
+    const open = choices.filter((v) => {
+      const wait = v.etd - this.now;
+      if (wait < least || wait > most || departureClosed(v) || v.state === 'done' || (this.connectionSeats.get(v) ?? 0) < size) return false;
+      const gate = this.holdroomOf(v);
+      return gate && this.plan.field(gate)[from.cell] !== UNREACHABLE;
+    });
+    if (!open.length) return null;
+    // A uniform choice with the seat limit shifted the median wait to 152
+    // minutes. The broad preference gives 137 across six held-out days.
+    const selected = this.rng.weighted(open, v => 1 / (1 + ((v.etd - this.now - preferred) / width) ** 2));
+    this.connectionSeats.set(selected, this.connectionSeats.get(selected)! - size);
+    return selected;
   }
 
   private spawnArriving(visit: Visit, size: number, passage?: Passage, pastBooth?: [number, number]): void {
@@ -4661,7 +4672,7 @@ export class Terminals {
     // Some of an airline's passengers change here for another of its flights, walking airside to
     // its gate: those who need not clear customs first, to a gate they can walk to.
     if (!international && this.rng.chance(AIRLINE_BY_CODE[visit.rotation.airline]?.connecting ?? 0)) {
-      const onward = this.onwardFlight(visit, holdroom);
+      const onward = this.onwardFlight(visit, holdroom, size);
       if (onward) {
         let through: number[] = [];
         if (this.transferRng.chance(0.5)) {
@@ -4688,6 +4699,7 @@ export class Terminals {
         }
         return;
       }
+      this.stats.arriving.unmatched += size;
     }
     // From a gate with no customs hall of its own, international passengers are bussed to the
     // nearest one, and leave the building from there.

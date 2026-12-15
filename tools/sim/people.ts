@@ -18,6 +18,7 @@ import { formatClock } from '../../src/shared/sun.ts';
 import { Sim } from '../../src/sim/sim.ts';
 import { percentile } from '../../src/sim/behaviour/lines/waits.ts';
 import { CONFIG } from '../../src/sim/config.ts';
+import { AIRCRAFT } from '../../src/sim/fleet.ts';
 import { ACT } from '../../src/sim/terminal/people.ts';
 import { FOLD_STEPS, type Golden, type Print, fingerprintLine, mark, printSim } from './fingerprint.ts';
 
@@ -56,11 +57,16 @@ const madeNoWay = new Set<number>();
 // the step between two buildings' storeys, someone kept the height they left (review 0 of work
 // unit 9, F12).
 const offHeight = new Set<number>();
+const oversold = new Set<number>();
 while (sim.time < end) {
   sim.step();
   if (sim.steps % FOLD_STEPS === 0) printSim(prints, sim);
   if (sim.steps % HOUR_STEPS === 0) mark(marks, prints);
   if (sim.steps % LOOK_STEPS === 0) {
+    // A transfer has to fit alongside every local traveller booked on this visit.
+    for (const v of sim.airside.book.visits.values()) {
+      if (v.boarded > Math.min(v.rotation.paxOut, AIRCRAFT[v.rotation.type].seats)) oversold.add(v.id);
+    }
     const p = t.people;
     for (let id = 0; id < p.high; id += 1) {
       const cell = p.makingFor(id);
@@ -129,6 +135,7 @@ console.log(`ran ${hours} h in ${((performance.now() - started) / 1000).toFixed(
 // The acceptance criteria for people and bags, judged on this run; exit code 1 if any fails.
 const b = s.bags;
 const failures: string[] = [];
+if (oversold.size) failures.push(`${oversold.size} departures boarded more passengers than booked or seated`);
 if (shops.stock + shops.unitsSold !== shops.openingStock + shops.unitsDelivered) failures.push('missing or extra stock at concessions');
 const gross = Math.round(shops.revenue * 100);
 const cents = (dollars: number[]) => dollars.reduce((sum, x) => sum + Math.round(x * 100), 0);
