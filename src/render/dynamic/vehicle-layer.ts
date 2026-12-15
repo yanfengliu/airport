@@ -11,6 +11,7 @@ import { LIGHT_COLOURS, type Lights } from '../lights.ts';
 import { paintedMaterial, placement, type Models } from '../models/library.ts';
 import { buildVehicleGeometry } from '../models/vehicles.ts';
 import { coupledTrailer } from '../models/trailer.ts';
+import { vehicleLights, type VehicleLights } from '../models/vehicle-lights.ts';
 import { RoadContact } from './road-contact.ts';
 import { VehicleShade } from './vehicle-shade.ts';
 
@@ -57,6 +58,7 @@ const CAPACITY: Record<VehicleKind, number> = { car: 3200, suv: 1800, van: 700, 
 /** One of Polyfork's vehicles as drawn: its instances, scale and the offset that centres it. */
 interface Fleet {
   mesh: THREE.InstancedMesh;
+  lamps: VehicleLights;
   count: number;
   /** Uniform scale to the kind's length (a trailer: its own along its length). */
   scale: [number, number, number];
@@ -68,6 +70,8 @@ interface Fleet {
 export class VehicleLayer {
   readonly group = new THREE.Group();
   private readonly meshes = new Map<VehicleKind, THREE.InstancedMesh>();
+  private readonly farLamps = new Map<VehicleKind, VehicleLights>();
+  private readonly lens = new THREE.Vector3();
   private readonly counts = new Map<VehicleKind, number>();
   private readonly fleets = new Map<VehicleKind, Fleet[]>();
   private trailer: Fleet | null = null;
@@ -102,7 +106,7 @@ export class VehicleLayer {
       mesh.name = `vehicles-${id}`;
       this.group.add(mesh);
       this.shade.register(mesh);
-      return { mesh, count: 0, scale, middle: (box[2] + box[5] / 2) * scale[2], half: (box[5] / 2) * scale[2] };
+      return { mesh, lamps: vehicleLights(id, geometry), count: 0, scale, middle: (box[2] + box[5] / 2) * scale[2], half: (box[5] / 2) * scale[2] };
     };
     for (const [kind, list] of Object.entries(VEHICLE_MODELS) as [VehicleKind, { id: string; paint: number[] }[]][]) {
       // A truck's tractor is drawn at its own size, its trailer cut to a pup's length behind it.
@@ -123,6 +127,7 @@ export class VehicleLayer {
       mesh.setColorAt(0, this.colour.set(0xffffff));
       mesh.name = `vehicles-${kind}`;
       this.meshes.set(kind, mesh);
+      this.farLamps.set(kind, vehicleLights(kind, mesh.geometry));
       this.group.add(mesh);
     }
   }
@@ -153,10 +158,7 @@ export class VehicleLayer {
         const list = this.fleets.get(v.kind);
         const inFocus = reach >= 0 && (x - focusX) ** 2 + (y - focusY) ** 2 <= reach * reach;
         const nearEye = eye && (x - eye.x) ** 2 + (y + eye.z) ** 2 + (z - eye.y) ** 2 <= (v.length * EYE_REACH) ** 2;
-        if (list && (inFocus || nearEye) && this.model(v, list, x, y, z, heading, c, s)) {
-          if (lights) this.lamps(lights, v, x, y, z, c, s);
-          continue;
-        }
+        if (list && (inFocus || nearEye) && this.model(v, list, x, y, z, heading, c, s, lights)) continue;
         const mesh = this.meshes.get(v.kind)!;
         const index = this.counts.get(v.kind)!;
         if (index >= CAPACITY[v.kind]) continue;
@@ -181,7 +183,7 @@ export class VehicleLayer {
         if (this.contact.roll) this.matrix.multiply(this.bank.makeRotationX(this.contact.roll));
         mesh.setMatrixAt(index, this.matrix);
         mesh.setColorAt(index, this.colour.set(v.colour));
-        if (lights) this.lamps(lights, v, x, y, z, c, s);
+        if (lights) this.lamps(lights, this.farLamps.get(v.kind)!);
       }
     }
     for (const [kind, mesh] of this.meshes) {
@@ -202,7 +204,7 @@ export class VehicleLayer {
    * the front of the truck's length and its trailer at the back. False if the model's instances are
    * used up.
    */
-  private model(v: Vehicle, list: Fleet[], x: number, y: number, z: number, heading: number, c: number, s: number): boolean {
+  private model(v: Vehicle, list: Fleet[], x: number, y: number, z: number, heading: number, c: number, s: number, lights: Lights | null): boolean {
     const f = list[v.id % list.length];
     if (f.count >= MODEL_CAPACITY) return false;
     this.colour.set(v.colour);
@@ -215,6 +217,7 @@ export class VehicleLayer {
     if (roll) this.matrix.multiply(this.bank.makeRotationZ(roll));
     f.mesh.setMatrixAt(f.count, this.matrix);
     f.mesh.setColorAt(f.count, this.colour);
+    if (lights) this.lamps(lights, f.lamps);
     f.count += 1;
     if (v.kind === 'truck' && this.trailer && this.trailer.count < MODEL_CAPACITY) {
       const t = this.trailer;
@@ -223,31 +226,22 @@ export class VehicleLayer {
       if (roll) this.matrix.multiply(this.bank);
       t.mesh.setMatrixAt(t.count, this.matrix);
       t.mesh.setColorAt(t.count, this.colour);
+      if (lights) this.lamps(lights, t.lamps);
       t.count += 1;
     }
     return true;
   }
 
-  /** Head and tail lights, just outside the bodywork so the vehicle itself does not hide them. */
-  private lamps(lights: Lights, v: Vehicle, x: number, y: number, z: number, c: number, s: number): void {
-    const front = v.length / 2 + 0.4;
-    const back = v.length / 2 + 0.3;
-    const side = v.kind === 'bus' || v.kind === 'truck' || v.kind === 'shuttle' ? 1 : 0.72;
-    const { cos, sin, roll } = this.contact;
-    const cr = Math.cos(roll), sr = Math.sin(roll);
-    // The lamps sit above and to each side of the tilted contact plane.
-    const nx = side * (-s * cr - c * sin * sr), ny = side * (c * cr - s * sin * sr), nz = side * cos * sr;
-    const ux = s * sr - c * sin * cr, uy = -c * sr - s * sin * cr, uz = cos * cr;
-    const fx = x + c * front * cos + 0.7 * ux;
-    const fy = y + s * front * cos + 0.7 * uy;
-    const fz = z + front * sin + 0.7 * uz;
-    const bx = x - c * back * cos + 0.8 * ux;
-    const by = y - s * back * cos + 0.8 * uy;
-    const bz = z - back * sin + 0.8 * uz;
-    // Larger than the lamps themselves: a headlight is small but far brighter than its size.
-    lights.add(fx + nx, fy + ny, fz + nz, HEADLIGHT, 1.7);
-    lights.add(fx - nx, fy - ny, fz - nz, HEADLIGHT, 1.7);
-    lights.add(bx + nx, by + ny, bz + nz, LIGHT_COLOURS.RED, 1.1);
-    lights.add(bx - nx, by - ny, bz - nz, LIGHT_COLOURS.RED, 1.1);
+  /** Use each body's actual placement, including the bank, pitch, and trailer stretch. */
+  private lamps(lights: Lights, lamps: VehicleLights): void {
+    const p = this.lens;
+    for (const lens of lamps.front) {
+      p.copy(lens).applyMatrix4(this.matrix);
+      lights.add(p.x, -p.z, p.y, HEADLIGHT, 0.72);
+    }
+    for (const lens of lamps.rear) {
+      p.copy(lens).applyMatrix4(this.matrix);
+      lights.add(p.x, -p.z, p.y, LIGHT_COLOURS.RED, lamps.rear.length === 4 ? 0.32 : 0.45);
+    }
   }
 }

@@ -92,7 +92,10 @@ describe('the road fleet on the running surface', () => {
         expect(lights.geometry.drawRange.count).toBe(4);
         for (let i = 0; i < 4; i += 1) {
           const normalHeight = way === 0 ? (p.getY(i) - 8.12 - p.getX(i) * 0.06) / Math.hypot(1, 0.06) : p.getY(i);
-          expect(normalHeight).toBeCloseTo(i < 2 ? 0.7 : 0.8, 5);
+          // Heights measured at the face of the scaled bus. The distant
+          // bus has a lower window band so its tail lamps sit just below it.
+          const heights = distance === 200 ? [1.28727115, 1.57089581] : [1.29, 1.30];
+          expect(normalHeight).toBeCloseTo(heights[i < 2 ? 0 : 1], 5);
         }
       }
     }
