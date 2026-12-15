@@ -10,7 +10,7 @@ import type { Obstacles } from '../behaviour/walking/obstacles.ts';
 import { cellToTake, nextStretch, paceIn, preference, type LookAhead, type Stretch } from '../behaviour/walking/steering.ts';
 import { WaysRound } from '../behaviour/walking/ways-round.ts';
 import { CONFIG } from '../config.ts';
-import { SPACING, stopFor, wayFromServer, wayToServer, type LineSpot, type Server, type ServiceQueue, type Stop } from './queue.ts';
+import { SPACING, stopFor, type LineSpot, type Server, type ServiceQueue, type Stop } from './queue.ts';
 
 export const ROLE = { passenger: 0, security: 1, agent: 2, gate: 3, shop: 4, cleaner: 5, ramp: 6, crew: 7, officer: 8 } as const;
 export type RoleName = keyof typeof ROLE;
@@ -150,8 +150,9 @@ export interface PathVertex {
 type BoardingDoor = WalkwayPoint & { ux: number; uy: number; index: number };
 type PassageLine = readonly WalkwayPoint[];
 interface Approach {
-  route: PassageLine;
-  /** Where the leader has actually walked since their scan. Only the rest of the file needs it. */
+  /** A route is assigned once the reader has accepted the party. */
+  route?: PassageLine;
+  /** Where the leader has walked since the head of the queue. Only the rest of the file needs it. */
   trail?: WalkwayPoint[];
 }
 
@@ -901,22 +902,16 @@ export class People {
 
   /** Scanned parties keep walking independently until the reader exits merge. A waiting
    * party stays on its own side of the entrance, with the accepted boarding script intact. */
-  approachBridge(id: number, route: PassageLine, queue?: ServiceQueue): void {
-    const approach: Approach = { route };
-    const reader = queue?.servers[this.server[id]];
-    if (this.size[id] > 1 && queue && reader) {
-      const trail: WalkwayPoint[] = [];
-      for (const [x, y] of [...wayToServer(queue, reader), ...wayFromServer(reader)]) trackReader(trail, x, y, this.h[id]);
-      trackReader(trail, this.x[id], this.y[id], this.h[id]);
-      approach.trail = trail;
-    }
-    this.approaches.set(id, approach);
+  approachBridge(id: number, route: PassageLine, steps?: readonly number[]): void {
+    const trail = this.approaches.get(id)?.trail;
+    if (steps) this.setScript(id, steps);
+    this.approaches.set(id, { route, trail });
   }
 
   private leaveApproach(id: number): void {
     const approach = this.approaches.get(id);
     if (!approach) return;
-    this.atMerge.get(approach.route)?.delete(id);
+    if (approach.route) this.atMerge.get(approach.route)?.delete(id);
     this.approaches.delete(id);
   }
 
@@ -1986,6 +1981,15 @@ export class People {
     const mx = this.viaX[id], my = this.viaY[id];
     if (Number.isNaN(mx)) {
       const s = line?.servers[this.server[id]];
+      if (line && s?.reader && this.size[id] > 1 && !this.dry && !this.approaches.has(id)) {
+        // Start at the head of the line. Earlier, a group called as they
+        // join an empty line can still be doubling back round the ropes.
+        const x = this.x[id], y = this.y[id], height = this.h[id];
+        line.spotAt(0, this.spot);
+        const length = (this.size[id] - 1) * BRIDGE_FILE_SPACING;
+        const trail = [{ x: x - length * this.spot.dx, y: y - length * this.spot.dy, height }, { x, y, height }];
+        this.approaches.set(id, { trail });
+      }
       // By the stop on the way in, if the server has one: stood at as long as it says, to be looked
       // at before being let on.
       if (s && !Number.isNaN(s.checkX) && this.checked[id] < 2) {

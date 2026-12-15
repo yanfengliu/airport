@@ -9,6 +9,7 @@ import { Aircraft } from '../src/sim/airside/aircraft.ts';
 import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { withinAny } from '../src/sim/terminal/fittings.ts';
+import { ACT } from '../src/sim/terminal/people.ts';
 import { FLOOR } from '../src/sim/terminal/plan.ts';
 import { ROUND_OUT, TURN_IN, wayFromServer, wayToServer } from '../src/sim/terminal/queue.ts';
 import { standInCanvases } from './helpers/canvas.ts';
@@ -109,22 +110,27 @@ it('keeps all reader approaches and family turns inside the terminal and clear o
       for (const server of queue.servers) [server.open, server.attended] = [server === s, true];
       const id = t['addParty'](1, FLOOR.airside, s.x, s.y, 4, visit);
       t['atGate'](id, visit);
-      let min = Infinity, speed = 0, frames = 0;
+      let min = Infinity, speed = 0, frames = 0, held = 0, leaving = 0;
       let prev: ReturnType<typeof memberOnTurn>[] | undefined;
       for (let k = 0; k < 400; k++) {
         t['now'] += 0.5;
         p.step(t['now'], 0.5, id, p.capacity);
         p.stepQueues(t['now']);
-        if (!p.readerWalk(id)) continue;
+        if (p.boardingScan(id)) held++;
+        if (p.act[id] === ACT.exit) leaving++;
+        // Include every interpolation frame of the change from scanning to
+        // walking out. A gap here let a whole family swap formation twice.
+        if (!p.readerWalk(id) && !held) continue;
         if (p.bridge[id] && Math.hypot(p.x[id] - threshold.x, p.y[id] - threshold.y) > 4.1) break;
-        if (!frames && !p.bridge[id]) {
+        if (!p.bridge[id] && (!frames || p.act[id] === ACT.exit && leaving === 1)) {
           const path = t.plannedPath(id);
           expect(path.some(v => Math.hypot(v.x - threshold.x, v.y - threshold.y) < 0.02), name).toBe(true);
           expect(path.at(-1)!.floor, name).toBe(-1);
         }
         for (let j = 0; j < 10; j++) {
           const a = j / 10, x = p.px[id] + a * (p.x[id] - p.px[id]), y = p.py[id] + a * (p.y[id] - p.py[id]);
-          const turn = turningParty(p, id, x, y, a)!;
+          const turn = turningParty(p, id, x, y, a);
+          if (!turn) throw new Error(name + ' broke file during action ' + p.act[id]);
           const feet = Array.from({ length: 4 }, (_, m) => memberOnTurn(turn, m, 4));
           for (const [m, pt] of feet.entries()) {
             for (let n = 0; n < m; n++) min = Math.min(min, Math.hypot(pt.x - feet[n].x, pt.y - feet[n].y, pt.feet - feet[n].feet));
@@ -138,6 +144,8 @@ it('keeps all reader approaches and family turns inside the terminal and clear o
         }
       }
       expect(Boolean(p.bridge[id]), name).toBe(true);
+      expect(held, name).toBeGreaterThan(1);
+      expect(leaving, name).toBeGreaterThan(0);
       expect(frames, name).toBeGreaterThan(30);
       expect(min, name).toBeGreaterThan(0.45);
       expect(speed, name).toBeLessThan(2);
