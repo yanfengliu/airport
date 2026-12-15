@@ -156,6 +156,9 @@ describe('Entity planned paths, destinations, and floor-level switching', () => 
         expect(plan!.points[0].h - h).toBeGreaterThan(0);
         expect(plan!.points[0].h - h).toBeLessThan(0.02);
         if (plan!.active) {
+          expect(entityPlannedPath(sim, item.ref, {} as PickSources)).toEqual(plan);
+          const hidden = { people: { positionOfPerson: () => null } } as unknown as PickSources;
+          expect(entityPlannedPath(sim, item.ref, hidden)).toEqual(plan);
           const feet = { x: plan!.points[0].x - 0.7, y: plan!.points[0].y + 0.1, h };
           const sources = { people: { positionOfPerson: () => feet } } as unknown as PickSources;
           const drawn = entityPlannedPath(sim, item.ref, sources)!;

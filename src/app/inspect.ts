@@ -384,7 +384,8 @@ export function entityPlannedPath(sim: Sim, entity: SelectedEntity, sources: Pic
     if (start) path.points[0] = start;
   } else if (path?.active && path.walker !== undefined) {
     // The display interpolates the last half second. Start at the shoes we actually see.
-    const feet = sources.people.positionOfPerson(path.walker);
+    // A simulation-only inspector has no drawn people. Keep its exact clock position.
+    const feet = sources.people?.positionOfPerson(path.walker);
     if (feet) path.points[0] = { ...feet, h: feet.h + PATH_LIFT };
   }
   return path;
