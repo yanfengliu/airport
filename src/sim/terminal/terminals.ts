@@ -6304,8 +6304,13 @@ export class Terminals {
     if (!queue) {
       const fallback = posts[0];
       const mapped = place.room >= 0 ? this.layout.terminals.areas[place.room].poly : null;
-      const site = shopCounter(mapped, near.filter(i => i.floor === place.floor), fallback, floor,
-        (x, y) => this.plan.grids[place.floor].cellAt(x, y) >= 0);
+      // A kiosk can open on a floor with ropes and seat banks as well as
+      // shop walls. Use the same barriers a party actually walks around.
+      const level = this.people.obstacles![place.floor];
+      const shopFloor: Floor = { ...floor, clear: (ax, ay, bx, by) =>
+        !level.crosses(ax, ay, bx, by) && floor.clear(ax, ay, bx, by) };
+      const site = shopCounter(mapped, near.filter(i => i.floor === place.floor), fallback, shopFloor,
+        (x, y) => level.clearance(x, y, BODY) >= BODY && this.plan.grids[place.floor].cellAt(x, y) >= 0);
       if (site) this.counters.set(place.id, site);
       const till = site?.clerk ?? fallback;
       const door = site?.door ?? staffDoor(till, floor, (x, y) => !mapped || !insidePolygon(mapped, ...till) || insidePolygon(mapped, x, y));
@@ -6723,6 +6728,15 @@ export class Terminals {
   /** In physical order, the first party stepping up or being served. */
   ordersAt(shop: number): readonly Readonly<Order>[] {
     return this.checkouts.line(shop);
+  }
+
+  /** Occupy a position only once the party has reached it. Releasing the
+   * till or moving the line up immediately frees the previous position. */
+  counterParty(person: number, serial: number): readonly Point[] | undefined {
+    const order = this.checkouts.order(person, serial);
+    if (!order) return;
+    const row = this.counters.get(order.shop)?.parties[this.checkouts.line(order.shop).indexOf(order)];
+    if (row && Math.hypot(row[0][0] - this.people.x[person], row[0][1] - this.people.y[person]) < 0.025) return row;
   }
 
   /** Positions of the cashier, the customer and the waiting line at this outlet. */

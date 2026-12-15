@@ -30,6 +30,8 @@ it('walks up, waits in order, pays one clerk and carries a matching receipt to t
         }
         if (started === null) continue;
         if (sim.time === started) {
+          expect(t.counterParty(person, serial)).toBe(t.counterAt(shop)?.parties[0]);
+          expect(t.counterParty(person, serial + 1)).toBeUndefined();
           const clerk = t.workerAt('shop:' + shop.id);
           expect(clerk).toBeGreaterThanOrEqual(0);
           expect(people.doing[clerk]).toBe(DOING.ring);
@@ -55,6 +57,7 @@ it('walks up, waits in order, pays one clerk and carries a matching receipt to t
       observed.delete(o);
       const receipt = t['receipts'].get(o.person);
       if (receipt?.serial !== o.serial) continue;
+      expect(t.counterParty(o.person, o.serial)).toBeUndefined();
       expect(o.started).not.toBeNull();
       expect(sim.time).toBe(o.started! + o.handling + o.payment);
       expect(sim.time).toBeLessThanOrEqual(o.latest);

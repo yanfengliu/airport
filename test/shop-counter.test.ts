@@ -1,10 +1,17 @@
 import { expect, it } from 'vitest';
+import { CHILD, PeopleLayer, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
+import { MAX_PARTY_MEMBERS } from '../src/render/dynamic/party-members.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { insidePolygon, type Fitting } from '../src/sim/terminal/fittings.ts';
-import { ROLE } from '../src/sim/terminal/people.ts';
+import { People, ROLE } from '../src/sim/terminal/people.ts';
 import { shopCounter } from '../src/sim/terminal/shop-counter.ts';
 import type { Floor } from '../src/sim/terminal/staff-doors.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
+import { loadModelsFromDisk } from './helpers/models.ts';
+import { once } from './helpers/once.ts';
+
+const layout = loadLayoutFromDisk();
+const terminals = once(() => new Sim(layout, { seed: 7, startTime: 12 * 3600, people: true }).terminals!);
 
 it('faces the two parties across the register and stops the line at an obstacle in a small café', () => {
   const room = { outer: [-3, -3, 3, -3, 3, 3, -3, 3] };
@@ -26,8 +33,7 @@ it('faces the two parties across the register and stops the line at an obstacle 
 });
 
 it('pairs every staffed outlet with a distinct place for the customer and a walk from the staff door', () => {
-  const layout = loadLayoutFromDisk();
-  const t = new Sim(layout, { seed: 7, startTime: 12 * 3600, people: true }).terminals!;
+  const t = terminals();
   const holders = t.postHolders().filter(h => t.people.role[h.holder] === ROLE.shop);
   expect(holders.length).toBeGreaterThan(110);
   const registers = new Set<Fitting>();
@@ -63,4 +69,47 @@ it('pairs every staffed outlet with a distinct place for the customer and a walk
     expect(Math.abs((customer[0] - register.x) * s - (customer[1] - register.y) * c)).toBeLessThan(register.length / 2);
   }
   expect(registers.size).toBeGreaterThanOrEqual(100);
+});
+
+it('keeps full families clear of the cashier, the furniture and every other party at both distances', () => {
+  const t = terminals();
+  const layer = new PeopleLayer(32, loadModelsFromDisk([TRAVELLERS[0][0], CHILD]));
+  let serial = 10_000, places = 0;
+  const shops = t.postHolders().filter(h => t.people.role[h.holder] === ROLE.shop);
+  for (const h of shops) {
+    const shop = t.placeOfPost(h.key)!.place;
+    const { parties, customer, clerk, waits, facing } = t.counterAt(shop)!;
+    const p = new People(parties.length, [], () => 0);
+    p.obstacles = t.people.obstacles;
+    const floor = p.obstacles![shop.floor];
+    expect(parties.map(row => row[0])).toEqual([customer, ...waits]);
+    for (const [k, row] of parties.entries()) {
+      const [x, y] = row[0];
+      const id = p.add(ROLE.passenger, shop.floor, x, y, 1, 0, 31, MAX_PARTY_MEMBERS);
+      p.serial[id] = serial++;
+      p.facing[id] = k ? Math.atan2(customer[1] - y, customer[0] - x) : facing + Math.PI;
+      expect(row, shop.name).toHaveLength(MAX_PARTY_MEMBERS);
+      for (const [u, v] of row) {
+        expect(floor.clearance(u, v, 0.25), shop.name).toBe(0.25);
+        expect(floor.crosses(x, y, u, v), shop.name).toBe(false);
+      }
+      places++;
+    }
+    layer.counters = { counterParty: id => parties[id] };
+    const targets = parties.flat();
+    for (const distance of [22, 650]) {
+      layer.update(p, 1, distance, ...customer, 100 + shop.id);
+      const drawn = layer.drawnPeople();
+      expect(drawn.count, shop.name).toBe(targets.length);
+      const used = [clerk];
+      for (let i = 0; i < drawn.count; i++) {
+        const x = drawn.pos[4*i], y = drawn.pos[4*i+1];
+        expect(Math.hypot(x - targets[i][0], y - targets[i][1]), shop.name).toBeLessThan(0.001);
+        const nearest = Math.min(...used.map(([u, v]) => Math.hypot(u - x, v - y)));
+        expect(nearest, shop.name).toBeGreaterThan(0.579);
+        used.push([x, y]);
+      }
+    }
+  }
+  expect(places).toBeGreaterThan(400);
 });

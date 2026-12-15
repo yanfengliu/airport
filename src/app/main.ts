@@ -537,6 +537,7 @@ async function start(): Promise<void> {
       baggageLogisticsLayer.update(sim.terminals.baggageLogistics, owed / CONFIG.dt, camera.distance, poseTime);
       peopleLayer.fittings = sim.terminals.fittings;
       peopleLayer.claims = sim.terminals;
+      peopleLayer.counters = sim.terminals;
       peopleLayer.update(sim.terminals.people, owed / CONFIG.dt, camera.distance, camera.x, camera.y, poseTime);
       if (inside !== 'off' && interiors) interiors.update(sim.terminals, poseTime, camera.distance, stage.camera.position, focus);
     }

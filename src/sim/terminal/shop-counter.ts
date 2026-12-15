@@ -2,6 +2,18 @@ import type { PolygonData } from '../../shared/layout.ts';
 import { insidePolygon, type Fitting } from './fittings.ts';
 import type { Floor, Point } from './staff-doors.ts';
 
+// Metres towards the public floor and along the register. Prefer about 80 cm
+// in the open, then search around tight corners for room within a few steps.
+const COMPANIONS: Point[] = [[0.16, 0.8], [0.16, -0.8], [0.8, 0.08], [0.74, -0.43], [0.74, 0.43]];
+for (const r of [0.65, 1.15, 1.45, 1.8, 2.15, 2.5]) {
+  for (let i = 0; i <= 24; i++) {
+    const angle = Math.PI * i / 24;
+    const x = r * Math.cos(angle), y = r * Math.sin(angle);
+    COMPANIONS.push([x, y]);
+    if (i > 0 && i < 24) COMPANIONS.push([x, -y]);
+  }
+}
+
 export interface ShopCounter {
   /** Two people face each other over the till, or in the aisle of a small kiosk. */
   clerk: Point;
@@ -11,6 +23,8 @@ export interface ShopCounter {
   register?: Fitting;
   /** Extra parties can wait only where a line fits on the customer side. */
   waits: Point[];
+  /** Customer, then each waiting party. Each row begins with its lead traveller. */
+  parties: Point[][];
 }
 
 /** Find a staff entrance within a clear, straight walk of the clerk. Keep a door in
@@ -45,7 +59,29 @@ export function shopCounter(room: PolygonData | null, fittings: readonly Fitting
       }
       if (line.length > waits.length) waits.splice(0, waits.length, ...line);
     }
-    return { clerk, customer, facing, door, register, waits };
+    // Reserve every leader's place first. A four-person family at the till
+    // should not occupy the places of the next three customers. Offer each
+    // family one spot per round so that even the last has room for a partner.
+    const leaders = [customer, ...waits];
+    const used = [clerk, ...leaders];
+    const parties = leaders.map(p => [p]);
+    for (let member = 1; member < 4; member++) {
+      for (const row of parties) {
+        const [x, y] = row[0];
+        // Prefer an open flank or just behind the leader, with a smaller
+        // spacing when space is limited. The whole path must be walkable.
+        for (const [depth, lateral] of COMPANIONS) {
+          const px = x + c * depth - s * lateral, py = y + s * depth + c * lateral;
+          if (used.some(([u, v]) => (px - u) ** 2 + (py - v) ** 2 < 0.58 ** 2)) continue;
+          if (!customerFits(px, py) || !floor.clear(x, y, px, py)) continue;
+          const spot: Point = [px, py];
+          used.push(spot);
+          row.push(spot);
+          break;
+        }
+      }
+    }
+    return { clerk, customer, facing, door, register, waits, parties };
   }
 
   for (const f of fittings) {

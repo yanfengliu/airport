@@ -12,6 +12,7 @@ import { carryingPlace, ClaimTravellers } from './claim-travellers.ts';
 import type { ClaimProvider } from './claim-case.ts';
 import { setDown } from './customs-case.ts';
 import type { PassengerCase } from '../../sim/terminal/baggage-claim.ts';
+import type { Terminals } from '../../sim/terminal/terminals.ts';
 import { FLOOR } from '../../sim/terminal/plan.ts';
 import { memberOnTurn, turningParty } from './bridge-formation.ts';
 import { MAX_PARTY_MEMBERS, memberTraits, PartyMemberStore, type MemberPose } from './party-members.ts';
@@ -192,6 +193,7 @@ export class PeopleLayer {
   /** The seats the simulation sits people in, for drawing a party seated in a row. */
   fittings: Fittings | null = null;
   claims: ClaimProvider | null = null;
+  counters: Pick<Terminals, 'counterParty'> | null = null;
   private readonly checked: ClaimTravellers;
   private readonly footShadows: FootShadows;
   private readonly claimRows = new ClaimRows();
@@ -640,6 +642,7 @@ export class PeopleLayer {
       const turn = turningParty(people, id, x, y, h);
       const cases = this.claims?.passengerCases(id, this.time);
       const owned = this.inHand(id, cases, people.h[id]);
+      const atTill = !walking && !sitting && people.role[id] === ROLE.passenger ? this.counters?.counterParty(id, serial) : undefined;
       const row = !sitting && !queued && !people.curb[id] && people.role[id]===ROLE.passenger && people.floor[id]===FLOOR.arrivals
         ? this.claimRows.at(this.fittings,people.claimAisles,id,serial,size,x,y,facing) : undefined;
       const abreast = this.abreast[id];
@@ -659,6 +662,11 @@ export class PeopleLayer {
           goalX = seats[seat * 3];
           goalY = seats[seat * 3 + 1];
           targetFace = seats[seat * 3 + 2];
+        } else if (atTill?.[member]) {
+          // Leave the lead traveller facing the register or the next
+          // customer. Companions turn in towards them as they settle.
+          [goalX, goalY] = atTill[member];
+          if (member) targetFace = Math.atan2(y - goalY, x - goalX);
         } else {
           const [aheadKnot, leftKnot] = KNOT_PLACES[member] ?? [-member * 0.4, 0];
           const ahead = abreast * (member < 2 ? 0 : -BRIDGE_ROW_DEPTH) + file * -member * 0.62 + knot * aheadKnot;
@@ -874,6 +882,7 @@ export class PeopleLayer {
         const grade = (bridge || people.curb[id]) && walking ? (people.h[id] - people.ph[id]) / Math.hypot(dx, dy) : 0;
         const cases = this.claims?.passengerCases(id, this.time);
         const owned = this.inHand(id, cases, people.h[id]);
+        const atTill = !walking && !sitting && people.role[id] === ROLE.passenger ? this.counters?.counterParty(id, people.serial[id]) : undefined;
         if (owned?.length) this.walkDistance(id, people.serial[id], x, y);
         const row = people.pose[id]!==POSE.sitting && people.act[id]!==ACT.queued && people.act[id]!==ACT.served && !people.curb[id] &&
           people.role[id]===ROLE.passenger && people.floor[id]===FLOOR.arrivals
@@ -890,10 +899,12 @@ export class PeopleLayer {
           const place = row ? placeInClaimRow(row,member,size,x,y,!owned?.length)
             : owned?.length ? carryingPlace(member,size,x,y,heading,dx*dx+dy*dy>0.0004) : undefined;
           const seat = (people.seat[id] + member) * 3;
-          const footX = sitting ? seats[seat] : corner?.x ?? place?.[0] ?? x - s * across - c * back;
-          const footY = sitting ? seats[seat+1] : corner?.y ?? place?.[1] ?? y + c * across - s * back;
-          const feet = corner?.feet ?? h - grade * back, face = sitting ? seats[seat+2] : corner?.face ?? heading;
-          const faceCos = corner || sitting ? Math.cos(face) : c, faceSin = corner || sitting ? Math.sin(face) : s;
+          const spot = atTill?.[member];
+          const footX = sitting ? seats[seat] : corner?.x ?? place?.[0] ?? spot?.[0] ?? x - s * across - c * back;
+          const footY = sitting ? seats[seat+1] : corner?.y ?? place?.[1] ?? spot?.[1] ?? y + c * across - s * back;
+          const feet = corner?.feet ?? h - grade * back;
+          const face = sitting ? seats[seat+2] : member && spot ? Math.atan2(y - footY, x - footX) : corner?.face ?? heading;
+          const faceCos = corner || sitting || spot ? Math.cos(face) : c, faceSin = corner || sitting || spot ? Math.sin(face) : s;
           if (hasBag) {
             const trail = walking || bridge ? TRAILING_BAG : -.05;
             const right = (walking ? .30 : .42)*(1-(turn?.narrow??0));

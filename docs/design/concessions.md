@@ -8,6 +8,8 @@ A party orders together. Each member buys one meal or one retail item. Prices, p
 
 Payment is part of those service times. The [Bank of Canada study, figure 7](https://www.bankofcanada.ca/wp-content/uploads/2017/03/sdp2017-4.pdf#page=21) reports about 12 seconds for cash, 15 for contactless and 26 for a card with PIN or signature, measured from the quote through the receipt. We use those centres and assume a 20/50/30 mix. With 1.7 people per order, the food model averages about 58 seconds including payment. Both studies provide a scale for the game. Neither measures queues at SFO.
 
+The clerk and each party's lead traveller have a place of their own. For companions the first choice is a place roughly 0.8 m from their party's leader. [Moussaïd et al., 2010, figure 4](https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0010047#pone-0010047-g004) fitted a model of groups walking together with a 0.8 m separation parameter. Here we use that as a preference for standing companions and assume a minimum of 0.58 m when space is tight. The floor plan must allow a straight walk between a companion and their leader. Each line position can hold the largest family the game creates, even with all the other places occupied.
+
 ## Gross sales and airport income
 
 The traveller pays the shop. We book sales in whole cents by category and report a separate estimate of how much of those sales the airport earns in percentage rent. Earnings are rounded once on the combined amounts. They are already part of the gross.
