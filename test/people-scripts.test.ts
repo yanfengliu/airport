@@ -19,6 +19,17 @@ import { ACT, People, ROLE, STEP } from '../src/sim/terminal/people.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 
 describe('a script', () => {
+  it('starts each timed step on its deadline, even on the half-second ticks', () => {
+    const p = new People(2, [], () => 0);
+    const id = p.add(ROLE.passenger, 0, 0, 0, 1.3, 0, 0);
+    p.setScript(id, [STEP.delay, 7, STEP.notify, 1, STEP.delay, 11, STEP.leave, 0]);
+    for (let now = 0.5; now <= 18.5; now += CONFIG.dt) {
+      p.step(now, CONFIG.dt, 0, 1);
+      expect(p.alive[id]).toBe(now < 18.5 ? 1 : 0);
+      if (now === 7.5) expect(p.restOf(id)).toEqual([STEP.delay, 11, STEP.leave, 0]);
+    }
+  });
+
   it('runs to its last step: one walked to a point and told to leave is gone, from that point', () => {
     const people = new People(4, [], () => 0);
     const id = people.add(ROLE.security, 0, 0, 0, 1.3, 0, 0);

@@ -43,6 +43,9 @@ export const STEP = {
   sit: 9,
   /** Out of sight behind a door for `arg` seconds, as on a break: off the walking floor and not drawn; then back where they were. */
   away: 10,
+  /** Begin the next step exactly `arg` seconds after this one. Used for timed
+   * work whose completion is a notify, e.g. a register taking payment. */
+  delay: 11,
 } as const;
 
 export const STEPS = 14;
@@ -646,7 +649,10 @@ export class People {
     if (this.act[id] === ACT.idle) return pc < this.length[id] && this.script[base + pc * 2] === STEP.until ? this.script[base + pc * 2 + 1] : -1;
     if (this.act[id] !== ACT.wait) return -1;
     // While it waits, an `until` step leaves the count on the step before it (see `begin`).
-    if (pc < this.length[id] && this.script[base + pc * 2] === STEP.wait) return -1;
+    if (pc < this.length[id]) {
+      const step = this.script[base + pc * 2];
+      if (step === STEP.wait || step === STEP.delay) return -1;
+    }
     const next = (pc + 1) & 0xff;
     return next < this.length[id] && this.script[base + next * 2] === STEP.until ? this.script[base + next * 2 + 1] : -1;
   }
@@ -1421,7 +1427,7 @@ export class People {
     // the way they came into it, to the floor in front, from where the step that got them up
     // begins (walked on from the seat itself, they went through the seats beside and behind it).
     // So does someone told to go elsewhere while stepping into their seat.
-    if (kind !== STEP.wait && kind !== STEP.until && kind !== STEP.notify) {
+    if (kind !== STEP.wait && kind !== STEP.delay && kind !== STEP.until && kind !== STEP.notify) {
       const seat = this.seat[id];
       if (this.pose[id] === POSE.sitting || (this.aim[id] === SEAT && seat >= 0)) {
         this.pose[id] = POSE.standing;
@@ -1524,7 +1530,11 @@ export class People {
         return false;
       }
       case STEP.wait:
-        this.until[id] = now + arg;
+      case STEP.delay:
+        // The tick ending ACT.wait advances the script. The following step
+        // starts one tick later. Account for it here, since script arguments
+        // are whole numbers but a tick can be a fraction of a second.
+        this.until[id] = now + arg - (kind === STEP.delay ? CONFIG.dt : 0);
         this.act[id] = ACT.wait;
         return false;
       case STEP.until:
