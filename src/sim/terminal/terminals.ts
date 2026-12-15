@@ -72,7 +72,7 @@ import { newWaits, recordWait, type WaitStats } from '../behaviour/lines/waits.t
 import { crewAt, resizeCrew } from '../behaviour/work/crews.ts';
 import { nearestFree } from '../behaviour/work/dispatch.ts';
 import { breaksOf } from '../behaviour/work/breaks.ts';
-import { keepPosts, shiftCount, shiftDue, shiftStart, worked, type Duty, type Held } from '../behaviour/work/shifts.ts';
+import { keepPosts, shiftCount, shiftDue, shiftStart, worked, type Duty, type Held, type Released } from '../behaviour/work/shifts.ts';
 import { wanderTo } from '../behaviour/work/wander.ts';
 import { showUp } from '../behaviour/arrivals/show-up.ts';
 import { hourIndex, hourOfDay } from '../behaviour/time/day.ts';
@@ -837,6 +837,8 @@ export class Terminals {
   private readonly postPoints = new Map<string, PostPoints>();
   /** The post each member of staff was brought for, by person, until let go from it. */
   private readonly staffPost = new Map<number, string>();
+  /** A walk out lasts longer than the assignment. The shift belongs to the outgoing worker, even after a relief takes the post. */
+  private readonly leavingPost = new Map<number, { serial: number; key: string; shift: number; why: Released }>();
   /** Per post, how its relief for the next shift comes, drawn when first needed. */
   private readonly commutes = new Map<string, Commute>();
   /** Per post, its way in from the ways into the building; null where there is none and staff come from the door. */
@@ -1106,6 +1108,8 @@ export class Terminals {
         this.kioskPlace[person] = -1;
         this.kioskNextCheckin[person] = -1;
         this.homeWay[person] = -1;
+        this.leavingPost.delete(person);
+        this.offAfterHold.delete(person);
         this.curbExitDoor[person] = -1;
         this.garageExitWay[person] = -1;
         this.pendingCurbLuggage.delete(person);
@@ -5766,6 +5770,9 @@ export class Terminals {
       },
       release: (hand, key, why) => {
         const id = hand.id;
+        const held = this.posts.get(key)!;
+        const incoming = held.relief?.serial === hand.serial;
+        this.leavingPost.set(id, { serial: hand.serial, key, shift: held.shift + (incoming ? 1 : 0), why });
         // Let go while out for someone held, on the way to them or leading them to the door and
         // behind it (relieved, done covering a break, or the post no longer wanted): they see it
         // through, and from behind the door go on as anyone let go from it does, home if relieved,
@@ -7037,7 +7044,9 @@ export class Terminals {
 
       const runnerService = this.runnerOf.get(id);
       const janitorRoomId = this.janitorOf.get(id);
-      const postKey = this.staffPost.get(id);
+      const former = this.leavingPost.get(id);
+      const leaving = former?.serial === serial ? former : undefined;
+      const postKey = leaving?.key ?? this.staffPost.get(id);
 
       if (runnerService) {
         roleLabel = 'Baggage Service Runner';
@@ -7070,7 +7079,17 @@ export class Terminals {
           if (post.place.kind === 'claim') roleLabel = 'Baggage Service Agent';
           if (post.place.kind === 'secondary') roleLabel = 'Customs Officer';
         }
-        if (held) {
+        if (leaving) {
+          const start = shiftStart(leaving.shift, SHIFTS_FROM, SHIFT_HOURS);
+          const end = shiftStart(leaving.shift + 1, SHIFTS_FROM, SHIFT_HOURS);
+          const home = leaving.why === 'relieved' ? this.cameBy(id) : null;
+          const escort = this.withHeld(id) && [...this.held.values()].some((h) => h.police === id);
+          const status = escort ? 'Finishing escort' : leaving.why === 'relieved' ? 'Going off shift'
+            : leaving.why === 'covered' ? 'Finished break cover' : 'Post closed';
+          shiftLabel = `${clockAt(start)}–${clockAt(end)} · ${status}`;
+          doing = escort ? 'Completing an escort before leaving' : home ? 'Walking to the exit after work' : 'Returning to the staff door';
+          headingTo = escort ? postLabel ?? location : home ? `${home.name || home.kind} (exit)` : 'Staff door';
+        } else if (held) {
           const start = shiftStart(held.shift, SHIFTS_FROM, SHIFT_HOURS);
           const end = shiftStart(held.shift + 1, SHIFTS_FROM, SHIFT_HOURS);
           const window = `${clockAt(start)}–${clockAt(end)}`;
@@ -7121,11 +7140,6 @@ export class Terminals {
               doing = `Walking to ${postLabel ?? 'post'}`;
               headingTo = postLabel ?? location;
             }
-          } else {
-            shiftLabel = 'Shift ended · Going off duty';
-            const home = this.homeWay[id] >= 0 ? this.plan.places[this.homeWay[id]] : undefined;
-            doing = 'Heading off shift';
-            headingTo = home ? `${home.name || home.kind} (exit)` : 'Staff exit';
           }
           if (post?.role === ROLE.shop && atPost) {
             const order = this.checkouts.line(post.place.id)[0];
@@ -7134,11 +7148,6 @@ export class Terminals {
                 ? `Ringing up an order for ${order.size} at ${postLabel}` : `Taking payment at ${postLabel}`;
             }
           }
-        } else {
-          shiftLabel = 'Relieved · Going off shift';
-          const home = this.homeWay[id] >= 0 ? this.plan.places[this.homeWay[id]] : undefined;
-          doing = 'Walking off shift';
-          headingTo = home ? `${home.name || home.kind} (exit)` : 'Staff exit';
         }
       } else {
         if (role === ROLE.officer) {

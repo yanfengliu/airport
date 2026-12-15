@@ -469,6 +469,7 @@ describe('staff through a change of shift', () => {
     const fromIts = (way: Place | null, x: number, y: number): number => (way ? Math.hypot(x - way.x, y - way.y) : Infinity);
     // Holders whose posts have passed to their reliefs.
     const relieved = new Set<number>();
+    const walkingOff = new Set<number>();
     const away: string[] = [];
     const keyOf = (now: ReturnType<typeof look>): Map<number, string> => new Map([...now].flatMap(([key, h]) => (h.relief >= 0 ? [[h.holder, key], [h.relief, key]] : [[h.holder, key]])));
     // Those already walking out when the watch begins are not known by their post: any staff door will do for them.
@@ -538,6 +539,13 @@ describe('staff through a change of shift', () => {
         alive.add(serial);
         const was = where.get(serial);
         const key = posts.get(serial) ?? was?.key;
+        if (tick % 60 === 0 && relieved.has(serial) && was?.came && !t.withHeld(id)) {
+          const view = t.inspectPerson(serial);
+          if (!view?.shift?.includes('off shift') || !view.post || view.headingTo !== `${was.came.name || was.came.kind} (exit)`) {
+            away.push(`#${serial} lost the walk out of ${key} in the inspector`);
+          }
+          walkingOff.add(serial);
+        }
         const [x, y, floor] = [p.x[id], p.y[id], p.floor[id]];
         // Nobody holding no post stands about: they walk out by a door, or home by a way. Behind a
         // door is not about: a checkpoint's officer let go from the post while behind its door with
@@ -587,7 +595,7 @@ describe('staff through a change of shift', () => {
       last = now;
     }
     const kept = [...first].filter(([key]) => last.has(key));
-    return { seen, away, lingering: lingering.size, roundabout, cameByKind, crossings: staffCrossings(t), doorSteps: doorSteps(t), kept: kept.length, rehanded: kept.filter(([key, h]) => last.get(key)!.holder !== h.holder).length, ...staffWays(t) };
+    return { seen, away, walkingOff, lingering: lingering.size, roundabout, cameByKind, crossings: staffCrossings(t), doorSteps: doorSteps(t), kept: kept.length, rehanded: kept.filter(([key, h]) => last.get(key)!.holder !== h.holder).length, ...staffWays(t) };
   });
   // The app's seed: the doors stand clear of the furniture, which is each seed's own fit-out of the
   // shops, so its crossings and doors are its own.
@@ -636,6 +644,7 @@ describe('staff through a change of shift', () => {
     // Nobody sets off sooner than the longest commute before the shift.
     expect(seen.earliest).toBeGreaterThanOrEqual(SHIFT - CONFIG.staff.longest);
     expect(seen.toWays).toBeGreaterThan(150);
+    expect(handover().walkingOff.size).toBeGreaterThan(150);
     expect(seen.crossed).toBeGreaterThan(100);
     expect(away).toEqual([]);
   });
