@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { layoutFrom } from '../../src/shared/layout-from.ts';
-import { APP_RUN, DAY_RUNS, GOLDENS, type Golden, appRun, readFingerprints, readGoldens, root } from './fingerprint.ts';
+import { APP_RUN, DAY_RUNS, GOLDENS, type Golden, appRun, passingDay, readGoldens, root } from './fingerprint.ts';
 
 const write = process.argv.includes('--write');
 const started = performance.now();
@@ -25,18 +25,36 @@ const day = (tool: string, args: string[]): Promise<Golden> =>
     let output = '';
     child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
     child.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()));
-    child.on('close', () => {
-      const found = readFingerprints(output);
-      console.log(`${tool}: ${output.match(/^ran .+$/m)?.[0] ?? 'no end line'}`);
-      if (found) done(found);
-      else fail(new Error(`${tool} printed no fingerprints:\n${output}`));
+    child.on('error', fail);
+    child.on('close', (status) => {
+      const lines = output.trim().split(/\r?\n/);
+      try {
+        const found = passingDay(tool, status, output);
+        if (!found) {
+          const tail = lines.slice(-16).map(line => line.slice(0, 600)).join('\n');
+          return fail(new Error(`${tool} did not complete a passing day (exit ${status}):\n${tail}`));
+        }
+        for (const line of lines) if (/^(ran |balance:|concessions:|pass:)/.test(line)) console.log(`${tool}: ${line}`);
+        done(found);
+      } catch (error) {
+        fail(error);
+      }
     });
   });
 
 // The days run in their own processes while this one runs the app's minutes.
 const days = Object.entries(DAY_RUNS).map(async ([name, run]) => [name, await day(run.tool, run.args)] as const);
 const app = appRun(layout);
-const found: Record<string, Golden> = { ...Object.fromEntries(await Promise.all(days)), [APP_RUN.name]: app };
+// Let both tools finish even on failure. Otherwise a failing road day can
+// leave a long-running people simulation behind.
+const results = await Promise.allSettled(days);
+const found: Record<string, Golden> = {};
+for (const result of results) {
+  if (result.status === 'rejected') throw result.reason;
+  const [name, golden] = result.value;
+  found[name] = golden;
+}
+found[APP_RUN.name] = app;
 
 let pinned: Record<string, Golden> = {};
 try {

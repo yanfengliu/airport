@@ -49,6 +49,15 @@ export const readFingerprints = (output: string): Golden | null => {
   return line ? (JSON.parse(line[1]) as Golden) : null;
 };
 
+/** A failed day can still print every fingerprint. Do not make its failures
+ * the reference behaviour, even when writing new goldens on purpose. */
+export function passingDay(tool: string, status: number | null, output: string): Golden | null {
+  if (status !== 0 || !/^pass: /m.test(output)) return null;
+  const found = readFingerprints(output);
+  const systems = tool === 'roads.ts' ? ['roads'] : ['airside', 'people'];
+  return found && systems.every(name => found[name]?.length === 24) ? found : null;
+}
+
 /** Steps between the times a fingerprint is folded: a simulated minute. */
 export const FOLD_STEPS = Math.round(60 / CONFIG.dt);
 
