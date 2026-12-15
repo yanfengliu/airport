@@ -11,7 +11,7 @@ At noon the busiest claim hall has anonymous belts. On departure several aircraf
 
 ## Scope
 
-Aircraft wheel contact and rotation, baggage information, floor contact, staffed concession service and passenger decisions before boarding. Keep the existing synthetic schedule, map, assets and deterministic clock. The aircraft investigator owns the isolated mesh measurements and contact implementation. Codex owns integration, passenger and rendering work, measurements and verification.
+Aircraft and road vehicle contact, baggage information, floor contact, staffed concession service and passenger decisions before boarding. Keep the existing synthetic schedule, map, assets and deterministic clock. The vehicle investigator owns the isolated mesh measurements and contact implementation. The interior investigators own floor separation, fixture shadows, reclaim clearances and the seated pose. Codex owns integration, the staff and passenger day, airport economics, remaining rendering, measurements and verification.
 
 ## Approach
 
@@ -19,19 +19,25 @@ Measure actual meshes over sampled flight paths. Use the existing assignment and
 
 ## Acceptance criteria
 
-- [ ] Check every fleet type through roll, rotation and landing against the rendered runway, then inspect actual flights.
-- [ ] Identify the belt and inbound flights from either side of each carousel and in the inspector. Include shared belts, changing loads and idle periods.
+- [x] Check every fleet type through roll, rotation and landing against the rendered runway, then inspect actual flights.
+- [x] Identify the belt and inbound flights from either side of each carousel and in the inspector. Include shared belts, changing loads and idle periods.
+- [ ] Measure vehicle contact on decks and grades from the tyre surface, and replay the same traffic under two power-function implementations.
 - [ ] Check people and furnishings in close views. Time staffed purchases and verify boarding, passenger, stock and money balances.
 - [ ] Run the repository gates, inspect fixed and random views and review the exact change.
 
 ## Implementation steps
 
 - [x] Check remote revisions and capture the starting build.
-- [ ] Connect bag assignments to displays and verify the signs and physical supports in the cutaway.
-- [ ] Fit wheel contact and improve floor contact for people.
+- [x] Connect bag assignments to displays and verify the signs and physical supports in the cutaway.
+- [x] Fit aircraft wheel contact and improve floor contact for people.
+- [ ] Verify the paths and poses around belts, café tables and graded roads, including near and far views.
 - [ ] Follow purchases through to the gate and measure the effect on the day.
 - [ ] Review, check and deliver.
 
 ## Outcome
 
-In progress. The first GPU run used seed 7 at 12:30. The isolated airside measurement used seed 3 from 16:00 to 19:00.
+In progress. Seed 7 at 12:30 anchors the GPU comparisons. Seed 3 from 16:00 to 19:00 supplied 11,484 aircraft poses around 106 touchdowns and 89 liftoffs. The contact correction keeps a 2 mm drawing clearance on the ground and leaves at least 15 cm under the tail in the sample.
+
+The first arrival view showed a family overlapping a round belt. The small Domestic A scene then reproduced a blocked walk. After adding the missing belt edges to the floor grid, a half-hour check found no body inside the rim in 434,054 near-belt samples. A separate seated pose check found a raised left foot on 21 of 22 adult rigs.
+
+Shop receipts now reconcile with category and area totals. The [counter model](../../design/concessions.md) records time and rent estimates, source measurements and simplifications. The road-only replay differed even on the starting revision. An isolated fourth-power calculation showed a reproducible engine difference. Both tested math settings now give the same first hour.
