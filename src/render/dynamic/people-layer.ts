@@ -50,6 +50,11 @@ const PER_MODEL = 2500;
 const STRIDE = 1.55;
 /** Seconds of one cycle of Polyfork's built-in Idle clip, which every character has. */
 const IDLE_SECONDS = 2.5;
+// Crown heights of the fitted seated poses, including the height of the seat.
+// The adult models vary with their headwear. Use a representative silhouette
+// for distant figures and picking, including when passengers face each other.
+const SEATED_ADULT = 1.42;
+const SEATED_CHILD = 1.19;
 /**
  * The clip someone is drawn in for what they are doing with their hands (the people's `DOING`),
  * standing; how many seconds it takes to play through once; and the one they walk in, where the
@@ -778,7 +783,7 @@ export class PeopleLayer {
           frame = first + (Math.floor((((this.time / idlePeriod + pose.traits.idleOffset) % 1) + 1) % 1 * count) % count);
         }
         const feet = corner?.feet ?? h + grade * ((mx - x) * c + (my - y) * s);
-        const personH = member >= 2 && size >= 3 ? 1.25 : 1.72 * tall;
+        const personH = member >= 2 && size >= 3 ? (sitting ? SEATED_CHILD : 1.25) : (sitting ? SEATED_ADULT : 1.72) * tall;
         if (owned?.length && this.checked.draw(owned, member, crowd, this.fittings, this.time, x, y, feet, row ? facing : face, size, memberWalking,
           bodyScale, pose.walked / pose.traits.gaitStride + pose.traits.phaseOffset * STRIDE, outfit, place ?? (size >= 2 ? [mx, my] : undefined),
           (ax, ay, ah) => this.recordPerson(serial, ax, ay, ah, personH),
@@ -839,6 +844,7 @@ export class PeopleLayer {
   }
 
   private drawFar(people: People, alpha: number, show: boolean): void {
+    const seats = this.fittings?.seats;
     this.farBags.begin();
     let count = 0;
     if (show) {
@@ -859,6 +865,7 @@ export class PeopleLayer {
         const size = Math.max(1, people.size[id]);
         const luggage = this.claims?.thingsOnBelt?.(id, this.time) ? 0 : Math.max(people.cabinLuggage[id],people.luggage[id]);
         const receipts = people.departureCases.get(id);
+        const sitting = people.pose[id] === POSE.sitting && people.seat[id] >= 0 && seats;
         const bridge = people.bridge[id];
         const entered = bridge ? people.pastSill(id, x, y) : -Infinity;
         const door = bridge ? people.boardingDoor(id) : undefined;
@@ -882,10 +889,11 @@ export class PeopleLayer {
           const corner = turn ? memberOnTurn(turn, member, size) : null;
           const place = row ? placeInClaimRow(row,member,size,x,y,!owned?.length)
             : owned?.length ? carryingPlace(member,size,x,y,heading,dx*dx+dy*dy>0.0004) : undefined;
-          const footX = corner?.x ?? place?.[0] ?? x - s * across - c * back;
-          const footY = corner?.y ?? place?.[1] ?? y + c * across - s * back;
-          const feet = corner?.feet ?? h - grade * back, face = corner?.face ?? heading;
-          const faceCos = corner ? Math.cos(face) : c, faceSin = corner ? Math.sin(face) : s;
+          const seat = (people.seat[id] + member) * 3;
+          const footX = sitting ? seats[seat] : corner?.x ?? place?.[0] ?? x - s * across - c * back;
+          const footY = sitting ? seats[seat+1] : corner?.y ?? place?.[1] ?? y + c * across - s * back;
+          const feet = corner?.feet ?? h - grade * back, face = sitting ? seats[seat+2] : corner?.face ?? heading;
+          const faceCos = corner || sitting ? Math.cos(face) : c, faceSin = corner || sitting ? Math.sin(face) : s;
           if (hasBag) {
             const trail = walking || bridge ? TRAILING_BAG : -.05;
             const right = (walking ? .30 : .42)*(1-(turn?.narrow??0));
@@ -901,7 +909,8 @@ export class PeopleLayer {
           if (previous >= backInFile - .0001) continue;
           const mx=at?.x ?? footX, my=at?.y ?? footY;
           const mh = at?.height ?? feet;
-          const farHeight = member > 1 && size > 2 ? 1.25 : 1.72;
+          const child = member > 1 && size > 2;
+          const farHeight = sitting ? (child ? SEATED_CHILD : SEATED_ADULT) : (child ? 1.25 : 1.72);
           if (owned?.length) {
             const tall=member>=2 && size>=3 ? 1 : 0.94+(mix(people.serial[id],31+member)%120)/1000;
             const walked=this.walked[id];
@@ -921,7 +930,7 @@ export class PeopleLayer {
           matrices[o + 2] = -faceSin;
           matrices[o + 3] = 0;
           matrices[o + 4] = 0;
-          matrices[o + 5] = member > 1 && size > 2 ? 0.72 : 1;
+          matrices[o + 5] = sitting ? farHeight / 1.74 : child ? 0.72 : 1;
           matrices[o + 6] = 0;
           matrices[o + 7] = 0;
           matrices[o + 8] = faceSin;

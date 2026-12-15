@@ -66,6 +66,35 @@ it('supports each seated thigh, keeps joint connections and plants adult shoes w
   }
 });
 
+it('keeps each seated member on their own chair and at sitting height as the camera pulls back', () => {
+  const people = new People(4, [], () => 0);
+  const id = people.add(ROLE.passenger, 0, 2, 2, 1, 0, 10, 4);
+  people.seat[id] = 0;
+  people.pose[id] = POSE.sitting;
+  const layer = new PeopleLayer(8, models);
+  const fixture: Pick<Fittings, 'seats' | 'carousels'> = {
+    seats: new Float32Array([2,2,0, 3.16,2,Math.PI, 2,3.19,0, 3.16,3.19,Math.PI]), carousels: [],
+  };
+  layer.fittings = fixture as Fittings;
+  for (const distance of [23, 650, 23]) {
+    layer.update(people, 1, distance, 2, 2, 37);
+    const { pos, count } = layer.drawnPeople();
+    expect(count).toBe(4);
+    for (let i = 0; i < count; i++) {
+      expect(pos[4*i]).toBeCloseTo(fixture.seats[3*i], 4);
+      expect(pos[4*i+1]).toBeCloseTo(fixture.seats[3*i+1], 4);
+      expect(pos[4*i+3]).toBeGreaterThan(i < 2 ? 1.3 : 1.1);
+      expect(pos[4*i+3]).toBeLessThan(i < 2 ? 1.52 : 1.23);
+      if (distance === 650) {
+        const m = new Matrix4();
+        (layer.group.children[0] as InstancedMesh).getMatrixAt(i, m);
+        expect(m.elements[0]).toBeCloseTo(Math.cos(fixture.seats[i*3+2]), 4);
+        expect(m.elements[5] * 1.74).toBeCloseTo(pos[4*i+3], 4);
+      }
+    }
+  }
+});
+
 it('uses the fitted poses for the near crowd without editing original clips or staff reaches', () => {
   const people = new People(4, [], () => 0.6);
   const id = people.add(ROLE.passenger, 0, 2, 2, 1, 0, 10, 3);
