@@ -55,7 +55,7 @@ it('shades every displayed café leg, pedestal, counter plinth and trestle at it
       const local = new Vector3().fromBufferAttribute(p, i);
       const leg = kind === 'waitingSeats' || (kind === 'table' && local.length() > 0.3);
       const { x, z } = local.clone().applyMatrix4(world);
-      const hits = contacts(mesh, x, -z).filter(hit => Math.abs(hit.h - h - 0.04) < 0.001);
+      const hits = contacts(mesh, x, -z).filter(hit => Math.abs(hit.h - h - 0.004) < 0.0001);
       if (visible && !visible.has(i)) {
         expect(local.z).toBeGreaterThan(0.35);
         expect(hits.every(hit => hit.foot >= 0.06)).toBe(true);
@@ -93,7 +93,7 @@ it('puts a patch under every gate and lounge seat, including individual chairs i
     for (let k = 0; k < g.count; k++) {
       const i = (g.first + k) * 3, x = seats[i], y = seats[i + 1];
       const h = plan.heightAt(g.floor, x, y);
-      if (!contacts(mesh, x, y).some(hit => Math.abs(hit.h - h - 0.04) < 0.001 && hit.edge <= 0)) missed++;
+      if (!contacts(mesh, x, y).some(hit => Math.abs(hit.h - h - 0.004) < 0.0001 && hit.edge <= 0)) missed++;
     }
   }
   expect(kinds).toEqual(new Set(['lounge', 'armchairs', 'beam']));
@@ -112,7 +112,7 @@ it('follows every surveyed and round-ended claim belt round both ends and clear 
       const [x, y, angle] = claimBeltPoint(c, i / 32);
       // Cases ride 60 cm in from the outer lip, with the aisle on their right.
       const at = (d: number) => contacts(mesh, x + Math.sin(angle) * d, y - Math.cos(angle) * d);
-      expect(at(0.62).some(hit => Math.abs(hit.h - c.level - 0.04) < 0.001 && hit.edge > 0 && hit.edge < 0.1)).toBe(true);
+      expect(at(0.62).some(hit => Math.abs(hit.h - c.level - 0.004) < 0.0001 && hit.edge > 0 && hit.edge < 0.1)).toBe(true);
       expect(at(1.1).some(hit => hit.edge < 0.4)).toBe(false);
     }
   }
@@ -131,7 +131,7 @@ it('draws a single depth-tested batch per level and keeps the shade of each stor
     const floors = lv === 'down' ? [FLOOR.arrivals] : [FLOOR.landside, FLOOR.airside];
     let misplaced = 0;
     for (let i = 0; i < p.count; i++) {
-      if (!floors.some(f => Math.abs(p.getY(i) - 0.04 - t.plan.heightAt(f, p.getX(i), -p.getZ(i))) < 0.001)) misplaced++;
+      if (!floors.some(f => Math.abs(p.getY(i) - 0.004 - t.plan.heightAt(f, p.getX(i), -p.getZ(i))) < 0.0001)) misplaced++;
     }
     expect(misplaced).toBe(0);
     const items = t.fittings.items.filter(f => f.kind !== 'dryer' && (f.floor === FLOOR.arrivals) === (lv === 'down'));

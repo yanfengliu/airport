@@ -20,7 +20,7 @@ import { loadModelsFromDisk } from './helpers/models.ts';
 function atDomesticSlab(floor: THREE.Object3D, x: number, y: number): boolean {
   const geometry = (floor as THREE.Mesh).geometry;
   const index = geometry.index!, vertices = geometry.getAttribute('position');
-  const point = new THREE.Vector3(x, 0.6 - 0.05, -y), near = new THREE.Vector3(), triangle = new THREE.Triangle();
+  const point = new THREE.Vector3(x, 0.6 - 0.004, -y), near = new THREE.Vector3(), triangle = new THREE.Triangle();
   for (let k = 0; k < index.count; k += 3) {
     triangle.setFromAttributeAndIndices(vertices, index.getX(k), index.getX(k + 1), index.getX(k + 2));
     if (triangle.closestPointToPoint(point, near).distanceTo(point) <= 0.16) return true;
@@ -80,7 +80,7 @@ it('draws the real lower public halls, including claim extensions, while leaving
     let wingShown = 0, totalWing = 0;
     for (const b of wings) {
       const inWing = withinAny([b.poly]);
-      const wingBase = t.plan.storeys[data.buildings.indexOf(b)][FLOOR.arrivals] - 0.05;
+      const wingBase = t.plan.storeys[data.buildings.indexOf(b)][FLOOR.arrivals] - 0.004;
       const unsupported = new Set<string>();
       for (const mesh of [floor, walls, glass]) {
         const pos = (mesh as THREE.Mesh).geometry.getAttribute('position');

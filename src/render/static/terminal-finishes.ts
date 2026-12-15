@@ -2,6 +2,10 @@ import type { TerminalBuilding } from '../../shared/layout.ts';
 import { withinAny } from '../../sim/terminal/fittings.ts';
 import { box, rgb, shade, type MeshBuilder, type RGB } from '../builder.ts';
 
+// Metres from the walking plane. Preserve draw order through overlapping
+// floor pieces without a visible step under the doors, furnishings or feet.
+export const FINISH_HEIGHT = { slab: -0.004, overlap: -0.002, room: 0.001, rug: 0.003, contact: 0.004 } as const;
+
 /** SFO T1 Concession Guidelines, Gensler's T2 and Tutor Perini's Boarding Area G.
  * The materials follow the published buildings. Colours and panel sizes approximate the finishes. */
 const FINISH = {

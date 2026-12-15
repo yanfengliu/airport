@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { type Crowd, type Model, uploadInstances } from '../models/library.ts';
+import { FINISH_HEIGHT } from '../static/terminal-finishes.ts';
 
 // These are the foot and toe bones left planted by the Crowd shader during a reach.
 // Measure the two shoes in each pose once. The same frame can be worn by a whole crowd.
@@ -65,7 +66,7 @@ export class FootShadows {
           b = rightSole;
           point = position.xz;
           vec4 p = instanceMatrix * vec4(position, 1.);
-          p.y += 0.04; // Above the room tile and gate carpet overlays.
+          p.y += ${FINISH_HEIGHT.contact}; // Just above the carpet.
           gl_Position = projectionMatrix * modelViewMatrix * p;
         }`,
       fragmentShader: `

@@ -12,7 +12,7 @@ import { fillPolygon, MeshBuilder, rgb, shade, wallPolygon, type RGB } from '../
 import { decalMaterial, decalMesh, ofTheGround, ORDER, PALETTE, slabTexture } from './common.ts';
 import { boxOf, fillClear } from './split-floor.ts';
 import { roadPortals } from './terminals.ts';
-import { finishFor } from './terminal-finishes.ts';
+import { FINISH_HEIGHT, finishFor } from './terminal-finishes.ts';
 
 type Point = [number, number];
 
@@ -114,13 +114,13 @@ export function arrivalsFootprint(data: TerminalData, plan: TerminalPlan) {
         if (raised.includes(i)) sides(building.poly, h);
       }
       // Several mapped claim halls extend beyond the generalized building footprint. The
-      // measured room boundary is stronger evidence there. Raising this base 5 mm avoids seams.
+      // measured room boundary is stronger evidence there. Raise this base just above the slab.
       // Each is on the arrivals floor of the building it is in, as that building's slab is.
       const hallColour = shade(finishFor('').slab, 0.9);
       for (const room of halls) {
         const i = plan.buildingAt(...middle(room));
         const h = plan.storeys[i][FLOOR.arrivals];
-        fillClear(b, room, plan.paving, h, lift + 0.005, hallColour, uv);
+        fillClear(b, room, plan.paving, h, lift + (FINISH_HEIGHT.overlap - FINISH_HEIGHT.slab), hallColour, uv);
         if (wings.includes(i)) sides(room, h);
       }
     },

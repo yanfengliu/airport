@@ -3,6 +3,7 @@ import { offsetClaimRing } from '../../shared/claim-track.ts';
 import { TOILET, type SeatGroup } from '../../sim/terminal/fittings.ts';
 import { FLOOR } from '../../sim/terminal/plan.ts';
 import type { Terminals } from '../../sim/terminal/terminals.ts';
+import { FINISH_HEIGHT } from './terminal-finishes.ts';
 
 /** The individual chairs mixed in with beam seating in boarding areas B and D. */
 export function gateArmchairs(t: Terminals, g: SeatGroup): boolean {
@@ -21,7 +22,7 @@ export function fixtureShade(t: Terminals, lv: 'up' | 'down'): THREE.Mesh | null
   const here = (floor: number) => (floor === FLOOR.arrivals) === (lv === 'down');
   const positions: number[] = [], uv: number[] = [], shapes: number[] = [], legs: number[] = [], indices: number[] = [];
   function vertex(x: number, y: number, h: number, u: number, v: number): void {
-    positions.push(x, h + 0.04, -y); // Clear the carpet and tiles just as the shadow under a shoe does.
+    positions.push(x, h + FINISH_HEIGHT.contact, -y);
     uv.push(u, v);
   }
   function quad(a: number, b: number, radius: number, alpha: number, legX = 0, legY = 0): void {

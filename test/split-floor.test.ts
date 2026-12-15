@@ -209,7 +209,7 @@ describe('a floor across two buildings at different heights', () => {
       for (const [x, y] of samples(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys), 2)) {
         if (!pointInFlatRing(x, y, o) || rings.some((r, j) => j !== i && (pointInFlatRing(x, y, r) || flatRingDistance(x, y, r) < 0.05)) || !plan.paving.clear(x, y, level, FLOOR_EDGE + 0.05)) continue;
         expect(plan.levelHeightAt('departures', x, y), `${name} at ${x.toFixed(1)}, ${y.toFixed(1)}`).toBe(level);
-        expect(Math.max(...heightsAt(slab(x, y), x, y)), `${name} at ${x.toFixed(1)}, ${y.toFixed(1)}`).toBeCloseTo(level - 0.05, 6);
+        expect(Math.max(...heightsAt(slab(x, y), x, y)), `${name} at ${x.toFixed(1)}, ${y.toFixed(1)}`).toBeCloseTo(level - 0.004, 6);
         looked += 1;
       }
       expect(looked, name).toBeGreaterThan(500);
@@ -339,10 +339,9 @@ describe('the terminals’ floors as drawn, at the heights they are walked at', 
       for (let c = 0; c < g.count; c += 1) {
         const [x, y, h] = [g.cx[c], g.cy[c], plan.heights[floor][c]];
         looked += 1;
-        // The slab is drawn 5 cm under the floor's height, the gallery between Terminal 2's
-        // concourses 2.5 cm. A cell's middle is the middle of a square the slab is drawn in, on the
-        // line its two triangles meet along: on either is under it.
-        if (heightsAt(near(x, y), x, y, true).some((z) => z > h - 0.06 && z <= h)) continue;
+        // The slab sits 4 mm below each footfall, the overlapping gallery and claim
+        // hall pieces 2 mm. A cell centre on a triangle edge can touch either face.
+        if (heightsAt(near(x, y), x, y, true).some(z => Math.abs(h - z - 0.004) < 1e-5 || Math.abs(h - z - 0.002) < 1e-5)) continue;
         const key = `floor ${floor} at ${h} m in ${name(layout, x, y)}`;
         missing.set(key, (missing.get(key) ?? 0) + 1);
       }
@@ -365,9 +364,9 @@ describe('the terminals’ floors as drawn, at the heights they are walked at', 
         const under = heightsAt(slab(x, y), x, y);
         if (!under.length) continue;
         looked += 1;
-        // A few centimetres over it: the slab is drawn 5 cm under the floor's height, the arrivals
-        // floor's mapped halls half a centimetre higher, and the rooms 2 cm over it.
-        if (t.h[0] - Math.max(...under) > 0.06 - 1e-3 && t.h[0] - Math.max(...under) < 0.07 + 1e-3) continue;
+        // Room finishes lie 1 mm above walking height on both floor types.
+        const gap = t.h[0] - Math.max(...under);
+        if (Math.abs(gap - 0.005) < 1e-5 || Math.abs(gap - 0.003) < 1e-5) continue;
         const key = `${lv}: a room's floor at ${t.h[0].toFixed(2)} m over a slab at ${Math.max(...under).toFixed(2)} m in ${name(layout, x, y)}`;
         off.set(key, (off.get(key) ?? 0) + 1);
       }
@@ -382,9 +381,9 @@ describe('the terminals’ floors as drawn, at the heights they are walked at', 
       const xs = o.filter((_, k) => k % 2 === 0), ys = o.filter((_, k) => k % 2 === 1);
       const heights = new Set<number>();
       for (const [x, y] of samples(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys), 0.5)) {
-        if (pointInFlatRing(x, y, o)) for (const h of heightsAt(rooms(x, y), x, y)) heights.add(+h.toFixed(2));
+        if (pointInFlatRing(x, y, o)) for (const h of heightsAt(rooms(x, y), x, y)) heights.add(+h.toFixed(4));
       }
-      expect([...heights].sort(), room).toEqual([12.22, 7.22]);
+      expect([...heights].sort(), room).toEqual([12.201, 7.201]);
     }
   }, 120_000);
 
@@ -402,8 +401,8 @@ describe('the terminals’ floors as drawn, at the heights they are walked at', 
       let looked = 0;
       for (const [x, y] of samples(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys), 0.5)) {
         // Over the arrivals floor's slab, at the hall's arrivals height: not where a road runs through it.
-        if (!pointInFlatRing(x, y, o) || !heightsAt(slab(x, y), x, y).some((h) => Math.abs(h - 7.15) < 1e-3)) continue;
-        expect(heightsAt(rooms(x, y), x, y).map((h) => +h.toFixed(2)), `${x.toFixed(1)}, ${y.toFixed(1)}`).toContain(7.22);
+        if (!pointInFlatRing(x, y, o) || !heightsAt(slab(x, y), x, y).some((h) => Math.abs(h - 7.196) < 1e-5)) continue;
+        expect(heightsAt(rooms(x, y), x, y).map((h) => +h.toFixed(4)), `${x.toFixed(1)}, ${y.toFixed(1)}`).toContain(7.201);
         looked += 1;
       }
       expect(looked).toBeGreaterThan(100);
@@ -455,7 +454,7 @@ describe('the terminals’ floors as drawn, at the heights they are walked at', 
           // From the lower cell's middle towards the higher's, at the height between the two.
           const [x, y, tx, ty] = [g.cx[c], g.cy[c], g.cx[n], g.cy[n]];
           const d = Math.hypot(tx - x, ty - y);
-          const hit = firstHit(near, x, y, (plan.heights[floor][c] + plan.heights[floor][n]) / 2 - 0.05, (tx - x) / d, (ty - y) / d);
+          const hit = firstHit(near, x, y, (plan.heights[floor][c] + plan.heights[floor][n]) / 2 - 0.004, (tx - x) / d, (ty - y) / d);
           const join = `floor ${floor}: ${[name(layout, x, y), name(layout, tx, ty)].sort().join(' and ')}`;
           looked.set(join, (looked.get(join) ?? 0) + 1);
           // As far as the higher building's edge, which a cell's middle in the sliver between two may be short of.

@@ -45,7 +45,7 @@ import { customsSigns } from './customs-signs.ts';
 import { merchandiseGlass, merchandisePlacement, shopMerchandise } from './shop-merchandise.ts';
 import { reserveShopRegisters, shopRegisters } from './shop-register.ts';
 import { HEADER_HEIGHT, shopSections, type ShopFront } from './shop-section.ts';
-import { buildingFinishes, finishFor, panelledWall } from './terminal-finishes.ts';
+import { buildingFinishes, FINISH_HEIGHT, finishFor, panelledWall } from './terminal-finishes.ts';
 import { buildBaggageHalls, buildCheckinCollectors, buildClaimFeeders } from './baggage-halls.ts';
 
 /** Floors of the rooms, by what they are for: tile, carpet or wood, in the colours they come in. */
@@ -441,11 +441,11 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     const { lower, gallery } = common();
     const floor = new MeshBuilder();
     if (lv === 'down') {
-      lower.fill(floor, -0.05, UV);
+      lower.fill(floor, FINISH_HEIGHT.slab, UV);
       groups.down.add(lower.apron());
     }
     // Each building's at its own height all over it, and none where a road runs through it.
-    else layout.terminals.buildings.forEach((b, i) => fillClear(floor, b.poly, plan.paving, slabOf('up', i), -0.05, finishFor(b.name).slab, UV));
+    else layout.terminals.buildings.forEach((b, i) => fillClear(floor, b.poly, plan.paving, slabOf('up', i), FINISH_HEIGHT.slab, finishFor(b.name).slab, UV));
     if (lv === 'up') {
       // Under check-in, the gates' floor where it passes beneath, as the way after security from
       // Boarding Area G to Terminal 3 does along the hall's arm: the part of each of its walkable
@@ -471,14 +471,14 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       for (const [i, rects] of tread) {
         const b = layout.terminals.buildings[i];
         const gates = plan.storeys[i][FLOOR.airside];
-        fillWithin(floor, b.poly, rects, gates - 0.05, finishFor(b.name).slab, UV, plan.paving.cuts(...boxOfRing(b.poly.outer), gates, gates, FLOOR_EDGE));
+        fillWithin(floor, b.poly, rects, gates + FINISH_HEIGHT.slab, finishFor(b.name).slab, UV, plan.paving.cuts(...boxOfRing(b.poly.outer), gates, gates, FLOOR_EDGE));
       }
     }
     // Where two buildings' floors meet at different heights, as the International Terminal's hall
     // meets its boarding areas and Terminal 3, the step between them closed along the higher's edge.
-    joinSteps(floor, layout.terminals.buildings.map((b) => b.poly), (i) => (lv === 'down' && !reachesArrivals(layout.terminals.buildings[i], plan.storeys[i]) ? NaN : slabOf(lv, i)), -0.05, (i) => (lv === 'down' ? shade(finishFor(layout.terminals.buildings[i].name).slab, 0.9) : finishFor(layout.terminals.buildings[i].name).slab), plan.paving);
+    joinSteps(floor, layout.terminals.buildings.map((b) => b.poly), (i) => (lv === 'down' && !reachesArrivals(layout.terminals.buildings[i], plan.storeys[i]) ? NaN : slabOf(lv, i)), FINISH_HEIGHT.slab, (i) => (lv === 'down' ? shade(finishFor(layout.terminals.buildings[i].name).slab, 0.9) : finishFor(layout.terminals.buildings[i].name).slab), plan.paving);
     // One continuous gallery floor, slightly above the adjoining slabs where their footprints overlap.
-    if (lv === 'up' && gallery) fillClear(floor, gallery, plan.paving, levelAt('up', ...middle(gallery)), -0.025, finishFor('Terminal 2').slab, UV);
+    if (lv === 'up' && gallery) fillClear(floor, gallery, plan.paving, levelAt('up', ...middle(gallery)), FINISH_HEIGHT.overlap, finishFor('Terminal 2').slab, UV);
     const mesh = solidMesh(floor, tiles, `interior-${lv}-floor`, false);
     // Drawn after the paint on the ground: the paint is pulled towards the camera so the layers on
     // the ground do not fight, and from far off that is enough to cover a floor half a metre up.
@@ -498,7 +498,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       const finish = finishAt(a.poly.outer[0], a.poly.outer[1]);
       const colour = a.kind === 'gate' ? finish.carpet : a.kind === 'checkin' || a.kind === 'claim' ? finish.slab : look.colour;
       const room = a.kind === 'customs' && fittings.customsExits.find((e) => e.room === i);
-      lay(entry.builder, room ? { outer: room.outline } : a.poly, lv, 0.02, colour, UV);
+      lay(entry.builder, room ? { outer: room.outline } : a.poly, lv, FINISH_HEIGHT.room, colour, UV);
     }
     const ranks = [...new Set([...byLevel.values()].map((e) => e.rank))].sort((p, q) => p - q);
     for (const [key, e] of byLevel) {
@@ -526,14 +526,14 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       const half = Math.hypot(x1 - x0, y1 - y0) / 2 + 1.2;
       const ux = Math.cos(along), uy = Math.sin(along);
       const outer = [[-half, -1], [half, -1], [half, 1], [-half, 1]].flatMap(([u, v]) => [cx + ux * u - uy * v, cy + uy * u + ux * v]);
-      fillPolygon(rug, { outer }, h + 0.035, finishAt(cx, cy).carpet, UV);
+      fillPolygon(rug, { outer }, h + FINISH_HEIGHT.rug, finishAt(cx, cy).carpet, UV);
     }
     for (const f of fittings.items) {
       if (f.kind !== 'waitingSeats' || level(f.floor) !== lv) continue;
       const [c, s] = [Math.cos(f.heading), Math.sin(f.heading)];
       const half = f.length / 2 + 0.5;
       const outer = [[-half, -2], [half, -2], [half, 1], [-half, 1]].flatMap(([u, v]) => [f.x + c * u - s * v, f.y + s * u + c * v]);
-      fillPolygon(rug, { outer }, plan.heightAt(f.floor, f.x, f.y) + 0.035, finishAt(f.x, f.y).carpet, UV);
+      fillPolygon(rug, { outer }, plan.heightAt(f.floor, f.x, f.y) + FINISH_HEIGHT.rug, finishAt(f.x, f.y).carpet, UV);
     }
     const m = new THREE.Mesh(rug.build(), carpetOverlay);
     m.name = lv === 'up' ? 'interior-gate-carpet' : 'interior-customs-carpet';
@@ -682,8 +682,8 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       if (room.floor !== floorName) continue;
       const building = plan.buildingAt(...middle(room.poly));
       if (lv === 'down' && lower.raised.includes(building)) {
-        fillOver(frame, room.poly, layout.terminals.buildings[building].poly, slabOf(lv, building), 0.02, BACK_OF_HOUSE, 0, plan.paving);
-      } else if (lv === 'up' || !lower.wings.includes(building)) lay(frame, room.poly, lv, 0.02, BACK_OF_HOUSE, 0);
+        fillOver(frame, room.poly, layout.terminals.buildings[building].poly, slabOf(lv, building), FINISH_HEIGHT.room, BACK_OF_HOUSE, 0, plan.paving);
+      } else if (lv === 'up' || !lower.wings.includes(building)) lay(frame, room.poly, lv, FINISH_HEIGHT.room, BACK_OF_HOUSE, 0);
       const r = room.poly.outer;
       for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
         for (const [x0, y0, x1, y1] of withDoors(r[j], r[j + 1], r[i], r[i + 1], room.doors)) wall(x0, y0, x1, y1, BACK_WALL, building);
