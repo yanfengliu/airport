@@ -13,6 +13,7 @@ import type { ClaimProvider } from './claim-case.ts';
 import { setDown } from './customs-case.ts';
 import type { PassengerCase } from '../../sim/terminal/baggage-claim.ts';
 import type { Terminals } from '../../sim/terminal/terminals.ts';
+import type { CafeCups } from '../static/cafe-table.ts';
 import { FLOOR } from '../../sim/terminal/plan.ts';
 import { memberOnTurn, turningParty } from './bridge-formation.ts';
 import { MAX_PARTY_MEMBERS, memberTraits, PartyMemberStore, type MemberPose } from './party-members.ts';
@@ -194,6 +195,7 @@ export class PeopleLayer {
   fittings: Fittings | null = null;
   claims: ClaimProvider | null = null;
   counters: Pick<Terminals, 'counterParty'> | null = null;
+  cafeCups?: CafeCups;
   private readonly checked: ClaimTravellers;
   private readonly footShadows: FootShadows;
   private readonly claimRows = new ClaimRows();
@@ -493,6 +495,7 @@ export class PeopleLayer {
     this.reach2 = reach * Math.abs(reach);
     for (const crowd of this.crowds.values()) crowd.begin();
     this.bags.begin();
+    this.cafeCups?.begin();
     if (near) this.drawNear(people, alpha);
     else this.drawnNear.fill(0, 0, people.high);
     this.footShadows.update(this.crowds.values());
@@ -763,7 +766,7 @@ export class PeopleLayer {
         let frame: number;
         let cycle = 0;
         if (sitting) {
-          frame = crowd.pose('sit')[0];
+          frame = this.cafeCups?.pose(people, id, member, crowd.model, bodyScale, this.time) ?? crowd.pose('sit')[0];
         } else if (memberWalking) {
           // Each member's walk/run cycle is timed to THEIR OWN ground distance covered and personal
           // stride-length factor so companions walk asynchronously with slightly different gaits.

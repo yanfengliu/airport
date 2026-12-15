@@ -1,9 +1,11 @@
 import { Matrix4, MeshBasicMaterial, Vector3 } from 'three';
 import { expect, it } from 'vitest';
+import { PeopleLayer, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
 import { CafeCups, cafeTable } from '../src/render/static/cafe-table.ts';
 import { MODEL_OF } from '../src/render/static/interiors.ts';
+import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
-import { ACT, People, POSE, ROLE } from '../src/sim/terminal/people.ts';
+import { ACT, People, POSE, ROLE, STEP } from '../src/sim/terminal/people.ts';
 import { FLOOR } from '../src/sim/terminal/plan.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
@@ -87,4 +89,45 @@ it('serves on sitting, clears on leaving and never serves gate seats or a reserv
   p.remove(guest);
   drinks.update(p, 4);
   expect(drinks.mesh.count).toBe(0);
+});
+
+it('lifts the served cup with its diner and restores the same pose after zooming or pausing', () => {
+  const { fittings, plan } = terminal();
+  const { first, floor } = fittings.groups.find(g => g.kind === 'food')!;
+  const [x, y] = fittings.seats.slice(3 * first, 3 * first + 2);
+  const people = new People(1, [], () => 0);
+  const id = people.add(ROLE.passenger, floor, x, y, 1, 0, 0);
+  people.h[id] = people.ph[id] = plan.heightAt(floor, x, y);
+  people.setScript(id, [STEP.wait, 120]);
+  people.seat[id] = first;
+  people.pose[id] = POSE.sitting;
+  people.step(100, CONFIG.dt, 0, 1);
+  expect(people.stayStarted(id)).toBe(100);
+  const layer = new PeopleLayer(8, loadModelsFromDisk([TRAVELLERS[0][0]]));
+  const drinks = cups();
+  layer.fittings = fittings;
+  layer.cafeCups = drinks;
+  const draw = (time: number, distance = 22) => {
+    layer.update(people, 1, distance, x, y, time);
+    drinks.update(people, Math.floor(time / CONFIG.dt));
+    const m = new Matrix4();
+    drinks.mesh.getMatrixAt(0, m);
+    return new Vector3(-0.26, 0.7915, 0.1).applyMatrix4(m);
+  };
+  const rest = draw(100);
+  expect(drinks.mesh.count).toBe(1);
+  // This rig's mouth lifts the mug centre by 25–39 cm depending on stature.
+  let time = 100, peak = rest.y;
+  for (let i = 1; i < 40 * 15; i++) {
+    const t = 100 + i / 15, height = draw(t).y;
+    if (height > peak) { peak = height; time = t; }
+  }
+  expect(peak - rest.y).toBeGreaterThan(0.25);
+  expect(peak - rest.y).toBeLessThan(0.39);
+  const raised = draw(time), version = drinks.mesh.instanceMatrix.version;
+  expect(draw(time)).toEqual(raised);
+  expect(drinks.mesh.instanceMatrix.version).toBe(version);
+  expect(draw(time, 650)).toEqual(rest);
+  expect(draw(time)).toEqual(raised);
+  expect(draw(people.until[id] - 0.1)).toEqual(rest);
 });

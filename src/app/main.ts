@@ -179,6 +179,7 @@ async function start(): Promise<void> {
     if (next !== 'off') ensureInteriors();
     if (interiors) {
       interiors.show(next);
+      peopleLayer.cafeCups = interiors.cafeCups;
       if (next === 'off' || next === 'baggage') interiors.clearDrawnBags();
     }
     baggageLogisticsLayer.setInside(next, interiors?.arrivalsFloorAt);

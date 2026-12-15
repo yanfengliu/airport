@@ -204,6 +204,7 @@ export interface Interiors {
   arrivalsFloorAt(x: number, y: number): number | null;
   /** Show one level, building it first if it is not built yet, and hide the others; 'off' hides them all. */
   show(level: InsideLevel | 'off'): void;
+  readonly cafeCups: CafeCups | undefined;
   /** Move the bags and trays; `time` is the simulation's clock, seconds; furniture shows when the camera is near enough. */
   update(terminals: Terminals, time: number, cameraDistance?: number, eye?: THREE.Vector3, focus?: THREE.Vector3): void;
   /** Drawn claim-belt, baggage-office-pen and check-in-belt bags on the last frame. */
@@ -1021,6 +1022,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     baggage: groups.baggage,
     build,
     built: (which) => ready.has(which),
+    get cafeCups() { return groups.up.visible ? cups : undefined; },
     arrivalsFloorAt: (x, y) => common().lower.contains(x, y) ? levelAt('down', x, y) : null,
     show(which): void {
       if (which !== 'off') build(which);

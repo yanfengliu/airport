@@ -1408,6 +1408,14 @@ export class People {
     this.mark(id);
   }
 
+  /** Start of the current timed stay, so a motion can fit entirely within
+   * the stay even if it first comes into view partway through. */
+  stayStarted(id: number): number | undefined {
+    if (this.act[id] !== ACT.wait) return;
+    const at = id * STEPS * 2 + this.pc[id] * 2;
+    if (this.script[at] === STEP.wait) return this.until[id] - this.script[at + 1];
+  }
+
   /** Reached the point or seat being walked to: sit down, or face the way the point says. */
   private arrive(id: number): void {
     const aim = this.aim[id];

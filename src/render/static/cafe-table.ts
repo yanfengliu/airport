@@ -2,6 +2,7 @@ import { BufferGeometry, DynamicDrawUsage, InstancedMesh, Matrix4, type Material
 import { ACT, POSE, type People } from '../../sim/terminal/people.ts';
 import { CHAIR_OUT, type Fittings } from '../../sim/terminal/fittings.ts';
 import { placement, type Model } from '../models/library.ts';
+import { cafeMotion, placeCafeCup } from '../models/cafe-motion.ts';
 
 /** The library asset comes dressed with two coffees and a spare chair. The
  * spare projects 20 cm into the aisle and can hit the next set at a table for
@@ -42,6 +43,11 @@ export class CafeCups {
   private readonly places: (Matrix4 | undefined)[] = [];
   private lastPeople?: People;
   private lastStep = -Infinity;
+  private readonly served: number[] = [];
+  private readonly moving = new Map<number, { seen: number; model: Model; frame: number; scale: number }>();
+  private readonly lifted = new Matrix4();
+  private draw = 0;
+  private changed = false;
 
   constructor(fittings: Fittings, cup: BufferGeometry, material: Material, height: (floor: number, x: number, y: number) => number) {
     const { seats } = fittings;
@@ -64,18 +70,50 @@ export class CafeCups {
     this.mesh.instanceMatrix.setUsage(DynamicDrawUsage);
   }
 
+  /** Only a nearby animated character can pick up a cup. The figure and
+   * the cup use the same baked frame, including at fractional clock times. */
+  begin(): void { this.draw++; }
+
+  pose(p: People, id: number, member: number, model: Model, scale: number, time: number): number | undefined {
+    const seat = p.seat[id] + member;
+    if (!this.places[seat]) return;
+    const since = p.stayStarted(id);
+    if (since === undefined) return;
+    const frame = cafeMotion(model, time, p.serial[id], member, scale, since, p.until[id]);
+    if (frame === model.info.poses?.sit?.[0]) return;
+    const last = this.moving.get(seat);
+    if (last && last.model === model && last.frame === frame && last.scale === scale) last.seen = this.draw;
+    else {
+      this.moving.set(seat, { seen: this.draw, frame, model, scale });
+      this.changed = true;
+    }
+    return frame;
+  }
+
   update(p: People, step: number): void {
-    if (p === this.lastPeople && this.lastStep === step) return;
-    this.lastPeople = p;
-    this.lastStep = step;
-    let count = 0;
-    for (let id = 0; id < p.high; id++) {
-      if (!p.alive[id] || p.act[id] === ACT.away || p.pose[id] !== POSE.sitting || p.seat[id] < 0) continue;
-      const first = p.seat[id];
-      for (let k = 0; k < p.size[id]; k++) {
-        const at = this.places[first + k];
-        if (at) this.mesh.setMatrixAt(count++, at);
+    for (const [seat, pose] of this.moving) {
+      if (pose.seen === this.draw) continue;
+      this.moving.delete(seat);
+      this.changed = true;
+    }
+    if (p !== this.lastPeople || this.lastStep !== step) {
+      this.lastPeople = p;
+      this.lastStep = step;
+      this.served.length = 0;
+      for (let id = 0; id < p.high; id++) {
+        if (!p.alive[id] || p.act[id] === ACT.away || p.pose[id] !== POSE.sitting || p.seat[id] < 0) continue;
+        const first = p.seat[id];
+        for (let k = 0; k < p.size[id]; k++) if (this.places[first + k]) this.served.push(first + k);
       }
+      this.changed = true;
+    }
+    if (!this.changed) return;
+    this.changed = false;
+    let count = 0;
+    for (const seat of this.served) {
+      const at = this.places[seat]!;
+      const sip = this.moving.get(seat);
+      this.mesh.setMatrixAt(count++, sip ? placeCafeCup(this.lifted, at, sip.model, sip.frame, sip.scale) : at);
     }
     this.mesh.count = count;
     if (count) {
