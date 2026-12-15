@@ -24,8 +24,9 @@ export function claimStances(fittings: Fittings, plan: TerminalPlan, people: Peo
         best = j; distance = d;
       }
       if (best < 0) continue;
+      const waitCell=plan.claimAisles.approachCell(grid,spots[best],spots[best+1]);
+      if (waitCell<0) continue;
       const waitPoint = people.addPoint(spots[best],spots[best+1],face);
-      const waitCell=grid.cellAt(spots[best],spots[best+1]);
       stances.push({x,y,phase,waitCell,waitPoint,touchPoint:people.addPoint(x,y,face),
         approach:{x:spots[best],y:spots[best+1]},entry:{x:grid.cx[waitCell],y:grid.cy[waitCell]}});
     }

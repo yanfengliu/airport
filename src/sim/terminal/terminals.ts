@@ -1250,6 +1250,7 @@ export class Terminals {
     }
     for (const w of customsWalls) this.eachPiece(w.floor, w.pts, onlyStoodRound);
     for (const [floor, ax, ay, bx, by, through] of fittedWalls) this.plan.grids[floor].addWall(ax, ay, bx, by, through);
+    this.plan.claimAisles.includeCarousels(this.fittings.carousels, this.plan.grids[FLOOR.arrivals], WALL_THROUGH);
     this.people.obstacles = obstacles;
     // Every exit stands where those leaving the airside walk to it through nothing (`clearExit`).
     for (const [area, exit] of this.plan.exit) this.clearExit(area, exit, obstacles[FLOOR.landside]);
@@ -1387,7 +1388,7 @@ export class Terminals {
     this.claimLines = this.claimStances.map((fronts, belt) => {
       const waits = [], grid = this.plan.grids[FLOOR.arrivals], spots = this.fittings.claimSpots[belt];
       for (let i=0;i<spots.length;i+=3) {
-        const x=spots[i], y=spots[i+1], cell=grid.cellAt(x,y);
+        const x=spots[i], y=spots[i+1], cell=this.plan.claimAisles.approachCell(grid,x,y);
         if (cell>=0) waits.push({x,y,cell,point:this.people.addPoint(x,y,spots[i+2])});
       }
       const vestibule = receiving[belt].map(cell => {

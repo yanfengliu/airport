@@ -11,11 +11,12 @@ const side = (member:number) => member % 2 ? 1 : -1;
 const clamp = (x:number,min:number,max:number) => Math.max(min,Math.min(max,x));
 const turn = (to:number,from:number) => Math.atan2(Math.sin(to-from),Math.cos(to-from));
 
-interface Hull { ring:number[]; west:number; east:number; north:number; south:number }
+interface Hull { ring:number[]; radius:number; west:number; east:number; north:number; south:number }
 interface State { serial:number; x:number; y:number; angle:number }
 export interface ClaimRow { cos:number; sin:number; spread:number; entrance:number; offsetX:number; offsetY:number }
 
 export function placeInClaimRow(row:ClaimRow, member:number, size:number, x:number, y:number, fromWide=false):[number,number] {
+  if (size===1) return [x+row.offsetX,y+row.offsetY];
   let left=side(member)*((member<2 ? .31 : .275)*(1-row.spread)+MEMBER_OFFSET[member]*row.spread);
   let back=member<2 ? 0 : .75*(1-row.spread);
   if (fromWide && row.entrance<1) {
@@ -28,11 +29,14 @@ export function placeInClaimRow(row:ClaimRow, member:number, size:number, x:numb
   return [x + row.offsetX + left*row.cos - back*row.sin, y + row.offsetY + left*row.sin + back*row.cos];
 }
 
-function surveyedHulls(fittings:Fittings):Hull[] {
-  return fittings.carousels.flatMap(c => {
-    if (!c.track) return [];
-    const ring=c.track.outline, xs=ring.filter((_,i)=>i%2===0), ys=ring.filter((_,i)=>i%2===1);
-    return [{ring,west:Math.min(...xs),east:Math.max(...xs),south:Math.min(...ys),north:Math.max(...ys)}];
+function beltHulls(fittings:Fittings):Hull[] {
+  return fittings.carousels.map(c => {
+    // A round-ended unit is the set of points within one radius of a line.
+    // Following that line gives a smooth normal around both semicircles.
+    const half=(c.length-c.width)/2, dx=half*Math.cos(c.heading), dy=half*Math.sin(c.heading);
+    const ring=c.track?.outline ?? [c.x-dx,c.y-dy,c.x+dx,c.y+dy], radius=c.track ? 0 : c.width/2;
+    const xs=ring.filter((_,i)=>i%2===0), ys=ring.filter((_,i)=>i%2===1);
+    return {ring,radius,west:Math.min(...xs)-radius,east:Math.max(...xs)+radius,south:Math.min(...ys)-radius,north:Math.max(...ys)+radius};
   });
 }
 
@@ -46,20 +50,24 @@ export class ClaimRows {
 
   at(fittings:Fittings|null, aisles:ClaimAisles|undefined, id:number, serial:number, size:number,
     x:number,y:number,heading:number):ClaimRow|undefined {
-    if (!fittings || !aisles || size<2 || size>4) return;
-    if (this.fittings!==fittings) { this.fittings=fittings; this.hulls=surveyedHulls(fittings); this.parties.clear(); }
+    if (!fittings || !aisles || size<1 || size>4) return;
+    if (this.fittings!==fittings) { this.fittings=fittings; this.hulls=beltHulls(fittings); this.parties.clear(); }
     let d=Infinity, nx=0, ny=0;
+    const reach=size===1 ? CLAIM_BODY_CLEARANCE : 12;
     for (const h of this.hulls) {
-      if (x<h.west-12 || x>h.east+12 || y<h.south-12 || y>h.north+12) continue;
+      if (x<h.west-reach || x>h.east+reach || y<h.south-reach || y>h.north+reach) continue;
       const r=h.ring;
       for (let i=0,j=r.length-2;i<r.length;j=i,i+=2) {
         const dx=r[i]-r[j], dy=r[i+1]-r[j+1];
         const along=clamp(((x-r[j])*dx+(y-r[j+1])*dy)/(dx*dx+dy*dy),0,1);
         const vx=x-r[j]-along*dx, vy=y-r[j+1]-along*dy, gap=Math.hypot(vx,vy);
-        if (gap<d) { d=gap; nx=vx/gap; ny=vy/gap; }
+        if (gap>0 && gap-h.radius<d) { d=gap-h.radius; nx=vx/gap; ny=vy/gap; }
+        if (h.radius) break; // One centreline segment.
       }
     }
-    if (d>=12) { this.parties.delete(id); return; }
+    if (d>=reach) { this.parties.delete(id); return; }
+    const shift=Math.max(0, CLAIM_BODY_CLEARANCE-d), offsetX=shift*nx, offsetY=shift*ny;
+    if (size===1) return {cos:1,sin:0,spread:0,entrance:1,offsetX,offsetY};
     const old=this.parties.get(id);
     const following=old?.serial===serial && Math.hypot(x-old.x,y-old.y)<6;
     let angle=following ? old.angle : heading+Math.PI/2;
@@ -70,14 +78,13 @@ export class ClaimRows {
       else angle+=clamp(turn(heading+Math.PI/2,angle),-travel*.65,travel*.65)*(1-spread);
     }
     const radius=MEMBER_OFFSET[size-1];
-    const shift=Math.max(0, CLAIM_BODY_CLEARANCE-d), offsetX=shift*nx, offsetY=shift*ny;
     if (d<CLAIM_BODY_CLEARANCE+2*radius) {
       let tangent=Math.atan2(nx,-ny);
       if (Math.cos(tangent-angle)<0) tangent+=Math.PI;
       const allowed=clamp((d-CLAIM_BODY_CLEARANCE)/(2*radius),0,1)*Math.PI/2;
       angle=tangent+clamp(turn(angle,tangent),-allowed,allowed);
       // A gently indented surveyed polygon can have a second face close to a
-      // supporting tangent. Check the whole row against all four real islands.
+      // supporting tangent. Check the whole row against all nearby islands.
       const clear=(a:number) => {
         const u=Math.cos(a)*radius, v=Math.sin(a)*radius;
         return aisles.clear(x+offsetX-u,y+offsetY-v,x+offsetX+u,y+offsetY+v);
