@@ -35,6 +35,62 @@ const SIDE = HALF + CUT_MARGIN;
 beforeAll(() => standInCanvases());
 afterAll(() => vi.unstubAllGlobals());
 
+it('opens both lanes of a shallow curb to the bend where it meets grade', () => {
+  const roads = roadsOf([{ pts: [[0, 0, -0.1], [24, 0, 0], [36, 3, 0]], lanes: 2, back: 0, cls: 'secondary' }], 10);
+  roads.edges[0].curb = { floor: 'arrivals', building: 0, from: 0, to: roads.edges[0].len, at: [12, 0] };
+  const built = buildCuttings(cuttings(roads, ELEVATED_FROM));
+  const openings = named(built, 'cutting-openings');
+  const floors = named(built, 'cutting-floors');
+  const road = meshesOf(buildRoads(roads)).filter((mesh) => mesh.geometry.hasAttribute('roadOffset'));
+  const ray = new THREE.Raycaster();
+  ray.ray.direction.set(0, -1, 0);
+  for (const x of [14, 20, 22, 23, 24, 26]) for (const y of [-1.7, 1.7]) {
+    ray.ray.origin.set(x, 10, -y);
+    const hit = ray.intersectObjects(road, false)[0];
+    expect(hit, 'paving at ' + x + ', ' + y).toBeDefined();
+    const z = hit.point.y;
+    if (x <= 23) expect(z).toBeLessThan(0);
+    if (x >= 26) expect(z).toBeCloseTo(0, 6);
+    const below = z < -1e-6;
+    expect(ray.intersectObject(openings, false).length > 0, 'opening at ' + x + ', ' + y).toBe(below);
+    if (below) {
+      const floor = ray.intersectObject(floors, false)[0].point.y;
+      expect(floor).toBeLessThan(z);
+      expect(z - floor).toBeLessThan(0.08);
+    }
+  }
+});
+
+it('keeps every real curb exposed in both lanes through its final centimetre below grade', () => {
+  const layout = loadLayoutFromDisk();
+  const built = buildCuttings(cuttings(layout.roads, ELEVATED_FROM));
+  const openings = named(built, 'cutting-openings');
+  const crossings = named(built, 'cutting-crossings');
+  const ray = new THREE.Raycaster();
+  ray.ray.direction.set(0, -1, 0);
+  const tested = new Set<number>();
+  for (const [id, edge] of layout.roads.edges.entries()) {
+    if (!edge.curb) continue;
+    const p = edge.pts;
+    for (let k = 3; k < p.length; k += 3) {
+      const [az, bz] = [p[k - 1], p[k + 2]];
+      if ((az < -0.01) === (bz < -0.01)) continue;
+      const t = (-0.01 - az) / (bz - az);
+      const [dx, dy] = [p[k] - p[k - 3], p[k + 1] - p[k - 2]];
+      const len = Math.hypot(dx, dy);
+      for (const off of [-1.7, 0, 1.7]) {
+        const x = p[k - 3] + dx * t + dy * off / len;
+        const y = p[k - 2] + dy * t - dx * off / len;
+        ray.ray.origin.set(x, 10, -y);
+        expect(ray.intersectObject(openings, false).length, 'curb ' + id).toBeGreaterThan(0);
+        expect(ray.intersectObject(crossings, false), 'curb ' + id).toHaveLength(0);
+      }
+      tested.add(id);
+    }
+  }
+  expect(tested.size).toBeGreaterThanOrEqual(4);
+});
+
 /** A mesh's corners in map coordinates (x east, y north, h up), triangle by triangle, with the normal stored at each. */
 interface Corner {
   x: number;

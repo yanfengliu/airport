@@ -18,7 +18,7 @@
 import type { Roads } from './layout.ts';
 import { roadWidth } from './road-spec.ts';
 
-/** A road lower than this below the ground, metres, is in a cutting there. */
+/** Open a cutting below this depth in metres. Curb roads are exposed right to grade. */
 export const CUT_BELOW = 0.02;
 /** From the edge of a road's paving to the wall of its cutting, metres. */
 export const CUT_MARGIN = 0.6;
@@ -65,6 +65,8 @@ export interface Cuttings {
 
 /** One part of the floor: a road's stretch below the ground, a tunnel's open end, or what fills out a node. */
 interface Piece {
+  /** Level where a rising road meets the ground. Other pieces use -CUT_BELOW. */
+  threshold?: number;
   /** Nine numbers a triangle. */
   tris: number[];
   /** Its outline, six numbers a stretch, the floor on the left. */
@@ -293,12 +295,15 @@ export function cuttings(roads: Roads, deckFrom: number): Cuttings {
   };
   /** The paving of what is on the ground, six numbers a triangle. */
   const level: number[] = [];
-  const sunk = (a: Section, b: Section): boolean => (a.z + b.z) / 2 < -CUT_BELOW;
 
   for (const e of roads.edges) {
     if (e.tunnel) continue;
-    const all = sections(e.pts, roadWidth(e) / 2 + CUT_MARGIN, -CUT_BELOW);
-    const paved = sections(e.pts, roadWidth(e) / 2, -CUT_BELOW);
+    // At the T1 Arrivals crosswalk the last 2 cm of rise take 4.58 m.
+    // Keep the asphalt and its markings exposed until the curb reaches grade.
+    const threshold = e.curb ? 0 : -CUT_BELOW;
+    const sunk = (a: Section, b: Section): boolean => (a.z + b.z) / 2 < threshold;
+    const all = sections(e.pts, roadWidth(e) / 2 + CUT_MARGIN, threshold);
+    const paved = sections(e.pts, roadWidth(e) / 2, threshold);
     let run: Section[] = [];
     for (let i = 0; i < all.length; i += 1) {
       // There is a section wherever the road crosses the ground, so each piece between two is below it or is not.
@@ -306,7 +311,7 @@ export function cuttings(roads: Roads, deckFrom: number): Cuttings {
       const after = i + 1 < all.length && sunk(all[i], all[i + 1]);
       if (before || after) run.push(all[i]);
       if (!after) {
-        if (run.length >= 2) pieces.push(stretch(run));
+        if (run.length >= 2) pieces.push({ ...stretch(run), threshold });
         run = [];
       }
       if (i + 1 < all.length && !after && (all[i].z + all[i + 1].z) / 2 <= deckFrom) {
@@ -411,11 +416,12 @@ export function cuttings(roads: Roads, deckFrom: number): Cuttings {
   const out: Cuttings = { floor: [], walls: [], mouths: [], over: [], ends: open };
   for (const p of pieces) {
     out.floor.push(...p.tris);
+    const threshold = p.threshold ?? -CUT_BELOW;
     for (let at = 0; at < p.rim.length; at += 6) {
       const [ax, ay, az, bx, by, bz] = p.rim.slice(at, at + 6);
       const length = Math.hypot(bx - ax, by - ay);
       // No wall where the floor is at the ground: a road coming up out of its cutting.
-      if (length < 1e-6 || (az >= -CUT_BELOW - 1e-9 && bz >= -CUT_BELOW - 1e-9)) continue;
+      if (length < 1e-6 || (az >= threshold - 1e-9 && bz >= threshold - 1e-9)) continue;
       // A mouth is in a wall that stands all the way across its opening, which is as wide as the tunnel's road.
       const mouth = p.mouth && at === p.mouth.at * 6 ? p.mouth : null;
       let lowest = 0;
