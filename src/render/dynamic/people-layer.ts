@@ -7,6 +7,8 @@
 import * as THREE from 'three';
 import { foundryPassengers, foundryStaff } from '../models/foundry-wardrobe.ts';
 import { withClaimMotions } from '../models/claim-motion.ts';
+import { registerMotion } from '../models/register-motion.ts';
+import { Payments } from './payment.ts';
 import { ClaimRows, placeInClaimRow } from './claim-row.ts';
 import { carryingPlace, ClaimTravellers } from './claim-travellers.ts';
 import type { ClaimProvider } from './claim-case.ts';
@@ -194,7 +196,8 @@ export class PeopleLayer {
   /** The seats the simulation sits people in, for drawing a party seated in a row. */
   fittings: Fittings | null = null;
   claims: ClaimProvider | null = null;
-  counters: Pick<Terminals, 'counterParty'> | null = null;
+  counters: Pick<Terminals, 'counterParty'> & Partial<Pick<Terminals, 'activeCheckout'>> | null = null;
+  private readonly payments: Payments;
   cafeCups?: CafeCups;
   private readonly checked: ClaimTravellers;
   private readonly footShadows: FootShadows;
@@ -304,7 +307,8 @@ export class PeopleLayer {
     this.farBags=new LuggageBatches(models,'luggage-far',capacity,'distant');
     this.group.add(this.bags.group,this.farBags.group);
     this.footShadows = new FootShadows(Math.min(capacity, NEAR_MOST + MAX_PARTY_MEMBERS));
-    this.group.add(this.footShadows.mesh);
+    this.payments = new Payments(Math.min(capacity, NEAR_MOST));
+    this.group.add(this.footShadows.mesh, this.payments.group);
   }
 
   private makeFarMeshes(cap: number): [THREE.InstancedMesh, THREE.InstancedMesh] {
@@ -496,6 +500,7 @@ export class PeopleLayer {
     for (const crowd of this.crowds.values()) crowd.begin();
     this.bags.begin();
     this.cafeCups?.begin();
+    this.payments.begin();
     if (near) this.drawNear(people, alpha);
     else this.drawnNear.fill(0, 0, people.high);
     this.footShadows.update(this.crowds.values());
@@ -503,6 +508,7 @@ export class PeopleLayer {
     this.checked.end();
     for (const crowd of this.crowds.values()) crowd.end();
     this.bags.end();
+    this.payments.end();
   }
 
   /** Moves on how far through the walk they are, by the distance walked since last drawn; true for someone new in the place. */
@@ -646,6 +652,12 @@ export class PeopleLayer {
       const cases = this.claims?.passengerCases(id, this.time);
       const owned = this.inHand(id, cases, people.h[id]);
       const atTill = !walking && !sitting && people.role[id] === ROLE.passenger ? this.counters?.counterParty(id, serial) : undefined;
+      const ringing = partyAct && people.doing[id] === DOING.ring;
+      const checkout = atTill || ringing ? this.counters?.activeCheckout?.(id, serial) : undefined;
+      const reach = CONFIG.concessions.checkout.reachSeconds;
+      // Insert a chip card, leave it in the reader while the payment clears,
+      // and make a second reach to collect it. A tap needs just the first.
+      const collect = checkout && atTill && checkout.method === 'chip' && this.time >= checkout.due - reach && this.time < checkout.due;
       const row = !sitting && !queued && !people.curb[id] && people.role[id]===ROLE.passenger && people.floor[id]===FLOOR.arrivals
         ? this.claimRows.at(this.fittings,people.claimAisles,id,serial,size,x,y,facing) : undefined;
       const abreast = this.abreast[id];
@@ -739,7 +751,8 @@ export class PeopleLayer {
       // Pass 2: draw each member with their own async walk/idle cycle, gait cadence, posture and luggage.
       for (let member = 0; member < size; member += 1) {
         const crowd = this.crowdOf(people, id, member);
-        const acting = member > 0 && people.doing[id] === DOING.pay ? undefined : partyAct;
+        const acting = member > 0 && people.doing[id] === DOING.pay ? undefined
+          : !member && collect ? ACT_CLIP[DOING.pay] : partyAct;
         if (!crowd) continue;
         const outfit = mix(serial, 23 + member) % OUTFITS;
         const tall = 0.94 + (mix(serial, 31 + member) % 120) / 1000;
@@ -749,7 +762,7 @@ export class PeopleLayer {
         const corner = turn ? memberOnTurn(turn, member, size) : null;
         const mx = corner ? corner.x : pose.x;
         const my = corner ? corner.y : pose.y;
-        const face = corner ? corner.face : pose.face;
+        let face = corner ? corner.face : pose.face;
         const memberWalking = !sitting && pose.walking;
         // A bag of their own, as many members as the party has bags: a checked case until bag drop,
         // then a cabin bag; none while the claim draws cases they have taken off a belt, in their
@@ -764,6 +777,7 @@ export class PeopleLayer {
           return clip && crowd.model.info.poses?.[clip] ? clip : bare;
         };
         let frame: number;
+        let fitted = false;
         let cycle = 0;
         if (sitting) {
           frame = this.cafeCups?.pose(people, id, member, crowd.model, bodyScale, this.time) ?? crowd.pose('sit')[0];
@@ -784,9 +798,16 @@ export class PeopleLayer {
           // A single reach and withdrawal when the customer pays. Cashiers
           // work at different rhythms and are not synchronised to the clock.
           const period = acting[1];
-          const phase = people.doing[id] === DOING.pay ? Math.max(0, 1 - (people.doingUntil[id] - this.time) / period)
+          const phase = collect ? 1 - (checkout.due - this.time) / period
+            : people.doing[id] === DOING.pay ? Math.max(0, 1 - (people.doingUntil[id] - this.time) / period)
             : this.time / period + (people.doing[id] === DOING.ring ? pose.traits.idleOffset : 0);
           frame = first + (Math.floor((((phase % 1) + 1) % 1) * count) % count);
+          if (checkout && !member && (ringing || collect || people.doing[id] === DOING.pay)) {
+            const next = registerMotion(crowd.model, checkout.site, ringing ? 'ring' : checkout.method, phase, bodyScale, frame);
+            fitted = next !== frame;
+            if (fitted) face = checkout.site.facing + (ringing ? 0 : Math.PI);
+            frame = next;
+          }
         } else {
           // Each standing person breathes and shifts weight at their own idle tempo and phase.
           const [first, count] = crowd.pose(held('idle', false, false));
@@ -807,12 +828,21 @@ export class PeopleLayer {
           const px = at?.x ?? mx, py = at?.y ?? my, ph = at?.height ?? feet;
           // Subtle personal torso posture and stride rhythm for free-handed walkers (kept 0 with
           // bags or on jet bridges so every luggage handle grip and doorway ray stays exact).
-          const freeHanded = !sitting && !people.bridge[id] && style === undefined && !owned?.length;
+          const freeHanded = !sitting && !fitted && !people.bridge[id] && style === undefined && !owned?.length;
           const hipPitch = freeHanded
             ? (memberWalking ? pose.traits.gaitLean + pose.traits.gaitBob * Math.sin(cycle * Math.PI * 4) : pose.traits.gaitLean * 0.5)
             : 0;
           const hipHeight = freeHanded ? 0.92 * bodyScale : 0;
           crowd.add(px, py, ph, face, frame, outfit, bodyScale, hipPitch, hipHeight);
+          if (checkout && atTill && !member && this.time >= checkout.tender) {
+            const { method, site, tender, due } = checkout;
+            const inserted = method === 'chip' && this.time >= tender + reach / 2 && this.time < due - reach / 2;
+            const item = inserted ? registerMotion(crowd.model, site, method, 0.5, bodyScale, -1) : frame;
+            if (inserted || (fitted && (method !== 'cash' || this.time <= tender + reach / 2))) {
+              this.payments.present(crowd.model, item, bodyScale, method === 'cash', site.customer[0], site.customer[1],
+                ph, site.facing + Math.PI);
+            }
+          }
           this.recordPerson(serial, px, py, ph, personH);
         }
         // Their bag in their right hand, or beside their seat, until it is through the aircraft's door.

@@ -28,13 +28,22 @@ it('walks up, waits in order, pays one clerk and carries a matching receipt to t
           observed.add(order);
           if (j && !waiting++) expect(t.inspectPerson(serial)?.now).toMatch(/in line at .*ahead/i);
         }
-        if (started === null) continue;
+        if (started === null) {
+          if (t.activeCheckout(person, serial)) throw Error('The party is still in line');
+          continue;
+        }
         if (sim.time === started) {
           expect(t.counterParty(person, serial)).toBe(t.counterAt(shop)?.parties[0]);
           expect(t.counterParty(person, serial + 1)).toBeUndefined();
           const clerk = t.workerAt('shop:' + shop.id);
           expect(clerk).toBeGreaterThanOrEqual(0);
           expect(people.doing[clerk]).toBe(DOING.ring);
+          const site = t.counterAt(shop), tender = started + handling;
+          const served = site?.register ? { site, method: order.method, tender, due: tender + order.payment } : undefined;
+          expect(t.activeCheckout(person, serial)).toEqual(served);
+          expect(t.activeCheckout(clerk, people.serial[clerk])).toEqual(served);
+          expect(t.activeCheckout(clerk, people.serial[clerk] + 1)).toBeUndefined();
+          expect(t.activeCheckout(person, serial + 1)).toBeUndefined();
           const distance = Math.hypot(people.x[person] - people.x[clerk], people.y[person] - people.y[clerk]);
           expect(distance).toBeGreaterThan(0.95);
           expect(distance).toBeLessThan(3);
@@ -58,6 +67,7 @@ it('walks up, waits in order, pays one clerk and carries a matching receipt to t
       const receipt = t['receipts'].get(o.person);
       if (receipt?.serial !== o.serial) continue;
       expect(t.counterParty(o.person, o.serial)).toBeUndefined();
+      expect(t.activeCheckout(o.person, o.serial)).toBeUndefined();
       expect(o.started).not.toBeNull();
       expect(sim.time).toBe(o.started! + o.handling + o.payment);
       expect(sim.time).toBeLessThanOrEqual(o.latest);

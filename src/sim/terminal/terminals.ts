@@ -6737,6 +6737,26 @@ export class Terminals {
     return this.checkouts.line(shop);
   }
 
+  /** A fitted device belongs to the paying party and the worker actually
+   * handling that transaction, never their successors in the line or shift. */
+  activeCheckout(person: number, serial: number): { site: ShopCounter; method: Order['method']; tender: number; due: number } | undefined {
+    const p = this.people;
+    if (!p.alive[person] || p.serial[person] !== serial) return;
+    let order: Order | undefined;
+    if (p.role[person] === ROLE.shop) {
+      const key = this.staffPost.get(person);
+      const post = key && this.postOf.get(key);
+      if (!post) return;
+      order = this.checkouts.line(post.place.id)[0];
+      if (!order || this.cashier(order) !== person) return;
+    } else order = this.checkouts.order(person, serial);
+    if (order?.started == null) return;
+    const site = this.counters.get(order.shop);
+    if (!site?.register) return;
+    const tender = order.started + order.handling;
+    return { site, method: order.method, tender, due: tender + order.payment };
+  }
+
   /** Occupy a position only once the party has reached it. Releasing the
    * till or moving the line up immediately frees the previous position. */
   counterParty(person: number, serial: number): readonly Point[] | undefined {

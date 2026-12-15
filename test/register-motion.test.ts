@@ -1,13 +1,15 @@
 // A one-counter room, with the same posts and device triangles drawn in the terminal.
-import { Box3, Matrix4, Mesh, Raycaster, Triangle, Vector3 } from 'three';
+import { Box3, InstancedMesh, Matrix4, Mesh, Raycaster, Triangle, Vector3 } from 'three';
 import { expect, it } from 'vitest';
 import { MeshBuilder } from '../src/render/builder.ts';
-import { CHILD, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
+import { CHILD, PeopleLayer, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
 import { claimRig, withClaimMotions } from '../src/render/models/claim-motion.ts';
 import { foundryStaff } from '../src/render/models/foundry-wardrobe.ts';
 import type { Model } from '../src/render/models/library.ts';
 import { placePayment, registerFrames, registerMotion } from '../src/render/models/register-motion.ts';
 import { registerSurfaces, shopRegisters } from '../src/render/static/shop-register.ts';
+import { CONFIG } from '../src/sim/config.ts';
+import { DOING, People, ROLE } from '../src/sim/terminal/people.ts';
 import { SIZE, type Fitting } from '../src/sim/terminal/fittings.ts';
 import { shopCounter, type ShopCounter } from '../src/sim/terminal/shop-counter.ts';
 import type { Terminals } from '../src/sim/terminal/terminals.ts';
@@ -30,6 +32,73 @@ function post(kind: 'counter' | 'till', offset: number): ShopCounter {
 
 const posts = [post('counter', 0), post('counter', -0.45), post('till', 0), post('till', 0.45)];
 const scales = Array.from({ length: 120 }, (_, i) => 0.94 + i / 1000);
+
+it('leaves one family card in a rotated reader until collected, including across a camera change', () => {
+  const site = post('counter', 0);
+  const angle = 0.87, c = Math.cos(angle), s = Math.sin(angle);
+  const f = site.register!;
+  f.heading += angle;
+  f.x = 740;
+  f.y = -382;
+  site.facing += angle;
+  for (const pt of [site.customer, site.clerk]) {
+    const [x, y] = pt;
+    pt[0] = f.x + c * x - s * y;
+    pt[1] = f.y + s * x + c * y;
+  }
+  const p = new People(6, [], () => 7.2);
+  const id = p.add(ROLE.passenger, 2, ...site.customer, 1, 0, 0, 3);
+  const worker = p.add(ROLE.shop, 2, ...site.clerk, 1, 0, 0);
+  for (const i of [id, worker]) p.h[i] = p.ph[i] = 7.2;
+  p.facing[id] = site.facing + Math.PI;
+  p.facing[worker] = site.facing;
+  const layer = new PeopleLayer(12, models);
+  const tender = 100, due = 122, reach = CONFIG.concessions.checkout.reachSeconds;
+  let method: 'cash' | 'chip' | 'tap' = 'chip';
+  layer.counters = {
+    counterParty: i => i === id ? [site.customer] : undefined,
+    activeCheckout: () => ({ site, method, tender, due }),
+  };
+  p.setDoing(id, DOING.pay, tender + reach);
+  p.setDoing(worker, DOING.ring, tender);
+  const cards = layer.group.getObjectByName('payment-cards') as InstancedMesh;
+  const notes = layer.group.getObjectByName('folded-notes') as InstancedMesh;
+  const draw = (t: number, distance = 4) => {
+    layer.update(p, 1, distance, f.x, f.y, t);
+    const frame = new Matrix4();
+    cards.getMatrixAt(0, frame);
+    return frame;
+  };
+  draw(tender - 2);
+  expect(cards.count).toBe(0);
+  const clerk = [...layer['crowds'].values()].find(q => staff.includes(q.model.info.id))!;
+  const look = clerk.mesh.geometry.getAttribute('look');
+  expect(look.getX(0)).toBeGreaterThanOrEqual(clerk.model.info.poses!.registerRing[0]);
+  expect(look.getZ(0)).toBe(0);
+  const offered = draw(tender + reach / 2);
+  expect([cards.count, notes.count]).toEqual([1, 0]);
+  const slot = registerSurfaces(site)!.reader;
+  const expected = new Vector3(0, -0.011, 0.072 - 0.013).applyAxisAngle(new Vector3(1, 0, 0), Math.atan(0.3))
+    .add(slot).add(new Vector3(0, -0.002, 0)).applyAxisAngle(new Vector3(0, 1, 0), angle)
+    .add(new Vector3(f.x, 7.2, -f.y));
+  expect(new Vector3(0, 0, 0.0428).applyMatrix4(offered).distanceTo(expected)).toBeLessThan(0.0001);
+  expect(draw(108)).toEqual(offered);
+  draw(108, 650);
+  expect([cards.visible, notes.visible]).toEqual([false, false]);
+  expect(draw(108)).toEqual(offered);
+  expect(draw(due - reach / 2)).toEqual(offered);
+  expect(draw(due - 0.4)).not.toEqual(offered);
+  draw(due + 0.5);
+  expect(cards.count).toBe(0);
+  method = 'tap';
+  expect(draw(tender + reach / 2)).not.toEqual(offered);
+  expect([cards.count, notes.count]).toEqual([1, 0]);
+  draw(tender + reach + 0.5);
+  expect(cards.count).toBe(0);
+  method = 'cash';
+  draw(tender + reach / 2);
+  expect([cards.count, notes.count]).toEqual([0, 1]);
+});
 
 function bone(model: Model, frame: number, b: number) {
   const r = model.poses!, k = (frame * model.info.bones! + b) * 12;
