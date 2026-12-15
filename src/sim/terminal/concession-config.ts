@@ -8,4 +8,25 @@ export const CONCESSION_CONFIG = {
   deliveryHours: [4.5, 7.5, 10.5, 13.5, 16.5, 19.5, 22.5],
   unitsPerLoad: 300,
   retailPurchaseChance: 0.35,
+  /** Counter time in seconds. At 1.7 customers per order the food model
+   * averages about 58 s including tender, near Torres (2019), table 8.
+   * Retail handling time, party effects and payment mix are assumptions. */
+  checkout: {
+    food: { base: 27, each: 8 },
+    shop: { base: 7, each: 4 },
+    /** A few complicated orders take much longer. A squared uniform draw
+     * has mean 1/3, so this multiplier has mean 1. */
+    handlingFactor: [0.36, 2.28],
+    /** Seconds between quoting a total and handing over the receipt, around
+     * the medians from the Bank of Canada payment study (2017, figure 7). */
+    payment: [
+      { method: 'cash', weight: 0.2, seconds: [8, 16] },
+      { method: 'tap', weight: 0.5, seconds: [10, 20] },
+      { method: 'chip', weight: 0.3, seconds: [18, 34] },
+    ],
+    /** The longest a party will wait for their turn. Leave time at the gate
+     * in addition to their walk back, even if they skip sitting to eat. */
+    patience: [90, 240],
+    gateBuffer: 120,
+  },
 } as const;
