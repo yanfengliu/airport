@@ -98,8 +98,23 @@ describe('looking into jet bridges', () => {
       expect(p.y).toBeCloseTo(4 + p.x / 8, 4);
       expect(Math.abs(p.z)).toBeLessThan(1);
     };
-    layer.update(people, 0.5, 50);
     const meshes = layer.group.children as THREE.InstancedMesh[];
+    if (direction === BRIDGE_FLOW.arriving) {
+      // At half a tick the leader has walked 1.4 m. The third traveller has
+      // just emerged at 1.36 m, the fourth is 0.64 m inside the aircraft.
+      for (const distance of [50, 600]) {
+        layer.update(people, 0.5, distance);
+        const out = distance === 50 ? meshes.filter(m => m.name.startsWith('crowd-')).flatMap(placements) : placements(meshes[0]);
+        expect(out).toHaveLength(3);
+        expect(layer.drawnPeople().count).toBe(3);
+        out.forEach(onDeck);
+        const cases = placements(layer.group.getObjectByName(distance === 50 ? 'luggage' : 'luggage-far') as THREE.InstancedMesh);
+        expect(cases).toHaveLength(2);
+        cases.forEach(onDeck);
+      }
+      people.step(2.5, 0.5, 0, 1);
+    }
+    layer.update(people, 0.5, 50);
     const familyPoses = meshes.filter((m) => m.name.startsWith('crowd-')).flatMap(placements);
     expect(familyPoses).toHaveLength(4);
     expect(placements(layer.group.getObjectByName('luggage') as THREE.InstancedMesh)).toHaveLength(2);
