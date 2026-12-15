@@ -2,6 +2,7 @@ import { Matrix4, Quaternion, Vector3 } from 'three';
 import source from './claim-motion-v1.json' with { type: 'json' };
 import type { Model } from './library.ts';
 import { seatPassenger, type PassengerSeat } from './seated-pose.ts';
+import { cafeFrames, fitCafeMotion } from './cafe-motion.ts';
 
 export function claimRig(model: Model, rigId = model.info.id): readonly number[] | undefined {
   return model.info.claimRest ?? source.rigs[(source.actors as Record<string, number>)[rigId]];
@@ -25,7 +26,8 @@ export function withClaimMotions(model: Model, seat?: PassengerSeat): Model {
   const count = (source.clips.pickup.hips.length + source.clips.carry.hips.length)/3;
   const walk = model.info.poses!.walk, held = 2*walk[1]+2, lifts = 5*10;
   const run = model.info.poses!.run, running = run && run[1] > 1 ? run[1] : 0, idle = model.info.poses!.idle, own = 2*walk[1]+running+2*idle[1];
-  const atlas = new Float32Array(existing.length + (count+source.clips.pickup.hips.length/3+held+lifts+own+ACT_STILL+2*walk[1])*stride);
+  const sip = seat && model.info.poses?.sit ? cafeFrames(seat) : 0;
+  const atlas = new Float32Array(existing.length + (count+source.clips.pickup.hips.length/3+held+lifts+own+ACT_STILL+2*walk[1]+sip)*stride);
   atlas.set(existing);
   const poses = { ...model.info.poses }, rot = new Quaternion(), offset = new Vector3(), unit = new Vector3(1,1,1);
   const world = source.joints.map(() => new Matrix4()), inverse = restWorld.map(v => new Matrix4().makeTranslation(-v.x,-v.y,-v.z));
@@ -130,6 +132,10 @@ export function withClaimMotions(model: Model, seat?: PassengerSeat): Model {
   // The original seated row is also a source for the baggage hold worker's reach.
   if (seat && poses.sit) seatPassenger(model, atlas, poses.sit[0] * stride, restWorld, seat);
   const derived = { ...model, poses: atlas, info: { ...model.info, poses } };
+  if (seat && sip) {
+    poses.sip = [start, sip];
+    fitCafeMotion(derived, restWorld, seat);
+  }
   result.set(model,derived);
   return derived;
 }
