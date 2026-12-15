@@ -70,7 +70,7 @@ export function buildRail(rail: Rail, carried: Carried = () => false): THREE.Gro
       for (const p of portals) portalAt(structure, p, width, concrete);
       if (onViaduct(run)) {
         deck(structure, run, width, concrete, 0.55);
-        piers(columns, run, width, concrete, RAIL_PIER_SPACING, carried);
+        piers(columns, run, width, concrete, RAIL_PIER_SPACING, carried, undefined, structure);
         ribbon(running, run, 3, width, guideway, { lift: 0.1 });
       } else {
         ribbon(ballast, run, 3, width, gravel);

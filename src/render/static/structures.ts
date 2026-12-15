@@ -2,7 +2,7 @@
 
 import type { ParapetSuppression } from '../../shared/curb-decks.ts';
 import { DECK_THICKNESS } from '../../shared/paving.ts';
-import { BENT_BEAM_DEPTH, PIER_FROM, PIER_HALF_ALONG, ROAD_PIER_SPACING, onBents, pierColumns, pierReach, pierSpots, type Carried } from '../../shared/piers.ts';
+import { BENT_BEAM_DEPTH, PIER_FROM, ROAD_PIER_SPACING, pierBeam, pierColumns, pierSpots, type Carried } from '../../shared/piers.ts';
 import { MeshBuilder, box, shade, type RGB } from '../builder.ts';
 
 export { DECK_THICKNESS, PIER_FROM };
@@ -156,13 +156,26 @@ export function piers(
   spacing = ROAD_PIER_SPACING,
   carried: Carried = () => false,
   marks?: ArrayLike<number>,
+  beams: MeshBuilder = b,
 ): void {
   const mark = b.mark;
+  const beamMark = beams.mark;
   for (const spot of pierSpots(pts, width, spacing, carried)) {
     if (marks) b.mark = marks[spot.segment];
     for (const column of pierColumns(spot, width)) box(b, column.x, column.y, 0, column.top, column.halfAlong, column.halfAcross, column.heading, c, c);
     // A bent's beam across its deck, between and beyond its columns.
-    if (onBents(width)) box(b, spot.x, spot.y, spot.z - DECK_THICKNESS - BENT_BEAM_DEPTH, spot.z - DECK_THICKNESS, PIER_HALF_ALONG, pierReach(width), spot.heading, c, c);
+    const beam = pierBeam(spot, width);
+    if (beam) {
+      beams.mark = b.mark;
+      const bottom = beam.top - BENT_BEAM_DEPTH;
+      box(beams, beam.x, beam.y, bottom, beam.top, beam.halfAlong, beam.halfAcross, beam.heading, c, c);
+      // A box normally stands on the ground. Here the driver sees its underside.
+      const u = Math.cos(beam.heading), v = Math.sin(beam.heading), dark = shade(c, 0.7);
+      const corner = (a: number, d: number) => beams.vertex(beam.x + u * a - v * d, beam.y + v * a + u * d, bottom, 0, 0, -1, dark);
+      const a = beam.halfAlong, d = beam.halfAcross;
+      beams.quad(corner(-a, -d), corner(-a, d), corner(a, d), corner(a, -d));
+      beams.mark = beamMark;
+    }
     b.mark = mark;
   }
 }

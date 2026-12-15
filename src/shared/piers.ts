@@ -6,6 +6,7 @@
 
 import type { Layout, PolygonData, RailLine, RoadEdge } from './layout.ts';
 import { DECK_THICKNESS } from './paving.ts';
+import { pierLanes, type LaneConflict } from './pier-lanes.ts';
 import { onViaduct, visibleRuns } from './rail-runs.ts';
 import { cuttingFloors, cuttings, type Cuttings } from './road-cuttings.ts';
 import { ELEVATED_FROM, roadWidth } from './road-spec.ts';
@@ -27,7 +28,7 @@ const BENT_COLUMN = 0.9;
 const BENT_COLUMNS_AT = 0.27;
 /** A bent's beam reaches this share of its deck's width either side of the deck's line. */
 const BENT_BEAM = 0.42;
-/** How deep a bent's beam is under its deck, metres. */
+/** Full depth of a bent's crossbeam, metres. */
 export const BENT_BEAM_DEPTH = 1.1;
 /** No pier stands nearer than this to where a terminal carries the deck, metres: not hard against a hall's wall. */
 export const PIER_OFF_INDOORS = 0.5;
@@ -41,6 +42,8 @@ export interface PierSpot {
   z: number;
   heading: number;
   segment: number;
+  /** A cross street can require a wider bent. Signed offsets to its two columns, left and right. */
+  legs?: readonly [number, number];
 }
 
 /** A column from the ground to under its deck: a box `halfAlong` either way along the deck from (x, y), and `halfAcross` across it, up to `top`. */
@@ -72,46 +75,118 @@ export function pierReach(width: number): number {
  * Where something else carries a deck, so that no pier stands; and, given `reach`, within that of
  * where something does, for what stands on the ground. A plain test of a point will do.
  */
-export type Carried = (x: number, y: number, reach?: number) => boolean;
+export interface Carried {
+  (x: number, y: number, reach?: number): boolean;
+  /** The map's decks share one plan. A plain predicate still works for a single deck. */
+  supports?: (pts: readonly number[], width: number, spacing: number) => PierSpot[];
+}
+
+/** A bent's beam can extend beyond both columns. A corner of a hall can also run into a column
+ * without taking in any of its corners. Check the full outline against the building and cuttings. */
+function cornersCarried(outer: PierColumn, carried: Carried): boolean {
+  const u = Math.cos(outer.heading), v = Math.sin(outer.heading);
+  for (const a of [-outer.halfAlong, outer.halfAlong]) for (const b of [-outer.halfAcross, outer.halfAcross]) {
+    if (carried(outer.x + u * a - v * b, outer.y + v * a + u * b)) return true;
+  }
+  return false;
+}
+
+function carriedAt(spot: PierSpot, width: number, carried: Carried): boolean {
+  const outer = pierBeam(spot, width) ?? across(spot, 0, pierReach(width));
+  return cornersCarried(outer, carried) || pierColumns(spot, width).some((column) => columnOutline(column).some(([x, y]) => carried(x, y, PIER_OFF_INDOORS)));
+}
+
+function obstructs(spot: PierSpot, width: number, blocked: LaneConflict): boolean {
+  const beam = pierBeam(spot, width);
+  if (beam && blocked(beam, reserveUnder(spot))) return true;
+  return pierColumns(spot, width).some((column) => blocked(column));
+}
+
+/** Where a crossing is too wide to step over, put one column beyond each side of the traffic.
+ * Only span it if there is room above the road for the beam too. */
+function straddle(spot: PierSpot, width: number, blocked: LaneConflict, carried: Carried): PierSpot | null {
+  const least = Math.max(2, width * BENT_COLUMNS_AT);
+  // Reject low ceilings before looking for either column.
+  const middle = across(spot, 0, least + BENT_COLUMN);
+  if (blocked(middle, reserveUnder(spot))) return null;
+  const leg = (side: number): number => {
+    for (let d = least; d <= 16; d += 0.5) {
+      const column = across(spot, side * d, BENT_COLUMN);
+      if (blocked(column)) continue;
+      if (!columnOutline(column).some(([x, y]) => carried(x, y, PIER_OFF_INDOORS))) return side * d;
+    }
+    return 0;
+  };
+  const left = leg(1);
+  if (!left) return null;
+  const right = leg(-1);
+  if (!right) return null;
+  const bent: PierSpot = { ...spot, legs: [left, right] };
+  const beam = pierBeam(bent, width)!;
+  return blocked(beam, reserveUnder(spot)) || cornersCarried(beam, carried) ? null : bent;
+}
+
+/** Recompute the grade, heading and cutaway segment when a support slides across a bend. */
+function pointAt(pts: readonly number[], cum: number[], s: number): PierSpot {
+  let k = 0;
+  while (k + 2 < cum.length && cum[k + 1] <= s) k += 1;
+  const t = (s - cum[k]) / (cum[k + 1] - cum[k] || 1);
+  const i = k * 3, dx = pts[i + 3] - pts[i], dy = pts[i + 4] - pts[i + 1];
+  return { x: pts[i] + dx * t, y: pts[i + 1] + dy * t, z: pts[i + 2] + t * (pts[i + 5] - pts[i + 2]), heading: Math.atan2(dy, dx), segment: k };
+}
 
 /**
- * The piers under a deck along `pts` (x, y, z triples) `width` wide: one every `spacing` metres,
- * the first half that from its start, wherever the deck is higher than `PIER_FROM`; and none
- * where `carried` says something else carries the deck at a corner of the pier's footprint, or
- * within `PIER_OFF_INDOORS` of any of its columns.
+ * One support per span where the deck is high enough and nothing else carries it. Leave ordinary
+ * supports in place. For a support over traffic, search its own span first for a free spot, then
+ * for the nearest clear bent. Where neither fits, the deck spans the crossing.
  */
 export function pierSpots(pts: readonly number[], width: number, spacing = ROAD_PIER_SPACING, carried: Carried = () => false): PierSpot[] {
+  return carried.supports?.(pts, width, spacing) ?? place(pts, width, spacing, carried);
+}
+
+function place(pts: readonly number[], width: number, spacing: number, carried: Carried, blocked?: LaneConflict): PierSpot[] {
   const spots: PierSpot[] = [];
-  const n = pts.length / 3;
-  let over = spacing / 2;
-  for (let i = 1; i < n; i += 1) {
-    const x0 = pts[(i - 1) * 3];
-    const y0 = pts[(i - 1) * 3 + 1];
-    const z0 = pts[(i - 1) * 3 + 2];
-    const x1 = pts[i * 3];
-    const y1 = pts[i * 3 + 1];
-    const z1 = pts[i * 3 + 2];
-    const len = Math.hypot(x1 - x0, y1 - y0);
-    if (len < 0.01) continue;
-    const heading = Math.atan2(y1 - y0, x1 - x0);
-    let s = spacing - over;
-    while (s <= len) {
-      const t = s / len;
-      const z = z0 + (z1 - z0) * t;
-      const x = x0 + (x1 - x0) * t;
-      const y = y0 + (y1 - y0) * t;
-      // Its footprint's corners, along the deck and across it: a bent's beam reaches furthest across;
-      // and all round each of its columns, and their middles. A bent's beam's ends can be outside a
-      // hall that one of its columns stands in, and a hall's corner can reach into a column's side
-      // between its corners.
-      const spot = { x, y, z, heading, segment: i - 1 };
-      const across = pierReach(width);
-      const [ux, uy, nx, ny] = [Math.cos(heading), Math.sin(heading), -Math.sin(heading), Math.cos(heading)];
-      const footprint = [-1, 1].flatMap((a) => [-1, 1].map((c) => [x + ux * PIER_HALF_ALONG * a + nx * across * c, y + uy * PIER_HALF_ALONG * a + ny * across * c]));
-      if (z > PIER_FROM && !footprint.some(([fx, fy]) => carried(fx, fy)) && !pierColumns(spot, width).some((column) => columnOutline(column).some(([fx, fy]) => carried(fx, fy, PIER_OFF_INDOORS)))) spots.push(spot);
-      s += spacing;
+  const cum = [0];
+  for (let i = 3; i < pts.length; i += 3) cum.push(cum[cum.length - 1] + Math.hypot(pts[i] - pts[i - 3], pts[i + 1] - pts[i - 2]));
+  const length = cum[cum.length - 1];
+  let previous = -Infinity;
+  for (let s = spacing / 2; s <= length; s += spacing) {
+    const spot = pointAt(pts, cum, s);
+    if (spot.z <= PIER_FROM || carriedAt(spot, width, carried)) continue;
+    if (!blocked || !obstructs(spot, width, blocked)) {
+      spots.push(spot);
+      previous = s;
+      continue;
     }
-    over = (over + len) % spacing;
+    const candidates = [{ at: s, spot }];
+    let best: PierSpot | null = null, at = s;
+    for (let d = 0.5; d <= spacing / 2 && !best; d += 0.5) {
+      for (const t of [s - d, s + d]) {
+        if (t < PIER_HALF_ALONG || t > length - PIER_HALF_ALONG || t - previous < 0.4 * spacing) continue;
+        const p = pointAt(pts, cum, t);
+        if (p.z <= PIER_FROM) continue;
+        if (!obstructs(p, width, blocked) && !carriedAt(p, width, carried)) {
+          best = p;
+          at = t;
+          break;
+        }
+        candidates.push({ at: t, spot: p });
+      }
+    }
+    if (!best) {
+      for (const p of candidates) {
+        const bent = straddle(p.spot, width, blocked, carried);
+        if (bent) {
+          best = bent;
+          at = p.at;
+          break;
+        }
+      }
+    }
+    if (best) {
+      spots.push(best);
+      previous = at;
+    }
   }
   return spots;
 }
@@ -120,13 +195,32 @@ export function pierSpots(pts: readonly number[], width: number, spacing = ROAD_
 export function pierColumns(spot: PierSpot, width: number): PierColumn[] {
   const { x, y, heading } = spot;
   const top = spot.z - DECK_THICKNESS;
-  if (!onBents(width)) return [{ x, y, heading, halfAlong: PIER_HALF_ALONG, halfAcross: pierReach(width), top }];
-  const ox = -Math.sin(heading) * width * BENT_COLUMNS_AT;
-  const oy = Math.cos(heading) * width * BENT_COLUMNS_AT;
-  return [
-    { x: x + ox, y: y + oy, heading, halfAlong: PIER_HALF_ALONG, halfAcross: BENT_COLUMN, top },
-    { x: x - ox, y: y - oy, heading, halfAlong: PIER_HALF_ALONG, halfAcross: BENT_COLUMN, top },
-  ];
+  if (!spot.legs && !onBents(width)) return [{ x, y, heading, halfAlong: PIER_HALF_ALONG, halfAcross: pierReach(width), top }];
+  const offset = width * BENT_COLUMNS_AT;
+  return (spot.legs ?? [offset, -offset]).map((d) => across(spot, d, BENT_COLUMN));
+}
+
+/** A box under the deck, offset by `d` to its left. */
+function across(spot: PierSpot, d: number, halfAcross: number): PierColumn {
+  const { x, y, heading } = spot;
+  return { x: x - Math.sin(heading) * d, y: y + Math.cos(heading) * d, heading, halfAlong: PIER_HALF_ALONG, halfAcross, top: spot.z - DECK_THICKNESS };
+}
+
+/** Leave a full beam's depth clear under the slab when siting a bent, even if part of the
+ * beam is cast into the slab. This also protects clearance at the low end of a sloping deck. */
+function reserveUnder(spot: PierSpot): number {
+  return spot.z - DECK_THICKNESS - BENT_BEAM_DEPTH;
+}
+
+/** The beam joining both columns to the underside of the deck, with an overhang beyond each. */
+export function pierBeam(spot: PierSpot, width: number): PierColumn | null {
+  if (!spot.legs) return onBents(width) ? across(spot, 0, pierReach(width)) : null;
+  const [left, right] = spot.legs;
+  const beam = across(spot, (left + right) / 2, (left - right) / 2 + BENT_COLUMN + 0.1);
+  // On a narrow guideway the transverse beam can sit partly inside the slab. Keep its
+  // full depth across the street and the high clearance over the arrivals curbs.
+  if (width <= RAIL_WIDTH.caltrain) beam.top += BENT_BEAM_DEPTH / 2;
+  return beam;
 }
 
 /** A column's middle, and points all round its edge no more than `PIER_SAMPLE` apart, its corners among them. */
@@ -153,40 +247,85 @@ export function roadOnDeck(e: Pick<RoadEdge, 'pts'>): boolean {
   return false;
 }
 
+type PierLayout = Pick<Layout, 'roads' | 'terminals'> & Partial<Pick<Layout, 'rail'>>;
+
+/** A column or crossbeam of a neighbouring deck can already be standing on this shoulder. */
+function overlap(a: PierColumn, b: PierColumn): boolean {
+  const x = a.x - b.x, y = a.y - b.y;
+  const u = Math.abs(Math.cos(a.heading - b.heading)), v = Math.abs(Math.sin(a.heading - b.heading));
+  const apart = (p: PierColumn, q: PierColumn): boolean => {
+    const c = Math.cos(p.heading), s = Math.sin(p.heading);
+    return Math.abs(x * c + y * s) >= p.halfAlong + q.halfAlong * u + q.halfAcross * v ||
+      Math.abs(y * c - x * s) >= p.halfAcross + q.halfAcross * u + q.halfAlong * v;
+  };
+  return !apart(a, b) && !apart(b, a);
+}
+
+const COLUMNS = new WeakMap<object, readonly ViaductColumn[]>();
+const CARRIED = new WeakMap<object, Carried>();
+
+/** Resolve all supports in map order once, so the result is independent of which deck is drawn
+ * first. The renderer splits rail lines into fresh arrays of the same coordinates. */
+function plan(layout: PierLayout, carried: Carried): NonNullable<Carried['supports']> {
+  const key = (pts: readonly number[], width: number, spacing: number) => `${width},${spacing},${pts}`;
+  const placed = new Map<string, PierSpot[]>();
+  const columns: ViaductColumn[] = [];
+  const occupied: { box: PierColumn; base: number }[] = [];
+  const lanes = pierLanes(layout.roads, true);
+  const blocked: LaneConflict = (box, base = 0) => {
+    if (lanes(box, base)) return true;
+    const radius = box.halfAlong + box.halfAcross;
+    for (const p of occupied) {
+      const b = p.box;
+      const reach = radius + b.halfAlong + b.halfAcross;
+      if (Math.abs(box.x - b.x) > reach || Math.abs(box.y - b.y) > reach || base >= b.top || p.base >= box.top) continue;
+      if (overlap(box, b)) return true;
+    }
+    return false;
+  };
+  function deck(pts: readonly number[], width: number, spacing: number, of: ViaductColumn['of']): void {
+    const spots = place(pts, width, spacing, carried, blocked);
+    placed.set(key(pts, width, spacing), spots);
+    for (const spot of spots) {
+      for (const box of pierColumns(spot, width)) {
+        occupied.push({ box, base: 0 });
+        columns.push({ ...box, of });
+      }
+      const beam = pierBeam(spot, width);
+      if (beam) occupied.push({ box: beam, base: reserveUnder(spot) });
+    }
+  }
+  for (const line of layout.rail?.lines ?? []) {
+    for (const { pts } of visibleRuns(line.pts)) {
+      if (onViaduct(pts)) deck(pts, RAIL_WIDTH[line.kind], RAIL_PIER_SPACING, line.kind);
+    }
+  }
+  for (const e of layout.roads.edges) if (roadOnDeck(e)) deck(e.pts, roadWidth(e), ROAD_PIER_SPACING, 'road');
+  COLUMNS.set(layout, columns);
+  return (pts, width, spacing) => placed.get(key(pts, width, spacing)) ?? place(pts, width, spacing, carried, lanes);
+}
+
 /**
  * Where something else carries a deck, so that no pier stands (`Carried`): a terminal, all it maps
  * (its halls reach beyond its walls in places, as Baggage Claim D does under the departures road,
  * and the gallery of Courtyard 3 between two of them), whose floors people walk, within `reach`
  * of them; and a cutting, on the road below. `cut` is the roads' cuttings, if already found.
  */
-export function pierless(layout: Pick<Layout, 'roads' | 'terminals'>, cut: Cuttings = cuttings(layout.roads, ELEVATED_FROM)): Carried {
+export function pierless(layout: PierLayout, cut?: Cuttings): Carried {
+  const made = CARRIED.get(layout);
+  if (made) return made;
   const indoors = nearAny([...layout.terminals.buildings.map((b) => b.poly), ...layout.terminals.areas.map((a) => a.poly)], PIER_OFF_INDOORS);
-  const floors = cuttingFloors(cut);
-  return (x, y, reach = 0) => indoors(x, y, reach) || floors(x, y).length > 0;
+  const floors = cuttingFloors(cut ?? cuttings(layout.roads, ELEVATED_FROM));
+  const carried: Carried = (x, y, reach = 0) => indoors(x, y, reach) || floors(x, y).length > 0;
+  carried.supports = plan(layout, carried);
+  CARRIED.set(layout, carried);
+  return carried;
 }
-
-const COLUMNS = new WeakMap<object, readonly ViaductColumn[]>();
 
 /** Every column of every viaduct, standing as the renderer stands them: under the railways' runs on viaducts and the roads' decks. */
 export function viaductColumns(layout: Pick<Layout, 'rail' | 'roads' | 'terminals'>): readonly ViaductColumn[] {
-  const made = COLUMNS.get(layout);
-  if (made) return made;
-  const carried = pierless(layout);
-  const columns: ViaductColumn[] = [];
-  for (const line of layout.rail.lines) {
-    const width = RAIL_WIDTH[line.kind];
-    for (const { pts } of visibleRuns(line.pts)) {
-      if (!onViaduct(pts)) continue;
-      for (const spot of pierSpots(pts, width, RAIL_PIER_SPACING, carried)) for (const column of pierColumns(spot, width)) columns.push({ ...column, of: line.kind });
-    }
-  }
-  for (const e of layout.roads.edges) {
-    if (!roadOnDeck(e)) continue;
-    const width = roadWidth(e);
-    for (const spot of pierSpots(e.pts, width, ROAD_PIER_SPACING, carried)) for (const column of pierColumns(spot, width)) columns.push({ ...column, of: 'road' });
-  }
-  COLUMNS.set(layout, columns);
-  return columns;
+  pierless(layout);
+  return COLUMNS.get(layout)!;
 }
 
 /** Whether a point is inside a column's box, grown by `grow` metres on every side. */
@@ -211,7 +350,8 @@ function nearAny(polys: readonly PolygonData[], most: number): (x: number, y: nu
     for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
       const [ax, ay, dx, dy] = [r[j], r[j + 1], r[i] - r[j], r[i + 1] - r[j + 1]];
       const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
-      if (Math.hypot(ax + dx * t - x, ay + dy * t - y) < reach) return true;
+      const u = ax + dx * t - x, v = ay + dy * t - y;
+      if (u * u + v * v < reach * reach) return true;
     }
     return false;
   };
@@ -220,6 +360,8 @@ function nearAny(polys: readonly PolygonData[], most: number): (x: number, y: nu
     for (let i = 0; i < poly.outer.length; i += 2) [x0, y0, x1, y1] = [Math.min(x0, poly.outer[i]), Math.min(y0, poly.outer[i + 1]), Math.max(x1, poly.outer[i]), Math.max(y1, poly.outer[i + 1])];
     return { poly, x0: x0 - most, y0: y0 - most, x1: x1 + most, y1: y1 + most };
   });
-  return (x, y, reach) =>
+  const minX = Math.min(...boxed.map((b) => b.x0)), maxX = Math.max(...boxed.map((b) => b.x1));
+  const minY = Math.min(...boxed.map((b) => b.y0)), maxY = Math.max(...boxed.map((b) => b.y1));
+  return (x, y, reach) => x >= minX && x <= maxX && y >= minY && y <= maxY &&
     boxed.some((b) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 && ((ring(b.poly.outer, x, y) && !(b.poly.holes ?? []).some((h) => ring(h, x, y))) || (reach > 0 && by(b.poly.outer, x, y, Math.min(reach, most)))));
 }
