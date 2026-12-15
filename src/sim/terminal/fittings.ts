@@ -2527,7 +2527,9 @@ function food(out: Layouter, place: Place, poly: PolygonData, fr: Front): void {
   const intoRoom = headingOf(fr.ux, fr.uy);
   const tint = (place.id * 5 + 1) % 4;
   const spots: number[] = [];
-  let counterAt = D - SIZE.counter[1] / 2 - 0.1;
+  // In a shallow room without a kitchen, allow 46 cm from the counter to
+  // the clerk and 39 cm to the wall. Keep the public side clear of the door.
+  let counterAt = Math.max(D / 2, D - SIZE.counter[1] / 2 - 0.85);
   if (D >= 7) {
     modules(out, place, poly, fr, 'kitchen', D - SIZE.kitchen[1] / 2 - 0.05, -W / 2 + 0.4, W / 2 - 0.4, false, intoRoom + Math.PI, tint);
     counterAt = D - SIZE.kitchen[1] - 1.1 - SIZE.counter[1] / 2;

@@ -37,6 +37,7 @@ import { CONFIG } from '../config.ts';
 import { AIRCRAFT, AIRLINES, AIRLINE_BY_CODE, DESTINATIONS } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
 import { Concessions, tradingHours, type ConcessionSummary } from './concessions.ts';
+import { shopCounter, staffDoor, type ShopCounter } from './shop-counter.ts';
 import { BOOTH_FROM_PASSENGER, boothAcross, BRANDS, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, keptRooms, orient, outsideTheWalls, readerAt, roomOpenings, roomWalls, seatSolids, withinAny, type Fitting, type Fittings, type SeatKind } from './fittings.ts';
 import { postAt, staffWay, type Floor, type Point, type StaffWay } from './staff-doors.ts';
 import { AISLE, BELT, JOB, SPOT, atBelt, documentsStop, laneSpot, postOf as lanePost, screeningWays, wayIndex, wayOut, type Lane } from './screening.ts';
@@ -903,6 +904,8 @@ export class Terminals {
   private readonly lingerRng: Rng;
   private readonly oddRng: Rng;
   private readonly aislePoints = new Map<number, number[]>();
+  private readonly counters = new Map<number, ShopCounter>();
+  private readonly tillPoints = new Map<number, number>();
   /** Mapped shops, cafés, lounges and restrooms on each floor, which gate lines and concourse fixtures keep clear of. */
   private readonly mappedRooms: { kind: AreaKind; poly: PolygonData; box: [number, number, number, number] }[][] = [[], [], []];
   /** Rows of check-in desks placed so far, for the next hall's to keep clear of. */
@@ -1513,6 +1516,12 @@ export class Terminals {
       this.customsOf.set(place.area, state);
     }
     for (const [place, spots] of this.fittings.aisles) this.aislePoints.set(place, points(spots));
+    for (const shop of this.shops) {
+      if (shop.kind === 'lounge') continue;
+      this.staffWayOf(shop);
+      const site = this.counters.get(shop.id);
+      if (site) this.tillPoints.set(shop.id, this.people.addPoint(...site.customer, site.facing + Math.PI));
+    }
     this.housekeeping(true);
   }
 
@@ -3264,13 +3273,13 @@ export class Terminals {
       this.people.setScript(person, [...at, STEP.wait, Math.round(stayFor(meant, spare, keep, this.lingerRng).seconds), ...toGate]);
       return;
     }
+    const till = this.tillPoints.get(shop.id) ?? aisles?.[0] ?? -1;
     if (shop.kind === 'food') {
-      this.people.setScript(person, [STEP.point, stand(here), STEP.notify, EVENT.shop]);
+      this.people.setScript(person, [STEP.point, till >= 0 ? till : stand(here), STEP.notify, EVENT.shop]);
       return;
     }
-    // Browse the shelves, then pay at the till (the first aisle point where one fits).
+    // Browse the shelves, then pay across the register from the cashier.
     const half = Math.round(dwell / 2);
-    const till = aisles?.[0] ?? -1;
     const first = stand(here);
     const second = stand(first, till);
     this.people.setScript(person, [STEP.point, first, STEP.wait, half, STEP.point, second, STEP.wait, dwell - half, STEP.point, till >= 0 ? till : stand(second), STEP.notify, EVENT.shop]);
@@ -6065,7 +6074,7 @@ export class Terminals {
     // At an office's counter, the agent faces the hall; at customs, each officer as their spot is turned.
     // At a security lane, each to their work: the belt, the scanner's way out, the stand; the police, the lanes.
     const atLane = post.place.kind !== 'checkpoint' ? undefined : post.job === JOB.police ? post.place.heading + Math.PI : lanePost(this.laneAt(post.place, post.server), post.job ?? JOB.belt).facing;
-    const facing = this.serviceOfHall.get(post.place.id)?.service.agent[2] ?? this.customsOfficer(post)?.[2] ?? atLane ?? NaN;
+    const facing = this.serviceOfHall.get(post.place.id)?.service.agent[2] ?? this.customsOfficer(post)?.[2] ?? atLane ?? this.counters.get(post.place.id)?.facing ?? NaN;
     // A break script holds the way out and back. Keep the walk across the public hall
     // as one step in either direction, counting all its turns in the time to the post.
     const end = walk.at(-1) ?? door;
@@ -6161,23 +6170,13 @@ export class Terminals {
       },
     };
     if (!queue) {
-      const till: Point = posts[0];
+      const fallback = posts[0];
       const mapped = place.room >= 0 ? this.layout.terminals.areas[place.room].poly : null;
-      // A door into the back of the shop a few metres from its counter, inside the shop if the counter
-      // is: on the walking floor, at a point of the compass; failing that, anywhere a body fits, at
-      // a point of a finer compass, as at the end of the aisle behind a café's counter.
-      const room = mapped && insidePolygon(mapped, till[0], till[1]) ? mapped : null;
-      let door: Point | null = null;
-      for (const [fits, turns] of [[open, 8], [open, 32], [stand, 32]] as const) {
-        for (const r of [3, 2, 4.5, 1.5, 6]) {
-          for (let k = 0; k < turns && !door; k += 1) {
-            const [x, y] = [till[0] + r * Math.cos((k * 2 * Math.PI) / turns), till[1] + r * Math.sin((k * 2 * Math.PI) / turns)];
-            if (fits(x, y) && (!room || insidePolygon(room, x, y)) && floor.clear(x, y, till[0], till[1])) door = [x, y];
-          }
-          if (door) break;
-        }
-        if (door) break;
-      }
+      const site = shopCounter(mapped, near.filter(i => i.floor === place.floor), fallback, floor,
+        (x, y) => this.plan.grids[place.floor].cellAt(x, y) >= 0);
+      if (site) this.counters.set(place.id, site);
+      const till = site?.clerk ?? fallback;
+      const door = site?.door ?? staffDoor(till, floor, (x, y) => !mapped || !insidePolygon(mapped, ...till) || insidePolygon(mapped, x, y));
       way = { ways: [door ? [door, till] : [till]], makeshift: !door };
     } else {
       way = staffWay(place, queue.servers, floor);
@@ -6587,6 +6586,11 @@ export class Terminals {
 
   concessionSummary(): ConcessionSummary {
     return this.concessions.summary(this.now, (id) => this.staffedShop(id));
+  }
+
+  /** Positions of the cashier, the customer and the waiting line at this outlet. */
+  counterAt(place: Place): ShopCounter | undefined {
+    return this.counters.get(place.id);
   }
 
   /** Everyone is somewhere: created = boarded + missed + still here, for departures and arrivals. */
