@@ -43,6 +43,7 @@ import { baggageServiceFaces, baggageServicePanels } from './baggage-service.ts'
 import { galleryEntrances } from './gallery-entrances.ts';
 import { customsSigns } from './customs-signs.ts';
 import { merchandiseGlass, merchandisePlacement, shopMerchandise } from './shop-merchandise.ts';
+import { reserveShopRegisters, shopRegisters } from './shop-register.ts';
 import { HEADER_HEIGHT, shopSections, type ShopFront } from './shop-section.ts';
 import { buildingFinishes, finishFor, panelledWall } from './terminal-finishes.ts';
 import { buildBaggageHalls, buildCheckinCollectors, buildClaimFeeders } from './baggage-halls.ts';
@@ -431,7 +432,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     (shared ??= {
       lower: arrivalsFootprint(layout.terminals, terminals.plan),
       gallery: courtyard3(layout.terminals),
-      merchandise: shopMerchandise(layout, terminals.plan.places, fittings.items),
+      merchandise: reserveShopRegisters(terminals, shopMerchandise(layout, terminals.plan.places, fittings.items), layout),
     });
 
   // ---- floors -----------------------------------------------------------------------------
@@ -809,6 +810,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       }
     };
     for (const f of fittings.items) if (level(f.floor) === lv) fitting(f);
+    shopRegisters(own, terminals, lv, merchandise, kind => !!model(MODEL_OF[kind]!));
 
     const signLocations = lv === 'up' && model(GATE_SIGN_MODEL) ? gateSigns(terminals) : [];
     for (const sign of signLocations) at(GATE_SIGN_MODEL, sign);
