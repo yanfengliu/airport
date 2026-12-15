@@ -33,6 +33,8 @@ export interface PersonInspection {
   gate: string | null;
   /** The terminal entrance for an international arrival parked at a remote stand. */
   arrivalVia?: string;
+  /** A receipt belongs to a travelling party, even after they leave the counter. */
+  purchase?: string;
   post: string | null;
   shift: string | null;
   bags: InspectedBagLink[];

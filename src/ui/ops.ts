@@ -4,6 +4,7 @@
 
 import { formatClock } from '../shared/sun.ts';
 import type { ConcessionSummary } from '../sim/terminal/concessions.ts';
+import type { CheckoutSummary } from '../sim/terminal/checkouts.ts';
 import { el, setText } from './dom.ts';
 
 /** Everything the panel shows, as plain numbers and words. */
@@ -37,7 +38,7 @@ export interface OpsSnapshot {
     mishandled: number;
   };
   crews: { fuel: number; inspection: number; cleaning: number; queued: number };
-  concessions: ConcessionSummary | null;
+  concessions: (ConcessionSummary & CheckoutSummary) | null;
   curbs: { dropOff: number; pickUp: number } | null;
   roads: { name: string; mph: number; vehicles: number }[];
   vehicles: number;
@@ -131,7 +132,10 @@ export function createOpsPanel(presets: readonly { id: string; label: string }[]
   ]);
   const crews = stats([['fuel', 'Stands refuelling'], ['inspection', 'Aircraft in inspection'], ['cleaning', 'Cabins being cleaned'], ['crewQueue', 'Jobs awaiting a crew']]);
   const retail = stats([
-    ['open', 'Staffed outlets'], ['soldOut', 'Out of stock'], ['loads', 'Concourse deliveries'],
+    ['open', 'Staffed outlets'], ['soldOut', 'Out of stock'],
+    ['line', 'Parties waiting · in service'], ['times', 'Mean wait · service'],
+    ['paid', 'Orders paid'], ['lost', 'Left without buying'],
+    ['loads', 'Concourse deliveries'],
     ['stock', 'Items on hand'], ['sales', 'Items sold'],
     ['food', 'Food & drink'], ['retail', 'Retail'], ['dutyFree', 'Duty free'],
     ['takings', 'Gross sales'], ['rent', 'Est. airport rent'],
@@ -203,6 +207,10 @@ export function createOpsPanel(presets: readonly { id: string; label: string }[]
     const c = s.concessions;
     retail.set('open', c ? `${c.open} of ${c.outlets}` : '—');
     retail.set('soldOut', c ? String(c.soldOut) : '—');
+    retail.set('line', c ? `${c.waiting} · ${c.serving}` : '—');
+    retail.set('times', c?.transactions ? `${Math.round(c.meanWait)} s · ${Math.round(c.meanService)} s` : '—');
+    retail.set('paid', c ? c.transactions.toLocaleString('en-US') : '—');
+    retail.set('lost', c ? c.leftWithoutBuying.toLocaleString('en-US') : '—');
     retail.set('loads', c ? String(c.deliveries) : '—');
     retail.set('stock', c ? c.stock.toLocaleString('en-US') : '—');
     retail.set('sales', c ? c.unitsSold.toLocaleString('en-US') : '—');

@@ -765,6 +765,7 @@ export function describeEntity(
             : `${p.flightSummary}${detail ? ` · ${detail}` : ''}`,
         ]);
       }
+      if (p.purchase) rows.push(['Purchase', p.purchase]);
       if (p.bags.length || p.carryOnCount > 0) {
         const links: InspectorLink[] = p.bags.slice(0, 6).map((b) => ({
           label: `${b.tagLabel} (${b.stageSummary})`,

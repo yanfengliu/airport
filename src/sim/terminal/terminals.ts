@@ -37,6 +37,7 @@ import { CONFIG } from '../config.ts';
 import { AIRCRAFT, AIRLINES, AIRLINE_BY_CODE, DESTINATIONS } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
 import { Concessions, tradingHours, type ConcessionSummary } from './concessions.ts';
+import { Checkouts, type CheckoutSummary, type Order } from './checkouts.ts';
 import { shopCounter, staffDoor, type ShopCounter } from './shop-counter.ts';
 import { BOOTH_FROM_PASSENGER, boothAcross, BRANDS, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, keptRooms, orient, outsideTheWalls, readerAt, roomOpenings, roomWalls, seatSolids, withinAny, type Fitting, type Fittings, type SeatKind } from './fittings.ts';
 import { postAt, staffWay, type Floor, type Point, type StaffWay } from './staff-doors.ts';
@@ -170,7 +171,7 @@ const CHECKPOINT_REACH = 80;
 /** Metres past the far end of a gate's ropes that a walk to the gate ends: where its boarding line is joined (`gateField`). */
 const GATE_SHORT = 2.5;
 
-const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11, atRestroom: 12, stallDone: 13, washed: 14, restroomGiveUp: 15, janitorAt: 16, janitorCheck: 17, janitorMore: 18, atMachines: 19, ticketDone: 20, ticketGiveUp: 21, outOfRestroom: 22, atPost: 23, atDoor: 24, atService: 25, reported: 26, penDrop: 27, atDesks: 28, deskDone: 29, atRoom: 30, atLoad: 31, atBeltEnd: 32, inspected: 33, atRoomPlace: 34, exitCurb: 35, atKiosk: 36, kioskDone: 37, kioskGiveUp: 38, exitGarage: 39, policeThere: 40, released: 41 } as const;
+const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11, atRestroom: 12, stallDone: 13, washed: 14, restroomGiveUp: 15, janitorAt: 16, janitorCheck: 17, janitorMore: 18, atMachines: 19, ticketDone: 20, ticketGiveUp: 21, outOfRestroom: 22, atPost: 23, atDoor: 24, atService: 25, reported: 26, penDrop: 27, atDesks: 28, deskDone: 29, atRoom: 30, atLoad: 31, atBeltEnd: 32, inspected: 33, atRoomPlace: 34, exitCurb: 35, atKiosk: 36, kioskDone: 37, kioskGiveUp: 38, exitGarage: 39, policeThere: 40, released: 41, atTill: 42, tender: 43, paid: 44, leaveShop: 45 } as const;
 /** Boarding is called in this many groups, over this share of the time from the start of boarding to the doors closing. */
 const BOARDING_GROUPS = 6;
 const GROUPS_OVER = 0.5;
@@ -801,6 +802,7 @@ export class Terminals {
   private readonly nearShops = new Map<number, Place[]>();
   private shops: Place[];
   private readonly concessions: Concessions;
+  private readonly checkouts: Checkouts;
   private readonly pending: Pending[] = [];
   private pendingAt = 0;
   private readonly planned = new Set<number>();
@@ -905,7 +907,9 @@ export class Terminals {
   private readonly oddRng: Rng;
   private readonly aislePoints = new Map<number, number[]>();
   private readonly counters = new Map<number, ShopCounter>();
-  private readonly tillPoints = new Map<number, number>();
+  /** The first point in each line is where the party pays. */
+  private readonly tillPoints = new Map<number, number[]>();
+  private readonly receipts = new Map<number, { serial: number; shop: number; cents: number; method: Order['method'] }>();
   /** Mapped shops, cafés, lounges and restrooms on each floor, which gate lines and concourse fixtures keep clear of. */
   private readonly mappedRooms: { kind: AreaKind; poly: PolygonData; box: [number, number, number, number] }[][] = [[], [], []];
   /** Rows of check-in desks placed so far, for the next hall's to keep clear of. */
@@ -1055,6 +1059,7 @@ export class Terminals {
     };
     this.shops = this.plan.places.filter((p) => p.kind === 'shop' || p.kind === 'food' || p.kind === 'lounge');
     this.concessions = new Concessions(this.shops.map((p) => ({ ...p, area: p.area || this.nearestArea(p) })), rng.fork('concessions'), now);
+    this.checkouts = new Checkouts(this.concessions, rng.fork('checkout'));
     for (const s of layout.airfield.stands) {
       const holdroom = holdroomForStand(this.plan, s);
       if (holdroom) this.holdroomOfStand.set(s.id, holdroom);
@@ -1521,7 +1526,11 @@ export class Terminals {
       if (shop.kind === 'lounge') continue;
       this.staffWayOf(shop);
       const site = this.counters.get(shop.id);
-      if (site) this.tillPoints.set(shop.id, this.people.addPoint(...site.customer, site.facing + Math.PI));
+      if (site) {
+        const till = this.people.addPoint(...site.customer, site.facing + Math.PI);
+        const waits = site.waits.map(([x, y]) => this.people.addPoint(x, y, Math.atan2(site.customer[1] - y, site.customer[0] - x)));
+        this.tillPoints.set(shop.id, [till, ...waits]);
+      }
     }
     this.housekeeping(true);
   }
@@ -2627,7 +2636,7 @@ export class Terminals {
   }
 
   private canVisitShop(shop: Place, size: number): boolean {
-    return shop.kind === 'lounge' || this.concessions.canServe(shop.id, size, this.now, this.staffedShop(shop.id));
+    return shop.kind === 'lounge' || this.checkouts.canJoin(shop.id, size, this.tillPoints.get(shop.id)?.length ?? 0, this.now, this.staffedShop(shop.id));
   }
 
   private holdroomOf(visit: Visit): Place | null {
@@ -2830,6 +2839,7 @@ export class Terminals {
     this.manageLanes(now);
     this.manageCustoms(now);
     this.manageStaff(now, first);
+    this.tendCounters();
     this.keepHeld(now);
     this.tendRestrooms();
     this.tendMachines();
@@ -3152,6 +3162,7 @@ export class Terminals {
     if (id < 0) return -1;
     this.people.flags[id] = kind | (visit && (kind === KIND.departing ? visit.rotation.internationalOut : visit.rotation.customs) ? INTERNATIONAL : 0);
     this.people.visit[id] = visit ? visit.id : -1;
+    this.receipts.delete(id);
     this.bags[id] = 0;
     this.activityPlace[id] = -1;
     this.carouselOf[id] = -1;
@@ -3239,7 +3250,10 @@ export class Terminals {
   private atShop(person: number, visit: Visit): void {
     const shop = this.plan.places[this.activityPlace[person]];
     const holdroom = this.holdroomOf(visit);
-    if (!shop || !holdroom) return;
+    if (!shop || !holdroom) {
+      this.leaveShop(person, visit);
+      return;
+    }
     const spare = this.boardingStarts(visit) - this.now;
     const keep = CONFIG.travellers.keepTime;
     const meant = this.rng.range(...keep.stay);
@@ -3269,47 +3283,145 @@ export class Terminals {
     if (shop.kind === 'lounge') {
       const seat = this.takeSeats(person, shop, 'lounge');
       const at = seat >= 0 ? [STEP.sit, seat] : [STEP.point, stand(here)];
-      this.activityPlace[person] = -1;
       // Sat in comfort, with no calls for flights, a few lose track of the time.
-      this.people.setScript(person, [...at, STEP.wait, Math.round(stayFor(meant, spare, keep, this.lingerRng).seconds), ...toGate]);
+      this.people.setScript(person, [...at, STEP.wait, Math.round(stayFor(meant, spare, keep, this.lingerRng).seconds), STEP.notify, EVENT.leaveShop]);
       return;
     }
-    const till = this.tillPoints.get(shop.id) ?? aisles?.[0] ?? -1;
     if (shop.kind === 'food') {
-      this.people.setScript(person, [STEP.point, till >= 0 ? till : stand(here), STEP.notify, EVENT.shop]);
+      this.joinTill(person, visit);
       return;
     }
-    // Browse the shelves, then pay across the register from the cashier.
+    // Browse the shelves. Only those who decide to buy get in line.
     const half = Math.round(dwell / 2);
     const first = stand(here);
-    const second = stand(first, till);
-    this.people.setScript(person, [STEP.point, first, STEP.wait, half, STEP.point, second, STEP.wait, dwell - half, STEP.point, till >= 0 ? till : stand(second), STEP.notify, EVENT.shop]);
+    const second = stand(first, this.tillPoints.get(shop.id)?.[0] ?? -1);
+    this.people.setScript(person, [STEP.point, first, STEP.wait, half, STEP.point, second, STEP.wait, dwell - half, STEP.notify, EVENT.shop]);
   }
 
-  /** A customer has reached the till. A café customer takes a seat once the meal is paid for. */
-  private checkout(person: number, visit: Visit): void {
+  /** The walk back depends on the actual route and this party's walking pace. */
+  private joinTill(person: number, visit: Visit): void {
     const shop = this.plan.places[this.activityPlace[person]];
-    const holdroom = this.holdroomOf(visit);
-    this.activityPlace[person] = -1;
-    if (!holdroom) return;
-    const toGate = [STEP.walk, this.gateField(holdroom), STEP.notify, EVENT.atGate];
-    this.people.setScript(person, toGate);
-    if (!shop || visit.boardingOpen || departureClosed(visit)) return;
-    if (shop.kind === 'shop' && !this.rng.chance(CONFIG.concessions.retailPurchaseChance)) return;
-    const sale = this.concessions.sell(shop.id, this.people.size[person], this.now, this.staffedShop(shop.id));
-    if (!sale) return;
+    const gate = this.holdroomOf(visit);
+    const p = this.people;
+    if (shop && gate && (shop.kind === 'food' || shop.kind === 'shop') && !visit.boardingOpen && !departureClosed(visit) &&
+        (shop.kind === 'food' || this.rng.chance(CONFIG.concessions.retailPurchaseChance))) {
+      const [x, y] = this.counters.get(shop.id)?.customer ?? [shop.x, shop.y];
+      const walk = this.onFoot(shop.floor, this.plan.grids[shop.floor].cellAt(x, y), x, y, gate) / p.speed[person];
+      const latest = this.boardingStarts(visit) - walk - CONFIG.concessions.checkout.gateBuffer;
+      const order = this.checkouts.join({
+        shop: shop.id, kind: shop.kind, places: this.tillPoints.get(shop.id)?.length ?? 0,
+        person, serial: p.serial[person], size: p.size[person], latest,
+      }, this.now, this.staffedShop(shop.id));
+      if (order) {
+        this.moveUp(shop.id, this.checkouts.line(shop.id).length - 1);
+        return;
+      }
+    }
+    this.leaveShop(person, visit);
+  }
+
+  /** Only the people behind the vacated position need a new walk. */
+  private moveUp(shop: number, from: number): void {
+    const line = this.checkouts.line(shop);
+    const points = this.tillPoints.get(shop)!;
+    for (let i = from; i < line.length; i++) {
+      const { person, serial } = line[i];
+      if (!this.people.alive[person] || this.people.serial[person] !== serial) continue;
+      this.people.setScript(person, i === 0 ? [STEP.point, points[0], STEP.notify, EVENT.atTill] : [STEP.point, points[i]]);
+    }
+  }
+
+  private cancelOrder(order: Order): void {
+    const { person, shop, serial } = order;
+    const i = this.checkouts.line(shop).indexOf(order);
+    if (i < 0) return;
+    if (order.started !== null) {
+      const staff = this.cashier(order);
+      if (staff >= 0 && this.people.doing[staff] === DOING.ring) this.people.setDoing(staff, DOING.none, 0);
+      if (this.people.serial[person] === serial && this.people.doing[person] === DOING.pay) this.people.setDoing(person, DOING.none, 0);
+    }
+    this.checkouts.cancel(order);
+    this.moveUp(shop, i);
+  }
+
+  /** A lone clerk closing for a break finishes the current party. The
+   * counter stops taking new orders until somebody covers the post. */
+  private cashier(order: Order): number {
+    const key = `shop:${order.shop}`;
+    const held = this.posts.get(key);
+    if (order.started !== null && held?.onBreak === 'closing' && this.atPost(held.holder)) return held.holder.id;
+    return this.workerAt(key);
+  }
+
+  private tendCounters(): void {
+    const people = this.people;
+    for (const order of this.checkouts.pending()) {
+      const { person, serial, shop } = order;
+      if (!people.alive[person] || people.serial[person] !== serial || this.activityPlace[person] !== shop) {
+        this.cancelOrder(order);
+        continue;
+      }
+      const visit = this.book.visits.get(people.visit[person]);
+      if (!visit || visit.boardingOpen || departureClosed(visit) || (order.started === null && this.now > order.giveUp)
+        || !this.concessions.canServe(shop, order.size, this.now, this.cashier(order) >= 0)) {
+        this.cancelOrder(order);
+        if (visit) this.leaveShop(person, visit);
+        else this.missed(person);
+      }
+    }
+  }
+
+  /** Neither the approach nor the wait for the party ahead is service time. */
+  private atTill(person: number, visit: Visit): void {
+    const order = this.checkouts.order(person, this.people.serial[person]);
+    const clerk = order ? this.workerAt(`shop:${order.shop}`) : -1;
+    if (!order || visit.boardingOpen || departureClosed(visit) || !this.checkouts.start(order, this.now, clerk >= 0)) {
+      if (order) this.cancelOrder(order);
+      this.leaveShop(person, visit);
+      return;
+    }
+    this.people.setDoing(clerk, DOING.ring, this.now + order.handling);
+    this.people.setScript(person, [STEP.delay, order.handling, STEP.notify, EVENT.tender, STEP.delay, order.payment, STEP.notify, EVENT.paid]);
+  }
+
+  private checkout(person: number, visit: Visit): void {
+    const order = this.checkouts.order(person, this.people.serial[person]);
+    if (!order) {
+      this.leaveShop(person, visit);
+      return;
+    }
+    const sale = !visit.boardingOpen && !departureClosed(visit) && this.checkouts.pay(order, this.now, this.cashier(order) >= 0);
+    if (!sale) {
+      this.cancelOrder(order);
+      this.leaveShop(person, visit);
+      return;
+    }
+    this.moveUp(order.shop, 0);
     this.stats.takings[sale.area] = (this.stats.takings[sale.area] ?? 0) + sale.cents / 100;
-    if (shop.kind === 'food') {
+    this.receipts.set(person, { serial: order.serial, shop: order.shop, method: order.method, cents: sale.cents });
+    if (order.kind === 'food') {
       const keep = CONFIG.travellers.keepTime;
       const spare = this.boardingStarts(visit) - this.now;
       const meant = this.rng.range(...keep.stay);
-      if (Math.round(Math.min(spare - keep.margin, meant)) < 120) return;
-      // Over a meal or a drink, a few lose track of the time.
-      const dwell = Math.round(stayFor(meant, spare, keep, this.lingerRng).seconds);
-      const seat = this.takeSeats(person, shop, 'food');
-      // A customer with no table available takes the meal to the gate.
-      if (seat >= 0) this.people.setScript(person, [STEP.sit, seat, STEP.wait, dwell, ...toGate]);
+      if (Math.round(Math.min(spare - keep.margin, meant)) >= 120) {
+        // Over a meal or a drink, a few lose track of time. Everyone else
+        // keeps the time they need for the gate. Without a table, take it along.
+        const dwell = Math.round(stayFor(meant, spare, keep, this.lingerRng).seconds);
+        const seat = this.takeSeats(person, this.plan.places[order.shop], 'food');
+        if (seat >= 0) {
+          this.people.setScript(person, [STEP.sit, seat, STEP.wait, dwell, STEP.notify, EVENT.leaveShop]);
+          return;
+        }
+      }
     }
+    this.leaveShop(person, visit);
+  }
+
+  private leaveShop(person: number, visit: Visit): void {
+    this.activityPlace[person] = -1;
+    const gate = this.holdroomOf(visit);
+    if (!gate || departureClosed(visit)) this.missed(person, visit.outboundCancelled);
+    else this.people.setScript(person, [STEP.walk, this.gateField(gate), STEP.notify, EVENT.atGate]);
   }
 
   /** The flight left without this departing party, or never came: it goes home. */
@@ -3326,6 +3438,9 @@ export class Terminals {
     }
     const within = this.withinRestroom(person);
     this.leaveRestroom(person);
+    const order = this.checkouts.order(person, people.serial[person]);
+    if (order) this.cancelOrder(order);
+    this.activityPlace[person] = -1;
     this.forgetHeld(person);
     people.flags[person] |= MISSED;
     const visit = this.book.visits.get(people.visit[person]);
@@ -4709,7 +4824,22 @@ export class Terminals {
         else this.missed(person);
         return;
       case EVENT.shop:
+        if (visit) this.joinTill(person, visit);
+        else this.missed(person);
+        return;
+      case EVENT.atTill:
+        if (visit) this.atTill(person, visit);
+        else this.missed(person);
+        return;
+      case EVENT.tender:
+        people.setDoing(person, DOING.pay, this.now + CONFIG.concessions.checkout.reachSeconds);
+        return;
+      case EVENT.paid:
         if (visit) this.checkout(person, visit);
+        else this.missed(person);
+        return;
+      case EVENT.leaveShop:
+        if (visit) this.leaveShop(person, visit);
         else this.missed(person);
         return;
       case EVENT.atRestroom:
@@ -5574,6 +5704,7 @@ export class Terminals {
         const station = this.customsStation(key);
         if (station) return station.facility.servers[station.server] < 0;
         const post = this.postOf.get(key);
+        if (post?.role === ROLE.shop) return this.checkouts.line(post.place.id)[0]?.started == null;
         const server = post && post.server >= 0 ? this.queues.get(post.place.id)?.servers[post.server] : undefined;
         if (!post || !server) return true;
         if (server.serving >= 0) return false;
@@ -6585,8 +6716,13 @@ export class Terminals {
 
   // ---- what the panel and the tests read ---------------------------------------------------------
 
-  concessionSummary(): ConcessionSummary {
-    return this.concessions.summary(this.now, (id) => this.staffedShop(id));
+  concessionSummary(): ConcessionSummary & CheckoutSummary {
+    return { ...this.concessions.summary(this.now, (id) => this.staffedShop(id)), ...this.checkouts.summary() };
+  }
+
+  /** In physical order, the first party stepping up or being served. */
+  ordersAt(shop: number): readonly Readonly<Order>[] {
+    return this.checkouts.line(shop);
   }
 
   /** Positions of the cashier, the customer and the waiting line at this outlet. */
@@ -6705,6 +6841,10 @@ export class Terminals {
     const gate = this.holdroomOf(visit);
     if (!gate) return [];
     const [kind, event] = people.finalStep(person);
+    // A waiting customer's current walk ends at their position in the line.
+    // From there the next walk goes to the same register as the first party.
+    const order = this.checkouts.order(person, people.serial[person]);
+    if (kind === STEP.point && order) return [STEP.point, this.tillPoints.get(order.shop)![0], STEP.walk, this.gateField(gate)];
     if (kind !== STEP.notify) return [];
     switch (event) {
       case EVENT.board: {
@@ -6716,6 +6856,9 @@ export class Terminals {
       case EVENT.airside:
       case EVENT.atShop:
       case EVENT.shop:
+      case EVENT.atTill:
+      case EVENT.paid:
+      case EVENT.leaveShop:
       case EVENT.atRestroom:
       case EVENT.stallDone:
       case EVENT.washed:
@@ -6970,6 +7113,13 @@ export class Terminals {
             doing = 'Heading off shift';
             headingTo = home ? `${home.name || home.kind} (exit)` : 'Staff exit';
           }
+          if (post?.role === ROLE.shop && atPost) {
+            const order = this.checkouts.line(post.place.id)[0];
+            if (order?.started != null && this.cashier(order) === id) {
+              doing = now < order.started + order.handling
+                ? `Ringing up an order for ${order.size} at ${postLabel}` : `Taking payment at ${postLabel}`;
+            }
+          }
         } else {
           shiftLabel = 'Relieved · Going off shift';
           const home = this.homeWay[id] >= 0 ? this.plan.places[this.homeWay[id]] : undefined;
@@ -7049,6 +7199,8 @@ export class Terminals {
     const report = this.reportAt.get(id);
     const carousel = this.carouselOf[id];
     const actPlace = this.activityPlace[id] >= 0 ? this.plan.places[this.activityPlace[id]] : undefined;
+    const last = this.receipts.get(id);
+    const receipt = last?.serial === serial ? last : undefined;
     const stationIdx = this.boardAt[id];
     // An inbound bag gets its carousel at the aircraft. The next queue tells us whether its
     // owner still has to walk to passport control, even if the bag has reached the belt first.
@@ -7187,7 +7339,17 @@ export class Terminals {
       else doing = `Waiting at ${hallName} ${beltLabel} for luggage`;
       headingTo = `${hallName} ${beltLabel}`;
     } else if (actPlace && (actPlace.kind === 'shop' || actPlace.kind === 'food' || actPlace.kind === 'lounge')) {
-      doing = p.act[id] === ACT.wait || p.pose[id] === POSE.sitting ? `Visiting ${actPlace.name || actPlace.kind}` : `Walking to ${actPlace.name || actPlace.kind}`;
+      const name = actPlace.name || actPlace.kind;
+      const order = this.checkouts.order(id, serial);
+      if (order) {
+        const position = this.checkouts.line(order.shop).indexOf(order);
+        if (order.started === null) doing = position ? `In line at ${name} · ${position} ahead` : `Stepping up to the register at ${name}`;
+        else if (now < order.started + order.handling) doing = order.kind === 'food' ? `Ordering at ${name}` : `Checking out at ${name}`;
+        else doing = `Paying by ${order.method} at ${name}`;
+      } else if (receipt?.shop === actPlace.id && actPlace.kind === 'food') {
+        doing = p.pose[id] === POSE.sitting ? `Eating at ${name}` : `Taking an order to a table at ${name}`;
+      } else if (actPlace.kind === 'shop' && p.act[id] === ACT.wait) doing = `Browsing at ${name}`;
+      else doing = p.act[id] === ACT.wait || p.pose[id] === POSE.sitting ? `Visiting ${name}` : `Walking to ${name}`;
       headingTo = brief ? `${actPlace.name || 'Concession'} → Gate ${brief.gate}` : actPlace.name || 'Concourse';
     } else if (actPlace && actPlace.kind === 'restroom') {
       doing = p.act[id] === ACT.wait ? `Using ${actPlace.name || 'restroom'}` : `Walking to ${actPlace.name || 'restroom'}`;
@@ -7247,6 +7409,7 @@ export class Terminals {
       routeSummary: brief?.route ?? null,
       gate: brief?.gate ?? null,
       arrivalVia: transfer && this.galleryDoors.has(transfer.id) ? transfer.name : undefined,
+      purchase: receipt ? `${this.plan.places[receipt.shop].name || 'Concession'} · $${(receipt.cents / 100).toFixed(2)} · ${receipt.method}` : undefined,
       post: null,
       shift: null,
       bags,
