@@ -8,7 +8,7 @@
 
 import * as THREE from 'three';
 import { frontSillRadius } from '../../shared/jet-bridge.ts';
-import { airframe, section, type Airframe, type Surface } from '../../shared/airframe.ts';
+import { airframe, modelFit, section, type Airframe, type Surface } from '../../shared/airframe.ts';
 import type { AircraftType } from '../../sim/fleet.ts';
 import { MeshBuilder, rgb, type RGB } from '../builder.ts';
 
@@ -141,17 +141,26 @@ export interface AircraftGeometry {
   lights: { nose: THREE.Vector3; tail: THREE.Vector3; left: THREE.Vector3; right: THREE.Vector3; beacon: THREE.Vector3 };
 }
 
-/** Narrow the short band of the fallback cabin around the forward doorway to the same sill
+/** Give the fallback tube its tail upsweep and narrow its forward doorway to the same sill
  * as its registered airframe. Interpolate the actual polygonal tube at floor height. */
-function forwardStations(f: Airframe, segments: number): Airframe['stations'] {
+function cabinStations(f: Airframe, segments: number): Airframe['stations'] {
   const { x: door, sill } = f.doors.front;
   const xs = new Set([...f.stations.map(st => st[0]), ...[-2, -0.55, 0, 0.55, 2].map(offset => door + offset)]);
+  // Fitted types supply a plan outline with a constant cabin depth. Carrying that depth
+  // to the very end puts the tail into the ground at touchdown. The A380 already tapers.
+  const cone = modelFit(f.type) ? -0.4 * f.half : null;
+  if (cone !== null) xs.add(cone);
   return [...xs].sort((a, b) => a - b).map(x => {
     const next = f.stations.findIndex(st => st[0] >= x);
     const b = f.stations[Math.max(0, next)], a = f.stations[Math.max(0, next - 1)];
     const t = b[0] === a[0] ? 0 : (x - a[0]) / (b[0] - a[0]);
     const height = THREE.MathUtils.lerp(a[1], b[1], t), ry = THREE.MathUtils.lerp(a[2], b[2], t);
     const rz = THREE.MathUtils.lerp(a[3], b[3], t), distance = Math.abs(x - door);
+    if (cone !== null && x < cone) {
+      // The belly rises towards the centre of the cabin. Keep the crown and plan width.
+      const lift = 0.4 * rz * (cone - x) / (cone + f.half);
+      return [x, height + lift, ry, rz - lift];
+    }
     if (distance >= 2) return [x, height, ry, rz];
     const angle = Math.asin(THREE.MathUtils.clamp((sill - height) / rz, -1, 1));
     const step = 2 * Math.PI / segments, lo = Math.floor(angle / step) * step, hi = lo + step;
@@ -167,10 +176,11 @@ export function buildAircraftGeometry(type: AircraftType): AircraftGeometry {
   const body = new MeshBuilder();
   const livery = new MeshBuilder();
   const { ry, rz, zc } = f;
-  const stations = forwardStations(f, 14);
+  const stations = cabinStations(f, 14);
 
   // ---- fuselage: stations from the tail cone to the nose ----------------------------------
-  const liveryFrom = 2;
+  // Keep the original colour boundary when the upsweep inserts a new cross-section.
+  const liveryFrom = stations.findIndex(([x]) => x === f.stations[2][0]);
   const fuselageColour = (station: number, angle: number): RGB => (Math.sin(angle) < -0.45 ? BELLY : FUSELAGE);
   tube(body, stations.slice(liveryFrom), 14, (station, angle) => fuselageColour(station, angle));
   tube(livery, stations.slice(0, liveryFrom + 1), 14, () => WHITE);

@@ -15,6 +15,7 @@ import { openAircraftDoor, openHatch } from '../models/aircraft-door.ts';
 import { OWN_MODEL, modelFit } from '../../shared/airframe.ts';
 import { buildAircraftGeometry, lightsOf, type AircraftGeometry } from '../models/aircraft.ts';
 import { paintedMaterial, type Models } from '../models/library.ts';
+import { RunwayContact } from './runway-contact.ts';
 
 /** Phases in which an aircraft has its engines running, and so its beacon flashing. */
 const RUNNING = new Set(['pushback', 'starting', 'taxiOut', 'lineUp', 'takeoff', 'climb', 'approach', 'landing', 'taxiIn', 'goAround']);
@@ -42,6 +43,7 @@ interface TypeMeshes {
   /** Aircraft id shown by each instance, for picking. */
   ids: number[];
   lights: AircraftGeometry['lights'];
+  contact: RunwayContact;
 }
 
 export class AircraftLayer {
@@ -72,7 +74,7 @@ export class AircraftLayer {
         // left), its middle on the aircraft's point, and scaled to the type's length, span and height.
         const geometry = model.geometry.clone();
         geometry.applyMatrix4(new THREE.Matrix4().makeRotationY(Math.PI / 2).multiply(new THREE.Matrix4().makeScale(fit.across, fit.up, fit.along)).multiply(new THREE.Matrix4().makeTranslation(0, 0, -fit.mid)));
-        geometry.computeBoundingSphere();
+        const contact = new RunwayContact(geometry, type.length);
         // The livery slots: listed for Polyfork's, named 'livery' in our own.
         const livery = LIVERY_SLOTS[fit.id] ?? (model.info.parts ?? []).flatMap((name, slot) => (name === 'livery' ? [slot] : []));
         if (!painted.has(fit.id)) painted.set(fit.id, paintedMaterial(livery));
@@ -85,10 +87,11 @@ export class AircraftLayer {
         body.name = `aircraft-${type.id}`;
         body.setColorAt(0, this.colour.set(0xffffff));
         this.group.add(body);
-        this.meshes.set(type.id, { body, livery: null, ids: [], lights: lightsOf(type) });
+        this.meshes.set(type.id, { body, livery: null, ids: [], lights: lightsOf(type), contact });
         continue;
       }
       const geometry = buildAircraftGeometry(type);
+      const contact = new RunwayContact(geometry.body, type.length, geometry.livery);
       const body = new THREE.InstancedMesh(geometry.body, bodyMaterial, CAPACITY);
       const livery = new THREE.InstancedMesh(geometry.livery, liveryMaterial, CAPACITY);
       for (const mesh of [body, livery]) {
@@ -101,7 +104,7 @@ export class AircraftLayer {
         this.group.add(mesh);
       }
       livery.setColorAt(0, this.colour.set(0xffffff));
-      this.meshes.set(type.id, { body, livery, ids: [], lights: geometry.lights });
+      this.meshes.set(type.id, { body, livery, ids: [], lights: geometry.lights, contact });
     }
   }
 
@@ -130,7 +133,7 @@ export class AircraftLayer {
         livery.count = 0;
         this.group.add(livery);
       }
-      entry = { body, livery, ids: [], lights: ordinary.lights };
+      entry = { body, livery, ids: [], lights: ordinary.lights, contact: ordinary.contact };
       this.meshes.set(key, entry);
     }
     return entry;
@@ -156,8 +159,8 @@ export class AircraftLayer {
       let turn = a.heading - a.pheading;
       turn = Math.atan2(Math.sin(turn), Math.cos(turn));
       const heading = a.pheading + turn * alpha;
-      const pitch = a.ppitch + (a.pitch - a.ppitch) * alpha;
-      this.position.set(x, alt, -y);
+      const pitch = entry.contact.pitch(a.ppitch + (a.pitch - a.ppitch) * alpha, alt);
+      this.position.set(x, alt + entry.contact.lift(pitch), -y);
       this.euler.set(a.bank, heading, pitch, 'YZX');
       this.quaternion.setFromEuler(this.euler);
       this.matrix.compose(this.position, this.quaternion, this.scale);
