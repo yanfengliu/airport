@@ -26,7 +26,9 @@ export interface FollowTarget {
 const DEG = Math.PI / 180;
 const MIN_TILT = 2 * DEG;
 const MAX_TILT = 88.5 * DEG;
-const MIN_DISTANCE = 12;
+// A 42° lens frames 2.3 m vertically here, enough to inspect a whole
+// traveller, the bag at their feet, and the equipment they are using.
+const MIN_DISTANCE = 3;
 const MAX_DISTANCE = 14_000;
 
 export class MapCamera {
@@ -40,6 +42,7 @@ export class MapCamera {
 
   private goal = { x: 0, y: 0, h: 0, distance: 5000, bearing: 0, tilt: 45 * DEG };
   private stiffness = 9;
+  private zoomToCursor = false;
   private follow: (() => FollowTarget | null) | null = null;
   private previousTarget: FollowTarget | null = null;
   private readonly keys = new Set<string>();
@@ -76,6 +79,7 @@ export class MapCamera {
 
   /** Move to a view. With `immediate` the camera jumps; otherwise it eases there. */
   setView(view: Partial<CameraView>, immediate = false): void {
+    this.zoomToCursor = false;
     if (view.x !== undefined) this.goal.x = view.x;
     if (view.y !== undefined) this.goal.y = view.y;
     if (view.h !== undefined) this.goal.h = view.h;
@@ -96,6 +100,7 @@ export class MapCamera {
     this.y = this.goal.y;
     this.h = this.goal.h;
     this.distance = this.goal.distance;
+    this.zoomToCursor = false;
     this.bearing = this.goal.bearing;
     this.tilt = this.goal.tilt;
     this.apply();
@@ -105,7 +110,7 @@ export class MapCamera {
   isSettled(): boolean {
     const g = this.goal;
     return (
-      Math.hypot(g.x - this.x, g.y - this.y) < Math.max(0.3, this.distance * 0.0015) &&
+      Math.hypot(g.x - this.x, g.y - this.y, g.h - this.h) < Math.max(0.005, this.distance * 0.0015) &&
       Math.abs(g.distance - this.distance) < this.distance * 0.003 &&
       Math.abs(g.bearing - this.bearing) < 0.002 &&
       Math.abs(g.tilt - this.tilt) < 0.002
@@ -142,19 +147,26 @@ export class MapCamera {
     this.x += (this.goal.x - this.x) * k;
     this.y += (this.goal.y - this.y) * k;
     this.h += (this.goal.h - this.h) * k;
-    this.distance *= Math.exp(Math.log(this.goal.distance / this.distance) * k);
+    // During a wheel gesture the focus and range must ease together or a
+    // small target slips out from under the mouse while the lens settles.
+    if (this.zoomToCursor) {
+      this.distance += (this.goal.distance - this.distance) * k;
+      if (Math.abs(this.goal.distance - this.distance) < 0.00001) this.zoomToCursor = false;
+    } else this.distance *= Math.exp(Math.log(this.goal.distance / this.distance) * k);
     this.bearing += (this.goal.bearing - this.bearing) * k;
     this.tilt += (this.goal.tilt - this.tilt) * k;
     if (Math.abs(this.goal.distance - this.distance) < 0.01 * this.distance && Math.hypot(this.goal.x - this.x, this.goal.y - this.y) < 0.5) this.stiffness = 9;
     this.apply();
   }
 
-  /** The ground point under a client position, in three.js space, or null above the horizon. */
+  /** Hit the horizontal plane of the current focus. Projecting through an
+   * upper floor to sea level makes even a centred zoom leave the room. */
   groundAt(clientX: number, clientY: number): THREE.Vector3 | null {
     const rect = this.dom.getBoundingClientRect();
     const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
     this.raycaster.setFromCamera(ndc, this.camera);
     const hit = new THREE.Vector3();
+    this.ground.constant = -this.h;
     if (!this.raycaster.ray.intersectPlane(this.ground, hit)) return null;
     if (hit.distanceTo(this.camera.position) > 40_000) return null;
     return hit;
@@ -301,12 +313,14 @@ export class MapCamera {
         const scale = Math.exp(THREE.MathUtils.clamp(e.deltaY, -240, 240) * (e.ctrlKey ? 0.012 : 0.0016));
         const before = this.goal.distance;
         const after = THREE.MathUtils.clamp(before * scale, MIN_DISTANCE, MAX_DISTANCE);
-        const ratio = after / before;
         const point = this.follow ? null : this.groundAt(e.clientX, e.clientY);
+        this.zoomToCursor = !!point;
         if (point) {
-          // Zoom about the ground point under the cursor.
-          this.goal.x = point.x + (this.goal.x - point.x) * ratio;
-          this.goal.y = -point.z + (this.goal.y + point.z) * ratio;
+          // The ray is from the displayed view. Each wheel event can arrive
+          // before the last has settled, so scale its offset per metre.
+          const shift = (before - after) / this.distance;
+          this.goal.x += (point.x - this.x) * shift;
+          this.goal.y += (-point.z - this.y) * shift;
         }
         this.goal.distance = after;
         this.stiffness = 12;
