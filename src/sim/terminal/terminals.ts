@@ -46,6 +46,7 @@ import { cellBeside, linkNear, type Link } from './staff-commutes.ts';
 import { STRAIGHT, UNREACHABLE } from '../behaviour/walking/grid.ts';
 import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
 import { PassengerBridges, type ParkedAircraft, type Passage } from './passenger-bridges.ts';
+import { cabinExit, nextParty, type CabinExit } from './cabin-exit.ts';
 import { ACT, BRIDGE_FLOW, CURB_FLOW, DOING, People, POSE, ROLE, STEP, STEPS, type CurbAction, type CurbWaypoint, type PathVertex } from './people.ts';
 import { arrivalEnvelope } from './arrival-envelope.ts';
 import { CurbWalks } from './curb-walk.ts';
@@ -808,7 +809,7 @@ export class Terminals {
   private readonly planned = new Set<number>();
   /** Departing parties of each visit that have not boarded. */
   private readonly partiesOf = new Map<number, Set<number>>();
-  private readonly deplaning = new Map<number, number>();
+  private readonly deplaning = new Map<number, CabinExit>();
   private readonly boarding = new Set<number>();
   /** The posts held, by key: a place's id and server, or a shop's. */
   private readonly posts = new Map<string, Held<Hand>>();
@@ -4573,7 +4574,7 @@ export class Terminals {
       }
       const open = visit.onBlockAt + this.rng.range(...CONFIG.turnaround.bridgeOn);
       if (first && visit.rotation.customs && open < now) this.arrivalsBeforeStart(visit, open, now);
-      if (visit.deplaned < visit.rotation.paxIn) this.deplaning.set(visit.id, Math.max(now, open));
+      if (visit.deplaned < visit.rotation.paxIn) this.deplaning.set(visit.id, cabinExit(visit, Math.max(now, open), this.rng));
     }
   }
 
@@ -4605,8 +4606,8 @@ export class Terminals {
   /** Release each party when it reaches the cabin door, so the whole housekeeping batch does
    * not appear on one spot on the bridge at once. Only visits actively unloading are visited. */
   private deplaneDue(now: number): void {
-    for (const [id, next] of this.deplaning) {
-      if (next > now) continue;
+    for (const [id, door] of this.deplaning) {
+      if (door.due > now) continue;
       const visit = this.book.visits.get(id);
       if (!visit || visit.deplaned >= visit.rotation.paxIn) {
         this.deplaning.delete(id);
@@ -4615,21 +4616,17 @@ export class Terminals {
       }
       const passage = this.bridges.passage(visit, now);
       if (this.bridges.contact(visit) && !passage) continue;
-      const pace = CONFIG.turnaround.deplaning;
-      const seconds = visit.rotation.customs ? pace.international : pace.domesticPerDoor / AIRCRAFT[visit.rotation.type].doors;
-      let at = next;
       if (this.people.count >= this.people.capacity) {
-        this.deplaning.set(id, now + 1);
+        door.due = now + 1;
         continue;
       }
-      while (at <= now && visit.deplaned < visit.rotation.paxIn && this.people.count < this.people.capacity) {
+      while (door.due <= now && visit.deplaned < visit.rotation.paxIn && this.people.count < this.people.capacity) {
         if (passage && !this.people.canEnterBridge(passage.points)) break;
         const size = Math.min(visit.rotation.paxIn - visit.deplaned, this.partySize());
         visit.deplaned += size;
         this.spawnArriving(visit, size, passage);
-        at += size * seconds;
+        nextParty(door, size, now);
       }
-      this.deplaning.set(id, at);
     }
   }
 

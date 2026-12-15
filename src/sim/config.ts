@@ -212,12 +212,13 @@ export const CONFIG = {
     bridgeOn: [70, 130] as [number, number],
     /** Metres between parties in file. Reserve just the last approach where readers merge. */
     bridge: { gap: 0.85, merge: 1.2 },
-    /**
-     * Seconds per traveller leaving the cabin. An international arrival feeds one route to
-     * passport control, with time to retrieve carry-ons and file out together. Domestic arrivals
-     * retain their per-door rate.
-     */
-    deplaning: { domesticPerDoor: 1.3, international: 3.8 },
+    deplaning: {
+      /** Seconds per passenger at each door on other domestic aircraft, and on one route to customs. */
+      domesticPerDoor: 1.3, international: 3.8,
+      /** Domestic single aisle flow, people per minute. Allow the aisle to
+       * fill, then speed up over the next two minutes. See cabin-exit.ts. */
+      narrow: { initial: [11.5, 33], gainPerMinute: 3, startAfter: 30, rise: 120, scatter: 0.35 },
+    },
   },
 
   transit: {
