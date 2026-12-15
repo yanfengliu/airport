@@ -34,7 +34,7 @@ import type { AreaKind, IndoorFloor, IndoorWall, Layout, PolygonData, Stand } fr
 import { eachInTheWay, floorsIn } from '../../shared/storeys.ts';
 import { closePassengerDoors, departureClosed, NOT_YET, type FlightBook, type Visit } from '../airside/flights.ts';
 import { CONFIG } from '../config.ts';
-import { AIRCRAFT, AIRLINES, AIRLINE_BY_CODE } from '../fleet.ts';
+import { AIRCRAFT, AIRLINES, AIRLINE_BY_CODE, DESTINATIONS } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
 import { Concessions, tradingHours, type ConcessionSummary } from './concessions.ts';
 import { BOOTH_FROM_PASSENGER, boothAcross, BRANDS, DESK_FROM_PASSENGER, EDGE, LANE, SIZE, buildFittings, InnerWalls, insidePolygon, keptRooms, orient, outsideTheWalls, readerAt, roomOpenings, roomWalls, seatSolids, withinAny, type Fitting, type Fittings, type SeatKind } from './fittings.ts';
@@ -5321,6 +5321,19 @@ export class Terminals {
   /** The bags in a flight's hold, by id; none once it has gone. */
   bagsInHold(visit: number): readonly number[] { return this.ramp.inHold(visit); }
   carouselCases(carousel: number, now: number) { return this.reclaim.cases(carousel, now); }
+
+  /** One row per inbound visit actually using this belt, in a stable order as its cases circulate. */
+  carouselFlights(carousel: number) {
+    const loads = this.reclaim.flightLoads(carousel, (id) => this.caseOwners.get(id)?.visitId);
+    const rows = [];
+    for (const [id, onBelt] of loads) {
+      const rotation = this.book.visits.get(id)?.rotation;
+      if (!rotation) continue;
+      rows.push({ id, flight: rotation.arrFlight, origin: DESTINATIONS[rotation.from]?.city ?? rotation.from, onBelt });
+    }
+    return rows.sort((a, b) => a.id - b.id);
+  }
+
   passengerCases(person: number, now: number) { return this.reclaim.passengerCases(this.people.serial[person], now); }
 
   /** Forget bag drops whose bags have long gone down the belt. */
@@ -6789,14 +6802,14 @@ export class Terminals {
     return `${b} · ${fl}`;
   }
 
-  private carouselLabel(carousel: number): { hallName: string; beltLabel: string } {
+  /** Use the airport's published numbers where mapped. Other halls number their own belts. */
+  carouselLabel(carousel: number) {
     const c = this.fittings.carousels[carousel];
-    if (!c) return { hallName: 'Baggage Claim', beltLabel: `Carousel ${carousel + 1}` };
-    const place = this.plan.places[c.place];
-    const inHall = this.fittings.carouselsOf.get(c.place) ?? [];
-    const localNum = inHall.indexOf(carousel);
+    const place = c && this.plan.places[c.place];
+    const local = c ? this.fittings.carouselsOf.get(c.place)?.indexOf(carousel) ?? -1 : -1;
+    const number = c?.publicNumber ?? (local >= 0 ? local + 1 : carousel + 1);
     const hallName = place?.name || 'Baggage Claim';
-    return { hallName, beltLabel: `Carousel ${localNum >= 0 ? localNum + 1 : carousel + 1}` };
+    return { hallName, number, beltLabel: `Carousel ${number}` };
   }
 
   private formatPlacePost(place: Place, server: number): string {

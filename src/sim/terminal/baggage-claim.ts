@@ -198,6 +198,26 @@ export class BaggageClaim {
     return out;
   }
 
+  /** For the claim hall displays. An arriving flight is listed from the first case in
+   * the feed queue until its last case leaves the loop. A lost case never enters either.
+   * Several flights may share a belt, and an oversize bag can span several slots. */
+  flightLoads(carousel: number, visitOf: (id: number) => number | undefined): Map<number, boolean> {
+    const loads = new Map<number, boolean>();
+    const belt = this.belts[carousel];
+    if (!belt) return loads;
+    for (const item of belt.waiting) {
+      const visit = visitOf(item.id);
+      if (visit !== undefined) loads.set(visit, false);
+    }
+    for (let i = 0; i < belt.slots.length; i++) {
+      const item = belt.slots[i];
+      if (!item || item.slot !== i) continue;
+      const visit = visitOf(item.id);
+      if (visit !== undefined) loads.set(visit, true);
+    }
+    return loads;
+  }
+
   passengerCases(party: number, now: number): PassengerCase[] {
     const list = this.parties.get(party);
     if (!list) return EMPTY_HANDS;
