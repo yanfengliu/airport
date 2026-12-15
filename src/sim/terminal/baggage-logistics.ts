@@ -58,6 +58,8 @@ export type BaggageWorkerRole =
 
 export type WorkerAction = 'idle' | 'walk' | 'pickup' | 'lift' | 'carry' | 'sit' | 'inspect';
 
+type BagZone = 'departures' | 'baggage' | 'apron' | 'arrivals';
+
 export interface TrackedLogisticsBag {
   readonly id: number;
   visitId: number;
@@ -66,7 +68,9 @@ export interface TrackedLogisticsBag {
   hallId: BhsHallId;
   stage: LogisticsBagStage;
   /** Visible in which layer: departures (collector/chute), baggage (BHS/trunk/intake), apron (tug cart), arrivals (intake near hood). */
-  zone: 'departures' | 'baggage' | 'apron' | 'arrivals' | 'hidden';
+  zone: BagZone | 'hidden';
+  /** Physical location while another layer draws the bag or its belt is full. */
+  hiddenZone: BagZone;
   x: number;
   y: number;
   h: number;
@@ -125,6 +129,23 @@ export interface TrackedLogisticsBag {
   /** Cached HallMeta & CheckinConveyor references (zero Map lookups in hot loop). */
   hallMetaRef: HallMeta | null;
   checkinConvRef: import('../../shared/baggage-network.ts').CheckinConveyor | null;
+}
+
+function physicalZone(bag: TrackedLogisticsBag): BagZone {
+  return bag.zone === 'hidden' ? bag.hiddenZone : bag.zone;
+}
+
+/** A crowded conveyor can hide a case on either side of a floor boundary.
+ * Record the current side each time, including when this case is still queued. */
+function hideBag(bag: TrackedLogisticsBag, zone = physicalZone(bag)): void {
+  bag.hiddenZone = zone;
+  bag.zone = 'hidden';
+}
+
+/** The cutaway for following a bag or showing its route. */
+export function logisticsBagFloor(bag: TrackedLogisticsBag) {
+  const zone = physicalZone(bag);
+  return zone === 'apron' ? 'off' : zone;
 }
 
 export type ApronTugKind = 'outbound' | 'tailToTail' | 'sortedTransfer' | 'inbound';
@@ -1080,6 +1101,7 @@ export class BaggageLogistics {
       hallId,
       stage: direction === 'inbound' ? 'standUnload' : 'trunkBelt',
       zone: 'baggage',
+      hiddenZone: 'baggage',
       x: hall.x,
       y: hall.y,
       h: hall.h + 0.85,
@@ -1805,7 +1827,7 @@ export class BaggageLogistics {
       }
       if (!placed) {
         // Bottleneck completely full at this instant: queue cleanly inside tunnel/accumulator until a 0.78 m gap opens.
-        a.zone = 'hidden';
+        hideBag(a);
         a.onBelt = false;
       }
     }
@@ -1827,7 +1849,7 @@ export class BaggageLogistics {
     for (let i = 0; i < cartBags.length; i += 1) {
       const b = cartBags[i];
       if (this.bagClearInGrid(b.x, b.y, b.h, CART_SEP_SQ, 0.22)) this.insertBagInGrid(b.x, b.y, b.h);
-      else b.zone = 'hidden';
+      else hideBag(b);
     }
   }
 
@@ -1904,7 +1926,7 @@ export class BaggageLogistics {
     if (bag.direction === 'inbound') {
       if (now >= bag.claimFedAt) {
         bag.stage = 'claimHandedOff';
-        bag.zone = 'hidden';
+        hideBag(bag, 'arrivals');
         bag.nextWakeAt = bag.claimFedAt + 2;
         return now < bag.claimFedAt + 2;
       }
@@ -1913,7 +1935,7 @@ export class BaggageLogistics {
       const intakeWorkerId = intakeWorker?.id ?? null;
       if (now < bag.unloadEndAt) {
         bag.stage = 'standUnload';
-        bag.zone = 'hidden'; // Drawn directly by GseLayer on the aircraft's belt loader / k-loader!
+        hideBag(bag, 'apron'); // Drawn directly by GseLayer on the aircraft's belt loader / k-loader!
         bag.workerId = null;
         const tug = this.tugsById.get(bag.tugId);
         if (tug) this.snapBag(bag, tug.cartX, tug.cartY, tug.cartH + 0.6, tug.cartHeading, 0, init);
@@ -1968,7 +1990,7 @@ export class BaggageLogistics {
         const frac = Math.max(0, Math.min(1, (now - beltStart) / Math.max(1, targetFeed - beltStart)));
         const distance = frac * intake.feeder.length;
         const hood = intake.feeder.cum[intake.feeder.pts.length - 2];
-        bag.zone = frac >= 0.99 ? 'hidden' : distance >= hood ? 'arrivals' : 'baggage';
+        bag.zone = distance >= hood ? 'arrivals' : 'baggage';
         bag.workerId = intakeWorkerId;
         samplePath3DInto(intake.feeder, distance, pose);
         this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
@@ -1977,6 +1999,7 @@ export class BaggageLogistics {
           bag.cosH = pose.cosH ?? 1;
           bag.sinH = pose.sinH ?? 0;
         } else {
+          hideBag(bag);
           bag.nextWakeAt = Math.min(targetFeed + 600, now + 15);
         }
         return now < targetFeed + 600;
@@ -1989,14 +2012,14 @@ export class BaggageLogistics {
       const visit = this.visitLookup(bag.visitId);
       if (visit?.outboundCancelled || (visit && Number.isFinite(visit.offBlockAt))) return false;
       bag.stage = 'stowed';
-      bag.zone = 'hidden';
+      hideBag(bag, 'apron');
       bag.workerId = null;
       bag.nextWakeAt = Math.max(now + 120, (visit?.etd ?? now) + 30);
       return true;
     }
     if (now >= bag.loadStartAt) {
       bag.stage = 'standLoad';
-      bag.zone = 'hidden'; // Drawn directly by GseLayer moving up the belt loader / k-loader into the aircraft hold!
+      hideBag(bag, 'apron'); // Drawn directly by GseLayer moving up the belt loader / k-loader into the aircraft hold!
       bag.workerId = null;
       bag.nextWakeAt = bag.loadEndAt;
       return true;
@@ -2039,7 +2062,7 @@ export class BaggageLogistics {
     // Stage 1: First 6 s on check-in desk scale & rear transverse belt (drawn by CheckinBelt in interiors.ts!).
     if (bag.checkinPlace >= 0 && now < bag.sortStartAt) {
       bag.stage = 'checkinDesk';
-      bag.zone = 'hidden'; // Drawn by CheckinBelt in interiors.ts with zero duplicate!
+      hideBag(bag, 'departures'); // Drawn by CheckinBelt in interiors.ts with zero duplicate!
       bag.workerId = null;
       bag.nextWakeAt = bag.sortStartAt;
       return true;
@@ -2173,7 +2196,7 @@ export class BaggageLogistics {
       bag.workerId = null;
       if (bag.ebsSlot >= 10) {
         // Deep underground EBS overflow stays out of view until a physical rack slot opens.
-        bag.zone = 'hidden';
+        hideBag(bag, 'baggage');
         bag.nextWakeAt = bag.makeUpOpensAt;
         return true;
       }
@@ -2425,8 +2448,7 @@ export class BaggageLogistics {
       return bestD;
     };
 
-    const floorHint: 'off' | 'departures' | 'arrivals' | 'baggage' =
-      b.zone === 'departures' ? 'departures' : b.zone === 'arrivals' ? 'arrivals' : b.zone === 'apron' ? 'off' : 'baggage';
+    const floorHint = logisticsBagFloor(b);
 
     if (b.direction === 'inbound') {
       const intake = this.network.claimIntakes[b.carousel];

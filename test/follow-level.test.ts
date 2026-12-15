@@ -9,7 +9,9 @@ import { describe, expect, it } from 'vitest';
 import { LevelFollower } from '../src/app/follow-level.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { floorHintForEntity, levelOfEntity, type FloorLevelHint, type SimEntityRef } from '../src/sim/planned-path.ts';
+import { Rng } from '../src/sim/rng.ts';
 import { Sim } from '../src/sim/sim.ts';
+import { BaggageLogistics, logisticsBagFloor } from '../src/sim/terminal/baggage-logistics.ts';
 import { CURB_FLOW, ROLE } from '../src/sim/terminal/people.ts';
 import { INSIDE, type Inside } from '../src/ui/hud.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
@@ -189,6 +191,59 @@ describe('the level of what is followed, over its way through the airport', () =
     }
     const down = journeys.filter((j) => j.kind === 'bag' && j.levels.includes('baggage'));
     expect(down.length, journeys.filter((j) => j.kind === 'bag').map((j) => runs(j.levels).join('>')).join(' | ')).toBeGreaterThanOrEqual(4);
+  });
+
+  it('keeps queued cases on the same floor as their belt through the chute and claim hood, even after reusing an id', () => {
+    // At 09:00:13.5 case 4214 on a collector at 7.75 m vanished for one step
+    // when the belt filled. Force this at each boundary with just five cases.
+    const network = t.baggageLogistics.network;
+    const log = new BaggageLogistics(network, new Rng(7), () => undefined, () => '', 0);
+    const ids = [1, 2, 3, 4, 5];
+    const drop = (id: number, at: number) => {
+      log.onSortScheduled(id, 1, at, at + 500, at, at + 600, { onScreen: false, searched: false, keyed: false }, 'desk');
+      log.onCheckinDrop(id, 1, network.checkins[0].placeId, 0, at);
+    };
+    const hiddenAt = (id: number, floor: FloorLevelHint) => {
+      const bag = log.bag(id)!;
+      expect(bag.zone, bag.stage).toBe('hidden');
+      expect(logisticsBagFloor(bag), bag.stage).toBe(floor);
+      expect(log.plannedPathForBag(id)?.floorHint, bag.stage).toBe(floor);
+    };
+    for (const id of ids) drop(id, 0);
+    hiddenAt(5, 'departures');
+    const stages = new Set<string>();
+    for (let now = CONFIG.baggageLogistics.deskBeltSeconds; now < 120; now += CONFIG.dt) {
+      log.step(now);
+      const lead = log.bag(1)!;
+      const cross = lead.stage + '/' + lead.zone;
+      if (stages.has(cross)) continue;
+      stages.add(cross);
+      expect(log.bag(5)?.stage).toBe(lead.stage);
+      hiddenAt(5, lead.zone === 'departures' ? 'departures' : 'baggage');
+      if (lead.stage === 'trunkBelt') break;
+    }
+    expect([...stages]).toEqual(['checkinCollector/departures', 'dropChute/departures', 'dropChute/baggage', 'trunkBelt/baggage']);
+    log.onLoadBatch(1, ids, 150, 160);
+    log.step(150);
+    hiddenAt(5, 'off');
+
+    const feed = 200;
+    for (const id of ids) log.onInboundClaimBag(id + 100, 2, 0, 101, feed);
+    log.step(feed - 3);
+    expect(log.bag(101)?.zone).toBe('baggage');
+    hiddenAt(105, 'baggage');
+    log.step(feed - 0.5);
+    expect(log.bag(101)?.zone).toBe('arrivals');
+    hiddenAt(105, 'arrivals');
+    log.step(feed - 0.05);
+    hiddenAt(101, 'arrivals'); // The feeder itself hides cases just before handoff.
+    hiddenAt(105, 'arrivals');
+    for (const id of ids) log.onClaimFed(id + 100, feed);
+    log.step(feed);
+    log.step(feed + 2);
+    expect(log.bag(105)).toBeUndefined();
+    drop(105, feed + 3);
+    hiddenAt(105, 'departures');
   });
 
   it('never goes back to a level it left within ten seconds', () => {

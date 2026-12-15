@@ -9,6 +9,7 @@ import { PURPOSE, kerbAlong } from './roads/airport.ts';
 import type { Link } from './roads/net.ts';
 import type { Vehicle, VehicleKind } from './roads/traffic.ts';
 import type { Sim } from './sim.ts';
+import { logisticsBagFloor } from './terminal/baggage-logistics.ts';
 import { decodeCarryOnKey } from './terminal/inspect.ts';
 import type { PathVertex } from './terminal/people.ts';
 import { FLOOR } from './terminal/plan.ts';
@@ -319,11 +320,8 @@ export function floorHintForEntity(sim: Sim, entity: SimEntityRef): FloorLevelHi
 
   // 2. Check live BHS / apron tug logistics pipeline
   const logiBag = t.baggageLogistics.bag(entity.id);
-  if (logiBag && logiBag.stage !== 'claimHandedOff' && logiBag.stage !== 'stowed' && logiBag.stage !== 'checkinDesk') {
-    if (logiBag.zone === 'departures') return 'departures';
-    if (logiBag.zone === 'arrivals') return 'arrivals';
-    if (logiBag.zone === 'apron' || logiBag.stage === 'standLoad' || logiBag.stage === 'standUnload') return 'off';
-    return 'baggage';
+  if (logiBag && logiBag.stage !== 'claimHandedOff' && logiBag.stage !== 'stowed') {
+    return logisticsBagFloor(logiBag);
   }
 
   // 3. Check public Baggage Claim / carried / owner
