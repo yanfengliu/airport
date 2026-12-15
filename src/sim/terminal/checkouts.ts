@@ -32,6 +32,7 @@ export interface CheckoutSummary {
   transactions: number;
   waiting: number;
   serving: number;
+  /** Rejected and cancelled attempts at the till. Excludes visitors who never tried to order. */
   leftWithoutBuying: number;
   meanWait: number;
   meanService: number;

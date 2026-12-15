@@ -16,6 +16,18 @@ function party(person: number, size = 1) {
 }
 
 describe('a café with one cashier and room for one waiting party', () => {
+  it('counts only unsuccessful checkout attempts, once per party, including a cancelled order', () => {
+    const { tills } = scene();
+    expect(tills.canJoin(1, 3, 2, noon, false)).toBe(false);
+    expect(tills.summary().leftWithoutBuying).toBe(0);
+    expect(tills.join(party(1, 3), noon, false)).toBeNull();
+    const order = tills.join(party(2, 4), noon, true)!;
+    expect(tills.summary().leftWithoutBuying).toBe(1);
+    tills.cancel(order);
+    tills.cancel(order);
+    expect(tills.summary().leftWithoutBuying).toBe(2);
+  });
+
   it('starts when the party reaches the till, serves in order and settles once after payment', () => {
     const { shops, tills } = scene();
     const start = shops.summary(noon, staffed);

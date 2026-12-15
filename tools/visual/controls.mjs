@@ -309,6 +309,10 @@ try {
     await check(`operations shows ${label}`, /[0-9]/.test(await value.textContent()));
   }
 
+  const incomplete = page.locator('.ops [data-stat="lost"]');
+  await check('the count is for uncompleted checkouts', (await incomplete.evaluate(n => n.previousElementSibling.textContent)) === 'Uncompleted checkouts'
+    && /^[\d,]+$/.test(await incomplete.textContent()));
+
   // Weather: a southeast storm turns the runways round, through the changeover.
   await page.click('[data-weather="storm"]');
   await run(300);

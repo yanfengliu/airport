@@ -134,7 +134,7 @@ export function createOpsPanel(presets: readonly { id: string; label: string }[]
   const retail = stats([
     ['open', 'Staffed outlets'], ['soldOut', 'Out of stock'],
     ['line', 'Parties waiting · in service'], ['times', 'Mean wait · service'],
-    ['paid', 'Orders paid'], ['lost', 'Left without buying'],
+    ['paid', 'Orders paid'], ['lost', 'Uncompleted checkouts'],
     ['loads', 'Concourse deliveries'],
     ['stock', 'Items on hand'], ['sales', 'Items sold'],
     ['food', 'Food & drink'], ['retail', 'Retail'], ['dutyFree', 'Duty free'],
