@@ -68,7 +68,7 @@ it('shows the two rear stop lamps in daylight, holds them in a queue and release
   const draw = (speed: number, accel: number, day = true, curb = false) => {
     const v = { id: 0, kind: 'taxi', length: VEHICLE_LENGTH.taxi, colour: 0xffffff,
       pv: speed - CONFIG.dt * accel, v: speed, stoppedUntil: curb ? 120 : -1 } as Vehicle;
-    lights.begin(!day);
+    lights.begin(day ? 0 : 1);
     layer.update([v], (_, __, p) => Object.assign(p, { x: 0, y: 0, z: 0, heading }), 1, 75, lights);
     lights.end(30, day ? 0 : 1, 1080, 42, 0);
     expect(lights.group.getObjectByName('fixed-lights')!.visible).toBe(!day);
@@ -76,14 +76,22 @@ it('shows the two rear stop lamps in daylight, holds them in a queue and release
     return g.drawRange.count;
   };
   const aim = g.getAttribute('flash');
+  const cab = (layer.group.getObjectByName('vehicles-yellow-cab-8df4a0') as THREE.InstancedMesh).geometry;
+  const lenses = cab.getAttribute('lamps');
   expect(draw(10, -0.1)).toBe(0);
+  expect(lenses.getY(0)).toBe(0);
   expect(draw(10, -1.5)).toBe(2);
+  expect(lenses.getX(0)).toBe(0);
+  expect(lenses.getY(0)).toBeGreaterThan(1);
   expect(aim.getY(0)).toBeCloseTo(heading + Math.PI, 5);
   expect(aim.getX(0)).toBe(-3);
   expect(draw(0, 0)).toBe(2);
   expect(draw(0, 0, true, true)).toBe(0);
   expect(draw(1.5, 1)).toBe(0);
   expect(draw(10, -0.1, false)).toBe(4);
+  expect(lenses.getX(0)).toBe(1);
+  expect(lenses.getY(0)).toBeGreaterThan(0);
+  expect(lenses.getY(0)).toBeLessThan(0.5);
   expect(aim.getX(0)).toBe(-2);
   expect(aim.getY(0)).toBeCloseTo(heading, 5);
   const tail = g.getAttribute('colour').getX(2);
@@ -99,6 +107,20 @@ it('lights the actual lens faces of every car, cab, van, bus, tractor and couple
     for (const { id } of kind === 'truck' ? [model, TRAILER] : [model]) {
       const mesh = body(id);
       const lights = vehicleLights(id, mesh.geometry);
+      expect(models.get(id)!.geometry.hasAttribute('lens')).toBe(false);
+      const glass = mesh.geometry.getAttribute('lens');
+      // No gradients into the fender, shared-colour exhaust, roof or wheels.
+      const p = mesh.geometry.attributes.position, triangles = mesh.geometry.index!.array;
+      let mixed = 0, outside = 0;
+      for (let i = 0; i < triangles.length; i += 3) {
+        const a = glass.getX(triangles[i]);
+        if (a !== glass.getX(triangles[i + 1]) || a !== glass.getX(triangles[i + 2])) mixed++;
+      }
+      for (let i = 0; i < p.count; i++) if (glass.getX(i)) {
+        const v = new THREE.Vector3().fromBufferAttribute(p, i);
+        if (!(glass.getX(i) > 0 ? lights.front : lights.rear).some(l => l.distanceTo(v) < 0.35)) outside++;
+      }
+      expect({ mixed, outside }, id).toEqual({ mixed: 0, outside: 0 });
       expect(measured[id], id).toBeDefined();
       for (const end of ['front', 'rear'] as const) {
         const reading = measured[id][end];
@@ -114,6 +136,7 @@ it('lights the actual lens faces of every car, cab, van, bus, tractor and couple
           const point = p.clone().applyMatrix4(mesh.matrix);
           const { gap, vertex } = surface(mesh, point, end === 'front' ? 1 : -1);
           expect(mesh.geometry.getAttribute('slot').getX(vertex), label).toBe(slot);
+          expect(glass.getX(vertex), label).toBe(end === 'front' ? 1 : -1);
           expect(point.y, label).toBeCloseTo(height, 2);
           expect(point.z, label).toBeCloseTo((i % 2 ? 1 : -1) * offsets[Math.floor(i / 2)], 2);
           // The trailer is shortened along Z, and the tractor's lenses are slightly concave.

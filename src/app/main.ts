@@ -22,7 +22,7 @@ import { parkedCars, parkingLots } from '../shared/parking.ts';
 import { wingOver } from '../render/models/aircraft.ts';
 import { loadModels, type Models } from '../render/models/library.ts';
 import { Stage, approachHaze, hazeFor } from '../render/stage.ts';
-import { buildStaticWorld } from '../render/world.ts';
+import { buildStaticWorld, lampLevel } from '../render/world.ts';
 import { signalSites } from '../render/road-signal-sites.ts';
 import { formatClock } from '../shared/sun.ts';
 import { CONFIG } from '../sim/config.ts';
@@ -527,7 +527,7 @@ async function start(): Promise<void> {
     stage.haze = approachHaze(stage.haze, haze, elapsed);
     stage.update(secondsOfDay, focus, Math.max(160, camera.distance * 0.9));
     // Brake lights are visible even with the running lights switched off.
-    world.lights.begin(stage.day < 0.85);
+    world.lights.begin(lampLevel(stage.day) * stage.lampGain);
     const lamps = stage.day < 0.85 ? world.lights : null;
     const poseTime = sim.time - CONFIG.dt + owed;
     aircraftLayer.update(sim.airside.aircraft, owed / CONFIG.dt, lamps, poseTime, rampJob);

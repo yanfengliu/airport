@@ -9,10 +9,10 @@ import { CONFIG } from '../../sim/config.ts';
 import type { Pose } from '../../sim/roads/pose.ts';
 import { VEHICLE_LENGTH, type Vehicle, type VehicleKind } from '../../sim/roads/traffic.ts';
 import { LIGHT_COLOURS, type Lights } from '../lights.ts';
-import { paintedMaterial, placement, type Models } from '../models/library.ts';
+import { placement, uploadInstances, type Models } from '../models/library.ts';
 import { buildVehicleGeometry } from '../models/vehicles.ts';
 import { coupledTrailer } from '../models/trailer.ts';
-import { vehicleLights, type VehicleLights } from '../models/vehicle-lights.ts';
+import { luminousBody, vehicleLights, type VehicleLights } from '../models/vehicle-lights.ts';
 import { RoadContact } from './road-contact.ts';
 import { VehicleShade } from './vehicle-shade.ts';
 
@@ -61,6 +61,7 @@ const CAPACITY: Record<VehicleKind, number> = { car: 3200, suv: 1800, van: 700, 
 interface Fleet {
   mesh: THREE.InstancedMesh;
   lamps: VehicleLights;
+  levels: THREE.InstancedBufferAttribute;
   count: number;
   /** Uniform scale to the kind's length (a trailer: its own along its length). */
   scale: [number, number, number];
@@ -98,7 +99,8 @@ export class VehicleLayer {
       const k = length / box[5];
       const scale: [number, number, number] = stretchOnly ? [1, 1, k] : [k, k, k];
       const geometry = id === TRAILER.id ? coupledTrailer(model.geometry, scale[2]) : model.geometry;
-      const mesh = new THREE.InstancedMesh(geometry, paintedMaterial(paint), MODEL_CAPACITY);
+      const { body, lamps: levels, material, pairs } = luminousBody(id, geometry, paint, MODEL_CAPACITY);
+      const mesh = new THREE.InstancedMesh(body, material, MODEL_CAPACITY);
       mesh.count = 0;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -108,7 +110,7 @@ export class VehicleLayer {
       mesh.name = `vehicles-${id}`;
       this.group.add(mesh);
       this.shade.register(mesh);
-      return { mesh, lamps: vehicleLights(id, geometry), count: 0, scale, middle: (box[2] + box[5] / 2) * scale[2], half: (box[5] / 2) * scale[2] };
+      return { mesh, levels, lamps: pairs, count: 0, scale, middle: (box[2] + box[5] / 2) * scale[2], half: (box[5] / 2) * scale[2] };
     };
     for (const [kind, list] of Object.entries(VEHICLE_MODELS) as [VehicleKind, { id: string; paint: number[] }[]][]) {
       // A truck's tractor is drawn at its own size, its trailer cut to a pup's length behind it.
@@ -195,6 +197,7 @@ export class VehicleLayer {
     }
     for (const f of [...[...this.fleets.values()].flat(), ...(this.trailer ? [this.trailer] : [])]) {
       f.mesh.count = f.count;
+      uploadInstances(f.levels, f.count);
       f.mesh.instanceMatrix.needsUpdate = true;
       if (f.mesh.instanceColor) f.mesh.instanceColor.needsUpdate = true;
     }
@@ -219,7 +222,8 @@ export class VehicleLayer {
     if (roll) this.matrix.multiply(this.bank.makeRotationZ(roll));
     f.mesh.setMatrixAt(f.count, this.matrix);
     f.mesh.setColorAt(f.count, this.colour);
-    if (lights) this.lamps(lights, f.lamps, v, heading);
+    if (lights) this.lamps(lights, f.lamps, v, heading, f);
+    else f.levels.setXY(f.count, 0, 0);
     f.count += 1;
     if (v.kind === 'truck' && this.trailer && this.trailer.count < MODEL_CAPACITY) {
       const t = this.trailer;
@@ -228,14 +232,15 @@ export class VehicleLayer {
       if (roll) this.matrix.multiply(this.bank);
       t.mesh.setMatrixAt(t.count, this.matrix);
       t.mesh.setColorAt(t.count, this.colour);
-      if (lights) this.lamps(lights, t.lamps, v, heading);
+      if (lights) this.lamps(lights, t.lamps, v, heading, t);
+      else t.levels.setXY(t.count, 0, 0);
       t.count += 1;
     }
     return true;
   }
 
   /** Use each body's actual placement, including the bank, pitch, and trailer stretch. */
-  private lamps(lights: Lights, lamps: VehicleLights, v: Vehicle, heading: number): void {
+  private lamps(lights: Lights, lamps: VehicleLights, v: Vehicle, heading: number, fleet?: Fleet): void {
     const p = this.lens;
     if (lights.running) for (const lens of lamps.front) {
       p.copy(lens).applyMatrix4(this.matrix);
@@ -245,6 +250,7 @@ export class VehicleLayer {
     // speed (including a last-moment stop). Hold the brake in a queue, not
     // throughout a parked passenger pickup. Ignore slight coasting losses.
     const brake = v.pv - v.v >= 0.7 * CONFIG.dt || (v.v < 0.15 && v.stoppedUntil < 0);
+    if (fleet) fleet.levels.setXY(fleet.count, lights.running, brake ? 1.12 : lights.running * 0.3);
     if (!lights.running && !brake) return;
     const size = (lamps.rear.length === 4 ? 0.32 : 0.45) * (brake ? 1.38 : 1);
     for (const lens of lamps.rear) {

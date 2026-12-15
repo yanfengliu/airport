@@ -32,6 +32,11 @@ import { ELEVATED_FROM, buildRoads } from './static/roads.ts';
 import { INTERNATIONAL_MAIN_HALL, buildTerminalShells } from './static/terminals.ts';
 import { facadeTextures } from './textures.ts';
 
+/** Running lights come on through dusk before the sky is fully dark. */
+export function lampLevel(day: number): number {
+  return Math.min(1, Math.max(0, (0.8 - day) / 0.5));
+}
+
 export interface FrameView {
   wind: Wind;
   /** Height of the drawing area in pixels, vertical field of view in degrees, fog density. */
@@ -186,8 +191,7 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map(), sig
       ground.animate(seconds);
       props?.updateWind?.(view.wind);
       const night = Math.pow(1 - day, 1.5);
-      // Lights come on through dusk, a little before the sky is fully dark.
-      const lit = Math.min(1, Math.max(0, (0.8 - day) / 0.5));
+      const lit = lampLevel(day);
       for (const g of glows) g.material.emissiveIntensity = g.strength * Math.max(night, lit * 0.8) * view.lamp;
       lights.end(seconds, lit * view.lamp, view.height, view.fov, view.fog);
       glow.set(lit * lit * view.lamp);

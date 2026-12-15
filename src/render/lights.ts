@@ -16,6 +16,7 @@ const vertexShader = /* glsl */ `
   uniform float uFog;
   varying vec3 vColour;
   varying float vAlpha;
+  varying float vHalo;
   void main() {
     vec4 mv = modelViewMatrix * vec4(position, 1.0);
     float distance = -mv.z;
@@ -24,6 +25,7 @@ const vertexShader = /* glsl */ `
     // A road light shines from below its opaque housing. Fade the halo as the view
     // crosses the horizontal, so it cannot surround a dark metal cap from overhead.
     float gain = uNight;
+    vHalo = 0.0;
     if (flash.x == -1.0) on = 1.0 - smoothstep(0.0, 0.13, (cameraPosition.y - position.y) / max(1.0, length(mv.xyz)));
     if (flash.x <= -2.0) {
       // The other two components hold the heading and slope of this lens.
@@ -31,6 +33,9 @@ const vertexShader = /* glsl */ `
       vec3 aim = vec3(cos(flash.y) * cos(flash.z), sin(flash.z), -sin(flash.y) * cos(flash.z));
       float forward = dot(aim, cameraPosition - position) / max(0.01, length(mv.xyz));
       on = smoothstep(-0.08, 0.68, forward);
+      // The detailed mesh supplies its own bright core. Ease it in as
+      // individual lenses become large enough to see.
+      vHalo = smoothstep(9.0, 38.0, size * uScale / max(1.0, distance));
       if (flash.x == -3.0) gain = max(0.70, uNight);
     }
     float fog = exp(-uFog * uFog * distance * distance);
@@ -42,6 +47,12 @@ const vertexShader = /* glsl */ `
     if (flash.x == -3.0) dim *= mix(smoothstep(0.35, 1.2, px), 1.0, min(1.0, uNight));
     gl_PointSize = min(shown, 96.0);
     gl_Position = projectionMatrix * mv;
+    // Test the soft halo just in front of its glass. Keep its projected
+    // position fixed and leave all nearer traffic fully occluding it.
+    if (vHalo > 0.0) {
+      vec4 front = projectionMatrix * vec4(mv.xyz * (1.0 - vHalo * min(0.04, size * 0.32 / max(1.0, distance))), 1.0);
+      gl_Position.z = front.z * gl_Position.w / front.w;
+    }
     vColour = colour;
     vAlpha = on * gain * fog * dim;
   }
@@ -50,6 +61,7 @@ const vertexShader = /* glsl */ `
 const fragmentShader = /* glsl */ `
   varying vec3 vColour;
   varying float vAlpha;
+  varying float vHalo;
   void main() {
     vec2 p = gl_PointCoord * 2.0 - 1.0;
     float r2 = dot(p, p);
@@ -57,7 +69,7 @@ const fragmentShader = /* glsl */ `
     float glow = (1.0 - r2);
     glow = glow * glow;
     float core = 1.0 - smoothstep(0.0, 0.35, r2);
-    gl_FragColor = vec4(vColour * (glow * 1.3 + core * 1.5) * vAlpha, 1.0);
+    gl_FragColor = vec4(vColour * mix(glow * 1.3 + core * 1.5, glow * 0.5, vHalo) * vAlpha, 1.0);
   }
 `;
 
@@ -167,7 +179,7 @@ export class Lights {
   private used = 0;
   private stops = 0;
   /** Running lights are switched off in daylight. Brake lights remain visible. */
-  running = true;
+  running = 1;
 
   /**
    * `furniture`, when the airfield's furniture is drawn: where the gates' floodlights are, on
@@ -283,7 +295,7 @@ export class Lights {
   }
 
   /** Start a new frame's worth of moving lights. */
-  begin(running = true): void {
+  begin(running = 1): void {
     this.running = running;
     this.used = 0;
     this.stops = 0;
