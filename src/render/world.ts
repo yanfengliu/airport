@@ -118,7 +118,8 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map()): St
   const paving = pavingOf(layout.roads.edges);
   const curbDecks = curbDecksOf(layout, paving);
   const cutAway = new CutAway(overArrivalsCurbs(layout.roads.edges, curbDecks, layout.buildings.buildings));
-  group.add(buildRoads(layout.roads, noPier, cut.ends, curbDecks.suppressParapet, cutAway));
+  const streets = buildRoads(layout.roads, noPier, cut.ends, curbDecks.suppressParapet, cutAway);
+  group.add(streets);
   group.add(buildCurbDeckMeshes(curbDecks, cutAway));
   group.add(buildRail(layout.rail, noPier));
   // The airfield's furniture, drawn with the models: the gates' floodlights are on its masts.
@@ -157,7 +158,7 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map()): St
   group.add(lamps.mesh);
   const lights = new Lights(layout.airfield, layout.roads, layout.land, undefined, furniture ? airfieldLamps(furniture) : null, lamps);
   group.add(lights.group);
-  const glow = buildGroundGlow(layout.airfield, layout.roads, cutAway);
+  const glow = buildGroundGlow(layout.airfield, streets, lamps.sites, cutAway);
   group.add(glow.mesh);
 
   let meshes = 0;

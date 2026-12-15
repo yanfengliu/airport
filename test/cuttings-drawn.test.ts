@@ -12,6 +12,11 @@ import { RUNWAY_SHOULDER, STAND_PAVEMENT, TAXIWAY_SHOULDER, buildAirfieldGround 
 import { OPENED } from '../src/render/static/common.ts';
 import { buildCuttings } from '../src/render/static/cuttings.ts';
 import { buildGroundGlow } from '../src/render/static/glow.ts';
+import { CutAway } from '../src/render/static/cut-away.ts';
+import { buildRoadLamps } from '../src/render/static/road-lamps.ts';
+import { curbDecksOf } from '../src/shared/curb-decks.ts';
+import { overArrivalsCurbs } from '../src/shared/over-arrivals-curbs.ts';
+import { pavingOf } from '../src/shared/paving.ts';
 import { buildGround } from '../src/render/static/ground.ts';
 import { ParkedCars } from '../src/render/static/parked-cars.ts';
 import { buildRail } from '../src/render/static/rail.ts';
@@ -278,7 +283,11 @@ describe('the map as it is drawn', () => {
   /** Everything that lies on the ground or is drawn in it, each under its own group. */
   const world = (): THREE.Group => {
     const group = new THREE.Group();
-    group.add(buildGround(layout.land).group, buildAirfieldGround(layout.airfield), buildCuttings(cut), buildRoads(layout.roads, () => false, cut.ends), buildRail(layout.rail), buildGroundGlow(layout.airfield, layout.roads).mesh, new ParkedCars(parkingLots(layout), []).group);
+    const paving = pavingOf(layout.roads.edges);
+    const over = overArrivalsCurbs(layout.roads.edges, curbDecksOf(layout, paving), layout.buildings.buildings);
+    const lights = buildRoadLamps(layout, new CutAway(over), paving);
+    const streets = buildRoads(layout.roads, () => false, cut.ends);
+    group.add(buildGround(layout.land).group, buildAirfieldGround(layout.airfield), buildCuttings(cut), streets, buildRail(layout.rail), lights.mesh, buildGroundGlow(layout.airfield, streets, lights.sites).mesh, new ParkedCars(parkingLots(layout), []).group);
     return group;
   };
   /** The group a mesh was built in. */

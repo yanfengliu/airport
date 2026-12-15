@@ -20,6 +20,7 @@ import { buildBuildings } from '../src/render/static/buildings.ts';
 import { buildCurbDeckMeshes } from '../src/render/static/curb-decks.ts';
 import { CUT_AWAY, CutAway } from '../src/render/static/cut-away.ts';
 import { buildGroundGlow } from '../src/render/static/glow.ts';
+import { buildRoadLamps } from '../src/render/static/road-lamps.ts';
 import { ELEVATED_FROM, buildRoads } from '../src/render/static/roads.ts';
 import { facadeTextures } from '../src/render/textures.ts';
 import { buildStaticWorld, type StaticWorld } from '../src/render/world.ts';
@@ -203,15 +204,20 @@ describe('the Arrivals view', () => {
     const facades = facadeTextures();
     const build = (cutAway?: CutAway): THREE.Group => {
       const group = new THREE.Group();
+      const streets = buildRoads(layout.roads, () => false, cut.ends, decks.suppressParapet, cutAway);
+      const lamps = buildRoadLamps(layout, cutAway ?? new CutAway(over), pavingOf(layout.roads.edges));
       group.add(
-        buildRoads(layout.roads, () => false, cut.ends, decks.suppressParapet, cutAway),
+        streets,
+        lamps.mesh,
         buildCurbDeckMeshes(decks, cutAway),
         buildBuildings(layout.buildings, facades, undefined, true, cutAway).group,
-        buildGroundGlow(layout.airfield, layout.roads, cutAway).mesh,
+        buildGroundGlow(layout.airfield, streets, lamps.sites, cutAway).mesh,
       );
       return group;
     };
-    const plain = meshesOf(build());
+    // The lamp survey always knows about the curbs, so even its standalone
+    // build includes an invisible second index. Compare the complete mesh.
+    const plain = meshesOf(build()).filter(mesh => mesh.name !== 'road-lamps' + CUT_AWAY);
     const cutAway = new CutAway(over);
     const marked = meshesOf(build(cutAway)).filter((mesh) => !mesh.name.endsWith(CUT_AWAY) && !cutAway.extras.includes(mesh));
     expect(cutAway.twins.length).toBeGreaterThanOrEqual(8);
