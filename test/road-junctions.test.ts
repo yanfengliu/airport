@@ -225,3 +225,37 @@ it('carries the longest vehicles over the grade change at both levels of detail'
     expect(error, `${kind} ${id} at ${distance} m`).toBeLessThan(0.05);
   }
 });
+
+it('keeps the tractor level with changing pavement when any wheel enters or leaves a shared section', () => {
+  const layer = new VehicleLayer(models, extended);
+  const tractor = layer.group.getObjectByName('vehicles-' + VEHICLE_MODELS.truck[0].id) as THREE.InstancedMesh;
+  const truck = { id: 1027, kind: 'truck', length: VEHICLE_LENGTH.truck, colour: 0xffffff } as Vehicle;
+  const matrix = new THREE.Matrix4();
+  let count = 0, bump = 0, tilt = 0;
+  for (const { edge } of roadJunctions(extended)[0].arms) {
+    const p = edge.pts, k = corners.has(edge.a) ? p.length - 3 : 0;
+    const i = k === 0 ? 3 : k - 3;
+    const length = Math.hypot(p[i] - p[k], p[i + 1] - p[k + 1]);
+    const c = (p[i] - p[k]) / length, s = (p[i + 1] - p[k + 1]) / length;
+    let lastHeight = 0, lastTilt = 0;
+    // Travel a centimetre at a time so a single missing wheel sample cannot
+    // briefly unbank the whole tractor as it crosses the boundary.
+    for (let step = -700; step <= 700; step += 1) {
+      const d = step / 100;
+      const x = p[k] + d * c, y = p[k + 1] + d * s, z = p[k + 2] + d * (p[i + 2] - p[k + 2]) / length;
+      const pose = { x, y, z, heading: Math.atan2(s, c) };
+      layer.update([truck], (_, __, out) => Object.assign(out, pose), 1, 200, null, x, y);
+      tractor.getMatrixAt(0, matrix);
+      if (step > -700) {
+        bump = Math.max(bump, Math.abs(matrix.elements[13] - lastHeight));
+        tilt = Math.max(tilt, Math.abs(matrix.elements[1] - lastTilt));
+      }
+      lastHeight = matrix.elements[13];
+      lastTilt = matrix.elements[1];
+      count += tractor.count;
+    }
+  }
+  expect(count).toBe(8 * 1401);
+  expect(bump).toBeLessThan(0.002);
+  expect(tilt).toBeLessThan(0.0005);
+});

@@ -85,6 +85,8 @@ export class VehicleLayer {
   private readonly colour = new THREE.Color();
   private readonly pose: Pose = { x: 0, y: 0, z: 0, heading: 0 };
   private readonly contact: RoadContact;
+  /** Ground contacts of the truck in both kits. Forward, left, in metres. */
+  private readonly truckTread: number[] = [];
   private readonly beams?: HeadlightBeams;
   private readonly blockers = new BeamObstacles();
   private readonly shade = new VehicleShade();
@@ -140,6 +142,28 @@ export class VehicleLayer {
       this.farLamps.set(kind, vehicleLights(kind, mesh.geometry));
       this.group.add(mesh);
     }
+    const half = VEHICLE_LENGTH.truck / 2;
+    const tractor = this.fleets.get('truck')?.[0];
+    if (tractor && this.trailer) {
+      this.supports(tractor.mesh, half - tractor.half - tractor.middle, tractor.scale[2]);
+      this.supports(this.trailer.mesh, -half + this.trailer.half - this.trailer.middle, this.trailer.scale[2]);
+    }
+    this.supports(this.meshes.get('truck')!, 0);
+  }
+
+  /** Collect each corner of the tyre patches once. Detailed models face +Z, distant ones +X. */
+  private supports(mesh: THREE.InstancedMesh, offset: number, scale?: number): void {
+    const p = mesh.geometry.getAttribute('position');
+    const seen = new Set<string>();
+    for (let i = 0; i < p.count; i += 1) {
+      if (p.getY(i) > 0.005) continue;
+      const along = scale === undefined ? p.getX(i) : offset + scale * p.getZ(i);
+      const left = scale === undefined ? -p.getZ(i) : p.getX(i);
+      const key = along + ',' + left;
+      if (seen.has(key)) continue;
+      this.truckTread.push(along, left);
+      seen.add(key);
+    }
   }
 
   /**
@@ -167,7 +191,7 @@ export class VehicleLayer {
         const c = Math.cos(heading);
         const s = Math.sin(heading);
         // Outer wheel groups on both sets of models, including the truck's trailer.
-        this.contact.fit(x, y, pose.z, c, s, v.length * (v.kind === 'truck' ? 0.42 : 0.3), v.kind === 'truck');
+        this.contact.fit(x, y, pose.z, c, s, v.length * (v.kind === 'truck' ? 0.42 : 0.3), v.kind === 'truck' ? this.truckTread : undefined);
         const { height: z, cos, sin } = this.contact;
         const list = this.fleets.get(v.kind);
         const inFocus = reach >= 0 && (x - focusX) ** 2 + (y - focusY) ** 2 <= reach * reach;
