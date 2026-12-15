@@ -49,6 +49,8 @@ export interface FrameView {
 
 export interface StaticWorld {
   group: THREE.Group;
+  /** Exact pavement and deck faces for the moving light footprints. */
+  streets: THREE.Group;
   /** Terminal walls and roofs, hidden in cut-away view. */
   terminalShell: THREE.Group;
   /** Fixed links and rotundas, including their original instance transforms in cutaway. */
@@ -181,6 +183,7 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map(), sig
 
   return {
     group,
+    streets,
     terminalShell: terminals.shell,
     fixedBridges: bridges.group,
     bridgeEnds: bridges.ends,

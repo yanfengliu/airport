@@ -14,6 +14,8 @@ import { buildVehicleGeometry } from '../models/vehicles.ts';
 import { coupledTrailer } from '../models/trailer.ts';
 import { luminousBody, vehicleLights, type VehicleLights } from '../models/vehicle-lights.ts';
 import { RoadContact } from './road-contact.ts';
+import { BeamObstacles } from './beam-obstacles.ts';
+import type { HeadlightBeams } from './headlight-beams.ts';
 import { VehicleShade } from './vehicle-shade.ts';
 
 /**
@@ -83,14 +85,18 @@ export class VehicleLayer {
   private readonly colour = new THREE.Color();
   private readonly pose: Pose = { x: 0, y: 0, z: 0, heading: 0 };
   private readonly contact: RoadContact;
+  private readonly beams?: HeadlightBeams;
+  private readonly blockers = new BeamObstacles();
   private readonly shade = new VehicleShade();
   /** Vehicles are skipped when the camera is too far for them to cover a pixel. */
   maxDistance = 9000;
   /** Where not to draw a vehicle: at (x, y), `z` metres up, as on a deck the Arrivals view leaves out (static/cut-away.ts). */
   hidden: ((x: number, y: number, z: number) => boolean) | null = null;
 
-  constructor(models: Models = new Map(), roads?: Roads) {
+  constructor(models: Models = new Map(), roads?: Roads, beams?: HeadlightBeams) {
     this.contact = new RoadContact(roads);
+    this.beams = beams;
+    if (beams) this.group.add(beams.mesh);
     this.group.name = 'vehicles';
     const fleet = (id: string, paint: number[], length: number, stretchOnly = false): Fleet | null => {
       const model = models.get(id);
@@ -143,6 +149,10 @@ export class VehicleLayer {
    * near the lens itself (`eye` in the renderer's world coordinates).
    */
   update(vehicles: readonly Vehicle[], poseOf: (vehicle: Vehicle, share: number, out: Pose) => unknown, alpha: number, cameraDistance: number, lights: Lights | null = null, focusX = 0, focusY = 0, eye?: THREE.Vector3): void {
+    if (this.beams) {
+      this.beams.begin(eye);
+      this.blockers.begin(eye);
+    }
     for (const kind of this.meshes.keys()) this.counts.set(kind, 0);
     for (const list of this.fleets.values()) for (const f of list) f.count = 0;
     if (this.trailer) this.trailer.count = 0;
@@ -202,6 +212,10 @@ export class VehicleLayer {
       if (f.mesh.instanceColor) f.mesh.instanceColor.needsUpdate = true;
     }
     if (this.fleets.size) this.shade.update();
+    if (this.beams) {
+      if (lights?.running) this.blockers.project(this.beams);
+      this.beams.end(lights?.running ?? 0);
+    }
   }
 
   /**
@@ -242,6 +256,9 @@ export class VehicleLayer {
   /** Use each body's actual placement, including the bank, pitch, and trailer stretch. */
   private lamps(lights: Lights, lamps: VehicleLights, v: Vehicle, heading: number, fleet?: Fleet): void {
     const p = this.lens;
+    if (lights.running && this.beams && lamps.front.length) {
+      this.blockers.add(v, this.pose, this.contact, lamps.front, this.matrix);
+    }
     if (lights.running) for (const lens of lamps.front) {
       p.copy(lens).applyMatrix4(this.matrix);
       lights.road(p, HEADLIGHT, 0.72, heading, this.contact.pitch);

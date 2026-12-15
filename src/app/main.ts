@@ -13,6 +13,7 @@ import { RailPassengers } from '../render/dynamic/rail-passengers.ts';
 import { TrainLayer } from '../render/dynamic/train-layer.ts';
 import { buildInteriors } from '../render/static/interiors.ts';
 import { VehicleLayer } from '../render/dynamic/vehicle-layer.ts';
+import { HeadlightBeams } from '../render/dynamic/headlight-beams.ts';
 import { RoadSignals } from '../render/dynamic/road-signals.ts';
 import { viaductColumns } from '../shared/piers.ts';
 import { GarageCarLayer } from '../render/dynamic/garage-car-layer.ts';
@@ -144,7 +145,7 @@ async function start(): Promise<void> {
   const rampJob = (visitId: number, now: number) => sim.terminals?.currentRampJob(visitId, now);
   const bridgeLayer = new BridgeLayer(world.bridgeEnds, models);
   const showBridgeInterior = bridgeCutaway(world.fixedBridges, bridgeLayer.group);
-  const vehicleLayer = new VehicleLayer(models, layout.roads);
+  const vehicleLayer = new VehicleLayer(models, layout.roads, new HeadlightBeams(world.streets, world.cutAway));
   const roadSignals = new RoadSignals(signals, world.cutAway);
   stage.scene.add(roadSignals.group);
   const garageCarLayer = new GarageCarLayer(models);
