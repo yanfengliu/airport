@@ -11,6 +11,7 @@ import { LIGHT_COLOURS, type Lights } from '../lights.ts';
 import { paintedMaterial, placement, type Models } from '../models/library.ts';
 import { buildVehicleGeometry } from '../models/vehicles.ts';
 import { RoadContact } from './road-contact.ts';
+import { VehicleShade } from './vehicle-shade.ts';
 
 /**
  * Polyfork's vehicles for each kind, with the colour slots that take a vehicle's paint (its body).
@@ -74,6 +75,7 @@ export class VehicleLayer {
   private readonly colour = new THREE.Color();
   private readonly pose: Pose = { x: 0, y: 0, z: 0, heading: 0 };
   private readonly contact: RoadContact;
+  private readonly shade = new VehicleShade();
   /** Vehicles are skipped when the camera is too far for them to cover a pixel. */
   maxDistance = 9000;
   /** Where not to draw a vehicle: at (x, y), `z` metres up, as on a deck the Arrivals view leaves out (static/cut-away.ts). */
@@ -97,6 +99,7 @@ export class VehicleLayer {
       mesh.setColorAt(0, this.colour.set(0xffffff));
       mesh.name = `vehicles-${id}`;
       this.group.add(mesh);
+      this.shade.register(mesh);
       return { mesh, count: 0, scale, middle: (box[2] + box[5] / 2) * scale[2], half: (box[5] / 2) * scale[2] };
     };
     for (const [kind, list] of Object.entries(VEHICLE_MODELS) as [VehicleKind, { id: string; paint: number[] }[]][]) {
@@ -106,6 +109,7 @@ export class VehicleLayer {
     }
     this.trailer = fleet(TRAILER.id, TRAILER.paint, TRAILER.length, true);
     if (!this.trailer) this.fleets.delete('truck');
+    if (this.fleets.size) this.group.add(this.shade.mesh);
     const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.25, envMapIntensity: 0.8 });
     for (const kind of Object.keys(CAPACITY) as VehicleKind[]) {
       const mesh = new THREE.InstancedMesh(buildVehicleGeometry(kind, VEHICLE_LENGTH[kind]), material, CAPACITY[kind]);
@@ -188,6 +192,7 @@ export class VehicleLayer {
       f.mesh.instanceMatrix.needsUpdate = true;
       if (f.mesh.instanceColor) f.mesh.instanceColor.needsUpdate = true;
     }
+    if (this.fleets.size) this.shade.update();
   }
 
   /**
