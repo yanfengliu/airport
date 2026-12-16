@@ -72,7 +72,8 @@ export const EARLY_STORE = {
 } as const;
 
 export function storeBayOffset(bay: number): number {
-  return (bay - (EARLY_STORE.depth - 1) / 2) * EARLY_STORE.pitch;
+  // Fill from the outfeed. The first case of a batch comes out first.
+  return ((EARLY_STORE.depth - 1) / 2 - bay) * EARLY_STORE.pitch;
 }
 
 export function storeLane(lane: number): number {

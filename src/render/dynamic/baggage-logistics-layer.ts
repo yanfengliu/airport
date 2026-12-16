@@ -305,7 +305,7 @@ export class BaggageLogisticsLayer {
           if (x * dx + y * dy < 0 || Math.abs(x * dy - y * dx) > BELT_PART.rail.inner * Math.hypot(dx, dy)) continue;
         }
         const hdg = lerpAngle(bag.pheading, bag.heading, alpha);
-        if (bag.stage === 'earlyStore') {
+        if (bag.stage === 'earlyStore' || bag.stage === 'makeUpBelt') {
           const centre = storeCase(this.matrix, this.models, bag.id, bx, by, bh, hdg);
           this.interiorBags.add(bag.id, this.matrix);
           this.recordBag(bag.id, bx, by, bh + centre);

@@ -2678,6 +2678,7 @@ export class Terminals {
     const { tug, road, hitch } = CONFIG.sorting;
     const run = (ax: number, ay: number, bx: number, by: number): number => Math.hypot(bx - ax, by - ay) * road / tug + hitch;
     return {
+      stagedAt: id => this.baggageLogistics.stagedAt(id),
       drive: (visit, from = visit) => {
         const stand = this.standAt.get(visit.stand), at = stand && room(visit, stand), off = this.standAt.get(from.stand);
         return at && off ? run(at.x, at.y, off.x, off.y) : hitch;

@@ -76,6 +76,17 @@ export class MakeUpSchedule {
     this.free[index] = liftAt + handlerLiftSeconds + handlerReturnSeconds;
     return { approach, leaveAt: Math.max(readyAt, cross - before), loopAt, liftAt };
   }
+
+  /** Overflow can take a newly available shelf without losing its
+   * crossing or its handler. Do not reroute a case already on its way. */
+  fromShelf(run: MakeUpRun, index: number, lane: number, slot: number, now: number): boolean {
+    const approach = this.approach(index, lane, slot);
+    const leaveAt = run.loopAt - approach.length / conveyorSpeed;
+    if (leaveAt < now || run.leaveAt <= now) return false;
+    run.approach = approach;
+    run.leaveAt = leaveAt;
+    return true;
+  }
 }
 
 export function makeUpDistance(run: MakeUpRun, time: number): number {
@@ -88,7 +99,14 @@ export function makeUpDistance(run: MakeUpRun, time: number): number {
  * the final island turn it. A missed case circles the closed part. */
 export function makeUpPose(hall: BhsHall, index: number, run: MakeUpRun, time: number, out: SampledPose): void {
   const d = makeUpDistance(run, time);
-  if (time < run.loopAt) {
+  if (time < run.leaveAt) {
+    // Working back from the booked entry puts a waiting case on the
+    // moving return, even when it needs another lap in a busy period.
+    const loop = hall.sorterLoop;
+    const remaining = (run.leaveAt - time) * conveyorSpeed;
+    samplePath3DInto(loop, loop.length - remaining % loop.length, out);
+    out.h = hall.h + EARLY_STORE.roller;
+  } else if (time < run.loopAt) {
     samplePath3DInto(run.approach, d, out);
     out.heading = hall.heading;
     out.cosH = Math.cos(hall.heading);

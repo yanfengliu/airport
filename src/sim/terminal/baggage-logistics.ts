@@ -24,6 +24,7 @@ import { secondsOfDay } from '../behaviour/time/day.ts';
 import { CONFIG } from '../config.ts';
 import { AIRCRAFT, AIRLINE_BY_CODE, DESTINATIONS } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
+import { MakeUpSchedule, makeUpDistance, makeUpPose, type MakeUpRun } from './make-up.ts';
 
 // Four lanes, five cases per level and two levels per lane. Overflow is
 // outside the visible rack and has no lane until a place opens up.
@@ -115,9 +116,7 @@ export interface TrackedLogisticsBag {
   edsLane: number;
   ebsLane: number;
   ebsSlot: number;
-  sorterPath: Path3D | null;
-  sorterStartAt: number;
-  sorterEndAt: number;
+  makeUpRun: MakeUpRun | null;
   loadStartAt: number;
   loadEndAt: number;
   unloadStartAt: number;
@@ -384,6 +383,7 @@ interface HallMeta {
   scrWorker: BaggageWorker | null;
   etdWorker: BaggageWorker | null;
   makeupWorkers: (BaggageWorker | null)[];
+  schedule: MakeUpSchedule;
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -483,6 +483,7 @@ export class BaggageLogistics {
         scrWorker: null,
         etdWorker: null,
         makeupWorkers: hall.piers.map(() => null),
+        schedule: new MakeUpSchedule(hall),
       };
       this.hallMeta.set(hall.id, meta);
 
@@ -634,6 +635,7 @@ export class BaggageLogistics {
       bag.hallId = hallId;
       bag.hallMetaRef = this.hallMeta.get(hallId) ?? this.hallMeta.get(this.network.halls[0].id)!;
     }
+    bag.makeUpRun = null;
     bag.checkinPlace = placeId;
     bag.checkinConvRef = conv ?? null;
     bag.checkinServer = server;
@@ -680,8 +682,8 @@ export class BaggageLogistics {
     if (bag.deskAt < 0) bag.deskAt = enteredAt;
     bag.sortStartAt = bag.checkinPlace >= 0 ? bag.deskAt + CONFIG.baggageLogistics.deskBeltSeconds : enteredAt;
     bag.sortReadyAt = Math.max(bag.sortStartAt + 15, readyAt);
-    bag.sorterStartAt = bag.sortStartAt;
-    bag.sorterEndAt = bag.sortReadyAt;
+    bag.cartJoinedAt = -1;
+    bag.makeUpRun = null;
     this.wakeBag(bag);
     this.positionBagAt(bag, this.now, true);
   }
@@ -712,7 +714,14 @@ export class BaggageLogistics {
     } else {
       // Give this exact position to the longest waiting case in this
       // hall. Otherwise it could stay invisible for the entire wait.
-      const next = waiting?.values().next().value;
+      let next: TrackedLogisticsBag | undefined;
+      if (waiting) for (const queued of waiting) {
+        if (queued.makeUpRun && !queued.hallMetaRef!.schedule.fromShelf(
+          queued.makeUpRun, queued.pierIndex, bag.ebsLane, bag.ebsSlot, this.now,
+        )) continue;
+        next = queued;
+        break;
+      }
       if (next) {
         waiting!.delete(next);
         next.ebsLane = bag.ebsLane;
@@ -724,23 +733,34 @@ export class BaggageLogistics {
     bag.ebsLane = -1;
   }
 
-  /** Bag `id` entered its flight's make-up pier cart at `at` in cart slot `slot`. */
+  private reserveMakeUp(bag: TrackedLogisticsBag, at: number): MakeUpRun {
+    const meta = bag.hallMetaRef!;
+    return bag.makeUpRun ??= meta.schedule.book(bag.pierIndex, at, bag.ebsLane, bag.ebsSlot);
+  }
+
+  /** A place on the cart has been assigned. The case still has to
+   * reach the handler, who may already be lifting another case. */
   onMakeUpCart(id: number, visitId: number, at: number, slot: number): void {
     const bag = this.bagsMap.get(id);
     if (!bag) return;
-    this.releaseEbsSlot(bag);
     const pier = this.pierForFlight(visitId, bag.hallId);
     // Keep a checked bag in the BHS hall where its check-in chute delivered it; only assign gate hall if unbound.
-    if (bag.checkinPlace < 0) {
+    if (bag.checkinPlace < 0 && bag.hallId !== pier.hallId) {
+      this.releaseEbsSlot(bag);
+      bag.makeUpRun = null;
       bag.hallId = pier.hallId;
       bag.hallMetaRef = this.hallMeta.get(pier.hallId) ?? this.hallMeta.get(this.network.halls[0].id)!;
     }
     bag.pierIndex = pier.pierIndex;
     bag.cartSlot = slot;
     bag.cartJoinedAt = at;
-    bag.stage = 'handlerLift';
-    bag.zone = 'baggage';
+    this.reserveMakeUp(bag, at);
     this.wakeBag(bag);
+  }
+
+  stagedAt(id: number): number | undefined {
+    const run = this.bagsMap.get(id)?.makeUpRun;
+    return run ? run.liftAt + CONFIG.baggageLogistics.handlerLiftSeconds : undefined;
   }
 
   /** A full/final cart (or hot tail-to-tail transfer batch) leaves make-up or an inbound stand at `leftAt`, reaching the target stand at `arriveAt`. */
@@ -1080,6 +1100,7 @@ export class BaggageLogistics {
 
   private drainWakes(now: number): void {
     const heap = this.wakeHeap;
+    let releases: TrackedLogisticsBag[] | undefined;
     while (heap.length > 0 && heap[0].at <= now) {
       const top = heap[0];
       const last = heap.pop()!;
@@ -1101,9 +1122,20 @@ export class BaggageLogistics {
       }
       const b = top.bag;
       if (!b.inActive && b.nextWakeAt <= now && this.bagsMap.get(b.id) === b) {
+        // A waiting case has priority over a fresh one completing
+        // screening on the same tick, regardless of active-array order.
+        if (b.stage === 'earlyStore' && now >= b.makeUpOpensAt && b.sortReadyAt < b.makeUpClosesAt) {
+          (releases ??= []).push(b);
+        }
         b.inActive = true;
         this.activeBags.push(b);
       }
+    }
+    // Keep the order in which the ramp fills successive carts. Bag
+    // numbers are issued at check-in, before sorting times are known.
+    if (releases) {
+      releases.sort((a, b) => a.makeUpOpensAt - b.makeUpOpensAt || a.sortReadyAt - b.sortReadyAt || a.id - b.id);
+      for (const b of releases) this.reserveMakeUp(b, b.makeUpOpensAt);
     }
   }
 
@@ -1153,9 +1185,7 @@ export class BaggageLogistics {
       edsLane: this.rng.int(3),
       ebsLane: -1,
       ebsSlot: -1,
-      sorterPath: null,
-      sorterStartAt: -1,
-      sorterEndAt: -1,
+      makeUpRun: null,
       loadStartAt: Infinity,
       loadEndAt: Infinity,
       unloadStartAt: Infinity,
@@ -1826,35 +1856,60 @@ export class BaggageLogistics {
     const BELT_SEP_SQ = 0.78 * 0.78;
 
     const active = this.activeBags;
-    for (let i = 0; i < active.length; i += 1) {
-      const a = active[i];
-      if (!a.onBelt) continue;
-      if (this.bagClearInGrid(a.x, a.y, a.h, BELT_SEP_SQ, 0.35)) {
-        this.insertBagInGrid(a.x, a.y, a.h);
-        continue;
-      }
-      const fc = a.cosH, fs = a.sinH;
-      let placed = false;
-      for (let k = 1; k <= 3; k += 1) {
-        const back = k * 0.85;
-        const nx = a.x - fc * back;
-        const ny = a.y - fs * back;
-        if (this.bagClearInGrid(nx, ny, a.h, BELT_SEP_SQ, 0.35)) {
-          a.x = nx;
-          a.y = ny;
-          this.insertBagInGrid(nx, ny, a.h);
-          placed = true;
-          break;
-        }
-      }
-      if (!placed) {
-        // Bottleneck completely full at this instant: queue cleanly inside tunnel/accumulator until a 0.78 m gap opens.
-        hideBag(a);
-        a.onBelt = false;
+    // Booked releases have a physical slot at the transfer. Wait behind
+    // them on the incoming belt, never shove them back onto another line.
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < active.length; i += 1) {
+        const a = active[i];
+        if (!a.onBelt) continue;
+        const booked = a.stage === 'makeUpBelt' && a.makeUpRun && this.now >= a.makeUpRun.leaveAt;
+        if (Boolean(booked) !== (pass === 0)) continue;
+        this.spaceBeltBag(a, BELT_SEP_SQ);
       }
     }
 
-    // Only re-verify staged make-up & inbound cart bag deduplication when cart membership/positions actually changed!
+    this.spaceCartBags();
+  }
+
+  private spaceBeltBag(a: TrackedLogisticsBag, sep: number): void {
+    if (this.bagClearInGrid(a.x, a.y, a.h, sep, 0.35)) {
+      this.insertBagInGrid(a.x, a.y, a.h);
+      return;
+    }
+    const run = a.makeUpRun;
+    if (a.stage === 'makeUpBelt' && run && this.now < run.leaveAt) {
+      // The sorter is a closed conveyor. Back up along its actual
+      // bends to the nearest empty position, never through a rail.
+      const hall = a.hallMetaRef!.hall;
+      const loop = hall.sorterLoop, pose = this.poseA;
+      const remaining = (run.leaveAt - this.now) * CONFIG.baggageLogistics.conveyorSpeed;
+      for (let back = 0.85; back < loop.length; back += 0.85) {
+        samplePath3DInto(loop, loop.length - (remaining + back) % loop.length, pose);
+        if (!this.bagClearInGrid(pose.x, pose.y, a.h, sep, 0.35)) continue;
+        this.snapBag(a, pose.x, pose.y, a.h, pose.heading, 0, false);
+        a.cosH = pose.cosH!;
+        a.sinH = pose.sinH!;
+        this.insertBagInGrid(a.x, a.y, a.h);
+        return;
+      }
+    } else {
+      for (let k = 1; k <= 3; k++) {
+        const back = k * 0.85;
+        const x = a.x - a.cosH * back, y = a.y - a.sinH * back;
+        if (!this.bagClearInGrid(x, y, a.h, sep, 0.35)) continue;
+        a.x = x;
+        a.y = y;
+        this.insertBagInGrid(x, y, a.h);
+        return;
+      }
+    }
+    // All nearby positions are occupied. Wait inside the accumulator.
+    hideBag(a);
+    a.onBelt = false;
+  }
+
+  private spaceCartBags(): void {
+    // Only recheck staged carts when membership or positions changed.
     if (!this.cartDirty) return;
     this.cartDirty = false;
     this.clearBagGrid();
@@ -2214,14 +2269,21 @@ export class BaggageLogistics {
 
     // Stage 3. Only cases actually waiting for make-up take storage space.
     // A bag still being sorted or going straight to a cart needs none.
-    if (now < bag.makeUpOpensAt && bag.cartJoinedAt < 0) {
+    const opens = bag.cartJoinedAt >= 0 ? bag.cartJoinedAt : bag.makeUpOpensAt;
+    const ready = Math.max(bag.sortReadyAt, opens);
+    const eligible = bag.sortReadyAt > 0 && bag.sortReadyAt < bag.makeUpClosesAt;
+    // The ledger runs every five seconds. Reserve the crossing on the
+    // first physical tick, even if the next ledger pass has yet to run.
+    const run = eligible && now >= ready ? this.reserveMakeUp(bag, ready) : null;
+    const release = run && bag.ebsSlot >= 0 ? run.leaveAt : opens;
+    if (now < release) {
       bag.stage = 'earlyStore';
       bag.workerId = null;
       if (bag.ebsSlot < 0) this.allocateEbsSlot(bag);
       if (bag.ebsSlot === OVERFLOW) {
         // Deep underground EBS overflow stays out of view until a physical rack slot opens.
         hideBag(bag, 'baggage');
-        bag.nextWakeAt = bag.makeUpOpensAt;
+        bag.nextWakeAt = release;
         return true;
       }
       bag.zone = 'baggage';
@@ -2234,71 +2296,60 @@ export class BaggageLogistics {
       const ey = hall.y + hs * u + hc * v;
       const eh = hall.h + (tier ? EARLY_STORE.deck : EARLY_STORE.roller);
       this.snapBag(bag, ex, ey, eh, hall.heading, 0, init);
-      bag.nextWakeAt = bag.makeUpOpensAt;
+      bag.nextWakeAt = release;
       return true;
     }
     this.releaseEbsSlot(bag);
 
-    // Stage 4: Flight Make-Up Pier -> Make-Up Handler lifts bag onto staged baggage cart / ULD dolly!
+    // Through the shared sorter to this flight's loading island.
     const pierIdx = bag.pierIndex % hall.piers.length;
     const pier = hall.piers[pierIdx];
     const handler = meta.makeupWorkers[pierIdx] ?? null;
-    const handlerId = handler?.id ?? null;
     bag.zone = 'baggage';
-    bag.workerId = handlerId;
+    bag.workerId = null;
 
-    if (bag.cartJoinedAt >= 0) {
+    if (run && bag.cartJoinedAt >= 0 && now >= run.liftAt) {
       const liftDur = CONFIG.baggageLogistics.handlerLiftSeconds;
-      const age = now - bag.cartJoinedAt;
-      if (age < 4.5) {
-        // Approaching the handler along the make-up pier belt.
-        bag.stage = 'makeUpBelt';
-        const f = Math.max(0, Math.min(1, age / 4.5));
-        samplePath3DInto(pier.belt, f * pier.belt.length * 0.5, pose);
-        this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
-        bag.onBelt = true;
-        bag.cosH = pose.cosH ?? 1;
-        bag.sinH = pose.sinH ?? 0;
-        this.noteWorkerObj(handler, bag.id, bag.visitId);
-        return true;
-      } else if (age < 4.5 + liftDur) {
-        // Actively lifted by the make-up baggage handler from beltPickPoint onto cartDropPoint!
+      const age = now - run.liftAt;
+      worldOnCartInto(pier.cartSpot.x, pier.cartSpot.y, pier.cartSpot.h, pier.cartSpot.heading, Math.max(0, bag.cartSlot), cartPt);
+      if (age < liftDur) {
         bag.stage = 'handlerLift';
-        const f = (age - 4.5) / liftDur;
-        worldOnCartInto(pier.cartSpot.x, pier.cartSpot.y, pier.cartSpot.h, pier.cartSpot.heading, Math.max(0, bag.cartSlot), cartPt);
+        bag.workerId = handler?.id ?? null;
+        const f = age / liftDur;
         const arc = Math.sin(f * Math.PI) * 0.42;
         this.snapBag(
           bag,
           lerp(pier.beltPickPoint.x, cartPt.x, f),
           lerp(pier.beltPickPoint.y, cartPt.y, f),
-          lerp(pier.beltPickPoint.h, cartPt.h, f) + arc,
-          pier.handlerSpot.heading,
+          lerp(hall.h + EARLY_STORE.roller, cartPt.h, f) + arc,
+          lerpAngle(hall.heading + Math.PI / 2, pier.cartSpot.heading, f),
           0,
           init,
         );
         this.noteWorkerObj(handler, bag.id, bag.visitId);
         return true;
-      } else {
-        // Stacked neatly on the staged cart in the make-up bay awaiting cart dispatch!
-        bag.stage = 'makeUpCart';
-        worldOnCartInto(pier.cartSpot.x, pier.cartSpot.y, pier.cartSpot.h, pier.cartSpot.heading, Math.max(0, bag.cartSlot), cartPt);
-        this.snapBag(bag, cartPt.x, cartPt.y, cartPt.h, pier.cartSpot.heading, 0, init);
-        const visit = this.visitLookup(bag.visitId);
-        if (visit && (visit.outboundCancelled || Number.isFinite(visit.offBlockAt))) return false;
-        bag.nextWakeAt = now + 30;
-        return true;
       }
+      bag.stage = 'makeUpCart';
+      this.snapBag(bag, cartPt.x, cartPt.y, cartPt.h, pier.cartSpot.heading, 0, init);
+      const visit = this.visitLookup(bag.visitId);
+      if (visit && (visit.outboundCancelled || Number.isFinite(visit.offBlockAt))) return false;
+      bag.nextWakeAt = now + 30;
+      return true;
     }
 
-    // Circling the make-up pier belt awaiting slot assignment.
     bag.stage = 'makeUpBelt';
-    const loopPos = ((now * 0.9 + (bag.id % 19) * 1.1) % Math.max(1, pier.belt.length));
-    samplePath3DInto(pier.belt, loopPos, pose);
+    if (run) {
+      makeUpPose(hall, pierIdx, run, now, pose);
+    } else {
+      // A late or unassigned case can circle without reserving a handler.
+      const loopPos = (now * CONFIG.baggageLogistics.makeUpSpeed + (bag.id % 19) * 1.1) % pier.belt.length;
+      samplePath3DInto(pier.belt, loopPos, pose);
+      pose.h = hall.h + EARLY_STORE.roller;
+    }
     this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
     bag.onBelt = true;
     bag.cosH = pose.cosH ?? 1;
     bag.sinH = pose.sinH ?? 0;
-    this.noteWorkerObj(handler, bag.id, bag.visitId);
     if (!checkRetire) return true;
     const visit = this.visitLookup(bag.visitId);
     return !visit || !Number.isFinite(visit.offBlockAt);
@@ -2572,7 +2623,17 @@ export class BaggageLogistics {
     } else if (b.stage === 'sorterLoop') {
       appendSorterToCart(nearestDist(hall.sorterLoop, b.x, b.y, 1.0));
     } else if (b.stage === 'makeUpBelt') {
-      const curD = nearestDist(pier.belt, b.x, b.y, 0.8);
+      const run = b.makeUpRun;
+      const feeding = run && this.now < run.loopAt;
+      if (feeding) {
+        if (this.now < run.leaveAt) {
+          const remaining = (run.leaveAt - this.now) * CONFIG.baggageLogistics.conveyorSpeed;
+          appendBelt(hall.sorterLoop, hall.sorterLoop.length - remaining % hall.sorterLoop.length);
+        }
+        appendBelt(run.approach, makeUpDistance(run, this.now));
+      }
+      const curD = !run ? nearestDist(pier.belt, b.x, b.y, 0.8)
+        : feeding ? 0 : makeUpDistance(run, this.now) % pier.belt.length;
       if (curD > pierPickD) appendBelt(pier.belt, curD);
       appendBelt(pier.belt, curD > pierPickD ? 0 : curD, pierPickD);
       pushPt(pier.cartSpot.x, pier.cartSpot.y, pier.cartSpot.h + 0.7);
@@ -2767,7 +2828,9 @@ export class BaggageLogistics {
           ? `Waiting in ${hall.name} early bag overflow until a lane opens`
           : `Buffered in ${hall.name} Early Bag Store (Lane ${b.ebsLane + 1}) awaiting make-up`;
         short = 'Early Bag Store';
-        headingTo = `${hall.name} · ${pier.label} (opens ${formatClock(secondsOfDay(b.makeUpOpensAt))})`;
+        headingTo = b.makeUpRun
+          ? `${hall.name} · ${pier.label} (release ${formatClock(secondsOfDay(b.makeUpRun.leaveAt))})`
+          : `${hall.name} · ${pier.label} (opens ${formatClock(secondsOfDay(b.makeUpOpensAt))})`;
         location = `${hall.name} · Early Bag Store`;
         break;
       case 'sorterLoop':
@@ -2776,13 +2839,17 @@ export class BaggageLogistics {
         headingTo = `${hall.name} · ${pier.label}`;
         location = `${hall.name} · Tilt-Tray Sorter`;
         break;
-      case 'makeUpBelt':
-        now = `Circling ${hall.name} ${pier.label} for ${visit?.rotation.depFlight ?? 'flight'} (${stand})`;
-        short = `At ${pier.label}`;
-        headingTo = `Staged baggage cart → ${stand}`;
+      case 'makeUpBelt': {
+        const run = b.makeUpRun;
+        const waiting = run && this.now < run.leaveAt;
+        const feeding = run && this.now < run.loopAt;
+        const action = waiting ? 'Waiting on the sorter for' : feeding ? 'Transferring to' : 'Circling';
+        now = `${action} ${hall.name} ${pier.label} for ${visit?.rotation.depFlight ?? 'flight'} (${stand})`;
+        short = waiting ? 'Waiting on the sorter' : feeding ? `To ${pier.label}` : `At ${pier.label}`;
+        headingTo = run ? `Pickup ${formatClock(secondsOfDay(run.liftAt))} · ${stand}` : `Staged baggage cart → ${stand}`;
         location = `${hall.name} · ${pier.label}`;
-        handler = worker?.roleLabel ?? 'BHS Make-Up Baggage Handler';
         break;
+      }
       case 'handlerLift':
         now = `Being lifted by make-up handler onto baggage cart at ${hall.name} ${pier.label}`;
         short = 'Loaded onto cart';
