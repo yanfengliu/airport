@@ -690,8 +690,14 @@ export const CONFIG = {
     deskBeltSeconds: 6,
     /** Speed of BHS conveyor belts and decline chutes, metres a second. */
     conveyorSpeed: 1.35,
+    /** Slower roller loop beside a handler, metres a second. */
+    makeUpSpeed: 0.9,
+    /** Leave this many metres between cases crossing the sorter merge. */
+    mergeSpacing: 1.25,
     /** Seconds a make-up or inbound intake handler takes to lift one bag between belt and cart. */
     handlerLiftSeconds: 3.5,
+    /** Seconds to turn and step back to the belt after putting down a case. */
+    handlerReturnSeconds: 1.5,
     /** Cruising speed of apron baggage tugs along airside service roads, metres a second (~13.5 mph). */
     tugSpeed: 6.0,
     /** Seconds an inbound tug takes to drive out to an arriving aircraft before unloading begins. */
