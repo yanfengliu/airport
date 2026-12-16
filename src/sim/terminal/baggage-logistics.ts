@@ -21,6 +21,11 @@ import { CONFIG } from '../config.ts';
 import { AIRCRAFT, AIRLINE_BY_CODE, DESTINATIONS } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
 
+// Four lanes, five cases per level and two levels per lane. Overflow is
+// outside the visible rack and has no lane until a place opens up.
+const STORE_LANES = 4, STORE_DEPTH = 5, STORE_LEVELS = 2;
+const OVERFLOW = STORE_DEPTH * STORE_LEVELS;
+
 export type LogisticsBagStage =
   | 'checkinDesk'
   | 'checkinCollector'
@@ -403,6 +408,7 @@ export class BaggageLogistics {
   private readonly intakeWorkers: (BaggageWorker | null)[] = [];
   private readonly flightPier = new Map<number, { hallId: BhsHallId; pierIndex: number }>();
   private readonly ebsOccupied = new Map<BhsHallId, Set<number>>();
+  private readonly ebsWaiting = new Map<BhsHallId, Set<TrackedLogisticsBag>>();
   private readonly staticCartObbs: TugObb[] = [];
   private readonly tugObbs = new Map<number, { cab: TugObb; cart: TugObb; cabSlot: number; cartSlot: number; driver: BaggageWorker }>();
   private readonly tugHashHead = new Int32Array(TUG_HASH_SIZE).fill(-1);
@@ -621,11 +627,8 @@ export class BaggageLogistics {
     const bag = this.ensureBag(id, visitId, 'outbound', hallId);
     // `BaggageRamp.accept` schedules sorting before `onCheckinDrop` runs; bind the bag to its real check-in terminal's BHS hall!
     if (bag.hallId !== hallId) {
-      const hadSlot = bag.ebsSlot >= 0;
-      this.releaseEbsSlot(bag);
       bag.hallId = hallId;
       bag.hallMetaRef = this.hallMeta.get(hallId) ?? this.hallMeta.get(this.network.halls[0].id)!;
-      if (hadSlot) this.allocateEbsSlot(bag);
     }
     bag.checkinPlace = placeId;
     bag.checkinConvRef = conv ?? null;
@@ -676,42 +679,52 @@ export class BaggageLogistics {
     bag.sorterStartAt = bag.sortStartAt;
     bag.sorterEndAt = bag.sortReadyAt;
     this.wakeBag(bag);
-    // Allocate a unique physical 3D EBS slot (4 lanes × 7 horizontal spots × 2 rack tiers = 56 slots, zero stacking!).
-    if (bag.ebsSlot < 0) {
-      this.allocateEbsSlot(bag);
-    }
     this.positionBagAt(bag, this.now, true);
   }
 
   private allocateEbsSlot(bag: TrackedLogisticsBag): void {
     let used = this.ebsOccupied.get(bag.hallId);
     if (!used) { used = new Set(); this.ebsOccupied.set(bag.hallId, used); }
-    // 4 lanes × 5 horizontal spots (0.95 m spacing) × 2 rack tiers = 40 unique non-overlapping 3D EBS slots per hall.
-    for (let s = 0; s < 40; s += 1) {
+    for (let s = 0; s < STORE_LANES * OVERFLOW; s += 1) {
       if (!used.has(s)) {
         used.add(s);
-        bag.ebsLane = s % 4;
-        bag.ebsSlot = Math.floor(s / 4);
+        bag.ebsLane = s % STORE_LANES;
+        bag.ebsSlot = Math.floor(s / STORE_LANES);
         return;
       }
     }
-    // Overflow beyond 40 physical rack spots waits in underground deep EBS buffer (`ebsSlot = 999`).
-    bag.ebsLane = 0;
-    bag.ebsSlot = 999;
+    let waiting = this.ebsWaiting.get(bag.hallId);
+    if (!waiting) { waiting = new Set(); this.ebsWaiting.set(bag.hallId, waiting); }
+    waiting.add(bag);
+    bag.ebsLane = -1;
+    bag.ebsSlot = OVERFLOW;
   }
 
   private releaseEbsSlot(bag: TrackedLogisticsBag): void {
-    if (bag.ebsSlot >= 0 && bag.ebsSlot < 10) {
-      const idx = bag.ebsSlot * 4 + (bag.ebsLane % 4);
-      this.ebsOccupied.get(bag.hallId)?.delete(idx);
-      bag.ebsSlot = -1;
+    if (bag.ebsSlot < 0) return;
+    const waiting = this.ebsWaiting.get(bag.hallId);
+    if (bag.ebsSlot === OVERFLOW) {
+      waiting?.delete(bag);
+    } else {
+      // Give this exact position to the longest waiting case in this
+      // hall. Otherwise it could stay invisible for the entire wait.
+      const next = waiting?.values().next().value;
+      if (next) {
+        waiting!.delete(next);
+        next.ebsLane = bag.ebsLane;
+        next.ebsSlot = bag.ebsSlot;
+        this.wakeBag(next);
+      } else this.ebsOccupied.get(bag.hallId)?.delete(bag.ebsSlot * STORE_LANES + bag.ebsLane);
     }
+    bag.ebsSlot = -1;
+    bag.ebsLane = -1;
   }
 
   /** Bag `id` entered its flight's make-up pier cart at `at` in cart slot `slot`. */
   onMakeUpCart(id: number, visitId: number, at: number, slot: number): void {
     const bag = this.bagsMap.get(id);
     if (!bag) return;
+    this.releaseEbsSlot(bag);
     const pier = this.pierForFlight(visitId, bag.hallId);
     // Keep a checked bag in the BHS hall where its check-in chute delivered it; only assign gate hall if unbound.
     if (bag.checkinPlace < 0) {
@@ -1092,7 +1105,12 @@ export class BaggageLogistics {
 
   private ensureBag(id: number, visitId: number, direction: TrackedLogisticsBag['direction'], hallId: BhsHallId): TrackedLogisticsBag {
     let bag = this.bagsMap.get(id);
-    if (bag) return bag;
+    if (bag) {
+      // A fresh desk, sorting or dispatch event supersedes storage. Free
+      // the old hall's place before a new chute can change the hall.
+      this.releaseEbsSlot(bag);
+      return bag;
+    }
     const hall = this.network.hallById.get(hallId) ?? this.network.halls[0];
     bag = {
       id,
@@ -1129,7 +1147,7 @@ export class BaggageLogistics {
       searched: false,
       keyed: false,
       edsLane: this.rng.int(3),
-      ebsLane: 0,
+      ebsLane: -1,
       ebsSlot: -1,
       sorterPath: null,
       sorterStartAt: -1,
@@ -2190,22 +2208,24 @@ export class BaggageLogistics {
       return true;
     }
 
-    // Stage 3: Early Bag Store (EBS) — unique physical 2-tier rack slots spaced 0.95 m apart (ZERO overlaps!).
-    if (now < bag.makeUpOpensAt) {
+    // Stage 3. Only cases actually waiting for make-up take storage space.
+    // A bag still being sorted or going straight to a cart needs none.
+    if (now < bag.makeUpOpensAt && bag.cartJoinedAt < 0) {
       bag.stage = 'earlyStore';
       bag.workerId = null;
-      if (bag.ebsSlot >= 10) {
+      if (bag.ebsSlot < 0) this.allocateEbsSlot(bag);
+      if (bag.ebsSlot === OVERFLOW) {
         // Deep underground EBS overflow stays out of view until a physical rack slot opens.
         hideBag(bag, 'baggage');
         bag.nextWakeAt = bag.makeUpOpensAt;
         return true;
       }
       bag.zone = 'baggage';
-      const tier = Math.floor(bag.ebsSlot / 5);
-      const posInLane = bag.ebsSlot % 5;
+      const tier = Math.floor(bag.ebsSlot / STORE_DEPTH);
+      const posInLane = bag.ebsSlot % STORE_DEPTH;
       // Place strictly on the straight middle EBS rack section u ∈ [5.0, 8.92] (0.98 m spacing), v = -9.4 + lane * 1.6 (1.6 m lane spacing).
       const u = 5.0 + posInLane * 0.98;
-      const v = -9.4 + (bag.ebsLane % 4) * 1.6;
+      const v = -9.4 + bag.ebsLane * 1.6;
       const hc = Math.cos(hall.heading), hs = Math.sin(hall.heading);
       const ex = hall.x + hc * u - hs * v;
       const ey = hall.y + hs * u + hc * v;
@@ -2724,7 +2744,9 @@ export class BaggageLogistics {
         handler = worker?.roleLabel ?? 'TSA Manual ETD Officer';
         break;
       case 'earlyStore':
-        now = `Buffered in ${hall.name} Early Bag Store (Lane ${b.ebsLane + 1}) awaiting make-up`;
+        now = b.ebsSlot === OVERFLOW
+          ? `Waiting in ${hall.name} early bag overflow until a lane opens`
+          : `Buffered in ${hall.name} Early Bag Store (Lane ${b.ebsLane + 1}) awaiting make-up`;
         short = 'Early Bag Store';
         headingTo = `${hall.name} · ${pier.label} (opens ${formatClock(secondsOfDay(b.makeUpOpensAt))})`;
         location = `${hall.name} · Early Bag Store`;
