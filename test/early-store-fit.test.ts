@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import { BaggageLogisticsLayer } from '../src/render/dynamic/baggage-logistics-layer.ts';
 import { CHECKED_STYLES, checkedStyle } from '../src/render/models/luggage.ts';
 import { buildBaggageHalls } from '../src/render/static/baggage-halls.ts';
+import { samplePath3D } from '../src/shared/baggage-network.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { BaggageLogistics } from '../src/sim/terminal/baggage-logistics.ts';
@@ -17,7 +18,7 @@ function collect(geometry: BufferGeometry, matrix: Matrix4, into: Triangle[]) {
   const t = new Triangle();
   for (let i = 0; i < (index?.count ?? position.count); i += 3) {
     point(t.a, i);
-    if (Math.abs(t.a.x) > 4 || Math.abs(t.a.z) > 5 || t.a.y > 3) continue;
+    if (Math.abs(t.a.x) > 6 || Math.abs(t.a.z) > 6 || t.a.y > 3) continue;
     point(t.b, i + 1);
     point(t.c, i + 2);
     into.push(t.clone());
@@ -39,17 +40,38 @@ it('centres all checked case styles on real supports clear of steel and each oth
   const matrix = new Matrix4();
   const failures: string[] = [];
   let seen = 0;
+  let swept = 0;
   for (const hall of net.halls) {
     const rack = hall.equipment.find(e => e.kind === 'ebsRack')!;
     const area = ['A', 'B', 'D', 'E', 'G'].find(a => net.hallForArea(a) === hall.id)!;
     const local = new Matrix4().makeRotationY(hall.heading).setPosition(rack.x, hall.h, -rack.y).invert();
     const support: Triangle[] = [];
     collect(solid.geometry, local, support);
+    const firstFrame = support.length;
     for (let i = 0; i < frames.count; i++) {
       frames.getMatrixAt(i, matrix);
       collect(frames.geometry, matrix.premultiply(local), support);
     }
     const boxes = support.map(t => new Box3().setFromPoints([t.a, t.b, t.c]));
+    // Translate a box enclosing all the case styles through both ends
+    // of each lane. Include the return belt and both sorter junctions.
+    expect(hall.ebsLanes).toHaveLength(4);
+    const atHeight = support.filter((_, i) => boxes[i].min.y < 1.03 && boxes[i].max.y > 0.803);
+    for (const path of hall.ebsLanes) {
+      const steps = Math.ceil(path.length / 0.05);
+      for (let j = 0; j <= steps; j++) {
+        const p = samplePath3D(path, path.length * j / steps);
+        const { x, z } = new Vector3(p.x, p.h, -p.y).applyMatrix4(local);
+        const envelope = new Box3(new Vector3(x - 0.25, 0.803, z - 0.192), new Vector3(x + 0.25, 1.03, z + 0.192));
+        if (atHeight.some(t => envelope.intersectsTriangle(t))) failures.push(hall.id + ' blocked transfer ' + j);
+        swept++;
+      }
+      // Check the entire conveyor section through the pallet frame,
+      // including the rail supports below the bottom of the case.
+      const a = path.pts[1], lane = new Vector3(a.x, a.h, -a.y).applyMatrix4(local);
+      const channel = new Box3(new Vector3(-2, 0.69, lane.z - 0.345), new Vector3(2, 0.89, lane.z + 0.345));
+      if (support.slice(firstFrame).some(t => channel.intersectsTriangle(t))) failures.push(hall.id + ' post through belt');
+    }
     for (const style of CHECKED_STYLES) {
       const log = new BaggageLogistics(net, new Rng(7), () => visit, () => area, now);
       for (let id = 1, n = 0; n < 40 && id < 5000; id++) {
@@ -72,6 +94,7 @@ it('centres all checked case styles on real supports clear of steel and each oth
         const bounds = mesh.geometry.boundingBox!.clone().applyMatrix4(matrix.premultiply(local));
         const mid = bounds.getCenter(new Vector3());
         const label = hall.id + ' ' + style + ' ' + i;
+        if (bounds.max.x - bounds.min.x > 0.501 || bounds.max.z - bounds.min.z > 0.385 || bounds.max.y - bounds.min.y > 0.23) failures.push(label + ' larger than transfer');
         if (Math.hypot(mid.x - centre.x, mid.z - centre.z) > 0.001) failures.push(label + ' off centre');
         if (placed.some(other => other.intersectsBox(bounds))) failures.push(label + ' overlap');
         placed.push(bounds);
@@ -102,5 +125,6 @@ it('centres all checked case styles on real supports clear of steel and each oth
     }
   }
   expect(seen).toBe(5 * 40 * CHECKED_STYLES.length);
+  expect(swept).toBeGreaterThan(6500);
   expect(failures.slice(0, 10)).toEqual([]);
 }, 60_000);

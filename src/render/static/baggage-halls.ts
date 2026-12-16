@@ -155,6 +155,60 @@ function transferHub(solid: MeshBuilder, x: number, y: number, h: number, headin
   box(solid, x, y, h - 0.14, h - 0.01, halfL, halfW, heading, FRAME_STEEL, TRANSFER_PLATE);
 }
 
+/** All four sets of rails stop short of a right-angle transfer. */
+const TRANSFER_HALF = 0.40;
+
+/** Fit the pallet rack as a flow rack without changing its catalogue
+ * geometry. Split the shared brace attachment around the conveyor.
+ * The middle diagonal has a 48 mm section, its neighbour 42 mm. */
+function flowRack(source: THREE.BufferGeometry): THREE.BufferGeometry {
+  const rack = source.clone(), p = rack.getAttribute('position');
+  for (let i = 0; i < p.count; i++) {
+    const y = p.getY(i);
+    if (y < 0.75 || y > 0.80 || Math.abs(p.getZ(i)) > 0.50) continue;
+    const half = Math.abs(Math.abs(p.getX(i)) - 1.4);
+    if (Math.abs(half - 0.024) < 0.001) p.setY(i, y + 0.37);
+    if (Math.abs(half - 0.021) < 0.001) p.setY(i, y - 0.16);
+  }
+  rack.computeVertexNormals();
+  return rack;
+}
+
+function drawStore(solid: MeshBuilder, look: BeltLook, hall: BhsHall): void {
+  const { heading, ebsLanes, sorterLoop } = hall;
+  const c = Math.cos(heading), s = Math.sin(heading);
+  const half = TRANSFER_HALF;
+  function table(p: Pt3): void {
+    const h = hall.h + EARLY_STORE.roller;
+    box(solid, p.x, p.y, h - 0.14, h - 0.008, half, half, heading, look.channel, TRANSFER_PLATE);
+    for (let i = -3; i <= 3; i++) {
+      const d = 0.105 * i;
+      box(solid, p.x + c * d, p.y + s * d, h - 0.008, h, 0.027, 0.34, heading, FRAME_STEEL, look.roller);
+    }
+  }
+  function run(a: Pt3, b: Pt3): void {
+    drawConveyor(solid, look, buildPath3D([a, b]), { widthScale: 1.12, trimStart: half, trimEnd: half });
+  }
+  // From the outermost lane inward. Each common section is drawn once.
+  for (let i = 0; i < ebsLanes.length; i++) {
+    const [entry, start, end, exit] = ebsLanes[i].pts;
+    const inner = ebsLanes[i + 1]?.pts;
+    run(inner?.[1] ?? entry, start);
+    run(start, end);
+    run(end, inner?.[2] ?? exit);
+    table(start);
+    table(end);
+    if (!inner) {
+      table(entry);
+      table(exit);
+    }
+  }
+  // The branch and return take two openings in the sorter's south edge.
+  const span = EARLY_STORE.exit - EARLY_STORE.entry;
+  drawConveyor(solid, look, sorterLoop, { widthScale: 1.28, trimStart: half, trimEnd: sorterLoop.length - span + half });
+  drawConveyor(solid, look, sorterLoop, { widthScale: 1.28, trimStart: span + half, trimEnd: half });
+}
+
 /** Build one apron-level SFO BHS hall using real Polyfork 3D-maker props and roller conveyors along its paths. */
 function buildHallGeometry(
   hall: BhsHall,
@@ -191,20 +245,19 @@ function buildHallGeometry(
   const [southX, southY] = toWorld(-3.5, -halfW + 0.15);
   box(solid, southX, southY, ch, ch + 1.85, halfL - 3.5, 0.15, heading, WALL_SIDE, WALL_TOP);
 
-  // Continuous roller-conveyor loops & trimmed spurs (ZERO guardrails crossing merges!)
+  // Continuous roller conveyors and their connecting spurs.
   drawConveyor(solid, look, hall.induction, { widthScale: 1.24 });
-  drawConveyor(solid, look, hall.mainConnect, { widthScale: 1.24 });
+  drawConveyor(solid, look, hall.mainConnect, { widthScale: 1.24, trimEnd: TRANSFER_HALF });
   drawConveyor(solid, look, hall.transferBelt, { widthScale: 1.22, trimEnd: 0.46 });
   drawConveyor(solid, look, hall.encodeSpur, { widthScale: 1.18, trimStart: 0.46, trimEnd: 0.46 });
   for (const lane of hall.edsLanes) drawEdsSplitLane(solid, look, lane);
   drawConveyor(solid, look, hall.tsaScreenSpur, { widthScale: 1.18, trimStart: 0.46, trimEnd: 0.46 });
   drawConveyor(solid, look, hall.tsaSearchSpur, { widthScale: 1.18, trimStart: 0.46, trimEnd: 0.46 });
-  for (const lane of hall.ebsLanes) drawConveyor(solid, look, lane, { widthScale: 1.12, trimStart: 0.46, trimEnd: 0.46 });
-  drawConveyor(solid, look, hall.sorterLoop, { widthScale: 1.28 });
+  drawStore(solid, look, hall);
   for (const pier of hall.piers) drawConveyor(solid, look, pier.belt, { widthScale: 1.22, trimStart: 0.48 });
 
   // Clean steel transfer plates at every diverge/merge junction
-  for (const [ju, jv] of [[-19.5, -2], [-15.5, -2], [-13.0, -2], [-12.0, -2], [-2.0, -2], [-1.5, -2], [1.8, -2], [3.0, -2], [10.8, -2]]) {
+  for (const [ju, jv] of [[-19.5, -2], [-15.5, -2], [-13.0, -2], [-12.0, -2], [-2.0, -2], [-1.5, -2], [1.8, -2]]) {
     const [jx, jy] = toWorld(ju, jv);
     transferHub(solid, jx, jy, ch + 0.85, heading);
   }
@@ -257,7 +310,7 @@ function buildHallGeometry(
     } else if (eq.kind === 'ebsRack') {
       // The pallet-rack asset supplies beams and posts, with an open
       // centre. Steel panels span the two red beams over each lane pair.
-      for (const vOff of [-EARLY_STORE.lanePitch, EARLY_STORE.lanePitch]) {
+      for (const vOff of [-EARLY_STORE.frameOffset, EARLY_STORE.frameOffset]) {
         const bx = eq.x - es * vOff;
         const by = eq.y + ec * vOff;
         pushProp('pallet-racking-bay-bf8fc7', {
@@ -421,7 +474,8 @@ export function buildBaggageHalls(network: BaggageNetwork, models: Models, layou
   for (const [modelId, list] of props) {
     const model = models.get(modelId);
     if (model && list.length) {
-      baggage.add(propInstances(model, flat, list, `bhs-prop-${modelId}`));
+      const prop = modelId === 'pallet-racking-bay-bf8fc7' ? { ...model, geometry: flowRack(model.geometry) } : model;
+      baggage.add(propInstances(prop, flat, list, `bhs-prop-${modelId}`));
     }
   }
 
