@@ -38,6 +38,39 @@ function scene(rotations = [flight(0, 'ORD', 20000, 'C2'), flight(1, 'ORD', 3000
 }
 
 describe('the bag room, on made-up flights', () => {
+  it('waits for the last physical lift on full and closing carts, including bags already waiting at the cutoff', () => {
+    const c = counts(), { visits: [out] } = scene();
+    const placed = new Map<number, number>();
+    const ramp = new BaggageRamp(c, plain, { ...site(), stagedAt: id => placed.get(id) });
+    const ids = ramp.accept(out, 18, 17959, false); // all eighteen reach make-up one second before it closes
+    const late = ramp.accept(out, 1, 17960, false)[0];
+    const assigned: number[] = [], towed: number[][] = [];
+    ramp.observer = {
+      onMakeUpCart(id) {
+        assigned.push(id);
+        placed.set(id, 18200 + assigned.length * 5);
+      },
+      onCartDispatched(_visit, bags) { towed.push([...bags]); },
+    };
+    for (let t = 18199; t < 18280; t++) ramp.advance(t);
+    expect(c.carts).toBe(0);
+    expect(ramp.routeOf(out.id, ids[0])).toBeUndefined();
+    expect(ramp.inspectCase(ids[0], 18279)?.stage).toBe('makeUp');
+    expect(assigned).toEqual(ids.slice(0, 16));
+    ramp.advance(18280);
+    expect(towed).toEqual([ids.slice(0, 16)]);
+    expect(ramp.routeOf(out.id, ids[15])).toEqual({ via: 'cart', left: 18280, at: 18340 });
+    expect(ramp.flightSummary(out.id, 18281)).toMatchObject({ inTransit: 16, makeUp: 2, late: 1, total: 19 });
+    expect(ramp.inspectCase(late, 18281)?.stage).toBe('late');
+    ramp.advance(18289);
+    expect(c.carts).toBe(1);
+    ramp.advance(18290);
+    expect(assigned).toEqual(ids);
+    expect(towed).toEqual([ids.slice(0, 16), ids.slice(16)]);
+    expect(ramp.routeOf(out.id, ids[16])?.left).toBe(18290);
+    expect(balanced(c)).toBe(true);
+  });
+
   it('keeps a bag through before its make-up opens in the early bag store, and stacks it on the cart once it opens', () => {
     const c = counts(), { visits: [out] } = scene(), ramp = new BaggageRamp(c, plain, site());
     expect(makeUpOpen(out.etd, CONFIG.sorting)).toEqual({ opens: 9200, closes: 18200 });

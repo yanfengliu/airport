@@ -115,6 +115,8 @@ interface CaseSortMeta {
 }
 /** What the ledger asks of the airport: how long a tug takes, and which flight a bag that missed its own is sent on. */
 export interface BagRoomSite {
+  /** When the handler has actually put this assigned case down on the cart. */
+  stagedAt?(id: number): number | undefined;
   /** Seconds for a tug and its carts between the bag room that makes up flight `visit` and its stand, or the stand of flight `from`, hitching and unhitching too. */
   drive(visit: Visit, from?: Visit): number;
   /** Seconds for a tug from flight `from`'s stand straight to flight `to`'s. */
@@ -148,6 +150,8 @@ interface Hold {
   sorting: Lot[];
   /** On the cart being filled at the make-up. */
   cart: number[];
+  /** Earliest time a full cart can go, before allowing for the last lift. */
+  filledAt: number;
   /** Reached the make-up after it had closed: held in the bag room until the flight has gone. */
   late: number[];
   /** Carts on their way to the stand, or there, at `ready`. */
@@ -223,7 +227,7 @@ export class BaggageRamp {
   private hold(visit: Visit): Hold {
     let hold = this.holds.get(visit.id);
     if (!hold) {
-      hold = { visit, sorting: [], cart: [], late: [], waiting: [], jobs: [], pending: 0, loaded: 0, stowed: [], asked: [], dugUntil: -Infinity, routes: new Map() };
+      hold = { visit, sorting: [], cart: [], filledAt: -Infinity, late: [], waiting: [], jobs: [], pending: 0, loaded: 0, stowed: [], asked: [], dugUntil: -Infinity, routes: new Map() };
       this.holds.set(visit.id, hold);
     }
     return hold;
@@ -405,7 +409,9 @@ export class BaggageRamp {
       else out.inTransit += job.bags;
     }
     out.loaded = hold.loaded;
-    out.total = hold.pending + hold.loaded;
+    // Late cases still belong to this flight until retagging. They
+    // count on the inspector, but the aircraft no longer waits for them.
+    out.total = hold.pending + hold.loaded + out.late;
     return out;
   }
 
@@ -572,6 +578,22 @@ export class BaggageRamp {
     const { opens, closes } = makeUpOpen(v.etd, this.terms);
     if (hold.sorting.length) {
       hold.sorting.sort((a, b) => a.ready - b.ready);
+      // Closing stops new admissions even if the last cart is still
+      // being packed. Keep cases already admitted in the loading queue.
+      if (now >= closes) {
+        const cut = hold.sorting.findIndex(lot => lot.ready >= closes);
+        if (cut >= 0) {
+          const late = hold.sorting.splice(cut).flatMap(lot => lot.ids);
+          hold.late.push(...late);
+          hold.pending -= late.length;
+          v.baggagePending = hold.pending;
+        }
+      }
+    }
+    // Assigned places are not free until the tug has taken the full
+    // cart. Cases already through screening keep their original cutoff.
+    if (hold.cart.length === this.terms.cart && !this.cartOut(hold, hold.filledAt, now)) return;
+    if (hold.sorting.length) {
       let next = 0;
       for (; next < hold.sorting.length; next += 1) {
         const lot = hold.sorting[next], at = Math.max(lot.ready, opens);
@@ -581,20 +603,18 @@ export class BaggageRamp {
           const slot = hold.cart.length;
           hold.cart.push(id);
           this.observer?.onMakeUpCart?.(id, v.id, at, slot);
-          if (cartGoes(hold.cart.length, at, closes, this.terms)) this.cartOut(hold, at);
+          if (cartGoes(hold.cart.length, at, closes, this.terms)) {
+            hold.filledAt = at;
+            if (!this.cartOut(hold, at, now)) {
+              hold.sorting.splice(0, next + 1);
+              return;
+            }
+          }
         }
       }
       hold.sorting.splice(0, next);
     }
-    if (now >= closes) {
-      if (cartGoes(hold.cart.length, now, closes, this.terms)) this.cartOut(hold, closes);
-      const late = hold.sorting.splice(0).flatMap((lot) => lot.ids);
-      if (late.length) {
-        hold.late.push(...late);
-        hold.pending -= late.length;
-        v.baggagePending = hold.pending;
-      }
-    }
+    if (now >= closes && hold.cart.length) this.cartOut(hold, closes, now);
     if (hold.late.length && Number.isFinite(v.offBlockAt)) {
       const ids = hold.late.splice(0);
       const later = this.site.sendOn(v, now);
@@ -609,12 +629,16 @@ export class BaggageRamp {
     }
   }
 
-  /** The cart at `hold`'s make-up out to the aircraft at `at`. */
-  private cartOut(hold: Hold, at: number): void {
+  /** Recheck the actual cases. A request to pull a bag can change which
+   * case is last, while a partial cart still waits for closing time. */
+  private cartOut(hold: Hold, at: number, now: number): boolean {
+    for (const id of hold.cart) at = Math.max(at, this.site.stagedAt?.(id) ?? at);
+    if (at > now) return false;
     const ids = hold.cart.splice(0);
     this.counts.carts += 1;
     this.counts.carted += ids.length;
     this.deliver(hold, ids, at, at + this.site.drive(hold.visit), 'cart');
+    return true;
   }
 
   advance(now: number, warm = false): void {
