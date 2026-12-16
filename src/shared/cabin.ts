@@ -3,6 +3,9 @@
 import { airframe, type AirframeType } from './airframe.ts';
 import { frontSillRadius } from './jet-bridge.ts';
 
+/** Depth below the door sill shared with the hold above the cargo hatch. */
+export const CABIN_FLOOR_DEPTH = 0.08;
+
 export interface CabinSeat {
   index: number;
   label: string;
