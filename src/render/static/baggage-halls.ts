@@ -15,7 +15,9 @@
 import * as THREE from 'three';
 import {
   buildPath3D,
+  EARLY_STORE,
   samplePath3DInto,
+  storeBayOffset,
   type BaggageNetwork,
   type BhsHall,
   type Path3D,
@@ -253,9 +255,9 @@ function buildHallGeometry(
       pushProp('desk-monitor-32cfce', { x: eq.x - ec * 0.28, y: eq.y - es * 0.28, h: ch + 0.75, facing: deskFacing });
       pushProp('shipping-label-printer-ba8a6a', { x: eq.x + ec * 0.34, y: eq.y + es * 0.34, h: ch + 0.75, facing: deskFacing });
     } else if (eq.kind === 'ebsRack') {
-      // Two wide Polyfork industrial pallet-racking bays cleanly straddling lanes 0-1 (vOff=-1.6) & 2-3 (vOff=+1.6)
-      // with uprights strictly OUTSIDE every conveyor lane (u ∈ [5.1, 8.9], ZERO posts touching belts!).
-      for (const vOff of [-1.6, 1.6]) {
+      // The pallet-rack asset supplies beams and posts, with an open
+      // centre. Steel panels span the two red beams over each lane pair.
+      for (const vOff of [-EARLY_STORE.lanePitch, EARLY_STORE.lanePitch]) {
         const bx = eq.x - es * vOff;
         const by = eq.y + ec * vOff;
         pushProp('pallet-racking-bay-bf8fc7', {
@@ -267,6 +269,19 @@ function buildHallGeometry(
           sy: 0.96,
           sz: 2.15,
         });
+        const { beam, deck, depth, pitch } = EARLY_STORE;
+        for (let bay = 0; bay < depth; bay++) {
+          const d = storeBayOffset(bay);
+          const x = bx + ec * d, y = by + es * d;
+          box(solid, x, y, ch + beam, ch + deck, pitch / 2 - 0.005, 1.17, eq.heading, FRAME_STEEL, RAIL_STEEL);
+          // Folded lips along the exposed edges, with a yellow index mark
+          // at each position that stays visible with a bag on the shelf.
+          for (const side of [-1, 1]) {
+            const rx = x - es * side * 1.15, ry = y + ec * side * 1.15;
+            box(solid, rx, ry, ch + deck, ch + deck + 0.05, pitch / 2 - 0.005, 0.017, eq.heading, FRAME_STEEL, RAIL_STEEL);
+            box(solid, rx, ry, ch + deck + 0.05, ch + deck + 0.053, 0.055, 0.017, eq.heading, SAFETY_YELLOW, SAFETY_YELLOW);
+          }
+        }
       }
       // Protective yellow-black Polyfork rack-end guards flanking the central EBS rack columns (strictly clear of belts)
       for (const uOff of [-2.15, 2.15]) {

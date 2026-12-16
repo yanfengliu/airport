@@ -62,6 +62,22 @@ export interface SampledPose {
 
 export type BhsHallId = 'T1' | 'T2' | 'T3' | 'INTL_A' | 'INTL_G';
 
+/** The early store in hall coordinates. Five bays must fit between
+ * the rack's diagonal braces at 1.82 m on either side of its centre.
+ * Levels are the roller crowns and the deck resting on the upper beams. */
+export const EARLY_STORE = {
+  u: 7, v: -7, lanes: 4, lanePitch: 1.6, depth: 5, pitch: 0.70,
+  roller: 0.80, beam: 1.68, deck: 1.71,
+} as const;
+
+export function storeBayOffset(bay: number): number {
+  return (bay - (EARLY_STORE.depth - 1) / 2) * EARLY_STORE.pitch;
+}
+
+export function storeLane(lane: number): number {
+  return EARLY_STORE.v + (lane - (EARLY_STORE.lanes - 1) / 2) * EARLY_STORE.lanePitch;
+}
+
 /** A rectangular piece of equipment inside a BHS hall in world coordinates. */
 export interface BhsBox {
   kind: 'eds' | 'atr' | 'tsaConsole' | 'etdBench' | 'encodeDesk' | 'ebsRack' | 'pierIsland' | 'cartBay' | 'intakeDock';
@@ -606,12 +622,11 @@ function buildHall(
 
   // Zone D: Early Bag Store (EBS) 4-lane flow buffer rack strictly south of sorter loop (u = +3..+10.8, v = -9.4..-4.6)
   const ebsLanes: Path3D[] = [];
-  for (let lane = 0; lane < 4; lane += 1) {
-    const v = -9.4 + lane * 1.6;
+  for (let lane = 0; lane < EARLY_STORE.lanes; lane += 1) {
+    const v = storeLane(lane);
     ebsLanes.push(smoothPath3D(buildPath3D([pt(3.0, -2), pt(4.3, v), pt(9.7, v), pt(10.8, -2)]), 0.75, 6));
   }
-  // Flow-rack structure sits cleanly over the straight middle u ∈ [4.8, 9.2], strictly clear of diagonal entry/exit ramps.
-  boxAt('ebsRack', 7.0, -7.0, 4.4, 5.8, 2.0, 'Early Bag Store (EBS) Buffer Racks');
+  boxAt('ebsRack', EARLY_STORE.u, EARLY_STORE.v, 4.4, 5.8, 2.112, 'Early Bag Store (EBS) Buffer Racks');
 
   // Zone E: High-speed closed-loop Tilt-Tray Sorter (u = +3.0..+11.5, v = -2.0..+5.5)
   const sorterLoop = smoothPath3D(

@@ -5,9 +5,12 @@
 
 import {
   buildPath3D,
+  EARLY_STORE,
   joinPaths3D,
   samplePath3DInto,
   smoothPath3D,
+  storeBayOffset,
+  storeLane,
   type BaggageNetwork,
   type BhsHall,
   type BhsHallId,
@@ -23,8 +26,8 @@ import type { Rng } from '../rng.ts';
 
 // Four lanes, five cases per level and two levels per lane. Overflow is
 // outside the visible rack and has no lane until a place opens up.
-const STORE_LANES = 4, STORE_DEPTH = 5, STORE_LEVELS = 2;
-const OVERFLOW = STORE_DEPTH * STORE_LEVELS;
+const { lanes: STORE_LANES, depth: STORE_DEPTH } = EARLY_STORE;
+const OVERFLOW = STORE_DEPTH * 2;
 
 export type LogisticsBagStage =
   | 'checkinDesk'
@@ -2223,13 +2226,12 @@ export class BaggageLogistics {
       bag.zone = 'baggage';
       const tier = Math.floor(bag.ebsSlot / STORE_DEPTH);
       const posInLane = bag.ebsSlot % STORE_DEPTH;
-      // Place strictly on the straight middle EBS rack section u ∈ [5.0, 8.92] (0.98 m spacing), v = -9.4 + lane * 1.6 (1.6 m lane spacing).
-      const u = 5.0 + posInLane * 0.98;
-      const v = -9.4 + bag.ebsLane * 1.6;
+      const u = EARLY_STORE.u + storeBayOffset(posInLane);
+      const v = storeLane(bag.ebsLane);
       const hc = Math.cos(hall.heading), hs = Math.sin(hall.heading);
       const ex = hall.x + hc * u - hs * v;
       const ey = hall.y + hs * u + hc * v;
-      const eh = hall.h + 0.85 + tier * 0.62;
+      const eh = hall.h + (tier ? EARLY_STORE.deck : EARLY_STORE.roller);
       this.snapBag(bag, ex, ey, eh, hall.heading, 0, init);
       bag.nextWakeAt = bag.makeUpOpensAt;
       return true;

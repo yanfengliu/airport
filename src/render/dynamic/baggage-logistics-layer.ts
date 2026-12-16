@@ -17,7 +17,7 @@ import type { Inside } from '../../ui/hud.ts';
 import { withClaimMotions } from '../models/claim-motion.ts';
 import { foundryStaff, rampWorker } from '../models/foundry-wardrobe.ts';
 import { Crowd, OUTFITS, flatMaterial, outfitTable, placement, uploadInstances, type Models } from '../models/library.ts';
-import { LuggageBatches, checkedBack } from '../models/luggage.ts';
+import { LuggageBatches, checkedBack, checkedGeometry } from '../models/luggage.ts';
 import { BELT_PART } from '../static/roller-belt.ts';
 import { GSE_MODELS } from './gse-places.ts';
 import { emptyBaggageCart } from './rig-geometry.ts';
@@ -30,6 +30,20 @@ const MAX_BAGS_INTERIOR = 3200;
 const IDLE_SECONDS = 2.5;
 const BAG_SCALE = 0.64;
 const DOLLY_BED = 0.52;
+
+/** A stored case lies flat with its centre over a bay. The shared
+ * luggage meshes are registered at the grip for a porter to carry. */
+export function storeCase(matrix: THREE.Matrix4, models: Models | null, id: number, x: number, y: number, h: number, heading: number): number {
+  const geometry = checkedGeometry(models, id);
+  if (geometry && !geometry.boundingBox) geometry.computeBoundingBox();
+  const bounds = geometry?.boundingBox;
+  const along = bounds ? (bounds.min.y + bounds.max.y) * BAG_SCALE / 2 : 0;
+  const across = bounds ? (bounds.min.x + bounds.max.x) * BAG_SCALE / 2 : 0;
+  const c = Math.cos(heading), s = Math.sin(heading);
+  placement(matrix, x + c * along + s * across, y + s * along - c * across,
+    h - (bounds?.min.z ?? -0.158) * BAG_SCALE, heading, BAG_SCALE, BAG_SCALE, BAG_SCALE, -Math.PI / 2);
+  return bounds ? (bounds.max.z - bounds.min.z) * BAG_SCALE / 2 : 0.1;
+}
 
 type ArrivalsFloor = (x: number, y: number) => number | null;
 
@@ -291,6 +305,12 @@ export class BaggageLogisticsLayer {
           if (x * dx + y * dy < 0 || Math.abs(x * dy - y * dx) > BELT_PART.rail.inner * Math.hypot(dx, dy)) continue;
         }
         const hdg = lerpAngle(bag.pheading, bag.heading, alpha);
+        if (bag.stage === 'earlyStore') {
+          const centre = storeCase(this.matrix, this.models, bag.id, bx, by, bh, hdg);
+          this.interiorBags.add(bag.id, this.matrix);
+          this.recordBag(bag.id, bx, by, bh + centre);
+          continue;
+        }
         const pitch = bag.ppitch + (bag.pitch - bag.ppitch) * alpha;
         const back = checkedBack(this.models, bag.id);
         placement(this.matrix, bx, by, bh + (-0.158 - back) * BAG_SCALE, hdg, BAG_SCALE, BAG_SCALE, BAG_SCALE, -Math.PI / 2 + pitch);
