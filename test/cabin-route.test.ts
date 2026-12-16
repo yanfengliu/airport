@@ -1,0 +1,52 @@
+import { expect, it } from 'vitest';
+import { cabinOf } from '../src/shared/cabin.ts';
+import { AIRCRAFT } from '../src/sim/fleet.ts';
+import { Rng } from '../src/sim/rng.ts';
+import { CONFIG } from '../src/sim/config.ts';
+import { inAisle, seatOrder, seatRoute, stowSeconds } from '../src/sim/terminal/cabin-route.ts';
+
+it('fits the measured bag stops, including the quick ones and a long tail (Schultz Fig. 11)', () => {
+  const r = new Rng(123);
+  const stops = Array.from({ length: 10000 }, () => stowSeconds(r));
+  expect(Math.abs(stops.reduce((s, n) => s + n) / stops.length - 13.9)).toBeLessThan(0.6);
+  expect(Math.abs(stops.filter(n => n < 5).length / stops.length - 0.12)).toBeLessThan(0.02);
+  expect(stops.filter(n => n > 35).length).toBeGreaterThan(100);
+});
+
+it.each(Object.values(AIRCRAFT))('uses continuous full-length paths to each $id seat on both sides of the stand', type => {
+  const { door, radius, decks, seats } = cabinOf(type);
+  let longest = 0, error = 0;
+  for (const side of [-1, 1]) for (const s of seats) {
+    const path = seatRoute(type, side, s);
+    const end = inAisle(path, path.length), start = inAisle(path, 0);
+    error = Math.max(error, Math.hypot(start.x - door, start.y - side * radius, start.h - decks[0].floor),
+      Math.hypot(end.x - s.x - CONFIG.turnaround.cabin.rowOffset, end.y - s.aisle, end.h - decks[s.deck].floor));
+    for (const l of path.legs) {
+      const a = inAisle(path, l.start - 0.00001), b = inAisle(path, l.start + 0.00001);
+      error = Math.max(error, Math.hypot(a.x - b.x, a.y - b.y, a.h - b.h), Math.abs(Math.sin(a.face - b.face)));
+    }
+    longest = Math.max(longest, path.length);
+  }
+  expect(error).toBeLessThan(0.0001);
+  expect(longest).toBeGreaterThan(type.length * 0.5);
+});
+
+it('uses distinct seats and fills every bank window-first, including partial loads', () => {
+  const r = new Rng(42);
+  for (const type of Object.values(AIRCRAFT)) {
+    for (const load of [1, Math.floor(type.seats * 0.85), type.seats]) {
+      const order = seatOrder(type, load, true, r.fork(type.id));
+      expect(new Set(order).size).toBe(load);
+      expect(seatOrder(type, load, false, r.fork(type.id))).toEqual([...order].reverse());
+      const last = new Map<string, number>();
+      let conflicts = 0;
+      for (const s of order) {
+        const key = [s.row, s.aisle, Math.sign(s.y - s.aisle)].join(',');
+        const depth = Math.abs(s.y - s.aisle);
+        if ((last.get(key) ?? Infinity) < depth) conflicts++;
+        last.set(key, depth);
+      }
+      expect(conflicts).toBe(0);
+    }
+  }
+});

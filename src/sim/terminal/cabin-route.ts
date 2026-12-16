@@ -1,0 +1,114 @@
+import { CABIN_STAIRS, cabinOf, type Cabin, type CabinSeat } from '../../shared/cabin.ts';
+import { CONFIG } from '../config.ts';
+import type { AircraftType } from '../fleet.ts';
+import type { Rng } from '../rng.ts';
+
+const cfg = CONFIG.turnaround.cabin;
+
+/** Seconds from reaching a row to starting to move into it, with hand luggage. */
+export function stowSeconds(rng: Rng): number {
+  return cfg.stowScale * Math.pow(-Math.log1p(-rng.next()), 1 / cfg.stowShape);
+}
+
+/** A sampled fit, independent of the order in which people need their seats.
+ * Leave a fair share of the vacancies in every part of the cabin. Parties
+ * reach the deep seats first on departure and leave from the aisle first
+ * on arrival, so nobody passes through someone already sitting. */
+export function seatOrder(type: AircraftType, load: number, boarding: boolean, rng: Rng): CabinSeat[] {
+  const seats = cabinOf(type).seats;
+  if (load < 0 || load > seats.length) throw Error('Cannot seat ' + load + ' aboard ' + type.id);
+  const order: CabinSeat[] = [];
+  for (const [i, seat] of seats.entries()) {
+    if (rng.int(seats.length - i) < load - order.length) order.push(seat);
+  }
+  // Group each bank on a half-row by the side the passenger steps towards.
+  // In a wide body the centre seats can be served from either aisle.
+  const bank = (s: CabinSeat) => s.aisle + 0.5 * Math.sign(s.y - s.aisle);
+  order.sort((a, b) => b.x - a.x || a.deck - b.deck || bank(b) - bank(a)
+    || Math.abs(a.y - a.aisle) - Math.abs(b.y - b.aisle));
+  return boarding ? order.reverse() : order;
+}
+
+interface Point {
+  x: number;
+  y: number;
+  h: number;
+}
+
+interface Leg extends Point {
+  face: number;
+  length: number;
+  start: number;
+  rise: number;
+  bend: number;
+}
+
+export interface CabinRoute {
+  /** Walk from the sill to the aisle, ending beside the row. */
+  legs: Leg[];
+  length: number;
+  /** All travellers use the same path until the first turn. */
+  turn: number;
+  seat: CabinSeat;
+}
+
+function routeFrom(c: Cabin, side: number, seat: CabinSeat): CabinRoute {
+  const stairs = CABIN_STAIRS;
+  const route: CabinRoute = { legs: [], length: 0, turn: 0, seat };
+  let x = c.door, y = side * c.radius, h = c.decks[0].floor;
+  const r = cfg.corner;
+  const straight = (u: number, v: number, z = h) => {
+    const length = Math.hypot(u - x, v - y, z - h);
+    route.legs.push({ x, y, h, face: Math.atan2(v - y, u - x), start: route.length, length, rise: z - h, bend: 0 });
+    route.length += length;
+    x = u;
+    y = v;
+    h = z;
+  };
+  const corner = (from: number, sign: number) => {
+    const length = Math.PI / 2 * r;
+    route.legs.push({ x, y, h, face: from, start: route.length, length, rise: 0, bend: sign / r });
+    route.length += length;
+    x += r * (Math.cos(from) - sign * Math.sin(from));
+    y += r * (Math.sin(from) + sign * Math.cos(from));
+  };
+  straight(c.door, (seat.deck ? 0 : seat.aisle) + side * r);
+  route.turn = route.length;
+  corner(-side * Math.PI / 2, -side);
+  if (seat.deck) {
+    const bottom = c.door - stairs.start, top = bottom - stairs.run;
+    straight(bottom, 0);
+    straight(top, 0, c.decks[seat.deck].floor);
+    const dir = Math.sign(seat.aisle);
+    straight(top - stairs.landing + r, 0);
+    corner(Math.PI, -dir);
+    straight(top - stairs.landing, seat.aisle - dir * r);
+    corner(dir * Math.PI / 2, dir);
+  }
+  straight(seat.x + cfg.rowOffset, seat.aisle);
+  return route;
+}
+
+const routes = new WeakMap<Cabin, Map<number, CabinRoute>>();
+
+/** All visits by the same type use the same geometry, on either side of the aircraft. */
+export function seatRoute(type: AircraftType, side: number, seat: CabinSeat): CabinRoute {
+  const c = cabinOf(type);
+  let table = routes.get(c);
+  if (!table) routes.set(c, table = new Map());
+  const k = side * (1 + seat.index);
+  let path = table.get(k);
+  if (!path) table.set(k, path = routeFrom(c, side, seat));
+  return path;
+}
+
+/** Distance along the whole path in metres. A negative coordinate trails the
+ * leader back out onto the bridge. Every corner is a tangent circular arc. */
+export function inAisle(route: CabinRoute, distance: number): Point & { face: number } {
+  const leg = route.legs.find(l => distance < l.start + l.length) ?? route.legs.at(-1)!;
+  const d = Math.min(leg.length, distance - leg.start), bend = leg.bend, face = leg.face + bend * d;
+  const run = leg.rise ? d * Math.sqrt(1 - (leg.rise / leg.length) ** 2) : d;
+  const dx = bend ? (Math.sin(face) - Math.sin(leg.face)) / bend : run * Math.cos(face);
+  const dy = bend ? (Math.cos(leg.face) - Math.cos(face)) / bend : run * Math.sin(face);
+  return { x: leg.x + dx, y: leg.y + dy, h: leg.h + leg.rise * d / leg.length, face };
+}

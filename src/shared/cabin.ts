@@ -5,6 +5,8 @@ import { frontSillRadius } from './jet-bridge.ts';
 
 /** Depth below the door sill shared with the hold above the cargo hatch. */
 export const CABIN_FLOOR_DEPTH = 0.08;
+/** Upper deck access, measured back from the lobby centre. */
+export const CABIN_STAIRS = { start: 0.95, run: 3.77, steps: 13, rise: 2.20, half: 0.52, landing: 0.92 };
 
 export interface CabinSeat {
   index: number;
@@ -84,7 +86,7 @@ export function cabinOf(type: AirframeType): Cabin {
     const half = (widths.reduce((a, b) => a + b) + (widths.length - 1) * aisle) / 2;
     const left = widths.map((_, i) => half - widths.slice(0, i).reduce((a, b) => a + b + aisle, 0));
     const aisles = left.slice(1).map(y => y + aisle / 2);
-    const floor = front.sill + deck * 2.20;
+    const floor = front.sill + deck * CABIN_STAIRS.rise;
     const wall = deck ? half + 0.14 : Math.min(radius, half + 0.20);
     const seats: CabinSeat[] = [];
     cabin.decks.push({ floor, half, wall, aisles, seats });

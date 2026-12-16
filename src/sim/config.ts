@@ -215,6 +215,13 @@ export const CONFIG = {
     bridgeOn: [70, 130] as [number, number],
     /** Metres between parties in file. Reserve just the last approach where readers merge. */
     bridge: { gap: 0.85, merge: 1.2 },
+    cabin: {
+      /** Schultz (2018), Aerospace 5(1) 27. Aisle speed is the paper's
+       * modelling assumption. Storage is the fit to 323 observations, Eq. 4. */
+      aisleSpeed: 0.8, stowShape: 1.7, stowScale: 16,
+      /** Clear the aisle into an empty row, then lower onto the cushion. */
+      enterRow: 2.4, sit: 1.15, shuffle: 0.52, rowOffset: 0.40, corner: 0.36,
+    },
     deplaning: {
       /** Seconds per passenger at each door on other domestic aircraft, and on one route to customs. */
       domesticPerDoor: 1.3, international: 3.8,
