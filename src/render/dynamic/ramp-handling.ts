@@ -1,6 +1,7 @@
 // Generic service geometry in aircraft-local coordinates. A job follows an actual cart batch,
 // either loose cases through the aft hatch or one ULD on a powered loader at the forward hold.
 import { airframe } from '../../shared/airframe.ts';
+import { CABIN_FLOOR_DEPTH } from '../../shared/cabin.ts';
 import type { RampJob } from '../../shared/ramp-baggage.ts';
 import type { AircraftType } from '../../sim/fleet.ts';
 import { GSE_MODELS, turnaroundLayout, type GsePlace } from './gse-places.ts';
@@ -21,8 +22,11 @@ export function rampRig(type: AircraftType): Rig {
   // Measured across/along the registered belt-loader: the conveyor runs 0.42 m left of its
   // centreline (x=-0.42 in the source mesh), between z=-3.80 and +3.71.
   const along = loader.along + (wide ? 0 : 0.42);
-  const sill = f.zc - f.rz * (wide ? 0.68 : 0.61);
-  const port = { x: along, sill, half: wide ? 1.19 : 0.65, header: sill + (wide ? 1.90 : 1.06),
+  // Leave the cabin floor its 8 cm depth and keep a 3 cm web above the opening.
+  // The raised ULD is 1.642 m high. The seated hold worker reaches 1.061 m.
+  const ceiling = f.doors.front.sill - CABIN_FLOOR_DEPTH;
+  const sill = Math.min(f.zc - f.rz * (wide ? 0.68 : 0.61), ceiling - (wide ? 1.75 : 1.13));
+  const port = { x: along, sill, half: wide ? 1.19 : 0.65, header: Math.min(ceiling - 0.03, sill + (wide ? 1.90 : 1.10)),
     outer: f.ry, inner: Math.max(0.08, f.ry - (wide ? 2.48 : 1.2)) };
   const head = { along, side: loader.side + (wide ? 4.07 : 3.71), h: sill };
   const foot = { along, side: loader.side + (wide ? 2.84 : -3.69), h: wide ? 0.55 : 0.985 };
@@ -91,7 +95,7 @@ export function rampHandling(type: AircraftType, job: RampJob, now: number, out:
   const step = stage * n - completed;
   // The ledger caps a loose-bag batch at sixteen. Every displayed case is owned by this batch.
   const receive = Math.min(1, step / 0.15);
-  put('holdHandler',{along:r.port.x - 0.18,side:-r.port.inner - 0.32,h:r.port.sill},-Math.PI/2,
+  put('holdHandler',{along:r.port.x - 0.18,side:-r.port.inner - 0.39,h:r.port.sill},-Math.PI/2,
     {action:'holdReach',workPhase:completed === n ? 0.32 : 0.62 - 0.30*ease(receive)});
   const suitcase = (p: Position, slot: number, handLock = 0, holdGrip = false, onCart = 1) =>
     put('case',{ along:p.along + 0.28, side:p.side, h:p.h + 0.098 },0,{ tilt:-Math.PI / 2, scale:0.62, slot, caseId:job.caseIds?.[slot], handLock, holdGrip,

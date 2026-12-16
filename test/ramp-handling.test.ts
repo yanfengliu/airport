@@ -9,7 +9,9 @@ import { GSE_MODELS } from '../src/render/dynamic/gse-places.ts';
 import { checkedGeometry, checkedStyle, CHECKED_STYLES } from '../src/render/models/luggage.ts';
 import { rampRig } from '../src/render/dynamic/ramp-handling.ts';
 import { claimPalm, withClaimMotions } from '../src/render/models/claim-motion.ts';
-import { DRAWN_BY, OWN_MODEL } from '../src/shared/airframe.ts';
+import { CABIN_FLOOR_DEPTH } from '../src/shared/cabin.ts';
+import { posedVertices } from './helpers/posed.ts';
+import { airframe, DRAWN_BY, OWN_MODEL } from '../src/shared/airframe.ts';
 import { Aircraft } from '../src/sim/airside/aircraft.ts';
 import { AIRCRAFT, AIRLINES } from '../src/sim/fleet.ts';
 import { Sim } from '../src/sim/sim.ts';
@@ -202,3 +204,45 @@ it('sets the second cart layer on the particular shell beneath each bag', () => 
     expect(Math.abs(Math.min(clearance(low,high,1),clearance(high,low,-1)))).toBeLessThan(.001);
   });
 }, 30_000);
+
+it('fits each raised load and both animated hold workers inside the hatch and below the cabin floor', () => {
+  const fitted = loadModelsFromDisk([...models.keys(), ...CHECKED_STYLES, 'ramp-baggage-handler']);
+  for (const type of Object.values(AIRCRAFT)) {
+    const { port, wide } = rampRig(type);
+    const ceiling = airframe(type).doors.front.sill - CABIN_FLOOR_DEPTH;
+    expect(port.header, type.id).toBeLessThan(ceiling);
+    const fits = (bounds: THREE.Box3) => {
+      expect(bounds.min.y, type.id).toBeGreaterThanOrEqual(port.sill - .001);
+      expect(bounds.max.y, type.id).toBeLessThan(port.header);
+      expect(bounds.min.x, type.id).toBeGreaterThan(port.x - port.half);
+      expect(bounds.max.x, type.id).toBeLessThan(port.x + port.half);
+      expect(bounds.min.z, type.id).toBeGreaterThan(port.inner);
+    };
+    for (const library of wide ? [fitted] : [models, fitted]) {
+      const { a, gse, mesh, matrix } = apron(type, library);
+      // One receipt, sampled from the first hand contact through release at the belt.
+      const ids = [1, 2, 3, 6, 16, 17];
+      const job = { direction:'unload' as const, startsAt:60, endsAt:160, bags:ids.length, caseIds:ids };
+      const frames = new Set<number>();
+      for (let k = 0; k <= (wide ? 0 : 30); k++) {
+        gse.update([a], 70 + 80 * k * .005 / ids.length, 1, 100, () => job);
+        if (!wide) {
+          expect(mesh('holdHandler').count).toBe(1);
+          const actor = gse['crowds'].get('holdHandler')!.model;
+          const frame = mesh('holdHandler').geometry.getAttribute('look').getX(0);
+          if (!frames.has(frame)) {
+            frames.add(frame);
+            const vertices = posedVertices(actor, frame, matrix('holdHandler'));
+            fits(new THREE.Box3().setFromPoints(vertices.map(v => v.at)));
+          }
+        }
+        const kind = wide ? 'uld' : (library === fitted ? 'case-' + checkedStyle(ids[0]) : 'case');
+        const load = mesh(kind);
+        expect(load.count).toBe(1);
+        const bounds = new THREE.Box3().setFromBufferAttribute(load.geometry.getAttribute('position') as THREE.BufferAttribute);
+        if (bounds.applyMatrix4(matrix(kind)).min.z < port.outer) fits(bounds);
+      }
+      if (!wide) expect(frames.size).toBeGreaterThan(1);
+    }
+  }
+});
