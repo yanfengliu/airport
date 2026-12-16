@@ -1,0 +1,114 @@
+import { Matrix4, Quaternion, Vector3 } from 'three';
+import { claimRig } from './claim-motion.ts';
+import type { Model } from './library.ts';
+import rig from './claim-motion-v1.json' with { type: 'json' };
+
+/** The crowd still applies the passenger's personal scale. The seat pan and floor stay fixed. */
+export function cabinSit(model: Model, scale: number): number {
+  const [first, count] = model.info.poses!.sit;
+  return first + Math.min(count - 1, Math.max(0, Math.round(scale * 1000) - 940));
+}
+
+const up = new Vector3(0, 1, 0);
+/** Seat-specific geometry for a private Crowd. Input is the character with the registered
+ * passenger sit pose. Model coordinates are X left, Y up, Z forward. */
+export function cabinPassenger(model: Model, child: boolean): Model {
+  const rest = claimRig(model), bones = model.info.bones, row = model.info.poses?.sit;
+  if (!rest || !bones || !model.poses || !row || !model.geometry.index) return model;
+  const original = model.poses, stride = bones * 12, start = row[0] * stride;
+  const bind: Vector3[] = [], pose: Matrix4[] = [];
+  for (let b = 0; b < bones; b++) {
+    const p = new Vector3().fromArray(rest, b*3);
+    if (b) p.add(bind[rig.parents[b]]);
+    bind.push(p);
+    const k = start + b * 12;
+    pose.push(new Matrix4().set(original[k], original[k+1], original[k+2], original[k+3],
+      original[k+4], original[k+5], original[k+6], original[k+7],
+      original[k+8], original[k+9], original[k+10], original[k+11], 0, 0, 0, 1));
+  }
+  const joint = (b: number) => bind[b].clone().applyMatrix4(pose[b]);
+  const across = joint(7).sub(joint(11));
+  const yaw = Math.atan2(across.z, across.x);
+  const torso = new Matrix4().makeRotationY(yaw).setPosition(0, 0, 0.036);
+  for (let b=0; b<bones; b++) if (b < 14 || b >= 22) pose[b].premultiply(torso);
+  const put = (b: number, centre: Vector3, turn: Quaternion) => {
+    const v = bind[b];
+    pose[b].makeRotationFromQuaternion(turn).setPosition(centre).multiply(new Matrix4().makeTranslation(-v.x,-v.y,-v.z));
+  };
+  for (const side of [1, -1]) {
+    // Elbows tucked in at the waist, palms on the lap.
+    const arm = side > 0 ? 7 : 11, at = joint(arm);
+    for (const b of [arm, arm+1]) {
+      const v = bind[b+1].clone().sub(bind[b]);
+      const aim = (b === arm ? new Vector3(-side * 0.08,-0.98,0.092) : new Vector3(-side * 0.20,-0.38,0.87)).normalize();
+      const turn = new Quaternion().setFromUnitVectors(v.clone().normalize(), aim);
+      put(b, at, turn);
+      at.addScaledVector(aim, v.length());
+      if (b > arm) put(b+1, at, turn);
+    }
+    // Knees straight ahead. Children's legs retain the registered bend and dangling shoes.
+    const thigh = side > 0 ? 14 : 18;
+    if (child) {
+      for (let b=thigh; b<thigh+4; b++) pose[b].elements[14] += 0.065;
+    } else {
+      const ankle = new Vector3(side * 0.088, joint(thigh+2).y, 0.343);
+      const knee = new Vector3(side * 0.10, 0.481, 0.412);
+      const hip = new Vector3(side * 0.10, joint(thigh).y, 0.034);
+      for (const b of [thigh, thigh+1]) {
+        const from = b === thigh ? hip : knee, to = b === thigh ? knee : ankle;
+        const along = bind[b+1].clone().sub(bind[b]), toward = to.clone().sub(from);
+        const ratio = toward.length() / along.length();
+        const depth = b===thigh ? new Vector3().setFromMatrixScale(pose[b]).z : 1;
+        put(b, from, new Quaternion().setFromUnitVectors(along.normalize(),toward.normalize()));
+        const p=bind[b];
+        pose[b].multiply(new Matrix4().makeTranslation(p.x,p.y,p.z)).scale(new Vector3(1,ratio,depth))
+          .multiply(new Matrix4().makeTranslation(-p.x,-p.y,-p.z));
+      }
+      put(thigh+2, ankle, new Quaternion().setFromAxisAngle(up, side * 0.045));
+      pose[thigh+3].copy(pose[thigh+2]);
+    }
+  }
+
+  // The low-poly clothes include rigid overcoats. Ease their folds onto the pan and
+  // between the arms instead of letting a long hem swing through the next row.
+  const geometry = model.geometry.clone(), { position, bone, slot } = geometry.attributes;
+  const parts = model.info.parts, p = new Vector3();
+  const stowed = new Set<number>();
+  const ease = (x: number, limit: number, band: number) => x <= limit - band ? x :
+    limit - band * Math.exp((limit - band - x) / band);
+  for (let i=0; i<position.count; i++) {
+    const b = bone.getX(i), part = parts?.[slot.getX(i)];
+    p.fromBufferAttribute(position,i).applyMatrix4(pose[b]);
+    if (part==='back' || (b===3 && model.info.source==='form-foundry' && part!=='Catalog cloth' &&
+      part!=='top' && part!=='body' && p.z < 0)) stowed.add(i);
+    const leg = b >= 14 && b <= 21;
+    if (!leg || b===14 || b===18) {
+      const pad = 0.175 + 0.041 * Math.min(1,Math.max(0,(p.y-0.70)/0.16));
+      p.x = Math.sign(p.x) * ease(Math.abs(p.x), pad, 0.041);
+      p.y = -ease(-p.y,-0.448,0.018);
+      p.z = -ease(-p.z,0.074,0.040);
+    } else {
+      p.x = Math.sign(p.x) * ease(Math.abs(p.x), 0.211, 0.027);
+      if (p.y < 0.46) p.z = -ease(-p.z,-0.319,0.025);
+    }
+    if (leg && p.y > .31) p.z = ease(p.z,0.495,0.040);
+    position.setXYZ(i,p.x,p.y,p.z);
+  }
+  const index = model.geometry.index.array, keep: number[] = [];
+  for (let k=0; k<index.length; k+=3) {
+    if (![index[k],index[k+1],index[k+2]].some(i=>stowed.has(i))) keep.push(index[k],index[k+1],index[k+2]);
+  }
+  geometry.setIndex(keep);
+  geometry.computeBoundingSphere();
+  const count = child ? 1 : 120;
+  const poses = new Float32Array(count * stride);
+  for (let f=0; f<count; f++) {
+    const size = child ? 1 : (940+f)/1000;
+    for (let b=0; b<bones; b++) {
+      const k=f*stride+b*12, lower = b>=14 && b<=21;
+      poses[k]=poses[k+10]=poses[k+5]=lower ? 1/size : 1;
+      if (!lower) poses[k+7]=0.45*(1/size-1);
+    }
+  }
+  return { ...model, geometry, poses, info: { ...model.info, poses: { sit: [0,count] } } };
+}
