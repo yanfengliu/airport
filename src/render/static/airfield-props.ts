@@ -26,6 +26,7 @@ import { animateWindsocks } from '../dynamic/windsocks.ts';
 import type { AirfieldLamps } from '../lights.ts';
 import { flatMaterial, propInstances, type Models } from '../models/library.ts';
 import { floodMaterial, mastLenses, type Floodlight } from './apron-lamps.ts';
+import { parkedDrum } from '../../shared/jet-bridge.ts';
 import { BRIDGE_SHORTEST, JET_BRIDGE, bridgeLines, parkedReach } from './bridges.ts';
 
 /** Metres into the runway from the landing threshold, and out from its edge, of each kind: the windsock's the first of these with room. */
@@ -356,7 +357,7 @@ export function airfieldFurniture(layout: Pick<Layout, 'airfield' | 'roads' | 'r
   };
   // The paths every bridge's moving tunnel and cab take: from its rotunda to a cab's length off the
   // fuselage at the front door of each type its stand takes (src/render/dynamic/bridge-layer.ts),
-  // and parked along the mapped line, its cab reaching a cab's length beyond the tunnel's end.
+  // and stowed clear of the opening, its cab projecting a cab's length beyond the drum.
   const tunnels: number[][] = [];
   const reach = JET_BRIDGE.door - JET_BRIDGE.drum;
   for (const line of lines) {
@@ -364,6 +365,9 @@ export function airfieldFurniture(layout: Pick<Layout, 'airfield' | 'roads' | 'r
     const { x0, y0, x1, y1, length } = line.end;
     const back = parkedReach(length, BRIDGE_SHORTEST) + reach;
     tunnels.push([x0, y0, x0 + ((x1 - x0) / length) * Math.max(length, back), y0 + ((y1 - y0) / length) * Math.max(length, back)]);
+    const rest = parkedDrum({ ...line.end, stand: line.stand, height: line.rotundaHeight, fixedHeading: line.fixed.at(-1)?.heading });
+    const out = 1 + reach / rest.length;
+    tunnels.push([x0, y0, x0 + (rest.x - x0) * out, y0 + (rest.y - y0) * out]);
     for (const type of fits(stand)) {
       const at = poseAt(stand, type);
       if (!at) continue;

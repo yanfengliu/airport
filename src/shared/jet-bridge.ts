@@ -73,6 +73,23 @@ export interface BridgeEnd {
   y1: number;
 }
 
+// Mapped bridge ends can be near the aircraft door. At these gates following that
+// bearing back can park the cab on the aircraft, turn it through the nose, or fold the
+// tunnel back onto a gallery. Degrees from the last fixed link into open apron space.
+const STOW_ANGLE: Readonly<Record<string, number>> = {
+  B15: -65, B23: -50, C3: 5, C4: -70, C5: -30, C7: -20, C9: 0, C10: -20, C11: -70,
+  E4: -40, E5: -40, F5: 0, F10: 0, F18: -20, F20: 60,
+};
+
+/** The drum's centre when stowed. Even a short surveyed stub needs room for both joints. */
+export function parkedDrum(end: BridgeEnd): { x: number; y: number; length: number } {
+  const dx = end.x1 - end.x0, dy = end.y1 - end.y0;
+  const angle = STOW_ANGLE[end.stand], mapped = Math.atan2(dy, dx);
+  const heading = angle === undefined ? mapped : (end.fixedHeading ?? mapped) + angle * Math.PI / 180;
+  const length = Math.max(BRIDGE_SHORTEST, parkedReach(Math.hypot(dx, dy), BRIDGE_SHORTEST));
+  return { x: end.x0 + Math.cos(heading) * length, y: end.y0 + Math.sin(heading) * length, length };
+}
+
 /** One straight length of a mapped bridge, from its end nearer the terminal to the other. */
 export interface WalkwayPoint { x: number; y: number; height: number }
 export interface BridgeThreshold extends WalkwayPoint {

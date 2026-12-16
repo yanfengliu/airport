@@ -10,14 +10,14 @@
 
 import * as THREE from 'three';
 import { airframe } from '../../shared/airframe.ts';
-import { bridgeExtension, doorFor, sillPlateLength, tunnelSpan } from '../../shared/jet-bridge.ts';
+import { bridgeExtension, doorFor, parkedDrum, sillPlateLength, tunnelSpan } from '../../shared/jet-bridge.ts';
 export { doorFor } from '../../shared/jet-bridge.ts';
 import { JointWalls, jointRoofAndFloor } from './joint-walls.ts';
 import { sillPlates } from './sill-plate.ts';
 import type { Aircraft } from '../../sim/airside/aircraft.ts';
 import { MeshBuilder, box } from '../builder.ts';
 import { flatMaterial, type Model, type Models } from '../models/library.ts';
-import { fallbackGallery, fallbackLanding, BRIDGE_PARTS, BRIDGE_SHORTEST, BRIDGE_STEEL, JET_BRIDGE, parkedReach, type BridgeEnd } from '../static/bridges.ts';
+import { fallbackGallery, fallbackLanding, BRIDGE_PARTS, BRIDGE_STEEL, JET_BRIDGE, type BridgeEnd } from '../static/bridges.ts';
 
 /** The legs of the lift are never drawn shorter than this share of their length as made. */
 const LEGS_LEAST = 0.1;
@@ -41,6 +41,7 @@ interface Boxes {
 export class BridgeLayer {
   readonly group = new THREE.Group();
   private readonly ends: readonly BridgeEnd[];
+  private readonly stowed: readonly ReturnType<typeof parkedDrum>[];
   /** Polyfork's bridge's moving parts, when the models loaded; else the boxes. */
   private readonly parts: Parts | null;
   private readonly boxes: Boxes | null;
@@ -61,10 +62,11 @@ export class BridgeLayer {
 
   constructor(ends: readonly BridgeEnd[], models: Models = new Map()) {
     this.ends = ends;
+    this.stowed = ends.map(parkedDrum);
     this.out = new Float32Array(ends.length);
     this.doorX = Float64Array.from(ends, (e) => e.x1);
     this.doorY = Float64Array.from(ends, (e) => e.y1);
-    // Before any aircraft has parked, the cab carries straight on along the mapped line.
+    // Initial target before the first visitor. At zero extension only the stowed pose matters.
     this.sideX = Float64Array.from(ends, (e) => -(e.x1 - e.x0) / (Math.hypot(e.x1 - e.x0, e.y1 - e.y0) || 1));
     this.sideY = Float64Array.from(ends, (e) => -(e.y1 - e.y0) / (Math.hypot(e.x1 - e.x0, e.y1 - e.y0) || 1));
     this.sill = new Float32Array(ends.length).fill(JET_BRIDGE.cabFloor);
@@ -140,14 +142,7 @@ export class BridgeLayer {
         this.sill[i] = airframe(at.type).doors.front.sill;
       }
       this.out[i] = at ? bridgeExtension(at.visit, now) : 0;
-      // Parked, the end lies along the mapped line, well short of where it reaches; out, it swings
-      // round on its pivot to the door of the aircraft at the stand.
-      const mx = end.x1 - end.x0;
-      const my = end.y1 - end.y0;
-      const mapped = Math.hypot(mx, my);
-      const back = parkedReach(mapped, BRIDGE_SHORTEST);
-      const restX = end.x0 + (mx / mapped) * back;
-      const restY = end.y0 + (my / mapped) * back;
+      const { x: restX, y: restY } = this.stowed[i];
       // Out, the tunnel's tip (with the models, the middle of the cab's drum) is a cab's length off
       // the side of the fuselage at the door.
       const reachX = this.doorX[i] + this.sideX[i] * cabLength;
