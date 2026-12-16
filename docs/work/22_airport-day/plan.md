@@ -3,7 +3,7 @@
 Status: active
 Owner: Codex
 Created: 2026-12-15
-Updated: 2026-12-15
+Updated: 2026-12-16
 
 ## Problem and outcome
 
@@ -37,6 +37,8 @@ Measure actual meshes over sampled flight paths. Use the existing assignment and
 - [x] Trace the light and tyre contacts through a raised crossing and the Arrivals cutaway.
 - [ ] Check clearance through the full turning arc of long vehicles and restore the edge of the median.
 - [ ] Verify boarding and deplaning from the aircraft door to the terminal in both directions. Include companion spacing and carried equipment.
+- [ ] Fit the cabin to all 11 airframes and their scheduled capacities. Check the approach to each aisle, views from the bridge and seats, and both directions of travel through a live door.
+- [ ] Check the hold against the passenger deck and follow early bags through storage, make-up and towing.
 - [ ] Compare arrival time, checked bags and shopping choices with the 2018 SFO survey.
 - [ ] Check the restocking journey by floor.
 - [ ] Follow purchases through to the gate and measure the effect on the day.
@@ -63,3 +65,5 @@ The checkout replay showed a bare patch on the bent elbow of a passenger inserti
 The integrated checks found a high edge at Millbrae. The same 20-road scene compared three fits against the unchanged grade, tyre and lighting checks. Blending a centre height left wheel errors up to 70 mm and adjusting a ring every metre left 56 mm. Fitting corrections at the surveyed sections brought the error across 18 centreline midpoints from 80.6 to 51.8 mm RMS. At 139 replay positions the tyres now fall within 47 mm of the pavement in both levels of detail. A second test moves the tractor a centimetre at a time across eight approaches and checks 11,208 positions. The lighting geometry now stays identical until the Arrivals cut removes an upper deck. The visible shared sections keep just one pool from a lamp. See [the initial independent review](reviews/0_implementation.md), [the verification of its findings](reviews/1_implementation.md) and [the additional integration checks](reviews/2_implementation.md).
 
 The first stage also exposed a truck turning across the painted median, two passengers at F14 passing through one another and a backpack 9 cm off the wearer's coat. The road, passenger and clothing investigators own the isolated measurement scenes. Codex owns the integrations. The same airport-day gallery keeps the captures and timings across these stages.
+
+The first delivery reached main at f65f276. The next stage builds the occupied cabins and connects them to the existing boarding and deplaning processes. The cabin investigator measures the actual fuselage sections. The bridge investigator checks continuity of identities, sill times and clearance above the hold. The baggage investigator checks late cases at the sorter. Codex owns cabin layout, movement, drawing, controls and integration. All three investigations use the shared tree at aa10b27. The two measurement studies use isolated scenes with no edits to the game.
