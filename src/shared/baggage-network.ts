@@ -100,6 +100,10 @@ export interface MakeUpPier {
   label: string;
   center: Pt3;
   heading: number;
+  /** Distance around the sorter to the transfer table and its one-way spur. */
+  sorterD: number;
+  feed: Path3D;
+  /** Closed circulation only. Start at the feed, pick up halfway around. */
   belt: Path3D;
   /** World pose where the staged baggage cart / ULD dolly parks beside this pier. */
   cartSpot: { x: number; y: number; h: number; heading: number };
@@ -633,27 +637,31 @@ function buildHall(
   }
   boxAt('ebsRack', EARLY_STORE.u, EARLY_STORE.v, 4.4, 5.8, 2.112, 'Early Bag Store (EBS) Buffer Racks');
 
-  // Zone E: High-speed closed-loop Tilt-Tray Sorter (u = +3.0..+11.5, v = -2.0..+5.5)
-  const sorterLoop = smoothPath3D(
-    buildPath3D([pt(3.0, -2), pt(11.5, -2), pt(11.5, 5.5), pt(3.0, 5.5), pt(3.0, -2)]),
-    1.1,
-    6,
+  // Square corners at the transfer tables. Keep a continuous turn on
+  // the return where no branch joins the sorter.
+  const spine = 11.5, far = 5.5;
+  const sorterLoop = joinPaths3D(
+    buildPath3D([pt(entry, sorter), pt(spine, sorter), pt(spine, 0), pt(spine, far)]),
+    smoothPath3D(buildPath3D([pt(spine, far), pt(entry, far), pt(entry, sorter)]), 1.1, 8),
   );
 
-  // 3 Flight Make-Up Piers along the apron side (u = +14..+20, v = -7, 0, +7)
+  // The two outer feeds continue along the spine before transferring
+  // sideways. A bag that misses its handler stays on its own island.
   const pierVs = [-7.0, 0.0, 7.0];
   const piers: MakeUpPier[] = pierVs.map((pv, idx) => {
+    const tap = Math.max(sorter, Math.min(far, pv));
+    const feed = buildPath3D([pt(spine, tap), pt(spine, pv), pt(13.0, pv)]);
     const belt = smoothPath3D(
       buildPath3D([
-        pt(11.5, Math.max(-2, Math.min(4.5, pv))),
+        pt(13.0, pv),
         pt(13.0, pv - 1.15),
         pt(17.0, pv - 1.15),
         pt(17.0, pv + 1.15),
         pt(13.0, pv + 1.15),
-        pt(13.0, pv - 1.15),
+        pt(13.0, pv),
       ]),
-      0.75,
-      6,
+      0.85,
+      8,
     );
     boxAt('pierIsland', 15.0, pv, 3.0, 1.2, 0.85, `Make-Up Pier ${idx + 1}`);
     boxAt('cartBay', 19.6, pv, 3.4, 2.2, 0.05, `Cart Staging Bay ${idx + 1}`, Math.PI / 2);
@@ -665,6 +673,8 @@ function buildHall(
       label: `Make-Up Pier ${idx + 1}`,
       center: pt(15.0, pv, 0),
       heading,
+      sorterD: spine - entry + tap - sorter,
+      feed,
       belt,
       cartSpot: { x: cartP.x, y: cartP.y, h: ch, heading: heading - Math.PI / 2 },
       tugSpot: { x: tugP.x, y: tugP.y, h: ch, heading: heading - Math.PI / 2 },

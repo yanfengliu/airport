@@ -174,7 +174,7 @@ function flowRack(source: THREE.BufferGeometry): THREE.BufferGeometry {
   return rack;
 }
 
-function drawStore(solid: MeshBuilder, look: BeltLook, hall: BhsHall): void {
+function drawTransfers(solid: MeshBuilder, look: BeltLook, hall: BhsHall): void {
   const { heading, ebsLanes, sorterLoop } = hall;
   const c = Math.cos(heading), s = Math.sin(heading);
   const half = TRANSFER_HALF;
@@ -203,10 +203,21 @@ function drawStore(solid: MeshBuilder, look: BeltLook, hall: BhsHall): void {
       table(exit);
     }
   }
-  // The branch and return take two openings in the sorter's south edge.
-  const span = EARLY_STORE.exit - EARLY_STORE.entry;
-  drawConveyor(solid, look, sorterLoop, { widthScale: 1.28, trimStart: half, trimEnd: sorterLoop.length - span + half });
-  drawConveyor(solid, look, sorterLoop, { widthScale: 1.28, trimStart: span + half, trimEnd: half });
+  // Stop rails on all sides of each transfer. The rollers on the table
+  // support both the through traffic and the bags diverted onto a spur.
+  const cuts = [0, EARLY_STORE.exit - EARLY_STORE.entry, ...hall.piers.map(p => p.sorterD), sorterLoop.length];
+  for (let i = 1; i < cuts.length; i++) {
+    drawConveyor(solid, look, sorterLoop, {
+      widthScale: 1.28, trimStart: cuts[i - 1] + half, trimEnd: sorterLoop.length - cuts[i] + half,
+    });
+  }
+  for (const { feed, belt } of hall.piers) {
+    for (let i = 0; i < feed.pts.length; i++) {
+      table(feed.pts[i]);
+      if (i) run(feed.pts[i - 1], feed.pts[i]);
+    }
+    drawConveyor(solid, look, belt, { widthScale: 1.22, trimStart: half, trimEnd: half });
+  }
 }
 
 /** Build one apron-level SFO BHS hall using real Polyfork 3D-maker props and roller conveyors along its paths. */
@@ -253,8 +264,7 @@ function buildHallGeometry(
   for (const lane of hall.edsLanes) drawEdsSplitLane(solid, look, lane);
   drawConveyor(solid, look, hall.tsaScreenSpur, { widthScale: 1.18, trimStart: 0.46, trimEnd: 0.46 });
   drawConveyor(solid, look, hall.tsaSearchSpur, { widthScale: 1.18, trimStart: 0.46, trimEnd: 0.46 });
-  drawStore(solid, look, hall);
-  for (const pier of hall.piers) drawConveyor(solid, look, pier.belt, { widthScale: 1.22, trimStart: 0.48 });
+  drawTransfers(solid, look, hall);
 
   // Clean steel transfer plates at every diverge/merge junction
   for (const [ju, jv] of [[-19.5, -2], [-15.5, -2], [-13.0, -2], [-12.0, -2], [-2.0, -2], [-1.5, -2], [1.8, -2]]) {

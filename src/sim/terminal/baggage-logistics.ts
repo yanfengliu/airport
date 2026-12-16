@@ -7,6 +7,7 @@ import {
   buildPath3D,
   EARLY_STORE,
   joinPaths3D,
+  samplePath3D,
   samplePath3DInto,
   smoothPath3D,
   storeBayOffset,
@@ -2527,17 +2528,26 @@ export class BaggageLogistics {
     // Remaining BHS hall route following actual curved Polyfork conveyor belts -> make-up pier -> apron road -> aircraft stand
     const pier = hall.piers[b.pierIndex % hall.piers.length];
     const edsLane = hall.edsLanes[b.edsLane % hall.edsLanes.length];
-    const pierEntry = pier.belt.pts[0];
-    const sorterToPierEnd = pierEntry ? nearestDist(hall.sorterLoop, pierEntry.x, pierEntry.y, 1.0) : 0;
-    const pierPickD = nearestDist(pier.belt, pier.beltPickPoint.x, pier.beltPickPoint.y, 0.8);
-    const appendSorterToCart = (sorterFrom = 0): void => {
-      if (sorterToPierEnd > sorterFrom + 0.5) {
-        appendPath(hall.sorterLoop, sorterFrom, sorterToPierEnd);
-      } else if (hall.sorterLoop.length > 1) {
-        appendPath(hall.sorterLoop, sorterFrom, hall.sorterLoop.length);
-        appendPath(hall.sorterLoop, 0, sorterToPierEnd);
+    // Short conveyor bends need their actual vertices. Sampling them at
+    // apron-road intervals cuts across the rack and the make-up island.
+    const appendBelt = (path: Path3D, from = 0, to = path.length): void => {
+      for (let i = 1; i < path.pts.length && path.cum[i] < to - 1e-5; i++) {
+        if (path.cum[i] > from) pts.push({ ...path.pts[i] });
       }
-      appendPath(pier.belt, 0, Math.max(pierPickD, pier.belt.length * 0.45));
+      if (to > from) {
+        const end = samplePath3D(path, to);
+        pts.push({ x: end.x, y: end.y, h: end.h });
+      }
+    };
+    const pierPickD = pier.belt.length / 2;
+    const appendSorterToCart = (sorterFrom = 0): void => {
+      if (sorterFrom > pier.sorterD) {
+        appendBelt(hall.sorterLoop, sorterFrom);
+        sorterFrom = 0;
+      }
+      appendBelt(hall.sorterLoop, sorterFrom, pier.sorterD);
+      appendBelt(pier.feed);
+      appendBelt(pier.belt, 0, pierPickD);
       pushPt(pier.cartSpot.x, pier.cartSpot.y, pier.cartSpot.h + 0.7);
     };
 
@@ -2549,6 +2559,13 @@ export class BaggageLogistics {
       appendPath(edsLane, nearestDist(edsLane, b.x, b.y, 0.8), edsLane.length);
       appendPath(hall.mainConnect);
       appendSorterToCart(0);
+    } else if (b.stage === 'earlyStore' && b.ebsLane >= 0) {
+      const lane = hall.ebsLanes[b.ebsLane];
+      const end = lane.pts[2];
+      pushPt(end.x, end.y, b.h);
+      pushPt(end.x, end.y, end.h);
+      appendBelt(lane, lane.cum[2]);
+      appendSorterToCart(EARLY_STORE.exit - EARLY_STORE.entry);
     } else if (b.stage === 'tsaScreen' || b.stage === 'tsaSearch' || b.stage === 'earlyStore') {
       appendPath(hall.mainConnect, nearestDist(hall.mainConnect, b.x, b.y, 1.0), hall.mainConnect.length);
       appendSorterToCart(0);
@@ -2556,8 +2573,8 @@ export class BaggageLogistics {
       appendSorterToCart(nearestDist(hall.sorterLoop, b.x, b.y, 1.0));
     } else if (b.stage === 'makeUpBelt') {
       const curD = nearestDist(pier.belt, b.x, b.y, 0.8);
-      if (pierPickD > curD + 0.5) appendPath(pier.belt, curD, pierPickD);
-      else appendPath(pier.belt, curD, pier.belt.length);
+      if (curD > pierPickD) appendBelt(pier.belt, curD);
+      appendBelt(pier.belt, curD > pierPickD ? 0 : curD, pierPickD);
       pushPt(pier.cartSpot.x, pier.cartSpot.y, pier.cartSpot.h + 0.7);
     } else if (b.stage === 'handlerLift') {
       pushPt(pier.cartSpot.x, pier.cartSpot.y, pier.cartSpot.h + 0.7);
