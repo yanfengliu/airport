@@ -164,6 +164,9 @@ export const CONFIG = {
   taxi: {
     /** Metres two parked aircraft keep between them, drawn at their true size, wings and all. */
     outlineGap: 1,
+    // Largest fleet spans that clear the mapped walls at D16, F12 and R102 and F9's gallery
+    // on the way into F11. Refit against every approach in test/stand-clearance.test.ts.
+    apronSpan: { D16: 38, F11: 38, F12: 38, R102: 64.8 } as Readonly<Record<string, number>>,
     accel: 0.9,
     decel: 1.2,
     pushbackSpeed: 2.1,

@@ -101,7 +101,8 @@ export function usableStands(net: TaxiNet, arrivalEnds: readonly string[], depar
       const fits = line.length >= size.length + CONFIG.taxi.bodyMargin + NODE_CLEARANCE + 1;
       if (fits && a.to[index].length === departureEnds.length && clearOfLanes(id, size.length)) widest = Math.max(widest, size.span);
     });
-    if (widest > 0) span.set(id, Math.min(widest, net.stands.get(id)!.span));
+    // A wing can clip a wall while turning even when the parked aircraft clears it.
+    if (widest > 0) span.set(id, Math.min(widest, net.stands.get(id)!.span, CONFIG.taxi.apronSpan[id] ?? Infinity));
   }
   const users = new Map<number, string[]>();
   for (const id of span.keys()) for (const block of net.standLine(id)!.blocks) users.set(block, [...(users.get(block) ?? []), id]);
