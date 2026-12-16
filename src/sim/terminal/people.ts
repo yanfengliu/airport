@@ -725,15 +725,19 @@ export class People {
 
   // ---- people ---------------------------------------------------------------------------
 
+  /** An arriving traveller has an identity while still seated on the plane.
+   * Only the first step onto the bridge needs a slot in the walking pool. */
+  reserveSerial(): number { return ++this.serials; }
+
   /** Add a person at a place on a floor. Returns -1 when the store is full. */
-  add(role: number, floor: number, x: number, y: number, speed: number, colour: number, jitter: number, size = 1): number {
+  add(role: number, floor: number, x: number, y: number, speed: number, colour: number, jitter: number, size = 1, reserved?: number): number {
     const id = this.free.length ? this.free.pop()! : this.high < this.capacity ? this.high++ : -1;
     if (id < 0) return -1;
     if (id >= this.allocated) this.grow(id + 1);
     this.alive[id] = 1;
     this.bridge[id] = 0;
     this.curb[id] = 0;
-    this.serial[id] = ++this.serials;
+    this.serial[id] = reserved ?? this.reserveSerial();
     this.role[id] = role;
     this.size[id] = size;
     this.act[id] = ACT.idle;
@@ -974,7 +978,7 @@ export class People {
     this.crossings.set(id, crossing);
   }
 
-  private fileLength(id: number): number {
+  fileLength(id: number): number {
     const lastPerson = (this.size[id] - 1) * BRIDGE_FILE_SPACING;
     const lastBag = (Math.max(this.luggage[id], this.cabinLuggage[id]) - 1) * BRIDGE_FILE_SPACING + TRAILING_BAG;
     return Math.max(lastPerson, lastBag);

@@ -221,6 +221,9 @@ export const CONFIG = {
       aisleSpeed: 0.8, stowShape: 1.7, stowScale: 16,
       /** Clear the aisle into an empty row, then lower onto the cushion. */
       enterRow: 2.4, sit: 1.15, shuffle: 0.52, rowOffset: 0.40, corner: 0.36,
+      /** Estimate one cabin case per carrying arrival party. Allow a short
+       * retrieval before turning towards the door on arrival. */
+      carries: 0.58, retrieve: 2.1, laneGap: 0.76,
     },
     deplaning: {
       /** Seconds per passenger at each door on other domestic aircraft, and on one route to customs. */

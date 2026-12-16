@@ -1,6 +1,6 @@
 // The passenger handoff between the furnished terminal grid and each docked bridge.
 // Fixed threshold approaches are shared by every visit and every party at that stand.
-import { bridgeLines, dockedWalkway, BRIDGE_TRAVEL_SECONDS, type BridgeThreshold, type WalkwayPoint } from '../../shared/jet-bridge.ts';
+import { boardingSide, bridgeLines, dockedWalkway, BRIDGE_TRAVEL_SECONDS, type BridgeThreshold, type WalkwayPoint } from '../../shared/jet-bridge.ts';
 import { splitGateWalls } from '../../shared/gate-openings.ts';
 import type { Layout } from '../../shared/layout.ts';
 import type { Aircraft } from '../airside/aircraft.ts';
@@ -100,6 +100,11 @@ export class PassengerBridges {
 
   contact(visit: Visit): boolean {
     return !!this.parked && this.lines.has(visit.stand);
+  }
+
+  side(visit: Visit): 1 | -1 | undefined {
+    const line = this.lines.get(visit.stand), aircraft = this.parked?.(visit);
+    if (line && aircraft?.phase === 'parked') return boardingSide(aircraft, line.end.x0, line.end.y0);
   }
 
   /** Once the hall is furnished, keep a reader's straight exit if it leads towards the
