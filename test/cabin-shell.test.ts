@@ -5,11 +5,41 @@ import { airframe, modelFit, OWN_MODEL } from '../src/shared/airframe.ts';
 import { AIRCRAFT } from '../src/sim/fleet.ts';
 import { AircraftLayer } from '../src/render/dynamic/aircraft-layer.ts';
 import { cutCabin } from '../src/render/models/aircraft-door.ts';
+import { cabinSeats } from '../src/render/models/cabin-seats.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 
 const types = Object.values(AIRCRAFT);
 const models = loadModelsFromDisk([...new Set(types.map(t => modelFit(t)?.id ?? OWN_MODEL[t.id]))]);
 const both = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+
+it('puts each cushion under the scheduled passenger, its feet on deck and the arms out of the aisle', () => {
+  const ray = new THREE.Raycaster(), m = new THREE.Matrix4();
+  const down = new THREE.Vector3(0, -1, 0);
+  for (const type of types) {
+    for (const deck of cabinOf(type).decks) {
+      const positions = new Set<string>();
+      for (const seats of cabinSeats(deck, both)) {
+        const bounds = seats.geometry.boundingBox!;
+        expect(bounds.min.y).toBeCloseTo(0, 5);
+        const seat = new THREE.Mesh(seats.geometry, both);
+        ray.set(new THREE.Vector3(0.1, 0.65, 0), down);
+        expect(ray.intersectObject(seat)[0]?.point.y).toBeCloseTo(0.45, 4);
+        for (let i = 0; i < seats.count; i++) {
+          seats.getMatrixAt(i, m);
+          const { x, y, z } = new THREE.Vector3().setFromMatrixPosition(m);
+          expect(y).toBe(0);
+          for (const a of deck.aisles) {
+            const edge = -z < a ? bounds.min.z : bounds.max.z;
+            expect(Math.abs(-z - edge - a)).toBeGreaterThanOrEqual(0.269);
+          }
+          positions.add(x + ',' + -z);
+        }
+      }
+      // Instanced transforms are float32, including half-way decimal values like 1.85625.
+      expect(positions).toEqual(new Set(deck.seats.map(s => Math.fround(s.x) + ',' + Math.fround(s.y))));
+    }
+  }
+});
 
 it.each(['registered', 'fallback'])('clears every seat and both approaches through the %s aircraft skin', source => {
   const layer = new AircraftLayer(source === 'registered' ? models : new Map());
