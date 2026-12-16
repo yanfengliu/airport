@@ -65,6 +65,9 @@ export const ILS_ENDS = [...new Set([...WEST_PLAN.arrivals, ...SOUTHEAST_PLAN.ar
  * rotundas and the moving tunnel's path, and from roads and taxiways.
  */
 const MAST_AHEAD = [26, 30, 22, 34, 38];
+// At F9 every usual spot is on F11's turn or occupied. The next clear site is straight
+// ahead, past the swept wing. Check the full approach for every mast in test/mast-sweep.test.ts.
+const MAST_SITE: Readonly<Record<string, number>> = { F9: 46 };
 const MAST_SIDE = [0, 8, -8, 14, -14];
 export const MAST_LAMP = 16;
 export const MAST_CLEAR = { building: 2, walkway: 4, tunnel: 4, road: 6, taxiway: 25, aircraft: 3 };
@@ -395,7 +398,8 @@ export function airfieldFurniture(layout: Pick<Layout, 'airfield' | 'roads' | 'r
       fromRails(x, y) >= RAIL_CLEAR &&
       fromTaxiways(x, y) >= MAST_CLEAR.taxiway &&
       parked.every((poly) => ringReach(poly, x, y) >= MAST_CLEAR.aircraft);
-    mast: for (const ahead of MAST_AHEAD) {
+    const fitted = MAST_SITE[stand.id];
+    mast: for (const ahead of fitted === undefined ? MAST_AHEAD : [fitted]) {
       for (const across of MAST_SIDE) {
         const x = stand.x + c * ahead - s * across;
         const y = stand.y + s * ahead + c * across;
