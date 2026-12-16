@@ -6,7 +6,8 @@ import { rampWorker } from '../src/render/models/foundry-wardrobe.ts';
 import { holdWorker } from '../src/render/dynamic/hold-reach.ts';
 import { GseLayer } from '../src/render/dynamic/gse-layer.ts';
 import { GSE_MODELS } from '../src/render/dynamic/gse-places.ts';
-import { checkedGeometry, checkedStyle, CHECKED_STYLES } from '../src/render/models/luggage.ts';
+import { checkedGeometry, checkedStyle, CHECKED_STYLES, ODD_MODELS } from '../src/render/models/luggage.ts';
+import { oddCaseId, ODD_KINDS } from '../src/shared/odd-size.ts';
 import { rampRig } from '../src/render/dynamic/ramp-handling.ts';
 import { claimPalm, withClaimMotions } from '../src/render/models/claim-motion.ts';
 import { CABIN_FLOOR_DEPTH } from '../src/shared/cabin.ts';
@@ -204,6 +205,51 @@ it('sets the second cart layer on the particular shell beneath each bag', () => 
     expect(Math.abs(Math.min(clearance(low,high,1),clearance(high,low,-1)))).toBeLessThan(.001);
   });
 }, 30_000);
+
+it('plants both boots and passes every loose shell in front of the knees in either direction', () => {
+  const ids = CHECKED_STYLES.map(style => {
+    for (let id = 1; ; id++) if (checkedStyle(id) === style) return id;
+  }).concat(ODD_KINDS.map(kind => oddCaseId(1, kind)));
+  const {port} = rampRig(AIRCRAFT.A320);
+  for (const fitted of [true, false]) {
+    const library = loadModelsFromDisk([...models.keys(), ...CHECKED_STYLES, ...Object.values(ODD_MODELS),
+      ...(fitted ? ['ramp-baggage-handler'] : [])]);
+    const {a,gse,mesh,matrix} = apron(AIRCRAFT.A320, library);
+    const worker = gse['crowds'].get('holdHandler')!.model;
+    const knees = new Map<number, number>();
+    let gap = Infinity, jamb = Infinity, grip = 0;
+    for (const direction of ['load','unload'] as const) for (const id of ids) {
+      const job = {direction, startsAt:60, endsAt:160, bags:1, caseIds:[id]};
+      const kind = 'case-' + checkedStyle(id);
+      const box = new THREE.Box3().setFromBufferAttribute(checkedGeometry(library,id)!.getAttribute('position') as THREE.BufferAttribute);
+      for (let k=0;k<=120;k++) {
+        const t = k / 400;
+        gse.update([a], 70 + 80 * (direction==='load' ? 1-t : t), 1, 100, () => job);
+        const pose = mesh('holdHandler').geometry.getAttribute('look').getX(0);
+        if (!knees.has(pose)) {
+          const verts = posedVertices(worker,pose,matrix('holdHandler'));
+          for (const foot of [16,17,20,21]) {
+            const sole = Math.min(...verts.filter(v => v.bone===foot).map(v => v.at.y));
+            expect(sole).toBeCloseTo(port.sill,4);
+          }
+          knees.set(pose,Math.max(...verts.filter(v => v.bone>=14 && v.bone<=21).map(v => v.at.z)));
+        }
+        if (!mesh(kind).count) throw new Error('Missing ' + kind);
+        const item = matrix(kind), bounds = box.clone().applyMatrix4(item);
+        gap = Math.min(gap,bounds.min.z - knees.get(pose)!);
+        if (bounds.min.z < port.outer) jamb = Math.min(jamb,port.half - Math.max(bounds.max.x-port.x,port.x-bounds.min.x));
+        if (t<=.035) {
+          const palm = claimPalm(worker,pose,0,new THREE.Vector3()).applyMatrix4(matrix('holdHandler'));
+          grip = Math.max(grip,palm.distanceTo(CASE_GRIP.clone().applyMatrix4(item)));
+        }
+      }
+    }
+    expect(knees.size).toBe(worker.info.poses!.holdReach[1]);
+    expect(gap).toBeGreaterThan(.02);
+    expect(jamb).toBeGreaterThan(.02);
+    expect(grip).toBeLessThan(.001);
+  }
+});
 
 it('fits each raised load and both animated hold workers inside the hatch and below the cabin floor', () => {
   const fitted = loadModelsFromDisk([...models.keys(), ...CHECKED_STYLES, 'ramp-baggage-handler']);

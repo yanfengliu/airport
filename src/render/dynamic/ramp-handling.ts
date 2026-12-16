@@ -23,7 +23,7 @@ export function rampRig(type: AircraftType): Rig {
   // centreline (x=-0.42 in the source mesh), between z=-3.80 and +3.71.
   const along = loader.along + (wide ? 0 : 0.42);
   // Leave the cabin floor its 8 cm depth and keep a 3 cm web above the opening.
-  // The raised ULD is 1.642 m high. The seated hold worker reaches 1.061 m.
+  // The raised ULD is 1.642 m high. The smaller opening fits a crouched handler.
   const ceiling = f.doors.front.sill - CABIN_FLOOR_DEPTH;
   const sill = Math.min(f.zc - f.rz * (wide ? 0.68 : 0.61), ceiling - (wide ? 1.75 : 1.13));
   const port = { x: along, sill, half: wide ? 1.19 : 0.65, header: Math.min(ceiling - 0.03, sill + (wide ? 1.90 : 1.10)),
@@ -68,11 +68,12 @@ export function rampHandling(type: AircraftType, job: RampJob, now: number, out:
   out.push(cart, { ...r.tug, along:r.tug.along + dx, side:r.tug.side + dy });
   const t = clamp((fraction - 0.10) / 0.80);
   const stage = job.direction === 'unload' ? t : 1 - t;
-  const hold: Position = { along:r.port.x, side:-r.port.inner - (r.wide ? 1.02 : 0.42), h:r.port.sill };
+  const hold: Position = { along:r.port.x, side:-r.port.inner - (r.wide ? 1.02 : 0.82), h:r.port.sill };
   const put = (kind: GsePlace['kind'], p: Position, turn: number, extras: Partial<GsePlace> = {}) =>
     out.push({ kind, task:'bags', ...p, turn, ...extras });
   // The transfer lip spans the short recess from the aircraft skin to the real loader deck.
-  put('lip', between(hold,r.head,0.5), Math.PI / 2, { length:Math.abs(hold.side - r.head.side), width:r.wide ? 1.9 : 0.63 });
+  const edge = { ...hold, side:-r.port.outer };
+  put('lip', between(edge,r.head,0.5), Math.PI / 2, { length:Math.abs(edge.side - r.head.side), width:r.wide ? 1.9 : 0.63 });
   if (r.wide) {
     const high = { ...r.foot, h:r.port.sill };
     const bedHeight = r.port.sill + (0.55 - r.port.sill) * ease((stage - 0.32) / 0.32);
@@ -94,9 +95,10 @@ export function rampHandling(type: AircraftType, job: RampJob, now: number, out:
   const completed = Math.min(n, Math.floor(stage * n));
   const step = stage * n - completed;
   // The ledger caps a loose-bag batch at sixteen. Every displayed case is owned by this batch.
-  const receive = Math.min(1, step / 0.15);
-  put('holdHandler',{along:r.port.x - 0.18,side:-r.port.inner - 0.39,h:r.port.sill},-Math.PI/2,
-    {action:'holdReach',workPhase:completed === n ? 0.32 : 0.62 - 0.30*ease(receive)});
+  // Reach out to the moving belt and withdraw before the next case arrives.
+  const receive = ease(step / 0.09) * (1 - ease((step - 0.11) / 0.18));
+  put('holdHandler',{along:r.port.x - 0.21,side:-r.port.inner - 0.37,h:r.port.sill},-Math.PI/2,
+    {action:'holdReach',workPhase:completed === n ? 0 : receive});
   const suitcase = (p: Position, slot: number, handLock = 0, holdGrip = false, onCart = 1) =>
     put('case',{ along:p.along + 0.28, side:p.side, h:p.h + 0.098 },0,{ tilt:-Math.PI / 2, scale:0.62, slot, caseId:job.caseIds?.[slot], handLock, holdGrip,
       stackWeight:slot>=9 ? onCart : 0, supportingCase:slot>=9 ? job.caseIds?.[slot-9] : undefined });
@@ -121,6 +123,8 @@ export function rampHandling(type: AircraftType, job: RampJob, now: number, out:
     else if (step < 0.68) bag = between(r.foot,grip,ease((step-0.45)/0.23));
     else bag = between(grip,slot,ease((step-0.68)/0.14));
     const atHold = step < 0.12;
+    // Keep the end grip to the aft side of the opening, including on a long ski bag.
+    if (step < 0.18) bag.along -= 0.09 * (1 - ease((step - 0.10) / 0.08));
     const lock = atHold ? 1 - ease((step-0.035)/0.085) : ease((step-0.40)/0.07)*(1-ease((step-0.73)/0.09));
     suitcase(bag,completed,lock,atHold,ease((step-0.68)/0.14));
   }
