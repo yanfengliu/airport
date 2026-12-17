@@ -4,6 +4,7 @@ import { Vector3 } from 'three';
 import type { Cabin, CabinDeck } from '../../shared/cabin.ts';
 import { rgb } from '../builder.ts';
 import { CabinParts } from './cabin-seats.ts';
+import { CEILING } from './cabin-bin.ts';
 
 const PORCELAIN = 0xe4e8e6, LINER = 0xcdd4d6, EDGE = 0x7d8e9b, TRIM = 0xa8b6bf;
 type Corner = [number, number, number];
@@ -92,31 +93,6 @@ export function cabinWall(cabin: Cabin, deck: CabinDeck, side: number, outer: nu
     upper(door + 0.53, fore);
     panel.block(door, y, 1.985, 1.06, width, 0.01, LINER);
   } else upper(aft, fore);
-  panel.block((fore + aft) / 2, y, 2.003, fore - aft, width + 0.014, 0.026, EDGE);
+  panel.block((fore + aft) / 2, y, (CEILING + 1.99) / 2, fore - aft, width + 0.014, CEILING - 1.99, EDGE);
   return { rim, panel };
-}
-
-/** The luggage shelf has a rolled lip above the seat, then the individual
- * doors. A clear band over the windows carries the indirect light strip. */
-export function cabinBins(cabin: Cabin, deck: CabinDeck, side: number): CabinParts {
-  const b = new CabinParts();
-  const start = Math.max(cabin.aft + 0.22, deck.seats.at(-1)!.x - 0.72);
-  const end = Math.min(cabin.door - 0.66, deck.seats[0].x + 0.95);
-  const x = (start + end) / 2, l = end - start;
-  const inside = Math.max(...deck.aisles.map(a => a * side)) + 0.36;
-  const width = deck.wall - inside;
-  const y = side * (inside + width / 2);
-  const n = Math.max(1, Math.round(l / 1.45));
-  // The highest hat in the crouched shuffle clears the 1.68 m shelf by 31 mm.
-  b.block(x, side * (deck.wall - 0.08), 1.693, l, 0.16, 0.026, 0xfff9df);
-  b.block(x, y, 1.855, l, width, 0.29, TRIM, 0.022);
-  b.block(x, y, 1.6925, l, width - 0.015, 0.025, LINER, 0.012);
-  b.block(x, side * (inside + 0.004), 1.697, l, 0.081, 0.034, 0x617a8d, 0.014);
-  for (let i = 0; i < n; i++) {
-    const cx = start + (i + 0.5) * l / n;
-    b.block(cx, side * (inside + 0.01), 1.858, l / n - 0.012, 0.16, 0.284, PORCELAIN, 0.037);
-    b.block(cx, side * (inside - 0.074), 1.784, 0.21, 0.024, 0.068, EDGE, 0.012);
-    b.block(cx, side * (inside - 0.089), 1.800, 0.17, 0.024, 0.033, LINER, 0.01);
-  }
-  return b;
 }

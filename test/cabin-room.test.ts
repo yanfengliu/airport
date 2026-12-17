@@ -12,7 +12,8 @@ it.each(Object.values(AIRCRAFT))('keeps the entrance, aisles and sightlines clea
       const room = new CabinRoom(type, side, level);
       const group = room.group;
       group.updateMatrixWorld(true);
-      const meshes = group.children.filter(m => m instanceof THREE.Mesh);
+      const meshes: THREE.Mesh[] = [];
+      group.traverse(m => { if (m instanceof THREE.Mesh) meshes.push(m); });
       const floor = deck.floor;
       const through = (x: number, y: number, h: number, dx: number, dy: number, dh: number) => {
         ray.set(new THREE.Vector3(x, floor + h, -y), new THREE.Vector3(dx, dh, -dy));
@@ -22,6 +23,8 @@ it.each(Object.values(AIRCRAFT))('keeps the entrance, aisles and sightlines clea
       expect(group.getObjectByName('cabin-ceiling')?.visible).toBe(true);
       const bins = group.children.filter(o => o.name === 'cabin-bins');
       expect(bins).toHaveLength(2);
+      const centre = group.children.filter(o => o.name === 'cabin-central-bins');
+      expect(centre).toHaveLength(deck.aisles.length === 2 ? 2 : 0);
       for (const bin of bins) expect(new THREE.Box3().setFromObject(bin).min.y - floor).toBeGreaterThan(1.679);
       if (!level) {
         for (const x of [door - 0.50, door, door + 0.50]) {
@@ -46,4 +49,37 @@ it.each(Object.values(AIRCRAFT))('keeps the entrance, aisles and sightlines clea
       room.dispose();
     }
   }
+});
+
+it('retains the active cutaway shelf, then restores the correct closed doors when the eye returns', () => {
+  const room = new CabinRoom(AIRCRAFT.A320, 1, 0);
+  const { floor, seats } = room.deck;
+  const near = new THREE.Vector3(1, floor + 1.65, 0);
+  room.reveal(near);
+  const bank = room.group.getObjectByName('cabin-bins')!;
+  const doors = bank.getObjectByName('locker-doors') as THREE.InstancedMesh;
+  const shelves = bank.getObjectByName('locker-shelves') as THREE.InstancedMesh;
+  const target = seats.find(s => s.label === '14F')!;
+  const saved = [doors, shelves].map(m => m.instanceMatrix.array.slice());
+  const count = doors.count;
+  const ray = new THREE.Raycaster(new THREE.Vector3(target.x + 0.325, 1.887, 0), new THREE.Vector3(0, 0, 1));
+  doors.updateMatrix();
+  expect(ray.intersectObject(doors, false).length).toBeGreaterThan(0);
+  room.lockers.open(target, 1);
+  expect(ray.intersectObject(doors, false)).toHaveLength(0);
+  expect(room.lockers.accessible(target)).toBe(true);
+  room.reveal(new THREE.Vector3(1, floor + 5, 8));
+  expect(doors.count).toBe(0);
+  room.lockers.open(target, 1);
+  room.lockers.open(target, 0.5);
+  expect(doors.count).toBe(1);
+  expect(ray.intersectObject(doors, false)).toHaveLength(0);
+  expect(ray.intersectObject(shelves, false)[0].point.z).toBeGreaterThan(0.9);
+  room.reveal(near);
+  expect(room.lockers.accessible(target)).toBe(false);
+  for (const [i, part] of [doors, shelves].entries()) {
+    expect(part.count).toBe(count);
+    expect(part.instanceMatrix.array).toEqual(saved[i]);
+  }
+  room.dispose();
 });

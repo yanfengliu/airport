@@ -1,0 +1,147 @@
+import { Group, InstancedMesh, Matrix4, Mesh, Vector3, type Material } from 'three';
+import type { Cabin, CabinSeat } from '../../shared/cabin.ts';
+import { CEILING, overheads, SHELF, type Locker } from './cabin-bin.ts';
+import { CabinParts } from './cabin-seats.ts';
+
+const TRIM = 0x8294a0, EDGE = 0x506577, WHITE = 0xe4e9e7, BACK = 0x445667;
+const WIDTH = SHELF.back - SHELF.front, height = SHELF.hinge - 1.695;
+
+function shelf(side: number): CabinParts {
+  const b = new CabinParts();
+  const y = side * WIDTH / 2;
+  b.block(0, y, -height + 0.0005, 1, WIDTH, 0.019, 0xb4c2c9, 0.006);
+  b.block(0, side * (WIDTH - 0.006), -height / 2, 1, 0.012, height, BACK);
+  b.block(0, side * 0.017, -height - 0.004, 1, 0.042, 0.021, EDGE, 0.006);
+  for (const sign of [-1, 1]) b.block(sign * 0.494, y, -height / 2, 0.012, WIDTH, height, TRIM);
+  return b;
+}
+
+function door(side: number): CabinParts {
+  const b = new CabinParts();
+  b.block(0, 0, -height / 2, 0.997, 0.021, height, WHITE, 0.01);
+  b.block(0, -side * 0.011, -height + 0.011, 0.985, 0.01, 0.019, 0xbbc6cd, 0.004);
+  b.block(0, -side * 0.013, -height + 0.089, 0.232, 0.012, 0.062, EDGE, 0.006);
+  b.block(0, -side * 0.019, -height + 0.097, 0.195, 0.012, 0.031, 0xd2dadb, 0.006);
+  b.block(0, -side * 0.02, -height + 0.067, 0.055, 0.006, 0.006, 0x4baa8b);
+  return b;
+}
+
+interface Rack {
+  side: number;
+  centre: boolean;
+  shown: boolean;
+  base: Mesh;
+  shelves: InstancedMesh;
+  doors: InstancedMesh;
+  panels: Panel[];
+}
+
+interface Panel {
+  rack: Rack;
+  index: number;
+  at: number;
+  box: Locker;
+  opening: number;
+}
+
+const across = new Vector3(1, 1, 1);
+const matrix = new Matrix4();
+function install(panel: Panel, reset: boolean): void {
+  const { box, at, rack } = panel;
+  const { x, aisle, length, side } = box;
+  across.x = length;
+  const z = -aisle - side * SHELF.front;
+  if (reset) {
+    rack.shelves.setMatrixAt(at, matrix.makeScale(length, 1, 1).setPosition(x, SHELF.hinge, z));
+    rack.shelves.instanceMatrix.needsUpdate = true;
+  }
+  matrix.makeRotationX(-side * panel.opening * Math.PI / 2).scale(across);
+  rack.doors.setMatrixAt(at, matrix.setPosition(x, SHELF.hinge, z));
+  rack.doors.instanceMatrix.needsUpdate = true;
+}
+
+/** Removable upper lining, banks of shelves and independently hinged
+ * fronts. In cutaway, retain a shelf in use even on the open side. */
+export class CabinLockers {
+  readonly groups: Group[] = [];
+  private readonly banks: Rack[] = [];
+  private readonly panels = new Map<CabinSeat, Panel>();
+  private readonly active = new Set<Panel>();
+  private readonly wall: number;
+
+  constructor(cabin: Cabin, level: number, material: Material) {
+    const { lockers } = overheads(cabin, level);
+    const { aisles, wall } = cabin.decks[level];
+    this.wall = wall;
+    for (const aisle of aisles) for (const side of [-1, 1]) {
+      const boxes = lockers.filter(box => box.side === side && box.aisle === aisle);
+      const first = boxes[0], last = boxes.at(-1)!;
+      const start = last.x - last.length / 2, end = first.x + first.length / 2;
+      const mid = (start + end) / 2, length = end - start;
+      const lineup = new CabinParts();
+      const bound = first.centre ? 0 : side * wall;
+      const outside = aisle + side * SHELF.back;
+      const w = Math.abs(bound - outside);
+      lineup.block(mid, outside + side * w / 2, 1.878, length, w, 0.389, 0xbac6cc, 0.01);
+      lineup.block(mid, outside + side * w / 2, 1.689, length, w, 0.016, 0xfff3d1, 0.007);
+      lineup.block(mid, aisle + side * (SHELF.front + WIDTH / 2), CEILING - 0.007, length, WIDTH, 0.012, EDGE);
+      const base = new Mesh(lineup.build(), material);
+      const bank = new Group();
+      bank.name = first.centre ? 'cabin-central-bins' : 'cabin-bins';
+      const shelves = new InstancedMesh(shelf(side).build(), material, boxes.length);
+      const doors = new InstancedMesh(door(side).build(), material, boxes.length);
+      bank.add(base, shelves, doors);
+      shelves.name = 'locker-shelves';
+      doors.name = 'locker-doors';
+      // A hidden full bank may be replaced by any single open compartment.
+      // Its bounds can move from the nose to the tail in the same frame.
+      shelves.frustumCulled = doors.frustumCulled = false;
+      for (const part of [base, shelves, doors]) part.castShadow = part.receiveShadow = true;
+      this.groups.push(bank);
+      const rack: Rack = { side, centre: first.centre, shown: true, base, shelves, doors, panels: [] };
+      this.banks.push(rack);
+      for (const [index, box] of boxes.entries()) {
+        const panel = { rack, index, at: index, box, opening: 0 };
+        rack.panels.push(panel);
+        install(panel, true);
+        for (const seat of box.seats) this.panels.set(seat, panel);
+      }
+    }
+  }
+
+  /** Close the last frame's doors first. Reset only those instances that
+   * were moved. No state survives seeking backwards or hiding a traveller. */
+  reveal(eye: Vector3, inside: boolean): void {
+    for (const panel of this.active) {
+      panel.opening = 0;
+      panel.at = panel.index;
+      install(panel, true);
+    }
+    this.active.clear();
+    for (const rack of this.banks) {
+      const { shelves, doors } = rack;
+      rack.shown = inside || !rack.centre && rack.side * eye.z > this.wall;
+      rack.base.visible = rack.shown;
+      shelves.count = doors.count = rack.shown ? doors.instanceMatrix.count : 0;
+    }
+  }
+
+  open(seat: CabinSeat, fraction: number): void {
+    const panel = this.panels.get(seat);
+    if (!panel || fraction <= panel.opening) return;
+    const { rack } = panel;
+    const reset = !rack.shown && !panel.opening;
+    if (reset) {
+      panel.at = rack.shelves.count++;
+      rack.doors.count++;
+      this.active.add(rack.panels[panel.at]);
+    }
+    panel.opening = Math.min(fraction, 1);
+    this.active.add(panel);
+    install(panel, reset);
+  }
+
+  accessible(seat: CabinSeat): boolean {
+    return !!this.panels.get(seat)?.opening;
+  }
+}
