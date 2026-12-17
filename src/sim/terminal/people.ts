@@ -2122,7 +2122,7 @@ export class People {
    * Metres of line a party takes up: about SPACING a head, some standing closer to the one in
    * front and some further back, each in their own way.
    */
-  private room(id: number): number {
+  room(id: number): number {
     return (this.size[id] || 1) * SPACING * (1.05 + 0.28 * (this.oy[id] / 0.9));
   }
 

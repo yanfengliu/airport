@@ -463,11 +463,11 @@ export class PartyMemberStore {
   }
 
   /**
-   * Gently keep free-walking members of party `id` separated by at least `MIN_MEMBER_SEP` so
+   * Gently keep free-walking members of party `id` separated by at least `minimum` so
    * companions on intersecting corner arcs (or trailing children behind adults) never clip.
    * Moving walkers only adjust in their forward/lateral half-plane, never backwards.
    */
-  separate(id: number, size: number, dt: number, poses: readonly MemberPose[]): void {
+  separate(id: number, size: number, dt: number, poses: readonly MemberPose[], minimum = MIN_MEMBER_SEP): void {
     const count = Math.min(size, MAX_PARTY_MEMBERS);
     if (count < 2 || !(dt > 0 && dt <= MAX_INTEGRATE_DT)) return;
     const maxPush = Math.min(0.045, dt * 2.2);
@@ -479,8 +479,8 @@ export class PartyMemberStore {
           const dx = b.x - a.x;
           const dy = b.y - a.y;
           const d = Math.hypot(dx, dy);
-          if (d >= MIN_MEMBER_SEP || d < 1e-4) continue;
-          const deficit = MIN_MEMBER_SEP - d;
+          if (d >= minimum || d < 1e-4) continue;
+          const deficit = minimum - d;
           const push = Math.min(maxPush, deficit * 0.55);
           const ux = dx / d;
           const uy = dy / d;

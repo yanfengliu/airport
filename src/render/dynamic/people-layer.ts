@@ -111,6 +111,10 @@ const RUNNING = 2.2;
 const MEMBER_CLEAR = 0.2;
 /** Metres clear all round a party's point that walking side by side takes: half the pair's width and half a body. With less, one behind another. */
 const ABREAST_ROOM = 0.55;
+// A tall adult's pull pose reaches 44 cm to the left and 58 cm to the right.
+// Allow for the walkers' stagger and the case trailing outside the right hand.
+const PAIR_ROOM = 0.75;
+const PAIR_DEPTH = 0.96;
 
 // Relative casting weights, not passenger statistics. A Foundry traveller
 // always wears the same catalog coat. Keep striking costumes occasional
@@ -666,11 +670,30 @@ export class PeopleLayer {
    * comes within `need` of it; else (bx, by), given as clear as that; else as far from the point
    * towards the place as is. True where the place itself would do.
    */
-  private clearPlace(level: Obstacles, need: number, x: number, y: number, gx: number, gy: number, bx: number, by: number): boolean {
+  private clearPlace(level: Obstacles, need: number, x: number, y: number, gx: number, gy: number, bx: number, by: number, slide = false): boolean {
     const ok = (px: number, py: number): boolean => !level.crosses(x, y, px, py) && (need <= 0 || level.clearance(px, py, need) >= need - 1e-6);
     this.clearX = gx;
     this.clearY = gy;
     if (ok(gx, gy)) return true;
+    // Preserve the motion along a wall. Pulling the walker all the way back
+    // toward the leader for a millimetre of clearance can cost half a stride.
+    if (slide && need > 0) {
+      let px = gx, py = gy;
+      level.each(gx - need, gy - need, gx + need, gy + need, (ax, ay, ex, ey) => {
+        const ux = ex - ax, uy = ey - ay;
+        const t = Math.max(0, Math.min(1, ((px - ax) * ux + (py - ay) * uy) / (ux * ux + uy * uy || 1)));
+        const dx = px - ax - t * ux, dy = py - ay - t * uy;
+        const d = Math.hypot(dx, dy);
+        if (d >= need || d < 1e-6) return;
+        px += dx * (need / d - 1);
+        py += dy * (need / d - 1);
+      });
+      if (ok(px, py)) {
+        this.clearX = px;
+        this.clearY = py;
+        return false;
+      }
+    }
     if ((bx !== x || by !== y) && ok(bx, by)) {
       this.clearX = bx;
       this.clearY = by;
@@ -732,7 +755,19 @@ export class PeopleLayer {
       const level = size >= 2 && !sitting && !people.bridge[id] && !people.curb[id] ? people.obstacles?.[people.floor[id]] : undefined;
       // How near the party's own point is to any of it: its members keep as clear, up to half a body.
       const need = level ? Math.min(MEMBER_CLEAR, level.clearance(x, y, MEMBER_CLEAR)) : 0;
-      const narrow = level !== undefined && level.clearance(x, y, ABREAST_ROOM) < ABREAST_ROOM;
+      // Their bags are not with them while they ride a security lane's belt; and what they do with
+      // their hands meanwhile, as long as the simulation says.
+      const luggage = this.claims?.thingsOnBelt?.(id, this.time) ? 0 : Math.max(people.cabinLuggage[id], people.luggage[id]);
+      const scan = people.boardingScan(id);
+      const atTill = !walking && !sitting && people.role[id] === ROLE.passenger ? this.counters?.counterParty(id, serial) : undefined;
+      // The two adults in a departing pair. Keep the fitted positions at the counter,
+      // reader, bridge, curb and on seat approaches, and the arrangements with children behind.
+      const pair = size === 2 && people.role[id] === ROLE.passenger && people.floor[id] !== FLOOR.arrivals
+        && people.seat[id] < 0 && !people.curb[id] && !people.bridge[id] && !atTill && !scan && !people.readerWalk(id);
+      const side = pair ? (luggage > 1 ? 1.08 : 1) : 0.62;
+      const room = pair ? PAIR_ROOM : ABREAST_ROOM;
+      const narrow = level !== undefined && (level.clearance(x, y, room) < room ||
+        (pair && luggage > 0 && level.clearance(x + Math.sin(facing) * side / 2, y - Math.cos(facing) * side / 2, room) < room));
       const turned = this.formOf(id, fresh, sitting ? -1 : (queued && !people.bridge[id]) || (walking && narrow) ? FILE : walking || people.bridge[id] ? ABREAST : KNOT, facing);
       const c = Math.cos(turned);
       const s = Math.sin(turned);
@@ -741,9 +776,6 @@ export class PeopleLayer {
       const pace = Math.sqrt(dx * dx + dy * dy) / CONFIG.dt;
       const partySpeed = walking && pace < 8 ? pace : 0;
       const running = walking && !queued && pace > RUNNING && pace < 8;
-      // Their bags are not with them while they ride a security lane's belt; and what they do with
-      // their hands meanwhile, as long as the simulation says.
-      const luggage = this.claims?.thingsOnBelt?.(id, this.time) ? 0 : Math.max(people.cabinLuggage[id],people.luggage[id]);
       const partyAct = !sitting && this.time < people.doingUntil[id] ? ACT_CLIP[people.doing[id]] : undefined;
       const entered = people.bridge[id] ? people.pastSill(id, x, y) : -Infinity;
       const door = people.bridge[id] ? people.boardingDoor(id) : undefined;
@@ -751,11 +783,9 @@ export class PeopleLayer {
       const cab = !open && people.bridge[id] && people.role[id] === ROLE.passenger ? bridgeCab(people, id) : 0;
       const previous = open ? entered : door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
       const turn = turningParty(people, id, x, y, alpha);
-      const scan = people.boardingScan(id);
       const pass = scan && presentPass(scan, size, this.time, facing);
       const cases = this.claims?.passengerCases(id, this.time);
       const owned = this.inHand(id, cases, people.h[id]);
-      const atTill = !walking && !sitting && people.role[id] === ROLE.passenger ? this.counters?.counterParty(id, serial) : undefined;
       const ringing = partyAct && people.doing[id] === DOING.ring;
       const checkout = atTill || ringing ? this.counters?.activeCheckout?.(id, serial) : undefined;
       const reach = CONFIG.concessions.checkout.reachSeconds;
@@ -768,6 +798,8 @@ export class PeopleLayer {
       const file = this.file[id];
       const knot = Math.max(0, 1 - abreast - file);
       const tracked = Math.min(size, MAX_PARTY_MEMBERS);
+      // Leave half the party's reservation for the gap to the next party.
+      const depth = pair ? (queued ? Math.min(PAIR_DEPTH, people.room(id) / size) : PAIR_DEPTH) : 0.62;
       // Pass 1: advance each member's independent world position, turning speed, turning radius,
       // and ground distance walked (then gently separate free-walking companions on tight turns).
       for (let member = 0; member < tracked; member += 1) {
@@ -788,9 +820,10 @@ export class PeopleLayer {
           if (member) targetFace = Math.atan2(y - goalY, x - goalX);
         } else {
           const [aheadKnot, leftKnot] = KNOT_PLACES[member] ?? [-member * 0.4, 0];
-          const ahead = abreast * (member < 2 ? 0 : -BRIDGE_ROW_DEPTH) + file * -member * 0.62 + knot * aheadKnot;
-          const left = abreast * (member < 2 ? (member - (Math.min(size, 2) - 1) / 2) * 0.62 : (member - 2.5) * 0.55)
-            + file * (member % 2 ? 0.18 : -0.08) + knot * leftKnot;
+          const ahead = abreast * (member < 2 ? 0 : -BRIDGE_ROW_DEPTH) + file * -member * depth + knot * aheadKnot;
+          const leftFile = pair ? (member - 0.5) * 0.08 : member % 2 ? 0.18 : -0.08;
+          const left = abreast * (member < 2 ? (member - (Math.min(size, 2) - 1) / 2) * side : (member - 2.5) * 0.55)
+            + file * leftFile + knot * (pair ? member - 0.5 : leftKnot);
           targetFace = facing + knot * ((((mix(serial, 41 + member) % 100) / 100) - 0.5) * 0.9);
           goalX = x + c * ahead - s * left;
           goalY = y + s * ahead + c * left;
@@ -812,7 +845,7 @@ export class PeopleLayer {
         // Their place, where something stands in it or between it and the party's point: behind
         // the point instead, as in file, or as far towards the place as is clear.
         if (level && !place && !corner) {
-          this.clearPlace(level, need, x, y, goalX, goalY, x - c * 0.62 * member, y - s * 0.62 * member);
+          this.clearPlace(level, need, x, y, goalX, goalY, x - c * depth * member, y - s * depth * member);
           goalX = this.clearX;
           goalY = this.clearY;
         }
@@ -839,14 +872,17 @@ export class PeopleLayer {
         );
       }
       if (!sitting && !people.bridge[id] && !row && tracked >= 2) {
-        this.members.separate(id, tracked, frameDt, this.memberPoses);
+        // Let them close up as they enter a narrow way. Otherwise the wider
+        // steering gap can pin the outside walker against a wall.
+        const minimum = pair && (!narrow || file > 0.99) ? PAIR_DEPTH + file * (depth - PAIR_DEPTH) : undefined;
+        this.members.separate(id, tracked, frameDt, this.memberPoses, minimum);
       }
       // Where they have come to, on the way to their places and nudged apart: kept out of what
       // stands on the floor all the same, each as far from the party's point as is clear.
       if (level && !row && !turn) {
         for (let member = 0; member < tracked; member += 1) {
           const pose = this.memberPoses[member];
-          if (this.clearPlace(level, need, x, y, pose.x, pose.y, x, y)) continue;
+          if (this.clearPlace(level, need, x, y, pose.x, pose.y, x, y, pair)) continue;
           pose.x = this.clearX;
           pose.y = this.clearY;
           this.members.put(id, member, pose.x, pose.y);
