@@ -1,5 +1,7 @@
-import { expect, it } from 'vitest';
+import { PerspectiveCamera, Vector3 } from 'three';
+import { expect, it, vi } from 'vitest';
 import { apronCamera, atStand, cabinCamera, cabinUnderCamera, nextCabin } from '../src/app/cabins.ts';
+import { MapCamera } from '../src/render/camera.ts';
 import { cabinOf } from '../src/shared/cabin.ts';
 import { Aircraft } from '../src/sim/airside/aircraft.ts';
 import type { Visit } from '../src/sim/airside/flights.ts';
@@ -38,6 +40,31 @@ function localEye(view: ReturnType<typeof cabinCamera>, plane: Aircraft) {
   const dy = view.y - plane.y - Math.cos(bearing) * Math.sin(tilt) * view.distance;
   const s = Math.sin(plane.heading), c = Math.cos(plane.heading);
   return { x: dx * c + dy * s, y: dy * c - dx * s };
+}
+
+function checkAisle(view: ReturnType<typeof cabinCamera>, plane: Aircraft, level: number, aisle: number) {
+  // The close 64° lens at 16:9. Give the near plane the full 5% slack
+  // that MapCamera allows between projection matrix updates.
+  const lens = new PerspectiveCamera(64, 16 / 9, 2, 60_000);
+  vi.stubGlobal('window', new EventTarget());
+  const camera = new MapCamera(lens, new EventTarget() as HTMLElement);
+  try {
+    camera.setView(view, true);
+    lens.near /= 0.95;
+    lens.updateProjectionMatrix();
+    lens.updateMatrixWorld();
+    const side = Math.sign(localEye(view, plane).y - aisle);
+    const floor = plane.alt + cabinOf(plane.type).decks[level].floor;
+    for (const u of [-1, 1]) for (const v of [-1, 1]) {
+      const point = new Vector3(u, v, -1).unproject(lens);
+      const y = (-point.z - plane.y) * Math.cos(plane.heading) - (point.x - plane.x) * Math.sin(plane.heading);
+      expect((y - aisle) * side, plane.type.id).toBeGreaterThan(0.24);
+      expect(point.y - floor, plane.type.id).toBeLessThan(1.68);
+    }
+  } finally {
+    camera.dispose();
+    vi.unstubAllGlobals();
+  }
 }
 
 it('only enters a docked cabin and retains it through small camera movements', () => {
@@ -86,6 +113,7 @@ it('keeps all four sights attached to the same cabin on both bridge sides and bo
           expect(h).toBeLessThan(1.75);
           expect(Math.abs(y)).toBeLessThan(deck.wall);
           if (angle === 'door') expect(side * y).toBeLessThan(-1);
+          if (angle === 'aisle') checkAisle(view, plane, level, deck.aisles[0]);
         }
       }
     }
@@ -105,7 +133,9 @@ it('keeps the Aisle eye clear as the first passengers walk past it', () => {
     const cabin = { plane, level, side, outbound };
     const aisle = rider.route.legs.at(-1)!;
     rider.previous = rider.distance = aisle.start;
-    const eye = localEye(cabinCamera(sim, cabin, 'aisle'), plane);
+    const view = cabinCamera(sim, cabin, 'aisle');
+    checkAisle(view, plane, level, rider.route.seat.aisle);
+    const eye = localEye(view, plane);
     let nearest = Infinity;
     for (let tick = 0; tick < 32; tick++) {
       sim.time += 0.5;

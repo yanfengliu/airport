@@ -133,15 +133,16 @@ export function cabinCamera(sim: Sim, cabin: CabinView, angle: CabinAngle): Came
   const aim = Math.max(aft + 4.5, Math.min(door - 3.45, x - 0.55));
   if (angle === 'aisle') {
     // Keep the centred shot only when everyone stops short of the eye.
-    // Otherwise watch from above the aisle seat as people pass.
+    // Otherwise watch from just above the aisle seat. The near plane
+    // must clear both the shelf overhead and passing shoulders.
     const offset = (Math.sign(aisle) || side) * 0.49;
     if (cabin.outbound && head !== undefined && head - aft > 3.5) {
       const eye = Math.max(aft + 0.9, head - 3.7);
       if (lastStop !== undefined && lastStop - eye > 0.65) return shot(eye, aisle, 1.63, eye + 5, aisle, 1.15);
-      return shot(eye, aisle + offset, 1.54, eye + 5, aisle - 0.55 * offset, 1.15);
+      return shot(eye, aisle + offset, 1.54, eye + 4.2, aisle - 0.3 * offset, 1.21);
     }
     const eye = Math.min(door - 1.1, aim + 4.5);
-    return shot(eye, aisle + offset, 1.59, eye - 5.3, aisle - 0.28 * offset, 1.22);
+    return shot(eye, aisle + offset, 1.55, eye - 4.5, aisle - 0.09 * offset, 1.24);
   }
   // Look across the aisle into the open shelf, including the centre
   // bank of a twin-aisle jet. Keep the bridge side at other times.
