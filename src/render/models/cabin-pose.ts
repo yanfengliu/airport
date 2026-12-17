@@ -104,6 +104,18 @@ export function cabinPassenger(model: Model, child: boolean): Model {
     if (leg && p.y > .31) p.z = ease(p.z,0.495,0.040);
     if ((b === 14 || b === 18) && p.z > 0.3) knee = Math.max(knee, p.y);
     if (b === 9 || b === 13) palm = Math.min(palm, p.y);
+    // The inside of the sleeve and the jacket meet along a sloping
+    // seam. Taper both sides along the body, free at the shoulders
+    // and wrists. Never pull a fold farther than 30 mm.
+    const sleeve = b === 7 || b === 8 || b === 11 || b === 12;
+    if (sleeve || b <= 3) {
+      const seam = (child ? 0.140 : 0.154) - 0.4 * (p.z - 0.10);
+      const side = Math.abs(p.x);
+      const fit = sleeve ? -ease(-side, -seam - 0.002, 0.010) : ease(side, seam - 0.002, 0.012);
+      const blend = Math.max(0, Math.min(1, (p.y - (child ? 0.48 : 0.51)) / 0.14,
+        ((child ? 0.87 : 0.98) - p.y) / 0.12, (p.z + 0.09) / 0.12, sleeve ? (0.29 - p.z) / 0.10 : 1));
+      p.x += Math.sign(p.x) * Math.max(-0.03, Math.min(0.03, (fit - side) * blend));
+    }
     position.setXYZ(i,p.x,p.y,p.z);
   }
   // The smallest pose wears the same hand mesh just above its knees.

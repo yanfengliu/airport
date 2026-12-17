@@ -23,9 +23,11 @@ export function elbowFit(model: Model, child: boolean, hand: 9 | 13): number[] {
   const point = (i: number) => new Vector3().fromBufferAttribute(position, index!.getX(i));
   const arms: Triangle[] = [], lap: { t: Triangle; box: Box3 }[] = [];
   for (let k = 0; k < index!.count; k += 3) {
-    const b = bone.getX(index!.getX(k));
-    const leg = b === 14 || b === 18;
-    if (!leg && b !== hand && b !== hand - 1) continue;
+    // The mesh bends at the knee. Either joint can lead a face and
+    // the hand also reaches the uppermost part of the shin.
+    const joints = [0, 1, 2].map(i => bone.getX(index!.getX(k + i)));
+    const leg = joints.some(b => b >= 14 && b <= 21);
+    if (!leg && !joints.some(b => b === hand || b === hand - 1)) continue;
     const t = new Triangle(point(k), point(k + 1), point(k + 2));
     if (leg) lap.push({ t, box: new Box3().setFromPoints([t.a, t.b, t.c]) });
     else arms.push(t);

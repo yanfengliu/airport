@@ -42,10 +42,16 @@ it('rests both hands within 3 mm of the thighs without piercing either knee or j
       const vertices = posedVertices(row, cabinSit(row, size), new Matrix4().makeScale(size, size, size));
       const forearms: { tri: Triangle; box: Box3; bone: number }[] = [], lap: typeof forearms = [];
       for (let k = 0; k < faces.length; k += 3) {
-        const { bone, at } = vertices[faces[k]];
-        const arm = bone === 8 || bone === 9 || bone === 12 || bone === 13;
-        if (!arm && bone > 3 && bone !== 14 && bone !== 18) continue;
-        const tri = new Triangle(at, vertices[faces[k+1]].at, vertices[faces[k+2]].at);
+        const a = vertices[faces[k]], b = vertices[faces[k+1]], c = vertices[faces[k+2]];
+        const joints = [a.bone, b.bone, c.bone];
+        const hand = joints.find(n => n === 9 || n === 13);
+        const arm = hand !== undefined || joints.some(n => n === 8 || n === 12);
+        // A hand can rest across the crease of the knee. The first
+        // vertex can belong to either side of the joint.
+        const leg = joints.find(n => n >= 14 && n <= 21);
+        if (!arm && leg === undefined && !joints.some(n => n <= 3)) continue;
+        const bone = hand ?? leg ?? a.bone;
+        const tri = new Triangle(a.at, b.at, c.at);
         const box = new Box3().setFromPoints([tri.a, tri.b, tri.c]);
         if (box.max.y < 0.49 || box.min.y > 0.88) continue;
         if (arm) box.expandByScalar(0.003);
@@ -59,7 +65,7 @@ it('rests both hands within 3 mm of the thighs without piercing either knee or j
         if (!a.box.intersectsBox(b.box)) continue;
         if (crosses(a.tri, b.tri) || crosses(b.tri, a.tri)) cuts++;
         if ((a.bone !== 9 && a.bone !== 13) || touching.has(a.bone)) continue;
-        if (b.bone !== 14 && b.bone !== 18) continue;
+        if (b.bone !== 14 && b.bone !== 15 && b.bone !== 18 && b.bone !== 19) continue;
         if (close(a.tri, b.tri) || close(b.tri, a.tri)) touching.add(a.bone);
       }
       expect(touching.size, id).toBe(2);
