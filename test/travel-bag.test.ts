@@ -38,6 +38,32 @@ it('retains the incoming receipt at bag drop and clears it when a party slot is 
 // checked ones; crew their flight cases. Nobody runs with a checked bag.
 const HOLDERS = [...TRAVELLERS.map(([id]) => id), CHILD, ...CREW];
 const CABIN = [...new Set(Array.from({length: 64}, (_, k) => personalStyle(k + 1)))];
+
+it('slides the telescoping handle of each cabin roller independently, including when the batch grows', () => {
+  const models = loadModelsFromDisk(CABIN);
+  const batches = new LuggageBatches(models, 'steps', 1, 'cabin');
+  const progress = [0, 0.18, 0.8, 1];
+  for (const id of CABIN) {
+    for (const [i, amount] of progress.entries()) batches.add(-1 - i, new Matrix4(), id, amount);
+    const mesh = batches.group.children.find(m => m.userData.modelId === id) as InstancedMesh;
+    const { retract, position, pullSlide } = mesh.geometry.attributes;
+    const model = travelModel(models, id, -1)!;
+    const pulled = walkingGeometry(model).attributes.position;
+    const closed = model.geometry.attributes.position;
+    expect(mesh.count).toBe(4);
+    for (const [i, amount] of progress.entries()) {
+      let high = -Infinity, error = 0;
+      for (let j = 0; j < position.count; j++) {
+        const y = position.getY(j) + pullSlide.getX(j) * retract.getX(i);
+        error = Math.max(error, Math.abs(y - ((1 - amount) * pulled.getY(j) + amount * closed.getY(j))));
+        high = Math.max(high, y);
+      }
+      expect(error).toBeLessThan(1e-6);
+      if (amount === 1) expect(high).toBeLessThan(0.56);
+      if (!amount) expect(high).toBeGreaterThan(0.96);
+    }
+  }
+});
 const holding = loadModelsFromDisk([...HOLDERS, ...CHECKED_STYLES, ...CABIN, 'pilot-flight-case']);
 /** The bags each may have, and whether checked. */
 const bagsOf = (who: string): [string, boolean][] => CREW.includes(who) ? [['pilot-flight-case', false]]

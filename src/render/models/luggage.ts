@@ -1,4 +1,4 @@
-import { BufferGeometry, Color, DynamicDrawUsage, Group, InstancedMesh, Matrix4, Vector3 } from 'three';
+import { BufferAttribute, BufferGeometry, Color, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, Vector3 } from 'three';
 import { distantLuggage } from './distant-luggage.ts';
 import { CASE_GRIP, CASE_SCALE, caseColour, SPINNER_BODY, type CaseBody } from '../dynamic/claim-case.ts';
 import {flatMaterial, uploadInstances, type Model, type Models} from './library.ts';
@@ -193,6 +193,20 @@ export function checkedBody(models:Models|null,id:number):CaseBody {
   return {left:box.min.x,right:box.max.x,bottom:box.min.y,top:box.max.y,back:box.min.z,front:box.max.z,scale,...(odd?{drag:dragHeights(shape,scale),under:underside(shape)}:{})};
 }
 
+/** The passenger can now collapse the pull handle. Interpolate the exact
+ * slide of each tube and end cap, leaving the case and wheels unchanged. */
+function retractable(model:Model,capacity:number):BufferGeometry {
+  const open=walkingGeometry(model).clone();
+  const src=model.geometry.attributes.position,dst=open.attributes.position;
+  const delta=new Float32Array(src.count);
+  for(let i=0;i<src.count;i++)delta[i]=src.getY(i)-dst.getY(i);
+  open.setAttribute('pullSlide',new BufferAttribute(delta,1));
+  open.setAttribute('retract',new InstancedBufferAttribute(new Float32Array(capacity),1).setUsage(DynamicDrawUsage));
+  return open;
+}
+
+type Use = 'checked'|'personal'|'distant'|'cabin';
+
 /** A draw call per occupied silhouette. Instance storage grows independently with demand. */
 export class LuggageBatches {
   readonly group=new Group();
@@ -204,19 +218,28 @@ export class LuggageBatches {
   private readonly models:Models|null;
   private readonly name:string;
   private readonly capacity:number;
-  private readonly usage:'checked'|'personal'|'distant';
-  constructor(models:Models|null,name:string,initialCapacity:number,usage:'checked'|'personal'|'distant'='checked'){
+  private readonly usage:Use;
+  constructor(models:Models|null,name:string,initialCapacity:number,usage:Use='checked'){
     this.models=models;this.name=name;this.capacity=Math.max(1,initialCapacity);this.usage=usage;
     this.group.name=name+'-batches';
+    if(usage==='cabin'){
+      this.material.onBeforeCompile=shader=>{
+        shader.vertexShader=shader.vertexShader
+          .replace('#include <common>','#include <common>\nattribute float pullSlide;\nattribute float retract;')
+          .replace('#include <begin_vertex>','#include <begin_vertex>\ntransformed.y += pullSlide * retract;');
+      };
+      this.material.customProgramCacheKey=()=>'cabin-case';
+    }
     this.available=!!models && (models.has(spinner)||CHECKED_STYLES.some(id=>models.has(id))||(usage!=='checked' && models.has('pilot-flight-case')));
     const fallback=models?.get(spinner);
     if(fallback)this.allocate(fallback);
   }
   private allocate(model:Model,old?:InstancedMesh):InstancedMesh{
     const id=model.info.id;
-    const shape=this.usage==='checked'?heldGeometry(model):this.usage==='distant'?distantLuggage(model):walkingGeometry(model);
-    const mesh=new InstancedMesh(shape,this.material,
-      old?old.instanceMatrix.count*2:Math.min(this.capacity,128));
+    const capacity=old?old.instanceMatrix.count*2:Math.min(this.capacity,128);
+    const shape=this.usage==='checked'?heldGeometry(model):this.usage==='distant'?distantLuggage(model):
+      this.usage==='cabin'?retractable(model,capacity):walkingGeometry(model);
+    const mesh=new InstancedMesh(shape,this.material,capacity);
     mesh.name=id===spinner?this.name:this.name+'-'+id;
     if(fullHeight.has(model))mesh.name+='-carry-on';
     mesh.userData.modelId=id;
@@ -226,6 +249,10 @@ export class LuggageBatches {
     if(old){
       mesh.instanceMatrix.array.set(old.instanceMatrix.array);
       if(old.instanceColor){mesh.setColorAt(0,this.colour);mesh.instanceColor!.array.set(old.instanceColor.array);}
+      if(this.usage==='cabin'){
+        shape.attributes.retract.array.set(old.geometry.attributes.retract.array);
+        old.geometry.dispose();
+      }
       this.group.remove(old);old.dispose();
     }
     mesh.frustumCulled=false;
@@ -236,7 +263,7 @@ export class LuggageBatches {
   begin():void{
     for(const mesh of this.batches.values()){mesh.count=0;mesh.userData.caseIds.length=0;}
   }
-  add(key:number,matrix:Matrix4,style=this.usage==='checked'?checkedStyle(key):personalStyle(key)):void{
+  add(key:number,matrix:Matrix4,style=this.usage==='checked'?checkedStyle(key):personalStyle(key),closed=0):void{
     const source=luggageModel(this.models,style);
     const compact=source && key<0 && this.usage!=='checked'?carryOnModel(source):source;
     const model=this.usage==='distant'?source:compact;
@@ -250,11 +277,13 @@ export class LuggageBatches {
       matrix=this.distantMatrix.makeScale(k,k,k).premultiply(matrix);
     }
     mesh.setMatrixAt(slot,matrix);mesh.userData.caseIds.push(key);
+    if(this.usage==='cabin')mesh.geometry.attributes.retract.setX(slot,closed);
     if(!model.info.grip)mesh.setColorAt(slot,caseColour(key,this.colour));
   }
   end():void{
     for(const mesh of this.batches.values()){
       uploadInstances(mesh.instanceMatrix,mesh.count);
+      if(this.usage==='cabin')uploadInstances(mesh.geometry.attributes.retract as InstancedBufferAttribute,mesh.count);
       uploadInstances(mesh.instanceColor,mesh.count);
     }
   }
