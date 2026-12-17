@@ -316,6 +316,7 @@ const CROWD_INITIAL = 64;
 export class Crowd {
   readonly mesh: THREE.InstancedMesh;
   readonly model: Model;
+  protected readonly poseTexture: THREE.DataTexture;
   readonly capacity: number;
   private allocated: number;
   /** Per instance: the pose frame, and the outfit row. */
@@ -331,7 +332,7 @@ export class Crowd {
     const info = model.info;
     const bones = info.bones ?? 1;
     const frames = model.poses!.length / (bones * 12);
-    const poses = new THREE.DataTexture(model.poses!, bones * 3, frames, THREE.RGBAFormat, THREE.FloatType);
+    const poses = this.poseTexture = new THREE.DataTexture(model.poses!, bones * 3, frames, THREE.RGBAFormat, THREE.FloatType);
     poses.needsUpdate = true;
     const table = new THREE.DataTexture(outfits, info.palette.length / 3, OUTFITS, THREE.RGBAFormat, THREE.FloatType);
     table.needsUpdate = true;

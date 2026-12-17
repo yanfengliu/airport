@@ -1,6 +1,7 @@
-import { Box3, Matrix4, Vector3 } from 'three';
+import { Box3, Matrix4, Quaternion, Vector3 } from 'three';
 import { CABIN_STAIRS as stair } from '../../shared/cabin.ts';
 import { CabinRig, ease } from './cabin-rig.ts';
+import { pulledGrip } from './luggage.ts';
 import type { Model } from './library.ts';
 
 const depth = stair.run / stair.steps, rise = stair.rise / stair.steps;
@@ -10,13 +11,37 @@ const length = Math.hypot(depth, rise);
 /** Step coordinates extend a short way onto the flat at both ends. */
 export function onStair(distanceFromFoot: number): number | undefined {
   const t = distanceFromFoot / length;
-  if (t < -1.65 || t > stair.steps + 1.65) return;
-  return t < 0 ? distanceFromFoot / depth : t > stair.steps ? stair.steps + (t - stair.steps) * length / depth : t;
+  const step = t < 0 ? distanceFromFoot / depth : t > stair.steps ? stair.steps + (t - stair.steps) * length / depth : t;
+  return carryWeight(step) > 0 ? step : undefined;
 }
 
 /** Ease between fixed stair contacts and free walking on the landings. */
-export function stairWeight(t: number): number {
+function stairWeight(t: number): number {
   return ease((Math.min(t, stair.steps - t) + 1.9) / 1.35);
+}
+
+/** Keep the roller in hand through the turn. A passenger is already
+ * off the first tread while a trailing wheel is still over the steps. */
+export function carryWeight(t: number): number {
+  return ease((Math.min(t, stair.steps - t) + 5.8) / 2.2);
+}
+
+/** Roll on the landing, then carry upright by the retracted grip, narrow
+ * edge to the handrail. Work in the actor's frame, in metres. The same
+ * interpolation drives the hand bones and the telescoping handle. */
+export function stairCarry(matrix: Matrix4, bag: Model, t: number, scale: number): Vector3 {
+  const w = carryWeight(t), { box, grip } = bag.info;
+  const open = pulledGrip(bag, new Vector3()), closed = new Vector3(...grip!);
+  // Add a little lift during the quarter turn so the outer wheel clears
+  // the carpet while the handle is still extended.
+  const target = new Vector3(-0.349 + box[2] + 0.5 * box[5] - closed.z,
+    Math.max(0.81, 0.87 * scale) + 0.015 * Math.cos(t * Math.PI * 2) + 0.052 * (1 - w), 0.017);
+  const turn = new Quaternion().setFromRotationMatrix(matrix);
+  turn.slerp(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), -Math.PI / 2), w);
+  const hand = open.clone().applyMatrix4(matrix).lerp(target, w);
+  const offset = open.lerp(closed, w).applyQuaternion(turn);
+  matrix.makeRotationFromQuaternion(turn).setPosition(hand.sub(offset));
+  return target.divideScalar(scale);
 }
 
 export class StairActor extends CabinRig {
@@ -37,7 +62,7 @@ export class StairActor extends CabinRig {
   /** Exactly one tread per step. The planted shoe stays on its tread until
    * the other foot has reached the next one. Lift before advancing the toe.
    * Reversing the path gives a heel-first clearance when coming down. */
-  step(frame: number, scale: number, t: number, dir: number): Float32Array {
+  step(frame: number, scale: number, t: number, dir: number, hand?: Vector3): Float32Array {
     this.sample(frame);
     const k = Math.round(t), f = t - k + 0.5, floor = level(t);
     const feet: Vector3[] = [];
@@ -72,15 +97,20 @@ export class StairActor extends CabinRig {
       // Fold the long hem of a skirt toward the shin as the knee lifts.
       if (dir > 0 && this.hem > 0.22) this.pose[thigh + 1].scale(new Vector3(1, 1, 0.84));
     }
+    if (hand) this.palm(true, hand, new Vector3(-0.27, -0.15, -1));
     if (this.bind[14].y > 0.65) {
-      const hand = Math.max(0, Math.min(stair.steps, t + dir * 0.32));
+      const hand = t + (dir > 0 ? 0.32 : -0.04);
       const grip = new Vector3(stair.half + 0.013, 0.94 + level(hand) - floor, dir * (hand - t) * depth);
       this.palm(false, grip.divideScalar(scale), new Vector3(1, -1, -0.6));
     }
     const result = this.finish(), amount = stairWeight(t);
     if (amount < 1) {
       const src = this.actor.poses!, start = result.length * frame;
-      for (let i = 0; i < result.length; i++) result[i] = amount * result[i] + (1 - amount) * src[start + i];
+      const carry = hand ? carryWeight(t) : amount;
+      for (let i = 0; i < result.length; i++) {
+        const w = i >= 11 * 12 && i < 14 * 12 ? carry : amount;
+        result[i] = w * result[i] + (1 - w) * src[start + i];
+      }
     }
     return result;
   }

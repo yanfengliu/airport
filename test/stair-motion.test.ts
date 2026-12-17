@@ -1,7 +1,12 @@
+import { Matrix4, Vector3 } from 'three';
 import { expect, it } from 'vitest';
 import { CABIN_STAIRS } from '../src/shared/cabin.ts';
 import { TRAVELLERS, CHILD } from '../src/render/dynamic/people-layer.ts';
-import { StairActor, onStair } from '../src/render/models/stair-motion.ts';
+import { CabinActors } from '../src/render/dynamic/cabin-actors.ts';
+import { placeTravelBag } from '../src/render/dynamic/travel-bag.ts';
+import { claimPalm, withClaimMotions } from '../src/render/models/claim-motion.ts';
+import { CHECKED_STYLES, personalStyle, pulledGrip, travelModel } from '../src/render/models/luggage.ts';
+import { StairActor, onStair, stairCarry, carryWeight } from '../src/render/models/stair-motion.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 
 it('plants both stair gaits on the treads and keeps every shoe, leg and hem above the nosings', () => {
@@ -45,4 +50,50 @@ it('plants both stair gaits on the treads and keeps every shoe, leg and hem abov
     expect(stretch, id).toBeLessThan(1.03);
   }
   expect(count).toBe((2 * TRAVELLERS.length + 1) * 2 * (steps * samples + 1));
+});
+
+it('keeps the grip from roll to lift and back, clearing the treads and side rails', () => {
+  const ids = TRAVELLERS.map(([id]) => id);
+  const models = loadModelsFromDisk(ids.concat(...CHECKED_STYLES));
+  const styles = new Set(Array.from({ length: 64 }, (_, i) => personalStyle(i)));
+  const { rise, run, steps } = CABIN_STAIRS;
+  const bagAt = new Matrix4(), v = new Vector3(), grip = new Vector3();
+  let error = 0, tread = Infinity, lane = Infinity, reach = 0;
+  for (const id of ids) {
+    const actor = withClaimMotions(models.get(id)!, 'adult'), stepper = new StairActor(actor);
+    const batch = new CabinActors(actor, 6, 1);
+    const [first, count] = actor.info.poses!.pullRight;
+    for (const style of styles) for (const size of [0.94, 1.059]) for (const dir of [-1, 1]) {
+      const caseModel = travelModel(models, style, -1)!;
+      const { box } = caseModel.info;
+      for (let i = -17; i <= 4 * steps + 17; i++) {
+        const t = onStair(i * Math.hypot(rise, run) / (4 * steps))!;
+        const frame = first + ((i % count) + count) % count;
+        placeTravelBag(bagAt, models, style, actor, frame, size, 0, 0, 0, -Math.PI / 2, 0, 0, 0, true, false, -1);
+        const hand = stairCarry(bagAt, caseModel, t, size);
+        const pose = stepper.step(frame, size, t, dir, hand);
+        batch.begin();
+        batch.draw(pose, 0, 0, 0, 0, 0, size);
+        batch.end();
+        pulledGrip(caseModel, grip).lerp(v.fromArray(caseModel.info.grip!), carryWeight(t)).applyMatrix4(bagAt);
+        error = Math.max(error, claimPalm(batch.model, 0, 1, v).multiplyScalar(size).distanceTo(grip));
+        for (const b of [8, 12]) {
+          const k = 12 * b;
+          reach = Math.max(reach, Math.hypot(pose[k], pose[k+4], pose[k+8]));
+        }
+        for (const dx of [0, 1]) for (const dz of [0, 1]) {
+          v.set(box[0] + dx * box[3], box[1], box[2] + dz * box[5]).applyMatrix4(bagAt);
+          const at = t + dir * v.z * steps / run;
+          if (at < 0 || at > steps) continue;
+          lane = Math.min(lane, CABIN_STAIRS.half - 0.024 - Math.abs(v.x));
+          const h = Math.min(steps, Math.max(0, t));
+          tread = Math.min(tread, v.y + (h - Math.round(at)) * rise / steps);
+        }
+      }
+    }
+  }
+  expect(error).toBeLessThan(1e-6);
+  expect(tread).toBeGreaterThan(0.09);
+  expect(lane).toBeGreaterThan(0.03);
+  expect(reach).toBeLessThan(1.02);
 });
