@@ -56,3 +56,14 @@ it('uses distinct seats and fills every bank window-first, including partial loa
     }
   }
 });
+
+it.each([-1, 1])('leaves the roller and the next toe room on the bend on side %i', side => {
+  const type = AIRCRAFT.A320;
+  const path = seatRoute(type, side, cabinOf(type).seats.at(-1)!);
+  const gap = CONFIG.turnaround.bridge.rollerSpacing;
+  const leader = inAisle(path, path.turn + 0.81);
+  const follower = inAisle(path, path.turn + 0.81 - gap);
+  // The case extends 53 cm behind the leader and a toe can occupy
+  // the inside 19 cm of the approach as the next person takes a step.
+  expect(Math.abs(leader.x - follower.x)).toBeGreaterThan(0.53 + 0.19);
+});

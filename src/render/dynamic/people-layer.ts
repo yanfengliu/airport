@@ -24,7 +24,7 @@ import { MAX_PARTY_MEMBERS, memberTraits, PartyMemberStore, type MemberPose } fr
 import { CONFIG } from '../../sim/config.ts';
 import type { Obstacles } from '../../sim/behaviour/walking/obstacles.ts';
 import type { Fittings } from '../../sim/terminal/fittings.ts';
-import { ACT, bridgeOffset, BRIDGE_ROW_DEPTH, DOING, POSE, ROLE, TRAILING_BAG, type People } from '../../sim/terminal/people.ts';
+import { ACT, BRIDGE_FLOW, bridgeOffset, BRIDGE_ROW_DEPTH, DOING, POSE, ROLE, TRAILING_BAG, type People } from '../../sim/terminal/people.ts';
 import { MeshBuilder, box, type RGB } from '../builder.ts';
 import { uploadInstances, Crowd, OUTFITS, outfitTable, placement, type Model, type Models } from '../models/library.ts';
 
@@ -587,6 +587,7 @@ export class PeopleLayer {
     (id, x, y, h) => this.recordBag(id, x, y, h), lockers, this.selectedCarryOn);
     if (near) this.drawNear(people, alpha);
     else this.drawnNear.fill(0, 0, people.high);
+    this.cabin.end();
     this.footShadows.update(this.crowds.values());
     this.drawFar(people, alpha, visible);
     this.checked.end();
@@ -914,6 +915,17 @@ export class PeopleLayer {
           (ax, ay, ah) => this.recordPerson(serial, member, ax, ay, ah, personH),
           (bid, bx, by, bh) => this.recordBag(bid, bx, by, bh))) continue;
         const backInFile = bridgeOffset(member, luggage);
+        if (this.cabin.bridge.has(id) && previous < backInFile - 0.0001) {
+          const gait = people.strideFromDoor(id, member, alpha);
+          const distance = people.bridge[id] === BRIDGE_FLOW.arriving ? -gait : gait;
+          const look = { walker: crowd, seed: this.crowdDefs.get(crowd.model.info.id)!.seed,
+            outfit, size: bodyScale, child: crowd.model.info.id === CHILD };
+          if (this.cabin.crossing(look, frame, style, key, mx, my, feet, face, distance, gait,
+            pose.traits.phaseOffset, memberWalking, (bid, bx, by, bh) => this.recordBag(bid, bx, by, bh))) {
+            this.recordPerson(serial, member, mx, my, feet, personH);
+            continue;
+          }
+        }
         // Leave the centre at the sill for the rest of the step in which it crosses, so interpolation
         // can display the actual last footfall even when a long step straddles the door.
         if (previous < backInFile - 0.0001) {

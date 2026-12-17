@@ -41,7 +41,7 @@ class Passage extends CabinActors {
     super(crowd.model, seed, 512, row.model);
     this.rig = new CabinRig(crowd.model);
     this.mesh.name = 'passage-' + crowd.model.info.id;
-    light.apply(this.mesh.material as Material);
+    light.apply(this.mesh.material as Material, 'person');
   }
 }
 
@@ -83,6 +83,42 @@ export class CabinPassengers {
       this.crowds.set(name, crowd);
     }
     return crowd;
+  }
+
+  private passage(look: Appearance): Passage {
+    const crowd = this.dressed(look, false);
+    let file = this.file.get(crowd);
+    if (!file) {
+      file = new Passage(crowd, this.dressed(look, true), look.seed, this.light);
+      this.file.set(crowd, file);
+      this.group.add(file.mesh);
+    }
+    return file;
+  }
+
+  /** Shorten the bridge stride before entering the doorway. On arrival,
+   * reverse the same transition after the last step in the aircraft. */
+  crossing(look: Appearance, frame: number, style: string | undefined, key: number,
+    x: number, y: number, h: number, face: number, distance: number, gait: number, offset: number, walking: boolean,
+    bag: (id: number, x: number, y: number, h: number) => void): boolean {
+    const amount = ease((distance + 2.5) / 0.9);
+    if (!amount) return false;
+    const roller = style ? travelModel(this.models, style, key) : undefined;
+    if (style && !roller?.info.grip) return false;
+    const actor = this.passage(look);
+    if (style) placeTravelBag(this.matrix, this.models, style, look.walker.model, frame, look.size,
+      0, 0, 0, -Math.PI / 2, 0, TRAILING_BAG, 0, walking, false, key);
+    const pace = aisleStride(look.size) * (look.child ? 0.76 : 1);
+    const { pose, retract } = aisleMotion(actor.rig, frame, look.size, roller, this.matrix, amount, gait / pace + offset);
+    actor.draw(pose, x, y, h, face, look.outfit, look.size);
+    if (style && roller) {
+      this.matrix.premultiply(placement(this.origin, x, y, h, face));
+      this.bags.add(key, this.matrix, style, retract, distance);
+      const [lx, ly, lz, w, height, depth] = roller.info.box;
+      const mid = this.centre.set(lx + w / 2, ly + height / 2, lz + depth / 2).applyMatrix4(this.matrix);
+      bag(key, mid.x, -mid.z, mid.y);
+    }
+    return true;
   }
 
   update(cabin: OpenCabin | undefined, people: People, time: number, alpha: number,
@@ -136,9 +172,7 @@ export class CabinPassengers {
       const phase = p.walking ? (p.inbound ? -p.distance : p.distance) / stride + traits.phaseOffset : time / 4 + traits.idleOffset;
       const frame = first + Math.floor((phase - Math.floor(phase)) * count);
       const stair = route.seat.deck ? onStair(p.distance - route.legs[3].start) : undefined;
-      // Roll upright through the lobby before lifting on the stair.
-      // A tilted case swings through the inside of the turn.
-      const narrow = ease((p.distance - TRAILING_BAG) / 0.84);
+      // The bridge approach has already brought the case upright.
       const luggage = style ? travelModel(this.models, style, key) : undefined;
       const roller = luggage?.info.grip ? luggage : undefined;
       if (style) placeTravelBag(this.matrix, this.models, style, model, frame, look.size,
@@ -148,15 +182,11 @@ export class CabinPassengers {
       let file = this.file.get(crowd);
       // The roller can already be fully carried while the feet are
       // still turning. Blend to the short stride through both landings.
-      if (narrow && (stair === undefined || stair < 0 || stair > CABIN_STAIRS.steps)) {
-        if (!file) {
-          file = new Passage(crowd, this.dressed(look, true), look.seed, this.light);
-          this.file.set(crowd, file);
-          this.group.add(file.mesh);
-        }
+      if (stair === undefined || stair < 0 || stair > CABIN_STAIRS.steps) {
+        file ??= this.passage(look);
         const pace = aisleStride(look.size) * (look.child ? 0.76 : 1);
         const cycles = (p.inbound ? -1 : 1) * p.distance / pace + traits.phaseOffset;
-        ({ pose, retract } = aisleMotion(file.rig, frame, look.size, roller, this.matrix, narrow, cycles));
+        ({ pose, retract } = aisleMotion(file.rig, frame, look.size, roller, this.matrix, 1, cycles));
       }
       if (stair !== undefined) {
         let moving = this.steps.get(crowd);
@@ -227,6 +257,11 @@ export class CabinPassengers {
       parkedCase(this.matrix, roller, p.inbound ? side : -side).premultiply(at);
       drawBag(key, style, roller, 1);
     }
+  }
+
+  /** Bridge actors join these same pose rows before the frame is uploaded. */
+  end(): void {
+    if (!this.group.visible) return;
     this.bags.end();
     for (const { batch } of this.steps.values()) batch.end();
     this.shadows.update(this.crowds.values(), this.file.values());

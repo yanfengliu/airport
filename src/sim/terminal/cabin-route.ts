@@ -123,5 +123,17 @@ export function inAisle(route: CabinRoute, distance: number): Point & { face: nu
   const run = leg.rise ? d * Math.sqrt(1 - (leg.rise / leg.length) ** 2) : d;
   const dx = bend ? (Math.sin(face) - Math.sin(leg.face)) / bend : run * Math.cos(face);
   const dy = bend ? (Math.cos(leg.face) - Math.cos(face)) / bend : run * Math.sin(face);
-  return { x: leg.x + dx, y: leg.y + dy, h: leg.h + leg.rise * d / leg.length, face };
+  // Share the outside edge from the sill until each person turns.
+  // Changing lanes before the split lets the next traveller cut through
+  // a case whose owner has just left the shared passage.
+  const { offset, taper } = cfg.entry, corner = route.legs[1];
+  const u = Math.max(0, Math.min(1, (distance - route.turn) / corner.length));
+  const side = u * u * (3 - 2 * u);
+  const ramp = Math.max(0, Math.min(1, (distance - taper) / taper,
+    (route.turn + corner.length + taper - distance) / taper));
+  const drift = offset * ramp * ramp * (3 - 2 * ramp);
+  // Delay the lateral step until the handle has turned past the straight
+  // file. Taking it early sweeps a wheel across the next person's toe.
+  return { x: leg.x + dx + (1 - side) * drift, y: leg.y + dy + Math.sign(corner.bend) * side * side * drift,
+    h: leg.h + leg.rise * d / leg.length, face };
 }

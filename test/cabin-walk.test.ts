@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
-import { InstancedMesh, Matrix4, Vector3 } from 'three';
-import { claimPalm, withClaimMotions } from '../src/render/models/claim-motion.ts';
-import { CHECKED_STYLES, pulledGrip } from '../src/render/models/luggage.ts';
+import { InstancedMesh, Matrix4, ShaderLib, Vector3, type Material, type WebGLRenderer } from 'three';
+import { claimPalm } from '../src/render/models/claim-motion.ts';
+import { carryOnModel, CHECKED_STYLES, pulledGrip } from '../src/render/models/luggage.ts';
 import { PeopleLayer, CHILD } from '../src/render/dynamic/people-layer.ts';
 import { cabinOf } from '../src/shared/cabin.ts';
 import { Aircraft } from '../src/sim/airside/aircraft.ts';
@@ -44,21 +44,37 @@ it('keeps the case in the same palm on the same stride across either boarding do
         const bodies: InstancedMesh[] = [], bags: InstancedMesh[] = [];
         layer.group.traverseVisible(o => {
           if (!(o instanceof InstancedMesh) || !o.count) return;
-          if (/^(aisle|crowd)-/.test(o.name)) bodies.push(o);
+          if (/^(passage|aisle|crowd)-/.test(o.name)) bodies.push(o);
           if (o.userData.caseIds?.length) bags.push(o);
         });
         expect(bodies).toHaveLength(1);
         expect(bags).toHaveLength(1);
-        const actor = bodies[0], name = actor.name.slice(6), style = bags[0].userData.modelId;
+        const actor = bodies[0], name = actor.name.slice(actor.name.indexOf('-') + 1), style = bags[0].userData.modelId;
         rigs.add(name);
         styles.add(style);
         actor.getMatrixAt(0, at);
         const frame = actor.geometry.getAttribute('look').getX(0);
-        const wrist = claimPalm(withClaimMotions(cast.get(name)!, 'adult'), frame, 1, new Vector3()).applyMatrix4(at);
+        // Read the fitted pose and the moving handle, including the blend
+        // into the short stride on the last part of the bridge.
+        const material = actor.material as Material;
+        const shader = { ...ShaderLib.lambert, uniforms: {} } as Parameters<Material['onBeforeCompile']>[0];
+        material.onBeforeCompile(shader, {} as WebGLRenderer);
+        const live = { ...cast.get(name)!, poses: shader.uniforms.uPoses.value.image.data };
+        const wrist = claimPalm(live, frame, 1, new Vector3()).applyMatrix4(at);
+        const inside = room.radius + side * at.elements[14] >= -0.0001;
         bags[0].getMatrixAt(0, at);
-        const grip = pulledGrip(cast.get(style)!, new Vector3()).applyMatrix4(at);
+        if (Math.abs(room.radius + side * at.elements[14]) < 0.4) {
+          // The roller is still in the opening even after its owner has
+          // stepped inside. Sweep its full width past both jambs.
+          const geometry = bags[0].geometry;
+          if (!geometry.boundingBox) geometry.computeBoundingBox();
+          const bounds = geometry.boundingBox!.clone().applyMatrix4(at);
+          expect(Math.max(bounds.max.x - room.door, room.door - bounds.min.x)).toBeLessThan(0.35);
+        }
+        const item = carryOnModel(cast.get(style)!);
+        const retract = bags[0].geometry.getAttribute('retract')?.getX(0) ?? 0;
+        const grip = pulledGrip(item, new Vector3()).lerp(new Vector3(...item.info.grip!), retract).applyMatrix4(at);
         maxError = Math.max(maxError, grip.distanceTo(wrist));
-        const inside = actor.name.startsWith('aisle-');
         if (previous && inside && !wasInside) {
           step = Math.max(step, previous.distanceTo(grip));
           crossing++;

@@ -9,6 +9,7 @@ import type { Visit } from '../src/sim/airside/flights.ts';
 import { AIRCRAFT, AIRLINES } from '../src/sim/fleet.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { BoardingCabin } from '../src/sim/terminal/cabin-traffic.ts';
+import { inAisle } from '../src/sim/terminal/cabin-route.ts';
 import { People, ROLE } from '../src/sim/terminal/people.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 
@@ -43,7 +44,7 @@ it('lights seats, people and telescoping cases from the same strips as the cabin
     layer.group.getObjectByName('cabin-travellers')!.traverseVisible(o => {
       if (o instanceof InstancedMesh && o.count && (o.geometry.hasAttribute('look') || o.geometry.hasAttribute('pullSlide'))) meshes.push(o);
     });
-    const moving = distance < 0.5 ? 'aisle' : 'passage';
+    const moving = 'passage';
     expect(meshes.map(m => m.name.split('-')[0]).sort()).toEqual(['cabin', 'cabin', moving, 'row'].sort());
     for (const mesh of meshes) {
       const material = mesh.material as Material;
@@ -57,12 +58,15 @@ it('lights seats, people and telescoping cases from the same strips as the cabin
       if (mesh.name.startsWith('cabin-bags')) {
         expect(mesh.geometry.attributes.pastSill.getX(0)).toBeCloseTo(distance, 5);
         expect(shader.vertexShader).toContain('vEntry = smoothstep');
-      } else if (mesh.name.startsWith('aisle-')) {
+      } else if (mesh.name.startsWith('passage-')) {
         expect(shader.uniforms.uRadius.value).toBeCloseTo(room.radius, 6);
         expect(shader.vertexShader).toContain('vEntry = smoothstep');
         const e = (mesh as InstancedMesh).instanceMatrix.array;
         const { x, y, z } = shader.uniforms.uPort.value;
-        expect(room.radius - Math.abs(x * e[12] + y * e[14] + z)).toBeCloseTo(distance, 5);
+        // Past the turn the light depends on lateral distance from the
+        // wall, while the case keeps the distance along the route.
+        const pose = inAisle(outbound.passengers[1].route, distance);
+        expect(room.radius - Math.abs(x * e[12] + y * e[14] + z)).toBeCloseTo(room.radius - Math.abs(pose.y), 5);
       }
       if (!structure) expect(shader.vertexShader).toContain(mesh.name.startsWith('cabin-bags') ? 'pullSlide' : 'uOutfits');
     }

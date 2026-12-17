@@ -229,6 +229,9 @@ export const CONFIG = {
       quickStow: [3.5, 5],
       /** Clear the aisle into an empty row, then lower onto the cushion. */
       enterRow: 2.4, sit: 1.15, shuffle: 0.52, rowOffset: 0.40, corner: 0.36,
+      /** Move towards the nose after clearing the door frame. Keep the
+       * outside line until turning into the aisle, then centre the feet. */
+      entry: { offset: 0.14, taper: 0.50 },
       /** One roller per carrying arrival party. Seconds to reserve in
        * the row queue, calibrated to single-aisle exit flow. Where there
        * is room, allow longer for the lift and both door movements. */
