@@ -22,7 +22,8 @@ it('keeps the case in the same palm on the same stride across either boarding do
   const layer = new PeopleLayer(256, cast), at = new Matrix4();
   layer.floors = [false, false, false];
   const styles = new Set<string>(), rigs = new Set<string>();
-  let crossing = 0, maxError = 0, step = 0;
+  const point = new Vector3();
+  let crossing = 0, maxError = 0, step = 0, tail = 0, entry = Infinity;
   for (const side of [-1, 1]) for (const serial of [1, 5, 8, 10, 11, 14]) {
     const people = new People(2, [], () => 0);
     const visit = { id: 1, rotation: { type: type.id, paxOut: 1 } } as Visit;
@@ -61,8 +62,20 @@ it('keeps the case in the same palm on the same stride across either boarding do
         material.onBeforeCompile(shader, {} as WebGLRenderer);
         const live = { ...cast.get(name)!, poses: shader.uniforms.uPoses.value.image.data };
         const wrist = claimPalm(live, frame, 1, new Vector3()).applyMatrix4(at);
-        const inside = room.radius + side * at.elements[14] >= -0.0001;
+        const z = at.elements[14], distance = room.radius + side * z, inside = distance >= -0.0001;
         bags[0].getMatrixAt(0, at);
+        // Only the shell crossing the following passenger's footpath
+        // limits their next step. A tilted case farther out is clear.
+        if (distance < 0) {
+          const xyz = bags[0].geometry.getAttribute('position');
+          for (let i = 0; i < xyz.count; i++) {
+            point.fromBufferAttribute(xyz, i).applyMatrix4(at);
+            if (Math.abs(point.x - room.door) < 0.20 && point.y - room.decks[0].floor < 0.56) {
+              tail = Math.max(tail, side * (z - point.z));
+              entry = Math.min(entry, distance);
+            }
+          }
+        }
         if (Math.abs(room.radius + side * at.elements[14]) < 0.4) {
           // The roller is still in the opening even after its owner has
           // stepped inside. Sweep its full width past both jambs.
@@ -84,6 +97,9 @@ it('keeps the case in the same palm on the same stride across either boarding do
       }
     }
   }
+  expect(entry).toBeGreaterThan(-1.12);
+  expect(tail).toBeGreaterThan(0.4);
+  expect(tail).toBeLessThan(0.54);
   expect(crossing).toBe(12);
   expect(rigs.size).toBe(2);
   expect(styles.size).toBe(3);

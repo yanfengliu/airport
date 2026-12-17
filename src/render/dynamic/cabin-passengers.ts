@@ -106,7 +106,8 @@ export class CabinPassengers {
   crossing(look: Appearance, frame: number, style: string | undefined, key: number,
     x: number, y: number, h: number, face: number, distance: number, gait: number, offset: number, walking: boolean,
     bag: (id: number, x: number, y: number, h: number) => void): boolean {
-    const amount = ease((distance + 2.5) / 0.9);
+    const approach = distance + 2.5, transition = 0.9;
+    const amount = ease(approach / transition);
     if (!amount) return false;
     const roller = style ? travelModel(this.models, style, key) : undefined;
     if (style && !roller?.info.grip) return false;
@@ -114,7 +115,11 @@ export class CabinPassengers {
     if (style) placeTravelBag(this.matrix, this.models, style, look.walker.model, frame, look.size,
       0, 0, 0, -Math.PI / 2, 0, TRAILING_BAG, 0, walking, false, key);
     const pace = aisleStride(look.size) * (look.child ? 0.76 : 1);
-    const { pose, retract } = aisleMotion(actor.rig, frame, look.size, roller, this.matrix, amount, gait / pace + offset);
+    // Stand the case up at the side. Wait for the next person to be
+    // halfway into the short step, then draw it in over one stride.
+    const following = approach - CONFIG.turnaround.bridge.rollerSpacing;
+    const across = ease((following - transition / 2) / pace);
+    const { pose, retract } = aisleMotion(actor.rig, frame, look.size, roller, this.matrix, amount, gait / pace + offset, across);
     actor.draw(pose, x, y, h, face, look.outfit, look.size);
     if (style && roller) {
       this.matrix.premultiply(placement(this.origin, x, y, h, face));
