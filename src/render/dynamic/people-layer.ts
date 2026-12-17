@@ -523,11 +523,12 @@ export class PeopleLayer {
   }
 
   /** Last drawn world position of person `serial`, or null if not drawn on this frame. */
-  positionOfPerson(serial: number): { x: number; y: number; h: number } | null {
+  positionOfPerson(serial: number, heightFraction = 0): { x: number; y: number; h: number } | null {
     for (let i = 0; i < this.pickPersonCount; i += 1) {
       if (this.pickPersonSerial[i] === serial) {
         const o = i * 4;
-        return { x: this.pickPersonPos[o], y: this.pickPersonPos[o + 1], h: this.pickPersonPos[o + 2] };
+        const h = this.pickPersonPos[o + 2] + heightFraction * this.pickPersonPos[o + 3];
+        return { x: this.pickPersonPos[o], y: this.pickPersonPos[o + 1], h };
       }
     }
     return null;

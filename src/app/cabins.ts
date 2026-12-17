@@ -7,6 +7,7 @@ import type { Aircraft } from '../sim/airside/aircraft.ts';
 import type { Sim } from '../sim/sim.ts';
 import { cabinWalk, type OpenCabin } from '../sim/terminal/cabin-walk.ts';
 import { decodeCarryOnKey } from '../sim/terminal/inspect.ts';
+import type { PeopleLayer } from '../render/dynamic/people-layer.ts';
 import type { SelectedEntity } from './inspect.ts';
 
 export type CabinAngle = 'cutaway' | 'aisle' | 'door' | 'whole';
@@ -15,11 +16,36 @@ export interface CabinView extends OpenCabin {
   side: number;
 }
 
+function ownerKey(target: SelectedEntity) {
+  return target.kind === 'person' ? { serial: target.serial, member: 0 }
+    : target.kind === 'bag' ? decodeCarryOnKey(target.id) : undefined;
+}
+
+/** At seat height a case can be hidden by a seat back. Point at its
+ * actual displayed centre, or the locker when the door has closed. */
+export function cabinMarker(sim: Sim, room: CabinView, target: SelectedEntity,
+  layer: Pick<PeopleLayer, 'positionOfBag' | 'positionOfPerson'>) {
+  const key = ownerKey(target), t = sim.terminals;
+  if (!key || !t) return;
+  const member = t.onBoard(key.serial, key.member, sim.time);
+  if (member?.plane !== room.plane) return;
+  const { h, rider, rise } = member.walker;
+  const [bottom, top] = cabinOf(room.plane.type).decks;
+  if (top && (room.level ? h <= bottom.floor : h >= top.floor)) return;
+  const seat = rider.route.seat.label;
+  if (target.kind === 'bag') {
+    const point = layer.positionOfBag(target.id) ?? t.bagWorldHint(target.id, sim.time);
+    if (point) return { ...point, seat, label: rise === undefined ? 'Carry-on' : 'Overhead bin' };
+  } else {
+    const point = layer.positionOfPerson(key.serial, 0.72);
+    if (point) return { ...point, seat, label: rider.party.size > 1 ? 'Party' : 'Passenger' };
+  }
+}
+
 /** Only live cabin occupants and their personal bags can keep this lens.
  * A checked bag on a ramp cart still gets the ordinary map follow. */
 export function followedCabin(sim: Sim, target: SelectedEntity, current?: CabinView): CabinView | undefined {
-  const key = target.kind === 'person' ? { serial: target.serial, member: 0 }
-    : target.kind === 'bag' ? decodeCarryOnKey(target.id) : undefined;
+  const key = ownerKey(target);
   const t = sim.terminals;
   if (!key || !t) return;
   const member = t.onBoard(key.serial, key.member, sim.time);

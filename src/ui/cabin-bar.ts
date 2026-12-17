@@ -2,6 +2,26 @@ import type { CabinAction, CabinAngle, CabinView } from '../app/cabins.ts';
 import { cabinOf } from '../shared/cabin.ts';
 import { el, setText } from './dom.ts';
 
+/** Place the label clear of the selected face or handle. It passes
+ * pointer events through so the marked object can still be clicked. */
+export function cabinPointer(root: HTMLElement) {
+  const code = el('strong'), description = el('span');
+  const panel = el('span', { class: 'cabin-caption' }, [code, description]);
+  const pin = el('div', { class: 'cabin-pointer', attrs: { 'aria-hidden': 'true' } }, [panel]);
+  pin.hidden = true;
+  root.append(pin);
+  return (item?: { seat: string; label: string }, point?: { x: number; y: number; onScreen: boolean }) => {
+    pin.hidden = !item || !point?.onScreen;
+    if (!item || !point?.onScreen) return;
+    setText(code, item.seat);
+    setText(description, item.label);
+    pin.style.left = Math.round(point.x) + 'px';
+    pin.style.top = Math.round(point.y) + 'px';
+    pin.classList.toggle('left', point.x > innerWidth - 220);
+    pin.classList.toggle('below', point.y < 186);
+  };
+}
+
 /** Contextual controls for the flight under the camera. Keep the viewer's
  * pause, speed and time controls available while watching either flow. */
 export function cabinBar(root: HTMLElement, choose: (action: CabinAction) => void) {

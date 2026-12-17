@@ -3,8 +3,8 @@
 import * as THREE from 'three';
 import { bridgeCutaway } from '../render/bridge-cutaway.ts';
 import { MapCamera } from '../render/camera.ts';
-import { apronCamera, atStand, cabinCamera, cabinOffers, cabinUnderCamera, followedCabin, followLens, nextCabin, type CabinAction, type CabinAngle, type CabinView } from './cabins.ts';
-import { cabinBar } from '../ui/cabin-bar.ts';
+import { apronCamera, atStand, cabinCamera, cabinMarker, cabinOffers, cabinUnderCamera, followedCabin, followLens, nextCabin, type CabinAction, type CabinAngle, type CabinView } from './cabins.ts';
+import { cabinBar, cabinPointer } from '../ui/cabin-bar.ts';
 import { cabinOf } from '../shared/cabin.ts';
 import { AircraftLayer } from '../render/dynamic/aircraft-layer.ts';
 import { BaggageLogisticsLayer } from '../render/dynamic/baggage-logistics-layer.ts';
@@ -507,6 +507,7 @@ async function start(): Promise<void> {
     }
   };
   const showCabin = cabinBar(hudRoot, chooseCabin);
+  const pointToSeat = cabinPointer(hudRoot);
   const credit = models.size ? `${provenance.attribution} · Models by Polyfork (CC BY 4.0) and Form Foundry (MIT)` : provenance.attribution;
   const hud = createHud(hudRoot, PRESETS, credit, {
     setSpeed,
@@ -658,6 +659,8 @@ async function start(): Promise<void> {
     if (baggageRoom.isOpen) baggageRoom.draw(realSeconds);
     hud.update({ secondsOfDay, speed, fps, presetId, inside, panels });
     if (hud.visible) minimap.update(camera.view(), stage.camera);
+    const item = hud.visible && cabin && selected ? cabinMarker(sim, cabin, selected, peopleLayer) : undefined;
+    pointToSeat(item, item && screenOfWorld(stage.camera, canvas, item.x, item.y, item.h));
     // Position the floating destination pill cleanly over the 3D destination beacon (respecting H hide).
     const dest = activePath?.destination;
     if (hud.visible && dest) {

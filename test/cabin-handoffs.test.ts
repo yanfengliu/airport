@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { followedCabin } from '../src/app/cabins.ts';
+import { cabinMarker, followedCabin } from '../src/app/cabins.ts';
 import { describeEntity, entityLevel, entityWorldPosition, type PickSources, type SelectedEntity } from '../src/app/inspect.ts';
 import { Sim } from '../src/sim/sim.ts';
 import type { Occupant } from '../src/sim/terminal/cabin-traffic.ts';
@@ -30,6 +30,9 @@ function inspectOnBoard(sim: Sim, riders: Occupant[], arriving: boolean) {
   const room = followedCabin(sim, person)!;
   expect(room.plane.visit.id).toBe(info.visitId);
   expect(followedCabin(sim, { kind: 'bag', id: 1 }, room)).toBeUndefined();
+  const body = { x: info.x, y: info.y, h: info.h + 1 };
+  expect(cabinMarker(sim, room, person, hidden)).toBeUndefined();
+  expect(cabinMarker(sim, room, person, { ...hidden, positionOfPerson: () => body })).toMatchObject({ ...body, seat: seats[0] });
   expect(info.seats).toEqual(seats);
   expect(info.roleLabel.startsWith('Arriving')).toBe(arriving);
   expect(info.partySize).toBe(size);
@@ -42,11 +45,17 @@ function inspectOnBoard(sim: Sim, riders: Occupant[], arriving: boolean) {
     expect(targets.pop()).toEqual(bag);
     const b = t.inspectBag(bag.id)!;
     expect(followedCabin(sim, bag, room)?.plane).toBe(room.plane);
+    const mark = cabinMarker(sim, room, bag, hidden)!;
+    expect(mark.seat).toBe(seats[i]);
+    expect(mark.h).toBe(b.h);
+    const centre = { ...body, h: body.h + 0.21 };
+    expect(cabinMarker(sim, room, bag, { ...hidden, positionOfBag: () => centre })).toMatchObject(centre);
     expect(b.tagLabel).toContain(seats[i]);
     expect(b.ownerSerial).toBe(serial);
     expect(b.flightSummary).toBe(info.flightSummary);
     if (info.now === 'Seated') {
       expect(b.now).toContain('Stowed');
+      expect(mark.label).toBe('Overhead bin');
       expect(b.h!).toBeGreaterThan(info.h + 1);
     }
     links(bag).find(q => q.title === 'Inspect owner')!.onClick();
