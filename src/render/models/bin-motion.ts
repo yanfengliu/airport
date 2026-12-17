@@ -4,7 +4,7 @@ import { Matrix4, Vector3 } from 'three';
 import { type Bay, SHELF } from './cabin-bin.ts';
 import { type CabinRig } from './cabin-rig.ts';
 import { reachLocker } from './bin-arms.ts';
-import { clearAisle, plant } from './bin-clearance.ts';
+import { bendUnderLid, clearAisle, plant } from './bin-clearance.ts';
 import { binLift, progress } from './bin-lift.ts';
 import { pulledGrip } from './luggage.ts';
 import type { Model } from './library.ts';
@@ -44,24 +44,25 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
   const base = new Matrix4().makeTranslation(0, hip + toe - knee - 0.02, -0.074 * load)
     .multiply(new Matrix4().makeRotationX(lean)).multiply(new Matrix4().makeTranslation(0, -hip, 0));
   const start = t < 0.048 ? pose.map(b => b.clone()) : undefined;
-  for (let i = 0; i < pose.length; i++) pose[i].copy(base);
+  const root = new Matrix4().makeRotationY(yaw).setPosition(x, 0, z).scale(new Vector3(size, size, size));
+  bendUnderLid(rig, root, base, centre, box[5] / 2, trail, t);
   for (const [i, thigh] of [14, 18].entries()) {
     const foot = thigh + 2;
     pose[foot].makeRotationX(toe * 4.6).setPosition(0, toe, (i ? -0.034 : 0.028));
     plant(rig, foot);
     rig.reach(thigh, bind[foot], rig.joint(foot), new Vector3(i ? -0.042 : 0.042, 0, 1));
   }
-  const root = new Matrix4().makeRotationY(yaw).setPosition(x, 0, z).scale(new Vector3(size, size, size));
   const shut = new Vector3(...roller.info.grip!);
   const grip = pulledGrip(roller, new Vector3()).lerp(shut, retract).applyMatrix4(at);
 
   // The top of the crossbar is above the fingers that curl around it.
   grip.y -= 0.012;
   grip.x -= trail * 0.008;
-  const hingeX = -side * (bay.locker.x - stop);
   const angle = open * Math.PI / 2;
-  const latch = new Vector3(hingeX, SHELF.hinge - 0.33 * Math.cos(angle) - 0.109,
-    SHELF.front - 0.33 * Math.sin(angle) - 0.099);
+  // Work the lower lip beside the head. Reaching for the centre
+  // while stepping sideways would sweep the free hand across the face.
+  const lip = new Vector3(x - trail * 0.293, SHELF.hinge - 0.354 * Math.cos(angle) - 0.089,
+    SHELF.front - 0.354 * Math.sin(angle) - 0.061);
   // The first hand folds down the telescoping handle. Move it around
   // to the near end as the other hand supports the roller from below.
   for (const right of [true, false]) {
@@ -77,9 +78,13 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
     const working = near ? grip.clone().lerp(palm, change) : brace;
     if (near) working.x = mix(grip.x, edge, progress(t, 0.381, 0.399));
     const followCase = near ? grasp : progress(t, 0.308, 0.365) - progress(t, 0.534, 0.626);
-    const door = !near ? progress(t, 0.022, 0.072) - progress(t, 0.137, 0.205)
-      + progress(t, 0.792, 0.867) - progress(t, 0.934, 0.977) : 0;
-    rest.lerp(latch.clone().applyMatrix4(local).divideScalar(size), door);
+    // Rest the sleeve on the fitted shoulder. Allow a shrug while
+    // transferring the case between the floor grip and the shelf.
+    const shoulder = pose[arm].elements, coat = pose[3].elements;
+    for (let i = 0; i < 16; i++) shoulder[i] = mix(coat[i], shoulder[i], followCase);
+    const door = !near ? progress(t, 0.022, 0.072) - progress(t, 0.18, 0.233)
+      + progress(t, 0.79, 0.855) - progress(t, 0.934, 0.977) : 0;
+    rest.lerp(lip.clone().applyMatrix4(local).divideScalar(size), door);
     const flip = Math.PI * (progress(t, 0.388, 0.474) - 0.5) - 0.58 * push;
     const point = working.applyMatrix4(local).divideScalar(size);
     reachLocker(rig, right, turn, trail, flip, followCase, rest, point);

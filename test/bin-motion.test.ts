@@ -52,6 +52,7 @@ it('keeps a hand on the case until it is supported, both elbows connected and bo
   const at = new Matrix4(), root = new Matrix4(), inv = new Matrix4(), lid = new Matrix4();
   const v = new Vector3(), p = new Vector3(), caseBox = new Box3();
   const tips = [new Vector3(), new Vector3()];
+  let neck = 0, shoulder = 0, reach = Infinity, lifts = 0;
   let heel = 0, gap = 0, joint = 0, aisle = 0, sleeve = 0, transfer = 0, samples = 0, door = Infinity;
   for (const [n, [id]] of TRAVELLERS.entries()) {
     const actor = withClaimMotions(models.get(id)!, 'adult'), rig = new CabinRig(actor);
@@ -96,6 +97,24 @@ it('keeps a hand on the case until it is supported, both elbows connected and bo
           samples++;
         }
         heel = Math.max(heel, ...low.map(Math.abs));
+        // Lowering just the face can put both eyes inside the coat.
+        // The neck, skull and jaw should still meet at their pivots.
+        for (const [parent, child] of [[3, 4], [4, 5], [5, 22]]) {
+          const anchor = p.copy(rig.bind[child]).applyMatrix4(rig.pose[parent]);
+          neck = Math.max(neck, anchor.distanceTo(rig.joint(child)));
+        }
+        if (m.open > 0 && m.open < 1) {
+          // While raising or lowering the lid, the free hand passes
+          // alongside the head. Check both shoulders against the coat.
+          const free = +(hand > 0);
+          const centre = p.copy(rig.palms[free]).applyMatrix4(rig.pose[free ? 13 : 9]).applyMatrix4(root);
+          reach = Math.min(reach, hand * (rig.joint(5).applyMatrix4(root).x - centre.x));
+          for (const i of [7, 11]) {
+            const anchor = p.copy(rig.bind[i]).applyMatrix4(rig.pose[i-1]);
+            shoulder = Math.max(shoulder, anchor.distanceTo(rig.joint(i)));
+          }
+          lifts++;
+        }
         for (const i of [8, 9, 12, 13]) {
           const prev = p.copy(rig.bind[i]).applyMatrix4(rig.pose[i-1]);
           joint = Math.max(joint, prev.distanceTo(rig.joint(i)));
@@ -104,6 +123,10 @@ it('keeps a hand on the case until it is supported, both elbows connected and bo
     }
   }
   expect(samples).toBeGreaterThan(2400);
+  expect(lifts).toBeGreaterThan(480);
+  expect(neck).toBeLessThan(0.005);
+  expect(shoulder).toBeLessThan(0.11);
+  expect(reach).toBeGreaterThan(0.18);
   expect(transfer).toBeLessThan(1e-6);
   expect(joint).toBeLessThan(1e-5);
   expect(heel).toBeLessThan(0.001);
