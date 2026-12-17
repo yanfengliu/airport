@@ -107,15 +107,16 @@ export function cabinBins(cabin: Cabin, deck: CabinDeck, side: number): CabinPar
   const width = deck.wall - inside;
   const y = side * (inside + width / 2);
   const n = Math.max(1, Math.round(l / 1.45));
-  b.block(x, side * (deck.wall - 0.08), 1.56, l, 0.16, 0.055, 0xfff9df);
-  b.block(x, y, 1.79, l, width, 0.39, TRIM, 0.035);
-  b.block(x, y, 1.582, l, width - 0.015, 0.077, LINER, 0.036);
-  b.block(x, side * (inside + 0.004), 1.619, l, 0.081, 0.102, 0x617a8d, 0.021);
+  // The highest hat in the crouched shuffle clears the 1.68 m shelf by 31 mm.
+  b.block(x, side * (deck.wall - 0.08), 1.693, l, 0.16, 0.026, 0xfff9df);
+  b.block(x, y, 1.855, l, width, 0.29, TRIM, 0.022);
+  b.block(x, y, 1.6925, l, width - 0.015, 0.025, LINER, 0.012);
+  b.block(x, side * (inside + 0.004), 1.697, l, 0.081, 0.034, 0x617a8d, 0.014);
   for (let i = 0; i < n; i++) {
     const cx = start + (i + 0.5) * l / n;
-    b.block(cx, side * (inside + 0.01), 1.819, l / n - 0.012, 0.16, 0.324, PORCELAIN, 0.037);
-    b.block(cx, side * (inside - 0.074), 1.743, 0.21, 0.024, 0.068, EDGE, 0.012);
-    b.block(cx, side * (inside - 0.089), 1.759, 0.17, 0.024, 0.033, LINER, 0.01);
+    b.block(cx, side * (inside + 0.01), 1.858, l / n - 0.012, 0.16, 0.284, PORCELAIN, 0.037);
+    b.block(cx, side * (inside - 0.074), 1.784, 0.21, 0.024, 0.068, EDGE, 0.012);
+    b.block(cx, side * (inside - 0.089), 1.800, 0.17, 0.024, 0.033, LINER, 0.01);
   }
   return b;
 }

@@ -20,6 +20,9 @@ it.each(Object.values(AIRCRAFT))('keeps the entrance, aisles and sightlines clea
       };
       room.reveal(new THREE.Vector3(door, floor + 1.6, 0));
       expect(group.getObjectByName('cabin-ceiling')?.visible).toBe(true);
+      const bins = group.children.filter(o => o.name === 'cabin-bins');
+      expect(bins).toHaveLength(2);
+      for (const bin of bins) expect(new THREE.Box3().setFromObject(bin).min.y - floor).toBeGreaterThan(1.679);
       if (!level) {
         for (const x of [door - 0.50, door, door + 0.50]) {
           for (const h of [0.01, 1.2, 1.97]) {

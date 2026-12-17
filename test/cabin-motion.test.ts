@@ -1,0 +1,59 @@
+import { expect, it } from 'vitest';
+import { TRAVELLERS, CHILD } from '../src/render/dynamic/people-layer.ts';
+import { cabinMotion, withCabinMotion } from '../src/render/models/cabin-motion.ts';
+import { cabinPassenger } from '../src/render/models/cabin-pose.ts';
+import { withClaimMotions } from '../src/render/models/claim-motion.ts';
+import { loadModelsFromDisk } from './helpers/models.ts';
+
+it('keeps the shuffle grounded and clear of the shelf through every size, pose and stride', () => {
+  const ids = [...TRAVELLERS.map(([id]) => id), CHILD];
+  const models = loadModelsFromDisk(ids);
+  let frames = 0;
+  for (const id of ids) {
+    const child = id === CHILD;
+    const rest = cabinPassenger(withClaimMotions(models.get(id)!, child ? 'child' : 'adult'), child);
+    const m = withCabinMotion(rest);
+    expect(withCabinMotion(m)).toBe(m);
+    const poses = m.poses!, clips = m.info.poses!;
+    expect(poses.subarray(0, rest.poses!.length)).toEqual(rest.poses);
+    const { position, bone } = m.geometry.attributes;
+    const points = [...new Set(m.geometry.index!.array)].map(i => ({
+      offset: bone.getX(i) * 12, foot: [16, 17, 20, 21].includes(bone.getX(i)),
+      x: position.getX(i), y: position.getY(i), z: position.getZ(i),
+    }));
+    const sizes = child ? [1] : [0.94, 0.97, 1, 1.03, 1.059];
+    let crown = 0, hover = 0, sunk = 0;
+    for (const size of sizes) {
+      const group = sizes.indexOf(size);
+      const stride = 12 * m.info.bones!;
+      const start = cabinMotion(m, size, 0).frame;
+      const first = clips.rise[0] + 32 * group;
+      let error = 0;
+      for (let k = 0; k < stride; k++) error = Math.max(error, Math.abs(poses[start * stride + k] - poses[first * stride + k]));
+      expect(error, id).toBeLessThan(1e-6);
+      for (let i = 0; i < 56; i++) {
+        const frame = i < 32 ? first + i : clips.scoot[0] + 24 * group + i - 32;
+        if (i >= 32) {
+          const offset = (i - 32) / 100;
+          expect(cabinMotion(m, size, 1, offset)).toEqual({ frame, size });
+          expect(cabinMotion(m, size, 1, offset - 0.24).frame).toBe(frame);
+        }
+        let sole = Infinity;
+        for (const point of points) {
+          const k = frame * stride + point.offset + 4;
+          const y = size * (poses[k] * point.x + poses[k + 1] * point.y + poses[k + 2] * point.z + poses[k + 3]);
+          crown = Math.max(crown, y);
+          if (point.foot) sole = Math.min(sole, y);
+        }
+        // A child's feet swing free until they slide off the cushion.
+        if (!child || i >= 31) hover = Math.max(hover, sole);
+        sunk = Math.min(sunk, sole);
+        frames++;
+      }
+    }
+    expect(crown, id).toBeLessThan(1.65);
+    expect(hover, id).toBeLessThan(0.00001);
+    expect(sunk, id).toBeGreaterThan(-0.00001);
+  }
+  expect(frames).toBe(56 * (5 * TRAVELLERS.length + 1));
+});

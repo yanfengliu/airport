@@ -1,0 +1,124 @@
+import { Matrix4 } from 'three';
+import type { Model } from './library.ts';
+import { cabinSit } from './cabin-pose.ts';
+
+// Five motion scales keep the texture small. All original seated size factors remain intact.
+const sizes = [0.94, 0.97, 1, 1.03, 1.059];
+const RISE = 32, STEP = 24, DISTANCE = 0.24;
+const ease = (p: number, begin = 0, end = 1) => {
+  const t = Math.max(0, Math.min(1, (p - begin) / (end - begin)));
+  return t * t * (3 - 2 * t);
+};
+
+/** Keep the crowd at seat.x facing +X. Rise goes from zero on the cushion to one
+ * when moving. Across is the signed distance in metres from the destination seat. */
+export function cabinMotion(model: Model, size: number, rise: number, across = 0): { frame: number; size: number } {
+  const poses = model.info.poses!;
+  if (rise <= 0 || !poses.rise) return { frame: cabinSit(model, size), size };
+  const child = poses.sit[1] === 1;
+  const group = child ? 0 : Math.max(0, Math.min(sizes.length - 1, Math.round((size - 0.94) / 0.03)));
+  const phase = Math.round(across * STEP / DISTANCE);
+  const frame = rise >= 1 ? poses.scoot[0] + group * STEP + ((phase % STEP) + STEP) % STEP :
+    poses.rise[0] + group * RISE + Math.round(rise * (RISE - 1));
+  return { frame, size: child ? 1 : sizes[group] };
+}
+
+/** Attach to the seat model once. Its coordinates already describe the fitted
+ * seated surface, including the fold of the coat. Keep the original seated poses. */
+export function withCabinMotion(model: Model): Model {
+  const info = model.info, src = model.poses, clips = info.poses, bones = info.bones;
+  if (!src || !bones || !clips?.sit || clips.rise) return model;
+  const stride = bones * 12, first = src.length / stride, child = clips.sit[1] === 1;
+  const scales = child ? [1] : sizes, walking = first + scales.length * RISE;
+  const poses = new Float32Array((walking + scales.length * STEP) * stride);
+  poses.set(src);
+  const { position, bone } = model.geometry.attributes;
+  let crown = 0, coat = 0.32, camera = 0, visor = 0, sole = Infinity;
+  for (const i of model.geometry.index!.array) {
+    const b = bone.getX(i), z = position.getZ(i);
+    crown = Math.max(crown, position.getY(i));
+    if (b === 15 || b === 19) coat = Math.min(coat, z);
+    if (b === 3) camera = Math.max(camera, z);
+    if (b === 5) visor = Math.max(visor, z);
+    if (b === 16 || b === 17 || b === 20 || b === 21) sole = Math.min(sole, position.getY(i));
+  }
+  for (const [group, size] of scales.entries()) {
+    const cap = (crown - 0.45) * size + 0.45;
+    const headRise = child ? 0.016 : Math.min(0.225, 1.623 - cap);
+    const m = new Matrix4(), t = new Matrix4();
+    for (let i = 0; i < RISE + STEP; i++) {
+      const walk = i >= RISE;
+      const frame = walk ? walking + group * STEP + i - RISE : first + group * RISE + i;
+      const time = walk ? 1 : i / (RISE - 1), phase = walk ? ((i - RISE) * 2 * Math.PI / STEP) : 0;
+      const lift = ease(time, 0.16, 0.91), gather = ease(time, 0, 0.48), slide = child ? ease(time, 0.07, 0.80) : lift;
+      const rock = Math.sin(Math.PI * ease(time, 0, 0.85));
+      const bob = walk ? 0.008 * Math.sin(phase) ** 2 : 0;
+      for (let b = 0; b < bones; b++) {
+        const side = b < 18 ? 1 : -1;
+        const step = side * Math.sin(phase);
+        const shift = walk ? side * DISTANCE * Math.min(i - RISE, STEP - (i - RISE)) / STEP : 0;
+        const foot = walk ? 0.028 * Math.max(0, step) ** 2 : 0;
+        const rotate = (cy: number, cz: number, dy: number, dz: number, pitch: number, yaw = 0, cx = 0) => {
+          m.makeRotationX(pitch);
+          if (yaw) m.premultiply(t.makeRotationY(yaw));
+          m.setPosition(cx, cy + dy, cz + dz).multiply(t.makeTranslation(-cx, -cy, -cz));
+        };
+        const squeeze = (centre: number, ratio: number) => {
+          const a = m.elements;
+          a[2] *= ratio; a[6] *= ratio; a[10] *= ratio; a[14] = centre + (a[14] - centre) * ratio;
+        };
+        if (b >= 14 && b <= 21) {
+          const leg = (b - 14) % 4;
+          const dy = child ? -sole * lift ** 3 : 0;
+          const gatherKnees = child && side > 0 ? 0.036 * ease(lift, 0, 0.5) : 0;
+          if (leg === 0) {
+            // Turn the thighs around the knees and slide forward off the cushion.
+            if (child) rotate(0.48, side > 0 ? 0.374 : 0.342, dy, 0.060 * lift + 0.053 * Math.sin(Math.PI * lift) - gatherKnees, 1.35 * lift);
+            else {
+              rotate(0.481, 0.412, bob + 0.013 * lift, -0.007 * lift, 1.165 * lift);
+              squeeze(0.405, 1 - 0.28 * lift);
+            }
+          } else {
+            m.makeTranslation(leg > 1 ? shift : 0, dy + foot, child ? 0.055 * lift + 0.042 * Math.sin(Math.PI * lift) - gatherKnees : leg === 1 ? -0.005 * lift : 0.018 * lift);
+            if (!child && leg === 1 && coat < 0.30) squeeze(0.410, 1 - 0.67 * lift);
+          }
+          if (walk && leg < 2) {
+            // Hold each support shoe at its floor contact while the body moves past it.
+            const hip = child ? 0.50 : 0.84, shear = shift / (hip - 0.09), a = m.elements;
+            for (let j = 0; j < 16; j += 4) a[j] -= shear * a[j + 1];
+            a[12] += hip * shear;
+          }
+          m.premultiply(t.makeScale(1 / size, 1 / size, 1 / size));
+        } else {
+          const y = (raw: number) => (raw - 0.45) * size + 0.45;
+          if (b === 5 || b >= 22) {
+            rotate(y(child ? 1.02 : 1.15), 0.11 * size, headRise * lift + bob - 0.029 * rock,
+              (child ? 0.214 : Math.min(0.170, 0.438 - visor * size)) * slide + 0.022 * rock, 0.18 * lift + 0.09 * rock, 0.14 * lift + 0.055 * Math.sin(phase));
+          } else if (b === 8 || b === 9 || b === 12 || b === 13) {
+            const left = b < 10;
+            rotate(y(child ? 0.71 : 0.73), 0.087 * size, (child ? 0.025 : 0.189) * slide + bob,
+              (child ? 0.218 : 0.110) * slide - 0.028 * Math.sin(Math.PI * gather), (left ? -0.36 : 0.05) * gather, (left ? -0.98 : 0.98) * gather,
+              (left ? 1 : -1) * (child ? 0.109 : 0.163) * size);
+            squeeze(child ? 0.514 : 0.484, 1 - 0.46 * slide);
+          } else {
+            const hip = b === 0, spine = b === 1 || b === 2, neck = b === 4;
+            const high = child ? 0.02 : hip ? 0.259 : spine ? 0.203 : neck ? headRise : headRise * 0.48 + 0.117;
+            const fore = child ? (b < 2 ? 0.356 : spine ? 0.303 : neck ? 0.207 : 0.246) :
+              hip ? 0.174 : spine ? 0.182 : neck ? 0.164 : b === 3 ? Math.min(0.185, 0.437 - camera * size) : 0.166;
+            if (b === 7 || b === 11) rotate(y(child ? 0.874 : 0.974), 0.060 * size, high * lift + bob, fore * slide, -0.25 * slide);
+            else m.makeTranslation(0, high * lift + bob, fore * slide + (child ? 0 : 0.026 * rock));
+            if (child && b < 2) squeeze(0.38, 1 - 0.18 * slide);
+            if (!child && hip) squeeze(0.405, 1 - 0.28 * lift);
+          }
+          m.multiply(t.makeTranslation(0, 0.45 * (1 - size), 0));
+          const a = m.elements;
+          a[12] /= size; a[13] /= size; a[14] /= size;
+        }
+        const a = m.elements, k = frame * stride + b * 12;
+        for (let j = 0; j < 12; j++) poses[k + j] = a[(j % 4) * 4 + Math.floor(j / 4)];
+      }
+    }
+  }
+  return { ...model, poses, info: { ...info, poses: { ...clips,
+    rise: [first, scales.length * RISE], scoot: [walking, scales.length * STEP] } } };
+}
