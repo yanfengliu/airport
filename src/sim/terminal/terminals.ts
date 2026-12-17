@@ -47,6 +47,7 @@ import { STRAIGHT, UNREACHABLE } from '../behaviour/walking/grid.ts';
 import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
 import { PassengerBridges, type ParkedAircraft, type Passage } from './passenger-bridges.ts';
 import { cabinExit, nextParty, type CabinExit } from './cabin-exit.ts';
+import { BoardingCabin, LandingCabin, type LandingParty } from './cabin-traffic.ts';
 import { ACT, BRIDGE_FLOW, CURB_FLOW, DOING, People, POSE, ROLE, STEP, STEPS, type CurbAction, type CurbWaypoint, type PathVertex } from './people.ts';
 import { arrivalEnvelope } from './arrival-envelope.ts';
 import { CurbWalks } from './curb-walk.ts';
@@ -125,6 +126,13 @@ const HOUSEKEEPING = 5;
 const LINE_STRIDE = 6;
 /** At a mid-day start, travellers who came more than this many seconds before are through security. */
 const WARM_THROUGH = 2400;
+
+/** The same party keeps its cabin cases whether it starts at the curb or
+ * has already reached the gate when a morning game opens. */
+function cabinCases(serial: number, size: number, checked: number): number {
+  return !checked && (serial & 3) !== 0 ? Math.min(size, 1 + (serial & 1)) : 0;
+}
+
 const { shiftsFrom: SHIFTS_FROM, shiftHours: SHIFT_HOURS, cleaners: CLEANERS, wander: WANDER, early: EARLY, pace: STAFF_PACE, longest: LONGEST_COMMUTE } = CONFIG.staff;
 /** The ways into the building staff come to work by, with their weights. */
 const COME_BY = CONFIG.staff.comeBy as [PlaceKind, number][];
@@ -761,6 +769,9 @@ export class Terminals {
   readonly people: People;
   readonly stats: TerminalStats;
   readonly bridges: PassengerBridges;
+  readonly inboundCabins = new WeakMap<Visit, LandingCabin>();
+  readonly outboundCabins = new WeakMap<Visit, BoardingCabin>();
+  private readonly settling = new Set<BoardingCabin>();
   /** Checkpoints closed, by place id, and where each boarding area's travellers go instead. */
   readonly closedCheckpoints = new Set<number>();
   /** How many came down from the landside floor to the arrivals floor with no way down to where they were going (`TerminalPlan.downFrom`), and so came down where they stood, cut off from it. */
@@ -1070,6 +1081,10 @@ export class Terminals {
     }
     this.people.claimAisles = this.plan.claimAisles;
     this.people.events = {
+      cabinRoom: person => {
+        const visit = this.bridges.flightOf(person);
+        return visit ? this.outboundCabins.get(visit)?.room ?? Infinity : Infinity;
+      },
       bridgeEnded: (person, direction) => {
         const visit = this.bridges.finish(person);
         if (visit && direction === BRIDGE_FLOW.boarding) this.finishBoarding(person, visit);
@@ -2836,6 +2851,7 @@ export class Terminals {
     this.reclaim.advance(now, (party, carousel, phase) => this.atPickupEdge(party, carousel, phase));
     this.keepEscorts();
     this.people.step(now, dt, 0, 1);
+    for (const cabin of this.settling) if (!cabin.advance(now, dt)) this.settling.delete(cabin);
     this.people.stepQueues(now);
     this.baggageLogistics.step(now);
     // Finish scanners due this tick before closing any flight at its cutoff.
@@ -3030,6 +3046,7 @@ export class Terminals {
         return;
       }
       this.checked(visit, id, this.ramp.accept(visit, bags, checkedAt, false));
+      this.people.cabinLuggage[id] = cabinCases(this.people.serial[id], size, bags);
       // Somewhere about the gate already: in a seat if there is one.
       this.atGate(id, visit, true);
       return;
@@ -3135,9 +3152,8 @@ export class Terminals {
       const serial = this.people.serial[id];
       for (const caseId of ids) this.recordCaseOwner(caseId, { serial, visitId: visit.id, direction: 'departing', checkinPlace: checkin.id, recordedAt: this.now });
       targetLuggage = Math.min(LUGGAGE_SHOWN, bags);
-    } else if (!bags && (this.people.serial[id] & 3) !== 0) {
-      // A party travelling without checked cases may still bring cabin luggage.
-      targetCabin = Math.min(size, 1 + (this.people.serial[id] & 1));
+    } else {
+      targetCabin = cabinCases(this.people.serial[id], size, bags);
     }
     const hasBags = targetLuggage > 0 || targetCabin > 0;
     const curbRoute =
@@ -3169,12 +3185,16 @@ export class Terminals {
     }
   }
 
-  private addParty(kind: number, floor: number, x: number, y: number, size: number, visit: Visit | null, identity?: { speed: number; colour: number; seed: number }): number {
+  private addParty(kind: number, floor: number, x: number, y: number, size: number, visit: Visit | null, identity?: { speed: number; colour: number; seed: number }, landing?: LandingParty): number {
     const speed = identity ? identity.speed : this.speed(size);
     const colour = identity ? identity.colour : this.colour();
     const seed = identity ? identity.seed : this.rng.int(0x10000) | (this.rng.int(0x10000) << 16);
-    const id = this.people.add(ROLE.passenger, floor, x, y, speed, colour, seed, size);
+    const id = this.people.add(ROLE.passenger, floor, x, y, speed, colour, seed, size, landing?.serial);
     if (id < 0) return -1;
+    if (landing) {
+      landing.person = id;
+      this.people.cabinLuggage[id] = landing.bags;
+    }
     this.people.flags[id] = kind | (visit && (kind === KIND.departing ? visit.rotation.internationalOut : visit.rotation.customs) ? INTERNATIONAL : 0);
     this.people.visit[id] = visit ? visit.id : -1;
     this.receipts.delete(id);
@@ -4577,7 +4597,16 @@ export class Terminals {
       }
       const open = visit.onBlockAt + this.rng.range(...CONFIG.turnaround.bridgeOn);
       if (first && visit.rotation.customs && open < now) this.arrivalsBeforeStart(visit, open, now);
-      if (visit.deplaned < visit.rotation.paxIn) this.deplaning.set(visit.id, cabinExit(visit, Math.max(now, open), this.rng));
+      if (visit.deplaned < visit.rotation.paxIn) {
+        const door = cabinExit(visit, Math.max(now, open), this.rng);
+        const side = this.bridges.side(visit);
+        if (side) {
+          const stream = this.rng.fork('inbound cabin ' + visit.id);
+          this.inboundCabins.set(visit, new LandingCabin(visit, side, door, stream,
+            () => stream.weighted(PARTY, p => p[1])[0], () => this.people.reserveSerial()));
+        }
+        this.deplaning.set(visit.id, door);
+      }
     }
   }
 
@@ -4610,13 +4639,13 @@ export class Terminals {
    * not appear on one spot on the bridge at once. Only visits actively unloading are visited. */
   private deplaneDue(now: number): void {
     for (const [id, door] of this.deplaning) {
-      if (door.due > now) continue;
       const visit = this.book.visits.get(id);
       if (!visit || visit.deplaned >= visit.rotation.paxIn) {
         this.deplaning.delete(id);
         this.onwardChoices.delete(id);
         continue;
       }
+      if (door.due > now) continue;
       const passage = this.bridges.passage(visit, now);
       if (this.bridges.contact(visit) && !passage) continue;
       if (this.people.count >= this.people.capacity) {
@@ -4625,10 +4654,11 @@ export class Terminals {
       }
       while (door.due <= now && visit.deplaned < visit.rotation.paxIn && this.people.count < this.people.capacity) {
         if (passage && !this.people.canEnterBridge(passage.points)) break;
-        const size = Math.min(visit.rotation.paxIn - visit.deplaned, this.partySize());
+        const landing = this.inboundCabins.get(visit)?.release(door, now);
+        const size = landing?.size ?? Math.min(visit.rotation.paxIn - visit.deplaned, this.partySize());
         visit.deplaned += size;
-        this.spawnArriving(visit, size, passage);
-        nextParty(door, size, now);
+        this.spawnArriving(visit, size, passage, undefined, landing);
+        if (!landing) nextParty(door, size, now);
       }
     }
   }
@@ -4666,7 +4696,7 @@ export class Terminals {
     return selected;
   }
 
-  private spawnArriving(visit: Visit, size: number, passage?: Passage, pastBooth?: [number, number]): void {
+  private spawnArriving(visit: Visit, size: number, passage?: Passage, pastBooth?: [number, number], landing?: LandingParty): void {
     const holdroom = this.holdroomOf(visit);
     if (!holdroom) return;
     const international = visit.rotation.customs;
@@ -4680,7 +4710,7 @@ export class Terminals {
           const bags = Math.max(1, Math.round(size * this.transferRng.range(0.6, 1.2)));
           through = this.ramp.transfer(visit, onward, this.now, bags, this.transferRng.chance(0.002));
         }
-        const id = this.addParty(KIND.departing, FLOOR.airside, holdroom.x, holdroom.y, size, onward);
+        const id = this.addParty(KIND.departing, FLOOR.airside, holdroom.x, holdroom.y, size, onward, undefined, landing);
         if (id >= 0 && through.length) this.checked(onward, id, through);
         this.stats.departing.created += size;
         this.stats.connecting.created += size;
@@ -4708,7 +4738,7 @@ export class Terminals {
     const area = start.area;
     const id = pastBooth
       ? this.addParty(KIND.arriving, FLOOR.arrivals, ...pastBooth, size, visit)
-      : this.addParty(KIND.arriving, start.floor, start.x, start.y, size, visit);
+      : this.addParty(KIND.arriving, start.floor, start.x, start.y, size, visit, undefined, landing);
     this.stats.arriving.created += size;
     if (id < 0) {
       this.stats.arriving.left += size;
@@ -4795,8 +4825,25 @@ export class Terminals {
     }
   }
 
+  private startCabin(visit: Visit): BoardingCabin | undefined {
+    const side = this.bridges.side(visit);
+    if (!side) return;
+    let cabin = this.outboundCabins.get(visit);
+    if (!cabin) {
+      cabin = new BoardingCabin(visit, side, this.rng.fork('outbound cabin ' + visit.id));
+      this.outboundCabins.set(visit, cabin);
+    }
+    cabin.seated(visit.boarded, () => this.people.reserveSerial());
+    return cabin;
+  }
+
   private finishBoarding(person: number, visit: Visit): void {
     const people = this.people;
+    const cabin = this.outboundCabins.get(visit);
+    if (cabin) {
+      cabin.receive(people, person);
+      this.settling.add(cabin);
+    }
     visit.boarded += people.size[person];
     this.stats.departing.boarded += people.size[person];
     if (people.flags[person] & CONNECTING) this.stats.connecting.boarded += people.size[person];
@@ -4935,6 +4982,7 @@ export class Terminals {
       }
       case EVENT.enterBridge:
         this.bridges.board(person);
+        if (visit && people.bridge[person] === BRIDGE_FLOW.boarding) this.startCabin(visit)?.admit(people, person);
         return;
       case EVENT.exitCurb:
         this.exitByCurb(person);
@@ -5573,6 +5621,7 @@ export class Terminals {
       const signal = this.signalOf(visit);
       if (visit.boardingOpen && !this.boarding.has(visit.id)) {
         this.boarding.add(visit.id);
+        this.startCabin(visit);
         this.people.setSignal(signal, true);
         // Those waiting at the gate board when their group is called, staying in their seats till
         // then; anyone waiting at the gate the flight used to have goes to the one it has now.
@@ -5604,7 +5653,8 @@ export class Terminals {
       if (now >= closeAt && (everyone || now >= visit.etd - 120)) {
         // Stop admitting new parties at cutoff. Those already scanned must reach the aircraft
         // door, and those still deplaning must leave the bridge, before it can retract.
-        if (this.bridges.occupied(visit)) {
+        const cabin = this.outboundCabins.get(visit);
+        if (this.bridges.occupied(visit) || (cabin && this.settling.has(cabin))) {
           for (const person of [...(remaining ?? [])]) if (this.bridges.flightOf(person) !== visit) this.missed(person);
           continue;
         }

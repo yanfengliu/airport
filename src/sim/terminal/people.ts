@@ -188,6 +188,8 @@ type CurbCrossing = { points: readonly CurbWaypoint[]; next: number; waited: num
 type GoalField = { data: Uint16Array; seen: number; dropped: boolean };
 
 export interface PeopleEvents {
+  /** Last free position inside the cabin, measured from the sill. */
+  cabinRoom?(person: number): number;
   bridgeEnded?(person: number, direction: number): void;
   curbEnded?(person: number, direction: number): void;
   curbAction?(person: number, action: CurbAction): void;
@@ -1022,8 +1024,14 @@ export class People {
 
   /** Plan one stride in admission order, independently of recycled person slots. The leader's
    * last stride stops at the end of the private cabin walk for the interpolation frame. */
-  private bridgeStride(c: Crossing, stride: number): void {
-    const room = this.bridgeRoom.get(c.route) ?? Infinity;
+  private bridgeStride(id: number, c: Crossing, stride: number): void {
+    let room = this.bridgeRoom.get(c.route) ?? Infinity;
+    if (c.door) {
+      const sill = c.limit - c.tail;
+      if (c.progress + stride >= sill - CONFIG.turnaround.bridge.gap) {
+        room = Math.min(room, sill + (this.events?.cabinRoom?.(id) ?? Infinity));
+      }
+    }
     c.move = Math.max(0, Math.min(stride, room - c.progress));
     const end = Math.min(c.progress + c.move, c.limit);
     this.bridgeRoom.set(c.route, end - c.tail - CONFIG.turnaround.bridge.gap);
@@ -1032,7 +1040,7 @@ export class People {
   private crossBridge(id: number, dt: number): void {
     const crossing = this.crossings.get(id)!;
     // A party finishing the reader approach in this tick joined after the planning pass.
-    if (crossing.move < 0) this.bridgeStride(crossing, this.speed[id] * dt);
+    if (crossing.move < 0) this.bridgeStride(id, crossing, this.speed[id] * dt);
     let distance = crossing.move;
     // Retain only the used stride for interpolation. The walk itself still snaps to its
     // final point despite a few millimetres of drift in the Float32 coordinates.
@@ -1222,7 +1230,7 @@ export class People {
   step(now: number, dt: number, phase: number, phases: number): void {
     this.bridgeRoom.clear();
     for (const [id, c] of this.crossings) {
-      this.bridgeStride(c, phases === 1 || id % phases === phase ? this.speed[id] * dt : 0);
+      this.bridgeStride(id, c, phases === 1 || id % phases === phase ? this.speed[id] * dt : 0);
     }
     if (phase === 0) {
       this.sweepTick += 1;
