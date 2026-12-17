@@ -9,7 +9,8 @@ import * as THREE from 'three';
 import { carryOnKey } from '../../sim/terminal/inspect.ts';
 import { foundryPassengers, foundryStaff } from '../models/foundry-wardrobe.ts';
 import { withClaimMotions } from '../models/claim-motion.ts';
-import { cabinPassenger, cabinSit } from '../models/cabin-pose.ts';
+import { cabinSit } from '../models/cabin-pose.ts';
+import { gatePassenger, parkRoller } from './gate-rest.ts';
 import { passFrame, registerMotion } from '../models/register-motion.ts';
 import { MobilePasses, presentPass } from './mobile-pass.ts';
 import { Payments } from './payment.ts';
@@ -30,7 +31,7 @@ import { ACT, BRIDGE_FLOW, bridgeOffset, BRIDGE_ROW_DEPTH, DOING, POSE, ROLE, TR
 import { MeshBuilder, box, type RGB } from '../builder.ts';
 import { uploadInstances, Crowd, OUTFITS, outfitTable, placement, type Model, type Models } from '../models/library.ts';
 
-import { checkedStyle, personalStyle, LuggageBatches } from '../models/luggage.ts';
+import { checkedStyle, personalStyle, LuggageBatches, travelModel } from '../models/luggage.ts';
 import { placeTravelBag, travelClip } from './travel-bag.ts';
 import { FootShadows } from './foot-shadows.ts';
 import { BridgePassengers, CabinPassengers } from './cabin-passengers.ts';
@@ -452,7 +453,7 @@ export class PeopleLayer {
     const walker = withClaimMotions(def.model, def.uniform ? undefined : id === CHILD ? 'child' : 'adult');
     // At the gate, rest forearms on thighs and keep both legs clear of the trestle.
     // The lap has its own mesh, separate from standing and café cup motions.
-    crowd = new Crowd(seated ? cabinPassenger(walker, id === CHILD) : walker, PER_MODEL,
+    crowd = new Crowd(seated ? gatePassenger(walker, id === CHILD) : walker, PER_MODEL,
       this.distant.get(id)?.outfits ?? outfitTable(def.model, def.uniform, def.seed), true);
     crowd.mesh.userData.crowdOrder = def.seed;
     if (seated) crowd.mesh.name = 'crowd-' + key;
@@ -939,6 +940,7 @@ export class PeopleLayer {
           const clip = style === undefined ? undefined : travelClip(this.models, style, checked !== undefined, walk, run);
           return clip && crowd.model.info.poses?.[clip] ? clip : bare;
         };
+        const parked = atGate && style !== undefined && key < 0 ? travelModel(this.models, style, key) : undefined;
         let frame: number;
         let fitted = false;
         let cycle = 0;
@@ -946,7 +948,7 @@ export class PeopleLayer {
           frame = passFrame(crowd.model, bodyScale, reading.phase);
           fitted = true;
         } else if (atGate) {
-          frame = cabinSit(crowd.model, bodyScale);
+          frame = cabinSit(crowd.model, bodyScale) + (parked ? crowd.pose('sitRoller')[0] : 0);
         } else if (sitting) {
           frame = this.cafeCups?.pose(people, id, member, crowd.model, bodyScale, this.time) ?? crowd.pose('sit')[0];
         } else if (memberWalking) {
@@ -1043,7 +1045,8 @@ export class PeopleLayer {
           const bx = mx - fc * back + fs * right;
           const by = my - fs * back - fc * right;
           const at = entered >= backInFile + TRAILING_BAG - 0.0001 ? door : undefined;
-          const matrix = placeTravelBag(this.matrix, this.models, style, crowd.model, frame, bodyScale,
+          const matrix = parked ? parkRoller(this.matrix, parked, mx, my, feet, face)
+            : placeTravelBag(this.matrix, this.models, style, crowd.model, frame, bodyScale,
             at?.x ?? mx, at?.y ?? my, feet, face, at?.x ?? bx, at?.y ?? by, at?.height ?? feet - grade * back, memberWalking, Boolean(sitting) || acting !== undefined, key);
           this.bags.add(key, matrix, style, 0, 1, gain);
           const e = matrix.elements;
@@ -1142,8 +1145,12 @@ export class PeopleLayer {
             const bh = sill?.height ?? feet-grade*trail;
             const key = receipts?.[member] ?? carryOnKey(people.serial[id], member);
             const style = receipts?.[member]!==undefined ? checkedStyle(key) : personalStyle(key,people.role[id]===ROLE.crew);
-            this.farBags.add(key,placement(this.matrix,bx,by,bh,face),style,0,1,gain);
-            this.recordBag(key, bx, by, bh + 0.3);
+            const parked = sitting && !bridge && !owned?.length && !pass && people.role[id] === ROLE.passenger &&
+              key < 0 && this.atGate(people.seat[id] + member) ? travelModel(this.models, style, key) : undefined;
+            const matrix = parked ? parkRoller(this.matrix, parked, footX, footY, feet, face)
+              : placement(this.matrix, bx, by, bh, face);
+            this.farBags.add(key, matrix, style, 0, 1, gain);
+            this.recordBag(key, matrix.elements[12], -matrix.elements[14], matrix.elements[13] + 0.3);
           }
           if (previous >= backInFile - .0001) continue;
           const mx=at?.x ?? footX, my=at?.y ?? footY;
