@@ -151,8 +151,9 @@ interface Hold {
   sorting: Lot[];
   /** On the cart being filled at the make-up. */
   cart: number[];
-  /** Earliest time a full cart can go, before allowing for the last lift. */
-  filledAt: number;
+  /** The full cart cannot go before its last assignment. Once it
+   * goes, its tow time is the lower bound on the next assignment. */
+  cartReadyAt: number;
   /** Reached the make-up after it had closed: held in the bag room until the flight has gone. */
   late: number[];
   /** Carts on their way to the stand, or there, at `ready`. */
@@ -228,7 +229,7 @@ export class BaggageRamp {
   private hold(visit: Visit): Hold {
     let hold = this.holds.get(visit.id);
     if (!hold) {
-      hold = { visit, sorting: [], cart: [], filledAt: -Infinity, late: [], waiting: [], jobs: [], pending: 0, loaded: 0, stowed: [], asked: [], dugUntil: -Infinity, routes: new Map() };
+      hold = { visit, sorting: [], cart: [], cartReadyAt: -Infinity, late: [], waiting: [], jobs: [], pending: 0, loaded: 0, stowed: [], asked: [], dugUntil: -Infinity, routes: new Map() };
       this.holds.set(visit.id, hold);
     }
     return hold;
@@ -617,7 +618,7 @@ export class BaggageRamp {
     }
     // Assigned places are not free until the tug has taken the full
     // cart. Cases already through screening keep their original cutoff.
-    if (hold.cart.length === this.terms.cart && !this.cartOut(hold, hold.filledAt, now)) return;
+    if (hold.cart.length === this.terms.cart && !this.cartOut(hold, hold.cartReadyAt, now)) return;
     if (hold.sorting.length) {
       let next = 0;
       for (; next < hold.sorting.length; next += 1) {
@@ -633,9 +634,11 @@ export class BaggageRamp {
         for (const id of lot.ids) {
           const slot = hold.cart.length;
           hold.cart.push(id);
-          this.observer?.onMakeUpCart?.(id, v.id, at, slot);
+          hold.cartReadyAt = Math.max(hold.cartReadyAt, at);
+          this.observer?.onMakeUpCart?.(id, v.id, hold.cartReadyAt, slot);
+          // Group cases by their original admission times. A busy cart
+          // can make several on-time cases physically join after closure.
           if (cartGoes(hold.cart.length, at, closes, this.terms)) {
-            hold.filledAt = at;
             if (!this.cartOut(hold, at, now)) {
               hold.sorting.splice(0, next + 1);
               return;
@@ -663,8 +666,10 @@ export class BaggageRamp {
   /** Recheck the actual cases. A request to pull a bag can change which
    * case is last, while a partial cart still waits for closing time. */
   private cartOut(hold: Hold, at: number, now: number): boolean {
+    at = Math.max(at, hold.cartReadyAt);
     for (const id of hold.cart) at = Math.max(at, this.site.stagedAt?.(id) ?? at);
     if (at > now) return false;
+    hold.cartReadyAt = at;
     const ids = hold.cart.splice(0);
     this.counts.carts += 1;
     this.counts.carted += ids.length;

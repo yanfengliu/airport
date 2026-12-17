@@ -44,10 +44,11 @@ describe('the bag room, on made-up flights', () => {
     const ramp = new BaggageRamp(c, plain, { ...site(), stagedAt: id => placed.get(id) });
     const ids = ramp.accept(out, 18, 17959, false); // all eighteen reach make-up one second before it closes
     const late = ramp.accept(out, 1, 17960, false)[0];
-    const assigned: number[] = [], towed: number[][] = [];
+    const assigned: number[] = [], towed: number[][] = [], joined: number[] = [];
     ramp.observer = {
-      onMakeUpCart(id) {
+      onMakeUpCart(id, _visit, at) {
         assigned.push(id);
+        joined.push(at);
         placed.set(id, 18200 + assigned.length * 5);
       },
       onCartDispatched(_visit, bags) { towed.push([...bags]); },
@@ -68,6 +69,7 @@ describe('the bag room, on made-up flights', () => {
     expect(c.carts).toBe(1);
     ramp.advance(18290);
     expect(assigned).toEqual(ids);
+    expect(joined.slice(16)).toEqual([18280, 18280]);
     expect(towed).toEqual([ids.slice(0, 16), ids.slice(16)]);
     expect(ramp.routeOf(out.id, ids[16])?.left).toBe(18290);
     expect(balanced(c)).toBe(true);

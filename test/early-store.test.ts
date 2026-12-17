@@ -208,6 +208,7 @@ it.each([0.5, 6])('respects a cutoff change at +%ss across halls even while the 
   if (delay < 5) {
     expect(lifted).toBe(2 * CONFIG.baggageLogistics.handlerLiftSeconds);
     expect(started).toBeGreaterThanOrEqual(left);
+    expect(bag.cartJoinedAt).toBeGreaterThanOrEqual(left);
     expect(second!.left).toBeGreaterThanOrEqual(log.stagedAt(bag.id)!);
     expect(totals.loaded).toBe(first.length + 1);
   } else {
