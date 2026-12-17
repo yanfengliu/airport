@@ -8,6 +8,9 @@ const half = stair.half + 0.06;
 const start = stair.start - 0.18;
 const end = stair.start + stair.run;
 const dx = stair.run / stair.steps, dh = stair.rise / stair.steps;
+const strip = 0.955, thickness = 0.016;
+/** Height at a fixed station. The strip thickness is normal to the slope. */
+export const railTop = strip + thickness / 2 * Math.hypot(dx, dh) / dx;
 
 /** The ceiling below and the floor above share the same opening. */
 export function deckSlab(b: CabinParts, c: Cabin, outer: number, h: number, depth: number, colour: number,
@@ -62,7 +65,7 @@ export function forwardStair(c: Cabin, level: number): CabinParts {
     }
     b.block(mid, y, h + stair.rise / 2 + 0.508, span, 0.023, 0.046, RAIL, 0.011, lean);
     b.block(mid, y, h + stair.rise / 2 + 0.917, span + 0.024, 0.074, 0.065, 0x314458, 0.03, lean);
-    b.block(mid, y, h + stair.rise / 2 + 0.955, span, 0.056, 0.016, EDGE, 0.008, lean);
+    b.block(mid, y, h + stair.rise / 2 + strip, span, 0.056, thickness, EDGE, thickness / 2, lean);
   }
   if (level) stairGuard(b, c, 0);
   return b;

@@ -1,12 +1,14 @@
 import { Box3, Matrix4, Quaternion, Vector3 } from 'three';
 import { CABIN_STAIRS as stair } from '../../shared/cabin.ts';
 import { CabinRig, ease } from './cabin-rig.ts';
+import { railTop } from './cabin-stairs.ts';
 import { pulledGrip } from './luggage.ts';
 import type { Model } from './library.ts';
 
 const depth = stair.run / stair.steps, rise = stair.rise / stair.steps;
 const level = (n: number) => Math.min(stair.steps, Math.max(0, n)) * rise;
 const length = Math.hypot(depth, rise);
+const fingers = new Matrix4().makeRotationY(-0.66).multiply(new Matrix4().makeRotationZ(-0.48));
 
 /** Step coordinates extend a short way onto the flat at both ends. */
 export function onStair(distanceFromFoot: number): number | undefined {
@@ -48,6 +50,7 @@ export function stairCarry(matrix: Matrix4, bag: Model, t: number, scale: number
 
 export class StairActor extends CabinRig {
   readonly shoes = [new Box3(), new Box3()];
+  private readonly contact = new Vector3(0, Infinity, 0);
   private hem = 0;
 
   constructor(model: Model) {
@@ -56,6 +59,11 @@ export class StairActor extends CabinRig {
     const point = new Vector3();
     for (let i = 0; i < bone.count; i++) {
       const b = bone.getX(i);
+      if (b === 9) {
+        // Find the underside of this hand in the rail's frame, once per outfit.
+        point.fromBufferAttribute(position, i).applyMatrix4(fingers);
+        if (point.y < this.contact.y) this.contact.copy(point);
+      }
       if (b === 15 || b === 19) this.hem = Math.max(this.hem, position.getZ(i));
       if (b === 16 || b === 17 || b === 20 || b === 21) this.shoes[b < 18 ? 0 : 1].expandByPoint(point.fromBufferAttribute(position, i));
     }
@@ -101,9 +109,14 @@ export class StairActor extends CabinRig {
     }
     if (hand) this.palm(true, hand, new Vector3(-0.27, -0.15, -1));
     if (this.bind[14].y > 0.65) {
-      const hand = t + (dir > 0 ? 0.32 : -0.04);
-      const grip = new Vector3(stair.half + 0.013, 0.94 + level(hand) - floor, dir * (hand - t) * depth);
-      this.palm(false, grip.divideScalar(scale), new Vector3(1, -1, -0.6));
+      // Slide the hand on the crown, fingers pointing ahead. Follow the
+      // slope past the top so the hand lifts clear as the walk blends in.
+      const ahead = 0.14, h = Math.max(0, t + dir * ahead / depth) * rise;
+      const touch = new Vector3(stair.half, railTop + h - floor + 0.0002, ahead).divideScalar(scale);
+      const palm = this.pose[9].makeRotationX(-dir * Math.atan2(rise, depth));
+      touch.sub(this.contact.clone().applyMatrix4(palm));
+      palm.multiply(fingers).setPosition(touch);
+      this.reach(7, this.bind[9], this.joint(9), new Vector3(0, 0.15, -1));
     }
     const result = this.finish(), amount = stairWeight(t);
     if (amount < 1) {
