@@ -347,6 +347,25 @@ export class BaggageRamp {
     return batch.endsAt;
   }
 
+  /** A tag may finish screening between two five-second ledger ticks.
+   * Is it waiting for a later cart? All halls share the same flight's
+   * cart. Count predecessors by the same stable order as bagRoom. */
+  waitsForCart(id: number): boolean {
+    const tag = this.caseMeta.get(id);
+    const hold = tag && this.holds.get(tag.visitId);
+    if (!tag || !hold) return false;
+    let room = this.terms.cart - hold.cart.length;
+    if (room >= hold.sorting.length) return false;
+    let seen = false;
+    for (const lot of hold.sorting) {
+      if (lot.ids.includes(id)) seen = true;
+      else if (lot.ready < tag.readyAt || !seen && lot.ready === tag.readyAt) {
+        room -= lot.ids.length;
+      }
+    }
+    return seen && room <= 0;
+  }
+
   /** Read-only status of bag `id` across the bag room, apron transit and aircraft hold. */
   inspectCase(id: number, now: number): RampBagStatus | null {
     const meta = this.caseMeta.get(id);

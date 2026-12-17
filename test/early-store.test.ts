@@ -100,7 +100,8 @@ function releaseRoom(services: number[]) {
   const totals = counts();
   let log: BaggageLogistics;
   const ramp = new BaggageRamp(totals, plain, { ...site(), stagedAt: id => log.stagedAt(id) });
-  log = new BaggageLogistics(net, new Rng(7), id => flights.find(f => f.id === id), () => 'A', now);
+  log = new BaggageLogistics(net, new Rng(7), id => flights.find(f => f.id === id), () => 'A', now,
+    id => ramp.waitsForCart(id));
   ramp.observer = {
     onSort: (...args) => log.onSortScheduled(...args),
     onMakeUpCart: (...args) => log.onMakeUpCart(...args),
@@ -163,4 +164,37 @@ it('does not resurrect a case assigned to the late spur before a delay was annou
   expect(bag.stage).toBe('lateStore');
   expect(log.stagedAt(bag.id)).toBeUndefined();
   expect(balanced(totals)).toBe(true);
+});
+
+it('holds a second hall until its cart is available and counts every lift before towing', () => {
+  // Make-up opens between two ledger ticks. Fill one cart from the gate
+  // hall and the next at an out-of-area desk with its own faster handler.
+  const { log, ramp, totals, flights: [flight] } = releaseRoom([1]);
+  const cap = CONFIG.sorting.cart;
+  const first = ramp.accept(flight, cap, now - 250, false);
+  const second = ramp.accept(flight, cap, now - 249, false);
+  const chute = net.checkins.find(c => c.hallId !== log.bag(first[0])!.hallId)!;
+  for (const id of second) log.onCheckinDrop(id, flight.id, chute.placeId, 0, now - 249);
+  const ids = [...first, ...second];
+  const lifts = new Map<number, number>();
+  const starts = new Map<number, number>();
+  for (let i = 0; i <= 960; i++) {
+    const t = now + i / 2;
+    if (i % 10 === 0) ramp.advance(t);
+    log.step(t);
+    for (const id of ids) {
+      const bag = log.bag(id)!;
+      if (bag.stage === 'handlerLift') lifts.set(id, (lifts.get(id) ?? 0) + 1);
+      if (!starts.has(id) && bag.makeUpRun) starts.set(id, bag.makeUpRun.leaveAt);
+    }
+    expect(balanced(totals)).toBe(true);
+  }
+  const left = ramp.routeOf(flight.id, first[0])!.left;
+  expect(Math.min(...second.map(id => starts.get(id)!))).toBeGreaterThanOrEqual(left);
+  expect(lifts.size).toBe(ids.length);
+  for (const id of ids) {
+    expect(lifts.get(id)).toBe(2 * CONFIG.baggageLogistics.handlerLiftSeconds);
+    expect(ramp.routeOf(flight.id, id)!.left).toBeGreaterThanOrEqual(log.stagedAt(id)!);
+  }
+  expect(totals).toMatchObject({ carts: 2, carted: ids.length, loaded: ids.length, pendingOutbound: 0 });
 });

@@ -407,6 +407,7 @@ function lerpAngle(a: number, b: number, t: number): number {
 export class BaggageLogistics {
   readonly network: BaggageNetwork;
   private readonly rng: Rng;
+  private readonly waitsForCart?: (id: number) => boolean;
   private readonly visitLookup: (visitId: number) => Visit | undefined;
   private readonly areaOfVisit: (visit: Visit) => string;
   private readonly bagsMap = new Map<number, TrackedLogisticsBag>();
@@ -460,12 +461,14 @@ export class BaggageLogistics {
     visitLookup: (visitId: number) => Visit | undefined,
     areaOfVisit: (visit: Visit) => string,
     startTime: number,
+    waitsForCart?: (id: number) => boolean,
   ) {
     this.network = network;
     this.rng = rng;
     this.visitLookup = visitLookup;
     this.areaOfVisit = areaOfVisit;
     this.now = startTime;
+    this.waitsForCart = waitsForCart;
     this.seedStaticPersonnel();
     for (const hall of this.network.halls) {
       for (const pier of hall.piers) {
@@ -827,7 +830,9 @@ export class BaggageLogistics {
     bag.pierIndex = pier.pierIndex;
     bag.cartSlot = slot;
     bag.cartJoinedAt = at;
-    this.reserveMakeUp(bag, at);
+    // A cart may have been full for several minutes at another hall.
+    // Start this case from its current position, never in the past.
+    this.reserveMakeUp(bag, this.stepTick > 0 && bag.ebsSlot >= 0 ? Math.max(at, this.now) : at);
     this.wakeBag(bag);
   }
 
@@ -1198,7 +1203,8 @@ export class BaggageLogistics {
         // A waiting case has priority over a fresh one completing
         // screening on the same tick, regardless of active-array order.
         if (b.stage === 'earlyStore') this.refreshMakeUp(b);
-        if (b.stage === 'earlyStore' && now >= b.makeUpOpensAt && b.sortReadyAt < b.makeUpClosesAt) {
+        if (b.stage === 'earlyStore' && now >= b.makeUpOpensAt && b.sortReadyAt < b.makeUpClosesAt
+          && !b.makeUpRun && !this.waitsForCart?.(b.id)) {
           (releases ??= []).push(b);
         }
         b.inActive = true;
@@ -2361,8 +2367,13 @@ export class BaggageLogistics {
     const eligible = assigned || (Number.isFinite(bag.sortReadyAt) && bag.sortReadyAt < bag.makeUpClosesAt);
     // The ledger runs every five seconds. Reserve the crossing on the
     // first physical tick, even if the next ledger pass has yet to run.
-    const run = eligible && now >= ready ? this.reserveMakeUp(bag, ready) : null;
-    const release = run && bag.ebsSlot >= 0 ? run.leaveAt : opens;
+    // During warm-up the ramp reconstructs earlier departures in one
+    // pass. Booking those cases on the live clock would recreate hours
+    // of already completed work at startup.
+    const blocked = this.stepTick > 0 && !assigned && !bag.makeUpRun && eligible && now >= ready && this.waitsForCart?.(bag.id);
+    const run = !blocked && eligible && now >= ready ? this.reserveMakeUp(bag, ready) : null;
+    // Assignment wakes it immediately. Also recheck cancellations while waiting.
+    const release = blocked ? now + CONFIG.baggageLogistics.cartRecheck : run && bag.ebsSlot >= 0 ? run.leaveAt : opens;
     if (now < release) {
       bag.stage = 'earlyStore';
       bag.workerId = null;
@@ -2936,6 +2947,7 @@ export class BaggageLogistics {
         short = 'Early Bag Store';
         headingTo = b.makeUpRun
           ? `${hall.name} · ${pier.label} (release ${formatClock(secondsOfDay(b.makeUpRun.leaveAt))})`
+          : this.now >= b.makeUpOpensAt ? `${hall.name} · ${pier.label} (waiting for the next cart)`
           : `${hall.name} · ${pier.label} (opens ${formatClock(secondsOfDay(b.makeUpOpensAt))})`;
         location = `${hall.name} · Early Bag Store`;
         break;

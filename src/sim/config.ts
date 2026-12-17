@@ -735,6 +735,8 @@ export const CONFIG = {
     handlerLiftSeconds: 3.5,
     /** Seconds to turn and step back to the belt after putting down a case. */
     handlerReturnSeconds: 1.5,
+    /** Seconds between cancellation checks for a case waiting on the ramp. */
+    cartRecheck: 30,
     /** Cruising speed of apron baggage tugs along airside service roads, metres a second (~13.5 mph). */
     tugSpeed: 6.0,
     /** Seconds an inbound tug takes to drive out to an arriving aircraft before unloading begins. */
