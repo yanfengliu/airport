@@ -21,7 +21,9 @@ import type { CabinLockers } from '../models/cabin-lockers.ts';
 import { cabinOf, CABIN_STAIRS } from '../../shared/cabin.ts';
 import { overheads, parkedCase } from '../models/cabin-bin.ts';
 import { binMotion } from '../models/bin-motion.ts';
-import { binPhase } from '../models/bin-timing.ts';
+import { BIN_ACTION, binPhase } from '../models/bin-timing.ts';
+import { checkSeat } from '../models/check-seat.ts';
+import { MobilePasses } from './mobile-pass.ts';
 
 export interface Appearance {
   walker: Crowd;
@@ -54,6 +56,7 @@ export class CabinPassengers {
   private readonly steps = new Map<Crowd, { actor: StairActor; batch: CabinActors }>();
   private readonly shadows = new FootShadows(512);
   private readonly bags: LuggageBatches;
+  private readonly passes = new MobilePasses(32);
   private readonly models: Models | null;
   private readonly matrix = new Matrix4();
   private readonly origin = new Matrix4();
@@ -66,7 +69,9 @@ export class CabinPassengers {
     this.shadows.mesh.name = 'cabin-foot-shadows';
     this.bags = new LuggageBatches(models, 'cabin-bags', 512, 'cabin');
     this.light.apply(this.bags.material, 'case');
-    this.group.add(this.shadows.mesh, this.bags.group);
+    this.passes.mesh.name = 'cabin-passes';
+    this.light.apply(this.passes.mesh.material as Material);
+    this.group.add(this.shadows.mesh, this.bags.group, this.passes.mesh);
     this.group.visible = false;
   }
 
@@ -131,6 +136,7 @@ export class CabinPassengers {
     if (!cabin) return;
     const { plane } = cabin;
     this.light.place(plane, cabin.level);
+    this.passes.mesh.count = 0;
     const bays = overheads(cabinOf(plane.type), cabin.level).bySeat;
     const c = Math.cos(plane.heading), s = Math.sin(plane.heading);
     for (const crowd of this.crowds.values()) crowd.begin();
@@ -208,6 +214,13 @@ export class CabinPassengers {
         const { seat } = route, bay = bays.get(seat)!;
         const duration = p.rider.bagTime;
         const t = binPhase(p.inbound ? duration - p.atBin : p.atBin, duration);
+        if (!p.inbound && !t && duration > BIN_ACTION) {
+          const pass = checkSeat(file.rig, look.size, bay.locker.side, p.atBin, duration - BIN_ACTION, traits.idleOffset);
+          if (pass) {
+            const at = placement(this.origin, x, y, h, plane.heading + Math.PI).multiply(pass);
+            this.passes.mesh.setMatrixAt(this.passes.mesh.count++, at);
+          }
+        }
         const motion = binMotion(file.rig, look.size, roller, this.matrix, bay, p.x, p.inbound, t, retract);
         lockers?.open(seat, motion.open);
         const side = bay.locker.side, forward = -side * motion.x, left = side * motion.z;
@@ -262,6 +275,7 @@ export class CabinPassengers {
   /** Bridge actors join these same pose rows before the frame is uploaded. */
   end(): void {
     if (!this.group.visible) return;
+    this.passes.end();
     this.bags.end();
     for (const { batch } of this.steps.values()) batch.end();
     this.shadows.update(this.crowds.values(), this.file.values());
