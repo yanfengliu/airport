@@ -1,10 +1,12 @@
-import { PerspectiveCamera, Vector3 } from 'three';
+import { DoubleSide, MeshBasicMaterial, PerspectiveCamera, Raycaster, Vector3 } from 'three';
 import { expect, it, vi } from 'vitest';
 import { apronCamera, atStand, cabinCamera, cabinOffers, cabinUnderCamera, followLens, nextCabin } from '../src/app/cabins.ts';
 import { MapCamera } from '../src/render/camera.ts';
+import { cabinSeats } from '../src/render/models/cabin-seats.ts';
 import { cabinOf } from '../src/shared/cabin.ts';
 import { Aircraft } from '../src/sim/airside/aircraft.ts';
 import type { Visit } from '../src/sim/airside/flights.ts';
+import { CONFIG } from '../src/sim/config.ts';
 import { AIRCRAFT, AIRLINES } from '../src/sim/fleet.ts';
 import { Rng } from '../src/sim/rng.ts';
 import type { Sim } from '../src/sim/sim.ts';
@@ -98,13 +100,13 @@ it('only enters a docked cabin and retains it through small camera movements', (
   expect(nextCabin(sim, 152, undefined, 'boarding')).toBeUndefined();
 });
 
-it('keeps all four sights attached to the same cabin on both bridge sides and both decks', () => {
+it('keeps all five sights attached to the same cabin on both bridge sides and both decks', () => {
   for (const type of Object.values(AIRCRAFT)) for (const side of [-1, 1]) {
     const { sim, dock } = stand(side), plane = dock(type);
     const plan = cabinOf(type);
     for (const [level, deck] of plan.decks.entries()) {
       const room = atStand(sim, plane, 160, level)!;
-      for (const angle of ['door', 'aisle', 'cutaway', 'whole'] as const) {
+      for (const angle of ['door', 'aisle', 'seat', 'cutaway', 'whole'] as const) {
         if (angle === 'door' && level) continue;
         const view = cabinCamera(sim, room, angle);
         const tracking = followLens(sim, room, room, view);
@@ -116,6 +118,13 @@ it('keeps all four sights attached to the same cabin on both bridge sides and bo
         const tilt = view.tilt * Math.PI / 180;
         const h = view.h! + Math.cos(tilt) * view.distance - deck.floor;
         if (angle === 'cutaway' || angle === 'whole') expect(h).toBeGreaterThan(3);
+        else if (angle === 'seat') {
+          const { y } = localEye(view, plane);
+          expect(h).toBeGreaterThan(1.28);
+          expect(h).toBeLessThan(1.30);
+          expect(deck.wall - Math.abs(y)).toBeCloseTo(0.029);
+          expect(view.nearLimit).toBeLessThan(0.04);
+        }
         else {
           const { y } = localEye(view, plane);
           expect(h).toBeGreaterThan(1.50);
@@ -123,6 +132,39 @@ it('keeps all four sights attached to the same cabin on both bridge sides and bo
           expect(Math.abs(y)).toBeLessThan(deck.wall);
           if (angle === 'door') expect(side * y).toBeLessThan(-1);
           if (angle === 'aisle') checkAisle(view, plane, level, deck.aisles[0]);
+        }
+      }
+    }
+  }
+});
+
+it('looks through the legroom as someone in the row stands up, without cutting through seat backs', () => {
+  const material = new MeshBasicMaterial({ side: DoubleSide });
+  for (const type of Object.values(AIRCRAFT)) {
+    const { sim, t, dock } = stand(1), plane = dock(type);
+    plane.visit.rotation.paxOut = type.seats;
+    const outbound = new BoardingCabin(plane.visit, 1, new Rng(42));
+    outbound.seated(type.seats, () => t.people.reserveSerial());
+    for (const [level, deck] of cabinOf(type).decks.entries()) {
+      const meshes = cabinSeats(deck, material);
+      for (const aisle of deck.aisles) for (const bank of [-1, 1]) {
+        const rows = outbound.passengers.filter(({ route: { seat } }) =>
+          seat.deck === level && seat.aisle === aisle && (seat.y - aisle) * bank > 0);
+        const rider = rows[Math.floor(rows.length / 2)];
+        const { seat } = rider.route;
+        rider.atRow = sim.time - rider.bagTime - rider.rowTime / 2;
+        const view = cabinCamera(sim, { plane, level, side: 1, outbound }, 'seat');
+        rider.atRow = -Infinity;
+        const eye = localEye(view, plane);
+        const which = type.id + ' ' + seat.label;
+        expect(eye.x, which).toBeCloseTo(seat.x + CONFIG.turnaround.cabin.rowOffset);
+        expect(Math.sign(eye.y), which).toBe(deck.aisles.length === 1 ? -bank : Math.sign(aisle));
+        const h = view.h! - plane.alt - deck.floor + Math.cos(view.tilt * Math.PI / 180) * view.distance;
+        const origin = new Vector3(eye.x, h, -eye.y);
+        for (const dx of [-0.075, 0, 0.075]) for (const height of [0.88, 1.2, 1.48, 1.635]) {
+          const target = new Vector3(eye.x + dx, height, -aisle).sub(origin);
+          const length = target.length();
+          expect(new Raycaster(origin, target.normalize(), 0, length).intersectObjects(meshes).length, which).toBe(0);
         }
       }
     }

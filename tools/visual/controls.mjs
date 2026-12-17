@@ -133,9 +133,13 @@ try {
     const angle = action === 'boarding' ? 'aisle' : 'door';
     await cabin(angle).click();
     await check('the ' + angle + ' view uses the close lens', await openRoom() && (await cabin(angle).getAttribute('aria-pressed')) === 'true' && await sfo('window.__sfo.stage.camera.fov > 60'));
+    await cabin('seat').click();
+    await check('Seat looks across the row during ' + action, await openRoom() && (await cabin('seat').getAttribute('aria-pressed')) === 'true' &&
+      await sfo('window.__sfo.stage.camera.fov > 60 && window.__sfo.stage.camera.near < 0.04'));
   }
   await cabin('whole').click();
-  await check('Plan reveals the complete cabin', await openRoom() && !await sfo("window.__sfo.stage.scene.getObjectByName('cabin-ceiling').visible"));
+  await check('Plan reveals the complete cabin', await openRoom() && await sfo('window.__sfo.stage.camera.near >= 0.6') &&
+    !await sfo("window.__sfo.stage.scene.getObjectByName('cabin-ceiling').visible"));
   await cabin('cutaway').click();
   await check('Rows returns to the passengers', (await cabin('cutaway').getAttribute('aria-pressed')) === 'true' && (await sfo('window.__sfo.view().distance')) < 15);
   await cabin('leave').click();

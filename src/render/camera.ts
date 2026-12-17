@@ -15,6 +15,8 @@ export interface CameraView {
   bearing: number;
   /** Degrees from straight down: 0 is a plan view, 90 is level with the horizon. */
   tilt: number;
+  /** Optional cap in metres for a preset with very close foreground detail. */
+  nearLimit?: number;
 }
 
 export interface FollowTarget {
@@ -41,6 +43,7 @@ export class MapCamera {
   tilt = 45 * DEG;
 
   private goal = { x: 0, y: 0, h: 0, distance: 5000, bearing: 0, tilt: 45 * DEG };
+  private nearLimit = Infinity;
   private stiffness = 9;
   private zoomToCursor = false;
   private follow: (() => FollowTarget | null) | null = null;
@@ -79,6 +82,7 @@ export class MapCamera {
 
   /** Move to a view. With `immediate` the camera jumps; otherwise it eases there. */
   setView(view: Partial<CameraView>, immediate = false): void {
+    this.nearLimit = view.nearLimit ?? Infinity;
     this.zoomToCursor = false;
     if (view.x !== undefined) this.goal.x = view.x;
     if (view.y !== undefined) this.goal.y = view.y;
@@ -199,7 +203,7 @@ export class MapCamera {
     this.camera.lookAt(this.x, this.h, -this.y);
     // At arm's length the usual 60 cm plane cuts off nearby shoulders,
     // the galley partition and the aisle seat beside the lens.
-    const near = Math.min(this.distance * 0.04, THREE.MathUtils.clamp(this.distance * 0.02, 0.6, 60));
+    const near = Math.min(this.nearLimit, this.distance * 0.04, THREE.MathUtils.clamp(this.distance * 0.02, 0.6, 60));
     if (Math.abs(this.camera.near - near) > near * 0.05) {
       this.camera.near = near;
       this.camera.far = 60_000;
@@ -215,8 +219,13 @@ export class MapCamera {
     this.goal.tilt = THREE.MathUtils.clamp(this.goal.tilt, MIN_TILT, MAX_TILT);
   }
 
-  private userPanned(): void {
+  private userMoved(): void {
+    this.nearLimit = Infinity;
     this.onUserMove?.();
+  }
+
+  private userPanned(): void {
+    this.userMoved();
     if (this.follow) {
       this.setFollow(null);
       this.onUserPan?.();
@@ -247,7 +256,7 @@ export class MapCamera {
     if (has('KeyV')) this.goal.tilt += 0.8 * dt;
     if (has('KeyZ', 'Equal', 'NumpadAdd')) this.goal.distance *= Math.exp(-1.6 * dt);
     if (has('KeyX', 'Minus', 'NumpadSubtract')) this.goal.distance *= Math.exp(1.6 * dt);
-    if (has('KeyQ', 'KeyE', 'KeyR', 'KeyV', 'KeyZ', 'Equal', 'NumpadAdd', 'KeyX', 'Minus', 'NumpadSubtract')) this.onUserMove?.();
+    if (has('KeyQ', 'KeyE', 'KeyR', 'KeyV', 'KeyZ', 'Equal', 'NumpadAdd', 'KeyX', 'Minus', 'NumpadSubtract')) this.userMoved();
     this.stiffness = 9;
     this.clampGoal();
   }
@@ -276,7 +285,7 @@ export class MapCamera {
       drag.moved += Math.abs(dx) + Math.abs(dy);
       if (drag.moved < 4) return;
       if (drag.mode === 'orbit') {
-        this.onUserMove?.();
+        this.userMoved();
         this.goal.bearing -= dx * 0.0055;
         this.goal.tilt -= dy * 0.0045;
         this.clampGoal();
@@ -311,7 +320,7 @@ export class MapCamera {
       'wheel',
       (e) => {
         e.preventDefault();
-        this.onUserMove?.();
+        this.userMoved();
         const scale = Math.exp(THREE.MathUtils.clamp(e.deltaY, -240, 240) * (e.ctrlKey ? 0.012 : 0.0016));
         const before = this.goal.distance;
         const after = THREE.MathUtils.clamp(before * scale, MIN_DISTANCE, MAX_DISTANCE);

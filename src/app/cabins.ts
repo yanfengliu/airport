@@ -4,13 +4,14 @@ import { MIN_DISTANCE, type CameraView } from '../render/camera.ts';
 import { cabinOf } from '../shared/cabin.ts';
 import { bridgeExtension } from '../shared/jet-bridge.ts';
 import type { Aircraft } from '../sim/airside/aircraft.ts';
+import { CONFIG } from '../sim/config.ts';
 import type { Sim } from '../sim/sim.ts';
 import { cabinWalk, type OpenCabin } from '../sim/terminal/cabin-walk.ts';
 import { decodeCarryOnKey } from '../sim/terminal/inspect.ts';
 import type { PeopleLayer } from '../render/dynamic/people-layer.ts';
 import type { SelectedEntity } from './inspect.ts';
 
-export type CabinAngle = 'cutaway' | 'aisle' | 'door' | 'whole';
+export type CabinAngle = 'cutaway' | 'aisle' | 'seat' | 'door' | 'whole';
 export type CabinAction = CabinAngle | 'deck' | 'boarding' | 'arriving' | 'leave';
 export interface CabinView extends OpenCabin {
   side: number;
@@ -101,6 +102,7 @@ export function cabinOffers(sim: Sim, time: number) {
 function activity(sim: Sim, cabin: CabinView) {
   const deck = cabinOf(cabin.plane.type).decks[cabin.level];
   let score = -1, x = deck.seats[0].x, aisle = deck.aisles[0], binSide = 0;
+  let rowX: number | undefined;
   const front = new Map<number, number>(), lastStop = new Map<number, number>();
   let walking = 0, moving = 0, seated = 0;
   cabinWalk(cabin, sim.terminals!.people, sim.time, 1, p => {
@@ -116,11 +118,12 @@ function activity(sim: Sim, cabin: CabinView) {
     if (weight > score || (weight === score && p.x > x)) {
       score = weight;
       x = p.x;
+      rowX = p.rise === undefined ? undefined : p.rider.route.seat.x;
       aisle = p.rider.route.seat.aisle;
       binSide = p.atBin === undefined ? 0 : Math.sign(p.rider.route.seat.y - aisle);
     }
   });
-  return { x, aisle, binSide, walking, moving, seated, head: front.get(aisle), lastStop: lastStop.get(aisle) };
+  return { x, aisle, rowX, binSide, walking, moving, seated, head: front.get(aisle), lastStop: lastStop.get(aisle) };
 }
 
 /** New flights with passengers crossing the threshold outrank cabins where
@@ -191,8 +194,40 @@ export function cabinCamera(sim: Sim, cabin: CabinView, angle: CabinAngle): Came
       tilt: Math.atan2(Math.hypot(dx, dy), dh) * 180 / Math.PI,
     };
   };
-  const { x, aisle, binSide, head, lastStop } = activity(sim, cabin);
+  const { x, aisle, rowX, binSide, head, lastStop } = activity(sim, cabin);
   const { door, aft, fore, radius } = plan;
+  if (angle === 'seat') {
+    // A window beside the active aisle. Align with the legroom even
+    // if the traveller is still in a cross-aisle or turning at the door.
+    let row = deck.seats[0], gap = Infinity;
+    for (const seat of deck.seats) {
+      if (seat.aisle !== aisle) continue;
+      const d = Math.abs((rowX ?? x - CONFIG.turnaround.cabin.rowOffset) - seat.x);
+      if (d < gap) {
+        row = seat;
+        gap = d;
+      }
+    }
+    // In a single aisle, prefer the less crowded side. People having
+    // to step past the lens matter more than seated neighbours. Decide
+    // once when the viewer clicks Seat, never flip underneath them.
+    let bank = deck.aisles.length === 1 ? -binSide || side : Math.sign(aisle);
+    if (deck.aisles.length === 1) {
+      let crowd = 0;
+      cabinWalk(cabin, sim.terminals!.people, sim.time, 1, p => {
+        const seat = p.rider.route.seat;
+        if (p.rise !== undefined && seat.x === row.x) {
+          crowd += Math.sign(seat.y) * (p.rise ? 4 : Math.abs(seat.y));
+        }
+      });
+      if (bank * crowd > 0.1) bank = -bank;
+    }
+    // Eye level above a 45 cm cushion, close to the window surround.
+    // The ordinary 12 cm clipping plane here slices through heads.
+    const at = bank * (deck.wall - 0.029);
+    const eye = row.x + CONFIG.turnaround.cabin.rowOffset;
+    return { ...shot(eye, at, 1.293, eye - 0.07, aisle - bank, 1.155), nearLimit: 0.035 };
+  }
   if (angle === 'door') {
     // Watch from beside the galley instead of putting the eye in a queue.
     if (cabin.inbound) return shot(door - 2.34, side * (radius + 3.1), 3.69, door + 0.21, side * (radius - 0.46), 1.02);

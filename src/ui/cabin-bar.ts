@@ -37,6 +37,7 @@ export function cabinBar(root: HTMLElement, choose: (action: CabinAction) => voi
   const angles = [
     chip('cutaway', 'Rows', 'Look down into the active rows'),
     chip('aisle', 'Aisle', 'Stand in the aisle'),
+    chip('seat', 'Seat', 'Look across the aisle from a window seat'),
     chip('door', 'Door', 'Watch passengers at the jet bridge door'),
     chip('whole', 'Plan', 'See the whole cabin'),
   ];
