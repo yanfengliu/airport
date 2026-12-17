@@ -98,3 +98,36 @@ it('retains the active cutaway shelf, then restores the correct closed doors whe
   }
   room.dispose();
 });
+
+it('reveals the complete bank behind the selected aisle without hiding the other aisle in plan', () => {
+  for (const [type, level] of [[AIRCRAFT.B789, 0], [AIRCRAFT.A388, 1]] as const) {
+    const room = new CabinRoom(type, 1, level);
+    const { floor, aisles, seats } = room.deck;
+    const banks = room.lockers.groups.filter(g => g.name === 'cabin-central-bins');
+    expect(banks).toHaveLength(2);
+    for (const aisle of aisles) {
+      const eye = new THREE.Vector3(0, floor + 4.5, -Math.sign(aisle) * 8);
+      const target = seats.find(s => s.aisle === aisle && Math.abs(s.y) < Math.abs(aisle))!;
+      const active = () => banks.filter(g => (g.getObjectByName('locker-doors') as THREE.InstancedMesh).count);
+      room.reveal(eye, -aisle);
+      room.lockers.open(target, 0.8);
+      expect(active()).toHaveLength(1);
+      const [shown] = active();
+      expect(shown.children.every(o => o.visible)).toBe(true);
+      for (const part of shown.children) if (part instanceof THREE.InstancedMesh) {
+        expect(part.count).toBeGreaterThan(1);
+        expect(part.count).toBe(part.instanceMatrix.count);
+      }
+      room.reveal(eye, aisle);
+      expect(active()).toHaveLength(0);
+      room.reveal(eye, 0);
+      expect(active()).toHaveLength(0);
+      eye.y = floor + 12;
+      room.reveal(eye, 0);
+      for (const bank of room.lockers.groups) {
+        expect((bank.getObjectByName('locker-shelves') as THREE.InstancedMesh).count).toBe(0);
+      }
+    }
+    room.dispose();
+  }
+});

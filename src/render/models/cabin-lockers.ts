@@ -112,16 +112,21 @@ export class CabinLockers {
 
   /** Close the last frame's doors first. Reset only those instances that
    * were moved. No state survives seeking backwards or hiding a traveller. */
-  reveal(eye: Vector3, inside: boolean): void {
+  reveal(eye: Vector3, height: number, focusZ: number): void {
     for (const panel of this.active) {
       panel.opening = 0;
       panel.at = panel.index;
       install(panel, true);
     }
     this.active.clear();
+    // Above a 45° sightline to seated shoulders, cut the window banks
+    // too. Otherwise the plan loses the outer seats along one whole side.
+    const sideView = Math.abs(eye.z) > this.wall && height - 1 < Math.abs(eye.z);
     for (const rack of this.banks) {
       const { shelves, doors } = rack;
-      rack.shown = inside || !rack.centre && rack.side * eye.z > this.wall;
+      // Looking into the nearer aisle shows its complete centre rack.
+      // Looking beyond it cuts that rack so the other aisle stays clear.
+      rack.shown = height < CEILING || sideView && rack.side * eye.z > 0 && (!rack.centre || rack.side * focusZ > SHELF.front);
       rack.base.visible = rack.shown;
       shelves.count = doors.count = rack.shown ? doors.instanceMatrix.count : 0;
     }

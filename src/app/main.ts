@@ -24,6 +24,7 @@ import { garageRoofs } from '../render/static/garage-decks.ts';
 import { ParkedCars } from '../render/static/parked-cars.ts';
 import { parkedCars, parkingLots } from '../shared/parking.ts';
 import { wingOver } from '../render/models/aircraft.ts';
+import { CEILING } from '../render/models/cabin-bin.ts';
 import { loadModels, type Models } from '../render/models/library.ts';
 import { Stage, approachHaze, hazeFor } from '../render/stage.ts';
 import { buildStaticWorld, lampLevel } from '../render/world.ts';
@@ -184,7 +185,7 @@ async function start(): Promise<void> {
   // Base the section on the eye, so the first manual orbit in the aisle
   // doesn't cut away the bridge or snap the lens back to the map view.
   const eyeHeight = (room: CabinView) => stage.camera.position.y - room.plane.alt - cabinOf(room.plane.type).decks[room.level].floor;
-  const cutBridges = () => cabin ? eyeHeight(cabin) > 2.014 : inside !== 'off';
+  const cutBridges = () => cabin ? eyeHeight(cabin) >= CEILING : inside !== 'off';
   const updateBridges = () => {
     bridgeOpen = cutBridges();
     showBridgeInterior(bridgeOpen, inside !== 'arrivals');
@@ -596,7 +597,7 @@ async function start(): Promise<void> {
     const prior = cabin;
     cabin = inside === 'off' || inside === 'departures'
       ? cabinUnderCamera(sim, poseTime, camera.view(), cabin) : undefined;
-    if (prior && !cabin && (presetId === 'cabin' || prior.plane.visit.doorsClosed && eyeHeight(prior) < 2.014)) leaveCabin(prior);
+    if (prior && !cabin && (presetId === 'cabin' || prior.plane.visit.doorsClosed && eyeHeight(prior) < CEILING)) leaveCabin(prior);
     if (bridgeOpen !== cutBridges()) updateBridges();
     if (cabin && (offersFor !== sim || offersAt !== sim.time)) {
       offersFor = sim;
@@ -623,7 +624,7 @@ async function start(): Promise<void> {
     // Brake lights are visible even with the running lights switched off.
     world.lights.begin(lampLevel(stage.day) * stage.lampGain);
     const lamps = stage.day < 0.85 ? world.lights : null;
-    const cut = cabin && { plane: cabin.plane, level: cabin.level, eye: stage.camera.position };
+    const cut = cabin && { plane: cabin.plane, level: cabin.level, eye: stage.camera.position, focus };
     aircraftLayer.update(sim.airside.aircraft, owed / CONFIG.dt, lamps, poseTime, rampJob, cut);
     gseLayer.update(sim.airside.aircraft, poseTime, owed / CONFIG.dt, camera.distance, rampJob);
     bridgeLayer.update(sim.airside.aircraft, sim.time + owed);

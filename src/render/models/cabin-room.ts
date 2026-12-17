@@ -103,12 +103,12 @@ export class CabinRoom {
   }
 
   /** Eye in the local body frame used by the aircraft renderer. */
-  reveal(eye: THREE.Vector3): void {
+  reveal(eye: THREE.Vector3, focusZ = 0): void {
     const h = eye.y - this.deck.floor;
     const below = h < CEILING;
     const inside = below && Math.abs(eye.z) < this.deck.wall;
     this.top.visible = inside || below && Math.abs(eye.x - this.cabin.door) < 0.54;
-    this.lockers.reveal(eye, below);
+    this.lockers.reveal(eye, h, focusZ);
     for (const { side, wall } of this.sides) {
       wall.visible = below || -side * eye.z < this.deck.wall;
     }

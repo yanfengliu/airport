@@ -53,6 +53,7 @@ export interface CabinCut {
   plane: Aircraft;
   level: number;
   eye: THREE.Vector3;
+  focus?: THREE.Vector3;
 }
 
 export class AircraftLayer {
@@ -204,7 +205,8 @@ export class AircraftLayer {
         this.roomFrame.matrix.copy(this.matrix);
         this.roomFrame.matrixWorldNeedsUpdate = true;
         this.room.interior.light.place(a, cut.level);
-        this.room.interior.reveal(cut.eye.clone().applyMatrix4(this.matrix.clone().invert()));
+        const body = this.matrix.clone().invert();
+        this.room.interior.reveal(cut.eye.clone().applyMatrix4(body), cut.focus?.clone().applyMatrix4(body).z);
       }
       this.colour.set(a.airline.colour);
       if (entry.livery) {
