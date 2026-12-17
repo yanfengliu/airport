@@ -112,13 +112,15 @@ export function withCabinMotion(model: Model): Model {
             rotate(y(child ? 0.71 : 0.73), 0.087 * size, (child ? 0.025 : 0.189) * slide + bob,
               (child ? 0.222 : 0.092) * slide, (left ? -0.19 : -0.08) * gather, (left ? -gatherRoom : gatherRoom) * gather,
               (left ? 1 : -1) * (child ? 0.109 : 0.163) * size);
-            squeeze(child ? 0.472 : 0.428, 1 - (child ? 0.74 : 0.79) * ease(time, 0.035, child ? 0.74 : 0.58));
+            squeeze(child ? 0.462 : 0.413, 1 - (child ? 0.74 : 0.79) * ease(time, 0.035, child ? 0.74 : 0.58));
           } else {
             const hip = b === 0, spine = b === 1 || b === 2, neck = b === 4;
             const high = child ? 0.02 : hip ? 0.259 : spine ? 0.203 : neck ? headRise : headRise * 0.48 + 0.117;
             const fore = child ? (b < 2 ? 0.356 : spine ? 0.303 : neck ? 0.207 : 0.246) :
               hip ? 0.174 : spine ? 0.182 : neck ? 0.164 : b === 3 ? Math.min(0.185, 0.437 - camera * size) : 0.166;
-            if (b === 7 || b === 11) rotate(y(child ? 0.874 : 0.974), 0.060 * size, high * lift + bob, fore * slide, -0.42 * slide);
+            // Seated elbows start 18 degrees farther forward. During
+            // the rise gather them before the next tray comes into reach.
+            if (b === 7 || b === 11) rotate(y(child ? 0.874 : 0.974), 0.060 * size, high * lift + bob, fore * slide, -0.11 * slide);
             else m.makeTranslation(0, high * lift + bob, fore * slide + (child ? 0 : 0.026 * rock));
             if (child && b < 2) squeeze(0.35, 1 - 0.47 * slide);
             if (!child && hip) squeeze(0.297, 1 - 0.43 * lift);
