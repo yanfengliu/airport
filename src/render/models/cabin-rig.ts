@@ -9,6 +9,33 @@ export function ease(t: number): number {
   return t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
 }
 
+/** Bones occupy three consecutive vec4s in the crowd shader. */
+export function readBone(row: Float32Array, b: number, matrix = new Matrix4()): Matrix4 {
+  const i = b * 12;
+  return matrix.set(row[i], row[i+1], row[i+2], row[i+3], row[i+4], row[i+5], row[i+6], row[i+7],
+    row[i+8], row[i+9], row[i+10], row[i+11], 0, 0, 0, 1);
+}
+
+export function writeBone(row: Float32Array, b: number, matrix: Matrix4): void {
+  const m = matrix.elements;
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 4; j++) row[12*b + 4*i + j] = m[4*j + i];
+}
+
+/** Move a segment from p to start and turn it to reach its new end.
+ * Takes ownership of the two direction vectors. */
+export function orientLimb(matrix: Matrix4, p: Vector3, start: Vector3, bone: Vector3, aim: Vector3): Matrix4 {
+  const k = aim.length() / bone.length();
+  const turn = new Quaternion().setFromUnitVectors(bone.normalize(), aim.normalize());
+  matrix.makeRotationFromQuaternion(turn).setPosition(start);
+  if (Math.abs(1 - k) > 1e-5) {
+    // If the two anchors are just out of reach, adjust only along the bone.
+    const { x, y, z } = bone, s = k - 1;
+    matrix.multiply(new Matrix4().set(1+s*x*x, s*x*y, s*x*z, 0, s*y*x, 1+s*y*y, s*y*z, 0,
+      s*z*x, s*z*y, 1+s*z*z, 0, 0, 0, 0, 1));
+  }
+  return matrix.multiply(new Matrix4().makeTranslation(-p.x, -p.y, -p.z));
+}
+
 export class CabinRig {
   readonly actor: Model;
   readonly bind: Vector3[] = [];
@@ -41,11 +68,8 @@ export class CabinRig {
 
   sample(frame: number): void {
     const m = this.actor.poses!;
-    for (let b = 0; b < this.pose.length; b++) {
-      const k = frame * this.result.length + 12 * b;
-      this.pose[b].set(m[k], m[k+1], m[k+2], m[k+3], m[k+4], m[k+5], m[k+6], m[k+7],
-        m[k+8], m[k+9], m[k+10], m[k+11], 0, 0, 0, 1);
-    }
+    const offset = frame * this.pose.length;
+    for (let b = 0; b < this.pose.length; b++) readBone(m, offset + b, this.pose[b]);
   }
 
   joint(b: number): Vector3 {
@@ -65,21 +89,8 @@ export class CabinRig {
     const joint = from.clone().addScaledVector(axis, along);
     const pole = bend.addScaledVector(axis, -bend.dot(axis)).normalize();
     joint.addScaledVector(pole, Math.sqrt(Math.max(0, u * u - along * along)));
-    this.orient(b, from, arm, joint.clone().sub(from));
-    this.orient(b + 1, joint, lower, target.clone().sub(joint));
-  }
-
-  private orient(b: number, from: Vector3, bone: Vector3, aim: Vector3): void {
-    const p = this.bind[b], k = aim.length() / bone.length();
-    const turn = new Quaternion().setFromUnitVectors(bone.normalize(), aim.normalize());
-    const matrix = this.pose[b].makeRotationFromQuaternion(turn).setPosition(from);
-    if (Math.abs(1 - k) > 1e-5) {
-      // If the two anchors are just out of reach, adjust only along the bone.
-      const { x, y, z } = bone, s = k - 1;
-      matrix.multiply(new Matrix4().set(1+s*x*x, s*x*y, s*x*z, 0, s*y*x, 1+s*y*y, s*y*z, 0,
-        s*z*x, s*z*y, 1+s*z*z, 0, 0, 0, 0, 1));
-    }
-    matrix.multiply(new Matrix4().makeTranslation(-p.x, -p.y, -p.z));
+    orientLimb(this.pose[b], this.bind[b], from, arm, joint.clone().sub(from));
+    orientLimb(this.pose[b+1], this.bind[b+1], joint, lower, target.clone().sub(joint));
   }
 
   palm(right: boolean, target: Vector3, pole: Vector3): void {
@@ -90,10 +101,7 @@ export class CabinRig {
 
   /** Return one shader pose row. The caller copies it before the next sample. */
   finish(): Float32Array {
-    for (let b = 0; b < this.pose.length; b++) {
-      const m = this.pose[b].elements;
-      for (let i = 0; i < 3; i++) for (let j = 0; j < 4; j++) this.result[12*b + 4*i + j] = m[4*j + i];
-    }
+    for (let b = 0; b < this.pose.length; b++) writeBone(this.result, b, this.pose[b]);
     return this.result;
   }
 }
