@@ -19,6 +19,7 @@ import { FootShadows } from './foot-shadows.ts';
 import { CabinLight } from '../models/cabin-light.ts';
 import type { CabinLockers } from '../models/cabin-lockers.ts';
 import { cabinOf, CABIN_STAIRS } from '../../shared/cabin.ts';
+import { JET_BRIDGE, sillPlateLength } from '../../shared/jet-bridge.ts';
 import { overheads, parkedCase } from '../models/cabin-bin.ts';
 import { binMotion } from '../models/bin-motion.ts';
 import { BIN_ACTION, binPhase } from '../models/bin-timing.ts';
@@ -62,6 +63,7 @@ export class CabinPassengers {
   private readonly origin = new Matrix4();
   private readonly centre = new Vector3();
   private readonly stored: CabinWalker[] = [];
+  private cabLength = 0;
 
   constructor(models: Models | null) {
     this.models = models;
@@ -106,20 +108,22 @@ export class CabinPassengers {
   crossing(look: Appearance, frame: number, style: string | undefined, key: number,
     x: number, y: number, h: number, face: number, distance: number, gait: number, offset: number, walking: boolean,
     bag: (id: number, x: number, y: number, h: number) => void): boolean {
-    const approach = distance + 2.5, transition = 0.9;
-    const amount = ease(approach / transition);
-    if (!amount) return false;
+    // The whole family is already in single file on the level cab.
+    // Shorten the step at its swivel before moving a roller inwards.
+    const pace = aisleStride(look.size) * (look.child ? 0.76 : 1);
+    const step = ease((distance + this.cabLength) / pace);
+    if (!step) return false;
     const roller = style ? travelModel(this.models, style, key) : undefined;
     if (style && !roller?.info.grip) return false;
     const actor = this.passage(look);
     if (style) placeTravelBag(this.matrix, this.models, style, look.walker.model, frame, look.size,
       0, 0, 0, -Math.PI / 2, 0, TRAILING_BAG, 0, walking, false, key);
-    const pace = aisleStride(look.size) * (look.child ? 0.76 : 1);
-    // Stand the case up at the side. Wait for the next person to be
-    // halfway into the short step, then draw it in over one stride.
+    // Stand the case up at the side, then draw it in over one stride.
+    const approach = distance + 2.5, transition = 0.9;
+    const tilt = ease(approach / transition);
     const following = approach - CONFIG.turnaround.bridge.rollerSpacing;
     const across = ease((following - transition / 2) / pace);
-    const { pose, retract } = aisleMotion(actor.rig, frame, look.size, roller, this.matrix, amount, gait / pace + offset, across);
+    const { pose, retract } = aisleMotion(actor.rig, frame, look.size, roller, this.matrix, step, gait / pace + offset, across, tilt);
     actor.draw(pose, x, y, h, face, look.outfit, look.size);
     if (style && roller) {
       this.matrix.premultiply(placement(this.origin, x, y, h, face));
@@ -141,6 +145,7 @@ export class CabinPassengers {
     if (!cabin) return;
     const { plane } = cabin;
     this.light.place(plane, cabin.level);
+    this.cabLength = JET_BRIDGE.door - JET_BRIDGE.drum + sillPlateLength(plane.type);
     this.passes.mesh.count = 0;
     const bays = overheads(cabinOf(plane.type), cabin.level).bySeat;
     const c = Math.cos(plane.heading), s = Math.sin(plane.heading);

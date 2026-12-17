@@ -1,6 +1,6 @@
 // Through a swivel, families tuck into single file. A trailing member follows the
 // same bend as the leader rather than stepping backwards through the wall at the corner.
-import type { WalkwayPoint } from '../../shared/jet-bridge.ts';
+import { JET_BRIDGE, type WalkwayPoint } from '../../shared/jet-bridge.ts';
 import { bridgeOffset, BRIDGE_FILE_SPACING, BRIDGE_FLOW, BRIDGE_ROW_DEPTH, type People } from '../../sim/terminal/people.ts';
 
 interface Turn {
@@ -27,6 +27,7 @@ interface Bend {
 const BODY_GAP = 0.475;
 const PIVOT = 0.39;
 const FADE = 0.58;
+const FILE_AT = 2.15;
 
 function bendsBehind(turn: Turn, file: number): Bend[] | undefined {
   const { points, start, step } = turn;
@@ -67,13 +68,16 @@ export function turningParty(people: People, id: number, x: number, y: number, a
   const entrance = step === -1 ? points.at(-1)! : points[first];
   const sill = door ?? entrance;
   let near = Math.min(Math.hypot(x - sill.x, y - sill.y), Math.hypot(x - entrance.x, y - entrance.y));
+  // Stay in file until the last arrival has cleared the cab. Starting
+  // to walk abreast here brings the follower's hand into a backpack.
+  if (passage && step < 0) near -= JET_BRIDGE.door - JET_BRIDGE.drum - FILE_AT;
   near = passage ? Math.max(0, near - fileLength) : 0;
   for (let i = first + 1; i + 1 < points.length; i++) {
     const a = points[i - 1], b = points[i], c = points[i + 1];
     const ax = b.x - a.x, ay = b.y - a.y, bx = c.x - b.x, by = c.y - b.y;
     if (ax * bx + ay * by < 0.85 * Math.hypot(ax, ay) * Math.hypot(bx, by)) near = Math.min(near, Math.hypot(x - b.x, y - b.y));
   }
-  if (near >= 3.15) return null;
+  if (near >= FILE_AT + 1) return null;
   // A reader can be closer to the turn than the length of a single stride. Follow
   // the distance walked so the family cannot jump across a bend between ticks.
   let start = step < 0 ? points.length - 1 : first;
@@ -85,7 +89,7 @@ export function turningParty(people: People, id: number, x: number, y: number, a
     along -= length;
     start += step;
   }
-  const turn: Turn = { points, step, start, along, narrow: Math.min(1, 3.15 - near), bags };
+  const turn: Turn = { points, step, start, along, narrow: Math.min(1, FILE_AT + 1 - near), bags };
   if (fileLength) turn.bends = bendsBehind(turn, fileLength);
   return turn;
 }

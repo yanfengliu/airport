@@ -71,7 +71,7 @@ function upright(rig: CabinRig, scale: number, bag: Model, matrix: Matrix4, amou
 /** The ordinary travel matrix is in actor-local metres, facing +Z. Use the
  * same short pace behind a roller even if this passenger has no bag. */
 export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Model | undefined,
-  matrix: Matrix4, amount: number, phase?: number, across = 1): { pose: Float32Array; retract: number } {
+  matrix: Matrix4, amount: number, phase?: number, across = 1, tilt = amount): { pose: Float32Array; retract: number } {
   rig.sample(frame);
   if (amount <= 0) return { pose: rig.finish(), retract: 0 };
   const { pose: bones, bind } = rig;
@@ -107,7 +107,7 @@ export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Mod
     bones[b].scale(new Vector3(Math.min(1, (0.214 / size - d * 0.144) / w), 1,
       Math.min(1, (0.275 / size - w * 0.143) / d)));
   }
-  const reach = bag ? upright(rig, size, bag, matrix, amount, across) : undefined;
+  const reach = bag && tilt ? upright(rig, size, bag, matrix, tilt, across) : undefined;
   const shoulder = bind[11].y, width = Math.min(1, 0.663 / size);
   const span = child ? 0.58 : shoulder < 1.25 ? 0.85 : 1;
   const outward = child ? 0.018 : 0.035 / size;
@@ -121,13 +121,13 @@ export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Mod
     e[12] += b < 10 ? outward : -outward;
   }
   const pose = rig.finish();
-  if (amount < 1) {
+  if (amount < 1 || (bag && tilt < 1)) {
     const clip = rig.actor.poses!, offset = frame * pose.length;
     // Tuck the coat before moving the case in. Its gripping hand must
     // travel at exactly the same rate as the handle.
     const early = 1 - (1 - amount) ** 2;
     for (let i = 0; i < pose.length; i++) {
-      const w = i < 10 * 12 || i >= 14 * 12 ? early : amount;
+      const w = bag && i >= 10 * 12 && i < 14 * 12 ? tilt : early;
       pose[i] = w * pose[i] + (1 - w) * clip[offset + i];
     }
   }

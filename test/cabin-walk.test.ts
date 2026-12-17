@@ -4,13 +4,15 @@ import { claimPalm } from '../src/render/models/claim-motion.ts';
 import { carryOnModel, CHECKED_STYLES, pulledGrip } from '../src/render/models/luggage.ts';
 import { PeopleLayer, CHILD } from '../src/render/dynamic/people-layer.ts';
 import { cabinOf } from '../src/shared/cabin.ts';
+import { turningParty, memberOnTurn } from '../src/render/dynamic/bridge-formation.ts';
+import { posedVertices } from './helpers/posed.ts';
 import { Aircraft } from '../src/sim/airside/aircraft.ts';
 import type { Visit } from '../src/sim/airside/flights.ts';
 import { AIRCRAFT, AIRLINES } from '../src/sim/fleet.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { BoardingCabin, LandingCabin } from '../src/sim/terminal/cabin-traffic.ts';
 import { cabinWalk, type OpenCabin } from '../src/sim/terminal/cabin-walk.ts';
-import { BRIDGE_FLOW, People, ROLE } from '../src/sim/terminal/people.ts';
+import { BRIDGE_FILE_SPACING, BRIDGE_FLOW, People, ROLE } from '../src/sim/terminal/people.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 
 const models = loadModelsFromDisk(['traveller-92f20c', CHILD, 'spinner-suitcase-1a55f1']);
@@ -23,6 +25,7 @@ it('keeps the case in the same palm on the same stride across either boarding do
   layer.floors = [false, false, false];
   const styles = new Set<string>(), rigs = new Set<string>();
   const point = new Vector3();
+  let toe = 0, heel = 0;
   let crossing = 0, maxError = 0, step = 0, tail = 0, entry = Infinity;
   for (const side of [-1, 1]) for (const serial of [1, 5, 8, 10, 11, 14]) {
     const people = new People(2, [], () => 0);
@@ -63,6 +66,14 @@ it('keeps the case in the same palm on the same stride across either boarding do
         const live = { ...cast.get(name)!, poses: shader.uniforms.uPoses.value.image.data };
         const wrist = claimPalm(live, frame, 1, new Vector3()).applyMatrix4(at);
         const z = at.elements[14], distance = room.radius + side * z, inside = distance >= -0.0001;
+        // The full bridge stride can kick the heels of the person
+        // ahead. Measure the two extremes as the file approaches.
+        if (distance > -3.15 && distance < -2.3) {
+          for (const v of posedVertices(live, frame, at)) if (v.bone >= 14 && v.bone <= 21) {
+            toe = Math.max(toe, side * (v.at.z - z));
+            heel = Math.max(heel, side * (z - v.at.z));
+          }
+        }
         bags[0].getMatrixAt(0, at);
         // Only the shell crossing the following passenger's footpath
         // limits their next step. A tilted case farther out is clear.
@@ -97,6 +108,8 @@ it('keeps the case in the same palm on the same stride across either boarding do
       }
     }
   }
+  expect(toe).toBeGreaterThan(0.2);
+  expect(toe + heel).toBeLessThan(BRIDGE_FILE_SPACING);
   expect(entry).toBeGreaterThan(-1.12);
   expect(tail).toBeGreaterThan(0.4);
   expect(tail).toBeLessThan(0.54);
@@ -105,6 +118,17 @@ it('keeps the case in the same palm on the same stride across either boarding do
   expect(styles.size).toBe(3);
   expect(maxError).toBeLessThan(0.002);
   expect(step).toBeLessThan(0.09);
+});
+
+it('keeps companions in file until both have cleared the bridge cab', () => {
+  const p = new People(2, [], () => 0);
+  const id = p.add(ROLE.passenger, 0, 0, 0, 1, 0, 0, 2);
+  p.followBridge(id, path, BRIDGE_FLOW.arriving);
+  for (let t = 0.5; t <= 3.5; t += 0.5) p.step(t, 0.5, 0, 1);
+  const turn = turningParty(p, id, p.x[id], p.y[id], 1)!;
+  const first = memberOnTurn(turn, 0, 2), next = memberOnTurn(turn, 1, 2);
+  expect(first.x).toBeCloseTo(next.x, 5);
+  expect(first.y - next.y).toBeCloseTo(BRIDGE_FILE_SPACING, 5);
 });
 
 for (const size of [1, 2, 3, 4]) for (const inbound of [true, false]) {

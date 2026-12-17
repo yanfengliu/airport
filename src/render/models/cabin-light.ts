@@ -81,7 +81,7 @@ export class CabinLight {
       previous.call(material, shader, renderer);
       shader.uniforms.uPort = { value: this.port };
       shader.uniforms.uBins = { value: this.bins };
-      // The final 2.5 m in the passage batch still use the bridge lamps.
+      // From the cab pivot to the sill, passage actors use the bridge lamps.
       // Ramp up over the first half metre inside, using the owner's distance
       // for a trailing roller whose wheels may still be on the other floor.
       if (entry) {
