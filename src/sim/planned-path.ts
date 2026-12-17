@@ -575,9 +575,14 @@ export function plannedPathForEntity(
     // (`Terminals.plannedPath`). Until 8 December the way shown was the walking grid's own, from
     // the middle of one cell to the middle of the next, which nobody walks: a staircase down every
     // hall that runs aslant the grid, straight across the ropes of a line.
-    const points = overTheFloor((floor, x, y) => t.plan.heightAt(floor, x, y), t.plannedPath(idx));
+    const path = t.plannedPath(idx);
+    const points = overTheFloor((floor, x, y) => t.plan.heightAt(floor, x, y), path);
     const last = points[points.length - 1] ?? { x: t.people.x[idx], y: t.people.y[idx], h: t.people.h[idx] + PATH_LIFT };
-    const destFloor: FloorLevelHint = last.h < 2.2 ? (t.people.curb[idx] > 0 ? 'off' : 'arrivals') : 'departures';
+    // A sloping arrivals hall can be higher than a neighbouring gate.
+    // Off-grid stretches on curbs and bridges keep their own cutaway.
+    const level = path.at(-1)?.floor;
+    const destFloor: FloorLevelHint = level === undefined || level < 0 ? floorHint
+      : level === FLOOR.arrivals ? 'arrivals' : 'departures';
     return {
       points,
       destination: { x: last.x, y: last.y, h: last.h, label: info?.headingTo ?? 'Destination', floorHint: destFloor },

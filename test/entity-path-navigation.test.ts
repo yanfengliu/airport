@@ -17,7 +17,7 @@ import {
 } from '../src/sim/planned-path.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { FLOOR } from '../src/sim/terminal/plan.ts';
-import { ROLE } from '../src/sim/terminal/people.ts';
+import { CURB_FLOW, ROLE } from '../src/sim/terminal/people.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 
 const layout = loadLayoutFromDisk();
@@ -159,7 +159,15 @@ describe('Entity planned paths, destinations, and floor-level switching', () => 
       if (item.ref.kind === 'person') {
         expect(plan!.walker).toBe(item.ref.serial);
         const t = sim.terminals!;
-        const h = t.people.h[t.personBySerial(item.ref.serial)];
+        const idx = t.personBySerial(item.ref.serial);
+        const h = t.people.h[idx];
+        const end = t.plannedPath(idx).at(-1)!;
+        if (t.people.curb[idx] === CURB_FLOW.leaving) {
+          expect(plan!.destination!.floorHint, item.label + ' keeps the curb in view').toBe(hint);
+        } else if (end.floor >= 0) {
+          expect(plan!.destination!.floorHint, item.label + ' ends on the planned storey')
+            .toBe(end.floor === FLOOR.arrivals ? 'arrivals' : 'departures');
+        }
         expect(plan!.points[0].h - h).toBeGreaterThan(0);
         expect(plan!.points[0].h - h).toBeLessThan(0.02);
         if (plan!.active) {
