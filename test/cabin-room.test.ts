@@ -26,6 +26,21 @@ it.each(Object.values(AIRCRAFT))('keeps the entrance, aisles and sightlines clea
       const centre = group.children.filter(o => o.name === 'cabin-central-bins');
       expect(centre).toHaveLength(deck.aisles.length === 2 ? 2 : 0);
       for (const bin of bins) expect(new THREE.Box3().setFromObject(bin).min.y - floor).toBeGreaterThan(1.679);
+      // Check the actual cart fronts and retaining tabs on both sides of
+      // the crew door, and the space where service staff would stand.
+      const width = deck.wall - 0.459;
+      const count = Math.floor((width - 0.02) / (0.301 + 0.013));
+      expect(count).toBeGreaterThanOrEqual(2);
+      for (let i = 0; i < count; i++) {
+        const y = side * (0.459 + (i + 0.5) * (width - 0.02) / count);
+        for (const [h, inset] of [[0.60, 0.493], [1.023, 0.547]]) {
+          const hit = through(door, y, h, 1, 0, 0);
+          expect(hit.object.name).toBe('cabin-forward-bulkhead');
+          expect(cabin.fore - hit.point.x).toBeCloseTo(inset, 3);
+          expect(hit.distance).toBeGreaterThan(0.65);
+        }
+      }
+      expect(cabin.fore - through(door, 0, 0.93, 1, 0, 0).point.x).toBeLessThan(0.16);
       if (!level) {
         for (const x of [door - 0.50, door, door + 0.50]) {
           for (const h of [0.01, 1.2, 1.97]) {
