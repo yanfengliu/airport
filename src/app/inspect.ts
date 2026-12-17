@@ -12,6 +12,8 @@ import type { Aircraft } from '../sim/airside/aircraft.ts';
 import { NOT_YET } from '../sim/airside/flights.ts';
 import { secondsOfDay } from '../sim/behaviour/time/day.ts';
 import { AIRCRAFT, AIRLINE_BY_CODE, DESTINATIONS } from '../sim/fleet.ts';
+import { inWorld } from '../sim/terminal/cabin-inspect.ts';
+import { carryOnKey } from '../sim/terminal/inspect.ts';
 import {
   floorHintForEntity,
   inspectGarageCar,
@@ -334,7 +336,9 @@ export function entityWorldPosition(sim: Sim, entity: SelectedEntity, sources: P
     const t = sim.terminals;
     if (!t) return null;
     const idx = t.personBySerial(entity.serial);
-    return idx >= 0 ? { x: t.people.x[idx], y: t.people.y[idx], h: t.people.h[idx] } : null;
+    if (idx >= 0) return { x: t.people.x[idx], y: t.people.y[idx], h: t.people.h[idx] };
+    const aboard = t.onBoard(entity.serial, 0, sim.time);
+    return aboard ? inWorld(aboard.plane, aboard.walker) : null;
   }
   if (entity.kind === 'bag') {
     return (
@@ -760,6 +764,7 @@ export function describeEntity(
       ['Heading to', headingToValue(p.headingTo, plan, fromLabel, onSelect)],
     ];
     if (p.category === 'passenger') {
+      if (p.seats) rows.push([p.seats.length > 1 ? 'Seats' : 'Seat', p.seats.join(', ')]);
       if (p.flightSummary) {
         const plane = aircraftForVisit(sim, p.visitId);
         const gate = p.arrivalVia ? `Stand ${p.gate} → ${p.arrivalVia}` : p.gate ? `Gate ${p.gate}` : null;
@@ -778,6 +783,11 @@ export function describeEntity(
           title: `Inspect ${b.tagLabel}`,
           onClick: () => onSelect({ kind: 'bag', id: b.id }),
         }));
+        if (p.seats) for (let i = 0; i < p.carryOnCount; i++) {
+          const id = carryOnKey(p.serial, i);
+          links.push({ label: 'Carry-on · ' + p.seats[i], title: 'Inspect carry-on',
+            onClick: () => onSelect({ kind: 'bag', id }) });
+        }
         const summaryParts: string[] = [];
         if (p.bags.length) summaryParts.push(`${p.bags.length} checked`);
         if (p.carryOnCount > 0) summaryParts.push(`${p.carryOnCount} carry-on`);
@@ -817,7 +827,7 @@ export function describeEntity(
     ['Now', b.now],
     ['Heading to', headingToValue(b.headingTo, plan, fromLabel, onSelect)],
   ];
-  const ownerAlive = b.ownerSerial !== null && t.personBySerial(b.ownerSerial) >= 0;
+  const ownerAlive = b.ownerSerial !== null && (t.personBySerial(b.ownerSerial) >= 0 || !!t.onBoard(b.ownerSerial));
   rows.push([
     'Belongs to',
     ownerAlive && b.ownerSerial !== null

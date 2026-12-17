@@ -5,6 +5,7 @@
 // so that a whole terminal's crowd stays cheap to draw.
 
 import * as THREE from 'three';
+import { carryOnKey } from '../../sim/terminal/inspect.ts';
 import { foundryPassengers, foundryStaff } from '../models/foundry-wardrobe.ts';
 import { withClaimMotions } from '../models/claim-motion.ts';
 import { passFrame, registerMotion } from '../models/register-motion.ts';
@@ -849,7 +850,7 @@ export class PeopleLayer {
         // then a cabin bag; none while the claim draws cases they have taken off a belt, in their
         // hands or set down for customs.
         const checked = people.departureCases.get(id)?.[member];
-        const key = checked ?? -(serial * 8 + member + 1);
+        const key = checked ?? carryOnKey(serial, member);
         const style = !cases?.length && this.bags.available && member < luggage
           ? checked !== undefined ? checkedStyle(key) : personalStyle(key, people.role[id] === ROLE.crew) : undefined;
         /** The clip they are drawn in with their bag in hand, where their model has it; else `bare`. */

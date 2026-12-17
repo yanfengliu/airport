@@ -376,7 +376,7 @@ function isSomewhere(sim: Sim, entity: SimEntityRef): boolean {
     case 'baggageWorker':
       return t !== null && t.baggageLogistics.worker(entity.id) !== undefined;
     case 'person':
-      return t !== null && t.personBySerial(entity.serial) >= 0;
+      return t !== null && (t.personBySerial(entity.serial) >= 0 || !!t.onBoard(entity.serial));
     case 'bag':
       return t !== null && t.bagWorldHint(entity.id, sim.time) !== null;
   }

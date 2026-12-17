@@ -20,7 +20,9 @@ export interface InspectedBagLink {
 
 export interface PersonInspection {
   serial: number;
+  /** A party wholly on board has a seat record but no walking slot (-1). */
   personId: number;
+  seats?: string[];
   category: 'passenger' | 'staff';
   roleLabel: string;
   partySize: number;
@@ -213,9 +215,13 @@ export function describeClaimStage(
   return { now: `Queued on intake belt feeding ${hallName} ${beltLabel}`, short: `Feeding ${beltLabel}`, handler: 'Inbound Baggage Handler' };
 }
 
-/** Decode a negative carry-on bag key (`-(serial * 8 + member + 1)`) back to its owning person's serial and member index. */
+/** Personal bags keep one key from the curb through the overhead bin. */
+export function carryOnKey(serial: number, member: number): number {
+  return -(serial * 8 + member + 1);
+}
+
 export function decodeCarryOnKey(key: number): { serial: number; member: number } | null {
-  if (key >= 0) return null;
+  if (key >= 0 || !Number.isSafeInteger(key)) return null;
   const raw = -key - 1;
   const member = raw % 8;
   const serial = Math.floor(raw / 8);

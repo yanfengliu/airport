@@ -1,7 +1,54 @@
 import { expect, it } from 'vitest';
+import { describeEntity, entityLevel, entityWorldPosition, type PickSources, type SelectedEntity } from '../src/app/inspect.ts';
 import { Sim } from '../src/sim/sim.ts';
+import type { Occupant } from '../src/sim/terminal/cabin-traffic.ts';
+import { carryOnKey } from '../src/sim/terminal/inspect.ts';
 import { BRIDGE_FLOW } from '../src/sim/terminal/people.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
+
+/** A closed bin and an off-screen passenger both have no drawn position.
+ * The inspector and Follow must still have a subject. Exercise the links
+ * themselves so a pick that merely returns a key cannot pass. */
+function inspectOnBoard(sim: Sim, riders: Occupant[], arriving: boolean) {
+  const t = sim.terminals!, { serial, bags, size } = riders[0].party;
+  const hidden = { positionOfBag: () => null, positionOfPerson: () => null };
+  const sources = { people: hidden, gse: hidden, baggageLogistics: hidden } as unknown as PickSources;
+  const person = { kind: 'person' as const, serial };
+  const links = (subject: SelectedEntity) => {
+    const info = describeEntity(sim, subject, true, sources, q => targets.push(q))!;
+    expect(info.kind).toBe(subject.kind);
+    expect(info.canFollow).not.toBe(false);
+    expect(entityLevel(sim, subject)).not.toBeNull();
+    expect(entityWorldPosition(sim, subject, sources)?.h).toBeGreaterThan(1);
+    return info.rows.flatMap(([, value]) => typeof value === 'string' ? [] : value.links);
+  };
+  const targets: SelectedEntity[] = [];
+  expect(t.personBySerial(serial)).toBe(-1);
+  const seats = riders.map(r => r.route.seat.label);
+  const info = t.inspectPerson(serial)!;
+  expect(info.seats).toEqual(seats);
+  expect(info.roleLabel.startsWith('Arriving')).toBe(arriving);
+  expect(info.partySize).toBe(size);
+  const cases = links(person).filter(q => q.title === 'Inspect carry-on');
+  expect(cases).toHaveLength(bags);
+  for (const [i, link] of cases.entries()) {
+    const bag = { kind: 'bag' as const, id: carryOnKey(serial, i) };
+    expect(link.label).toContain(seats[i]);
+    link.onClick();
+    expect(targets.pop()).toEqual(bag);
+    const b = t.inspectBag(bag.id)!;
+    expect(b.tagLabel).toContain(seats[i]);
+    expect(b.ownerSerial).toBe(serial);
+    expect(b.flightSummary).toBe(info.flightSummary);
+    if (info.now === 'Seated') {
+      expect(b.now).toContain('Stowed');
+      expect(b.h!).toBeGreaterThan(info.h + 1);
+    }
+    links(bag).find(q => q.title === 'Inspect owner')!.onClick();
+    expect(targets.pop()).toEqual(person);
+  }
+  expect(t.inspectBag(carryOnKey(serial, bags))).toBeNull();
+}
 
 it('carries real parties, their identities and cases through both directions at a working stand', () => {
   const start = 8 * 3600;
@@ -9,11 +56,34 @@ it('carries real parties, their identities and cases through both directions at 
   const t = sim.terminals!, p = t.people;
   const visit = sim.airside.aircraft.find(a => a.visit.stand === 'C11')!.visit;
   const inbound = new Set<number>(), outbound = new Set<number>();
+  let offParty = 0, onParty = 0, stowed = false;
   let off = 0, on = 0, cases = 0, hold = false, turning = false;
   while (!visit.doorsClosed && sim.time < start + 3000) {
     sim.step();
     const arrival = t.inboundCabins.get(visit);
     const departure = t.outboundCabins.get(visit);
+    if (arrival && !offParty) {
+      const party = arrival.parties.slice(arrival.at).findLast(q => q.bags > 0 && q.size > 1);
+      if (party) {
+        inspectOnBoard(sim, party.travellers, true);
+        offParty = party.serial;
+      }
+    }
+    if (departure && !onParty) {
+      const party = departure.passengers.find(q => q.party.bags && q.party.person === -1)?.party;
+      if (party) {
+        inspectOnBoard(sim, departure.passengers.filter(q => q.party === party), false);
+        onParty = party.serial;
+      }
+    }
+    if (departure && onParty && !stowed) {
+      const group = departure.passengers.filter(q => q.party.serial === onParty);
+      if (group.every(q => sim.time > q.atRow + q.bagTime + q.rowTime + 3)) {
+        inspectOnBoard(sim, group, false);
+        expect(t.inspectPerson(onParty)!.now).toBe('Seated');
+        stowed = true;
+      }
+    }
     for (const id of p['crossings'].keys()) {
       if (t.bridges.flightOf(id) !== visit) continue;
       const serial = p.serial[id], size = p.size[id];
@@ -23,6 +93,10 @@ it('carries real parties, their identities and cases through both directions at 
         expect(source.person).toBe(id);
         expect(source.bags).toBe(p.cabinLuggage[id]);
         expect(source.travellers).toHaveLength(size);
+        if (serial === offParty) {
+          expect(t.inspectPerson(serial)!.personId).toBe(id);
+          expect(t.inspectBag(carryOnKey(serial, 0))!.ownerSerial).toBe(serial);
+        }
         off += size;
         inbound.add(serial);
       } else {
@@ -51,6 +125,10 @@ it('carries real parties, their identities and cases through both directions at 
   expect(cases).toBeLessThan(on);
   expect(hold && turning).toBe(true);
   expect(visit.doorsClosed).toBe(true);
+  expect(inbound.has(offParty) && outbound.has(onParty) && stowed).toBe(true);
+  expect(t.inspectPerson(onParty)).toBeNull();
+  expect(t.inspectBag(carryOnKey(onParty, 0))).toBeNull();
+  expect(t.bagWorldHint(carryOnKey(onParty, 0), sim.time)).toBeNull();
   const seats = t.outboundCabins.get(visit)!;
   expect(seats.settled).toBe(on);
   expect(new Set(seats.passengers.map(q => q.route.seat.index)).size).toBe(on);

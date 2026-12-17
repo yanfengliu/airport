@@ -2,6 +2,7 @@
 // and luggage. Only the fitted pose atlas and the ceiling lights are local.
 import { Group, Matrix4, Vector3, type Material } from 'three';
 import { cabinWalk, type CabinWalker, type OpenCabin } from '../../sim/terminal/cabin-walk.ts';
+import { carryOnKey } from '../../sim/terminal/inspect.ts';
 import { TRAILING_BAG, type People } from '../../sim/terminal/people.ts';
 import { withCabinMotion, cabinMotion } from '../models/cabin-motion.ts';
 import { cabinPassenger } from '../models/cabin-pose.ts';
@@ -29,7 +30,7 @@ export interface Appearance {
 }
 
 function cabinKey({ rider }: CabinWalker): number {
-  return -(rider.party.serial * 8 + rider.member + 1);
+  return carryOnKey(rider.party.serial, rider.member);
 }
 
 class Passage extends CabinActors {

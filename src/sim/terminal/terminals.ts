@@ -48,6 +48,7 @@ import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
 import { PassengerBridges, type ParkedAircraft, type Passage } from './passenger-bridges.ts';
 import { cabinExit, nextParty, type CabinExit } from './cabin-exit.ts';
 import { BoardingCabin, LandingCabin, type LandingParty } from './cabin-traffic.ts';
+import { cabinBag, cabinMember, cabinPerson } from './cabin-inspect.ts';
 import { ACT, BRIDGE_FLOW, CURB_FLOW, DOING, People, POSE, ROLE, STEP, STEPS, type CurbAction, type CurbWaypoint, type PathVertex } from './people.ts';
 import { arrivalEnvelope } from './arrival-envelope.ts';
 import { CurbWalks } from './curb-walk.ts';
@@ -771,6 +772,7 @@ export class Terminals {
   readonly bridges: PassengerBridges;
   readonly inboundCabins = new WeakMap<Visit, LandingCabin>();
   readonly outboundCabins = new WeakMap<Visit, BoardingCabin>();
+  private readonly parked?: ParkedAircraft;
   private readonly settling = new Set<BoardingCabin>();
   /** Checkpoints closed, by place id, and where each boarding area's travellers go instead. */
   readonly closedCheckpoints = new Set<number>();
@@ -1285,6 +1287,7 @@ export class Terminals {
       queue.blocked = (x0, y0, x1, y1) => kept.crosses(x0, y0, x1, y1);
     }
     this.bridges = new PassengerBridges(layout, this.plan, this.people, this.fittings, parked);
+    this.parked = parked;
     this.bridges.fitReaderExits(this.queues);
     this.curbWalks = new CurbWalks(layout, this.plan, this.people, obstacles, glass);
     // Keep the indoor shortcuts between cells inside, especially across the corner
@@ -4841,7 +4844,11 @@ export class Terminals {
     const people = this.people;
     const cabin = this.outboundCabins.get(visit);
     if (cabin) {
-      cabin.receive(people, person);
+      const party = cabin.receive(people, person);
+      if (party) {
+        party.connecting = !!(people.flags[person] & CONNECTING);
+        party.purchase = this.lastPurchase(person, party.serial);
+      }
       this.settling.add(cabin);
     }
     visit.boarded += people.size[person];
@@ -7022,7 +7029,7 @@ export class Terminals {
 
   // ---- entity inspection (read-only) ---------------------------------------------------------
 
-  /** Live slot index of the walker with stable `serial`, or `-1` if no longer on the map. */
+  /** Live slot index of the walker with stable `serial`, or `-1` if they have no walking slot. */
   personBySerial(serial: number): number {
     const p = this.people;
     for (let id = 0; id < p.high; id += 1) {
@@ -7113,10 +7120,24 @@ export class Terminals {
     return { ...base, claimOnBelt, claimWaiting, claimCollected };
   }
 
+  onBoard(serial: number, member = 0, now = this.now) {
+    return this.parked && cabinMember(this, this.book.visits.values(), this.parked, now, serial, member);
+  }
+
+  private lastPurchase(id: number, serial: number): string | undefined {
+    const receipt = this.receipts.get(id);
+    if (receipt?.serial !== serial) return;
+    const name = this.plan.places[receipt.shop].name || 'Concession';
+    return `${name} · $${(receipt.cents / 100).toFixed(2)} · ${receipt.method}`;
+  }
+
   /** Read-only simulation-grounded description of any live person (passenger or staff) by serial. */
   inspectPerson(serial: number, now = this.now): PersonInspection | null {
     const id = this.personBySerial(serial);
-    if (id < 0) return null;
+    if (id < 0) {
+      const member = this.onBoard(serial, 0, now);
+      return member ? cabinPerson(member, this.partyBags(id, serial, now)) : null;
+    }
     const p = this.people;
     const role = p.role[id];
     const size = Math.max(1, p.size[id]);
@@ -7495,21 +7516,6 @@ export class Terminals {
       headingTo = (flags & INTERNATIONAL) ? 'Customs & Immigration' : exitDestination();
     }
 
-    // Collect all bags belonging to this passenger party (live carried + checked + arriving).
-    const bagIds = new Set<number>();
-    const depCases = p.departureCases.get(id);
-    if (depCases) for (const cid of depCases) bagIds.add(cid);
-    const owned = this.ownedBySerial.get(serial);
-    if (owned) for (const cid of owned) bagIds.add(cid);
-    for (const c of this.reclaim.partyCases(serial, now)) bagIds.add(c.id);
-    const bags: InspectedBagLink[] = [];
-    for (const cid of bagIds) {
-      const rec = this.caseOwners.get(cid);
-      const { kind: bk, tagLabel } = bagKindOf(cid, rec?.direction);
-      const stageSummary = this.shortBagStage(cid, id, now);
-      bags.push({ id: cid, kind: bk, tagLabel, stageSummary });
-    }
-
     return {
       serial,
       personId: id,
@@ -7524,16 +7530,29 @@ export class Terminals {
       routeSummary: brief?.route ?? null,
       gate: brief?.gate ?? null,
       arrivalVia: transfer && this.galleryDoors.has(transfer.id) ? transfer.name : undefined,
-      purchase: receipt ? `${this.plan.places[receipt.shop].name || 'Concession'} · $${(receipt.cents / 100).toFixed(2)} · ${receipt.method}` : undefined,
+      purchase: this.lastPurchase(id, serial),
       post: null,
       shift: null,
-      bags,
+      bags: this.partyBags(id, serial, now),
       carryOnCount: p.cabinLuggage[id],
       handlingBags: [],
       x,
       y,
       h,
     };
+  }
+
+  /** Include the party's checked cases even after they have boarded. */
+  private partyBags(id: number, serial: number, now: number): InspectedBagLink[] {
+    const bagIds = new Set(id < 0 ? undefined : this.people.departureCases.get(id));
+    for (const cid of this.ownedBySerial.get(serial) ?? []) bagIds.add(cid);
+    for (const c of this.reclaim.partyCases(serial, now)) bagIds.add(c.id);
+    const bags: InspectedBagLink[] = [];
+    for (const cid of bagIds) {
+      const { kind, tagLabel } = bagKindOf(cid, this.caseOwners.get(cid)?.direction);
+      bags.push({ id: cid, kind, tagLabel, stageSummary: this.shortBagStage(cid, id, now) });
+    }
+    return bags;
   }
 
   private shortBagStage(id: number, ownerPerson: number, now: number): string {
@@ -7569,8 +7588,10 @@ export class Terminals {
     if (id < 0) {
       const decoded = decodeCarryOnKey(id);
       if (!decoded) return null;
+      const rider = this.onBoard(decoded.serial, decoded.member, now);
+      if (rider) return cabinBag(rider, id);
       const person = this.inspectPerson(decoded.serial, now);
-      if (!person) return null;
+      if (!person || person.personId < 0) return null;
       return {
         id,
         tagLabel: 'Carry-on bag',
@@ -7771,7 +7792,10 @@ export class Terminals {
     if (id < 0) {
       const decoded = decodeCarryOnKey(id);
       const idx = decoded ? this.personBySerial(decoded.serial) : -1;
-      return idx >= 0 ? { x: this.people.x[idx], y: this.people.y[idx], h: this.people.h[idx] + 0.5 } : null;
+      if (idx >= 0) return { x: this.people.x[idx], y: this.people.y[idx], h: this.people.h[idx] + 0.5 };
+      const member = decoded && this.onBoard(decoded.serial, decoded.member, now);
+      const bag = member && cabinBag(member, id);
+      return bag && bag.x !== null && bag.y !== null && bag.h !== null ? { x: bag.x, y: bag.y, h: bag.h } : null;
     }
     const logi = this.baggageLogistics.describeBag(id);
     if (logi) return { x: logi.x, y: logi.y, h: logi.h };

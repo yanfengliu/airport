@@ -15,6 +15,9 @@ export interface CabinParty {
   serial: number;
   size: number;
   bags: number;
+  /** Kept after the terminal reuses the party's walker. */
+  purchase?: string;
+  connecting?: boolean;
   /** Slot on the bridge if it is still walking. Always check the serial too. */
   person: number;
 }
@@ -192,7 +195,7 @@ export class BoardingCabin {
 
   /** The previous pose is the last rendered point of this party's bridge walk.
    * The last person may be half a metre in already, clearing a trailing bag. */
-  receive(people: People, id: number): void {
+  receive(people: People, id: number): CabinParty | undefined {
     const serial = people.serial[id], group = this.waiting.get(serial);
     if (!group) return;
     const tail = people.fileLength(id);
@@ -202,6 +205,7 @@ export class BoardingCabin {
       this.walking.push(p);
     }
     this.waiting.delete(serial);
+    return group[0]?.party;
   }
 
   /** Only passengers still moving have work per tick. Each aisle queues
