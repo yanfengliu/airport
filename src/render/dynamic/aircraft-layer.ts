@@ -70,6 +70,10 @@ export class AircraftLayer {
   private readonly roomFrame = new THREE.Group();
   private room?: { key: string; owner: number; interior: CabinRoom };
 
+  get cabinLockers() {
+    return this.roomFrame.visible ? this.room?.interior.lockers : undefined;
+  }
+
   constructor(models: Models = new Map(), ends: readonly BridgeEnd[] = []) {
     this.ends = new Map(ends.map(end => [end.stand, end]));
     this.group.name = 'aircraft';

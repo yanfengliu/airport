@@ -31,6 +31,7 @@ import { checkedStyle, personalStyle, LuggageBatches } from '../models/luggage.t
 import { placeTravelBag, travelClip } from './travel-bag.ts';
 import { FootShadows } from './foot-shadows.ts';
 import { CabinPassengers } from './cabin-passengers.ts';
+import type { CabinLockers } from '../models/cabin-lockers.ts';
 import type { OpenCabin } from '../../sim/terminal/cabin-walk.ts';
 
 /** Clothing colours by palette index, for the far figures. The first entries are uniforms, by staff role. */
@@ -548,7 +549,8 @@ export class PeopleLayer {
    * as figures. `time` is the simulation's time as drawn, so that people standing about stand
    * still while it is paused.
    */
-  update(people: People, alpha: number, cameraDistance: number, focusX = 0, focusY = 0, time = 0, cabin?: OpenCabin): void {
+  update(people: People, alpha: number, cameraDistance: number, focusX = 0, focusY = 0, time = 0, cabin?: OpenCabin,
+    lockers?: CabinLockers): void {
     if (people.high > this.storeCap) this.growStore(people.high);
     this.pickPersonCount = 0;
     this.pickBagCount = 0;
@@ -574,7 +576,7 @@ export class PeopleLayer {
       const size = id === CHILD ? 1 : 0.94 + (mix(serial, 31 + member) % 120) / 1000;
       return { walker, seed: this.crowdDefs.get(id)!.seed, outfit, size, child: id === CHILD };
     }, (p, x, y, h, height) => this.recordPerson(p.rider.party.serial, x, y, h, height),
-    (id, x, y, h) => this.recordBag(id, x, y, h));
+    (id, x, y, h) => this.recordBag(id, x, y, h), lockers);
     if (near) this.drawNear(people, alpha);
     else this.drawnNear.fill(0, 0, people.high);
     this.footShadows.update(this.crowds.values());

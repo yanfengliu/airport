@@ -66,14 +66,13 @@ function place(cabin: OpenCabin, rider: Occupant, inbound: boolean, distance: nu
   }
   const pose = inAisle(route, distance);
   if (inbound) pose.face += Math.PI;
-  // Turn to face the bin on approach, then forward into the gap between rows.
+  // Travellers with a roller keep it directly behind them until they
+  // stop. The turn at the bin is part of the lift.
   const side = Math.sign(seat.y - seat.aisle);
   if (elapsed >= 0) {
     pose.face = side * Math.PI / 2 * (1 - smooth((across + 0.65) / 0.65));
-  } else if (distance > route.length - 0.75) {
-    const target = bagTime ? side * Math.PI / 2 : 0;
-    const angle = target - pose.face;
-    const turn = !bagTime && !inbound ? -side * Math.PI : Math.atan2(Math.sin(angle), Math.cos(angle));
+  } else if (!bagTime && distance > route.length - 0.75) {
+    const turn = !inbound ? -side * Math.PI : Math.atan2(-Math.sin(pose.face), Math.cos(pose.face));
     pose.face += turn * smooth(1 - (route.length - distance) / 0.75);
   }
   const atBin = elapsed >= 0 ? (inbound ? bagTime - elapsed : elapsed) : undefined;

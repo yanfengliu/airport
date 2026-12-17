@@ -642,7 +642,8 @@ async function start(): Promise<void> {
       peopleLayer.fittings = sim.terminals.fittings;
       peopleLayer.claims = sim.terminals;
       peopleLayer.counters = sim.terminals;
-      peopleLayer.update(sim.terminals.people, owed / CONFIG.dt, camera.distance, camera.x, camera.y, poseTime, cabin);
+      peopleLayer.update(sim.terminals.people, owed / CONFIG.dt, camera.distance, camera.x, camera.y, poseTime, cabin,
+        aircraftLayer.cabinLockers);
       if (inside !== 'off' && interiors) interiors.update(sim.terminals, poseTime, camera.distance, stage.camera.position, focus);
     }
     // Update 3D planned-path ribbon, marching directional chevrons (driven by poseTime -> 0 pause drift), and destination beacon.

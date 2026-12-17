@@ -1,11 +1,11 @@
 // The cabin and the walker on its bridge share the same outfit, serial, size
 // and luggage. Only the fitted pose atlas and the ceiling lights are local.
-import { Group, Matrix4, type Material } from 'three';
+import { Group, Matrix4, Vector3, type Material } from 'three';
 import { cabinWalk, type CabinWalker, type OpenCabin } from '../../sim/terminal/cabin-walk.ts';
 import { TRAILING_BAG, type People } from '../../sim/terminal/people.ts';
 import { withCabinMotion, cabinMotion } from '../models/cabin-motion.ts';
 import { cabinPassenger } from '../models/cabin-pose.ts';
-import { Crowd, outfitTable, placement, type Models } from '../models/library.ts';
+import { Crowd, outfitTable, placement, type Model, type Models } from '../models/library.ts';
 import { LuggageBatches, personalStyle, travelModel } from '../models/luggage.ts';
 import { onStair, stairCarry, StairActor, carryWeight } from '../models/stair-motion.ts';
 import { aisleMotion, aisleStride } from '../models/aisle-motion.ts';
@@ -15,6 +15,10 @@ import { memberTraits } from './party-members.ts';
 import { travelClip, placeTravelBag } from './travel-bag.ts';
 import { FootShadows } from './foot-shadows.ts';
 import { CabinLight } from '../models/cabin-light.ts';
+import type { CabinLockers } from '../models/cabin-lockers.ts';
+import { cabinOf } from '../../shared/cabin.ts';
+import { overheads, parkedCase } from '../models/cabin-bin.ts';
+import { binMotion } from '../models/bin-motion.ts';
 
 export interface Appearance {
   walker: Crowd;
@@ -22,6 +26,10 @@ export interface Appearance {
   outfit: number;
   size: number;
   child: boolean;
+}
+
+function cabinKey({ rider }: CabinWalker): number {
+  return -(rider.party.serial * 8 + rider.member + 1);
 }
 
 class Passage extends CabinActors {
@@ -46,6 +54,8 @@ export class CabinPassengers {
   private readonly models: Models | null;
   private readonly matrix = new Matrix4();
   private readonly origin = new Matrix4();
+  private readonly centre = new Vector3();
+  private readonly stored: CabinWalker[] = [];
 
   constructor(models: Models | null) {
     this.models = models;
@@ -75,17 +85,27 @@ export class CabinPassengers {
   update(cabin: OpenCabin | undefined, people: People, time: number, alpha: number,
     appearance: (p: CabinWalker) => Appearance | undefined,
     person: (rider: CabinWalker, x: number, y: number, h: number, height: number) => void,
-    bag: (id: number, x: number, y: number, h: number) => void): void {
+    bag: (id: number, x: number, y: number, h: number) => void, lockers?: CabinLockers): void {
     this.bridge.clear();
+    this.stored.length = 0;
     this.group.visible = !!cabin;
     if (!cabin) return;
     const { plane } = cabin;
     this.light.place(plane, cabin.level);
+    const bays = overheads(cabinOf(plane.type), cabin.level).bySeat;
     const c = Math.cos(plane.heading), s = Math.sin(plane.heading);
     for (const crowd of this.crowds.values()) crowd.begin();
     for (const { batch } of this.steps.values()) batch.begin();
     for (const batch of this.file.values()) batch.begin();
     this.bags.begin();
+    const drawBag = (key: number, style: string, model: Model, retract: number, pastSill = 1) => {
+      this.bags.add(key, this.matrix, style, retract, pastSill);
+      // The pivot goes from wheels down to wheels first. Keep the pick
+      // target inside the case while the hand turns it onto its edge.
+      const [x, y, z, w, h, d] = model.info.box;
+      const mid = this.centre.set(x + w / 2, y + h / 2, z + d / 2).applyMatrix4(this.matrix);
+      bag(key, mid.x, -mid.z, mid.y);
+    };
     cabinWalk(cabin, people, time, alpha, p => {
       const look = appearance(p);
       if (!look) return;
@@ -96,6 +116,7 @@ export class CabinPassengers {
       const crowd = this.dressed(look, p.rise !== undefined);
       const { model } = crowd;
       if (p.rise !== undefined) {
+        if (lockers && p.rider.bagTime && this.bags.available) this.stored.push(p);
         const pose = cabinMotion(model, look.size, p.rise, p.y - route.seat.y);
         crowd.add(x, y, h, face, pose.frame, look.outfit, pose.size);
         const ahead = 0.32 * p.rise;
@@ -103,7 +124,7 @@ export class CabinPassengers {
         return;
       }
 
-      const key = -(party.serial * 8 + member + 1);
+      const key = cabinKey(p);
       const style = p.bag && this.bags.available ? personalStyle(key) : undefined;
       const carrying = style && travelClip(this.models, style, false, p.walking, false);
       const [first, count] = crowd.pose(carrying && model.info.poses?.[carrying] ? carrying : p.walking ? 'walk' : 'stand');
@@ -149,6 +170,25 @@ export class CabinPassengers {
         retract += (1 - retract) * carryWeight(stair);
         const placed = moving.actor.step(frame, look.size, stair, p.inbound ? -1 : 1, hand, pose);
         moving.batch.draw(placed, x, y, h, face, look.outfit, look.size);
+      } else if (p.atBin !== undefined && roller && file && style && p.rider.bagTime) {
+        const { seat } = route, bay = bays.get(seat)!;
+        const fraction = p.atBin / p.rider.bagTime;
+        const t = p.inbound ? 1 - fraction : fraction;
+        const motion = binMotion(file.rig, look.size, roller, this.matrix, bay, p.x, p.inbound, t, retract);
+        lockers?.open(seat, motion.open);
+        const side = bay.locker.side, forward = -side * motion.x, left = side * motion.z;
+        const ax = x + forward * c - left * s, ay = y + forward * s + left * c;
+        const facing = plane.heading + side * Math.PI / 2;
+        const row = motion.row ? { seat, ahead: p.x - seat.x + forward, amount: motion.row } : undefined;
+        file.draw(motion.pose, ax, ay, h, facing + motion.yaw, look.outfit, look.size, row);
+        person(p, ax, ay, h, look.size * 1.75);
+        if (!motion.open && t > 0.5) {
+          if (lockers) this.stored.push(p);
+          return;
+        }
+        this.matrix.premultiply(placement(this.origin, x, y, h, facing));
+        drawBag(key, style, roller, motion.retract);
+        return;
       } else if (pose && file) {
         // Duck and shift the feet into the same fitted stance used by
         // the sideways shuffle, in reverse order when leaving the row.
@@ -159,13 +199,25 @@ export class CabinPassengers {
         crowd.add(x, y, h, face, frame, look.outfit, look.size);
       }
       person(p, x, y, h, look.child ? 1.17 : look.size * 1.75);
-      if (style) {
+      if (style && luggage) {
         this.matrix.premultiply(placement(this.origin, x, y, h, face));
-        this.bags.add(key, this.matrix, style, retract, p.distance);
-        const e = this.matrix.elements;
-        bag(key, e[12], -e[14], e[13] + 0.3);
+        drawBag(key, style, luggage, retract, p.distance);
       }
     }, id => this.bridge.add(id));
+    // Draw the other cases after all active doors have been found. The
+    // order in which passenger parties are visited must not affect this.
+    for (const p of this.stored) {
+      const { seat } = p.rider.route;
+      if (!lockers!.accessible(seat)) continue;
+      const key = cabinKey(p);
+      const style = personalStyle(key), roller = travelModel(this.models, style, key);
+      if (!roller?.info.grip) continue;
+      const bay = bays.get(seat)!, side = bay.locker.side;
+      const x = plane.x + c * bay.x - s * seat.aisle, y = plane.y + s * bay.x + c * seat.aisle;
+      const at = placement(this.origin, x, y, p.h + plane.alt, plane.heading + side * Math.PI / 2);
+      parkedCase(this.matrix, roller, p.inbound ? side : -side).premultiply(at);
+      drawBag(key, style, roller, 1);
+    }
     this.bags.end();
     for (const { batch } of this.steps.values()) batch.end();
     this.shadows.update(this.crowds.values(), this.file.values());
