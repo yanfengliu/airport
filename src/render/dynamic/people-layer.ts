@@ -9,6 +9,7 @@ import * as THREE from 'three';
 import { carryOnKey } from '../../sim/terminal/inspect.ts';
 import { foundryPassengers, foundryStaff } from '../models/foundry-wardrobe.ts';
 import { withClaimMotions } from '../models/claim-motion.ts';
+import { cabinPassenger, cabinSit } from '../models/cabin-pose.ts';
 import { passFrame, registerMotion } from '../models/register-motion.ts';
 import { MobilePasses, presentPass } from './mobile-pass.ts';
 import { Payments } from './payment.ts';
@@ -231,6 +232,19 @@ export class PeopleLayer {
   curbHidden: ((x: number, y: number, h: number) => boolean) | null = null;
   /** The seats the simulation sits people in, for drawing a party seated in a row. */
   fittings: Fittings | null = null;
+  private gateRows?: { layout: Fittings; seats: Uint8Array };
+
+  private atGate(seat: number): boolean {
+    const f = this.fittings;
+    if (!f?.groups) return false;
+    if (this.gateRows?.layout !== f) {
+      const seats = new Uint8Array(f.seats.length / 3);
+      for (const g of f.groups) if (g.kind === 'gate') seats.fill(1, g.first, g.first + g.count);
+      this.gateRows = { layout: f, seats };
+    }
+    return this.gateRows.seats[seat] === 1;
+  }
+
   selectedCarryOn?: number;
   claims: ClaimProvider | null = null;
   counters: Pick<Terminals, 'counterParty'> & Partial<Pick<Terminals, 'activeCheckout'>> | null = null;
@@ -428,16 +442,21 @@ export class PeopleLayer {
     this.drawnNear = u8(this.drawnNear);
   }
 
-  private getCrowd(id: string): Crowd | null {
-    let crowd = this.crowds.get(id);
+  private getCrowd(id: string, seated = false): Crowd | null {
+    const key = seated ? 'gate-' + id : id;
+    let crowd = this.crowds.get(key);
     if (crowd) return crowd;
     const def = this.crowdDefs.get(id);
     if (!def) return null;
     // Staff lift bags off the belts too: a baggage service office's runner.
-    crowd = new Crowd(withClaimMotions(def.model, def.uniform ? undefined : id === CHILD ? 'child' : 'adult'), PER_MODEL,
+    const walker = withClaimMotions(def.model, def.uniform ? undefined : id === CHILD ? 'child' : 'adult');
+    // At the gate, rest forearms on thighs and keep both legs clear of the trestle.
+    // The lap has its own mesh, separate from standing and café cup motions.
+    crowd = new Crowd(seated ? cabinPassenger(walker, id === CHILD) : walker, PER_MODEL,
       this.distant.get(id)?.outfits ?? outfitTable(def.model, def.uniform, def.seed), true);
     crowd.mesh.userData.crowdOrder = def.seed;
-    this.crowds.set(id, crowd);
+    if (seated) crowd.mesh.name = 'crowd-' + key;
+    this.crowds.set(key, crowd);
     this.group.add(crowd.mesh);
     // Insert right after bodies/heads in registration order so draw order stays identical to eager creation.
     const kids = this.group.children;
@@ -449,7 +468,7 @@ export class PeopleLayer {
   }
 
   /** The character a member of a party is drawn as. */
-  private crowdOf(people: People, id: number, member: number): Crowd | null {
+  private crowdOf(people: People, id: number, member: number, seated = false): Crowd | null {
     const serial = people.serial[id];
     const role = people.role[id];
     if (role !== ROLE.passenger) {
@@ -457,7 +476,7 @@ export class PeopleLayer {
       return list?.length ? this.getCrowd(list[mix(serial, 3) % list.length]) : null;
     }
     const character = this.travellerId(serial, member);
-    return character ? this.getCrowd(character) : null;
+    return character ? this.getCrowd(character, seated) : null;
   }
 
   private outfit(serial: number, member: number): number {
@@ -890,7 +909,9 @@ export class PeopleLayer {
       }
       // Pass 2: draw each member with their own async walk/idle cycle, gait cadence, posture and luggage.
       for (let member = 0; member < size; member += 1) {
-        const crowd = this.crowdOf(people, id, member);
+        const atGate = Boolean(sitting && !people.bridge[id] && !owned?.length && !pass &&
+          people.role[id] === ROLE.passenger && this.atGate(people.seat[id] + member));
+        const crowd = this.crowdOf(people, id, member, atGate);
         const acting = member > 0 && people.doing[id] === DOING.pay ? undefined
           : !member && collect ? ACT_CLIP[DOING.pay] : partyAct;
         if (!crowd) continue;
@@ -924,6 +945,8 @@ export class PeopleLayer {
         if (reading && reading.phase >= 0) {
           frame = passFrame(crowd.model, bodyScale, reading.phase);
           fitted = true;
+        } else if (atGate) {
+          frame = cabinSit(crowd.model, bodyScale);
         } else if (sitting) {
           frame = this.cafeCups?.pose(people, id, member, crowd.model, bodyScale, this.time) ?? crowd.pose('sit')[0];
         } else if (memberWalking) {
