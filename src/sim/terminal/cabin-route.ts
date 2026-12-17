@@ -49,12 +49,16 @@ export interface CabinRoute {
   length: number;
   /** All travellers use the same path until the first turn. */
   turn: number;
+  /** Queue for the exit here, clear of the turn into a shared passage. */
+  hold: number;
+  lane: number;
   seat: CabinSeat;
 }
 
 function routeFrom(c: Cabin, side: number, seat: CabinSeat): CabinRoute {
   const stairs = CABIN_STAIRS;
-  const route: CabinRoute = { legs: [], length: 0, turn: 0, seat };
+  const aisles = c.decks[seat.deck].aisles;
+  const route: CabinRoute = { legs: [], length: 0, turn: 0, hold: 0, lane: 2 * seat.deck + aisles.indexOf(seat.aisle), seat };
   let x = c.door, y = side * c.radius, h = c.decks[0].floor;
   const r = cfg.corner;
   const straight = (u: number, v: number, z = h) => {
@@ -85,6 +89,7 @@ function routeFrom(c: Cabin, side: number, seat: CabinSeat): CabinRoute {
     straight(top - stairs.landing, seat.aisle - dir * r);
     corner(dir * Math.PI / 2, dir);
   }
+  route.hold = aisles.length === 1 ? cfg.sillWait : route.length + cfg.mergeClear;
   straight(seat.x + cfg.rowOffset, seat.aisle);
   return route;
 }

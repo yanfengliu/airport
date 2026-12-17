@@ -224,6 +224,9 @@ export const CONFIG = {
       /** Estimate one cabin case per carrying arrival party. Allow a short
        * retrieval before turning towards the door on arrival. */
       carries: 0.58, retrieve: 2.1, laneGap: 0.76,
+      /** On arrival, a traveller can step out up to six seconds early
+       * and wait. Leave room to merge past the front of either aisle. */
+      readyEarly: 6, rowSpacing: 0.55, sillWait: 0.15, mergeClear: 0.235,
     },
     deplaning: {
       /** Seconds per passenger at each door on other domestic aircraft, and on one route to customs. */

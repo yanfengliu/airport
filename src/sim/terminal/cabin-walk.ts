@@ -85,20 +85,31 @@ export function cabinWalk(cabin: OpenCabin, people: People, time: number, alpha:
   draw: (p: CabinWalker) => void, bridge?: (id: number) => void): void {
   const { inbound, outbound } = cabin;
   if (inbound) {
+    const clock = inbound.clock(time);
+    const tail = [-Infinity, -Infinity, -Infinity, -Infinity], moving = [false, false, false, false];
     for (const [i, party] of inbound.parties.entries()) {
       let leader: number;
-      if (i < inbound.at) {
+      const issued = i < inbound.at;
+      if (issued) {
         if (!onBridge(people, party, BRIDGE_FLOW.arriving)) continue;
         bridge?.(party.person);
         leader = -people.bridgeDistance(party.person, alpha);
       } else {
-        leader = inbound.remaining(party, time) * cfg.aisleSpeed;
+        leader = (party.due - clock) * cfg.aisleSpeed;
       }
       for (const rider of party.travellers) {
-        const s = leader + rider.member * BRIDGE_FILE_SPACING;
-        if (i < inbound.at && s <= 0.0001) continue;
-        const delta = s - rider.route.length;
-        place(cabin, rider, true, Math.min(rider.route.length, s), delta / cfg.aisleSpeed, delta < 0, draw);
+        // People can rise and queue independently in each aisle. Outside
+        // the turn follow the shared file, then the actual bridge stride.
+        const { lane, hold, length } = rider.route;
+        const target = leader + rider.member * BRIDGE_FILE_SPACING;
+        const free = issued ? target : (rider.freeAt - clock) * cfg.aisleSpeed;
+        const behind = tail[lane] + BRIDGE_FILE_SPACING;
+        const s = issued ? target : Math.max(free, Math.min(target, hold), behind);
+        if (issued || s > behind + 1e-6) moving[lane] = issued || free >= hold || target <= hold;
+        tail[lane] = s;
+        if (issued && s <= 0.0001) continue;
+        const delta = free - length;
+        place(cabin, rider, true, Math.min(length, s), delta / cfg.aisleSpeed, moving[lane] && delta < 0, draw);
       }
     }
   }

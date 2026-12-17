@@ -6,28 +6,33 @@ import { AIRCRAFT } from '../src/sim/fleet.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { cabinExit, nextParty } from '../src/sim/terminal/cabin-exit.ts';
+import { LandingCabin } from '../src/sim/terminal/cabin-traffic.ts';
 import { BRIDGE_FILE_SPACING } from '../src/sim/terminal/people.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 
 const { rotations } = new Sim(loadLayoutFromDisk(), { seed: 7, startTime: 4 * 3600, people: false, roads: false });
 const singles = rotations.filter(r => !r.customs && AIRCRAFT[r.type].body === 'narrow');
 
-it('matches the spread of first-minute exits and lets the aisle fill over the next two minutes', () => {
+it.each(['door', 'rows'])('matches first-minute exits and the next two minutes with the %s model', model => {
   const bins: number[][] = [[], [], []];
   const step = (seconds: number) => Math.ceil(seconds / CONFIG.dt) * CONFIG.dt;
   let byEight = 0;
   for (let seed = 7; seed < 37; seed++) for (const rotation of singles) {
-    const base = new Rng(seed), party = base.fork('parties ' + rotation.id);
-    const cabin = cabinExit({ id: rotation.id, rotation }, 0, base.fork('terminals'));
+    const base = new Rng(seed), party = base.fork((model === 'door' ? 'parties ' : 'inbound cabin ') + rotation.id);
+    const visit = { id: rotation.id, rotation, deplaned: 0 };
+    const cabin = cabinExit(visit, 0, base.fork('terminals'));
+    const group = () => 1 + party.weightedIndex([52, 30, 11, 7]);
+    let serial = 0;
+    const rows = model === 'rows' ? new LandingCabin(visit, 1, cabin, party, group, () => ++serial) : undefined;
     const counts = [0, 0, 0];
     let last = 0, free = 0;
     for (let n = 0; n < rotation.paxIn;) {
-      const size = Math.min(1 + party.weightedIndex([52, 30, 11, 7]), rotation.paxIn - n);
-      const speed = party.range(1.1, 1.45) * (size >= 3 ? 0.88 : 1);
       last = Math.max(step(cabin.due), free);
+      const size = rows ? rows.release(cabin, last).size : Math.min(group(), rotation.paxIn - n);
+      const speed = party.range(1.1, 1.45) * (size >= 3 ? 0.88 : 1);
       free = last + step(((size - 1) * BRIDGE_FILE_SPACING + CONFIG.turnaround.bridge.gap) / speed);
       if (last < 180) counts[Math.floor(last / 60)] += size;
-      nextParty(cabin, size, last);
+      if (!rows) nextParty(cabin, size, last);
       n += size;
     }
     counts.forEach((count, i) => bins[i].push(count));
@@ -43,7 +48,7 @@ it('matches the spread of first-minute exits and lets the aisle fill over the ne
   expect(bins[1][n / 2]).toBeGreaterThan(bins[0][n / 2]);
   expect(bins[2][n / 2]).toBeGreaterThan(bins[1][n / 2]);
   expect(Math.abs(byEight / n - 0.91)).toBeLessThan(0.04);
-});
+}, 30_000);
 
 it('starts with the first party after a late bridge and never takes from another flight or the parent stream', () => {
   const rng = new Rng(103), copy = new Rng(103);

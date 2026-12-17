@@ -34,10 +34,38 @@ function occupant(party: CabinParty, member: number, route: CabinRoute, bagTime:
   return { party, member, route, bagTime, rowTime };
 }
 
+export interface LandingPassenger extends Occupant {
+  party: LandingParty;
+  /** Time at the door if the way from this row were clear. The passenger
+   * waits at the head of their aisle until the party can cross. */
+  freeAt: number;
+}
+
 export interface LandingParty extends CabinParty {
   /** Scheduled time the leader reaches the threshold. */
   due: number;
-  travellers: Occupant[];
+  travellers: LandingPassenger[];
+}
+
+const headway = BRIDGE_FILE_SPACING / cfg.aisleSpeed;
+
+/** Reserve the row exit in the same order as the seats. The earlier
+ * traveller whose queue would stretch back to this row has to clear
+ * first, even if they have already walked away from their seat. */
+function stepOut(party: LandingParty, member: number, route: CabinRoute, lane: LandingPassenger[]): LandingPassenger {
+  const { seat } = route;
+  const bag = member < party.bags ? cfg.retrieve : 0;
+  const person = occupant(party, member, route, bag);
+  person.rowTime = Math.abs(seat.y - seat.aisle) / cfg.shuffle;
+  const previous = lane.at(-1);
+  const places = Math.ceil((route.length - route.hold) / BRIDGE_FILE_SPACING);
+  const ahead = lane[lane.length - places];
+  const tail = ahead ? ahead.party.due + (ahead.member + places - 1) * headway : -Infinity;
+  const spacing = previous?.route.seat.row === seat.row ? cfg.rowSpacing / cfg.shuffle + bag : headway;
+  const freeAt = Math.max(party.due + member * headway - cfg.readyEarly, Math.max(previous?.freeAt ?? -Infinity, tail) + spacing);
+  const rider = { ...person, party, freeAt };
+  lane.push(rider);
+  return rider;
 }
 
 /** Produce the disembarkation sequence once. A delay at the bridge pushes
@@ -47,10 +75,11 @@ export class LandingCabin {
   at = 0;
   private delay = 0;
 
-  constructor(visit: Visit, side: number, door: CabinExit, rng: Rng, group: () => number, reserve: () => number) {
+  constructor(visit: Pick<Visit, 'rotation' | 'deplaned'>, side: number, door: CabinExit, rng: Rng, group: () => number, reserve: () => number) {
     const type = AIRCRAFT[visit.rotation.type];
     const seats = seatOrder(type, visit.rotation.paxIn, false, rng);
     const timing = { ...door };
+    const lanes: LandingPassenger[][] = [[], [], [], []];
     let due = door.due;
     for (let i = visit.deplaned; i < seats.length;) {
       const size = Math.min(seats.length - i, group());
@@ -59,10 +88,16 @@ export class LandingCabin {
       this.parties.push(party);
       for (let j = 0; j < size; j++) {
         const path = seatRoute(type, side, seats[i++]);
-        party.travellers.push(occupant(party, j, path, j < party.bags ? cfg.retrieve : 0));
+        party.travellers.push(stepOut(party, j, path, lanes[path.lane]));
+      }
+      // The door serves a complete party. Wait for its slowest member,
+      // allowing for the distance they trail the leader on the bridge.
+      for (const rider of party.travellers) {
+        const earliest = rider.freeAt - rider.member * headway;
+        party.due = Math.max(party.due, Math.ceil(earliest / CONFIG.dt) * CONFIG.dt);
       }
       nextParty(timing, size, timing.due);
-      due = Math.max(timing.due, due + size * BRIDGE_FILE_SPACING / cfg.aisleSpeed);
+      due = Math.max(timing.due, party.due + size * headway);
     }
     door.due = this.due;
   }
@@ -72,8 +107,8 @@ export class LandingCabin {
   }
 
   /** Stops just short of the sill when the preceding family is still in the way. */
-  remaining(party: LandingParty, now: number): number {
-    return party.due + this.delay - Math.min(now + CONFIG.dt, this.due);
+  clock(now: number): number {
+    return Math.min(now + CONFIG.dt, this.due) - this.delay;
   }
 
   release(door: CabinExit, now: number): LandingParty {
@@ -157,7 +192,7 @@ export class BoardingCabin {
     let keep = 0;
     for (const p of this.walking) {
       const { route } = p, { seat } = route;
-      const lane = 2 * seat.deck + Number(seat.aisle < 0);
+      const lane = route.lane;
       p.previous = p.distance;
       const limit = Math.min(route.length, stop[lane], shared, seat.deck ? stairs : Infinity);
       p.distance = Math.max(p.distance, Math.min(p.distance + cfg.aisleSpeed * dt, limit));
