@@ -5,6 +5,7 @@
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { describeAircraft } from '../src/app/inspect.ts';
 import { ROLE } from '../src/sim/terminal/people.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
@@ -103,12 +104,18 @@ describe('entity inspector grounding and default-hidden operations panel', () =>
     }
 
     // Every parked aircraft's baggage summary reconciles with acceptedBagsFor and bagsInHold.
-    let flightsWithBags = 0;
+    let flightsWithBags = 0, waitingForRetag = 0;
     for (const a of sim.airside.aircraft) {
       if (a.phase === 'gone') continue;
       const summary = t.flightBaggageSummary(a.visit.id, sim.time);
       expect(summary.total).toBe(t.acceptedBagsFor(a.visit.id));
       expect(summary.loaded).toBe(t.bagsInHold(a.visit.id).length);
+      if (summary.late) {
+        const label = describeAircraft(sim, a, false).rows.find(([key]) => key === 'Baggage')![1];
+        expect(label).toContain(summary.total + ' outbound');
+        expect(label).toContain(summary.late + ' missed cutoff');
+        waitingForRetag += summary.late;
+      }
       if (summary.total > 0 || summary.claimOnBelt > 0 || summary.unloading > 0) flightsWithBags += 1;
     }
 
@@ -122,5 +129,6 @@ describe('entity inspector grounding and default-hidden operations panel', () =>
     expect(checkinDropsChecked).toBeGreaterThan(5);
     expect(carryOnChecked.count).toBeGreaterThan(5);
     expect(flightsWithBags).toBeGreaterThan(5);
+    expect(waitingForRetag).toBeGreaterThan(0);
   }, 60_000);
 });

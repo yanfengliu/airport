@@ -487,6 +487,7 @@ export function describeAircraft(sim: Sim, a: Aircraft, following: boolean): Ins
       if (b.inTransit > 0) sub.push(`${b.inTransit} on cart`);
       if (b.loading > 0) sub.push(`${b.loading} loading`);
       if (b.loaded > 0) sub.push(`${b.loaded} loaded`);
+      if (b.late > 0) sub.push(`${b.late} missed cutoff`);
       parts.push(`${b.total} outbound${sub.length ? ` (${sub.join(', ')})` : ''}`);
     }
     if (parts.length) rows.push(['Baggage', parts.join(' · ')]);
