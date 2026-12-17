@@ -11,7 +11,9 @@ import { LIGHT_COLOURS, type Lights } from '../lights.ts';
 import { boardingSide, bridgeExtension, type BridgeEnd } from '../../shared/jet-bridge.ts';
 import { isRampWork, type RampJobLookup } from '../../shared/ramp-baggage.ts';
 import { rampRig } from './ramp-handling.ts';
-import { openAircraftDoor, openHatch } from '../models/aircraft-door.ts';
+import { cutCabin, openAircraftDoor, openHatch } from '../models/aircraft-door.ts';
+import { CabinRoom } from '../models/cabin-room.ts';
+import { cabinOf } from '../../shared/cabin.ts';
 import { OWN_MODEL, modelFit } from '../../shared/airframe.ts';
 import { buildAircraftGeometry, lightsOf, type AircraftGeometry } from '../models/aircraft.ts';
 import { paintedMaterial, type Models } from '../models/library.ts';
@@ -44,6 +46,13 @@ interface TypeMeshes {
   ids: number[];
   lights: AircraftGeometry['lights'];
   contact: RunwayContact;
+  cutaway?: boolean;
+}
+
+export interface CabinCut {
+  plane: Aircraft;
+  level: number;
+  eye: THREE.Vector3;
 }
 
 export class AircraftLayer {
@@ -58,10 +67,16 @@ export class AircraftLayer {
   private readonly euler = new THREE.Euler(0, 0, 0, 'YZX');
   private readonly colour = new THREE.Color();
   private readonly lamp = new THREE.Vector3();
+  private readonly roomFrame = new THREE.Group();
+  private room?: { key: string; owner: number; interior: CabinRoom };
 
   constructor(models: Models = new Map(), ends: readonly BridgeEnd[] = []) {
     this.ends = new Map(ends.map(end => [end.stand, end]));
     this.group.name = 'aircraft';
+    this.roomFrame.name = 'aircraft-interior';
+    this.roomFrame.matrixAutoUpdate = false;
+    this.roomFrame.visible = false;
+    this.group.add(this.roomFrame);
     const bodyMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.12, envMapIntensity: 0.9 });
     const liveryMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.1, envMapIntensity: 0.9 });
     const painted = new Map<string, THREE.Material>();
@@ -110,30 +125,44 @@ export class AircraftLayer {
 
   /** Keep the ordinary body for flight and remote stands. Build a contact-door assembly only
    * when a fully docked aircraft first uses that side, then instance it for subsequent visits. */
-  private bodyFor(a: Aircraft, now: number, rampJob?: RampJobLookup): TypeMeshes | undefined {
+  private bodyFor(a: Aircraft, now: number, rampJob?: RampJobLookup, cut?: CabinCut): TypeMeshes | undefined {
     const ordinary = this.meshes.get(a.type.id);
     if (!ordinary || a.phase !== 'parked') return ordinary;
     const end = this.ends.get(a.visit.stand);
     const side = end && !a.visit.doorsClosed && bridgeExtension(a.visit, now) >= 1 ? boardingSide(a, end.x0, end.y0) : undefined;
     const cargo = now >= a.visit.onBlockAt && isRampWork(rampJob?.(a.visit.id, now), now);
     if (!side && !cargo) return ordinary;
-    const key = a.type.id + (side === 1 ? '-open-left' : side === -1 ? '-open-right' : '') + (cargo ? '-hold' : '');
+    const inside = !!side && cut?.plane === a && !!cabinOf(a.type).decks[cut.level];
+    if (inside) {
+      const key = a.type.id + '/' + side + '/' + cut.level;
+      if (this.room?.key !== key) {
+        this.room?.interior.dispose();
+        this.roomFrame.clear();
+        const interior = new CabinRoom(a.type, side, cut.level);
+        this.roomFrame.add(interior.group);
+        this.room = { key, interior, owner: a.id };
+      }
+      this.room.owner = a.id;
+    }
+    const key = a.type.id + (inside ? '-cabin' : side === 1 ? '-open-left' : side === -1 ? '-open-right' : '') + (cargo ? '-hold' : '');
     let entry = this.meshes.get(key);
     if (!entry) {
       const body = ordinary.body.clone();
-      body.geometry = side ? openAircraftDoor(ordinary.body.geometry, a.type, side) : ordinary.body.geometry;
+      body.geometry = inside ? cutCabin(ordinary.body.geometry, a.type)
+        : side ? openAircraftDoor(ordinary.body.geometry, a.type, side) : ordinary.body.geometry;
       if (cargo) body.geometry = openHatch(body.geometry, -1, rampRig(a.type).port);
       body.name = 'aircraft-' + key;
       body.count = 0;
       this.group.add(body);
       const livery = ordinary.livery?.clone() ?? null;
       if (livery) {
+        if (inside) livery.geometry = cutCabin(livery.geometry, a.type);
         if (cargo) livery.geometry = openHatch(livery.geometry, -1, rampRig(a.type).port, false);
         livery.name = body.name + '-livery';
         livery.count = 0;
         this.group.add(livery);
       }
-      entry = { body, livery, ids: [], lights: ordinary.lights, contact: ordinary.contact };
+      entry = { body, livery, ids: [], lights: ordinary.lights, contact: ordinary.contact, cutaway: inside };
       this.meshes.set(key, entry);
     }
     return entry;
@@ -143,12 +172,13 @@ export class AircraftLayer {
    * Place every aircraft; `alpha` is how far the frame is between the last two simulation steps.
    * With `lights`, each aircraft also shows its navigation lights, beacon, strobes and landing light.
    */
-  update(aircraft: readonly Aircraft[], alpha: number, lights: Lights | null = null, now = 0, rampJob?: RampJobLookup): void {
+  update(aircraft: readonly Aircraft[], alpha: number, lights: Lights | null = null, now = 0, rampJob?: RampJobLookup, cut?: CabinCut): void {
     this.displayed.clear();
+    this.roomFrame.visible = false;
     for (const entry of this.meshes.values()) entry.ids.length = 0;
     for (const a of aircraft) {
       if (a.phase === 'gone') continue;
-      const entry = this.bodyFor(a, now, rampJob);
+      const entry = this.bodyFor(a, now, rampJob, cut);
       if (!entry || entry.ids.length >= CAPACITY) continue;
       const index = entry.ids.length;
       entry.ids.push(a.id);
@@ -165,6 +195,12 @@ export class AircraftLayer {
       this.quaternion.setFromEuler(this.euler);
       this.matrix.compose(this.position, this.quaternion, this.scale);
       entry.body.setMatrixAt(index, this.matrix);
+      if (cut && this.room && entry.cutaway) {
+        this.roomFrame.visible = true;
+        this.roomFrame.matrix.copy(this.matrix);
+        this.roomFrame.matrixWorldNeedsUpdate = true;
+        this.room.interior.reveal(cut.eye.clone().applyMatrix4(this.matrix.clone().invert()));
+      }
       this.colour.set(a.airline.colour);
       if (entry.livery) {
         entry.livery.setMatrixAt(index, this.matrix);
@@ -216,6 +252,11 @@ export class AircraftLayer {
   /** The aircraft drawn under a ray, if any: its id and how far along the ray it was hit. */
   pick(raycaster: THREE.Raycaster): { id: number; distance: number } | null {
     let best: { id: number; distance: number } | null = null;
+    if (this.room && this.roomFrame.visible) {
+      const hits = raycaster.intersectObject(this.roomFrame, true);
+      const first = hits.find(h => h.object.visible);
+      if (first) best = { id: this.room.owner, distance: first.distance };
+    }
     for (const entry of this.meshes.values()) {
       if (!entry.ids.length) continue;
       for (const mesh of entry.livery ? [entry.body, entry.livery] : [entry.body]) {
