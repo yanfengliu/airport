@@ -6,6 +6,7 @@
 import {
   buildPath3D,
   EARLY_STORE,
+  EXCEPTION_LANE,
   joinPaths3D,
   samplePath3D,
   samplePath3DInto,
@@ -42,6 +43,7 @@ export type LogisticsBagStage =
   | 'tsaScreen'
   | 'tsaSearch'
   | 'earlyStore'
+  | 'lateStore'
   | 'sorterLoop'
   | 'makeUpBelt'
   | 'handlerLift'
@@ -116,6 +118,7 @@ export interface TrackedLogisticsBag {
   edsLane: number;
   ebsLane: number;
   ebsSlot: number;
+  holdSlot: number;
   makeUpRun: MakeUpRun | null;
   loadStartAt: number;
   loadEndAt: number;
@@ -384,6 +387,7 @@ interface HallMeta {
   etdWorker: BaggageWorker | null;
   makeupWorkers: (BaggageWorker | null)[];
   schedule: MakeUpSchedule;
+  held: Set<number>;
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -484,6 +488,7 @@ export class BaggageLogistics {
         etdWorker: null,
         makeupWorkers: hall.piers.map(() => null),
         schedule: new MakeUpSchedule(hall),
+        held: new Set(),
       };
       this.hallMeta.set(hall.id, meta);
 
@@ -641,7 +646,7 @@ export class BaggageLogistics {
     bag.checkinServer = server;
     bag.deskAt = deskAt;
     bag.sortStartAt = deskAt + CONFIG.baggageLogistics.deskBeltSeconds;
-    if (bag.sortReadyAt > 0) bag.sortReadyAt = Math.max(bag.sortStartAt + 15, bag.sortReadyAt);
+    if (Number.isFinite(bag.sortReadyAt)) bag.sortReadyAt = Math.max(bag.sortStartAt + 15, bag.sortReadyAt);
     bag.stage = 'checkinDesk';
     bag.zone = 'departures';
     this.wakeBag(bag);
@@ -668,8 +673,18 @@ export class BaggageLogistics {
   ): void {
     const existing = this.bagsMap.get(id);
     const pier = this.pierForFlight(visitId, existing?.hallId ?? 'T1');
-    const hallId = existing?.checkinPlace !== undefined && existing.checkinPlace >= 0 ? existing.hallId : pier.hallId;
+    const retag = existing && (existing.stage === 'lateStore' || (input === 'transfer' && existing.visitId !== visitId));
+    const hallId = existing && !retag && existing.checkinPlace >= 0 ? existing.hallId : pier.hallId;
     const bag = this.ensureBag(id, visitId, input === 'transfer' ? 'transfer' : 'outbound', hallId);
+    if (retag) {
+      // A replacement tag starts here in the bag room. The previous
+      // desk, departure and timestamp belong to the missed flight.
+      bag.checkinPlace = -1;
+      bag.checkinConvRef = null;
+      bag.direction = 'transfer';
+      bag.hallId = hallId;
+      bag.hallMetaRef = this.hallMeta.get(hallId)!;
+    }
     bag.visitId = visitId;
     if (fromVisitId !== undefined) bag.fromVisitId = fromVisitId;
     bag.onScreen = flags.onScreen;
@@ -679,10 +694,10 @@ export class BaggageLogistics {
     bag.makeUpClosesAt = closesAt;
     bag.pierIndex = pier.pierIndex;
     bag.wide = this.isWide(visitId);
-    if (bag.deskAt < 0) bag.deskAt = enteredAt;
+    if (bag.checkinPlace < 0) bag.deskAt = enteredAt;
     bag.sortStartAt = bag.checkinPlace >= 0 ? bag.deskAt + CONFIG.baggageLogistics.deskBeltSeconds : enteredAt;
     bag.sortReadyAt = Math.max(bag.sortStartAt + 15, readyAt);
-    bag.cartJoinedAt = -1;
+    bag.cartJoinedAt = -Infinity;
     bag.makeUpRun = null;
     this.wakeBag(bag);
     this.positionBagAt(bag, this.now, true);
@@ -738,11 +753,19 @@ export class BaggageLogistics {
     return bag.makeUpRun ??= meta.schedule.book(bag.pierIndex, at, bag.ebsLane, bag.ebsSlot);
   }
 
+  private releaseHold(bag: TrackedLogisticsBag): void {
+    if (bag.holdSlot < 0) return;
+    const held = bag.hallMetaRef!.held;
+    held.delete(bag.holdSlot);
+    bag.holdSlot = -1;
+  }
+
   /** A place on the cart has been assigned. The case still has to
    * reach the handler, who may already be lifting another case. */
   onMakeUpCart(id: number, visitId: number, at: number, slot: number): void {
     const bag = this.bagsMap.get(id);
     if (!bag) return;
+    this.releaseHold(bag);
     const pier = this.pierForFlight(visitId, bag.hallId);
     // Keep a checked bag in the BHS hall where its check-in chute delivered it; only assign gate hall if unbound.
     if (bag.checkinPlace < 0 && bag.hallId !== pier.hallId) {
@@ -1145,6 +1168,7 @@ export class BaggageLogistics {
       // A fresh desk, sorting or dispatch event supersedes storage. Free
       // the old hall's place before a new chute can change the hall.
       this.releaseEbsSlot(bag);
+      this.releaseHold(bag);
       return bag;
     }
     const hall = this.network.hallById.get(hallId) ?? this.network.halls[0];
@@ -1175,16 +1199,18 @@ export class BaggageLogistics {
       checkinServer: 0,
       deskAt: -1,
       sortStartAt: -1,
-      sortReadyAt: -1,
+      // Warm-up can cross midnight. Even -1 is a valid sort or cart time.
+      sortReadyAt: -Infinity,
       makeUpOpensAt: -Infinity,
       makeUpClosesAt: Infinity,
-      cartJoinedAt: -1,
+      cartJoinedAt: -Infinity,
       onScreen: false,
       searched: false,
       keyed: false,
       edsLane: this.rng.int(3),
       ebsLane: -1,
       ebsSlot: -1,
+      holdSlot: -1,
       makeUpRun: null,
       loadStartAt: Infinity,
       loadEndAt: Infinity,
@@ -1292,6 +1318,7 @@ export class BaggageLogistics {
       const alive = this.positionBagAt(bag, now, false, checkRetire);
       if (!alive) {
         this.releaseEbsSlot(bag);
+        this.releaseHold(bag);
         if (this.cartBagsSet.delete(bag)) this.cartDirty = true;
         bag.inActive = false;
         this.bagsMap.delete(bag.id);
@@ -2149,7 +2176,7 @@ export class BaggageLogistics {
     const hall = meta.hall;
 
     // Stage 2: Check-in collector belt -> glass decline chute -> trunk -> BHS induction -> ATR -> CTX EDS -> TSA screen/search/encode.
-    if (bag.sortReadyAt > 0 && now < bag.sortReadyAt) {
+    if (now < bag.sortReadyAt) {
       const totalDur = Math.max(1, bag.sortReadyAt - bag.sortStartAt);
       const elapsed = Math.max(0, now - bag.sortStartAt);
       const conv = bag.checkinConvRef;
@@ -2269,9 +2296,10 @@ export class BaggageLogistics {
 
     // Stage 3. Only cases actually waiting for make-up take storage space.
     // A bag still being sorted or going straight to a cart needs none.
-    const opens = bag.cartJoinedAt >= 0 ? bag.cartJoinedAt : bag.makeUpOpensAt;
+    const assigned = Number.isFinite(bag.cartJoinedAt);
+    const opens = assigned ? bag.cartJoinedAt : bag.makeUpOpensAt;
     const ready = Math.max(bag.sortReadyAt, opens);
-    const eligible = bag.sortReadyAt > 0 && bag.sortReadyAt < bag.makeUpClosesAt;
+    const eligible = assigned || (Number.isFinite(bag.sortReadyAt) && bag.sortReadyAt < bag.makeUpClosesAt);
     // The ledger runs every five seconds. Reserve the crossing on the
     // first physical tick, even if the next ledger pass has yet to run.
     const run = eligible && now >= ready ? this.reserveMakeUp(bag, ready) : null;
@@ -2308,7 +2336,7 @@ export class BaggageLogistics {
     bag.zone = 'baggage';
     bag.workerId = null;
 
-    if (run && bag.cartJoinedAt >= 0 && now >= run.liftAt) {
+    if (run && assigned && now >= run.liftAt) {
       const liftDur = CONFIG.baggageLogistics.handlerLiftSeconds;
       const age = now - run.liftAt;
       worldOnCartInto(pier.cartSpot.x, pier.cartSpot.y, pier.cartSpot.h, pier.cartSpot.heading, Math.max(0, bag.cartSlot), cartPt);
@@ -2337,15 +2365,32 @@ export class BaggageLogistics {
       return true;
     }
 
-    bag.stage = 'makeUpBelt';
-    if (run) {
-      makeUpPose(hall, pierIdx, run, now, pose);
-    } else {
-      // A late or unassigned case can circle without reserving a handler.
-      const loopPos = (now * CONFIG.baggageLogistics.makeUpSpeed + (bag.id % 19) * 1.1) % pier.belt.length;
-      samplePath3DInto(pier.belt, loopPos, pose);
-      pose.h = hall.h + EARLY_STORE.roller;
+    if (!run) {
+      // An unassigned tag or a missed cutoff must never put baggage
+      // onto an active flight's belt. Park it on a stopped spur.
+      bag.stage = 'lateStore';
+      const { places, setback, pitch } = EXCEPTION_LANE;
+      if (bag.holdSlot < 0) {
+        let slot = 0;
+        while (meta.held.has(slot)) slot++;
+        if (slot < hall.holdBelts.length * places) {
+          bag.holdSlot = slot;
+          meta.held.add(slot);
+        }
+      }
+      if (bag.holdSlot < 0) hideBag(bag, 'baggage');
+      else {
+        const { belt } = hall.holdBelts[bag.holdSlot % hall.holdBelts.length];
+        const bay = Math.floor(bag.holdSlot / hall.holdBelts.length);
+        samplePath3DInto(belt, belt.length - setback - bay * pitch, pose);
+        this.snapBag(bag, pose.x, pose.y, hall.h + EARLY_STORE.roller, hall.heading, 0, init);
+      }
+      bag.nextWakeAt = now + 5;
+      const visit = this.visitLookup(bag.visitId);
+      return !visit || (!visit.outboundCancelled && !Number.isFinite(visit.offBlockAt));
     }
+    bag.stage = 'makeUpBelt';
+    makeUpPose(hall, pierIdx, run, now, pose);
     this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
     bag.onBelt = true;
     bag.cosH = pose.cosH ?? 1;
@@ -2523,6 +2568,7 @@ export class BaggageLogistics {
     };
 
     const floorHint = logisticsBagFloor(b);
+    if (b.stage === 'lateStore') return { points: pts, destLabel: 'Awaiting a new assignment', floorHint };
 
     if (b.direction === 'inbound') {
       const intake = this.network.claimIntakes[b.carousel];
@@ -2711,6 +2757,7 @@ export class BaggageLogistics {
         case 'tsaSearch':
         case 'transferBelt':
         case 'sorterLoop':
+        case 'lateStore':
           inBhsScreening += 1;
           break;
         case 'earlyStore':
@@ -2832,6 +2879,13 @@ export class BaggageLogistics {
           ? `${hall.name} · ${pier.label} (release ${formatClock(secondsOfDay(b.makeUpRun.leaveAt))})`
           : `${hall.name} · ${pier.label} (opens ${formatClock(secondsOfDay(b.makeUpOpensAt))})`;
         location = `${hall.name} · Early Bag Store`;
+        break;
+      case 'lateStore':
+        now = b.sortReadyAt >= b.makeUpClosesAt ? 'Missed the loading cutoff. Waiting to be retagged.' : 'Held for a new bag assignment.';
+        short = 'Held in the bag room';
+        headingTo = 'Awaiting a new assignment';
+        location = b.holdSlot < 0 ? `${hall.name} · Overflow`
+          : `${hall.name} · Holding belt ${1 + b.holdSlot % hall.holdBelts.length}`;
         break;
       case 'sorterLoop':
         now = `Riding high-speed tilt-tray sorter loop in ${hall.name}`;

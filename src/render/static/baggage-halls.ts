@@ -205,7 +205,8 @@ function drawTransfers(solid: MeshBuilder, look: BeltLook, hall: BhsHall): void 
   }
   // Stop rails on all sides of each transfer. The rollers on the table
   // support both the through traffic and the bags diverted onto a spur.
-  const cuts = [0, EARLY_STORE.exit - EARLY_STORE.entry, ...hall.piers.map(p => p.sorterD), sorterLoop.length];
+  const cuts = [0, EARLY_STORE.exit - EARLY_STORE.entry, ...hall.piers.map(p => p.sorterD),
+    ...hall.holdBelts.map(p => p.sorterD), sorterLoop.length];
   for (let i = 1; i < cuts.length; i++) {
     drawConveyor(solid, look, sorterLoop, {
       widthScale: 1.28, trimStart: cuts[i - 1] + half, trimEnd: sorterLoop.length - cuts[i] + half,
@@ -217,6 +218,12 @@ function drawTransfers(solid: MeshBuilder, look: BeltLook, hall: BhsHall): void 
       if (i) run(feed.pts[i - 1], feed.pts[i]);
     }
     drawConveyor(solid, look, belt, { widthScale: 1.22, trimStart: half, trimEnd: half });
+  }
+  for (const { belt } of hall.holdBelts) {
+    table(belt.pts[0]);
+    drawConveyor(solid, look, belt, { widthScale: 1.12, trimStart: half });
+    const end = belt.pts[1];
+    box(solid, end.x, end.y, end.h - 0.08, end.h + 0.13, 0.035, 0.34, heading, FRAME_STEEL, SAFETY_YELLOW);
   }
 }
 

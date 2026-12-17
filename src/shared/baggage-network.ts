@@ -71,6 +71,10 @@ export const EARLY_STORE = {
   roller: 0.80, beam: 1.68, deck: 1.71,
 } as const;
 
+/** Accumulation spurs in the centre of the sorter. One place per
+ * case that cannot go to make-up until it gets a new assignment. */
+export const EXCEPTION_LANE = { places: 8, pitch: 0.80, setback: 0.40 } as const;
+
 export function storeBayOffset(bay: number): number {
   // Fill from the outfeed. The first case of a batch comes out first.
   return ((EARLY_STORE.depth - 1) / 2 - bay) * EARLY_STORE.pitch;
@@ -151,6 +155,7 @@ export interface BhsHall {
   encodeSpur: Path3D;
   ebsLanes: Path3D[];
   sorterLoop: Path3D;
+  holdBelts: { sorterD: number; belt: Path3D }[];
   /** Three flight make-up piers inside this hall. */
   piers: MakeUpPier[];
   /** TSA screening, TSA ETD search, and manual encoding workstations. */
@@ -645,6 +650,10 @@ function buildHall(
     buildPath3D([pt(entry, sorter), pt(spine, sorter), pt(spine, 0), pt(spine, far)]),
     smoothPath3D(buildPath3D([pt(spine, far), pt(entry, far), pt(entry, sorter)]), 1.1, 8),
   );
+  const holdBelts = [3.2, 1.8, 0.4, -0.9].map(v => ({
+    sorterD: sorterLoop.length - (v - sorter),
+    belt: buildPath3D([pt(entry, v), pt(10.2, v)]),
+  }));
 
   // The two outer feeds continue along the spine before transferring
   // sideways. A bag that misses its handler stays on its own island.
@@ -711,6 +720,7 @@ function buildHall(
     encodeSpur,
     ebsLanes,
     sorterLoop,
+    holdBelts,
     piers,
     stations,
     equipment,
