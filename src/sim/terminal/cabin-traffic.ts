@@ -32,14 +32,16 @@ export interface Occupant {
   /** Time at the bin and time spent actually moving into the row. */
   bagTime: number;
   rowTime: number;
+  /** Pause between sitting and reaching for the buckle, reversed on arrival. */
+  beltWait: number;
 }
 
-function occupant(party: CabinParty, member: number, route: CabinRoute, bagTime: number): Occupant {
+function occupant(party: CabinParty, member: number, route: CabinRoute, bagTime: number, beltWait: number): Occupant {
   const distance = Math.abs(route.seat.y - route.seat.aisle);
   const rowTime = cfg.enterRow + Math.max(0, distance - 0.5) / cfg.shuffle;
   const trail = bridgeOffset(member, party.bags);
   const gap = member < party.bags ? CONFIG.turnaround.bridge.rollerSpacing : BRIDGE_FILE_SPACING;
-  return { party, member, route, trail, gap, bagTime, rowTime };
+  return { party, member, route, trail, gap, bagTime, rowTime, beltWait };
 }
 
 export interface LandingPassenger extends Occupant {
@@ -63,9 +65,9 @@ export interface LandingParty extends CabinParty {
  * traveller whose queue would stretch back to this row has to clear
  * first, even if they have already walked away from their seat. */
 function stepOut(party: LandingParty, member: number, route: CabinRoute, lane: LandingPassenger[],
-  bag: number, preferred: number): LandingPassenger {
+  bag: number, preferred: number, beltWait: number): LandingPassenger {
   const { seat } = route;
-  const person = occupant(party, member, route, bag);
+  const person = occupant(party, member, route, bag, beltWait);
   person.rowTime = Math.abs(seat.y - seat.aisle) / cfg.shuffle;
   const previous = lane.at(-1);
   let tail = -Infinity;
@@ -109,6 +111,7 @@ export class LandingCabin {
     const type = AIRCRAFT[visit.rotation.type];
     const seats = seatOrder(type, visit.rotation.paxIn, false, rng);
     const retrieve = rng.fork('retrieve'), preference = rng.fork('preference');
+    const belts = rng.fork('unbuckle');
     // A single flight-level pace describes both the door and how many
     // rollers have to come down in the aisle. Preserve the fleet mean.
     // Both this association and the spread are modelling assumptions.
@@ -129,7 +132,8 @@ export class LandingCabin {
         const path = seatRoute(type, side, seats[i++]);
         const bag = j < party.bags;
         party.travellers.push(stepOut(party, j, path, lanes[path.lane],
-          bag ? quick + extra * retrieve.next() ** 2 : 0, bag ? preference.range(...cfg.unhurried) : 0));
+          bag ? quick + extra * retrieve.next() ** 2 : 0, bag ? preference.range(...cfg.unhurried) : 0,
+          belts.range(...cfg.belt.releaseBefore)));
       }
       const riders = party.travellers;
       const upper = riders.find(q => q.route.seat.deck);
@@ -217,6 +221,7 @@ export class BoardingCabin {
   private readonly walking: BoardingPassenger[] = [];
   private readonly waiting = new Map<number, BoardingPassenger[]>();
   private readonly stream: Rng;
+  private readonly belts: Rng;
   /** Space beyond the sill available to the next party coming through. */
   room = Infinity;
   settled = 0;
@@ -224,6 +229,7 @@ export class BoardingCabin {
   constructor(visit: Visit, side: number, rng: Rng) {
     const type = AIRCRAFT[visit.rotation.type];
     this.stream = rng;
+    this.belts = rng.fork('fasten');
     this.paths = seatOrder(type, visit.rotation.paxOut, true, rng).map(s => seatRoute(type, side, s));
   }
 
@@ -232,7 +238,7 @@ export class BoardingCabin {
     while (this.passengers.length < count) {
       const party = { person: -1, size: 1, bags: 0, serial: reserve() };
       const route = this.paths[this.passengers.length];
-      this.passengers.push({ ...occupant(party, 0, route, 0), atRow: -Infinity, previous: route.length, distance: route.length });
+      this.passengers.push({ ...occupant(party, 0, route, 0, 0), atRow: -Infinity, previous: route.length, distance: route.length });
       this.settled++;
     }
   }
@@ -245,7 +251,7 @@ export class BoardingCabin {
     for (let member = 0; member < party.size; member++) {
       const path = this.paths[this.passengers.length];
       const bag = member < party.bags ? stowSeconds(this.stream) : 0;
-      const seat = occupant(party, member, path, bag);
+      const seat = occupant(party, member, path, bag, this.belts.range(...cfg.belt.fastenAfter));
       const rider = { ...seat, previous: 0, distance: 0, atRow: Infinity };
       group.push(rider);
       this.passengers.push(rider);

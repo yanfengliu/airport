@@ -230,6 +230,9 @@ export const CONFIG = {
       /** Seconds for the lift and both door movements, at most. A
        * longer stop starts with checking the row and preparing. */
       binAction: 9,
+      /** Estimated seconds after sitting down before reaching for the
+       * belt, or left before standing up once the buckle is open. */
+      belt: { fastenAfter: [0.65, 3.2], releaseBefore: [2, 25], motion: 1.85 },
       /** Clear the aisle into an empty row, then lower onto the cushion. */
       enterRow: 2.4, sit: 1.15, shuffle: 0.52, rowOffset: 0.40, corner: 0.36,
       /** Move towards the nose after clearing the door frame. Keep the

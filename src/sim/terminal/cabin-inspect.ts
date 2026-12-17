@@ -97,6 +97,8 @@ export function cabinPerson(member: CabinMember, bags: InspectedBagLink[]): Pers
   return {
     ...inWorld(plane, walker), ...labels(member), personId: -1, category: 'passenger',
     serial: party.serial, partySize: party.size, seats, now: passengerActivity(member),
+    belt: walker.belt === undefined ? undefined : walker.belt === 0 ? 'Unfastened'
+      : walker.belt === 1 ? 'Fastened' : inbound ? 'Unfastening' : 'Fastening',
     headingTo: inbound ? 'Jet bridge at ' + plane.visit.stand : rise === 0 ? 'Departure' : seat,
     bags, carryOnCount: party.bags, purchase: party.purchase, post: null, shift: null, handlingBags: [],
   };

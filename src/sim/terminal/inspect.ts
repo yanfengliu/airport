@@ -23,6 +23,7 @@ export interface PersonInspection {
   /** A party wholly on board has a seat record but no walking slot (-1). */
   personId: number;
   seats?: string[];
+  belt?: 'Unfastened' | 'Fastening' | 'Fastened' | 'Unfastening';
   category: 'passenger' | 'staff';
   roleLabel: string;
   partySize: number;

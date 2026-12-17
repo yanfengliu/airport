@@ -31,6 +31,10 @@ export interface CabinWalker {
   rise?: number;
   /** Time spent standing beside the bin so far, increasing for both flows. */
   atBin?: number;
+  /** Time since settling, or time left before rising on arrival. */
+  atSeat?: number;
+  /** Zero loose, one fastened. Only present while fully seated. */
+  belt?: number;
   bag: boolean;
 }
 
@@ -61,7 +65,10 @@ function place(cabin: OpenCabin, rider: Occupant, inbound: boolean, distance: nu
     const shift = Math.max(0, Math.min(1, across / rowTime));
     const y = seat.aisle + (seat.y - seat.aisle) * shift;
     const x = seat.x + (seat.width > 0.655 ? 0.055 * rise : 0);
-    draw({ rider, inbound, x, y, h: route.legs.at(-1)!.h, face: 0, distance, walking: false, rise, bag: false });
+    const seated = across - rowTime - cfg.sit;
+    const atSeat = rise === 0 ? Math.max(0, seated) : undefined;
+    const belt = atSeat === undefined ? undefined : Math.max(0, Math.min(1, (atSeat - rider.beltWait) / cfg.belt.motion));
+    draw({ rider, inbound, x, y, h: route.legs.at(-1)!.h, face: 0, distance, walking: false, rise, atSeat, belt, bag: false });
     return;
   }
   const pose = inAisle(route, distance);

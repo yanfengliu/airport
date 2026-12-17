@@ -25,6 +25,7 @@ import { binMotion } from '../models/bin-motion.ts';
 import { BIN_ACTION, binPhase } from '../models/bin-timing.ts';
 import { checkSeat } from '../models/check-seat.ts';
 import { CabinPasses } from './cabin-pass.ts';
+import { LapBelts } from '../models/cabin-belts.ts';
 
 export interface Appearance {
   walker: Crowd;
@@ -58,6 +59,7 @@ export class CabinPassengers {
   private readonly shadows = new FootShadows(512);
   private readonly bags: LuggageBatches;
   private readonly passes = new CabinPasses(32);
+  private readonly belts = new LapBelts();
   private readonly models: Models | null;
   private readonly matrix = new Matrix4();
   private readonly origin = new Matrix4();
@@ -73,6 +75,8 @@ export class CabinPassengers {
     this.light.apply(this.bags.material, 'case');
     this.passes.mesh.name = 'cabin-passes';
     this.light.apply(this.passes.mesh.material as Material);
+    this.light.apply(this.belts.mesh.material);
+    this.group.add(this.belts.mesh);
     this.group.add(this.shadows.mesh, this.bags.group, this.passes.mesh);
     this.group.visible = false;
   }
@@ -147,6 +151,7 @@ export class CabinPassengers {
     this.light.place(plane, cabin.level);
     this.cabLength = JET_BRIDGE.door - JET_BRIDGE.drum + sillPlateLength(plane.type);
     this.passes.mesh.count = 0;
+    this.belts.mesh.count = 0;
     const bays = overheads(cabinOf(plane.type), cabin.level).bySeat;
     const c = Math.cos(plane.heading), s = Math.sin(plane.heading);
     for (const crowd of this.crowds.values()) crowd.begin();
@@ -174,6 +179,7 @@ export class CabinPassengers {
         if (lockers && p.rider.bagTime && this.bags.available) this.stored.push(p);
         const pose = cabinMotion(model, look.size, p.rise, p.y - route.seat.y);
         crowd.add(x, y, h, face, pose.frame, look.outfit, pose.size);
+        if (p.belt !== undefined && p.belt >= 0.5) this.belts.add(model, pose.size, x, y, h, face);
         const ahead = 0.32 * p.rise;
         person(p, x + ahead * c, y + ahead * s, h, look.child ? 1.10 : (1.42 + 0.16 * p.rise) * pose.size);
         return;
@@ -286,6 +292,7 @@ export class CabinPassengers {
   end(): void {
     if (!this.group.visible) return;
     this.passes.end();
+    this.belts.end();
     this.bags.end();
     for (const { batch } of this.steps.values()) batch.end();
     this.shadows.update(this.crowds.values(), this.file.values());
