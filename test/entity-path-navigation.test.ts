@@ -44,6 +44,7 @@ describe('Entity planned paths, destinations, and floor-level switching', () => 
     let depWalker = -1;
     let arrWalker = -1;
     let outdoorWalker = -1;
+    let pickupWalker = -1;
     let staffPerson = -1;
     for (let i = 0; i < t.people.high; i += 1) {
       if (!t.people.alive[i]) continue;
@@ -61,8 +62,12 @@ describe('Entity planned paths, destinations, and floor-level switching', () => 
         depWalker = serial;
       } else if (role === ROLE.passenger && arrWalker < 0 && moving && t.people.floor[i] === FLOOR.arrivals && t.people.curb[i] === 0 && t.people.bridge[i] === 0) {
         arrWalker = serial;
-      } else if (role === ROLE.passenger && outdoorWalker < 0 && t.people.curb[i] !== 0 && walkLeft > 3) {
-        outdoorWalker = serial;
+      } else if (role === ROLE.passenger && t.people.curb[i] !== 0 && walkLeft > 3) {
+        // A pickup walk goes under the upper roadway. Distinguish it
+        // from an exposed drop-off or parking deck by the walk itself.
+        if (t.people.floor[i] === FLOOR.arrivals) {
+          if (pickupWalker < 0) pickupWalker = serial;
+        } else if (outdoorWalker < 0) outdoorWalker = serial;
       } else if (role !== ROLE.passenger && staffPerson < 0) {
         staffPerson = serial;
       }
@@ -75,6 +80,8 @@ describe('Entity planned paths, destinations, and floor-level switching', () => 
     refs.push({ label: 'terminal staff', ref: { kind: 'person', serial: staffPerson } });
     expect(outdoorWalker, 'a passenger part-way along a walk at a curb or on a garage deck exists').toBeGreaterThan(0);
     refs.push({ label: 'curb/garage walker', ref: { kind: 'person', serial: outdoorWalker }, expectMoving: true, expectFloor: 'off' });
+    expect(pickupWalker, 'a passenger approaching an arrivals curb exists').toBeGreaterThan(0);
+    refs.push({ label: 'arrivals curb walker', ref: { kind: 'person', serial: pickupWalker }, expectMoving: true, expectFloor: 'arrivals' });
 
     // 2. Moving aircraft (approach / landing / taxiIn / taxiOut / takeoff / climb)
     const movingAircraft = sim.airside.aircraft.find(

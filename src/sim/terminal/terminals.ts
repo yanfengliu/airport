@@ -2867,6 +2867,7 @@ export class Terminals {
     this.concessions.advance(now);
     this.planDepartures(now, first);
     this.startDeplaning(now, first);
+    if (first) this.reclaim.advance(now, () => false);
     if (first) this.manageBoarding(now);
     this.manageLanes(now);
     this.manageCustoms(now);
@@ -4779,9 +4780,13 @@ export class Terminals {
       const belts = claim ? (this.fittings.carouselsOf.get(claim.id) ?? []).filter(i => this.claimStances[i]?.length) : [];
       const carousel = this.reclaim.assignFlight(visit,belts);
       this.carouselOf[id] = carousel;
+      // Walkers already beyond passport control at startup have a
+      // history too. Start their unloading batches at the actual stand
+      // arrival, with the usual setup, cart and feeder times.
+      const available = pastBooth ? visit.onBlockAt : this.now;
       const wide = ['wide', 'super'].includes(AIRCRAFT[visit.rotation.type].body);
       for (let b = 0; b < bags; b++) {
-        const caseId = this.ramp.caseId(), unloaded = this.ramp.unload(visit, this.now, caseId);
+        const caseId = this.ramp.caseId(), unloaded = this.ramp.unload(visit, available, caseId);
         const ready = unloaded + this.rng.range(wide ? 430 : 320, wide ? 620 : 475);
         this.reclaim.register(caseId, this.people.serial[id], size, carousel, ready, this.rng.chance(0.003));
         this.recordCaseOwner(caseId, { serial: this.people.serial[id], visitId: visit.id, direction: 'arriving', carousel, recordedAt: this.now });
@@ -4792,7 +4797,7 @@ export class Terminals {
       // the party's own belt.
       const odd = carousel >= 0 && claim ? oddItem(this.oddRng, CONFIG.oddSize) : undefined;
       if (odd && claim) {
-        const caseId = oddCaseId(this.ramp.caseId(), odd), unloaded = this.ramp.unload(visit, this.now, caseId);
+        const caseId = oddCaseId(this.ramp.caseId(), odd), unloaded = this.ramp.unload(visit, available, caseId);
         const ready = unloaded + this.oddRng.range(wide ? 430 : 320, wide ? 620 : 475) + oddLater(this.oddRng, CONFIG.oddSize);
         const oddBelt = this.oddBeltOf.get(claim.id) ?? carousel;
         this.reclaim.register(caseId, this.people.serial[id], size, oddBelt, ready, this.oddRng.chance(0.003));

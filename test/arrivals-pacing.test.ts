@@ -12,6 +12,36 @@ import { loadLayoutFromDisk } from './helpers/layout.ts';
 
 const layout = loadLayoutFromDisk();
 
+it('reconstructs inbound cart and belt history for the same people who already cleared passports', () => {
+  const sim = new Sim(layout, { seed: 7, startTime: 9 * 3600, people: true });
+  const t = sim.terminals!;
+  const owners = new Set(Array.from(t['fromAbroad'].values(), p => p.serial));
+  const shown = new Set<number>();
+  let longestRide = 0;
+  for (const [belt] of t.fittings.carousels.entries()) {
+    for (const bag of t.carouselCases(belt, sim.time)) {
+      expect(owners.has(bag.party)).toBe(true);
+      expect(shown.has(bag.id)).toBe(false);
+      shown.add(bag.id);
+      const flight = t['caseOwners'].get(bag.id)!;
+      expect(flight.serial).toBe(bag.party);
+      const arrival = sim.airside.book.visits.get(flight.visitId)!;
+      const status = t['reclaim'].inspectCase(bag.id, sim.time)!;
+      expect(status.onBelt).toBe(true);
+      expect(status.ready).toBeGreaterThan(arrival.onBlockAt);
+      expect(bag.fedAt).toBeGreaterThanOrEqual(status.ready);
+      expect(bag.fedAt).toBeLessThanOrEqual(sim.time);
+      expect(t.inspectBag(bag.id)?.ownerSerial).toBe(bag.party);
+      longestRide = Math.max(longestRide, sim.time - bag.fedAt);
+    }
+  }
+  expect(shown.size).toBeGreaterThan(10);
+  expect(longestRide).toBeGreaterThan(60);
+  for (const bag of t.baggageLogistics.bags()) {
+    if (shown.has(bag.id)) expect([bag.zone, bag.stage]).toEqual(['hidden', 'claimHandedOff']);
+  }
+});
+
 it('reconstructs only whole parties with time to have reached claim, keeping them on their own flights', () => {
   const sim = new Sim(layout, { seed: APP_RUN.seed, startTime: APP_RUN.clock - CONFIG.warmUp.seconds, people: true });
   const t = sim.terminals!, p = t.people;
