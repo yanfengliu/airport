@@ -109,22 +109,30 @@ const MEMBER_CLEAR = 0.2;
 /** Metres clear all round a party's point that walking side by side takes: half the pair's width and half a body. With less, one behind another. */
 const ABREAST_ROOM = 0.55;
 
-/** Travellers' characters, and how often each is chosen. */
-/** The grown-up travellers' characters, each with how often it is the one drawn, against the others. */
+// Relative casting weights, not passenger statistics. A Foundry traveller
+// always wears the same catalog coat. Keep striking costumes occasional
+// and give more seats to the ordinary clothes with interchangeable colours.
+const FOUNDRY_WEIGHTS: Record<typeof foundryPassengers[number], number> = {
+  'business-flyer': 5, 'backpacker-traveller': 3, 'vacation-tourist': 1,
+  'winter-ski-traveller': 1, 'commuter-student': 3, 'senior-traveller': 4,
+  'family-parent-traveller': 4, 'luxury-first-class-guest': 2,
+  'athlete-team-traveller': 1, 'photographer-traveller': 2,
+};
+
 export const TRAVELLERS: [string, number][] = [
-  ...foundryPassengers.map((id): [string, number] => [id, 3]),
-  ['traveller-92f20c', 3],
-  ['family-traveller-9af47e', 2],
-  ['passenger-ac425a', 3],
-  ['backpacker-f56207', 1],
-  ['cafe-customer-ca7e8e', 2],
-  ['salaryman-commuter-4170c1', 2],
-  ['city-commuter-52a53f', 2],
-  ['commuter-381e7f', 2],
-  ['student-with-backpack-65d2b4', 1],
-  ['student-in-a-hoodie-7c8223', 1],
-  ['visitor-with-badge-1005a3', 1],
-  ['spectator-d086fe', 1],
+  ...foundryPassengers.map((id): [string, number] => [id, FOUNDRY_WEIGHTS[id]]),
+  ['traveller-92f20c', 9],
+  ['family-traveller-9af47e', 8],
+  ['passenger-ac425a', 4],
+  ['backpacker-f56207', 5],
+  ['cafe-customer-ca7e8e', 6],
+  ['salaryman-commuter-4170c1', 8],
+  ['city-commuter-52a53f', 6],
+  ['commuter-381e7f', 8],
+  ['student-with-backpack-65d2b4', 5],
+  ['student-in-a-hoodie-7c8223', 7],
+  ['visitor-with-badge-1005a3', 6],
+  ['spectator-d086fe', 2],
 ];
 /** The character a party's children are drawn as. */
 export const CHILD = 'neighborhood-child-8cc5ac';
@@ -168,6 +176,22 @@ function mix(serial: number, salt: number): number {
   return h >>> 0;
 }
 
+// The distant figure has just two tints. Sample the passenger's actual
+// jacket and face from the very same outfit table as the near crowd.
+function passengerColours(model: Model, outfits: Float32Array) {
+  const parts = model.info.parts ?? [];
+  const rows = (part: string) => {
+    let slot = -1;
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i] === part && (slot < 0 || model.slotCounts[i] > model.slotCounts[slot])) slot = i;
+    }
+    const slots = model.info.palette.length / 3;
+    return Array.from({ length: OUTFITS }, (_, i) => new THREE.Color().fromArray(outfits, 4 * (slots * i + Math.max(0, slot))));
+  };
+  const garment = parts.includes('Catalog cloth') ? 'Catalog cloth' : parts.includes('coat') ? 'coat' : 'top';
+  return { coat: rows(garment), head: rows('body'), outfits };
+}
+
 const INITIAL_STORE = 4096;
 const INITIAL_FAR = 2048;
 
@@ -179,6 +203,7 @@ export class PeopleLayer {
   private bodies: THREE.InstancedMesh;
   private heads: THREE.InstancedMesh;
   private farCap: number;
+  private farPerson: Float64Array;
   private storeCap: number;
   private readonly capacity: number;
   private readonly colour = new THREE.Color();
@@ -212,6 +237,7 @@ export class PeopleLayer {
   private readonly crowds = new Map<string, Crowd>();
   private readonly staff = new Map<number, string[]>();
   private readonly travellers: { id: string; weight: number }[] = [];
+  private readonly distant = new Map<string, ReturnType<typeof passengerColours>>();
   private travellerWeight = 0;
   private readonly bags: LuggageBatches;
   private readonly farBags: LuggageBatches;
@@ -264,6 +290,7 @@ export class PeopleLayer {
     this.headGeo = headGeometry();
     this.farMaterial = new THREE.MeshLambertMaterial({ color: 0xffffff });
     this.farCap = Math.max(1, Math.min(capacity, INITIAL_FAR));
+    this.farPerson = new Float64Array(this.farCap);
     [this.bodies, this.heads] = this.makeFarMeshes(this.farCap);
     this.palette = CLOTHING.map((c) => new THREE.Color(c));
     this.skin = SKIN.map((c) => new THREE.Color(c));
@@ -295,7 +322,9 @@ export class PeopleLayer {
     for (const id of new Set(wanted)) {
       const model = models?.get(id);
       if (!model?.poses || (model.info.source==='form-foundry' && !model.info.humanBase)) continue;
-      this.crowdDefs.set(id, { model, uniform: UNIFORMS.has(id), seed: (seed += 1) });
+      const uniform = UNIFORMS.has(id);
+      this.crowdDefs.set(id, { model, uniform, seed: (seed += 1) });
+      if (!uniform) this.distant.set(id, passengerColours(model, outfitTable(model, false, seed)));
     }
     for (const [role, ids] of Object.entries(STAFF)) {
       this.staff.set(Number(role), (ids ?? []).filter((id) => this.crowdDefs.has(id)));
@@ -340,6 +369,7 @@ export class PeopleLayer {
     let next = this.farCap;
     while (next < need) next = Math.min(this.capacity, next * 2);
     this.farCap = next;
+    this.farPerson = new Float64Array(next);
     const oldBodies = this.bodies;
     const oldHeads = this.heads;
     const [bodies, heads] = this.makeFarMeshes(next);
@@ -384,7 +414,8 @@ export class PeopleLayer {
     const def = this.crowdDefs.get(id);
     if (!def) return null;
     // Staff lift bags off the belts too: a baggage service office's runner.
-    crowd = new Crowd(withClaimMotions(def.model, def.uniform ? undefined : id === CHILD ? 'child' : 'adult'), PER_MODEL, outfitTable(def.model, def.uniform, def.seed));
+    crowd = new Crowd(withClaimMotions(def.model, def.uniform ? undefined : id === CHILD ? 'child' : 'adult'), PER_MODEL,
+      this.distant.get(id)?.outfits ?? outfitTable(def.model, def.uniform, def.seed));
     crowd.mesh.userData.crowdOrder = def.seed;
     this.crowds.set(id, crowd);
     this.group.add(crowd.mesh);
@@ -409,10 +440,29 @@ export class PeopleLayer {
     return character ? this.getCrowd(character) : null;
   }
 
+  private outfit(serial: number, member: number): number {
+    let row = mix(serial, 23 + member) % OUTFITS;
+    // Siblings have the same rig. Different rows can have the same
+    // shirt, so avoid the first child's actual colour as well.
+    if (member === 3) {
+      const coat = this.distant.get(CHILD)?.coat;
+      const sibling = mix(serial, 23 + 2) % OUTFITS;
+      if (coat) {
+        for (let i = 0; i < OUTFITS && coat[row].equals(coat[sibling]); i++) row = (row + 1) % OUTFITS;
+      }
+    }
+    return row;
+  }
+
   private travellerId(serial: number, member: number): string | undefined {
     // In a party of three or four, the third and fourth are children.
     if (member >= 2) return CHILD;
-    let pick = (mix(serial, 11 + member) % 1000) / 1000 * this.travellerWeight;
+    // Space adjacent parties by an irrational fraction of the wardrobe
+    // and place the second adult midway around the longer arc.
+    // A little variation still leaves a gap larger
+    // than the widest interval (9% in the full cast).
+    const phase = serial * (Math.SQRT2 - 1) + member * Math.SQRT1_2;
+    let pick = (phase + 0.18 * mix(serial, 11 + member) / 2 ** 32) % 1 * this.travellerWeight;
     for (const t of this.travellers) {
       if ((pick -= t.weight) < 0) return t.id;
     }
@@ -520,7 +570,7 @@ export class PeopleLayer {
       const id = this.travellerId(serial, member);
       const walker = id && this.getCrowd(id);
       if (!walker) return;
-      const outfit = mix(serial, 23 + member) % OUTFITS;
+      const outfit = this.outfit(serial, member);
       const size = id === CHILD ? 1 : 0.94 + (mix(serial, 31 + member) % 120) / 1000;
       return { walker, seed: this.crowdDefs.get(id)!.seed, outfit, size, child: id === CHILD };
     }, (p, x, y, h, height) => this.recordPerson(p.rider.party.serial, x, y, h, height),
@@ -781,7 +831,7 @@ export class PeopleLayer {
         const acting = member > 0 && people.doing[id] === DOING.pay ? undefined
           : !member && collect ? ACT_CLIP[DOING.pay] : partyAct;
         if (!crowd) continue;
-        const outfit = mix(serial, 23 + member) % OUTFITS;
+        const outfit = this.outfit(serial, member);
         const tall = 0.94 + (mix(serial, 31 + member) % 120) / 1000;
         const bodyScale = member >= 2 && size >= 3 ? 1 : tall;
         const pose = this.memberPoses[Math.min(member, MAX_PARTY_MEMBERS - 1)];
@@ -1000,7 +1050,7 @@ export class PeopleLayer {
             const tall=member>=2 && size>=3 ? 1 : 0.94+(mix(people.serial[id],31+member)%120)/1000;
             const walked=this.walked[id];
             if (this.checked.draw(owned,member,this.crowdOf(people,id,member),this.fittings,this.time,x,y,h,heading,size,dx*dx+dy*dy>0.0004,tall,walked,
-              mix(people.serial[id],23+member)%OUTFITS,place,
+              this.outfit(people.serial[id], member),place,
               (ax, ay, ah) => this.recordPerson(people.serial[id], ax, ay, ah, farHeight),
               (bid, bx, by, bh) => this.recordBag(bid, bx, by, bh))) continue;
           }
@@ -1026,10 +1076,26 @@ export class PeopleLayer {
           matrices[o + 13] = at?.height ?? feet;
           matrices[o + 14] = -my;
           matrices[o + 15] = 1;
-          // Members of a party dress differently; staff all wear the uniform.
-          const tint = people.role[id] === 0 ? (people.colour[id] + member * 3) % this.palette.length : people.colour[id];
-          this.bodies.setColorAt(count, this.palette[tint]);
-          this.heads.setColorAt(count, this.skin[(id * 7 + member) % this.skin.length]);
+          // Keep the two tints while an individual stays in the same draw slot.
+          // When the packed list shifts, check the full party and member key.
+          const serial = people.serial[id];
+          const key = serial * MAX_PARTY_MEMBERS + member + 1;
+          const passenger = people.role[id] === ROLE.passenger;
+          if (!passenger || this.farPerson[count] !== key) {
+            const cast = passenger ? this.travellerId(serial, member) : undefined;
+            const colours = cast && this.distant.get(cast);
+            if (colours) {
+              const row = this.outfit(serial, member);
+              this.bodies.setColorAt(count, colours.coat[row]);
+              this.heads.setColorAt(count, colours.head[row]);
+              this.farPerson[count] = key;
+            } else {
+              const tint = passenger ? (people.colour[id] + member * 3) % this.palette.length : people.colour[id];
+              this.bodies.setColorAt(count, this.palette[tint]);
+              this.heads.setColorAt(count, this.skin[(serial * 7 + member) % this.skin.length]);
+              this.farPerson[count] = 0;
+            }
+          }
           count += 1;
         }
       }
