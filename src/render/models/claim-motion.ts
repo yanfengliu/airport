@@ -5,7 +5,7 @@ import { seatPassenger, type PassengerSeat } from './seated-pose.ts';
 import { cafeFrames, fitCafeMotion } from './cafe-motion.ts';
 import { fitRegisterMotion, registerFrames } from './register-motion.ts';
 import { foundryStaff } from './foundry-wardrobe.ts';
-import { sleeves } from './sleeves.ts';
+import { sleeveLining, sleeves } from './sleeves.ts';
 
 /** The shop uniform includes a pitcher welded to its right palm. A cashier
  * needs an empty hand. Keep the same trim on the jacket and leave the
@@ -154,7 +154,9 @@ export function withClaimMotions(model: Model, seat?: PassengerSeat): Model {
   poses.actEscortWalk=acting(walk[0], walk[1], false, ESCORT_ARMS);
   // The original seated row is also a source for the baggage hold worker's reach.
   if (seat && poses.sit) seatPassenger(model, atlas, poses.sit[0] * stride, restWorld, seat);
-  const derived = { ...model, geometry: sleeves(model, restWorld, workingHands(model)), poses: atlas, info: { ...model.info, poses } };
+  const geometry = sleeves(model, restWorld, workingHands(model));
+  const lining = seat === 'adult' ? sleeveLining(model, restWorld, geometry) : undefined;
+  const derived = { ...model, geometry, lining, poses: atlas, info: { ...model.info, poses } };
   if (seat && sip) {
     poses.sip = [start, sip];
     fitCafeMotion(derived, restWorld, seat);

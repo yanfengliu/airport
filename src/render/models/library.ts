@@ -57,6 +57,8 @@ export interface Model {
   poses: Float32Array | null;
   /** Vertices on each colour slot. */
   slotCounts: number[];
+  /** Optional garment lining, for drawing only. */
+  lining?: THREE.Uint8BufferAttribute;
 }
 
 export type Models = ReadonlyMap<string, Model>;
@@ -298,9 +300,10 @@ export function uploadInstances(attribute: THREE.InstancedBufferAttribute | null
 }
 
 /** Build a lightweight geometry sharing all base vertex/index buffers of `source`, ready for per-Crowd instance attributes. */
-function shareBaseGeometry(source: THREE.BufferGeometry): THREE.BufferGeometry {
+function shareBaseGeometry({ geometry: source, lining }: Model): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry();
   for (const [name, attr] of Object.entries(source.attributes)) geometry.setAttribute(name, attr);
+  if (lining) geometry.setAttribute('slot', lining);
   if (source.index) geometry.setIndex(source.index);
   if (source.boundingBox) geometry.boundingBox = source.boundingBox.clone();
   if (source.boundingSphere) geometry.boundingSphere = source.boundingSphere.clone();
@@ -338,7 +341,7 @@ export class Crowd {
     poses.needsUpdate = true;
     const table = new THREE.DataTexture(outfits, info.palette.length / 3, OUTFITS, THREE.RGBAFormat, THREE.FloatType);
     table.needsUpdate = true;
-    const geometry = shareBaseGeometry(model.geometry);
+    const geometry = shareBaseGeometry(model);
     this.look = new THREE.InstancedBufferAttribute(new Float32Array(initial * 4), 4);
     this.look.setUsage(THREE.DynamicDrawUsage);
     geometry.setAttribute('look', this.look);
@@ -402,7 +405,7 @@ export class Crowd {
     newLook.array.set(oldLook.array);
     const newAnkle = new THREE.InstancedBufferAttribute(new Float32Array(next), 1).setUsage(THREE.DynamicDrawUsage);
     newAnkle.array.set(oldAnkle.array);
-    const newGeometry = shareBaseGeometry(this.model.geometry);
+    const newGeometry = shareBaseGeometry(this.model);
     newGeometry.setAttribute('look', newLook);
     newGeometry.setAttribute('ankle', newAnkle);
     this.look = newLook;

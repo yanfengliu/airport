@@ -3,7 +3,16 @@ import { expect, it } from 'vitest';
 import { CHILD, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
 import { claimRig, withClaimMotions } from '../src/render/models/claim-motion.ts';
 import { foundryPassengers, foundryStaff } from '../src/render/models/foundry-wardrobe.ts';
-import type { Model } from '../src/render/models/library.ts';
+import { CabinActors } from '../src/render/dynamic/cabin-actors.ts';
+import { CabinRig } from '../src/render/models/cabin-rig.ts';
+import { cabinPassenger, cabinSit } from '../src/render/models/cabin-pose.ts';
+import { cabinOf } from '../src/shared/cabin.ts';
+import { AIRCRAFT } from '../src/sim/fleet.ts';
+import { travelModel } from '../src/render/models/luggage.ts';
+import { aisleMotion } from '../src/render/models/aisle-motion.ts';
+import { binMotion } from '../src/render/models/bin-motion.ts';
+import { overheads } from '../src/render/models/cabin-bin.ts';
+import { Crowd, outfitTable, type Model } from '../src/render/models/library.ts';
 import { registerMotion } from '../src/render/models/register-motion.ts';
 import { sleeves } from '../src/render/models/sleeves.ts';
 import { SIZE } from '../src/sim/terminal/fittings.ts';
@@ -57,7 +66,7 @@ function covered(g: BufferGeometry, arm: number, elbow: Vector3) {
 
 /** Cast against the whole posed actor. Cropping to an arm opens the shoulder
  * to rays from above. Only visit rays in each triangle's projected bounds. */
-function actor(g: BufferGeometry, arm: number, elbow: Vector3) {
+function actor(g: BufferGeometry, arm: number, elbow: Vector3, select?: (a: number, b: number, c: number) => boolean) {
   const { position, bone, slot } = g.attributes, index = g.index!.array;
   const points = Array.from({ length: position.count }, () => new Vector3());
   const hinge = points.map((_, i) => {
@@ -71,7 +80,7 @@ function actor(g: BufferGeometry, arm: number, elbow: Vector3) {
       points.forEach((p, i) => p.fromBufferAttribute(position, i).applyMatrix4(matrices[bone.getX(i)]));
     },
     view(centre: Vector3, axis: number, sign: number) {
-      const step = 0.016, half = 6, side = 2 * half + 1;
+      const step = select ? 0.004 : 0.016, half = select ? 24 : 6, side = 2 * half + 1;
       const u = (axis + 1) % 3, v = (axis + 2) % 3;
       const dx = centre.getComponent(u) - half * step, dy = centre.getComponent(v) - half * step;
       const depth = new Float64Array(side * side).fill(Infinity), skin = new Uint8Array(side * side);
@@ -93,7 +102,7 @@ function actor(g: BufferGeometry, arm: number, elbow: Vector3) {
           const p = row * side + col, d = ray.origin.distanceTo(hit);
           if (d >= depth[p]) continue;
           depth[p] = d;
-          skin[p] = slot.getX(i) !== 0 ? 0 : hinge[i] || hinge[j] || hinge[l] ? 2 : 1;
+          skin[p] = slot.getX(i) !== 0 ? 0 : (select ? select(i,j,l) : hinge[i] || hinge[j] || hinge[l]) ? 2 : 1;
         }
       }
       return { depth, skin };
@@ -219,4 +228,81 @@ it('covers exposed hinge faces from all six directions without opening holes on 
   }
   expect(exposed).toBeGreaterThan(100);
   expect(senior).toBeGreaterThan(10);
+});
+
+it('keeps only the skin under complete sleeve rings lined, including after the crowd grows', () => {
+  let changed = 0, bare = 0;
+  for (const model of models.filter(shopper)) {
+    const m = fitted(model), g = m.geometry, id = model.info.id, parts = m.info.parts!;
+    const crowd = new Crowd(m, 65, outfitTable(m, false, 4));
+    const { slot, position, bone } = g.attributes, draw = crowd.mesh.geometry.attributes.slot;
+    const bind = new CabinRig(m).bind;
+    let invalid = 0;
+    for (const i of new Set(g.index!.array)) {
+      const b = bone.getX(i);
+      if (slot.getX(i) === draw.getX(i)) continue;
+      const arm = position.getX(i) > 0 ? 7 : 11;
+      const cloth = draw.getX(i);
+      if (parts[slot.getX(i)] !== 'body' || !['coat','top','Catalog cloth'].includes(parts[cloth])) invalid++;
+      if (b !== 3 && (b < arm-1 || b > arm+1)) invalid++;
+      // A three-quarter or rolled sleeve does not dress the forearm.
+      if (b === arm+1 && !g.index!.array.some(j => bone.getX(j) === arm+2 && slot.getX(j) === cloth)) invalid++;
+      if (b === 3 && Math.abs(position.getX(i)) < Math.abs(bind[arm].x) / 2) invalid++;
+      changed++;
+    }
+    expect(invalid, id).toBe(0);
+    if (id === 'backpacker-traveller') {
+      for (const i of new Set(g.index!.array)) {
+        if (![8,12].includes(bone.getX(i)) || parts[slot.getX(i)] !== 'body') continue;
+        expect(draw.getX(i)).toBe(slot.getX(i));
+        bare++;
+      }
+    }
+    for (let i=0; i<65; i++) crowd.add(0,0,0,0,m.info.poses!.walk[0],0);
+    expect(crowd.mesh.geometry.attributes.slot).toBe(draw);
+    expect(crowd.mesh.geometry.attributes.position).toBe(position);
+    expect(crowd.mesh.geometry.index).toBe(g.index);
+  }
+  expect(changed).toBeGreaterThan(0);
+  expect(bare).toBeGreaterThan(0);
+});
+
+it('covers the photographer’s shoulder and forearm when standing, walking, lifting and seated', () => {
+  const m = fitted(models.find(m => m.info.id === 'photographer-traveller')!);
+  const row = cabinPassenger(m, false), rig = new CabinRig(m), poses = m.info.poses!;
+  const crowd = new CabinActors(m, 4, 4, row), seated = new Crowd(row, 1, outfitTable(m, false, 4));
+  const stop = cabinOf(AIRCRAFT.A320), seat = stop.seats.find(s => s.label === '5E')!;
+  const bag = travelModel(loadModelsFromDisk(['checked-trunk-suitcase']), 'checked-trunk-suitcase', -5)!;
+  const at = new Matrix4(), size = 1.059;
+  const entry = aisleMotion(rig, poses.pullRightIdle[0], size, bag, at, 1);
+  const lift = binMotion(rig, size, bag, at, overheads(stop, 0).bySeat.get(seat)!, seat.x+0.4, false, 0.383, entry.retract);
+  const steps = [
+    [m, crowd, poses.idle[0]], [m, crowd, poses.walk[0]],
+    [{ ...m, poses: lift.pose }, crowd, 0], [row, seated, cabinSit(row, size)],
+  ] as const;
+  for (const [actorModel, batch, frame] of steps) {
+    const src = actorModel.geometry, dst = batch.mesh.geometry;
+    const { bone } = src.attributes;
+    const matrices = rig.bind.map((_, b) => matrix(actorModel, frame, b));
+    let exposed = 0, missed = 0;
+    for (const arm of [7, 11]) for (const joint of [arm, arm+1]) {
+      const eligible = (a: number, b: number, c: number) => {
+        const hi = Math.max(bone.getX(a), bone.getX(b), bone.getX(c));
+        return joint === arm ? hi === arm || hi === arm-1 : hi === arm+1;
+      };
+      const from = actor(src, arm, rig.bind[arm+1], eligible), to = actor(dst, arm, rig.bind[arm+1], eligible);
+      from.pose(matrices); to.pose(matrices);
+      const centre = rig.bind[joint].clone().applyMatrix4(matrices[joint]);
+      if (joint !== arm) centre.lerp(rig.bind[arm+2].clone().applyMatrix4(matrices[arm+2]), 0.72);
+      for (const axis of [0,1,2]) for (const sign of [-1,1]) {
+        const old = from.view(centre, axis, sign), now = to.view(centre, axis, sign);
+        for (let i=0; i<old.skin.length; i++) {
+          if (old.skin[i] === 2) exposed++;
+          if (now.skin[i] === 2 || old.depth[i] !== now.depth[i]) missed++;
+        }
+      }
+    }
+    expect(exposed, 'frame '+frame).toBeGreaterThan(0);
+    expect(missed, 'frame '+frame).toBe(0);
+  }
 });

@@ -93,3 +93,54 @@ export function sleeves(model: Model, rest: readonly Vector3[], source = model.g
   fitted.set(source, result);
   return result;
 }
+
+/** Rigid cloth and skin have different ring counts. At the shoulder or
+ * wrist one can pierce the other on a bend. Give buried skin the colour
+ * of the sleeve. Keep the original slots for attachment and seat fits. */
+export function sleeveLining(model: Model, rest: readonly Vector3[], g: BufferGeometry) {
+  const parts = model.info.parts, index = g.index?.array;
+  if (!parts || !index) return;
+  const { position, slot, bone } = g.attributes;
+  let lining: Uint8BufferAttribute | undefined;
+  for (const arm of [7, 11]) {
+    const turns = new Map<number, number[]>();
+    const inner = new Set<number>();
+    for (let k = 0; k < index.length; k += 3) {
+      const a: number = index[k], b: number = index[k+1], c: number = index[k+2], colour = slot.getX(a);
+      if (slot.getX(b) !== colour || slot.getX(c) !== colour) continue;
+      const lo = Math.min(bone.getX(a), bone.getX(b), bone.getX(c));
+      const hi = Math.max(bone.getX(a), bone.getX(b), bone.getX(c));
+      // The two skin bands meeting at the clavicle join the torso on
+      // one side, and the first ring of the upper arm on the other.
+      if (parts[colour] === 'body' && ((hi === arm - 1 && lo === 3) || (hi === arm && lo === arm - 1))) {
+        inner.add(a); inner.add(b); inner.add(c);
+      }
+      // Only count the edges on a complete ring spanning the joint.
+      if (hi < arm || hi > arm + 2 || lo !== hi-1 || !fabric.has(parts[colour])) continue;
+      const joint = rest[hi];
+      const ring = (i: number) => bone.getX(i) === hi && Math.abs(position.getX(i) - joint.x) < 0.001;
+      for (let j = 0; j < 3; j++) {
+        const u = index[k+j], v = index[k+(j+1)%3];
+        if (!ring(u) || !ring(v)) continue;
+        const y = position.getY(u)-joint.y, z = position.getZ(u)-joint.z;
+        const r = position.getY(v)-joint.y, s = position.getZ(v)-joint.z;
+        let sums = turns.get(colour);
+        if (!sums) turns.set(colour, sums = [0, 0, 0]);
+        sums[hi-arm] += Math.atan2(y*s-z*r, y*r+z*s);
+      }
+    }
+    for (const [colour, sums] of turns) {
+      const full = (i: number) => Math.abs(Math.abs(sums[i]) - 2*Math.PI) < 0.001;
+      if (!full(0)) continue;
+      const end = !full(1) ? arm-1 : full(2) ? arm+1 : arm;
+      for (const i of index) {
+        const b = bone.getX(i);
+        if (parts[slot.getX(i)] !== 'body' || !(inner.has(i) || b >= arm && b <= end)) continue;
+        lining ??= new Uint8BufferAttribute(slot.array, 1);
+        lining.setX(i, colour);
+      }
+      break;
+    }
+  }
+  return lining;
+}
