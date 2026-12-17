@@ -235,6 +235,8 @@ export const CONFIG = {
       /** Floor for opening, lifting and closing, and end of the first
        * observed time bucket. Only the floor is an animation estimate. */
       quickStow: [3.5, 5],
+      /** Seconds to bring the moving foot down when the file pauses. */
+      stepSettle: 0.20,
       /** Seconds for the lift and both door movements, at most. A
        * longer stop starts with checking the row and preparing. */
       binAction: 9,

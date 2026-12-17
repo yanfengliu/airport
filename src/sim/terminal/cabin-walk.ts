@@ -27,6 +27,8 @@ export interface CabinWalker {
   face: number;
   distance: number;
   walking: boolean;
+  /** Recent forward motion, from a settled halt to full walking speed. */
+  stride?: number;
   /** Zero seated and one crossing the row. Absent in the aisle. */
   rise?: number;
   /** Time spent standing beside the bin so far, increasing for both flows. */
@@ -54,7 +56,7 @@ function onBridge(people: People, party: CabinParty, direction: number): boolean
 // In both directions, elapsed is positive on the seat side of the aisle stop,
 // negative on the door side. Recover the same motion backwards for arrivals.
 function place(cabin: OpenCabin, rider: Occupant, inbound: boolean, distance: number, elapsed: number,
-  walking: boolean, draw: (p: CabinWalker) => void): void {
+  walking: boolean, draw: (p: CabinWalker) => void, stride?: number): void {
   const { route, bagTime, rowTime } = rider, { seat } = route;
   const above = seat.deck && distance >= route.legs[3].start + route.legs[3].length;
   // A passenger on the stairs can be seen from both decks through the stairwell.
@@ -84,7 +86,7 @@ function place(cabin: OpenCabin, rider: Occupant, inbound: boolean, distance: nu
   }
   const atBin = elapsed >= 0 ? (inbound ? bagTime - elapsed : elapsed) : undefined;
   const bag = bagTime > 0;
-  draw({ rider, inbound, ...pose, distance, walking, atBin, bag });
+  draw({ rider, inbound, ...pose, distance, walking, stride, atBin, bag });
 }
 
 export function cabinWalk(cabin: OpenCabin, people: People, time: number, alpha: number,
@@ -92,12 +94,24 @@ export function cabinWalk(cabin: OpenCabin, people: People, time: number, alpha:
   const { inbound, outbound } = cabin;
   if (inbound) {
     const clock = inbound.clock(time);
+    // Reconstruct a short distance history from the same reservation times.
+    // Followers inherit the motion of the passenger blocking their lane.
+    const recent = cfg.stepSettle * cfg.aisleSpeed;
+    const earlier = [-Infinity, -Infinity, -Infinity, -Infinity];
     const tail = [-Infinity, -Infinity, -Infinity, -Infinity], moving = [false, false, false, false];
     for (const [i, party] of inbound.parties.entries()) {
       let leader: number;
       const issued = i < inbound.at;
       if (issued) {
-        if (!onBridge(people, party, BRIDGE_FLOW.arriving)) continue;
+        if (!onBridge(people, party, BRIDGE_FLOW.arriving)) {
+          // A party released since the earlier sample can still explain
+          // why the next passenger is just now coming to a halt.
+          const then = party.due - clock + cfg.stepSettle;
+          if (then > 0) for (const p of party.travellers) {
+            earlier[p.route.lane] = then * cfg.aisleSpeed + p.trail + p.gap;
+          }
+          continue;
+        }
         bridge?.(party.person);
         leader = -people.bridgeDistance(party.person, alpha);
       } else {
@@ -115,16 +129,21 @@ export function cabinWalk(cabin: OpenCabin, people: People, time: number, alpha:
         const behind = tail[lane];
         const s = issued ? target : Math.max(free, Math.min(target, hold), behind);
         if (issued || s > behind + 1e-6) moving[lane] = issued || free >= hold || target <= hold;
+        const priorOpen = party.regroup && !issued ? Math.min(1, (leader + recent) / party.regroup) : 0;
+        const priorTarget = leader + recent + rider.trail - priorOpen * rider.advance;
+        const prior = issued ? priorTarget : Math.max(free + recent, Math.min(priorTarget, hold), earlier[lane]);
+        earlier[lane] = prior + rider.gap;
         tail[lane] = s + rider.gap;
         if (issued && s <= 0.0001) continue;
         const delta = free - length;
-        place(cabin, rider, true, Math.min(length, s), delta / cfg.aisleSpeed, moving[lane] && delta < 0, draw);
+        place(cabin, rider, true, Math.min(length, s), delta / cfg.aisleSpeed, moving[lane] && delta < 0, draw,
+          smooth((Math.min(length, prior) - s) / recent));
       }
     }
   }
   if (outbound) for (const rider of outbound.passengers) {
     const { party, route } = rider;
-    let s: number, walking: boolean;
+    let s: number, walking: boolean, stride: number | undefined;
     if (party.person >= 0) {
       if (!onBridge(people, party, BRIDGE_FLOW.boarding)) continue;
       if (!rider.member) bridge?.(party.person);
@@ -134,8 +153,13 @@ export function cabinWalk(cabin: OpenCabin, people: People, time: number, alpha:
     } else {
       s = rider.previous + (rider.distance - rider.previous) * alpha;
       walking = rider.distance > rider.previous;
+      // One additional step of history covers the start of this interval.
+      const last = rider.priorSpeed ?? cfg.aisleSpeed;
+      const speed = (rider.distance - rider.previous) / CONFIG.dt;
+      const weight = Math.min(1, alpha * CONFIG.dt / cfg.stepSettle);
+      stride = smooth((last + (speed - last) * weight) / cfg.aisleSpeed);
     }
     const delta = s < route.length ? (s - route.length) / cfg.aisleSpeed : time - rider.atRow;
-    place(cabin, rider, false, s, delta, walking && delta < 0, draw);
+    place(cabin, rider, false, s, delta, walking && delta < 0, draw, stride);
   }
 }

@@ -188,6 +188,8 @@ export interface BoardingPassenger extends Occupant {
   /** Distance into the cabin now and one simulation step ago. */
   previous: number;
   distance: number;
+  /** Metres per second in the preceding interval, after leaving the bridge. */
+  priorSpeed?: number;
   atRow: number;
 }
 
@@ -288,6 +290,7 @@ export class BoardingCabin {
     for (const p of this.walking) {
       const { route } = p, { seat } = route;
       const lane = route.lane;
+      p.priorSpeed = p.priorSpeed === undefined ? cfg.aisleSpeed : (p.distance - p.previous) / dt;
       p.previous = p.distance;
       let limit = Math.min(route.length, stop[lane], shared, seat.deck ? stairs : Infinity);
       const prior = ahead[lane];

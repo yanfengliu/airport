@@ -284,7 +284,8 @@ export class CabinPassengers {
         const pace = aisleStride(look.size) * (look.child ? 0.76 : 1);
         const cycles = (p.inbound ? -1 : 1) * p.distance / pace + traits.phaseOffset;
         const headroom = aisleHeadroom(route, p.distance);
-        ({ pose, retract } = aisleMotion(file.rig, frame, look.size, roller, this.matrix, 1, cycles, { headroom }));
+        ({ pose, retract } = aisleMotion(file.rig, frame, look.size, roller, this.matrix, 1, cycles,
+          { headroom, stride: p.stride, remaining: route.length - p.distance }));
       }
       if (stair !== undefined) {
         let moving = this.steps.get(crowd);

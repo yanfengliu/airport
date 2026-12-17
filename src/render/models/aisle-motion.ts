@@ -89,6 +89,9 @@ interface AisleFit {
   tilt?: number;
   beside?: number;
   headroom?: number;
+  /** Stop or resume from the same stance in a queue. Gather the feet only at the row. */
+  stride?: number;
+  remaining?: number;
 }
 
 /** The ordinary travel matrix is in actor-local metres, facing +Z. Use the
@@ -100,11 +103,13 @@ export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Mod
   if (amount <= 0) return { pose: rig.finish(), retract: 0 };
   const { pose: bones, bind } = rig;
   const [first, count] = rig.actor.info.poses![bag ? 'pullRight' : 'walk'];
-  const moving = frame >= first && frame < first + count;
+  const moving = fitAt.stride !== undefined || (frame >= first && frame < first + count);
   const cycle = moving ? phase01(phase ?? ((frame - first) / count)) : 0;
   const child = bind[14].y < 0.65;
   const step = aisleStride(size) / (2 * size) * (child ? 0.76 : 1);
-  const swing = moving ? Math.cos(2 * Math.PI * cycle) : 0;
+  const spread = moving ? ease((fitAt.remaining ?? Infinity) / (step * size * 1.35)) : 0;
+  const effort = (fitAt.stride ?? 1) * spread;
+  const swing = effort * Math.cos(2 * Math.PI * cycle);
   const fit = fittings(rig.actor);
   const heading = (bag ? -0.126 : 0) + 0.042 * swing;
   // A stance lasts half a stride. Move the shoe back at the same speed
@@ -112,9 +117,9 @@ export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Mod
   // step between the roller behind and the next one ahead (30 mm each).
   const at = phase01(2 * cycle), left = cycle < 0.5;
   const offset = child ? 0.018 : 0.0115;
-  const planted = moving ? step * (0.5 - at) - offset : 0.027;
-  const returning = moving ? step * (ease(at) - 0.5) - offset : -0.044;
-  const rise = moving ? (child ? 0.054 : 0.074) * Math.sin(Math.PI * at) ** 2 : 0;
+  const planted = spread * (step * (0.5 - at) - offset) + (1 - spread) * (left ? 0.027 : -0.044);
+  const returning = spread * (step * (ease(at) - 0.5) - offset) + (1 - spread) * (left ? -0.044 : 0.027);
+  const rise = effort * (child ? 0.054 : 0.074) * Math.sin(Math.PI * at) ** 2;
   let height = bind[14].y - 0.022 - 0.029 * swing * swing;
   // Bend at the neck before lowering the hips under the door frame.
   // A brim can become the highest point as the wearer looks down.
@@ -136,7 +141,7 @@ export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Mod
     // About 5 degrees at contact, 12 on loading, then straighten over the foot.
     // Fit hip height to both leg lengths, including the turn to pull a bag.
     const load = at < 0.24 ? ease(at / 0.24) : 1 - ease((at - 0.24) / 0.54);
-    const bend = 0.081 + (moving ? 0.132 * load : 0);
+    const bend = 0.081 + effort * 0.132 * load;
     const thigh = bind[14].distanceTo(bind[15]), shin = bind[15].distanceTo(bind[16]);
     const span2 = thigh * thigh + shin * shin + 2 * thigh * shin * Math.cos(bend);
     const turn = (left ? 1 : -1) * Math.sin(heading) * bind[14].x;
