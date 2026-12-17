@@ -257,6 +257,9 @@ export class BoardingCabin {
       this.passengers.push(rider);
     }
     this.waiting.set(party.serial, group);
+    // This party's crossing continues past the sill into its assigned cabin.
+    const door = people.boardingDoor(id);
+    if (door) door.admitted = true;
   }
 
   /** The previous pose is the last rendered point of this party's bridge walk.

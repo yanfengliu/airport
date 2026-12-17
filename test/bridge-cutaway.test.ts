@@ -59,22 +59,29 @@ function shoulderContacts(walkway: ReturnType<typeof dockedWalkway>, drawn: THRE
     const people = new People(4, [], () => 0);
     const id = people.add(ROLE.passenger, FLOOR.airside, 0, 0, 1, 1, 0, 4);
     people.followBridge(id, walkway, direction);
+    const sampled = new Set<string>();
     for (let t = 0; people.bridge[id]; t += 0.4) {
       people.step(t, 0.4, 0, 1);
       if (!people.bridge[id]) break;
-      layer.update(people, 1, 50, people.x[id], people.y[id]);
-      const mesh = layer.group.getObjectByName('crowd-traveller-92f20c') as THREE.InstancedMesh;
-      for (let member = 0; member < mesh.count; member++) {
-        mesh.getMatrixAt(member, matrix);
-        centre.setFromMatrixPosition(matrix);
-        centre.y += 1.13;
-        side.setFromMatrixColumn(matrix, 0).normalize();
-        // Max lateral extent measured over the traveller walk clip including body scale.
-        const ray = new THREE.Raycaster(centre.addScaledVector(side, -0.425), side, 0, 0.85);
-        const hit = ray.intersectObjects(drawn, false)[0];
-        if (hit) faults.push(`direction ${direction}, adult ${member} overlaps ${hit.object.name}`);
+      // A shoulder grazed a terminal joint between two clear step endpoints.
+      for (const alpha of [0.75, 1]) {
+        layer.update(people, alpha, 50, people.x[id], people.y[id]);
+        const models = ['crowd-', 'bridge-walker-'].map(prefix =>
+          layer.group.getObjectByName(prefix + 'traveller-92f20c') as THREE.InstancedMesh).filter(Boolean);
+        for (const mesh of models) for (let member = 0; member < mesh.count; member++) {
+          sampled.add(mesh.name);
+          mesh.getMatrixAt(member, matrix);
+          centre.setFromMatrixPosition(matrix);
+          centre.y += 1.13;
+          side.setFromMatrixColumn(matrix, 0).normalize();
+          // Max lateral extent measured over the traveller walk clip including body scale.
+          const ray = new THREE.Raycaster(centre.addScaledVector(side, -0.425), side, 0, 0.85);
+          const hit = ray.intersectObjects(drawn, false)[0];
+          if (hit) faults.push(`direction ${direction}, alpha ${alpha}, adult ${member} overlaps ${hit.object.name}`);
+        }
       }
     }
+    expect(sampled).toEqual(new Set(['crowd-traveller-92f20c', 'bridge-walker-traveller-92f20c']));
   }
   return faults;
 }

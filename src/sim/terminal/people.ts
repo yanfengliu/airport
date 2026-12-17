@@ -157,7 +157,7 @@ export interface PathVertex {
   step: number;
 }
 
-type BoardingDoor = WalkwayPoint & { ux: number; uy: number; index: number };
+type BoardingDoor = WalkwayPoint & { ux: number; uy: number; index: number; admitted?: boolean };
 type PassageLine = readonly WalkwayPoint[];
 interface Approach {
   /** A route is assigned once the reader has accepted the party. */

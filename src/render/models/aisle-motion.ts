@@ -38,11 +38,11 @@ export function aisleStride(size: number): number {
 
 /** Upright on the casters, centre about 7 cm right of the spine. Pull the bar
  * in enough to meet the palm, including on the way up from the bridge tilt. */
-function upright(rig: CabinRig, scale: number, bag: Model, matrix: Matrix4, amount: number, across: number) {
+function upright(rig: CabinRig, scale: number, bag: Model, matrix: Matrix4, amount: number, across: number, beside: number) {
   const { box, grip } = bag.info;
   const open = pulledGrip(bag, new Vector3());
   const hand = new Vector3(-0.075 + box[0] + box[3]/2 - open.x,
-    Math.min(0.962, 0.933 * scale * rig.bind[11].y / 1.343 + (rig.bind[11].y < 1.25 ? 0.039 : 0)), -0.302 + box[2] - open.z);
+    Math.min(0.962, 0.933 * scale * rig.bind[11].y / 1.343 + (rig.bind[11].y < 1.25 ? 0.039 : 0)), -0.302 * (1 - beside) + box[2] - open.z);
   // On the bridge a swinging foot can reach 30 cm off centre.
   // Leave another 18 cm for half the width of the case.
   hand.x = -0.50 + (hand.x + 0.50) * across;
@@ -71,7 +71,7 @@ function upright(rig: CabinRig, scale: number, bag: Model, matrix: Matrix4, amou
 /** The ordinary travel matrix is in actor-local metres, facing +Z. Use the
  * same short pace behind a roller even if this passenger has no bag. */
 export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Model | undefined,
-  matrix: Matrix4, amount: number, phase?: number, across = 1, tilt = amount): { pose: Float32Array; retract: number } {
+  matrix: Matrix4, amount: number, phase?: number, across = 1, tilt = amount, beside = 0): { pose: Float32Array; retract: number } {
   rig.sample(frame);
   if (amount <= 0) return { pose: rig.finish(), retract: 0 };
   const { pose: bones, bind } = rig;
@@ -112,7 +112,7 @@ export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Mod
     bones[b].scale(new Vector3(Math.min(1, (0.214 / size - d * 0.144) / w), 1,
       Math.min(1, (0.275 / size - w * 0.143) / d)));
   }
-  const reach = bag && tilt ? upright(rig, size, bag, matrix, tilt, across) : undefined;
+  const reach = bag && tilt ? upright(rig, size, bag, matrix, tilt, across, beside) : undefined;
   const shoulder = bind[11].y, width = Math.min(1, 0.663 / size);
   const span = child ? 0.58 : shoulder < 1.25 ? 0.85 : 1;
   const outward = child ? 0.018 : 0.035 / size;

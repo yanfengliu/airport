@@ -16,6 +16,7 @@ import { CabinActors } from './cabin-actors.ts';
 import { memberTraits } from './party-members.ts';
 import { travelClip, placeTravelBag } from './travel-bag.ts';
 import { FootShadows } from './foot-shadows.ts';
+import { lightTravellers } from '../bridge-light.ts';
 import { CabinLight } from '../models/cabin-light.ts';
 import type { CabinLockers } from '../models/cabin-lockers.ts';
 import { cabinOf, CABIN_STAIRS } from '../../shared/cabin.ts';
@@ -42,11 +43,50 @@ function cabinKey({ rider }: CabinWalker): number {
 
 class Passage extends CabinActors {
   readonly rig: CabinRig;
-  constructor(crowd: Crowd, row: Crowd, seed: number, light: CabinLight) {
-    super(crowd.model, seed, 512, row.model);
+  constructor(crowd: Crowd, row: Crowd | undefined, seed: number, light?: CabinLight) {
+    super(crowd.model, seed, row ? 512 : crowd.capacity, row?.model);
     this.rig = new CabinRig(crowd.model);
-    this.mesh.name = 'passage-' + crowd.model.info.id;
-    light.apply(this.mesh.material as Material, 'person');
+    this.mesh.name = (row ? 'passage-' : 'bridge-walker-') + crowd.model.info.id;
+    if (light) light.apply(this.mesh.material as Material, 'person');
+    else lightTravellers(this.mesh.material as Material, true);
+  }
+}
+
+/** Doors on unselected flights. Keep their live strides and retractable
+ * rollers in the bridge light, without building seat poses or a cabin. */
+export class BridgePassengers {
+  readonly group = new Group();
+  readonly file = new Map<Crowd, Passage>();
+  readonly bags: LuggageBatches;
+
+  constructor(models: Models | null) {
+    this.group.name = 'bridge-travellers';
+    this.group.visible = false;
+    this.bags = new LuggageBatches(models, 'bridge-bags', 32, 'cabin');
+    lightTravellers(this.bags.material, true);
+    this.group.add(this.bags.group);
+  }
+
+  begin(): void {
+    this.group.visible = false;
+    this.bags.begin();
+    for (const actor of this.file.values()) actor.begin();
+  }
+
+  passage({ walker, seed }: Appearance): Passage {
+    this.group.visible = true;
+    let actor = this.file.get(walker);
+    if (!actor) {
+      actor = new Passage(walker, undefined, seed);
+      this.file.set(walker, actor);
+      this.group.add(actor.mesh);
+    }
+    return actor;
+  }
+
+  end(): void {
+    this.bags.end();
+    for (const actor of this.file.values()) actor.end();
   }
 }
 
@@ -128,28 +168,33 @@ export class CabinPassengers {
   /** Shorten the bridge stride before entering the doorway. On arrival,
    * reverse the same transition after the last step in the aircraft. */
   crossing(look: Appearance, frame: number, style: string | undefined, key: number,
-    x: number, y: number, h: number, face: number, distance: number, gait: number, offset: number, walking: boolean,
-    bag: (id: number, x: number, y: number, h: number) => void): boolean {
+    x: number, y: number, h: number, face: number, distance: number, gait: number, offset: number, walking: boolean, companions: boolean,
+    bag: (id: number, x: number, y: number, h: number) => void,
+    bridge?: { crowd: BridgePassengers; length: number; tail: boolean }): boolean {
     // The whole family is already in single file on the level cab.
     // Shorten the step at its swivel before moving a roller inwards.
     const pace = aisleStride(look.size) * (look.child ? 0.76 : 1);
-    const step = ease((distance + this.cabLength) / pace);
+    const landing = companions ? JET_BRIDGE.drum - JET_BRIDGE.tunnel[1] : 0;
+    const step = ease((distance + (bridge?.length ?? this.cabLength) + landing) / pace);
     if (!step) return false;
     const roller = style ? travelModel(this.models, style, key) : undefined;
     if (style && !roller?.info.grip) return false;
-    const actor = this.passage(look);
+    const actor = bridge ? bridge.crowd.passage(look) : this.passage(look);
     if (style) placeTravelBag(this.matrix, this.models, style, look.walker.model, frame, look.size,
       0, 0, 0, -Math.PI / 2, 0, TRAILING_BAG, 0, walking, false, key);
     // Stand the case up at the side, then draw it in over one stride.
     const approach = distance + 2.5, transition = 0.9;
-    const tilt = ease(approach / transition);
+    // Keep the suitcase alongside the hip through a group turn.
+    // A trailing case sweeps across the next person's feet.
+    const tilt = companions ? step : ease(approach / transition);
+    const beside = companions ? ease((-distance - 1.8) / pace) : 0;
     const following = approach - CONFIG.turnaround.bridge.rollerSpacing;
     const across = ease((following - transition / 2) / pace);
-    const { pose, retract } = aisleMotion(actor.rig, frame, look.size, roller, this.matrix, step, gait / pace + offset, across, tilt);
-    actor.draw(pose, x, y, h, face, look.outfit, look.size);
+    const { pose, retract } = aisleMotion(actor.rig, frame, look.size, roller, this.matrix, step, gait / pace + offset, across, tilt, beside);
+    if (!bridge?.tail) actor.draw(pose, x, y, h, face, look.outfit, look.size);
     if (style && roller) {
       this.matrix.premultiply(placement(this.origin, x, y, h, face));
-      this.bags.add(key, this.matrix, style, retract, distance);
+      (bridge?.crowd.bags ?? this.bags).add(key, this.matrix, style, retract, distance);
       const [lx, ly, lz, w, height, depth] = roller.info.box;
       const mid = this.centre.set(lx + w / 2, ly + height / 2, lz + depth / 2).applyMatrix4(this.matrix);
       bag(key, mid.x, -mid.z, mid.y);

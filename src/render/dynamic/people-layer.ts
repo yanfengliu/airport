@@ -20,7 +20,7 @@ import type { PassengerCase } from '../../sim/terminal/baggage-claim.ts';
 import type { Terminals } from '../../sim/terminal/terminals.ts';
 import type { CafeCups } from '../static/cafe-table.ts';
 import { FLOOR } from '../../sim/terminal/plan.ts';
-import { memberOnTurn, turningParty } from './bridge-formation.ts';
+import { bridgeCab, memberOnTurn, turningParty } from './bridge-formation.ts';
 import { MAX_PARTY_MEMBERS, memberTraits, PartyMemberStore, type MemberPose } from './party-members.ts';
 import { CONFIG } from '../../sim/config.ts';
 import type { Obstacles } from '../../sim/behaviour/walking/obstacles.ts';
@@ -32,7 +32,7 @@ import { uploadInstances, Crowd, OUTFITS, outfitTable, placement, type Model, ty
 import { checkedStyle, personalStyle, LuggageBatches } from '../models/luggage.ts';
 import { placeTravelBag, travelClip } from './travel-bag.ts';
 import { FootShadows } from './foot-shadows.ts';
-import { CabinPassengers } from './cabin-passengers.ts';
+import { BridgePassengers, CabinPassengers } from './cabin-passengers.ts';
 import type { CabinLockers } from '../models/cabin-lockers.ts';
 import type { OpenCabin } from '../../sim/terminal/cabin-walk.ts';
 
@@ -236,6 +236,7 @@ export class PeopleLayer {
   private readonly checked: ClaimTravellers;
   private readonly footShadows: FootShadows;
   private readonly cabin: CabinPassengers;
+  private readonly bridgeWalkers: BridgePassengers;
   private readonly claimRows = new ClaimRows();
   /** Character blueprints keyed by id; each Crowd + claim-motion atlas is built lazily on first draw. */
   private readonly crowdDefs = new Map<string, { model: Model; uniform: boolean; seed: number }>();
@@ -343,7 +344,8 @@ export class PeopleLayer {
     }
     this.models=models;
     this.cabin = new CabinPassengers(models);
-    this.group.add(this.cabin.group);
+    this.bridgeWalkers = new BridgePassengers(models);
+    this.group.add(this.cabin.group, this.bridgeWalkers.group);
     this.checked=new ClaimTravellers(models);
     this.checked.install(this.group);
     this.bags=new LuggageBatches(models,'luggage',PER_MODEL*2,'personal',true);
@@ -595,10 +597,12 @@ export class PeopleLayer {
       return { walker, seed: this.crowdDefs.get(id)!.seed, outfit, size, child: id === CHILD };
     }, (p, x, y, h, height) => this.recordPerson(p.rider.party.serial, p.rider.member, x, y, h, height),
     (id, x, y, h) => this.recordBag(id, x, y, h), lockers, this.selectedCarryOn);
+    this.bridgeWalkers.begin();
     if (near) this.drawNear(people, alpha);
     else this.drawnNear.fill(0, 0, people.high);
     this.cabin.end();
-    this.footShadows.update(this.crowds.values());
+    this.bridgeWalkers.end();
+    this.footShadows.update(this.crowds.values(), this.bridgeWalkers.file.values());
     this.drawFar(people, alpha, visible);
     this.checked.end();
     for (const crowd of this.crowds.values()) crowd.end();
@@ -743,7 +747,9 @@ export class PeopleLayer {
       const partyAct = !sitting && this.time < people.doingUntil[id] ? ACT_CLIP[people.doing[id]] : undefined;
       const entered = people.bridge[id] ? people.pastSill(id, x, y) : -Infinity;
       const door = people.bridge[id] ? people.boardingDoor(id) : undefined;
-      const previous = this.cabin.bridge.has(id) ? entered : door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
+      const open = this.cabin.bridge.has(id);
+      const cab = !open && people.bridge[id] && people.role[id] === ROLE.passenger ? bridgeCab(people, id) : 0;
+      const previous = open ? entered : door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
       const turn = turningParty(people, id, x, y, alpha);
       const scan = people.boardingScan(id);
       const pass = scan && presentPass(scan, size, this.time, facing);
@@ -926,20 +932,28 @@ export class PeopleLayer {
           (bid, bx, by, bh) => this.recordBag(bid, bx, by, bh))) continue;
         const backInFile = bridgeOffset(member, luggage);
         const gain = bridgeGain(people, id, alpha, backInFile);
-        if (this.cabin.bridge.has(id) && previous < backInFile - 0.0001) {
+        // An open cabin takes over at the sill. At other gates, let
+        // each owner and case finish their last interpolated step.
+        // Pinning the first to the sill puts them in the next stride.
+        const person = previous < backInFile - 0.0001;
+        const roller = style !== undefined && previous < backInFile + (open ? 0 : TRAILING_BAG) - 0.0001;
+        if ((open || cab) && (person || roller)) {
           const gait = people.strideFromDoor(id, member, alpha);
           const distance = people.bridge[id] === BRIDGE_FLOW.arriving ? -gait : gait;
           const look = { walker: crowd, seed: this.crowdDefs.get(crowd.model.info.id)!.seed,
             outfit, size: bodyScale, child: crowd.model.info.id === CHILD };
-          if (this.cabin.crossing(look, frame, style, key, mx, my, feet, face, distance, gait,
-            pose.traits.phaseOffset, memberWalking, (bid, bx, by, bh) => this.recordBag(bid, bx, by, bh))) {
-            this.recordPerson(serial, member, mx, my, feet, personH);
+          const outside = cab ? { crowd: this.bridgeWalkers, length: cab, tail: !person } : undefined;
+          // Without a receiving cabin the walk ends at the threshold.
+          const stop = !door?.admitted && person && entered >= backInFile - 0.0001 ? door : undefined;
+          const px = stop?.x ?? mx, py = stop?.y ?? my, ph = stop?.height ?? feet;
+          if (this.cabin.crossing(look, frame, style, key, px, py, ph,
+            face, distance, gait, pose.traits.phaseOffset, memberWalking, size > 1,
+            (bid, bx, by, bh) => this.recordBag(bid, bx, by, bh), outside)) {
+            if (person) this.recordPerson(serial, member, px, py, ph, personH);
             continue;
           }
         }
-        // Leave the centre at the sill for the rest of the step in which it crosses, so interpolation
-        // can display the actual last footfall even when a long step straddles the door.
-        if (previous < backInFile - 0.0001) {
+        if (person) {
           const at = entered >= backInFile - 0.0001 ? door : undefined;
           const px = at?.x ?? mx, py = at?.y ?? my, ph = at?.height ?? feet;
           // Subtle personal torso posture and stride rhythm for free-handed walkers (kept 0 with
@@ -962,14 +976,11 @@ export class PeopleLayer {
           }
           this.recordPerson(serial, member, px, py, ph, personH);
         }
-        // An open cabin takes over both person and grip in the same frame.
-        // With the roof on the trailing case can still be seen at the door.
-        const trailing = this.cabin.bridge.has(id) ? 0 : TRAILING_BAG;
-        if (style !== undefined && previous < backInFile + trailing - 0.0001) {
+        if (roller) {
           const fc = Math.cos(face);
           const fs = Math.sin(face);
           const back = memberWalking || people.bridge[id] ? TRAILING_BAG : -0.05;
-          const right = (memberWalking ? 0.3 : 0.42) * (1 - (turn?.narrow ?? 0));
+          const right = turn ? 0 : memberWalking ? 0.3 : 0.42;
           const bx = mx - fc * back + fs * right;
           const by = my - fs * back - fc * right;
           const at = entered >= backInFile + TRAILING_BAG - 0.0001 ? door : undefined;
@@ -1065,7 +1076,7 @@ export class PeopleLayer {
           const faceCos = reading || corner || sitting || spot ? Math.cos(face) : c, faceSin = reading || corner || sitting || spot ? Math.sin(face) : s;
           if (hasBag) {
             const trail = walking || bridge ? TRAILING_BAG : -.05;
-            const right = (walking ? .30 : .42)*(1-(turn?.narrow??0));
+            const right = turn ? 0 : walking ? 0.30 : 0.42;
             const sill = entered >= backInFile + TRAILING_BAG - .0001 ? door : undefined;
             const bx = sill?.x ?? footX-faceCos*trail+faceSin*right;
             const by = sill?.y ?? footY-faceSin*trail-faceCos*right;

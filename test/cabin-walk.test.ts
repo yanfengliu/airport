@@ -198,3 +198,49 @@ for (const size of [1, 2, 3, 4]) for (const inbound of [true, false]) {
     expect(layer.group.getObjectByName('cabin-travellers')!.visible).toBe(false);
   });
 }
+
+it('keeps a stagger down the tunnel and rolls through the swivel without a heading snap', () => {
+  // A right-angle approach to a 3.2 m cab and a short sill plate.
+  for (const flow of [BRIDGE_FLOW.arriving, BRIDGE_FLOW.boarding]) for (const side of [-1, 1]) {
+    const p = new People(4, [], () => 0);
+    const id = p.add(ROLE.passenger, 0, 0, 0, 1, 0, 0, 4);
+    p.cabinLuggage[id] = 2;
+    const points = [[20, 0], [1.08, 0], [0, 0], [0, 3.2], [0, 3.8]];
+    p.followBridge(id, points.map(([x, y]) => ({ x, y: side * y, height: 3 })), flow);
+    let open = 0, swivel = 0, maxYaw = 0, maxSpeed = 0;
+    const last = new Map<number, ReturnType<typeof memberOnTurn>>();
+    for (let t = 0.5; t < 27 && p.bridge[id]; t += 0.5) {
+      p.step(t, 0.5, 0, 1);
+      if (!p.bridge[id]) break;
+      for (let j = 0; j < 10; j++) {
+        const a = j / 10, x = p.px[id] + a * (p.x[id] - p.px[id]), y = p.py[id] + a * (p.y[id] - p.py[id]);
+        const group = turningParty(p, id, x, y, a);
+        if (!group) continue;
+        const walkers = Array.from({ length: 4 }, (_, m) => memberOnTurn(group, m, 4));
+        if (x > 7 && x < 12) {
+          // The case of the second adult trails to the right. Keep
+          // the first child on that adult's left and clear of the case.
+          const [lead, adult, child] = walkers;
+          const left = (q: typeof lead) => (q.y - adult.y) * Math.cos(adult.face);
+          expect(left(lead)).toBeLessThan(-0.55);
+          expect(left(child)).toBeGreaterThan(-0.08);
+          open++;
+        }
+        for (const [m, q] of walkers.entries()) {
+          const prev = last.get(m);
+          if (prev && Math.hypot(q.x, q.y) < 1.5) {
+            const yaw = q.face - prev.face;
+            maxYaw = Math.max(maxYaw, Math.abs(Math.atan2(Math.sin(yaw), Math.cos(yaw))));
+            maxSpeed = Math.max(maxSpeed, 20 * Math.hypot(q.x - prev.x, q.y - prev.y));
+            swivel++;
+          }
+          last.set(m, q);
+        }
+      }
+    }
+    expect(open).toBeGreaterThan(90);
+    expect(swivel).toBeGreaterThan(140);
+    expect(maxYaw).toBeLessThan(0.08);
+    expect(maxSpeed).toBeLessThan(1.65);
+  }
+});

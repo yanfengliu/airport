@@ -70,8 +70,10 @@ function light<T extends Material>(material: T, key: string, input: string, outp
   return material;
 }
 
-export function lightTravellers(material: Material): void {
-  light(material, 'walk', 'attribute float bridgeLevel;', 'varying float vBridge;\n', 'vBridge = bridgeLevel;', `
+export function lightTravellers(material: Material, cab = false): void {
+  // A batch confined to the aircraft end never crosses the terminal jamb.
+  light(material, cab ? 'cab' : 'walk', cab ? '' : 'attribute float bridgeLevel;',
+    cab ? 'const float vBridge = 1.;\n' : 'varying float vBridge;\n', cab ? '' : 'vBridge = bridgeLevel;', `
 float power = vBridge * bridgeStrength();
 if (power > 0.) {
   float facing = (normal * mat3(viewMatrix)).y;
