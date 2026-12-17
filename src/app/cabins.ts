@@ -6,11 +6,44 @@ import { bridgeExtension } from '../shared/jet-bridge.ts';
 import type { Aircraft } from '../sim/airside/aircraft.ts';
 import type { Sim } from '../sim/sim.ts';
 import { cabinWalk, type OpenCabin } from '../sim/terminal/cabin-walk.ts';
+import { decodeCarryOnKey } from '../sim/terminal/inspect.ts';
+import type { SelectedEntity } from './inspect.ts';
 
 export type CabinAngle = 'cutaway' | 'aisle' | 'door' | 'whole';
 export type CabinAction = CabinAngle | 'deck' | 'boarding' | 'arriving' | 'leave';
 export interface CabinView extends OpenCabin {
   side: number;
+}
+
+/** Only live cabin occupants and their personal bags can keep this lens.
+ * A checked bag on a ramp cart still gets the ordinary map follow. */
+export function followedCabin(sim: Sim, target: SelectedEntity, current?: CabinView): CabinView | undefined {
+  const key = target.kind === 'person' ? { serial: target.serial, member: 0 }
+    : target.kind === 'bag' ? decodeCarryOnKey(target.id) : undefined;
+  const t = sim.terminals;
+  if (!key || !t) return;
+  const member = t.onBoard(key.serial, key.member, sim.time);
+  if (!member) {
+    if (!current) return;
+    const person = t.personBySerial(key.serial);
+    if (person >= 0 && t.bridges.flightOf(person) === current.plane.visit) return { ...current, level: 0 };
+    return;
+  }
+  const { plane, walker } = member;
+  const [bottom, top] = cabinOf(plane.type).decks;
+  const level = top && walker.h > (bottom.floor + top.floor) / 2 ? 1 : 0;
+  return atStand(sim, plane, sim.time, level);
+}
+
+/** Retain a hand-aimed cutaway on owner/bag links. An eye down in the
+ * aisle would drive through seat backs while moving with a passenger. */
+export function followLens(sim: Sim, room: CabinView, current: CabinView | undefined, view: CameraView): CameraView {
+  if (room.plane !== current?.plane || view.distance < 7.2 || view.distance > 15 || view.tilt > 72) {
+    return cabinCamera(sim, room, 'cutaway');
+  }
+  const decks = cabinOf(room.plane.type).decks;
+  const shift = decks[room.level].floor - decks[current.level].floor;
+  return shift ? { ...view, h: (view.h ?? 0) + shift } : view;
 }
 
 export function atStand(sim: Sim, plane: Aircraft, time: number, level = 0): CabinView | undefined {

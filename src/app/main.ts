@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { bridgeCutaway } from '../render/bridge-cutaway.ts';
 import { MapCamera } from '../render/camera.ts';
-import { apronCamera, atStand, cabinCamera, cabinOffers, cabinUnderCamera, nextCabin, type CabinAction, type CabinAngle, type CabinView } from './cabins.ts';
+import { apronCamera, atStand, cabinCamera, cabinOffers, cabinUnderCamera, followedCabin, followLens, nextCabin, type CabinAction, type CabinAngle, type CabinView } from './cabins.ts';
 import { cabinBar } from '../ui/cabin-bar.ts';
 import { cabinOf } from '../shared/cabin.ts';
 import { AircraftLayer } from '../render/dynamic/aircraft-layer.ts';
@@ -368,7 +368,20 @@ async function start(): Promise<void> {
       const target = selected;
       followed = target;
       presetId = null;
-      camera.setFollow(() => entityWorldPosition(sim, target, pickSources()), target.kind === 'aircraft' || target.kind === 'train');
+      const room = followedCabin(sim, target, cabin);
+      if (room) {
+        camera.setView(followLens(sim, room, cabin, camera.view()), true);
+        cabin = room;
+        cabinAngle = undefined;
+      }
+      camera.setFollow(() => {
+        const p = entityWorldPosition(sim, target, pickSources());
+        if (cabin && cabinOf(cabin.plane.type).decks.length > 1) {
+          const deck = followedCabin(sim, target, cabin);
+          if (deck?.plane === cabin.plane) cabin = deck;
+        }
+        return p && cabin && target.kind === 'person' ? { ...p, h: p.h + 0.85 } : p;
+      }, target.kind === 'aircraft' || target.kind === 'train');
     } else {
       camera.setFollow(null);
       followed = null;

@@ -1,6 +1,6 @@
 import { PerspectiveCamera, Vector3 } from 'three';
 import { expect, it, vi } from 'vitest';
-import { apronCamera, atStand, cabinCamera, cabinOffers, cabinUnderCamera, nextCabin } from '../src/app/cabins.ts';
+import { apronCamera, atStand, cabinCamera, cabinOffers, cabinUnderCamera, followLens, nextCabin } from '../src/app/cabins.ts';
 import { MapCamera } from '../src/render/camera.ts';
 import { cabinOf } from '../src/shared/cabin.ts';
 import { Aircraft } from '../src/sim/airside/aircraft.ts';
@@ -107,6 +107,10 @@ it('keeps all four sights attached to the same cabin on both bridge sides and bo
       for (const angle of ['door', 'aisle', 'cutaway', 'whole'] as const) {
         if (angle === 'door' && level) continue;
         const view = cabinCamera(sim, room, angle);
+        const tracking = followLens(sim, room, room, view);
+        expect(tracking.distance).toBeLessThan(15);
+        expect(tracking.h! + tracking.distance * Math.cos(tracking.tilt * Math.PI / 180) - deck.floor).toBeGreaterThan(3);
+        if (angle === 'cutaway') expect(tracking).toEqual(view);
         expect(cabinUnderCamera(sim, 160, view, room)?.level).toBe(level);
         expect(view.distance).toBeGreaterThanOrEqual(3);
         const tilt = view.tilt * Math.PI / 180;

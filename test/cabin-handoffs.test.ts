@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { followedCabin } from '../src/app/cabins.ts';
 import { describeEntity, entityLevel, entityWorldPosition, type PickSources, type SelectedEntity } from '../src/app/inspect.ts';
 import { Sim } from '../src/sim/sim.ts';
 import type { Occupant } from '../src/sim/terminal/cabin-traffic.ts';
@@ -26,6 +27,9 @@ function inspectOnBoard(sim: Sim, riders: Occupant[], arriving: boolean) {
   expect(t.personBySerial(serial)).toBe(-1);
   const seats = riders.map(r => r.route.seat.label);
   const info = t.inspectPerson(serial)!;
+  const room = followedCabin(sim, person)!;
+  expect(room.plane.visit.id).toBe(info.visitId);
+  expect(followedCabin(sim, { kind: 'bag', id: 1 }, room)).toBeUndefined();
   expect(info.seats).toEqual(seats);
   expect(info.roleLabel.startsWith('Arriving')).toBe(arriving);
   expect(info.partySize).toBe(size);
@@ -37,6 +41,7 @@ function inspectOnBoard(sim: Sim, riders: Occupant[], arriving: boolean) {
     link.onClick();
     expect(targets.pop()).toEqual(bag);
     const b = t.inspectBag(bag.id)!;
+    expect(followedCabin(sim, bag, room)?.plane).toBe(room.plane);
     expect(b.tagLabel).toContain(seats[i]);
     expect(b.ownerSerial).toBe(serial);
     expect(b.flightSummary).toBe(info.flightSummary);
