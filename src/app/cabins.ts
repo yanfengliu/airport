@@ -24,6 +24,19 @@ export function atStand(sim: Sim, plane: Aircraft, time: number, level = 0): Cab
   return { plane, level, side, inbound, outbound };
 }
 
+/** A bridge can dock between ticks. Use the same instant as the controls
+ * and keep no reference to an earlier airport after a time jump. */
+export function cabinOffers(sim: Sim, time: number) {
+  let arriving = false, boarding = false;
+  for (const plane of sim.airside.aircraft) {
+    const open = atStand(sim, plane, time);
+    if (open?.inbound) arriving = true;
+    if (open?.outbound) boarding = true;
+    if (arriving && boarding) break;
+  }
+  return { arriving, boarding };
+}
+
 /** Centre the first cutaway near someone moving. At high occupancies,
  * favour the place the head of a queue is slowing for a bag or a seat. */
 function activity(sim: Sim, cabin: CabinView) {

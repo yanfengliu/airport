@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { bridgeCutaway } from '../render/bridge-cutaway.ts';
 import { MapCamera } from '../render/camera.ts';
-import { apronCamera, atStand, cabinCamera, cabinUnderCamera, nextCabin, type CabinAction, type CabinAngle, type CabinView } from './cabins.ts';
+import { apronCamera, atStand, cabinCamera, cabinOffers, cabinUnderCamera, nextCabin, type CabinAction, type CabinAngle, type CabinView } from './cabins.ts';
 import { cabinBar } from '../ui/cabin-bar.ts';
 import { cabinOf } from '../shared/cabin.ts';
 import { AircraftLayer } from '../render/dynamic/aircraft-layer.ts';
@@ -590,8 +590,6 @@ async function start(): Promise<void> {
 
   const focus = new THREE.Vector3();
   const normalFov = stage.camera.fov;
-  let offersFor: Sim | null = null;
-  let offersAt = -1, canArrive = false, canBoard = false;
   const drawFrame = (realSeconds: number, elapsed: number): void => {
     const poseTime = sim.time - CONFIG.dt + owed;
     const prior = cabin;
@@ -599,18 +597,8 @@ async function start(): Promise<void> {
       ? cabinUnderCamera(sim, poseTime, camera.view(), cabin) : undefined;
     if (prior && !cabin && (presetId === 'cabin' || prior.plane.visit.doorsClosed && eyeHeight(prior) < CEILING)) leaveCabin(prior);
     if (bridgeOpen !== cutBridges()) updateBridges();
-    if (cabin && (offersFor !== sim || offersAt !== sim.time)) {
-      offersFor = sim;
-      offersAt = sim.time;
-      canArrive = canBoard = false;
-      for (const a of sim.airside.aircraft) {
-        const open = atStand(sim, a, poseTime);
-        if (open?.inbound) canArrive = true;
-        if (open?.outbound) canBoard = true;
-        if (canArrive && canBoard) break;
-      }
-    }
-    showCabin(cabin, cabinAngle, canArrive, canBoard);
+    const offers = cabin && cabinOffers(sim, poseTime);
+    showCabin(cabin, cabinAngle, !!offers?.arriving, !!offers?.boarding);
     const fov = cabin ? THREE.MathUtils.lerp(64, normalFov, THREE.MathUtils.smoothstep(camera.distance, 7.2, 9.3)) : normalFov;
     if (stage.camera.fov !== fov) {
       stage.camera.fov = fov;

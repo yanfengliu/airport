@@ -1,6 +1,6 @@
 import { PerspectiveCamera, Vector3 } from 'three';
 import { expect, it, vi } from 'vitest';
-import { apronCamera, atStand, cabinCamera, cabinUnderCamera, nextCabin } from '../src/app/cabins.ts';
+import { apronCamera, atStand, cabinCamera, cabinOffers, cabinUnderCamera, nextCabin } from '../src/app/cabins.ts';
 import { MapCamera } from '../src/render/camera.ts';
 import { cabinOf } from '../src/shared/cabin.ts';
 import { Aircraft } from '../src/sim/airside/aircraft.ts';
@@ -75,6 +75,10 @@ it('only enters a docked cabin and retains it through small camera movements', (
   t.inboundCabins.set(a.visit, arrival);
   t.outboundCabins.set(b.visit, new BoardingCabin(b.visit, 1, rng));
   expect(atStand(sim, a, 139)).toBeUndefined();
+  expect(cabinOffers(sim, 139.99)).toEqual({ arriving: false, boarding: false });
+  expect(cabinOffers(sim, 140)).toEqual({ arriving: true, boarding: true });
+  // Time jumps rebuild the simulation and can land on the very same tick.
+  expect(cabinOffers(stand(-1).sim, 140)).toEqual({ arriving: false, boarding: false });
   expect(nextCabin(sim, 140, undefined, 'arriving')?.plane).toBe(a);
   expect(nextCabin(sim, 140, a, 'boarding')?.plane).toBe(b);
   expect(nextCabin(sim, 140)?.plane).toBe(a);
@@ -86,6 +90,7 @@ it('only enters a docked cabin and retains it through small camera movements', (
   expect(cabinUnderCamera(sim, 150, { ...view, distance: 70 }, showing)?.plane).toBe(a);
   expect(cabinUnderCamera(sim, 150, apronCamera(showing), showing)).toBeUndefined();
   arrival.at = arrival.parties.length;
+  expect(cabinOffers(sim, 150)).toEqual({ arriving: false, boarding: true });
   expect(nextCabin(sim, 150, b, 'arriving')).toBeUndefined();
   a.visit.doorsClosed = true;
   expect(cabinUnderCamera(sim, 151, view, showing)).toBeUndefined();
