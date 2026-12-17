@@ -40,7 +40,7 @@ export function cabinPassenger(model: Model, child: boolean): Model {
     const arm = side > 0 ? 7 : 11, at = joint(arm);
     for (const b of [arm, arm+1]) {
       const v = bind[b+1].clone().sub(bind[b]);
-      const aim = (b === arm ? new Vector3(-side * 0.08,-0.98,0.092) : new Vector3(-side * 0.20,-0.38,0.87)).normalize();
+      const aim = (b === arm ? new Vector3(side * 0.10, -0.98, 0.44) : new Vector3(-side * 0.265, -0.214, 0.87)).normalize();
       const turn = new Quaternion().setFromUnitVectors(v.clone().normalize(), aim);
       put(b, at, turn);
       at.addScaledVector(aim, v.length());
@@ -74,6 +74,7 @@ export function cabinPassenger(model: Model, child: boolean): Model {
   const geometry = model.geometry.clone(), { position, bone, slot } = geometry.attributes;
   const parts = model.info.parts, p = new Vector3();
   const stowed = new Set<number>();
+  let knee = 0, palm = Infinity;
   const ease = (x: number, limit: number, band: number) => x <= limit - band ? x :
     limit - band * Math.exp((limit - band - x) / band);
   for (let i=0; i<position.count; i++) {
@@ -87,12 +88,30 @@ export function cabinPassenger(model: Model, child: boolean): Model {
       p.x = Math.sign(p.x) * ease(Math.abs(p.x), pad, 0.041);
       p.y = -ease(-p.y,-0.448,0.018);
       p.z = -ease(-p.z,0.074,0.040);
+      // Round the front corners of a jacket under the sleeve. Gather
+      // folds above the thigh and rest the hands behind the tray latch.
+      if (b === 0 || b === 1) {
+        const side = Math.max(0, (Math.abs(p.x) - 0.075) / 0.12);
+        p.z = ease(p.z, 0.168 - side * side * 0.138, 0.047);
+      }
+      if (b === 14 || b === 18) p.y = ease(p.y, 0.610, 0.028);
+      if (b === 8 || b === 9 || b === 12 || b === 13) p.z = 0.18 + 0.76 * (p.z - 0.18);
     } else {
       p.x = Math.sign(p.x) * ease(Math.abs(p.x), 0.211, 0.027);
       if (p.y < 0.46) p.z = -ease(-p.z,-0.319,0.025);
     }
     if (leg && p.y > .31) p.z = ease(p.z,0.495,0.040);
+    if ((b === 14 || b === 18) && p.z > 0.3) knee = Math.max(knee, p.y);
+    if (b === 9 || b === 13) palm = Math.min(palm, p.y);
     position.setXYZ(i,p.x,p.y,p.z);
+  }
+  // The smallest pose wears the same hand mesh just above its knees.
+  const tilt = Math.max(0, (palm - 0.45) * (child ? 1 : 0.94) + 0.45 - knee - 0.003) / (child ? 0.110 : 0.210);
+  for (let i = 0; i < position.count; i++) {
+    const b = bone.getX(i);
+    if (b === 8 || b === 9 || b === 12 || b === 13) {
+      position.setY(i, position.getY(i) - tilt * Math.max(0, position.getZ(i) - 0.19));
+    }
   }
   const index = model.geometry.index.array, keep: number[] = [];
   for (let k=0; k<index.length; k+=3) {
