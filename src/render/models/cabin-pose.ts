@@ -1,4 +1,5 @@
 import { Matrix4, Quaternion, Vector3 } from 'three';
+import { lowerArm } from './cabin-elbows.ts';
 import { claimRig } from './claim-motion.ts';
 import type { Model } from './library.ts';
 import rig from './claim-motion-v1.json' with { type: 'json' };
@@ -127,12 +128,20 @@ export function cabinPassenger(model: Model, child: boolean): Model {
   geometry.computeBoundingSphere();
   const count = child ? 1 : 120;
   const poses = new Float32Array(count * stride);
+  const elbow = new Matrix4();
   for (let f=0; f<count; f++) {
     const size = child ? 1 : (940+f)/1000;
     for (let b=0; b<bones; b++) {
       const k=f*stride+b*12, lower = b>=14 && b<=21;
       poses[k]=poses[k+10]=poses[k+5]=lower ? 1/size : 1;
       if (!lower) poses[k+7]=0.45*(1/size-1);
+      if (b === 8 || b === 9 || b === 12 || b === 13) {
+        lowerArm(elbow.identity(), model.info.id, b, f, 1);
+        const a = elbow.elements;
+        poses[k+5] = poses[k+10] = a[5];
+        poses[k+6] = a[9]; poses[k+9] = a[6];
+        poses[k+7] += a[13]; poses[k+11] = a[14];
+      }
     }
   }
   return { ...model, geometry, poses, info: { ...model.info, poses: { sit: [0,count] } } };

@@ -1,4 +1,5 @@
 import { Matrix4 } from 'three';
+import { lowerArm } from './cabin-elbows.ts';
 import type { Model } from './library.ts';
 import { cabinSit } from './cabin-pose.ts';
 
@@ -129,6 +130,10 @@ export function withCabinMotion(model: Model): Model {
           m.multiply(t.makeTranslation(0, 0.45 * (1 - size), 0));
           const a = m.elements;
           a[12] /= size; a[13] /= size; a[14] /= size;
+          if (time < 0.33 && (b === 8 || b === 9 || b === 12 || b === 13)) {
+            lowerArm(t.identity(), info.id, b, cabinSit(model, size), 1 - ease(time, 0, 0.33));
+            m.multiply(t);
+          }
         }
         const a = m.elements, k = frame * stride + b * 12;
         for (let j = 0; j < 12; j++) poses[k + j] = a[(j % 4) * 4 + Math.floor(j / 4)];
