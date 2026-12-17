@@ -201,6 +201,7 @@ function retractable(model:Model,capacity:number):BufferGeometry {
   const delta=new Float32Array(src.count);
   for(let i=0;i<src.count;i++)delta[i]=src.getY(i)-dst.getY(i);
   open.setAttribute('pullSlide',new BufferAttribute(delta,1));
+  open.setAttribute('pastSill',new InstancedBufferAttribute(new Float32Array(capacity),1).setUsage(DynamicDrawUsage));
   open.setAttribute('retract',new InstancedBufferAttribute(new Float32Array(capacity),1).setUsage(DynamicDrawUsage));
   return open;
 }
@@ -251,6 +252,7 @@ export class LuggageBatches {
       if(old.instanceColor){mesh.setColorAt(0,this.colour);mesh.instanceColor!.array.set(old.instanceColor.array);}
       if(this.usage==='cabin'){
         shape.attributes.retract.array.set(old.geometry.attributes.retract.array);
+        shape.attributes.pastSill.array.set(old.geometry.attributes.pastSill.array);
         old.geometry.dispose();
       }
       this.group.remove(old);old.dispose();
@@ -263,7 +265,7 @@ export class LuggageBatches {
   begin():void{
     for(const mesh of this.batches.values()){mesh.count=0;mesh.userData.caseIds.length=0;}
   }
-  add(key:number,matrix:Matrix4,style=this.usage==='checked'?checkedStyle(key):personalStyle(key),closed=0):void{
+  add(key:number,matrix:Matrix4,style=this.usage==='checked'?checkedStyle(key):personalStyle(key),closed=0,pastSill=1):void{
     const source=luggageModel(this.models,style);
     const compact=source && key<0 && this.usage!=='checked'?carryOnModel(source):source;
     const model=this.usage==='distant'?source:compact;
@@ -277,13 +279,19 @@ export class LuggageBatches {
       matrix=this.distantMatrix.makeScale(k,k,k).premultiply(matrix);
     }
     mesh.setMatrixAt(slot,matrix);mesh.userData.caseIds.push(key);
-    if(this.usage==='cabin')mesh.geometry.attributes.retract.setX(slot,closed);
+    if(this.usage==='cabin'){
+      mesh.geometry.attributes.retract.setX(slot,closed);
+      mesh.geometry.attributes.pastSill.setX(slot,pastSill);
+    }
     if(!model.info.grip)mesh.setColorAt(slot,caseColour(key,this.colour));
   }
   end():void{
     for(const mesh of this.batches.values()){
       uploadInstances(mesh.instanceMatrix,mesh.count);
-      if(this.usage==='cabin')uploadInstances(mesh.geometry.attributes.retract as InstancedBufferAttribute,mesh.count);
+      if(this.usage==='cabin'){
+        uploadInstances(mesh.geometry.attributes.retract as InstancedBufferAttribute,mesh.count);
+        uploadInstances(mesh.geometry.attributes.pastSill as InstancedBufferAttribute,mesh.count);
+      }
       uploadInstances(mesh.instanceColor,mesh.count);
     }
   }

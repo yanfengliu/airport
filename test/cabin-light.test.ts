@@ -32,9 +32,9 @@ it('lights seats, people and telescoping cases from the same strips as the cabin
   outbound.admit(p, id);
   outbound.receive(p, id);
   p.remove(id);
-  outbound.passengers[1].distance = 2.1;
 
-  for (const heading of [0.31, -Math.PI / 2]) {
+  for (const heading of [0.31, -Math.PI / 2]) for (const distance of [0.25, 2.1]) {
+    outbound.passengers[1].distance = distance;
     plane.heading = heading;
     const cabin = { plane, level: 0, outbound };
     aircraft.update([plane], 1, null, 200, undefined, { ...cabin, eye: new Vector3(plane.x, 7, -plane.y) });
@@ -43,7 +43,8 @@ it('lights seats, people and telescoping cases from the same strips as the cabin
     layer.group.getObjectByName('cabin-travellers')!.traverseVisible(o => {
       if (o instanceof InstancedMesh && o.count && (o.geometry.hasAttribute('look') || o.geometry.hasAttribute('pullSlide'))) meshes.push(o);
     });
-    expect(meshes.map(m => m.name.split('-')[0]).sort()).toEqual(['cabin', 'cabin', 'passage', 'row']);
+    const moving = distance < 0.5 ? 'aisle' : 'passage';
+    expect(meshes.map(m => m.name.split('-')[0]).sort()).toEqual(['cabin', 'cabin', moving, 'row'].sort());
     for (const mesh of meshes) {
       const material = mesh.material as Material;
       const structure = mesh.name === 'cabin-floor';
@@ -53,6 +54,16 @@ it('lights seats, people and telescoping cases from the same strips as the cabin
       expect(shader.uniforms.uPort.value.toArray()).toEqual([-s, -c, s * plane.x - c * plane.y, deck.floor]);
       expect(shader.uniforms.uBins.value.toArray()).toEqual([deck.aisles[0], deck.aisles[0], deck.wall, room.door + c * plane.x + s * plane.y]);
       expect(shader.fragmentShader).toContain('/ toneMappingExposure');
+      if (mesh.name.startsWith('cabin-bags')) {
+        expect(mesh.geometry.attributes.pastSill.getX(0)).toBeCloseTo(distance, 5);
+        expect(shader.vertexShader).toContain('vEntry = smoothstep');
+      } else if (mesh.name.startsWith('aisle-')) {
+        expect(shader.uniforms.uRadius.value).toBeCloseTo(room.radius, 6);
+        expect(shader.vertexShader).toContain('vEntry = smoothstep');
+        const e = (mesh as InstancedMesh).instanceMatrix.array;
+        const { x, y, z } = shader.uniforms.uPort.value;
+        expect(room.radius - Math.abs(x * e[12] + y * e[14] + z)).toBeCloseTo(distance, 5);
+      }
       if (!structure) expect(shader.vertexShader).toContain(mesh.name.startsWith('cabin-bags') ? 'pullSlide' : 'uOutfits');
     }
   }

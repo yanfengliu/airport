@@ -52,7 +52,7 @@ export class CabinPassengers {
     this.group.name = 'cabin-travellers';
     this.shadows.mesh.name = 'cabin-foot-shadows';
     this.bags = new LuggageBatches(models, 'cabin-bags', 512, 'cabin');
-    this.light.apply(this.bags.material);
+    this.light.apply(this.bags.material, 'case');
     this.group.add(this.shadows.mesh, this.bags.group);
     this.group.visible = false;
   }
@@ -65,7 +65,7 @@ export class CabinPassengers {
       const actor = row ? withCabinMotion(cabinPassenger(walker.model, child)) : walker.model;
       crowd = new Crowd(actor, 512, outfitTable(walker.model, false, seed));
       crowd.mesh.name = name;
-      this.light.apply(crowd.mesh.material as Material);
+      this.light.apply(crowd.mesh.material as Material, row ? undefined : 'person');
       this.group.add(crowd.mesh);
       this.crowds.set(name, crowd);
     }
@@ -161,7 +161,7 @@ export class CabinPassengers {
       person(p, x, y, h, look.child ? 1.17 : look.size * 1.75);
       if (style) {
         this.matrix.premultiply(placement(this.origin, x, y, h, face));
-        this.bags.add(key, this.matrix, style, retract);
+        this.bags.add(key, this.matrix, style, retract, p.distance);
         const e = this.matrix.elements;
         bag(key, e[12], -e[14], e[13] + 0.3);
       }

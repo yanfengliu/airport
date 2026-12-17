@@ -46,38 +46,54 @@ float channel = exp2(-12.*abs(abs(d)-0.198)) * smoothstep(1.96,2.07,h) * smooths
 strips += vec3(.335,.302,.265)*channel*max(0.,-n.y);
 strips += vec3(.28)*step(1.05,max(diffuseColor.r,max(diffuseColor.g,diffuseColor.b)));
 float daylight = 0.17 + 0.3*smoothstep(uBins.z-0.80,uBins.z,abs(y));
+daylight = mix(1., daylight, vEntry);
+float sky = mix(1., .45, vEntry);
 reflectedLight.directDiffuse *= daylight;
-reflectedLight.indirectDiffuse *= .45;
+reflectedLight.indirectDiffuse *= sky;
 reflectedLight.directSpecular *= daylight;
-reflectedLight.indirectSpecular *= .45;
-totalEmissiveRadiance += diffuseColor.rgb * occlusion * (reflected + strips) / toneMappingExposure;
+reflectedLight.indirectSpecular *= sky;
+totalEmissiveRadiance += diffuseColor.rgb * vEntry * occlusion * (reflected + strips) / toneMappingExposure;
 `;
 
 /** A separate pair of uniforms for each interior. The camera can move, the plane
  * can turn and the aisle lamps can still illuminate cases, people and seats alike. */
 export class CabinLight {
+  private readonly radius = { value: 0 };
   readonly port = new Vector4(0, -1, 0, 0);
   readonly bins = new Vector4(0, 0, 2, 0);
 
   place(plane: Pick<Aircraft, 'x' | 'y' | 'alt' | 'heading' | 'type'>, level: number): void {
     const { x, y, heading, alt, type } = plane;
-    const { decks, door } = cabinOf(type);
+    const { decks, door, radius } = cabinOf(type);
+    this.radius.value = radius;
     const { aisles, floor, wall } = decks[level];
     const s = Math.sin(heading), c = Math.cos(heading);
     this.port.set(-s, -c, s * x - c * y, floor + alt);
     this.bins.set(aisles[0], aisles.at(-1)!, wall, door + c * x + s * y);
   }
 
-  apply(material: Material): void {
+  apply(material: Material, entry?: 'person' | 'case'): void {
     const previous = material.onBeforeCompile;
     const key = material.customProgramCacheKey();
     material.onBeforeCompile = (shader, renderer) => {
       previous.call(material, shader, renderer);
       shader.uniforms.uPort = { value: this.port };
       shader.uniforms.uBins = { value: this.bins };
-      shader.fragmentShader = lightsHeader + shader.fragmentShader.replace('#include <lights_fragment_end>',
+      // Cases and people share daylight with their counterparts on the bridge.
+      // Ramp up over the first half metre inside, using the owner's distance
+      // for a trailing roller whose wheels may still be on the other floor.
+      if (entry) {
+        const roller = entry === 'case';
+        const input = roller ? 'attribute float pastSill;' : 'uniform vec4 uPort; uniform float uRadius;';
+        const distance = roller ? 'pastSill' : 'uRadius - abs(dot(uPort.xy, instanceMatrix[3].xz) + uPort.z)';
+        if (!roller) shader.uniforms.uRadius = this.radius;
+        shader.vertexShader = input + '\nvarying float vEntry;\n' + shader.vertexShader.replace('#include <project_vertex>',
+          '#include <project_vertex>\nvEntry = smoothstep(0., .5, ' + distance + ');');
+      }
+      const gain = entry ? 'varying float vEntry;\n' : 'const float vEntry = 1.;\n';
+      shader.fragmentShader = gain + lightsHeader + shader.fragmentShader.replace('#include <lights_fragment_end>',
         '#include <lights_fragment_end>\n' + lights);
     };
-    material.customProgramCacheKey = () => 'cabin-lights-' + key;
+    material.customProgramCacheKey = () => 'cabin-lights-' + (entry ?? 'fixed') + '-' + key;
   }
 }
