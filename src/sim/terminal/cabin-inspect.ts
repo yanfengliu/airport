@@ -5,6 +5,7 @@ import { cabinOf } from '../../shared/cabin.ts';
 import { storagePoint } from '../../shared/cabin-overheads.ts';
 import type { Aircraft } from '../airside/aircraft.ts';
 import type { Visit } from '../airside/flights.ts';
+import { CONFIG } from '../config.ts';
 import { cabinWalk, type CabinWalker } from './cabin-walk.ts';
 import type { BoardingCabin, LandingCabin } from './cabin-traffic.ts';
 import { formatFlightBrief, type BagInspection, type InspectedBagLink, type PersonInspection } from './inspect.ts';
@@ -70,6 +71,10 @@ function labels({ plane, walker }: CabinMember) {
   };
 }
 
+function checkingRow({ inbound, atBin, rider }: CabinWalker): boolean {
+  return !inbound && atBin !== undefined && atBin < rider.bagTime - CONFIG.turnaround.cabin.binAction;
+}
+
 function passengerActivity({ walker, plane }: CabinMember): string {
   const { inbound, walking, rise, atBin, h } = walker;
   if (rise === 0) return 'Seated';
@@ -77,6 +82,7 @@ function passengerActivity({ walker, plane }: CabinMember): string {
     if (rise < 1) return inbound ? 'Standing up' : 'Sitting down';
     return inbound ? 'Stepping into the aisle' : 'Moving along the row';
   }
+  if (checkingRow(walker)) return 'Checking the row';
   if (atBin !== undefined) return inbound ? 'Retrieving a carry-on' : 'Stowing a carry-on';
   if (!walking) return 'Waiting in the aisle';
   const [lower, upper] = cabinOf(plane.type).decks;
@@ -108,6 +114,7 @@ export function cabinBag(member: CabinMember, id: number): BagInspection | null 
     ...inWorld(plane, p), ...flight, id, kind: 'carry-on', kindLabel: 'Personal carry-on bag',
     tagLabel: 'Carry-on · ' + route.seat.label, ownerSerial: party.serial, ownerLabel: roleLabel + ' #' + party.serial,
     now: stored ? 'Stowed above row ' + route.seat.row
+      : checkingRow(walker) ? 'Beside owner at row ' + route.seat.row
       : atBin !== undefined ? inbound ? 'Being taken down' : 'Being stowed' : 'With owner in aisle',
     headingTo: inbound ? 'Jet bridge at ' + plane.visit.stand : slot,
     handler: stored ? null : 'Owner', handlerSerial: stored ? null : party.serial,

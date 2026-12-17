@@ -1,3 +1,5 @@
+import { CONFIG } from '../../sim/config.ts';
+
 // A timed stop includes finding the bin and preparing the case. Keep
 // the fitted path and hand positions, but spend more of the movement
 // raising the heavy end to shoulder height and less changing grips.
@@ -15,7 +17,7 @@ const keys = [
 
 // An animation estimate, independent of the duration of the stop.
 // Long waits happen with the wheels on the floor, before lifting.
-export const BIN_ACTION = 9;
+export const BIN_ACTION = CONFIG.turnaround.cabin.binAction;
 
 /** Elapsed seconds from reaching the row, or seconds remaining before
  * walking away with the roller on arrival. Play the same path in reverse. */

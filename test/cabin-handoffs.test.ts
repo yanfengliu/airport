@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest';
 import { cabinMarker, followedCabin } from '../src/app/cabins.ts';
 import { describeEntity, entityLevel, entityWorldPosition, sameEntity, shortEntityLabel, type PickSources, type SelectedEntity } from '../src/app/inspect.ts';
+import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
-import type { Occupant } from '../src/sim/terminal/cabin-traffic.ts';
+import type { BoardingPassenger, Occupant } from '../src/sim/terminal/cabin-traffic.ts';
 import { carryOnKey } from '../src/sim/terminal/inspect.ts';
 import { BRIDGE_FLOW } from '../src/sim/terminal/people.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
@@ -88,11 +89,25 @@ it('carries real parties, their identities and cases through both directions at 
   const visit = sim.airside.aircraft.find(a => a.visit.stand === 'C11')!.visit;
   const inbound = new Set<number>(), outbound = new Set<number>();
   let offParty = 0, onParty = 0, stowed = false;
+  let checking: BoardingPassenger | undefined, lifted = false;
   let off = 0, on = 0, cases = 0, hold = false, turning = false;
   while (!visit.doorsClosed && sim.time < start + 3000) {
     sim.step();
     const arrival = t.inboundCabins.get(visit);
     const departure = t.outboundCabins.get(visit);
+    if (departure && !lifted) {
+      const action = CONFIG.turnaround.cabin.binAction;
+      checking ??= departure.passengers.find(r => !r.member && r.party.person < 0 &&
+        r.bagTime > action + 1 && sim.time >= r.atRow && sim.time < r.atRow + 0.5);
+      if (checking) {
+        const { atRow, bagTime, party, route } = checking;
+        const preparing = sim.time < atRow + bagTime - action;
+        expect(t.inspectPerson(party.serial)!.now).toBe(preparing ? 'Checking the row' : 'Stowing a carry-on');
+        expect(t.inspectBag(carryOnKey(party.serial, 0))!.now)
+          .toBe(preparing ? 'Beside owner at row ' + route.seat.row : 'Being stowed');
+        lifted = !preparing;
+      }
+    }
     if (arrival && !offParty) {
       const party = arrival.parties.slice(arrival.at).findLast(q => q.bags > 0 && q.size > 1);
       if (party) {
@@ -155,6 +170,7 @@ it('carries real parties, their identities and cases through both directions at 
   expect(cases).toBeGreaterThan(10);
   expect(cases).toBeLessThan(on);
   expect(hold && turning).toBe(true);
+  expect(lifted).toBe(true);
   expect(visit.doorsClosed).toBe(true);
   expect(inbound.has(offParty) && outbound.has(onParty) && stowed).toBe(true);
   expect(t.inspectPerson(onParty)).toBeNull();

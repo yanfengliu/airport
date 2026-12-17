@@ -227,6 +227,9 @@ export const CONFIG = {
       /** Floor for opening, lifting and closing, and end of the first
        * observed time bucket. Only the floor is an animation estimate. */
       quickStow: [3.5, 5],
+      /** Seconds for the lift and both door movements, at most. A
+       * longer stop starts with checking the row and preparing. */
+      binAction: 9,
       /** Clear the aisle into an empty row, then lower onto the cushion. */
       enterRow: 2.4, sit: 1.15, shuffle: 0.52, rowOffset: 0.40, corner: 0.36,
       /** Move towards the nose after clearing the door frame. Keep the
