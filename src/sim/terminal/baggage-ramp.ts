@@ -433,9 +433,11 @@ export class BaggageRamp {
     return this.holds.get(visit)?.stowed.flat() ?? [];
   }
 
+  /** All cases still tagged for this visit, including late ones until
+   * retagged. Only pending cases hold the aircraft at its stand. */
   manifest(visit: number): number {
     const hold = this.holds.get(visit);
-    return hold ? hold.pending + hold.loaded : 0;
+    return hold ? hold.pending + hold.loaded + hold.late.length : 0;
   }
 
   /** Bags in the bag room for flight `visit`: in the sorter or the early bag store, on the make-up's cart, or held there having missed it. */

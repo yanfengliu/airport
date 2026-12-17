@@ -61,6 +61,8 @@ describe('the bag room, on made-up flights', () => {
     expect(towed).toEqual([ids.slice(0, 16)]);
     expect(ramp.routeOf(out.id, ids[15])).toEqual({ via: 'cart', left: 18280, at: 18340 });
     expect(ramp.flightSummary(out.id, 18281)).toMatchObject({ inTransit: 16, makeUp: 2, late: 1, total: 19 });
+    expect(ramp.manifest(out.id)).toBe(19);
+    expect(out.baggagePending).toBe(18);
     expect(ramp.inspectCase(late, 18281)?.stage).toBe('late');
     ramp.advance(18289);
     expect(c.carts).toBe(1);
@@ -147,6 +149,7 @@ describe('the bag room, on made-up flights', () => {
     expect(out.baggagePending).toBe(1);
     ramp.advance(18200);
     expect(ramp.inBagRoom(out.id)).toEqual({ sorting: 0, cart: 0, late: 1 });
+    expect(ramp.manifest(out.id)).toBe(1);
     expect(out.baggagePending).toBe(0);
     expect(c).toMatchObject({ pendingOutbound: 1, carts: 0 });
     ramp.advance(19990);
@@ -157,6 +160,8 @@ describe('the bag room, on made-up flights', () => {
     ramp.advance(20000);
     expect(c).toMatchObject({ sentOn: 1, pendingOutbound: 1 });
     expect(ramp.inBagRoom(next.id)).toEqual({ sorting: 1, cart: 0, late: 0 });
+    expect(ramp.manifest(out.id)).toBe(0);
+    expect(ramp.manifest(next.id)).toBe(1);
     expect(next.baggagePending).toBe(1);
     ramp.advance(20120);
     expect(ramp.inBagRoom(next.id).cart).toBe(1);
