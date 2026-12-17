@@ -88,7 +88,7 @@ function stairGuard(b: CabinParts, c: Cabin, h: number): void {
 export function upperVestibule(b: CabinParts, c: Cabin): void {
   const { rise } = stair;
   stairGuard(b, c, rise);
-  const back = c.door - end - 2.03;
+  const back = c.door - end - stair.vestibule;
   const len = c.fore - back, mid = back + len / 2;
   const { wall, aisles } = c.decks[1];
   b.block(mid, 0, rise + 2.05, len, 2 * wall, 0.09, LINER);

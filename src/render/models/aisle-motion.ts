@@ -1,4 +1,5 @@
 import { Matrix4, Quaternion, Vector3 } from 'three';
+import { CABIN_STAIRS } from '../../shared/cabin.ts';
 import type { CabinRoute } from '../../sim/terminal/cabin-route.ts';
 import { CEILING, LIGHT_DEPTH } from './cabin-bin.ts';
 import { type CabinRig, ease } from './cabin-rig.ts';
@@ -10,8 +11,16 @@ import type { Model } from './library.ts';
 const SILL_LIMIT = 1.972, AISLE_LIMIT = CEILING - LIGHT_DEPTH - 0.024;
 export function aisleHeadroom(route: CabinRoute, distance: number): number {
   const straight = route.legs.at(-1)!;
-  const clear = distance - straight.start - (route.seat.deck ? 0.60 : 0);
-  const room = ease(Math.min(clear, route.length - distance) / 1.1);
+  const clear = distance - straight.start;
+  let entrance = clear / 1.1;
+  if (route.seat.deck) {
+    // Facing forward to disembark, the brim reaches the low landing
+    // light before the wearer's feet. Allow for the tilted hat too.
+    const lampEnd = route.legs[4].x - CABIN_STAIRS.vestibule;
+    const x = straight.x - clear;
+    entrance = (lampEnd - x - 0.31) / 0.94;
+  }
+  const room = ease(Math.min(entrance, (route.length - distance) / 1.1));
   return SILL_LIMIT + (AISLE_LIMIT - SILL_LIMIT) * room;
 }
 

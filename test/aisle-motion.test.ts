@@ -1,6 +1,6 @@
 import { Matrix4, Ray, Vector3 } from 'three';
 import { expect, it } from 'vitest';
-import { cabinOf } from '../src/shared/cabin.ts';
+import { CABIN_STAIRS, cabinOf } from '../src/shared/cabin.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { AIRCRAFT } from '../src/sim/fleet.ts';
 import { seatRoute } from '../src/sim/terminal/cabin-route.ts';
@@ -8,6 +8,8 @@ import { TRAVELLERS, CHILD } from '../src/render/dynamic/people-layer.ts';
 import { placeTravelBag } from '../src/render/dynamic/travel-bag.ts';
 import { CabinActors } from '../src/render/dynamic/cabin-actors.ts';
 import { FootShadows } from '../src/render/dynamic/foot-shadows.ts';
+import { CabinParts } from '../src/render/models/cabin-seats.ts';
+import { upperVestibule } from '../src/render/models/cabin-stairs.ts';
 import { CabinRig } from '../src/render/models/cabin-rig.ts';
 import { aisleHeadroom, aisleMotion, aisleStride } from '../src/render/models/aisle-motion.ts';
 import { claimPalm, withClaimMotions } from '../src/render/models/claim-motion.ts';
@@ -153,6 +155,43 @@ it('tucks a high hat at the sill and stair lamp and eases upright between rows',
   }
   expect(tall).toContain('winter-ski-traveller');
   expect(tall.length).toBeGreaterThan(1);
+});
+
+it('keeps the leading edge of the hat out from under the low A380 landing light', () => {
+  const type = AIRCRAFT.A388, cabin = cabinOf(type), deck = cabin.decks[1];
+  const top = new CabinParts();
+  upperVestibule(top, cabin);
+  const light = top.build().getAttribute('position');
+  const actor = withClaimMotions(models.get('winter-ski-traveller')!, 'adult');
+  const { bone, position } = actor.geometry.attributes;
+  const crown = [...new Set(actor.geometry.index!.array)].filter(i => position.getY(i) > 1.75);
+  const rig = new CabinRig(actor), matrix = new Matrix4(), point = new Vector3();
+  const [first, frames] = actor.info.poses!.walk;
+  for (const aisle of deck.aisles) {
+    const seat = deck.seats.filter(s => s.aisle === aisle).at(-1)!;
+    const route = seatRoute(type, 1, seat), last = route.legs.at(-1)!;
+    let edge = Infinity, low = Infinity, gap = Infinity;
+    for (let i = 0; i < light.count; i++) {
+      if (Math.abs(light.getZ(i) + aisle) > 0.065) continue;
+      edge = Math.min(edge, light.getX(i));
+      low = Math.min(low, light.getY(i) - CABIN_STAIRS.rise);
+    }
+    expect(low).toBeCloseTo(1.983, 4);
+    for (const size of [1.055, 1.059]) for (const direction of [1, -1]) for (let i = 0; i <= 90; i++) {
+      const distance = last.start + i * CONFIG.turnaround.cabin.aisleSpeed / 60;
+      const phase = (direction * distance / aisleStride(size) + 100) % 1;
+      aisleMotion(rig, first + Math.floor(frames * phase), size, undefined, matrix.identity(), 1, phase,
+        { headroom: aisleHeadroom(route, distance) });
+      const x = last.x - (distance - last.start);
+      for (const j of crown) {
+        point.fromBufferAttribute(position, j).applyMatrix4(rig.pose[bone.getX(j)]);
+        // Test the whole width of the brim, including the return towards the stairs.
+        if (x - direction * size * point.z >= edge) gap = Math.min(gap, low - size * point.y);
+      }
+    }
+    expect(Number.isFinite(gap)).toBe(true);
+    expect(gap).toBeGreaterThan(0.008);
+  }
 });
 
 it('takes weight on a bent knee, then straightens over a planted foot in the aisle', () => {
