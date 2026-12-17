@@ -1,7 +1,11 @@
 import { expect, it } from 'vitest';
+import { EARLY_STORE } from '../src/shared/baggage-network.ts';
+import { CONFIG } from '../src/sim/config.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { Sim } from '../src/sim/sim.ts';
+import { BaggageRamp } from '../src/sim/terminal/baggage-ramp.ts';
 import { BaggageLogistics } from '../src/sim/terminal/baggage-logistics.ts';
+import { balanced, counts, plain, site } from './helpers/bag-room.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 
 const now = 8 * 3600;
@@ -10,9 +14,9 @@ const net = airport.terminals!.baggageLogistics.network;
 const visit = [...airport.airside.book.visits.values()].find(v => !v.outboundCancelled)!;
 
 function store() {
-  const log = new BaggageLogistics(net, new Rng(7), () => visit, () => 'A', now);
-  function add(id: number, ready = -1, opens = 1000) {
-    log.onSortScheduled(id, visit.id, now - 100, now + ready, now + opens, now + 1600,
+  const log = new BaggageLogistics(net, new Rng(7), id => ({ ...visit, id }), () => 'A', now);
+  function add(id: number, ready = -1, opens = 1000, flight = visit.id) {
+    log.onSortScheduled(id, flight, now - 100, now + ready, now + opens, now + 1600,
       { onScreen: false, searched: false, keyed: false }, 'desk');
     return log.bag(id)!;
   }
@@ -37,8 +41,8 @@ it('only bags that reach the store before make-up occupy lanes, even when a hall
 
 it('reuses an open position in the same hall, skips overflow that left and keeps every sleeping case distinct', () => {
   const { log, add } = store();
-  const rack = Array.from({ length: 40 }, (_, i) => add(i + 1, -1, i === 5 ? 25 : 110));
-  const left = add(41, -1, 10), first = add(42), second = add(43);
+  const rack = Array.from({ length: 40 }, (_, i) => add(i + 1, -1, i < 5 ? 25 : 110));
+  const left = add(41, -1, 10), first = add(42, -1, 1000, visit.id + 1), second = add(43, -1, 1000, visit.id + 2);
   log.step(now);
   const locations = new Set(rack.map(b => [b.x, b.y, b.h].join()));
   expect(locations.size).toBe(40);
@@ -47,18 +51,29 @@ it('reuses an open position in the same hall, skips overflow that left and keeps
     expect(b.zone).toBe('hidden');
     expect(log.describeBag(b.id)?.now).toContain('overflow');
   }
-  const position = { x: rack[5].x, y: rack[5].y, h: rack[5].h };
+  const position = { x: rack[0].x, y: rack[0].y, h: rack[0].h };
   log.step(now + 25);
   expect(left.ebsSlot).toBe(-1);
-  expect(rack[5].ebsSlot).toBe(-1);
+  expect(rack[0].ebsSlot).toBe(-1);
+  // The departing case still occupies the front. No replacement can
+  // enter this queue until the last case behind it has passed.
+  expect(first.zone).toBe('hidden');
+  const crossing = rack[4].makeUpRun!.leaveAt + 4 * EARLY_STORE.pitch / CONFIG.baggageLogistics.conveyorSpeed;
+  log.step(crossing);
+  expect(Math.hypot(rack[4].x - position.x, rack[4].y - position.y)).toBeLessThan(0.001);
+  expect(first.zone).toBe('hidden');
+  log.step(crossing + 1);
   expect(first).toMatchObject({ ...position, zone: 'baggage', stage: 'earlyStore' });
   expect(second.zone).toBe('hidden');
-  log.onMakeUpCart(first.id, visit.id, now + 30, 0);
-  log.step(now + 30);
+  log.onMakeUpCart(first.id, first.visitId, now + 50, 0);
+  log.step(now + 50);
   expect(first).toMatchObject({ stage: 'makeUpBelt', ebsSlot: -1 });
+  expect(second.zone).toBe('hidden');
+  log.step(now + 51);
   expect(second).toMatchObject({ ...position, zone: 'baggage', stage: 'earlyStore' });
   log.step(now + 1000);
   expect([...log.bags()].every(b => b.ebsSlot < 0)).toBe(true);
+  log.step(now + 1001);
   expect(log['ebsOccupied'].get('INTL_A')?.size).toBe(0);
   expect(log['ebsWaiting'].get('INTL_A')?.size).toBe(0);
 });
@@ -75,4 +90,44 @@ it('releases the old hall before a check-in chute corrects the bag assignment', 
   log.step(now + 60);
   expect(next).toMatchObject({ hallId: 'INTL_A', ebsSlot: 0, ebsLane: 0 });
   expect(bag).toMatchObject({ hallId: chute.hallId, ebsSlot: 0, ebsLane: 0 });
+});
+
+function releaseRoom(services: number[]) {
+  const flights = services.map((opens, id) => ({
+    ...visit, id: id + 3, etd: now + CONFIG.sorting.open + opens, onBlockAt: now - 500,
+    deplaned: visit.rotation.paxIn, offBlockAt: Infinity,
+  }));
+  const totals = counts();
+  let log: BaggageLogistics;
+  const ramp = new BaggageRamp(totals, plain, { ...site(), stagedAt: id => log.stagedAt(id) });
+  log = new BaggageLogistics(net, new Rng(7), id => flights.find(f => f.id === id), () => 'A', now);
+  ramp.observer = {
+    onSort: (...args) => log.onSortScheduled(...args),
+    onMakeUpCart: (...args) => log.onMakeUpCart(...args),
+    onCartDispatched: (...args) => log.onCartDispatched(...args),
+    onLoadBatch: (...args) => log.onLoadBatch(...args),
+  };
+  return { log, ramp, totals, flights };
+}
+
+it('lets a later arrival cross to its own pier without passing through a waiting case', () => {
+  const { log, ramp, totals, flights: [later, first] } = releaseRoom([400, 10]);
+  const stored = ramp.accept(later, EARLY_STORE.lanes, now - 255, false).map(id => log.bag(id)!);
+  const bag = log.bag(ramp.accept(first, 1, now - 250, false)[0])!;
+  let min = Infinity, lifted = 0, maxStep = 0;
+  for (let i = 0; i <= 60 * 20; i++) {
+    const t = now + i / 20;
+    if (i % 100 === 0) ramp.advance(t);
+    log.step(t);
+    expect(bag.zone).toBe('baggage');
+    expect(stored.every(b => b.zone === 'baggage' && b.stage === 'earlyStore')).toBe(true);
+    for (const b of stored) min = Math.min(min, Math.hypot(bag.x - b.x, bag.y - b.y, bag.h - b.h));
+    if (bag.stage === 'makeUpBelt') maxStep = Math.max(maxStep, Math.hypot(bag.x - bag.px, bag.y - bag.py, bag.h - bag.ph));
+    if (bag.stage === 'handlerLift') lifted++;
+  }
+  expect(min).toBeGreaterThanOrEqual(EARLY_STORE.pitch - 1e-6);
+  expect(maxStep).toBeLessThan(0.08);
+  expect(lifted).toBe(CONFIG.baggageLogistics.handlerLiftSeconds * 20);
+  expect(bag.stage).toBe('makeUpCart');
+  expect(balanced(totals)).toBe(true);
 });

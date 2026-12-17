@@ -32,6 +32,10 @@ import { MakeUpSchedule, makeUpDistance, makeUpPose, type MakeUpRun } from './ma
 const { lanes: STORE_LANES, depth: STORE_DEPTH } = EARLY_STORE;
 const OVERFLOW = STORE_DEPTH * 2;
 
+function releaseOrder(a: TrackedLogisticsBag, b: TrackedLogisticsBag): number {
+  return a.makeUpOpensAt - b.makeUpOpensAt || a.sortReadyAt - b.sortReadyAt || a.id - b.id;
+}
+
 export type LogisticsBagStage =
   | 'checkinDesk'
   | 'checkinCollector'
@@ -415,7 +419,8 @@ export class BaggageLogistics {
   private readonly hallMeta = new Map<BhsHallId, HallMeta>();
   private readonly intakeWorkers: (BaggageWorker | null)[] = [];
   private readonly flightPier = new Map<number, { hallId: BhsHallId; pierIndex: number }>();
-  private readonly ebsOccupied = new Map<BhsHallId, Set<number>>();
+  private readonly ebsOccupied = new Map<BhsHallId, Map<number, TrackedLogisticsBag>>();
+  private readonly clearing: { hall: BhsHallId; index: number; at: number }[] = [];
   private readonly ebsWaiting = new Map<BhsHallId, Set<TrackedLogisticsBag>>();
   private readonly staticCartObbs: TugObb[] = [];
   private readonly tugObbs = new Map<number, { cab: TugObb; cart: TugObb; cabSlot: number; cartSlot: number; driver: BaggageWorker }>();
@@ -703,17 +708,44 @@ export class BaggageLogistics {
     this.positionBagAt(bag, this.now, true);
   }
 
-  private allocateEbsSlot(bag: TrackedLogisticsBag): void {
+  /** Each of the eight straight queues in a hall can discharge only
+   * from its front. Keep flights separate so a delay in one can never
+   * trap another. Fill the tail of a compatible queue before starting
+   * a new one. Equal-time tags leave in the ramp's screening order. */
+  private tryShelf(bag: TrackedLogisticsBag): boolean {
     let used = this.ebsOccupied.get(bag.hallId);
-    if (!used) { used = new Set(); this.ebsOccupied.set(bag.hallId, used); }
-    for (let s = 0; s < STORE_LANES * OVERFLOW; s += 1) {
-      if (!used.has(s)) {
-        used.add(s);
-        bag.ebsLane = s % STORE_LANES;
-        bag.ebsSlot = Math.floor(s / STORE_LANES);
-        return;
+    if (!used) { used = new Map(); this.ebsOccupied.set(bag.hallId, used); }
+    let index = -1;
+    for (let lane = 0; lane < 2 * STORE_LANES; lane++) {
+      const front = lane * STORE_DEPTH;
+      let next = front + STORE_DEPTH;
+      while (next > front && !used.has(next - 1)) next--;
+      if (next === front) {
+        if (index < 0) index = front;
+      } else if (next < front + STORE_DEPTH) {
+        const ahead = used.get(next - 1)!;
+        if (ahead.visitId !== bag.visitId) continue;
+        if (bag.makeUpRun) {
+          if (!ahead.makeUpRun || ahead.makeUpRun.liftAt >= bag.makeUpRun.liftAt) continue;
+        } else if (!ahead.makeUpRun && releaseOrder(ahead, bag) >= 0) continue;
+        index = next;
+        break;
       }
     }
+    if (index < 0) return false;
+    const lane = Math.floor(index / STORE_DEPTH) % STORE_LANES;
+    const slot = index % STORE_DEPTH + Math.floor(index / (STORE_LANES * STORE_DEPTH)) * STORE_DEPTH;
+    if (bag.makeUpRun && !bag.hallMetaRef!.schedule.fromShelf(
+      bag.makeUpRun, bag.pierIndex, lane, slot, this.now,
+    )) return false;
+    used.set(index, bag);
+    bag.ebsLane = lane;
+    bag.ebsSlot = slot;
+    return true;
+  }
+
+  private allocateEbsSlot(bag: TrackedLogisticsBag): void {
+    if (this.tryShelf(bag)) return;
     let waiting = this.ebsWaiting.get(bag.hallId);
     if (!waiting) { waiting = new Set(); this.ebsWaiting.set(bag.hallId, waiting); }
     waiting.add(bag);
@@ -721,28 +753,29 @@ export class BaggageLogistics {
     bag.ebsSlot = OVERFLOW;
   }
 
-  private releaseEbsSlot(bag: TrackedLogisticsBag): void {
+  private freeShelf(hall: BhsHallId, index: number): void {
+    this.ebsOccupied.get(hall)!.delete(index);
+    const waiting = this.ebsWaiting.get(hall);
+    if (waiting?.size) for (const next of [...waiting].sort(releaseOrder)) {
+      if (!this.tryShelf(next)) continue;
+      waiting.delete(next);
+      this.wakeBag(next);
+    }
+  }
+
+  private releaseEbsSlot(bag: TrackedLogisticsBag, leaveAt?: number): void {
     if (bag.ebsSlot < 0) return;
-    const waiting = this.ebsWaiting.get(bag.hallId);
     if (bag.ebsSlot === OVERFLOW) {
-      waiting?.delete(bag);
+      this.ebsWaiting.get(bag.hallId)?.delete(bag);
     } else {
-      // Give this exact position to the longest waiting case in this
-      // hall. Otherwise it could stay invisible for the entire wait.
-      let next: TrackedLogisticsBag | undefined;
-      if (waiting) for (const queued of waiting) {
-        if (queued.makeUpRun && !queued.hallMetaRef!.schedule.fromShelf(
-          queued.makeUpRun, queued.pierIndex, bag.ebsLane, bag.ebsSlot, this.now,
-        )) continue;
-        next = queued;
-        break;
-      }
-      if (next) {
-        waiting!.delete(next);
-        next.ebsLane = bag.ebsLane;
-        next.ebsSlot = bag.ebsSlot;
-        this.wakeBag(next);
-      } else this.ebsOccupied.get(bag.hallId)?.delete(bag.ebsSlot * STORE_LANES + bag.ebsLane);
+      const lane = bag.ebsLane + Math.floor(bag.ebsSlot / STORE_DEPTH) * STORE_LANES;
+      const offset = bag.ebsSlot % STORE_DEPTH;
+      const index = lane * STORE_DEPTH + offset;
+      // The former occupant still travels through every bay ahead of it.
+      // Hold its place until it is one pitch beyond the front of the rack.
+      const at = (leaveAt ?? -Infinity) + (offset + 1) * EARLY_STORE.pitch / CONFIG.baggageLogistics.conveyorSpeed;
+      if (at > this.now) this.clearing.push({ hall: bag.hallId, index, at });
+      else this.freeShelf(bag.hallId, index);
     }
     bag.ebsSlot = -1;
     bag.ebsLane = -1;
@@ -1157,7 +1190,7 @@ export class BaggageLogistics {
     // Keep the order in which the ramp fills successive carts. Bag
     // numbers are issued at check-in, before sorting times are known.
     if (releases) {
-      releases.sort((a, b) => a.makeUpOpensAt - b.makeUpOpensAt || a.sortReadyAt - b.sortReadyAt || a.id - b.id);
+      releases.sort(releaseOrder);
       for (const b of releases) this.reserveMakeUp(b, b.makeUpOpensAt);
     }
   }
@@ -1303,6 +1336,12 @@ export class BaggageLogistics {
     }
 
     // 3. Wake dormant bags due at `now` and advance only active moving bags in a dense array.
+    for (let i = this.clearing.length - 1; i >= 0; i--) {
+      const slot = this.clearing[i];
+      if (slot.at > now) continue;
+      this.clearing.splice(i, 1);
+      this.freeShelf(slot.hall, slot.index);
+    }
     this.drainWakes(now);
     const active = this.activeBags;
     let write = 0;
@@ -2327,7 +2366,7 @@ export class BaggageLogistics {
       bag.nextWakeAt = release;
       return true;
     }
-    this.releaseEbsSlot(bag);
+    this.releaseEbsSlot(bag, run?.leaveAt);
 
     // Through the shared sorter to this flight's loading island.
     const pierIdx = bag.pierIndex % hall.piers.length;
