@@ -75,3 +75,40 @@ it('waits for a seated neighbour and returns a companion’s nod across the armr
   room.add({ ...b, rider: { ...b.rider, party: { ...b.rider.party, serial: a.rider.party.serial + 1 } } });
   expect(room.look(a, sample)).toBeUndefined();
 });
+
+it('follows the lift at the aisle seat and ignores a stationary case or a different row', () => {
+  const [window, , c, d] = row(), cabin = new SeatAttention();
+  for (const inbound of [true, false]) {
+    const duration = 23, move = CONFIG.turnaround.cabin.binAction;
+    const q = {
+      ...c, rider: { ...c.rider, bagTime: duration }, inbound, bag: true,
+      atSeat: undefined, rise: undefined, atBin: 0, y: c.rider.route.seat.aisle,
+    };
+    const at = (w: CabinWalker, t: number, lifter?: CabinWalker) => {
+      cabin.begin();
+      cabin.add(w);
+      if (lifter) cabin.add(lifter);
+      return cabin.look(w, t);
+    };
+    for (const u of [0, 0.12, 0.58, 0.91, 1]) {
+      const t = q.atBin = inbound ? (1 - u) * move : duration - (1 - u) * move;
+      const base = at(d, t);
+      expect(at(window, t, q)).toEqual(at(window, t));
+      expect(at(d, t, { ...q, bag: false })).toEqual(base);
+      const route = q.rider.route;
+      const other = { ...route, seat: { ...route.seat, row: 2 } };
+      expect(at(d, t, { ...q, rider: { ...q.rider, route: other } })).toEqual(base);
+      const g = at(d, t, q);
+      if (u === 0.58) {
+        expect(g!.yaw).toBeGreaterThan(0.33);
+        expect(g!.pitch).toBeLessThan(-0.05);
+        const belt = { ...d, atSeat: d.rider.beltWait };
+        expect(at(belt, t, q)).toEqual(at(belt, t));
+      } else {
+        expect(g).toEqual(base);
+      }
+    }
+    q.atBin = inbound ? duration - 1 : 1;
+    expect(at(d, q.atBin, q)).toEqual(at(d, q.atBin));
+  }
+});

@@ -1,5 +1,6 @@
 import { CONFIG } from '../../sim/config.ts';
 import type { CabinWalker } from '../../sim/terminal/cabin-walk.ts';
+import { BIN_ACTION, binPhase } from '../models/bin-timing.ts';
 import { beltLook, type Gaze } from '../models/cabin-gaze.ts';
 import { ease } from '../models/cabin-rig.ts';
 import { memberMix } from './party-members.ts';
@@ -60,19 +61,53 @@ function waiting(p: CabinWalker, seats: readonly (CabinWalker | undefined)[], ti
   };
 }
 
+// An aisle seat can see a neighbour lifting a roller just in front of
+// the row. Long stops include time with the case still on the floor.
+// Follow only the actual lift, reversing it on arrival.
+function nearLift(p: CabinWalker, lifts: readonly CabinWalker[], base: Gaze | undefined, free: number): Gaze | undefined {
+  const { party, member, route: { seat } } = p.rider;
+  const offset = seat.aisle - seat.y;
+  if (Math.abs(offset) > 0.78) return base;
+  for (const other of lifts) {
+    const { route, bagTime } = other.rider;
+    if (seat.row !== route.seat.row || seat.deck !== route.seat.deck || seat.aisle !== route.seat.aisle) continue;
+    const seed = party.serial;
+    const key = 31 * member + 53 * route.seat.index;
+    if (other.rider.party !== party && unit(seed, key) > 0.56) return base;
+    const duration = Math.min(BIN_ACTION, bagTime);
+    const t = other.inbound ? duration - other.atBin! : other.atBin! - (bagTime - duration);
+    const delay = (other.inbound ? -1 : 1) * Math.min(duration * 0.09, 0.14 + 0.23 * unit(seed, key + 1));
+    const length = Math.min(4.2, duration * 0.70);
+    // Allow time to reverse a turn already in progress. A short retrieval
+    // can end before the head has turned all the way to the aisle.
+    const amount = glance(t - duration * 0.55 - delay + length / 2, length, 1.35);
+    if (!amount) return base;
+    const yaw = Math.sign(offset) * (0.34 + 0.12 * unit(seed, key + 2));
+    const up = ease((binPhase(t, duration) - 0.24) / 0.44);
+    return {
+      yaw: (base?.yaw ?? 0) * (1 - amount) + free * amount * yaw,
+      pitch: (base?.pitch ?? 0) * (1 - amount) + free * amount * (0.042 - 0.109 * up),
+    };
+  }
+  return base;
+}
+
 /** Index only the people actually settled on this deck in this frame.
  * A reserved seat or a party still in the aisle cannot return a glance. */
 export class SeatAttention {
   readonly passengers: CabinWalker[] = [];
   private readonly seats: (CabinWalker | undefined)[] = [];
+  private readonly lifts: CabinWalker[] = [];
 
   begin(): void {
     this.passengers.length = 0;
+    this.lifts.length = 0;
     this.seats.fill(undefined);
   }
 
   readonly add = (p: CabinWalker): void => {
     this.passengers.push(p);
+    if (p.atBin !== undefined && p.bag) this.lifts.push(p);
     if (p.atSeat !== undefined) this.seats[p.rider.route.seat.index] = p;
   };
 
@@ -82,6 +117,7 @@ export class SeatAttention {
     if (belt) return belt;
     const free = ready(p);
     if (!free) return;
-    return waiting(p, this.seats, time, free);
+    const base = waiting(p, this.seats, time, free);
+    return this.lifts.length ? nearLift(p, this.lifts, base, free) : base;
   }
 }
