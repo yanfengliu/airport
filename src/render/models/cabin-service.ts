@@ -1,5 +1,6 @@
 // Front service fittings. Positions below use cabin metres, x forward, y to port.
 import { CABIN_STAIRS, type Cabin, type CabinDeck } from '../../shared/cabin.ts';
+import { LIGHT_DEPTH } from './cabin-bin.ts';
 import { rgb, shade, type RGB } from '../builder.ts';
 import { CabinParts } from './cabin-seats.ts';
 import { placard } from './cabin-signs.ts';
@@ -183,21 +184,22 @@ export function cabinLighting(b: CabinParts, c: Cabin, deck: CabinDeck, side: nu
   const lo = c.aft + 0.65, hi = c.door - 0.595, mid = (lo+hi)/2, len = hi-lo;
   const level = c.decks.indexOf(deck);
   for (const aisle of deck.aisles) {
-    // The channels clear the overhead luggage doors and the forward stairwell.
+    // Recess the lights and vents in the liner. Only the diffuser and
+    // face plates sit below it where the raised doors pass.
     for (const dir of [-1,1]) {
       const y = aisle + dir * 0.198;
-      b.block(mid, y, ceiling - 0.007, len, 0.092, 0.015, 0xb4bfc2, 0.007);
-      b.block(mid, y, ceiling - 0.014, len, 0.071, 0.008, 0xfff7ed);
-      light(b, mid, y, ceiling - 0.019, len, 0.068, warm);
-      b.block(mid, y + dir * 0.058, ceiling - 0.006, len, 0.014, 0.014, EDGE);
+      b.block(mid, y, ceiling - 0.0005, len, 0.092, 0.002, 0xb4bfc2, 0.001);
+      b.block(mid, y, ceiling - 0.0015, len, 0.071, 0.002, 0xfff7ed);
+      light(b, mid, y, ceiling - LIGHT_DEPTH, len, 0.068, warm);
+      b.block(mid, y + dir * 0.058, ceiling - 0.0005, len, 0.014, 0.002, EDGE);
     }
     const n = Math.ceil(len / 1.39);
     for (let j = 0; j < n; j++) {
       const x = hi - j * len / n;
-      b.block(x, aisle, ceiling - 0.009, 0.006, 0.30, 0.019, 0xa7b3b7);
+      b.block(x, aisle, ceiling - 0.001, 0.006, 0.30, 0.002, 0xa7b3b7);
       if (j % 3 === 2) {
-        b.block(x - 0.145, aisle, ceiling - 0.008, 0.206, 0.244, 0.014, PORCELAIN);
-        for (let k = 0; k < 8; k++) b.block(x - 0.077 - k * 0.019, aisle, ceiling - 0.016, 0.007, 0.178, 0.004, EDGE);
+        b.block(x - 0.145, aisle, ceiling - 0.0005, 0.206, 0.244, 0.002, PORCELAIN);
+        for (let k = 0; k < 8; k++) b.block(x - 0.077 - k * 0.019, aisle, ceiling - 0.0015, 0.007, 0.178, 0.0025, EDGE);
       }
     }
     if (!level) {

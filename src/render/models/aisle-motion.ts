@@ -1,13 +1,13 @@
 import { Matrix4, Quaternion, Vector3 } from 'three';
 import type { CabinRoute } from '../../sim/terminal/cabin-route.ts';
-import { CEILING } from '../../shared/cabin-overheads.ts';
+import { CEILING, LIGHT_DEPTH } from './cabin-bin.ts';
 import { type CabinRig, ease } from './cabin-rig.ts';
 import { pulledGrip } from './luggage.ts';
 import type { Model } from './library.ts';
 
 // The sill liner starts at 1.980 m, the low stair lamp at 1.983 m.
-// Keep 8 mm of space here and under the recessed aisle lighting.
-const SILL_LIMIT = 1.972, AISLE_LIMIT = CEILING - 0.019 - 0.008;
+// Leave 8 mm at the entrance and a more comfortable 24 mm in the aisle.
+const SILL_LIMIT = 1.972, AISLE_LIMIT = CEILING - LIGHT_DEPTH - 0.024;
 export function aisleHeadroom(route: CabinRoute, distance: number): number {
   const straight = route.legs.at(-1)!;
   const clear = distance - straight.start - (route.seat.deck ? 0.60 : 0);

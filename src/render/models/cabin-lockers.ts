@@ -21,7 +21,8 @@ function shelf(side: number, section = false): CabinParts {
   b.block(0, side * 0.010, SHELF.floor - SHELF.hinge - 0.0125, 1, 0.042, 0.025, EDGE, 0.003);
   const end = section ? 0.089 : height;
   for (const sign of [-1, 1]) {
-    b.block(sign * 0.494, y, -height + end / 2, 0.012, WIDTH, end, TRIM);
+    // Set the side dividers behind the closed panel.
+    b.block(sign * 0.494, y + side * 0.008, -height + end / 2, 0.012, WIDTH - 0.016, end, TRIM);
     if (section) b.block(sign * 0.494, y, -height + end, 0.014, WIDTH, 0.006, 0xf6b442);
   }
   return b;
@@ -31,12 +32,13 @@ function door(side: number): CabinParts {
   const b = new CabinParts();
   // Close onto the shelf with a 1 mm seam above the fixed row strip.
   const lid = SHELF.hinge - SHELF.floor - 0.001;
-  b.block(0, 0, -lid / 2, 0.997, 0.021, lid, WHITE, 0.01);
-  // A recessed latch clears the tallest case on edge with the lid up.
-  b.block(0, -side * 0.011, -lid + 0.011, 0.985, 0.005, 0.019, 0xbbc6cd, 0.002);
-  b.block(0, -side * 0.011, -height + 0.089, 0.232, 0.004, 0.062, EDGE, 0.002);
-  b.block(0, -side * 0.013, -height + 0.097, 0.195, 0.006, 0.031, 0xd2dadb, 0.003);
-  b.block(0, -side * 0.013, -height + 0.067, 0.055, 0.006, 0.006, 0x4baa8b);
+  // Offset the skin inside the hinge. At 90 degrees the 13 mm
+  // inside face clears the tallest roller and the 8 mm latch faces up.
+  b.block(0, side * 0.005, -lid / 2, 0.997, 0.016, lid, WHITE, 0.007);
+  b.block(0, -side * 0.003, -lid + 0.011, 0.985, 0.003, 0.019, 0xbbc6cd, 0.001);
+  b.block(0, -side * 0.004, -height + 0.089, 0.232, 0.004, 0.062, EDGE, 0.002);
+  b.block(0, -side * 0.006, -height + 0.097, 0.195, 0.004, 0.031, 0xd2dadb, 0.002);
+  b.block(0, -side * 0.006, -height + 0.067, 0.055, 0.004, 0.006, 0x4baa8b);
   return b;
 }
 
@@ -107,7 +109,7 @@ export class CabinLockers {
         const mid = (start + end) / 2, length = end - start;
         lineup.block(mid, outside + side * w / 2, 1.878, length, w, 0.389, 0xbac6cc, 0.01);
         lineup.block(mid, outside + side * w / 2, 1.689, length, w, 0.016, 0xfff3d1, 0.007);
-        lineup.block(mid, aisle + side * (SHELF.front + WIDTH / 2), CEILING - 0.007, length, WIDTH, 0.012, EDGE);
+        lineup.block(mid, aisle + side * (SHELF.front + WIDTH / 2), CEILING - 0.006, length, WIDTH, 0.010, EDGE);
         if (next) end = next.x + next.length / 2;
       }
       for (const box of boxes) rowMarker(lineup, box);

@@ -2,7 +2,7 @@ import { bridgeLamp } from '../bridge-light.ts';
 import { Vector4, type Material } from 'three';
 import { cabinOf } from '../../shared/cabin.ts';
 import type { Aircraft } from '../../sim/airside/aircraft.ts';
-import { CEILING, SHELF } from './cabin-bin.ts';
+import { CEILING, LIGHT_DEPTH, SHELF } from './cabin-bin.ts';
 
 // Approximate a long diffusing strip by integrating Lambert light down the aisle.
 // A normal looking along it receives about 1/pi as much light as a face looking
@@ -32,7 +32,7 @@ float behind = uBins.w - dot(fore,p.xz);
 vec3 axis = vec3(dot(fore,n.xz), n.y, dot(uPort.xy,n.xz));
 float aisle = abs(y - uBins.x) < abs(y - uBins.y) ? uBins.x : uBins.y;
 float d = aisle - y;
-float height = ${CEILING - 0.019} - h;
+float height = ${CEILING - LIGHT_DEPTH} - h;
 float overhead = 0.5 * (stripIrradiance(axis, height, d-0.198) + stripIrradiance(axis, height, d+0.198));
 float edge = sign(y-aisle);
 float wall = uBins.x != uBins.y && aisle*edge < 0. ? 0. : edge*uBins.z;
@@ -43,7 +43,7 @@ float lamp = mix(overhead, 0.79*beneath, row);
 float occlusion = 1. - 0.26*row*(1.-smoothstep(0.08,1.15,h));
 vec3 reflected = vec3(0.38,0.395,0.41) + smoothstep(0.18,1.45,h)*vec3(0.049,0.045,0.042);
 vec3 strips = vec3(1.0,0.92,0.81) * (0.51*lamp + 0.104*n.y);
-float channel = exp2(-12.*abs(abs(d)-0.198)) * smoothstep(1.96,2.07,h) * smoothstep(.5,.8,behind);
+float channel = exp2(-12.*abs(abs(d)-0.198)) * smoothstep(1.96,${CEILING - LIGHT_DEPTH},h) * smoothstep(.5,.8,behind);
 strips += vec3(.335,.302,.265)*channel*max(0.,-n.y);
 strips += vec3(.28)*step(1.05,max(diffuseColor.r,max(diffuseColor.g,diffuseColor.b)));
 float daylight = 0.17 + 0.3*smoothstep(uBins.z-0.80,uBins.z,abs(y));

@@ -2,6 +2,9 @@ import { Matrix4 } from 'three';
 import { SHELF } from '../../shared/cabin-overheads.ts';
 import type { Model } from './library.ts';
 
+/** Projection of the aisle diffuser below the ceiling liner in metres. */
+export const LIGHT_DEPTH = 0.003;
+
 export { CEILING, overheads, SHELF, type Bay, type Locker } from '../../shared/cabin-overheads.ts';
 
 /** In the local frame of someone facing the shelf, X to their left,

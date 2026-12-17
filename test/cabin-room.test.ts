@@ -67,6 +67,49 @@ it.each(Object.values(AIRCRAFT))('keeps the entrance, aisles and sightlines clea
   }
 });
 
+it.each([AIRCRAFT.A320, AIRCRAFT.B77W, AIRCRAFT.A388])('fits the raised $id lid between the case and ceiling fixtures', type => {
+  const cabin = cabinOf(type);
+  for (const [level, deck] of cabin.decks.entries()) {
+    const room = new CabinRoom(type, 1, level);
+    const lamps = (room.group.getObjectByName('cabin-ceiling') as THREE.Mesh).geometry.getAttribute('position');
+    const { lockers } = overheads(cabin, level);
+    const fore = Math.max(...lockers.map(b => b.x + b.length / 2));
+    let low = Infinity, high = -Infinity, throat = Infinity, raised = 0;
+    // Include the diffuser, vents and joints over the moving panel. The
+    // entrance signs are forward of this run and have their own checks.
+    for (let j = 0; j < lamps.count; j++) {
+      if (lamps.getX(j) > fore || !deck.aisles.some(y => Math.abs(lamps.getZ(j) + y) < SHELF.front)) continue;
+      low = Math.min(low, lamps.getY(j));
+    }
+    room.reveal(new THREE.Vector3(cabin.door, deck.floor + 1.5, 0));
+    for (const box of lockers) room.lockers.open(box.seats[0], 1);
+    const transform = new THREE.Matrix4(), point = new THREE.Vector3();
+    for (const bank of room.lockers.groups) {
+      const doors = bank.getObjectByName('locker-doors') as THREE.InstancedMesh;
+      const vertices = doors.geometry.getAttribute('position');
+      for (let i = 0; i < doors.count; i++) {
+        doors.getMatrixAt(i, transform);
+        // With a horizontal lid the latch is uppermost and the skin is
+        // closest to the entering roller. Both include the hinge offset.
+        expect(Math.abs(transform.elements[6])).toBeCloseTo(1, 6);
+        for (let j = 0; j < vertices.count; j++) {
+          point.fromBufferAttribute(vertices, j).applyMatrix4(transform);
+          high = Math.max(high, point.y);
+          throat = Math.min(throat, point.y);
+        }
+        raised++;
+      }
+    }
+    expect(raised).toBe(lockers.length);
+    expect(raised).toBeGreaterThan(10);
+    expect(Number.isFinite(low)).toBe(true);
+    expect(low - high).toBeGreaterThan(0.001);
+    // Keep the lower bound used for the full bag sweep in bin-lift.
+    expect(throat).toBeGreaterThanOrEqual(SHELF.hinge - 0.016);
+    room.dispose();
+  }
+});
+
 it('retains the active cutaway shelf, then restores the correct closed doors when the eye returns', () => {
   const room = new CabinRoom(AIRCRAFT.A320, 1, 0);
   const { floor, seats } = room.deck;
