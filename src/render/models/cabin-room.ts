@@ -95,11 +95,11 @@ export class CabinRoom {
     if (c.decks.length > 1) put(forwardStair(c, level), 'stairs');
     this.group.add(...cabinSeats(d, this.material));
     const service = serviceWall(c, d, CEILING);
-    crossingFittings(service, c, d);
+    const crossings = crossingFittings(service, c, d);
     put(service, 'service');
     put(aftBulkhead(c, d), 'aft-bulkhead');
     for (const sign of [-1, 1]) {
-      const { rim, panel } = cabinWall(c, d, sign, outer, !level && sign === side);
+      const { rim, panel } = cabinWall(c, d, sign, outer, !level && sign === side, crossings);
       doorMarker(panel, c, d, sign, !level && sign === side);
       put(rim, 'sill');
       const wall = put(panel, 'wall');

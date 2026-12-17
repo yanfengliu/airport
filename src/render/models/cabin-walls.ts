@@ -4,6 +4,7 @@ import { Vector3 } from 'three';
 import type { Cabin, CabinDeck } from '../../shared/cabin.ts';
 import { ENTRY_HALF } from '../../shared/jet-bridge.ts';
 import { rgb } from '../builder.ts';
+import type { Crossing } from './cabin-crossing.ts';
 import { CabinParts } from './cabin-seats.ts';
 import { CEILING } from './cabin-bin.ts';
 import { exitPanel } from './cabin-service.ts';
@@ -97,7 +98,8 @@ function intermediateDoor(b: CabinParts, x: number, span: number, wall: number, 
   for (const dir of [-1, 1]) arrow.line(0, 0.068, dir * 0.030, 0.038, 0.014, ink);
 }
 
-export function cabinWall(cabin: Cabin, deck: CabinDeck, side: number, outer: number, entry: boolean) {
+export function cabinWall(cabin: Cabin, deck: CabinDeck, side: number, outer: number, entry: boolean,
+  crossings: readonly Crossing[]) {
   const rim = new CabinParts(), panel = new CabinParts();
   const { door, aft, fore } = cabin, { wall, aisles } = deck;
   const y = side * (wall + outer) / 2, width = outer - wall;
@@ -139,10 +141,12 @@ export function cabinWall(cabin: Cabin, deck: CabinDeck, side: number, outer: nu
     }
   };
   let from = end;
-  for (const exit of cabin.exits) {
-    windows(exit.x + exit.width / 2, from);
+  for (const exit of crossings) {
+    windows(exit.fore, from);
+    blank(exit.x + exit.width / 2, exit.fore);
     intermediateDoor(panel, exit.x, exit.width, wall, outer, side);
-    from = exit.x - exit.width / 2;
+    blank(exit.aft, exit.x - exit.width / 2);
+    from = exit.aft;
   }
   windows(start, from);
   const upper = (a: number, b: number) => panel.block((a + b) / 2, y, 1.825, b - a, width, 0.33, LINER);

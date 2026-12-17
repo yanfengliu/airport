@@ -57,8 +57,8 @@ it('fits four retained carts in the 777 centre galley without narrowing either a
   for (const i of [-1.5, -0.5, 0.5, 1.5]) {
     const y = i * 0.345;
     // The latch centre is 665 mm from the door line. Its outer face
-    // projects another 12 mm towards that line.
-    for (const [h, fromDoor] of [[0.60, 0.707], [1.023, 0.653]]) {
+    // projects another 12 mm towards that line and the screw 11.5 mm more.
+    for (const [h, fromDoor] of [[0.60, 0.707], [1.023, 0.653], [1.052, 0.6415]]) {
       ray.set(new Vector3(x, floor + h, -y), new Vector3(1, 0, 0));
       expect(ray.intersectObject(bank)[0].distance).toBeCloseTo(fromDoor, 3);
     }
@@ -67,6 +67,34 @@ it('fits four retained carts in the 777 centre galley without narrowing either a
     for (const dy of [-0.49, 0, 0.49]) for (const h of [0.04, 0.63, 1.02, 1.12, 1.54, 1.95]) {
       ray.set(new Vector3(x, floor + h, -y - dy), new Vector3(1, 0, 0));
       expect(ray.intersectObject(bank)[0]?.distance ?? Infinity).toBeGreaterThan(1.7);
+    }
+  }
+  room.dispose();
+});
+
+it('faces the lavatory doors across the 777 cross-aisle and blanks the side lining behind them', () => {
+  const room = new CabinRoom(AIRCRAFT.B77W, 1, 0), { floor, aisles, wall } = room.deck;
+  const ray = new Raycaster(), x = cabinOf(AIRCRAFT.B77W).exits[1].x;
+  room.group.updateMatrixWorld(true);
+  const bank = room.group.getObjectByName('cabin-service')!;
+  const walls = room.group.children.filter(m => m.name === 'cabin-wall');
+  for (const y of aisles) {
+    const side = Math.sign(y);
+    for (const half of [-1, 1]) {
+      const door = side * (wall - 1.4224 / 2 - 0.135 + half * 0.069);
+      ray.set(new Vector3(x, floor + 0.926, -door), new Vector3(-1, 0, 0));
+      expect(ray.intersectObject(bank)[0].distance).toBeCloseTo(0.647, 3);
+    }
+    // On the straight sidewall, between the 37 mm corner radii.
+    for (const dx of [-0.755, -1.06, -1.31, -1.62]) {
+      ray.set(new Vector3(x + dx, floor + 0.97, -y), new Vector3(0, 0, -side));
+      expect(ray.intersectObject(bank)[0].distance).toBeCloseTo(wall - Math.abs(y) - 1.4224, 3);
+      expect(ray.intersectObjects(walls)[0].distance).toBeCloseTo(wall - Math.abs(y), 3);
+      // From above, the top of the cap stands alone. Coplanar faces
+      // flickered across the roof when the ceiling was removed.
+      ray.set(new Vector3(x + dx, floor + 3, -side * (wall - 0.313)), new Vector3(0, -1, 0));
+      const [cap, lower] = ray.intersectObject(bank);
+      expect(lower.distance - cap.distance).toBeGreaterThan(0.01);
     }
   }
   room.dispose();
