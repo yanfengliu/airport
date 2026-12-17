@@ -48,3 +48,13 @@ it('when every bay is busy, keeps the turn limit hard and puts the least overlap
   expect(day[1].dep - day[2].arr).toBe(500);
   expect(day.map(r => r.arr)).toEqual([5000, 400, 6300]);
 });
+
+it('frees the neighbours of a shared line when its occupant moves to the other paint', () => {
+  // E10A rules out E8 and E10, which can themselves be used together.
+  // E10 can take the A320, but is too narrow for either 757.
+  const bays = [bay('E8', 39, 1), bay('E10A', 65, 2), bay('E10', 36, 3), bay('D16', 38, 4)];
+  const conflicts = new Map([['E8', ['E10A']], ['E10A', ['E8', 'E10']], ['E10', ['E10A']]]);
+  const day = [turn(0, 'D16', 'B752', 400, 3600), turn(1, 'E10A', 'A320', 1000, 10400), turn(2, 'D16', 'B752', 3000, 6000)];
+  recoverStands(day, bays, conflicts);
+  expect(day.map(r => r.stand)).toEqual(['D16', 'E10', 'E8']);
+});

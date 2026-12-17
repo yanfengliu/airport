@@ -75,7 +75,8 @@ export function recoverStands(day: Rotation[], stands: readonly Stand[], conflic
     let best: { bay: Bay; cost: Cost } | undefined;
     for (const bay of bays.values()) {
       if (!allowed(r, bay) || reserved.shared.includes(bay)) continue;
-      const cost = score(r, bay);
+      // Moving off one paint also clears its reservation on the adjacent paint.
+      const cost = score(r, bay, r);
       if (!cost[2] && (!best || cheaper(cost, best.cost))) best = { bay, cost };
     }
     return best;
