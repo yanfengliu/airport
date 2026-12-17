@@ -34,6 +34,8 @@ it.each([false, true])('moves the belt only on the cushion and agrees with the p
   departing.atRow = start - departing.bagTime - departing.rowTime - cfg.sit;
   const layer = new PeopleLayer(8, models);
   const belts = layer.group.getObjectByName('cabin-belts') as InstancedMesh;
+  const loose = layer.group.getObjectByName('cabin-open-belts') as InstancedMesh;
+  const moving = layer.group.getObjectByName('cabin-buckles') as InstancedMesh;
   const seats = [occupant.route.seat.label];
   const at = (age: number) => {
     const time = start + (inbound ? -age : age);
@@ -51,9 +53,16 @@ it.each([false, true])('moves the belt only on the cushion and agrees with the p
   if (!inbound) departing.beltWait = 2;
   const wait = occupant.beltWait;
   expect(at(wait * 0.5)).toEqual(['Unfastened', 0, 0]);
+  expect([loose.count, moving.count]).toEqual([1, 0]);
+  at(wait + cfg.belt.motion * 0.5);
+  expect(loose.count + belts.count).toBe(0);
+  expect(moving.visible).toBe(true);
+  expect(moving.count * moving.geometry.index!.count).toBe(loose.geometry.index!.count);
   const during = at(wait + 0.65 * cfg.belt.motion);
   expect(during).toEqual([inbound ? 'Unfastening' : 'Fastening', 1, 0]);
   expect(at(wait + cfg.belt.motion + 1)).toEqual(['Fastened', 1, 0]);
+  expect([loose.count, moving.count]).toEqual([0, 0]);
   expect(at(-0.3).slice(0, 2)).toEqual([undefined, 0]);
+  expect([loose.visible, moving.visible]).toEqual([false, false]);
   expect(at(wait + 0.65 * cfg.belt.motion)).toEqual(during);
 });

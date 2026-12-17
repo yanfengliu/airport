@@ -87,3 +87,33 @@ it('places one visible buckle on the lap, clear of hands, folds and armrests', (
   belts.end();
   expect(mesh.visible).toBe(false);
 });
+
+it('draws the tongue into its housing and hinges the lever only for release', () => {
+  const id = TRAVELLERS[0][0];
+  const row = cabinPassenger(withClaimMotions(loadModelsFromDisk([id]).get(id)!, 'adult'), false);
+  const belts = new LapBelts(), matrix = new Matrix4();
+  const block = (i: number) => {
+    belts.moving.getMatrixAt(i, matrix);
+    return new Vector3().setFromMatrixPosition(matrix);
+  };
+  for (const inbound of [false, true]) {
+    let last = Infinity, swing = 0;
+    const anchor = new Vector3();
+    for (let i = 0; i <= 32; i++) {
+      belts.begin();
+      belts.add(row, 1, 0, 0, 0, -Math.PI / 2, 0.30 + i / 100, inbound);
+      expect(belts.moving.count).toBe(24);
+      if (!i) anchor.copy(block(0));
+      expect(block(0).distanceTo(anchor)).toBeLessThan(1e-6);
+      const housing = block(12), tongue = block(21), lever = block(13);
+      const gap = tongue.x - housing.x;
+      expect(gap).toBeLessThan(last);
+      if (!i) expect(gap).toBeGreaterThan(0.15);
+      last = gap;
+      swing = Math.max(swing, Math.hypot(lever.y - housing.y, lever.z - housing.z));
+    }
+    expect(last).toBeLessThan(0.03);
+    if (inbound) expect(swing).toBeGreaterThan(0.018);
+    else expect(swing).toBeLessThan(0.008);
+  }
+});

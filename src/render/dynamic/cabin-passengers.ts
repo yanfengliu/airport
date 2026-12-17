@@ -76,7 +76,7 @@ export class CabinPassengers {
     this.passes.mesh.name = 'cabin-passes';
     this.light.apply(this.passes.mesh.material as Material);
     this.light.apply(this.belts.mesh.material);
-    this.group.add(this.belts.mesh);
+    this.group.add(this.belts.mesh, this.belts.loose, this.belts.moving);
     this.group.add(this.shadows.mesh, this.bags.group, this.passes.mesh);
     this.group.visible = false;
   }
@@ -151,7 +151,7 @@ export class CabinPassengers {
     this.light.place(plane, cabin.level);
     this.cabLength = JET_BRIDGE.door - JET_BRIDGE.drum + sillPlateLength(plane.type);
     this.passes.mesh.count = 0;
-    this.belts.mesh.count = 0;
+    this.belts.begin();
     const bays = overheads(cabinOf(plane.type), cabin.level).bySeat;
     const c = Math.cos(plane.heading), s = Math.sin(plane.heading);
     for (const crowd of this.crowds.values()) crowd.begin();
@@ -179,7 +179,7 @@ export class CabinPassengers {
         if (lockers && p.rider.bagTime && this.bags.available) this.stored.push(p);
         const pose = cabinMotion(model, look.size, p.rise, p.y - route.seat.y);
         crowd.add(x, y, h, face, pose.frame, look.outfit, pose.size);
-        if (p.belt !== undefined && p.belt >= 0.5) this.belts.add(model, pose.size, x, y, h, face);
+        if (p.belt !== undefined) this.belts.add(model, pose.size, x, y, h, face, p.belt, p.inbound);
         const ahead = 0.32 * p.rise;
         person(p, x + ahead * c, y + ahead * s, h, look.child ? 1.10 : (1.42 + 0.16 * p.rise) * pose.size);
         return;
