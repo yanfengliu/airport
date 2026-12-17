@@ -7,7 +7,7 @@ import {posedVertices} from './helpers/posed.ts';
 import {Sim} from '../src/sim/sim.ts';
 import {People, ROLE} from '../src/sim/terminal/people.ts';
 import {FLOOR} from '../src/sim/terminal/plan.ts';
-import {checkedStyle, CHECKED_STYLES, LuggageBatches, luggageModel, personalStyle, walkingGeometry} from '../src/render/models/luggage.ts';
+import {checkedStyle, CHECKED_STYLES, LuggageBatches, luggageModel, personalStyle, travelModel, walkingGeometry} from '../src/render/models/luggage.ts';
 import {placeTravelBag, travelClip} from '../src/render/dynamic/travel-bag.ts';
 import {CHILD, CREW, PeopleLayer, TRAVELLERS} from '../src/render/dynamic/people-layer.ts';
 import {claimPalm, withClaimMotions} from '../src/render/models/claim-motion.ts';
@@ -56,9 +56,36 @@ function pulledOut(model: Model): Vector3 {
   return grip.setComponent(axis, grip.getComponent(axis) + moved - end);
 }
 
+it('fits the whole cabin case in a sizer without shrinking checked luggage or the crew case', () => {
+  expect(CABIN.length).toBeGreaterThan(2);
+  const batches = new LuggageBatches(holding, 'size-check', 1, 'personal');
+  for (const style of CABIN) {
+    const original = holding.get(style)!, checked = travelModel(holding, style, 24)!;
+    const carry = travelModel(holding, style, -24)!;
+    expect(checked).toBe(original);
+    expect(carry).not.toBe(checked);
+    expect(travelModel(holding, style, -25)).toBe(carry);
+    const size = carry.geometry.boundingBox!.getSize(new Vector3());
+    expect(size.x).toBeLessThanOrEqual(0.35);
+    expect(size.y).toBeLessThanOrEqual(0.56);
+    expect(size.z).toBeLessThanOrEqual(0.23);
+    expect(size.y).toBeGreaterThan(0.48);
+    expect(checked.info.size[1]).toBeGreaterThan(0.62);
+    expect(pulledOut(carry).distanceTo(pulledOut(checked))).toBeLessThan(0.0001);
+    batches.begin();
+    for (const key of [24, -24, -25]) batches.add(key, new Matrix4(), style);
+    batches.end();
+    const live = (batches.group.children as InstancedMesh[]).filter(m => m.count);
+    expect(live).toHaveLength(2);
+    expect(live.find(m => m.count === 1)!.geometry).toBe(walkingGeometry(checked));
+    expect(live.find(m => m.count === 2)!.geometry).toBe(walkingGeometry(carry));
+  }
+  expect(travelModel(holding, 'pilot-flight-case', -24)).toBe(holding.get('pilot-flight-case'));
+});
+
 it('pulls the handle of a bag on wheels out to a carry-on\'s, about a metre from its wheels, its tubes still running down into the case', () => {
-  for (const id of new Set([...CHECKED_STYLES, ...CABIN, 'pilot-flight-case'])) {
-    const model = holding.get(id)!, pull = model.info.pull;
+  for (const model of [...holding.values(), ...CABIN.map(id => travelModel(holding, id, -1)!)]) {
+    const { id, pull } = model.info;
     if (!pull) continue;
     const axis = pull.axis === 'x' ? 0 : 1, xyz = walkingGeometry(model).getAttribute('position'), handle = new Set<number>();
     for (let r = 0; r < pull.ranges.length; r += 2) for (let i = pull.ranges[r]; i < pull.ranges[r] + pull.ranges[r + 1]; i++) handle.add(i);

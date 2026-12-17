@@ -43,12 +43,49 @@ export function checkedTint(models:Models|null,key:number,out:Color):Color {
  * slides out less has its tubes run on out of the case to this, as a handle of more stages would.
  */
 export const HANDLE_TOP=0.97;
+const handLuggage = new WeakMap<Model,Model>();
+const fullHeight = new WeakMap<Model,number>();
+
+/** The same design comes as a checked case and a cabin roller. Scale the
+ * complete closed mesh about its pull rods, including wheels, for a
+ * 56 × 35 × 23 cm sizer (Delta carry-on guide). Leave room for the bin
+ * trim. A telescoping handle still extends to the adult's hand height. */
+export function carryOnModel(source:Model):Model {
+  const known = handLuggage.get(source);
+  if (known) return known;
+  const { grip, pull, box, id } = source.info;
+  if (!grip || pull?.axis !== 'y' || !rolling.includes(id)) return source;
+  const k = Math.min(1, 0.347 / box[3], 0.55 / box[4], 0.226 / box[5]);
+  const [x,h,z] = grip;
+  const geometry = source.geometry.clone();
+  geometry.translate(-x, -box[1], -z).scale(k,k,k).translate(x, box[1], z);
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+  const bounds = geometry.boundingBox!;
+  const size = bounds.getSize(new Vector3()).toArray();
+  const model: Model = {
+    ...source, geometry,
+    info: { ...source.info, size, box: [...bounds.min.toArray(), ...size],
+      grip: [x, box[1] + (h - box[1]) * k, z], pull: { ...pull, travel: pull.travel * k } },
+  };
+  fullHeight.set(model, pulledGrip(source, new Vector3()).y - box[1]);
+  handLuggage.set(source, model);
+  return model;
+}
+
+/** Positive keys follow a checked receipt. Negative ones belong to a
+ * passenger or crew member and travel with them into the cabin. */
+export function travelModel(models:Models|null,style:string,key:number):Model|undefined {
+  const source = luggageModel(models,style);
+  return source && key < 0 ? carryOnModel(source) : source;
+}
+
 /** How much further than the model's own slide a handle is pulled out to reach `HANDLE_TOP` (m). */
 function furtherOut(model:Model):number {
   const pull=model.info.pull;
   if(!pull)return 0;
   const axis=pull.axis==='x'?0:1;
-  return Math.max(0,HANDLE_TOP-(model.info.grip![axis]+pull.travel-model.info.box[axis]));
+  return Math.max(0,(fullHeight.get(model)??HANDLE_TOP)-(model.info.grip![axis]+pull.travel-model.info.box[axis]));
 }
 /** Where a bag is held with its handle pulled out, in the model's own frame. */
 export function pulledGrip(model:Model,out:Vector3):Vector3 {
@@ -160,7 +197,8 @@ export function checkedBody(models:Models|null,id:number):CaseBody {
 export class LuggageBatches {
   readonly group=new Group();
   readonly available:boolean;
-  private readonly batches=new Map<string,InstancedMesh>();
+  private readonly batches=new Map<Model,InstancedMesh>();
+  private readonly distantMatrix=new Matrix4();
   private readonly colour=new Color();
   private readonly material=flatMaterial();
   private readonly models:Models|null;
@@ -180,6 +218,7 @@ export class LuggageBatches {
     const mesh=new InstancedMesh(shape,this.material,
       old?old.instanceMatrix.count*2:Math.min(this.capacity,128));
     mesh.name=id===spinner?this.name:this.name+'-'+id;
+    if(fullHeight.has(model))mesh.name+='-carry-on';
     mesh.userData.modelId=id;
     mesh.userData.caseIds=old?.userData.caseIds??[];
     mesh.instanceMatrix.setUsage(DynamicDrawUsage);
@@ -191,18 +230,25 @@ export class LuggageBatches {
     }
     mesh.frustumCulled=false;
     if(this.name==='gse-case'){mesh.castShadow=true;mesh.receiveShadow=true;}
-    this.batches.set(id,mesh);this.group.add(mesh);
+    this.batches.set(model,mesh);this.group.add(mesh);
     return mesh;
   }
   begin():void{
     for(const mesh of this.batches.values()){mesh.count=0;mesh.userData.caseIds.length=0;}
   }
   add(key:number,matrix:Matrix4,style=this.usage==='checked'?checkedStyle(key):personalStyle(key)):void{
-    const model=luggageModel(this.models,style);
+    const source=luggageModel(this.models,style);
+    const compact=source && key<0 && this.usage!=='checked'?carryOnModel(source):source;
+    const model=this.usage==='distant'?source:compact;
     if(!model)return;
-    let mesh=this.batches.get(model.info.id)??this.allocate(model);
+    let mesh=this.batches.get(model)??this.allocate(model);
     if(mesh.count===mesh.instanceMatrix.count)mesh=this.allocate(model,mesh);
     const slot=mesh.count++;
+    if(compact && compact!==model){
+      // Keep a single low-detail hull for each style at airport scale.
+      const k=compact.info.size[1]/model.info.size[1];
+      matrix=this.distantMatrix.makeScale(k,k,k).premultiply(matrix);
+    }
     mesh.setMatrixAt(slot,matrix);mesh.userData.caseIds.push(key);
     if(!model.info.grip)mesh.setColorAt(slot,caseColour(key,this.colour));
   }

@@ -103,7 +103,7 @@ export class CabinPassengers {
       person(p, x, y, h, look.child ? 1.17 : look.size * 1.75);
       if (style) {
         const matrix = placeTravelBag(this.matrix, this.models, style, model, frame, look.size, x, y, h, face,
-          x - TRAILING_BAG * Math.cos(face), y - TRAILING_BAG * Math.sin(face), h, p.walking, false);
+          x - TRAILING_BAG * Math.cos(face), y - TRAILING_BAG * Math.sin(face), h, p.walking, false, key);
         this.bags.add(key, matrix, style);
         const e = matrix.elements;
         bag(key, e[12], -e[14], e[13] + 0.3);

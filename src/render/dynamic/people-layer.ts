@@ -891,7 +891,7 @@ export class PeopleLayer {
           const by = my - fs * back - fc * right;
           const at = entered >= backInFile + TRAILING_BAG - 0.0001 ? door : undefined;
           const matrix = placeTravelBag(this.matrix, this.models, style, crowd.model, frame, bodyScale,
-            at?.x ?? mx, at?.y ?? my, feet, face, at?.x ?? bx, at?.y ?? by, at?.height ?? feet - grade * back, memberWalking, Boolean(sitting) || acting !== undefined);
+            at?.x ?? mx, at?.y ?? my, feet, face, at?.x ?? bx, at?.y ?? by, at?.height ?? feet - grade * back, memberWalking, Boolean(sitting) || acting !== undefined, key);
           this.bags.add(key, matrix, style);
           const e = matrix.elements;
           this.recordBag(key, e[12], -e[14], e[13] + 0.3);

@@ -1,6 +1,6 @@
 import {Matrix4, Vector3} from 'three';
 import {claimPalm} from '../models/claim-motion.ts';
-import {luggageModel, pulledGrip, walkingGeometry} from '../models/luggage.ts';
+import {luggageModel, pulledGrip, travelModel, walkingGeometry} from '../models/luggage.ts';
 import {placement, type Models, type Model} from '../models/library.ts';
 
 const palm=new Vector3(), grip=new Vector3(), wristPlacement=new Matrix4();
@@ -46,8 +46,8 @@ export function travelClip(models:Models|null,style:string,checked:boolean,walki
  * tilted back until they are on the floor, or, with none, carried at the side, turned to hang along it.
  */
 export function placeTravelBag(out:Matrix4,models:Models|null,style:string,actor:Model,frame:number,tall:number,
-  x:number,y:number,h:number,face:number,bx:number,by:number,floor:number,walking:boolean,seated:boolean):Matrix4 {
-  const model=luggageModel(models,style);
+  x:number,y:number,h:number,face:number,bx:number,by:number,floor:number,walking:boolean,seated:boolean,key=0):Matrix4 {
+  const model=travelModel(models,style,key);
   if(!model?.info.grip)return placement(out,bx,by,floor,face,.85,.85,.85,walking?.5:0);
   if(seated)return placement(out,bx,by,floor-model.info.box[1],face);
   claimPalm(actor,frame,1,palm).applyMatrix4(placement(wristPlacement,x,y,h,face,tall,tall,tall));
