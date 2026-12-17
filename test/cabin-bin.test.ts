@@ -1,0 +1,53 @@
+import { Box3, Matrix4 } from 'three';
+import { expect, it } from 'vitest';
+import { cabinOf } from '../src/shared/cabin.ts';
+import { AIRCRAFT } from '../src/sim/fleet.ts';
+import { overheads, parkedCase, SHELF } from '../src/render/models/cabin-bin.ts';
+import { CHECKED_STYLES, personalStyle, travelModel } from '../src/render/models/luggage.ts';
+import { loadModelsFromDisk } from './helpers/models.ts';
+
+it('fits one upright roller at every seat without using the far aisle, next row or the entrance', () => {
+  const models = loadModelsFromDisk(CHECKED_STYLES);
+  const styles = new Set(Array.from({ length: 64 }, (_, i) => personalStyle(i)));
+  const envelope = new Box3();
+  for (const style of styles) {
+    const bag = travelModel(models, style, -1)!;
+    bag.geometry.computeBoundingBox();
+    const box = bag.geometry.boundingBox!.clone();
+    box.applyMatrix4(parkedCase(new Matrix4(), bag));
+    expect(box.min.y).toBeCloseTo(SHELF.floor, 5);
+    expect(box.min.z).toBeCloseTo(SHELF.inside, 5);
+    envelope.union(box);
+  }
+  expect(styles.size).toBe(3);
+  expect(envelope.max.y).toBeLessThan(SHELF.hinge - 0.018);
+  expect(envelope.max.z).toBeLessThan(SHELF.back - 0.01);
+  let n = 0;
+  for (const type of Object.values(AIRCRAFT)) {
+    const cabin = cabinOf(type);
+    for (const [level, deck] of cabin.decks.entries()) {
+      const { lockers, bySeat } = overheads(cabin, level);
+      expect(bySeat.size).toBe(deck.seats.length);
+      const end = new Map<number, number>();
+      for (const box of lockers) {
+        const { side, aisle, x, length } = box;
+        const key = aisle + side * SHELF.front;
+        expect(x + length / 2).toBeLessThanOrEqual((end.get(key) ?? (cabin.door - 0.535)) - 0.002);
+        end.set(key, x - length / 2);
+        expect(x - length / 2).toBeGreaterThan(cabin.aft + 0.58);
+        const room = box.centre ? Math.abs(aisle) : deck.wall - side * aisle;
+        expect(room).toBeGreaterThan(SHELF.back + 0.01);
+        let prev = x - length / 2 + 0.011;
+        for (const seat of box.seats) {
+          const bay = bySeat.get(seat)!;
+          expect(bay.locker).toBe(box);
+          expect(bay.x + envelope.min.x).toBeGreaterThan(prev);
+          prev = bay.x + envelope.max.x;
+          expect(prev).toBeLessThan(x + length / 2 - 0.011);
+          n++;
+        }
+      }
+    }
+  }
+  expect(n).toBe(Object.values(AIRCRAFT).reduce((n, type) => n + type.seats, 0));
+});
