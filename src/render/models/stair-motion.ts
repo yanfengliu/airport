@@ -1,0 +1,87 @@
+import { Box3, Matrix4, Vector3 } from 'three';
+import { CABIN_STAIRS as stair } from '../../shared/cabin.ts';
+import { CabinRig, ease } from './cabin-rig.ts';
+import type { Model } from './library.ts';
+
+const depth = stair.run / stair.steps, rise = stair.rise / stair.steps;
+const level = (n: number) => Math.min(stair.steps, Math.max(0, n)) * rise;
+const length = Math.hypot(depth, rise);
+
+/** Step coordinates extend a short way onto the flat at both ends. */
+export function onStair(distanceFromFoot: number): number | undefined {
+  const t = distanceFromFoot / length;
+  if (t < -1.65 || t > stair.steps + 1.65) return;
+  return t < 0 ? distanceFromFoot / depth : t > stair.steps ? stair.steps + (t - stair.steps) * length / depth : t;
+}
+
+/** Ease between fixed stair contacts and free walking on the landings. */
+export function stairWeight(t: number): number {
+  return ease((Math.min(t, stair.steps - t) + 1.9) / 1.35);
+}
+
+export class StairActor extends CabinRig {
+  readonly shoes = [new Box3(), new Box3()];
+  private hem = 0;
+
+  constructor(model: Model) {
+    super(model);
+    const { position, bone } = model.geometry.attributes;
+    const point = new Vector3();
+    for (let i = 0; i < bone.count; i++) {
+      const b = bone.getX(i);
+      if (b === 15 || b === 19) this.hem = Math.max(this.hem, position.getZ(i));
+      if (b === 16 || b === 17 || b === 20 || b === 21) this.shoes[b < 18 ? 0 : 1].expandByPoint(point.fromBufferAttribute(position, i));
+    }
+  }
+
+  /** Exactly one tread per step. The planted shoe stays on its tread until
+   * the other foot has reached the next one. Lift before advancing the toe.
+   * Reversing the path gives a heel-first clearance when coming down. */
+  step(frame: number, scale: number, t: number, dir: number): Float32Array {
+    this.sample(frame);
+    const k = Math.round(t), f = t - k + 0.5, floor = level(t);
+    const feet: Vector3[] = [];
+    const hip = this.joint(14).add(this.joint(18)).multiplyScalar(0.5);
+    // Children have much shorter shins. Move their weight over the low
+    // foot on the way down so the trailing knee clears the stair edge.
+    const forward = dir < 0 && this.bind[14].y < 0.65 ? 0.10 : 0;
+    let height = this.bind[14].y - 0.063 - 0.031 * Math.sin(Math.PI * t) ** 2;
+    for (const [i, thigh] of [14, 18].entries()) {
+      const ankle = thigh + 2, shoe = this.shoes[i], offset = this.bind[ankle];
+      const moving = Math.abs(k % 2) !== i;
+      const at = moving ? k - 1 + 2 * ease((f - 0.18) / 0.64) : k;
+      const h = moving ? level(k - 1) + (level(k) - level(k - 1)) * ease(f / 0.18)
+        + (level(k + 1) - level(k)) * ease((f - 0.18) / 0.32) + 0.046 * Math.sin(f * Math.PI) ** 2 : level(k);
+      const fit = Math.min(1, (depth - 0.008) / (scale * (shoe.max.z - shoe.min.z)));
+      // When descending, leave a little toe overhang on the low side.
+      // Otherwise the back of a loose trouser cuff can enter the riser.
+      const z = (dir * (at - t) * depth + (dir < 0 ? 0.032 : 0)) / scale - fit * (shoe.max.z + shoe.min.z) / 2;
+      const y = (h - floor + 0.001) / scale - shoe.min.y;
+      const foot = this.pose[ankle].makeScale(1, 1, fit).setPosition(0, y, z);
+      this.pose[ankle + 1].copy(foot);
+      const target = offset.clone().applyMatrix4(foot);
+      feet.push(target);
+      const reach = this.bind[thigh].distanceTo(this.bind[thigh+1]) + this.bind[thigh+1].distanceTo(offset);
+      height = Math.min(height, target.y + Math.sqrt(Math.max(0, reach * reach - (target.z - forward) ** 2)) - 0.008);
+    }
+    const adjust = new Matrix4().makeTranslation(-hip.x, height - hip.y, forward - hip.z);
+    for (let b = 0; b < this.pose.length; b++) if (b < 14 || b >= 22) this.pose[b].premultiply(adjust);
+    for (const [i, thigh] of [14, 18].entries()) {
+      this.pose[thigh].copy(this.pose[0]);
+      this.reach(thigh, this.bind[thigh + 2], feet[i], new Vector3(i ? -0.03 : 0.03, 0, 1));
+      // Fold the long hem of a skirt toward the shin as the knee lifts.
+      if (dir > 0 && this.hem > 0.22) this.pose[thigh + 1].scale(new Vector3(1, 1, 0.84));
+    }
+    if (this.bind[14].y > 0.65) {
+      const hand = Math.max(0, Math.min(stair.steps, t + dir * 0.32));
+      const grip = new Vector3(stair.half + 0.013, 0.94 + level(hand) - floor, dir * (hand - t) * depth);
+      this.palm(false, grip.divideScalar(scale), new Vector3(1, -1, -0.6));
+    }
+    const result = this.finish(), amount = stairWeight(t);
+    if (amount < 1) {
+      const src = this.actor.poses!, start = result.length * frame;
+      for (let i = 0; i < result.length; i++) result[i] = amount * result[i] + (1 - amount) * src[start + i];
+    }
+    return result;
+  }
+}
