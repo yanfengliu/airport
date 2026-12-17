@@ -80,7 +80,7 @@ it('keeps companions in their own clothes when they sit, including two children 
   for (let i = 0; i < kids.length; i += 2) expect(kids[i].shirt).not.toBe(kids[i+1].shirt);
   layer.floors = [false, false, false];
   layer.update(p, 1, 30, 0, 0, 0, { plane, level: 0, inbound: cabin });
-  const seated = detailed(layer, 'row-');
+  const seated = [...detailed(layer, 'row-'), ...detailed(layer, 'gesture-')];
   const outfit = (m: typeof kids[number]) => [m.id, m.row, m.head, m.shirt].join('/');
   expect(seated).toHaveLength(160);
   expect(seated.map(outfit).sort()).toEqual(terminal.map(outfit).sort());

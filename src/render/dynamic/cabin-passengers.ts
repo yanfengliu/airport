@@ -27,7 +27,8 @@ import { BIN_ACTION, binPhase } from '../models/bin-timing.ts';
 import { checkSeat } from '../models/check-seat.ts';
 import { CabinPasses } from './cabin-pass.ts';
 import { SeatGestures } from '../models/cabin-clasp.ts';
-import { beltLook, SeatedHead } from '../models/cabin-gaze.ts';
+import { SeatedHead } from '../models/cabin-gaze.ts';
+import { SeatAttention } from './seat-attention.ts';
 import { LapBelts } from '../models/cabin-belts.ts';
 
 export interface Appearance {
@@ -99,6 +100,7 @@ export class CabinPassengers {
   private readonly file = new Map<Crowd, Passage>();
   private readonly gestures = new Map<Crowd, { actor: SeatGestures; batch: CabinActors; head: SeatedHead }>();
   private readonly live: CabinActors[] = [];
+  private readonly attention = new SeatAttention();
   private readonly steps = new Map<Crowd, { actor: StairActor; batch: CabinActors }>();
   private readonly shadows = new FootShadows(512);
   private readonly bags: LuggageBatches;
@@ -211,6 +213,7 @@ export class CabinPassengers {
     this.bridge.clear();
     this.stored.length = 0;
     this.group.visible = !!cabin;
+    this.attention.begin();
     if (!cabin) return;
     const { plane } = cabin;
     this.light.place(plane, cabin.level);
@@ -231,7 +234,8 @@ export class CabinPassengers {
       const mid = this.centre.set(x + w / 2, y + h / 2, z + d / 2).applyMatrix4(this.matrix);
       bag(key, mid.x, -mid.z, mid.y);
     };
-    cabinWalk(cabin, people, time, alpha, p => {
+    cabinWalk(cabin, people, time, alpha, this.attention.add, id => this.bridge.add(id));
+    this.attention.passengers.forEach(p => {
       const look = appearance(p);
       if (!look) return;
       const { party, member, route } = p.rider;
@@ -244,7 +248,7 @@ export class CabinPassengers {
         if (lockers && p.rider.bagTime && this.bags.available) this.stored.push(p);
         const pose = cabinMotion(model, look.size, p.rise, p.y - route.seat.y);
         const clasp = p.belt === undefined ? undefined : this.belts.add(model, pose.size, x, y, h, face, p.belt, p.inbound);
-        const gaze = p.atSeat === undefined ? undefined : beltLook(p.atSeat, p.rider.beltWait);
+        const gaze = this.attention.look(p, time);
         if (clasp || gaze) {
           const { actor, batch, head } = this.seated(crowd, look.seed);
           const movement = actor.sample(pose.frame, pose.size, clasp);
@@ -338,7 +342,7 @@ export class CabinPassengers {
         this.matrix.premultiply(placement(this.origin, x, y, h, face));
         drawBag(key, style, luggage, retract, p.distance);
       }
-    }, id => this.bridge.add(id));
+    });
     // Draw the other cases after all active doors have been found. The
     // order in which passenger parties are visited must not affect this.
     if (selectedBag !== undefined && lockers) {
