@@ -1915,6 +1915,19 @@ export class Terminals {
     return list;
   }
 
+  /** Rows are appended in seat order. A reassignment or overflow can leave someone
+   * sitting in a different room from the one printed on the boarding pass. */
+  private occupiedRoom(seat: number): Place | undefined {
+    const groups = this.fittings.groups;
+    let lo = 0, hi = groups.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1, row = groups[mid];
+      if (seat < row.first) hi = mid;
+      else if (seat >= row.first + row.count) lo = mid + 1;
+      else return this.plan.places[row.place];
+    }
+  }
+
   /** People sitting down now, and how many seats there are. */
   seated(): { sitting: number; seats: number } {
     let sitting = 0;
@@ -7593,10 +7606,12 @@ export class Terminals {
         const known = visit && this.gatePlans.get(visit)?.parties.get(id);
         const party = known?.serial === serial ? known : undefined;
         const waiting = visit && p.waitingFor(id) === this.signalOf(visit);
+        const room = p.pose[id] === POSE.sitting ? this.occupiedRoom(p.seat[id]) : undefined;
         if (visit && party && party.gate !== this.holdroomOf(visit)) {
           const action = p.pose[id] === POSE.sitting ? 'Seated at' : waiting ? 'Waiting near' : 'Walking to';
-          doing = `${action} ${party.gate.name} · flight moved to Gate ${visit.stand}`;
+          doing = `${action} ${room?.name ?? party.gate.name} · flight moved to Gate ${visit.stand}`;
         } else if (party?.moved && p.pose[id] === POSE.sitting && !waiting) doing = `Getting up to go to ${party.gate.name}`;
+        else if (room && brief && room.name !== `Gate ${brief.gate}`) doing = `Seated at ${room.name} · boarding at Gate ${brief.gate}`;
         else if (p.pose[id] === POSE.sitting) doing = brief ? `Seated at Gate ${brief.gate}, awaiting boarding` : 'Seated in gate holdroom';
         else if (waiting || p.act[id] === ACT.wait) doing = brief ? `Waiting near Gate ${brief.gate}` : 'Waiting at gate';
         else doing = (flags & HURRIED) ? `Hurrying to Gate ${brief?.gate ?? ''}` : brief ? `Walking to Gate ${brief.gate}` : 'Walking through concourse';

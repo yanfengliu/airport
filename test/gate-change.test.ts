@@ -5,17 +5,17 @@ import { ACT, POSE, STEP } from '../src/sim/terminal/people.ts';
 import { FLOOR } from '../src/sim/terminal/plan.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 
-// A quiet concourse with the actual walls, readers and seating at A14 and A7.
+// A quiet concourse with the actual walls, readers and seating at the affected gates.
 // Step only these travellers and the gate desk, independently of the day's stand allocation.
-function concourse() {
+function concourse(stand = 'A14') {
   const start = 6.5 * 3600;
   const sim = new Sim(loadLayoutFromDisk(), { seed: 7, startTime: start, visitsPerDay: 4, people: true });
   const t = sim.terminals!, p = t.people;
   const v = [...sim.airside.book.visits.values()].find(x => !x.boardingOpen && !x.doorsClosed && !x.outboundCancelled && !t['partiesOf'].has(x.id))!;
-  v.stand = 'A14';
+  v.stand = stand;
   v.etd = v.std = start + 3600;
   t['partiesOf'].set(v.id, new Set());
-  const old = t.plan.holdroom.get('A14')!, next = t.plan.holdroom.get('A7')!;
+  const old = t.plan.holdroom.get(stand)!, next = t.plan.holdroom.get('A7')!;
   const signal = t['signalOf'](v), ids: number[] = [];
   const seat = (size: number, placed = true) => {
     const id = t['addParty'](1, FLOOR.airside, old.x, old.y, size, v);
@@ -144,6 +144,31 @@ it('supersedes an old notice, turns walkers back and never repurposes a recycled
   v.outboundCancelled = true;
   advance(200);
   expect([p.x[id], p.y[id]]).toEqual(position);
+});
+
+it('keeps the occupied row and the new reader distinct during a group delay at a nearby gate', () => {
+  const { t, p, v, ids, seat, post, advance } = concourse('B24');
+  for (let k = 0; k < 12; k++) seat(1 + k % 2);
+  advance(15);
+  post('B25');
+  v.boardingOpen = true;
+  post('B25');
+  advance(1);
+  const reader = t.plan.holdroom.get('B25')!;
+  const held = ids.filter(id => p.pose[id] === POSE.sitting && p.act[id] === ACT.wait);
+  expect(held.length).toBeGreaterThan(0);
+  const elsewhere = held.filter(id => {
+    const at = t.fittings.groups.find(g => g.first <= p.seat[id] && g.first + g.count > p.seat[id])!;
+    const room = t.plan.places[at.place];
+    const card = t.inspectPerson(p.serial[id])!;
+    expect(card.headingTo).toContain('Gate B25');
+    expect(card.now).toContain(`Seated at ${room.name}`);
+    if (room === reader) return false;
+    expect(card.now).toContain('boarding at Gate B25');
+    expect(p.scriptOf(id).slice(4, 6)).toEqual([STEP.queue, t['queueAt'](reader)]);
+    return true;
+  });
+  expect(elsewhere.length).toBeGreaterThan(0);
 });
 
 it('releases reserved seats and sends late parties to the current reader, even before they have sat down', () => {
