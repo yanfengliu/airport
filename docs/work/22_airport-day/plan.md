@@ -3,7 +3,7 @@
 Status: active
 Owner: Codex
 Created: 2026-12-15
-Updated: 2026-12-16
+Updated: 2026-12-17
 
 ## Problem and outcome
 
@@ -77,4 +77,6 @@ The [terminal review](reviews/3_implementation.md), [cabin review](reviews/4_imp
 
 The occupied cabin now has galley equipment, stairs, overhead storage and reading light at the bridge sill. A camera can follow either a traveller or the correct roller through the doorway. A fresh 12,000-flight timing run after calibrating retrieval gave first-minute quartiles of 18, 23 and 28. A 36-flight door sample found no crossings in 1,136,120 close pairs. This sample ends at the landing. The longer bridge and the seats need separate checks.
 
-Codex owns the seated gestures, case and bridge integration. The independent seat, bridge and sill studies cover hand clearance on the actual meshes, separation on curved bridge decks and floor coverage through the nose. Their pilots live under ignored artifacts. Check the same people at rest and in motion. Test the bridge with the cabin both visible and closed. Confirm remaining traffic, staff and survey work with actual movements and totals before the full gates.
+The [seated and bridge review](reviews/7_implementation.md) found 24 mm clearance under the header on the E11 replay and no unsupported wheels or shoes at the sill. The same cabin now has reading lights and outlets over each row. Passengers handle their lap belts, glance towards a bag being lifted and exchange looks with seated companions. The separate Seat view picks a window once when selected. Over 6,336 sampled frames the shorter clip distance and new eye position removed 178 cuts through other passengers. The sightline check casts 12 rays into the middle of the aisle from each of 736 window positions.
+
+Codex owns the next integration. The full suite caught a dependency between the four new stand limits and the design of the checkpoints. On seed 7, ten incompatible assignments changed 465 gate choices. Check the fixed infrastructure against nominal demand and measure the live passengers against actual gate assignments. The satchel and early case pilots are independent, confined to ignored artifacts. Recheck the sampled knee and jaw contacts, the bridge queue, working shifts, traffic and survey results before closing the unit.
