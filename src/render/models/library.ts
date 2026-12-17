@@ -7,6 +7,7 @@
 
 import { bridgeLevels, lightTravellers } from '../bridge-light.ts';
 import * as THREE from 'three';
+import { fitSatchel } from './satchel-fit.ts';
 import { fitChest } from './chest-fit.ts';
 import { fitHeadset } from './head-fit.ts';
 
@@ -153,6 +154,7 @@ export function decode(info: ModelInfo, data: ArrayBuffer): Model {
   if (bones) {
     tuckShirt(info, position, bones, slots);
     fitWaistband(info, position, bones, slots);
+    bones = fitSatchel(info, position, bones, slots);
   }
   if (info.source === 'form-foundry' && info.humanBase && info.parts && bones) {
     fitChest(info.id, info.parts, position, bones, slots);

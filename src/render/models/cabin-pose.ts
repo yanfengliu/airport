@@ -1,4 +1,5 @@
 import { Matrix4, Quaternion, Vector3 } from 'three';
+import { satchelPocket } from './satchel-fit.ts';
 import { lowerArm } from './cabin-elbows.ts';
 import { claimRig } from './claim-motion.ts';
 import type { Model } from './library.ts';
@@ -81,7 +82,7 @@ export function cabinPassenger(model: Model, child: boolean): Model {
   for (let i=0; i<position.count; i++) {
     const b = bone.getX(i), part = parts?.[slot.getX(i)];
     p.fromBufferAttribute(position,i).applyMatrix4(pose[b]);
-    if (part==='back' || (b===3 && model.info.source==='form-foundry' && part!=='Catalog cloth' &&
+    if (part==='back' || satchelPocket(model.info, b, part) || (b===3 && model.info.source==='form-foundry' && part!=='Catalog cloth' &&
       part!=='top' && part!=='body' && p.z < 0)) stowed.add(i);
     const leg = b >= 14 && b <= 21;
     if (!leg || b===14 || b===18) {

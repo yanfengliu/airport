@@ -5,6 +5,7 @@ import { seatPassenger, type PassengerSeat } from './seated-pose.ts';
 import { cafeFrames, fitCafeMotion } from './cafe-motion.ts';
 import { fitRegisterMotion, registerFrames } from './register-motion.ts';
 import { foundryStaff } from './foundry-wardrobe.ts';
+import { wearsSatchel } from './satchel-fit.ts';
 import { sleeveLining, sleeves } from './sleeves.ts';
 
 /** The shop uniform includes a pitcher welded to its right palm. A cashier
@@ -139,6 +140,8 @@ export function withClaimMotions(model: Model, seat?: PassengerSeat): Model {
   // under the hips, an arm or both held as each says, some moving over a few frames; and walking
   // with the hands behind the back, or with one out to whoever is led.
   const acting = (from: number, frames: number, still: boolean, arms: (f: number) => readonly ArmAim[]): [number, number] => {
+    // Fold the hands a little farther behind a worn satchel.
+    if (arms === HELD_ARMS && wearsSatchel(model.info)) arms = () => BOTH([0.21, -0.58, -0.64], [-0.70, -0.65, -0.78]);
     const at = start;
     for (let f=0; f<frames; f++) {
       const dst = (start+f)*stride, src = (still ? from : from+f)*stride;
