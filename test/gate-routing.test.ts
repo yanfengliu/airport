@@ -13,7 +13,7 @@ it('takes a gate change through the openings at E, around the A piers and clear 
   v.etd = v.std = start + 10800;
   t['partiesOf'].set(v.id, new Set());
   // Replay the two directions past Sankaku, two straight approaches to a
-  // reader and two seats. Keep the G4 crossing at its recorded Float32
+  // reader and seat approaches. Keep the G4 crossing at its recorded Float32
   // position and pace. Its segment just cleared the tip, the step did not.
   type Walk = [to: string, x: number, y: number, entry?: [number, number], seed?: number, speed?: number];
   const walks: Walk[] = [
@@ -23,6 +23,13 @@ it('takes a gate change through the openings at E, around the A piers and clear 
     ['A11', -1316.25, -821.25, [-1327.999, -810.857]],
     ['B26', -1411.6280517578125, -161.7989959716797, undefined, 10058, 1.1725916862487793],
   ];
+  // A11 shares rows with neighbours across the rope line. The final
+  // connection to the entry point can be blocked even in the goal cell.
+  const entries: [number, number][] = [[-1320.567, -817.961], [-1319.132, -815.227], [-1322.848, -825.63]];
+  for (const [x, y] of [
+    [-1316.25, -821.25], [-1318.75, -821.25], [-1318.75, -823.75], [-1308.75, -823.75],
+    [-1307.6, -805.51], [-1319.344, -821.277], [-1316.502, -820.724], [-1319.731, -823.606],
+  ]) for (const entry of entries) walks.push(['A11', x, y, entry]);
   for (const [stand, x, y, entry, seed = 25700, speed = 1.25] of walks) {
     t['now'] = start;
     v.stand = stand;
@@ -52,7 +59,7 @@ it('takes a gate change through the openings at E, around the A piers and clear 
       if (step && aim !== -2 && p['aim'][id] !== -2 && walls.crosses(ax, ay, bx, by)) cuts.push([ax, ay, bx, by]);
       arrived = entry ? p.pose[id] === POSE.sitting : p['pc'][id] > 0;
     }
-    const route = x + ',' + y + ' to ' + stand;
+    const route = x + ',' + y + ' to ' + stand + (entry ? ' seat at ' + entry : '');
     expect(arrived, route).toBe(true);
     const [gx, gy] = entry ?? [p['fieldGoal'][field * 2], p['fieldGoal'][field * 2 + 1]];
     expect(Math.hypot(p.x[id] - gx, p.y[id] - gy), route).toBeLessThan(entry ? 0.8 : 16);
@@ -61,6 +68,10 @@ it('takes a gate change through the openings at E, around the A piers and clear 
     // 49.4 m around the long partition. Rejoining at the original
     // blocked step instead of beyond it gave an avoidable 9 m return.
     if (stand === 'A11' && !entry) expect(distance).toBeLessThan(54);
+    if (entry && entries.includes(entry) && Math.hypot(x - entry[0], y - entry[1]) < CONFIG.walking.lineNear) {
+      // The full loop around the rope heads and into a chair is 28–37 m.
+      expect(distance, route).toBeLessThan(37.5);
+    }
     p.remove(id);
     t['partiesOf'].get(v.id)!.delete(id);
     t['gatePlans'].delete(v);

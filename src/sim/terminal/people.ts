@@ -1434,7 +1434,12 @@ export class People {
     const floor = this.floor[id];
     const level = this.obstacles?.[floor];
     if (!level || !level.crosses(this.x[id], this.y[id], x, y)) return true;
-    const way = this.roundOn(floor)?.route(this.x[id], this.y[id], x, y);
+    const round = this.roundOn(floor);
+    // A chair can be only a few metres away across a long row of
+    // boarding ropes. Go around their end on the final approach.
+    const way = round?.route(this.x[id], this.y[id], x, y)
+      ?? (this.aim[id] === TO_SEAT && hypot(this.x[id] - x, this.y[id] - y) <= LINE_NEAR
+        ? round?.route(this.x[id], this.y[id], x, y, true) : null);
     if (!way) return false;
     if (way.length > 2) this.routes[id] = way.slice(0, -2);
     if (!this.dry) this.rounded += 1;
@@ -1945,6 +1950,19 @@ export class People {
       const width = level ? Math.min(LOOK.clear, level.clearance(x, y, LOOK.clear) * 0.98) : 0;
       if (grid.cellAt(x, y) >= 0 && grid.alongFloor(x, y, px, py) && !(level && (width > 0.001 ? level.within(x, y, px, py, width) : level.crosses(x, y, px, py))) && (!also || also(x, y, px, py))) {
         this.walked(id);
+        return false;
+      }
+    }
+    // The field may end inside the boarding lane when a seat is beside
+    // it. Try the seat entrance itself before stepping through a rope.
+    if (s.forced && this.aim[id] === TO_SEAT && this.seat[id] >= 0) {
+      const i = this.seat[id] * 2;
+      const px = this.entries[i], py = this.entries[i + 1];
+      if (hypot(x - px, y - py) <= LINE_NEAR && this.routeTo(id, px, py)) {
+        this.toward[id] = -1;
+        this.tx[id] = px;
+        this.ty[id] = py;
+        this.act[id] = ACT.toPoint;
         return false;
       }
     }
