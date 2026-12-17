@@ -30,6 +30,8 @@ import { uploadInstances, Crowd, OUTFITS, outfitTable, placement, type Model, ty
 import { checkedStyle, personalStyle, LuggageBatches } from '../models/luggage.ts';
 import { placeTravelBag, travelClip } from './travel-bag.ts';
 import { FootShadows } from './foot-shadows.ts';
+import { CabinPassengers } from './cabin-passengers.ts';
+import type { OpenCabin } from '../../sim/terminal/cabin-walk.ts';
 
 /** Clothing colours by palette index, for the far figures. The first entries are uniforms, by staff role. */
 export const CLOTHING: number[] = [
@@ -203,6 +205,7 @@ export class PeopleLayer {
   cafeCups?: CafeCups;
   private readonly checked: ClaimTravellers;
   private readonly footShadows: FootShadows;
+  private readonly cabin: CabinPassengers;
   private readonly claimRows = new ClaimRows();
   /** Character blueprints keyed by id; each Crowd + claim-motion atlas is built lazily on first draw. */
   private readonly crowdDefs = new Map<string, { model: Model; uniform: boolean; seed: number }>();
@@ -303,6 +306,8 @@ export class PeopleLayer {
       this.travellerWeight += weight;
     }
     this.models=models;
+    this.cabin = new CabinPassengers(models);
+    this.group.add(this.cabin.group);
     this.checked=new ClaimTravellers(models);
     this.checked.install(this.group);
     this.bags=new LuggageBatches(models,'luggage',PER_MODEL*2,'personal');
@@ -400,13 +405,18 @@ export class PeopleLayer {
       const list = this.staff.get(role);
       return list?.length ? this.getCrowd(list[mix(serial, 3) % list.length]) : null;
     }
+    const character = this.travellerId(serial, member);
+    return character ? this.getCrowd(character) : null;
+  }
+
+  private travellerId(serial: number, member: number): string | undefined {
     // In a party of three or four, the third and fourth are children.
-    if (member >= 2 && people.size[id] >= 3) return this.getCrowd(CHILD);
+    if (member >= 2) return CHILD;
     let pick = (mix(serial, 11 + member) % 1000) / 1000 * this.travellerWeight;
     for (const t of this.travellers) {
-      if ((pick -= t.weight) < 0) return this.getCrowd(t.id);
+      if ((pick -= t.weight) < 0) return t.id;
     }
-    return this.travellers.length ? this.getCrowd(this.travellers[0].id) : null;
+    return this.travellers[0]?.id;
   }
 
   private recordPerson(serial: number, x: number, y: number, h: number, height: number): void {
@@ -488,7 +498,7 @@ export class PeopleLayer {
    * as figures. `time` is the simulation's time as drawn, so that people standing about stand
    * still while it is paused.
    */
-  update(people: People, alpha: number, cameraDistance: number, focusX = 0, focusY = 0, time = 0): void {
+  update(people: People, alpha: number, cameraDistance: number, focusX = 0, focusY = 0, time = 0, cabin?: OpenCabin): void {
     if (people.high > this.storeCap) this.growStore(people.high);
     this.pickPersonCount = 0;
     this.pickBagCount = 0;
@@ -505,6 +515,16 @@ export class PeopleLayer {
     this.cafeCups?.begin();
     this.payments.begin();
     this.passes.mesh.count = 0;
+    this.cabin.update(near ? cabin : undefined, people, time, alpha, ({ rider }) => {
+      const { party: { serial }, member } = rider;
+      const id = this.travellerId(serial, member);
+      const walker = id && this.getCrowd(id);
+      if (!walker) return;
+      const outfit = mix(serial, 23 + member) % OUTFITS;
+      const size = id === CHILD ? 1 : 0.94 + (mix(serial, 31 + member) % 120) / 1000;
+      return { walker, seed: this.crowdDefs.get(id)!.seed, outfit, size, child: id === CHILD };
+    }, (p, x, y, h, height) => this.recordPerson(p.rider.party.serial, x, y, h, height),
+    (id, x, y, h) => this.recordBag(id, x, y, h));
     if (near) this.drawNear(people, alpha);
     else this.drawnNear.fill(0, 0, people.high);
     this.footShadows.update(this.crowds.values());
@@ -599,7 +619,7 @@ export class PeopleLayer {
   }
 
   private shown(people: People, id: number): boolean {
-    if (people.bridge[id]) return this.showBridges && (this.floors[0] || this.floors[1] || this.floors[2]);
+    if (people.bridge[id]) return this.cabin.bridge.has(id) || this.showBridges && (this.floors[0] || this.floors[1] || this.floors[2]);
     return this.floors[people.floor[id]] || (this.showCurb && people.curb[id] !== 0);
   }
 
@@ -652,7 +672,7 @@ export class PeopleLayer {
       const partyAct = !sitting && this.time < people.doingUntil[id] ? ACT_CLIP[people.doing[id]] : undefined;
       const entered = people.bridge[id] ? people.pastSill(id, x, y) : -Infinity;
       const door = people.bridge[id] ? people.boardingDoor(id) : undefined;
-      const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
+      const previous = this.cabin.bridge.has(id) ? entered : door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
       const turn = turningParty(people, id, x, y, alpha);
       const scan = people.boardingScan(id);
       const pass = scan && presentPass(scan, size, this.time, facing);
@@ -923,7 +943,7 @@ export class PeopleLayer {
         const bridge = people.bridge[id];
         const entered = bridge ? people.pastSill(id, x, y) : -Infinity;
         const door = bridge ? people.boardingDoor(id) : undefined;
-        const previous = door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
+        const previous = this.cabin.bridge.has(id) ? entered : door ? people.pastSill(id, people.px[id], people.py[id]) : -Infinity;
         const turn = turningParty(people, id, x, y, alpha);
         const scan = people.boardingScan(id);
         const pass = scan && presentPass(scan, size, this.time, heading);

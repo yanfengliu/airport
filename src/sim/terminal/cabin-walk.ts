@@ -1,0 +1,121 @@
+// Sample the people walking inside a parked aircraft. All distances and
+// times come from the same half-second intervals as the terminal walkers.
+// This is read-only, including when a paused flight is viewed for the first time.
+import type { Aircraft } from '../airside/aircraft.ts';
+import { CONFIG } from '../config.ts';
+import { inAisle } from './cabin-route.ts';
+import type { BoardingCabin, CabinParty, LandingCabin, Occupant } from './cabin-traffic.ts';
+import { BRIDGE_FILE_SPACING, BRIDGE_FLOW, TRAILING_BAG, type People } from './people.ts';
+
+const cfg = CONFIG.turnaround.cabin;
+const smooth = (u: number) => u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u);
+
+export interface OpenCabin {
+  plane: Aircraft;
+  level: number;
+  inbound?: LandingCabin;
+  outbound?: BoardingCabin;
+}
+
+export interface CabinWalker {
+  rider: Occupant;
+  inbound: boolean;
+  /** Position in the aircraft frame. In a row this is the seat anchor. */
+  x: number;
+  y: number;
+  h: number;
+  face: number;
+  distance: number;
+  walking: boolean;
+  /** Zero seated and one crossing the row. Absent in the aisle. */
+  rise?: number;
+  /** Time spent standing beside the bin so far, increasing for both flows. */
+  atBin?: number;
+  bag: boolean;
+}
+
+/** Signed distance past the sill at the drawing instant, using the same
+ * interpolated coordinates as the bridge. The body and the bag cross separately. */
+export function insideDistance(people: People, person: number, alpha: number): number {
+  const x = people.px[person] + (people.x[person] - people.px[person]) * alpha;
+  const y = people.py[person] + (people.y[person] - people.py[person]) * alpha;
+  return people.pastSill(person, x, y);
+}
+
+function onBridge(people: People, party: CabinParty, direction: number): boolean {
+  const i = party.person;
+  return i >= 0 && !!people.alive[i] && people.serial[i] === party.serial && people.bridge[i] === direction;
+}
+
+// In both directions, elapsed is positive on the seat side of the aisle stop,
+// negative on the door side. Recover the same motion backwards for arrivals.
+function place(cabin: OpenCabin, rider: Occupant, inbound: boolean, distance: number, elapsed: number,
+  walking: boolean, draw: (p: CabinWalker) => void): void {
+  const { route, bagTime, rowTime } = rider, { seat } = route;
+  const above = seat.deck && distance >= route.legs[3].start + route.legs[3].length;
+  // A passenger on the stairs can be seen from both decks through the stairwell.
+  if (cabin.level ? !seat.deck || distance < route.legs[3].start : above) return;
+  const across = elapsed - bagTime;
+  if (across >= 0) {
+    const rise = 1 - smooth((across - rowTime) / cfg.sit);
+    const shift = Math.max(0, Math.min(1, across / rowTime));
+    const y = seat.aisle + (seat.y - seat.aisle) * shift;
+    const x = seat.x + (seat.width > 0.655 ? 0.055 * rise : 0);
+    draw({ rider, inbound, x, y, h: route.legs.at(-1)!.h, face: 0, distance, walking: false, rise, bag: false });
+    return;
+  }
+  const pose = inAisle(route, distance);
+  if (inbound) pose.face += Math.PI;
+  // Turn to face the bin on approach, then forward into the gap between rows.
+  const side = Math.sign(seat.y - seat.aisle);
+  if (elapsed >= 0) {
+    pose.face = side * Math.PI / 2 * (1 - smooth((across + 0.65) / 0.65));
+  } else if (distance > route.length - 0.75) {
+    const target = bagTime ? side * Math.PI / 2 : 0;
+    const angle = target - pose.face;
+    const turn = !bagTime && !inbound ? -side * Math.PI : Math.atan2(Math.sin(angle), Math.cos(angle));
+    pose.face += turn * smooth(1 - (route.length - distance) / 0.75);
+  }
+  const atBin = elapsed >= 0 ? (inbound ? bagTime - elapsed : elapsed) : undefined;
+  const bag = bagTime > 0 && (inbound || distance >= TRAILING_BAG - 0.0001);
+  draw({ rider, inbound, ...pose, distance, walking, atBin, bag });
+}
+
+export function cabinWalk(cabin: OpenCabin, people: People, time: number, alpha: number,
+  draw: (p: CabinWalker) => void, bridge?: (id: number) => void): void {
+  const { inbound, outbound } = cabin;
+  if (inbound) {
+    for (const [i, party] of inbound.parties.entries()) {
+      let leader: number;
+      if (i < inbound.at) {
+        if (!onBridge(people, party, BRIDGE_FLOW.arriving)) continue;
+        bridge?.(party.person);
+        leader = -people.bridgeDistance(party.person, alpha);
+      } else {
+        leader = inbound.remaining(party, time) * cfg.aisleSpeed;
+      }
+      for (const rider of party.travellers) {
+        const s = leader + rider.member * BRIDGE_FILE_SPACING;
+        if (i < inbound.at && s <= 0.0001) continue;
+        const delta = s - rider.route.length;
+        place(cabin, rider, true, Math.min(rider.route.length, s), delta / cfg.aisleSpeed, delta < 0, draw);
+      }
+    }
+  }
+  if (outbound) for (const rider of outbound.passengers) {
+    const { party, route } = rider;
+    let s: number, walking: boolean;
+    if (party.person >= 0) {
+      if (!onBridge(people, party, BRIDGE_FLOW.boarding)) continue;
+      if (!rider.member) bridge?.(party.person);
+      s = insideDistance(people, party.person, alpha) - rider.member * BRIDGE_FILE_SPACING;
+      if (s < -0.0001) continue;
+      walking = people.bridgeDistance(party.person, 1) > people.bridgeDistance(party.person, 0);
+    } else {
+      s = rider.previous + (rider.distance - rider.previous) * alpha;
+      walking = rider.distance > rider.previous;
+    }
+    const delta = s < route.length ? (s - route.length) / cfg.aisleSpeed : time - rider.atRow;
+    place(cabin, rider, false, s, delta, walking && delta < 0, draw);
+  }
+}
