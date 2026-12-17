@@ -113,17 +113,36 @@ export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Mod
       Math.min(1, (0.275 / size - w * 0.143) / d)));
   }
   const reach = bag && tilt ? upright(rig, size, bag, matrix, tilt, across, beside) : undefined;
-  const shoulder = bind[11].y, width = Math.min(1, 0.663 / size);
-  const span = child ? 0.58 : shoulder < 1.25 ? 0.85 : 1;
-  const outward = child ? 0.018 : 0.035 / size;
-  const right = reach?.hand ?? new Vector3(-0.141, shoulder * 0.714, (0.226 + 0.030 * swing) * span);
-  right.x = (right.x + outward) / width;
-  rig.palm(true, right, bag ? new Vector3(-0.15, 0, -1) : new Vector3(-0.08, -0.4, -1));
-  rig.palm(false, new Vector3((0.145 - outward) / width, shoulder * 0.714, (0.226 - 0.030 * swing) * span), new Vector3(0.08, -0.4, -1));
-  for (let b = 6; b <= 13; b++) {
-    const e = bones[b].elements;
-    for (const i of [0, 4, 8, 12]) e[i] *= width;
-    e[12] += b < 10 ? outward : -outward;
+  if (child && !bag) {
+    // A child's short forearm folds into the flared shirt when reaching
+    // forward. Let the hand swing beside the waist with the elbow out.
+    for (const shoulder of [7, 11]) {
+      const side = shoulder === 7 ? 1 : -1;
+      const hand = new Vector3(side * 0.195, 0.59, 0.08 - side * 0.035 * swing);
+      rig.palm(side < 0, hand, new Vector3(side * 0.4, -0.16, -1));
+      // The resting arm lies along local X. Narrow the sleeve and hand
+      // around that line without shortening either bone or moving a joint.
+      const width = 0.60;
+      for (let b = shoulder; b <= shoulder + 2; b++) {
+        const e = bones[b].elements, { y, z } = bind[b];
+        e[12] += (1 - width) * (e[4] * y + e[8] * z);
+        e[4] *= width;
+        e[8] *= width;
+      }
+    }
+  } else {
+    const shoulder = bind[11].y, width = Math.min(1, 0.663 / size);
+    const span = child ? 0.58 : shoulder < 1.25 ? 0.85 : 1;
+    const outward = child ? 0.018 : 0.035 / size;
+    const right = reach?.hand ?? new Vector3(-0.141, shoulder * 0.714, (0.226 + 0.030 * swing) * span);
+    right.x = (right.x + outward) / width;
+    rig.palm(true, right, bag ? new Vector3(-0.15, 0, -1) : new Vector3(-0.08, -0.4, -1));
+    rig.palm(false, new Vector3((0.145 - outward) / width, shoulder * 0.714, (0.226 - 0.030 * swing) * span), new Vector3(0.08, -0.4, -1));
+    for (let b = 6; b <= 13; b++) {
+      const e = bones[b].elements;
+      for (const i of [0, 4, 8, 12]) e[i] *= width;
+      e[12] += b < 10 ? outward : -outward;
+    }
   }
   const pose = rig.finish();
   if (amount < 1 || (bag && tilt < 1)) {

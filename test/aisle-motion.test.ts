@@ -11,6 +11,7 @@ import { CabinRig } from '../src/render/models/cabin-rig.ts';
 import { aisleMotion, aisleStride } from '../src/render/models/aisle-motion.ts';
 import { claimPalm, withClaimMotions } from '../src/render/models/claim-motion.ts';
 import { personalStyle, pulledGrip, travelModel } from '../src/render/models/luggage.ts';
+import { posedVertices } from './helpers/posed.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 
 const ids = [...TRAVELLERS.map(([id]) => id), CHILD];
@@ -105,6 +106,49 @@ it('keeps both shoulders between the armrests and a grounded roller clear of two
   expect(caseNose - heel).toBeGreaterThan(0.025);
   expect(gap.rollerSpacing - caseTail - leading).toBeGreaterThan(0.025);
   expect(gap.fileSpacing - heel - leading).toBeGreaterThan(0.025);
+});
+
+it('keeps both forearms and hands clear of the shirt when children walk and stop in the aisle', () => {
+  const actor = withClaimMotions(models.get(CHILD)!, 'child'), rig = new CabinRig(actor);
+  const index = actor.geometry.index!.array, { bone, slot } = actor.geometry.attributes;
+  const shirt: [number, number, number][] = [];
+  for (let i = 0; i < index.length; i += 3) {
+    const face: [number, number, number] = [index[i], index[i + 1], index[i + 2]];
+    if (face.every(j => bone.getX(j) < 4 && actor.info.parts![slot.getX(j)] === 'top')) shirt.push(face);
+  }
+  const limbs = [8, 9, 12, 13], checked = new Set<number>();
+  const skin = [...new Set(index)].filter(j => limbs.includes(bone.getX(j)));
+  const [first, count] = actor.info.poses!.walk;
+  const matrix = new Matrix4(), ray = new Ray(), hit = new Vector3();
+  let clearance = Infinity, jointError = 0, lengthError = 0;
+  for (let i = 0; i <= count; i++) {
+    const frame = i === count ? actor.info.poses!.stand[0] : first + i;
+    const { pose } = aisleMotion(rig, frame, 1, undefined, matrix, 1, i / count);
+    const points = posedVertices({ ...actor, poses: pose }, 0, matrix);
+    for (let b = 6; b <= 13; b++) {
+      const parent = b === 6 || b === 10 ? 3 : b - 1;
+      const joint = rig.bind[b].clone().applyMatrix4(rig.pose[parent]);
+      jointError = Math.max(jointError, joint.distanceTo(rig.joint(b)));
+      const length = rig.bind[b].distanceTo(rig.bind[parent]);
+      lengthError = Math.max(lengthError, Math.abs(rig.joint(b).distanceTo(rig.joint(parent)) - length));
+    }
+    // Probe from outside the shirt, so a hand completely hidden inside
+    // still fails even when none of its edges cross the shirt surface.
+    for (const j of skin) {
+      const { at, bone } = points[j], side = bone < 10 ? 1 : -1;
+      ray.origin.set(side, at.y, at.z);
+      ray.direction.set(-side, 0, 0);
+      for (const [a, b, c] of shirt) {
+        if (!ray.intersectTriangle(points[a].at, points[b].at, points[c].at, false, hit)) continue;
+        checked.add(bone);
+        clearance = Math.min(clearance, side * (at.x - hit.x));
+      }
+    }
+  }
+  expect(checked).toEqual(new Set(limbs));
+  expect(clearance).toBeGreaterThan(0.005);
+  expect(jointError).toBeLessThan(1e-5);
+  expect(lengthError).toBeLessThan(1e-5);
 });
 
 it('keeps the right hand on every telescoping handle through the turn from the bridge', () => {
