@@ -8,6 +8,12 @@ import { inAisle, seatOrder, seatRoute, stowSeconds } from '../src/sim/terminal/
 it('fits the measured bag stops, including the quick ones and a long tail (Schultz Fig. 11)', () => {
   const r = new Rng(123);
   const stops = Array.from({ length: 10000 }, () => stowSeconds(r));
+  const raw = new Rng(123);
+  const original = stops.map(() => 16 * Math.pow(-Math.log1p(-raw.next()), 1 / 1.7));
+  expect(Math.min(...stops)).toBeGreaterThanOrEqual(3.5);
+  expect(stops.map(t => Math.floor(t / 5))).toEqual(original.map(t => Math.floor(t / 5)));
+  expect(stops.filter(t => t >= 5)).toEqual(original.filter(t => t >= 5));
+  expect(r.next()).toBe(raw.next());
   expect(Math.abs(stops.reduce((s, n) => s + n) / stops.length - 13.9)).toBeLessThan(0.6);
   expect(Math.abs(stops.filter(n => n < 5).length / stops.length - 0.12)).toBeLessThan(0.02);
   expect(stops.filter(n => n > 35).length).toBeGreaterThan(100);

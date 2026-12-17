@@ -7,7 +7,12 @@ const cfg = CONFIG.turnaround.cabin;
 
 /** Seconds from reaching a row to starting to move into it, with hand luggage. */
 export function stowSeconds(rng: Rng): number {
-  return cfg.stowScale * Math.pow(-Math.log1p(-rng.next()), 1 / cfg.stowShape);
+  const stop = cfg.stowScale * Math.pow(-Math.log1p(-rng.next()), 1 / cfg.stowShape);
+  const [minimum, bin] = cfg.quickStow;
+  if (stop >= bin) return stop;
+  // The fitted curve reaches zero. Compress just the first bucket,
+  // matching the slope at the join and preserving its probability.
+  return minimum + (bin - minimum) * (stop / bin) ** (bin / (bin - minimum));
 }
 
 /** A sampled fit, independent of the order in which people need their seats.

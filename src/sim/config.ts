@@ -224,6 +224,9 @@ export const CONFIG = {
       /** Schultz (2018), Aerospace 5(1) 27. Aisle speed is the paper's
        * modelling assumption. Storage is the fit to 323 observations, Eq. 4. */
       aisleSpeed: 0.8, stowShape: 1.7, stowScale: 16,
+      /** Floor for opening, lifting and closing, and end of the first
+       * observed time bucket. Only the floor is an animation estimate. */
+      quickStow: [3.5, 5],
       /** Clear the aisle into an empty row, then lower onto the cushion. */
       enterRow: 2.4, sit: 1.15, shuffle: 0.52, rowOffset: 0.40, corner: 0.36,
       /** Estimate one cabin case per carrying arrival party. Allow a short
