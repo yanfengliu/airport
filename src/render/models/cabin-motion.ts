@@ -88,6 +88,10 @@ export function withCabinMotion(model: Model): Model {
           } else {
             m.makeTranslation(leg > 1 ? shift : 0, dy + foot, child ? 0.055 * lift + 0.042 * Math.sin(Math.PI * lift) - gatherKnees : leg === 1 ? -0.005 * lift : 0.018 * lift);
             if (!child && leg === 1 && coat < 0.30) squeeze(0.410, 1 - 0.67 * lift);
+            // Gathering the cuffs and bringing the shoes 6 mm closer to the
+            // midline leaves room for the next passenger's outstretched leg.
+            if (!child && leg === 1) m.elements[0] = 1 - 0.08 * lift;
+            if (!child && leg > 1) m.elements[12] -= side * 0.006 * lift;
           }
           if (walk && leg < 2) {
             // Hold each support shoe at its floor contact while the body moves past it.
