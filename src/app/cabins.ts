@@ -17,7 +17,7 @@ export interface CabinView extends OpenCabin {
 }
 
 function ownerKey(target: SelectedEntity) {
-  return target.kind === 'person' ? { serial: target.serial, member: 0 }
+  return target.kind === 'person' ? { serial: target.serial, member: target.member ?? 0 }
     : target.kind === 'bag' ? decodeCarryOnKey(target.id) : undefined;
 }
 
@@ -37,8 +37,8 @@ export function cabinMarker(sim: Sim, room: CabinView, target: SelectedEntity,
     const point = layer.positionOfBag(target.id) ?? t.bagWorldHint(target.id, sim.time);
     if (point) return { ...point, seat, label: rise === undefined ? 'Carry-on' : 'Overhead bin' };
   } else {
-    const point = layer.positionOfPerson(key.serial, 0.72);
-    if (point) return { ...point, seat, label: rider.party.size > 1 ? 'Party' : 'Passenger' };
+    const point = layer.positionOfPerson(key.serial, key.member, 0.72);
+    if (point) return { ...point, seat, label: 'Passenger' };
   }
 }
 

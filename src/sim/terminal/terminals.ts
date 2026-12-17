@@ -7137,10 +7137,10 @@ export class Terminals {
   }
 
   /** Read-only simulation-grounded description of any live person (passenger or staff) by serial. */
-  inspectPerson(serial: number, now = this.now): PersonInspection | null {
+  inspectPerson(serial: number, now = this.now, index = 0): PersonInspection | null {
     const id = this.personBySerial(serial);
     if (id < 0) {
-      const member = this.onBoard(serial, 0, now);
+      const member = this.onBoard(serial, index, now);
       return member ? cabinPerson(member, this.partyBags(id, serial, now)) : null;
     }
     const p = this.people;

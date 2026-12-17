@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { cabinMarker, followedCabin } from '../src/app/cabins.ts';
-import { describeEntity, entityLevel, entityWorldPosition, type PickSources, type SelectedEntity } from '../src/app/inspect.ts';
+import { describeEntity, entityLevel, entityWorldPosition, sameEntity, shortEntityLabel, type PickSources, type SelectedEntity } from '../src/app/inspect.ts';
 import { Sim } from '../src/sim/sim.ts';
 import type { Occupant } from '../src/sim/terminal/cabin-traffic.ts';
 import { carryOnKey } from '../src/sim/terminal/inspect.ts';
@@ -36,7 +36,24 @@ function inspectOnBoard(sim: Sim, riders: Occupant[], arriving: boolean) {
   expect(info.seats).toEqual(seats);
   expect(info.roleLabel.startsWith('Arriving')).toBe(arriving);
   expect(info.partySize).toBe(size);
-  const cases = links(person).filter(q => q.title === 'Inspect carry-on');
+  const card = links(person);
+  const companions = card.filter(q => q.title?.startsWith('Inspect passenger in'));
+  expect(companions).toHaveLength(size - 1);
+  for (const [i, link] of companions.entries()) {
+    const member = i + 1;
+    link.onClick();
+    const next = targets.pop()!;
+    expect(next).toEqual({ ...person, member });
+    expect(sameEntity(person, next)).toBe(false);
+    expect(shortEntityLabel(sim, next)).toBe('Seat ' + seats[member]);
+    const where = entityWorldPosition(sim, next, sources)!;
+    expect(where).not.toEqual(entityWorldPosition(sim, person, sources));
+    const layer = { ...hidden, positionOfPerson: (_: number, m?: number) => m === member ? where : null };
+    expect(cabinMarker(sim, room, next, layer)).toMatchObject({ ...where, seat: seats[member] });
+    links(next).find(q => q.title === 'Inspect passenger in ' + seats[0])!.onClick();
+    expect(targets.pop()).toEqual(person);
+  }
+  const cases = card.filter(q => q.title === 'Inspect carry-on');
   expect(cases).toHaveLength(bags);
   for (const [i, link] of cases.entries()) {
     const bag = { kind: 'bag' as const, id: carryOnKey(serial, i) };
@@ -59,7 +76,7 @@ function inspectOnBoard(sim: Sim, riders: Occupant[], arriving: boolean) {
       expect(b.h!).toBeGreaterThan(info.h + 1);
     }
     links(bag).find(q => q.title === 'Inspect owner')!.onClick();
-    expect(targets.pop()).toEqual(person);
+    expect(targets.pop()).toEqual(i ? { ...person, member: i } : person);
   }
   expect(t.inspectBag(carryOnKey(serial, bags))).toBeNull();
 }

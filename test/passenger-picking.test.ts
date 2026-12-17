@@ -20,7 +20,10 @@ it.each(['carried', 'carousel'])('picks the traveller over a partly hidden %s ca
     aircraft: { pick: () => null },
     trains: { pick: () => null },
     people: {
-      drawnPeople: () => ({ count: 1, serial: Float64Array.of(7), pos: Float32Array.of(0, 0, 0.6, 1.8) }),
+      drawnPeople: () => ({
+        count: 3, serial: Float64Array.of(7, 7, 7), member: Uint8Array.of(2, 0, 1),
+        pos: Float32Array.of(-1, 0, 0.6, 1.4, 0, 0, 0.6, 1.8, 1, 0, 0.6, 1.8),
+      }),
       drawnBags: () => kind === 'carried' ? bags : null,
     },
     interiors: { drawnBags: () => kind === 'carousel' ? bags : null },
@@ -36,6 +39,10 @@ it.each(['carried', 'carousel'])('picks the traveller over a partly hidden %s ca
     expect(pick(0, 1.5)).toEqual({ kind: 'person', serial: 7 });
     if (offset !== 0) expect(pick(offset, 0.9)).toEqual({ kind: 'bag', id: 3 });
   }
+  // Their positions in the draw list change when part of the party
+  // crosses the sill. The seat and case still belong to the same member.
+  expect(pick(-1, 1.3)).toEqual({ kind: 'person', serial: 7, member: 2 });
+  expect(pick(1, 1.5)).toEqual({ kind: 'person', serial: 7, member: 1 });
   // A bag in front of the traveller remains clickable even at the same screen point.
   bags.pos.set([0, 0, 2.7]);
   expect(pick(0, 2.7)).toEqual({ kind: 'bag', id: 3 });

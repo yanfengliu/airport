@@ -13,7 +13,7 @@ import { NOT_YET } from '../sim/airside/flights.ts';
 import { secondsOfDay } from '../sim/behaviour/time/day.ts';
 import { AIRCRAFT, AIRLINE_BY_CODE, DESTINATIONS } from '../sim/fleet.ts';
 import { inWorld } from '../sim/terminal/cabin-inspect.ts';
-import { carryOnKey } from '../sim/terminal/inspect.ts';
+import { carryOnKey, decodeCarryOnKey } from '../sim/terminal/inspect.ts';
 import {
   floorHintForEntity,
   inspectGarageCar,
@@ -52,11 +52,15 @@ export interface PickSources {
   vehicleHidden?: ((x: number, y: number, z: number) => boolean) | null;
 }
 
+function traveller(serial: number, member = 0): SelectedEntity {
+  return member ? { kind: 'person', serial, member } : { kind: 'person', serial };
+}
+
 export function sameEntity(a: SelectedEntity | null, b: SelectedEntity | null): boolean {
   if (!a || !b || a.kind !== b.kind) return false;
   if (a.kind === 'aircraft' && b.kind === 'aircraft') return a.id === b.id;
   if (a.kind === 'train' && b.kind === 'train') return a.id === b.id && a.car === b.car;
-  if (a.kind === 'person' && b.kind === 'person') return a.serial === b.serial;
+  if (a.kind === 'person' && b.kind === 'person') return a.serial === b.serial && (a.member ?? 0) === (b.member ?? 0);
   if (a.kind === 'bag' && b.kind === 'bag') return a.id === b.id;
   if (a.kind === 'rampCrew' && b.kind === 'rampCrew') return a.key === b.key;
   if (a.kind === 'baggageWorker' && b.kind === 'baggageWorker') return a.id === b.id;
@@ -193,7 +197,7 @@ export function pickEntity(
     const px = Math.hypot(clientX - midX, clientY - clampedY);
     const dist = (feet.dist + head.dist) * 0.5;
     if (!bestPerson || dist < bestPerson.dist - 0.8 || (Math.abs(dist - bestPerson.dist) <= 0.8 && px < bestPerson.px)) {
-      bestPerson = { entity: { kind: 'person', serial: dp.serial[i] }, dist, px };
+      bestPerson = { entity: traveller(dp.serial[i], dp.member[i]), dist, px };
     }
   }
   for (const crew of sources.gse.drawnCrew()) {
@@ -331,13 +335,13 @@ export function entityWorldPosition(sim: Sim, entity: SelectedEntity, sources: P
     return { x: car.px + (car.x - car.px) * share, y: car.py + (car.y - car.py) * share, h: car.ph + (car.h - car.ph) * share + 0.9 };
   }
   if (entity.kind === 'person') {
-    const drawn = sources.people.positionOfPerson(entity.serial);
+    const drawn = sources.people.positionOfPerson(entity.serial, entity.member ?? 0);
     if (drawn) return drawn;
     const t = sim.terminals;
     if (!t) return null;
     const idx = t.personBySerial(entity.serial);
     if (idx >= 0) return { x: t.people.x[idx], y: t.people.y[idx], h: t.people.h[idx] };
-    const aboard = t.onBoard(entity.serial, 0, sim.time);
+    const aboard = t.onBoard(entity.serial, entity.member, sim.time);
     return aboard ? inWorld(aboard.plane, aboard.walker) : null;
   }
   if (entity.kind === 'bag') {
@@ -389,7 +393,7 @@ export function entityPlannedPath(sim: Sim, entity: SelectedEntity, sources: Pic
   } else if (path?.active && path.walker !== undefined) {
     // The display interpolates the last half second. Start at the shoes we actually see.
     // A simulation-only inspector has no drawn people. Keep its exact clock position.
-    const feet = sources.people?.positionOfPerson(path.walker);
+    const feet = sources.people?.positionOfPerson(path.walker, entity.kind === 'person' ? entity.member : undefined);
     if (feet) path.points[0] = { ...feet, h: feet.h + PATH_LIFT };
   }
   return path;
@@ -406,7 +410,8 @@ export function shortEntityLabel(sim: Sim, entity: SelectedEntity): string {
     return `${r.depFlight || r.arrFlight} (${r.tail})`;
   }
   if (entity.kind === 'person') {
-    const p = sim.terminals?.inspectPerson(entity.serial, sim.time);
+    const p = sim.terminals?.inspectPerson(entity.serial, sim.time, entity.member);
+    if (p?.seats) return 'Seat ' + p.seats[entity.member ?? 0];
     return p ? `${p.category === 'staff' ? 'Staff' : 'Party'} #${entity.serial}` : `Person #${entity.serial}`;
   }
   if (entity.kind === 'bag') {
@@ -757,14 +762,21 @@ export function describeEntity(
   }
 
   if (entity.kind === 'person') {
-    const p = t.inspectPerson(entity.serial, sim.time);
+    const p = t.inspectPerson(entity.serial, sim.time, entity.member);
     if (!p) return null;
     const rows: [string, InspectorValue][] = [
       ['Now', p.now],
       ['Heading to', headingToValue(p.headingTo, plan, fromLabel, onSelect)],
     ];
     if (p.category === 'passenger') {
-      if (p.seats) rows.push([p.seats.length > 1 ? 'Seats' : 'Seat', p.seats.join(', ')]);
+      if (p.seats) {
+        const index = entity.member ?? 0;
+        rows.push(['Seat', p.seats[index]]);
+        const companions = p.seats.flatMap((label, i) => i === index ? [] : [{
+          label, title: 'Inspect passenger in ' + label, onClick: () => onSelect(traveller(p.serial, i)),
+        }]);
+        if (companions.length) rows.push(['Travelling with', { links: companions }]);
+      }
       if (p.flightSummary) {
         const plane = aircraftForVisit(sim, p.visitId);
         const gate = p.arrivalVia ? `Stand ${p.gate} → ${p.arrivalVia}` : p.gate ? `Gate ${p.gate}` : null;
@@ -790,7 +802,7 @@ export function describeEntity(
         }
         const summaryParts: string[] = [];
         if (p.bags.length) summaryParts.push(`${p.bags.length} checked`);
-        if (p.carryOnCount > 0) summaryParts.push(`${p.carryOnCount} carry-on`);
+        if (p.carryOnCount > 0) summaryParts.push(`${p.carryOnCount} carry-on${p.carryOnCount > 1 ? 's' : ''}`);
         rows.push(['Bags', links.length ? { text: summaryParts.join(' · '), links } : summaryParts.join(' · ')]);
       } else {
         rows.push(['Bags', 'None']);
@@ -831,7 +843,7 @@ export function describeEntity(
   rows.push([
     'Belongs to',
     ownerAlive && b.ownerSerial !== null
-      ? { links: [{ label: b.ownerLabel, title: 'Inspect owner', onClick: () => onSelect({ kind: 'person', serial: b.ownerSerial! }) }] }
+      ? { links: [{ label: b.ownerLabel, title: 'Inspect owner', onClick: () => onSelect(traveller(b.ownerSerial!, decodeCarryOnKey(b.id)?.member)) }] }
       : b.ownerLabel,
   ]);
   if (b.flightSummary) {

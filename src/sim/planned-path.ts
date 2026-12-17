@@ -20,7 +20,7 @@ export type FloorLevelHint = 'off' | 'departures' | 'arrivals' | 'baggage';
 export type SimEntityRef =
   | { kind: 'aircraft'; id: number }
   | { kind: 'train'; id: number; car: number }
-  | { kind: 'person'; serial: number }
+  | { kind: 'person'; serial: number; member?: number }
   | { kind: 'bag'; id: number }
   | { kind: 'rampCrew'; key: string }
   | { kind: 'baggageWorker'; id: string }

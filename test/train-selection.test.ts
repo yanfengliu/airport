@@ -85,7 +85,7 @@ it('picks a train over a traveller, bag and vehicle below it, and still picks a 
   const person = Float32Array.of(p.x, p.y, p.z - 5, 1.8);
   const sources = {
     trains: layer, aircraft: { pick: () => null },
-    people: { drawnPeople: () => ({ count: 1, serial: [7], pos: person }), drawnBags: () => null },
+    people: { drawnPeople: () => ({ count: 1, serial: [7], member: [0], pos: person }), drawnBags: () => null },
     interiors: { drawnBags: () => ({ count: 1, id: [8], pos: [p.x, p.y, p.z - 6] }) },
     gse: { drawnCrew: () => [], drawnBags: () => null },
     baggageLogistics: { drawnWorkers: () => [], drawnBags: () => null },
