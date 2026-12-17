@@ -23,7 +23,7 @@ import { overheads, parkedCase } from '../models/cabin-bin.ts';
 import { binMotion } from '../models/bin-motion.ts';
 import { BIN_ACTION, binPhase } from '../models/bin-timing.ts';
 import { checkSeat } from '../models/check-seat.ts';
-import { MobilePasses } from './mobile-pass.ts';
+import { CabinPasses } from './cabin-pass.ts';
 
 export interface Appearance {
   walker: Crowd;
@@ -56,7 +56,7 @@ export class CabinPassengers {
   private readonly steps = new Map<Crowd, { actor: StairActor; batch: CabinActors }>();
   private readonly shadows = new FootShadows(512);
   private readonly bags: LuggageBatches;
-  private readonly passes = new MobilePasses(32);
+  private readonly passes = new CabinPasses(32);
   private readonly models: Models | null;
   private readonly matrix = new Matrix4();
   private readonly origin = new Matrix4();
@@ -218,7 +218,7 @@ export class CabinPassengers {
           const pass = checkSeat(file.rig, look.size, bay.locker.side, p.atBin, duration - BIN_ACTION, traits.idleOffset);
           if (pass) {
             const at = placement(this.origin, x, y, h, plane.heading + Math.PI).multiply(pass);
-            this.passes.mesh.setMatrixAt(this.passes.mesh.count++, at);
+            this.passes.show(at, plane.visit, seat.label);
           }
         }
         const motion = binMotion(file.rig, look.size, roller, this.matrix, bay, p.x, p.inbound, t, retract);
