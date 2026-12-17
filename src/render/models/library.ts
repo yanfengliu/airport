@@ -83,6 +83,30 @@ export function credits(models: Models): string[] {
   return [...models.values()].map((m) => m.info.credit);
 }
 
+// At the sides of these coats the shirt follows a different bone from
+// the jacket. The loose hem can be 54 mm outside it on a pulling step.
+// Apply the same tuck to the performer under any Foundry accessories.
+const layered = new Set(['city-commuter-52a53f', 'commuter-381e7f', 'cafe-customer-ca7e8e', 'visitor-with-badge-1005a3']);
+
+function tuckShirt(info: ModelInfo, position: Float32Array, bone: Uint8Array, slots: Uint8Array): void {
+  const wearer = info.humanBase ?? info.id;
+  if (!info.parts || !layered.has(wearer)) return;
+  const open = wearer === 'city-commuter-52a53f' || wearer === 'commuter-381e7f';
+  for (let i = 0; i < bone.length; i++) {
+    const b = bone[i];
+    if (info.parts[slots[i]] !== 'top' || (b > 3 && b !== 14 && b !== 18)) continue;
+    // Leave the upper placket, collar and sleeves as sewn.
+    // The lowest ring follows the thighs and needs space for a full stride.
+    const k = 3 * i, x = Math.abs(position[k]);
+    // Keep the full shirt front between the lapels of the long coats.
+    if (open && x < 1.25 * position[k + 2]) continue;
+    const tuck = Math.max(0, Math.min(1, (1.365 - position[k + 1]) / 0.18));
+    position[k] *= 1 - (b > 3 ? 0.30 : 0.20) * tuck;
+    const tail = Math.max(0, (1.075 - position[k + 1]) / 0.15);
+    position[k + 2] *= 1 - 0.22 * tuck * Math.min(1, Math.max(tail, x / 0.11));
+  }
+}
+
 /** A model from its entry in index.json and the contents of its file. */
 export function decode(info: ModelInfo, data: ArrayBuffer): Model {
   const n = info.vertices;
@@ -106,6 +130,7 @@ export function decode(info: ModelInfo, data: ArrayBuffer): Model {
   at += count * (wide ? 4 : 2);
   at = Math.ceil(at / 4) * 4;
   const poses = info.bones ? new Float32Array(data.slice(at)) : null;
+  if (bones) tuckShirt(info, position, bones, slots);
   if (info.source === 'form-foundry' && info.humanBase && info.parts && bones) {
     fitChest(info.id, info.parts, position, bones, slots);
     fitHeadset(info.id, info.parts, position, bones, slots);

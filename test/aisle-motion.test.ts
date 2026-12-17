@@ -181,3 +181,63 @@ it('keeps the waistband behind the front and back of the jacket through a short 
   expect(tested).toContain('winter-ski-traveller');
   expect(tested.length).toBeGreaterThan(1);
 });
+
+it('keeps the sides of a tucked shirt below the coat as the wearer walks down the aisle', () => {
+  const roller = travelModel(models, bags[0], -1)!;
+  const ray = new Ray(), hit = new Vector3();
+  const checked: string[] = [];
+  for (const [id] of TRAVELLERS) {
+    const actor = withClaimMotions(models.get(id)!, 'adult'), rig = new CabinRig(actor);
+    const { position, bone, slot } = actor.geometry.attributes;
+    const parts = actor.info.parts!, index = actor.geometry.index!.array;
+    const points = new Map<number, Vector3>(), shirt = new Set<number>();
+    const panels: [Vector3, Vector3, Vector3][] = [];
+    const point = (i: number) => {
+      if (!points.has(i)) points.set(i, new Vector3());
+      return points.get(i)!;
+    };
+    for (let j = 0; j < index.length; j += 3) {
+      const tri = [index[j], index[j + 1], index[j + 2]];
+      if (!tri.every(i => [0, 1, 2, 3, 14, 18].includes(bone.getX(i)))) continue;
+      if (tri.every(i => ['coat', 'Catalog cloth'].includes(parts[slot.getX(i)]))) {
+        panels.push([point(tri[0]), point(tri[1]), point(tri[2])]);
+      }
+      for (const i of tri) {
+        if (parts[slot.getX(i)] !== 'top' || position.getY(i) > 1.24 || Math.abs(position.getX(i)) < 0.05) continue;
+        shirt.add(i);
+        point(i);
+      }
+    }
+    if (!panels.length || !shirt.size) continue;
+    let worst = -Infinity, covered = 0;
+    for (const size of [0.94, 1.059]) for (const bag of [undefined, roller]) for (let j = 0; j < 8; j++) {
+      const [first, count] = actor.info.poses![bag ? 'pullRight' : 'walk'];
+      const phase = j / 8;
+      aisleMotion(rig, first + Math.floor(phase * count), size, bag, new Matrix4(), 1, phase);
+      for (const [i, v] of points) v.fromBufferAttribute(position, i).applyMatrix4(rig.pose[bone.getX(i)]);
+      for (const i of shirt) {
+        // Only compare where this side of the coat actually exists.
+        // A ray through the open centre can reach the back panel.
+        const p = points.get(i)!;
+        ray.direction.set(-p.x, 0, -p.z).normalize();
+        ray.origin.copy(p).addScaledVector(ray.direction, -1);
+        let closest = Infinity;
+        for (const [a, b, c] of panels) {
+          if (Math.min(a.y, b.y, c.y) > p.y || Math.max(a.y, b.y, c.y) < p.y) continue;
+          if (ray.intersectTriangle(a, b, c, true, hit) && hit.x * p.x + hit.z * p.z > 0) {
+            closest = Math.min(closest, hit.distanceTo(ray.origin));
+          }
+        }
+        if (!Number.isFinite(closest)) continue;
+        covered++;
+        worst = Math.max(worst, closest - 1);
+      }
+    }
+    expect(covered, id).toBeGreaterThan(shirt.size * 20);
+    expect(worst, id).toBeLessThan(0);
+    checked.push(id);
+  }
+  expect(checked).toContain('city-commuter-52a53f');
+  expect(checked).toContain('vacation-tourist');
+  expect(checked.length).toBeGreaterThan(6);
+});
