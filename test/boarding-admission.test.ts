@@ -60,8 +60,11 @@ it('cancels the outbound B20 customers and bags, then unloads the late inbound a
   expect(visit.offBlockAt).toBeLessThanOrEqual(sim.time);
 });
 
+// Seed 6 has both E4 and C5 parked with docked bridges at 08:00.
+const pairedGates = { seed: 6, startTime: start, people: true };
+
 it('accepts the E4 scan completed a quarter second before cutoff while the party is walking out of the scanner', () => {
-  const sim = new Sim(layout, { seed: 7, startTime: start, people: true });
+  const sim = new Sim(layout, pairedGates);
   const t = sim.terminals!, p = t.people;
   const gate = t.plan.holdroom.get('E4')!, queue = t.queues.get(gate.id)!;
   const visit = sim.airside.aircraft.find((a) => a.visit.stand === 'E4')!.visit;
@@ -113,7 +116,7 @@ it('accepts the E4 scan completed a quarter second before cutoff while the party
 });
 
 it('never signals a successful scan on or beyond the cutoff, or at the wrong gate', () => {
-  const sim = new Sim(layout, { seed: 7, startTime: start, people: true });
+  const sim = new Sim(layout, pairedGates);
   const t = sim.terminals!, visit = sim.airside.aircraft.find(a => a.visit.stand === 'E4')!.visit;
   visit.boardingOpen = true;
   visit.etd = start + 120;
@@ -130,7 +133,7 @@ it('never signals a successful scan on or beyond the cutoff, or at the wrong gat
 });
 
 it('leaves the recent C5 warm-start arrival at the entrance and requires time for a gate scan and bridge crossing after cabin release', () => {
-  const sim = new Sim(layout, { seed: 7, startTime: start, people: true });
+  const sim = new Sim(layout, pairedGates);
   const t = sim.terminals!, p = t.people;
   const v = sim.airside.aircraft.find((a) => a.visit.stand === 'C5')!.visit;
   v.etd = start + 600;
