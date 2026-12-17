@@ -25,17 +25,20 @@ function section(mesh: THREE.Mesh): THREE.BufferGeometry {
   const color = geometry.getAttribute('color');
   // The merged fallback mesh spans many different slopes and carries each vertex's local deck offset.
   const offset = geometry.getAttribute('deckOffset');
+  const frame = geometry.getAttribute('bridgeFrame');
+  const local: number[] = [];
   // The fixed links overlap at bends, and the tunnel can meet a rotating drum from either side.
   // In the cutaway these joints show their landing with the housing lifted completely free.
   const tunnel = mesh.name === 'jet-bridge-tunnels' || mesh.name === 'jet-bridge-fallback-tunnels';
   const cutHeight = mesh.name === 'jet-bridge-links' || tunnel ? CUT_HEIGHT : 0.035;
   const heights = Float32Array.from({ length: position.count }, (_, i) =>
-    (offset ? offset.getX(i) : position.getY(i) - floorAt(mesh.name, position.getX(i))) - cutHeight);
+    (frame ? frame.getY(i) : offset ? offset.getX(i) : position.getY(i) - floorAt(mesh.name, position.getX(i))) - cutHeight);
   const positions: number[] = [];
   const colors: number[] = [];
   const write = ([a, b, t]: Edge): void => {
     for (let k = 0; k < 3; k += 1) {
       positions.push(THREE.MathUtils.lerp(position.getComponent(a, k), position.getComponent(b, k), t));
+      if (frame) local.push(THREE.MathUtils.lerp(frame.getComponent(a, k), frame.getComponent(b, k), t));
       colors.push(THREE.MathUtils.lerp(color.getComponent(a, k), color.getComponent(b, k), t));
     }
   };
@@ -60,6 +63,7 @@ function section(mesh: THREE.Mesh): THREE.BufferGeometry {
   const cut = new THREE.BufferGeometry();
   cut.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   cut.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  if (frame) cut.setAttribute('bridgeFrame', new THREE.Float32BufferAttribute(local, 3));
   cut.computeVertexNormals();
   cut.computeBoundingSphere();
   return cut;

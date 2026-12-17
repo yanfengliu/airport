@@ -44,7 +44,7 @@ export function fixedGallery(lines: readonly BridgeLine[], buildings: Layout['te
   source.computeBoundingBox();
   const { min, max } = source.boundingBox!;
   const tileLength = max.x - min.x;
-  const positions: number[] = [], colours: number[] = [], offsets: number[] = [], indices: number[] = [];
+  const positions: number[] = [], colours: number[] = [], frame: number[] = [], indices: number[] = [];
   for (const line of lines) {
     if (!line.fixed.length) continue;
     const [rightJamb, leftJamb] = jambAxes(line, buildings);
@@ -83,7 +83,7 @@ export function fixedGallery(lines: readonly BridgeLine[], buildings: Layout['te
           const north = -ux * across * (1 - mouth) + axis.y * Math.abs(across) * mouth;
           positions.push(length.x0 + ux * x + east, h + offset, -(length.y0 + uy * x + north));
           colours.push(color.getX(v), color.getY(v), color.getZ(v));
-          offsets.push(offset);
+          frame.push(along, offset, across);
         }
         const n = source.index?.count ?? vertex.count;
         for (let v = 0; v < n; v++) indices.push(first + (source.index?.getX(v) ?? v));
@@ -93,7 +93,7 @@ export function fixedGallery(lines: readonly BridgeLine[], buildings: Layout['te
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3));
-  geometry.setAttribute('deckOffset', new THREE.Float32BufferAttribute(offsets, 1));
+  geometry.setAttribute('bridgeFrame', new THREE.Float32BufferAttribute(frame, 3));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
   geometry.computeBoundingSphere();

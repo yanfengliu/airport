@@ -4,6 +4,7 @@
 // suitcases they pull beside them. From further off people are small figures, a body and a head,
 // so that a whole terminal's crowd stays cheap to draw.
 
+import { bridgeGain, bridgeLevels, lightTravellers } from '../bridge-light.ts';
 import * as THREE from 'three';
 import { carryOnKey } from '../../sim/terminal/inspect.ts';
 import { foundryPassengers, foundryStaff } from '../models/foundry-wardrobe.ts';
@@ -201,6 +202,7 @@ export class PeopleLayer {
   readonly group = new THREE.Group();
   private readonly bodyGeo: THREE.BufferGeometry;
   private readonly headGeo: THREE.BufferGeometry;
+  private farLevels!: THREE.InstancedBufferAttribute;
   private readonly farMaterial: THREE.MeshLambertMaterial;
   private bodies: THREE.InstancedMesh;
   private heads: THREE.InstancedMesh;
@@ -293,6 +295,7 @@ export class PeopleLayer {
     this.bodyGeo = bodyGeometry();
     this.headGeo = headGeometry();
     this.farMaterial = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    lightTravellers(this.farMaterial);
     this.farCap = Math.max(1, Math.min(capacity, INITIAL_FAR));
     this.farPerson = new Float64Array(this.farCap);
     [this.bodies, this.heads] = this.makeFarMeshes(this.farCap);
@@ -343,8 +346,8 @@ export class PeopleLayer {
     this.group.add(this.cabin.group);
     this.checked=new ClaimTravellers(models);
     this.checked.install(this.group);
-    this.bags=new LuggageBatches(models,'luggage',PER_MODEL*2,'personal');
-    this.farBags=new LuggageBatches(models,'luggage-far',capacity,'distant');
+    this.bags=new LuggageBatches(models,'luggage',PER_MODEL*2,'personal',true);
+    this.farBags=new LuggageBatches(models,'luggage-far',capacity,'distant',true);
     this.group.add(this.bags.group,this.farBags.group);
     this.footShadows = new FootShadows(Math.min(capacity, NEAR_MOST + MAX_PARTY_MEMBERS));
     this.payments = new Payments(Math.min(capacity, NEAR_MOST));
@@ -353,6 +356,9 @@ export class PeopleLayer {
   }
 
   private makeFarMeshes(cap: number): [THREE.InstancedMesh, THREE.InstancedMesh] {
+    this.farLevels = bridgeLevels(cap, this.farLevels);
+    this.bodyGeo.setAttribute('bridgeLevel', this.farLevels);
+    this.headGeo.setAttribute('bridgeLevel', this.farLevels);
     const bodies = new THREE.InstancedMesh(this.bodyGeo, this.farMaterial, cap);
     const heads = new THREE.InstancedMesh(this.headGeo, this.farMaterial, cap);
     // One set of matrices for both meshes.
@@ -376,6 +382,10 @@ export class PeopleLayer {
     this.farPerson = new Float64Array(next);
     const oldBodies = this.bodies;
     const oldHeads = this.heads;
+    // Release the outgoing bridge buffer and vertex bindings before
+    // replacing that shared attribute on these two private geometries.
+    this.bodyGeo.dispose();
+    this.headGeo.dispose();
     const [bodies, heads] = this.makeFarMeshes(next);
     bodies.instanceMatrix.array.set(oldBodies.instanceMatrix.array);
     if (oldBodies.instanceColor && bodies.instanceColor) bodies.instanceColor.array.set(oldBodies.instanceColor.array);
@@ -419,7 +429,7 @@ export class PeopleLayer {
     if (!def) return null;
     // Staff lift bags off the belts too: a baggage service office's runner.
     crowd = new Crowd(withClaimMotions(def.model, def.uniform ? undefined : id === CHILD ? 'child' : 'adult'), PER_MODEL,
-      this.distant.get(id)?.outfits ?? outfitTable(def.model, def.uniform, def.seed));
+      this.distant.get(id)?.outfits ?? outfitTable(def.model, def.uniform, def.seed), true);
     crowd.mesh.userData.crowdOrder = def.seed;
     this.crowds.set(id, crowd);
     this.group.add(crowd.mesh);
@@ -915,6 +925,7 @@ export class PeopleLayer {
           (ax, ay, ah) => this.recordPerson(serial, member, ax, ay, ah, personH),
           (bid, bx, by, bh) => this.recordBag(bid, bx, by, bh))) continue;
         const backInFile = bridgeOffset(member, luggage);
+        const gain = bridgeGain(people, id, alpha, backInFile);
         if (this.cabin.bridge.has(id) && previous < backInFile - 0.0001) {
           const gait = people.strideFromDoor(id, member, alpha);
           const distance = people.bridge[id] === BRIDGE_FLOW.arriving ? -gait : gait;
@@ -938,7 +949,7 @@ export class PeopleLayer {
             ? (memberWalking ? pose.traits.gaitLean + pose.traits.gaitBob * Math.sin(cycle * Math.PI * 4) : pose.traits.gaitLean * 0.5)
             : 0;
           const hipHeight = freeHanded ? 0.92 * bodyScale : 0;
-          crowd.add(px, py, ph, face, frame, outfit, bodyScale, hipPitch, hipHeight);
+          crowd.add(px, py, ph, face, frame, outfit, bodyScale, hipPitch, hipHeight, 0, gain);
           if (reading && reading.phase >= 0) this.passes.present(crowd.model, frame, bodyScale, px, py, ph, face);
           if (checkout && atTill && !member && this.time >= checkout.tender) {
             const { method, site, tender, due } = checkout;
@@ -964,7 +975,7 @@ export class PeopleLayer {
           const at = entered >= backInFile + TRAILING_BAG - 0.0001 ? door : undefined;
           const matrix = placeTravelBag(this.matrix, this.models, style, crowd.model, frame, bodyScale,
             at?.x ?? mx, at?.y ?? my, feet, face, at?.x ?? bx, at?.y ?? by, at?.height ?? feet - grade * back, memberWalking, Boolean(sitting) || acting !== undefined, key);
-          this.bags.add(key, matrix, style);
+          this.bags.add(key, matrix, style, 0, 1, gain);
           const e = matrix.elements;
           this.recordBag(key, e[12], -e[14], e[13] + 0.3);
         }
@@ -1035,6 +1046,7 @@ export class PeopleLayer {
           const across = bridge ? (member % 2 - (Math.min(size, 2) - 1) / 2) * 0.62 : (member - (size - 1) / 2) * 0.55;
           const back = bridge ? Math.floor(member / 2) * BRIDGE_ROW_DEPTH : (member % 2) * 0.35;
           const backInFile = bridgeOffset(member, luggage);
+          const gain = bridgeGain(people, id, alpha, backInFile);
           const trailing = this.cabin.bridge.has(id) ? 0 : TRAILING_BAG;
           const hasBag = !cases?.length && member < luggage && this.farBags.available && previous < backInFile+trailing-.0001;
           if (previous >= backInFile - 0.0001 && !hasBag) continue;
@@ -1060,7 +1072,7 @@ export class PeopleLayer {
             const bh = sill?.height ?? feet-grade*trail;
             const key = receipts?.[member] ?? carryOnKey(people.serial[id], member);
             const style = receipts?.[member]!==undefined ? checkedStyle(key) : personalStyle(key,people.role[id]===ROLE.crew);
-            this.farBags.add(key,placement(this.matrix,bx,by,bh,face),style);
+            this.farBags.add(key,placement(this.matrix,bx,by,bh,face),style,0,1,gain);
             this.recordBag(key, bx, by, bh + 0.3);
           }
           if (previous >= backInFile - .0001) continue;
@@ -1081,6 +1093,7 @@ export class PeopleLayer {
             this.growFar(count + 1);
             matrices = this.bodies.instanceMatrix.array as Float32Array;
           }
+          this.farLevels.setX(count, gain);
           const o = count * 16;
           matrices[o] = faceCos;
           matrices[o + 1] = 0;
@@ -1126,6 +1139,7 @@ export class PeopleLayer {
     this.bodies.count = count;
     this.heads.count = count;
     uploadInstances(this.bodies.instanceMatrix, count);
+    uploadInstances(this.farLevels, count);
     uploadInstances(this.bodies.instanceColor, count);
     uploadInstances(this.heads.instanceColor, count);
   }

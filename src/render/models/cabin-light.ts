@@ -1,3 +1,4 @@
+import { bridgeLamp } from '../bridge-light.ts';
 import { Vector4, type Material } from 'three';
 import { cabinOf } from '../../shared/cabin.ts';
 import type { Aircraft } from '../../sim/airside/aircraft.ts';
@@ -6,7 +7,7 @@ import { CEILING, SHELF } from './cabin-bin.ts';
 // Approximate a long diffusing strip by integrating Lambert light down the aisle.
 // A normal looking along it receives about 1/pi as much light as a face looking
 // straight up. Soften the falloff within 25 cm to represent the translucent cover.
-const lightsHeader = `
+const lightsHeader = bridgeLamp + `
 uniform vec4 uPort, uBins;
 float stripIrradiance(vec3 n, float height, float offset) {
   vec2 r = vec2(height, offset);
@@ -46,13 +47,14 @@ float channel = exp2(-12.*abs(abs(d)-0.198)) * smoothstep(1.96,2.07,h) * smooths
 strips += vec3(.335,.302,.265)*channel*max(0.,-n.y);
 strips += vec3(.28)*step(1.05,max(diffuseColor.r,max(diffuseColor.g,diffuseColor.b)));
 float daylight = 0.17 + 0.3*smoothstep(uBins.z-0.80,uBins.z,abs(y));
-daylight = mix(1., daylight, vEntry);
-float sky = mix(1., .45, vEntry);
+float bridge = bridgeStrength();
+daylight = mix(mix(1., bridgeSun, bridge), daylight, vEntry);
+float sky = mix(mix(1., bridgeSky, bridge), .45, vEntry);
 reflectedLight.directDiffuse *= daylight;
 reflectedLight.indirectDiffuse *= sky;
 reflectedLight.directSpecular *= daylight;
 reflectedLight.indirectSpecular *= sky;
-totalEmissiveRadiance += diffuseColor.rgb * vEntry * occlusion * (reflected + strips) / toneMappingExposure;
+totalEmissiveRadiance += diffuseColor.rgb * mix(bridgeWash(n.y) * bridge, occlusion * (reflected + strips), vEntry) / toneMappingExposure;
 `;
 
 /** A separate pair of uniforms for each interior. The camera can move, the plane
@@ -79,7 +81,7 @@ export class CabinLight {
       previous.call(material, shader, renderer);
       shader.uniforms.uPort = { value: this.port };
       shader.uniforms.uBins = { value: this.bins };
-      // Cases and people share daylight with their counterparts on the bridge.
+      // The final 2.5 m in the passage batch still use the bridge lamps.
       // Ramp up over the first half metre inside, using the owner's distance
       // for a trailing roller whose wheels may still be on the other floor.
       if (entry) {

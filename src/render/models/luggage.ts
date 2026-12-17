@@ -1,7 +1,8 @@
+import { bridgeLevels, lightTravellers } from '../bridge-light.ts';
 import { BufferAttribute, BufferGeometry, Color, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, Vector3 } from 'three';
 import { distantLuggage } from './distant-luggage.ts';
 import { CASE_GRIP, CASE_SCALE, caseColour, SPINNER_BODY, type CaseBody } from '../dynamic/claim-case.ts';
-import {flatMaterial, uploadInstances, type Model, type Models} from './library.ts';
+import {flatMaterial, shareBaseGeometry, uploadInstances, type Model, type Models} from './library.ts';
 import { oddKindOf, type OddKind } from '../../shared/odd-size.ts';
 
 const spinner='spinner-suitcase-1a55f1';
@@ -247,9 +248,12 @@ export class LuggageBatches {
   private readonly name:string;
   private readonly capacity:number;
   private readonly usage:Use;
-  constructor(models:Models|null,name:string,initialCapacity:number,usage:Use='checked'){
+  private readonly onBridge:boolean;
+  constructor(models:Models|null,name:string,initialCapacity:number,usage:Use='checked',onBridge=false){
     this.models=models;this.name=name;this.capacity=Math.max(1,initialCapacity);this.usage=usage;
     this.group.name=name+'-batches';
+    this.onBridge=onBridge&&(usage==='personal'||usage==='distant');
+    if(this.onBridge)lightTravellers(this.material);
     if(usage==='cabin'){
       this.material.onBeforeCompile=shader=>{
         shader.vertexShader=shader.vertexShader
@@ -267,7 +271,17 @@ export class LuggageBatches {
     const capacity=old?old.instanceMatrix.count*2:Math.min(this.capacity,128);
     const shape=this.usage==='checked'?heldGeometry(model):this.usage==='distant'?distantLuggage(model):
       this.usage==='cabin'?retractable(model,capacity):walkingGeometry(model);
-    const mesh=new InstancedMesh(shape,this.material,capacity);
+    const geometry=this.onBridge?shareBaseGeometry({geometry:shape}):shape;
+    if(this.onBridge){
+      const levels=bridgeLevels(capacity,old?.geometry.attributes.bridgeLevel as InstancedBufferAttribute|undefined);
+      geometry.setAttribute('bridgeLevel',levels);
+      if(old){
+        for(const name of Object.keys(shape.attributes))old.geometry.deleteAttribute(name);
+        old.geometry.setIndex(null);
+        old.geometry.dispose();
+      }
+    }
+    const mesh=new InstancedMesh(geometry,this.material,capacity);
     mesh.name=id===spinner?this.name:this.name+'-'+id;
     if(fullHeight.has(model))mesh.name+='-carry-on';
     mesh.userData.modelId=id;
@@ -292,7 +306,7 @@ export class LuggageBatches {
   begin():void{
     for(const mesh of this.batches.values()){mesh.count=0;mesh.userData.caseIds.length=0;}
   }
-  add(key:number,matrix:Matrix4,style=this.usage==='checked'?checkedStyle(key):personalStyle(key),closed=0,pastSill=1):void{
+  add(key:number,matrix:Matrix4,style=this.usage==='checked'?checkedStyle(key):personalStyle(key),closed=0,pastSill=1,bridge=0):void{
     const source=luggageModel(this.models,style);
     const compact=source && key<0 && this.usage!=='checked'?carryOnModel(source):source;
     const model=this.usage==='distant'?source:compact;
@@ -310,6 +324,7 @@ export class LuggageBatches {
       mesh.geometry.attributes.retract.setX(slot,closed);
       mesh.geometry.attributes.pastSill.setX(slot,pastSill);
     }
+    if(this.onBridge)mesh.geometry.attributes.bridgeLevel.setX(slot,bridge);
     if(!model.info.grip)mesh.setColorAt(slot,caseColour(key,this.colour));
   }
   end():void{
@@ -319,6 +334,7 @@ export class LuggageBatches {
         uploadInstances(mesh.geometry.attributes.retract as InstancedBufferAttribute,mesh.count);
         uploadInstances(mesh.geometry.attributes.pastSill as InstancedBufferAttribute,mesh.count);
       }
+      if(this.onBridge)uploadInstances(mesh.geometry.attributes.bridgeLevel as InstancedBufferAttribute,mesh.count);
       uploadInstances(mesh.instanceColor,mesh.count);
     }
   }

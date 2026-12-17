@@ -8,6 +8,7 @@
 // not run over its nose; and the lift under the tunnel's end, its wheels on the ground, its legs
 // drawn out and its columns rising with the tunnel. Without the models, plain boxes.
 
+import { lightWalkway } from '../bridge-light.ts';
 import * as THREE from 'three';
 import { airframe } from '../../shared/airframe.ts';
 import { bridgeExtension, doorFor, parkedDrum, sillPlateLength, tunnelSpan } from '../../shared/jet-bridge.ts';
@@ -77,22 +78,24 @@ export class BridgeLayer {
     const capacity = Math.max(1, ends.length);
     const got = Object.fromEntries(Object.entries(BRIDGE_PARTS).map(([part, id]) => [part, models.get(id)])) as Record<keyof typeof BRIDGE_PARTS, Model | undefined>;
     let meshes: THREE.InstancedMesh[];
-    this.rotundaWalls = got.rotunda ? new JointWalls(got.rotunda.geometry, JET_BRIDGE.linkFloor, JET_BRIDGE.rotunda, flatMaterial(), capacity, true) : null;
+    this.rotundaWalls = got.rotunda ? new JointWalls(got.rotunda.geometry, JET_BRIDGE.linkFloor, JET_BRIDGE.rotunda, lightWalkway(flatMaterial(), 'rotunda'), capacity, true) : null;
     if (this.rotundaWalls) this.group.add(this.rotundaWalls.group);
     if (got.tunnel && got.cab && got.wheels && got.legs && got.lift) {
       const material = flatMaterial();
-      const mesh = (model: Model, name: string): THREE.InstancedMesh => {
-        const m = new THREE.InstancedMesh(model.geometry, material, capacity);
+      const plate = lightWalkway(flatMaterial(), 'plate');
+      const cab = lightWalkway(flatMaterial(), 'cab');
+      const mesh = (model: Model, name: string, paint = material): THREE.InstancedMesh => {
+        const m = new THREE.InstancedMesh(model.geometry, paint, capacity);
         m.name = name;
         return m;
       };
       this.parts = {
-        rotor: bridgeLanding(JET_BRIDGE.tunnel[0] - JET_BRIDGE.rotunda, capacity, material),
-        landing: bridgeLanding(JET_BRIDGE.drum - JET_BRIDGE.tunnel[1], capacity, material),
-        tunnel: mesh(got.tunnel, 'jet-bridge-tunnels'), cab: mesh(got.cab, 'jet-bridge-cabs'),
+        rotor: bridgeLanding(JET_BRIDGE.tunnel[0] - JET_BRIDGE.rotunda, capacity, plate),
+        landing: bridgeLanding(JET_BRIDGE.drum - JET_BRIDGE.tunnel[1], capacity, plate),
+        tunnel: mesh(got.tunnel, 'jet-bridge-tunnels', lightWalkway(flatMaterial(), 'tunnel')), cab: mesh(got.cab, 'jet-bridge-cabs', cab),
         wheels: mesh(got.wheels, 'jet-bridge-wheels'), legs: mesh(got.legs, 'jet-bridge-legs'), lift: mesh(got.lift, 'jet-bridge-lifts'),
       };
-      this.cabWalls = new JointWalls(got.cab.geometry, JET_BRIDGE.cabFloor, JET_BRIDGE.drum, material, capacity);
+      this.cabWalls = new JointWalls(got.cab.geometry, JET_BRIDGE.cabFloor, JET_BRIDGE.drum, cab, capacity);
       this.parts.cab.geometry = jointRoofAndFloor(got.cab.geometry, JET_BRIDGE.cabFloor);
       this.boxes = null;
       meshes = Object.values(this.parts);
@@ -108,8 +111,9 @@ export class BridgeLayer {
       fallbackGallery(cab, 0, 0, halfCab, 1.75, 0);
       fallbackLanding(cab, -halfCab, 0, JET_BRIDGE.drum - JET_BRIDGE.tunnel[1]);
       this.parts = null;
-      this.boxes = { tunnel: new THREE.InstancedMesh(walkway.build(), material, capacity), cab: new THREE.InstancedMesh(cab.build(), material, capacity), post: new THREE.InstancedMesh(post.build(), material, capacity) };
-      this.cabWalls = new JointWalls(this.boxes.cab.geometry, 0, -halfCab, material, capacity);
+      const paint = lightWalkway(material.clone(), 'plate');
+      this.boxes = { tunnel: new THREE.InstancedMesh(walkway.build(), paint, capacity), cab: new THREE.InstancedMesh(cab.build(), paint, capacity), post: new THREE.InstancedMesh(post.build(), material, capacity) };
+      this.cabWalls = new JointWalls(this.boxes.cab.geometry, 0, -halfCab, paint, capacity);
       this.boxes.cab.geometry = jointRoofAndFloor(this.boxes.cab.geometry, 0);
       this.boxes.tunnel.name = 'jet-bridge-fallback-tunnels';
       this.boxes.cab.name = 'jet-bridge-fallback-cabs';
@@ -118,6 +122,7 @@ export class BridgeLayer {
     }
     this.group.add(this.cabWalls.group);
     this.plates = sillPlates(capacity);
+    lightWalkway(this.plates.material as THREE.Material, 'plate');
     this.group.add(this.plates);
     for (const mesh of meshes) {
       mesh.castShadow = true;

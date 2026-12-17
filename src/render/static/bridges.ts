@@ -5,6 +5,7 @@
 // src/render/dynamic/bridge-layer.ts. tools/models/polyfork.ts cuts the bridge into these parts.
 // Without the models, each length is a box on a post.
 
+import { lightWalkway } from '../bridge-light.ts';
 import * as THREE from 'three';
 import { fixedGallery } from './fixed-gallery.ts';
 import { jointRoofAndFloor } from '../dynamic/joint-walls.ts';
@@ -133,12 +134,12 @@ export function buildBridges(layout: Pick<Layout, 'airfield' | 'terminals'>, mod
   }
   if (drawn) {
     const material = flatMaterial();
-    const links = fixedGallery(lines, layout.terminals.buildings, link.geometry, JET_BRIDGE.linkFloor, material);
+    const links = fixedGallery(lines, layout.terminals.buildings, link.geometry, JET_BRIDGE.linkFloor, lightWalkway(flatMaterial(), 'link'));
     const { upper, pedestal } = rotundaParts(rotunda);
     upper.geometry = jointRoofAndFloor(upper.geometry, JET_BRIDGE.linkFloor);
     const parts = [
       links, propInstances(post, material, posts, 'jet-bridge-posts'),
-      propInstances(upper, material, rotundas, 'jet-bridge-rotundas'),
+      propInstances(upper, lightWalkway(flatMaterial(), 'rotunda'), rotundas, 'jet-bridge-rotundas'),
       propInstances(pedestal, material, rotundas.map(p => ({ ...p, sy: (3.15 + p.h) / 3.15, h: 0 })), 'jet-bridge-rotunda-pedestals'),
     ];
     for (const mesh of parts) {
@@ -149,7 +150,7 @@ export function buildBridges(layout: Pick<Layout, 'airfield' | 'terminals'>, mod
     const source = new MeshBuilder();
     fallbackGallery(source, 0, 0, 3.35, JET_BRIDGE.linkHalf, 0);
     const landings = fallbackFixed(lines);
-    group.add(landings, fixedGallery(lines, layout.terminals.buildings, source.build(), 0, landings.material as THREE.Material));
+    group.add(landings, fixedGallery(lines, layout.terminals.buildings, source.build(), 0, lightWalkway(new THREE.MeshStandardMaterial({ vertexColors: true }), 'link')));
   }
   return { group, ends };
 }

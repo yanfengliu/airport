@@ -5,6 +5,7 @@
 // sitting, and dressed from a table of colours in which each row is an outfit, so that one model
 // gives a crowd of people dressed differently: the customizable part of the library.
 
+import { bridgeLevels, lightTravellers } from '../bridge-light.ts';
 import * as THREE from 'three';
 import { fitChest } from './chest-fit.ts';
 import { fitHeadset } from './head-fit.ts';
@@ -299,8 +300,8 @@ export function uploadInstances(attribute: THREE.InstancedBufferAttribute | null
   attribute.needsUpdate = true;
 }
 
-/** Build a lightweight geometry sharing all base vertex/index buffers of `source`, ready for per-Crowd instance attributes. */
-function shareBaseGeometry({ geometry: source, lining }: Model): THREE.BufferGeometry {
+/** Build a lightweight geometry sharing all base vertex/index buffers of `source`, ready for separate instance attributes. */
+export function shareBaseGeometry({ geometry: source, lining }: Pick<Model, 'geometry' | 'lining'>): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry();
   for (const [name, attr] of Object.entries(source.attributes)) geometry.setAttribute(name, attr);
   if (lining) geometry.setAttribute('slot', lining);
@@ -327,9 +328,10 @@ export class Crowd {
   /** Per instance: the pose frame, and the outfit row. */
   look: THREE.InstancedBufferAttribute;
   ankle: THREE.InstancedBufferAttribute;
+  private bridge?: THREE.InstancedBufferAttribute;
   count = 0;
 
-  constructor(model: Model, capacity: number, outfits: Float32Array) {
+  constructor(model: Model, capacity: number, outfits: Float32Array, onBridge = false) {
     this.model = model;
     this.capacity = capacity;
     const initial = Math.max(1, Math.min(capacity, CROWD_INITIAL));
@@ -379,6 +381,11 @@ export class Crowd {
     };
     // Every Crowd uses the exact same shader source (uPoses and uOutfits are uniforms), so share one WebGL program.
     material.customProgramCacheKey = () => 'crowd';
+    if (onBridge) {
+      this.bridge = bridgeLevels(initial);
+      geometry.setAttribute('bridgeLevel', this.bridge);
+      lightTravellers(material);
+    }
     this.mesh = new THREE.InstancedMesh(geometry, material, initial);
     this.mesh.name = `crowd-${info.id}`;
     this.mesh.count = 0;
@@ -408,6 +415,10 @@ export class Crowd {
     const newGeometry = shareBaseGeometry(this.model);
     newGeometry.setAttribute('look', newLook);
     newGeometry.setAttribute('ankle', newAnkle);
+    if (this.bridge) {
+      this.bridge = bridgeLevels(next, this.bridge);
+      newGeometry.setAttribute('bridgeLevel', this.bridge);
+    }
     this.look = newLook;
     this.ankle = newAnkle;
     this.mesh.geometry = newGeometry;
@@ -427,12 +438,13 @@ export class Crowd {
   }
 
   /** Add one person; false when this model's crowd is full. */
-  add(x: number, y: number, h: number, facing: number, frame: number, outfit: number, size = 1, hipPitch = 0, hipHeight = 0, anklePitch = 0): boolean {
+  add(x: number, y: number, h: number, facing: number, frame: number, outfit: number, size = 1, hipPitch = 0, hipHeight = 0, anklePitch = 0, bridge = 0): boolean {
     if (this.count >= this.capacity) return false;
     if (this.count >= this.allocated) this.grow(this.count + 1);
     this.mesh.setMatrixAt(this.count, placement(matrix, x, y, h, facing, size, size, size));
     this.look.setXYZW(this.count, frame, outfit, hipPitch, hipHeight);
     this.ankle.setX(this.count, anklePitch);
+    this.bridge?.setX(this.count, bridge);
     this.count += 1;
     return true;
   }
@@ -442,5 +454,6 @@ export class Crowd {
     uploadInstances(this.mesh.instanceMatrix, this.count);
     uploadInstances(this.look, this.count);
     uploadInstances(this.ankle, this.count);
+    if (this.bridge) uploadInstances(this.bridge, this.count);
   }
 }
