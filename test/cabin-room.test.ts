@@ -36,7 +36,7 @@ it.each(Object.values(AIRCRAFT))('keeps the entrance, aisles and sightlines clea
         const y = side * (0.459 + (i + 0.5) * (width - 0.02) / count);
         for (const [h, inset] of [[0.60, 0.493], [1.023, 0.547]]) {
           const hit = through(door, y, h, 1, 0, 0);
-          expect(hit.object.name).toBe('cabin-forward-bulkhead');
+          expect(hit.object.name).toBe('cabin-service');
           expect(cabin.fore - hit.point.x).toBeCloseTo(inset, 3);
           expect(hit.distance).toBeGreaterThan(0.65);
         }

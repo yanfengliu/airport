@@ -104,57 +104,61 @@ export function serviceWall(c: Cabin, deck: CabinDeck, ceiling: number): CabinPa
   b.block(back - 0.096, -0.266, 0.94, 0.047, 0.026, 0.185, ALLOY, 0.012);
   placard(b, back - 0.055, 0, 1.555, -1, 0).words('CREW', 0, 0.044, white);
 
-  const bank = deck.wall - 0.439, n = Math.floor((bank - 0.04) / (HALF_CART.width + 0.013));
+  const bank = deck.wall - 0.439;
+  for (const side of [-1, 1]) cartBank(b, back, side * (0.439 + bank / 2), bank, ceiling, side);
+  return b;
+}
+
+// Position each cart and appliance relative to the centre of its own
+// counter. A centre galley can use the same inserts as the entry banks.
+export function cartBank(b: CabinParts, back: number, y: number, bank: number, ceiling: number, side: number): void {
+  const n = Math.floor((bank - 0.04) / (HALF_CART.width + 0.013));
   // Leave 5 mm between the cart and back panel. The retaining arm
   // projects into the vestibule further than the worktop does.
   const pitch = (bank - 0.04) / n, lip = back - (HALF_CART.depth + 0.019);
-  for (const side of [-1, 1]) {
-    const y = side * (0.439 + bank / 2);
-    b.block(back - 0.003, y, 0.525, 0.012, bank, 1.05, DARK);
-    b.block(back - 0.215, y, 0.002, 0.422, bank - 0.04, 0.001, DARK);
-    // Stainless splashback, with a warm gradient below the work light.
-    const first = b.vertexCount;
-    for (const [v,z] of [[1,0],[-1,0],[-1,1],[1,1]]) {
-      const tint = z ? rgb(0xfff0d4) : rgb(0x687d8c);
-      b.vertex(back - 0.01, y + v * bank/2, 1.11 + 0.26*z, -1,0,0,tint);
-    }
-    b.quad(first, first+1, first+2, first+3);
-    for (const dir of [-1,1]) {
-      b.block(back - 0.211, y + dir * (bank / 2 - 0.01), ceiling / 2, 0.422, 0.02, ceiling, ALLOY, 0.008);
-    }
-    b.block(back - 0.22, y, 1.072, 0.44, bank, 0.054, DARK, 0.01);
-    b.block(back - 0.223, y, 1.104, 0.446, bank, 0.014, ALLOY, 0.007);
-    b.block(lip - 0.018, y, 1.115, 0.018, bank, 0.041, PORCELAIN, 0.008);
-    b.block(back - 0.114, y, 1.69, 0.224, bank - 0.03, 0.62, EDGE);
-    b.block(back - 0.207, y, 1.385, 0.408, bank - 0.03, 0.042, EDGE);
-    b.block(back - 0.207, y, (ceiling + 1.964) / 2, 0.408, bank - 0.03, ceiling - 1.964, EDGE);
-    b.block(back - 0.312, y, 1.361, 0.141, bank - 0.065, 0.009, 0xffedd3);
-    light(b, back - 0.312, y, 1.356, 0.116, bank - 0.089, warm);
-    for (let i = 0; i < n; i++) {
-      const cy = side * (0.459 + pitch * (i + 0.5));
-      galleyCart(b, lip + 0.007, cy, i === n - 1 ? 0x6a8287 : DOOR);
-      b.block(lip - 0.019, cy, 1.023, 0.024, 0.034, 0.12, BRAKE);
-      b.block(lip - 0.036, cy, 1.052, 0.013, 0.015, 0.015, ALLOY);
-      const brew = side < 0 && i === 1;
-      const oven = i === 0 || (side === 1 && i === 1);
-      b.block(lip + 0.155, cy, 1.683, brew ? 0.046 : 0.236, pitch - 0.014, 0.56, oven || brew ? DARK : PORCELAIN);
-      if (brew) {
-        for (const k of [-1,1]) b.block(lip + 0.154, cy + k*(pitch/2-0.019), 1.682, 0.23, 0.025, 0.56, DARK);
-        coffeeUnit(b, lip + 0.05, cy);
-      } else if (oven) {
-        b.block(lip + 0.028, cy, 1.615, 0.025, pitch - 0.044, 0.369, ALLOY);
-        b.block(lip + 0.01, cy, 1.592, 0.022, pitch - 0.106, 0.224, 0x34465a, 0.009);
-        for (let j = 0; j < 4; j++) b.block(lip - 0.002, cy, 1.516 + j * 0.051, 0.003, pitch - 0.126, 0.005, 0x41566b);
-        b.block(lip - 0.008, cy, 1.754, 0.048, pitch - 0.078, 0.028, PORCELAIN, 0.009);
-        for (let j = 0; j < 4; j++) b.block(lip + 0.031, cy - 0.064 + j * 0.044, 1.855, 0.018, 0.023, 0.019, j ? EDGE : 0x72d7af);
-        for (let j = 0; j < 3; j++) b.block(lip + 0.031, cy, 1.905 + j * 0.013, 0.016, pitch - 0.089, 0.005, EDGE);
-      } else {
-        b.block(lip + 0.032, cy, 1.532, 0.024, 0.124, 0.066, DARK);
-        b.block(lip + 0.02, cy, 1.537, 0.026, 0.103, 0.041, ALLOY);
-      }
+  b.block(back - 0.003, y, 0.525, 0.012, bank, 1.05, DARK);
+  b.block(back - 0.215, y, 0.002, 0.422, bank - 0.04, 0.001, DARK);
+  // Stainless splashback, with a warm gradient below the work light.
+  const first = b.vertexCount;
+  for (const [v,z] of [[1,0],[-1,0],[-1,1],[1,1]]) {
+    const tint = z ? rgb(0xfff0d4) : rgb(0x687d8c);
+    b.vertex(back - 0.01, y + v * bank/2, 1.11 + 0.26*z, -1,0,0,tint);
+  }
+  b.quad(first, first+1, first+2, first+3);
+  for (const dir of [-1,1]) {
+    b.block(back - 0.211, y + dir * (bank / 2 - 0.01), ceiling / 2, 0.422, 0.02, ceiling, ALLOY, 0.008);
+  }
+  b.block(back - 0.22, y, 1.072, 0.44, bank, 0.054, DARK, 0.01);
+  b.block(back - 0.223, y, 1.104, 0.446, bank, 0.014, ALLOY, 0.007);
+  b.block(lip - 0.018, y, 1.115, 0.018, bank, 0.041, PORCELAIN, 0.008);
+  b.block(back - 0.114, y, 1.69, 0.224, bank - 0.03, 0.62, EDGE);
+  b.block(back - 0.207, y, 1.385, 0.408, bank - 0.03, 0.042, EDGE);
+  b.block(back - 0.207, y, (ceiling + 1.964) / 2, 0.408, bank - 0.03, ceiling - 1.964, EDGE);
+  b.block(back - 0.312, y, 1.361, 0.141, bank - 0.065, 0.009, 0xffedd3);
+  light(b, back - 0.312, y, 1.356, 0.116, bank - 0.089, warm);
+  for (let i = 0; i < n; i++) {
+    const cy = y + side * pitch * (i - (n - 1) / 2);
+    galleyCart(b, lip + 0.007, cy, i === n - 1 ? 0x6a8287 : DOOR);
+    b.block(lip - 0.019, cy, 1.023, 0.024, 0.034, 0.12, BRAKE);
+    b.block(lip - 0.036, cy, 1.052, 0.013, 0.015, 0.015, ALLOY);
+    const brew = side < 0 && i === 1;
+    const oven = i === 0 || (side === 1 && i === 1);
+    b.block(lip + 0.155, cy, 1.683, brew ? 0.046 : 0.236, pitch - 0.014, 0.56, oven || brew ? DARK : PORCELAIN);
+    if (brew) {
+      for (const k of [-1,1]) b.block(lip + 0.154, cy + k*(pitch/2-0.019), 1.682, 0.23, 0.025, 0.56, DARK);
+      coffeeUnit(b, lip + 0.05, cy);
+    } else if (oven) {
+      b.block(lip + 0.028, cy, 1.615, 0.025, pitch - 0.044, 0.369, ALLOY);
+      b.block(lip + 0.01, cy, 1.592, 0.022, pitch - 0.106, 0.224, 0x34465a, 0.009);
+      for (let j = 0; j < 4; j++) b.block(lip - 0.002, cy, 1.516 + j * 0.051, 0.003, pitch - 0.126, 0.005, 0x41566b);
+      b.block(lip - 0.008, cy, 1.754, 0.048, pitch - 0.078, 0.028, PORCELAIN, 0.009);
+      for (let j = 0; j < 4; j++) b.block(lip + 0.031, cy - 0.064 + j * 0.044, 1.855, 0.018, 0.023, 0.019, j ? EDGE : 0x72d7af);
+      for (let j = 0; j < 3; j++) b.block(lip + 0.031, cy, 1.905 + j * 0.013, 0.016, pitch - 0.089, 0.005, EDGE);
+    } else {
+      b.block(lip + 0.032, cy, 1.532, 0.024, 0.124, 0.066, DARK);
+      b.block(lip + 0.02, cy, 1.537, 0.026, 0.103, 0.041, ALLOY);
     }
   }
-  return b;
 }
 
 function light(b: CabinParts, x: number, y: number, h: number, w: number, d: number, colour: RGB): void {

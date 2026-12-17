@@ -48,3 +48,26 @@ it('carries the widebody exits through both skins and clears the whole cross-ais
   }
   expect(doors).toBeGreaterThanOrEqual(12);
 });
+
+it('fits four retained carts in the 777 centre galley without narrowing either aisle', () => {
+  const room = new CabinRoom(AIRCRAFT.B77W, 1, 0), { floor, aisles } = room.deck;
+  const ray = new Raycaster(), x = cabinOf(AIRCRAFT.B77W).exits[1].x;
+  room.group.updateMatrixWorld(true);
+  const bank = room.group.getObjectByName('cabin-service')!;
+  for (const i of [-1.5, -0.5, 0.5, 1.5]) {
+    const y = i * 0.345;
+    // The latch centre is 665 mm from the door line. Its outer face
+    // projects another 12 mm towards that line.
+    for (const [h, fromDoor] of [[0.60, 0.707], [1.023, 0.653]]) {
+      ray.set(new Vector3(x, floor + h, -y), new Vector3(1, 0, 0));
+      expect(ray.intersectObject(bank)[0].distance).toBeCloseTo(fromDoor, 3);
+    }
+  }
+  for (const y of aisles) {
+    for (const dy of [-0.49, 0, 0.49]) for (const h of [0.04, 0.63, 1.02, 1.12, 1.54, 1.95]) {
+      ray.set(new Vector3(x, floor + h, -y - dy), new Vector3(1, 0, 0));
+      expect(ray.intersectObject(bank)[0]?.distance ?? Infinity).toBeGreaterThan(1.7);
+    }
+  }
+  room.dispose();
+});

@@ -10,6 +10,7 @@ import { CEILING } from './cabin-bin.ts';
 import { serviceWall, cabinLighting, doorMarker } from './cabin-service.ts';
 import { CabinLockers } from './cabin-lockers.ts';
 import { CabinLight } from './cabin-light.ts';
+import { crossingFittings } from './cabin-crossing.ts';
 
 function cabinFinish(light: CabinLight): THREE.Material {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, side: THREE.DoubleSide });
@@ -93,7 +94,9 @@ export class CabinRoom {
     put(floorParts(c, d, outer), 'floor');
     if (c.decks.length > 1) put(forwardStair(c, level), 'stairs');
     this.group.add(...cabinSeats(d, this.material));
-    put(serviceWall(c, d, CEILING), 'forward-bulkhead');
+    const service = serviceWall(c, d, CEILING);
+    crossingFittings(service, c, d);
+    put(service, 'service');
     put(aftBulkhead(c, d), 'aft-bulkhead');
     for (const sign of [-1, 1]) {
       const { rim, panel } = cabinWall(c, d, sign, outer, !level && sign === side);
