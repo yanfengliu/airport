@@ -1,4 +1,4 @@
-import { Matrix4, Vector3 } from 'three';
+import { Matrix4, Ray, Vector3 } from 'three';
 import { expect, it } from 'vitest';
 import { cabinOf } from '../src/shared/cabin.ts';
 import { CONFIG } from '../src/sim/config.ts';
@@ -128,4 +128,56 @@ it('keeps the right hand on every telescoping handle through the turn from the b
     }
   }
   expect(error).toBeLessThan(0.0001);
+});
+
+it('keeps the waistband behind the front and back of the jacket through a short stride', () => {
+  const ray = new Ray(), hit = new Vector3();
+  const roller = travelModel(models, bags[0], -1)!;
+  const tested: string[] = [];
+  for (const [id] of TRAVELLERS) {
+    const actor = withClaimMotions(models.get(id)!, 'adult'), rig = new CabinRig(actor);
+    const { position, bone, slot } = actor.geometry.attributes;
+    const parts = actor.info.parts!, index = actor.geometry.index!.array;
+    const points = new Map<number, Vector3>();
+    const faces: [number, number, number, boolean][] = [];
+    let swings = false;
+    for (let i = 0; i < index.length; i += 3) {
+      const tri = [index[i], index[i + 1], index[i + 2]];
+      const part = parts[slot.getX(tri[0])];
+      if (part !== 'bottom' && part !== 'coat' && part !== 'Catalog cloth') continue;
+      if (!tri.every(j => [0, 14, 18].includes(bone.getX(j)) && parts[slot.getX(j)] === part)) continue;
+      if (part !== 'bottom' && tri.some(j => bone.getX(j) !== 0)) swings = true;
+      for (const j of tri) if (!points.has(j)) points.set(j, new Vector3());
+      faces.push([tri[0], tri[1], tri[2], part === 'bottom']);
+    }
+    if (!swings || !faces.some(f => f[3])) continue;
+    let worst = -Infinity;
+    for (const bag of [undefined, roller]) for (let step = 0; step < 8; step++) {
+      const [first, count] = actor.info.poses![bag ? 'pullRight' : 'walk'];
+      const phase = step / 8;
+      aisleMotion(rig, first + Math.floor(count * phase), 1, bag, new Matrix4(), 1, phase);
+      const hip = rig.joint(0).y;
+      for (const [j, v] of points) v.fromBufferAttribute(position, j).applyMatrix4(rig.pose[bone.getX(j)]);
+      // Only rays that actually hit both layers count. The trousers
+      // should remain fully visible below the moving edge of the coat.
+      for (const side of [-1, 1]) for (const x of [-.12, -.09, -.06, .06, .09, .12]) {
+        for (const dy of [-.06, -.03, 0, .03]) {
+          ray.origin.set(x, hip + dy, side);
+          ray.direction.set(0, 0, -side);
+          let jacket = -Infinity, trousers = -Infinity;
+          for (const [a, b, c, bottom] of faces) {
+            if (!ray.intersectTriangle(points.get(a)!, points.get(b)!, points.get(c)!, true, hit)) continue;
+            if (bottom) trousers = Math.max(trousers, side * hit.z);
+            else jacket = Math.max(jacket, side * hit.z);
+          }
+          if (jacket > 0) worst = Math.max(worst, trousers - jacket);
+        }
+      }
+    }
+    expect(Number.isFinite(worst), id).toBe(true);
+    expect(worst, id).toBeLessThan(0);
+    tested.push(id);
+  }
+  expect(tested).toContain('winter-ski-traveller');
+  expect(tested.length).toBeGreaterThan(1);
 });

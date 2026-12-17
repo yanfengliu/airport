@@ -4,7 +4,7 @@ import { pulledGrip } from './luggage.ts';
 import type { Model } from './library.ts';
 
 const straight = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), Math.PI);
-const fits = new WeakMap<Model, { crown: number; width: number[]; depth: number[]; hem: boolean }>();
+const fits = new WeakMap<Model, { crown: number; width: number[]; depth: number[]; hem: number }>();
 // The bulky winter hood, wide coat hems and backpacks are attached to
 // different bones. Measure each mesh once instead of assigning by name.
 function fittings(model: Model) {
@@ -12,14 +12,14 @@ function fittings(model: Model) {
   if (known) return known;
   const { bone, position } = model.geometry.attributes;
   const width = [0, 0, 0, 0], depth = [0, 0, 0, 0];
-  let crown = 0, hem = false;
+  let crown = 0, hem = Infinity;
   for (let i = 0; i < position.count; i++) {
     const b = bone.getX(i), z = Math.abs(position.getZ(i));
     if (b < 4) {
       width[b] = Math.max(width[b], Math.abs(position.getX(i)));
       depth[b] = Math.max(depth[b], z);
     }
-    if (b >= 14 && b <= 19 && (z > 0.22 || Math.abs(position.getX(i)) > 0.226)) hem = true;
+    if (b >= 14 && b <= 19 && (z > 0.22 || Math.abs(position.getX(i)) > 0.226)) hem = Math.min(hem, position.getY(i));
     crown = Math.max(crown, position.getY(i));
   }
   const fit = { crown, width, depth, hem };
@@ -97,8 +97,13 @@ export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Mod
     bones[ankle].makeTranslation(0, lift, z);
     bones[ankle + 1].copy(bones[ankle]);
     rig.reach(thigh, bind[ankle], rig.joint(ankle), new Vector3(i ? -0.018 : 0.018, 0, 1));
-    if (fit.hem) {
-      for (const b of [thigh, thigh + 1]) bones[b].scale(new Vector3(0.84, 1, 0.56));
+    if (fit.hem < Infinity) {
+      // The waistband follows the hips, but the hem swings with the thigh.
+      // Keep short jackets round enough to cover the waistband. Long coats
+      // still need the deeper tuck to clear the roller at the knees.
+      const jacket = fit.hem > (bind[thigh].y + bind[thigh + 1].y) / 2;
+      bones[thigh].scale(new Vector3(0.84, 1, jacket ? 0.84 : 0.56));
+      bones[thigh + 1].scale(new Vector3(0.84, 1, 0.56));
     }
   }
   // Ease soft clothing inwards around the bins and tuck both elbows in.
