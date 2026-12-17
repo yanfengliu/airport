@@ -10,7 +10,7 @@ import { cabinPassenger } from '../models/cabin-pose.ts';
 import { Crowd, outfitTable, placement, type Model, type Models } from '../models/library.ts';
 import { LuggageBatches, personalStyle, travelModel } from '../models/luggage.ts';
 import { onStair, stairCarry, StairActor, carryWeight } from '../models/stair-motion.ts';
-import { aisleMotion, aisleStride } from '../models/aisle-motion.ts';
+import { aisleHeadroom, aisleMotion, aisleStride } from '../models/aisle-motion.ts';
 import { CabinRig, ease } from '../models/cabin-rig.ts';
 import { CabinActors } from './cabin-actors.ts';
 import { memberTraits } from './party-members.ts';
@@ -194,7 +194,7 @@ export class CabinPassengers {
     const beside = companions ? ease((-distance - 1.8) / pace) : 0;
     const following = approach - CONFIG.turnaround.bridge.rollerSpacing;
     const across = ease((following - transition / 2) / pace);
-    const { pose, retract } = aisleMotion(actor.rig, frame, look.size, roller, this.matrix, step, gait / pace + offset, across, tilt, beside);
+    const { pose, retract } = aisleMotion(actor.rig, frame, look.size, roller, this.matrix, step, gait / pace + offset, { across, tilt, beside });
     if (!bridge?.tail) actor.draw(pose, x, y, h, face, look.outfit, look.size);
     if (style && roller) {
       this.matrix.premultiply(placement(this.origin, x, y, h, face));
@@ -283,7 +283,8 @@ export class CabinPassengers {
         file ??= this.passage(look);
         const pace = aisleStride(look.size) * (look.child ? 0.76 : 1);
         const cycles = (p.inbound ? -1 : 1) * p.distance / pace + traits.phaseOffset;
-        ({ pose, retract } = aisleMotion(file.rig, frame, look.size, roller, this.matrix, 1, cycles));
+        const headroom = aisleHeadroom(route, p.distance);
+        ({ pose, retract } = aisleMotion(file.rig, frame, look.size, roller, this.matrix, 1, cycles, { headroom }));
       }
       if (stair !== undefined) {
         let moving = this.steps.get(crowd);

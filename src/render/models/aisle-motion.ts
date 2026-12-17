@@ -1,10 +1,22 @@
 import { Matrix4, Quaternion, Vector3 } from 'three';
+import type { CabinRoute } from '../../sim/terminal/cabin-route.ts';
+import { CEILING } from '../../shared/cabin-overheads.ts';
 import { type CabinRig, ease } from './cabin-rig.ts';
 import { pulledGrip } from './luggage.ts';
 import type { Model } from './library.ts';
 
+// The sill liner starts at 1.980 m, the low stair lamp at 1.983 m.
+// Keep 8 mm of space here and under the recessed aisle lighting.
+const SILL_LIMIT = 1.972, AISLE_LIMIT = CEILING - 0.019 - 0.008;
+export function aisleHeadroom(route: CabinRoute, distance: number): number {
+  const straight = route.legs.at(-1)!;
+  const clear = distance - straight.start - (route.seat.deck ? 0.60 : 0);
+  const room = ease(Math.min(clear, route.length - distance) / 1.1);
+  return SILL_LIMIT + (AISLE_LIMIT - SILL_LIMIT) * room;
+}
+
 const straight = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), Math.PI);
-const fits = new WeakMap<Model, { crown: number; width: number[]; depth: number[]; hem: number }>();
+const fits = new WeakMap<Model, { crown: number; hat: number[]; width: number[]; depth: number[]; hem: number }>();
 // The bulky winter hood, wide coat hems and backpacks are attached to
 // different bones. Measure each mesh once instead of assigning by name.
 function fittings(model: Model) {
@@ -13,6 +25,7 @@ function fittings(model: Model) {
   const { bone, position } = model.geometry.attributes;
   const width = [0, 0, 0, 0], depth = [0, 0, 0, 0];
   let crown = 0, hem = Infinity;
+  const hat: number[] = [];
   for (let i = 0; i < position.count; i++) {
     const b = bone.getX(i), z = Math.abs(position.getZ(i));
     if (b < 4) {
@@ -20,9 +33,11 @@ function fittings(model: Model) {
       depth[b] = Math.max(depth[b], z);
     }
     if (b >= 14 && b <= 19 && (z > 0.22 || Math.abs(position.getX(i)) > 0.226)) hem = Math.min(hem, position.getY(i));
-    crown = Math.max(crown, position.getY(i));
+    const y = position.getY(i);
+    crown = Math.max(crown, y);
+    if (y > 1.67 && (b === 5 || b >= 22)) hat.push(y, position.getZ(i));
   }
-  const fit = { crown, width, depth, hem };
+  const fit = { crown, hat, width, depth, hem };
   fits.set(model, fit);
   return fit;
 }
@@ -68,10 +83,19 @@ function upright(rig: CabinRig, scale: number, bag: Model, matrix: Matrix4, amou
   return { hand: hand.divideScalar(scale), retract };
 }
 
+interface AisleFit {
+  /** The three stages of moving a roller in from the bridge. */
+  across?: number;
+  tilt?: number;
+  beside?: number;
+  headroom?: number;
+}
+
 /** The ordinary travel matrix is in actor-local metres, facing +Z. Use the
  * same short pace behind a roller even if this passenger has no bag. */
 export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Model | undefined,
-  matrix: Matrix4, amount: number, phase?: number, across = 1, tilt = amount, beside = 0): { pose: Float32Array; retract: number } {
+  matrix: Matrix4, amount: number, phase?: number, fitAt: AisleFit = {}): { pose: Float32Array; retract: number } {
+  const { across = 1, tilt = amount, beside = 0, headroom = SILL_LIMIT } = fitAt;
   rig.sample(frame);
   if (amount <= 0) return { pose: rig.finish(), retract: 0 };
   const { pose: bones, bind } = rig;
@@ -92,6 +116,21 @@ export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Mod
   const returning = moving ? step * (ease(at) - 0.5) - offset : -0.044;
   const rise = moving ? (child ? 0.054 : 0.074) * Math.sin(Math.PI * at) ** 2 : 0;
   let height = bind[14].y - 0.022 - 0.029 * swing * swing;
+  // Bend at the neck before lowering the hips under the door frame.
+  // A brim can become the highest point as the wearer looks down.
+  let pitch = 0, crown = fit.crown;
+  const pivot = bind[4].y, limit = headroom / size;
+  if (!child && crown * size > SILL_LIMIT && headroom < AISLE_LIMIT) {
+    const open = (headroom - SILL_LIMIT) / (AISLE_LIMIT - SILL_LIMIT);
+    const tuck = 0.52 * (1 - Math.exp(-(crown * size - SILL_LIMIT) / 0.015));
+    // Straighten the legs first. Keep the chin down until the brim clears.
+    pitch = tuck * (1 - open ** 2);
+    const c = Math.cos(pitch), s = Math.sin(pitch);
+    crown = 0;
+    for (let j = 0; j < fit.hat.length; j += 2) {
+      crown = Math.max(crown, pivot + c * (fit.hat[j] - pivot) - s * fit.hat[j + 1]);
+    }
+  }
   if (!child) {
     // Reznick et al., level walk at 0.8 m/s (doi:10.6084/m9.figshare.14558184).
     // About 5 degrees at contact, 12 on loading, then straighten over the foot.
@@ -104,12 +143,17 @@ export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Mod
     height = Math.min(
       bind[16].y + Math.sqrt(span2 - (planted + offset + turn) ** 2),
       bind[16].y + rise + Math.sqrt(span2 - (returning + offset - turn) ** 2),
-      bind[14].y + 1.972 / size - fit.crown,
+      bind[14].y + limit - crown,
     );
   }
   const torso = new Matrix4().makeRotationY(heading).setPosition(0, height, child ? 0 : -offset)
     .multiply(new Matrix4().makeTranslation(0, -bind[14].y, 0));
   for (let b = 0; b < bones.length; b++) bones[b].copy(torso);
+  if (pitch) {
+    const nod = torso.clone().multiply(new Matrix4().makeTranslation(0, pivot, 0))
+      .multiply(new Matrix4().makeRotationX(pitch)).multiply(new Matrix4().makeTranslation(0, -pivot, 0));
+    for (let b = 4; b < bones.length; b++) if (b <= 5 || b >= 22) bones[b].copy(nod);
+  }
   for (const thigh of [14, 18]) {
     const ankle = thigh + 2, stance = (thigh === 14) === left;
     const lift = stance ? 0 : rise;
