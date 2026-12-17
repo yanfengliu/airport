@@ -14,6 +14,7 @@ import { bridgeExtension, doorFor, parkedDrum, sillPlateLength, tunnelSpan } fro
 export { doorFor } from '../../shared/jet-bridge.ts';
 import { JointWalls, jointRoofAndFloor } from './joint-walls.ts';
 import { sillPlates } from './sill-plate.ts';
+import { bridgeLanding } from './bridge-landings.ts';
 import type { Aircraft } from '../../sim/airside/aircraft.ts';
 import { MeshBuilder, box } from '../builder.ts';
 import { flatMaterial, type Model, type Models } from '../models/library.ts';
@@ -24,6 +25,8 @@ const LEGS_LEAST = 0.1;
 
 /** The moving parts of Polyfork's bridge, each drawn once per bridge end. */
 interface Parts {
+  rotor: THREE.InstancedMesh;
+  landing: THREE.InstancedMesh;
   tunnel: THREE.InstancedMesh;
   cab: THREE.InstancedMesh;
   wheels: THREE.InstancedMesh;
@@ -83,7 +86,12 @@ export class BridgeLayer {
         m.name = name;
         return m;
       };
-      this.parts = { tunnel: mesh(got.tunnel, 'jet-bridge-tunnels'), cab: mesh(got.cab, 'jet-bridge-cabs'), wheels: mesh(got.wheels, 'jet-bridge-wheels'), legs: mesh(got.legs, 'jet-bridge-legs'), lift: mesh(got.lift, 'jet-bridge-lifts') };
+      this.parts = {
+        rotor: bridgeLanding(JET_BRIDGE.tunnel[0] - JET_BRIDGE.rotunda, capacity, material),
+        landing: bridgeLanding(JET_BRIDGE.drum - JET_BRIDGE.tunnel[1], capacity, material),
+        tunnel: mesh(got.tunnel, 'jet-bridge-tunnels'), cab: mesh(got.cab, 'jet-bridge-cabs'),
+        wheels: mesh(got.wheels, 'jet-bridge-wheels'), legs: mesh(got.legs, 'jet-bridge-legs'), lift: mesh(got.lift, 'jet-bridge-lifts'),
+      };
       this.cabWalls = new JointWalls(got.cab.geometry, JET_BRIDGE.cabFloor, JET_BRIDGE.drum, material, capacity);
       this.parts.cab.geometry = jointRoofAndFloor(got.cab.geometry, JET_BRIDGE.cabFloor);
       this.boxes = null;
@@ -210,6 +218,11 @@ export class BridgeLayer {
     const m = this.matrix;
     m.set(c * sx, 0, s, end.x0 + c * b, slope, 1, 0, base - slope * back, -s * sx, 0, c, -(end.y0 + s * b), 0, 0, 0, 1);
     parts.tunnel.setMatrixAt(i, m);
+    // The two level landing plates face each other along the tunnel.
+    m.set(c, 0, s, end.x0, 0, 1, 0, end.height, -s, 0, c, -end.y0, 0, 0, 0, 1);
+    parts.rotor.setMatrixAt(i, m);
+    m.set(-c, 0, -s, tipX, 0, 1, 0, cabHeight, s, 0, -c, -tipY, 0, 0, 0, 1);
+    parts.landing.setMatrixAt(i, m);
     // The cab turns on the middle of its drum, at the tip, its floor raised with the tunnel's front.
     m.set(kx, 0, ky, tipX - kx * J.drum, 0, 1, 0, rise, -ky, 0, kx, -(tipY - ky * J.drum), 0, 0, 0, 1);
     parts.cab.setMatrixAt(i, m);

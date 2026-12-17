@@ -184,6 +184,23 @@ describe('looking into jet bridges', () => {
           if (!open && SHOULDER_CASES.has(`${line.stand}/${type.id}`)) {
             for (const error of shoulderContacts(walkway, drawn, family)) faults.push(`${line.stand}/${type.id}: ${error}`);
           }
+          if (open) {
+            // The centreline meets the circular floor even when an outer
+            // shoe can step into the gap left by the old straight opening.
+            const [back, front] = walkway.slice(-5);
+            const theta = Math.atan2(front.y - back.y, front.x - back.x);
+            const c = Math.cos(theta), s = Math.sin(theta);
+            const down = new THREE.Vector3(0, -1, 0);
+            for (const [p, sign] of [[back, 1], [front, -1]] as const) {
+              for (const offset of [-0.55, -0.16, 0, 0.16, 0.55]) for (const dist of [-0.016, 0.016]) {
+                const at = new THREE.Vector3(p.x + dist * sign * c - offset * s, p.height + 0.2, -p.y - dist * sign * s - offset * c);
+                const hit = new THREE.Raycaster(at, down, 0, 0.3).intersectObjects(drawn, false)[0];
+                if (!hit || Math.abs(hit.point.y - p.height) > 0.014) {
+                  faults.push(`${line.stand}/${type.id}: broken floor at ${p === back ? 'rotunda' : 'cab'}, ${offset} m across`);
+                }
+              }
+            }
+          }
           for (let j = 1; j < walkway.length; j++) {
             const [p, q] = [walkway[j - 1], walkway[j]].map(at => new THREE.Vector3(at.x, at.height, -at.y));
             const delta = q.clone().sub(p), length = delta.length();
