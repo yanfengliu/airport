@@ -5,6 +5,8 @@ import { CONFIG } from '../src/sim/config.ts';
 import { AIRCRAFT } from '../src/sim/fleet.ts';
 import { TRAVELLERS, CHILD } from '../src/render/dynamic/people-layer.ts';
 import { placeTravelBag } from '../src/render/dynamic/travel-bag.ts';
+import { CabinActors } from '../src/render/dynamic/cabin-actors.ts';
+import { FootShadows } from '../src/render/dynamic/foot-shadows.ts';
 import { CabinRig } from '../src/render/models/cabin-rig.ts';
 import { aisleMotion, aisleStride } from '../src/render/models/aisle-motion.ts';
 import { claimPalm, withClaimMotions } from '../src/render/models/claim-motion.ts';
@@ -14,6 +16,33 @@ import { loadModelsFromDisk } from './helpers/models.ts';
 const ids = [...TRAVELLERS.map(([id]) => id), CHILD];
 const bags = [...new Set(Array.from({ length: 64 }, (_, i) => personalStyle(-i - 1)))];
 const models = loadModelsFromDisk([...ids, ...bags]);
+
+it('grows the live pose rows together and measures each new foot contact even at a reused index', () => {
+  const actor = models.get(ids[0])!, rig = new CabinRig(actor);
+  const crowd = new CabinActors(actor, 1, 40), shadows = new FootShadows(40);
+  const before = actor.poses!.slice();
+  const shoe = shadows.mesh.geometry.getAttribute('leftSole');
+  for (const count of [1, 37, 2]) {
+    crowd.begin();
+    for (let i = 0; i < count; i++) {
+      rig.sample(actor.info.poses!.stand[0]);
+      for (const bone of [16, 17]) rig.pose[bone].elements[13] += (i + count) / 100;
+      crowd.draw(rig.finish(), 0, 0, 0, 0, 0, 1);
+    }
+    crowd.end();
+    shadows.update([], [crowd]);
+    expect(shadows.mesh.count).toBe(count);
+    const offset = actor.info.poses!.stand[0] * rig.result.length;
+    for (let i = 0; i < count; i++) {
+      const frame = crowd.look.getX(i);
+      const k = 16 * 12 + 7;
+      const delta = crowd.model.poses![frame * rig.result.length + k] - before[offset + k];
+      expect(delta).toBeCloseTo((i + count) / 100);
+      expect(shoe.getZ(i)).toBeCloseTo(delta, 2);
+    }
+  }
+  expect(actor.poses).toEqual(before);
+});
 
 it('keeps both shoulders between the armrests and a grounded roller clear of two successive strides', () => {
   const gap = CONFIG.turnaround.bridge;

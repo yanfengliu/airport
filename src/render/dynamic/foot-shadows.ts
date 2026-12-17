@@ -4,19 +4,29 @@ import { FINISH_HEIGHT } from '../static/terminal-finishes.ts';
 
 // These are the foot and toe bones left planted by the Crowd shader during a reach.
 // Measure the two shoes in each pose once. The same frame can be worn by a whole crowd.
-const soles = new WeakMap<Model, Float32Array>();
-function soleTable(model: Model): Float32Array {
-  const prior = soles.get(model);
-  if (prior) return prior;
+const soles = new WeakMap<Model, { shoes: number[][]; table: Float32Array }>();
+function soleTable(model: Model, live: number): Float32Array {
+  let entry = soles.get(model);
+  if (entry && !live) return entry.table;
   const { position, bone } = model.geometry.attributes;
   const poses = model.poses!, stride = model.info.bones! * 12;
-  const frames = poses.length / stride;
-  const table = new Float32Array(frames * 6);
-  for (const [side, foot] of [16, 20].entries()) {
-    const shoe: number[] = [];
-    for (let i = 0; i < position.count; i++) {
-      if (bone.getX(i) === foot || bone.getX(i) === foot + 1) shoe.push(i);
-    }
+  const frames = live || poses.length / stride;
+  if (!entry) {
+    const shoes = [16, 20].map(foot => {
+      const shoe: number[] = [];
+      for (let i = 0; i < position.count; i++) {
+        if (bone.getX(i) === foot || bone.getX(i) === foot + 1) shoe.push(i);
+      }
+      return shoe;
+    });
+    entry = { shoes, table: new Float32Array(6 * poses.length / stride) };
+    soles.set(model, entry);
+  }
+  // The aisle has a new pose for each walker each frame. Only the
+  // vertex indices are reusable there. Recompute both contact points.
+  if (entry.table.length < frames * 6) entry.table = new Float32Array(6 * poses.length / stride);
+  const { table, shoes } = entry;
+  for (const [side, shoe] of shoes.entries()) {
     for (let f = 0; f < frames; f++) {
       let left = Infinity, right = -Infinity, front = -Infinity, back = Infinity, low = Infinity;
       for (const i of shoe) {
@@ -37,7 +47,6 @@ function soleTable(model: Model): Float32Array {
       table[o + 2] = low;
     }
   }
-  soles.set(model, table);
   return table;
 }
 
@@ -89,12 +98,11 @@ export class FootShadows {
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   }
 
-  update(crowds: Iterable<Crowd>): void {
+  private append(crowds: Iterable<Crowd>, count: number, live: boolean): number {
     const matrices = this.mesh.instanceMatrix;
-    let count = 0;
     for (const crowd of crowds) {
       if (!crowd.count) continue;
-      const table = soleTable(crowd.model);
+      const table = soleTable(crowd.model, live ? crowd.count : 0);
       const n = Math.min(crowd.count, matrices.count - count);
       matrices.array.set(crowd.mesh.instanceMatrix.array.subarray(0, 16 * n), count * 16);
       for (let i = 0; i < n; i++) {
@@ -104,8 +112,14 @@ export class FootShadows {
         count++;
       }
     }
+    return count;
+  }
+
+  update(crowds: Iterable<Crowd>, live?: Iterable<Crowd>): void {
+    const fixed = this.append(crowds, 0, false);
+    const count = live ? this.append(live, fixed, true) : fixed;
     this.mesh.count = count;
-    uploadInstances(matrices, count);
+    uploadInstances(this.mesh.instanceMatrix, count);
     uploadInstances(this.left, count);
     uploadInstances(this.right, count);
   }
