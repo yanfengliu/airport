@@ -207,6 +207,10 @@ export const CONFIG = {
     /** Minutes before departure at which boarding starts and at which doors close. */
     boardingStarts: { regional: 28, narrow: 36, wide: 50, super: 60 },
     doorsClose: 7,
+    /** Estimated seconds to notice a new gate, gather belongings and stand up as a party. */
+    gateNotice: [5, 180] as [number, number],
+    /** Existing boarding call radius, metres. After a move, stay near enough to hear it. */
+    gateCallRadius: 40,
     /**
      * Minutes before the doors close from which a passenger not yet at the gate runs for it, and
      * how fast, metres a second: about the pace of the characters' built-in run, which carries

@@ -1618,6 +1618,9 @@ export class People {
           return false;
         }
       }
+      // Reassigned on the way to a row, before stepping into the seat.
+      // Nobody needs to walk back to a seat they only held.
+      if (seat >= 0 && kind !== STEP.sit) this.seat[id] = -1;
       this.aim[id] = -1;
     }
     switch (kind) {

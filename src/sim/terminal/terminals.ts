@@ -822,6 +822,12 @@ export class Terminals {
   private readonly planned = new Set<number>();
   /** Departing parties of each visit that have not boarded. */
   private readonly partiesOf = new Map<number, Set<number>>();
+  /** Each party knows its own gate until it sees a change. Only revisit
+   * the list when the sign changes or the next party is due to move. */
+  private readonly gatePlans = new WeakMap<Visit, {
+    posted: Place; next: number;
+    parties: Map<number, { serial: number; gate: Place; notice: number; moved: boolean }>;
+  }>();
   private readonly deplaning = new Map<number, CabinExit>();
   private readonly boarding = new Set<number>();
   /** The posts held, by key: a place's id and server, or a shop's. */
@@ -1652,19 +1658,19 @@ export class Terminals {
     return id;
   }
 
-  private around(place: Place, radius: number, count: number, facing = NaN): number[] {
+  private around(place: Place, radius: number, count: number, facing = NaN, rng = this.rng): number[] {
     let list = this.pointsAround.get(place.id);
     if (!list) {
       list = [];
       const grid = this.plan.grids[place.floor];
       for (let k = 0; k < count * 3 && list.length < count; k += 1) {
-        const angle = this.rng.range(0, Math.PI * 2);
-        const r = Math.sqrt(this.rng.next()) * radius;
+        const angle = rng.range(0, Math.PI * 2);
+        const r = Math.sqrt(rng.next()) * radius;
         const cell = grid.cellAt(place.x + Math.cos(angle) * r, place.y + Math.sin(angle) * r);
         // Not against a wall, nor in among the furniture: a party standing there would poke through it.
         if (cell < 0 || grid.edge[cell] || grid.extra[cell]) continue;
-        const turn = Number.isNaN(facing) ? NaN : facing + this.rng.range(-0.6, 0.6);
-        list.push(this.people.addPoint(grid.cx[cell] + this.rng.range(-0.6, 0.6), grid.cy[cell] + this.rng.range(-0.6, 0.6), turn));
+        const turn = Number.isNaN(facing) ? NaN : facing + rng.range(-0.6, 0.6);
+        list.push(this.people.addPoint(grid.cx[cell] + rng.range(-0.6, 0.6), grid.cy[cell] + rng.range(-0.6, 0.6), turn));
       }
       if (!list.length) list.push(this.people.addPoint(place.x, place.y, facing));
       this.pointsAround.set(place.id, list);
@@ -1855,7 +1861,7 @@ export class Terminals {
    * first of them, or -1 when no row or table has room. Of the rows with room one is picked at
    * random, so a hall fills up unevenly, as halls do.
    */
-  private takeSeats(person: number, place: Place, kind: SeatKind): number {
+  private takeSeats(person: number, place: Place, kind: SeatKind, rng = this.rng, radius = Infinity): number {
     const groups = this.seatGroupsFor(place);
     if (!groups.length) return -1;
     const size = this.people.size[person] || 1;
@@ -1867,13 +1873,15 @@ export class Terminals {
       const table = kind !== 'gate';
       let free = 0;
       for (let i = 0; i < group.count; i += 1) {
-        free = this.seatFree(group.first + i) ? free + 1 : 0;
+        const seat = group.first + i;
+        const near = radius === Infinity || Math.hypot(this.fittings.seats[seat * 3] - place.x, this.fittings.seats[seat * 3 + 1] - place.y) <= radius;
+        free = near && this.seatFree(seat) ? free + 1 : 0;
         if (!table && free >= size) runs.push(group.first + i - size + 1);
       }
       if (table && free === group.count) runs.push(group.first);
     }
     if (!runs.length) return -1;
-    const first = this.rng.pick(runs);
+    const first = rng.pick(runs);
     for (let i = 0; i < size; i += 1) this.seatHolder[first + i] = person;
     this.people.seat[person] = first;
     return first;
@@ -3241,12 +3249,62 @@ export class Terminals {
     }
     const shops = this.shopsNear(holdroom).filter((shop) => this.canVisitShop(shop, this.people.size[person]));
     if (visit.boardingOpen || spare < 1500 || !shops.length || !this.rng.chance(0.7)) {
-      this.people.setScript(person, [STEP.walk, this.gateField(holdroom), STEP.notify, EVENT.atGate]);
+      this.walkToGate(person, visit, holdroom);
       return;
     }
     const shop = this.rng.pick(shops);
     this.activityPlace[person] = shop.id;
     this.people.setScript(person, [STEP.walk, this.field(shop), STEP.notify, EVENT.atShop]);
+  }
+
+  /** Remember the destination from the start of the walk. A change
+   * can catch someone on the way to a seat, or already sitting in it. */
+  private gatePlan(person: number, visit: Visit, gate: Place) {
+    let plan = this.gatePlans.get(visit);
+    if (!plan) this.gatePlans.set(visit, plan = { posted: gate, next: Infinity, parties: new Map() });
+    const serial = this.people.serial[person];
+    let party = plan.parties.get(person);
+    if (!party || party.serial !== serial) {
+      party = { serial, gate, notice: Infinity, moved: false };
+      plan.parties.set(person, party);
+    }
+    return party;
+  }
+
+  private walkToGate(person: number, visit: Visit, gate: Place): void {
+    if (!visit.boardingOpen) {
+      const party = this.gatePlan(person, visit, gate);
+      if (party.gate !== gate) party.moved = true;
+      party.gate = gate;
+      party.notice = Infinity;
+    }
+    // The ordinary walking step gets a seated party up through the aisle
+    // in front of its own row. Its seats become available as it stands.
+    this.people.setScript(person, [STEP.walk, this.gateField(gate), STEP.notify, EVENT.atGate]);
+  }
+
+  private announceGate(visit: Visit, now: number): void {
+    const plan = this.gatePlans.get(visit);
+    if (!plan) return;
+    const gate = this.holdroomOf(visit);
+    if (!gate || (gate === plan.posted && now < plan.next)) return;
+    const changed = plan.posted !== gate;
+    plan.posted = gate;
+    plan.next = Infinity;
+    const p = this.people;
+    for (const [id, party] of plan.parties) {
+      if (party.gate === gate || !p.alive[id] || p.serial[id] !== party.serial ||
+          p.visit[id] !== visit.id || !this.partiesOf.get(visit.id)?.has(id)) continue;
+      // A subsequent change supersedes the earlier notice. A party still
+      // at the reinstated gate can stay put. Seeing the sign on arrival
+      // also overrides the timer (atGate).
+      if (changed) {
+        const rng = this.rng.fork('gate notice ' + visit.id + ' ' + gate.id + ' ' + party.serial);
+        party.notice = now + rng.range(...CONFIG.turnaround.gateNotice);
+      }
+      if (now >= party.notice) this.walkToGate(id, visit, gate);
+      else plan.next = Math.min(plan.next, party.notice);
+    }
   }
 
   /** When boarding of a flight starts. */
@@ -3271,8 +3329,16 @@ export class Terminals {
       this.people.setScript(person, board);
       return;
     }
+    const party = this.gatePlan(person, visit, holdroom);
+    if (party.gate !== holdroom) {
+      this.walkToGate(person, visit, holdroom);
+      return;
+    }
+    const rng = party.moved ? this.rng.fork('new seat ' + visit.id + ' ' + holdroom.id + ' ' + party.serial) : this.rng;
     const until = [STEP.until, this.signalOf(visit)];
-    const seat = this.takeSeats(person, holdroom, 'gate');
+    // Seats shared with the next gate can be more than 50 m from the reader.
+    // After a move stay within earshot, standing here if no nearby row fits.
+    const seat = this.takeSeats(person, holdroom, 'gate', rng, party.moved ? CONFIG.turnaround.gateCallRadius : Infinity);
     if (seat >= 0) {
       this.people.setScript(person, [STEP.sit, seat, ...until, ...board]);
       if (placed) {
@@ -3284,10 +3350,10 @@ export class Terminals {
     }
     // No seat: a place to stand near the gate, one walked to straight without passing a wall, a
     // piece of furniture or a rope, if there is one.
-    const spots = this.around(holdroom, 16, 30, holdroom.heading);
+    const spots = this.around(holdroom, 16, 30, holdroom.heading, rng);
     const level = this.people.obstacles?.[holdroom.floor];
     const clear = level ? spots.filter((p) => !level.crosses(this.people.x[person], this.people.y[person], ...this.people.pointAt(p))) : spots;
-    this.people.setScript(person, [STEP.point, this.rng.pick(clear.length ? clear : spots), ...until, ...board]);
+    this.people.setScript(person, [STEP.point, rng.pick(clear.length ? clear : spots), ...until, ...board]);
   }
 
   /** A departing party has reached the shop, café or lounge it made for: it browses, eats or sits, then goes to its gate. */
@@ -3302,10 +3368,9 @@ export class Terminals {
     const keep = CONFIG.travellers.keepTime;
     const meant = this.rng.range(...keep.stay);
     const dwell = Math.round(Math.min(spare - keep.margin, meant));
-    const toGate = [STEP.walk, this.gateField(holdroom), STEP.notify, EVENT.atGate];
     if (dwell < 120 || visit.boardingOpen || !this.canVisitShop(shop, this.people.size[person])) {
       this.activityPlace[person] = -1;
-      this.people.setScript(person, toGate);
+      this.walkToGate(person, visit, holdroom);
       return;
     }
     const aisles = this.aislePoints.get(shop.id);
@@ -3465,7 +3530,7 @@ export class Terminals {
     this.activityPlace[person] = -1;
     const gate = this.holdroomOf(visit);
     if (!gate || departureClosed(visit)) this.missed(person, visit.outboundCancelled);
-    else this.people.setScript(person, [STEP.walk, this.gateField(gate), STEP.notify, EVENT.atGate]);
+    else this.walkToGate(person, visit, gate);
   }
 
   /** The flight left without this departing party, or never came: it goes home. */
@@ -5636,6 +5701,7 @@ export class Terminals {
         continue;
       }
       const signal = this.signalOf(visit);
+      if (!visit.boardingOpen && !visit.doorsClosed) this.announceGate(visit, now);
       if (visit.boardingOpen && !this.boarding.has(visit.id)) {
         this.boarding.add(visit.id);
         this.startCabin(visit);
@@ -5644,11 +5710,20 @@ export class Terminals {
         // then; anyone waiting at the gate the flight used to have goes to the one it has now.
         const holdroom = this.holdroomOf(visit);
         for (const person of this.partiesOf.get(visit.id) ?? []) {
-          if (!holdroom || this.people.floor[person] !== FLOOR.airside || this.people.waitingFor(person) !== signal) continue;
-          const away = Math.hypot(this.people.x[person] - holdroom.x, this.people.y[person] - holdroom.y) > 40;
-          const call = away ? [] : [STEP.wait, boardingGroupDelay(visit, now, this.rng)];
+          if (!holdroom || this.people.floor[person] !== FLOOR.airside) continue;
+          const party = this.gatePlans.get(visit)?.parties.get(person);
+          const tracked = party?.serial === this.people.serial[person] ? party : undefined;
+          if (this.people.waitingFor(person) !== signal) {
+            // A last-minute change can catch them still walking to the old room.
+            if (tracked && tracked.gate !== holdroom) this.walkToGate(person, visit, holdroom);
+            continue;
+          }
+          const away = Math.hypot(this.people.x[person] - holdroom.x, this.people.y[person] - holdroom.y) > CONFIG.turnaround.gateCallRadius;
+          const rng = tracked?.moved ? this.rng.fork('new gate call ' + visit.id + ' ' + tracked.serial) : this.rng;
+          const call = away ? [] : [STEP.wait, boardingGroupDelay(visit, now, rng)];
           this.people.setScript(person, [...call, STEP.walk, this.gateField(holdroom), STEP.queue, this.queueAt(holdroom), STEP.notify, EVENT.board]);
         }
+        this.gatePlans.delete(visit);
       }
       if (!this.boarding.has(visit.id)) {
         // A flight that never came: after four hours its passengers go home.
@@ -7515,8 +7590,15 @@ export class Terminals {
       headingTo = dest;
     } else if (kind === KIND.departing) {
       if (p.floor[id] === FLOOR.airside) {
-        if (p.pose[id] === POSE.sitting) doing = brief ? `Seated at Gate ${brief.gate}, awaiting boarding` : 'Seated in gate holdroom';
-        else if (p.act[id] === ACT.wait) doing = brief ? `Waiting near Gate ${brief.gate}` : 'Waiting at gate';
+        const known = visit && this.gatePlans.get(visit)?.parties.get(id);
+        const party = known?.serial === serial ? known : undefined;
+        const waiting = visit && p.waitingFor(id) === this.signalOf(visit);
+        if (visit && party && party.gate !== this.holdroomOf(visit)) {
+          const action = p.pose[id] === POSE.sitting ? 'Seated at' : waiting ? 'Waiting near' : 'Walking to';
+          doing = `${action} ${party.gate.name} · flight moved to Gate ${visit.stand}`;
+        } else if (party?.moved && p.pose[id] === POSE.sitting && !waiting) doing = `Getting up to go to ${party.gate.name}`;
+        else if (p.pose[id] === POSE.sitting) doing = brief ? `Seated at Gate ${brief.gate}, awaiting boarding` : 'Seated in gate holdroom';
+        else if (waiting || p.act[id] === ACT.wait) doing = brief ? `Waiting near Gate ${brief.gate}` : 'Waiting at gate';
         else doing = (flags & HURRIED) ? `Hurrying to Gate ${brief?.gate ?? ''}` : brief ? `Walking to Gate ${brief.gate}` : 'Walking through concourse';
         headingTo = brief ? `Gate ${brief.gate} (${brief.route})` : 'Departure gate';
       } else {
