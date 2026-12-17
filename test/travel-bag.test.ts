@@ -39,6 +39,43 @@ it('retains the incoming receipt at bag drop and clears it when a party slot is 
 const HOLDERS = [...TRAVELLERS.map(([id]) => id), CHILD, ...CREW];
 const CABIN = [...new Set(Array.from({length: 64}, (_, k) => personalStyle(k + 1)))];
 
+it('seats each pull bar at the shell without shortening the fixed carry loops or the walking handle', () => {
+  const models = loadModelsFromDisk(CABIN);
+  expect(CABIN.length).toBeGreaterThanOrEqual(3);
+  for (const id of CABIN) {
+    const source = models.get(id)!, model = travelModel(models, id, -1)!;
+    const { grip, pull, box } = model.info;
+    const closed = model.geometry.attributes.position, open = walkingGeometry(model).attributes.position;
+    const moving = new Set<number>();
+    for (let r = 0; r < pull!.ranges.length; r += 2) {
+      const [start, count] = pull!.ranges.slice(r, r + 2);
+      for (let i = start; i < start + count; i++) moving.add(i);
+    }
+    let bar = 0, roof = 0, height = 0, fixed = 0;
+    const k = box[3] / source.info.box[3];
+    for (let i = 0; i < closed.count; i++) {
+      if (moving.has(i)) {
+        bar = Math.max(bar, closed.getY(i));
+        height = Math.max(height, open.getY(i));
+      } else {
+        if (closed.getX(i) > 0.1) roof = Math.max(roof, closed.getY(i));
+        const y = source.geometry.attributes.position.getY(i) * k;
+        // Leave the wheel assemblies unchanged.
+        if (y <= 0.068) fixed = Math.max(fixed, Math.abs(closed.getY(i) - y));
+      }
+    }
+    expect(fixed, id).toBeLessThan(1e-6);
+    expect(box[4], id).toBeCloseTo(source.info.size[1] * k, 5);
+    expect(bar, id).toBeLessThanOrEqual(box[4] + 1e-6);
+    expect(roof, id).toBeGreaterThan(0.39);
+    expect(bar, id).toBeCloseTo(grip![1], 5);
+    expect(bar - roof, id).toBeGreaterThan(0.03);
+    expect(bar - roof, id).toBeLessThan(0.041);
+    expect(height, id).toBeCloseTo(pulledOut(model).y, 5);
+    expect(height, id).toBeGreaterThan(0.96);
+  }
+});
+
 it('slides the telescoping handle of each cabin roller independently, including when the batch grows', () => {
   const models = loadModelsFromDisk(CABIN);
   const batches = new LuggageBatches(models, 'steps', 1, 'cabin');

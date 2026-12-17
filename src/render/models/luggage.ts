@@ -59,6 +59,33 @@ export function carryOnModel(source:Model):Model {
   const [x,h,z] = grip;
   const geometry = source.geometry.clone();
   geometry.translate(-x, -box[1], -z).scale(k,k,k).translate(x, box[1], z);
+  // Some source handles stand well above the closed case. Use that
+  // space for the packing compartment instead. Measure the shell
+  // outside the grab loops and keep the wheels and loops rigid.
+  const xyz = geometry.attributes.position;
+  const handle = new Set<number>();
+  for (let r = 0; r < pull.ranges.length; r += 2) {
+    const start = pull.ranges[r], end = start + pull.ranges[r + 1];
+    for (let i = start; i < end; i++) handle.add(i);
+  }
+  let roof = box[1], top = box[1];
+  for (let i = 0; i < xyz.count; i++) {
+    if (handle.has(i)) continue;
+    top = Math.max(top, xyz.getY(i));
+    if (Math.abs(xyz.getX(i) - x) > k * box[3] / 4) roof = Math.max(roof, xyz.getY(i));
+  }
+  const height = box[1] + (h - box[1]) * k;
+  const rise = Math.max(0, height - Math.max(top, roof + 0.038));
+  const extra = Math.max(0, height - roof - rise - 0.038);
+  for (let i = 0; i < xyz.count; i++) {
+    const y = xyz.getY(i);
+    if (handle.has(i)) {
+      if (y > roof) xyz.setY(i, y - extra);
+    } else {
+      const panel = Math.max(0, Math.min(1, (y - 0.068) / (roof - 0.101)));
+      xyz.setY(i, y + rise * panel);
+    }
+  }
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
   const bounds = geometry.boundingBox!;
@@ -66,7 +93,7 @@ export function carryOnModel(source:Model):Model {
   const model: Model = {
     ...source, geometry,
     info: { ...source.info, size, box: [...bounds.min.toArray(), ...size],
-      grip: [x, box[1] + (h - box[1]) * k, z], pull: { ...pull, travel: pull.travel * k } },
+      grip: [x, height - extra, z], pull: { ...pull, travel: pull.travel * k } },
   };
   fullHeight.set(model, pulledGrip(source, new Vector3()).y - box[1]);
   handLuggage.set(source, model);
