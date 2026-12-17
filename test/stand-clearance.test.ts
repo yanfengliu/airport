@@ -1,10 +1,15 @@
 import { expect, it } from 'vitest';
 import { polygonGap, shapeOf } from '../src/shared/footprint.ts';
 import { bridgeLines, JET_BRIDGE } from '../src/shared/jet-bridge.ts';
+import { TaxiNet } from '../src/sim/airfield/net.ts';
 import { fuselageAt, newFuselage } from '../src/sim/airfield/path.ts';
 import { standPath } from '../src/sim/airside/aircraft.ts';
+import { usableStands } from '../src/sim/airside/stands.ts';
+import { SOUTHEAST_PLAN, WEST_PLAN } from '../src/sim/airside/tower.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { AIRCRAFT } from '../src/sim/fleet.ts';
+import { Rng } from '../src/sim/rng.ts';
+import { buildSchedule } from '../src/sim/schedule.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 
@@ -76,4 +81,29 @@ it('admits every fleet type that clears the walls and fixed bridges on its stand
   expect(tested).toBeGreaterThan(1100);
   expect(faults).toEqual([]);
   expect(limits).toEqual(CONFIG.taxi.apronSpan);
+});
+
+it('keeps the design demand of each concourse when a turn restriction reallocates flights', () => {
+  const layout = loadLayoutFromDisk();
+  const net = new TaxiNet(layout.airfield);
+  const { span, parkingSpan, conflicts } = usableStands(net, [...WEST_PLAN.arrivals, ...SOUTHEAST_PLAN.arrivals],
+    [...WEST_PLAN.departures, ...WEST_PLAN.longDepartures, ...SOUTHEAST_PLAN.departures]);
+  const bays = (sizes: ReadonlyMap<string, number>) => layout.airfield.stands
+    .filter(s => sizes.has(s.id)).map(s => ({ ...s, span: sizes.get(s.id)! }));
+  const options = { visits: CONFIG.visitsPerDay, conflicts };
+  for (const seed of [1, 4, 7, 8]) {
+    const stream = () => new Rng(seed).fork('schedule');
+    const built = buildSchedule(stream(), bays(parkingSpan), options);
+    const live = buildSchedule(stream(), bays(span), options);
+    const combined = buildSchedule(stream(), bays(span), { ...options, parkingSpan });
+    expect(combined.map(r => r.designStand)).toEqual(built.map(r => r.stand));
+    // Pair the design with the actual flights. The clearance restrictions
+    // must hold without restarting the entire allocation lottery.
+    const moved = (day: typeof built) => day.filter(r => r.stand !== built[r.id].stand).length;
+    expect(moved(combined)).toBeLessThan(moved(live));
+    expect(combined.map(({ designStand, stand, ...flight }) => ({ ...flight, stand: designStand }))).toEqual(built);
+    const fits = (id: string, type: string) => AIRCRAFT[type].span <= span.get(id)! + 0.5;
+    expect(built.some(r => !fits(r.stand, r.type))).toBe(true);
+    expect(combined.filter(r => !fits(r.stand, r.type))).toEqual([]);
+  }
 });

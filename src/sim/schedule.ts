@@ -7,6 +7,7 @@ import { DAY } from './behaviour/time/day.ts';
 import { CONFIG } from './config.ts';
 import { AIRCRAFT, AIRLINES, BANKS, DESTINATIONS, LONG_HAUL_KM, type Airline, type Destination } from './fleet.ts';
 import type { Rng } from './rng.ts';
+import { recoverStands } from './stand-recovery.ts';
 
 export { DAY };
 
@@ -29,6 +30,8 @@ export interface Rotation {
   paxOut: number;
   /** Stand planned for the visit. */
   stand: string;
+  /** Stand used only for the terminal's design demand, never to route a flight. */
+  designStand?: string;
   /** Arriving passengers must clear customs and immigration here. */
   customs: boolean;
   internationalOut: boolean;
@@ -39,6 +42,8 @@ export interface ScheduleOptions {
   visits: number;
   /** Stands that cannot be occupied at the same time as a given stand. */
   conflicts?: ReadonlyMap<string, readonly string[]>;
+  /** Physical parking widths for planning the terminal before operational restrictions. */
+  parkingSpan?: ReadonlyMap<string, number>;
 }
 
 /** Places whose passengers are cleared by US border officers before they board. */
@@ -105,8 +110,7 @@ function assignStands(rng: Rng, rotations: Rotation[], stands: readonly Stand[],
   const bookOf = new Map(books.map((b) => [b.stand.id, b]));
   const byArea = new Map<string, StandBook[]>();
   for (const b of books) (byArea.get(b.stand.area) ?? byArea.set(b.stand.area, []).get(b.stand.area)!).push(b);
-  const before = 12 * 60;
-  const after = 18 * 60;
+  const { before, after } = CONFIG.schedule.standBuffer;
   const empty = (b: StandBook, r: Rotation): boolean => b.spans.every(([s, e]) => !overlaps(r.arr - before, r.dep + after, s, e));
   // A stand is free when it is empty and so is every stand that shares its line.
   const free = (b: StandBook, r: Rotation): boolean => empty(b, r) && (conflicts.get(b.stand.id) ?? []).every((id) => !bookOf.has(id) || empty(bookOf.get(id)!, r));
@@ -257,6 +261,11 @@ export function buildSchedule(rng: Rng, stands: readonly Stand[], options: Sched
     r.id = index;
     r.tail = registration(r.airline, index);
   });
-  assignStands(rng, rotations, stands, options.conflicts ?? new Map());
+  // Size the terminal from the published gate plan. If an aircraft can
+  // park but cannot make the turn in, recover locally before dispatch.
+  const { parkingSpan, conflicts = new Map() } = options;
+  const bays = parkingSpan ? stands.map(s => ({ ...s, span: parkingSpan.get(s.id) ?? s.span })) : stands;
+  assignStands(rng, rotations, bays, conflicts);
+  if (parkingSpan) recoverStands(rotations, stands, conflicts);
   return rotations;
 }

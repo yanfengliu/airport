@@ -273,8 +273,10 @@ describe('staff through their breaks', () => {
     // An officer behind the door of the lane of a checkpoint that shuts first, the last of its open
     // lanes in the order they open in (`openingOrder`; spread along the row since 10 December), and
     // the checkpoint closed: its lanes shut from the last opened as its line empties, before the
-    // officer's break is over.
-    const sim = new Sim(layout, { seed: 4, startTime: START, people: true });
+    // officer's break is over. Start at the opening of the meal window.
+    // Later the line can take longer to drain than the time left on
+    // the break, in which case the officer should indeed walk back out.
+    const sim = new Sim(layout, { seed: 4, startTime: 9 * 3600 + 30 * 60, people: true });
     const t = sim.terminals!;
     const p = t.people;
     const here = (id: number, serial: number): boolean => p.alive[id] === 1 && p.serial[id] === serial;
@@ -283,7 +285,7 @@ describe('staff through their breaks', () => {
       sim.run(5);
       for (const h of t.postHolders()) {
         const { place, server: lane } = t.placeOfPost(h.key)!;
-        if (place.kind !== 'checkpoint' || p.act[h.holder] !== ACT.away) continue;
+        if (place.kind !== 'checkpoint' || h.onBreak !== 'yes' || p.act[h.holder] !== ACT.away) continue;
         const queue = t.queues.get(place.id)!;
         if (lane !== queue.openingOrder[queue.openServers - 1]) continue;
         if (sim.setCheckpointClosed(place.id, true) !== null || !t.closedCheckpoints.has(place.id)) continue;
@@ -297,7 +299,8 @@ describe('staff through their breaks', () => {
     const { key, id, serial, cover, coverSerial, legs, closed } = found!;
     let gone = -1;
     let cameOut = false;
-    let coverGone = coverSerial < 0 ? closed : -1;
+    expect(coverSerial).toBeGreaterThanOrEqual(0);
+    let coverGone = -1;
     for (let tick = 0; tick < 2 * 3600 && (gone < 0 || coverGone < 0); tick += 1) {
       sim.run(0.5);
       if (gone < 0 && here(id, serial) && p.act[id] !== ACT.away) cameOut = true;
@@ -308,6 +311,8 @@ describe('staff through their breaks', () => {
       }
       if (coverGone < 0 && !here(cover, coverSerial)) coverGone = sim.time;
     }
+    expect(gone).toBeGreaterThan(closed);
+    expect(coverGone).toBeGreaterThanOrEqual(gone);
     expect(cameOut).toBe(false);
     expect(gone - closed).toBeLessThan(20 * 60);
     // The cover finishes the lane's work and goes back through the door: the walk, and a few seconds.

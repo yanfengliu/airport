@@ -2616,7 +2616,11 @@ export class Terminals {
   private peakHour(checkpoint: Place): number {
     const byHour = new Float64Array(24);
     for (const visit of this.book.visits.values()) {
-      if (this.plan.checkpoint.get(this.areaOf(visit)) !== checkpoint) continue;
+      // Build lanes for the nominal demand of the concourse. An operating
+      // restriction or a gate change can move a flight but cannot move walls.
+      const r = visit.rotation;
+      const area = this.holdroomOfStand.get(r.designStand ?? r.stand)?.area ?? 'B';
+      if (this.plan.checkpoint.get(area) !== checkpoint) continue;
       const at = visit.rotation.dep - 5400;
       byHour[hourIndex(at)] += visit.rotation.paxOut;
     }

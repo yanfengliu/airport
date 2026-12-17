@@ -71,6 +71,8 @@ export function standAccess(net: TaxiNet, arrivalEnds: readonly string[], depart
 export interface UsableStands {
   /** Stands that work, with the widest wingspan each takes: its own, or less where a longer aircraft could not get out, or would not fit its line. */
   span: Map<string, number>;
+  /** Capacity of each parking line before restrictions on the turn in. */
+  parkingSpan: Map<string, number>;
   /** Stands that cannot be occupied together: they share a line, or are alternates. */
   conflicts: Map<string, string[]>;
 }
@@ -90,7 +92,7 @@ export function usableStands(net: TaxiNet, arrivalEnds: readonly string[], depar
     const path = standPath(net, id, length);
     return path !== null && !path.tiles.some((tile) => lanes.has(tile));
   };
-  const span = new Map<string, number>();
+  const span = new Map<string, number>(), parkingSpan = new Map<string, number>();
   for (const [id, a] of standAccess(net, arrivalEnds, departureEnds)) {
     const line = net.standLine(id);
     if (!line || a.from.length < arrivalEnds.length) continue;
@@ -101,8 +103,11 @@ export function usableStands(net: TaxiNet, arrivalEnds: readonly string[], depar
       const fits = line.length >= size.length + CONFIG.taxi.bodyMargin + NODE_CLEARANCE + 1;
       if (fits && a.to[index].length === departureEnds.length && clearOfLanes(id, size.length)) widest = Math.max(widest, size.span);
     });
+    if (widest <= 0) continue;
+    const parked = Math.min(widest, net.stands.get(id)!.span);
+    parkingSpan.set(id, parked);
     // A wing can clip a wall while turning even when the parked aircraft clears it.
-    if (widest > 0) span.set(id, Math.min(widest, net.stands.get(id)!.span, CONFIG.taxi.apronSpan[id] ?? Infinity));
+    span.set(id, Math.min(parked, CONFIG.taxi.apronSpan[id] ?? Infinity));
   }
   const users = new Map<number, string[]>();
   for (const id of span.keys()) for (const block of net.standLine(id)!.blocks) users.set(block, [...(users.get(block) ?? []), id]);
@@ -113,5 +118,5 @@ export function usableStands(net: TaxiNet, arrivalEnds: readonly string[], depar
   for (const ids of users.values()) for (const id of ids) for (const other of ids) add(id, other);
   // Alternates: lines painted for the same ground, where even two small aircraft would touch.
   for (const id of span.keys()) for (const other of net.stands.get(id)!.alt ?? []) add(id, other);
-  return { span, conflicts };
+  return { span, parkingSpan, conflicts };
 }

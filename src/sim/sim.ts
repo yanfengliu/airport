@@ -70,7 +70,9 @@ export class Sim {
     const usable = usableStands(net, arrivalEnds, departureEnds);
     this.usableStands = usable.span;
     const stands = layout.airfield.stands.filter((s) => usable.span.has(s.id)).map((s) => ({ ...s, span: usable.span.get(s.id)! }));
-    this.rotations = buildSchedule(rng.fork('schedule'), stands, { visits: options.visitsPerDay ?? CONFIG.visitsPerDay, conflicts: usable.conflicts });
+    this.rotations = buildSchedule(rng.fork('schedule'), stands, {
+      visits: options.visitsPerDay ?? CONFIG.visitsPerDay, conflicts: usable.conflicts, parkingSpan: usable.parkingSpan,
+    });
     this.airside = new Airside(net, usable, this.rotations, rng.fork('airside'), options.startTime, options.people);
     if (options.weather) this.airside.setWeather(options.weather, true);
     this.roads = options.roads ? new RoadSim(layout.roads, layout.land.bounds, carParks(layout), rng.fork('roads')) : null;

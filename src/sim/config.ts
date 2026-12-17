@@ -179,6 +179,10 @@ export const CONFIG = {
   },
 
   schedule: {
+    /** Space to arrive ahead of time or push back late, in seconds. */
+    standBuffer: { before: 12 * 60, after: 18 * 60 },
+    /** Bounded local repairs to the gate plan before the day begins. */
+    recoveryPasses: 3,
     /** Departures the runways can take in a quarter of an hour, in all and on the long runways. */
     departuresPerQuarter: 11,
     longRunwayDeparturesPerQuarter: 3,
