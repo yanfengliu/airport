@@ -7,7 +7,8 @@ import { AIRCRAFT, AIRLINES } from '../src/sim/fleet.ts';
 import { Rng } from '../src/sim/rng.ts';
 import type { Sim } from '../src/sim/sim.ts';
 import { BoardingCabin, LandingCabin } from '../src/sim/terminal/cabin-traffic.ts';
-import { People } from '../src/sim/terminal/people.ts';
+import { cabinWalk } from '../src/sim/terminal/cabin-walk.ts';
+import { People, ROLE } from '../src/sim/terminal/people.ts';
 
 function stand(side: number) {
   const aircraft: Aircraft[] = [];
@@ -29,6 +30,14 @@ function stand(side: number) {
     return plane;
   }
   return { sim, t, dock };
+}
+
+function localEye(view: ReturnType<typeof cabinCamera>, plane: Aircraft) {
+  const tilt = view.tilt * Math.PI / 180, bearing = view.bearing * Math.PI / 180;
+  const dx = view.x - plane.x - Math.sin(bearing) * Math.sin(tilt) * view.distance;
+  const dy = view.y - plane.y - Math.cos(bearing) * Math.sin(tilt) * view.distance;
+  const s = Math.sin(plane.heading), c = Math.cos(plane.heading);
+  return { x: dx * c + dy * s, y: dy * c - dx * s };
 }
 
 it('only enters a docked cabin and retains it through small camera movements', () => {
@@ -68,13 +77,11 @@ it('keeps all four sights attached to the same cabin on both bridge sides and bo
         const view = cabinCamera(sim, room, angle);
         expect(cabinUnderCamera(sim, 160, view, room)?.level).toBe(level);
         expect(view.distance).toBeGreaterThanOrEqual(3);
-        const tilt = view.tilt * Math.PI / 180, bearing = view.bearing * Math.PI / 180;
+        const tilt = view.tilt * Math.PI / 180;
         const h = view.h! + Math.cos(tilt) * view.distance - deck.floor;
         if (angle === 'cutaway' || angle === 'whole') expect(h).toBeGreaterThan(3);
         else {
-          const dx = view.x - plane.x - Math.sin(bearing) * Math.sin(tilt) * view.distance;
-          const dy = view.y - plane.y - Math.cos(bearing) * Math.sin(tilt) * view.distance;
-          const y = dy * Math.cos(plane.heading) - dx * Math.sin(plane.heading);
+          const { y } = localEye(view, plane);
           expect(h).toBeGreaterThan(1.50);
           expect(h).toBeLessThan(1.75);
           expect(Math.abs(y)).toBeLessThan(deck.wall);
@@ -82,5 +89,32 @@ it('keeps all four sights attached to the same cabin on both bridge sides and bo
         }
       }
     }
+  }
+});
+
+it('keeps the Aisle eye clear as the first passengers walk past it', () => {
+  for (const type of Object.values(AIRCRAFT)) for (const side of [-1, 1]) {
+    const { sim, t, dock } = stand(side), plane = dock(type);
+    plane.visit.rotation.paxOut = type.seats;
+    const outbound = new BoardingCabin(plane.visit, side, new Rng(42));
+    const id = t.people.add(ROLE.passenger, 0, 0, 0, 1.2, 0, 0, 1);
+    outbound.admit(t.people, id);
+    outbound.receive(t.people, id);
+    const rider = outbound.passengers[0];
+    const level = rider.route.seat.deck;
+    const cabin = { plane, level, side, outbound };
+    const aisle = rider.route.legs.at(-1)!;
+    rider.previous = rider.distance = aisle.start;
+    const eye = localEye(cabinCamera(sim, cabin, 'aisle'), plane);
+    let nearest = Infinity;
+    for (let tick = 0; tick < 32; tick++) {
+      sim.time += 0.5;
+      outbound.advance(sim.time, 0.5);
+      cabinWalk(cabin, t.people, sim.time, 1, p => {
+        nearest = Math.min(nearest, Math.hypot(p.x - eye.x, p.y - eye.y));
+      });
+    }
+    expect(nearest, type.id).toBeGreaterThan(0.4);
+    expect(nearest, type.id).toBeLessThan(0.7);
   }
 });

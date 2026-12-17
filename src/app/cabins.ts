@@ -29,15 +29,16 @@ export function atStand(sim: Sim, plane: Aircraft, time: number, level = 0): Cab
 function activity(sim: Sim, cabin: CabinView) {
   const deck = cabinOf(cabin.plane.type).decks[cabin.level];
   let score = -1, x = deck.seats[0].x, aisle = deck.aisles[0];
-  const front = new Map<number, number>();
+  const front = new Map<number, number>(), lastStop = new Map<number, number>();
   let walking = 0, moving = 0, seated = 0;
   cabinWalk(cabin, sim.terminals!.people, sim.time, 1, p => {
     if (p.rise === 0) seated++;
     else {
       moving++;
       if (p.walking) walking++;
-      const y = p.rider.route.seat.aisle;
+      const { aisle: y, x: stop } = p.rider.route.seat;
       front.set(y, Math.min(p.x, front.get(y) ?? Infinity));
+      lastStop.set(y, Math.min(stop, lastStop.get(y) ?? Infinity));
     }
     const weight = p.atBin !== undefined ? 4 : p.rise ? 3 : p.walking ? 2 : p.rise === 0 ? 0 : 1;
     if (weight > score || (weight === score && p.x > x)) {
@@ -46,7 +47,7 @@ function activity(sim: Sim, cabin: CabinView) {
       aisle = p.rider.route.seat.aisle;
     }
   });
-  return { x, aisle, walking, moving, seated, head: front.get(aisle) };
+  return { x, aisle, walking, moving, seated, head: front.get(aisle), lastStop: lastStop.get(aisle) };
 }
 
 /** New flights with passengers crossing the threshold outrank cabins where
@@ -117,7 +118,7 @@ export function cabinCamera(sim: Sim, cabin: CabinView, angle: CabinAngle): Came
       tilt: Math.atan2(Math.hypot(dx, dy), dh) * 180 / Math.PI,
     };
   };
-  const { x, aisle, head } = activity(sim, cabin);
+  const { x, aisle, head, lastStop } = activity(sim, cabin);
   const { door, aft, fore, radius } = plan;
   if (angle === 'door') {
     // Watch from beside the galley instead of putting the eye in a queue.
@@ -130,14 +131,14 @@ export function cabinCamera(sim: Sim, cabin: CabinView, angle: CabinAngle): Came
   }
   const aim = Math.max(aft + 4.5, Math.min(door - 3.45, x - 0.55));
   if (angle === 'aisle') {
-    // Stand downstream of the boarding queue, facing people as they arrive.
-    // When they are getting off, keep the eye just above an aisle armrest in
-    // a vacated row. The centreline is occupied all the way to the door.
+    // Keep the centred shot only when everyone stops short of the eye.
+    // Otherwise watch from above the aisle seat as people pass.
+    const offset = (Math.sign(aisle) || side) * 0.49;
     if (cabin.outbound && head !== undefined && head - aft > 3.5) {
       const eye = Math.max(aft + 0.9, head - 3.7);
-      return shot(eye, aisle, 1.63, eye + 5, aisle, 1.15);
+      if (lastStop !== undefined && lastStop - eye > 0.65) return shot(eye, aisle, 1.63, eye + 5, aisle, 1.15);
+      return shot(eye, aisle + offset, 1.54, eye + 5, aisle - 0.55 * offset, 1.15);
     }
-    const offset = (Math.sign(aisle) || side) * 0.49;
     const eye = Math.min(door - 1.1, aim + 4.5);
     return shot(eye, aisle + offset, 1.59, eye - 5.3, aisle - 0.28 * offset, 1.22);
   }
