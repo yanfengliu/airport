@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { airframe, type AirframeType } from '../../shared/airframe.ts';
 import { CABIN_FLOOR_DEPTH, cabinOf, type Cabin, type CabinDeck } from '../../shared/cabin.ts';
 import { CabinParts, cabinSeats } from './cabin-seats.ts';
+import { deckSlab, forwardStair, upperVestibule } from './cabin-stairs.ts';
 import { cabinBins, cabinWall } from './cabin-walls.ts';
 
 function cabinFinish(): THREE.Material {
@@ -22,8 +23,7 @@ function cabinFinish(): THREE.Material {
 
 function floorParts(c: Cabin, deck: CabinDeck, outer: number): CabinParts {
   const b = new CabinParts();
-  const mid = (c.fore + c.aft) / 2, length = c.fore - c.aft;
-  b.block(mid, 0, -CABIN_FLOOR_DEPTH / 2, length, outer * 2, CABIN_FLOOR_DEPTH, 0x28333f);
+  deckSlab(b, c, outer, -CABIN_FLOOR_DEPTH / 2, CABIN_FLOOR_DEPTH, 0x28333f, deck !== c.decks[0]);
   const end = c.door - 0.56;
   for (const y of deck.aisles) {
     const run = end - c.aft, x = c.aft + run / 2;
@@ -84,6 +84,7 @@ export class CabinRoom {
       return mesh;
     };
     put(floorParts(c, d, outer), 'floor');
+    if (c.decks.length > 1) put(forwardStair(c, level), 'stairs');
     this.group.add(...cabinSeats(d, this.material));
     put(bulkhead(c, d, true), 'forward-bulkhead');
     put(bulkhead(c, d, false), 'aft-bulkhead');
@@ -95,7 +96,8 @@ export class CabinRoom {
       this.sides.push({ side: sign, wall, bins });
     }
     const top = new CabinParts(), mid = (c.fore + c.aft) / 2, length = c.fore - c.aft;
-    top.block(mid, 0, 2.057, length, outer * 2, 0.084, 0xd9e0e1);
+    deckSlab(top, c, outer, 2.057, 0.084, 0xd9e0e1, level + 1 < c.decks.length);
+    if (level + 1 < c.decks.length) upperVestibule(top, c);
     for (const aisle of d.aisles) {
       for (const dir of [-1, 1]) top.block(mid, aisle + dir * 0.194, 2.007, length, 0.08, 0.022, 0xfffae4, 0.01);
     }
