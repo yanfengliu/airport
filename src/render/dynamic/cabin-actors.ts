@@ -103,6 +103,8 @@ export class CabinActors extends Crowd {
   }
 
   override end(): void {
+    // Most outfits have no active gesture. Skip empty batches in the scene traversal.
+    this.mesh.visible = this.count > 0;
     if (this.count) this.poseTexture.needsUpdate = true;
     super.end();
   }

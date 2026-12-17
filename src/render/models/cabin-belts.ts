@@ -3,18 +3,19 @@ import { ease } from './cabin-rig.ts';
 import { CabinParts } from './cabin-seats.ts';
 import { placement, uploadInstances, type Model } from './library.ts';
 
-const inclination = 46 * Math.PI / 180;
-const s = Math.sin(inclination), c = Math.cos(inclination);
-const height = 0.255;
+export const beltAngle = 46 * Math.PI / 180;
+const s = Math.sin(beltAngle), c = Math.cos(beltAngle);
+export const beltRadius = 0.255;
 
 // A belt has a 50 mm band and a central lift lever (EASA 2007.C.28,
 // §3.2.2.2). Local +Y points up and forward over the lap. Ease the
 // band around the jacket, from an anchor just under each pan edge.
 const arc = [[0.186, -0.032], [0.186, 0.126], [0.178, 0.201],
-  [0.168, 0.237], [0.155, 0.250], [0.121, height], [0.035, height]];
+  [0.168, 0.237], [0.155, 0.250], [0.121, beltRadius], [0.035, beltRadius]];
 
 type Block = (x: number, y: number, length: number, width: number, thick: number, colour: number, angle?: number) => void;
 export interface Clasp {
+  progress: number;
   gap: number;
   raised: number;
   lever: number;
@@ -24,7 +25,6 @@ export interface Clasp {
 // Both ends lie separately on the lap until the hands meet. On arrival
 // the wearer lifts the lever before pulling the tongue back out.
 function shape(block: Block, gap: number, raised: number, lever: number): void {
-  const top = height + raised;
   for (const side of [1, -1]) {
     for (let i = 1; i < arc.length; i++) {
       const [x, y] = arc[i - 1], [u, v] = arc[i];
@@ -34,6 +34,12 @@ function shape(block: Block, gap: number, raised: number, lever: number): void {
       block(side * (x + end) / 2, (a + b) / 2, Math.hypot(end - x, b - a) + 0.0014, 0.050, 0.0024, 0x324968, turn);
     }
   }
+  claspParts(block, gap, raised, lever);
+}
+
+/** The grip solver uses the same moving metal and keeper as the mesh. */
+export function claspParts(block: Block, gap: number, raised: number, lever: number): void {
+  const top = beltRadius + raised;
   // Keep the lever and its traction ribs rigid about the hinge.
   const lift = (x: number, y: number, l: number, w: number, h: number, colour: number) => {
     const cos = Math.cos(lever), sin = Math.sin(lever);
@@ -100,7 +106,7 @@ function reach(model: Model, size: number): number {
     }
     profiles.set(model, profile = { lap, waist });
   }
-  return (Math.max(profile.lap, profile.waist * size) + 0.0025) / height;
+  return (Math.max(profile.lap, profile.waist * size) + 0.0025) / beltRadius;
 }
 
 const separated = 0.068;
@@ -113,7 +119,7 @@ export class LapBelts {
   // pieces. Use one draw for all of them on the visible deck.
   readonly moving = new InstancedMesh(unit(), this.mesh.material, 24 * 512);
   private readonly at = new Matrix4();
-  private readonly lean = new Matrix4().makeRotationX(inclination);
+  private readonly lean = new Matrix4().makeRotationX(beltAngle);
   private readonly fit = new Vector3();
   private readonly piece = new Matrix4();
 
@@ -149,7 +155,7 @@ export class LapBelts {
     if (!draw) this.loose.setMatrixAt(this.loose.count++, m);
     else if (draw === 1) this.mesh.setMatrixAt(this.mesh.count++, m);
     else shape(this.block, gap, raised, lever);
-    if (progress > 0 && progress < 1) return { gap, raised, lever, fit };
+    if (progress > 0 && progress < 1) return { gap, raised, lever, fit, progress };
   }
 
   end(): void {

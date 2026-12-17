@@ -25,6 +25,7 @@ import { binMotion } from '../models/bin-motion.ts';
 import { BIN_ACTION, binPhase } from '../models/bin-timing.ts';
 import { checkSeat } from '../models/check-seat.ts';
 import { CabinPasses } from './cabin-pass.ts';
+import { SeatGestures } from '../models/cabin-clasp.ts';
 import { LapBelts } from '../models/cabin-belts.ts';
 
 export interface Appearance {
@@ -55,6 +56,8 @@ export class CabinPassengers {
   readonly bridge = new Set<number>();
   private readonly crowds = new Map<string, Crowd>();
   private readonly file = new Map<Crowd, Passage>();
+  private readonly gestures = new Map<Crowd, { actor: SeatGestures; batch: CabinActors }>();
+  private readonly live: CabinActors[] = [];
   private readonly steps = new Map<Crowd, { actor: StairActor; batch: CabinActors }>();
   private readonly shadows = new FootShadows(512);
   private readonly bags: LuggageBatches;
@@ -96,12 +99,27 @@ export class CabinPassengers {
     return crowd;
   }
 
+  private seated(crowd: Crowd, seed: number) {
+    let seated = this.gestures.get(crowd);
+    if (!seated) {
+      const actor = new SeatGestures(crowd.model);
+      const batch = new CabinActors(actor.model, seed, 512);
+      batch.mesh.name = 'gesture-' + crowd.model.info.id;
+      this.light.apply(batch.mesh.material as Material);
+      this.gestures.set(crowd, seated = { actor, batch });
+      this.live.push(batch);
+      this.group.add(batch.mesh);
+    }
+    return seated;
+  }
+
   private passage(look: Appearance): Passage {
     const crowd = this.dressed(look, false);
     let file = this.file.get(crowd);
     if (!file) {
       file = new Passage(crowd, this.dressed(look, true), look.seed, this.light);
       this.file.set(crowd, file);
+      this.live.push(file);
       this.group.add(file.mesh);
     }
     return file;
@@ -156,7 +174,7 @@ export class CabinPassengers {
     const c = Math.cos(plane.heading), s = Math.sin(plane.heading);
     for (const crowd of this.crowds.values()) crowd.begin();
     for (const { batch } of this.steps.values()) batch.begin();
-    for (const batch of this.file.values()) batch.begin();
+    for (const batch of this.live) batch.begin();
     this.bags.begin();
     const drawBag = (key: number, style: string, model: Model, retract: number, pastSill = 1) => {
       this.bags.add(key, this.matrix, style, retract, pastSill);
@@ -178,8 +196,12 @@ export class CabinPassengers {
       if (p.rise !== undefined) {
         if (lockers && p.rider.bagTime && this.bags.available) this.stored.push(p);
         const pose = cabinMotion(model, look.size, p.rise, p.y - route.seat.y);
-        crowd.add(x, y, h, face, pose.frame, look.outfit, pose.size);
-        if (p.belt !== undefined) this.belts.add(model, pose.size, x, y, h, face, p.belt, p.inbound);
+        const clasp = p.belt === undefined ? undefined : this.belts.add(model, pose.size, x, y, h, face, p.belt, p.inbound);
+        if (clasp) {
+          const { actor, batch } = this.seated(crowd, look.seed);
+          const movement = actor.sample(pose.frame, pose.size, clasp);
+          batch.draw(movement, x, y, h, face, look.outfit, pose.size);
+        } else crowd.add(x, y, h, face, pose.frame, look.outfit, pose.size);
         const ahead = 0.32 * p.rise;
         person(p, x + ahead * c, y + ahead * s, h, look.child ? 1.10 : (1.42 + 0.16 * p.rise) * pose.size);
         return;
@@ -295,8 +317,8 @@ export class CabinPassengers {
     this.belts.end();
     this.bags.end();
     for (const { batch } of this.steps.values()) batch.end();
-    this.shadows.update(this.crowds.values(), this.file.values());
-    for (const batch of this.file.values()) batch.end();
+    this.shadows.update(this.crowds.values(), this.live);
+    for (const batch of this.live) batch.end();
     for (const crowd of this.crowds.values()) crowd.end();
   }
 }
