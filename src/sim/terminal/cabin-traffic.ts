@@ -164,6 +164,30 @@ export interface BoardingPassenger extends Occupant {
   atRow: number;
 }
 
+const { rollerSpacing } = CONFIG.turnaround.bridge;
+const spare = cfg.laneGap - BRIDGE_FILE_SPACING;
+const { stowing } = cfg;
+
+/** A lift may overlap a neighbour's preparation, but the door and
+ * roller need the space in front before either starts to swing out. */
+function liftBlocked(p: BoardingPassenger, prior: BoardingPassenger, now: number): boolean {
+  const distance = prior.distance - p.route.length;
+  const reach = prior.gap + cfg.binReach + (rollerSpacing - BRIDGE_FILE_SPACING);
+  const atDoor = distance < p.route.seat.pitch / 2 + stowing.doorFront;
+  const lead = (atDoor ? stowing.doorLead : stowing.reachLead) * p.bagTime;
+  return distance < reach && now + lead < prior.atRow + prior.bagTime;
+}
+
+/** Make room for a turning follower and for long hinged doors. Bring
+ * the gap in over the last stride so nobody steps backwards. */
+function behindLift(p: BoardingPassenger, prior: BoardingPassenger, dt: number): number {
+  const pitch = prior.route.length - p.route.length;
+  const turning = !p.bagTime && pitch < prior.gap && pitch > prior.gap - stowing.turn;
+  const door = prior.route.seat.pitch / 2 + stowing.doorRear;
+  const margin = Math.max(0, door - prior.gap, turning ? spare : 0);
+  return margin * Math.max(0, 1 - (prior.route.length - prior.distance) / (cfg.aisleSpeed * dt));
+}
+
 export class BoardingCabin {
   readonly passengers: BoardingPassenger[] = [];
   private readonly paths: CabinRoute[];
@@ -227,12 +251,23 @@ export class BoardingCabin {
     this.room = Infinity;
     let shared = Infinity, stairs = Infinity;
     const stop = [Infinity, Infinity, Infinity, Infinity];
+    const ahead: (BoardingPassenger | undefined)[] = [];
     let keep = 0;
     for (const p of this.walking) {
       const { route } = p, { seat } = route;
       const lane = route.lane;
       p.previous = p.distance;
-      const limit = Math.min(route.length, stop[lane], shared, seat.deck ? stairs : Infinity);
+      let limit = Math.min(route.length, stop[lane], shared, seat.deck ? stairs : Infinity);
+      const prior = ahead[lane];
+      let extra = 0;
+      if (prior) {
+        if (p.bagTime && limit >= route.length && !Number.isFinite(p.atRow) && liftBlocked(p, prior, now))
+          limit = route.length - spare;
+        if (prior.bagTime && now < prior.atRow + prior.bagTime) {
+          extra = behindLift(p, prior, dt);
+          limit = Math.min(limit, prior.distance - prior.gap - extra);
+        }
+      }
       p.distance = Math.max(p.distance, Math.min(p.distance + cfg.aisleSpeed * dt, limit));
       if (p.distance >= route.length && !Number.isFinite(p.atRow)) p.atRow = now;
       const elapsed = now - p.atRow - p.bagTime;
@@ -242,9 +277,15 @@ export class BoardingCabin {
       }
       this.walking[keep++] = p;
       if (elapsed >= cfg.enterRow) continue;
-      const behind = p.distance - Math.max(cfg.laneGap, p.gap);
+      ahead[lane] = p;
+      // On the straight the queue can close up by the amount just
+      // reserved, keeping at least the ordinary bridge spacing.
+      const straight = p.distance > route.legs.at(-1)!.start + rollerSpacing;
+      const behind = p.distance - Math.max(cfg.laneGap - (straight ? extra : 0), p.gap);
       stop[lane] = Math.min(stop[lane], behind);
-      if (p.distance < route.turn + 2 * cfg.corner) shared = Math.min(shared, behind);
+      // A trailing roller can still project into the crossing at the end of the bend.
+      const clearTurn = p.bagTime ? route.legs[1].length + p.gap - cfg.corner : 2 * cfg.corner;
+      if (p.distance < route.turn + clearTurn) shared = Math.min(shared, behind);
       if (seat.deck && p.distance < route.legs[5].start + 2 * cfg.corner) stairs = Math.min(stairs, behind);
       this.room = Math.min(this.room, p.distance - Math.max(CONFIG.turnaround.bridge.gap, p.gap));
     }

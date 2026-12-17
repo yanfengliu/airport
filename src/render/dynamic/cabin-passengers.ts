@@ -2,6 +2,7 @@
 // and luggage. Only the fitted pose atlas and the ceiling lights are local.
 import { Group, Matrix4, Vector3, type Material } from 'three';
 import { cabinWalk, type CabinWalker, type OpenCabin } from '../../sim/terminal/cabin-walk.ts';
+import { CONFIG } from '../../sim/config.ts';
 import { carryOnKey } from '../../sim/terminal/inspect.ts';
 import { TRAILING_BAG, type People } from '../../sim/terminal/people.ts';
 import { withCabinMotion, cabinMotion } from '../models/cabin-motion.ts';
@@ -194,7 +195,8 @@ export class CabinPassengers {
       } else if (pose && file) {
         // Duck and shift the feet into the same fitted stance used by
         // the sideways shuffle, in reverse order when leaving the row.
-        const amount = p.bag ? 0 : ease(1 - (route.length - p.distance) / (p.inbound ? 0.42 : 0.75));
+        const turn = p.inbound ? 0.42 : CONFIG.turnaround.cabin.stowing.turn;
+        const amount = p.bag ? 0 : ease(1 - (route.length - p.distance) / turn);
         const row = amount ? { seat: route.seat, ahead: p.x - route.seat.x, amount, yaw: p.face } : undefined;
         file.draw(pose, x, y, h, face, look.outfit, look.size, row);
       } else {

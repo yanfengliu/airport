@@ -236,6 +236,10 @@ export const CONFIG = {
       /** Metres the farthest carrier moves along the row of bins,
        * including the 16 cm offset to the last slot in a bay. */
       binReach: 0.55,
+      /** Measured aisle envelope during boarding. Distances in metres
+       * from the end of the bin door, and from a seat turn respectively.
+       * Lead fractions precede door motion and reaching into the aisle. */
+      stowing: { doorFront: 0.36, doorRear: 0.23, turn: 0.75, doorLead: 0.06, reachLead: 0.22 },
       /** On arrival, a traveller can step out up to six seconds early
        * and wait. Leave room to merge past the front of either aisle. */
       readyEarly: 6, rowSpacing: 0.55, sillWait: 0.15, mergeClear: 0.235,

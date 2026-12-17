@@ -71,9 +71,9 @@ function place(cabin: OpenCabin, rider: Occupant, inbound: boolean, distance: nu
   const side = Math.sign(seat.y - seat.aisle);
   if (elapsed >= 0) {
     pose.face = side * Math.PI / 2 * (1 - smooth((across + 0.65) / 0.65));
-  } else if (!bagTime && distance > route.length - 0.75) {
+  } else if (!bagTime && distance > route.length - cfg.stowing.turn) {
     const turn = !inbound ? -side * Math.PI : Math.atan2(-Math.sin(pose.face), Math.cos(pose.face));
-    pose.face += turn * smooth(1 - (route.length - distance) / 0.75);
+    pose.face += turn * smooth(1 - (route.length - distance) / cfg.stowing.turn);
   }
   const atBin = elapsed >= 0 ? (inbound ? bagTime - elapsed : elapsed) : undefined;
   const bag = bagTime > 0;
