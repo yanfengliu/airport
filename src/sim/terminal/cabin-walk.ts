@@ -5,7 +5,7 @@ import type { Aircraft } from '../airside/aircraft.ts';
 import { CONFIG } from '../config.ts';
 import { inAisle } from './cabin-route.ts';
 import type { BoardingCabin, CabinParty, LandingCabin, Occupant } from './cabin-traffic.ts';
-import { BRIDGE_FILE_SPACING, BRIDGE_FLOW, TRAILING_BAG, type People } from './people.ts';
+import { BRIDGE_FILE_SPACING, BRIDGE_FLOW, type People } from './people.ts';
 
 const cfg = CONFIG.turnaround.cabin;
 const smooth = (u: number) => u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u);
@@ -35,7 +35,7 @@ export interface CabinWalker {
 }
 
 /** Signed distance past the sill at the drawing instant, using the same
- * interpolated coordinates as the bridge. The body and the bag cross separately. */
+ * interpolated coordinates as the bridge. Take the handle with its owner. */
 export function insideDistance(people: People, person: number, alpha: number): number {
   const x = people.px[person] + (people.x[person] - people.px[person]) * alpha;
   const y = people.py[person] + (people.y[person] - people.py[person]) * alpha;
@@ -77,7 +77,7 @@ function place(cabin: OpenCabin, rider: Occupant, inbound: boolean, distance: nu
     pose.face += turn * smooth(1 - (route.length - distance) / 0.75);
   }
   const atBin = elapsed >= 0 ? (inbound ? bagTime - elapsed : elapsed) : undefined;
-  const bag = bagTime > 0 && (inbound || distance >= TRAILING_BAG - 0.0001);
+  const bag = bagTime > 0;
   draw({ rider, inbound, ...pose, distance, walking, atBin, bag });
 }
 

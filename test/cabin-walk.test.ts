@@ -1,4 +1,7 @@
 import { expect, it } from 'vitest';
+import { InstancedMesh, Matrix4, Vector3 } from 'three';
+import { claimPalm, withClaimMotions } from '../src/render/models/claim-motion.ts';
+import { CHECKED_STYLES, pulledGrip } from '../src/render/models/luggage.ts';
 import { PeopleLayer, CHILD } from '../src/render/dynamic/people-layer.ts';
 import { cabinOf } from '../src/shared/cabin.ts';
 import { Aircraft } from '../src/sim/airside/aircraft.ts';
@@ -13,6 +16,64 @@ import { loadModelsFromDisk } from './helpers/models.ts';
 const models = loadModelsFromDisk(['traveller-92f20c', CHILD, 'spinner-suitcase-1a55f1']);
 const type = AIRCRAFT.A320, room = cabinOf(type);
 const path = [9, 0.6, 0].map(d => ({ x: room.door, y: room.radius + d, height: room.decks[0].floor }));
+
+it('keeps the case in the same palm on the same stride across either boarding door', () => {
+  const cast = loadModelsFromDisk(['business-flyer', 'traveller-92f20c', ...CHECKED_STYLES]);
+  const layer = new PeopleLayer(256, cast), at = new Matrix4();
+  layer.floors = [false, false, false];
+  const styles = new Set<string>(), rigs = new Set<string>();
+  let crossing = 0, maxError = 0, step = 0;
+  for (const side of [-1, 1]) for (const serial of [1, 5, 8, 10, 11, 14]) {
+    const people = new People(2, [], () => 0);
+    const visit = { id: 1, rotation: { type: type.id, paxOut: 1 } } as Visit;
+    const plane = new Aircraft(3, visit, type, AIRLINES[0]);
+    const board = new BoardingCabin(visit, side, new Rng(42));
+    const id = people.add(ROLE.passenger, 1, 0, 0, 1.25, 4, 0, 1, serial);
+    people.cabinLuggage[id] = 1;
+    board.admit(people, id);
+    people.followBridge(id, [4.75, 0.6, 0].map(d => ({
+      x: room.door, y: side * (room.radius + d), height: room.decks[0].floor,
+    })), BRIDGE_FLOW.boarding);
+    let previous: Vector3 | undefined, wasInside = false;
+    for (let now = 0.5; now <= 4.5; now += 0.5) {
+      people.step(now, 0.5, 0, 1);
+      if (!people.bridge[id]) break;
+      for (let j = 0; j < 12; j++) {
+        const alpha = j / 12;
+        layer.update(people, alpha, 10, room.door, 0, now - 0.5 + alpha * 0.5, { plane, level: 0, outbound: board });
+        const bodies: InstancedMesh[] = [], bags: InstancedMesh[] = [];
+        layer.group.traverseVisible(o => {
+          if (!(o instanceof InstancedMesh) || !o.count) return;
+          if (/^(aisle|crowd)-/.test(o.name)) bodies.push(o);
+          if (o.userData.caseIds?.length) bags.push(o);
+        });
+        expect(bodies).toHaveLength(1);
+        expect(bags).toHaveLength(1);
+        const actor = bodies[0], name = actor.name.slice(6), style = bags[0].userData.modelId;
+        rigs.add(name);
+        styles.add(style);
+        actor.getMatrixAt(0, at);
+        const frame = actor.geometry.getAttribute('look').getX(0);
+        const wrist = claimPalm(withClaimMotions(cast.get(name)!, 'adult'), frame, 1, new Vector3()).applyMatrix4(at);
+        bags[0].getMatrixAt(0, at);
+        const grip = pulledGrip(cast.get(style)!, new Vector3()).applyMatrix4(at);
+        maxError = Math.max(maxError, grip.distanceTo(wrist));
+        const inside = actor.name.startsWith('aisle-');
+        if (previous && inside && !wasInside) {
+          step = Math.max(step, previous.distanceTo(grip));
+          crossing++;
+        }
+        previous = grip;
+        wasInside = inside;
+      }
+    }
+  }
+  expect(crossing).toBe(12);
+  expect(rigs.size).toBe(2);
+  expect(styles.size).toBe(3);
+  expect(maxError).toBeLessThan(0.002);
+  expect(step).toBeLessThan(0.09);
+});
 
 for (const size of [1, 2, 3, 4]) for (const inbound of [true, false]) {
   it(`draws all ${size} members exactly once throughout an interpolated ${inbound ? 'arrival' : 'departure'}`, () => {

@@ -1013,6 +1013,13 @@ export class People {
     return c.progress - (1 - alpha) * Math.max(0, c.move);
   }
 
+  /** Gait distance along the walk, with zero when this person reaches
+   * the sill. Starts negative on boarding and positive after landing. */
+  strideFromDoor(id: number, member: number, alpha: number): number {
+    const c = this.crossings.get(id)!;
+    return this.bridgeDistance(id, alpha) - (c.door ? c.limit - c.tail : 0) - member * BRIDGE_FILE_SPACING;
+  }
+
   boardingDoor(id: number): BoardingDoor | undefined { return this.crossings.get(id)?.door; }
 
   /** Signed distance the leader has walked into the cabin, once the route has reached this door. */

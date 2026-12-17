@@ -821,8 +821,9 @@ export class PeopleLayer {
           const clip = led ?? held(memberRunning ? 'run' : 'walk', true, memberRunning);
           const runs = clip === 'run' || clip === 'pullRightRun';
           const [first, count] = crowd.pose(clip);
-          const stride = ((runs ? crowd.model.info.runStride : crowd.model.info.stride) ?? STRIDE) * tall * pose.traits.gaitStride;
-          cycle = (((pose.walked / stride + pose.traits.phaseOffset) % 1) + 1) % 1;
+          const stride = ((runs ? crowd.model.info.runStride : crowd.model.info.stride) ?? STRIDE) * bodyScale * pose.traits.gaitStride;
+          const gait = people.bridge[id] ? people.strideFromDoor(id, member, alpha) : pose.walked;
+          cycle = (((gait / stride + pose.traits.phaseOffset) % 1) + 1) % 1;
           frame = first + (Math.floor(cycle * count) % count);
         } else if (acting && crowd.model.info.poses?.[acting[0]]) {
           // At what they are doing with their hands, played through over its own time.
@@ -878,8 +879,10 @@ export class PeopleLayer {
           }
           this.recordPerson(serial, px, py, ph, personH);
         }
-        // Their bag in their right hand, or beside their seat, until it is through the aircraft's door.
-        if (style !== undefined && previous < backInFile + TRAILING_BAG - 0.0001) {
+        // An open cabin takes over both person and grip in the same frame.
+        // With the roof on the trailing case can still be seen at the door.
+        const trailing = this.cabin.bridge.has(id) ? 0 : TRAILING_BAG;
+        if (style !== undefined && previous < backInFile + trailing - 0.0001) {
           const fc = Math.cos(face);
           const fs = Math.sin(face);
           const back = memberWalking || people.bridge[id] ? TRAILING_BAG : -0.05;
@@ -960,7 +963,8 @@ export class PeopleLayer {
           const across = bridge ? (member % 2 - (Math.min(size, 2) - 1) / 2) * 0.62 : (member - (size - 1) / 2) * 0.55;
           const back = bridge ? Math.floor(member / 2) * BRIDGE_ROW_DEPTH : (member % 2) * 0.35;
           const backInFile = member * BRIDGE_FILE_SPACING;
-          const hasBag = !cases?.length && member < luggage && this.farBags.available && previous < backInFile+TRAILING_BAG-.0001;
+          const trailing = this.cabin.bridge.has(id) ? 0 : TRAILING_BAG;
+          const hasBag = !cases?.length && member < luggage && this.farBags.available && previous < backInFile+trailing-.0001;
           if (previous >= backInFile - 0.0001 && !hasBag) continue;
           const at = entered >= backInFile - 0.0001 ? door : undefined;
           const corner = turn ? memberOnTurn(turn, member, size) : null;
