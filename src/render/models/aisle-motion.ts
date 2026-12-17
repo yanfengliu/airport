@@ -82,21 +82,41 @@ export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Mod
   const step = aisleStride(size) / (2 * size) * (child ? 0.76 : 1);
   const swing = moving ? Math.cos(2 * Math.PI * cycle) : 0;
   const fit = fittings(rig.actor);
-  const height = bind[14].y - Math.max(child ? 0.022 : 0.028, fit.crown - 1.972 / size) - 0.029 * swing * swing;
   const heading = (bag ? -0.126 : 0) + 0.042 * swing;
-  const torso = new Matrix4().makeRotationY(heading).setPosition(0, height, 0)
+  // A stance lasts half a stride. Move the shoe back at the same speed
+  // as the root advances, then lift it on the return. Centre the adult
+  // step between the roller behind and the next one ahead (30 mm each).
+  const at = phase01(2 * cycle), left = cycle < 0.5;
+  const offset = child ? 0.018 : 0.0115;
+  const planted = moving ? step * (0.5 - at) - offset : 0.027;
+  const returning = moving ? step * (ease(at) - 0.5) - offset : -0.044;
+  const rise = moving ? (child ? 0.054 : 0.074) * Math.sin(Math.PI * at) ** 2 : 0;
+  let height = bind[14].y - 0.022 - 0.029 * swing * swing;
+  if (!child) {
+    // Reznick et al., level walk at 0.8 m/s (doi:10.6084/m9.figshare.14558184).
+    // About 5 degrees at contact, 12 on loading, then straighten over the foot.
+    // Fit hip height to both leg lengths, including the turn to pull a bag.
+    const load = at < 0.24 ? ease(at / 0.24) : 1 - ease((at - 0.24) / 0.54);
+    const bend = 0.081 + (moving ? 0.132 * load : 0);
+    const thigh = bind[14].distanceTo(bind[15]), shin = bind[15].distanceTo(bind[16]);
+    const span2 = thigh * thigh + shin * shin + 2 * thigh * shin * Math.cos(bend);
+    const turn = (left ? 1 : -1) * Math.sin(heading) * bind[14].x;
+    height = Math.min(
+      bind[16].y + Math.sqrt(span2 - (planted + offset + turn) ** 2),
+      bind[16].y + rise + Math.sqrt(span2 - (returning + offset - turn) ** 2),
+      bind[14].y + 1.972 / size - fit.crown,
+    );
+  }
+  const torso = new Matrix4().makeRotationY(heading).setPosition(0, height, child ? 0 : -offset)
     .multiply(new Matrix4().makeTranslation(0, -bind[14].y, 0));
   for (let b = 0; b < bones.length; b++) bones[b].copy(torso);
-  // A stance lasts half a stride. The shoe moves back at the same
-  // speed as the root moves forward, then lifts for the return.
-  for (const [i, thigh] of [14, 18].entries()) {
-    const ankle = thigh + 2, u = phase01(cycle + i * 0.5);
-    const walk = u < 0.5 ? 0.5 - 2 * u : ease(2 * u - 1) - 0.5;
-    const lift = moving && u >= 0.5 ? 0.054 * Math.sin(2 * Math.PI * u) ** 2 : 0;
-    const z = moving ? step * walk - 0.018 : (i ? -0.044 : 0.027);
+  for (const thigh of [14, 18]) {
+    const ankle = thigh + 2, stance = (thigh === 14) === left;
+    const lift = stance ? 0 : rise;
+    const z = stance ? planted : returning;
     bones[ankle].makeTranslation(0, lift, z);
     bones[ankle + 1].copy(bones[ankle]);
-    rig.reach(thigh, bind[ankle], rig.joint(ankle), new Vector3(i ? -0.018 : 0.018, 0, 1));
+    rig.reach(thigh, bind[ankle], rig.joint(ankle), new Vector3(thigh === 18 ? -0.018 : 0.018, 0, 1));
     if (fit.hem < Infinity) {
       // The waistband follows the hips, but the hem swings with the thigh.
       // Keep short jackets round enough to cover the waistband. Long coats
@@ -161,7 +181,7 @@ export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Mod
         const x = side * (0.208 - 0.007 * lead) / size;
         const dx = (x - side * outward) / width - base.x;
         const radius = Math.sqrt(Math.max(0, length2 - dx * dx));
-        hand = new Vector3(x, base.y - radius * Math.cos(angle), radius * Math.sin(angle));
+        hand = new Vector3(x, base.y - radius * Math.cos(angle), radius * Math.sin(angle) - offset);
         bend = new Vector3(side * 0.21, 0, -1);
       }
       hand.x = (hand.x - side * outward) / width;

@@ -108,6 +108,34 @@ it('keeps both shoulders between the armrests and a grounded roller clear of two
   expect(gap.fileSpacing - heel - leading).toBeGreaterThan(0.025);
 });
 
+it('takes weight on a bent knee, then straightens over a planted foot in the aisle', () => {
+  // Normalized.mat, Walk/s0x8/i0/jointAngles/KneeAngles. Ten equal-weight
+  // participants, 414 strides. Allow for the shorter return in a narrow aisle.
+  const roller = travelModel(models, bags[0], -1)!;
+  const matrix = new Matrix4();
+  for (const [id] of TRAVELLERS) {
+    const actor = withClaimMotions(models.get(id)!, 'adult'), rig = new CabinRig(actor);
+    for (const bag of [undefined, roller]) {
+      const [first, count] = actor.info.poses![bag ? 'pullRight' : 'walk'];
+      const knee = (phase: number | undefined, hip: number) => {
+        const frame = phase == null ? actor.info.poses![bag ? 'pullRightIdle' : 'stand'][0] : first + Math.floor(count * phase);
+        aisleMotion(rig, frame, 1, bag, matrix.identity(), 1, phase);
+        const a = rig.joint(hip), b = rig.joint(hip + 1), c = rig.joint(hip + 2);
+        return (Math.atan2(b.z - a.z, a.y - b.y) - Math.atan2(c.z - b.z, b.y - c.y)) * 180 / Math.PI;
+      };
+      for (const hip of [14, 18]) {
+        const at = (f: number) => knee((f + (hip === 14 ? 0 : 0.5)) % 1, hip);
+        expect(at(0), id).toBeLessThan(10);
+        expect(at(0.12), id).toBeGreaterThan(8);
+        expect(at(0.12), id).toBeLessThan(16);
+        expect(at(0.3), id).toBeLessThan(11);
+        expect(at(0.75), id).toBeGreaterThan(40);
+        expect(knee(undefined, hip), id).toBeLessThan(10);
+      }
+    }
+  }
+});
+
 it('keeps both forearms and hands clear of the shirt when children walk and stop in the aisle', () => {
   const actor = withClaimMotions(models.get(CHILD)!, 'child'), rig = new CabinRig(actor);
   const index = actor.geometry.index!.array, { bone, slot } = actor.geometry.attributes;
@@ -154,7 +182,7 @@ it('keeps both forearms and hands clear of the shirt when children walk and stop
 it('keeps free adult elbows, hands and bare forearms clear of torso layers in the aisle', () => {
   const roller = travelModel(models, bags[0], -1)!;
   const matrix = new Matrix4(), ray = new Ray(), hit = new Vector3();
-  const cloth = new Set(['body', 'top', 'coat', 'Catalog cloth', 'bottom', 'belt']);
+  const cloth = new Set(['body', 'top', 'coat', 'Catalog cloth', 'bottom', 'belt', 'back']);
   let bare = 0;
   for (const [id] of TRAVELLERS) {
     const actor = withClaimMotions(models.get(id)!, 'adult'), rig = new CabinRig(actor);
