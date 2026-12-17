@@ -1,7 +1,9 @@
 // Tile a bridge link along the fixed walk. Adjoining lengths share a mitre and the same
 // landing elevation, so a sidewall can turn a corner without running across either walkway.
 import * as THREE from 'three';
-import { splitLink } from '../bridge-geometry.ts';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { slice, splitLink } from '../bridge-geometry.ts';
+import { MeshBuilder, box, rgb } from '../builder.ts';
 import { JET_BRIDGE, type BridgeLine } from '../../shared/jet-bridge.ts';
 import type { Layout } from '../../shared/layout.ts';
 
@@ -20,8 +22,23 @@ function jambAxes(line: BridgeLine, buildings: Layout['terminals']['buildings'])
   return a.x * Math.sin(heading) > a.y * Math.cos(heading) ? [a, b] : [b, a];
 }
 
+/** On the model's right side the opening runs the full length of the tile,
+ * but the four panes only span x = -14.86 to -10.25. Fit the two missing
+ * returns before tapering and mitring them with the rest of the link. */
+function closeReturns(link: THREE.BufferGeometry): THREE.BufferGeometry {
+  const b = new MeshBuilder(), paint = rgb(0xeeeded);
+  link.computeBoundingBox();
+  const { min, max } = link.boundingBox!;
+  const floor = JET_BRIDGE.linkFloor;
+  for (const [start, end] of [[min.x, -14.86], [-10.25, max.x]]) {
+    box(b, (start + end) / 2, -1.235, floor + 0.75, floor + 2.2, (end - start) / 2, 0.065, 0, paint, paint);
+  }
+  return mergeGeometries([link, slice(b.build(), [])]);
+}
+
 export function fixedGallery(lines: readonly BridgeLine[], buildings: Layout['terminals']['buildings'], source: THREE.BufferGeometry, sourceFloor: number, material: THREE.Material): THREE.Mesh {
   source = splitLink(source);
+  if (sourceFloor === JET_BRIDGE.linkFloor) source = closeReturns(source);
   const vertex = source.getAttribute('position');
   const color = source.getAttribute('color');
   source.computeBoundingBox();

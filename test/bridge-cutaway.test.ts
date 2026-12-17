@@ -5,7 +5,7 @@ import { BridgeLayer } from '../src/render/dynamic/bridge-layer.ts';
 import { PeopleLayer } from '../src/render/dynamic/people-layer.ts';
 import { flatMaterial } from '../src/render/models/library.ts';
 import { BRIDGE_PARTS, buildBridges } from '../src/render/static/bridges.ts';
-import { bridgeLines, dockedWalkway, JET_BRIDGE } from '../src/shared/jet-bridge.ts';
+import { bridgeLines, dockedWalkway, JET_BRIDGE, type BridgeLine, type WalkwayPoint } from '../src/shared/jet-bridge.ts';
 import { fuselageAt, newFuselage } from '../src/sim/airfield/path.ts';
 import { Aircraft, standPath } from '../src/sim/airside/aircraft.ts';
 import { AIRCRAFT } from '../src/sim/fleet.ts';
@@ -18,6 +18,39 @@ import { loadLayoutFromDisk } from './helpers/layout.ts';
 // The shortest fixed links and sharpest swivels from the clearance survey. Check
 // the actual character placements and a shoulder envelope through their turns.
 const SHOULDER_CASES = new Set(['B6/A320', 'B15/A320', 'D5/A320', 'E2/A320', 'D3/E75L', 'F7/E75L']);
+
+/** From inside each swivel, a sightline must hit a wall or still be
+ * inside one of the two passages. The fixed one can bend immediately. */
+function gaps(line: BridgeLine, walkway: WalkwayPoint[], drawn: THREE.Mesh[]): string[] {
+  const faults: string[] = [], [back, , drum, face] = walkway.slice(-5);
+  const tunnel = Math.atan2(back.y - drum.y, back.x - drum.x);
+  const rotunda = { x: line.end.x0, y: line.end.y0, height: line.rotundaHeight };
+  const ray = new THREE.Raycaster();
+  ray.far = 3;
+  for (const p of [drum, rotunda]) {
+    const cab = p === drum;
+    const corridor = cab ? Math.atan2(face.y - drum.y, face.x - drum.x) : line.fixed.at(-1)!.heading + Math.PI;
+    const heading = cab ? tunnel : tunnel + Math.PI;
+    ray.ray.origin.set(p.x, p.height + 1.3, -p.y);
+    for (let deg = -180; deg < 180; deg += 10) {
+      const angle = deg * Math.PI / 180, w = corridor - angle;
+      if (Math.cos(angle) > 0 && Math.abs(Math.sin(angle)) * ray.far < (cab ? 1.49 : 1.26)) continue;
+      if (Math.cos(w - heading) > 0 && Math.abs(Math.sin(w - heading)) * ray.far < (cab ? 1.33 : 1.09)) continue;
+      const c = Math.cos(w), s = Math.sin(w);
+      ray.ray.direction.set(c, 0, -s);
+      if (ray.intersectObjects(drawn, false).length) continue;
+      if (!cab && [1.5, 2, 2.5, 3].every(d => line.fixed.some(l => {
+        const x = p.x + d * c - l.x0, y = p.y + d * s - l.y0;
+        const u = Math.cos(l.heading), v = Math.sin(l.heading);
+        const t = Math.max(0, Math.min(l.length, x * u + y * v));
+        return Math.hypot(x - t * u, y - t * v) <= 1.17;
+      }))) continue;
+      faults.push(`${cab ? 'cab' : 'rotunda'} open at ${deg}°`);
+    }
+  }
+  return faults;
+}
+
 function shoulderContacts(walkway: ReturnType<typeof dockedWalkway>, drawn: THREE.Mesh[], layer: PeopleLayer): string[] {
   const faults: string[] = [];
   const matrix = new THREE.Matrix4(), centre = new THREE.Vector3(), side = new THREE.Vector3();
@@ -183,6 +216,9 @@ describe('looking into jet bridges', () => {
           });
           if (!open && SHOULDER_CASES.has(`${line.stand}/${type.id}`)) {
             for (const error of shoulderContacts(walkway, drawn, family)) faults.push(`${line.stand}/${type.id}: ${error}`);
+          }
+          if (!open && source === 'dataset') for (const gap of gaps(line, walkway, drawn)) {
+            faults.push(`${line.stand}/${type.id}: ${gap}`);
           }
           if (open) {
             // The centreline meets the circular floor even when an outer
