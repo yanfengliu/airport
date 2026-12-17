@@ -144,6 +144,7 @@ interface Asked extends Offload {
   respond: number;
 }
 interface Lot { ready: number; ids: number[] }
+export type CartAccess = 'available' | 'full' | 'rejected';
 interface Hold {
   visit: Visit;
   /** In the bag room's sorter, each due at the make-up at `ready`. */
@@ -350,12 +351,13 @@ export class BaggageRamp {
   /** A tag may finish screening between two five-second ledger ticks.
    * Is it waiting for a later cart? All halls share the same flight's
    * cart. Count predecessors by the same stable order as bagRoom. */
-  waitsForCart(id: number): boolean {
+  cartAccess(id: number): CartAccess {
     const tag = this.caseMeta.get(id);
     const hold = tag && this.holds.get(tag.visitId);
-    if (!tag || !hold) return false;
+    if (!tag || !hold) return 'available';
+    if (hold.late.includes(id)) return 'rejected';
     let room = this.terms.cart - hold.cart.length;
-    if (room >= hold.sorting.length) return false;
+    if (room >= hold.sorting.length) return 'available';
     let seen = false;
     for (const lot of hold.sorting) {
       if (lot.ids.includes(id)) seen = true;
@@ -363,7 +365,7 @@ export class BaggageRamp {
         room -= lot.ids.length;
       }
     }
-    return seen && room <= 0;
+    return seen && room <= 0 ? 'full' : 'available';
   }
 
   /** Read-only status of bag `id` across the bag room, apron transit and aircraft hold. */
@@ -602,7 +604,9 @@ export class BaggageRamp {
       // Closing stops new admissions even if the last cart is still
       // being packed. Keep cases already admitted in the loading queue.
       if (now >= closes) {
-        const cut = hold.sorting.findIndex(lot => lot.ready >= closes);
+        // A physical release between ledger passes has already reserved a
+        // handler and a place. Even a revised cutoff cannot undo that trip.
+        const cut = hold.sorting.findIndex(lot => lot.ready >= closes && this.site.stagedAt?.(lot.ids[0]) === undefined);
         if (cut >= 0) {
           const late = hold.sorting.splice(cut).flatMap(lot => lot.ids);
           hold.late.push(...late);
@@ -617,8 +621,14 @@ export class BaggageRamp {
     if (hold.sorting.length) {
       let next = 0;
       for (; next < hold.sorting.length; next += 1) {
-        const lot = hold.sorting[next], at = Math.max(lot.ready, opens);
-        if (lot.ready >= closes || at > now) break;
+        const lot = hold.sorting[next];
+        let at = Math.max(lot.ready, opens);
+        if (lot.ready >= closes || at > now) {
+          // The opening moved after the case left its shelf. Acknowledge
+          // its reservation on this pass, before the handler lifts it.
+          if (this.site.stagedAt?.(lot.ids[0]) === undefined) break;
+          at = now;
+        }
         if (lot.ready < opens) this.counts.stored += lot.ids.length;
         for (const id of lot.ids) {
           const slot = hold.cart.length;

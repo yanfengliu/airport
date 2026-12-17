@@ -1400,7 +1400,7 @@ export class Terminals {
       (visitId) => this.book.visits.get(visitId),
       (visit) => this.areaOf(visit),
       now,
-      id => this.ramp.waitsForCart(id),
+      id => this.ramp.cartAccess(id),
     );
     this.ramp.observer = {
       onSort: (id, visitId, enteredAt, readyAt, opensAt, closesAt, flags, input, fromVisitId) =>

@@ -25,6 +25,7 @@ import { secondsOfDay } from '../behaviour/time/day.ts';
 import { CONFIG } from '../config.ts';
 import { AIRCRAFT, AIRLINE_BY_CODE, DESTINATIONS } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
+import type { CartAccess } from './baggage-ramp.ts';
 import { MakeUpSchedule, makeUpDistance, makeUpPose, type MakeUpRun } from './make-up.ts';
 
 // Four lanes, five cases per level and two levels per lane. Overflow is
@@ -407,7 +408,7 @@ function lerpAngle(a: number, b: number, t: number): number {
 export class BaggageLogistics {
   readonly network: BaggageNetwork;
   private readonly rng: Rng;
-  private readonly waitsForCart?: (id: number) => boolean;
+  private readonly cartAccess?: (id: number) => CartAccess;
   private readonly visitLookup: (visitId: number) => Visit | undefined;
   private readonly areaOfVisit: (visit: Visit) => string;
   private readonly bagsMap = new Map<number, TrackedLogisticsBag>();
@@ -461,14 +462,14 @@ export class BaggageLogistics {
     visitLookup: (visitId: number) => Visit | undefined,
     areaOfVisit: (visit: Visit) => string,
     startTime: number,
-    waitsForCart?: (id: number) => boolean,
+    cartAccess?: (id: number) => CartAccess,
   ) {
     this.network = network;
     this.rng = rng;
     this.visitLookup = visitLookup;
     this.areaOfVisit = areaOfVisit;
     this.now = startTime;
-    this.waitsForCart = waitsForCart;
+    this.cartAccess = cartAccess;
     this.seedStaticPersonnel();
     for (const hall of this.network.halls) {
       for (const pier of hall.piers) {
@@ -789,11 +790,12 @@ export class BaggageLogistics {
   /** A tag can sleep in early storage through an inbound delay. Shift
    * the window by the change since induction before booking a crossing. */
   private refreshMakeUp(bag: TrackedLogisticsBag): void {
-    // A missed cutoff stays with the exception spur until the ramp
-    // actually admits or retags it, even if the flight is delayed later.
-    if (bag.makeUpRun || Number.isFinite(bag.cartJoinedAt) || bag.sortReadyAt >= bag.makeUpClosesAt) return;
+    if (bag.makeUpRun || Number.isFinite(bag.cartJoinedAt)) return;
     const etd = this.visitLookup(bag.visitId)?.etd;
     if (etd === undefined || etd === bag.makeUpEtd) return;
+    // A predicted miss can still be saved by a delay. Only a decision
+    // already made by the ramp leaves the case on the exception spur.
+    if (this.cartAccess?.(bag.id) === 'rejected') return;
     if (Number.isFinite(bag.makeUpEtd)) {
       bag.makeUpOpensAt += etd - bag.makeUpEtd;
       bag.makeUpClosesAt += etd - bag.makeUpEtd;
@@ -832,7 +834,7 @@ export class BaggageLogistics {
     bag.cartJoinedAt = at;
     // A cart may have been full for several minutes at another hall.
     // Start this case from its current position, never in the past.
-    this.reserveMakeUp(bag, this.stepTick > 0 && bag.ebsSlot >= 0 ? Math.max(at, this.now) : at);
+    this.reserveMakeUp(bag, this.stepTick > 0 ? Math.max(at, this.now) : at);
     this.wakeBag(bag);
   }
 
@@ -1204,7 +1206,7 @@ export class BaggageLogistics {
         // screening on the same tick, regardless of active-array order.
         if (b.stage === 'earlyStore') this.refreshMakeUp(b);
         if (b.stage === 'earlyStore' && now >= b.makeUpOpensAt && b.sortReadyAt < b.makeUpClosesAt
-          && !b.makeUpRun && !this.waitsForCart?.(b.id)) {
+          && !b.makeUpRun && this.cartAccess?.(b.id) !== 'full') {
           (releases ??= []).push(b);
         }
         b.inActive = true;
@@ -2370,7 +2372,7 @@ export class BaggageLogistics {
     // During warm-up the ramp reconstructs earlier departures in one
     // pass. Booking those cases on the live clock would recreate hours
     // of already completed work at startup.
-    const blocked = this.stepTick > 0 && !assigned && !bag.makeUpRun && eligible && now >= ready && this.waitsForCart?.(bag.id);
+    const blocked = this.stepTick > 0 && !assigned && !bag.makeUpRun && eligible && now >= ready && this.cartAccess?.(bag.id) === 'full';
     const run = !blocked && eligible && now >= ready ? this.reserveMakeUp(bag, ready) : null;
     // Assignment wakes it immediately. Also recheck cancellations while waiting.
     const release = blocked ? now + CONFIG.baggageLogistics.cartRecheck : run && bag.ebsSlot >= 0 ? run.leaveAt : opens;

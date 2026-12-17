@@ -101,7 +101,7 @@ function releaseRoom(services: number[]) {
   let log: BaggageLogistics;
   const ramp = new BaggageRamp(totals, plain, { ...site(), stagedAt: id => log.stagedAt(id) });
   log = new BaggageLogistics(net, new Rng(7), id => flights.find(f => f.id === id), () => 'A', now,
-    id => ramp.waitsForCart(id));
+    id => ramp.cartAccess(id));
   ramp.observer = {
     onSort: (...args) => log.onSortScheduled(...args),
     onMakeUpCart: (...args) => log.onMakeUpCart(...args),
@@ -153,6 +153,25 @@ it('keeps a sleeping tag on its shelf through an inbound delay, then shows the e
   expect(balanced(totals)).toBe(true);
 });
 
+it.each([0.5, 1.5, 4.5, 5.5])('keeps a physical release and the ledger together when departure moves at +%ss', delay => {
+  const { log, ramp, totals, flights: [flight] } = releaseRoom([1]);
+  const bag = log.bag(ramp.accept(flight, 1, now - 248, false)[0])!;
+  const expected = now + (delay < 1 ? 91 : 1);
+  let lifted = 0;
+  for (let i = 0; i <= 300; i++) {
+    const t = now + i / 2;
+    if (i / 2 === delay) flight.etd += 90;
+    if (i % 10 === 0) ramp.advance(t);
+    log.step(t);
+    if (bag.stage === 'handlerLift') lifted++;
+  }
+  expect(bag.makeUpRun!.leaveAt).toBeCloseTo(expected, 5);
+  expect(bag.cartJoinedAt).toBeLessThanOrEqual(expected + 5);
+  expect(lifted).toBe(2 * CONFIG.baggageLogistics.handlerLiftSeconds);
+  expect(bag.stage).toBe('makeUpCart');
+  expect(balanced(totals)).toBe(true);
+});
+
 it('does not resurrect a case assigned to the late spur before a delay was announced', () => {
   const { log, ramp, totals, flights: [flight] } = releaseRoom([0]);
   flight.etd = now + CONFIG.sorting.close + 5;
@@ -163,6 +182,39 @@ it('does not resurrect a case assigned to the late spur before a delay was annou
   expect(ramp.inspectCase(bag.id, now + 10)?.stage).toBe('late');
   expect(bag.stage).toBe('lateStore');
   expect(log.stagedAt(bag.id)).toBeUndefined();
+  expect(balanced(totals)).toBe(true);
+});
+
+it.each([0.5, 6])('respects a cutoff change at +%ss across halls even while the first cart is busy', delay => {
+  const { log, ramp, totals, flights: [flight] } = releaseRoom([0]);
+  flight.etd = now + CONFIG.sorting.close + 5;
+  const first = ramp.accept(flight, CONFIG.sorting.cart, now - 236, false);
+  const chute = net.checkins.find(c => c.hallId !== log.bag(first[0])!.hallId)!;
+  const bag = log.bag(ramp.accept(flight, 1, now - 230, false)[0])!;
+  log.onCheckinDrop(bag.id, flight.id, chute.placeId, 0, now - 230);
+  let lifted = 0, held = false, started = Infinity;
+  for (let i = 0; i <= 700; i++) {
+    const t = now + i / 2;
+    if (i / 2 === delay) flight.etd += 90;
+    if (i % 10 === 0) ramp.advance(t);
+    log.step(t);
+    if (bag.stage === 'handlerLift') lifted++;
+    if (bag.stage === 'lateStore') held = true;
+    if (bag.makeUpRun) started = Math.min(started, bag.makeUpRun.leaveAt);
+  }
+  const left = ramp.routeOf(flight.id, first[0])!.left;
+  const second = ramp.routeOf(flight.id, bag.id);
+  expect(held).toBe(delay >= 5);
+  if (delay < 5) {
+    expect(lifted).toBe(2 * CONFIG.baggageLogistics.handlerLiftSeconds);
+    expect(started).toBeGreaterThanOrEqual(left);
+    expect(second!.left).toBeGreaterThanOrEqual(log.stagedAt(bag.id)!);
+    expect(totals.loaded).toBe(first.length + 1);
+  } else {
+    expect(lifted).toBe(0);
+    expect(second).toBeUndefined();
+    expect(bag.stage).toBe('lateStore');
+  }
   expect(balanced(totals)).toBe(true);
 });
 
