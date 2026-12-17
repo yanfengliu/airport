@@ -19,10 +19,11 @@ function shelf(side: number): CabinParts {
 function door(side: number): CabinParts {
   const b = new CabinParts();
   b.block(0, 0, -height / 2, 0.997, 0.021, height, WHITE, 0.01);
-  b.block(0, -side * 0.011, -height + 0.011, 0.985, 0.01, 0.019, 0xbbc6cd, 0.004);
-  b.block(0, -side * 0.013, -height + 0.089, 0.232, 0.012, 0.062, EDGE, 0.006);
-  b.block(0, -side * 0.019, -height + 0.097, 0.195, 0.012, 0.031, 0xd2dadb, 0.006);
-  b.block(0, -side * 0.02, -height + 0.067, 0.055, 0.006, 0.006, 0x4baa8b);
+  // A recessed latch clears the tallest case on edge with the lid up.
+  b.block(0, -side * 0.011, -height + 0.011, 0.985, 0.005, 0.019, 0xbbc6cd, 0.002);
+  b.block(0, -side * 0.011, -height + 0.089, 0.232, 0.004, 0.062, EDGE, 0.002);
+  b.block(0, -side * 0.013, -height + 0.097, 0.195, 0.006, 0.031, 0xd2dadb, 0.003);
+  b.block(0, -side * 0.013, -height + 0.067, 0.055, 0.006, 0.006, 0x4baa8b);
   return b;
 }
 
