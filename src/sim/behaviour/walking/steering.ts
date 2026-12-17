@@ -334,15 +334,18 @@ function stretchFrom(grid: NavGrid, field: Uint16Array, x: number, y: number, ce
   // Nothing a body's width clear: what it can see straight, of the next cell or two. To where it
   // stands there, which is a body's width clear of everything though the way to it is not (its own
   // place in the cell, taken whatever stood by it, brushed the tables' corners); else to the middle.
+  // A centre line just clear of the end of a rope can cross it after
+  // rounding a step to Float32. Keep the narrow-gap clearance here too.
+  const tight = Math.min(width, round?.tight ?? 0);
   for (let j = Math.min(n, 2); j >= 1; j -= 1) {
     const to = WAY[j - 1];
     const [mx, my] = [grid.cx[to], grid.cy[to]];
     standsIn(grid, to, ox, oy, level, look.clear, also, HERE);
-    if ((HERE.x !== mx || HERE.y !== my) && sees(HERE.x, HERE.y, 0)) {
+    if ((HERE.x !== mx || HERE.y !== my) && sees(HERE.x, HERE.y, tight)) {
       [out.cell, out.x, out.y] = [to, HERE.x, HERE.y];
       return true;
     }
-    if (sees(mx, my, 0)) {
+    if (sees(mx, my, tight)) {
       [out.cell, out.x, out.y] = [to, mx, my];
       return true;
     }
@@ -420,6 +423,20 @@ function stretchFrom(grid: NavGrid, field: Uint16Array, x: number, y: number, ce
   // middle: as near as the floor lets anyone come, and the walk is over here. Until 8 December the
   // last step of a walk to a café went into its table.
   if (field[first] <= look.arrived) return false;
+  // Before forcing a passage through a barrier, try the far end of the
+  // next few steps. The shorter search can get trapped behind a row of
+  // seats. Rejoin the field beyond the row instead of doubling back.
+  if (round && onFloor) {
+    for (let j = Math.min(n, look.past); j > 0; j--) {
+      const to = WAY[j - 1];
+      if (!standsIn(grid, to, ox, oy, level, look.clear, also, HERE)) continue;
+      const way = round.route(x, y, HERE.x, HERE.y, true);
+      if (!way) continue;
+      [out.cell, out.x, out.y] = [to, HERE.x, HERE.y];
+      out.via = way.length > 2 ? way.slice(0, -2) : null;
+      return true;
+    }
+  }
   [out.cell, out.x, out.y] = [first, grid.cx[first], grid.cy[first]];
   out.forced = true;
   return true;

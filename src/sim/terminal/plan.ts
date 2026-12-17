@@ -504,7 +504,14 @@ export function buildTerminalPlan(layout: Layout, airlines: readonly { code: str
     const bare = shapeFloors(base, { pockets: pocketsLeft, walls: null, doors: [] });
     // Each wall cut where the floors it stands in change along it, as across the hall's landside line.
     const pieces = bare.walls.flatMap((w) => bare.storeyed.piecesOn(w.floor, w.pts).map((piece) => ({ floor: w.floor, pts: piece.pts })));
-    const cut = cutDoorways(bare.grids, pieces, (floor, x, y) => floorsIn(bare.storeyed.floorsAt(floor, x, y)), WALL_THROUGH);
+    // Inside a post-security connector the two floor masks overlap. A
+    // concession can have a second wall behind an opening, as at E2 by
+    // Sankaku. Prefer an opening between two public cells there.
+    const counters = withinAny(drawn.places.filter(p => p.floor === FLOOR.airside && p.room >= 0 &&
+      (p.kind === 'food' || p.kind === 'shop')).map(p => layout.terminals.areas[p.room].poly));
+    const cut = cutDoorways(bare.grids, pieces, (floor, x, y) => floorsIn(bare.storeyed.floorsAt(floor, x, y)), WALL_THROUGH,
+      (floor, ax, ay, bx, by) => floor !== FLOOR.airside || !bare.landside(ax, ay) || !bare.landside(bx, by) ||
+        (!counters(ax, ay) && !counters(bx, by)));
     shape = { pockets: pocketsLeft, walls: cut.walls, doors: cut.doors };
     SHAPES.set(layout, shape);
     // Reuse `bare.grids` directly (same cells, pockets already removed) with `cut.walls` applied cleanly.

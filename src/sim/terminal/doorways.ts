@@ -114,7 +114,8 @@ function crossing(px: number, py: number, qx: number, qy: number, s: Segment): n
  * grids a wall of a level stands in where a segment of it has its middle: the walls are given cut
  * where those change along them (`StoreyFloors.piecesOn`).
  */
-export function cutDoorways(grids: readonly NavGrid[], walls: readonly IndoorWall[], floorsOf: (floor: IndoorFloor, x: number, y: number) => readonly number[], through: number): { walls: IndoorWall[]; doors: number[] } {
+export function cutDoorways(grids: readonly NavGrid[], walls: readonly IndoorWall[], floorsOf: (floor: IndoorFloor, x: number, y: number) => readonly number[], through: number,
+  clear?: (floor: number, ax: number, ay: number, bx: number, by: number) => boolean): { walls: IndoorWall[]; doors: number[] } {
   const segments: Segment[] = [];
   for (const w of walls) {
     for (let i = 2; i < w.pts.length; i += 2) {
@@ -321,8 +322,25 @@ export function cutDoorways(grids: readonly NavGrid[], walls: readonly IndoorWal
     // A doorway in the middle of each stretch, through every wall its middle step crosses.
     for (const members of stretches.values()) {
       const [mx, my] = [members.reduce((m, i) => m + steps[i].x, 0) / members.length, members.reduce((m, i) => m + steps[i].y, 0) / members.length];
+      // A room can put its own partition behind an opening in the map.
+      // Prefer the nearest step on public floor at both ends. If the wall
+      // surrounds a room, keep its usual entrance in the middle.
+      const distance = (i: number): number => Math.hypot(steps[i].x - mx, steps[i].y - my);
       let middle = members[0];
-      for (const i of members) if (Math.hypot(steps[i].x - mx, steps[i].y - my) < Math.hypot(steps[middle].x - mx, steps[middle].y - my)) middle = i;
+      for (const i of members) if (distance(i) < distance(middle)) middle = i;
+      if (clear && members.length > 1) {
+        const open = (i: number): boolean => {
+          const { floor, a, k } = steps[i], g = grids[floor], b = g.neighbours[a * 8 + k];
+          return clear(floor, g.cx[a], g.cy[a], g.cx[b], g.cy[b]);
+        };
+        if (!open(middle)) {
+          let best = Infinity;
+          for (const i of members) if (distance(i) < best && open(i)) {
+            best = distance(i);
+            middle = i;
+          }
+        }
+      }
       const s = steps[middle];
       const grid = grids[s.floor];
       const b = grid.neighbours[s.a * 8 + s.k];

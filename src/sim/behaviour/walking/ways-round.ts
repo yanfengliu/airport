@@ -20,6 +20,8 @@ export interface RoundSpec {
   readonly tight: number;
   /** Metres beyond the two places, to every side, that a way round is looked for in. */
   readonly reach: number;
+  /** Optional second search before a walker would step through a barrier. */
+  readonly fallback?: number;
 }
 
 /** Points to a side of the squares the floor is remembered in. */
@@ -133,6 +135,10 @@ export class WaysRound {
    */
   private readonly tiles = new Map<number, Uint8Array>();
   private version = -1;
+  get tight(): number {
+    return this.spec.tight;
+  }
+
   /** Whether there is a way round from the middle of one cell to the middle of another (`middlesRound`), once asked. */
   private readonly middles = new Map<number, boolean>();
   /** The ways asked for, by the two places exactly: asked again by whoever stands where another did, and at every look at a way being shown. */
@@ -157,7 +163,7 @@ export class WaysRound {
   constructor(grid: NavGrid, level: Obstacles, spec: RoundSpec, also: ((ax: number, ay: number, bx: number, by: number) => boolean) | null = null) {
     this.grid = grid;
     this.level = level;
-    this.spec = { step: spec.step, clear: spec.clear, tight: spec.tight, reach: spec.reach };
+    this.spec = { step: spec.step, clear: spec.clear, tight: spec.tight, reach: spec.reach, fallback: spec.fallback };
     this.also = also;
   }
 
@@ -355,20 +361,22 @@ export class WaysRound {
    * The way from a to b round what stands between: the corners to go by, in turn, and then b, as
    * x, y pairs; b alone where the way straight is clear; null where there is no way round near.
    */
-  route(ax: number, ay: number, bx: number, by: number): number[] | null {
+  route(ax: number, ay: number, bx: number, by: number, extend = false): number[] | null {
     this.fresh();
-    const key = `${ax},${ay},${bx},${by}`;
+    if (extend && !this.spec.fallback) return null;
+    const key = (extend ? 'far:' : '') + `${ax},${ay},${bx},${by}`;
     const known = this.known.get(key);
     if (known !== undefined) return known && known.slice();
-    const way = this.search(ax, ay, bx, by);
+    const way = this.search(ax, ay, bx, by, extend);
     if (this.known.size >= KNOWN_MOST) this.known.clear();
     this.known.set(key, way && way.slice());
     return way;
   }
 
-  private search(ax: number, ay: number, bx: number, by: number): number[] | null {
+  private search(ax: number, ay: number, bx: number, by: number, extend: boolean): number[] | null {
     this.asked.ways += 1;
-    const { step: g, clear, tight, reach } = this.spec;
+    const { step: g, clear, tight } = this.spec;
+    const reach = extend ? this.spec.fallback ?? this.spec.reach : this.spec.reach;
     const [i0, i1] = [Math.floor((Math.min(ax, bx) - reach) / g), Math.ceil((Math.max(ax, bx) + reach) / g)];
     const [j0, j1] = [Math.floor((Math.min(ay, by) - reach) / g), Math.ceil((Math.max(ay, by) + reach) / g)];
     const [cols, rows] = [i1 - i0 + 1, j1 - j0 + 1];
