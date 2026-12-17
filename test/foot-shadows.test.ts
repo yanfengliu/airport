@@ -58,8 +58,10 @@ it('keeps the next row of people in detail across a hall and clears their shadow
   people.add(ROLE.passenger, 0, 42, 2, 1, 0, 11);
   const layer = new PeopleLayer(8, models);
   const shadows = layer.group.getObjectByName('foot-shadows') as InstancedMesh;
+  const cabin = layer.group.getObjectByName('cabin-foot-shadows') as InstancedMesh;
   layer.update(people, 0, 15);
   expect(shadows.count).toBe(2);
+  expect(cabin.count).toBe(0);
   const first = shadows.instanceMatrix.array.slice();
   layer.update(people, 0, 15);
   expect(shadows.instanceMatrix.array).toEqual(first);

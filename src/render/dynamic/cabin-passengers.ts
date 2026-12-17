@@ -47,6 +47,7 @@ export class CabinPassengers {
   constructor(models: Models | null) {
     this.models = models;
     this.group.name = 'cabin-travellers';
+    this.shadows.mesh.name = 'cabin-foot-shadows';
     this.bags = new LuggageBatches(models, 'cabin-bags', 512, 'cabin');
     this.group.add(this.shadows.mesh, this.bags.group);
     this.group.visible = false;
