@@ -23,9 +23,15 @@ function curtain(center: number, floor: number, fixed: boolean): THREE.BufferGeo
   for (let i = 0; i < count; i++) {
     const a = (fixed ? 0 : Math.PI) - sweep + (i + 0.5) * step;
     const panel = (inner: number, outer: number, low: number, high: number, paint: typeof foot) => {
-      const r = (inner + outer) / 2;
-      box(b, center + r * Math.cos(a), r * Math.sin(a), floor + low, floor + high,
-        (outer - inner) / 2, outer * Math.tan(step / 2) + 0.001, a, paint, paint);
+      const r = (inner + outer) / 2, c = Math.cos(a), s = Math.sin(a);
+      const width = outer * Math.tan(step / 2) + 0.001;
+      box(b, center + r * c, r * s, floor + low, floor + high, (outer - inner) / 2, width, a, paint, paint);
+      // The curtain foot projects 30 mm past the swivel plate. Close its
+      // underside so the cabin cannot show through that overhang.
+      if (low < 0) {
+        const base = (d: number, t: number) => b.vertex(center + d*c - t*s, d*s + t*c, floor + low, 0, 0, -1, paint);
+        b.quad(base(outer, width), base(outer, -width), base(inner, -width), base(inner, width));
+      }
     };
     panel(1.585, 1.79, -0.01, 0.14, foot);
     panel(1.61 + 0.012 * (i % 2), 1.79, 0.14, 2.45, pleat[i % 2]);

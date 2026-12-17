@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { bridgeCutaway } from '../src/render/bridge-cutaway.ts';
 import { BridgeLayer } from '../src/render/dynamic/bridge-layer.ts';
+import { JointWalls } from '../src/render/dynamic/joint-walls.ts';
 import { PeopleLayer } from '../src/render/dynamic/people-layer.ts';
 import { flatMaterial } from '../src/render/models/library.ts';
 import { BRIDGE_PARTS, buildBridges } from '../src/render/static/bridges.ts';
@@ -79,6 +80,42 @@ function shoulderContacts(walkway: ReturnType<typeof dockedWalkway>, drawn: THRE
 }
 
 describe('looking into jet bridges', () => {
+  it('closes the overhang where the curtain extends past the swivel plate', () => {
+    const models = loadModelsFromDisk([BRIDGE_PARTS.cab, BRIDGE_PARTS.rotunda]);
+    for (const fixed of [false, true]) {
+      const floor = fixed ? JET_BRIDGE.linkFloor : JET_BRIDGE.cabFloor;
+      const center = fixed ? JET_BRIDGE.rotunda : JET_BRIDGE.drum;
+      const shell = models.get(fixed ? BRIDGE_PARTS.rotunda : BRIDGE_PARTS.cab)!;
+      const walls = new JointWalls(shell.geometry, floor, center, flatMaterial(), 1, fixed);
+      walls.begin();
+      walls.add(fixed ? 0 : Math.PI, new THREE.Matrix4());
+      walls.end();
+      for (const z of [-1.77, 1.77]) {
+        const ray = new THREE.Raycaster(new THREE.Vector3(center, floor - .12, z), new THREE.Vector3(0, 1, 0), 0, .12);
+        expect(ray.intersectObject(walls.group)[0]?.distance).toBeCloseTo(.11, 4);
+      }
+    }
+  });
+
+  it('closes both swivel landings from below without raising their walking surface', () => {
+    const models = loadModelsFromDisk(Object.values(BRIDGE_PARTS));
+    const moving = new BridgeLayer([{ stand: 'X', x0: 4, y0: 8, x1: 23, y1: 31, height: 4.4 }], models);
+    moving.update([], 0);
+    const plates = moving.group.children.filter(o => o.name === 'jet-bridge-landing-plates') as THREE.InstancedMesh[];
+    expect(plates).toHaveLength(2);
+    for (const plate of plates) {
+      const pose = new THREE.Matrix4();
+      plate.getMatrixAt(0, pose);
+      // The first probe is where a sightline from below B6 reached the inner curtain.
+      for (const [x, z] of [[.27, -1.19], [-1.42, .15], [.81, .6]]) {
+        const probe = (side: number) => new THREE.Raycaster(new THREE.Vector3(x, side * .3, z).applyMatrix4(pose),
+          new THREE.Vector3(0, -side, 0), 0, .4).intersectObject(plate)[0]?.distance;
+        expect(probe(1)).toBeCloseTo(.302, 4);
+        expect(probe(-1)).toBeCloseTo(.195, 4);
+      }
+    }
+  });
+
   it('opens each library enclosure down to its real deck and closes it again', () => {
     const models = loadModelsFromDisk(Object.values(BRIDGE_PARTS));
     const fixed = new THREE.Group();
