@@ -3,6 +3,7 @@ import type { Cabin, CabinSeat } from '../../shared/cabin.ts';
 import { CEILING, overheads, SHELF, type Locker } from './cabin-bin.ts';
 import { CabinParts } from './cabin-seats.ts';
 import { rowMarker } from './cabin-signs.ts';
+import { passengerServices, SERVICE_HEIGHT } from './passenger-services.ts';
 
 const TRIM = 0x8294a0, EDGE = 0x506577, WHITE = 0xe4e9e7, BACK = 0x445667;
 const WIDTH = SHELF.back - SHELF.front, height = SHELF.hinge - 1.695;
@@ -10,7 +11,8 @@ const WIDTH = SHELF.back - SHELF.front, height = SHELF.hinge - 1.695;
 function shelf(side: number, section = false): CabinParts {
   const b = new CabinParts();
   const y = side * WIDTH / 2;
-  b.block(0, y, -height + 0.0005, 1, WIDTH, 0.019, 0xb4c2c9, 0.006);
+  const skin = SHELF.floor - SERVICE_HEIGHT;
+  b.block(0, y, SHELF.floor - SHELF.hinge - skin/2, 1, WIDTH, skin, 0xb4c2c9, 0.003);
   if (section) {
     // The exposed rim follows the same cut as the removed fuselage.
     b.block(0, side * (WIDTH - 0.006), -height + 0.025, 1, 0.014, 0.05, EDGE);
@@ -101,6 +103,7 @@ export class CabinLockers {
       lineup.block(mid, aisle + side * (SHELF.front + WIDTH / 2), CEILING - 0.007, length, WIDTH, 0.012, EDGE);
       for (const box of boxes) rowMarker(lineup, box);
       const base = new Mesh(lineup.build(), material);
+      base.add(...passengerServices(boxes, material));
       const bank = new Group();
       bank.name = first.centre ? 'cabin-central-bins' : 'cabin-bins';
       const shelves = new InstancedMesh(shelf(side).build(), material, boxes.length);
