@@ -192,8 +192,8 @@ export class CabinPassengers {
       } else if (pose && file) {
         // Duck and shift the feet into the same fitted stance used by
         // the sideways shuffle, in reverse order when leaving the row.
-        const amount = p.bag ? 0 : ease(1 - (route.length - p.distance) / 0.42);
-        const row = amount ? { seat: route.seat, ahead: p.x - route.seat.x, amount } : undefined;
+        const amount = p.bag ? 0 : ease(1 - (route.length - p.distance) / (p.inbound ? 0.42 : 0.75));
+        const row = amount ? { seat: route.seat, ahead: p.x - route.seat.x, amount, yaw: p.face } : undefined;
         file.draw(pose, x, y, h, face, look.outfit, look.size, row);
       } else {
         crowd.add(x, y, h, face, frame, look.outfit, look.size);

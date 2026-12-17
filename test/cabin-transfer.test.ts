@@ -5,7 +5,7 @@ import { AIRCRAFT } from '../src/sim/fleet.ts';
 import { CHILD, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
 import { withClaimMotions } from '../src/render/models/claim-motion.ts';
 import { aisleMotion } from '../src/render/models/aisle-motion.ts';
-import { CabinRig } from '../src/render/models/cabin-rig.ts';
+import { CabinRig, ease } from '../src/render/models/cabin-rig.ts';
 import { cabinMotion, withCabinMotion } from '../src/render/models/cabin-motion.ts';
 import { placement } from '../src/render/models/library.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
@@ -29,6 +29,28 @@ it('meets the exact first row pose and keeps shoe contact across mixed live and 
     const actors = new CabinActors(source, 5, 4, fitted);
     expect(actors.mesh.geometry.attributes.rowPosition).toBe(fitted.geometry.attributes.position);
     expect(source.geometry.attributes.rowPosition).toBeUndefined();
+    // At 22 cm short of the stop the turning passenger used to swing
+    // their upper arm through the next seat on the opposite bank.
+    const approaching = cabinOf(AIRCRAFT.A21N).seats.filter(s => s.label === '3C' || s.label === '3D');
+    expect(approaching).toHaveLength(2);
+    for (const seat of approaching) {
+      const [start, count] = source.info.poses!.walk, phase = 0.375, size = child ? 1 : 1.059;
+      const pose = aisleMotion(rig, start + Math.floor(count * phase), size, undefined, identity, 1, phase).pose;
+      const amount = ease(1 - 0.22 / 0.75), ahead = 0.62;
+      const yaw = Math.PI - Math.sign(seat.y - seat.aisle) * Math.PI * amount;
+      actors.begin();
+      actors.draw(pose, ahead, 0, 0, yaw, 0, size, { seat, ahead, amount, yaw });
+      const place = new Matrix4();
+      actors.mesh.getMatrixAt(0, place);
+      const from = posedVertices(actors.model, 0, place);
+      const to = posedVertices({ ...fitted, poses: actors.model.poses }, 1, place);
+      let width = 0;
+      for (const i of new Set(source.geometry.index!.array)) {
+        const v = from[i].at.lerp(to[i].at, -actors.look.getW(0));
+        if (v.x > 0.485 && v.y > 0.38 && v.y < 1.33) width = Math.max(width, Math.abs(v.z));
+      }
+      expect(width, id).toBeLessThan(0.27);
+    }
     for (const [n, seat] of seats.entries()) {
       const size = child ? 1 : n ? 1.059 : 0.948;
       const pose = aisleMotion(rig, source.info.poses!.stand[0], size, undefined, new Matrix4(), 1).pose;

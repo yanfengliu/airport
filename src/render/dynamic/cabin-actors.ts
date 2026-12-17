@@ -4,12 +4,14 @@ import { Crowd, outfitTable, type Model } from '../models/library.ts';
 import type { CabinSeat } from '../../shared/cabin.ts';
 
 export interface RowTransfer {
-  /** The final settled row. Both poses look forward, towards the nose. */
+  /** The final settled row. */
   seat: CabinSeat;
   /** Distance from seat.x to the walker's origin in metres. */
   ahead: number;
   /** Zero standing in the aisle, one ready to shuffle. */
   amount: number;
+  /** Walk direction relative to the nose during the turn, in radians. */
+  yaw?: number;
 }
 
 function rowMaterial(material: Material): void {
@@ -77,10 +79,23 @@ export class CabinActors extends Crowd {
     if (row) {
       const fitted = this.fitted!, { seat } = row;
       const target = cabinMotion(fitted, size, 1, seat.aisle - seat.y);
-      const dz = ((seat.width > 0.655 ? 0.055 : 0) - row.ahead) / size;
+      // Pivot the crouch three quarters towards the nose about its own hips.
+      // Rotating the whole distance to the seat sweeps the passenger
+      // sideways into the seat ahead. Convert back to the walker's frame.
+      const yaw = row.yaw ?? 0, turn = 0.75 * Math.atan2(Math.sin(yaw), Math.cos(yaw));
+      const c = Math.cos(turn), s = Math.sin(turn), hip = 0.32 / size;
+      const forward = hip + ((seat.width > 0.655 ? 0.055 : 0) - row.ahead) / size;
+      const dx = s * hip - Math.sin(yaw) * forward, dz = Math.cos(yaw) * forward - c * hip;
       const scale = target.size / size, source = target.frame * pose.length, dest = (frame + 1) * pose.length;
-      for (let i = 0; i < pose.length; i++) {
-        data[dest + i] = fitted.poses![source + i] * scale + (i % 12 === 11 ? dz : 0);
+      for (let i = 0; i < pose.length; i += 12) {
+        for (let j = i; j < i + 4; j++) {
+          const x = fitted.poses![source + j] * scale, z = fitted.poses![source + j + 8] * scale;
+          data[dest + j] = c * x - s * z;
+          data[dest + j + 4] = fitted.poses![source + j + 4] * scale;
+          data[dest + j + 8] = s * x + c * z;
+        }
+        data[dest + i + 3] += dx;
+        data[dest + i + 11] += dz;
       }
     }
     // Hip pitch stays zero here. Its unused pivot carries the blend weight.
