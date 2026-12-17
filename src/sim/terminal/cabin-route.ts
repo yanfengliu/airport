@@ -4,6 +4,7 @@ import type { AircraftType } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
 
 const cfg = CONFIG.turnaround.cabin;
+export const stairPitch = cfg.stairStepsApart * Math.hypot(CABIN_STAIRS.run, CABIN_STAIRS.rise) / CABIN_STAIRS.steps;
 
 /** Seconds from reaching a row to starting to move into it, with hand luggage. */
 export function stowSeconds(rng: Rng): number {
@@ -95,6 +96,8 @@ function routeFrom(c: Cabin, side: number, seat: CabinSeat): CabinRoute {
     corner(dir * Math.PI / 2, dir);
   }
   route.hold = aisles.length === 1 ? cfg.sillWait : route.length + cfg.mergeClear;
+  // Let a queue form only on the straight, beyond the last landing bend.
+  if (seat.deck) route.hold += cfg.laneGap;
   straight(seat.x + cfg.rowOffset, seat.aisle);
   return route;
 }

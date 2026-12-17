@@ -236,6 +236,8 @@ export const CONFIG = {
       /** Metres the farthest carrier moves along the row of bins,
        * including the 16 cm offset to the last slot in a bay. */
       binReach: 0.55,
+      /** Measured in treads along the upper-deck staircase. */
+      stairStepsApart: 4,
       /** Measured aisle envelope during boarding. Distances in metres
        * from the end of the bin door, and from a seat turn respectively.
        * Lead fractions precede door motion and reaching into the aisle. */

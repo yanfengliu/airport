@@ -100,7 +100,10 @@ export function cabinWalk(cabin: OpenCabin, people: People, time: number, alpha:
         // People can rise and queue independently in each aisle. Outside
         // the turn follow the shared file, then the actual bridge stride.
         const { lane, hold, length } = rider.route;
-        const target = leader + rider.trail;
+        // Ease back into bridge spacing after the last companion
+        // reaches the bottom tread. No change at either handoff.
+        const open = party.regroup && !issued ? Math.min(1, leader / party.regroup) : 0;
+        const target = leader + rider.trail - open * rider.advance;
         const free = issued ? target : (rider.freeAt - clock) * cfg.aisleSpeed;
         const behind = tail[lane];
         const s = issued ? target : Math.max(free, Math.min(target, hold), behind);

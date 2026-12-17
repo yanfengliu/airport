@@ -7,7 +7,7 @@ import { AIRCRAFT } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
 import { bridgeOffset, BRIDGE_FILE_SPACING, type People } from './people.ts';
 import { nextParty, type CabinExit } from './cabin-exit.ts';
-import { seatOrder, seatRoute, stowSeconds, type CabinRoute } from './cabin-route.ts';
+import { seatOrder, seatRoute, stairPitch, stowSeconds, type CabinRoute } from './cabin-route.ts';
 
 const cfg = CONFIG.turnaround.cabin;
 
@@ -47,12 +47,16 @@ export interface LandingPassenger extends Occupant {
   /** Time at the door if the way from this row were clear. The passenger
    * waits at the head of their aisle until the party can cross. */
   freeAt: number;
+  /** Enter the staircase this many metres ahead of the ordinary file. */
+  advance: number;
 }
 
 export interface LandingParty extends CabinParty {
   /** Scheduled time the leader reaches the threshold. */
   due: number;
   travellers: LandingPassenger[];
+  /** Distance over which the leader slows to regroup at the bottom. */
+  regroup?: number;
 }
 
 /** Reserve the row exit in the same order as the seats. The earlier
@@ -89,7 +93,7 @@ function stepOut(party: LandingParty, member: number, route: CabinRoute, lane: L
   const freeAt = Math.max(party.due + person.trail / cfg.aisleSpeed - cfg.readyEarly, clear + spacing);
   // Extend a lift into spare time only after the queue clears.
   if (bag) person.bagTime = constrained ? Math.max(bag, Math.min(preferred, freeAt - clear - step)) : preferred;
-  const rider = { ...person, party, freeAt };
+  const rider = { ...person, party, freeAt, advance: 0 };
   lane.push(rider);
   return rider;
 }
@@ -115,7 +119,7 @@ export class LandingCabin {
     const extra = (long - quick) * (1 - pace);
     const timing = { ...door };
     const lanes: LandingPassenger[][] = [[], [], [], []];
-    let due = door.due;
+    let due = door.due, stairFree = -Infinity, bridgeFree = -Infinity;
     for (let i = visit.deplaned; i < seats.length;) {
       const size = Math.min(seats.length - i, group());
       const party: LandingParty = { serial: reserve(), size, bags: Number(rng.chance(carries)), person: -1,
@@ -127,14 +131,33 @@ export class LandingCabin {
         party.travellers.push(stepOut(party, j, path, lanes[path.lane],
           bag ? quick + extra * retrieve.next() ** 2 : 0, bag ? preference.range(...cfg.unhurried) : 0));
       }
+      const riders = party.travellers;
+      const upper = riders.find(q => q.route.seat.deck);
+      if (upper) {
+        // Reserve four treads per person through the shared stair and its
+        // bends. The back of the party keeps its ordinary door time.
+        party.regroup = upper.route.legs[3].start - riders.at(-1)!.trail;
+        for (let j = size - 2; j >= 0; j--) {
+          const cur = riders[j], next = riders[j + 1];
+          const split = cur.route.seat.deck || next.route.seat.deck;
+          cur.advance = next.advance + (split ? stairPitch - cur.gap : 0);
+        }
+        const clear = bridgeFree + riders[0].advance / cfg.aisleSpeed;
+        party.due = Math.max(party.due, Math.ceil(clear / CONFIG.dt) * CONFIG.dt);
+      }
       // The door serves a complete party. Wait for its slowest member,
       // allowing for the distance they trail the leader on the bridge.
       for (const rider of party.travellers) {
-        const earliest = rider.freeAt - rider.trail / cfg.aisleSpeed;
+        const open = rider.route.seat.deck ? Math.max(stairFree, rider.freeAt) : rider.freeAt;
+        const earliest = open + (rider.advance - rider.trail) / cfg.aisleSpeed;
         party.due = Math.max(party.due, Math.ceil(earliest / CONFIG.dt) * CONFIG.dt);
       }
       nextParty(timing, size, timing.due);
-      due = Math.max(timing.due, party.due + bridgeOffset(size, party.bags) / cfg.aisleSpeed);
+      if (upper) for (const rider of riders) {
+        if (rider.route.seat.deck) stairFree = party.due + (rider.trail - rider.advance + stairPitch) / cfg.aisleSpeed;
+      }
+      bridgeFree = party.due + bridgeOffset(size, party.bags) / cfg.aisleSpeed;
+      due = Math.max(timing.due, bridgeFree);
     }
     door.due = this.due;
   }
@@ -285,8 +308,9 @@ export class BoardingCabin {
       stop[lane] = Math.min(stop[lane], behind);
       // A trailing roller can still project into the crossing at the end of the bend.
       const clearTurn = p.bagTime ? route.legs[1].length + p.gap - cfg.corner : 2 * cfg.corner;
-      if (p.distance < route.turn + clearTurn) shared = Math.min(shared, behind);
-      if (seat.deck && p.distance < route.legs[5].start + 2 * cfg.corner) stairs = Math.min(stairs, behind);
+      const lobby = p.distance < route.turn + clearTurn;
+      if (lobby) shared = Math.min(shared, seat.deck ? p.distance - stairPitch : behind);
+      if (lobby || seat.deck && p.distance < route.hold + cfg.corner) stairs = Math.min(stairs, p.distance - stairPitch);
       this.room = Math.min(this.room, p.distance - Math.max(CONFIG.turnaround.bridge.gap, p.gap));
     }
     this.walking.length = keep;
