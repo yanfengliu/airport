@@ -98,6 +98,12 @@ export function cabinPassenger(model: Model, child: boolean): Model {
   for (let k=0; k<index.length; k+=3) {
     if (![index[k],index[k+1],index[k+2]].some(i=>stowed.has(i))) keep.push(index[k],index[k+1],index[k+2]);
   }
+  // Backpacks welded to the upright model tuck into the torso as their
+  // owners duck. These vertices do not appear in the seated index.
+  for (const i of stowed) {
+    const b = bone.getX(i);
+    position.setXYZ(i, 0, 0.57 + Math.min(3, b) * 0.123, b ? 0.072 : 0.145);
+  }
   geometry.setIndex(keep);
   geometry.computeBoundingSphere();
   const count = child ? 1 : 120;

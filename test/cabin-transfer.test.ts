@@ -1,0 +1,76 @@
+import { Box3, Matrix4, Vector3 } from 'three';
+import { expect, it } from 'vitest';
+import { cabinOf } from '../src/shared/cabin.ts';
+import { AIRCRAFT } from '../src/sim/fleet.ts';
+import { CHILD, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
+import { withClaimMotions } from '../src/render/models/claim-motion.ts';
+import { aisleMotion } from '../src/render/models/aisle-motion.ts';
+import { CabinRig } from '../src/render/models/cabin-rig.ts';
+import { cabinMotion, withCabinMotion } from '../src/render/models/cabin-motion.ts';
+import { placement } from '../src/render/models/library.ts';
+import { loadModelsFromDisk } from './helpers/models.ts';
+import { posedVertices } from './helpers/posed.ts';
+import { cabinPassenger } from '../src/render/models/cabin-pose.ts';
+import { CabinActors } from '../src/render/dynamic/cabin-actors.ts';
+import { FootShadows } from '../src/render/dynamic/foot-shadows.ts';
+
+it('meets the exact first row pose and keeps shoe contact across mixed live and fitted frames', () => {
+  const ids = [...TRAVELLERS.map(([id]) => id), CHILD];
+  const models = loadModelsFromDisk(ids);
+  const seats = [cabinOf(AIRCRAFT.A21N).seats.at(-1)!, cabinOf(AIRCRAFT.B789).seats[0]];
+  const shadows = new FootShadows(8);
+  const identity = new Matrix4();
+  let samples = 0;
+  for (const id of ids) {
+    const child = id === CHILD;
+    const source = withClaimMotions(models.get(id)!, child ? 'child' : 'adult');
+    const fitted = withCabinMotion(cabinPassenger(source, child));
+    const rig = new CabinRig(source);
+    const actors = new CabinActors(source, 5, 4, fitted);
+    expect(actors.mesh.geometry.attributes.rowPosition).toBe(fitted.geometry.attributes.position);
+    expect(source.geometry.attributes.rowPosition).toBeUndefined();
+    for (const [n, seat] of seats.entries()) {
+      const size = child ? 1 : n ? 1.059 : 0.948;
+      const pose = aisleMotion(rig, source.info.poses!.stand[0], size, undefined, new Matrix4(), 1).pose;
+      const ahead = 0.40;
+      actors.begin();
+      const weights = [0.5, 0, 1, 0];
+      for (const amount of weights) actors.draw(pose, ahead, 0, 0, 0, 0, size, amount ? { seat, ahead, amount } : undefined);
+      actors.end();
+      shadows.update([], [actors]);
+      expect(actors.mesh.count).toBe(4);
+      expect(actors.model.poses!.length).toBeGreaterThanOrEqual(6 * pose.length);
+      const row = cabinMotion(fitted, size, 1, seat.aisle - seat.y);
+      const draw = placement(new Matrix4(), seat.width > 0.655 ? 0.055 : 0, 0, 0, 0, row.size, row.size, row.size);
+      const end = posedVertices(fitted, row.frame, draw);
+      let missed = 0;
+      for (const [i, amount] of weights.entries()) {
+        const f = actors.look.getX(i);
+        expect(f).toBe([0, 2, 3, 5][i]);
+        expect(-actors.look.getW(i)).toBeCloseTo(amount);
+        const points = posedVertices(actors.model, f, identity);
+        const matrix = new Matrix4();
+        actors.mesh.getMatrixAt(i, matrix);
+        if (amount) {
+          const rowPoints = posedVertices({ ...fitted, poses: actors.model.poses }, f + 1, identity);
+          for (const [j, p] of points.entries()) {
+            p.at.lerp(rowPoints[j].at, amount);
+            if (amount === 1) missed = Math.max(missed, p.at.clone().applyMatrix4(matrix).distanceTo(end[j].at));
+          }
+        }
+        for (const [name, foot] of [['leftSole', 16], ['rightSole', 20]] as const) {
+          const box = new Box3();
+          for (const p of points) if (p.bone === foot || p.bone === foot + 1) box.expandByPoint(p.at);
+          const centre = box.getCenter(new Vector3());
+          const attr = shadows.mesh.geometry.getAttribute(name);
+          expect(attr.getX(i)).toBeCloseTo(centre.x, 5);
+          expect(attr.getY(i)).toBeCloseTo(centre.z, 5);
+          expect(attr.getZ(i)).toBeCloseTo(box.min.y, 5);
+        }
+      }
+      expect(missed, id).toBeLessThan(0.000001);
+      samples++;
+    }
+  }
+  expect(samples).toBe(ids.length * seats.length);
+});

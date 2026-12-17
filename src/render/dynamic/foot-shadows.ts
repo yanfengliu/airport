@@ -5,12 +5,12 @@ import { FINISH_HEIGHT } from '../static/terminal-finishes.ts';
 // These are the foot and toe bones left planted by the Crowd shader during a reach.
 // Measure the two shoes in each pose once. The same frame can be worn by a whole crowd.
 const soles = new WeakMap<Model, { shoes: number[][]; table: Float32Array }>();
-function soleTable(model: Model, live: number): Float32Array {
+function soleTable(model: Model, live?: Crowd): Float32Array {
   let entry = soles.get(model);
   if (entry && !live) return entry.table;
-  const { position, bone } = model.geometry.attributes;
+  const { position, bone, rowPosition } = model.geometry.attributes;
   const poses = model.poses!, stride = model.info.bones! * 12;
-  const frames = live || poses.length / stride;
+  const frames = live?.count || poses.length / stride;
   if (!entry) {
     const shoes = [16, 20].map(foot => {
       const shoe: number[] = [];
@@ -29,12 +29,21 @@ function soleTable(model: Model, live: number): Float32Array {
   for (const [side, shoe] of shoes.entries()) {
     for (let f = 0; f < frames; f++) {
       let left = Infinity, right = -Infinity, front = -Infinity, back = Infinity, low = Infinity;
+      const frame = live ? live.look.getX(f) : f;
+      const amount = live && rowPosition ? -live.look.getW(f) : 0;
       for (const i of shoe) {
-        const k = f * stride + 12 * bone.getX(i);
+        const k = frame * stride + 12 * bone.getX(i);
         const x = position.getX(i), y = position.getY(i), z = position.getZ(i);
-        const u = poses[k] * x + poses[k + 1] * y + poses[k + 2] * z + poses[k + 3];
-        const h = poses[k + 4] * x + poses[k + 5] * y + poses[k + 6] * z + poses[k + 7];
-        const v = poses[k + 8] * x + poses[k + 9] * y + poses[k + 10] * z + poses[k + 11];
+        let u = poses[k] * x + poses[k + 1] * y + poses[k + 2] * z + poses[k + 3];
+        let h = poses[k + 4] * x + poses[k + 5] * y + poses[k + 6] * z + poses[k + 7];
+        let v = poses[k + 8] * x + poses[k + 9] * y + poses[k + 10] * z + poses[k + 11];
+        if (amount > 0) {
+          const a = rowPosition.getX(i), b = rowPosition.getY(i), c = rowPosition.getZ(i);
+          const g = k + stride;
+          u += amount * (poses[g] * a + poses[g + 1] * b + poses[g + 2] * c + poses[g + 3] - u);
+          h += amount * (poses[g + 4] * a + poses[g + 5] * b + poses[g + 6] * c + poses[g + 7] - h);
+          v += amount * (poses[g + 8] * a + poses[g + 9] * b + poses[g + 10] * c + poses[g + 11] - v);
+        }
         left = Math.min(left, u);
         right = Math.max(right, u);
         front = Math.max(front, v);
@@ -102,11 +111,11 @@ export class FootShadows {
     const matrices = this.mesh.instanceMatrix;
     for (const crowd of crowds) {
       if (!crowd.count) continue;
-      const table = soleTable(crowd.model, live ? crowd.count : 0);
+      const table = soleTable(crowd.model, live ? crowd : undefined);
       const n = Math.min(crowd.count, matrices.count - count);
       matrices.array.set(crowd.mesh.instanceMatrix.array.subarray(0, 16 * n), count * 16);
       for (let i = 0; i < n; i++) {
-        const f = crowd.look.getX(i) * 6;
+        const f = (live ? i : crowd.look.getX(i)) * 6;
         this.left.setXYZ(count, table[f], table[f + 1], table[f + 2]);
         this.right.setXYZ(count, table[f + 3], table[f + 4], table[f + 5]);
         count++;

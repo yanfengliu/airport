@@ -26,8 +26,8 @@ export interface Appearance {
 
 class Passage extends CabinActors {
   readonly rig: CabinRig;
-  constructor(crowd: Crowd, seed: number, light: CabinLight) {
-    super(crowd.model, seed, 512);
+  constructor(crowd: Crowd, row: Crowd, seed: number, light: CabinLight) {
+    super(crowd.model, seed, 512, row.model);
     this.rig = new CabinRig(crowd.model);
     this.mesh.name = 'passage-' + crowd.model.info.id;
     light.apply(this.mesh.material as Material);
@@ -125,7 +125,7 @@ export class CabinPassengers {
       let file = this.file.get(crowd);
       if (narrow && (stair === undefined || carryWeight(stair) < 1)) {
         if (!file) {
-          file = new Passage(crowd, look.seed, this.light);
+          file = new Passage(crowd, this.dressed(look, true), look.seed, this.light);
           this.file.set(crowd, file);
           this.group.add(file.mesh);
         }
@@ -150,7 +150,11 @@ export class CabinPassengers {
         const placed = moving.actor.step(frame, look.size, stair, p.inbound ? -1 : 1, hand, pose);
         moving.batch.draw(placed, x, y, h, face, look.outfit, look.size);
       } else if (pose && file) {
-        file.draw(pose, x, y, h, face, look.outfit, look.size);
+        // Duck and shift the feet into the same fitted stance used by
+        // the sideways shuffle, in reverse order when leaving the row.
+        const amount = p.bag ? 0 : ease(1 - (route.length - p.distance) / 0.42);
+        const row = amount ? { seat: route.seat, ahead: p.x - route.seat.x, amount } : undefined;
+        file.draw(pose, x, y, h, face, look.outfit, look.size, row);
       } else {
         crowd.add(x, y, h, face, frame, look.outfit, look.size);
       }
