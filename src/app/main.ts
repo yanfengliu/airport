@@ -645,6 +645,7 @@ async function start(): Promise<void> {
       peopleLayer.fittings = sim.terminals.fittings;
       peopleLayer.claims = sim.terminals;
       peopleLayer.counters = sim.terminals;
+      peopleLayer.selectedCarryOn = hud.visible && selected?.kind === 'bag' && selected.id < 0 ? selected.id : undefined;
       peopleLayer.update(sim.terminals.people, owed / CONFIG.dt, camera.distance, camera.x, camera.y, poseTime, cabin,
         aircraftLayer.cabinLockers);
       if (inside !== 'off' && interiors) interiors.update(sim.terminals, poseTime, camera.distance, stage.camera.position, focus);

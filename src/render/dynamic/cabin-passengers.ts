@@ -87,7 +87,7 @@ export class CabinPassengers {
   update(cabin: OpenCabin | undefined, people: People, time: number, alpha: number,
     appearance: (p: CabinWalker) => Appearance | undefined,
     person: (rider: CabinWalker, x: number, y: number, h: number, height: number) => void,
-    bag: (id: number, x: number, y: number, h: number) => void, lockers?: CabinLockers): void {
+    bag: (id: number, x: number, y: number, h: number) => void, lockers?: CabinLockers, selectedBag?: number): void {
     this.bridge.clear();
     this.stored.length = 0;
     this.group.visible = !!cabin;
@@ -210,6 +210,10 @@ export class CabinPassengers {
     }, id => this.bridge.add(id));
     // Draw the other cases after all active doors have been found. The
     // order in which passenger parties are visited must not affect this.
+    if (selectedBag !== undefined && lockers) {
+      const item = this.stored.find(p => cabinKey(p) === selectedBag);
+      if (item) lockers.inspect(item.rider.route.seat);
+    }
     for (const p of this.stored) {
       const { seat } = p.rider.route;
       if (!lockers!.accessible(seat)) continue;

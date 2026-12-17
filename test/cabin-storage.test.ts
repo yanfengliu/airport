@@ -1,4 +1,4 @@
-import { InstancedMesh, Matrix4, Vector3 } from 'three';
+import { InstancedMesh, Matrix4, Raycaster, Vector3 } from 'three';
 import { expect, it } from 'vitest';
 import { AircraftLayer } from '../src/render/dynamic/aircraft-layer.ts';
 import { PeopleLayer } from '../src/render/dynamic/people-layer.ts';
@@ -97,6 +97,36 @@ it.each([false, true])('reopens the same locker for its neighbour and hides the 
   expect(render(0.97).size).toBe(0);
   expect(render(1.5).size).toBe(0);
   expect(aircraft.cabinLockers!.accessible(seat(0))).toBe(false);
+  // Follow the second traveller's case. Both cases in its locker are
+  // now visible at exactly their parked positions, even in plan.
+  crowd.selectedCarryOn = keys[1];
+  const peek = render(1.5);
+  expect(peek.size).toBe(2);
+  expect(peek.get(keys[1])).toEqual(parked.get(keys[1]));
+  // The turning case ends with cos(pi/2), the stored one uses zero.
+  for (const [i, n] of peek.get(keys[0])!.elements.entries())
+    expect(n).toBeCloseTo(parked.get(keys[0])!.elements[i], 12);
+  const section = aircraft.cabinLockers!.groups.map(g => g.getObjectByName('locker-section')).find(x => x?.visible);
+  expect(section).toBeDefined();
+  expect(section!.position.x).toBeCloseTo(plan.bySeat.get(seat(1))!.locker.x);
+  // Neither the missing roof nor the end panels may mask the target
+  // when the eye orbits around the exposed side of the compartment.
+  section!.updateMatrixWorld(true);
+  const bay = plan.bySeat.get(seat(1))!;
+  const bag = travelModel(models, personalStyle(keys[1]), keys[1])!.info.box;
+  const middle = new Vector3((bay.x - bay.locker.x) / bay.locker.length, SHELF.floor - SHELF.hinge + bag[3] / 2,
+    -bay.locker.side * (SHELF.inside - SHELF.front + bag[4] / 2));
+  for (const axis of [new Vector3(1, 0, 0), new Vector3(-1, 0, 0), new Vector3(0, 1, 0)]) {
+    const eye = middle.clone().add(axis).applyMatrix4(section!.matrixWorld);
+    const aim = middle.clone().applyMatrix4(section!.matrixWorld).sub(eye);
+    const ray = new Raycaster(eye, aim.clone().normalize(), 0, aim.length());
+    expect(ray.intersectObject(section!, false)).toHaveLength(0);
+  }
+  expect(render(0.65)).toEqual(raised);
+  expect(section!.visible).toBe(false);
+  crowd.selectedCarryOn = undefined;
+  expect(render(1.5).size).toBe(0);
+  expect(section!.visible).toBe(false);
   // Seeking, then redrawing the same paused frame, must give the same cases.
   expect(render(0.65)).toEqual(raised);
   expect(render(0.65)).toEqual(raised);

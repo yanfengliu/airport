@@ -225,6 +225,7 @@ export class PeopleLayer {
   curbHidden: ((x: number, y: number, h: number) => boolean) | null = null;
   /** The seats the simulation sits people in, for drawing a party seated in a row. */
   fittings: Fittings | null = null;
+  selectedCarryOn?: number;
   claims: ClaimProvider | null = null;
   counters: Pick<Terminals, 'counterParty'> & Partial<Pick<Terminals, 'activeCheckout'>> | null = null;
   private readonly payments: Payments;
@@ -583,7 +584,7 @@ export class PeopleLayer {
       const size = id === CHILD ? 1 : 0.94 + (mix(serial, 31 + member) % 120) / 1000;
       return { walker, seed: this.crowdDefs.get(id)!.seed, outfit, size, child: id === CHILD };
     }, (p, x, y, h, height) => this.recordPerson(p.rider.party.serial, p.rider.member, x, y, h, height),
-    (id, x, y, h) => this.recordBag(id, x, y, h), lockers);
+    (id, x, y, h) => this.recordBag(id, x, y, h), lockers, this.selectedCarryOn);
     if (near) this.drawNear(people, alpha);
     else this.drawnNear.fill(0, 0, people.high);
     this.footShadows.update(this.crowds.values());

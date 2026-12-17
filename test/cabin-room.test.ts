@@ -81,7 +81,18 @@ it('retains the active cutaway shelf, then restores the correct closed doors whe
   const ray = new THREE.Raycaster(new THREE.Vector3(target.x + 0.325, 1.887, 0), new THREE.Vector3(0, 0, 1));
   doors.updateMatrix();
   expect(ray.intersectObject(doors, false).length).toBeGreaterThan(0);
+    room.lockers.inspect(target);
+    expect(ray.intersectObject(doors, false)).toHaveLength(0);
+    expect(doors.count).toBe(count - 1);
+    expect(shelves.count).toBe(count);
+    expect(room.lockers.accessible(target)).toBe(true);
+    room.reveal(near);
+    expect(doors.count).toBe(count);
+    expect(doors.instanceMatrix.array).toEqual(saved[0]);
+    expect(room.lockers.accessible(target)).toBe(false);
   room.lockers.open(target, 1);
+    room.lockers.inspect(target);
+    expect(doors.count).toBe(count);
   expect(ray.intersectObject(doors, false)).toHaveLength(0);
   expect(room.lockers.accessible(target)).toBe(true);
   room.reveal(new THREE.Vector3(1, floor + 5, 8));

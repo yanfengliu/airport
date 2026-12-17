@@ -7,13 +7,21 @@ import { rowMarker } from './cabin-signs.ts';
 const TRIM = 0x8294a0, EDGE = 0x506577, WHITE = 0xe4e9e7, BACK = 0x445667;
 const WIDTH = SHELF.back - SHELF.front, height = SHELF.hinge - 1.695;
 
-function shelf(side: number): CabinParts {
+function shelf(side: number, section = false): CabinParts {
   const b = new CabinParts();
   const y = side * WIDTH / 2;
   b.block(0, y, -height + 0.0005, 1, WIDTH, 0.019, 0xb4c2c9, 0.006);
-  b.block(0, side * (WIDTH - 0.006), -height / 2, 1, 0.012, height, BACK);
+  if (section) {
+    // The exposed rim follows the same cut as the removed fuselage.
+    b.block(0, side * (WIDTH - 0.006), -height + 0.025, 1, 0.014, 0.05, EDGE);
+    b.block(0, side * WIDTH, -height + 0.044, 1, 0.006, 0.009, 0xf6b442);
+  } else b.block(0, side * (WIDTH - 0.006), -height / 2, 1, 0.012, height, BACK);
   b.block(0, side * 0.010, SHELF.floor - SHELF.hinge - 0.0125, 1, 0.042, 0.025, EDGE, 0.003);
-  for (const sign of [-1, 1]) b.block(sign * 0.494, y, -height / 2, 0.012, WIDTH, height, TRIM);
+  const end = section ? 0.089 : height;
+  for (const sign of [-1, 1]) {
+    b.block(sign * 0.494, y, -height + end / 2, 0.012, WIDTH, end, TRIM);
+    if (section) b.block(sign * 0.494, y, -height + end, 0.014, WIDTH, 0.006, 0xf6b442);
+  }
   return b;
 }
 
@@ -37,6 +45,7 @@ interface Rack {
   base: Mesh;
   shelves: InstancedMesh;
   doors: InstancedMesh;
+  section?: Mesh;
   panels: Panel[];
 }
 
@@ -71,6 +80,7 @@ export class CabinLockers {
   private readonly banks: Rack[] = [];
   private readonly panels = new Map<CabinSeat, Panel>();
   private readonly active = new Set<Panel>();
+  private inspected?: Panel;
   private readonly wall: number;
 
   constructor(cabin: Cabin, level: number, material: Material) {
@@ -117,6 +127,7 @@ export class CabinLockers {
   /** Close the last frame's doors first. Reset only those instances that
    * were moved. No state survives seeking backwards or hiding a traveller. */
   reveal(eye: Vector3, height: number, focusZ: number): void {
+    this.inspected = undefined;
     for (const panel of this.active) {
       panel.opening = 0;
       panel.at = panel.index;
@@ -132,6 +143,7 @@ export class CabinLockers {
       // Looking beyond it cuts that rack so the other aisle stays clear.
       rack.shown = height < CEILING || sideView && rack.side * eye.z > 0 && (!rack.centre || rack.side * focusZ > SHELF.front);
       rack.base.visible = rack.shown;
+      if (rack.section) rack.section.visible = false;
       shelves.count = doors.count = rack.shown ? doors.instanceMatrix.count : 0;
     }
   }
@@ -151,7 +163,38 @@ export class CabinLockers {
     install(panel, reset);
   }
 
+  /** After resolving all real door movements, cut through the closed
+   * compartment containing the selected bag. Do not move the hinge or
+   * change any neighbouring door. The next reveal restores the bank. */
+  inspect(seat: CabinSeat): void {
+    const panel = this.panels.get(seat);
+    if (!panel || this.inspected || panel.opening) return;
+    this.inspected = panel;
+    const { rack, box } = panel;
+    if (rack.shown) {
+      // Omit just this front. Copy the last door in its actual pose.
+      const last = --rack.doors.count;
+      if (last !== panel.at) {
+        rack.doors.getMatrixAt(last, matrix);
+        rack.doors.setMatrixAt(panel.at, matrix);
+        rack.doors.instanceMatrix.needsUpdate = true;
+        this.active.add(panel);
+      }
+    } else {
+      if (!rack.section) {
+        rack.section = new Mesh(shelf(rack.side, true).build(), rack.base.material);
+        rack.section.name = 'locker-section';
+        rack.section.receiveShadow = true;
+        rack.base.parent!.add(rack.section);
+      }
+      rack.section.position.set(box.x, SHELF.hinge, -box.aisle - box.side * SHELF.front);
+      rack.section.scale.x = box.length;
+      rack.section.visible = true;
+    }
+  }
+
   accessible(seat: CabinSeat): boolean {
-    return !!this.panels.get(seat)?.opening;
+    const panel = this.panels.get(seat);
+    return !!panel && (!!panel.opening || panel === this.inspected);
   }
 }
