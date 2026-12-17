@@ -30,6 +30,15 @@ function floorParts(c: Cabin, deck: CabinDeck, outer: number): CabinParts {
     }
   }
   b.block((c.fore + end) / 2, 0, 0.001, c.fore - end, deck.wall * 2, 0.002, 0x7a8790);
+  // The transverse aisle is a continuous piece of non-slip flooring.
+  // Its edge strips run to the door sills rather than underneath the seats.
+  for (const { x, width } of c.exits) {
+    b.block(x, 0, 0.003, width, deck.wall * 2, 0.004, 0x6b7b87);
+    for (const dir of [-1,1]) {
+      b.block(x + dir * (width/2 - 0.040), 0, 0.005, 0.065, deck.wall * 2, 0.002, 0x364553);
+      b.block(x + dir * (width/2 - 0.040), 0, 0.006, 0.018, deck.wall * 2, 0.002, 0xd7edc7);
+    }
+  }
   return b;
 }
 

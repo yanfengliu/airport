@@ -91,16 +91,25 @@ export class CabinLockers {
     this.wall = wall;
     for (const aisle of aisles) for (const side of [-1, 1]) {
       const boxes = lockers.filter(box => box.side === side && box.aisle === aisle);
-      const first = boxes[0], last = boxes.at(-1)!;
-      const start = last.x - last.length / 2, end = first.x + first.length / 2;
-      const mid = (start + end) / 2, length = end - start;
+      const first = boxes[0];
       const lineup = new CabinParts();
       const bound = first.centre ? 0 : side * wall;
       const outside = aisle + side * SHELF.back;
       const w = Math.abs(bound - outside);
-      lineup.block(mid, outside + side * w / 2, 1.878, length, w, 0.389, 0xbac6cc, 0.01);
-      lineup.block(mid, outside + side * w / 2, 1.689, length, w, 0.016, 0xfff3d1, 0.007);
-      lineup.block(mid, aisle + side * (SHELF.front + WIDTH / 2), CEILING - 0.007, length, WIDTH, 0.012, EDGE);
+      // The lining and the lamp behind a locker stop at the same rib.
+      // Running the trim across an exit masks the sign and cuts the
+      // available headroom over the cross-aisle to just 1.68 m.
+      let end = first.x + first.length / 2;
+      for (const [i, box] of boxes.entries()) {
+        const next = boxes[i + 1];
+        if (next && !cabin.exits.some(e => e.x < box.x && e.x > next.x)) continue;
+        const start = box.x - box.length / 2;
+        const mid = (start + end) / 2, length = end - start;
+        lineup.block(mid, outside + side * w / 2, 1.878, length, w, 0.389, 0xbac6cc, 0.01);
+        lineup.block(mid, outside + side * w / 2, 1.689, length, w, 0.016, 0xfff3d1, 0.007);
+        lineup.block(mid, aisle + side * (SHELF.front + WIDTH / 2), CEILING - 0.007, length, WIDTH, 0.012, EDGE);
+        if (next) end = next.x + next.length / 2;
+      }
       for (const box of boxes) rowMarker(lineup, box);
       const base = new Mesh(lineup.build(), material);
       base.add(...passengerServices(boxes, material));

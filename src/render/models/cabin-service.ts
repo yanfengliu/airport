@@ -10,7 +10,7 @@ const warm = shade(rgb(0xfff2d7), 2.75), white = shade(rgb(0xfffdf7), 3.7);
 
 // Red on lit white above each aisle and beside each door. 14 CFR 25.811–812
 // for appearance. The arrows during boarding point to the connected bridge.
-function exitPanel(b: CabinParts, x: number, y: number, h: number, nx: number, ny: number, to: number): void {
+export function exitPanel(b: CabinParts, x: number, y: number, h: number, nx: number, ny: number, to: number): void {
   const { words, line, panel } = placard(b, x, y, h, nx, ny);
   const ink = rgb(0xad120f);
   panel(to ? 0.152 : 0.102, 0.0355, white);
@@ -202,6 +202,12 @@ export function cabinLighting(b: CabinParts, c: Cabin, deck: CabinDeck, side: nu
       const header = c.door + (deck.aisles.length > 1 ? 0.615 : 0.975);
       b.block(header, aisle, ceiling - 0.055, 0.044, 0.348, 0.112, DARK, 0.009);
       exitPanel(b, header - 0.024, aisle, ceiling - 0.055, -1, 0, -side);
+    }
+  }
+  for (const { x } of c.exits) {
+    downlight(b, x, 0, ceiling - 0.002);
+    for (const aisle of deck.aisles) {
+      downlight(b, x, (aisle + Math.sign(aisle) * deck.wall) / 2, ceiling - 0.002);
     }
   }
   // Recessed downlights across the vestibule.

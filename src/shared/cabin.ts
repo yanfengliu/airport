@@ -40,6 +40,8 @@ export interface Cabin {
   aft: number;
   door: number;
   radius: number;
+  /** Centre and outer width of each pair of exit panels between seating zones. */
+  exits: { x: number; width: number }[];
   decks: CabinDeck[];
   seats: CabinSeat[];
 }
@@ -76,9 +78,15 @@ export function cabinOf(type: AirframeType): Cabin {
   // centred at +12.8 and -6.6. Scale their stations exactly as the exterior.
   const span = type.length / 64;
   const cuts = type.body === 'wide' ? [front.x, 12.8 * span, -6.6 * span, rear.x] : [front.x, rear.x];
+  // The cabin replaces the original fuselage while it is visible. Keep
+  // the intermediate exits at the same stations on both skins. The shared
+  // wide-body shell has two intermediate pairs, even on the longer 777.
+  // Panel widths from the 777 AC 2.7.3, 787 AC 2.7.2 and A350 AC 2-7-0.
+  const width = type.id === 'B77W' ? 1.24 : type.id === 'B789' ? 1.257 : 1.26;
+  const exits = cuts.slice(1, -1).map(x => ({ x, width }));
   const radius = frontSillRadius(type);
   const cabin: Cabin = { fore: front.x + 1.20, aft: double ? -16.6 : rear.x - 0.56,
-    door: front.x, radius, decks: [], seats: [] };
+    door: front.x, radius, exits, decks: [], seats: [] };
   let row = 0;
   for (const [bay, aisle, ...zones] of double ? [FIT[type.id], UPSTAIRS] : [FIT[type.id]]) {
     const deck = cabin.decks.length;
