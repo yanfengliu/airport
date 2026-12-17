@@ -23,7 +23,7 @@ import { MAX_PARTY_MEMBERS, memberTraits, PartyMemberStore, type MemberPose } fr
 import { CONFIG } from '../../sim/config.ts';
 import type { Obstacles } from '../../sim/behaviour/walking/obstacles.ts';
 import type { Fittings } from '../../sim/terminal/fittings.ts';
-import { ACT, BRIDGE_FILE_SPACING, BRIDGE_ROW_DEPTH, DOING, POSE, ROLE, TRAILING_BAG, type People } from '../../sim/terminal/people.ts';
+import { ACT, bridgeOffset, BRIDGE_ROW_DEPTH, DOING, POSE, ROLE, TRAILING_BAG, type People } from '../../sim/terminal/people.ts';
 import { MeshBuilder, box, type RGB } from '../builder.ts';
 import { uploadInstances, Crowd, OUTFITS, outfitTable, placement, type Model, type Models } from '../models/library.ts';
 
@@ -853,7 +853,7 @@ export class PeopleLayer {
           bodyScale, pose.walked / pose.traits.gaitStride + pose.traits.phaseOffset * STRIDE, outfit, place ?? (size >= 2 ? [mx, my] : undefined),
           (ax, ay, ah) => this.recordPerson(serial, ax, ay, ah, personH),
           (bid, bx, by, bh) => this.recordBag(bid, bx, by, bh))) continue;
-        const backInFile = member * BRIDGE_FILE_SPACING;
+        const backInFile = bridgeOffset(member, luggage);
         // Leave the centre at the sill for the rest of the step in which it crosses, so interpolation
         // can display the actual last footfall even when a long step straddles the door.
         if (previous < backInFile - 0.0001) {
@@ -962,7 +962,7 @@ export class PeopleLayer {
           // On a bridge even a large party stays within the tunnel, at most two abreast.
           const across = bridge ? (member % 2 - (Math.min(size, 2) - 1) / 2) * 0.62 : (member - (size - 1) / 2) * 0.55;
           const back = bridge ? Math.floor(member / 2) * BRIDGE_ROW_DEPTH : (member % 2) * 0.35;
-          const backInFile = member * BRIDGE_FILE_SPACING;
+          const backInFile = bridgeOffset(member, luggage);
           const trailing = this.cabin.bridge.has(id) ? 0 : TRAILING_BAG;
           const hasBag = !cases?.length && member < luggage && this.farBags.available && previous < backInFile+trailing-.0001;
           if (previous >= backInFile - 0.0001 && !hasBag) continue;

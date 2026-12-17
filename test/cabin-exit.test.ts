@@ -7,7 +7,7 @@ import { Rng } from '../src/sim/rng.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { cabinExit, nextParty } from '../src/sim/terminal/cabin-exit.ts';
 import { LandingCabin } from '../src/sim/terminal/cabin-traffic.ts';
-import { BRIDGE_FILE_SPACING } from '../src/sim/terminal/people.ts';
+import { bridgeTail } from '../src/sim/terminal/people.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 
 const { rotations } = new Sim(loadLayoutFromDisk(), { seed: 7, startTime: 4 * 3600, people: false, roads: false });
@@ -28,9 +28,9 @@ it.each(['door', 'rows'])('matches first-minute exits and the next two minutes w
     let last = 0, free = 0;
     for (let n = 0; n < rotation.paxIn;) {
       last = Math.max(step(cabin.due), free);
-      const size = rows ? rows.release(cabin, last).size : Math.min(group(), rotation.paxIn - n);
+      const { size, bags } = rows ? rows.release(cabin, last) : { size: Math.min(group(), rotation.paxIn - n), bags: 0 };
       const speed = party.range(1.1, 1.45) * (size >= 3 ? 0.88 : 1);
-      free = last + step(((size - 1) * BRIDGE_FILE_SPACING + CONFIG.turnaround.bridge.gap) / speed);
+      free = last + step((bridgeTail(size, bags) + CONFIG.turnaround.bridge.gap) / speed);
       if (last < 180) counts[Math.floor(last / 60)] += size;
       if (!rows) nextParty(cabin, size, last);
       n += size;

@@ -1,7 +1,7 @@
 // Through a swivel, families tuck into single file. A trailing member follows the
 // same bend as the leader rather than stepping backwards through the wall at the corner.
 import type { WalkwayPoint } from '../../shared/jet-bridge.ts';
-import { BRIDGE_FILE_SPACING, BRIDGE_FLOW, BRIDGE_ROW_DEPTH, type People } from '../../sim/terminal/people.ts';
+import { bridgeOffset, BRIDGE_FILE_SPACING, BRIDGE_FLOW, BRIDGE_ROW_DEPTH, type People } from '../../sim/terminal/people.ts';
 
 interface Turn {
   points: readonly WalkwayPoint[];
@@ -9,6 +9,7 @@ interface Turn {
   start: number;
   along: number;
   narrow: number;
+  bags: number;
   bends?: Bend[];
 }
 
@@ -59,7 +60,8 @@ export function turningParty(people: People, id: number, x: number, y: number, a
   if (!door && people.size[id] < 2) return null;
   // The whole file straightens before its leader enters the narrow aircraft doorway and
   // stays centred until its last suitcase has crossed.
-  const fileLength = (people.size[id] - 1) * BRIDGE_FILE_SPACING;
+  const bags = Math.max(people.luggage[id], people.cabinLuggage[id]);
+  const fileLength = bridgeOffset(people.size[id] - 1, bags);
   const step = people.bridge[id] === BRIDGE_FLOW.arriving ? -1 : 1;
   const first = points.length - (passage?.length ?? 2);
   const entrance = step === -1 ? points.at(-1)! : points[first];
@@ -83,7 +85,7 @@ export function turningParty(people: People, id: number, x: number, y: number, a
     along -= length;
     start += step;
   }
-  const turn: Turn = { points, step, start, along, narrow: Math.min(1, 3.15 - near) };
+  const turn: Turn = { points, step, start, along, narrow: Math.min(1, 3.15 - near), bags };
   if (fileLength) turn.bends = bendsBehind(turn, fileLength);
   return turn;
 }
@@ -91,7 +93,7 @@ export function turningParty(people: People, id: number, x: number, y: number, a
 export function memberOnTurn(turn: Turn, member: number, size: number) {
   const { points, step, narrow } = turn;
   let start = turn.start;
-  const back = (1 - narrow) * Math.floor(member / 2) * BRIDGE_ROW_DEPTH + narrow * member * BRIDGE_FILE_SPACING;
+  const back = (1 - narrow) * Math.floor(member / 2) * BRIDGE_ROW_DEPTH + narrow * bridgeOffset(member, turn.bags);
   let along = turn.along - back;
   while (along < 0 && points[start - step]) {
     const current = points[start], prev = points[start - step];

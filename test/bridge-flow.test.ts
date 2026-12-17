@@ -82,10 +82,12 @@ it('protects the cabin threshold until the previous party and its trailing bag c
   const lead = add(p, 1, 3);
   p.cabinLuggage[lead] = 3;
   p.followBridge(lead, straight, BRIDGE_FLOW.boarding);
-  expect(p.bridgePoints(lead)!.at(-1)!.x).toBeCloseTo(45.6 + 2 * 0.68 + 0.5);
+  expect(p.bridgePoints(lead)!.at(-1)!.x).toBeCloseTo(45.6 + 2 * 0.93 + 0.5);
   for (let t = 0; t < 2.5; t += 0.5) p.step(t, 0.5, 0, 1);
   expect(p.canEnterBridge(straight, BRIDGE_FLOW.boarding)).toBe(false);
   p.step(2.5, 0.5, 0, 1);
+  expect(p.canEnterBridge(straight, BRIDGE_FLOW.boarding)).toBe(false);
+  p.step(3, 0.5, 0, 1);
   expect(p.canEnterBridge(straight, BRIDGE_FLOW.boarding)).toBe(true);
   expect(p.canEnterBridge(straight, BRIDGE_FLOW.arriving)).toBe(false);
   // The arrival walk continues beyond the door to an indoor cell. Both directions
@@ -95,6 +97,28 @@ it('protects the cabin threshold until the previous party and its trailing bag c
   p.remove(lead);
   expect(p.canEnterBridge(arrivals)).toBe(true);
   expect(p.canEnterBridge(straight)).toBe(true);
+});
+
+it.each([50, 600])('keeps room for both rollers as a family comes off at %i m', distance => {
+  const p = walkers([]), layer = new PeopleLayer(16, models);
+  const id = add(p, 1, 4);
+  p.cabinLuggage[id] = 2;
+  p.followBridge(id, straight, BRIDGE_FLOW.arriving);
+  const offsets = [0, 0.93, 1.86, 2.54];
+  expect(p.fileLength(id)).toBeCloseTo(offsets[3]);
+  for (let t = 0; t < 3; t += 0.5) {
+    p.step(t, 0.5, 0, 1);
+    for (const alpha of [0, 0.2, 0.5, 0.9]) {
+      layer.update(p, alpha, distance, 45.6, 0, t + alpha * 0.5);
+      const { count, pos } = layer.drawnPeople();
+      const walked = t + alpha * 0.5;
+      expect(count).toBe(offsets.filter(d => d <= walked).length);
+      for (let i = 0; i < count; i++) {
+        expect(pos[4 * i]).toBeCloseTo(45.6 - walked + offsets[i], 3);
+        expect(p.strideFromDoor(id, i, alpha)).toBeCloseTo(walked - offsets[i]);
+      }
+    }
+  }
 });
 
 it.each([50, 600])('shows the rest of the family only as each reaches the aircraft sill at %i m', (distance) => {

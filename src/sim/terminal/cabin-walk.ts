@@ -5,7 +5,7 @@ import type { Aircraft } from '../airside/aircraft.ts';
 import { CONFIG } from '../config.ts';
 import { inAisle } from './cabin-route.ts';
 import type { BoardingCabin, CabinParty, LandingCabin, Occupant } from './cabin-traffic.ts';
-import { BRIDGE_FILE_SPACING, BRIDGE_FLOW, type People } from './people.ts';
+import { BRIDGE_FLOW, type People } from './people.ts';
 
 const cfg = CONFIG.turnaround.cabin;
 const smooth = (u: number) => u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u);
@@ -101,12 +101,12 @@ export function cabinWalk(cabin: OpenCabin, people: People, time: number, alpha:
         // People can rise and queue independently in each aisle. Outside
         // the turn follow the shared file, then the actual bridge stride.
         const { lane, hold, length } = rider.route;
-        const target = leader + rider.member * BRIDGE_FILE_SPACING;
+        const target = leader + rider.trail;
         const free = issued ? target : (rider.freeAt - clock) * cfg.aisleSpeed;
-        const behind = tail[lane] + BRIDGE_FILE_SPACING;
+        const behind = tail[lane];
         const s = issued ? target : Math.max(free, Math.min(target, hold), behind);
         if (issued || s > behind + 1e-6) moving[lane] = issued || free >= hold || target <= hold;
-        tail[lane] = s;
+        tail[lane] = s + rider.gap;
         if (issued && s <= 0.0001) continue;
         const delta = free - length;
         place(cabin, rider, true, Math.min(length, s), delta / cfg.aisleSpeed, moving[lane] && delta < 0, draw);
@@ -119,7 +119,7 @@ export function cabinWalk(cabin: OpenCabin, people: People, time: number, alpha:
     if (party.person >= 0) {
       if (!onBridge(people, party, BRIDGE_FLOW.boarding)) continue;
       if (!rider.member) bridge?.(party.person);
-      s = insideDistance(people, party.person, alpha) - rider.member * BRIDGE_FILE_SPACING;
+      s = insideDistance(people, party.person, alpha) - rider.trail;
       if (s < -0.0001) continue;
       walking = people.bridgeDistance(party.person, 1) > people.bridgeDistance(party.person, 0);
     } else {

@@ -110,8 +110,18 @@ export const DOING = {
 export const BRIDGE_FLOW = { boarding: 1, arriving: 2 } as const;
 export const CURB_FLOW = { entering: 1, leaving: 2 } as const;
 export const BRIDGE_ROW_DEPTH = 0.75;
-export const BRIDGE_FILE_SPACING = 0.68;
+export const BRIDGE_FILE_SPACING = CONFIG.turnaround.bridge.fileSpacing;
 export const TRAILING_BAG = 0.5;
+
+/** Metres behind the leader in single file. Adults with baggage lead. */
+export function bridgeOffset(member: number, bags: number): number {
+  const extra = CONFIG.turnaround.bridge.rollerSpacing - BRIDGE_FILE_SPACING;
+  return member * BRIDGE_FILE_SPACING + Math.min(member, bags) * extra;
+}
+
+export function bridgeTail(size: number, bags: number): number {
+  return bridgeOffset(size - 1, bags) + (bags >= size ? TRAILING_BAG : 0);
+}
 /** Maximum seconds a pedestrian waits at a zebra crosswalk before stepping out into a busy kerb lane. */
 const MAX_CROSSWALK_WAIT = 8;
 
@@ -981,9 +991,7 @@ export class People {
   }
 
   fileLength(id: number): number {
-    const lastPerson = (this.size[id] - 1) * BRIDGE_FILE_SPACING;
-    const lastBag = (Math.max(this.luggage[id], this.cabinLuggage[id]) - 1) * BRIDGE_FILE_SPACING + TRAILING_BAG;
-    return Math.max(lastPerson, lastBag);
+    return bridgeTail(this.size[id], Math.max(this.luggage[id], this.cabinLuggage[id]));
   }
 
   /**
@@ -1017,7 +1025,8 @@ export class People {
    * the sill. Starts negative on boarding and positive after landing. */
   strideFromDoor(id: number, member: number, alpha: number): number {
     const c = this.crossings.get(id)!;
-    return this.bridgeDistance(id, alpha) - (c.door ? c.limit - c.tail : 0) - member * BRIDGE_FILE_SPACING;
+    return this.bridgeDistance(id, alpha) - (c.door ? c.limit - c.tail : 0)
+      - bridgeOffset(member, Math.max(this.luggage[id], this.cabinLuggage[id]));
   }
 
   boardingDoor(id: number): BoardingDoor | undefined { return this.crossings.get(id)?.door; }
@@ -2005,7 +2014,7 @@ export class People {
         // join an empty line can still be doubling back round the ropes.
         const x = this.x[id], y = this.y[id], height = this.h[id];
         line.spotAt(0, this.spot);
-        const length = (this.size[id] - 1) * BRIDGE_FILE_SPACING;
+        const length = bridgeOffset(this.size[id] - 1, Math.max(this.luggage[id], this.cabinLuggage[id]));
         const trail = [{ x: x - length * this.spot.dx, y: y - length * this.spot.dy, height }, { x, y, height }];
         this.approaches.set(id, { trail });
       }

@@ -5,7 +5,7 @@ import type { Visit } from '../airside/flights.ts';
 import { CONFIG } from '../config.ts';
 import { AIRCRAFT } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
-import { BRIDGE_FILE_SPACING, type People } from './people.ts';
+import { bridgeOffset, BRIDGE_FILE_SPACING, type People } from './people.ts';
 import { nextParty, type CabinExit } from './cabin-exit.ts';
 import { seatOrder, seatRoute, stowSeconds, type CabinRoute } from './cabin-route.ts';
 
@@ -23,6 +23,9 @@ export interface Occupant {
   party: CabinParty;
   member: number;
   route: CabinRoute;
+  /** Offset from the party leader and the space reserved behind this passenger. */
+  trail: number;
+  gap: number;
   /** Time at the bin and time spent actually moving into the row. */
   bagTime: number;
   rowTime: number;
@@ -31,7 +34,9 @@ export interface Occupant {
 function occupant(party: CabinParty, member: number, route: CabinRoute, bagTime: number): Occupant {
   const distance = Math.abs(route.seat.y - route.seat.aisle);
   const rowTime = cfg.enterRow + Math.max(0, distance - 0.5) / cfg.shuffle;
-  return { party, member, route, bagTime, rowTime };
+  const trail = bridgeOffset(member, party.bags);
+  const gap = member < party.bags ? CONFIG.turnaround.bridge.rollerSpacing : BRIDGE_FILE_SPACING;
+  return { party, member, route, trail, gap, bagTime, rowTime };
 }
 
 export interface LandingPassenger extends Occupant {
@@ -47,8 +52,6 @@ export interface LandingParty extends CabinParty {
   travellers: LandingPassenger[];
 }
 
-const headway = BRIDGE_FILE_SPACING / cfg.aisleSpeed;
-
 /** Reserve the row exit in the same order as the seats. The earlier
  * traveller whose queue would stretch back to this row has to clear
  * first, even if they have already walked away from their seat. */
@@ -58,11 +61,20 @@ function stepOut(party: LandingParty, member: number, route: CabinRoute, lane: L
   const person = occupant(party, member, route, bag);
   person.rowTime = Math.abs(seat.y - seat.aisle) / cfg.shuffle;
   const previous = lane.at(-1);
-  const places = Math.ceil((route.length - route.hold) / BRIDGE_FILE_SPACING);
-  const ahead = lane[lane.length - places];
-  const tail = ahead ? ahead.party.due + (ahead.member + places - 1) * headway : -Infinity;
-  const spacing = previous?.route.seat.row === seat.row ? cfg.rowSpacing / cfg.shuffle + bag : headway;
-  const freeAt = Math.max(party.due + member * headway - cfg.readyEarly, Math.max(previous?.freeAt ?? -Infinity, tail) + spacing);
+  let tail = -Infinity;
+  // Accumulate actual walking space rather than counting places. The bag
+  // just ahead can move the end of the queue back by a quarter metre.
+  for (let i = lane.length - 1, metres = 0; i >= 0; i--) {
+    const ahead = lane[i];
+    metres += ahead.gap;
+    if (metres >= route.length - route.hold) {
+      tail = ahead.party.due + (ahead.trail + metres - previous!.gap) / cfg.aisleSpeed;
+      break;
+    }
+  }
+  const spacing = previous?.route.seat.row === seat.row ? cfg.rowSpacing / cfg.shuffle + bag : (previous?.gap ?? 0) / cfg.aisleSpeed;
+  const freeAt = Math.max(party.due + person.trail / cfg.aisleSpeed - cfg.readyEarly,
+    Math.max(previous?.freeAt ?? -Infinity, tail) + spacing);
   const rider = { ...person, party, freeAt };
   lane.push(rider);
   return rider;
@@ -93,11 +105,11 @@ export class LandingCabin {
       // The door serves a complete party. Wait for its slowest member,
       // allowing for the distance they trail the leader on the bridge.
       for (const rider of party.travellers) {
-        const earliest = rider.freeAt - rider.member * headway;
+        const earliest = rider.freeAt - rider.trail / cfg.aisleSpeed;
         party.due = Math.max(party.due, Math.ceil(earliest / CONFIG.dt) * CONFIG.dt);
       }
       nextParty(timing, size, timing.due);
-      due = Math.max(timing.due, party.due + size * headway);
+      due = Math.max(timing.due, party.due + bridgeOffset(size, party.bags) / cfg.aisleSpeed);
     }
     door.due = this.due;
   }
@@ -177,7 +189,7 @@ export class BoardingCabin {
     const tail = people.fileLength(id);
     for (const p of group) {
       p.party.person = -1;
-      p.previous = p.distance = Math.min(p.route.length, tail - p.member * BRIDGE_FILE_SPACING);
+      p.previous = p.distance = Math.min(p.route.length, tail - p.trail);
       this.walking.push(p);
     }
     this.waiting.delete(serial);
@@ -204,11 +216,11 @@ export class BoardingCabin {
       }
       this.walking[keep++] = p;
       if (elapsed >= cfg.enterRow) continue;
-      const behind = p.distance - cfg.laneGap;
+      const behind = p.distance - Math.max(cfg.laneGap, p.gap);
       stop[lane] = Math.min(stop[lane], behind);
       if (p.distance < route.turn + 2 * cfg.corner) shared = Math.min(shared, behind);
       if (seat.deck && p.distance < route.legs[5].start + 2 * cfg.corner) stairs = Math.min(stairs, behind);
-      this.room = Math.min(this.room, p.distance - CONFIG.turnaround.bridge.gap);
+      this.room = Math.min(this.room, p.distance - Math.max(CONFIG.turnaround.bridge.gap, p.gap));
     }
     this.walking.length = keep;
     return keep > 0;

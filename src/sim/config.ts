@@ -214,7 +214,12 @@ export const CONFIG = {
     /** Seconds from parking until the jet bridge is on and doors open. */
     bridgeOn: [70, 130] as [number, number],
     /** Metres between parties in file. Reserve just the last approach where readers merge. */
-    bridge: { gap: 0.85, merge: 1.2 },
+    bridge: {
+      gap: 0.85, merge: 1.2,
+      /** Leave 25 cm behind a roller for its 23 cm depth plus clearance.
+       * The row, the boarding door and the bridge use the same spacing. */
+      fileSpacing: 0.68, rollerSpacing: 0.93,
+    },
     cabin: {
       /** Schultz (2018), Aerospace 5(1) 27. Aisle speed is the paper's
        * modelling assumption. Storage is the fit to 323 observations, Eq. 4. */
