@@ -1,0 +1,132 @@
+import { Matrix4, Quaternion, Vector3 } from 'three';
+import { type CabinRig, ease } from './cabin-rig.ts';
+import { pulledGrip } from './luggage.ts';
+import type { Model } from './library.ts';
+
+const straight = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), Math.PI);
+const fits = new WeakMap<Model, { crown: number; width: number[]; depth: number[]; hem: boolean }>();
+// The bulky winter hood, wide coat hems and backpacks are attached to
+// different bones. Measure each mesh once instead of assigning by name.
+function fittings(model: Model) {
+  const known = fits.get(model);
+  if (known) return known;
+  const { bone, position } = model.geometry.attributes;
+  const width = [0, 0, 0, 0], depth = [0, 0, 0, 0];
+  let crown = 0, hem = false;
+  for (let i = 0; i < position.count; i++) {
+    const b = bone.getX(i), z = Math.abs(position.getZ(i));
+    if (b < 4) {
+      width[b] = Math.max(width[b], Math.abs(position.getX(i)));
+      depth[b] = Math.max(depth[b], z);
+    }
+    if (b >= 14 && b <= 19 && (z > 0.22 || Math.abs(position.getX(i)) > 0.226)) hem = true;
+    crown = Math.max(crown, position.getY(i));
+  }
+  const fit = { crown, width, depth, hem };
+  fits.set(model, fit);
+  return fit;
+}
+
+const floorPoint = new Vector3();
+const phase01 = (f: number) => f - Math.floor(f);
+
+/** A short, continuous pace suits a narrow aisle. Phase is the number of
+ * strides, not seconds, so the supporting foot stays put if the file waits. */
+export function aisleStride(size: number): number {
+  return 0.634 * size;
+}
+
+/** Upright on the casters, centre about 7 cm right of the spine. Pull the bar
+ * in enough to meet the palm, including on the way up from the bridge tilt. */
+function upright(rig: CabinRig, scale: number, bag: Model, matrix: Matrix4, amount: number) {
+  const { box, grip } = bag.info;
+  const open = pulledGrip(bag, new Vector3());
+  const hand = new Vector3(-0.075 + box[0] + box[3]/2 - open.x,
+    Math.min(0.962, 0.91 * scale * rig.bind[11].y / 1.343 + (rig.bind[11].y < 1.25 ? 0.039 : 0)), -0.302 + box[2] - open.z);
+  const to = open.clone().applyMatrix4(matrix).lerp(hand, amount);
+  const q = new Quaternion().setFromRotationMatrix(matrix).slerp(straight, amount);
+  matrix.makeRotationFromQuaternion(q);
+  const m = matrix.elements;
+  let floor = box[1];
+  if (amount < 1) {
+    // During the half-turn either wheel can be lower. The final upright
+    // case has a known contact plane and needs no vertex pass.
+    floor = Infinity;
+    const xyz = bag.geometry.attributes.position;
+    for (let i = 0; i < xyz.count; i++) {
+      floorPoint.fromBufferAttribute(xyz, i);
+      floor = Math.min(floor, m[1]*floorPoint.x + m[5]*floorPoint.y + m[9]*floorPoint.z);
+    }
+  }
+  const moved = open.applyQuaternion(q);
+  const slide = new Vector3(0, pulledGrip(bag, floorPoint).y - grip![1], 0).applyQuaternion(q);
+  const retract = Math.max(0, Math.min(1, (moved.y - floor - to.y) / slide.y));
+  matrix.setPosition(to.sub(moved.addScaledVector(slide, -retract)));
+  return { hand: hand.divideScalar(scale), retract };
+}
+
+/** The ordinary travel matrix is in actor-local metres, facing +Z. Use the
+ * same short pace behind a roller even if this passenger has no bag. */
+export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Model | undefined,
+  matrix: Matrix4, amount: number, phase?: number): { pose: Float32Array; retract: number } {
+  rig.sample(frame);
+  if (amount <= 0) return { pose: rig.finish(), retract: 0 };
+  const { pose: bones, bind } = rig;
+  const [first, count] = rig.actor.info.poses![bag ? 'pullRight' : 'walk'];
+  const moving = frame >= first && frame < first + count;
+  const cycle = moving ? phase01(phase ?? ((frame - first) / count)) : 0;
+  const child = bind[14].y < 0.65;
+  const step = aisleStride(size) / (2 * size) * (child ? 0.76 : 1);
+  const swing = moving ? Math.cos(2 * Math.PI * cycle) : 0;
+  const fit = fittings(rig.actor);
+  const height = bind[14].y - Math.max(child ? 0.022 : 0.028, fit.crown - 1.972 / size) - 0.029 * swing * swing;
+  const heading = (bag ? -0.126 : 0) + 0.042 * swing;
+  const torso = new Matrix4().makeRotationY(heading).setPosition(0, height, 0)
+    .multiply(new Matrix4().makeTranslation(0, -bind[14].y, 0));
+  for (let b = 0; b < bones.length; b++) bones[b].copy(torso);
+  // A stance lasts half a stride. The shoe moves back at the same
+  // speed as the root moves forward, then lifts for the return.
+  for (const [i, thigh] of [14, 18].entries()) {
+    const ankle = thigh + 2, u = phase01(cycle + i * 0.5);
+    const walk = u < 0.5 ? 0.5 - 2 * u : ease(2 * u - 1) - 0.5;
+    const lift = moving && u >= 0.5 ? 0.054 * Math.sin(2 * Math.PI * u) ** 2 : 0;
+    const z = moving ? step * walk - 0.018 : (i ? -0.044 : 0.027);
+    bones[ankle].makeTranslation(0, lift, z);
+    bones[ankle + 1].copy(bones[ankle]);
+    rig.reach(thigh, bind[ankle], rig.joint(ankle), new Vector3(i ? -0.018 : 0.018, 0, 1));
+    if (fit.hem) {
+      for (const b of [thigh, thigh + 1]) bones[b].scale(new Vector3(0.84, 1, 0.56));
+    }
+  }
+  // Ease soft clothing inwards around the bins and tuck both elbows in.
+  for (let b = 0; b < 4; b++) {
+    const w = fit.width[b], d = fit.depth[b];
+    bones[b].scale(new Vector3(Math.min(1, (0.214 / size - d * 0.144) / w), 1,
+      Math.min(1, (0.275 / size - w * 0.143) / d)));
+  }
+  const reach = bag ? upright(rig, size, bag, matrix, amount) : undefined;
+  const shoulder = bind[11].y, width = Math.min(1, 0.663 / size);
+  const span = child ? 0.58 : shoulder < 1.25 ? 0.85 : 1;
+  const outward = child ? 0.018 : 0.035 / size;
+  const right = reach?.hand ?? new Vector3(-0.141, shoulder * 0.714, (0.226 + 0.030 * swing) * span);
+  right.x = (right.x + outward) / width;
+  rig.palm(true, right, bag ? new Vector3(-0.15, 0, -1) : new Vector3(-0.08, -0.4, -1));
+  rig.palm(false, new Vector3((0.145 - outward) / width, shoulder * 0.714, (0.226 - 0.030 * swing) * span), new Vector3(0.08, -0.4, -1));
+  for (let b = 6; b <= 13; b++) {
+    const e = bones[b].elements;
+    for (const i of [0, 4, 8, 12]) e[i] *= width;
+    e[12] += b < 10 ? outward : -outward;
+  }
+  const pose = rig.finish();
+  if (amount < 1) {
+    const clip = rig.actor.poses!, offset = frame * pose.length;
+    // Tuck the coat before moving the case in. Its gripping hand must
+    // travel at exactly the same rate as the handle.
+    const early = 1 - (1 - amount) ** 2;
+    for (let i = 0; i < pose.length; i++) {
+      const w = i < 10 * 12 || i >= 14 * 12 ? early : amount;
+      pose[i] = w * pose[i] + (1 - w) * clip[offset + i];
+    }
+  }
+  return { pose, retract: reach?.retract ?? 0 };
+}
