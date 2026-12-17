@@ -131,3 +131,36 @@ it('lets a later arrival cross to its own pier without passing through a waiting
   expect(bag.stage).toBe('makeUpCart');
   expect(balanced(totals)).toBe(true);
 });
+
+it('keeps a sleeping tag on its shelf through an inbound delay, then shows the entire lift', () => {
+  const { log, ramp, totals, flights: [flight] } = releaseRoom([5]);
+  const bag = log.bag(ramp.accept(flight, 1, now - 248, false)[0])!;
+  flight.etd += 90;
+  let lifted = 0;
+  for (let i = 0; i <= 300; i++) {
+    const t = now + i / 2;
+    if (i % 10 === 0) ramp.advance(t);
+    log.step(t);
+    if (t < now + 95) {
+      expect(bag.stage).toBe('earlyStore');
+      expect(log.stagedAt(bag.id)).toBeUndefined();
+    }
+    if (bag.stage === 'handlerLift') lifted++;
+  }
+  expect(lifted).toBe(2 * CONFIG.baggageLogistics.handlerLiftSeconds);
+  expect(bag.stage).toBe('makeUpCart');
+  expect(balanced(totals)).toBe(true);
+});
+
+it('does not resurrect a case assigned to the late spur before a delay was announced', () => {
+  const { log, ramp, totals, flights: [flight] } = releaseRoom([0]);
+  flight.etd = now + CONFIG.sorting.close + 5;
+  const bag = log.bag(ramp.accept(flight, 1, now - 230, false)[0])!;
+  ramp.advance(now + 5);
+  flight.etd += 90;
+  log.step(now + 10);
+  expect(ramp.inspectCase(bag.id, now + 10)?.stage).toBe('late');
+  expect(bag.stage).toBe('lateStore');
+  expect(log.stagedAt(bag.id)).toBeUndefined();
+  expect(balanced(totals)).toBe(true);
+});

@@ -113,6 +113,7 @@ export interface TrackedLogisticsBag {
   deskAt: number;
   sortStartAt: number;
   sortReadyAt: number;
+  makeUpEtd: number;
   makeUpOpensAt: number;
   makeUpClosesAt: number;
   cartJoinedAt: number;
@@ -695,6 +696,7 @@ export class BaggageLogistics {
     bag.onScreen = flags.onScreen;
     bag.searched = flags.searched;
     bag.keyed = flags.keyed;
+    bag.makeUpEtd = this.visitLookup(visitId)?.etd ?? -Infinity;
     bag.makeUpOpensAt = opensAt;
     bag.makeUpClosesAt = closesAt;
     bag.pierIndex = pier.pierIndex;
@@ -779,6 +781,21 @@ export class BaggageLogistics {
     }
     bag.ebsSlot = -1;
     bag.ebsLane = -1;
+  }
+
+  /** A tag can sleep in early storage through an inbound delay. Shift
+   * the window by the change since induction before booking a crossing. */
+  private refreshMakeUp(bag: TrackedLogisticsBag): void {
+    // A missed cutoff stays with the exception spur until the ramp
+    // actually admits or retags it, even if the flight is delayed later.
+    if (bag.makeUpRun || Number.isFinite(bag.cartJoinedAt) || bag.sortReadyAt >= bag.makeUpClosesAt) return;
+    const etd = this.visitLookup(bag.visitId)?.etd;
+    if (etd === undefined || etd === bag.makeUpEtd) return;
+    if (Number.isFinite(bag.makeUpEtd)) {
+      bag.makeUpOpensAt += etd - bag.makeUpEtd;
+      bag.makeUpClosesAt += etd - bag.makeUpEtd;
+    }
+    bag.makeUpEtd = etd;
   }
 
   private reserveMakeUp(bag: TrackedLogisticsBag, at: number): MakeUpRun {
@@ -1180,6 +1197,7 @@ export class BaggageLogistics {
       if (!b.inActive && b.nextWakeAt <= now && this.bagsMap.get(b.id) === b) {
         // A waiting case has priority over a fresh one completing
         // screening on the same tick, regardless of active-array order.
+        if (b.stage === 'earlyStore') this.refreshMakeUp(b);
         if (b.stage === 'earlyStore' && now >= b.makeUpOpensAt && b.sortReadyAt < b.makeUpClosesAt) {
           (releases ??= []).push(b);
         }
@@ -1234,6 +1252,7 @@ export class BaggageLogistics {
       sortStartAt: -1,
       // Warm-up can cross midnight. Even -1 is a valid sort or cart time.
       sortReadyAt: -Infinity,
+      makeUpEtd: -Infinity,
       makeUpOpensAt: -Infinity,
       makeUpClosesAt: Infinity,
       cartJoinedAt: -Infinity,
@@ -2335,6 +2354,7 @@ export class BaggageLogistics {
 
     // Stage 3. Only cases actually waiting for make-up take storage space.
     // A bag still being sorted or going straight to a cart needs none.
+    this.refreshMakeUp(bag);
     const assigned = Number.isFinite(bag.cartJoinedAt);
     const opens = assigned ? bag.cartJoinedAt : bag.makeUpOpensAt;
     const ready = Math.max(bag.sortReadyAt, opens);
