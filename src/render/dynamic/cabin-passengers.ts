@@ -27,6 +27,7 @@ import { BIN_ACTION, binPhase } from '../models/bin-timing.ts';
 import { checkSeat } from '../models/check-seat.ts';
 import { CabinPasses } from './cabin-pass.ts';
 import { SeatGestures } from '../models/cabin-clasp.ts';
+import { beltLook, SeatedHead } from '../models/cabin-gaze.ts';
 import { LapBelts } from '../models/cabin-belts.ts';
 
 export interface Appearance {
@@ -96,7 +97,7 @@ export class CabinPassengers {
   readonly bridge = new Set<number>();
   private readonly crowds = new Map<string, Crowd>();
   private readonly file = new Map<Crowd, Passage>();
-  private readonly gestures = new Map<Crowd, { actor: SeatGestures; batch: CabinActors }>();
+  private readonly gestures = new Map<Crowd, { actor: SeatGestures; batch: CabinActors; head: SeatedHead }>();
   private readonly live: CabinActors[] = [];
   private readonly steps = new Map<Crowd, { actor: StairActor; batch: CabinActors }>();
   private readonly shadows = new FootShadows(512);
@@ -146,7 +147,8 @@ export class CabinPassengers {
       const batch = new CabinActors(actor.model, seed, 512);
       batch.mesh.name = 'gesture-' + crowd.model.info.id;
       this.light.apply(batch.mesh.material as Material);
-      this.gestures.set(crowd, seated = { actor, batch });
+      seated = { actor, batch, head: new SeatedHead(crowd.model) };
+      this.gestures.set(crowd, seated);
       this.live.push(batch);
       this.group.add(batch.mesh);
     }
@@ -242,9 +244,11 @@ export class CabinPassengers {
         if (lockers && p.rider.bagTime && this.bags.available) this.stored.push(p);
         const pose = cabinMotion(model, look.size, p.rise, p.y - route.seat.y);
         const clasp = p.belt === undefined ? undefined : this.belts.add(model, pose.size, x, y, h, face, p.belt, p.inbound);
-        if (clasp) {
-          const { actor, batch } = this.seated(crowd, look.seed);
+        const gaze = p.atSeat === undefined ? undefined : beltLook(p.atSeat, p.rider.beltWait);
+        if (clasp || gaze) {
+          const { actor, batch, head } = this.seated(crowd, look.seed);
           const movement = actor.sample(pose.frame, pose.size, clasp);
+          if (gaze) head.turn(movement, pose.size, route.seat.width, gaze);
           batch.draw(movement, x, y, h, face, look.outfit, pose.size);
         } else crowd.add(x, y, h, face, pose.frame, look.outfit, pose.size);
         const ahead = 0.32 * p.rise;
