@@ -22,6 +22,7 @@ export const PRESETS: Preset[] = [
   { id: 'gates', label: 'Gates', view: { x: -1270, y: 160, distance: 300, bearing: 110, tilt: 58 } },
   { id: 'airtrain', label: 'AirTrain', view: { x: -842, y: -235, h: 21.5, distance: 40, bearing: 245, tilt: 80 } },
   { id: 'longhaul', label: 'Long-haul', view: { x: -1560, y: -40, distance: 460, bearing: 240, tilt: 56 } },
+  { id: 'cabin', label: 'Cabins', view: { x: -1270, y: 160, distance: 300, bearing: 110, tilt: 58 } },
 ];
 
 /** Frame a live AirTrain beside the platform, preferring a loaded train with time to board.

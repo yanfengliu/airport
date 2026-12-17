@@ -1,0 +1,151 @@
+// Cabin views stay attached to a real visit. Opening one never spawns a
+// passenger or advances the clock, even when jumping to another stand.
+import { MIN_DISTANCE, type CameraView } from '../render/camera.ts';
+import { cabinOf } from '../shared/cabin.ts';
+import { bridgeExtension } from '../shared/jet-bridge.ts';
+import type { Aircraft } from '../sim/airside/aircraft.ts';
+import type { Sim } from '../sim/sim.ts';
+import { cabinWalk, type OpenCabin } from '../sim/terminal/cabin-walk.ts';
+
+export type CabinAngle = 'cutaway' | 'aisle' | 'door' | 'whole';
+export type CabinAction = CabinAngle | 'deck' | 'boarding' | 'arriving' | 'leave';
+export interface CabinView extends OpenCabin {
+  side: number;
+}
+
+export function atStand(sim: Sim, plane: Aircraft, time: number, level = 0): CabinView | undefined {
+  const t = sim.terminals, visit = plane.visit;
+  if (!t || plane.phase !== 'parked' || visit.doorsClosed || bridgeExtension(visit, time) < 1) return;
+  const side = t.bridges.side(visit);
+  if (!side) return;
+  const outbound = t.outboundCabins.get(visit);
+  const landed = t.inboundCabins.get(visit);
+  const inbound = !outbound && landed && (landed.at < landed.parties.length || t.bridges.occupied(visit)) ? landed : undefined;
+  return { plane, level, side, inbound, outbound };
+}
+
+/** Centre the first cutaway near someone moving. At high occupancies,
+ * favour the place the head of a queue is slowing for a bag or a seat. */
+function activity(sim: Sim, cabin: CabinView) {
+  const deck = cabinOf(cabin.plane.type).decks[cabin.level];
+  let score = -1, x = deck.seats[0].x, aisle = deck.aisles[0];
+  const front = new Map<number, number>();
+  let walking = 0, moving = 0, seated = 0;
+  cabinWalk(cabin, sim.terminals!.people, sim.time, 1, p => {
+    if (p.rise === 0) seated++;
+    else {
+      moving++;
+      if (p.walking) walking++;
+      const y = p.rider.route.seat.aisle;
+      front.set(y, Math.min(p.x, front.get(y) ?? Infinity));
+    }
+    const weight = p.atBin !== undefined ? 4 : p.rise ? 3 : p.walking ? 2 : p.rise === 0 ? 0 : 1;
+    if (weight > score || (weight === score && p.x > x)) {
+      score = weight;
+      x = p.x;
+      aisle = p.rider.route.seat.aisle;
+    }
+  });
+  return { x, aisle, walking, moving, seated, head: front.get(aisle) };
+}
+
+/** New flights with passengers crossing the threshold outrank cabins where
+ * everyone is already seated. Repeated clicks visit other operating gates. */
+export function nextCabin(sim: Sim, time: number, previous?: Aircraft, direction?: 'boarding' | 'arriving'): CabinView | undefined {
+  const candidates: { cabin: CabinView; score: number }[] = [];
+  for (const plane of sim.airside.aircraft) {
+    const cabin = atStand(sim, plane, time);
+    if (!cabin || direction === 'boarding' && !cabin.outbound || direction === 'arriving' && !cabin.inbound) continue;
+    const a = activity(sim, cabin);
+    const flowing = a.moving > 0;
+    const score = (flowing ? 1000 : 0) + (a.walking ? 200 : 0) + Math.min(a.walking, 12) * 3
+      + Math.min(a.moving, 18) + Math.min(a.seated, 40) / 4 + (cabin.inbound || cabin.outbound ? 10 : 0);
+    candidates.push({ cabin, score });
+  }
+  const active = candidates.filter(c => c.score >= 1000);
+  const choices = active.length ? active : candidates;
+  choices.sort((a, b) => b.score - a.score || a.cabin.plane.id - b.cabin.plane.id);
+  const index = choices.findIndex(c => c.cabin.plane === previous);
+  return choices[index + 1]?.cabin ?? choices[0]?.cabin;
+}
+
+/** Cut only when focused on the aircraft itself or the last few metres
+ * of its bridge. Pulling back to see the apron restores the ordinary hull. */
+export function cabinUnderCamera(sim: Sim, time: number, view: CameraView, current?: CabinView): CabinView | undefined {
+  if (view.distance > 82) return;
+  let best = Infinity, selected: CabinView | undefined;
+  for (const plane of sim.airside.aircraft) {
+    if (plane.phase !== 'parked') continue;
+    const dx = view.x - plane.x, dy = view.y - plane.y;
+    if (dx * dx + dy * dy > 50 ** 2) continue;
+    const keep = current?.plane === plane;
+    if (!keep && view.distance > 65) continue;
+    const at = atStand(sim, plane, time, keep ? current.level : 0);
+    if (!at || (!keep && !at.inbound && !at.outbound)) continue;
+    const c = Math.cos(plane.heading), s = Math.sin(plane.heading);
+    const x = dx * c + dy * s, y = dy * c - dx * s;
+    const plan = cabinOf(plane.type);
+    const hull = Math.hypot(Math.max(0, x - plan.fore, plan.aft - x), Math.max(0, Math.abs(y) - plan.radius));
+    const sill = Math.hypot(x - plan.door, y - plan.radius * at.side);
+    const d = Math.min(hull, Math.max(0, sill - 3));
+    if (d > (keep ? 7 : 2.1) || d >= best) continue;
+    best = d;
+    selected = at;
+  }
+  return selected;
+}
+
+/** Eye and target specified in metres in the aircraft frame. */
+export function cabinCamera(sim: Sim, cabin: CabinView, angle: CabinAngle): CameraView {
+  const { plane, level, side } = cabin;
+  const plan = cabinOf(plane.type), deck = plan.decks[level];
+  const floor = plane.alt + deck.floor;
+  const shot = (ex: number, ey: number, eh: number, tx: number, ty: number, th: number): CameraView => {
+    const c = Math.cos(plane.heading), s = Math.sin(plane.heading);
+    const dx = tx - ex, dy = ty - ey, dh = eh - th;
+    // The same galley view in a regional jet spans less than the orbit
+    // minimum. Extend its sightline or the camera backs through the wall.
+    const length = Math.hypot(dx, dy, dh), distance = Math.max(MIN_DISTANCE, length);
+    const reach = distance / length - 1;
+    tx += dx * reach;
+    ty += dy * reach;
+    th -= dh * reach;
+    return {
+      x: plane.x + tx * c - ty * s, y: plane.y + tx * s + ty * c, h: floor + th,
+      distance,
+      bearing: Math.atan2(dx * c - dy * s, dx * s + dy * c) * 180 / Math.PI,
+      tilt: Math.atan2(Math.hypot(dx, dy), dh) * 180 / Math.PI,
+    };
+  };
+  const { x, aisle, head } = activity(sim, cabin);
+  const { door, aft, fore, radius } = plan;
+  if (angle === 'door') {
+    // Watch from beside the galley instead of putting the eye in a queue.
+    if (cabin.inbound) return shot(door - 2.34, side * (radius + 3.1), 3.69, door + 0.21, side * (radius - 0.46), 1.02);
+    return shot(door + 0.35, -side * (deck.wall - 0.22), 1.68, door - 0.32, side * (radius - 0.20), 0.91);
+  }
+  if (angle === 'whole') {
+    const mid = (fore + aft) / 2, width = (fore - aft) * 0.82;
+    return shot(mid + 2.5, side * width * 0.58, width * 0.82, mid, 0, 0.4);
+  }
+  const aim = Math.max(aft + 4.5, Math.min(door - 3.45, x - 0.55));
+  if (angle === 'aisle') {
+    // Stand downstream of the boarding queue, facing people as they arrive.
+    // When they are getting off, keep the eye just above an aisle armrest in
+    // a vacated row. The centreline is occupied all the way to the door.
+    if (cabin.outbound && head !== undefined && head - aft > 3.5) {
+      const eye = Math.max(aft + 0.9, head - 3.7);
+      return shot(eye, aisle, 1.63, eye + 5, aisle, 1.15);
+    }
+    const offset = (Math.sign(aisle) || side) * 0.49;
+    const eye = Math.min(door - 1.1, aim + 4.5);
+    return shot(eye, aisle + offset, 1.59, eye - 5.3, aisle - 0.28 * offset, 1.22);
+  }
+  return shot(aim + 4.05, side * (radius + 4.4), 6.4, aim, 0, 0.54);
+}
+
+export function apronCamera(cabin: CabinView): CameraView {
+  const { plane, side } = cabin;
+  return { x: plane.x, y: plane.y, h: plane.alt + 2, distance: Math.max(100, plane.type.length * 1.82),
+    bearing: 90 + 64 * side - plane.heading * 180 / Math.PI, tilt: 49 };
+}

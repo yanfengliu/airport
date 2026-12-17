@@ -113,6 +113,38 @@ try {
   await run(800);
   const p1 = await sfo('window.__sfo.time()');
   await check('Space pauses', p1 === p0, `${p1 - p0} s while paused`);
+  // Look through both sides of a turnaround, without advancing the clock.
+  const cabin = (id) => page.locator('[data-cabin="' + id + '"]');
+  const openRoom = () => sfo("window.__sfo.stage.scene.getObjectByName('aircraft-interior').visible");
+  const seatsVisible = () => sfo("window.__sfo.stage.scene.getObjectByName('cabin-travellers').visible");
+  await page.click('[data-preset="cabin"]');
+  await check('Cabins cuts into a parked aircraft', await page.isVisible('.cabin-bar') && await openRoom() && await seatsVisible());
+  for (const [action, text] of [['boarding', 'Boarding'], ['arriving', 'Getting off']]) {
+    const live = await page.evaluate(which => {
+      const sim = window.__sfo.sim(), t = sim.terminals;
+      return sim.airside.aircraft.some(a => a.phase === 'parked' && !a.visit.doorsClosed && t.bridges.side(a.visit) &&
+        (which === 'boarding' ? t.outboundCabins.has(a.visit) : !t.outboundCabins.has(a.visit) && t.inboundCabins.has(a.visit) &&
+         (t.inboundCabins.get(a.visit).at < t.inboundCabins.get(a.visit).parties.length || t.bridges.occupied(a.visit))));
+    }, action);
+    if (await cabin(action).isEnabled()) {
+      await cabin(action).click();
+      await check(text + ' finds a matching flight', live && (await page.textContent('.cabin-progress')).startsWith(text), await page.textContent('.cabin-route'));
+    } else await check(text + ' unavailable between flights', !live);
+    const angle = action === 'boarding' ? 'aisle' : 'door';
+    await cabin(angle).click();
+    await check('the ' + angle + ' view uses the close lens', await openRoom() && (await cabin(angle).getAttribute('aria-pressed')) === 'true' && await sfo('window.__sfo.stage.camera.fov > 60'));
+  }
+  await cabin('whole').click();
+  await check('Plan reveals the complete cabin', await openRoom() && !await sfo("window.__sfo.stage.scene.getObjectByName('cabin-ceiling').visible"));
+  await cabin('cutaway').click();
+  await check('Rows returns to the passengers', (await cabin('cutaway').getAttribute('aria-pressed')) === 'true' && (await sfo('window.__sfo.view().distance')) < 15);
+  await cabin('leave').click();
+  await check('returning to the apron restores the aircraft', !await page.isVisible('.cabin-bar') && !await openRoom() && !await seatsVisible());
+  await page.keyboard.press('KeyC');
+  await check('C opens a cabin while paused', await openRoom() && await sfo('window.__sfo.time()') === p0);
+  await page.keyboard.press('Escape');
+  await page.click('[data-preset="terminals"]');
+  await page.waitForFunction(() => window.__sfo.settled());
   await page.keyboard.press('Space');
   await page.click('[data-speed="1"]');
 

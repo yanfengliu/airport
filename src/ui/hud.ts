@@ -79,7 +79,7 @@ export function createHud(root: HTMLElement, presets: readonly Preset[], attribu
     el('button', {
       class: 'chip',
       text: preset.label,
-      title: `${preset.label} (key ${index + 1})`,
+      title: preset.id === 'cabin' ? 'Inside a boarding or arriving aircraft (C)' : index < 9 ? `${preset.label} (key ${index + 1})` : preset.label,
       attrs: { 'data-preset': preset.id, type: 'button' },
       on: { click: () => actions.goToPreset(preset.id) },
     }),

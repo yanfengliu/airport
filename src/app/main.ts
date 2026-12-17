@@ -3,6 +3,9 @@
 import * as THREE from 'three';
 import { bridgeCutaway } from '../render/bridge-cutaway.ts';
 import { MapCamera } from '../render/camera.ts';
+import { apronCamera, atStand, cabinCamera, cabinUnderCamera, nextCabin, type CabinAction, type CabinAngle, type CabinView } from './cabins.ts';
+import { cabinBar } from '../ui/cabin-bar.ts';
+import { cabinOf } from '../shared/cabin.ts';
 import { AircraftLayer } from '../render/dynamic/aircraft-layer.ts';
 import { BaggageLogisticsLayer } from '../render/dynamic/baggage-logistics-layer.ts';
 import { BridgeLayer } from '../render/dynamic/bridge-layer.ts';
@@ -175,13 +178,24 @@ async function start(): Promise<void> {
   };
   stage.scene.add(aircraftLayer.group, gseLayer.group, baggageLogisticsLayer.group, bridgeLayer.group, vehicleLayer.group, garageCarLayer.group, parked.group, trainLayer.group, railPassengers.group, peopleLayer.group, selectionPathLayer.group);
   let inside: Inside = 'off';
+  let cabin: CabinView | undefined;
+  let cabinAngle: CabinAngle | undefined;
+  let bridgeOpen = false;
+  // Base the section on the eye, so the first manual orbit in the aisle
+  // doesn't cut away the bridge or snap the lens back to the map view.
+  const eyeHeight = (room: CabinView) => stage.camera.position.y - room.plane.alt - cabinOf(room.plane.type).decks[room.level].floor;
+  const cutBridges = () => cabin ? eyeHeight(cabin) > 2.014 : inside !== 'off';
+  const updateBridges = () => {
+    bridgeOpen = cutBridges();
+    showBridgeInterior(bridgeOpen, inside !== 'arrivals');
+  };
   /** Lift the terminal roofs and show one level inside, or put them back. */
   const setInside = (next: Inside): void => {
     inside = next;
     world.terminalShell.visible = next === 'off';
     // Even at the same height, the arrivals galleries are separate from the gate floor.
     const cutAway = next === 'arrivals';
-    showBridgeInterior(next !== 'off', !cutAway);
+    updateBridges();
     peopleLayer.showBridges = !cutAway;
     if (next !== 'off') ensureInteriors();
     if (interiors) {
@@ -216,12 +230,21 @@ async function start(): Promise<void> {
     if (!preset) return;
     presetId = id;
     camera.setFollow(null);
+    if (id === 'cabin') {
+      const time = sim.time - CONFIG.dt + owed;
+      const chosen = selected?.kind === 'aircraft' ? sim.airside.byIdMap.get(selected.id) : undefined;
+      const next = chosen && chosen !== cabin?.plane ? atStand(sim, chosen, time) : undefined;
+      if (openCabin(next ?? nextCabin(sim, time, cabin?.plane), 'cutaway')) return;
+      presetId = 'gates';
+    }
+    cabinAngle = undefined;
     const view = id === 'airtrain' && sim.transit ? airTrainView(sim.transit, sim.time, preset.view) : preset.view;
-    camera.setView({ h: 0, ...view }, immediate);
+    camera.setView({ h: 0, ...view }, immediate || !!cabin);
   };
   // Moved by hand, the view is no longer a preset; panned by hand, it no longer follows.
   camera.onUserMove = () => {
     presetId = null;
+    cabinAngle = undefined;
   };
   camera.onUserPan = () => {
     followed = null;
@@ -438,6 +461,38 @@ async function start(): Promise<void> {
     select(pickEntity(sim, stage.camera, canvas, x, y, pickSources()));
   };
 
+  const openCabin = (next: CabinView | undefined, angle: CabinAngle): boolean => {
+    if (!next) return false;
+    select(null);
+    follow(false);
+    if (panels.map) togglePanel('map');
+    if (inside === 'arrivals' || inside === 'baggage') setInside('departures');
+    cabin = next;
+    cabinAngle = angle;
+    presetId = 'cabin';
+    camera.setView(cabinCamera(sim, next, angle), true);
+    return true;
+  };
+  const leaveCabin = (current: CabinView) => {
+    select(null);
+    follow(false);
+    presetId = null;
+    cabinAngle = undefined;
+    cabin = undefined;
+    camera.setView(apronCamera(current), true);
+  };
+  const chooseCabin = (action: CabinAction) => {
+    if (!cabin) return;
+    if (action === 'leave') return leaveCabin(cabin);
+    if (action === 'arriving' || action === 'boarding') {
+      openCabin(nextCabin(sim, sim.time - CONFIG.dt + owed, cabin.plane, action), 'cutaway');
+    } else if (action === 'deck') {
+      openCabin({ ...cabin, level: 1 - cabin.level }, 'cutaway');
+    } else {
+      openCabin(action === 'door' ? { ...cabin, level: 0 } : cabin, action);
+    }
+  };
+  const showCabin = cabinBar(hudRoot, chooseCabin);
   const credit = models.size ? `${provenance.attribution} · Models by Polyfork (CC BY 4.0) and Form Foundry (MIT)` : provenance.attribution;
   const hud = createHud(hudRoot, PRESETS, credit, {
     setSpeed,
@@ -449,6 +504,11 @@ async function start(): Promise<void> {
       baggageRoom.close();
       sim = startSim(seconds);
       owed = 0;
+      if (cabin) {
+        const prior = cabin;
+        cabin = undefined;
+        if (!openCabin(nextCabin(sim, sim.time - CONFIG.dt), cabinAngle ?? 'cutaway')) leaveCabin(prior);
+      }
       refreshPanels();
     },
     goToPreset: (id) => goToPreset(id),
@@ -484,6 +544,8 @@ async function start(): Promise<void> {
       const index = Math.max(0, running.indexOf((speed > 0 ? speed : resumeSpeed) as (typeof running)[number]));
       const step = event.code === 'BracketRight' ? 1 : -1;
       setSpeed(running[Math.max(0, Math.min(running.length - 1, index + step))]);
+    } else if (event.code === 'KeyC') {
+      goToPreset('cabin');
     } else if (event.code === 'KeyI') {
       const order = INSIDE.map((o) => o.id);
       showLevel(order[(order.indexOf(inside) + 1) % order.length]);
@@ -499,6 +561,7 @@ async function start(): Promise<void> {
       if (selected !== null) follow(!(camera.isFollowing && sameEntity(followed, selected)));
     } else if (event.code === 'Escape') {
       if (panels.map) togglePanel('map');
+      else if (!selected && cabin) leaveCabin(cabin);
       select(null);
     }
   });
@@ -506,7 +569,11 @@ async function start(): Promise<void> {
   // Open a little above the first view and settle into it.
   const gateId = params.get('gate')?.toUpperCase();
   const gate = gateId ? layout.airfield.stands.find((stand) => stand.id === gateId && stand.contact) : undefined;
-  if (gate?.door) {
+  const requested = presetId === 'cabin' && gate ? sim.airside.aircraft.find(a => a.phase === 'parked' && a.visit.stand === gate.id) : undefined;
+  const direct = requested && atStand(sim, requested, sim.time - CONFIG.dt);
+  if (direct) {
+    openCabin(direct, 'cutaway');
+  } else if (gate?.door) {
     const [x, y] = gate.door;
     const plane = sim.airside.aircraft.find((aircraft) => aircraft.phase === 'parked' && aircraft.visit.stand === gate.id);
     const dx = (plane?.x ?? gate.x) - x, dy = (plane?.y ?? gate.y) - y;
@@ -514,14 +581,40 @@ async function start(): Promise<void> {
     if (!asked) setInside('departures');
     presetId = null;
   } else goToPreset(presetId ?? 'overview', true);
-  if (presetId && !params.has('capture')) {
+  if (presetId && presetId !== 'cabin' && !params.has('capture')) {
     const view = camera.view();
     camera.setView({ distance: view.distance * 1.5, tilt: Math.max(8, view.tilt - 14) }, true);
     goToPreset(presetId ?? 'overview');
   }
 
   const focus = new THREE.Vector3();
+  const normalFov = stage.camera.fov;
+  let offersFor: Sim | null = null;
+  let offersAt = -1, canArrive = false, canBoard = false;
   const drawFrame = (realSeconds: number, elapsed: number): void => {
+    const poseTime = sim.time - CONFIG.dt + owed;
+    const prior = cabin;
+    cabin = inside === 'off' || inside === 'departures'
+      ? cabinUnderCamera(sim, poseTime, camera.view(), cabin) : undefined;
+    if (prior && !cabin && (presetId === 'cabin' || prior.plane.visit.doorsClosed && eyeHeight(prior) < 2.014)) leaveCabin(prior);
+    if (bridgeOpen !== cutBridges()) updateBridges();
+    if (cabin && (offersFor !== sim || offersAt !== sim.time)) {
+      offersFor = sim;
+      offersAt = sim.time;
+      canArrive = canBoard = false;
+      for (const a of sim.airside.aircraft) {
+        const open = atStand(sim, a, poseTime);
+        if (open?.inbound) canArrive = true;
+        if (open?.outbound) canBoard = true;
+        if (canArrive && canBoard) break;
+      }
+    }
+    showCabin(cabin, cabinAngle, canArrive, canBoard);
+    const fov = cabin ? THREE.MathUtils.lerp(64, normalFov, THREE.MathUtils.smoothstep(camera.distance, 7.2, 9.3)) : normalFov;
+    if (stage.camera.fov !== fov) {
+      stage.camera.fov = fov;
+      stage.camera.updateProjectionMatrix();
+    }
     focus.set(camera.x, camera.h, -camera.y);
     // The weather in the picture follows the weather the tower works to, over a second or so.
     const haze = hazeFor(sim.airside.weather);
@@ -530,8 +623,8 @@ async function start(): Promise<void> {
     // Brake lights are visible even with the running lights switched off.
     world.lights.begin(lampLevel(stage.day) * stage.lampGain);
     const lamps = stage.day < 0.85 ? world.lights : null;
-    const poseTime = sim.time - CONFIG.dt + owed;
-    aircraftLayer.update(sim.airside.aircraft, owed / CONFIG.dt, lamps, poseTime, rampJob);
+    const cut = cabin && { plane: cabin.plane, level: cabin.level, eye: stage.camera.position };
+    aircraftLayer.update(sim.airside.aircraft, owed / CONFIG.dt, lamps, poseTime, rampJob, cut);
     gseLayer.update(sim.airside.aircraft, poseTime, owed / CONFIG.dt, camera.distance, rampJob);
     bridgeLayer.update(sim.airside.aircraft, sim.time + owed);
     if (sim.roads) {
@@ -549,7 +642,7 @@ async function start(): Promise<void> {
       peopleLayer.fittings = sim.terminals.fittings;
       peopleLayer.claims = sim.terminals;
       peopleLayer.counters = sim.terminals;
-      peopleLayer.update(sim.terminals.people, owed / CONFIG.dt, camera.distance, camera.x, camera.y, poseTime);
+      peopleLayer.update(sim.terminals.people, owed / CONFIG.dt, camera.distance, camera.x, camera.y, poseTime, cabin);
       if (inside !== 'off' && interiors) interiors.update(sim.terminals, poseTime, camera.distance, stage.camera.position, focus);
     }
     // Update 3D planned-path ribbon, marching directional chevrons (driven by poseTime -> 0 pause drift), and destination beacon.

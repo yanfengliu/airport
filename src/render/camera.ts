@@ -28,7 +28,7 @@ const MIN_TILT = 2 * DEG;
 const MAX_TILT = 88.5 * DEG;
 // A 42° lens frames 2.3 m vertically here, enough to inspect a whole
 // traveller, the bag at their feet, and the equipment they are using.
-const MIN_DISTANCE = 3;
+export const MIN_DISTANCE = 3;
 const MAX_DISTANCE = 14_000;
 
 export class MapCamera {
@@ -197,7 +197,9 @@ export class MapCamera {
     if (sinT > 0.05) this.camera.up.set(0, 1, 0);
     else this.camera.up.set(east, 0, -north);
     this.camera.lookAt(this.x, this.h, -this.y);
-    const near = THREE.MathUtils.clamp(this.distance * 0.02, 0.6, 60);
+    // At arm's length the usual 60 cm plane cuts off nearby shoulders,
+    // the galley partition and the aisle seat beside the lens.
+    const near = Math.min(this.distance * 0.04, THREE.MathUtils.clamp(this.distance * 0.02, 0.6, 60));
     if (Math.abs(this.camera.near - near) > near * 0.05) {
       this.camera.near = near;
       this.camera.far = 60_000;
