@@ -151,6 +151,55 @@ it('keeps both forearms and hands clear of the shirt when children walk and stop
   expect(lengthError).toBeLessThan(1e-5);
 });
 
+it('keeps free adult elbows, hands and bare forearms clear of torso layers in the aisle', () => {
+  const roller = travelModel(models, bags[0], -1)!;
+  const matrix = new Matrix4(), ray = new Ray(), hit = new Vector3();
+  const cloth = new Set(['body', 'top', 'coat', 'Catalog cloth', 'bottom', 'belt']);
+  let bare = 0;
+  for (const [id] of TRAVELLERS) {
+    const actor = withClaimMotions(models.get(id)!, 'adult'), rig = new CabinRig(actor);
+    const index = actor.geometry.index!.array, { bone, slot } = actor.geometry.attributes;
+    const part = (j: number) => actor.info.parts![slot.getX(j)];
+    const skin = (j: number) => part(j) === 'hands' || part(j) === 'body';
+    const active = [...new Set(index)];
+    const torso: [number, number, number][] = [];
+    for (let i = 0; i < index.length; i += 3) {
+      const face: [number, number, number] = [index[i], index[i + 1], index[i + 2]];
+      if (face.every(j => bone.getX(j) < 4 && cloth.has(part(j)))) torso.push(face);
+    }
+    for (const elbow of [8, 12]) {
+      const side = elbow === 8 ? 1 : -1;
+      const sleeved = active.some(j => bone.getX(j) === elbow && !skin(j));
+      if (!sleeved) bare++;
+      const exposed = active.filter(j => skin(j) &&
+        (bone.getX(j) === elbow + 1 || (!sleeved && bone.getX(j) === elbow)));
+      expect(exposed.length, id).toBeGreaterThan(0);
+      let margin = Infinity;
+      for (const bag of elbow === 8 ? [undefined, roller] : [undefined]) for (const size of [0.94, 1.059]) {
+        const [first, count] = actor.info.poses![bag ? 'pullRight' : 'walk'];
+        for (const phase of [0, 0.25, 0.5]) {
+          const frame = first + Math.floor(phase * count);
+          const { pose } = aisleMotion(rig, frame, size, bag, matrix.identity(), 1, phase);
+          const points = posedVertices({ ...actor, poses: pose }, 0, matrix.identity());
+          for (const p of [rig.joint(elbow), ...exposed.map(j => points[j].at)]) {
+            ray.origin.set(side, p.y, p.z);
+            ray.direction.set(-side, 0, 0);
+            for (const [a, b, c] of torso) {
+              const u = points[a].at, v = points[b].at, w = points[c].at;
+              if (p.y < Math.min(u.y, v.y, w.y) || p.y > Math.max(u.y, v.y, w.y)) continue;
+              if (!ray.intersectTriangle(u, v, w, false, hit) || side * hit.x <= 0) continue;
+              margin = Math.min(margin, side * (p.x - hit.x));
+            }
+          }
+        }
+      }
+      expect(Number.isFinite(margin), id).toBe(true);
+      expect(margin, id).toBeGreaterThan(0.001);
+    }
+  }
+  expect(bare).toBeGreaterThan(0);
+});
+
 it('keeps the right hand on every telescoping handle through the turn from the bridge', () => {
   const matrix = new Matrix4(), grip = new Vector3(), hand = new Vector3();
   let error = 0;

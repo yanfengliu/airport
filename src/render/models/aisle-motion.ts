@@ -131,17 +131,33 @@ export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Mod
       }
     }
   } else {
-    const shoulder = bind[11].y, width = Math.min(1, 0.663 / size);
+    const shoulder = bind[11].y;
     const span = child ? 0.58 : shoulder < 1.25 ? 0.85 : 1;
     const outward = child ? 0.018 : 0.035 / size;
-    const right = reach?.hand ?? new Vector3(-0.141, shoulder * 0.714, (0.226 + 0.030 * swing) * span);
-    right.x = (right.x + outward) / width;
-    rig.palm(true, right, bag ? new Vector3(-0.15, 0, -1) : new Vector3(-0.08, -0.4, -1));
-    rig.palm(false, new Vector3((0.145 - outward) / width, shoulder * 0.714, (0.226 - 0.030 * swing) * span), new Vector3(0.08, -0.4, -1));
-    for (let b = 6; b <= 13; b++) {
-      const e = bones[b].elements;
-      for (const i of [0, 4, 8, 12]) e[i] *= width;
-      e[12] += b < 10 ? outward : -outward;
+    for (const side of [-1, 1]) {
+      const pulling = side < 0 && bag;
+      const width = Math.min(1, (pulling || child ? 0.663 : 0.64) / size);
+      let hand: Vector3, bend: Vector3;
+      if (pulling) {
+        hand = reach?.hand ?? new Vector3(-0.141, shoulder * 0.714, (0.226 + 0.030 * swing) * span);
+        bend = new Vector3(-0.15, 0, -1);
+      } else if (child) {
+        hand = new Vector3(0.145, shoulder * 0.714, (0.226 - 0.030 * swing) * span);
+        bend = new Vector3(0.08, -0.4, -1);
+      } else {
+        // Clear the flank of the coat with the elbow. Keep the palm's
+        // lateral position in aisle metres even for a taller passenger.
+        hand = new Vector3(side * 0.185 / size, shoulder * 0.74, (0.215 - side * 0.030 * swing) * span);
+        bend = new Vector3(side * 0.18, -0.4, -1);
+      }
+      hand.x = (hand.x - side * outward) / width;
+      rig.palm(side < 0, hand, bend);
+      const first = side > 0 ? 6 : 10;
+      for (let b = first; b < first + 4; b++) {
+        const e = bones[b].elements;
+        for (const i of [0, 4, 8, 12]) e[i] *= width;
+        e[12] += side * outward;
+      }
     }
   }
   const pose = rig.finish();
