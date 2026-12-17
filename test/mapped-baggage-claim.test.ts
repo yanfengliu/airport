@@ -21,7 +21,9 @@ let scene: ReturnType<typeof buildInteriors>;
 
 beforeAll(() => {
   const ctx = { createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w*h*4) }),
-    fillText: (text: string, x: number, y: number) => { words.push(text); ink.push({ text, x, y }); }, putImageData() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, stroke() {} };
+    fillText: (text: string, x: number, y: number) => { words.push(text); ink.push({ text, x, y }); },
+    // The full interior also draws the pass reader and its progress dial.
+    putImageData() {}, fillRect() {}, beginPath() {}, rect() {}, arc() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, stroke() {} };
   vi.stubGlobal('document', { createElement: () => ({ getContext: () => ctx }) });
   try { scene = buildInteriors(layout, t, models); }
   finally { vi.unstubAllGlobals(); }
@@ -68,6 +70,7 @@ it('draws catalog plates and two readable sign faces per mapped belt only on arr
   const faces = scene.arrivals.getObjectByName('interior-down-claim-sign-faces') as THREE.Mesh;
   expect(faces.geometry.index!.count / 6).toBe(8);
   expect(words).toContain('Baggage Claim');
+  expect(words).toContain('Scan pass');
   const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0,-1,0));
   for (const i of indices) {
     const c = f.carousels[i], { outline, path } = c.track!;
