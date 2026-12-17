@@ -15,6 +15,7 @@ it('uses free time at the bin without retrieving a case through the last passeng
     new Rng(701), () => 1, () => ++serial).parties.map(p => p.travellers[0]);
   const fast = sim(1.5), spaced = sim(12);
   const bags: number[] = [];
+  let neighbours = 0;
   for (const [i, rider] of fast.entries()) {
     const { bagTime, freeAt, route } = rider;
     expect(!!bagTime).toBe(!!spaced[i].bagTime);
@@ -24,10 +25,15 @@ it('uses free time at the bin without retrieving a case through the last passeng
     expect(spaced[i].bagTime).toBeGreaterThanOrEqual(bagTime - 1e-6);
     expect(spaced[i].bagTime).toBeLessThanOrEqual(9);
     const previous = fast[i-1];
-    if (previous?.route.seat.row === route.seat.row) {
+    // A roller can occupy 93 cm of file and the traveller can move
+    // 55 cm along it while reaching. At 78 cm pitch this includes
+    // the person at the previous row, even across the aisle.
+    if (previous && route.length - previous.route.length < 1.48) {
+      if (previous.route.seat.row !== route.seat.row) neighbours++;
       expect(freeAt - bagTime - previous.freeAt).toBeGreaterThanOrEqual(cfg.rowSpacing / cfg.shuffle - 1e-6);
     }
   }
+  expect(neighbours).toBeGreaterThan(5);
   expect(Math.min(...bags)).toBeLessThan(4);
   expect(Math.max(...bags)).toBeGreaterThan(6);
   expect(spaced.some((p, i) => p.bagTime - fast[i].bagTime > 1)).toBe(true);

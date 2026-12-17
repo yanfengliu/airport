@@ -67,23 +67,28 @@ function stepOut(party: LandingParty, member: number, route: CabinRoute, lane: L
   let tail = -Infinity;
   // Accumulate actual walking space rather than counting places. The bag
   // just ahead can move the end of the queue back by a quarter metre.
+  // A carrier steps towards the front to reach the handle and lower
+  // the roller. Include this sweep even when the queue head is waiting
+  // at the aisle mouth, well ahead of the row where the lift occurs.
+  const reach = bag ? cfg.binReach : 0;
   for (let i = lane.length - 1, metres = 0; i >= 0; i--) {
     const ahead = lane[i];
     metres += ahead.gap;
-    if (metres >= route.length - route.hold) {
+    if (metres >= route.length - route.hold - reach) {
       tail = ahead.party.due + (ahead.trail + metres - previous!.gap) / cfg.aisleSpeed;
       break;
     }
   }
-  const sameRow = previous?.route.seat.row === seat.row;
+  // Adjacent rows share working space as well. Distant passengers
+  // remain free to start together, including those in a second aisle.
+  const constrained = previous && (previous.route.seat.row === seat.row ||
+    (bag > 0 && route.length - previous.route.length < CONFIG.turnaround.bridge.rollerSpacing + reach));
   const clear = Math.max(previous?.freeAt ?? -Infinity, tail);
   const step = cfg.rowSpacing / cfg.shuffle;
-  const spacing = sameRow ? step + bag : (previous?.gap ?? 0) / cfg.aisleSpeed;
+  const spacing = constrained ? step + bag : (previous?.gap ?? 0) / cfg.aisleSpeed;
   const freeAt = Math.max(party.due + person.trail / cfg.aisleSpeed - cfg.readyEarly, clear + spacing);
-  // Retrieval ends as the walk to the door starts. People in other rows
-  // can start early at their own bin. In the same row, wait until the
-  // previous traveller and the queue have cleared the row entrance.
-  if (bag) person.bagTime = sameRow ? Math.max(bag, Math.min(preferred, freeAt - clear - step)) : preferred;
+  // Extend a lift into spare time only after the queue clears.
+  if (bag) person.bagTime = constrained ? Math.max(bag, Math.min(preferred, freeAt - clear - step)) : preferred;
   const rider = { ...person, party, freeAt };
   lane.push(rider);
   return rider;
@@ -100,19 +105,27 @@ export class LandingCabin {
     const type = AIRCRAFT[visit.rotation.type];
     const seats = seatOrder(type, visit.rotation.paxIn, false, rng);
     const retrieve = rng.fork('retrieve'), preference = rng.fork('preference');
+    // A single flight-level pace describes both the door and how many
+    // rollers have to come down in the aisle. Preserve the fleet mean.
+    // Both this association and the spread are modelling assumptions.
+    const [slow, fast] = CONFIG.turnaround.deplaning.narrow.initial;
+    const pace = door.aisle ? (door.aisle.rate - slow) / (fast - slow) : 0;
+    const carries = cfg.carries + (door.aisle ? (1 - 2 * pace) * cfg.carrySpread : 0);
+    const [quick, long] = cfg.retrieve;
+    const extra = (long - quick) * (1 - pace);
     const timing = { ...door };
     const lanes: LandingPassenger[][] = [[], [], [], []];
     let due = door.due;
     for (let i = visit.deplaned; i < seats.length;) {
       const size = Math.min(seats.length - i, group());
-      const party: LandingParty = { serial: reserve(), size, bags: Number(rng.chance(cfg.carries)), person: -1,
+      const party: LandingParty = { serial: reserve(), size, bags: Number(rng.chance(carries)), person: -1,
         due: Math.ceil(due / CONFIG.dt) * CONFIG.dt, travellers: [] };
       this.parties.push(party);
       for (let j = 0; j < size; j++) {
         const path = seatRoute(type, side, seats[i++]);
         const bag = j < party.bags;
         party.travellers.push(stepOut(party, j, path, lanes[path.lane],
-          bag ? retrieve.range(...cfg.retrieve) : 0, bag ? preference.range(...cfg.unhurried) : 0));
+          bag ? quick + extra * retrieve.next() ** 2 : 0, bag ? preference.range(...cfg.unhurried) : 0));
       }
       // The door serves a complete party. Wait for its slowest member,
       // allowing for the distance they trail the leader on the bridge.

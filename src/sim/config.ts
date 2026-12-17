@@ -232,7 +232,10 @@ export const CONFIG = {
       /** One roller per carrying arrival party. Seconds to reserve in
        * the row queue, calibrated to single-aisle exit flow. Where there
        * is room, allow longer for the lift and both door movements. */
-      carries: 0.58, retrieve: [3, 4], unhurried: [4.5, 9], laneGap: 0.76,
+      carries: 0.58, carrySpread: 0.15, retrieve: [3, 7], unhurried: [4.5, 9], laneGap: 0.76,
+      /** Metres the farthest carrier moves along the row of bins,
+       * including the 16 cm offset to the last slot in a bay. */
+      binReach: 0.55,
       /** On arrival, a traveller can step out up to six seconds early
        * and wait. Leave room to merge past the front of either aisle. */
       readyEarly: 6, rowSpacing: 0.55, sillWait: 0.15, mergeClear: 0.235,
