@@ -29,7 +29,7 @@ export function carryWeight(t: number): number {
 /** Roll on the landing, then carry upright by the retracted grip, narrow
  * edge to the handrail. Work in the actor's frame, in metres. The same
  * interpolation drives the hand bones and the telescoping handle. */
-export function stairCarry(matrix: Matrix4, bag: Model, t: number, scale: number): Vector3 {
+export function stairCarry(matrix: Matrix4, bag: Model, t: number, scale: number, retracted = 0): Vector3 {
   const w = carryWeight(t), { box, grip } = bag.info;
   const open = pulledGrip(bag, new Vector3()), closed = new Vector3(...grip!);
   // Add a little lift during the quarter turn so the outer wheel clears
@@ -38,6 +38,8 @@ export function stairCarry(matrix: Matrix4, bag: Model, t: number, scale: number
     Math.max(0.81, 0.87 * scale) + 0.015 * Math.cos(t * Math.PI * 2) + 0.052 * (1 - w), 0.017);
   const turn = new Quaternion().setFromRotationMatrix(matrix);
   turn.slerp(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), -Math.PI / 2), w);
+  // The upper aisle has the roller upright, its handle already shortened.
+  open.lerp(closed, retracted);
   const hand = open.clone().applyMatrix4(matrix).lerp(target, w);
   const offset = open.lerp(closed, w).applyQuaternion(turn);
   matrix.makeRotationFromQuaternion(turn).setPosition(hand.sub(offset));
@@ -62,7 +64,7 @@ export class StairActor extends CabinRig {
   /** Exactly one tread per step. The planted shoe stays on its tread until
    * the other foot has reached the next one. Lift before advancing the toe.
    * Reversing the path gives a heel-first clearance when coming down. */
-  step(frame: number, scale: number, t: number, dir: number, hand?: Vector3): Float32Array {
+  step(frame: number, scale: number, t: number, dir: number, hand?: Vector3, base?: Float32Array): Float32Array {
     this.sample(frame);
     const k = Math.round(t), f = t - k + 0.5, floor = level(t);
     const feet: Vector3[] = [];
@@ -105,7 +107,7 @@ export class StairActor extends CabinRig {
     }
     const result = this.finish(), amount = stairWeight(t);
     if (amount < 1) {
-      const src = this.actor.poses!, start = result.length * frame;
+      const src = base ?? this.actor.poses!, start = base ? 0 : result.length * frame;
       const carry = hand ? carryWeight(t) : amount;
       for (let i = 0; i < result.length; i++) {
         const w = i >= 11 * 12 && i < 14 * 12 ? carry : amount;

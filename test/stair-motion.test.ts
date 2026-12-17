@@ -3,6 +3,8 @@ import { expect, it } from 'vitest';
 import { CABIN_STAIRS } from '../src/shared/cabin.ts';
 import { TRAVELLERS, CHILD } from '../src/render/dynamic/people-layer.ts';
 import { CabinActors } from '../src/render/dynamic/cabin-actors.ts';
+import { CabinRig } from '../src/render/models/cabin-rig.ts';
+import { aisleMotion } from '../src/render/models/aisle-motion.ts';
 import { placeTravelBag } from '../src/render/dynamic/travel-bag.ts';
 import { claimPalm, withClaimMotions } from '../src/render/models/claim-motion.ts';
 import { CHECKED_STYLES, personalStyle, pulledGrip, travelModel } from '../src/render/models/luggage.ts';
@@ -61,6 +63,7 @@ it('keeps the grip from roll to lift and back, clearing the treads and side rail
   let error = 0, tread = Infinity, lane = Infinity, reach = 0;
   for (const id of ids) {
     const actor = withClaimMotions(models.get(id)!, 'adult'), stepper = new StairActor(actor);
+    const rig = new CabinRig(actor);
     const batch = new CabinActors(actor, 6, 1);
     const [first, count] = actor.info.poses!.pullRight;
     for (const style of styles) for (const size of [0.94, 1.059]) for (const dir of [-1, 1]) {
@@ -70,12 +73,15 @@ it('keeps the grip from roll to lift and back, clearing the treads and side rail
         const t = onStair(i * Math.hypot(rise, run) / (4 * steps))!;
         const frame = first + ((i % count) + count) % count;
         placeTravelBag(bagAt, models, style, actor, frame, size, 0, 0, 0, -Math.PI / 2, 0, 0, 0, true, false, -1);
-        const hand = stairCarry(bagAt, caseModel, t, size);
-        const pose = stepper.step(frame, size, t, dir, hand);
+        const base = t > steps && carryWeight(t) < 1 ? aisleMotion(rig, frame, size, caseModel, bagAt, 1, dir * t * 0.32) : undefined;
+        const slide = base?.retract ?? 0;
+        const hand = stairCarry(bagAt, caseModel, t, size, slide);
+        const pose = stepper.step(frame, size, t, dir, hand, base?.pose);
         batch.begin();
         batch.draw(pose, 0, 0, 0, 0, 0, size);
         batch.end();
-        pulledGrip(caseModel, grip).lerp(v.fromArray(caseModel.info.grip!), carryWeight(t)).applyMatrix4(bagAt);
+        const retract = slide + (1 - slide) * carryWeight(t);
+        pulledGrip(caseModel, grip).lerp(v.fromArray(caseModel.info.grip!), retract).applyMatrix4(bagAt);
         error = Math.max(error, claimPalm(batch.model, 0, 1, v).multiplyScalar(size).distanceTo(grip));
         for (const b of [8, 12]) {
           const k = 12 * b;

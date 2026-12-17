@@ -8,6 +8,8 @@ import { cabinPassenger } from '../models/cabin-pose.ts';
 import { Crowd, outfitTable, placement, type Models } from '../models/library.ts';
 import { LuggageBatches, personalStyle, travelModel } from '../models/luggage.ts';
 import { onStair, stairCarry, StairActor, carryWeight } from '../models/stair-motion.ts';
+import { aisleMotion, aisleStride } from '../models/aisle-motion.ts';
+import { CabinRig, ease } from '../models/cabin-rig.ts';
 import { CabinActors } from './cabin-actors.ts';
 import { memberTraits } from './party-members.ts';
 import { travelClip, placeTravelBag } from './travel-bag.ts';
@@ -33,10 +35,21 @@ function overheadLighting(material: Material): void {
   material.customProgramCacheKey = () => 'cabin-crowd';
 }
 
+class Passage extends CabinActors {
+  readonly rig: CabinRig;
+  constructor(crowd: Crowd, seed: number) {
+    super(crowd.model, seed, 512);
+    this.rig = new CabinRig(crowd.model);
+    this.mesh.name = 'passage-' + crowd.model.info.id;
+    overheadLighting(this.mesh.material as Material);
+  }
+}
+
 export class CabinPassengers {
   readonly group = new Group();
   readonly bridge = new Set<number>();
   private readonly crowds = new Map<string, Crowd>();
+  private readonly file = new Map<Crowd, Passage>();
   private readonly steps = new Map<Crowd, { actor: StairActor; batch: CabinActors }>();
   private readonly shadows = new FootShadows(512);
   private readonly bags: LuggageBatches;
@@ -79,6 +92,7 @@ export class CabinPassengers {
     const c = Math.cos(plane.heading), s = Math.sin(plane.heading);
     for (const crowd of this.crowds.values()) crowd.begin();
     for (const { batch } of this.steps.values()) batch.begin();
+    for (const batch of this.file.values()) batch.begin();
     this.bags.begin();
     cabinWalk(cabin, people, time, alpha, p => {
       const look = appearance(p);
@@ -106,10 +120,32 @@ export class CabinPassengers {
       const phase = p.walking ? (p.inbound ? -p.distance : p.distance) / stride + traits.phaseOffset : time / 4 + traits.idleOffset;
       const frame = first + Math.floor((phase - Math.floor(phase)) * count);
       const stair = route.seat.deck ? onStair(p.distance - route.legs[3].start) : undefined;
+      const upstairs = route.seat.deck && p.distance > route.legs[3].start;
+      // Allow the whole case through the sill on the bridge stride. A
+      // passenger going upstairs can keep that stride across the lobby.
+      const narrow = upstairs ? 1 : route.seat.deck ? 0 : ease((p.distance - TRAILING_BAG) / 0.84);
+      const luggage = style ? travelModel(this.models, style, key) : undefined;
+      const roller = luggage?.info.grip ? luggage : undefined;
+      if (style) placeTravelBag(this.matrix, this.models, style, model, frame, look.size,
+        0, 0, 0, -Math.PI / 2, 0, TRAILING_BAG, 0, p.walking, false, key);
+
+      let pose: Float32Array | undefined, retract = 0;
+      let file = this.file.get(crowd);
+      if (narrow && (stair === undefined || carryWeight(stair) < 1)) {
+        if (!file) {
+          file = new Passage(crowd, look.seed);
+          this.file.set(crowd, file);
+          this.group.add(file.mesh);
+        }
+        const pace = aisleStride(look.size) * (look.child ? 0.76 : 1);
+        const cycles = (p.inbound ? -1 : 1) * p.distance / pace + traits.phaseOffset;
+        ({ pose, retract } = aisleMotion(file.rig, frame, look.size, roller, this.matrix, narrow, cycles));
+      }
       if (stair !== undefined) {
         let moving = this.steps.get(crowd);
         if (!moving) {
-          // One stair, under six metres including the turns at both ends.
+          // Stair shoes are at two different levels. Keep them out of
+          // the flat carpet contact-shadow batch.
           const batch = new CabinActors(model, look.seed, 16);
           batch.mesh.name = 'stair-' + model.info.id;
           overheadLighting(batch.mesh.material as Material);
@@ -117,35 +153,27 @@ export class CabinPassengers {
           moving = { batch, actor: new StairActor(model) };
           this.steps.set(crowd, moving);
         }
-        const roller = style && travelModel(this.models, style, key);
-        let hand;
-        if (style && roller && roller.info.grip) {
-          const local = placeTravelBag(this.matrix, this.models, style, model, frame, look.size,
-            0, 0, 0, -Math.PI / 2, 0, 0, 0, p.walking, false, key);
-          hand = stairCarry(local, roller, stair, look.size);
-          local.premultiply(placement(this.origin, x, y, h, face));
-          this.bags.add(key, local, style, carryWeight(stair));
-          const e = local.elements;
-          bag(key, e[12], -e[14], e[13] + 0.3);
-        }
-        const pose = moving.actor.step(frame, look.size, stair, p.inbound ? -1 : 1, hand);
-        moving.batch.draw(pose, x, y, h, face, look.outfit, look.size);
-        person(p, x, y, h, look.child ? 1.17 : look.size * 1.75);
-        return;
+        const hand = roller && stairCarry(this.matrix, roller, stair, look.size, retract);
+        retract += (1 - retract) * carryWeight(stair);
+        const placed = moving.actor.step(frame, look.size, stair, p.inbound ? -1 : 1, hand, pose);
+        moving.batch.draw(placed, x, y, h, face, look.outfit, look.size);
+      } else if (pose && file) {
+        file.draw(pose, x, y, h, face, look.outfit, look.size);
+      } else {
+        crowd.add(x, y, h, face, frame, look.outfit, look.size);
       }
-      crowd.add(x, y, h, face, frame, look.outfit, look.size);
       person(p, x, y, h, look.child ? 1.17 : look.size * 1.75);
       if (style) {
-        const matrix = placeTravelBag(this.matrix, this.models, style, model, frame, look.size, x, y, h, face,
-          x - TRAILING_BAG * Math.cos(face), y - TRAILING_BAG * Math.sin(face), h, p.walking, false, key);
-        this.bags.add(key, matrix, style);
-        const e = matrix.elements;
+        this.matrix.premultiply(placement(this.origin, x, y, h, face));
+        this.bags.add(key, this.matrix, style, retract);
+        const e = this.matrix.elements;
         bag(key, e[12], -e[14], e[13] + 0.3);
       }
     }, id => this.bridge.add(id));
     this.bags.end();
     for (const { batch } of this.steps.values()) batch.end();
-    this.shadows.update(this.crowds.values());
+    this.shadows.update(this.crowds.values(), this.file.values());
+    for (const batch of this.file.values()) batch.end();
     for (const crowd of this.crowds.values()) crowd.end();
   }
 }

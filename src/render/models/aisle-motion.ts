@@ -42,7 +42,7 @@ function upright(rig: CabinRig, scale: number, bag: Model, matrix: Matrix4, amou
   const { box, grip } = bag.info;
   const open = pulledGrip(bag, new Vector3());
   const hand = new Vector3(-0.075 + box[0] + box[3]/2 - open.x,
-    Math.min(0.962, 0.91 * scale * rig.bind[11].y / 1.343 + (rig.bind[11].y < 1.25 ? 0.039 : 0)), -0.302 + box[2] - open.z);
+    Math.min(0.962, 0.933 * scale * rig.bind[11].y / 1.343 + (rig.bind[11].y < 1.25 ? 0.039 : 0)), -0.302 + box[2] - open.z);
   const to = open.clone().applyMatrix4(matrix).lerp(hand, amount);
   const q = new Quaternion().setFromRotationMatrix(matrix).slerp(straight, amount);
   matrix.makeRotationFromQuaternion(q);
