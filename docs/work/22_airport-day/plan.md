@@ -37,11 +37,12 @@ Measure actual meshes over sampled flight paths. Use the existing assignment and
 - [x] Trace the light and tyre contacts through a raised crossing and the Arrivals cutaway.
 - [ ] Check clearance through the full turning arc of long vehicles and restore the edge of the median.
 - [ ] Verify boarding and deplaning from the aircraft door to the terminal in both directions. Include companion spacing and carried equipment.
-- [ ] Fit the cabin to all 11 airframes and their scheduled capacities. Check the approach to each aisle, views from the bridge and seats, and both directions of travel through a live door.
-- [ ] Check the hold against the passenger deck and follow early bags through storage, make-up and towing.
+- [x] Fit the cabin to all 11 airframes and their scheduled capacities. Check the approach to each aisle, views from the bridge and seats, and both directions of travel through a live door.
+- [x] Check the hold against the passenger deck and follow early bags through storage, make-up and towing.
 - [ ] Compare arrival time, checked bags and shopping choices with the 2018 SFO survey.
 - [ ] Check the restocking journey by floor.
 - [ ] Follow purchases through to the gate and measure the effect on the day.
+- [ ] Fit hand, belt and head motion to passengers at rest and check both directions of travel at the bridge swivel.
 - [ ] Review, check and deliver.
 
 ## Outcome
@@ -71,3 +72,9 @@ The first delivery reached main at f65f276. The next stage builds the occupied c
 The second stage through e09da68 fits 2,501 seats across eleven aircraft, opens the aircraft at the bridge, and preserves the serial of each party through boarding and arrival. It separates held cases from the active belts, repairs the bridge landings and ties queue spacing to the actual aisle length. In 110 flights, 77 million position samples gave a minimum estimated moving torso spacing of 0.475 m. With the same seed and flight mix, 12,000 runs gave first-minute quartiles of 18, 24 and 29 people against the [field observations](https://elib.dlr.de/119255/1/aerospace-05-00027.pdf#page=10) of 18, 23 and 29. The 24-hour run accounted for 94,077 boardings, 75 missed departures and all 90,324 arriving travellers in the terminal model.
 
 For the next cabin pass, Codex owns the stair and overhead storage motion, the camera and integration. Three separate scene studies at e09da68 cover rolling cases in the straight aisle, the forward galley and ceiling, and repeated passenger outfits. The investigators work only in ignored folders. Integration must preserve seat and outfit identity, clear headroom and the handover through the sill. Verify with the full airport, isolated motion samples, the control sweep and a bounded independent review before delivery.
+
+The [terminal review](reviews/3_implementation.md), [cabin review](reviews/4_implementation.md) and [focused recheck](reviews/5_implementation.md) now cover the physical storage lanes, delays and cart capacity, passenger and hand luggage identity, and stale references on a time jump. At 4d7ccf4 a two-hall test with a late change of departure estimate shows seven half-second lift samples and departures in order. The real morning replay kept 0.70 m between moving and stored bags in 124,501 comparisons.
+
+The occupied cabin now has galley equipment, stairs, overhead storage and reading light at the bridge sill. A camera can follow either a traveller or the correct roller through the doorway. A fresh 12,000-flight timing run after calibrating retrieval gave first-minute quartiles of 18, 23 and 28. A 36-flight door sample found no crossings in 1,136,120 close pairs. This sample ends at the landing. The longer bridge and the seats need separate checks.
+
+Codex owns the seated gestures, case and bridge integration. The independent seat, bridge and sill studies cover hand clearance on the actual meshes, separation on curved bridge decks and floor coverage through the nose. Their pilots live under ignored artifacts. Check the same people at rest and in motion. Test the bridge with the cabin both visible and closed. Confirm remaining traffic, staff and survey work with actual movements and totals before the full gates.
