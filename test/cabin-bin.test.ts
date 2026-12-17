@@ -1,6 +1,7 @@
-import { Box3, Matrix4 } from 'three';
+import { Box3, Matrix4, Vector3 } from 'three';
 import { expect, it } from 'vitest';
 import { cabinOf } from '../src/shared/cabin.ts';
+import { storagePoint } from '../src/shared/cabin-overheads.ts';
 import { AIRCRAFT } from '../src/sim/fleet.ts';
 import { overheads, parkedCase, SHELF } from '../src/render/models/cabin-bin.ts';
 import { seatSymbols } from '../src/render/models/cabin-signs.ts';
@@ -61,6 +62,9 @@ it('fits one upright roller at every seat without using the far aisle, next row 
         for (const seat of box.seats) {
           const bay = bySeat.get(seat)!;
           expect(bay.locker).toBe(box);
+          const centre = storagePoint(cabin, seat);
+          expect(envelope.containsPoint(new Vector3(centre.x - bay.x,
+            centre.h - deck.floor, (centre.y - aisle) * side))).toBe(true);
           expect(bay.x + envelope.min.x).toBeGreaterThan(prev);
           prev = bay.x + envelope.max.x;
           expect(prev).toBeLessThan(x + length / 2 - 0.011);
