@@ -101,6 +101,11 @@ export function cabinPassenger(model: Model, child: boolean): Model {
       p.x = Math.sign(p.x) * ease(Math.abs(p.x), 0.211, 0.027);
       if (p.y < 0.46) p.z = -ease(-p.z,-0.319,0.025);
     }
+    // A little slack at the collar lets the wearer look down at
+    // the buckle without catching the jaw. Keep the badge clip fixed.
+    if (b === 3 && model.info.id === 'business-flyer' && part === 'Graphite chassis') {
+      p.y -= 0.004 * Math.min(1, Math.max(0, (p.y - 1.012) / 0.024));
+    }
     if (leg && p.y > .31) p.z = ease(p.z,0.495,0.040);
     if ((b === 14 || b === 18) && p.z > 0.3) knee = Math.max(knee, p.y);
     if (b === 9 || b === 13) palm = Math.min(palm, p.y);

@@ -1,6 +1,8 @@
 import { Box3, Matrix4, Ray, Triangle, Vector3 } from 'three';
 import { expect, it } from 'vitest';
+import { CONFIG } from '../src/sim/config.ts';
 import { CHILD, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
+import { beltLook, SeatedHead } from '../src/render/models/cabin-gaze.ts';
 import { withCabinMotion } from '../src/render/models/cabin-motion.ts';
 import { cabinPassenger, cabinSit } from '../src/render/models/cabin-pose.ts';
 import { withClaimMotions } from '../src/render/models/claim-motion.ts';
@@ -73,6 +75,38 @@ it('rests both hands within 3 mm of the thighs without piercing either knee or j
     }
   }
   expect(checked).toBe(3 * TRAVELLERS.length + 1);
+  expect(cuts).toBe(0);
+});
+
+it('clears the lanyard throughout the nod to buckle and unbuckle', () => {
+  const id = 'business-flyer', model = cabinPassenger(withClaimMotions(loadModelsFromDisk([id]).get(id)!, 'adult'), false);
+  const head = new SeatedHead(model), stride = model.info.bones! * 12;
+  const { bone, slot } = model.geometry.attributes, index = model.geometry.index!.array;
+  const jaw: number[] = [], cord: number[] = [];
+  for (let k = 0; k < index.length; k += 3) {
+    const ids = [index[k], index[k+1], index[k+2]];
+    if (ids.every(i => (bone.getX(i) === 5 || bone.getX(i) >= 22) && model.info.parts![slot.getX(i)] === 'body')) jaw.push(k);
+    if (ids.every(i => bone.getX(i) === 3 && model.info.parts![slot.getX(i)] === 'Graphite chassis')) cord.push(k);
+  }
+  expect(jaw.length).toBeGreaterThan(100);
+  expect(cord.length).toBeGreaterThan(100);
+  let cuts = 0;
+  for (const size of [0.94, 1, 1.059]) {
+    const start = cabinSit(model, size) * stride, poses = model.poses!.slice(start, start + stride);
+    const scale = new Matrix4().makeScale(size, size, size);
+    for (let i = 0; i <= 40; i++) {
+      head.turn(poses, size, 0.475, beltLook(2 + CONFIG.turnaround.cabin.belt.motion * i / 40, 2)!);
+      const v = posedVertices({ ...model, poses }, 0, scale);
+      const triangle = (k: number) => {
+        const tri = new Triangle(v[index[k]].at, v[index[k+1]].at, v[index[k+2]].at);
+        return { tri, box: new Box3().setFromPoints([tri.a, tri.b, tri.c]) };
+      };
+      const skin = jaw.map(triangle);
+      for (const a of cord.map(triangle)) for (const b of skin) {
+        if (a.box.intersectsBox(b.box) && (crosses(a.tri, b.tri) || crosses(b.tri, a.tri))) cuts++;
+      }
+    }
+  }
   expect(cuts).toBe(0);
 });
 
