@@ -200,6 +200,37 @@ it('keeps free adult elbows, hands and bare forearms clear of torso layers in th
   expect(bare).toBeGreaterThan(0);
 });
 
+it('lets each free hand swing opposite its shoe and lowers the palm when waiting', () => {
+  const roller = travelModel(models, bags[0], -1)!;
+  const matrix = new Matrix4();
+  for (const [id] of TRAVELLERS) {
+    const actor = withClaimMotions(models.get(id)!, 'adult');
+    const rig = new CabinRig(actor);
+    for (const size of [0.94, 1.059]) for (const bag of [undefined, roller]) {
+      const [first, n] = actor.info.poses![bag ? 'pullRight' : 'walk'];
+      for (const right of bag ? [0] : [0, 1]) {
+        const joint = right ? 11 : 7;
+        const sample = (phase?: number) => {
+          const frame = phase == null ? actor.info.poses![bag ? 'pullRightIdle' : 'stand'][0] : first + Math.floor(n * phase);
+          aisleMotion(rig, frame, size, bag, matrix.identity(), 1, phase);
+          const shoulder = rig.joint(joint), elbow = rig.joint(joint + 1);
+          const hand = rig.palms[right].clone().applyMatrix4(rig.pose[joint + 2]);
+          const foot = rig.joint(right ? 20 : 16);
+          const flex = elbow.clone().sub(shoulder).angleTo(hand.clone().sub(elbow));
+          expect(flex, id).toBeGreaterThan(0.55);
+          expect(flex, id).toBeLessThan(1.1);
+          return { hand: hand.z * size, foot: foot.z * size, height: hand.y / shoulder.y };
+        };
+        const a = sample(0), b = sample(0.5), rest = sample();
+        expect((a.hand - b.hand) * (a.foot - b.foot), id).toBeLessThan(0);
+        expect(Math.abs(a.hand - b.hand), id).toBeGreaterThan(0.10);
+        expect(Math.abs(rest.hand - (a.hand + b.hand) / 2), id).toBeLessThan(0.01);
+        expect(rest.height, id).toBeLessThan(0.69);
+      }
+    }
+  }
+});
+
 it('keeps the right hand on every telescoping handle through the turn from the bridge', () => {
   const matrix = new Matrix4(), grip = new Vector3(), hand = new Vector3();
   let error = 0;

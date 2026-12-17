@@ -102,7 +102,8 @@ export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Mod
       // Keep short jackets round enough to cover the waistband. Long coats
       // still need the deeper tuck to clear the roller at the knees.
       const jacket = fit.hem > (bind[thigh].y + bind[thigh + 1].y) / 2;
-      bones[thigh].scale(new Vector3(0.84, 1, jacket ? 0.84 : 0.56));
+      // The lowered hand passes the flared edge rather than the waist.
+      bones[thigh].scale(new Vector3(child ? 0.84 : 0.76, 1, jacket ? 0.84 : 0.56));
       bones[thigh + 1].scale(new Vector3(0.84, 1, 0.56));
     }
   }
@@ -133,10 +134,12 @@ export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Mod
   } else {
     const shoulder = bind[11].y;
     const span = child ? 0.58 : shoulder < 1.25 ? 0.85 : 1;
-    const outward = child ? 0.018 : 0.035 / size;
     for (const side of [-1, 1]) {
       const pulling = side < 0 && bag;
-      const width = Math.min(1, (pulling || child ? 0.663 : 0.64) / size);
+      // Tuck the sleeves around the shoulder line. A free hand needs
+      // its own space beside the coat in the narrowest aisle.
+      const width = Math.min(1, (pulling || child ? 0.663 : 0.42) / size);
+      const outward = child ? 0.018 : (pulling ? 0.035 : 0.094) / size;
       let hand: Vector3, bend: Vector3;
       if (pulling) {
         hand = reach?.hand ?? new Vector3(-0.141, shoulder * 0.714, (0.226 + 0.030 * swing) * span);
@@ -145,10 +148,21 @@ export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Mod
         hand = new Vector3(0.145, shoulder * 0.714, (0.226 - 0.030 * swing) * span);
         bend = new Vector3(0.08, -0.4, -1);
       } else {
-        // Clear the flank of the coat with the elbow. Keep the palm's
-        // lateral position in aisle metres even for a taller passenger.
-        hand = new Vector3(side * 0.185 / size, shoulder * 0.74, (0.215 - side * 0.030 * swing) * span);
-        bend = new Vector3(side * 0.18, -0.4, -1);
+        // Pendulum opposite the foot on this side. Derive the radius
+        // from both bones and a soft elbow instead of fixing palm height.
+        const joint = side > 0 ? 7 : 11;
+        const base = rig.joint(joint);
+        const upper = bind[joint].distanceTo(bind[joint + 1]);
+        const lower = bind[joint + 1].distanceTo(rig.palms[Number(side < 0)]);
+        const lead = -side * swing;
+        const angle = 0.415 + 0.145 * lead;
+        const flex = 0.82 + 0.025 * lead;
+        const length2 = upper * upper + lower * lower + 2 * upper * lower * Math.cos(flex);
+        const x = side * (0.208 - 0.007 * lead) / size;
+        const dx = (x - side * outward) / width - base.x;
+        const radius = Math.sqrt(Math.max(0, length2 - dx * dx));
+        hand = new Vector3(x, base.y - radius * Math.cos(angle), radius * Math.sin(angle));
+        bend = new Vector3(side * 0.21, 0, -1);
       }
       hand.x = (hand.x - side * outward) / width;
       rig.palm(side < 0, hand, bend);
