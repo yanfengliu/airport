@@ -107,6 +107,26 @@ function tuckShirt(info: ModelInfo, position: Float32Array, bone: Uint8Array, sl
   }
 }
 
+// These jackets end just above the swinging thigh. Extend the fixed
+// waistband down to meet it, or a long triangle from thigh to hip
+// can poke out by 46 mm as a knee comes forward. Keep each ring level
+// so the same triangles still fold together on the seat.
+const waistbandDrop = new Map([
+  ['visitor-with-badge-1005a3', 0.049],
+  ['salaryman-commuter-4170c1', 0.044],
+  ['student-with-backpack-65d2b4', 0.020],
+]);
+
+function fitWaistband(info: ModelInfo, position: Float32Array, bone: Uint8Array, slots: Uint8Array): void {
+  const drop = waistbandDrop.get(info.humanBase ?? info.id);
+  if (!drop || !info.parts) return;
+  for (let i = 0; i < bone.length; i++) {
+    const y = 3 * i + 1;
+    // Only the lower seam, shared with the thigh, on each trouser leg.
+    if (bone[i] === 0 && info.parts[slots[i]] === 'bottom' && Math.abs(position[y] - 0.9) < 0.001) position[y] -= drop;
+  }
+}
+
 /** A model from its entry in index.json and the contents of its file. */
 export function decode(info: ModelInfo, data: ArrayBuffer): Model {
   const n = info.vertices;
@@ -130,7 +150,10 @@ export function decode(info: ModelInfo, data: ArrayBuffer): Model {
   at += count * (wide ? 4 : 2);
   at = Math.ceil(at / 4) * 4;
   const poses = info.bones ? new Float32Array(data.slice(at)) : null;
-  if (bones) tuckShirt(info, position, bones, slots);
+  if (bones) {
+    tuckShirt(info, position, bones, slots);
+    fitWaistband(info, position, bones, slots);
+  }
   if (info.source === 'form-foundry' && info.humanBase && info.parts && bones) {
     fitChest(info.id, info.parts, position, bones, slots);
     fitHeadset(info.id, info.parts, position, bones, slots);

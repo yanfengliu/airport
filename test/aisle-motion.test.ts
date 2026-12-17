@@ -174,7 +174,7 @@ it('keeps the right hand on every telescoping handle through the turn from the b
   expect(error).toBeLessThan(0.0001);
 });
 
-it('keeps the waistband behind the front and back of the jacket through a short stride', () => {
+it('keeps the waistband behind the jacket on the bridge and down the aisle', () => {
   const ray = new Ray(), hit = new Vector3();
   const roller = travelModel(models, bags[0], -1)!;
   const tested: string[] = [];
@@ -194,18 +194,21 @@ it('keeps the waistband behind the front and back of the jacket through a short 
       for (const j of tri) if (!points.has(j)) points.set(j, new Vector3());
       faces.push([tri[0], tri[1], tri[2], part === 'bottom']);
     }
-    if (!swings || !faces.some(f => f[3])) continue;
+    // Short static jackets end at the hips. A swinging thigh still
+    // needs room at this edge, including on a full bridge stride.
+    if (!faces.some(f => !f[3]) || !faces.some(f => f[3])) continue;
+    const heights = swings ? [-.06, -.03, 0, .03] : [-.102, -.096, -.09, -.06, -.03, 0, .03];
     let worst = -Infinity;
-    for (const bag of [undefined, roller]) for (let step = 0; step < 8; step++) {
+    for (const amount of swings ? [1] : [0, 1]) for (const bag of [undefined, roller]) for (let step = 0; step < 8; step++) {
       const [first, count] = actor.info.poses![bag ? 'pullRight' : 'walk'];
       const phase = step / 8;
-      aisleMotion(rig, first + Math.floor(count * phase), 1, bag, new Matrix4(), 1, phase);
+      aisleMotion(rig, first + Math.floor(count * phase), 1, bag, new Matrix4(), amount, phase);
       const hip = rig.joint(0).y;
       for (const [j, v] of points) v.fromBufferAttribute(position, j).applyMatrix4(rig.pose[bone.getX(j)]);
       // Only rays that actually hit both layers count. The trousers
       // should remain fully visible below the moving edge of the coat.
       for (const side of [-1, 1]) for (const x of [-.12, -.09, -.06, .06, .09, .12]) {
-        for (const dy of [-.06, -.03, 0, .03]) {
+        for (const dy of heights) {
           ray.origin.set(x, hip + dy, side);
           ray.direction.set(0, 0, -side);
           let jacket = -Infinity, trousers = -Infinity;
@@ -223,6 +226,9 @@ it('keeps the waistband behind the front and back of the jacket through a short 
     tested.push(id);
   }
   expect(tested).toContain('winter-ski-traveller');
+  expect(tested).toContain('visitor-with-badge-1005a3');
+  expect(tested).toContain('business-flyer');
+  expect(tested).toContain('commuter-student');
   expect(tested.length).toBeGreaterThan(1);
 });
 
