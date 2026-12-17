@@ -55,14 +55,17 @@ it('deploys the plate at the last part of docking and retracts it when doors clo
   for (const models of [new Map(), loadModelsFromDisk(Object.values(BRIDGE_PARTS))]) {
     const bridge = new BridgeLayer([end], models);
     const plate = bridge.group.getObjectByName('jet-bridge-sill-plates') as THREE.InstancedMesh;
+    const panels = bridge.group.getObjectByName('jet-bridge-sill-shoulders') as THREE.InstancedMesh;
     const matrix = new THREE.Matrix4();
     plane.visit.onBlockAt = 0;
     plane.visit.doorsClosed = false;
     bridge.update([], 0);
     bridge.update([plane], 30);
     expect(plate.count).toBe(0);
+    expect(panels.count).toBe(0);
     bridge.update([plane], 38);
     expect(plate.count).toBe(1);
+    expect(panels.count).toBe(1);
     plate.getMatrixAt(0, matrix);
     const span = new THREE.Vector3().setFromMatrixScale(matrix).x;
     expect(span).toBeGreaterThan(0);
@@ -76,6 +79,38 @@ it('deploys the plate at the last part of docking and retracts it when doors clo
     plane.visit.doorsClosed = true;
     bridge.update([plane], 41);
     expect(plate.count).toBe(0);
+    expect(panels.count).toBe(0);
+  }
+});
+
+it('supports soles and trailing cases across both jambs without a coplanar lip or panels through the hull', () => {
+  const ends = [-1, 1].map(side => ({ stand: String(side), x0: 0, y0: 12 * side, x1: 12, y1: 12 * side, height: 4 }));
+  const bridge = new BridgeLayer(ends);
+  const moving = bridge.group.children.filter((m): m is THREE.InstancedMesh => m instanceof THREE.InstancedMesh && m.name.startsWith('jet-bridge-sill-'));
+  const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0), 0, 0.15);
+  for (const type of Object.values(AIRCRAFT)) for (const side of [-1, 1]) {
+    const plane = new Aircraft(1, { stand: String(side), onBlockAt: 0, doorsClosed: false, doorsClosedAt: -Infinity } as Visit, type, AIRLINES[0]);
+    plane.phase = 'parked';
+    bridge.update([plane], 40);
+    for (const m of moving) m.computeBoundingSphere();
+    const face = doorFor(plane, 0, side * 12);
+    const { x, sill } = airframe(type).doors.front;
+    const height = (offset: number, reach: number) => {
+      ray.ray.origin.set(x + offset, sill + 0.1, -face.y + side * reach);
+      return ray.intersectObjects(moving, false)[0]?.point.y;
+    };
+    // The opening runs 530 mm each way. A case pulled round the corner can
+    // track 660 mm from the centre, but only while still outside the skin.
+    for (const offset of [-1.4, -0.66, -0.531, -0.529, -0.45, 0, 0.45, 0.529, 0.531, 0.66, 1.4]) {
+      const panel = Math.abs(offset) > 0.53;
+      const depth = panel ? 0.4 : sillPlateLength(type);
+      for (const reach of [0.001, depth / 2, depth - 0.001]) {
+        const y = height(offset, reach) ?? -Infinity;
+        expect(y, type.id + ' deck ' + offset + ' at ' + reach).toBeGreaterThan(sill + 0.0005);
+        expect(y).toBeLessThan(sill + 0.0064);
+      }
+      if (panel) expect(height(offset, 0.41)).toBeUndefined();
+    }
   }
 });
 

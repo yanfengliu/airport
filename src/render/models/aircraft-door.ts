@@ -3,13 +3,13 @@
 import * as THREE from 'three';
 import { airframe, type AirframeType } from '../../shared/airframe.ts';
 import { CABIN_FLOOR_DEPTH, cabinOf } from '../../shared/cabin.ts';
-import { frontSillRadius } from '../../shared/jet-bridge.ts';
+import { ENTRY_HALF, frontSillRadius } from '../../shared/jet-bridge.ts';
 
 /** side is +1 on the pilot's left, which is -Z in the aircraft renderer. */
 export function openAircraftDoor(source: THREE.BufferGeometry, type: AirframeType, side: 1 | -1): THREE.BufferGeometry {
   const { x, sill } = airframe(type).doors.front;
   const outer = frontSillRadius(type);
-  return openHatch(source, side, { x, sill, half: 0.53, header: sill + 1.98, outer, inner: Math.max(0.30, outer - 1.04) });
+  return openHatch(source, side, { x, sill, half: ENTRY_HALF, header: sill + 1.98, outer, inner: Math.max(0.30, outer - 1.04) });
 }
 
 interface Hatch {

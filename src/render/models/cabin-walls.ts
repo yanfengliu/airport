@@ -2,6 +2,7 @@
 // replacement skin, so an aisle view sees the actual wing, apron and weather.
 import { Vector3 } from 'three';
 import type { Cabin, CabinDeck } from '../../shared/cabin.ts';
+import { ENTRY_HALF } from '../../shared/jet-bridge.ts';
 import { rgb } from '../builder.ts';
 import { CabinParts } from './cabin-seats.ts';
 import { CEILING } from './cabin-bin.ts';
@@ -64,10 +65,10 @@ export function cabinWall(cabin: Cabin, deck: CabinDeck, side: number, outer: nu
   };
   const start = aft + 0.75, end = door - 0.69;
   if (entry) {
-    span(aft, door - 0.53);
-    span(door + 0.53, fore);
-    blank(end, door - 0.53);
-    blank(door + 0.53, fore);
+    span(aft, door - ENTRY_HALF);
+    span(door + ENTRY_HALF, fore);
+    blank(end, door - ENTRY_HALF);
+    blank(door + ENTRY_HALF, fore);
   } else {
     span(aft, fore);
     blank(end, fore);
@@ -89,9 +90,9 @@ export function cabinWall(cabin: Cabin, deck: CabinDeck, side: number, outer: nu
   }
   const upper = (a: number, b: number) => panel.block((a + b) / 2, y, 1.825, b - a, width, 0.33, LINER);
   if (entry) {
-    upper(aft, door - 0.53);
-    upper(door + 0.53, fore);
-    panel.block(door, y, 1.985, 1.06, width, 0.01, LINER);
+    upper(aft, door - ENTRY_HALF);
+    upper(door + ENTRY_HALF, fore);
+    panel.block(door, y, 1.985, 2 * ENTRY_HALF, width, 0.01, LINER);
   } else upper(aft, fore);
   panel.block((fore + aft) / 2, y, (CEILING + 1.99) / 2, fore - aft, width + 0.014, CEILING - 1.99, EDGE);
   return { rim, panel };

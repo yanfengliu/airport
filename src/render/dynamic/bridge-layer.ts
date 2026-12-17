@@ -11,7 +11,7 @@
 import { lightWalkway } from '../bridge-light.ts';
 import * as THREE from 'three';
 import { airframe } from '../../shared/airframe.ts';
-import { bridgeExtension, doorFor, parkedDrum, sillPlateLength, tunnelSpan } from '../../shared/jet-bridge.ts';
+import { bridgeExtension, DOOR_GAP, doorFor, parkedDrum, sillPlateLength, tunnelSpan } from '../../shared/jet-bridge.ts';
 export { doorFor } from '../../shared/jet-bridge.ts';
 import { JointWalls, jointRoofAndFloor } from './joint-walls.ts';
 import { sillPlates } from './sill-plate.ts';
@@ -61,6 +61,7 @@ export class BridgeLayer {
   private readonly rotundaWalls: JointWalls | null;
   private readonly cabWalls: JointWalls;
   private readonly plates: THREE.InstancedMesh;
+  private readonly shoulders: THREE.InstancedMesh;
   private readonly matrix = new THREE.Matrix4();
   private readonly parked = new Map<string, Aircraft>();
 
@@ -121,9 +122,10 @@ export class BridgeLayer {
       meshes = Object.values(this.boxes);
     }
     this.group.add(this.cabWalls.group);
-    this.plates = sillPlates(capacity);
-    lightWalkway(this.plates.material as THREE.Material, 'plate');
-    this.group.add(this.plates);
+    const finish = lightWalkway(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.65, metalness: 0.35 }), 'plate');
+    this.plates = sillPlates(capacity, finish, 'tongue');
+    this.shoulders = sillPlates(capacity, finish, 'shoulders');
+    this.group.add(this.plates, this.shoulders);
     for (const mesh of meshes) {
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -171,13 +173,17 @@ export class BridgeLayer {
       const k = Math.hypot(kx, ky) || 1;
       kx /= k;
       ky /= k;
-      // Slide out over the final part of docking. The rigid cab retains its fuselage
-      // clearance; only this level floor panel reaches the skin at the sill.
+      // Slide out over the final part of docking. The tongue reaches the
+      // recessed sill. Its shoulders stop at the outer sides of the hull.
       if (at && !at.visit.doorsClosed && this.out[i] > 0.9) {
-        const span = sillPlateLength(at.type) * Math.min(1, (this.out[i] - 0.9) / 0.1);
+        const deployed = Math.min(1, (this.out[i] - 0.9) / 0.1);
+        const span = sillPlateLength(at.type) * deployed;
         const h = end.height + (this.sill[i] - end.height) * this.out[i];
         this.matrix.set(kx * span, 0, ky, tipX + kx * cabLength, 0, 1, 0, h, -ky * span, 0, kx, -(tipY + ky * cabLength), 0, 0, 0, 1);
-        this.plates.setMatrixAt(plates++, this.matrix);
+        this.plates.setMatrixAt(plates, this.matrix);
+        this.matrix.elements[0] = kx * DOOR_GAP * deployed;
+        this.matrix.elements[2] = -ky * DOOR_GAP * deployed;
+        this.shoulders.setMatrixAt(plates++, this.matrix);
       }
       if (this.parts) this.place(this.parts, i, end, tipX, tipY, length, c, s, kx, ky);
       else if (this.boxes) this.placeBoxes(this.boxes, i, end, tipX, tipY, length, c, s, kx, ky);
@@ -194,8 +200,8 @@ export class BridgeLayer {
       (this.parts?.cab ?? this.boxes!.cab).getMatrixAt(i, this.matrix);
       this.cabWalls.add(cabHeading - tunnelHeading + Math.PI, this.matrix);
     });
-    this.plates.count = plates;
-    this.plates.boundingSphere = null;
+    this.plates.count = this.shoulders.count = plates;
+    this.plates.boundingSphere = this.shoulders.boundingSphere = null;
     this.rotundaWalls?.end();
     this.cabWalls.end();
     for (const mesh of this.group.children) if (mesh instanceof THREE.InstancedMesh) mesh.instanceMatrix.needsUpdate = true;

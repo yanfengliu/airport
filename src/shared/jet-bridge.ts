@@ -332,7 +332,9 @@ export function bridgeLines(layout: Pick<Layout, 'airfield' | 'terminals'>): Bri
 
 export interface BridgeAircraft { x: number; y: number; heading: number; type: AirframeType }
 /** Clearance between the modelled cab face and the fuselage side. */
-const DOOR_GAP = 0.4;
+export const DOOR_GAP = 0.4;
+/** Forward passenger opening at the sliding plate, metres to each jamb. */
+export const ENTRY_HALF = 0.53;
 
 /** Pilot's left (+1) or right (−1), chosen from the apron hinge position. */
 export function boardingSide(a: BridgeAircraft, px: number, py: number): 1 | -1 {

@@ -37,7 +37,7 @@ it('keeps the overhead light on the walking surface in both bridge views and off
   const cut = bridgeCutaway(fixed.group, moving.group);
   for (const open of [false, true, false]) {
     cut(open);
-    for (const part of ['links', 'tunnels', 'cabs', 'rotundas', 'landing-plates', 'sill-plates', 'swivel-panels', 'wheels', 'lifts', 'rotunda-pedestals']) {
+    for (const part of ['links', 'tunnels', 'cabs', 'rotundas', 'landing-plates', 'sill-plates', 'sill-shoulders', 'swivel-panels', 'wheels', 'lifts', 'rotunda-pedestals']) {
       const name = 'jet-bridge-' + part;
       const mesh = (fixed.group.getObjectByName(name) ?? moving.group.getObjectByName(name)) as Mesh;
       expect(mesh, name).toBeInstanceOf(Mesh);
