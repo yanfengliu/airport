@@ -16,6 +16,7 @@ it('keeps the shuffle grounded and clear of the shelf through every size, pose a
   // accounts for the 0.10 rad lean and the projecting tray latch.
   const decks = Object.values(AIRCRAFT).flatMap(t => cabinOf(t).decks);
   const pitch = Math.min(...decks.flatMap(d => d.seats.map(s => s.pitch)));
+  const halfWidth = Math.min(...decks.flatMap(d => d.seats.map(s => s.width))) / 2;
   const shortest = decks.find(d => d.seats.some(s => s.pitch === pitch))!;
   const material = new MeshBasicMaterial(), slope = Math.tan(0.10);
   let clearance = Infinity;
@@ -39,7 +40,7 @@ it('keeps the shuffle grounded and clear of the shelf through every size, pose a
       x: position.getX(i), y: position.getY(i), z: position.getZ(i),
     }));
     const sizes = child ? [1] : [0.94, 0.97, 1, 1.03, 1.059];
-    let crown = 0, hover = 0, sunk = 0, reach = 0;
+    let crown = 0, hover = 0, sunk = 0, reach = 0, elbow = 0;
     for (const size of sizes) {
       const group = sizes.indexOf(size);
       const stride = 12 * m.info.bones!;
@@ -61,6 +62,10 @@ it('keeps the shuffle grounded and clear of the shelf through every size, pose a
           const y = size * (poses[k] * point.x + poses[k + 1] * point.y + poses[k + 2] * point.z + poses[k + 3]);
           crown = Math.max(crown, y);
           if (point.arm) {
+            if (i < 32) {
+              const x = size * (poses[k-4] * point.x + poses[k-3] * point.y + poses[k-2] * point.z + poses[k-1]);
+              elbow = Math.max(elbow, Math.abs(x));
+            }
             const z = size * (poses[k+4] * point.x + poses[k+5] * point.y + poses[k+6] * point.z + poses[k+7]);
             reach = Math.max(reach, z + slope * y);
           }
@@ -72,6 +77,7 @@ it('keeps the shuffle grounded and clear of the shelf through every size, pose a
         frames++;
       }
     }
+    expect(elbow, id).toBeLessThan(halfWidth);
     expect(reach, id).toBeGreaterThan(0.3);
     expect(reach, id).toBeLessThan(clearance);
     expect(crown, id).toBeLessThan(1.65);

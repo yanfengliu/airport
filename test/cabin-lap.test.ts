@@ -1,24 +1,26 @@
 import { Box3, Matrix4, Ray, Triangle, Vector3 } from 'three';
 import { expect, it } from 'vitest';
 import { CHILD, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
+import { withCabinMotion } from '../src/render/models/cabin-motion.ts';
 import { cabinPassenger, cabinSit } from '../src/render/models/cabin-pose.ts';
 import { withClaimMotions } from '../src/render/models/claim-motion.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 import { posedVertices } from './helpers/posed.ts';
 
+const ray = new Ray(), hit = new Vector3();
+function crosses(edge: Triangle, face: Triangle) {
+  for (const [a, b] of [[edge.a, edge.b], [edge.b, edge.c], [edge.c, edge.a]]) {
+    ray.origin.copy(a);
+    ray.direction.subVectors(b, a).normalize();
+    if (ray.intersectTriangle(face.a, face.b, face.c, false, hit) &&
+        hit.distanceTo(a) > 1e-6 && hit.distanceTo(a) < a.distanceTo(b) - 1e-6) return true;
+  }
+  return false;
+}
+
 it('rests both hands within 3 mm of the thighs without piercing either knee or jacket', () => {
   const ids = [...TRAVELLERS.map(([id]) => id), CHILD], models = loadModelsFromDisk(ids);
-  const ray = new Ray(), hit = new Vector3(), near = new Vector3();
-  function crosses(edge: Triangle, face: Triangle) {
-    for (const [a, b] of [[edge.a, edge.b], [edge.b, edge.c], [edge.c, edge.a]]) {
-      ray.origin.copy(a);
-      ray.direction.subVectors(b, a).normalize();
-      if (ray.intersectTriangle(face.a, face.b, face.c, false, hit) &&
-          hit.distanceTo(a) > 1e-6 && hit.distanceTo(a) < a.distanceTo(b) - 1e-6) return true;
-    }
-    return false;
-  }
-
+  const near = new Vector3();
   // The closest points can be midway along two edges.
   function close(edge: Triangle, face: Triangle) {
     for (const [a, b] of [[edge.a, edge.b], [edge.b, edge.c], [edge.c, edge.a]]) {
@@ -66,4 +68,43 @@ it('rests both hands within 3 mm of the thighs without piercing either knee or j
   }
   expect(checked).toBe(3 * TRAVELLERS.length + 1);
   expect(cuts).toBe(0);
+});
+
+it('keeps both plaid sleeves outside the waist while passengers rise', () => {
+  const ids = TRAVELLERS.map(([id]) => id).filter(id => id === 'commuter-student' || id.startsWith('student-with-backpack-'));
+  expect(ids).toHaveLength(2);
+  const models = loadModelsFromDisk(ids);
+  let frames = 0;
+  for (const id of ids) {
+    const m = withCabinMotion(cabinPassenger(withClaimMotions(models.get(id)!, 'adult'), false));
+    const [first, count] = m.info.poses!.rise, faces = m.geometry.index!.array;
+    const { bone } = m.geometry.attributes;
+    const sleeves: number[] = [], waist: number[] = [];
+    for (let k = 0; k < faces.length; k += 3) {
+      // Elbow faces include both upper and lower arm vertices. Either
+      // can lead a triangle, depending on which sleeve it belongs to.
+      const bones = [bone.getX(faces[k]), bone.getX(faces[k+1]), bone.getX(faces[k+2])];
+      if (bones.some(b => b === 8 || b === 12)) sleeves.push(k);
+      if (bones.every(b => b <= 3)) waist.push(k);
+    }
+    expect(sleeves.length, id).toBeGreaterThan(100);
+    expect(waist.length, id).toBeGreaterThan(100);
+    let cuts = 0;
+    for (let frame = first; frame < first + count; frame++) {
+      const points = posedVertices(m, frame, new Matrix4());
+      const triangle = (k: number) => {
+        const tri = new Triangle(points[faces[k]].at, points[faces[k+1]].at, points[faces[k+2]].at);
+        return { tri, box: new Box3().setFromPoints([tri.a, tri.b, tri.c]) };
+      };
+      const arms = sleeves.map(triangle);
+      const reach = arms.reduce((box, arm) => box.union(arm.box), new Box3());
+      const torso = waist.map(triangle).filter(part => reach.intersectsBox(part.box));
+      for (const a of arms) for (const b of torso) {
+        if (a.box.intersectsBox(b.box) && (crosses(a.tri, b.tri) || crosses(b.tri, a.tri))) cuts++;
+      }
+      frames++;
+    }
+    expect(cuts, id).toBe(0);
+  }
+  expect(frames).toBe(ids.length * 5 * 32);
 });

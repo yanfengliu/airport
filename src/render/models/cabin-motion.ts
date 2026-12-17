@@ -61,9 +61,10 @@ export function withCabinMotion(model: Model): Model {
         const step = side * Math.sin(phase);
         const shift = walk ? side * DISTANCE * Math.min(i - RISE, STEP - (i - RISE)) / STEP : 0;
         const foot = walk ? 0.028 * Math.max(0, step) ** 2 : 0;
-        const rotate = (cy: number, cz: number, dy: number, dz: number, pitch: number, yaw = 0, cx = 0) => {
+        const rotate = (cy: number, cz: number, dy: number, dz: number, pitch: number, yaw = 0, cx = 0, roll = 0) => {
           m.makeRotationX(pitch);
           if (yaw) m.premultiply(t.makeRotationY(yaw));
+          if (roll) m.multiply(t.makeRotationZ(roll));
           m.setPosition(cx, cy + dy, cz + dz).multiply(t.makeTranslation(-cx, -cy, -cz));
         };
         const squeeze = (centre: number, ratio: number) => {
@@ -121,8 +122,14 @@ export function withCabinMotion(model: Model): Model {
               hip ? 0.174 : spine ? 0.182 : neck ? 0.164 : b === 3 ? Math.min(0.185, 0.437 - camera * size) : 0.166;
             // Seated elbows start 18 degrees farther forward. During
             // the rise gather them before the next tray comes into reach.
-            if (b === 7 || b === 11) rotate(y(child ? 0.874 : 0.974), 0.060 * size, high * lift + bob, fore * slide, -0.11 * slide);
-            else m.makeTranslation(0, high * lift + bob, fore * slide + (child ? 0 : 0.026 * rock));
+            if (b === 7 || b === 11) {
+              // Swing the elbow out as the hem passes underneath. Returning
+              // it before the sidestep keeps the original row clearance.
+              const sign = b === 7 ? 1 : -1;
+              const flare = child ? 0 : 0.055 * (4 * time * (1 - time)) ** 2;
+              rotate(y(child ? 0.874 : 0.974), 0.060 * size, high * lift + bob, fore * slide,
+                -0.11 * slide, 0, sign * 0.165 * size, sign * flare);
+            } else m.makeTranslation(0, high * lift + bob, fore * slide + (child ? 0 : 0.026 * rock));
             if (child && b < 2) squeeze(0.35, 1 - 0.47 * slide);
             if (!child && hip) squeeze(0.297, 1 - 0.43 * lift);
             if (!child && spine) squeeze(0.160, 1 - 0.17 * lift);
