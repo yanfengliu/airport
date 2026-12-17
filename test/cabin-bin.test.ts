@@ -3,8 +3,28 @@ import { expect, it } from 'vitest';
 import { cabinOf } from '../src/shared/cabin.ts';
 import { AIRCRAFT } from '../src/sim/fleet.ts';
 import { overheads, parkedCase, SHELF } from '../src/render/models/cabin-bin.ts';
+import { seatSymbols } from '../src/render/models/cabin-signs.ts';
 import { CHECKED_STYLES, personalStyle, travelModel } from '../src/render/models/luggage.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
+
+it('identifies each seat once, in boarding order across its aisle, with a window at each outside edge', () => {
+  for (const type of Object.values(AIRCRAFT)) {
+    const c = cabinOf(type);
+    for (const [level, deck] of c.decks.entries()) {
+      const { lockers } = overheads(c, level);
+      for (const row of new Set(deck.seats.map(s => s.row))) {
+        const blocks = lockers.filter(b => b.row === row).sort((a, b) => a.aisle - b.aisle || a.side - b.side);
+        const actual = blocks.flatMap(b => seatSymbols(b));
+        const seats = deck.seats.filter(s => s.row === row).sort((a, b) => a.y - b.y);
+        expect(actual).toEqual(['window', ...seats.map(s => s.label.slice(-1)), 'window']);
+        for (const seat of seats) {
+          const bank = blocks.find(b => b.aisle === seat.aisle && (seat.y - b.aisle) * b.side > 0)!;
+          expect(seatSymbols(bank).map(letter => row + letter)).toContain(seat.label);
+        }
+      }
+    }
+  }
+});
 
 it('fits one upright roller at every seat without using the far aisle, next row or the entrance', () => {
   const models = loadModelsFromDisk(CHECKED_STYLES);

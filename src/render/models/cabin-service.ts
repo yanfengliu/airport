@@ -2,45 +2,11 @@
 import { CABIN_STAIRS, type Cabin, type CabinDeck } from '../../shared/cabin.ts';
 import { rgb, shade, type RGB } from '../builder.ts';
 import { CabinParts } from './cabin-seats.ts';
+import { placard } from './cabin-signs.ts';
 
 const DARK = 0x273745, EDGE = 0x788b95, ALLOY = 0xb8c5c9, PORCELAIN = 0xe2e7e4;
 const DOOR = 0x536779, BRAKE = 0xb83329, BRASS = 0xe1ca9c;
 const warm = shade(rgb(0xfff2d7), 2.75), white = shade(rgb(0xfffdf7), 3.7);
-
-// The light faces and lettering share the existing solid meshes. Draw strokes
-// in the plane of a panel, with the writing always upright to the passenger.
-function placard(b: CabinParts, x: number, y: number, h: number, nx: number, ny: number) {
-  const quad = (points: number[][], colour: RGB, offset: number) => {
-    const i = b.vertexCount;
-    for (const [u, v] of points) b.vertex(x + nx * offset - ny * u, y + ny * offset + nx * u, h + v, nx, ny, 0, colour);
-    b.quad(i, i + 1, i + 2, i + 3);
-  };
-  const panel = (w: number, z: number, colour: RGB) => quad([[-w,-z],[w,-z],[w,z],[-w,z]], colour, 0);
-  const line = (a: number, c: number, d: number, e: number, width: number, colour: RGB) => {
-    const k = 0.5 * width / Math.hypot(a - d, c - e), u = k * (c - e), v = k * (d - a);
-    quad([[a-u-v,c-v+u],[d-u+v,e-v-u],[d+u+v,e+v-u],[a+u-v,c+v+u]], colour, 0.001);
-  };
-  const words = (text: string, mid: number, size: number, colour: RGB) => {
-    const s = size / 7;
-    for (let i = 0; i < text.length; i++) {
-      const u = mid + (i - text.length/2) * 7 * s;
-      for (const path of LETTERS[text[i]]) for (let j = 2; j < path.length; j += 2) {
-        line(u + path[j-2] * s, (path[j-1]-3) * s, u + path[j] * s, (path[j+1]-3) * s, s, colour);
-      }
-    }
-  };
-  return { words, panel, line };
-}
-
-const LETTERS: Record<string, number[][]> = {
-  ' ': [], E: [[6,6,1,6,1,0,6,0],[1,3,5,3]], X: [[1,6,6,0],[1,0,6,6]],
-  I: [[3.5,0,3.5,6],[2,6,5,6],[2,0,5,0]], T: [[1,6,6,6],[3.5,6,3.5,0]],
-  C: [[6,6,2,6,1,5,1,1,2,0,6,0]], D: [[1,0,1,6,4,6,6,5,6,1,4,0,1,0]],
-  K: [[1,0,1,6],[1,2,5.5,6],[3,4,6,0]], U: [[1,6,1,1,2,0,5,0,6,1,6,6]],
-  P: [[1,0,1,6,5,6,6,5,6,4,5,3,1,3]], R: [[1,0,1,6,5,6,6,5,6,4,5,3,1,3],[3,3,6,0]],
-  M: [[1,0,1,6,3.5,2,6,6,6,0]], A: [[1,0,3,6,4,6,6,0],[2,2,5,2]],
-  N: [[1,0,1,6,6,0,6,6]], W: [[1,6,2,0,3.5,3,5,0,6,6]],
-};
 
 // Red on lit white above each aisle and beside each door. 14 CFR 25.811–812
 // for appearance. The arrows during boarding point to the connected bridge.

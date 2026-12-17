@@ -2,6 +2,7 @@ import { Group, InstancedMesh, Matrix4, Mesh, Vector3, type Material } from 'thr
 import type { Cabin, CabinSeat } from '../../shared/cabin.ts';
 import { CEILING, overheads, SHELF, type Locker } from './cabin-bin.ts';
 import { CabinParts } from './cabin-seats.ts';
+import { rowMarker } from './cabin-signs.ts';
 
 const TRIM = 0x8294a0, EDGE = 0x506577, WHITE = 0xe4e9e7, BACK = 0x445667;
 const WIDTH = SHELF.back - SHELF.front, height = SHELF.hinge - 1.695;
@@ -11,16 +12,18 @@ function shelf(side: number): CabinParts {
   const y = side * WIDTH / 2;
   b.block(0, y, -height + 0.0005, 1, WIDTH, 0.019, 0xb4c2c9, 0.006);
   b.block(0, side * (WIDTH - 0.006), -height / 2, 1, 0.012, height, BACK);
-  b.block(0, side * 0.017, -height - 0.004, 1, 0.042, 0.021, EDGE, 0.006);
+  b.block(0, side * 0.010, SHELF.floor - SHELF.hinge - 0.0125, 1, 0.042, 0.025, EDGE, 0.003);
   for (const sign of [-1, 1]) b.block(sign * 0.494, y, -height / 2, 0.012, WIDTH, height, TRIM);
   return b;
 }
 
 function door(side: number): CabinParts {
   const b = new CabinParts();
-  b.block(0, 0, -height / 2, 0.997, 0.021, height, WHITE, 0.01);
+  // Close onto the shelf with a 1 mm seam above the fixed row strip.
+  const lid = SHELF.hinge - SHELF.floor - 0.001;
+  b.block(0, 0, -lid / 2, 0.997, 0.021, lid, WHITE, 0.01);
   // A recessed latch clears the tallest case on edge with the lid up.
-  b.block(0, -side * 0.011, -height + 0.011, 0.985, 0.005, 0.019, 0xbbc6cd, 0.002);
+  b.block(0, -side * 0.011, -lid + 0.011, 0.985, 0.005, 0.019, 0xbbc6cd, 0.002);
   b.block(0, -side * 0.011, -height + 0.089, 0.232, 0.004, 0.062, EDGE, 0.002);
   b.block(0, -side * 0.013, -height + 0.097, 0.195, 0.006, 0.031, 0xd2dadb, 0.003);
   b.block(0, -side * 0.013, -height + 0.067, 0.055, 0.006, 0.006, 0x4baa8b);
@@ -86,6 +89,7 @@ export class CabinLockers {
       lineup.block(mid, outside + side * w / 2, 1.878, length, w, 0.389, 0xbac6cc, 0.01);
       lineup.block(mid, outside + side * w / 2, 1.689, length, w, 0.016, 0xfff3d1, 0.007);
       lineup.block(mid, aisle + side * (SHELF.front + WIDTH / 2), CEILING - 0.007, length, WIDTH, 0.012, EDGE);
+      for (const box of boxes) rowMarker(lineup, box);
       const base = new Mesh(lineup.build(), material);
       const bank = new Group();
       bank.name = first.centre ? 'cabin-central-bins' : 'cabin-bins';

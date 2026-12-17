@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { expect, it } from 'vitest';
 import { cabinOf } from '../src/shared/cabin.ts';
 import { CabinRoom } from '../src/render/models/cabin-room.ts';
+import { overheads, SHELF } from '../src/render/models/cabin-bin.ts';
 import { AIRCRAFT } from '../src/sim/fleet.ts';
 
 it.each(Object.values(AIRCRAFT))('keeps the entrance, aisles and sightlines clear in the $id cabin', type => {
@@ -95,6 +96,31 @@ it('retains the active cutaway shelf, then restores the correct closed doors whe
   for (const [i, part] of [doors, shelves].entries()) {
     expect(part.count).toBe(count);
     expect(part.instanceMatrix.array).toEqual(saved[i]);
+  }
+  room.dispose();
+});
+
+it('keeps the row marker readable from eye level during the full swing of the door', () => {
+  const type = AIRCRAFT.B77W, room = new CabinRoom(type, 1, 0);
+  const ray = new THREE.Raycaster(), eye = new THREE.Vector3(), point = new THREE.Vector3();
+  room.group.updateMatrixWorld(true);
+  const banks = overheads(cabinOf(type), 0).lockers.filter(b => b.row === 14);
+  expect(banks).toHaveLength(4);
+  for (const box of banks) {
+    eye.set(box.x + 0.32, room.deck.floor + 1.55, -box.aisle);
+    // The coloured dividing stroke separates row number and seat letters.
+    const split = (0.058 - (box.centre ? 2 : 4) * 0.026) / 2 - 0.003;
+    point.set(box.x + split * box.side, room.deck.floor + SHELF.floor - 0.0125,
+      -box.aisle - box.side * (SHELF.front - 0.013));
+    ray.set(eye, point.clone().sub(eye).normalize());
+    for (const fraction of [0, 0.05, 0.3, 0.7, 1]) {
+      room.reveal(eye);
+      room.lockers.open(box.seats[0], fraction);
+      const hit = ray.intersectObjects(room.lockers.groups)[0];
+      expect(hit.point.distanceTo(point)).toBeLessThan(0.0001);
+      const colour = (hit.object as THREE.Mesh).geometry.getAttribute('color');
+      expect(colour.getY(hit.face!.a)).toBeGreaterThan(0.7);
+    }
   }
   room.dispose();
 });
