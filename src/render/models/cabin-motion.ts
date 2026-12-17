@@ -33,12 +33,14 @@ export function withCabinMotion(model: Model): Model {
   const poses = new Float32Array((walking + scales.length * STEP) * stride);
   poses.set(src);
   const { position, bone } = model.geometry.attributes;
-  let crown = 0, coat = 0.32, camera = 0, visor = 0, sole = Infinity;
+  let crown = 0, coat = 0.32, camera = 0, visor = 0, sole = Infinity, gatherRoom = 0.12;
   for (const i of model.geometry.index!.array) {
     const b = bone.getX(i), z = position.getZ(i);
     crown = Math.max(crown, position.getY(i));
     if (b === 15 || b === 19) coat = Math.min(coat, z);
     if (b === 3) camera = Math.max(camera, z);
+    // Keep thumbs on their own side even for the wide mittens.
+    if (b === 9 || b === 13) gatherRoom = Math.min(gatherRoom, Math.abs(position.getX(i)) / 0.38);
     if (b === 5) visor = Math.max(visor, z);
     if (b === 16 || b === 17 || b === 20 || b === 21) sole = Math.min(sole, position.getY(i));
   }
@@ -50,7 +52,7 @@ export function withCabinMotion(model: Model): Model {
       const walk = i >= RISE;
       const frame = walk ? walking + group * STEP + i - RISE : first + group * RISE + i;
       const time = walk ? 1 : i / (RISE - 1), phase = walk ? ((i - RISE) * 2 * Math.PI / STEP) : 0;
-      const lift = ease(time, 0.16, 0.91), gather = ease(time, 0, 0.48), slide = child ? ease(time, 0.07, 0.80) : lift;
+      const lift = ease(time, 0.16, 0.91), gather = ease(time, 0.14, 0.77), slide = child ? ease(time, 0.07, 0.80) : lift;
       const rock = Math.sin(Math.PI * ease(time, 0, 0.85));
       const bob = walk ? 0.008 * Math.sin(phase) ** 2 : 0;
       for (let b = 0; b < bones; b++) {
@@ -77,6 +79,11 @@ export function withCabinMotion(model: Model): Model {
             else {
               rotate(0.481, 0.412, bob + 0.013 * lift, -0.007 * lift, 1.165 * lift);
               squeeze(0.405, 1 - 0.28 * lift);
+              // Hips stay behind the knees while the shins take the weight.
+              // Pull the hem with them, clear of the hands at the waist.
+              const bend = 0.286 * lift, a = m.elements;
+              for (let j = 0; j < 16; j += 4) a[j + 2] -= bend * a[j + 1];
+              a[14] += 0.532 * bend;
             }
           } else {
             m.makeTranslation(leg > 1 ? shift : 0, dy + foot, child ? 0.055 * lift + 0.042 * Math.sin(Math.PI * lift) - gatherKnees : leg === 1 ? -0.005 * lift : 0.018 * lift);
@@ -95,20 +102,23 @@ export function withCabinMotion(model: Model): Model {
             rotate(y(child ? 1.02 : 1.15), 0.11 * size, headRise * lift + bob - 0.029 * rock,
               (child ? 0.214 : Math.min(0.170, 0.438 - visor * size)) * slide + 0.022 * rock, 0.18 * lift + 0.09 * rock, 0.14 * lift + 0.055 * Math.sin(phase));
           } else if (b === 8 || b === 9 || b === 12 || b === 13) {
+            // Fold both forearms forward before the turn. Leave space
+            // between the coat and the latch on the next tray table.
             const left = b < 10;
             rotate(y(child ? 0.71 : 0.73), 0.087 * size, (child ? 0.025 : 0.189) * slide + bob,
-              (child ? 0.218 : 0.110) * slide - 0.028 * Math.sin(Math.PI * gather), (left ? -0.36 : 0.05) * gather, (left ? -0.98 : 0.98) * gather,
+              (child ? 0.222 : 0.092) * slide, (left ? -0.19 : -0.08) * gather, (left ? -gatherRoom : gatherRoom) * gather,
               (left ? 1 : -1) * (child ? 0.109 : 0.163) * size);
-            squeeze(child ? 0.514 : 0.484, 1 - 0.46 * slide);
+            squeeze(child ? 0.472 : 0.428, 1 - (child ? 0.74 : 0.79) * ease(time, 0.035, child ? 0.74 : 0.58));
           } else {
             const hip = b === 0, spine = b === 1 || b === 2, neck = b === 4;
             const high = child ? 0.02 : hip ? 0.259 : spine ? 0.203 : neck ? headRise : headRise * 0.48 + 0.117;
             const fore = child ? (b < 2 ? 0.356 : spine ? 0.303 : neck ? 0.207 : 0.246) :
               hip ? 0.174 : spine ? 0.182 : neck ? 0.164 : b === 3 ? Math.min(0.185, 0.437 - camera * size) : 0.166;
-            if (b === 7 || b === 11) rotate(y(child ? 0.874 : 0.974), 0.060 * size, high * lift + bob, fore * slide, -0.25 * slide);
+            if (b === 7 || b === 11) rotate(y(child ? 0.874 : 0.974), 0.060 * size, high * lift + bob, fore * slide, -0.42 * slide);
             else m.makeTranslation(0, high * lift + bob, fore * slide + (child ? 0 : 0.026 * rock));
-            if (child && b < 2) squeeze(0.38, 1 - 0.18 * slide);
-            if (!child && hip) squeeze(0.405, 1 - 0.28 * lift);
+            if (child && b < 2) squeeze(0.35, 1 - 0.47 * slide);
+            if (!child && hip) squeeze(0.297, 1 - 0.43 * lift);
+            if (!child && spine) squeeze(0.160, 1 - 0.17 * lift);
           }
           m.multiply(t.makeTranslation(0, 0.45 * (1 - size), 0));
           const a = m.elements;
