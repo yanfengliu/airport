@@ -133,13 +133,17 @@ describe('looking into jet bridges', () => {
     };
     const meshes = layer.group.children as THREE.InstancedMesh[];
     if (direction === BRIDGE_FLOW.arriving) {
-      // At half a tick the leader has walked 1.4 m. The third traveller has
-      // just emerged at 1.36 m, the fourth is 0.64 m inside the aircraft.
-      for (const distance of [50, 600]) {
-        layer.update(people, 0.5, distance);
+      // Two rollers at the front give the third person a 1.86 m trail.
+      // Sample both sides of that threshold and the final 0.68 m gap.
+      for (const distance of [50, 600]) for (const [alpha, visible] of [[0.5, 2], [0.66, 2], [0.67, 3], [0.90, 3], [0.92, 4]]) {
+        layer.update(people, alpha, distance);
         const out = distance === 50 ? meshes.filter(m => m.name.startsWith('crowd-')).flatMap(placements) : placements(meshes[0]);
-        expect(out).toHaveLength(3);
-        expect(layer.drawnPeople().count).toBe(3);
+        expect(out).toHaveLength(visible);
+        expect(layer.drawnPeople().count).toBe(visible);
+        const trail = out.map(p => Math.hypot(16 - p.x, 6 - p.y)).sort((a, b) => b - a);
+        for (const [i, gap] of [0, 0.93, 1.86, 2.54].slice(0, visible).entries()) {
+          expect(trail[i]).toBeCloseTo(2.8 * alpha - gap, 4);
+        }
         out.forEach(onDeck);
         const cases = placements(layer.group.getObjectByName(distance === 50 ? 'luggage' : 'luggage-far') as THREE.InstancedMesh);
         expect(cases).toHaveLength(2);
