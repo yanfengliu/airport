@@ -17,7 +17,7 @@ import { travelClip, placeTravelBag } from './travel-bag.ts';
 import { FootShadows } from './foot-shadows.ts';
 import { CabinLight } from '../models/cabin-light.ts';
 import type { CabinLockers } from '../models/cabin-lockers.ts';
-import { cabinOf } from '../../shared/cabin.ts';
+import { cabinOf, CABIN_STAIRS } from '../../shared/cabin.ts';
 import { overheads, parkedCase } from '../models/cabin-bin.ts';
 import { binMotion } from '../models/bin-motion.ts';
 
@@ -134,10 +134,9 @@ export class CabinPassengers {
       const phase = p.walking ? (p.inbound ? -p.distance : p.distance) / stride + traits.phaseOffset : time / 4 + traits.idleOffset;
       const frame = first + Math.floor((phase - Math.floor(phase)) * count);
       const stair = route.seat.deck ? onStair(p.distance - route.legs[3].start) : undefined;
-      const upstairs = route.seat.deck && p.distance > route.legs[3].start;
-      // Allow the whole case through the sill on the bridge stride. A
-      // passenger going upstairs can keep that stride across the lobby.
-      const narrow = upstairs ? 1 : route.seat.deck ? 0 : ease((p.distance - TRAILING_BAG) / 0.84);
+      // Roll upright through the lobby before lifting on the stair.
+      // A tilted case swings through the inside of the turn.
+      const narrow = ease((p.distance - TRAILING_BAG) / 0.84);
       const luggage = style ? travelModel(this.models, style, key) : undefined;
       const roller = luggage?.info.grip ? luggage : undefined;
       if (style) placeTravelBag(this.matrix, this.models, style, model, frame, look.size,
@@ -145,7 +144,9 @@ export class CabinPassengers {
 
       let pose: Float32Array | undefined, retract = 0;
       let file = this.file.get(crowd);
-      if (narrow && (stair === undefined || carryWeight(stair) < 1)) {
+      // The roller can already be fully carried while the feet are
+      // still turning. Blend to the short stride through both landings.
+      if (narrow && (stair === undefined || stair < 0 || stair > CABIN_STAIRS.steps)) {
         if (!file) {
           file = new Passage(crowd, this.dressed(look, true), look.seed, this.light);
           this.file.set(crowd, file);

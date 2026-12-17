@@ -73,7 +73,7 @@ it('keeps the grip from roll to lift and back, clearing the treads and side rail
         const t = onStair(i * Math.hypot(rise, run) / (4 * steps))!;
         const frame = first + ((i % count) + count) % count;
         placeTravelBag(bagAt, models, style, actor, frame, size, 0, 0, 0, -Math.PI / 2, 0, 0, 0, true, false, -1);
-        const base = t > steps && carryWeight(t) < 1 ? aisleMotion(rig, frame, size, caseModel, bagAt, 1, dir * t * 0.32) : undefined;
+        const base = t < 0 || t > steps ? aisleMotion(rig, frame, size, caseModel, bagAt, 1, dir * t * 0.32) : undefined;
         const slide = base?.retract ?? 0;
         const hand = stairCarry(bagAt, caseModel, t, size, slide);
         const pose = stepper.step(frame, size, t, dir, hand, base?.pose);
