@@ -9,18 +9,11 @@ import { cabinWall } from './cabin-walls.ts';
 import { CEILING } from './cabin-bin.ts';
 import { serviceWall, cabinLighting, doorMarker } from './cabin-service.ts';
 import { CabinLockers } from './cabin-lockers.ts';
+import { CabinLight } from './cabin-light.ts';
 
-function cabinFinish(): THREE.Material {
+function cabinFinish(light: CabinLight): THREE.Material {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, side: THREE.DoubleSide });
-  // Soft fill from the overhead strips stays on as outside daylight falls.
-  // Scale against the exposure the stage uses for the surrounding airport.
-  material.onBeforeCompile = shader => {
-    shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>',
-      `#include <emissivemap_fragment>
-       float fill = 0.34 + 0.14 * dot(normal, mat3(viewMatrix) * vec3(0., 1., 0.));
-       totalEmissiveRadiance += diffuseColor.rgb * fill / toneMappingExposure;`);
-  };
-  material.customProgramCacheKey = () => 'cabin-finish';
+  light.apply(material);
   return material;
 }
 
@@ -70,7 +63,8 @@ export class CabinRoom {
   readonly group = new THREE.Group();
   readonly deck: CabinDeck;
   readonly lockers: CabinLockers;
-  private readonly material = cabinFinish();
+  readonly light = new CabinLight();
+  private readonly material = cabinFinish(this.light);
   private readonly sides: { side: number; wall: THREE.Mesh }[] = [];
   private readonly top: THREE.Mesh;
   private readonly cabin: Cabin;

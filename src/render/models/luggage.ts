@@ -214,7 +214,7 @@ export class LuggageBatches {
   private readonly batches=new Map<Model,InstancedMesh>();
   private readonly distantMatrix=new Matrix4();
   private readonly colour=new Color();
-  private readonly material=flatMaterial();
+  readonly material=flatMaterial();
   private readonly models:Models|null;
   private readonly name:string;
   private readonly capacity:number;

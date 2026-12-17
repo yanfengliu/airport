@@ -14,6 +14,7 @@ import { CabinActors } from './cabin-actors.ts';
 import { memberTraits } from './party-members.ts';
 import { travelClip, placeTravelBag } from './travel-bag.ts';
 import { FootShadows } from './foot-shadows.ts';
+import { CabinLight } from '../models/cabin-light.ts';
 
 export interface Appearance {
   walker: Crowd;
@@ -23,30 +24,19 @@ export interface Appearance {
   child: boolean;
 }
 
-function overheadLighting(material: Material): void {
-  const original = material.onBeforeCompile;
-  material.onBeforeCompile = (shader, renderer) => {
-    original.call(material, shader, renderer);
-    shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>',
-      `#include <emissivemap_fragment>
-       float fill = 0.28 + 0.15 * dot(normal, mat3(viewMatrix) * vec3(0., 1., 0.));
-       totalEmissiveRadiance += diffuseColor.rgb * fill / toneMappingExposure;`);
-  };
-  material.customProgramCacheKey = () => 'cabin-crowd';
-}
-
 class Passage extends CabinActors {
   readonly rig: CabinRig;
-  constructor(crowd: Crowd, seed: number) {
+  constructor(crowd: Crowd, seed: number, light: CabinLight) {
     super(crowd.model, seed, 512);
     this.rig = new CabinRig(crowd.model);
     this.mesh.name = 'passage-' + crowd.model.info.id;
-    overheadLighting(this.mesh.material as Material);
+    light.apply(this.mesh.material as Material);
   }
 }
 
 export class CabinPassengers {
   readonly group = new Group();
+  private readonly light = new CabinLight();
   readonly bridge = new Set<number>();
   private readonly crowds = new Map<string, Crowd>();
   private readonly file = new Map<Crowd, Passage>();
@@ -62,6 +52,7 @@ export class CabinPassengers {
     this.group.name = 'cabin-travellers';
     this.shadows.mesh.name = 'cabin-foot-shadows';
     this.bags = new LuggageBatches(models, 'cabin-bags', 512, 'cabin');
+    this.light.apply(this.bags.material);
     this.group.add(this.shadows.mesh, this.bags.group);
     this.group.visible = false;
   }
@@ -74,7 +65,7 @@ export class CabinPassengers {
       const actor = row ? withCabinMotion(cabinPassenger(walker.model, child)) : walker.model;
       crowd = new Crowd(actor, 512, outfitTable(walker.model, false, seed));
       crowd.mesh.name = name;
-      overheadLighting(crowd.mesh.material as Material);
+      this.light.apply(crowd.mesh.material as Material);
       this.group.add(crowd.mesh);
       this.crowds.set(name, crowd);
     }
@@ -89,6 +80,7 @@ export class CabinPassengers {
     this.group.visible = !!cabin;
     if (!cabin) return;
     const { plane } = cabin;
+    this.light.place(plane, cabin.level);
     const c = Math.cos(plane.heading), s = Math.sin(plane.heading);
     for (const crowd of this.crowds.values()) crowd.begin();
     for (const { batch } of this.steps.values()) batch.begin();
@@ -133,7 +125,7 @@ export class CabinPassengers {
       let file = this.file.get(crowd);
       if (narrow && (stair === undefined || carryWeight(stair) < 1)) {
         if (!file) {
-          file = new Passage(crowd, look.seed);
+          file = new Passage(crowd, look.seed, this.light);
           this.file.set(crowd, file);
           this.group.add(file.mesh);
         }
@@ -148,7 +140,7 @@ export class CabinPassengers {
           // the flat carpet contact-shadow batch.
           const batch = new CabinActors(model, look.seed, 16);
           batch.mesh.name = 'stair-' + model.info.id;
-          overheadLighting(batch.mesh.material as Material);
+          this.light.apply(batch.mesh.material as Material);
           this.group.add(batch.mesh);
           moving = { batch, actor: new StairActor(model) };
           this.steps.set(crowd, moving);

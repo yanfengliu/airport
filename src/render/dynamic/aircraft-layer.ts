@@ -199,6 +199,7 @@ export class AircraftLayer {
         this.roomFrame.visible = true;
         this.roomFrame.matrix.copy(this.matrix);
         this.roomFrame.matrixWorldNeedsUpdate = true;
+        this.room.interior.light.place(a, cut.level);
         this.room.interior.reveal(cut.eye.clone().applyMatrix4(this.matrix.clone().invert()));
       }
       this.colour.set(a.airline.colour);
