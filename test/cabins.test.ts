@@ -118,3 +118,25 @@ it('keeps the Aisle eye clear as the first passengers walk past it', () => {
     expect(nearest, type.id).toBeLessThan(0.7);
   }
 });
+
+it('looks into a shelf in use from across its own aisle, including the centre bank', () => {
+  for (const type of Object.values(AIRCRAFT)) for (const side of [-1, 1]) {
+    const { sim, t, dock } = stand(side), plane = dock(type);
+    plane.visit.rotation.paxOut = type.seats;
+    const outbound = new BoardingCabin(plane.visit, side, new Rng(42));
+    outbound.seated(type.seats, () => t.people.reserveSerial());
+    for (const [level, deck] of cabinOf(type).decks.entries()) {
+      const cabin = { plane, level, side, outbound };
+      const eye = () => localEye(cabinCamera(sim, cabin, 'cutaway'), plane);
+      expect(Math.sign(eye().y)).toBe(side);
+      for (const aisle of deck.aisles) for (const bank of [-1, 1]) {
+        const rider = outbound.passengers.find(({ route: { seat } }) =>
+          seat.deck === level && seat.aisle === aisle && (seat.y - aisle) * bank > 0)!;
+        rider.bagTime = 4;
+        rider.atRow = sim.time - 2;
+        expect((eye().y - aisle) * bank, type.id + ' ' + rider.route.seat.label).toBeLessThan(0);
+        rider.atRow = -Infinity;
+      }
+    }
+  }
+});

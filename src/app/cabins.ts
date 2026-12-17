@@ -28,7 +28,7 @@ export function atStand(sim: Sim, plane: Aircraft, time: number, level = 0): Cab
  * favour the place the head of a queue is slowing for a bag or a seat. */
 function activity(sim: Sim, cabin: CabinView) {
   const deck = cabinOf(cabin.plane.type).decks[cabin.level];
-  let score = -1, x = deck.seats[0].x, aisle = deck.aisles[0];
+  let score = -1, x = deck.seats[0].x, aisle = deck.aisles[0], binSide = 0;
   const front = new Map<number, number>(), lastStop = new Map<number, number>();
   let walking = 0, moving = 0, seated = 0;
   cabinWalk(cabin, sim.terminals!.people, sim.time, 1, p => {
@@ -45,9 +45,10 @@ function activity(sim: Sim, cabin: CabinView) {
       score = weight;
       x = p.x;
       aisle = p.rider.route.seat.aisle;
+      binSide = p.atBin === undefined ? 0 : Math.sign(p.rider.route.seat.y - aisle);
     }
   });
-  return { x, aisle, walking, moving, seated, head: front.get(aisle), lastStop: lastStop.get(aisle) };
+  return { x, aisle, binSide, walking, moving, seated, head: front.get(aisle), lastStop: lastStop.get(aisle) };
 }
 
 /** New flights with passengers crossing the threshold outrank cabins where
@@ -118,7 +119,7 @@ export function cabinCamera(sim: Sim, cabin: CabinView, angle: CabinAngle): Came
       tilt: Math.atan2(Math.hypot(dx, dy), dh) * 180 / Math.PI,
     };
   };
-  const { x, aisle, head, lastStop } = activity(sim, cabin);
+  const { x, aisle, binSide, head, lastStop } = activity(sim, cabin);
   const { door, aft, fore, radius } = plan;
   if (angle === 'door') {
     // Watch from beside the galley instead of putting the eye in a queue.
@@ -142,6 +143,9 @@ export function cabinCamera(sim: Sim, cabin: CabinView, angle: CabinAngle): Came
     const eye = Math.min(door - 1.1, aim + 4.5);
     return shot(eye, aisle + offset, 1.59, eye - 5.3, aisle - 0.28 * offset, 1.22);
   }
+  // Look across the aisle into the open shelf, including the centre
+  // bank of a twin-aisle jet. Keep the bridge side at other times.
+  if (binSide) return shot(x + 4.4, aisle - binSide * 7.8, 4.5, x, aisle, 0.88);
   return shot(aim + 4.05, side * (radius + 4.4), 6.4, aim, 0, 0.54);
 }
 
