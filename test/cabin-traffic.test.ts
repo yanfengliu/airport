@@ -7,6 +7,32 @@ import { cabinExit } from '../src/sim/terminal/cabin-exit.ts';
 import { BoardingCabin, LandingCabin } from '../src/sim/terminal/cabin-traffic.ts';
 import { People, ROLE } from '../src/sim/terminal/people.ts';
 
+it('uses free time at the bin without retrieving a case through the last passenger in that row', () => {
+  const visit = { rotation: { type: 'A320', paxIn: AIRCRAFT.A320.seats }, deplaned: 0 } as Visit;
+  const cfg = CONFIG.turnaround.cabin;
+  let serial = 0;
+  const sim = (seconds: number) => new LandingCabin(visit, 1, { due: 80, seconds },
+    new Rng(701), () => 1, () => ++serial).parties.map(p => p.travellers[0]);
+  const fast = sim(1.5), spaced = sim(12);
+  const bags: number[] = [];
+  for (const [i, rider] of fast.entries()) {
+    const { bagTime, freeAt, route } = rider;
+    expect(!!bagTime).toBe(!!spaced[i].bagTime);
+    if (!bagTime) continue;
+    bags.push(bagTime);
+    expect(bagTime).toBeGreaterThanOrEqual(3);
+    expect(spaced[i].bagTime).toBeGreaterThanOrEqual(bagTime - 1e-6);
+    expect(spaced[i].bagTime).toBeLessThanOrEqual(9);
+    const previous = fast[i-1];
+    if (previous?.route.seat.row === route.seat.row) {
+      expect(freeAt - bagTime - previous.freeAt).toBeGreaterThanOrEqual(cfg.rowSpacing / cfg.shuffle - 1e-6);
+    }
+  }
+  expect(Math.min(...bags)).toBeLessThan(4);
+  expect(Math.max(...bags)).toBeGreaterThan(6);
+  expect(spaced.some((p, i) => p.bagTime - fast[i].bagTime > 1)).toBe(true);
+});
+
 it.each(Object.values(AIRCRAFT))('passes a full $id cabin through one recycled walking slot without losing a passenger', type => {
   const rotation = { type: type.id, paxIn: type.seats, paxOut: type.seats };
   const visit = { id: 51, rotation, deplaned: 0 } as Visit;

@@ -55,9 +55,9 @@ export interface LandingParty extends CabinParty {
 /** Reserve the row exit in the same order as the seats. The earlier
  * traveller whose queue would stretch back to this row has to clear
  * first, even if they have already walked away from their seat. */
-function stepOut(party: LandingParty, member: number, route: CabinRoute, lane: LandingPassenger[]): LandingPassenger {
+function stepOut(party: LandingParty, member: number, route: CabinRoute, lane: LandingPassenger[],
+  bag: number, preferred: number): LandingPassenger {
   const { seat } = route;
-  const bag = member < party.bags ? cfg.retrieve : 0;
   const person = occupant(party, member, route, bag);
   person.rowTime = Math.abs(seat.y - seat.aisle) / cfg.shuffle;
   const previous = lane.at(-1);
@@ -72,9 +72,15 @@ function stepOut(party: LandingParty, member: number, route: CabinRoute, lane: L
       break;
     }
   }
-  const spacing = previous?.route.seat.row === seat.row ? cfg.rowSpacing / cfg.shuffle + bag : (previous?.gap ?? 0) / cfg.aisleSpeed;
-  const freeAt = Math.max(party.due + person.trail / cfg.aisleSpeed - cfg.readyEarly,
-    Math.max(previous?.freeAt ?? -Infinity, tail) + spacing);
+  const sameRow = previous?.route.seat.row === seat.row;
+  const clear = Math.max(previous?.freeAt ?? -Infinity, tail);
+  const step = cfg.rowSpacing / cfg.shuffle;
+  const spacing = sameRow ? step + bag : (previous?.gap ?? 0) / cfg.aisleSpeed;
+  const freeAt = Math.max(party.due + person.trail / cfg.aisleSpeed - cfg.readyEarly, clear + spacing);
+  // Retrieval ends as the walk to the door starts. People in other rows
+  // can start early at their own bin. In the same row, wait until the
+  // previous traveller and the queue have cleared the row entrance.
+  if (bag) person.bagTime = sameRow ? Math.max(bag, Math.min(preferred, freeAt - clear - step)) : preferred;
   const rider = { ...person, party, freeAt };
   lane.push(rider);
   return rider;
@@ -90,6 +96,7 @@ export class LandingCabin {
   constructor(visit: Pick<Visit, 'rotation' | 'deplaned'>, side: number, door: CabinExit, rng: Rng, group: () => number, reserve: () => number) {
     const type = AIRCRAFT[visit.rotation.type];
     const seats = seatOrder(type, visit.rotation.paxIn, false, rng);
+    const retrieve = rng.fork('retrieve'), preference = rng.fork('preference');
     const timing = { ...door };
     const lanes: LandingPassenger[][] = [[], [], [], []];
     let due = door.due;
@@ -100,7 +107,9 @@ export class LandingCabin {
       this.parties.push(party);
       for (let j = 0; j < size; j++) {
         const path = seatRoute(type, side, seats[i++]);
-        party.travellers.push(stepOut(party, j, path, lanes[path.lane]));
+        const bag = j < party.bags;
+        party.travellers.push(stepOut(party, j, path, lanes[path.lane],
+          bag ? retrieve.range(...cfg.retrieve) : 0, bag ? preference.range(...cfg.unhurried) : 0));
       }
       // The door serves a complete party. Wait for its slowest member,
       // allowing for the distance they trail the leader on the bridge.

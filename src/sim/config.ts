@@ -229,9 +229,10 @@ export const CONFIG = {
       quickStow: [3.5, 5],
       /** Clear the aisle into an empty row, then lower onto the cushion. */
       enterRow: 2.4, sit: 1.15, shuffle: 0.52, rowOffset: 0.40, corner: 0.36,
-      /** Estimate one cabin case per carrying arrival party. Allow a short
-       * retrieval before turning towards the door on arrival. */
-      carries: 0.58, retrieve: 2.1, laneGap: 0.76,
+      /** One roller per carrying arrival party. Seconds to reserve in
+       * the row queue, calibrated to single-aisle exit flow. Where there
+       * is room, allow longer for the lift and both door movements. */
+      carries: 0.58, retrieve: [3, 4], unhurried: [4.5, 9], laneGap: 0.76,
       /** On arrival, a traveller can step out up to six seconds early
        * and wait. Leave room to merge past the front of either aisle. */
       readyEarly: 6, rowSpacing: 0.55, sillWait: 0.15, mergeClear: 0.235,
