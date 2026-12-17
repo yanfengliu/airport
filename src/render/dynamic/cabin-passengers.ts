@@ -21,6 +21,7 @@ import type { CabinLockers } from '../models/cabin-lockers.ts';
 import { cabinOf, CABIN_STAIRS } from '../../shared/cabin.ts';
 import { overheads, parkedCase } from '../models/cabin-bin.ts';
 import { binMotion } from '../models/bin-motion.ts';
+import { binPhase } from '../models/bin-timing.ts';
 
 export interface Appearance {
   walker: Crowd;
@@ -175,8 +176,8 @@ export class CabinPassengers {
         moving.batch.draw(placed, x, y, h, face, look.outfit, look.size);
       } else if (p.atBin !== undefined && roller && file && style && p.rider.bagTime) {
         const { seat } = route, bay = bays.get(seat)!;
-        const fraction = p.atBin / p.rider.bagTime;
-        const t = p.inbound ? 1 - fraction : fraction;
+        const duration = p.rider.bagTime;
+        const t = binPhase(p.inbound ? duration - p.atBin : p.atBin, duration);
         const motion = binMotion(file.rig, look.size, roller, this.matrix, bay, p.x, p.inbound, t, retract);
         lockers?.open(seat, motion.open);
         const side = bay.locker.side, forward = -side * motion.x, left = side * motion.z;
