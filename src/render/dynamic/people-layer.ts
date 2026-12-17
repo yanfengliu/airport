@@ -949,7 +949,7 @@ export class PeopleLayer {
             ? (memberWalking ? pose.traits.gaitLean + pose.traits.gaitBob * Math.sin(cycle * Math.PI * 4) : pose.traits.gaitLean * 0.5)
             : 0;
           const hipHeight = freeHanded ? 0.92 * bodyScale : 0;
-          crowd.add(px, py, ph, face, frame, outfit, bodyScale, hipPitch, hipHeight, 0, gain);
+          crowd.add(px, py, ph, face, frame, outfit, bodyScale, hipPitch, hipHeight, 0, gain, people.bridge[id] ? grade : 0);
           if (reading && reading.phase >= 0) this.passes.present(crowd.model, frame, bodyScale, px, py, ph, face);
           if (checkout && atTill && !member && this.time >= checkout.tender) {
             const { method, site, tender, due } = checkout;

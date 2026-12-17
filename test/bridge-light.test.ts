@@ -71,6 +71,11 @@ it('fades the same near or distant traveller and roller at the terminal, with br
     const bags = layer.group.getObjectByName(distance === 10 ? 'luggage-batches' : 'luggage-far-batches')!.children.filter(o => (o as InstancedMesh).count);
     expect(bodies.length).toBe(distance === 10 ? 1 : 2);
     expect(bags.length).toBe(1);
+    if (distance === 10) {
+      const matrix = (layer.group.getObjectByName('foot-shadows') as InstancedMesh).instanceMatrix.array;
+      expect(matrix[9] / matrix[5]).toBeCloseTo(-.1, 4);
+      expect(matrix[13] - (bodies[0] as InstancedMesh).instanceMatrix.array[13]).toBeCloseTo(.023, 4);
+    }
     for (const mesh of [...bodies, ...bags] as InstancedMesh[]) {
       expect(mesh.geometry.attributes.bridgeLevel.getX(0)).toBeCloseTo(alpha, 2);
       const code = shader(mesh.material as Material);
@@ -101,11 +106,13 @@ it('retains per-instance levels across growth and clears them on reuse without t
     bags.begin();
     for (let i = 0; i < count; i++) {
       const level = count === 1 ? 0 : (i + 1) % 2;
-      crowd.add(0, 0, 0, 0, 0, 0, 1, 0, 0, 0, level);
+      crowd.add(0, 0, 0, 0, 0, 0, 1, 0, 0, 0, level, count === 1 ? 0 : i % 2 ? -.1 : .1);
       bags.add(-2, new Matrix4(), CHECKED_STYLES[0], 0, 1, level);
     }
     crowd.end();
     bags.end();
+    expect(crowd.shadowGrade?.[0]).toBeCloseTo(count === 1 ? 0 : .1, 5);
+    if (count > 1) expect(crowd.shadowGrade?.[63]).toBeCloseTo(-.1, 5);
     const bag = bags.group.children.find(o => (o as InstancedMesh).count) as InstancedMesh;
     for (const mesh of [crowd.mesh, bag]) {
       expect(mesh.count).toBe(count);
@@ -175,6 +182,15 @@ it('carries the bridge light across both changes of stride, in either direction,
         const common = mesh.name.startsWith('crowd-') || mesh.name.startsWith('luggage-');
         if (distance === -4) expect(common).toBe(true);
         if (distance > -2.5) expect(common).toBe(false);
+        if (person) {
+          // The cab is level. Crossing between the crowds must not lift
+          // either footprint there, even on the frame the batch changes.
+          const name = common ? 'foot-shadows' : 'cabin-foot-shadows';
+          const shadow = layer.group.getObjectByName(name) as InstancedMesh;
+          expect(shadow.count).toBe(1);
+          expect(shadow.instanceMatrix.array[9]).toBe(0);
+          expect(shadow.instanceMatrix.array[13]).toBeCloseTo(mesh.instanceMatrix.array[13], 5);
+        }
         if (common) {
           expect(mesh.geometry.attributes.bridgeLevel.getX(0)).toBe(1);
           expect(material.customProgramCacheKey()).toMatch(/^bridge-walk-/);

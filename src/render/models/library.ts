@@ -329,6 +329,7 @@ export class Crowd {
   look: THREE.InstancedBufferAttribute;
   ankle: THREE.InstancedBufferAttribute;
   private bridge?: THREE.InstancedBufferAttribute;
+  shadowGrade?: Float32Array;
   count = 0;
 
   constructor(model: Model, capacity: number, outfits: Float32Array, onBridge = false) {
@@ -419,6 +420,11 @@ export class Crowd {
       this.bridge = bridgeLevels(next, this.bridge);
       newGeometry.setAttribute('bridgeLevel', this.bridge);
     }
+    if (this.shadowGrade) {
+      const grade = new Float32Array(next);
+      grade.set(this.shadowGrade);
+      this.shadowGrade = grade;
+    }
     this.look = newLook;
     this.ankle = newAnkle;
     this.mesh.geometry = newGeometry;
@@ -438,13 +444,15 @@ export class Crowd {
   }
 
   /** Add one person; false when this model's crowd is full. */
-  add(x: number, y: number, h: number, facing: number, frame: number, outfit: number, size = 1, hipPitch = 0, hipHeight = 0, anklePitch = 0, bridge = 0): boolean {
+  add(x: number, y: number, h: number, facing: number, frame: number, outfit: number, size = 1, hipPitch = 0, hipHeight = 0, anklePitch = 0, bridge = 0, grade = 0): boolean {
     if (this.count >= this.capacity) return false;
     if (this.count >= this.allocated) this.grow(this.count + 1);
     this.mesh.setMatrixAt(this.count, placement(matrix, x, y, h, facing, size, size, size));
     this.look.setXYZW(this.count, frame, outfit, hipPitch, hipHeight);
     this.ankle.setX(this.count, anklePitch);
     this.bridge?.setX(this.count, bridge);
+    if (grade) this.shadowGrade ??= new Float32Array(this.allocated);
+    if (this.shadowGrade) this.shadowGrade[this.count] = grade;
     this.count += 1;
     return true;
   }

@@ -115,6 +115,14 @@ export class FootShadows {
       const n = Math.min(crowd.count, matrices.count - count);
       matrices.array.set(crowd.mesh.instanceMatrix.array.subarray(0, 16 * n), count * 16);
       for (let i = 0; i < n; i++) {
+        // +Z follows the walking direction. Shear the shadow alone to match
+        // the ramp and clear the 21 mm lip between telescoping sections.
+        const grade = crowd.shadowGrade?.[i];
+        if (grade) {
+          const k = 16 * count;
+          matrices.array[k + 9] = grade * matrices.array[k + 5];
+          matrices.array[k + 13] += .023;
+        }
         const f = (live ? i : crowd.look.getX(i)) * 6;
         this.left.setXYZ(count, table[f], table[f + 1], table[f + 2]);
         this.right.setXYZ(count, table[f + 3], table[f + 4], table[f + 5]);
