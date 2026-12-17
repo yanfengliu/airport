@@ -7423,11 +7423,11 @@ export class Terminals {
       doing = `Deplaning ${brief ? brief.flight : 'aircraft'} via jet bridge`;
       headingTo = connecting && brief ? `Connecting Gate ${brief.gate}` : (flags & INTERNATIONAL) ? 'Customs & Immigration' : 'Baggage Claim / Exit';
     } else if (heldAside && heldAside.state !== 'chosen') {
-      const at = `Security Checkpoint ${heldAside.place.name}`;
+      const at = this.formatPlacePost(heldAside.place, -1);
       doing = heldAside.state === 'waiting' ? `Kept back at ${at}: a bag opened, the police called` : p.act[id] === ACT.away ? `Held by the police at ${at}` : `Led away by the police at ${at}`;
       headingTo = brief ? `Gate ${brief.gate}, once let go` : 'Airside concourse, once let go';
     } else if (lane?.kind === 'checkpoint') {
-      const at = `Security Checkpoint ${lane.name}`;
+      const at = this.formatPlacePost(lane, -1);
       doing = hands === DOING.scan ? `Hands up in the body scanner at ${at}`
         : hands === DOING.arms ? `Gone over with a hand wand at ${at}`
           : hands === DOING.collect ? `Taking their things off the X-ray belt at ${at}`
@@ -7440,16 +7440,18 @@ export class Terminals {
         doing = served ? `Checking bags at ${activeQueue.name} desk` : `Queuing at ${activeQueue.name}`;
         headingTo = brief ? `Security → Gate ${brief.gate}` : 'Security checkpoint';
       } else if (activeQueue.kind === 'checkpoint') {
-        doing = hands === DOING.show ? `Showing documents at Security Checkpoint ${activeQueue.name}`
-          : hands === DOING.load ? `Putting their things on the X-ray belt at Security Checkpoint ${activeQueue.name}`
-            : served ? `Passing through Security Checkpoint ${activeQueue.name}` : `Queuing at Security Checkpoint ${activeQueue.name}`;
+        const at = this.formatPlacePost(activeQueue, -1);
+        doing = hands === DOING.show ? `Showing documents at ${at}`
+          : hands === DOING.load ? `Putting their things on the X-ray belt at ${at}`
+            : served ? `Passing through ${at}` : `Queuing at ${at}`;
         headingTo = brief ? `Gate ${brief.gate}` : 'Airside concourse';
       } else if (activeQueue.kind === 'customs') {
         doing = served ? `Clearing passport control in Hall ${activeQueue.area}` : `Queuing for passport control in Hall ${activeQueue.area}`;
         headingTo = carousel >= 0 ? this.carouselLabel(carousel).hallName : 'Customs declarations';
       } else if (activeQueue.kind === 'holdroom') {
-        doing = served ? `Scanning boarding pass at Gate ${activeQueue.name}` : `Queuing to board at Gate ${activeQueue.name}`;
-        headingTo = brief ? `${brief.flight} (${brief.route})` : `Gate ${activeQueue.name}`;
+        const at = this.formatPlacePost(activeQueue, -1);
+        doing = served ? `Scanning boarding pass at ${at}` : `Queuing to board at ${at}`;
+        headingTo = brief ? `${brief.flight} (${brief.route})` : at;
       }
     } else if (passport) {
       doing = `Walking to passport control in Hall ${passport.area}`;

@@ -21,13 +21,25 @@ describe('entity inspector grounding and default-hidden operations panel', () =>
   it('grounds every live passenger, staff member, bag and flight in real simulation state', () => {
     const sim = new Sim(layout, { seed: 7, startTime: 8 * 3600, roads: true, people: true });
     sim.warmUp(2400, 600);
-    // Advance 6 more minutes so check-in drops, sorting, claim belts, staff posts, curbs and garages are all active.
-    for (let s = 0; s < 720; s += 1) sim.step();
-
     const t = sim.terminals!;
     const p = t.people;
-
-    let passengers = 0;
+    let passengers = 0, atSecurity = 0, atBoarding = 0;
+    // A gate can have an empty line at the final snapshot. Check everyone
+    // queued at the readers each minute as check-in, sort and claim start.
+    for (let s = 0; s < 720; s++) {
+      if (s % 120 === 0) for (const [place, queue] of t.queues) {
+        const gate = t.plan.places[place];
+        if (gate.kind !== 'holdroom') continue;
+        for (const id of [...queue.line, ...queue.servers.map(server => server.serving)]) {
+          if (id < 0) continue;
+          const doing = t.inspectPerson(p.serial[id], sim.time)!.now;
+          expect(doing).toMatch(/^(Scanning boarding pass|Queuing to board) at Gate /);
+          expect(doing.endsWith('at ' + gate.name)).toBe(true);
+          atBoarding++;
+        }
+      }
+      sim.step();
+    }
     let departingWithFlight = 0;
     let arrivingWithFlight = 0;
     let staffChecked = 0;
@@ -45,9 +57,14 @@ describe('entity inspector grounding and default-hidden operations panel', () =>
       expect(info!.now.length).toBeGreaterThan(4);
       expect(info!.headingTo.length).toBeGreaterThan(2);
       expect(info!.location.length).toBeGreaterThan(2);
+      for (const text of [info!.now, info!.headingTo, info!.post, info!.location]) {
+        if (text) expect(text).not.toMatch(/\b(checkpoint|gate|customs)\s+\1\b/i);
+      }
 
       if (p.role[id] === ROLE.passenger) {
         passengers += 1;
+        if (/X-ray belt at Security Checkpoint/.test(info!.now)) atSecurity++;
+
         if (info!.visitId !== null) {
           expect(info!.flightSummary, `passenger #${serial} with visit must report flight`).toBeTruthy();
           expect(info!.routeSummary, `passenger #${serial} with visit must report route`).toBeTruthy();
@@ -120,6 +137,8 @@ describe('entity inspector grounding and default-hidden operations panel', () =>
     }
 
     expect(passengers).toBeGreaterThan(200);
+    expect(atSecurity).toBeGreaterThan(0);
+    expect(atBoarding).toBeGreaterThan(0);
     expect(departingWithFlight).toBeGreaterThan(50);
     expect(arrivingWithFlight).toBeGreaterThan(20);
     expect(staffChecked).toBeGreaterThan(100);
