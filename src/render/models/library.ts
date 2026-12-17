@@ -7,6 +7,7 @@
 
 import * as THREE from 'three';
 import { fitChest } from './chest-fit.ts';
+import { fitHeadset } from './head-fit.ts';
 
 export interface ModelInfo {
   id: string;
@@ -104,6 +105,7 @@ export function decode(info: ModelInfo, data: ArrayBuffer): Model {
   const poses = info.bones ? new Float32Array(data.slice(at)) : null;
   if (info.source === 'form-foundry' && info.humanBase && info.parts && bones) {
     fitChest(info.id, info.parts, position, bones, slots);
+    fitHeadset(info.id, info.parts, position, bones, slots);
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
