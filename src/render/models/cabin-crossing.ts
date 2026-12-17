@@ -6,6 +6,7 @@ import type { CabinParts } from './cabin-seats.ts';
 import { cartBank } from './cabin-service.ts';
 import { rgb } from '../builder.ts';
 import { placard } from './cabin-signs.ts';
+import { attendantStation } from './cabin-attendant.ts';
 
 const PORCELAIN = 0xe2e7e4, TOE = 0x354657, EDGE = 0x8ea1aa;
 
@@ -78,6 +79,9 @@ export function crossingFittings(b: CabinParts, c: Cabin, deck: CabinDeck): Cros
     if (aft - start >= WC.depth + 0.10 && deck.wall - deck.aisles[0] >= WC.width + 0.46) {
       for (const side of [-1, 1]) lavatory(b, aft - 0.023, deck.wall, side);
       crossing.aft -= WC.depth + 0.036;
+      crossing.fore += attendantStation(b, fore, deck.wall, -1, stop - fore);
+    } else {
+      crossing.aft -= attendantStation(b, aft, deck.wall, 1, aft - start);
     }
     return crossing;
   });

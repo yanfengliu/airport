@@ -99,3 +99,42 @@ it('faces the lavatory doors across the 777 cross-aisle and blanks the side lini
   }
   room.dispose();
 });
+
+it('keeps the folded seat, harness and phone outside the door strip at each intermediate exit', () => {
+  let deep = 0, slim = 0;
+  const ray = new Raycaster();
+  for (const type of Object.values(AIRCRAFT).filter(t => t.body === 'wide')) {
+    const room = new CabinRoom(type, 1, 0), { floor, wall } = room.deck;
+    room.group.updateMatrixWorld(true);
+    const fittings = room.group.getObjectByName('cabin-service')!;
+    const walls = room.group.children.filter(m => m.name === 'cabin-wall');
+    for (const [i, { x, width }] of cabinOf(type).exits.entries()) {
+      const small = type.id === 'A359' && i === 1;
+      const facing = type.id === 'B77W' && i === 1 ? -1 : 1;
+      const depth = small ? 0.10 : 0.2921;
+      for (const side of [-1, 1]) {
+        const y = side * (wall - 0.425);
+        // From the cross-aisle towards the seat, at the underside of the
+        // folded pan, the centre buckle and the handset.
+        for (const [h, v, projection] of [[0.663, 0, small ? 0.0975 : 0.2225],
+          [0.978, 0, small ? 0.097 : 0.137], [1.329, 0.423, 0.077]]) {
+          ray.set(new Vector3(x, floor + h, -y + side * v), new Vector3(-facing, 0, 0));
+          const gap = ray.intersectObject(fittings)[0].distance - width/2;
+          expect(gap).toBeCloseTo(depth + 0.019 - projection, 3);
+          expect(gap).toBeGreaterThan(0.018);
+        }
+        // The casing ends at the partition, which backs onto solid lining.
+        const back = x - facing * (width / 2 + depth + 0.038);
+        // Start beside the galley, not inside the middle bank of carts.
+        const aisle = Math.abs(room.deck.aisles[0]);
+        ray.set(new Vector3(back, floor + 0.973, -side * aisle), new Vector3(0, 0, -side));
+        expect(ray.intersectObjects(walls)[0].distance).toBeCloseTo(wall - aisle, 3);
+        expect(ray.intersectObject(fittings)[0].distance).toBeCloseTo(wall - aisle - 0.964, 3);
+        if (small) slim++;
+        else deep++;
+      }
+    }
+    room.dispose();
+  }
+  expect([deep, slim]).toEqual([10, 2]);
+});
