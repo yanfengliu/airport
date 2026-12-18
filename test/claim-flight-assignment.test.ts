@@ -30,25 +30,28 @@ it('shows the public number and inbound flight matching each real circling case'
   const t = sim.terminals!;
   sim.warmUp(1800, 0);
   const halls = new Set<number>();
-  for (const [index, c] of t.fittings.carousels.entries()) {
-    const local = t.fittings.carouselsOf.get(c.place)!.indexOf(index) + 1;
-    const expected = c.publicNumber ?? local;
-    expect(t.carouselLabel(index).beltLabel).toBe('Carousel ' + expected);
-    const flights = t.carouselFlights(index);
-    const actual = new Set<number>();
-    for (const item of t.carouselCases(index, sim.time)) {
-      const bag = t.inspectBag(item.id)!;
-      const visit = sim.airside.book.visits.get(bag.visitId!)!;
-      actual.add(visit.id);
-      halls.add(c.publicTerminal ?? 0);
-      expect(bag.now).toContain('Carousel ' + expected);
-      expect(flights).toContainEqual({ id: visit.id, flight: visit.rotation.arrFlight,
-        origin: DESTINATIONS[visit.rotation.from].city, onBelt: true });
+  for (let sample = 0; sample < 3; sample += 1) {
+    if (sample > 0) sim.run(300);
+    for (const [index, c] of t.fittings.carousels.entries()) {
+      const local = t.fittings.carouselsOf.get(c.place)!.indexOf(index) + 1;
+      const expected = c.publicNumber ?? local;
+      expect(t.carouselLabel(index).beltLabel).toBe('Carousel ' + expected);
+      const flights = t.carouselFlights(index);
+      const actual = new Set<number>();
+      for (const item of t.carouselCases(index, sim.time)) {
+        const bag = t.inspectBag(item.id)!;
+        const visit = sim.airside.book.visits.get(bag.visitId!)!;
+        actual.add(visit.id);
+        halls.add(c.publicTerminal ?? 0);
+        expect(bag.now).toContain('Carousel ' + expected);
+        expect(flights).toContainEqual({ id: visit.id, flight: visit.rotation.arrFlight,
+          origin: DESTINATIONS[visit.rotation.from].city, onBelt: true });
+      }
+      expect(flights.filter(f => f.onBelt).map(f => f.id)).toEqual([...actual].sort((a, b) => a - b));
     }
-    expect(flights.filter(f => f.onBelt).map(f => f.id)).toEqual([...actual].sort((a, b) => a - b));
   }
   expect(halls).toEqual(new Set([0, 2, 3]));
-});
+}, 60_000);
 
 it('keeps a flight together while directing later flights to the least occupied eligible belt', () => {
   const belt = {x:0,y:0,length:22,width:5,heading:0,floor:0,level:0.6,place:0};

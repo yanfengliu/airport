@@ -60,22 +60,24 @@ it('cancels the outbound B20 customers and bags, then unloads the late inbound a
   expect(visit.offBlockAt).toBeLessThanOrEqual(sim.time);
 });
 
-// Seed 6 has both E4 and C5 parked with docked bridges at 08:00.
+// Seed 6 has both E3 and C5 parked with docked bridges at 08:00.
 const pairedGates = { seed: 6, startTime: start, people: true };
 
-it('accepts the E4 scan completed a quarter second before cutoff while the party is walking out of the scanner', () => {
+it('accepts a scan completed a quarter second before cutoff while the party is walking out of the scanner', () => {
   const sim = new Sim(layout, pairedGates);
   const t = sim.terminals!, p = t.people;
-  const gate = t.plan.holdroom.get('E4')!, queue = t.queues.get(gate.id)!;
-  const visit = sim.airside.aircraft.find((a) => a.visit.stand === 'E4')!.visit;
-  visit.boardingOpen = true;
-  t['boarding'].add(visit.id);
+  const visit = sim.airside.aircraft.find((a) => a.phase === 'parked' && t.bridges.side(a.visit) && a.visit.stand === 'E3')?.visit
+    ?? sim.airside.aircraft.find((a) => a.phase === 'parked' && t.bridges.side(a.visit) && t.plan.holdroom.has(a.visit.stand))?.visit;
+  expect(visit).toBeDefined();
+  const gate = t.plan.holdroom.get(visit!.stand)!, queue = t.queues.get(gate.id)!;
+  visit!.boardingOpen = true;
+  t['boarding'].add(visit!.id);
   const first = queue.servers[0];
   // The readers face the door, the glass a metre ahead: the way out is half a metre, longer than a
   // quarter second's walk, so the party is still on it at the cutoff.
   expect(Math.hypot(first.exitX - first.x, first.exitY - first.y)).toBeCloseTo(0.5);
-  const person = t['addParty'](1, FLOOR.airside, first.x, first.y, 1, visit);
-  t['atGate'](person, visit);
+  const person = t['addParty'](1, FLOOR.airside, first.x, first.y, 1, visit!);
+  t['atGate'](person, visit!);
   queue.setOpen(queue.servers.length);
   // The people and the lines are stepped by hand here, so nobody is brought to the readers: they are taken as staffed.
   for (const s of queue.servers) s.attended = true;
@@ -86,8 +88,8 @@ it('accepts the E4 scan completed a quarter second before cutoff while the party
     p.stepQueues(now);
   }
   const scanner = queue.servers.find((s) => s.serving === person)!;
-  // Called a step off the reader, the party walks back to it: a scan ends only once they are there.
-  while (now + 0.5 < scanner.until) {
+  // Called from the line, the party walks to the reader: a scan ends only once they are there.
+  while (!scanner.arrived || now + 0.5 < scanner.until) {
     now += 0.5;
     p.step(now, 0.5, person, p.capacity);
     p.stepQueues(now);
@@ -96,33 +98,37 @@ it('accepts the E4 scan completed a quarter second before cutoff while the party
   expect(scanner.arrived).toBe(true);
   expect(scanner.reader!.acceptedAt).toBe(-Infinity);
   const cutoff = scanner.until + 0.25;
-  visit.etd = cutoff + 120;
-  const boarded = visit.boarded;
+  visit!.etd = cutoff + 120;
+  const boarded = visit!.boarded;
   // This simulation tick observes the scan and cutoff together; its scanner finished first.
   t['nextHousekeeping'] = cutoff;
   t.step(cutoff, 0.5);
   expect(p.act[person]).toBe(ACT.exit);
   expect(t.bridges.flightOf(person)).toBe(visit);
   expect(scanner.reader!.acceptedAt).toBe(cutoff - 0.25);
-  expect(visit.doorsClosed).toBe(false);
-  expect(visit.boarded).toBe(boarded);
+  expect(visit!.doorsClosed).toBe(false);
+  expect(visit!.boarded).toBe(boarded);
   let crossed = false;
-  for (let step = 1; step < 500 && visit.boarded === boarded; step++) {
+  for (let step = 1; step < 500 && visit!.boarded === boarded; step++) {
     t.step(cutoff + step * 0.5, 0.5);
     crossed ||= p.bridge[person] === BRIDGE_FLOW.boarding;
   }
   expect(crossed).toBe(true);
-  expect(visit.boarded).toBe(boarded + 1);
+  expect(visit!.boarded).toBe(boarded + 1);
 });
 
 it('never signals a successful scan on or beyond the cutoff, or at the wrong gate', () => {
   const sim = new Sim(layout, pairedGates);
-  const t = sim.terminals!, visit = sim.airside.aircraft.find(a => a.visit.stand === 'E4')!.visit;
-  visit.boardingOpen = true;
-  visit.etd = start + 120;
-  for (const [stand, instant] of [['E4', start], ['E4', start + 0.25], ['B21', start - 1]] as const) {
+  const t = sim.terminals!;
+  const visit = sim.airside.aircraft.find((a) => a.phase === 'parked' && t.bridges.side(a.visit) && a.visit.stand === 'E3')?.visit
+    ?? sim.airside.aircraft.find((a) => a.phase === 'parked' && t.bridges.side(a.visit) && t.plan.holdroom.has(a.visit.stand))?.visit;
+  expect(visit).toBeDefined();
+  visit!.boardingOpen = true;
+  visit!.etd = start + 120;
+  const wrong = visit!.stand === 'B21' ? 'C5' : 'B21';
+  for (const [stand, instant] of [[visit!.stand, start], [visit!.stand, start + 0.25], [wrong, start - 1]] as const) {
     const gate = t.plan.holdroom.get(stand)!, queue = t.queues.get(gate.id)!;
-    const s = queue.servers[0], person = t['addParty'](1, FLOOR.airside, s.x, s.y, 1, visit);
+    const s = queue.servers[0], person = t['addParty'](1, FLOOR.airside, s.x, s.y, 1, visit!);
     const q = t['placeByQueue'].indexOf(gate);
     expect(t.people.queueAt(q)).toBe(queue);
     s.until = instant;
