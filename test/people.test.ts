@@ -159,12 +159,26 @@ describe('people in the terminals, over a morning', () => {
     let inHolds = 0;
     for (const v of sim.airside.book.visits.values()) {
       const { closes } = makeUpOpen(v.etd, CONFIG.sorting);
+      const cartLeft = new Map<number, number[]>();
       for (const id of t.bagsInHold(v.id)) {
         const route = ramp.routeOf(v.id, id);
         expect(route, `bag ${id} in the hold of ${v.rotation.depFlight}`).toBeDefined();
         expect(route!.at).toBeGreaterThan(route!.left);
-        if (route!.via === 'cart') expect(route!.left).toBeLessThanOrEqual(closes);
+        if (route!.via === 'cart') {
+          const bag = t.baggageLogistics.bag(id);
+          // Every carted bag reached make-up before close; the cart waits only for its last physical handler lift.
+          if (bag) expect(bag.sortReadyAt).toBeLessThan(closes);
+          const staged = t.baggageLogistics.stagedAt(id);
+          if (staged !== undefined) expect(route!.left).toBeGreaterThanOrEqual(staged);
+          let batch = cartLeft.get(route!.left);
+          if (!batch) cartLeft.set(route!.left, (batch = []));
+          batch.push(id);
+        }
         inHolds += 1;
+      }
+      for (const [left, ids] of cartLeft) {
+        const limit = Math.max(closes, ...ids.map((id) => t.baggageLogistics.stagedAt(id) ?? -Infinity));
+        expect(left).toBeLessThanOrEqual(limit);
       }
     }
     expect(inHolds).toBeGreaterThan(500);

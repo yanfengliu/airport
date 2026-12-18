@@ -6053,7 +6053,7 @@ export class Terminals {
     }
     if (tradingHours(now)) {
       for (const shop of this.shops) {
-        if (shop.kind !== 'lounge') wanted.set(`shop:${shop.id}`, { place: shop, server: -1, role: ROLE.shop });
+        if (shop.kind !== 'lounge' && this.concessions.hasOutlet(shop.id)) wanted.set(`shop:${shop.id}`, { place: shop, server: -1, role: ROLE.shop });
       }
     }
     // Each claim hall's baggage service office, round the clock: arrivals come at all hours.

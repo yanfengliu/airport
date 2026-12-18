@@ -55,7 +55,8 @@ it('moves waiting parties around real obstacles to their new seats before the ga
   expect(parties.some(({ id }) => wall.crosses(p.x[id], p.y[id], next.x, next.y))).toBe(true);
   const start = t['now'], random = t['rng']['state'], forced = p.forced;
   post('A7');
-  expect(t.inspectPerson(parties[0].serial)?.now).toContain('A14');
+  expect(parties.every(({ serial }) => t.inspectPerson(serial)?.now.includes('flight moved to Gate A7'))).toBe(true);
+  expect(parties.some(({ serial }) => t.inspectPerson(serial)?.now.includes('Seated at Gate A14'))).toBe(true);
   const moving = new Map<number, number>();
   let excess = 0, through = 0;
   advance(500, (id, now) => {

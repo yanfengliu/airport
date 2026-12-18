@@ -504,9 +504,11 @@ describe('the map’s lanes that open', () => {
       }
     }
     for (const [key, n] of from) expect(n, key).toBe(1);
-    // 238 lanes of the map begin at a node with nothing running into them, and 206 of them are entered there. The rest
-    // are beside a lane that two roads turn into, or between two lanes: as they were, found from the lane beside once on the road.
-    expect(opens).toBe(238);
+    // 237 lanes of the map begin at a node with nothing running into them (one former opening lane
+    // now receives an aligned straight continuation at a divided-junction wide right turn), and
+    // 206 of them are entered there. The rest are beside a lane that two roads turn into, or
+    // between two lanes: as they were, found from the lane beside once on the road.
+    expect(opens).toBe(237);
     expect(entered).toBe(206);
   });
 });
