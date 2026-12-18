@@ -298,6 +298,8 @@ body {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  min-width: 7ch;
+  text-align: right;
 }
 
 /* On laptop displays the presets and full map attribution wrap alongside each other.

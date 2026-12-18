@@ -118,7 +118,7 @@ export async function pausedPictures(page, origin, each = async () => {}) {
     await page.waitForTimeout(1000);
     // The credit line counts frames a second, which may change while paused: the pictures stop above it.
     const size = page.viewportSize();
-    const top = await page.evaluate(() => Math.min(...[...document.querySelectorAll('body *')].filter((e) => /OpenStreetMap/.test(e.textContent ?? '') && e.children.length === 0).map((e) => e.getBoundingClientRect().top)));
+    const top = await page.evaluate(() => Math.min(...[...document.querySelectorAll('body *')].filter((e) => /OpenStreetMap/.test(e.textContent ?? '') && e.children.length === 0).map((e) => Math.min(e.getBoundingClientRect().top, e.parentElement?.getBoundingClientRect().top ?? Infinity))));
     const clip = { x: 0, y: 0, width: size.width, height: Math.max(1, Math.min(size.height, Math.floor(top)) - 2) };
     const t0 = await page.evaluate(() => window.__sfo.time());
     const before = await page.evaluate(fingerprint);
