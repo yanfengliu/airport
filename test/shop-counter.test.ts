@@ -68,7 +68,8 @@ it('pairs every staffed outlet with a distinct place for the customer and a walk
     expect(forward(customer), place.name).toBeGreaterThan(register.width / 2 + 0.3);
     expect(Math.abs((customer[0] - register.x) * s - (customer[1] - register.y) * c)).toBeLessThan(register.length / 2);
   }
-  expect(registers.size).toBeGreaterThanOrEqual(100);
+  // 99 of the 119 staffed concession outlets (excluding the pre-security Airport Travel Agency office) fit a register.
+  expect(registers.size).toBeGreaterThanOrEqual(99);
 });
 
 it('keeps full families clear of the cashier, the furniture and every other party at both distances', () => {

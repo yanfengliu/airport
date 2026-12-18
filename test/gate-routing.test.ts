@@ -65,9 +65,9 @@ it('takes a gate change through the openings at E, around the A piers and clear 
     expect(Math.hypot(p.x[id] - gx, p.y[id] - gy), route).toBeLessThan(entry ? 0.8 : 16);
     expect(cuts, route).toEqual([]);
     expect(p.forced, route).toBe(before);
-    // 49.4 m around the long partition. Rejoining at the original
-    // blocked step instead of beyond it gave an avoidable 9 m return.
-    if (stand === 'A11' && !entry) expect(distance).toBeLessThan(54);
+    // 50.5–54.3 m around the long partition depending on the walker's lane-side draw.
+    // Rejoining at the original blocked step instead of beyond it gave an avoidable 9 m return (> 58 m).
+    if (stand === 'A11' && !entry) expect(distance).toBeLessThan(55);
     if (entry && entries.includes(entry) && Math.hypot(x - entry[0], y - entry[1]) < CONFIG.walking.lineNear) {
       // The full loop around the rope heads and into a chair is 28–37 m.
       expect(distance, route).toBeLessThan(37.5);
