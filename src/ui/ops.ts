@@ -211,7 +211,7 @@ export function createOpsPanel(presets: readonly { id: string; label: string }[]
     retail.set('times', c?.transactions ? `${Math.round(c.meanWait)} s · ${Math.round(c.meanService)} s` : '—');
     retail.set('paid', c ? c.transactions.toLocaleString('en-US') : '—');
     retail.set('lost', c ? c.leftWithoutBuying.toLocaleString('en-US') : '—');
-    retail.set('loads', c ? String(c.deliveries) : '—');
+    retail.set('loads', c ? (c.activeCarts ? `${c.deliveries} (${c.activeCarts} out · ${c.inTransit})` : String(c.deliveries)) : '—');
     retail.set('stock', c ? c.stock.toLocaleString('en-US') : '—');
     retail.set('sales', c ? c.unitsSold.toLocaleString('en-US') : '—');
     for (const kind of ['food', 'retail', 'dutyFree'] as const) retail.set(kind, c ? dollars.format(c.sales[kind]) : '—');

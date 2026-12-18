@@ -844,7 +844,7 @@ export class Terminals {
   private innerWalls: InnerWalls;
   /** Whether a point stands within the terminals' walls, as drawn. */
   private readonly withinWalls: (x: number, y: number) => boolean;
-  private readonly nearShops = new Map<number, Place[]>();
+  private readonly nearShops = new Map<number, { shop: Place; dist: number }[]>();
   private shops: Place[];
   private readonly concessions: Concessions;
   private readonly checkouts: Checkouts;
@@ -958,11 +958,20 @@ export class Terminals {
   /** Who loses track of the time, apart from the rest so that the rest stay as they were. */
   private readonly lingerRng: Rng;
   private readonly oddRng: Rng;
+  private readonly shopRng: Rng;
   private readonly aislePoints = new Map<number, number[]>();
   private readonly counters = new Map<number, ShopCounter>();
   /** The first point in each line is where the party pays. */
   private readonly tillPoints = new Map<number, number[]>();
-  private readonly receipts = new Map<number, { serial: number; shop: number; cents: number; method: Order['method'] }>();
+  private readonly receipts = new Map<number, { serial: number; items: { shop: number; kind: 'food' | 'shop'; cents: number; method: Order['method']; time: number }[] }>();
+  private readonly shopPlans = new Map<number, {
+    serial: number;
+    wants: ('food' | 'shop' | 'browse' | 'lounge')[];
+    currentIntent: 'food' | 'shop' | 'browse' | 'lounge' | null;
+    budget: number;
+    boughtFood: boolean;
+    boughtShop: boolean;
+  }>();
   /** Mapped shops, cafés, lounges and restrooms on each floor, which gate lines and concourse fixtures keep clear of. */
   private readonly mappedRooms: { kind: AreaKind; poly: PolygonData; box: [number, number, number, number] }[][] = [[], [], []];
   /** Rows of check-in desks placed so far, for the next hall's to keep clear of. */
@@ -1064,6 +1073,7 @@ export class Terminals {
     this.serviceRng = rng.fork('baggage-service');
     this.lingerRng = rng.fork('losing-track');
     this.oddRng = rng.fork('odd-size');
+    this.shopRng = rng.fork('shopping');
     this.customsRng = rng.fork('customs');
     this.screenRng = rng.fork('screening');
     this.curbRng = rng.fork('curb');
@@ -1112,8 +1122,6 @@ export class Terminals {
       byTrain: { off: 0, on: 0 },
     };
     this.shops = this.plan.places.filter((p) => p.kind === 'shop' || p.kind === 'food' || p.kind === 'lounge');
-    this.concessions = new Concessions(this.shops.map((p) => ({ ...p, area: p.area || this.nearestArea(p) })), rng.fork('concessions'), now);
-    this.checkouts = new Checkouts(this.concessions, rng.fork('checkout'));
     for (const s of layout.airfield.stands) {
       const holdroom = holdroomForStand(this.plan, s);
       if (holdroom) this.holdroomOfStand.set(s.id, holdroom);
@@ -1165,6 +1173,8 @@ export class Terminals {
         this.kioskNextCheckin[person] = -1;
         this.homeWay[person] = -1;
         this.leavingPost.delete(person);
+        this.shopPlans.delete(person);
+        this.receipts.delete(person);
         if (this.people.role[person] === ROLE.cleaner) this.shiftsOfCleaners.delete(person);
         this.offAfterHold.delete(person);
         this.curbExitDoor[person] = -1;
@@ -1596,6 +1606,19 @@ export class Terminals {
         this.tillPoints.set(shop.id, [till, ...waits]);
       }
     }
+    // Stock only concessions with working counters (excluding Airport Travel Agency, a pre-security
+    // service office mapped on the G airside floor, and any shop whose room has no register space).
+    const stockable = this.shops.filter(
+      (p) => (p.kind === 'food' || p.kind === 'shop')
+        && (this.tillPoints.get(p.id)?.length ?? 0) > 0
+        && !/\bairport travel agency\b/i.test(p.name),
+    );
+    this.concessions = new Concessions(
+      stockable.map((p) => ({ ...p, area: p.area || this.nearestArea(p), floor: p.floor, x: p.x, y: p.y })),
+      rng.fork('concessions'),
+      now,
+    );
+    this.checkouts = new Checkouts(this.concessions, rng.fork('checkout'));
     this.housekeeping(true);
   }
 
@@ -2699,22 +2722,20 @@ export class Terminals {
   }
 
   /**
-   * The shops a party waiting for a gate may go to: the eight nearest it on foot, within 450 m of
-   * walking. Until 8 December the nearest as the crow flies that could be walked to at all, which
-   * from the end of a pier is one on the next pier, kilometres round by the way the floor goes.
+   * Every airside concession and lounge within walking reach (`CONFIG.concessions.demand.reachMetres`)
+   * of a holdroom, cached with walking distance in metres.
    */
-  private shopsNear(holdroom: Place): Place[] {
+  private shopsNear(holdroom: Place): { shop: Place; dist: number }[] {
     let list = this.nearShops.get(holdroom.id);
     if (!list) {
       const walkToGate = this.plan.field(holdroom);
       const metres = this.plan.grids[FLOOR.airside].cell / STRAIGHT;
+      const reach = CONFIG.concessions.demand.reachMetres;
       list = this.shops
         .filter((s) => s.floor === FLOOR.airside && walkToGate[s.cell] !== UNREACHABLE)
-        .map((s) => ({ s, d: Math.max(Math.hypot(s.x - holdroom.x, s.y - holdroom.y), walkToGate[s.cell] * metres) }))
-        .filter((e) => e.d < 450)
-        .sort((a, b) => a.d - b.d)
-        .slice(0, 8)
-        .map((e) => e.s);
+        .map((s) => ({ shop: s, dist: Math.max(Math.hypot(s.x - holdroom.x, s.y - holdroom.y), walkToGate[s.cell] * metres) }))
+        .filter((e) => e.dist < reach)
+        .sort((a, b) => a.dist - b.dist || a.shop.id - b.shop.id);
       this.nearShops.set(holdroom.id, list);
     }
     return list;
@@ -2724,8 +2745,11 @@ export class Terminals {
     return this.worked(`shop:${id}`);
   }
 
-  private canVisitShop(shop: Place, size: number): boolean {
-    return shop.kind === 'lounge' || this.checkouts.canJoin(shop.id, size, this.tillPoints.get(shop.id)?.length ?? 0, this.now, this.staffedShop(shop.id));
+  private canVisitShop(shop: Place, size: number, intlOut = false): boolean {
+    if (shop.kind === 'lounge') return true;
+    if (!this.concessions.hasOutlet(shop.id)) return false;
+    if (this.concessions.categoryOf(shop.id) === 'dutyFree' && !intlOut) return false;
+    return this.checkouts.canJoin(shop.id, size, this.tillPoints.get(shop.id)?.length ?? 0, this.now, this.staffedShop(shop.id));
   }
 
   private holdroomOf(visit: Visit): Place | null {
@@ -3261,6 +3285,7 @@ export class Terminals {
     this.people.flags[id] = kind | (visit && (kind === KIND.departing ? visit.rotation.internationalOut : visit.rotation.customs) ? INTERNATIONAL : 0);
     this.people.visit[id] = visit ? visit.id : -1;
     this.receipts.delete(id);
+    this.shopPlans.delete(id);
     this.bags[id] = 0;
     this.activityPlace[id] = -1;
     this.carouselOf[id] = -1;
@@ -3274,7 +3299,12 @@ export class Terminals {
     return id;
   }
 
-  /** What happens next for a departing party just through security. */
+  private shopPlanOf(person: number) {
+    const plan = this.shopPlans.get(person);
+    return plan && plan.serial === this.people.serial[person] ? plan : undefined;
+  }
+
+  /** What happens next for a departing party just through security (or out of a restroom). */
   private afterSecurity(person: number, visit: Visit): void {
     const holdroom = this.holdroomOf(visit);
     if (!holdroom) return;
@@ -3293,14 +3323,129 @@ export class Terminals {
         return;
       }
     }
-    const shops = this.shopsNear(holdroom).filter((shop) => this.canVisitShop(shop, this.people.size[person]));
-    if (visit.boardingOpen || spare < 1500 || !shops.length || !this.rng.chance(0.7)) {
+    const demand = CONFIG.concessions.demand;
+    if (visit.boardingOpen || spare < demand.minSpareSeconds) {
       this.walkToGate(person, visit, holdroom);
       return;
     }
-    const shop = this.rng.pick(shops);
-    this.activityPlace[person] = shop.id;
-    this.people.setScript(person, [STEP.walk, this.field(shop), STEP.notify, EVENT.atShop]);
+    let plan = this.shopPlanOf(person);
+    if (!plan) {
+      // Arrival-time-dependent multi-stop decision rule calibrated to the 2018 SFO Customer Survey.
+      const x = Math.max(-1, Math.min(1, (spare / 60 - 80) / 60));
+      const c = this.people.flags[person] & CONNECTING ? 1 : 0;
+      const pBoth = demand.bothBase + demand.bothTimeSlope * x + demand.bothTransferBonus * c;
+      const pFood = demand.foodBase + demand.foodTimeSlope * x + demand.foodTransferBonus * c;
+      const pStore = demand.storeBase + demand.storeTimeSlope * x;
+      const budget = this.shopRng.next();
+      const u = this.shopRng.next();
+      const wants: ('food' | 'shop' | 'browse' | 'lounge')[] = [];
+      if (u < pBoth) {
+        if (this.shopRng.chance(0.5)) wants.push('shop', 'food');
+        else wants.push('food', 'shop');
+      } else if (u < pBoth + pFood) {
+        wants.push('food');
+      } else if (u < pBoth + pFood + pStore) {
+        wants.push('shop');
+      }
+      if (!wants.includes('shop') && this.shopRng.chance(demand.browseChance)) {
+        wants.push('browse');
+      }
+      if (!wants.length && this.shopRng.chance(demand.loungeChance)) {
+        wants.push('lounge');
+      }
+      plan = {
+        serial: this.people.serial[person],
+        wants,
+        currentIntent: null,
+        budget,
+        boughtFood: false,
+        boughtShop: false,
+      };
+      this.shopPlans.set(person, plan);
+    }
+    this.nextStop(person, visit, holdroom, plan);
+  }
+
+  /** Choose the next viable concession or lounge stop from a party's remaining itinerary, or head to its gate. */
+  private nextStop(
+    person: number,
+    visit: Visit,
+    holdroom: Place,
+    plan: {
+      serial: number;
+      wants: ('food' | 'shop' | 'browse' | 'lounge')[];
+      currentIntent: 'food' | 'shop' | 'browse' | 'lounge' | null;
+      budget: number;
+      boughtFood: boolean;
+      boughtShop: boolean;
+    },
+  ): void {
+    plan.currentIntent = null;
+    if (visit.boardingOpen || departureClosed(visit)) {
+      plan.wants.length = 0;
+      if (departureClosed(visit)) this.missed(person, visit.outboundCancelled);
+      else this.walkToGate(person, visit, holdroom);
+      return;
+    }
+    const p = this.people;
+    const size = p.size[person];
+    const speed = Math.max(0.5, p.speed[person]);
+    const boardingAt = this.boardingStarts(visit);
+    const intlOut = Boolean(visit.rotation.internationalOut);
+    const demand = CONFIG.concessions.demand;
+    const tiers = CONFIG.concessions.tiers;
+    const gateBuffer = CONFIG.concessions.checkout.gateBuffer;
+    const nearby = this.shopsNear(holdroom);
+    const grid = this.plan.grids[FLOOR.airside];
+    const curX = p.x[person];
+    const curY = p.y[person];
+    const curCell = grid.cellAt(curX, curY);
+
+    while (plan.wants.length) {
+      const intent = plan.wants.shift()!;
+      if (intent === 'lounge') {
+        const spare = boardingAt - this.now;
+        if (spare < CONFIG.travellers.keepTime.margin + 120) continue;
+        const lounges = nearby.filter(({ shop }) => shop.kind === 'lounge');
+        if (!lounges.length) continue;
+        const pick = this.shopRng.pick(lounges);
+        plan.currentIntent = 'lounge';
+        this.activityPlace[person] = pick.shop.id;
+        p.setScript(person, [STEP.walk, this.field(pick.shop), STEP.notify, EVENT.atShop]);
+        return;
+      }
+      if (intent === 'food' && plan.boughtFood) continue;
+      if (intent === 'shop' && plan.boughtShop) continue;
+      if (!tradingHours(this.now)) continue;
+      const kind = intent === 'food' ? 'food' : 'shop';
+      const reserve = kind === 'food' ? demand.foodReserveSeconds : demand.shopReserveSeconds;
+      const candidates: { shop: Place; dist: number; weight: number }[] = [];
+      for (const entry of nearby) {
+        const { shop, dist } = entry;
+        if (shop.kind !== kind) continue;
+        if (!this.canVisitShop(shop, size, intlOut)) continue;
+        const tier = this.concessions.tierOf(shop.id);
+        if (!tier) continue;
+        if (kind === 'shop') {
+          if (tier === 'specialty' && plan.budget >= demand.specialtyChance) continue;
+          if (tier === 'luxury' && plan.budget >= demand.luxuryChance) continue;
+        }
+        const walkTo = this.onFoot(FLOOR.airside, curCell, curX, curY, shop) / speed;
+        const walkBack = dist / speed;
+        if (!Number.isFinite(walkTo) || this.now + walkTo + walkBack + gateBuffer + reserve > boardingAt) continue;
+        const lineLen = this.checkouts.line(shop.id).length;
+        const weight = tiers[tier].appeal / ((100 + dist) * (1 + lineLen) ** 2);
+        candidates.push({ shop, dist, weight });
+      }
+      if (!candidates.length) continue;
+      const chosen = this.shopRng.weighted(candidates, (c) => c.weight);
+      plan.currentIntent = intent;
+      this.activityPlace[person] = chosen.shop.id;
+      p.setScript(person, [STEP.walk, this.field(chosen.shop), STEP.notify, EVENT.atShop]);
+      return;
+    }
+
+    this.walkToGate(person, visit, holdroom);
   }
 
   /** Remember the destination from the start of the walk. A change
@@ -3402,7 +3547,7 @@ export class Terminals {
     this.people.setScript(person, [STEP.point, rng.pick(clear.length ? clear : spots), ...until, ...board]);
   }
 
-  /** A departing party has reached the shop, café or lounge it made for: it browses, eats or sits, then goes to its gate. */
+  /** A departing party has reached the shop, café or lounge it made for: it browses, eats or sits, then goes to its next stop or gate. */
   private atShop(person: number, visit: Visit): void {
     const shop = this.plan.places[this.activityPlace[person]];
     const holdroom = this.holdroomOf(visit);
@@ -3410,15 +3555,18 @@ export class Terminals {
       this.leaveShop(person, visit);
       return;
     }
-    const spare = this.boardingStarts(visit) - this.now;
-    const keep = CONFIG.travellers.keepTime;
-    const meant = this.rng.range(...keep.stay);
-    const dwell = Math.round(Math.min(spare - keep.margin, meant));
-    if (dwell < 120 || visit.boardingOpen || !this.canVisitShop(shop, this.people.size[person])) {
-      this.activityPlace[person] = -1;
-      this.walkToGate(person, visit, holdroom);
+    const intlOut = Boolean(visit.rotation.internationalOut);
+    if (visit.boardingOpen || !this.canVisitShop(shop, this.people.size[person], intlOut)) {
+      this.leaveShop(person, visit);
       return;
     }
+    // Food bypasses browsing and does not require the 900 s sit-down meal margin for a quick takeaway.
+    if (shop.kind === 'food') {
+      this.joinTill(person, visit);
+      return;
+    }
+    const spare = this.boardingStarts(visit) - this.now;
+    const keep = CONFIG.travellers.keepTime;
     const aisles = this.aislePoints.get(shop.id);
     const options = aisles?.length ? aisles : this.around(shop, 7, 10);
     // A customer walks straight from one spot to the next: of the spots, one reached from where
@@ -3436,17 +3584,29 @@ export class Terminals {
     };
     const here: [number, number] = [this.people.x[person], this.people.y[person]];
     if (shop.kind === 'lounge') {
+      const meant = this.rng.range(...keep.stay);
+      const dwell = Math.round(Math.min(spare - keep.margin, meant));
+      if (dwell < 120) {
+        this.leaveShop(person, visit);
+        return;
+      }
       const seat = this.takeSeats(person, shop, 'lounge');
       const at = seat >= 0 ? [STEP.sit, seat] : [STEP.point, stand(here)];
       // Sat in comfort, with no calls for flights, a few lose track of the time.
       this.people.setScript(person, [...at, STEP.wait, Math.round(stayFor(meant, spare, keep, this.lingerRng).seconds), STEP.notify, EVENT.leaveShop]);
       return;
     }
-    if (shop.kind === 'food') {
-      this.joinTill(person, visit);
+    // Retail browsing: 45 + 375 U^2 seconds capped by remaining time after the gate walk, gate margin and checkout reserve.
+    const demand = CONFIG.concessions.demand;
+    const [cx, cy] = this.counters.get(shop.id)?.customer ?? [shop.x, shop.y];
+    const walkBack = this.onFoot(shop.floor, this.plan.grids[shop.floor].cellAt(cx, cy), cx, cy, holdroom) / Math.max(0.5, this.people.speed[person]);
+    const maxDwell = spare - walkBack - CONFIG.concessions.checkout.gateBuffer - demand.browseCheckoutReserve;
+    const meant = demand.browseRange[0] + demand.browseRange[1] * this.shopRng.next() ** 2;
+    const dwell = Math.round(Math.min(maxDwell, meant));
+    if (dwell < demand.browseMinSeconds) {
+      this.leaveShop(person, visit);
       return;
     }
-    // Browse the shelves. Only those who decide to buy get in line.
     const half = Math.round(dwell / 2);
     const first = stand(here);
     const second = stand(first, this.tillPoints.get(shop.id)?.[0] ?? -1);
@@ -3458,8 +3618,14 @@ export class Terminals {
     const shop = this.plan.places[this.activityPlace[person]];
     const gate = this.holdroomOf(visit);
     const p = this.people;
-    if (shop && gate && (shop.kind === 'food' || shop.kind === 'shop') && !visit.boardingOpen && !departureClosed(visit) &&
-        (shop.kind === 'food' || this.rng.chance(CONFIG.concessions.retailPurchaseChance))) {
+    const plan = this.shopPlanOf(person);
+    const intlOut = Boolean(visit.rotation.internationalOut);
+    const buying = shop?.kind === 'food' || (plan ? plan.currentIntent === 'shop' : this.rng.chance(CONFIG.concessions.retailPurchaseChance));
+    const dup = shop?.kind === 'food' ? plan?.boughtFood : plan?.boughtShop;
+    if (shop && gate && (shop.kind === 'food' || shop.kind === 'shop') && buying && !dup
+      && !visit.boardingOpen && !departureClosed(visit)
+      && this.concessions.hasOutlet(shop.id)
+      && (this.concessions.categoryOf(shop.id) !== 'dutyFree' || intlOut)) {
       const [x, y] = this.counters.get(shop.id)?.customer ?? [shop.x, shop.y];
       const walk = this.onFoot(shop.floor, this.plan.grids[shop.floor].cellAt(x, y), x, y, gate) / p.speed[person];
       const latest = this.boardingStarts(visit) - walk - CONFIG.concessions.checkout.gateBuffer;
@@ -3553,7 +3719,15 @@ export class Terminals {
     }
     this.moveUp(order.shop, 0);
     this.stats.takings[sale.area] = (this.stats.takings[sale.area] ?? 0) + sale.cents / 100;
-    this.receipts.set(person, { serial: order.serial, shop: order.shop, method: order.method, cents: sale.cents });
+    const prev = this.receipts.get(person);
+    const entry = { shop: order.shop, kind: order.kind, method: order.method, cents: sale.cents, time: this.now };
+    if (prev && prev.serial === order.serial) prev.items.push(entry);
+    else this.receipts.set(person, { serial: order.serial, items: [entry] });
+    const plan = this.shopPlanOf(person);
+    if (plan) {
+      if (order.kind === 'food') plan.boughtFood = true;
+      else plan.boughtShop = true;
+    }
     if (order.kind === 'food') {
       const keep = CONFIG.travellers.keepTime;
       const spare = this.boardingStarts(visit) - this.now;
@@ -3575,8 +3749,17 @@ export class Terminals {
   private leaveShop(person: number, visit: Visit): void {
     this.activityPlace[person] = -1;
     const gate = this.holdroomOf(visit);
-    if (!gate || departureClosed(visit)) this.missed(person, visit.outboundCancelled);
-    else this.walkToGate(person, visit, gate);
+    if (!gate || departureClosed(visit)) {
+      this.shopPlans.delete(person);
+      this.missed(person, visit.outboundCancelled);
+      return;
+    }
+    const plan = this.shopPlanOf(person);
+    if (!visit.boardingOpen && plan && plan.wants.length > 0) {
+      this.nextStop(person, visit, gate, plan);
+      return;
+    }
+    this.walkToGate(person, visit, gate);
   }
 
   /** The flight left without this departing party, or never came: it goes home. */
@@ -3595,6 +3778,7 @@ export class Terminals {
     this.leaveRestroom(person);
     const order = this.checkouts.order(person, people.serial[person]);
     if (order) this.cancelOrder(order);
+    this.shopPlans.delete(person);
     this.activityPlace[person] = -1;
     this.forgetHeld(person);
     people.flags[person] |= MISSED;
@@ -7452,10 +7636,11 @@ export class Terminals {
   }
 
   private lastPurchase(id: number, serial: number): string | undefined {
-    const receipt = this.receipts.get(id);
-    if (receipt?.serial !== serial) return;
-    const name = this.plan.places[receipt.shop].name || 'Concession';
-    return `${name} · $${(receipt.cents / 100).toFixed(2)} · ${receipt.method}`;
+    const ledger = this.receipts.get(id);
+    if (!ledger || ledger.serial !== serial || !ledger.items.length) return;
+    return ledger.items
+      .map((r) => `${this.plan.places[r.shop].name || 'Concession'} · $${(r.cents / 100).toFixed(2)} · ${r.method}`)
+      .join('; ');
   }
 
   /** Read-only simulation-grounded description of any live person (passenger or staff) by serial. */
@@ -7687,8 +7872,8 @@ export class Terminals {
     const report = this.reportAt.get(id);
     const carousel = this.carouselOf[id];
     const actPlace = this.activityPlace[id] >= 0 ? this.plan.places[this.activityPlace[id]] : undefined;
-    const last = this.receipts.get(id);
-    const receipt = last?.serial === serial ? last : undefined;
+    const ledger = this.receipts.get(id);
+    const receipts = ledger?.serial === serial ? ledger.items : undefined;
     const stationIdx = this.boardAt[id];
     // An inbound bag gets its carousel at the aircraft. The next queue tells us whether its
     // owner still has to walk to passport control, even if the bag has reached the belt first.
@@ -7836,7 +8021,7 @@ export class Terminals {
         if (order.started === null) doing = position ? `In line at ${name} · ${position} ahead` : `Stepping up to the register at ${name}`;
         else if (now < order.started + order.handling) doing = order.kind === 'food' ? `Ordering at ${name}` : `Checking out at ${name}`;
         else doing = `Paying by ${order.method} at ${name}`;
-      } else if (receipt?.shop === actPlace.id && actPlace.kind === 'food') {
+      } else if (receipts?.some((r) => r.shop === actPlace.id) && actPlace.kind === 'food') {
         doing = p.pose[id] === POSE.sitting ? `Eating at ${name}` : `Taking an order to a table at ${name}`;
       } else if (actPlace.kind === 'shop' && p.act[id] === ACT.wait) doing = `Browsing at ${name}`;
       else doing = p.act[id] === ACT.wait || p.pose[id] === POSE.sitting ? `Visiting ${name}` : `Walking to ${name}`;

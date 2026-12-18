@@ -22,7 +22,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { loadLayoutFromDisk } from '../../test/helpers/layout.ts';
 import { EDGE, roomWalls, seatSolids, type Fitting } from '../../src/sim/terminal/fittings.ts';
-import { ACT, ROLE } from '../../src/sim/terminal/people.ts';
+import { ACT, POSE, ROLE } from '../../src/sim/terminal/people.ts';
 import type { Sim } from '../../src/sim/sim.ts';
 import { isOnCurbCrosswalk } from '../../src/shared/curb-decks.ts';
 import { isOnGarageDeck } from '../../src/shared/garage-decks.ts';
@@ -316,7 +316,9 @@ export function watchEveryone(sim: Sim, keep = 6): { study: EveryoneStudy; look:
           const thing = furniture[lv].crossing(x0, y0, x1, y1);
           if (thing) report({ rule: 'furniture', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: thing.tag.kind });
           const f = boxHolding(lv, x1, y1);
-          if (f) report({ rule: 'inside', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: `inside a ${f.kind}` }, `inside ${people.serial[p]} ${f.x} ${f.y}`);
+          const onOwnTableChair = f?.kind === 'table' && people.pose[p] === POSE.sitting && people.seat[p] >= 0
+            && Math.hypot(x1 - t.fittings.seats[people.seat[p] * 3], y1 - t.fittings.seats[people.seat[p] * 3 + 1]) < 0.05;
+          if (f && !onOwnTableChair) report({ rule: 'inside', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: `inside a ${f.kind}` }, `inside ${people.serial[p]} ${f.x} ${f.y}`);
           const seat = seatCrossed(lv, x0, y0, x1, y1, ownSeat[p]);
           if (seat >= 0) report({ rule: 'seat', step, person: p, x: x1, y: y1, floor: people.floor[p], key, note: solids[seat].kind === 'gate' ? `a row of ${solids[seat].count} seats at a gate` : 'a lounge armchair' });
         }
