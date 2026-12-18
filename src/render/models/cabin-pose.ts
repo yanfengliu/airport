@@ -76,7 +76,7 @@ export function cabinPassenger(model: Model, child: boolean): Model {
   const geometry = model.geometry.clone(), { position, bone, slot } = geometry.attributes;
   const parts = model.info.parts, p = new Vector3();
   const stowed = new Set<number>();
-  let knee = 0, palm = Infinity;
+  let knee = 0, palm = Infinity, longCoat = false;
   const ease = (x: number, limit: number, band: number) => x <= limit - band ? x :
     limit - band * Math.exp((limit - band - x) / band);
   for (let i=0; i<position.count; i++) {
@@ -84,6 +84,7 @@ export function cabinPassenger(model: Model, child: boolean): Model {
     p.fromBufferAttribute(position,i).applyMatrix4(pose[b]);
     if (part==='back' || satchelPocket(model.info, b, part) || (b===3 && model.info.source==='form-foundry' && part!=='Catalog cloth' &&
       part!=='top' && part!=='body' && p.z < 0)) stowed.add(i);
+    if ((b === 15 || b === 19) && (part === 'coat' || part === 'Catalog cloth')) longCoat = true;
     const leg = b >= 14 && b <= 21;
     if (!leg || b===14 || b===18) {
       const pad = 0.175 + 0.041 * Math.min(1,Math.max(0,(p.y-0.70)/0.16));
@@ -128,6 +129,20 @@ export function cabinPassenger(model: Model, child: boolean): Model {
   const tilt = Math.max(0, (palm - 0.45) * (child ? 1 : 0.94) + 0.45 - knee - 0.003) / (child ? 0.110 : 0.210);
   for (let i = 0; i < position.count; i++) {
     const b = bone.getX(i);
+    if (longCoat) {
+      const part = parts?.[slot.getX(i)];
+      // Keep covered knees, thighs and shirt fronts tucked inside a seated overcoat hem.
+      if (part === 'bottom' && (b === 0 || b === 14 || b === 15 || b === 18 || b === 19)) {
+        const x = position.getX(i), y = position.getY(i), z = position.getZ(i);
+        const weight = Math.max(0, Math.min(1, (y - 0.29) / 0.12));
+        position.setX(i, x + weight * (Math.sign(x) * ease(Math.abs(x), 0.151, 0.023) - x));
+        if (b === 15 || b === 19) position.setZ(i, ease(z, 0.446 + 0.36 * (0.48 - y), 0.018));
+      }
+      if (part === 'top' && b <= 3) {
+        const z = position.getZ(i);
+        position.setZ(i, z - 0.018 * Math.max(0, Math.min(1, (z - 0.07) / 0.05)));
+      }
+    }
     if (b === 8 || b === 9 || b === 12 || b === 13) {
       position.setY(i, position.getY(i) - tilt * Math.max(0, position.getZ(i) - 0.19));
     }

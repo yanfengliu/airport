@@ -1,6 +1,7 @@
-import { Matrix4 } from 'three';
+import { Box3, Matrix4, Ray, Triangle, Vector3 } from 'three';
 import { expect, it } from 'vitest';
 import { CHILD, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
+import { gatePassenger } from '../src/render/dynamic/gate-rest.ts';
 import { withClaimMotions } from '../src/render/models/claim-motion.ts';
 import { cabinPassenger, cabinSit } from '../src/render/models/cabin-pose.ts';
 import { cabinOf } from '../src/shared/cabin.ts';
@@ -51,6 +52,49 @@ it('fits the whole seated roster between the arms without changing the walkers o
           expect(sole).toBeCloseTo(original, 5);
         }
       } else for (const sole of feet) expect(sole, id).toBeCloseTo(0, 4);
+    }
+  }
+});
+
+it('keeps seated trouser knees inside long coat hems across cabin and gate poses', () => {
+  const coats = ['city-commuter-52a53f', 'commuter-381e7f', 'vacation-tourist'];
+  const models = loadModelsFromDisk(coats);
+  const ray = new Ray(), delta = new Vector3(), hit = new Vector3();
+  const crosses = (a: Triangle, b: Triangle): boolean => {
+    for (const [u, w] of [[a.a, a.b], [a.a, a.c], [a.b, a.c]] as const) {
+      const len = delta.subVectors(w, u).length();
+      if (len < 1e-6) continue;
+      ray.set(u, delta.normalize());
+      if (ray.intersectTriangle(b.a, b.b, b.c, false, hit) && u.distanceTo(hit) > 1e-6 && u.distanceTo(hit) < len - 1e-6 && hit.z > 0.40) {
+        return true;
+      }
+    }
+    return false;
+  };
+  for (const id of coats) {
+    const walker = withClaimMotions(models.get(id)!, 'adult');
+    for (const mode of ['cabin', 'gate', 'bag'] as const) {
+      const model = (mode === 'cabin' ? cabinPassenger : gatePassenger)(walker, false);
+      const frame = cabinSit(model, 1) + (mode === 'bag' ? model.info.poses!.sitRoller[0] : 0);
+      const verts = posedVertices(model, frame, new Matrix4());
+      const slot = model.geometry.attributes.slot, parts = model.info.parts!, ix = model.geometry.index!.array;
+      const coat: { tri: Triangle; box: Box3 }[] = [], trouser: { tri: Triangle; box: Box3 }[] = [];
+      for (let k = 0; k < ix.length; k += 3) {
+        const idx = [ix[k], ix[k + 1], ix[k + 2]];
+        const part = parts[slot.getX(idx[0])];
+        if (part !== 'coat' && part !== 'Catalog cloth' && part !== 'bottom') continue;
+        if (!idx.some(i => verts[i].bone >= 14 && verts[i].bone <= 19)) continue;
+        const pts = idx.map(i => verts[i].at);
+        const tri = new Triangle(pts[0], pts[1], pts[2]);
+        const entry = { tri, box: new Box3().setFromPoints(pts) };
+        if (part === 'bottom') trouser.push(entry);
+        else coat.push(entry);
+      }
+      let kneeHits = 0;
+      for (const c of coat) for (const t of trouser) {
+        if (c.box.intersectsBox(t.box) && (crosses(c.tri, t.tri) || crosses(t.tri, c.tri))) kneeHits++;
+      }
+      expect(kneeHits, `${id} ${mode}`).toBe(0);
     }
   }
 });
