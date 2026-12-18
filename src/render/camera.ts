@@ -2,6 +2,7 @@
 // tilt. Drag to pan, right-drag (or Ctrl/Shift-drag) to orbit, wheel to zoom towards the cursor.
 
 import * as THREE from 'three';
+import { clearTilt } from './static/relief.ts';
 
 export interface CameraView {
   /** Ground point looked at, map metres east and north. */
@@ -41,6 +42,7 @@ export class MapCamera {
   distance = 5000;
   bearing = 0;
   tilt = 45 * DEG;
+  private appliedTilt = this.tilt;
 
   private goal = { x: 0, y: 0, h: 0, distance: 5000, bearing: 0, tilt: 45 * DEG };
   private nearLimit = Infinity;
@@ -77,7 +79,7 @@ export class MapCamera {
   }
 
   view(): CameraView {
-    return { x: this.x, y: this.y, h: this.h, distance: this.distance, bearing: ((this.bearing / DEG) % 360 + 360) % 360, tilt: this.tilt / DEG };
+    return { x: this.x, y: this.y, h: this.h, distance: this.distance, bearing: ((this.bearing / DEG) % 360 + 360) % 360, tilt: this.appliedTilt / DEG };
   }
 
   /** Move to a view. With `immediate` the camera jumps; otherwise it eases there. */
@@ -189,8 +191,9 @@ export class MapCamera {
   }
 
   private apply(): void {
-    const sinT = Math.sin(this.tilt);
-    const cosT = Math.cos(this.tilt);
+    this.appliedTilt = clearTilt(this.x, this.y, this.h, this.distance, this.bearing, this.tilt);
+    const sinT = Math.sin(this.appliedTilt);
+    const cosT = Math.cos(this.appliedTilt);
     const east = Math.sin(this.bearing);
     const north = Math.cos(this.bearing);
     const cx = this.x - east * this.distance * sinT;

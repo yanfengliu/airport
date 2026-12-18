@@ -5,6 +5,7 @@ import type { Land, SurfaceKind } from '../../shared/layout.ts';
 import { MeshBuilder, box, fillPolygon, ribbon, rgb, wallPolygon, type RGB } from '../builder.ts';
 import { waterNormals } from '../textures.ts';
 import { ORDER, PALETTE, decalMaterial, decalMesh, grainTexture, ofTheGround, solidMesh } from './common.ts';
+import { bayRelief, localLand } from './relief.ts';
 
 const WATER_LEVEL = -1.4;
 const TILE = 1 / 40;
@@ -62,7 +63,9 @@ export function buildGround(land: Land): Ground {
   const solid = new MeshBuilder();
   const edges = new MeshBuilder();
   const rock = SURFACE_COLOUR.rock;
-  for (const p of land.land) {
+  const patches = land.land.map(localLand);
+  group.add(bayRelief(patches, WATER_LEVEL));
+  for (const p of patches) {
     fillPolygon(solid, p, 0, PALETTE.land, TILE);
     wallPolygon(edges, p, WATER_LEVEL - 0.4, 0, rock);
   }
