@@ -394,6 +394,8 @@ interface HallMeta {
   makeupWorkers: (BaggageWorker | null)[];
   schedule: MakeUpSchedule;
   held: Set<number>;
+  /** True once a full closed-loop backup scan on this tick found no clear slot left on `hall.sorterLoop`. */
+  loopFull: boolean;
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -499,6 +501,7 @@ export class BaggageLogistics {
         makeupWorkers: hall.piers.map(() => null),
         schedule: new MakeUpSchedule(hall),
         held: new Set(),
+        loopFull: false,
       };
       this.hallMeta.set(hall.id, meta);
 
@@ -1948,6 +1951,7 @@ export class BaggageLogistics {
   private resolveBeltBagOverlaps(): void {
     this.clearBagGrid();
     const BELT_SEP_SQ = 0.78 * 0.78;
+    for (const meta of this.hallMeta.values()) meta.loopFull = false;
 
     const active = this.activeBags;
     // Booked releases have a physical slot at the transfer. Wait behind
@@ -1974,17 +1978,22 @@ export class BaggageLogistics {
     if (a.stage === 'makeUpBelt' && run && this.now < run.leaveAt) {
       // The sorter is a closed conveyor. Back up along its actual
       // bends to the nearest empty position, never through a rail.
-      const hall = a.hallMetaRef!.hall;
-      const loop = hall.sorterLoop, pose = this.poseA;
-      const remaining = (run.leaveAt - this.now) * CONFIG.baggageLogistics.conveyorSpeed;
-      for (let back = 0.85; back < loop.length; back += 0.85) {
-        samplePath3DInto(loop, loop.length - (remaining + back) % loop.length, pose);
-        if (!this.bagClearInGrid(pose.x, pose.y, a.h, sep, 0.35)) continue;
-        this.snapBag(a, pose.x, pose.y, a.h, pose.heading, 0, false);
-        a.cosH = pose.cosH!;
-        a.sinH = pose.sinH!;
-        this.insertBagInGrid(a.x, a.y, a.h);
-        return;
+      const meta = a.hallMetaRef!;
+      if (!meta.loopFull) {
+        const hall = meta.hall;
+        const loop = hall.sorterLoop, pose = this.poseA;
+        const remaining = (run.leaveAt - this.now) * CONFIG.baggageLogistics.conveyorSpeed;
+        for (let back = 0.85; back < loop.length; back += 0.85) {
+          samplePath3DInto(loop, loop.length - (remaining + back) % loop.length, pose);
+          if (!this.bagClearInGrid(pose.x, pose.y, a.h, sep, 0.35)) continue;
+          this.snapBag(a, pose.x, pose.y, a.h, pose.heading, 0, false);
+          a.cosH = pose.cosH!;
+          a.sinH = pose.sinH!;
+          this.insertBagInGrid(a.x, a.y, a.h);
+          return;
+        }
+        // Exhausted the entire closed loop with no clear slot; skip redundant full-loop scans for remaining overflow bags this tick.
+        meta.loopFull = true;
       }
     } else {
       for (let k = 1; k <= 3; k++) {
