@@ -118,7 +118,11 @@ describe('staff through their breaks', () => {
         if (before.onBreak === 'yes' && h.onBreak === 'no') {
           seen.back += 1;
           if (!h.atPost) faults.push(`${key}: back from a break, not at the post`);
-          if (before.coverSerial >= 0) goingBack.set(before.coverSerial, { key, by: sim.time + legsOf(key) / PACE + 10 });
+          // A cover released while out with someone held finishes the hold behind the door before leaving.
+          if (before.coverSerial >= 0) {
+            const held = t.withHeld(before.cover) ? CONFIG.screening.held.police + 60 : 0;
+            goingBack.set(before.coverSerial, { key, by: sim.time + held + legsOf(key) / PACE + 10 });
+          }
         }
       }
       for (const [placeId, q] of t.queues) {

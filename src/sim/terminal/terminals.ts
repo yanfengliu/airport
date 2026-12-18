@@ -5971,7 +5971,11 @@ export class Terminals {
           const way = route ? this.cameBy(id) : null;
           const home = [...(post && route && way ? [...(route.floor !== post.place.floor ? [STEP.floor, route.floor] : []), ...this.stepsOut(route, way)] : []), STEP.leave, 0];
           this.offAfterHold.set(id, { serial: this.people.serial[id], key, home });
-          if (door >= 0) this.people.setScript(id, withinScript([...rest.slice(0, door + 2), ...home]));
+          if (door === 0 && this.people.act[id] === ACT.away) {
+            this.people.replaceAfterAway(id, withinScript([STEP.away, 0, ...home]).slice(2));
+          } else if (door >= 0) {
+            this.people.setScript(id, withinScript([...rest.slice(0, door + 2), ...home]));
+          }
           return;
         }
         this.handOver(id, key);

@@ -116,6 +116,33 @@ describe('a script', () => {
     expect([people.alive[id], grid.occupancy[grid.cellAt(5, 5)]]).toEqual([0, 0]);
   });
 
+  it('replaces what follows an ongoing away hold without restarting the hold or stepping onto the floor', () => {
+    const grid = new NavGrid([{ outer: [0, 0, 20, 0, 20, 10, 0, 10] }], 2.5, CONFIG.walking.way);
+    const people = new People(4, [grid], () => 0);
+    const id = people.add(ROLE.officer, 0, 5, 5, 1.3, 0, 0);
+    people.setScript(id, [STEP.away, 60, STEP.point, people.addPoint(2, 2), STEP.wait, 1e8]);
+    for (let tick = 0; tick < 20; tick += 1) people.step(tick * 0.5, 0.5, 0, 1);
+    expect([people.act[id], people.cell[id]]).toEqual([ACT.away, -1]);
+    // 10 s into the 60 s hold, replace the return to post with leaving at the door.
+    people.replaceAfterAway(id, [STEP.leave, 0]);
+    expect([people.act[id], people.cell[id], grid.occupancy[grid.cellAt(5, 5)]]).toEqual([ACT.away, -1, 0]);
+    let backAt = -1;
+    let leftAt = -1;
+    for (let tick = 20; tick < 200; tick += 1) {
+      const now = tick * 0.5;
+      people.step(now, 0.5, 0, 1);
+      if (now < 60) expect([people.act[id], people.cell[id]]).toEqual([ACT.away, -1]);
+      if (backAt < 0 && people.act[id] !== ACT.away) backAt = now;
+      if (!people.alive[id]) {
+        leftAt = now;
+        break;
+      }
+    }
+    expect(backAt).toBe(60);
+    expect(leftAt).toBe(60.5);
+    expect(grid.occupancy[grid.cellAt(5, 5)]).toBe(0);
+  });
+
   it('is known to wait for its signal at every step until the signal comes, between two looks at it too, and after a point walked to first', () => {
     // Someone waiting looks at the signal every two seconds, and is idle for a step between two
     // looks. Until 8 December that step did not count as waiting; those put in their seats as a

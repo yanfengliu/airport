@@ -892,6 +892,19 @@ export class People {
     return [this.script[at], this.script[at + 1]];
   }
 
+  /** Replace what follows an ongoing `ACT.away` hold without restarting `until` or stepping back onto the floor. */
+  replaceAfterAway(id: number, tail: readonly number[]): void {
+    if (tail.length % 2 !== 0) throw new Error(`A script is pairs of step and argument: ${tail.length} numbers given`);
+    if (1 + tail.length / 2 > STEPS) throw new Error(`A script is at most ${STEPS} steps: ${1 + tail.length / 2} given`);
+    const base = id * STEPS * 2;
+    const cur = this.pc[id] * 2;
+    this.script[base] = this.script[base + cur];
+    this.script[base + 1] = this.script[base + cur + 1];
+    for (let i = 0; i < tail.length; i += 1) this.script[base + 2 + i] = tail[i];
+    this.pc[id] = 0;
+    this.length[id] = 1 + tail.length / 2;
+  }
+
   /** Replace what is left of a person's script. Steps are [kind, arg] pairs. */
   setScript(id: number, steps: readonly number[]): void {
     // A step without its argument would cut the script short of its last step, which then never
