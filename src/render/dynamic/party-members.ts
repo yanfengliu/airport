@@ -462,6 +462,38 @@ export class PartyMemberStore {
     this.y[slot] = y;
   }
 
+  /** Read a member's last tracked pose if valid for `serial`, else null. */
+  current(id: number, member: number, serial: number): { x: number; y: number; face: number } | null {
+    const slot = id * MAX_PARTY_MEMBERS + Math.min(member, MAX_PARTY_MEMBERS - 1);
+    if (this.serial[slot] !== serial) return null;
+    return { x: this.x[slot], y: this.y[slot], face: this.face[slot] };
+  }
+
+  /** Synchronise a member's stored state while an external transition (such as seat entry/rise) guides them. */
+  sync(id: number, member: number, serial: number, size: number, now: number, x: number, y: number, face: number, speed: number, walking: boolean, out: MemberPose): void {
+    const slot = id * MAX_PARTY_MEMBERS + Math.min(member, MAX_PARTY_MEMBERS - 1);
+    const prevX = this.serial[slot] === serial ? this.x[slot] : x;
+    const prevY = this.serial[slot] === serial ? this.y[slot] : y;
+    const stepDist = Math.hypot(x - prevX, y - prevY);
+    if (this.serial[slot] !== serial) this.walked[slot] = 0;
+    else if (stepDist < 5) this.walked[slot] = (this.walked[slot] + stepDist) % 10000;
+    this.serial[slot] = serial;
+    this.at[slot] = now;
+    this.x[slot] = x;
+    this.y[slot] = y;
+    this.lastGoalX[slot] = x;
+    this.lastGoalY[slot] = y;
+    this.face[slot] = face;
+    this.speed[slot] = speed;
+    out.x = x;
+    out.y = y;
+    out.face = face;
+    out.walked = this.walked[slot];
+    out.speed = speed;
+    out.walking = walking;
+    out.traits = memberTraits(serial, member, size);
+  }
+
   /**
    * Gently keep free-walking members of party `id` separated by at least `minimum` so
    * companions on intersecting corner arcs (or trailing children behind adults) never clip.

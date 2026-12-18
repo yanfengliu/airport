@@ -11,6 +11,7 @@ import { foundryPassengers, foundryStaff } from '../models/foundry-wardrobe.ts';
 import { withClaimMotions } from '../models/claim-motion.ts';
 import { cabinSit } from '../models/cabin-pose.ts';
 import { gatePassenger, parkRoller } from './gate-rest.ts';
+import { blendBagMatrix, SeatTransitions, type SeatPose } from './seat-transition.ts';
 import { passFrame, registerMotion } from '../models/register-motion.ts';
 import { MobilePasses, presentPass } from './mobile-pass.ts';
 import { Payments } from './payment.ts';
@@ -289,7 +290,13 @@ export class PeopleLayer {
   private lastSerial: Float64Array;
   private readonly members: PartyMemberStore;
   private readonly memberPoses: MemberPose[];
+  private readonly seatMoves: SeatTransitions;
+  private readonly seatPoses: SeatPose[];
+  private readonly farPoses: { x: number; y: number }[];
   private readonly matrix = new THREE.Matrix4();
+  private readonly bagTargetMatrix = new THREE.Matrix4();
+  private readonly bagWalkMatrix = new THREE.Matrix4();
+  private readonly bagParkMatrix = new THREE.Matrix4();
   /** The simulation's time as drawn, in seconds: for the idle clip and the bags on the claim belts. */
   private time = 0;
   /** What the camera looks at, and the square of how far round it people are characters (negative: nobody). */
@@ -341,6 +348,20 @@ export class PeopleLayer {
       walking: false,
       traits: memberTraits(0, 0, 1),
     }));
+    this.seatMoves = new SeatTransitions(store);
+    this.seatPoses = Array.from({ length: MAX_PARTY_MEMBERS }, () => ({
+      active: false,
+      ownPath: false,
+      rejoining: false,
+      canSeparate: false,
+      blend: 0,
+      x: 0,
+      y: 0,
+      face: 0,
+      walking: false,
+      speed: 0,
+    }));
+    this.farPoses = Array.from({ length: MAX_PARTY_MEMBERS }, () => ({ x: 0, y: 0 }));
     this.drawnNear = new Uint8Array(store);
     // Register every eligible character model with its exact outfit seed; each Crowd and its
     // claim-motion pose atlas are built only when that character is first drawn.
@@ -440,6 +461,7 @@ export class PeopleLayer {
     this.lastY = f64(this.lastY);
     this.lastSerial = f64(this.lastSerial, -1);
     this.members.grow(next);
+    this.seatMoves.grow(next);
     this.drawnNear = u8(this.drawnNear);
   }
 
@@ -820,6 +842,7 @@ export class PeopleLayer {
       const tracked = Math.min(size, MAX_PARTY_MEMBERS);
       // Leave half the party's reservation for the gap to the next party.
       const depth = pair ? (queued ? Math.min(PAIR_DEPTH, people.room(id) / size) : PAIR_DEPTH) : 0.62;
+      let anySeatActive = false;
       // Pass 1: advance each member's independent world position, turning speed, turning radius,
       // and ground distance walked (then gently separate free-walking companions on tight turns).
       for (let member = 0; member < tracked; member += 1) {
@@ -869,6 +892,19 @@ export class PeopleLayer {
           goalX = this.clearX;
           goalY = this.clearY;
         }
+        const sp = this.seatPoses[member];
+        const prevM = this.members.current(id, member, serial);
+        const rejoinClear = !level || Boolean(place) || Boolean(corner) || this.clearPlace(level, need, x, y, goalX, goalY, x, y, pair);
+        this.seatMoves.step(
+          id, member, serial, this.time, fresh, Boolean(sitting), people.seat[id], this.fittings,
+          prevM?.x ?? x, prevM?.y ?? y, prevM?.face ?? facing, goalX, goalY, targetFace,
+          Math.max(partySpeed, people.speed[id]), rejoinClear, this.memberPoses, sp,
+        );
+        if (sp.active) {
+          this.members.sync(id, member, serial, size, this.time, sp.x, sp.y, sp.face, sp.speed, sp.walking, this.memberPoses[member]);
+          anySeatActive = true;
+          continue;
+        }
         this.members.step(
           {
             id,
@@ -891,7 +927,13 @@ export class PeopleLayer {
           this.memberPoses[member],
         );
       }
-      if (!sitting && !people.bridge[id] && !row && tracked >= 2) {
+      if (anySeatActive && tracked >= 2) {
+        this.seatMoves.separate(id, tracked, frameDt, this.seatPoses, this.memberPoses);
+        for (let member = 0; member < tracked; member += 1) {
+          this.members.put(id, member, this.memberPoses[member].x, this.memberPoses[member].y);
+        }
+      }
+      if (!sitting && !anySeatActive && !people.bridge[id] && !row && tracked >= 2) {
         // Let them close up as they enter a narrow way. Otherwise the wider
         // steering gap can pin the outside walker against a wall.
         const minimum = pair && (!narrow || file > 0.99) ? PAIR_DEPTH + file * (depth - PAIR_DEPTH) : undefined;
@@ -901,6 +943,7 @@ export class PeopleLayer {
       // stands on the floor all the same, each as far from the party's point as is clear.
       if (level && !row && !turn) {
         for (let member = 0; member < tracked; member += 1) {
+          if (this.seatPoses[member].active) continue;
           const pose = this.memberPoses[member];
           if (this.clearPlace(level, need, x, y, pose.x, pose.y, x, y, pair)) continue;
           pose.x = this.clearX;
@@ -910,8 +953,13 @@ export class PeopleLayer {
       }
       // Pass 2: draw each member with their own async walk/idle cycle, gait cadence, posture and luggage.
       for (let member = 0; member < size; member += 1) {
-        const atGate = Boolean(sitting && !people.bridge[id] && !owned?.length && !pass &&
-          people.role[id] === ROLE.passenger && this.atGate(people.seat[id] + member));
+        const sp = this.seatPoses[Math.min(member, MAX_PARTY_MEMBERS - 1)];
+        const seatBlend = sp.active ? sp.blend : sitting ? 1 : 0;
+        const memberSeated = seatBlend >= 0.5;
+        const seatIndex = sp.active ? this.seatMoves.seatOf(id, member, serial) : sitting ? people.seat[id] + member : -1;
+        const onGateSeat = Boolean(seatIndex >= 0 && !people.bridge[id] && !owned?.length && !pass &&
+          people.role[id] === ROLE.passenger && this.atGate(seatIndex));
+        const atGate = memberSeated && onGateSeat;
         const crowd = this.crowdOf(people, id, member, atGate);
         const acting = member > 0 && people.doing[id] === DOING.pay ? undefined
           : !member && collect ? ACT_CLIP[DOING.pay] : partyAct;
@@ -927,7 +975,7 @@ export class PeopleLayer {
         const mx = reading?.x ?? corner?.x ?? pose.x;
         const my = reading?.y ?? corner?.y ?? pose.y;
         let face = reading?.face ?? corner?.face ?? pose.face;
-        const memberWalking = !sitting && !reading && pose.walking;
+        const memberWalking = !memberSeated && !reading && (pose.walking || (sp.rejoining && walking));
         // A bag of their own, as many members as the party has bags: a checked case until bag drop,
         // then a cabin bag; none while the claim draws cases they have taken off a belt, in their
         // hands or set down for customs.
@@ -940,7 +988,8 @@ export class PeopleLayer {
           const clip = style === undefined ? undefined : travelClip(this.models, style, checked !== undefined, walk, run);
           return clip && crowd.model.info.poses?.[clip] ? clip : bare;
         };
-        const parked = atGate && style !== undefined && key < 0 ? travelModel(this.models, style, key) : undefined;
+        const gateBagModel = onGateSeat && style !== undefined && key < 0 ? travelModel(this.models, style, key) : undefined;
+        const parked = atGate ? gateBagModel : undefined;
         let frame: number;
         let fitted = false;
         let cycle = 0;
@@ -949,7 +998,7 @@ export class PeopleLayer {
           fitted = true;
         } else if (atGate) {
           frame = cabinSit(crowd.model, bodyScale) + (parked ? crowd.pose('sitRoller')[0] : 0);
-        } else if (sitting) {
+        } else if (memberSeated) {
           frame = this.cafeCups?.pose(people, id, member, crowd.model, bodyScale, this.time) ?? crowd.pose('sit')[0];
         } else if (memberWalking) {
           // Each member's walk/run cycle is timed to THEIR OWN ground distance covered and personal
@@ -986,7 +1035,10 @@ export class PeopleLayer {
           frame = first + (Math.floor((((this.time / idlePeriod + pose.traits.idleOffset) % 1) + 1) % 1 * count) % count);
         }
         const feet = corner?.feet ?? h + grade * ((mx - x) * c + (my - y) * s);
-        const personH = member >= 2 && size >= 3 ? (sitting ? SEATED_CHILD : 1.25) : (sitting ? SEATED_ADULT : 1.72) * tall;
+        const standH = member >= 2 && size >= 3 ? 1.25 : 1.72 * tall;
+        const seatH = member >= 2 && size >= 3 ? SEATED_CHILD : SEATED_ADULT * tall;
+        const smoothBlend = seatBlend * seatBlend * (3 - 2 * seatBlend);
+        const personH = standH + (seatH - standH) * smoothBlend;
         if (owned?.length && this.checked.draw(owned, member, crowd, this.fittings, this.time, x, y, feet, row ? facing : face, size, memberWalking,
           bodyScale, pose.walked / pose.traits.gaitStride + pose.traits.phaseOffset * STRIDE, outfit, place ?? (size >= 2 ? [mx, my] : undefined),
           (ax, ay, ah) => this.recordPerson(serial, member, ax, ay, ah, personH),
@@ -1045,9 +1097,21 @@ export class PeopleLayer {
           const bx = mx - fc * back + fs * right;
           const by = my - fs * back - fc * right;
           const at = entered >= backInFile + TRAILING_BAG - 0.0001 ? door : undefined;
-          const matrix = parked ? parkRoller(this.matrix, parked, mx, my, feet, face)
-            : placeTravelBag(this.matrix, this.models, style, crowd.model, frame, bodyScale,
-            at?.x ?? mx, at?.y ?? my, feet, face, at?.x ?? bx, at?.y ?? by, at?.height ?? feet - grade * back, memberWalking, Boolean(sitting) || acting !== undefined, key);
+          let targetBag: THREE.Matrix4;
+          if (gateBagModel && seatBlend >= 1) {
+            targetBag = parkRoller(this.bagTargetMatrix, gateBagModel, mx, my, feet, face);
+          } else if (gateBagModel && seatBlend > 0) {
+            const standCrowd = this.crowdOf(people, id, member, false) ?? crowd;
+            const standFrame = standCrowd.pose(held('idle', false, false))[0];
+            placeTravelBag(this.bagWalkMatrix, this.models, style, standCrowd.model, standFrame, bodyScale,
+              mx, my, feet, face, mx + fs * 0.42 + fc * 0.05, my - fc * 0.42 + fs * 0.05, feet, false, false, key);
+            parkRoller(this.bagParkMatrix, gateBagModel, mx, my, feet, face);
+            targetBag = blendBagMatrix(this.bagTargetMatrix, this.bagWalkMatrix, this.bagParkMatrix, seatBlend);
+          } else {
+            targetBag = placeTravelBag(this.bagTargetMatrix, this.models, style, crowd.model, frame, bodyScale,
+              at?.x ?? mx, at?.y ?? my, feet, face, at?.x ?? bx, at?.y ?? by, at?.height ?? feet - grade * back, memberWalking, memberSeated || acting !== undefined, key);
+          }
+          const matrix = this.seatMoves.smoothBag(id, member, serial, this.time, fresh, sp.active && !at, targetBag, this.matrix);
           this.bags.add(key, matrix, style, 0, 1, gain);
           const e = matrix.elements;
           this.recordBag(key, e[12], -e[14], e[13] + 0.3);
@@ -1114,6 +1178,8 @@ export class PeopleLayer {
         const row = people.pose[id]!==POSE.sitting && people.act[id]!==ACT.queued && people.act[id]!==ACT.served && !people.curb[id] &&
           people.role[id]===ROLE.passenger && people.floor[id]===FLOOR.arrivals
           ? this.claimRows.at(this.fittings,people.claimAisles,id,people.serial[id],size,x,y,heading) : undefined;
+        const serialFar = people.serial[id];
+        const speedFar = Math.max(people.speed[id], walking ? Math.hypot(dx, dy) / CONFIG.dt : 0);
         for (let member = 0; member < size && count < this.capacity; member += 1) {
           // On a bridge even a large party stays within the tunnel, at most two abreast.
           const across = bridge ? (member % 2 - (Math.min(size, 2) - 1) / 2) * 0.62 : (member - (size - 1) / 2) * 0.55;
@@ -1128,27 +1194,47 @@ export class PeopleLayer {
           if (corner?.inside) continue;
           const place = row ? placeInClaimRow(row,member,size,x,y,!owned?.length)
             : owned?.length ? carryingPlace(member,size,x,y,heading,dx*dx+dy*dy>0.0004) : undefined;
-          const seat = (people.seat[id] + member) * 3;
           const spot = atTill?.[member];
           const reading = member ? undefined : pass;
-          const footX = sitting ? seats[seat] : reading?.x ?? corner?.x ?? place?.[0] ?? spot?.[0] ?? x - s * across - c * back;
-          const footY = sitting ? seats[seat+1] : reading?.y ?? corner?.y ?? place?.[1] ?? spot?.[1] ?? y + c * across - s * back;
+          const baseX = reading?.x ?? corner?.x ?? place?.[0] ?? spot?.[0] ?? x - s * across - c * back;
+          const baseY = reading?.y ?? corner?.y ?? place?.[1] ?? spot?.[1] ?? y + c * across - s * back;
+          const baseFace = member && spot ? Math.atan2(y - baseY, x - baseX) : reading?.face ?? corner?.face ?? heading;
+          const sp = this.seatPoses[Math.min(member, MAX_PARTY_MEMBERS - 1)];
+          this.seatMoves.step(id, member, serialFar, this.time, false, Boolean(sitting), people.seat[id], this.fittings, baseX, baseY, baseFace, baseX, baseY, baseFace, speedFar, true, this.farPoses, sp);
+          const farBlend = sp.active ? sp.blend : sitting ? 1 : 0;
+          const seatIdx = sp.active ? this.seatMoves.seatOf(id, member, serialFar) : sitting ? people.seat[id] + member : -1;
+          const footX = sp.active ? sp.x : sitting ? seats[seatIdx * 3] : baseX;
+          const footY = sp.active ? sp.y : sitting ? seats[seatIdx * 3 + 1] : baseY;
+          if (member < MAX_PARTY_MEMBERS) {
+            this.farPoses[member].x = footX;
+            this.farPoses[member].y = footY;
+          }
           const feet = corner?.feet ?? h - grade * back;
-          const face = sitting ? seats[seat+2] : member && spot ? Math.atan2(y - footY, x - footX) : reading?.face ?? corner?.face ?? heading;
-          const faceCos = reading || corner || sitting || spot ? Math.cos(face) : c, faceSin = reading || corner || sitting || spot ? Math.sin(face) : s;
+          const face = sp.active ? sp.face : sitting ? seats[seatIdx * 3 + 2] : baseFace;
+          const faceCos = sp.active || reading || corner || sitting || spot ? Math.cos(face) : c, faceSin = sp.active || reading || corner || sitting || spot ? Math.sin(face) : s;
           if (hasBag) {
-            const trail = walking || bridge ? TRAILING_BAG : -.05;
-            const right = turn ? 0 : walking ? 0.30 : 0.42;
+            const farWalking = (walking && (!sp.active || sp.rejoining)) || Boolean(bridge);
+            const trail = farWalking ? TRAILING_BAG : -.05;
+            const right = turn ? 0 : farWalking ? 0.30 : 0.42;
             const sill = entered >= backInFile + TRAILING_BAG - .0001 ? door : undefined;
             const bx = sill?.x ?? footX-faceCos*trail+faceSin*right;
             const by = sill?.y ?? footY-faceSin*trail-faceCos*right;
             const bh = sill?.height ?? feet-grade*trail;
-            const key = receipts?.[member] ?? carryOnKey(people.serial[id], member);
+            const key = receipts?.[member] ?? carryOnKey(serialFar, member);
             const style = receipts?.[member]!==undefined ? checkedStyle(key) : personalStyle(key,people.role[id]===ROLE.crew);
-            const parked = sitting && !bridge && !owned?.length && !pass && people.role[id] === ROLE.passenger &&
-              key < 0 && this.atGate(people.seat[id] + member) ? travelModel(this.models, style, key) : undefined;
-            const matrix = parked ? parkRoller(this.matrix, parked, footX, footY, feet, face)
-              : placement(this.matrix, bx, by, bh, face);
+            const gateBag = seatIdx >= 0 && !bridge && !owned?.length && !pass && people.role[id] === ROLE.passenger &&
+              key < 0 && this.atGate(seatIdx) ? travelModel(this.models, style, key) : undefined;
+            let targetBag: THREE.Matrix4;
+            if (gateBag && farBlend >= 1) {
+              targetBag = parkRoller(this.bagTargetMatrix, gateBag, footX, footY, feet, face);
+            } else if (gateBag && farBlend > 0) {
+              placement(this.bagWalkMatrix, bx, by, bh, face);
+              parkRoller(this.bagParkMatrix, gateBag, footX, footY, feet, face);
+              targetBag = blendBagMatrix(this.bagTargetMatrix, this.bagWalkMatrix, this.bagParkMatrix, farBlend);
+            } else {
+              targetBag = placement(this.bagTargetMatrix, bx, by, bh, face);
+            }
+            const matrix = this.seatMoves.smoothBag(id, member, serialFar, this.time, false, sp.active && !sill, targetBag, this.matrix);
             this.farBags.add(key, matrix, style, 0, 1, gain);
             this.recordBag(key, matrix.elements[12], -matrix.elements[14], matrix.elements[13] + 0.3);
           }
@@ -1156,7 +1242,10 @@ export class PeopleLayer {
           const mx=at?.x ?? footX, my=at?.y ?? footY;
           const mh = at?.height ?? feet;
           const child = member > 1 && size > 2;
-          const farHeight = sitting ? (child ? SEATED_CHILD : SEATED_ADULT) : (child ? 1.25 : 1.72);
+          const standFar = child ? 1.25 : 1.72;
+          const seatFar = child ? SEATED_CHILD : SEATED_ADULT;
+          const smoothFar = farBlend * farBlend * (3 - 2 * farBlend);
+          const farHeight = standFar + (seatFar - standFar) * smoothFar;
           if (owned?.length) {
             const tall=member>=2 && size>=3 ? 1 : 0.94+(mix(people.serial[id],31+member)%120)/1000;
             const walked=this.walked[id];
@@ -1177,7 +1266,7 @@ export class PeopleLayer {
           matrices[o + 2] = -faceSin;
           matrices[o + 3] = 0;
           matrices[o + 4] = 0;
-          matrices[o + 5] = sitting ? farHeight / 1.74 : child ? 0.72 : 1;
+          matrices[o + 5] = farBlend > 0 ? farHeight / 1.74 : child ? 0.72 : 1;
           matrices[o + 6] = 0;
           matrices[o + 7] = 0;
           matrices[o + 8] = faceSin;
