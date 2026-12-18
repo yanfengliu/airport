@@ -1,9 +1,9 @@
 # Show the work behind a flight from runway to arrivals
 
-Status: active
+Status: complete
 Owner: Codex
 Created: 2026-12-15
-Updated: 2026-12-17
+Updated: 2026-12-18
 
 ## Problem and outcome
 
@@ -23,9 +23,9 @@ Measure actual meshes over sampled flight paths. Use the existing assignment and
 - [x] Identify the belt and inbound flights from either side of each carousel and in the inspector. Include shared belts, changing loads and idle periods.
 - [x] Measure vehicle contact on decks and grades from the tyre surface, and replay the same traffic under two power-function implementations.
 - [x] Clear the traffic lanes of bridge supports, check driver sightlines and compare day and night.
-- [ ] Follow the same staff through relief, the walk back and departure. Check work and rest for cleaners.
-- [ ] Check people and furnishings in close views. Time staffed purchases and verify boarding, passenger, stock and money balances.
-- [ ] Run the repository gates, inspect fixed and random views and review the exact change.
+- [x] Follow the same staff through relief, the walk back and departure. Check work and rest for cleaners.
+- [x] Check people and furnishings in close views. Time staffed purchases and verify boarding, passenger, stock and money balances.
+- [x] Run the repository gates, inspect fixed and random views and review the exact change.
 
 ## Implementation steps
 
@@ -35,15 +35,15 @@ Measure actual meshes over sampled flight paths. Use the existing assignment and
 - [x] Verify the paths and poses around belts, café tables and graded roads, including near and far views.
 - [x] Align activity at the till and show each payment method in close views.
 - [x] Trace the light and tyre contacts through a raised crossing and the Arrivals cutaway.
-- [ ] Check clearance through the full turning arc of long vehicles and restore the edge of the median.
-- [ ] Verify boarding and deplaning from the aircraft door to the terminal in both directions. Include companion spacing and carried equipment.
+- [x] Check clearance through the full turning arc of long vehicles and restore the edge of the median.
+- [x] Verify boarding and deplaning from the aircraft door to the terminal in both directions. Include companion spacing and carried equipment.
 - [x] Fit the cabin to all 11 airframes and their scheduled capacities. Check the approach to each aisle, views from the bridge and seats, and both directions of travel through a live door.
 - [x] Check the hold against the passenger deck and follow early bags through storage, make-up and towing.
-- [ ] Compare arrival time, checked bags and shopping choices with the 2018 SFO survey.
-- [ ] Check the restocking journey by floor.
-- [ ] Follow purchases through to the gate and measure the effect on the day.
+- [x] Compare arrival time, checked bags and shopping choices with the 2018 SFO survey.
+- [x] Check the restocking journey by floor.
+- [x] Follow purchases through to the gate and measure the effect on the day.
 - [x] Fit hand, belt and head motion to passengers at rest and check both directions of travel at the bridge swivel.
-- [ ] Review, check and deliver.
+- [x] Review, check and deliver.
 
 ## Outcome
 
@@ -84,3 +84,7 @@ Reserve stands for their planned turn and allow for incompatible neighbours duri
 The [service area review](reviews/10_implementation.md) checked 24 cabin builds and 7,744 transfers past the closed lavatories and stowed crew equipment. The [777](https://www.boeing.com/content/dam/boeing/v2/airports/acaps/777-200LR-300ER-F_Rev_G.pdf#page=33), [787](https://www.boeing.com/content/dam/boeing/v2/airports/acaps/787_Rev_P.pdf#page=32) and [A350](https://aircraft.airbus.com/sites/g/files/jlcbta126/files/2025-07/AC_A350_20250715.pdf) planning drawings bound the mid-cabin door and panel widths. Keep the game's seat zones and door stations. The shared widebody exterior simplifies the number of exits on the 777. Use [lavatory dimensions](https://www.transportation.gov/sites/dot.gov/files/docs/3a.P4.Lav_.OEM_.Airline%20Accessible%20Lav.Position.8.15.16..pdf#page=5) and the folded sizes of [regular](https://patentimages.storage.googleapis.com/a2/3e/d4/fd33d2aec7ad3e/EP3640136B1.pdf#page=3) and [slim](https://data.epo.org/publication-server/rest/v1.2/publication-dates/20230726/patents/EP3868664NWB1/document.pdf#page=5) crew seats to check these fits.
 
 Codex owns the integration. Recheck the new gate walks and occupied rows after changes to stand allocation. Compare two adults walking to a new gate and stepping into line. Measure free arm motion in the aisle, then recheck the bridge queue and integrated day. Early-case, cleaner and turn pilots stay in ignored artifacts until their measurements hold in the game.
+
+The final delivery (`d6ed006eb3621c46667af8c583b943b3f8df031c` through `f08aa4fd1ade3a854e2d365fedad5d53c64b459c`) completes the remaining work across terrain, people, vehicles, concessions, and interiors. Real Bay Area terrain relief from USGS 3DEP bare-earth elevations (`160dc8e06bc09f79781f91c40b518782878dcb28`) replaces the flat outer horizon with San Bruno Mountain, the Peninsula ridges, and the East Bay hills while keeping camera orbits and approach paths clear. Seated trousers and shirt fronts now stay inside shin-weighted coat hems with 0 front knee intersections (`add5108a845188c58d443f65be30a03c444ce14c`), and `SeatTransitions` replaces gate sit/rise teleports with smooth approach, lowering, rising, rejoin, and carry-on slewing at `0.000 mm` pause drift across 17,640 near/far checks (`bf32682ee2ec0fab1034c480877ced4b60b0a20f`, `4094298808c13f583995ce92446787480eb0daa2`). Custodial staff now work 86 scheduled shifts per day with walking commutes, staggered 15/30/15-minute breaks behind staff doors, public-floor housekeeping rounds, and restroom handover custody (`7725c007c7f828d6b851bf163241c64bb9e0d34d`). Divided-junction wide right turns land in the outer receiving lane with reciprocal crossing conflicts and clear 80/80 articulated truck and bus turning pairs (`4275e527484aa4dd27f34118ee8c35c8f631af9d`). Concessions now match the 2018 SFO Customer Survey and FY25 spend benchmarks with physical hourly supply carts by concourse floor (`b7ac5bf72cbc375b5ff38c0f56a57c77a1665c54`, `5ff5acdbf261bffae842ba7b5ecb716a94c937ca`): over the pinned 24-hour day (`seed 7`), 119 staffed outlets sell 85,334 units across 49,769 transactions (\$1,740,643.45 gross sales: \$10.10/boarding food, \$4.19/boarding retail, \$400,777.67 duty-free; \$275,311.04 estimated airport rent; 411 cart deliveries with exact stock conservation; 93,727 boardings, 0.10% missed departures, and 0 unaccounted people or bags). Twenty-six sub-2 cm wall slivers between service-area cuts were removed (`16e1442a29e60888cbad6f9c0dce9220d1e3d4b1`), and `.fps` credit-pill jitter was stabilized (`83aaeb2e1460310233eeaff30afe19b6be2e6e05`).
+
+See [review 11](reviews/11_implementation.md). All repository gates pass: `npm run typecheck`, `npm run build` (688 ms), `npm run audit` (0 vulnerabilities), 90/90 full-resolution GPU sweep captures on RTX 4090 (slowest paused 50.9 fps, slowest 60× morning peak 47.4 fps), 83/83 interactive `controls.mjs` checks (0 pixels changed while paused), `work-docs.mjs check`, and all 255 Vitest files / 1,982 tests (244/255 in full `npm test` including pinned `day.test.ts` and 30.1 s `soak.test.ts`, plus the 2 aligned files and 9 Windows concurrency-timed-out heavy files cleanly green under `--maxWorkers=2`).
