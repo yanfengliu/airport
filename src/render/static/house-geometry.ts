@@ -5,11 +5,13 @@
 import { MeshBuilder, mix, rgb, shade, type RGB } from '../builder.ts';
 
 export interface HouseBuilders {
-  /** Textured residential siding/stucco walls with multi-pane windows (lit at night). */
+  /** Textured residential siding/stucco walls with multi-pane windows (lit at night, casts shadows). */
   houseWalls: MeshBuilder;
-  /** Matte architectural trim: concrete plinths, fascia, soffits, doors, porches, chimneys. */
+  /** Shadow-casting matte architecture: gable ends, chimneys, porch roofs/columns, clerestory caps. */
   trim: MeshBuilder;
-  /** Shingled / tiled pitched roof slopes with horizontal course UVs. */
+  /** Flush matte trim (plinths, fascia, doors, garage doors, vents): receives shadows without shadow-pass cost. */
+  detail?: MeshBuilder;
+  /** Shingled / tiled pitched roof slopes with horizontal course UVs (casts shadows). */
   roofs: MeshBuilder;
 }
 
@@ -160,6 +162,101 @@ function texturedWalls(
   }
 }
 
+/** Add a single outward-facing quad on wall v = vWall facing +v (sign=+1) or -v (sign=-1). Zero wasted back faces! */
+function frontQuadV(
+  b: MeshBuilder,
+  f: LocalFrame,
+  u0: number,
+  u1: number,
+  vWall: number,
+  sign: 1 | -1,
+  h0: number,
+  h1: number,
+  color: RGB,
+): void {
+  if (u1 <= u0 || h1 <= h0) return;
+  const [ax, ay] = f.at(u0, vWall);
+  const [bx, by] = f.at(u1, vWall);
+  const nx = f.nx * sign;
+  const ny = f.ny * sign;
+  const a = b.vertex(ax, ay, h0, nx, ny, 0, color);
+  const bb = b.vertex(bx, by, h0, nx, ny, 0, color);
+  const cc = b.vertex(bx, by, h1, nx, ny, 0, color);
+  const d = b.vertex(ax, ay, h1, nx, ny, 0, color);
+  if (sign > 0) b.quad(bb, a, d, cc);
+  else b.quad(a, bb, cc, d);
+}
+
+/** Add a single outward-facing quad on wall u = uWall facing +u (sign=+1) or -u (sign=-1). */
+function frontQuadU(
+  b: MeshBuilder,
+  f: LocalFrame,
+  uWall: number,
+  sign: 1 | -1,
+  v0: number,
+  v1: number,
+  h0: number,
+  h1: number,
+  color: RGB,
+): void {
+  if (v1 <= v0 || h1 <= h0) return;
+  const [ax, ay] = f.at(uWall, v0);
+  const [bx, by] = f.at(uWall, v1);
+  const nx = f.ux * sign;
+  const ny = f.uy * sign;
+  const a = b.vertex(ax, ay, h0, nx, ny, 0, color);
+  const bb = b.vertex(bx, by, h0, nx, ny, 0, color);
+  const cc = b.vertex(bx, by, h1, nx, ny, 0, color);
+  const d = b.vertex(ax, ay, h1, nx, ny, 0, color);
+  if (sign > 0) b.quad(a, bb, cc, d);
+  else b.quad(bb, a, d, cc);
+}
+
+/** Add 4 vertical perimeter walls (no hidden top or bottom face) for plinths and fascia. */
+function localSides(
+  b: MeshBuilder,
+  f: LocalFrame,
+  u0: number,
+  u1: number,
+  v0: number,
+  v1: number,
+  h0: number,
+  h1: number,
+  sideColor: RGB,
+  includeBottom = false,
+): void {
+  if (u1 <= u0 || v1 <= v0 || h1 <= h0) return;
+  const p0 = f.at(u0, v0);
+  const p1 = f.at(u1, v0);
+  const p2 = f.at(u1, v1);
+  const p3 = f.at(u0, v1);
+  const corners = [p0, p1, p2, p3];
+  const normals: [number, number][] = [
+    [-f.nx, -f.ny],
+    [f.ux, f.uy],
+    [f.nx, f.ny],
+    [-f.ux, -f.uy],
+  ];
+  for (let s = 0; s < 4; s += 1) {
+    const [ax, ay] = corners[s];
+    const [bx, by] = corners[(s + 1) % 4];
+    const [nx, ny] = normals[s];
+    const a = b.vertex(ax, ay, h0, nx, ny, 0, sideColor);
+    const bb = b.vertex(bx, by, h0, nx, ny, 0, sideColor);
+    const cc = b.vertex(bx, by, h1, nx, ny, 0, sideColor);
+    const d = b.vertex(ax, ay, h1, nx, ny, 0, sideColor);
+    b.quad(a, bb, cc, d);
+  }
+  if (includeBottom) {
+    const bot = shade(sideColor, 0.72);
+    const b0 = b.vertex(p0[0], p0[1], h0, 0, 0, -1, bot);
+    const b1 = b.vertex(p1[0], p1[1], h0, 0, 0, -1, bot);
+    const b2 = b.vertex(p2[0], p2[1], h0, 0, 0, -1, bot);
+    const b3 = b.vertex(p3[0], p3[1], h0, 0, 0, -1, bot);
+    b.quad(b3, b2, b1, b0);
+  }
+}
+
 /** Add a solid matte box in the house's local (u, v, h) frame. */
 function localBox(
   b: MeshBuilder,
@@ -289,7 +386,7 @@ function roofTri(
   else b.tri(va, vp, vb);
 }
 
-/** Add crisp eave fascia band + shadowed soffit slab underneath a rectangular roof overhang. */
+/** Add crisp eave fascia band + shadowed soffit underneath a rectangular roof overhang (no buried top face). */
 function eaveRim(
   trim: MeshBuilder,
   f: LocalFrame,
@@ -300,10 +397,10 @@ function eaveRim(
   eave: number,
   trimColor: RGB,
 ): void {
-  localBox(trim, f, u0, u1, v0, v1, eave - FASCIA_H, eave + 0.01, trimColor, shade(trimColor, 0.9), true);
+  localSides(trim, f, u0, u1, v0, v1, eave - FASCIA_H, eave + 0.01, trimColor, true);
 }
 
-/** Add a brick or stucco chimney with dark cap on a roof slope. */
+/** Add a brick or stucco chimney with concrete crown cap on a roof slope (12 tris total). */
 function addChimney(
   trim: MeshBuilder,
   f: LocalFrame,
@@ -315,14 +412,12 @@ function addChimney(
 ): void {
   const halfU = 0.34;
   const halfV = 0.28;
-  localBox(trim, f, u - halfU, u + halfU, v - halfV, v + halfV, baseH, topH, chimneyColor, shade(chimneyColor, 0.85));
-  // Concrete crown + flue cap.
+  localSides(trim, f, u - halfU, u + halfU, v - halfV, v + halfV, baseH, topH, chimneyColor);
   const cap = rgb(0xc8c4bc);
-  localBox(trim, f, u - halfU - 0.06, u + halfU + 0.06, v - halfV - 0.06, v + halfV + 0.06, topH, topH + 0.1, cap, cap);
-  localBox(trim, f, u - 0.14, u + 0.14, v - 0.14, v + 0.14, topH + 0.1, topH + 0.26, rgb(0x4c4e52));
+  localBox(trim, f, u - halfU - 0.05, u + halfU + 0.05, v - halfV - 0.05, v + halfV + 0.05, topH, topH + 0.12, cap, rgb(0x52555a));
 }
 
-/** Add a front entry door, frame, stoop, and small protective awning on wall v = vWall facing +v (sign = +1) or -v (sign = -1). */
+/** Add a front entry door, frame, stoop, and optional awning on wall v = vWall (18 tris total vs 42). */
 function addEntryDoor(
   trim: MeshBuilder,
   f: LocalFrame,
@@ -333,19 +428,12 @@ function addEntryDoor(
   pal: HousePalette,
   withAwning: boolean,
 ): void {
-  const out = sign * 0.06;
-  const vA = sign > 0 ? vWall - 0.01 : vWall + out;
-  const vB = sign > 0 ? vWall + out : vWall + 0.01;
   const doorTop = Math.min(eave - 0.25, PLINTH_H + 2.08);
   if (doorTop <= PLINTH_H + 1.4) return;
-  // White/cream door casing surround.
-  localBox(trim, f, uCenter - 0.62, uCenter + 0.62, vA, vB, PLINTH_H, doorTop + 0.1, pal.trim);
-  // Painted / timber door leaf proud by 2 cm.
-  const dOut = sign * 0.08;
-  const dvA = sign > 0 ? vWall : vWall + dOut;
-  const dvB = sign > 0 ? vWall + dOut : vWall;
-  localBox(trim, f, uCenter - 0.48, uCenter + 0.48, dvA, dvB, PLINTH_H + 0.02, doorTop, pal.door);
-  // Small concrete front step (stays within 0.28 m of wall, inside overhang envelope).
+  // Crisp flush door casing & painted door leaf (2 outward quads = 4 tris, proud by 3 & 5 cm).
+  frontQuadV(trim, f, uCenter - 0.62, uCenter + 0.62, vWall + sign * 0.03, sign, PLINTH_H, doorTop + 0.1, pal.trim);
+  frontQuadV(trim, f, uCenter - 0.48, uCenter + 0.48, vWall + sign * 0.055, sign, PLINTH_H + 0.02, doorTop, pal.door);
+  // Concrete front stoop (stays within 0.26 m of wall, inside overhang envelope).
   const stepA = sign > 0 ? vWall : vWall - 0.26;
   const stepB = sign > 0 ? vWall + 0.26 : vWall;
   localBox(trim, f, uCenter - 0.72, uCenter + 0.72, stepA, stepB, 0, PLINTH_H, shade(pal.plinth, 1.08));
@@ -356,7 +444,7 @@ function addEntryDoor(
   }
 }
 
-/** Add a panelled residential roll-up garage door on wall v = vWall (facing `sign` in ±v). */
+/** Add a panelled residential roll-up garage door with top transom glass on wall v = vWall (6 tris total vs 60!). */
 function addGarageDoor(
   trim: MeshBuilder,
   f: LocalFrame,
@@ -369,29 +457,13 @@ function addGarageDoor(
 ): void {
   const top = Math.min(eave - 0.3, 2.28);
   if (top < 1.85 || halfSpan < 1.05) return;
-  // Frame trim.
-  const fOut = sign * 0.05;
-  const fvA = sign > 0 ? vWall - 0.01 : vWall + fOut;
-  const fvB = sign > 0 ? vWall + fOut : vWall + 0.01;
-  localBox(trim, f, uCenter - halfSpan - 0.12, uCenter + halfSpan + 0.12, fvA, fvB, 0.02, top + 0.12, pal.trim);
-  // Main garage door slab.
-  const dOut = sign * 0.07;
-  const dvA = sign > 0 ? vWall : vWall + dOut;
-  const dvB = sign > 0 ? vWall + dOut : vWall;
-  localBox(trim, f, uCenter - halfSpan, uCenter + halfSpan, dvA, dvB, 0.04, top, pal.garage);
-  // Subtle horizontal sectional panel shadow ribs + dark top transom lites.
-  const rOut = sign * 0.085;
-  const rvA = sign > 0 ? vWall : vWall + rOut;
-  const rvB = sign > 0 ? vWall + rOut : vWall;
-  const seam = shade(pal.garage, 0.78);
-  for (const h of [0.58, 1.12, 1.66]) {
-    if (h < top - 0.2) localBox(trim, f, uCenter - halfSpan + 0.04, uCenter + halfSpan - 0.04, rvA, rvB, h, h + 0.04, seam);
-  }
-  const glass = rgb(0x36434f);
-  localBox(trim, f, uCenter - halfSpan + 0.24, uCenter + halfSpan - 0.24, rvA, rvB, top - 0.36, top - 0.12, glass);
+  // Frame trim + sectional door face + upper transom window strip (3 outward quads = 6 tris).
+  frontQuadV(trim, f, uCenter - halfSpan - 0.12, uCenter + halfSpan + 0.12, vWall + sign * 0.03, sign, 0.02, top + 0.12, pal.trim);
+  frontQuadV(trim, f, uCenter - halfSpan, uCenter + halfSpan, vWall + sign * 0.055, sign, 0.04, top, pal.garage);
+  frontQuadV(trim, f, uCenter - halfSpan + 0.22, uCenter + halfSpan - 0.22, vWall + sign * 0.075, sign, top - 0.36, top - 0.12, rgb(0x36434f));
 }
 
-/** Add a gable end triangle plus a louvered attic vent on wall u = uEnd. */
+/** Add a gable end triangle plus a louvered attic vent on wall u = uEnd (5 tris total vs 21). */
 function addGableTriangle(
   trim: MeshBuilder,
   f: LocalFrame,
@@ -415,16 +487,12 @@ function addGableTriangle(
   const p = trim.vertex(px, py, top, nx, ny, 0, wall);
   if (sign === 1) trim.tri(r, l, p);
   else trim.tri(l, r, p);
-  // Small louvered attic vent in the gable peak when tall enough.
+  // Flush louvered attic vent in the gable peak when tall enough (2 quads = 4 tris, drawn on detail).
   const rise = top - eave;
   if (rise >= 1.25) {
     const vH = eave + rise * 0.45;
-    const uA = sign > 0 ? uEnd - 0.01 : uEnd - 0.06;
-    const uB = sign > 0 ? uEnd + 0.06 : uEnd + 0.01;
-    localBox(trim, f, uA, uB, vm - 0.34, vm + 0.34, vH, vH + 0.36, trimColor);
-    const uVA = sign > 0 ? uEnd : uEnd - 0.08;
-    const uVB = sign > 0 ? uEnd + 0.08 : uEnd;
-    localBox(trim, f, uVA, uVB, vm - 0.26, vm + 0.26, vH + 0.06, vH + 0.3, rgb(0x4a4d52));
+    frontQuadU(trim, f, uEnd + sign * 0.03, sign, vm - 0.34, vm + 0.34, vH, vH + 0.36, trimColor);
+    frontQuadU(trim, f, uEnd + sign * 0.055, sign, vm - 0.26, vm + 0.26, vH + 0.06, vH + 0.3, rgb(0x4a4d52));
   }
 }
 
@@ -496,8 +564,8 @@ function addPitchedRoof(
   const halfU = (u1 - u0) / 2;
   const halfV = (v1 - v0) / 2;
 
-  // Fascia trim + shadowed soffit under the eaves.
-  eaveRim(builders.trim, f, L0, L1, W0, W1, eave, pal.trim);
+  // Fascia trim + shadowed soffit under the eaves (non-shadowing detail buffer when provided).
+  eaveRim(builders.detail ?? builders.trim, f, L0, L1, W0, W1, eave, pal.trim);
 
   if (kind === 'hipped') {
     const inset = Math.min(halfU, halfV * 0.85);
@@ -518,10 +586,6 @@ function addPitchedRoof(
     }
     roofTri(builders.roofs, [a1[0], a1[1], eave], [a2[0], a2[1], eave], [r1[0], r1[1], top], pal.roof);
     roofTri(builders.roofs, [a3[0], a3[1], eave], [a0[0], a0[1], eave], [r0[0], r0[1], top], pal.roof);
-    // Subtle ridge cap beam.
-    if (ru1 - ru0 > 0.25) {
-      localBox(builders.trim, f, ru0, ru1, vm - 0.12, vm + 0.12, top - 0.04, top + 0.07, shade(pal.roof, 0.82));
-    }
     return;
   }
 
@@ -568,11 +632,10 @@ function addPitchedRoof(
       if (sign === 1) builders.trim.quad(va, vb, vc, vd);
       else builders.trim.quad(vb, va, vd, vc);
     }
-    localBox(builders.trim, f, ru0, ru1, vm - 0.11, vm + 0.11, top - 0.04, top + 0.06, shade(pal.roof, 0.82));
     return;
   }
 
-  // Classic gable roof with two slopes + gable triangles + ridge cap.
+  // Classic gable roof with two slopes + gable triangles.
   const a0 = f.at(L0, W0);
   const a1 = f.at(L1, W0);
   const a2 = f.at(L1, W1);
@@ -583,7 +646,6 @@ function addPitchedRoof(
   roofQuad(builders.roofs, [a2[0], a2[1], eave], [a3[0], a3[1], eave], [r0[0], r0[1], top], [r1[0], r1[1], top], pal.roof);
   addGableTriangle(builders.trim, f, u1, 1, v0, v1, eave, top, pal.wall, pal.trim);
   addGableTriangle(builders.trim, f, u0, -1, v0, v1, eave, top, pal.wall, pal.trim);
-  localBox(builders.trim, f, L0, L1, vm - 0.11, vm + 0.11, top - 0.04, top + 0.06, shade(pal.roof, 0.82));
 }
 
 /**
@@ -606,11 +668,12 @@ export function buildDetailedHouse(
   const uOffset = Math.floor(frac(h * 31.7) * 8) * 3.2;
   const frontSign: 1 | -1 = frac(h * 19.3) < 0.5 ? 1 : -1;
   const over = Math.min(0.34, Math.min(hl, hw) * 0.14);
+  const det = builders.detail ?? builders.trim;
 
   if (style === 'shed') {
     const rise = Math.min(1.4, hw * 0.55);
     const eave = Math.max(2.0, height - rise);
-    localBox(builders.trim, f, -hl, hl, -hw, hw, 0, 0.22, pal.plinth);
+    localSides(det, f, -hl, hl, -hw, hw, 0, 0.22, pal.plinth);
     texturedWalls(builders.houseWalls, f, -hl, hl, -hw, hw, 0.22, eave, pal.wall, uOffset, 1);
     addPitchedRoof(builders, f, -hl, hl, -hw, hw, eave, rise, over, frac(h * 7.1) < 0.5 ? 'gable' : 'hipped', pal);
     return style;
@@ -619,19 +682,19 @@ export function buildDetailedHouse(
   if (style === 'midCentury') {
     // Bay Area Mid-Century Modern / Spanish stucco flat-roof home with stepped clerestory monitor.
     const mainH = Math.max(3.2, height - 0.75);
-    localBox(builders.trim, f, -hl, hl, -hw, hw, 0, PLINTH_H, pal.plinth);
+    localSides(det, f, -hl, hl, -hw, hw, 0, PLINTH_H, pal.plinth);
     texturedWalls(builders.houseWalls, f, -hl, hl, -hw, hw, PLINTH_H, mainH, pal.wall, uOffset);
     // Cantilevered fascia slab + parapet coping.
-    eaveRim(builders.trim, f, -hl - over, hl + over, -hw - over, hw + over, mainH, pal.trim);
+    eaveRim(det, f, -hl - over, hl + over, -hw - over, hw + over, mainH, pal.trim);
     localBox(builders.trim, f, -hl, hl, -hw, hw, mainH, mainH + 0.32, shade(pal.wall, 0.92), shade(pal.roof, 1.1));
     // Raised central clerestory pop-up volume with glowing windows at night.
     const clU = hl * 0.52;
     const clV = hw * 0.52;
     const clTop = mainH + 1.05;
     texturedWalls(builders.houseWalls, f, -clU, clU, -clV, clV, mainH + 0.2, clTop, shade(pal.wall, 0.96), uOffset + 3.2, 1);
-    eaveRim(builders.trim, f, -clU - 0.22, clU + 0.22, -clV - 0.22, clV + 0.22, clTop, pal.trim);
-    addEntryDoor(builders.trim, f, -hl * 0.28, hw * frontSign, frontSign, mainH, pal, true);
-    if (hl >= 4.6) addGarageDoor(builders.trim, f, hl * 0.42, Math.min(2.1, hl * 0.34), hw * frontSign, frontSign, mainH, pal);
+    localBox(builders.trim, f, -clU - 0.22, clU + 0.22, -clV - 0.22, clV + 0.22, clTop - FASCIA_H, clTop + 0.02, pal.trim, shade(pal.trim, 0.9), true);
+    addEntryDoor(det, f, -hl * 0.28, hw * frontSign, frontSign, mainH, pal, true);
+    if (hl >= 4.6) addGarageDoor(det, f, hl * 0.42, Math.min(2.1, hl * 0.34), hw * frontSign, frontSign, mainH, pal);
     return style;
   }
 
@@ -646,12 +709,12 @@ export function buildDetailedHouse(
     const mainV1 = frontSign > 0 ? hw - setback : hw;
 
     // Concrete foundation plinth for main wing + forward garage/living wing.
-    localBox(builders.trim, f, -hl, hl, mainV0, mainV1, 0, PLINTH_H, pal.plinth);
-    localBox(builders.trim, f, wingSplit, hl, -hw, hw, 0, PLINTH_H, pal.plinth);
+    localSides(det, f, -hl, hl, mainV0, mainV1, 0, PLINTH_H, pal.plinth);
+    localSides(det, f, wingSplit, hl, -hw, hw, 0, PLINTH_H, pal.plinth);
     // Recessed covered front porch slab inside the footprint!
     const porchV0 = frontSign > 0 ? mainV1 : -hw;
     const porchV1 = frontSign > 0 ? hw : mainV0;
-    localBox(builders.trim, f, -hl + 0.2, wingSplit, porchV0, porchV1, 0, PLINTH_H, shade(pal.plinth, 1.08));
+    localBox(det, f, -hl + 0.2, wingSplit, porchV0, porchV1, 0, PLINTH_H, shade(pal.plinth, 1.08));
 
     // Textured residential walls for both intersecting volumes.
     texturedWalls(builders.houseWalls, f, -hl, hl, mainV0, mainV1, PLINTH_H, eave, pal.wall, uOffset);
@@ -672,7 +735,7 @@ export function buildDetailedHouse(
     const wVFront = frontSign > 0 ? hw + over : -hw - over;
     const wVBack = (mainV0 + mainV1) / 2;
     // Keep fascia only over the forward wing front/outer overhang, never jutting behind the main ridge.
-    eaveRim(builders.trim, f, wU0, wU1, Math.min(wVFront, frontSign > 0 ? mainV1 : mainV0), Math.max(wVFront, frontSign > 0 ? mainV1 : mainV0), eave, pal.trim);
+    eaveRim(det, f, wU0, wU1, Math.min(wVFront, frontSign > 0 ? mainV1 : mainV0), Math.max(wVFront, frontSign > 0 ? mainV1 : mainV0), eave, pal.trim);
     const fl = f.at(wU0, wVFront);
     const fr = f.at(wU1, wVFront);
     const bl = f.at(wU0, wVBack);
@@ -691,17 +754,17 @@ export function buildDetailedHouse(
     if (frontSign > 0) builders.trim.tri(vgr, vgl, vgp);
     else builders.trim.tri(vgl, vgr, vgp);
 
-    // Porch roof slab + slender white porch columns inside the setback nook.
+    // Porch roof slab + two slender white porch columns inside the setback nook.
     const porchCoverH = Math.min(eave, 2.75);
-    localBox(builders.trim, f, -hl, wingSplit, porchV0, porchV1, porchCoverH - 0.14, porchCoverH, pal.trim, pal.roof, true);
+    localBox(det, f, -hl, wingSplit, porchV0, porchV1, porchCoverH - 0.14, porchCoverH, pal.trim, pal.roof, true);
     const colV = frontSign > 0 ? hw - 0.14 : -hw + 0.14;
-    for (const colU of [-hl + 0.24, (-hl + wingSplit) / 2, wingSplit - 0.24]) {
-      localBox(builders.trim, f, colU - 0.08, colU + 0.08, colV - 0.08, colV + 0.08, PLINTH_H, porchCoverH - 0.14, pal.trim);
+    for (const colU of [-hl + 0.24, wingSplit - 0.24]) {
+      localSides(det, f, colU - 0.08, colU + 0.08, colV - 0.08, colV + 0.08, PLINTH_H, porchCoverH - 0.14, pal.trim);
     }
 
     // Front entry door inside covered porch + garage door on forward gable wing.
-    addEntryDoor(builders.trim, f, (-hl + wingSplit) / 2, frontSign > 0 ? mainV1 : mainV0, frontSign, porchCoverH, pal, false);
-    addGarageDoor(builders.trim, f, wingUm, Math.min(2.15, wingHalf * 0.72), hw * frontSign, frontSign, eave, pal);
+    addEntryDoor(det, f, (-hl + wingSplit) / 2, frontSign > 0 ? mainV1 : mainV0, frontSign, porchCoverH, pal, false);
+    addGarageDoor(det, f, wingUm, Math.min(2.15, wingHalf * 0.72), hw * frontSign, frontSign, eave, pal);
     if (frac(h * 41.3) < 0.72) {
       addChimney(builders.trim, f, -hl * 0.45, -frontSign * hw * 0.35, eave, eave + rise + 0.75, pal.chimney);
     }
@@ -712,20 +775,9 @@ export function buildDetailedHouse(
   const rise = Math.min(2.45, hw * (style === 'dormerGable' ? 0.72 : 0.62));
   const eave = Math.max(2.95, height - rise);
 
-  // Foundation plinth + textured residential walls with corner trim boards.
-  localBox(builders.trim, f, -hl, hl, -hw, hw, 0, PLINTH_H, pal.plinth);
+  // Foundation plinth + textured residential walls.
+  localSides(det, f, -hl, hl, -hw, hw, 0, PLINTH_H, pal.plinth);
   texturedWalls(builders.houseWalls, f, -hl, hl, -hw, hw, PLINTH_H, eave, pal.wall, uOffset);
-
-  // Subtle exterior corner trim boards on all 4 corners (proud by 3 cm).
-  for (const cu of [-1, 1]) {
-    for (const cv of [-1, 1]) {
-      const uA = cu < 0 ? -hl - 0.03 : hl - 0.14;
-      const uB = cu < 0 ? -hl + 0.14 : hl + 0.03;
-      const vA = cv < 0 ? -hw - 0.03 : hw - 0.14;
-      const vB = cv < 0 ? -hw + 0.14 : hw + 0.03;
-      localBox(builders.trim, f, uA, uB, vA, vB, PLINTH_H, eave - FASCIA_H, pal.trim);
-    }
-  }
 
   const roofKind = style === 'hipped' ? 'hipped' : style === 'craftsman' ? 'jerkinhead' : 'gable';
   addPitchedRoof(builders, f, -hl, hl, -hw, hw, eave, rise, over, roofKind, pal);
@@ -755,9 +807,9 @@ export function buildDetailedHouse(
   // Front entry door + awning, plus attached garage door on wider homes.
   const hasGarage = hl >= 4.9 && hw >= 3.0;
   const doorU = hasGarage ? -hl * 0.34 : 0;
-  addEntryDoor(builders.trim, f, doorU, hw * frontSign, frontSign, eave, pal, true);
+  addEntryDoor(det, f, doorU, hw * frontSign, frontSign, eave, pal, true);
   if (hasGarage) {
-    addGarageDoor(builders.trim, f, hl * 0.36, Math.min(2.15, hl * 0.32), hw * frontSign, frontSign, eave, pal);
+    addGarageDoor(det, f, hl * 0.36, Math.min(2.15, hl * 0.32), hw * frontSign, frontSign, eave, pal);
   }
 
   // Brick/stucco chimney on ~70% of homes.

@@ -132,6 +132,7 @@ describe('surrounding buildings geometry and realism', () => {
       'building-roofs',
       'building-shingles',
       'building-house-walls',
+      'building-house-trim',
       'building-commercial',
       'building-industrial',
     ];

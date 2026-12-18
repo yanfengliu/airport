@@ -77,11 +77,12 @@ export function buildBuildings(
   const roofs = new MeshBuilder();
   const shingled = new MeshBuilder();
   const houseWalls = new MeshBuilder();
+  const houseTrim = new MeshBuilder();
   const commercial = new MeshBuilder();
   const industrial = new MeshBuilder();
 
-  const builders = [plain, windowed, decks, roofs, shingled, houseWalls, commercial, industrial];
-  const houseTargets = { houseWalls, trim: plain, roofs: shingled };
+  const builders = [plain, windowed, decks, roofs, shingled, houseWalls, houseTrim, commercial, industrial];
+  const houseTargets = { houseWalls, trim: plain, detail: houseTrim, roofs: shingled };
 
   for (const b of data.buildings) {
     if (skip(b)) continue;
@@ -270,10 +271,11 @@ export function buildBuildings(
     [roofs, roofMaterial, 'building-roofs'],
   ] as const;
   const extraMeshes = [
-    [shingled, shingleMaterial, 'building-shingles'],
-    [houseWalls, houseWallMaterial, 'building-house-walls'],
-    [commercial, commercialMaterial, 'building-commercial'],
-    [industrial, industrialMaterial, 'building-industrial'],
+    [shingled, shingleMaterial, 'building-shingles', true],
+    [houseWalls, houseWallMaterial, 'building-house-walls', true],
+    [houseTrim, plainMaterial, 'building-house-trim', false],
+    [commercial, commercialMaterial, 'building-commercial', true],
+    [industrial, industrialMaterial, 'building-industrial', true],
   ] as const;
 
   for (const [builder, material, name] of requiredMeshes) {
@@ -281,9 +283,9 @@ export function buildBuildings(
     group.add(mesh);
     cut?.twin(mesh, builder);
   }
-  for (const [builder, material, name] of extraMeshes) {
+  for (const [builder, material, name, castShadow] of extraMeshes) {
     if (builder.vertexCount === 0) continue;
-    const mesh = solidMesh(builder, material, name);
+    const mesh = solidMesh(builder, material, name, castShadow);
     group.add(mesh);
     cut?.twin(mesh, builder);
   }
