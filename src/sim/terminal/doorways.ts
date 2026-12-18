@@ -82,18 +82,23 @@ interface Segment {
   cuts: number[];
 }
 
+/** Minimum wall piece length kept after cutting doorways or service areas, metres (drops floating-point slivers). */
+const MIN_PIECE = 0.02;
+
 /** What is left of a segment between its doorways, as fractions along it. */
 function pieces(s: Segment): [number, number][] {
+  const len = Math.hypot(s.bx - s.ax, s.by - s.ay);
+  if (len < MIN_PIECE) return [];
   const cuts: [number, number][] = [];
   for (let i = 0; i < s.cuts.length; i += 2) cuts.push([s.cuts[i], s.cuts[i + 1]]);
   cuts.sort((p, q) => p[0] - q[0]);
   const out: [number, number][] = [];
   let at = 0;
   for (const [from, to] of cuts) {
-    if (from > at) out.push([at, from]);
+    if ((from - at) * len >= MIN_PIECE) out.push([at, from]);
     at = Math.max(at, to);
   }
-  if (at < 1) out.push([at, 1]);
+  if ((1 - at) * len >= MIN_PIECE) out.push([at, 1]);
   return out;
 }
 

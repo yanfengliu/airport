@@ -22,6 +22,7 @@ import { standsIn } from '../src/sim/behaviour/walking/steering.ts';
 import { ACT, People, ROLE, STEP } from '../src/sim/terminal/people.ts';
 import { buildTerminalPlan, WALL_THROUGH } from '../src/sim/terminal/plan.ts';
 import { Rng } from '../src/sim/rng.ts';
+import { Sim } from '../src/sim/sim.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 
 const layout = loadLayoutFromDisk();
@@ -545,5 +546,26 @@ describe('a walker whose place in a cell lies on a rope or an edge', () => {
     }
     expect(walkers).toBe(6160);
     expect(failures.slice(0, 6)).toEqual([]);
+  });
+
+  it('drops degenerate wall slivers left between touching service areas and across the fitted airport', () => {
+    const wall = [{ floor: 'departures' as const, pts: [0, 0, 10, 0] }];
+    const touching = [
+      { floor: 'departures' as const, x: 3, y: 0, heading: 0.0000001, halfL: 1, halfW: 0.5 },
+      { floor: 'departures' as const, x: 5, y: 0, heading: 0.0000001, halfL: 1, halfW: 0.5 },
+      { floor: 'departures' as const, x: 7, y: 0, heading: 0.0000001, halfL: 1, halfW: 0.5 },
+    ];
+    const opened = openWhereCrossed(wall, [], touching);
+    for (const w of opened.walls) {
+      for (let i = 2; i < w.pts.length; i += 2) {
+        expect(Math.hypot(w.pts[i] - w.pts[i - 2], w.pts[i + 1] - w.pts[i - 1])).toBeGreaterThanOrEqual(0.02);
+      }
+    }
+    const sim = new Sim(loadLayoutFromDisk(), { seed: 7, startTime: 8.5 * 3600, people: true });
+    for (const w of sim.terminals!.plan.walls) {
+      for (let i = 2; i < w.pts.length; i += 2) {
+        expect(Math.hypot(w.pts[i] - w.pts[i - 2], w.pts[i + 1] - w.pts[i - 1])).toBeGreaterThanOrEqual(0.02);
+      }
+    }
   });
 });
