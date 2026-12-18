@@ -105,16 +105,14 @@ function runSequence(opts: RunOpts = {}): { sit: PhaseStats; rise: PhaseStats; p
         return { person, bag };
       };
       const cur = sample();
-      // Mid-sit and mid-rise pause invariance check.
-      if ((k === onset || k === release) && j === 10) {
-        layer.update(people, alpha, distant ? 650 : 12, people.x[id], people.y[id], t);
-        const again = sample();
-        for (let m = 0; m < cur.person.length; m += 1) {
-          pauseDelta = Math.max(pauseDelta, Math.hypot(cur.person[m][0] - again.person[m][0], cur.person[m][1] - again.person[m][1], cur.person[m][2] - again.person[m][2]));
-        }
-        for (let m = 0; m < cur.bag.length; m += 1) {
-          pauseDelta = Math.max(pauseDelta, Math.hypot(cur.bag[m][0] - again.bag[m][0], cur.bag[m][1] - again.bag[m][1], cur.bag[m][2] - again.bag[m][2]));
-        }
+      // Every substep across approach, sit, rise, and rejoin must be bit-identical while paused.
+      layer.update(people, alpha, distant ? 650 : 12, people.x[id], people.y[id], t);
+      const again = sample();
+      for (let m = 0; m < cur.person.length; m += 1) {
+        pauseDelta = Math.max(pauseDelta, Math.hypot(cur.person[m][0] - again.person[m][0], cur.person[m][1] - again.person[m][1], cur.person[m][2] - again.person[m][2]));
+      }
+      for (let m = 0; m < cur.bag.length; m += 1) {
+        pauseDelta = Math.max(pauseDelta, Math.hypot(cur.bag[m][0] - again.bag[m][0], cur.bag[m][1] - again.bag[m][1], cur.bag[m][2] - again.bag[m][2]));
       }
       if (prev) {
         for (let m = 0; m < cur.person.length; m += 1) {

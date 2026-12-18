@@ -5160,6 +5160,8 @@ export class Terminals {
     this.stats.departing.boarded += people.size[person];
     if (people.flags[person] & CONNECTING) this.stats.connecting.boarded += people.size[person];
     this.partiesOf.get(visit.id)?.delete(person);
+    this.shopPlans.delete(person);
+    this.receipts.delete(person);
     people.remove(person);
   }
 
@@ -7286,7 +7288,7 @@ export class Terminals {
 
   private roam(person: number): void {
     const duty = this.shiftsOfCleaners.get(person);
-    if (!duty) return;
+    if (!duty || duty.serial !== this.people.serial[person]) return;
     duty.sweep = undefined;
     if (this.offRounds(person, duty)) return;
     duty.phase = 'ready';

@@ -31,8 +31,6 @@ const _one = new THREE.Vector3(1, 1, 1);
 
 export interface SeatPose {
   active: boolean;
-  /** True while this member's own seat entry/exit path replaces free obstacle clamping. */
-  ownPath: boolean;
   /** True while smoothly rejoining the party's walking formation after standing up. */
   rejoining: boolean;
   /** True while separation may gently nudge this member (TO_ENTRY or REJOIN). */
@@ -203,7 +201,6 @@ export class SeatTransitions {
     if (!seats || !entries) {
       this.clear(slot, serial, now);
       out.active = false;
-      out.ownPath = false;
       out.rejoining = false;
       out.canSeparate = false;
       out.blend = 0;
@@ -228,7 +225,6 @@ export class SeatTransitions {
         this.face[slot] = seats[wantSeat * 3 + 2];
         this.speed[slot] = 0;
         out.active = true;
-        out.ownPath = true;
         out.rejoining = false;
         out.canSeparate = false;
         out.blend = 1;
@@ -240,7 +236,6 @@ export class SeatTransitions {
       } else {
         this.clear(slot, serial, now);
         out.active = false;
-        out.ownPath = false;
         out.rejoining = false;
         out.canSeparate = false;
         out.blend = 0;
@@ -251,7 +246,6 @@ export class SeatTransitions {
     if (dt === 0) {
       const ph = this.phase[slot];
       out.active = ph !== FREE;
-      out.ownPath = ph === INTO_SEAT || ph === SEATED || ph === RISING;
       out.rejoining = ph === REJOIN;
       out.canSeparate = ph === TO_ENTRY || ph === REJOIN;
       out.blend = this.blend[slot];
@@ -298,7 +292,6 @@ export class SeatTransitions {
 
     if (ph === FREE) {
       out.active = false;
-      out.ownPath = false;
       out.rejoining = false;
       out.canSeparate = false;
       out.blend = 0;
@@ -355,24 +348,27 @@ export class SeatTransitions {
       } else {
         face = turnToward(face, rejoinFace, maxTurn);
       }
+      const remainPrev = Math.hypot(rejoinX - this.x[slot], rejoinY - this.y[slot]);
       const remain = Math.hypot(rejoinX - x, rejoinY - y);
       const bagReady = !this.bagValid[slot] || this.bagErr[slot] <= 0.02;
-      const done = !crowded && rejoinClear && remain <= Math.max(0.015, stepCap * 0.6) && bagReady;
+      const done = !crowded && rejoinClear && remainPrev <= stepCap && remain <= Math.max(0.015, stepCap * 0.6) && bagReady;
       if (done) {
-        this.phase[slot] = FREE;
-        this.seat[slot] = -1;
-        this.bagValid[slot] = 0;
-        this.bagErr[slot] = 0;
-      } else {
-        this.phase[slot] = REJOIN;
+        // Hand off directly to FREE on this frame so a paused re-read (dt === 0) sees the same
+        // FREE state and matching PartyMemberStore/far base pose with zero drift.
+        this.clear(slot, serial, now);
+        out.active = false;
+        out.rejoining = false;
+        out.canSeparate = false;
+        out.blend = 0;
+        return;
       }
+      this.phase[slot] = REJOIN;
       this.blend[slot] = 0;
       this.x[slot] = x;
       this.y[slot] = y;
       this.face[slot] = face;
-      this.speed[slot] = done ? Math.max(moved / dt, walkSpeed) : moved / dt;
+      this.speed[slot] = Math.max(moved / dt, walkSpeed > 0.18 ? walkSpeed * 0.6 : 0);
       out.active = true;
-      out.ownPath = false;
       out.rejoining = true;
       out.canSeparate = true;
       out.blend = 0;
@@ -389,7 +385,6 @@ export class SeatTransitions {
     if (s < 0 || s * 3 + 2 >= seats.length || s * 2 + 1 >= entries.length) {
       this.clear(slot, serial, now);
       out.active = false;
-      out.ownPath = false;
       out.rejoining = false;
       out.canSeparate = false;
       out.blend = 0;
@@ -477,9 +472,8 @@ export class SeatTransitions {
     this.speed[slot] = moved / dt;
 
     out.active = true;
-    out.ownPath = ph === INTO_SEAT || ph === SEATED || ph === RISING;
-    out.rejoining = false;
-    out.canSeparate = ph === TO_ENTRY;
+    out.rejoining = ph === REJOIN;
+    out.canSeparate = ph === TO_ENTRY || ph === REJOIN;
     out.blend = blend;
     out.x = x;
     out.y = y;
@@ -583,10 +577,10 @@ export class SeatTransitions {
     for (let pass = 0; pass < 2; pass += 1) {
       for (let i = 0; i < count; i += 1) {
         const si = id * MAX_PARTY_MEMBERS + i;
-        const moveI = !seatPoses[i].active || seatPoses[i].canSeparate;
+        const moveI = seatPoses[i].canSeparate;
         for (let j = i + 1; j < count; j += 1) {
           const sj = id * MAX_PARTY_MEMBERS + j;
-          const moveJ = !seatPoses[j].active || seatPoses[j].canSeparate;
+          const moveJ = seatPoses[j].canSeparate;
           if (!moveI && !moveJ) continue;
           const ax = seatPoses[i].active ? this.x[si] : memberPoses[i].x;
           const ay = seatPoses[i].active ? this.y[si] : memberPoses[i].y;

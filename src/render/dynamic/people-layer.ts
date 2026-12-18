@@ -351,7 +351,6 @@ export class PeopleLayer {
     this.seatMoves = new SeatTransitions(store);
     this.seatPoses = Array.from({ length: MAX_PARTY_MEMBERS }, () => ({
       active: false,
-      ownPath: false,
       rejoining: false,
       canSeparate: false,
       blend: 0,
@@ -894,7 +893,8 @@ export class PeopleLayer {
         }
         const sp = this.seatPoses[member];
         const prevM = this.members.current(id, member, serial);
-        const rejoinClear = !level || Boolean(place) || Boolean(corner) || this.clearPlace(level, need, x, y, goalX, goalY, x, y, pair);
+        const rejoinClear = !(walking && partySpeed < 0.25)
+          && (!level || Boolean(place) || Boolean(corner) || this.clearPlace(level, need, x, y, goalX, goalY, x, y, pair));
         this.seatMoves.step(
           id, member, serial, this.time, fresh, Boolean(sitting), people.seat[id], this.fittings,
           prevM?.x ?? x, prevM?.y ?? y, prevM?.face ?? facing, goalX, goalY, targetFace,
@@ -1071,7 +1071,7 @@ export class PeopleLayer {
           const px = at?.x ?? mx, py = at?.y ?? my, ph = at?.height ?? feet;
           // Subtle personal torso posture and stride rhythm for free-handed walkers (kept 0 with
           // bags or on jet bridges so every luggage handle grip and doorway ray stays exact).
-          const freeHanded = !sitting && !fitted && !people.bridge[id] && style === undefined && !owned?.length;
+          const freeHanded = !memberSeated && !fitted && !people.bridge[id] && style === undefined && !owned?.length;
           const hipPitch = freeHanded
             ? (memberWalking ? pose.traits.gaitLean + pose.traits.gaitBob * Math.sin(cycle * Math.PI * 4) : pose.traits.gaitLean * 0.5)
             : 0;
