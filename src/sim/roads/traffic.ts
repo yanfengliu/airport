@@ -16,7 +16,7 @@ import { Rng } from '../rng.ts';
 import { BEND_BEHIND, BEND_STEP, Bends, longSpan } from './bends.ts';
 import { NO_CHANGE, entryLane, lanesFor, lookDistance, type Lanes } from './lane-choice.ts';
 import { PATH_RANGE, axleBack, turnHalfSpan } from './lane-path.ts';
-import { JUNCTION_LENGTH, approachOf, type Connection, type Link, type RoadNet } from './net.ts';
+import { JUNCTION_LENGTH, approachOf, type Approach, type Connection, type Link, type RoadNet } from './net.ts';
 import { VehiclePoser, smooth, type Carried } from './pose.ts';
 import { Signals } from './signals.ts';
 
@@ -762,6 +762,7 @@ export class RoadTraffic {
     let pieces = 0;
     let next: Link;
     let landed: number;
+    let crossing: Approach[] | undefined;
     for (;;) {
       // By its route; with none, where its lane leads, which is the way it will go (`advance`).
       const nextId = vehicle.route[vehicle.routeAt + pieces];
@@ -771,7 +772,8 @@ export class RoadTraffic {
       pieces += 1;
       next = this.net.links[c.link];
       landed = this.laneInto(vehicle, c, lane, pieces - 1);
-      if (next.runIn[landed] > 1) break;
+      crossing = c.crossing?.[landed];
+      if (crossing || next.runIn[landed] > 1) break;
       // Not at the end of this link: at the end of the next, then, if the road carries on into
       // it and that is still within the zone.
       beyond += next.len;
@@ -784,7 +786,7 @@ export class RoadTraffic {
     // Its own place among the lanes that lead there. Its distance is counted as everyone else's
     // is, from the same entry: any two of them have to agree, to the last digit, on which could
     // be there sooner.
-    const approaches = this.net.approaches(next, landed);
+    const approaches = crossing ?? this.net.approaches(next, landed);
     const me = approachOf(approaches, vehicle.lane, OWN_LINK, pieces);
     const toEnd = (me < 0 ? beyond : approaches[me].offset) + link.len - vehicle.s;
     const inFile = toEnd <= MERGE.file;
@@ -826,6 +828,7 @@ export class RoadTraffic {
         // no way of their own is coming: they go where their lane leads.
         if (other.stoppedUntil >= 0) held = true;
         if (other === vehicle || held || this.kerbFirst(other)) continue;
+        if (crossing && other.route[other.routeAt] === undefined && this.net.leadsTo(otherLink, a.lane, undefined)?.link !== next.id) continue;
         let coming = true;
         for (let i = 0; i < bound.length; i += 1) {
           const theirWay = other.route[other.routeAt + i];
@@ -867,7 +870,10 @@ export class RoadTraffic {
         // than them by the time it is up to them; no harder than that for someone who is still
         // in the next lane.
         const needed = Math.max(0, -filed.accel) + (closing > 0 ? (closing * closing) / (2 * Math.max(gap - FOLLOW.minGap, 1)) : 0);
-        accel = Math.min(accel, Math.max(follow(FOLLOW, vehicle.v, desired, gap, filed.v), -Math.max(MERGE.brake, needed)));
+        // Already inside the standing gap of crossing traffic, the other vehicle is directly in
+        // the way. Use the driver's normal following braking limit instead of the lateral merge cap.
+        const limit = crossing && a.link !== from.id && gap < FOLLOW.minGap ? FOLLOW.hardest : Math.max(MERGE.brake, needed);
+        accel = Math.min(accel, Math.max(follow(FOLLOW, vehicle.v, desired, gap, filed.v), -limit));
       }
     }
     if (inFile) return accel;

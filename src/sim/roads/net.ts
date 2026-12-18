@@ -27,6 +27,8 @@ export interface Connection {
    */
   opensLeft: number;
   opensRight: number;
+  /** Crossing approaches by receiving lane, where a wide right turn sweeps both lanes. */
+  crossing?: Approach[][];
 }
 
 /**
@@ -477,6 +479,45 @@ export class RoadNet {
         link.next.push({ link: out.id, lo, hi, base, turn: angleDiff(out.headIn, link.headOut), opensLeft: 0, opensRight: 0 });
         out.prev.push(link.id);
       });
+    }
+
+    // On the short internal links of a divided junction, a single outer right turn from a wider
+    // road merges onto the rightmost receiving lane so long vehicles clear the kerb and walls.
+    // Keep both through lanes fed when the inner lane's continuation runs straight across.
+    for (const out of this.links) {
+      if (out.lanes !== 2 || out.opposing || out.prev.length !== 2 || FREEWAY[out.cls]) continue;
+      const [a, b] = out.prev.map((id) => this.links[id]);
+      if (a.junction < 0 || a.junction !== b.junction) continue;
+      if ([a, b].some((l) => l.signal || l.opposing || l.pointed || l.len >= JUNCTION_LENGTH || FREEWAY[l.cls])) continue;
+      const first = this.connection(a.id, out.id)!;
+      const second = this.connection(b.id, out.id)!;
+      const [right, through, turn, straight]: [Link, Link, Connection, Connection] = first.turn < second.turn ? [a, b, first, second] : [b, a, second, first];
+      if (right.lanes <= out.lanes || turn.lo !== right.lanes - 1 || turn.base !== 0) continue;
+      if (turn.turn >= 0 || !crosses(turn.turn, 0, RUNS_ON) || Math.abs(straight.turn) >= RUNS_ON) continue;
+      if (straight.base > 0) {
+        // Lane 0 can still turn left. Its aligned continuation also runs straight.
+        if (straight.base !== 1 || !straight.lo || this.pointedAt(through, straight.lo - 1, straight.hi, out) !== 0) continue;
+        straight.lo -= 1;
+        straight.base = 0;
+      }
+      turn.base = out.lanes - 1;
+
+      // A long vehicle sweeps across both lanes before settling into its own. All lanes on a short
+      // approach can make this turn (`leadsTo`). Through lanes travelling side by side remain
+      // independent of each other.
+      const feeds = [[right, turn], [through, straight]] as const;
+      for (const [from, c] of feeds) {
+        c.crossing = Array.from({ length: out.lanes }, (_, lane) => {
+          const list: Approach[] = [];
+          for (const [other, move] of feeds) {
+            for (let k = 0; k < other.lanes; k += 1) {
+              if (from === other && this.landingLane(move, k) !== lane) continue;
+              list.push({ link: other.id, lane: k, offset: 0, via: [out.id], end: list.length + 1 });
+            }
+          }
+          return list;
+        });
+      }
     }
 
     // The lanes that spring from one lane: see `Link.twins`.
