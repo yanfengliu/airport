@@ -81,7 +81,7 @@ A line longer than its ropes goes on past them in one file (`ServiceQueue.traceT
 
 ## Work (`work/`)
 
-How people of the trades go through their day. At the airport those at a post (security officers at the lanes, agents at the check-in desks, officers at the passport booths, gate staff at a boarding gate's reader, shop and café staff at their counters, a baggage service agent at each claim hall's office) come to work for their shift by the ways into the building, walk in by a staff door near their place, take their post over in person from whoever holds it, and stand it while it is wanted, going behind its door for their breaks while someone covers it or with it shut; cleaners work about the terminals, wandering between shops and sent to restrooms that need cleaning; ground crews go from aircraft to aircraft.
+Airport staff work both at posts and on rounds. Security officers at the lanes, check-in agents, passport officers, gate agents, shop and café staff and baggage service agents walk in by a staff door near their post. They take over from the previous holder and go behind the door for their breaks, with someone covering the post or with it shut. Cleaners walk the terminal floors and take calls to restrooms. Ground crews go from aircraft to aircraft.
 
 Shifts and posts (`shifts.ts`, a post held as `Held`, what the caller does for it as `Duty`, the airport's numbers in `CONFIG.staff`):
 
@@ -107,19 +107,22 @@ Where staff step between walking grids (`src/sim/terminal/staff-commutes.ts`): `
 
 Crews (`crews.ts`, parameters `CrewHours`):
 
-- `crewAt`: how many of a crew are at work at an hour of the day: `day` of them between two hours, round midnight when the first is the later, and `night` at other hours. The airport's cleaners are 36 between 05:00 and 23:00 and 14 at night (`CONFIG.staff.cleaners`).
-- `resizeCrew`: a crew brought to that many: those no longer needed go home, the last taken on first but none busy at a job; new ones are taken on until there are enough. A new cleaner starts at a shop.
+- `crewAt` gives the target size at an hour of the day. The busier period may extend past midnight.
+- `resizeCrew` hires up to a target or releases the last hired first, keeping anyone busy on a job.
+- `crewTours` plans the cleaner shifts from the same hourly targets. Fourteen places change hands at 06:00, 14:00 and 22:00. Another 22 are covered from 05:00 to 14:00 and 14:00 to 23:00, splitting the extra hours evenly (`CONFIG.staff.cleaners`). There are 86 shifts a day. A simulation starting after midnight includes the previous evening's overnight shift.
+
+The terminals assign a staff door to each place in the roster, sharing the mapped concessions' service entrances as an approximation. They cover the public floors and each concourse first, then favour areas with more fitted restrooms per cleaner. Each cleaner comes by a way into the terminal and goes home the same way. The roster uses its own seeded random stream. The two rests and meal are staggered within each shift. Break time runs behind the staff door, with the walk back to it separate. `test/cleaner-shifts.test.ts` follows the crew for a day on the fitted floor and sends calls to every restroom at two changes of shift.
 
 Who takes a job (`dispatch.ts`, jobs for a pool of crews as `CrewJob`):
 
-- `nearestFree`: the nearest worker free for a job, the first of any as near. A restroom used 25 times since it was last cleaned (`CONFIG.restrooms.cleanAfter`) gets the nearest cleaner on its floor not at another; it closes to newcomers when the cleaner comes, is cleaned once its stalls are empty, a few places at a time, the stalls used since the last cleaning and then every basin, and opens again (the routine is the terminals'; how a restroom is laid out and why only the stalls used are cleaned is in [rooms](rooms.md)).
+- `nearestFree` picks the closest available person, taking the first in a tie. After 25 uses (`CONFIG.restrooms.cleanAfter`), a restroom calls the closest cleaner on rounds on its floor, measured on foot. For a long walk, dispatch can wait for a nearer worker already at the staff door if that worker could arrive first. The assigned cleaner finishes the call and leaves the restroom before starting a break or going home. The [room layout and cleaning routine](rooms.md) determine how long a call takes.
 - `assignEarliest`: a job for a pool of crews that go from job to job goes to the crew free soonest, the first of any as soon, and starts once both are ready; the crew is free again after the way to its next. A pool has a crew at least. The airport's fuel, inspection and cabin cleaning crews (`CONFIG.groundService.crews`, `transferSeconds`), the jobs taken in the order asked for.
 
 Wandering a beat (`wander.ts`):
 
-- `wanderTo`: one of the places within reach, at random, and a while there, in whole seconds drawn evenly between two bounds; there is somewhere to go. A cleaner between jobs goes to a shop or place to eat within 350 m on its floor, reachable on foot, and stays 40 to 200 s (`CONFIG.staff.wander`).
+- `wanderTo` chooses a destination and a stay in whole seconds. Cleaners tend open floor within 350 m of their assigned area. They choose stops clear of walls and furniture, avoiding ones other cleaners are tending, and stay for 40 to 200 seconds (`CONFIG.staff.wander`).
 
-Still in the terminals, since they read its places and people: which posts are wanted and where each holder stands, how staff come to work and go home, the restroom's cleaning routine, and the cleaners' walk out by the garage.
+The terminals decide which posts to staff, where each holder stands, how staff come and go, and how to clean each restroom. These decisions depend on the airport's people and layout.
 
 ## Walking (`walking/`)
 
@@ -168,7 +171,7 @@ Keeping the time (`keeping.ts`, its terms as `KeepingTime`, the airport's in `CO
 
 - `stayFor`: how long someone stays who stops on the way somewhere they must be by a time: as long as they meant to, but no later than a margin before they must be gone; or, for the share who lose track of the time, however long they meant to stay, on past when they should have gone by a time drawn evenly between two. At the airport, a party sat in a lounge, or at a café table once its meal is paid for, means to stay 10 to 40 minutes and to leave 15 before boarding starts, and one in fifty loses track and stays on 5 to 80 minutes past then; most still make the gate before the doors close, some do not, and on a flight abroad their checked bags then come off it (below). Those browsing a shop keep the time; a café customer with no table takes the meal to the gate. Its draws come from a stream of their own, so the rest of the day's draws are as they were.
 
-The windows of the day stay where they are used, each with its own edges and its numbers in `CONFIG`: shops trade from 05:00 up to 23:30 (`CONFIG.staff.shopsOpen`), cleaners work by day after 05:00 and before 23:00 (`CONFIG.staff.cleaners`, through `crewAt`), and it is night at the lines after 23:30 and before 04:30 (`CONFIG.lines.night`). The schedule's windows for the banks of flights reckon the hour from the seconds of the day as they always have (`src/sim/schedule.ts`), which may differ from `hourOfDay` in the last bit, so the schedule could change with it.
+`CONFIG.staff.shopsOpen` sets shop trading from 05:00 to 23:30. `CONFIG.staff.cleaners` schedules extra cleaners from 05:00 to 23:00 through `crewTours`. `CONFIG.lines.night` applies after 23:30 and before 04:30. The scheduler (`src/sim/schedule.ts`) derives the hour for flight banks directly from seconds since midnight. A rounding difference in `hourOfDay` could change the schedule.
 
 ## Arrivals (`arrivals/`)
 

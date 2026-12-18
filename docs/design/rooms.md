@@ -64,7 +64,7 @@ A stall is 1.0 m by 1.6 m with a toilet in it, a basin a vanity unit 1.0 m by 0.
 
 Of departing parties through security with more than 15 minutes before boarding, three in ten go to a restroom first if one is within 300 m (`CONFIG.restrooms`). A stall takes one to four minutes and a basin 12 to 30 seconds. With every stall taken a newcomer waits behind the screen for up to ten minutes; with the places to wait full, or the restroom closed, they go on to the next once, and then on their way.
 
-After 25 uses the nearest free cleaner on the floor is sent (`sendJanitor`). The restroom closes to newcomers when the cleaner comes, is cleaned once its stalls are empty, six places at a time: each stall used since the last cleaning, then every basin. Then it opens again. Only the stalls used, because a restroom fills from its doorway: cleaning all forty stalls of a big one shut it for about half an hour.
+After 25 uses, `sendJanitor` looks for the nearest cleaner on rounds on that floor by walking distance. If the walk exceeds the cleaner's usual range, someone about to start work may reach the room sooner. Dispatch checks again while waiting. The assigned cleaner closes the room to newcomers on arrival and waits for the occupied stalls to empty. They clean the used stalls and then every basin, six places at a time, and reopen the room before walking out. A restroom fills from its doorway. Cleaning all forty stalls of a big one used to close it for about half an hour.
 
 ## The numbers on the map
 

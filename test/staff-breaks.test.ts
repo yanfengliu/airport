@@ -19,7 +19,7 @@
 import { describe, expect, it } from 'vitest';
 import { CONFIG } from '../src/sim/config.ts';
 import { Sim } from '../src/sim/sim.ts';
-import { ACT } from '../src/sim/terminal/people.ts';
+import { ACT, ROLE } from '../src/sim/terminal/people.ts';
 import type { Place } from '../src/sim/terminal/plan.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { once } from './helpers/once.ts';
@@ -164,6 +164,11 @@ describe('staff through their breaks', () => {
         alive.add(serial);
         // Out of sight in a garage's elevator, riding between its deck and the terminal: not behind a door.
         if (t.garageRideOf(id) !== null) continue;
+        // Cleaners follow their own shift & break roster behind beat staff doors (verified in test/cleaner-shifts.test.ts).
+        if (p.role[id] === ROLE.cleaner) {
+          if (p.act[id] === ACT.away && p.cell[id] !== -1) faults.push(`cleaner #${serial} behind a door and in a cell`);
+          continue;
+        }
         // Behind a door for someone held, or held: not on a break, and its length is the holding's.
         if (p.act[id] === ACT.away && !behind.has(serial) && (heldBehind.has(serial) || t.withHeld(id) || heldNow.has(id))) {
           if (!heldBehind.has(serial)) heldBehind.set(serial, { since: sim.time, police: !heldNow.has(id) });

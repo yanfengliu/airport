@@ -72,13 +72,13 @@ import type { BaggageService } from './baggage-office.ts';
 import { meanService, serviceTime } from '../behaviour/lines/service.ts';
 import { countersFor, openHeld, openNext, spreadOrder, type HeldOpen } from '../behaviour/lines/staffing.ts';
 import { newWaits, recordWait, type WaitStats } from '../behaviour/lines/waits.ts';
-import { crewAt, resizeCrew } from '../behaviour/work/crews.ts';
+import { crewTours } from '../behaviour/work/crews.ts';
 import { nearestFree } from '../behaviour/work/dispatch.ts';
-import { breaksOf } from '../behaviour/work/breaks.ts';
+import { breaksOf, type Break } from '../behaviour/work/breaks.ts';
 import { keepPosts, shiftCount, shiftDue, shiftStart, worked, type Duty, type Held, type Released } from '../behaviour/work/shifts.ts';
 import { wanderTo } from '../behaviour/work/wander.ts';
 import { showUp } from '../behaviour/arrivals/show-up.ts';
-import { hourIndex, hourOfDay } from '../behaviour/time/day.ts';
+import { DAY, hourIndex, hourOfDay } from '../behaviour/time/day.ts';
 import { galleryDoors, type GalleryDoor } from './gallery-doors.ts';
 import { openWhereCrossed, type FloorArea } from './doorways.ts';
 import type { Stop, Train, Transit, TransitRoute } from '../transit/trains.ts';
@@ -727,6 +727,37 @@ interface PostPoints {
   legs: number;
 }
 
+/** A standing place on the public aisle beside something to tend. */
+interface Sweep {
+  x: number;
+  y: number;
+  cell: number;
+  point?: number;
+}
+
+/** A shared staff entrance on the cleaner's beat. */
+interface CleanerBase {
+  route: StaffRoute;
+  points: PostPoints;
+  place: Place;
+  stops?: Sweep[];
+}
+
+interface CleanerTour {
+  start: number;
+  end: number;
+  setOff: number;
+  base: CleanerBase;
+  way: Place;
+  breaks: Break[];
+}
+
+interface Cleaner extends CleanerTour {
+  serial: number;
+  phase: 'coming' | 'ready' | 'job' | 'rest' | 'meal' | 'leaving';
+  sweep?: Sweep;
+}
+
 /** How the relief for a post's next shift comes to it: by which way into the building, null for none, and how many seconds before the shift they set off. */
 interface Commute {
   shift: number;
@@ -1029,6 +1060,7 @@ export class Terminals {
     this.kioskRng = rng.fork('kiosks');
     this.commuteRng = rng.fork('commutes');
     this.breakRng = rng.fork('breaks');
+    this.cleanerRng = rng.fork('cleaners');
     this.serviceRng = rng.fork('baggage-service');
     this.lingerRng = rng.fork('losing-track');
     this.oddRng = rng.fork('odd-size');
@@ -1133,6 +1165,7 @@ export class Terminals {
         this.kioskNextCheckin[person] = -1;
         this.homeWay[person] = -1;
         this.leavingPost.delete(person);
+        if (this.people.role[person] === ROLE.cleaner) this.shiftsOfCleaners.delete(person);
         this.offAfterHold.delete(person);
         this.curbExitDoor[person] = -1;
         this.garageExitWay[person] = -1;
@@ -5855,7 +5888,7 @@ export class Terminals {
         s.attended = this.worked(`${placeId}:${i}`) && (!checkpoint || (this.worked(`${placeId}:${i}:scan`) && this.worked(`${placeId}:${i}:id`)));
       });
     }
-    this.manageCleaners(now);
+    this.manageCleaners(now, first);
   }
 
   /**
@@ -6520,7 +6553,13 @@ export class Terminals {
     return Boolean(queue && queue.size > 0);
   }
 
-  private cleaners: number[] = [];
+  /** Only those on rounds are offered a call. Commuters and staff on breaks stay on the roster. */
+  private readonly cleaners: number[] = [];
+  private readonly cleanerRng: Rng;
+  private beats?: CleanerBase[];
+  private nextCrewDay?: number;
+  private readonly reliefs: CleanerTour[] = [];
+  private readonly shiftsOfCleaners = new Map<number, Cleaner>();
 
   /** Who works the posts now, by person id: each post's holder at it, or whoever covers the holder's break. */
   onPosts(): number[] {
@@ -6636,25 +6675,150 @@ export class Terminals {
     return { floor, from: [grid.cx[cell], grid.cy[cell]], to: door };
   }
 
-  private manageCleaners(now: number): void {
-    const want = crewAt(CLEANERS, hourOfDay(now));
-    this.cleaners = this.cleaners.filter((id) => this.people.alive[id] && this.people.role[id] === ROLE.cleaner);
-    // Fewer at night: those not needed go home by the garage, but none at work in a restroom. A new one starts at a shop.
-    resizeCrew(
-      this.cleaners,
-      want,
-      (id) => this.janitorOf.has(id),
-      (id) => this.leaveBuilding(id, this.nearestArea({ x: this.people.x[id], y: this.people.y[id] }), 'garage'),
-      () => {
-        const start = this.rng.pick(this.shops);
-        if (!start) return -1;
-        const id = this.people.add(ROLE.cleaner, start.floor, start.x, start.y, 1.1, UNIFORM[ROLE.cleaner], this.rng.int(0x7fffffff), 1);
-        if (id < 0) return -1;
-        this.people.flags[id] = KIND.staff;
+  /**
+   * One entrance per public floor and each concourse before doubling up. Assign spare hands in
+   * proportion to the number of rooms still to cover. The doors are service entrances shared with
+   * the concessions.
+   */
+  private cleanerBases(): CleanerBase[] {
+    const rng = this.cleanerRng.fork('beats');
+    const zone = (place: Place) => (place.floor === FLOOR.airside ? place.area || this.nearestArea(place) : String(place.floor));
+    const zones = new Map<string, { shops: Place[]; rooms: number; hands: number }>();
+    for (const p of rng.shuffle(this.shops.filter((s) => s.kind !== 'lounge'))) {
+      const k = zone(p);
+      if (!zones.has(k)) zones.set(k, { shops: [], rooms: 0, hands: 0 });
+      zones.get(k)!.shops.push(p);
+    }
+    for (const { place } of this.restrooms.values()) {
+      const group = zones.get(zone(place));
+      if (group) group.rooms += 1;
+    }
+    const bases: CleanerBase[] = [];
+    const priority = (z: { rooms: number; hands: number }) => (z.hands ? Math.max(1, z.rooms) / z.hands : Infinity);
+    while (zones.size && bases.length < Math.max(CLEANERS.day, CLEANERS.night)) {
+      const [name, group] = [...zones].reduce((a, b) => (priority(a[1]) >= priority(b[1]) ? a : b));
+      const place = group.shops.pop()!;
+      if (!group.shops.length) zones.delete(name);
+      const key = `shop:${place.id}`;
+      const post = { place, server: -1, role: ROLE.shop };
+      const route = this.routeOf(key, post);
+      const points = this.pointsOf(key, post);
+      if (!route || route.beside >= 0 || this.staffWayOf(place).makeshift || !this.wayFor(route, 'curb')) continue;
+      const level = this.people.obstacles![route.floor];
+      const grid = this.plan.grids[route.floor];
+      const cell = route.cell;
+      if (grid.extra[cell] || level.clearance(...points.door, 3 * BODY) < 3 * BODY ||
+        level.within(...points.door, grid.cx[cell], grid.cy[cell], BODY)) continue;
+      bases.push({ place, route, points });
+      group.hands += 1;
+    }
+    return bases;
+  }
+
+  /**
+   * Plan each worker's commute only once. At a late start, keep any tour still going from yesterday
+   * and those who have already reported in.
+   */
+  private planCleaners(now: number): void {
+    const bases = this.beats ??= this.cleanerBases();
+    if (!bases.length) {
+      this.nextCrewDay = Infinity;
+      return;
+    }
+    this.nextCrewDay ??= (Math.floor(now / DAY) - 1) * DAY;
+    while (this.nextCrewDay <= now + LONGEST_COMMUTE) {
+      for (const t of crewTours(CLEANERS, SHIFTS_FROM, SHIFT_HOURS)) {
+        const start = this.nextCrewDay + t.start;
+        const end = this.nextCrewDay + t.end;
+        if (end <= now) continue;
+        for (let i = t.first; i < t.limit; i += 1) {
+          const rng = this.cleanerRng.fork(`${start}:${i}`);
+          const base = bases[i % bases.length];
+          const way = this.wayFor(base.route, rng.weighted(COME_BY, (e) => e[1])[0])!;
+          const lead = this.walkIn(way, base.route) / STAFF_PACE + rng.range(...EARLY);
+          const setOff = start - Math.min(LONGEST_COMMUTE, lead);
+          // Stagger the whole crew, including those on the same beat, allowing
+          // for the walk back to the staff door before the break itself.
+          const slot = (i - t.first + rng.next()) / (t.limit - t.first);
+          const stagger = (2 * slot - 1) * BREAKS.stagger - WANDER.reach / STAFF_PACE;
+          const breaks = breaksOf((end - start) / 3600, BREAKS).map((b) => ({ ...b, at: start + b.at + stagger }));
+          this.reliefs.push({ start, end, setOff, base, way, breaks });
+        }
+      }
+      this.nextCrewDay += DAY;
+    }
+    this.reliefs.sort((a, b) => a.setOff - b.setOff);
+  }
+
+  private manageCleaners(now: number, opening = false): void {
+    if (this.nextCrewDay === undefined || this.nextCrewDay <= now + LONGEST_COMMUTE) this.planCleaners(now);
+    const p = this.people;
+    while (this.reliefs.length && this.reliefs[0].setOff <= now) {
+      const planned = this.reliefs[0];
+      const { base, way } = planned;
+      if (planned.end <= now) {
+        this.reliefs.shift();
+        continue;
+      }
+      const [x, y] = opening ? base.points.door : [way.x, way.y];
+      const id = p.add(ROLE.cleaner, opening ? base.route.floor : way.floor, x, y, STAFF_PACE, UNIFORM[ROLE.cleaner], this.cleanerRng.int(0x7fffffff), 1);
+      if (id < 0) break;
+      this.reliefs.shift();
+      const duty: Cleaner = { ...planned, serial: p.serial[id], phase: 'coming' };
+      this.shiftsOfCleaners.set(id, duty);
+      p.flags[id] = KIND.staff;
+      this.homeWay[id] = way.id;
+      if (opening) {
+        while (duty.breaks.length && duty.breaks[0].at + duty.breaks[0].length <= now) duty.breaks.shift();
+        if (duty.breaks.length && duty.breaks[0].at < now) {
+          const b = duty.breaks.shift()!;
+          duty.phase = b.meal ? 'meal' : 'rest';
+          p.setScript(id, [STEP.away, Math.ceil(b.at + b.length - now), STEP.notify, EVENT.roam]);
+          continue;
+        }
         this.roam(id);
-        return id;
-      },
-    );
+      } else {
+        p.setScript(id, [...this.stepsIn(base.route), STEP.point, base.points.doorAt, STEP.notify, EVENT.roam]);
+      }
+    }
+    this.cleaners.length = 0;
+    for (const [id, duty] of this.shiftsOfCleaners) {
+      if (!p.alive[id] || p.serial[id] !== duty.serial) {
+        this.shiftsOfCleaners.delete(id);
+        this.janitorOf.delete(id);
+        continue;
+      }
+      if (duty.phase === 'coming' && p.act[id] === ACT.away && now >= duty.start) this.roam(id);
+      if (duty.phase !== 'ready' || this.offRounds(id, duty)) continue;
+      const here = this.plan.grids[p.floor[id]].cellAt(p.x[id], p.y[id]);
+      if (here >= 0 && here !== p.cell[id]) p.syncFloorCell(id);
+      this.cleaners.push(id);
+    }
+  }
+
+  /**
+   * Called only between jobs. Even if a shift ends while cleaning, leave through the restroom
+   * doorway before taking a break or setting off home.
+   */
+  private offRounds(id: number, duty: Cleaner): boolean {
+    const { start, end, breaks, base: { route, points } } = duty;
+    const now = this.now;
+    if (now < start) {
+      this.people.setScript(id, [STEP.away, Math.ceil(start - now), STEP.notify, EVENT.roam]);
+      return true;
+    }
+    const home = now >= end;
+    if (!home && (!breaks.length || now < breaks[0].at)) return false;
+    const back = [STEP.walk, this.doorField(route.floor, route.cell), STEP.point, points.doorAt];
+    if (home) {
+      duty.phase = 'leaving';
+      this.people.setScript(id, [...back, ...this.stepsOut(route, duty.way), STEP.leave, 0]);
+    } else {
+      const b = breaks.shift()!;
+      duty.phase = b.meal ? 'meal' : 'rest';
+      this.people.setScript(id, [...back, STEP.away, b.length, STEP.notify, EVENT.roam]);
+    }
+    return true;
   }
 
   // ---- restrooms -----------------------------------------------------------------------------
@@ -6794,19 +6958,33 @@ export class Terminals {
     if (next) this.useStall(restroom, next.person, next.server);
   }
 
-  /** The nearest cleaner on the restroom's floor who is not at another, sent to clean it. */
+  /**
+   * Dispatch by walking distance, including a long way around a pier. A call far outside a beat
+   * can wait for a nearer relief already in the building if that worker can reach the room first.
+   * Recheck every round.
+   */
   private sendJanitor(restroom: RestroomState): void {
-    const people = this.people;
-    const best = nearestFree(
-      this.cleaners,
-      // Only a cleaner: the list is brought up to date only every few seconds, and the id of one gone since may be someone else's.
-      (id) => !this.janitorOf.has(id) && Boolean(people.alive[id]) && people.role[id] === ROLE.cleaner && people.floor[id] === restroom.place.floor,
-      (id) => Math.hypot(people.x[id] - restroom.place.x, people.y[id] - restroom.place.y),
-    );
+    const p = this.people;
+    const { place } = restroom;
+    const grid = this.plan.grids[place.floor];
+    const distance = (id: number) => this.onFoot(place.floor, grid.cellAt(p.x[id], p.y[id]), p.x[id], p.y[id], place);
+    const best = nearestFree(this.cleaners, (id) => {
+      const hand = this.shiftsOfCleaners.get(id);
+      return Boolean(p.alive[id]) && p.role[id] === ROLE.cleaner && p.floor[id] === place.floor && !this.janitorOf.has(id) &&
+        hand?.phase === 'ready' && hand.serial === p.serial[id] && this.now < hand.end;
+    }, distance);
     if (best < 0) return;
+    const walk = distance(best);
+    if (walk > WANDER.reach) {
+      for (const [id, hand] of this.shiftsOfCleaners) {
+        if (hand.phase !== 'coming' || p.act[id] !== ACT.away || p.floor[id] !== place.floor) continue;
+        if (hand.start + distance(id) / STAFF_PACE < this.now + walk / STAFF_PACE) return;
+      }
+    }
+    this.shiftsOfCleaners.get(best)!.phase = 'job';
     restroom.janitor = best;
-    this.janitorOf.set(best, restroom.place.id);
-    people.setScript(best, [...this.toRestroom(restroom), STEP.point, restroom.entry, STEP.notify, EVENT.janitorAt]);
+    this.janitorOf.set(best, place.id);
+    p.setScript(best, [...this.toRestroom(restroom), STEP.point, restroom.entry, STEP.notify, EVENT.janitorAt]);
   }
 
   /** The janitor at the restroom: it is closed to anyone new, and cleaned once nobody is in a stall. */
@@ -6891,20 +7069,67 @@ export class Terminals {
     }
   }
 
+  private readonly rounds = new Map<number, Sweep[]>();
+
+  /**
+   * Nearby strips of public floor, on this side of the checkpoint. Keep sweeping the concourse
+   * instead of crossing into one shop after another.
+   */
+  private sweepStops(base: CleanerBase): Sweep[] {
+    const { floor } = base.route;
+    const grid = this.plan.grids[floor];
+    const level = this.people.obstacles![floor];
+    let stops = this.rounds.get(floor);
+    if (!stops) {
+      stops = [];
+      this.rounds.set(floor, stops);
+      const stride = Math.max(1, Math.round(WANDER.pitch / grid.cell));
+      for (let r = 0; r < grid.rows; r += stride) {
+        for (let c = 0; c < grid.cols; c += stride) {
+          const cell = grid.index[r * grid.cols + c];
+          if (cell < 0 || grid.edge[cell] || grid.extra[cell]) continue;
+          const x = grid.cx[cell];
+          const y = grid.cy[cell];
+          if (this.solids[floor].holds(x, y, BODY) || level.clearance(x, y, WANDER.clear) < WANDER.clear || this.inMappedRoom(floor, x, y)) continue;
+          if (floor === FLOOR.arrivals && !this.plan.claimAisles.clear(x, y, x, y)) continue;
+          stops.push({ x, y, cell });
+        }
+      }
+    }
+    const field = this.plan.field(base.place);
+    return stops.filter((s) => (field[s.cell] * grid.cell) / STRAIGHT < WANDER.reach);
+  }
+
   private roam(person: number): void {
-    const floor = this.people.floor[person];
-    // Somewhere in the same concourse: within a few hundred metres, and reachable on foot.
+    const duty = this.shiftsOfCleaners.get(person);
+    if (!duty) return;
+    duty.sweep = undefined;
+    if (this.offRounds(person, duty)) return;
+    duty.phase = 'ready';
     const x = this.people.x[person];
     const y = this.people.y[person];
-    const cell = this.plan.grids[floor].cellAt(x, y);
-    const options = this.shops.filter((s) => s.floor === floor && Math.hypot(s.x - x, s.y - y) < WANDER.reach && this.onFoot(floor, cell, x, y, s) < WANDER.reach);
-    if (!options.length) {
-      this.people.setScript(person, [STEP.leave, 0]);
+    const { base } = duty;
+    const { floor } = base.route;
+    const grid = this.plan.grids[floor];
+    const level = this.people.obstacles![floor];
+    const all = base.stops ??= this.sweepStops(base);
+    const other = new Set([...this.shiftsOfCleaners.values()].filter((d) => d.phase === 'ready').map((d) => d.sweep));
+    const free = all.filter((s) => !other.has(s) && Math.hypot(s.x - x, s.y - y) > grid.cell);
+    if (!free.length) {
+      this.people.setScript(person, [STEP.walk, this.field(base.place), STEP.point, this.freePoint(base.place), STEP.wait, WANDER.stay[0], STEP.notify, EVENT.roam]);
       return;
     }
-    const { to, stay } = wanderTo(options, WANDER.stay, this.rng);
-    // Up to the shop, and then to where they can stand clear of its counters and shelves.
-    this.people.setScript(person, [STEP.walk, this.field(to), STEP.point, this.freePoint(to), STEP.wait, stay, STEP.notify, EVENT.roam]);
+    const d = (s: Sweep) => Math.hypot(s.x - x, s.y - y);
+    // A direct step is only for a clear stretch of the same slab. After
+    // a call inside an alcove, use the walking grid back to the public aisle.
+    const near = free.filter((s) => d(s) <= WANDER.reach && grid.alongFloor(x, y, s.x, s.y) &&
+      !level.within(x, y, s.x, s.y, BODY) && (floor !== FLOOR.arrivals || this.plan.claimAisles.clear(x, y, s.x, s.y)));
+    const pool = near.length ? near : free.sort((a, b) => d(a) - d(b)).slice(0, 3);
+    const { to, stay } = wanderTo(pool, WANDER.stay, this.cleanerRng);
+    duty.sweep = to;
+    const via = near.length ? [] : [STEP.walk, this.doorField(floor, to.cell)];
+    to.point ??= this.people.addPoint(to.x, to.y);
+    this.people.setScript(person, [...via, STEP.point, to.point, STEP.wait, stay, STEP.notify, EVENT.roam]);
   }
 
   // ---- what the panel and the tests read ---------------------------------------------------------
@@ -7258,6 +7483,7 @@ export class Terminals {
       const handlingBags: number[] = [];
 
       const runnerService = this.runnerOf.get(id);
+      const cleaner = role === ROLE.cleaner && this.shiftsOfCleaners.get(id)?.serial === serial ? this.shiftsOfCleaners.get(id) : undefined;
       const janitorRoomId = this.janitorOf.get(id);
       const former = this.leavingPost.get(id);
       const leaving = former?.serial === serial ? former : undefined;
@@ -7282,10 +7508,34 @@ export class Terminals {
         }
       } else if (janitorRoomId !== undefined) {
         const rr = this.restrooms.get(janitorRoomId);
-        const name = rr?.place.name || 'Restroom';
+        const name = rr?.place.floor === FLOOR.airside ? `Concourse ${this.nearestArea(rr.place)} restroom` : rr?.place.name || 'Restroom';
         postLabel = name;
-        doing = rr?.cleaning ? `Cleaning ${name}` : `Walking to clean ${name}`;
+        if (cleaner) shiftLabel = `${clockAt(cleaner.start)}–${clockAt(cleaner.end)} · ${now >= cleaner.end ? 'Finishing a call' : 'On duty'}`;
+        doing = rr?.cleaning ? `Cleaning ${name}` : rr && !rr.facility.open ? `Waiting for ${name} to empty` : `Walking to clean ${name}`;
         headingTo = name;
+      } else if (cleaner) {
+        const { start, end, base, phase, way } = cleaner;
+        const span = `${clockAt(start)}–${clockAt(end)}`;
+        postLabel = base.place.floor === FLOOR.airside ? `Concourse ${this.nearestArea(base.place)}` : base.place.floor === FLOOR.landside ? 'Departures hall' : 'Arrivals hall';
+        const behind = p.act[id] === ACT.away;
+        if (phase === 'coming') {
+          shiftLabel = `${span} · Reporting for duty`;
+          doing = behind ? 'Waiting behind the staff door for shift start' : 'Walking to the staff door';
+          headingTo = `${postLabel} staff door`;
+        } else if (phase === 'leaving') {
+          shiftLabel = `${span} · Going off shift`;
+          doing = 'Walking to the exit after work';
+          headingTo = `${way.name || way.kind} (exit)`;
+        } else if (phase === 'rest' || phase === 'meal') {
+          const kind = phase === 'meal' ? 'meal' : 'rest';
+          shiftLabel = `${span} · ${behind ? 'On break' : 'Leaving for break'}`;
+          doing = behind ? `On a ${kind} break` : `Walking to the staff room for a ${kind} break`;
+          headingTo = `${postLabel} staff room`;
+        } else {
+          shiftLabel = span + (now >= end ? ' · Finishing a call' : ' · On duty');
+          doing = phase === 'job' ? 'Leaving the cleaned restroom' : p.act[id] === ACT.wait ? 'Tending terminal floor' : 'Making housekeeping rounds';
+          headingTo = postLabel;
+        }
       } else if (postKey) {
         const post = this.postOf.get(postKey);
         const held = this.posts.get(postKey);
