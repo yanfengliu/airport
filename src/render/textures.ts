@@ -268,10 +268,26 @@ export interface FacadeTextures {
   /** Terminal curtain wall: glass panels between mullions. */
   glass: THREE.CanvasTexture;
   glassLit: THREE.CanvasTexture;
+  /** Residential siding/stucco with framed multi-pane windows; multiplies wall vertex colour. */
+  houseWalls?: THREE.CanvasTexture;
+  houseWallsLit?: THREE.CanvasTexture;
+  /** Low-rise commercial/retail architectural bays with pilasters and transom windows. */
+  commercial?: THREE.CanvasTexture;
+  commercialLit?: THREE.CanvasTexture;
+  /** Corrugated metal / tilt-up warehouse panels with upper clerestory glazing. */
+  industrial?: THREE.CanvasTexture;
+  industrialLit?: THREE.CanvasTexture;
+  /** Staggered residential roof shingles / tiles; multiplies roof vertex colour. */
+  shingles?: THREE.CanvasTexture;
+  /** Built-up gravel / TPO commercial roof membrane with panel seams. */
+  flatRoof?: THREE.CanvasTexture;
 }
 
 const WINDOW_BAY = 3.5;
 const FLOOR = 3.4;
+const HOUSE_BAY = 3.2;
+const HOUSE_FLOOR = 2.85;
+const COMMERCIAL_BAY = 3.6;
 
 /** Set a texture so one tile covers `metresU` by `metresV` when u and v are given in metres. */
 function metres(texture: THREE.CanvasTexture, metresU: number, metresV: number): THREE.CanvasTexture {
@@ -282,14 +298,40 @@ function metres(texture: THREE.CanvasTexture, metresU: number, metresV: number):
 export function facadeTextures(): FacadeTextures {
   const random = lcg(9001);
 
-  // Windows: 4 bays by 4 floors per tile.
-  const [wc, wctx] = makeCanvas(256, 256);
+  // Windows: 4 bays by 4 floors per tile (hotels & multi-storey offices) with mullions & spandrel bands.
+  const [wc, wctx] = makeCanvas(512, 512);
   wctx.fillStyle = '#ffffff';
-  wctx.fillRect(0, 0, 256, 256);
+  wctx.fillRect(0, 0, 512, 512);
   for (let floor = 0; floor < 4; floor += 1) {
+    const fy = floor * 128;
+    // Subtle spandrel relief & cornice shadow band at each floor slab.
+    wctx.fillStyle = 'rgba(0,0,0,0.06)';
+    wctx.fillRect(0, fy, 512, 18);
+    wctx.fillStyle = 'rgba(0,0,0,0.12)';
+    wctx.fillRect(0, fy + 18, 512, 2);
     for (let bay = 0; bay < 4; bay += 1) {
-      wctx.fillStyle = `rgb(${58 + Math.floor(random() * 22)},${72 + Math.floor(random() * 22)},${92 + Math.floor(random() * 24)})`;
-      wctx.fillRect(bay * 64 + 10, floor * 64 + 14, 44, 30);
+      const bx = bay * 128;
+      // Pilaster seam between bays.
+      wctx.fillStyle = 'rgba(0,0,0,0.05)';
+      wctx.fillRect(bx, fy, 3, 128);
+      // Window recess frame.
+      wctx.fillStyle = '#505860';
+      wctx.fillRect(bx + 16, fy + 26, 96, 68);
+      // Tinted architectural glass with subtle upper-pane sky reflection.
+      const gR = 52 + Math.floor(random() * 20);
+      const gG = 68 + Math.floor(random() * 20);
+      const gB = 88 + Math.floor(random() * 24);
+      wctx.fillStyle = `rgb(${gR},${gG},${gB})`;
+      wctx.fillRect(bx + 20, fy + 30, 88, 60);
+      wctx.fillStyle = `rgb(${Math.min(255, gR + 18)},${Math.min(255, gG + 20)},${Math.min(255, gB + 22)})`;
+      wctx.fillRect(bx + 20, fy + 30, 88, 26);
+      // Aluminum mullions (vertical center + transom bar).
+      wctx.fillStyle = '#cfd5db';
+      wctx.fillRect(bx + 62, fy + 30, 4, 60);
+      wctx.fillRect(bx + 20, fy + 56, 88, 3);
+      // Lower sill line.
+      wctx.fillStyle = 'rgba(0,0,0,0.16)';
+      wctx.fillRect(bx + 15, fy + 94, 98, 4);
     }
   }
   const windows = metres(finish(wc), WINDOW_BAY * 4, FLOOR * 4);
@@ -300,14 +342,274 @@ export function facadeTextures(): FacadeTextures {
   lctx.fillRect(0, 0, 512, 512);
   for (let floor = 0; floor < 8; floor += 1) {
     for (let bay = 0; bay < 8; bay += 1) {
-      if (random() > 0.42) continue;
+      if (random() > 0.44) continue;
       const warm = random();
       const level = 0.45 + random() * 0.55;
-      lctx.fillStyle = `rgb(${Math.round(255 * level)},${Math.round((190 + 45 * warm) * level)},${Math.round((120 + 110 * warm) * level)})`;
-      lctx.fillRect(bay * 64 + 10, floor * 64 + 14, 44, 30);
+      const bx = bay * 64 + 10;
+      const fy = floor * 64 + 15;
+      lctx.fillStyle = `rgb(${Math.round(255 * level)},${Math.round((192 + 45 * warm) * level)},${Math.round((122 + 108 * warm) * level)})`;
+      lctx.fillRect(bx, fy, 44, 30);
+      // Preserve dark mullions across lit window panes.
+      lctx.fillStyle = '#000000';
+      lctx.fillRect(bx + 21, fy, 2, 30);
+      lctx.fillRect(bx, fy + 13, 44, 2);
     }
   }
   const windowsLit = metres(finish(lc), WINDOW_BAY * 8, FLOOR * 8);
+
+  // Residential house walls: 4 bays x 4 storeys of subtle siding/stucco + framed multi-pane windows.
+  // Canvas y=0 is top of tile (v=1), y=512 is bottom (v=0). Each storey spans 128 px = 2.85 m.
+  const [hwc, hwctx] = makeCanvas(512, 512);
+  hwctx.fillStyle = '#ffffff';
+  hwctx.fillRect(0, 0, 512, 512);
+  // Delicate horizontal clapboard/stucco texture courses (every 8 px ≈ 18 cm).
+  for (let y = 0; y < 512; y += 8) {
+    hwctx.fillStyle = 'rgba(0,0,0,0.045)';
+    hwctx.fillRect(0, y + 6, 512, 2);
+    hwctx.fillStyle = 'rgba(255,255,255,0.04)';
+    hwctx.fillRect(0, y, 512, 1);
+  }
+  // Subtle stucco grain noise.
+  const wallGrain = tileNoise(512, 7013, 3, 24);
+  const hwImg = hwctx.getImageData(0, 0, 512, 512);
+  for (let i = 0; i < 512 * 512; i += 1) {
+    const f = 0.96 + (wallGrain[i] - 0.5) * 0.08;
+    hwImg.data[i * 4] = Math.max(0, Math.min(255, Math.round(hwImg.data[i * 4] * f)));
+    hwImg.data[i * 4 + 1] = Math.max(0, Math.min(255, Math.round(hwImg.data[i * 4 + 1] * f)));
+    hwImg.data[i * 4 + 2] = Math.max(0, Math.min(255, Math.round(hwImg.data[i * 4 + 2] * f)));
+  }
+  hwctx.putImageData(hwImg, 0, 0);
+  // Pre-decide window layout per bay so day and night share exact window rectangles (8x8 repeats 4x4 geometry).
+  const houseLayout: { x: number; y: number; w: number; h: number; shutters: boolean }[][] = [];
+  for (let floor = 0; floor < 4; floor += 1) {
+    const row: { x: number; y: number; w: number; h: number; shutters: boolean }[] = [];
+    const fy = floor * 128;
+    // Faint storey belt-line at top of each storey.
+    hwctx.fillStyle = 'rgba(0,0,0,0.07)';
+    hwctx.fillRect(0, fy, 512, 3);
+    for (let bay = 0; bay < 4; bay += 1) {
+      const bx = bay * 128;
+      // Vary between standard double-hung, paired picture window, and smaller side window.
+      const style = (bay + floor * 3) % 4;
+      const w = style === 1 ? 68 : style === 3 ? 40 : 52;
+      const h = style === 3 ? 46 : 62;
+      const wx = bx + Math.round((128 - w) / 2);
+      const wy = fy + 24; // sits cleanly from ~0.95 m to ~2.32 m within a 2.85 m storey
+      const shutters = style !== 3 && (bay + floor) % 2 === 0;
+      row.push({ x: wx, y: wy, w, h, shutters });
+      // Optional decorative side shutters.
+      if (shutters) {
+        hwctx.fillStyle = '#5c6166';
+        hwctx.fillRect(wx - 13, wy - 2, 11, h + 4);
+        hwctx.fillRect(wx + w + 2, wy - 2, 11, h + 4);
+        hwctx.fillStyle = 'rgba(0,0,0,0.18)';
+        for (let sy = wy + 4; sy < wy + h; sy += 6) {
+          hwctx.fillRect(wx - 12, sy, 9, 2);
+          hwctx.fillRect(wx + w + 3, sy, 9, 2);
+        }
+      }
+      // Crisp white exterior window casing & projecting sill shadow.
+      hwctx.fillStyle = '#f4f2ec';
+      hwctx.fillRect(wx - 4, wy - 4, w + 8, h + 8);
+      hwctx.fillStyle = 'rgba(0,0,0,0.22)';
+      hwctx.fillRect(wx - 5, wy + h + 4, w + 10, 4);
+      // Glass pane (darker cool slate-blue with soft reflection).
+      const tint = Math.floor(random() * 14);
+      hwctx.fillStyle = `rgb(${38 + tint},${48 + tint},${62 + tint})`;
+      hwctx.fillRect(wx, wy, w, h);
+      hwctx.fillStyle = `rgb(${56 + tint},${68 + tint},${84 + tint})`;
+      hwctx.fillRect(wx, wy, w, Math.round(h * 0.45));
+      // Interior curtain hints at edges.
+      hwctx.fillStyle = 'rgba(220,214,200,0.22)';
+      hwctx.fillRect(wx + 2, wy + 2, 7, h - 4);
+      hwctx.fillRect(wx + w - 9, wy + 2, 7, h - 4);
+      // White residential muntin sash bars.
+      hwctx.fillStyle = '#eeece6';
+      hwctx.fillRect(wx, wy + Math.round(h * 0.48), w, 3);
+      if (w >= 60) {
+        hwctx.fillRect(wx + Math.round(w / 3), wy, 3, h);
+        hwctx.fillRect(wx + Math.round((w * 2) / 3), wy, 3, h);
+      } else {
+        hwctx.fillRect(wx + Math.round(w / 2) - 1, wy, 3, h);
+      }
+    }
+    houseLayout.push(row);
+  }
+  const houseWalls = metres(finish(hwc), HOUSE_BAY * 4, HOUSE_FLOOR * 4);
+
+  // Warm lit residential windows at night (8x8 bays so neighboring houses show varied lit rooms).
+  const [hwlc, hwlctx] = makeCanvas(512, 512);
+  hwlctx.fillStyle = '#000000';
+  hwlctx.fillRect(0, 0, 512, 512);
+  for (let floor = 0; floor < 8; floor += 1) {
+    for (let bay = 0; bay < 8; bay += 1) {
+      if (random() > 0.48) continue;
+      const spec = houseLayout[floor % 4][bay % 4];
+      const wx = Math.round((bay * 128 + (spec.x - (bay % 4) * 128)) / 2);
+      const wy = Math.round((floor * 128 + (spec.y - (floor % 4) * 128)) / 2);
+      const w = Math.round(spec.w / 2);
+      const h = Math.round(spec.h / 2);
+      const warm = random();
+      const level = 0.55 + random() * 0.45;
+      hwlctx.fillStyle = `rgb(${Math.round(255 * level)},${Math.round((178 + 46 * warm) * level)},${Math.round((92 + 78 * warm) * level)})`;
+      hwlctx.fillRect(wx, wy, w, h);
+      // Dark sash cross bars over the warm glow.
+      hwlctx.fillStyle = '#000000';
+      hwlctx.fillRect(wx, wy + Math.round(h * 0.48), w, 2);
+      if (spec.w >= 60) {
+        hwlctx.fillRect(wx + Math.round(w / 3), wy, 2, h);
+        hwlctx.fillRect(wx + Math.round((w * 2) / 3), wy, 2, h);
+      } else {
+        hwlctx.fillRect(wx + Math.round(w / 2), wy, 2, h);
+      }
+    }
+  }
+  const houseWallsLit = metres(finish(hwlc), HOUSE_BAY * 8, HOUSE_FLOOR * 8);
+
+  // Commercial / retail low-rise bays: precast concrete pilasters, ribbon windows, transoms & floor bands.
+  const [cc, cctx] = makeCanvas(512, 512);
+  cctx.fillStyle = '#ffffff';
+  cctx.fillRect(0, 0, 512, 512);
+  for (let floor = 0; floor < 4; floor += 1) {
+    const fy = floor * 128;
+    // Horizontal precast cornice & shadow reveal.
+    cctx.fillStyle = 'rgba(0,0,0,0.08)';
+    cctx.fillRect(0, fy, 512, 16);
+    cctx.fillStyle = 'rgba(0,0,0,0.16)';
+    cctx.fillRect(0, fy + 16, 512, 3);
+    for (let bay = 0; bay < 4; bay += 1) {
+      const bx = bay * 128;
+      // Vertical architectural pilaster relief.
+      cctx.fillStyle = 'rgba(0,0,0,0.08)';
+      cctx.fillRect(bx, fy, 10, 128);
+      cctx.fillStyle = 'rgba(255,255,255,0.12)';
+      cctx.fillRect(bx + 10, fy, 4, 128);
+      // Tall commercial glazing (ground-like tall panes on lower floor row 3, ribbon panes above).
+      const tall = floor === 3;
+      const wy = fy + (tall ? 24 : 28);
+      const wh = tall ? 86 : 62;
+      cctx.fillStyle = '#434c54';
+      cctx.fillRect(bx + 16, wy - 3, 100, wh + 6);
+      const t = Math.floor(random() * 16);
+      cctx.fillStyle = `rgb(${48 + t},${66 + t},${82 + t})`;
+      cctx.fillRect(bx + 19, wy, 94, wh);
+      cctx.fillStyle = `rgb(${66 + t},${88 + t},${106 + t})`;
+      cctx.fillRect(bx + 19, wy, 94, Math.round(wh * 0.42));
+      // Aluminum mullions & transom.
+      cctx.fillStyle = '#d4d9de';
+      cctx.fillRect(bx + 50, wy, 3, wh);
+      cctx.fillRect(bx + 82, wy, 3, wh);
+      cctx.fillRect(bx + 19, wy + 18, 94, 3);
+    }
+  }
+  const commercial = metres(finish(cc), COMMERCIAL_BAY * 4, FLOOR * 4);
+
+  const [clc, clctx] = makeCanvas(512, 512);
+  clctx.fillStyle = '#000000';
+  clctx.fillRect(0, 0, 512, 512);
+  for (let floor = 0; floor < 8; floor += 1) {
+    for (let bay = 0; bay < 8; bay += 1) {
+      const tall = floor % 4 === 3;
+      if (random() > (tall ? 0.58 : 0.36)) continue;
+      const bx = bay * 64 + 10;
+      const wy = floor * 64 + (tall ? 12 : 14);
+      const wh = tall ? 43 : 31;
+      const warm = random();
+      const level = 0.5 + random() * 0.5;
+      clctx.fillStyle = `rgb(${Math.round(255 * level)},${Math.round((204 + 38 * warm) * level)},${Math.round((138 + 90 * warm) * level)})`;
+      clctx.fillRect(bx, wy, 46, wh);
+      clctx.fillStyle = '#000000';
+      clctx.fillRect(bx + 15, wy, 2, wh);
+      clctx.fillRect(bx + 31, wy, 2, wh);
+      clctx.fillRect(bx, wy + 9, 46, 2);
+    }
+  }
+  const commercialLit = metres(finish(clc), COMMERCIAL_BAY * 8, FLOOR * 8);
+
+  // Industrial / cargo / hangar corrugated steel & tilt-up concrete with high clerestory windows.
+  const [ic, ictx] = makeCanvas(512, 512);
+  ictx.fillStyle = '#ffffff';
+  ictx.fillRect(0, 0, 512, 512);
+  // Crisp vertical corrugated metal ribs (8 px pitch ≈ 19 cm).
+  for (let x = 0; x < 512; x += 8) {
+    ictx.fillStyle = 'rgba(0,0,0,0.08)';
+    ictx.fillRect(x, 0, 3, 512);
+    ictx.fillStyle = 'rgba(255,255,255,0.06)';
+    ictx.fillRect(x + 3, 0, 2, 512);
+  }
+  // Horizontal girt / panel joint seams.
+  for (let y = 0; y < 512; y += 128) {
+    ictx.fillStyle = 'rgba(0,0,0,0.16)';
+    ictx.fillRect(0, y, 512, 3);
+  }
+  // High clerestory window ribbon near top of the 6 m tile (y=28..76).
+  for (let bay = 0; bay < 4; bay += 1) {
+    const bx = bay * 128 + 14;
+    ictx.fillStyle = '#485058';
+    ictx.fillRect(bx - 2, 26, 104, 48);
+    ictx.fillStyle = '#4a6070';
+    ictx.fillRect(bx, 28, 100, 44);
+    ictx.fillStyle = '#bcc4cc';
+    for (let m = 25; m < 100; m += 25) ictx.fillRect(bx + m, 28, 2, 44);
+  }
+  const industrial = metres(finish(ic), 12, 6);
+
+  const [ilc, ilctx] = makeCanvas(512, 512);
+  ilctx.fillStyle = '#000000';
+  ilctx.fillRect(0, 0, 512, 512);
+  for (let bay = 0; bay < 4; bay += 1) {
+    if (random() > 0.65) continue;
+    const bx = bay * 128 + 14;
+    const level = 0.55 + random() * 0.35;
+    ilctx.fillStyle = `rgb(${Math.round(248 * level)},${Math.round(226 * level)},${Math.round(178 * level)})`;
+    ilctx.fillRect(bx, 28, 100, 44);
+    ilctx.fillStyle = '#000000';
+    for (let m = 25; m < 100; m += 25) ilctx.fillRect(bx + m, 28, 2, 44);
+  }
+  const industrialLit = metres(finish(ilc), 12, 6);
+
+  // Staggered residential composition shingles / clay tiles (multiplies vertex colour).
+  const [sc, sctx] = makeCanvas(256, 256);
+  sctx.fillStyle = '#e8e8e8';
+  sctx.fillRect(0, 0, 256, 256);
+  const courses = 16;
+  const courseH = 256 / courses;
+  const tabW = 32;
+  for (let row = 0; row < courses; row += 1) {
+    const y = row * courseH;
+    const shift = (row % 2) * (tabW / 2);
+    for (let col = -1; col <= 256 / tabW; col += 1) {
+      const x = col * tabW + shift;
+      const tone = 212 + Math.floor(random() * 42);
+      sctx.fillStyle = `rgb(${tone},${tone},${tone})`;
+      sctx.fillRect(x, y, tabW - 1, courseH - 2);
+      // Tab cutout line.
+      sctx.fillStyle = 'rgba(0,0,0,0.22)';
+      sctx.fillRect(x + tabW - 1, y + 3, 1, courseH - 3);
+    }
+    // Overlapping shingle butt shadow.
+    sctx.fillStyle = 'rgba(0,0,0,0.28)';
+    sctx.fillRect(0, y + courseH - 2, 256, 2);
+  }
+  const shingles = metres(finish(sc), 4, 4);
+
+  // Built-up gravel / TPO flat commercial roof texture with membrane seams.
+  const [frc, frctx] = makeCanvas(256, 256);
+  const roofNoise = tileNoise(256, 5521, 4, 8);
+  const frImg = frctx.createImageData(256, 256);
+  for (let i = 0; i < 256 * 256; i += 1) {
+    const byte = Math.max(0, Math.min(255, Math.round((0.88 + (roofNoise[i] - 0.5) * 0.24) * 255)));
+    frImg.data[i * 4] = byte;
+    frImg.data[i * 4 + 1] = byte;
+    frImg.data[i * 4 + 2] = byte;
+    frImg.data[i * 4 + 3] = 255;
+  }
+  frctx.putImageData(frImg, 0, 0);
+  frctx.fillStyle = 'rgba(0,0,0,0.12)';
+  for (let y = 0; y < 256; y += 32) frctx.fillRect(0, y, 256, 1);
+  frctx.fillStyle = 'rgba(0,0,0,0.07)';
+  for (let x = 0; x < 256; x += 64) frctx.fillRect(x, 0, 1, 256);
+  const flatRoof = metres(finish(frc), 12, 12);
 
   // Parking decks: one level per tile height.
   const [dc, dctx] = makeCanvas(64, 64);
@@ -348,5 +650,20 @@ export function facadeTextures(): FacadeTextures {
   }
   const glassLit = metres(finish(glc), 12, 4.5);
 
-  return { windows, windowsLit, decks, decksLit, glass, glassLit };
+  return {
+    windows,
+    windowsLit,
+    decks,
+    decksLit,
+    glass,
+    glassLit,
+    houseWalls,
+    houseWallsLit,
+    commercial,
+    commercialLit,
+    industrial,
+    industrialLit,
+    shingles,
+    flatRoof,
+  };
 }

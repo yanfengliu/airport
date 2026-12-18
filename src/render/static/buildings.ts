@@ -1,12 +1,14 @@
-// Buildings around the airport: hangars, cargo sheds, garages, hotels, offices and the houses of
-// San Bruno and Millbrae.
+// Buildings around the airport: hangars, cargo sheds, garages, hotels, offices, commercial blocks,
+// fuel tanks, and the residential houses of San Bruno, Millbrae, South San Francisco and Burlingame.
 
 import * as THREE from 'three';
 import type { Building, BuildingKind, Buildings } from '../../shared/layout.ts';
-import { MeshBuilder, box, fillPolygon, rgb, shade, wallPolygon, type RGB } from '../builder.ts';
+import { MeshBuilder, fillPolygon, mix, rgb, shade, wallPolygon, type RGB } from '../builder.ts';
 import type { FacadeTextures } from '../textures.ts';
+import { addHangarDetails, addLoadingDocks, addRooftopEquipment, addTankDome, cargoAccentColor, fitOrientedBox } from './building-details.ts';
 import { solidMesh } from './common.ts';
 import type { CutAway } from './cut-away.ts';
+import { buildDetailedHouse, housePalette } from './house-geometry.ts';
 
 /** A material whose emissive channel is switched on at night, and how bright it gets. */
 export interface NightGlow {
@@ -16,32 +18,35 @@ export interface NightGlow {
 }
 
 const WALLS: Record<BuildingKind, RGB[]> = {
-  house: [0xd9cdb8, 0xc9b9a0, 0xe3d9c8, 0xb9a88f, 0xcfc4b0, 0xd6c2a8, 0xc4c7c2].map(rgb),
-  generic: [0xc8c4bb, 0xb9b6ae, 0xd3cfc6, 0xbfc3c6].map(rgb),
-  office: [0xcfd3d6, 0xbfc5ca, 0xd9d4c8, 0xb8c0c6].map(rgb),
-  hotel: [0xd8d2c4, 0xcdd2d6, 0xc9c0ae].map(rgb),
-  industrial: [0xbfc2c4, 0xc9c6bd, 0xaeb4b8, 0xd4d1c9].map(rgb),
-  cargo: [0xc5c9cc, 0xd2d0c8, 0xb4bbc0].map(rgb),
-  hangar: [0xb7bec6, 0xc4c9ce].map(rgb),
+  house: [0xe2d6c3, 0xd2c3ab, 0xeae3d4, 0xc9b89e, 0xd5d8cf, 0xc8d2d9, 0xdfcbb3].map(rgb),
+  generic: [0xd5cfc4, 0xc5c1b8, 0xded9ce, 0xc7ccd0, 0xd8cdb9].map(rgb),
+  office: [0xd4d8dc, 0xc4cbd0, 0xded9ce, 0xbfc7cd].map(rgb),
+  hotel: [0xded8ca, 0xd2d7db, 0xd0c6b4].map(rgb),
+  industrial: [0xc6c9cc, 0xd0cdc4, 0xb8bfc4, 0xd9d6ce].map(rgb),
+  cargo: [0xcad0d4, 0xd7d5cd, 0xbdc4c9].map(rgb),
+  hangar: [0xc2c8d0, 0xced3d8].map(rgb),
   garage: [0xc2c0b8, 0xcbc8bf].map(rgb),
   roof: [0xd7d9db].map(rgb),
-  tank: [0xe4e4e0, 0xd9dad6].map(rgb),
+  tank: [0xe8e8e4, 0xdedfda].map(rgb),
   tower: [0xe2e2de].map(rgb),
 };
 
 const ROOFS: Record<BuildingKind, RGB[]> = {
   house: [0x6b5a4e, 0x5a5550, 0x7a6657, 0x4f4a48, 0x8a7460, 0x63666a].map(rgb),
-  generic: [0x9a9892, 0x8d8f90, 0xa9a59c].map(rgb),
-  office: [0x8f9296, 0x9c9d99, 0x85898d].map(rgb),
-  hotel: [0x8f9296, 0x9a958b].map(rgb),
-  industrial: [0xa8aaac, 0xb9b9b4, 0x9fa3a6, 0xc4c4be].map(rgb),
-  cargo: [0xb3b6b8, 0xc2c2bc, 0xa5aaae].map(rgb),
-  hangar: [0xc9ced3, 0xbcc2c8].map(rgb),
+  generic: [0xa09e98, 0x929597, 0xb0aca4].map(rgb),
+  office: [0x95999d, 0xa2a39f, 0x8b9094].map(rgb),
+  hotel: [0x96999d, 0xa19b92].map(rgb),
+  industrial: [0xb0b3b5, 0xc0c0bb, 0xa7abae, 0xc9c9c3].map(rgb),
+  cargo: [0xb8bbbd, 0xc7c7c1, 0xacb1b5].map(rgb),
+  hangar: [0xcfd4d9, 0xc2c8ce].map(rgb),
   garage: [0x6c6e72, 0x74767a].map(rgb),
   roof: [0xe0e2e3].map(rgb),
   tank: [0xeeeeea].map(rgb),
   tower: [0xcfcfca].map(rgb),
 };
+
+const PLINTH = rgb(0x88857e);
+const COPING = rgb(0x7c8085);
 
 /** A repeatable number in [0, 1) from a position, so a building keeps its colour between runs. */
 function hash(x: number, y: number): number {
@@ -51,54 +56,11 @@ function hash(x: number, y: number): number {
 
 const pick = <T,>(list: readonly T[], h: number): T => list[Math.min(list.length - 1, Math.floor(h * list.length))];
 
-function gableHouse(walls: MeshBuilder, roofs: MeshBuilder, x: number, y: number, hl: number, hw: number, rot: number, height: number, wall: RGB, roof: RGB): void {
-  const rise = Math.min(2.4, hw * 0.75);
-  const eave = Math.max(2.2, height - rise);
-  const top = eave + rise;
-  box(walls, x, y, 0, eave, hl, hw, rot, wall, wall);
-  const ux = Math.cos(rot);
-  const uy = Math.sin(rot);
-  const nx = -uy;
-  const ny = ux;
-  const over = 0.35;
-  const at = (u: number, v: number): [number, number] => [x + ux * u + nx * v, y + uy * u + ny * v];
-  const L = hl + over;
-  const W = hw + over;
-  const run = Math.hypot(rise, W);
-  // The two slopes: normals lean outwards from the ridge.
-  for (const side of [1, -1]) {
-    const mx = (nx * side * rise) / run;
-    const my = (ny * side * rise) / run;
-    const mz = W / run;
-    const [ax, ay] = at(L, W * side);
-    const [bx, by] = at(-L, W * side);
-    const [r1x, r1y] = at(L, 0);
-    const [r2x, r2y] = at(-L, 0);
-    const a = roofs.vertex(ax, ay, eave, mx, my, mz, roof);
-    const b = roofs.vertex(bx, by, eave, mx, my, mz, roof);
-    const r2 = roofs.vertex(r2x, r2y, top, mx, my, mz, roof);
-    const r1 = roofs.vertex(r1x, r1y, top, mx, my, mz, roof);
-    if (side === 1) roofs.quad(a, b, r2, r1);
-    else roofs.quad(r1, r2, b, a);
-  }
-  // Gable ends.
-  for (const end of [1, -1]) {
-    const [lx, ly] = at(hl * end, hw);
-    const [rx, ry] = at(hl * end, -hw);
-    const [px, py] = at(hl * end, 0);
-    const l = walls.vertex(lx, ly, eave, ux * end, uy * end, 0, wall);
-    const r = walls.vertex(rx, ry, eave, ux * end, uy * end, 0, wall);
-    const p = walls.vertex(px, py, top, ux * end, uy * end, 0, wall);
-    if (end === 1) walls.tri(r, l, p);
-    else walls.tri(l, r, p);
-  }
-}
-
 /**
- * The mapped buildings, but those `skip` says not to; and the houses, drawn as boxes, unless
- * `houses` is false, as when building only the parts of a terminal's roof. `cut` gives each mesh
- * with a building over an arrivals curb in it a twin without it, which the Arrivals view draws
- * instead (cut-away.ts).
+ * The mapped buildings, but those `skip` says not to; and the surrounding houses, built with
+ * varied Peninsula roofs, trim, doors and lit windows, unless `houses` is false, as when building
+ * only the parts of a terminal's roof. `cut` gives each mesh with a building over an arrivals curb
+ * in it a twin without it, which the Arrivals view draws instead (cut-away.ts).
  */
 export function buildBuildings(
   data: Buildings,
@@ -113,8 +75,14 @@ export function buildBuildings(
   const windowed = new MeshBuilder();
   const decks = new MeshBuilder();
   const roofs = new MeshBuilder();
+  const shingled = new MeshBuilder();
+  const houseWalls = new MeshBuilder();
+  const commercial = new MeshBuilder();
+  const industrial = new MeshBuilder();
 
-  const builders = [plain, windowed, decks, roofs];
+  const builders = [plain, windowed, decks, roofs, shingled, houseWalls, commercial, industrial];
+  const houseTargets = { houseWalls, trim: plain, roofs: shingled };
+
   for (const b of data.buildings) {
     if (skip(b)) continue;
     const mark = cut?.over.buildings.has(b) ? 1 : 0;
@@ -123,19 +91,102 @@ export function buildBuildings(
     const wall = pick(WALLS[b.kind], h);
     const roof = pick(ROOFS[b.kind], (h * 7.31) % 1);
     const base = b.minHeight ?? 0;
+
     if (b.kind === 'roof') {
-      // A canopy: a thin slab at its height.
-      wallPolygon(plain, b.poly, Math.max(base, b.height - 0.5), b.height, wall);
-      fillPolygon(roofs, b.poly, b.height, roof);
+      // A canopy: crisp fascia rim with textured top.
+      const low = Math.max(base, b.height - 0.55);
+      wallPolygon(plain, b.poly, low, b.height, wall);
+      fillPolygon(roofs, b.poly, b.height, roof, 1);
       continue;
     }
-    const target = b.kind === 'garage' ? decks : b.kind === 'office' || b.kind === 'hotel' || (b.kind === 'generic' && b.height > 9) ? windowed : plain;
-    wallPolygon(target, b.poly, base, b.height, wall, 1);
-    fillPolygon(roofs, b.poly, b.height, roof);
-    if (b.kind !== 'tank' && b.kind !== 'house') {
-      // A low parapet stops large flat roofs reading as paper.
-      wallPolygon(plain, b.poly, b.height, b.height + 0.6, shade(wall, 0.92));
+
+    if (b.kind === 'tank') {
+      // Aviation fuel tank: white painted steel shell, stiffening ring band, and conical dome roof.
+      wallPolygon(plain, b.poly, base, b.height, wall);
+      if (b.height > 4) {
+        const ringH = base + (b.height - base) * 0.52;
+        wallPolygon(plain, b.poly, ringH, ringH + 0.24, shade(wall, 0.88));
+      }
+      addTankDome(plain, roofs, b.poly, b.height, roof);
+      continue;
     }
+
+    if (b.kind === 'garage') {
+      wallPolygon(decks, b.poly, base, b.height, wall, 1);
+      fillPolygon(roofs, b.poly, b.height, roof, 1);
+      wallPolygon(plain, b.poly, b.height, b.height + 0.75, shade(wall, 0.92));
+      continue;
+    }
+
+    const ob = fitOrientedBox(b.poly.outer);
+
+    if (b.kind === 'house') {
+      // Rectangular residential footprints get full pitched 3D houses; larger L/U apartment blocks get residential facades + rooftop penthouses.
+      if (!b.minHeight && !(b.poly.holes?.length) && ob.area < 650 && ob.rectangularity >= 0.88 && ob.hl >= 2.2 && ob.hw >= 1.8) {
+        const fill = Math.sqrt(ob.rectangularity);
+        buildDetailedHouse(houseTargets, ob.cx, ob.cy, ob.hl * fill, ob.hw * fill, ob.rot, b.height, h);
+        continue;
+      }
+      const pal = housePalette(h);
+      const plinthTop = Math.min(b.height, base + (b.minHeight ? 0 : 0.42));
+      if (plinthTop > base) wallPolygon(plain, b.poly, base, plinthTop, PLINTH);
+      wallPolygon(houseWalls, b.poly, plinthTop, b.height, pal.wall, 1);
+      fillPolygon(roofs, b.poly, b.height, roof, 1);
+      wallPolygon(plain, b.poly, b.height, b.height + 0.55, pal.trim);
+      addRooftopEquipment(plain, b, ob, h, pal.wall);
+      continue;
+    }
+
+    if (b.kind === 'hangar') {
+      const fasciaLow = Math.max(base + 1, b.height - 1.1);
+      const accent = cargoAccentColor(h);
+      wallPolygon(industrial, b.poly, base, fasciaLow, wall, 1);
+      wallPolygon(plain, b.poly, fasciaLow, b.height + 0.5, accent);
+      fillPolygon(roofs, b.poly, b.height, roof, 1);
+      addHangarDetails(plain, roofs, b, ob, roof);
+      continue;
+    }
+
+    if (b.kind === 'cargo' || b.kind === 'industrial') {
+      const kickTop = Math.min(b.height, base + (b.minHeight ? 0 : 0.45));
+      const fasciaLow = Math.max(kickTop, b.height - 0.85);
+      const accent = cargoAccentColor(h);
+      if (kickTop > base) wallPolygon(plain, b.poly, base, kickTop, PLINTH);
+      if (fasciaLow > kickTop) wallPolygon(industrial, b.poly, kickTop, fasciaLow, wall, 1);
+      wallPolygon(plain, b.poly, fasciaLow, b.height + 0.6, mix(accent, shade(wall, 0.82), b.kind === 'cargo' ? 0.15 : 0.45));
+      fillPolygon(roofs, b.poly, b.height, roof, 1);
+      addLoadingDocks(plain, b, h);
+      addRooftopEquipment(plain, b, ob, h, wall);
+      continue;
+    }
+
+    if (b.kind === 'hotel' || b.kind === 'office' || b.kind === 'generic') {
+      const tall = b.kind === 'hotel' || b.kind === 'office' || b.height > 9;
+      if (tall) {
+        // Distinct glazed ground-floor lobby/storefront band beneath upper architectural window storeys.
+        const lobbyTop = !b.minHeight && b.height >= 7.5 ? Math.min(b.height - 2.5, base + 3.6) : base;
+        if (lobbyTop > base) {
+          wallPolygon(commercial, b.poly, base, lobbyTop, shade(wall, 0.94), 1);
+          wallPolygon(plain, b.poly, lobbyTop - 0.18, lobbyTop + 0.12, shade(wall, 0.84));
+        }
+        wallPolygon(windowed, b.poly, lobbyTop, b.height, wall, 1);
+      } else {
+        const plinthTop = Math.min(b.height, base + (b.minHeight ? 0 : 0.36));
+        if (plinthTop > base) wallPolygon(plain, b.poly, base, plinthTop, PLINTH);
+        wallPolygon(commercial, b.poly, plinthTop, b.height, wall, 1);
+      }
+      fillPolygon(roofs, b.poly, b.height, roof, 1);
+      // Two-step architectural parapet + dark metal coping cap.
+      wallPolygon(plain, b.poly, b.height, b.height + 0.6, shade(wall, 0.91));
+      wallPolygon(plain, b.poly, b.height + 0.6, b.height + 0.76, COPING);
+      addRooftopEquipment(plain, b, ob, h, wall);
+      continue;
+    }
+
+    // Remaining kinds (e.g. control tower fallback).
+    wallPolygon(plain, b.poly, base, b.height, wall, 1);
+    fillPolygon(roofs, b.poly, b.height, roof, 1);
+    wallPolygon(plain, b.poly, b.height, b.height + 0.6, shade(wall, 0.92));
   }
 
   for (const builder of builders) builder.mark = 0;
@@ -148,23 +199,59 @@ export function buildBuildings(
     const rot = data.boxes[i + 4];
     const height = data.boxes[i + 5];
     const h = hash(x, y);
-    const wall = pick(WALLS.house, h);
-    const roof = pick(ROOFS.house, (h * 5.17) % 1);
     // The ridge runs along the longer side.
-    if (hl >= hw) gableHouse(plain, roofs, x, y, hl, hw, rot, height, wall, roof);
-    else gableHouse(plain, roofs, x, y, hw, hl, rot + Math.PI / 2, height, wall, roof);
+    if (hl >= hw) buildDetailedHouse(houseTargets, x, y, hl, hw, rot, height, h);
+    else buildDetailedHouse(houseTargets, x, y, hw, hl, rot + Math.PI / 2, height, h);
   }
 
   const plainMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0 });
-  const roofMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0 });
+  const roofMaterial = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    map: facades.flatRoof ?? null,
+    roughness: 0.92,
+    metalness: 0,
+  });
+  const shingleMaterial = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    map: facades.shingles ?? null,
+    roughness: 0.9,
+    metalness: 0.02,
+  });
   const windowMaterial = new THREE.MeshStandardMaterial({
     vertexColors: true,
     map: facades.windows,
     emissiveMap: facades.windowsLit,
     emissive: 0xffffff,
     emissiveIntensity: 0,
-    roughness: 0.6,
-    metalness: 0.05,
+    roughness: 0.56,
+    metalness: 0.08,
+  });
+  const houseWallMaterial = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    map: facades.houseWalls ?? facades.windows,
+    emissiveMap: facades.houseWallsLit ?? facades.windowsLit,
+    emissive: 0xffffff,
+    emissiveIntensity: 0,
+    roughness: 0.84,
+    metalness: 0.02,
+  });
+  const commercialMaterial = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    map: facades.commercial ?? facades.windows,
+    emissiveMap: facades.commercialLit ?? facades.windowsLit,
+    emissive: 0xffffff,
+    emissiveIntensity: 0,
+    roughness: 0.72,
+    metalness: 0.04,
+  });
+  const industrialMaterial = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    map: facades.industrial ?? null,
+    emissiveMap: facades.industrialLit ?? null,
+    emissive: 0xffffff,
+    emissiveIntensity: 0,
+    roughness: 0.78,
+    metalness: 0.14,
   });
   const deckMaterial = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -175,15 +262,40 @@ export function buildBuildings(
     roughness: 0.9,
     metalness: 0,
   });
-  for (const [builder, material, name] of [
+
+  const requiredMeshes = [
     [plain, plainMaterial, 'building-walls'],
     [windowed, windowMaterial, 'building-windows'],
     [decks, deckMaterial, 'building-decks'],
     [roofs, roofMaterial, 'building-roofs'],
-  ] as const) {
+  ] as const;
+  const extraMeshes = [
+    [shingled, shingleMaterial, 'building-shingles'],
+    [houseWalls, houseWallMaterial, 'building-house-walls'],
+    [commercial, commercialMaterial, 'building-commercial'],
+    [industrial, industrialMaterial, 'building-industrial'],
+  ] as const;
+
+  for (const [builder, material, name] of requiredMeshes) {
     const mesh = solidMesh(builder, material, name);
     group.add(mesh);
     cut?.twin(mesh, builder);
   }
-  return { group, glows: [{ material: windowMaterial, strength: 1.1 }, { material: deckMaterial, strength: 0.7 }] };
+  for (const [builder, material, name] of extraMeshes) {
+    if (builder.vertexCount === 0) continue;
+    const mesh = solidMesh(builder, material, name);
+    group.add(mesh);
+    cut?.twin(mesh, builder);
+  }
+
+  return {
+    group,
+    glows: [
+      { material: windowMaterial, strength: 1.15 },
+      { material: deckMaterial, strength: 0.7 },
+      { material: houseWallMaterial, strength: 0.95 },
+      { material: commercialMaterial, strength: 1.05 },
+      { material: industrialMaterial, strength: 0.8 },
+    ],
+  };
 }
