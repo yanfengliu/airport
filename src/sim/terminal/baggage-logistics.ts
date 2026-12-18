@@ -1381,6 +1381,7 @@ export class BaggageLogistics {
       bag.ppitch = bag.pitch;
 
       const prevStage = bag.stage;
+      const prevZone = bag.zone;
       const alive = this.positionBagAt(bag, now, false, checkRetire);
       if (!alive) {
         this.releaseEbsSlot(bag);
@@ -1394,8 +1395,8 @@ export class BaggageLogistics {
           if (!this.cartBagsSet.has(bag)) {
             this.cartBagsSet.add(bag);
             this.cartDirty = true;
-          } else if (bag.stage === 'intakeUnload' && bag.nextWakeAt <= now) {
-            // Mid-lift bag moving off inbound cart
+          } else if (bag.zone !== prevZone || (bag.stage === 'intakeUnload' && bag.nextWakeAt <= now)) {
+            // Re-exposed cart bag on wakeup, or mid-lift bag moving off inbound cart.
             this.cartDirty = true;
           }
         } else if (prevStage === 'makeUpCart' || prevStage === 'intakeUnload') {
