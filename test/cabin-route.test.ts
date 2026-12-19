@@ -37,22 +37,52 @@ it.each(Object.values(AIRCRAFT))('uses continuous full-length paths to each $id 
   expect(longest).toBeGreaterThan(type.length * 0.5);
 });
 
-it('uses distinct seats and fills every bank window-first, including partial loads', () => {
+it('uses distinct seats, exits front-to-back aisle-first, and boards Groups 1-9 in realistic shuffled order', () => {
   const r = new Rng(42);
   for (const type of Object.values(AIRCRAFT)) {
     for (const load of [1, Math.floor(type.seats * 0.85), type.seats]) {
-      const order = seatOrder(type, load, true, r.fork(type.id));
-      expect(new Set(order).size).toBe(load);
-      expect(seatOrder(type, load, false, r.fork(type.id))).toEqual([...order].reverse());
-      const last = new Map<string, number>();
-      let conflicts = 0;
-      for (const s of order) {
+      const boardOrder = seatOrder(type, load, true, r.fork(type.id));
+      const exitOrder = seatOrder(type, load, false, r.fork(type.id));
+      expect(new Set(boardOrder).size).toBe(load);
+      expect(new Set(exitOrder).size).toBe(load);
+      expect(new Set(boardOrder)).toEqual(new Set(exitOrder));
+
+      // Deplaning exits aisle-first in every bank with zero row conflicts.
+      const exitSeen = new Map<string, number>();
+      let exitConflicts = 0;
+      for (const s of exitOrder) {
         const key = [s.row, s.aisle, Math.sign(s.y - s.aisle)].join(',');
         const depth = Math.abs(s.y - s.aisle);
-        if ((last.get(key) ?? Infinity) < depth) conflicts++;
-        last.set(key, depth);
+        if ((exitSeen.get(key) ?? -Infinity) > depth) exitConflicts++;
+        exitSeen.set(key, depth);
       }
-      expect(conflicts).toBe(0);
+      expect(exitConflicts, type.id + ' exit').toBe(0);
+
+      if (load === type.seats) {
+        // Boarding starts with Group 1 (First Class on First-equipped cabins), spans all 9 groups,
+        // progresses monotonically across waves, and has realistic non-ideal intra-group scattering
+        // (seated aisle/middle blockers occur naturally instead of robotic window-middle-aisle order).
+        const groups = new Set(boardOrder.map(s => s.boardingGroup));
+        for (let g = 1; g <= 9; g++) expect(groups.has(g), `${type.id} missing group ${g}`).toBe(true);
+        expect(boardOrder[0].boardingGroup, type.id).toBe(1);
+        const hasFirst = boardOrder.some(s => s.cabinClass === 'first');
+        if (hasFirst) expect(boardOrder[0].cabinClass, type.id).toBe('first');
+
+        const third = Math.max(1, Math.floor(load / 3));
+        const avg = (slice: typeof boardOrder) => slice.reduce((a, s) => a + s.boardingGroup, 0) / slice.length;
+        expect(avg(boardOrder.slice(0, third)), type.id).toBeLessThan(avg(boardOrder.slice(third, 2 * third)));
+        expect(avg(boardOrder.slice(third, 2 * third)), type.id).toBeLessThan(avg(boardOrder.slice(2 * third)));
+
+        const boardSeen = new Map<string, number>();
+        let boardConflicts = 0;
+        for (const s of boardOrder) {
+          const key = [s.row, s.aisle, Math.sign(s.y - s.aisle)].join(',');
+          const depth = Math.abs(s.y - s.aisle);
+          if ((boardSeen.get(key) ?? Infinity) < depth) boardConflicts++;
+          boardSeen.set(key, depth);
+        }
+        expect(boardConflicts, `${type.id} should not board in robotic zero-conflict order`).toBeGreaterThan(0);
+      }
     }
   }
 });

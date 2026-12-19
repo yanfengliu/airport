@@ -13,7 +13,7 @@ const start = 8 * 3600;
 it('cancels the outbound B20 customers and bags, then unloads the late inbound and releases the empty aircraft', () => {
   const sim = new Sim(layout, { seed: 7, startTime: start, people: true });
   const t = sim.terminals!, air = sim.airside;
-  const visit = [...air.book.visits.values()].find((v) => v.stand === 'B20' && v.rotation.paxIn === 156 && v.state === 'scheduled' && t['partiesOf'].get(v.id)?.size)!;
+  const visit = [...air.book.visits.values()].find((v) => v.stand === 'B20' && v.rotation.paxIn > 100 && v.state === 'scheduled' && t['partiesOf'].get(v.id)?.size)!;
   const bookings = [...t['partiesOf'].get(visit.id)!].reduce((n, person) => n + t.people.size[person], 0);
   const bags = t.acceptedBagsFor(visit.id);
   visit.std = start - 4 * 3600 - 1;
@@ -35,8 +35,8 @@ it('cancels the outbound B20 customers and bags, then unloads the late inbound a
     follow(person, path, direction, transfer);
   };
   while (sim.time < start + 800 && (visit.service?.jobs.cleaning.crew == null || t.bridges.occupied(visit))) sim.step();
-  expect(offAtSill).toBe(156);
-  expect(visit.deplaned).toBe(156);
+  expect(offAtSill).toBe(visit.rotation.paxIn);
+  expect(visit.deplaned).toBe(visit.rotation.paxIn);
   expect(visit.service!.jobs.cleaning.status).toBe('working');
   expect(visit.doorsClosed).toBe(false);
   expect(visit.boardingOpen).toBe(false);

@@ -851,6 +851,8 @@ export function describeEntity(
         }]);
         if (companions.length) rows.push(['Travelling with', { links: companions }]);
       }
+      if (p.cabinClass) rows.push(['Cabin', p.cabinClass]);
+      if (p.boardingGroup) rows.push(['Boarding', `Group ${p.boardingGroup}`]);
       if (p.flightSummary) {
         const plane = aircraftForVisit(sim, p.visitId);
         const gate = p.arrivalVia ? `Stand ${p.gate} → ${p.arrivalVia}` : p.gate ? `Gate ${p.gate}` : null;

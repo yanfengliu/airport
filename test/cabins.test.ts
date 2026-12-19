@@ -171,11 +171,12 @@ it('looks through the legroom as someone in the row stands up, without cutting t
   }
 });
 
-it('keeps the Aisle eye clear as the first passengers walk past it', () => {
+it('keeps the Aisle eye clear as aft-bound passengers walk past it', () => {
   for (const type of Object.values(AIRCRAFT)) for (const side of [-1, 1]) {
     const { sim, t, dock } = stand(side), plane = dock(type);
-    plane.visit.rotation.paxOut = type.seats;
-    const outbound = new BoardingCabin(plane.visit, side, new Rng(42));
+    const aftSeat = cabinOf(type).seats.filter(s => s.deck === 0).at(-1)!;
+    plane.visit.rotation.paxOut = 1;
+    const outbound = new BoardingCabin(plane.visit, side, new Rng(42), [aftSeat]);
     const id = t.people.add(ROLE.passenger, 0, 0, 0, 1.2, 0, 0, 1);
     outbound.admit(t.people, id);
     outbound.receive(t.people, id);

@@ -59,7 +59,7 @@ export function cabinBar(root: HTMLElement, choose: (action: CabinAction) => voi
     const trip = inbound ? r.arrFlight + ' · ' + r.from + ' → SFO' : r.depFlight + ' · SFO → ' + r.to;
     setText(route, trip + ' · ' + plane.type.id);
     setText(progress, inbound ? 'Getting off · ' + Math.max(0, r.paxIn - v.deplaned) + ' remaining'
-      : outbound ? 'Boarding · ' + outbound.settled + ' seated' : 'At gate');
+      : outbound ? 'Boarding · ' + outbound.activeGroupLabel + ' · ' + outbound.settled + ' seated' : 'At gate');
     const single = cabinOf(plane.type).decks.length === 1;
     if (deck.hidden !== single) deck.hidden = single;
     setText(deck, level ? 'Main deck' : 'Upper deck');

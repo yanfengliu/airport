@@ -145,7 +145,9 @@ for (const size of [1, 2, 3, 4]) for (const inbound of [true, false]) {
     const board = new BoardingCabin(visit, 1, r);
     const party = arrive.release(door, 0);
     const id = people.add(ROLE.passenger, 1, 0, 0, 1.25, 4, 0, size, party.serial);
-    people.cabinLuggage[id] = 1;
+    // Match real terminal bridge setup: arriving party's roller count comes from LandingCabin.
+    const expectedBags = inbound ? party.bags : 1;
+    people.cabinLuggage[id] = expectedBags;
     if (inbound) {
       cabin.inbound = arrive;
       party.person = id;
@@ -174,8 +176,8 @@ for (const size of [1, 2, 3, 4]) for (const inbound of [true, false]) {
         const seen = layer.drawnPeople(), bags = layer.drawnBags();
         expect(seen.count, String(now) + '/' + alpha).toBe(size);
         expect(new Set(seen.serial.slice(0, size))).toEqual(new Set([party.serial]));
-        expect(bags.count).toBe(1);
-        expect(bags.id[0]).toBe(-(party.serial * 8 + 1));
+        expect(bags.count).toBe(expectedBags);
+        if (expectedBags) expect(bags.id[0]).toBe(-(party.serial * 8 + 1));
       }
     }
     if (size > 1) expect(crossing).toBeGreaterThan(0);

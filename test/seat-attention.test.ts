@@ -17,7 +17,8 @@ function row() {
   const inbound = new LandingCabin(visit, 1, { due: 500, seconds: 3 }, new Rng(87), () => 4, () => p.reserveSerial());
   const bySeat: CabinWalker[] = [];
   cabinWalk({ plane, level: 0, inbound }, p, 5, 1, w => { bySeat[w.rider.route.seat.index] = w; });
-  return bySeat.slice(0, 6);
+  // Row 4 is the first 3-3 Economy row behind the 2-2 Domestic First cabin.
+  return bySeat.filter(w => w.rider.route.seat.row === 4);
 }
 
 it('waits for a seated neighbour and returns a companion’s nod across the armrest', () => {
@@ -96,7 +97,7 @@ it('follows the lift at the aisle seat and ignores a stationary case or a differ
       expect(at(window, t, q)).toEqual(at(window, t));
       expect(at(d, t, { ...q, bag: false })).toEqual(base);
       const route = q.rider.route;
-      const other = { ...route, seat: { ...route.seat, row: 2 } };
+      const other = { ...route, seat: { ...route.seat, row: route.seat.row + 1 } };
       expect(at(d, t, { ...q, rider: { ...q.rider, route: other } })).toEqual(base);
       const g = at(d, t, q);
       if (u === 0.58) {

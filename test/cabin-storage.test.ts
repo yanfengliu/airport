@@ -31,6 +31,23 @@ it.each([false, true])('reopens the same locker for its neighbour and hides the 
   // Isolate three travellers on the same side, two under one lid and
   // a third already seated in the row behind.
   const seats = arriving ? ['7D', '7E', '8D'] : ['7C', '7B', '8C'];
+  const isolated = new Set(seats);
+  const plan0 = overheads(c, 0);
+  const targetLocker = plan0.bySeat.get(c.seats.find(s => s.label === seats[0])!)!.locker;
+  // Clear bags from other passengers sharing the same locker bay so the test isolates exactly the two under this lid.
+  for (const p of inbound.parties) {
+    const r = p.travellers[0];
+    if (!isolated.has(r.route.seat.label) && plan0.bySeat.get(r.route.seat)?.locker === targetLocker) {
+      r.bagTime = 0;
+      r.party.bags = 0;
+    }
+  }
+  for (const r of outbound.passengers) {
+    if (!isolated.has(r.route.seat.label) && plan0.bySeat.get(r.route.seat)?.locker === targetLocker) {
+      r.bagTime = 0;
+      r.party.bags = 0;
+    }
+  }
   const keys: number[] = [];
   const start = 200, duration = 8;
   for (const [i, label] of seats.entries()) {

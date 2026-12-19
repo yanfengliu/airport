@@ -1,32 +1,30 @@
 import { expect, it } from 'vitest';
+import { cabinOf } from '../src/shared/cabin.ts';
 import type { Visit } from '../src/sim/airside/flights.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { AIRCRAFT } from '../src/sim/fleet.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { BoardingCabin, type BoardingPassenger } from '../src/sim/terminal/cabin-traffic.ts';
-import { seatOrder } from '../src/sim/terminal/cabin-route.ts';
 import { People, ROLE } from '../src/sim/terminal/people.ts';
 
 const { dt, turnaround: { cabin: cfg, bridge } } = CONFIG;
 
-// Reproduce actual adjacent seat assignments through the normal admission
-// sequence, with the other boarders already seated. Time starts at the sill.
+// Reproduce specific adjacent seat admissions in sequence so the physical
+// stowage-spacing invariants hold regardless of boarding-group order. Time starts at the sill.
 function board(type: keyof typeof AIRCRAFT, side: number, stops: Record<string, number>,
   measure: (riders: Record<string, BoardingPassenger>, now: number) => void): void {
   const craft = AIRCRAFT[type];
-  const visit = { id: 501, rotation: { type, paxOut: craft.seats } } as Visit;
-  const cabin = new BoardingCabin(visit, side, new Rng(521));
-  const order = seatOrder(craft, craft.seats, true, new Rng(521));
-  const people = new People(1, [], () => 0);
   const labels = Object.keys(stops);
+  const allSeats = cabinOf(craft).seats;
+  const target = labels.map(label => allSeats.find(s => s.label === label)!);
+  const visit = { id: 501, rotation: { type, paxOut: target.length } } as Visit;
+  const cabin = new BoardingCabin(visit, side, new Rng(521), target);
+  const people = new People(1, [], () => 0);
   const riders: Record<string, BoardingPassenger> = {};
   let submitted = 0;
   for (let t = 0; t < 250; t += dt) {
     if (submitted < labels.length && cabin.room >= 0.5) {
       const label = labels[submitted++];
-      const place = order.findIndex(s => s.label === label);
-      expect(place).toBeGreaterThanOrEqual(cabin.passengers.length);
-      cabin.seated(place, () => people.reserveSerial());
       const id = people.add(ROLE.passenger, 0, 1, 1, 1.2, 1, 0);
       people.cabinLuggage[id] = Number(stops[label] > 0);
       cabin.admit(people, id);

@@ -24,6 +24,8 @@ export interface PersonInspection {
   personId: number;
   seats?: string[];
   belt?: 'Unfastened' | 'Fastening' | 'Fastened' | 'Unfastening';
+  cabinClass?: string;
+  boardingGroup?: number;
   category: 'passenger' | 'staff';
   roleLabel: string;
   partySize: number;

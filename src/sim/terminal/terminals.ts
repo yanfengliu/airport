@@ -13,6 +13,7 @@ import { BaggageRamp, nextFlight, type BagRoomSite, type Offload, type OutboundB
 import { BaggageClaim } from './baggage-claim.ts';
 import { BaggageLogistics, type BaggageWorkerInspection } from './baggage-logistics.ts';
 import { buildBaggageNetwork } from '../../shared/baggage-network.ts';
+import { cabinOf } from '../../shared/cabin.ts';
 import {
   bagKindOf,
   clockAt,
@@ -182,16 +183,17 @@ const CHECKPOINT_REACH = 80;
 const GATE_SHORT = 2.5;
 
 const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11, atRestroom: 12, stallDone: 13, washed: 14, restroomGiveUp: 15, janitorAt: 16, janitorCheck: 17, janitorMore: 18, atMachines: 19, ticketDone: 20, ticketGiveUp: 21, outOfRestroom: 22, atPost: 23, atDoor: 24, atService: 25, reported: 26, penDrop: 27, atDesks: 28, deskDone: 29, atRoom: 30, atLoad: 31, atBeltEnd: 32, inspected: 33, atRoomPlace: 34, exitCurb: 35, atKiosk: 36, kioskDone: 37, kioskGiveUp: 38, exitGarage: 39, policeThere: 40, released: 41, atTill: 42, tender: 43, paid: 44, leaveShop: 45 } as const;
-/** Boarding is called in this many groups, over this share of the time from the start of boarding to the doors closing. */
-const BOARDING_GROUPS = 6;
-const GROUPS_OVER = 0.5;
+/** Boarding is called in this many groups (Group 1 First Class through Group 9), over this share of the boarding window. */
+const BOARDING_GROUPS = CONFIG.turnaround.boardingGroups;
+const GROUPS_OVER = 0.55;
 
 /** Leave time to walk to the gate and board even when the cabin was released late. */
-export function boardingGroupDelay(visit: Visit, openedAt: number, rng: Rng): number {
+export function boardingGroupDelay(visit: Visit, openedAt: number, rng: Rng, group?: number): number {
   const normalWindow = (CONFIG.turnaround.boardingStarts[AIRCRAFT[visit.rotation.type].body] - CONFIG.turnaround.doorsClose) * 60;
   const timeLeft = visit.etd - CONFIG.turnaround.doorsClose * 60 - openedAt;
   const interval = GROUPS_OVER * Math.max(0, Math.min(normalWindow, timeLeft)) / BOARDING_GROUPS;
-  return Math.floor(rng.int(BOARDING_GROUPS) * interval + rng.range(0, Math.min(40, interval)));
+  const slot = group !== undefined ? Math.max(0, Math.min(BOARDING_GROUPS - 1, group - 1)) : rng.int(BOARDING_GROUPS);
+  return Math.floor(slot * interval + rng.range(0, Math.min(35, interval)));
 }
 
 /** Suitcases drawn with a party at most. */
@@ -803,6 +805,10 @@ export class Terminals {
   readonly bridges: PassengerBridges;
   readonly inboundCabins = new WeakMap<Visit, LandingCabin>();
   readonly outboundCabins = new WeakMap<Visit, BoardingCabin>();
+  /** Assigned boarding group (1..9) per departing party serial, matched to the cabin's group mix. */
+  private readonly partyBoardingGroup = new Map<number, number>();
+  /** Simulation time each visit first opened boarding, so late-arriving Group 4–9 passengers still wait for their group call. */
+  private readonly boardingOpenedAt = new Map<number, number>();
   private readonly parked?: ParkedAircraft;
   private readonly settling = new Set<BoardingCabin>();
   /** Checkpoints closed, by place id, and where each boarding area's travellers go instead. */
@@ -3520,7 +3526,15 @@ export class Terminals {
     }
     const board = [STEP.walk, this.gateField(holdroom), STEP.queue, this.queueAt(holdroom), STEP.notify, EVENT.board];
     if (visit.boardingOpen) {
-      this.people.setScript(person, board);
+      const group = this.boardingGroupOf(this.people.serial[person], visit, this.rng);
+      const openedAt = this.boardingOpenedAt.get(visit.id) ?? this.boardingStarts(visit);
+      const callAt = openedAt + boardingGroupDelay(visit, openedAt, this.rng, group);
+      const wait = Math.floor(callAt - this.now);
+      if (wait > 0 && this.now + wait < visit.etd - CONFIG.turnaround.doorsClose * 60 - 60) {
+        this.people.setScript(person, [STEP.wait, wait, ...board]);
+      } else {
+        this.people.setScript(person, board);
+      }
       return;
     }
     const party = this.gatePlan(person, visit, holdroom);
@@ -5148,8 +5162,19 @@ export class Terminals {
     return cabin;
   }
 
+  private boardingGroupOf(serial: number, visit: Visit, rng: Rng): number {
+    let group = this.partyBoardingGroup.get(serial);
+    if (group === undefined) {
+      const seats = cabinOf(AIRCRAFT[visit.rotation.type]).seats;
+      group = seats[rng.int(seats.length)].boardingGroup;
+      this.partyBoardingGroup.set(serial, group);
+    }
+    return group;
+  }
+
   private finishBoarding(person: number, visit: Visit): void {
     const people = this.people;
+    this.partyBoardingGroup.delete(people.serial[person]);
     const cabin = this.outboundCabins.get(visit);
     if (cabin) {
       const party = cabin.receive(people, person);
@@ -5299,7 +5324,9 @@ export class Terminals {
       }
       case EVENT.enterBridge:
         this.bridges.board(person);
-        if (visit && people.bridge[person] === BRIDGE_FLOW.boarding) this.startCabin(visit)?.admit(people, person);
+        if (visit && people.bridge[person] === BRIDGE_FLOW.boarding) {
+          this.startCabin(visit)?.admit(people, person, this.partyBoardingGroup.get(people.serial[person]));
+        }
         return;
       case EVENT.exitCurb:
         this.exitByCurb(person);
@@ -5939,6 +5966,7 @@ export class Terminals {
       if (!visit.boardingOpen && !visit.doorsClosed) this.announceGate(visit, now);
       if (visit.boardingOpen && !this.boarding.has(visit.id)) {
         this.boarding.add(visit.id);
+        this.boardingOpenedAt.set(visit.id, now);
         this.startCabin(visit);
         this.people.setSignal(signal, true);
         // Those waiting at the gate board when their group is called, staying in their seats till
@@ -5955,8 +5983,15 @@ export class Terminals {
           }
           const away = Math.hypot(this.people.x[person] - holdroom.x, this.people.y[person] - holdroom.y) > CONFIG.turnaround.gateCallRadius;
           const rng = tracked?.moved ? this.rng.fork('new gate call ' + visit.id + ' ' + tracked.serial) : this.rng;
-          const call = away ? [] : [STEP.wait, boardingGroupDelay(visit, now, rng)];
-          this.people.setScript(person, [...call, STEP.walk, this.gateField(holdroom), STEP.queue, this.queueAt(holdroom), STEP.notify, EVENT.board]);
+          const group = this.boardingGroupOf(this.people.serial[person], visit, rng);
+          const delay = boardingGroupDelay(visit, now, rng, group);
+          if (away) {
+            const afterWalk = Math.max(0, delay - 45);
+            const hold = afterWalk > 0 ? [STEP.wait, afterWalk] : [];
+            this.people.setScript(person, [STEP.walk, this.gateField(holdroom), ...hold, STEP.queue, this.queueAt(holdroom), STEP.notify, EVENT.board]);
+          } else {
+            this.people.setScript(person, [STEP.wait, delay, STEP.walk, this.gateField(holdroom), STEP.queue, this.queueAt(holdroom), STEP.notify, EVENT.board]);
+          }
         }
         this.gatePlans.delete(visit);
       }
@@ -8072,6 +8107,7 @@ export class Terminals {
     return {
       serial,
       personId: id,
+      boardingGroup: this.partyBoardingGroup.get(serial),
       category: 'passenger',
       roleLabel,
       partySize: size,

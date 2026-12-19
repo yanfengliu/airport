@@ -1,13 +1,13 @@
 // The passenger pool owns people on the bridge. While a party is wholly
 // inside a parked aircraft its manifest is authoritative, even if the
 // walker slot used at the door already belongs to another party.
-import { cabinOf } from '../../shared/cabin.ts';
+import { CABIN_CLASS_LABEL, cabinOf } from '../../shared/cabin.ts';
 import { storagePoint } from '../../shared/cabin-overheads.ts';
 import type { Aircraft } from '../airside/aircraft.ts';
 import type { Visit } from '../airside/flights.ts';
 import { CONFIG } from '../config.ts';
 import { cabinWalk, type CabinWalker } from './cabin-walk.ts';
-import type { BoardingCabin, LandingCabin } from './cabin-traffic.ts';
+import type { BoardingCabin, BoardingPassenger, LandingCabin } from './cabin-traffic.ts';
 import { formatFlightBrief, type BagInspection, type InspectedBagLink, type PersonInspection } from './inspect.ts';
 import type { ParkedAircraft } from './passenger-bridges.ts';
 import type { People } from './people.ts';
@@ -76,7 +76,9 @@ function checkingRow({ inbound, atBin, rider }: CabinWalker): boolean {
 }
 
 function passengerActivity({ walker, plane }: CabinMember): string {
-  const { inbound, walking, rise, atBin, h } = walker;
+  const { inbound, walking, rise, atBin, h, waitingForRow, yieldingRow } = walker;
+  if (yieldingRow) return 'Standing to let row-mate in';
+  if (waitingForRow) return 'Waiting for row to clear';
   if (rise === 0) return 'Seated';
   if (rise !== undefined) {
     if (rise < 1) return inbound ? 'Standing up' : 'Sitting down';
@@ -94,9 +96,13 @@ export function cabinPerson(member: CabinMember, bags: InspectedBagLink[]): Pers
   const { walker, seats, plane } = member;
   const { inbound, rise, rider: { party, route } } = walker;
   const seat = 'Seat ' + route.seat.label;
+  const boarder = !inbound ? (walker.rider as BoardingPassenger) : undefined;
+  const boardingGroup = boarder?.boardingGroup ?? route.seat.boardingGroup;
   return {
     ...inWorld(plane, walker), ...labels(member), personId: -1, category: 'passenger',
     serial: party.serial, partySize: party.size, seats, now: passengerActivity(member),
+    cabinClass: CABIN_CLASS_LABEL[route.seat.cabinClass],
+    boardingGroup: inbound ? undefined : boardingGroup,
     belt: walker.belt === undefined ? undefined : walker.belt === 0 ? 'Unfastened'
       : walker.belt === 1 ? 'Fastened' : inbound ? 'Unfastening' : 'Fastening',
     headingTo: inbound ? 'Jet bridge at ' + plane.visit.stand : rise === 0 ? 'Departure' : seat,

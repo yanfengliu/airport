@@ -206,6 +206,8 @@ export const CONFIG = {
   turnaround: {
     /** Minutes before departure at which boarding starts and at which doors close. */
     boardingStarts: { regional: 28, narrow: 36, wide: 50, super: 60 },
+    /** Airline boarding groups called in sequence from Group 1 (First Class) through Group 9. */
+    boardingGroups: 9,
     doorsClose: 7,
     /** Estimated seconds to notice a new gate, gather belongings and stand up as a party. */
     gateNotice: [5, 180] as [number, number],

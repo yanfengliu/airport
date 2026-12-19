@@ -1,4 +1,4 @@
-import { CABIN_STAIRS, cabinOf, type Cabin, type CabinSeat } from '../../shared/cabin.ts';
+import { BOARDING_GROUP_COUNT, CABIN_STAIRS, cabinOf, type Cabin, type CabinSeat } from '../../shared/cabin.ts';
 import { CONFIG } from '../config.ts';
 import type { AircraftType } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
@@ -16,10 +16,16 @@ export function stowSeconds(rng: Rng): number {
   return minimum + (bin - minimum) * (stop / bin) ** (bin / (bin - minimum));
 }
 
-/** A sampled fit, independent of the order in which people need their seats.
- * Leave a fair share of the vacancies in every part of the cabin. Parties
- * reach the deep seats first on departure and leave from the aisle first
- * on arrival, so nobody passes through someone already sitting. */
+/**
+ * Sample `load` distinct seats across the cabin and return them in movement order:
+ * - On arrival (`boarding === false`), passengers naturally exit front-to-back, aisle-first
+ *   (First Class off first, then Business, Premium Economy, Economy).
+ * - On departure (`boarding === true`), passengers board by realistic airline boarding groups
+ *   from Group 1 (First Class) all the way through Group 9 (Basic Economy). Within each group,
+ *   seats are Fisher-Yates shuffled rather than sorted back-to-front or window-middle-aisle,
+ *   and a small share (~6%) of earlier-group passengers arrive late and join a later group,
+ *   producing realistic scattered row fills and occasional seat-interference shuffles.
+ */
 export function seatOrder(type: AircraftType, load: number, boarding: boolean, rng: Rng): CabinSeat[] {
   const seats = cabinOf(type).seats;
   if (load < 0 || load > seats.length) throw Error('Cannot seat ' + load + ' aboard ' + type.id);
@@ -27,12 +33,46 @@ export function seatOrder(type: AircraftType, load: number, boarding: boolean, r
   for (const [i, seat] of seats.entries()) {
     if (rng.int(seats.length - i) < load - order.length) order.push(seat);
   }
-  // Group each bank on a half-row by the side the passenger steps towards.
-  // In a wide body the centre seats can be served from either aisle.
-  const bank = (s: CabinSeat) => s.aisle + 0.5 * Math.sign(s.y - s.aisle);
-  order.sort((a, b) => b.x - a.x || a.deck - b.deck || bank(b) - bank(a)
-    || Math.abs(a.y - a.aisle) - Math.abs(b.y - b.aisle));
-  return boarding ? order.reverse() : order;
+  if (!boarding) {
+    // Group each bank on a half-row by the side the passenger steps towards, aisle-first front-to-back.
+    const bank = (s: CabinSeat) => s.aisle + 0.5 * Math.sign(s.y - s.aisle);
+    order.sort((a, b) => b.x - a.x || a.deck - b.deck || bank(b) - bank(a)
+      || Math.abs(a.y - a.aisle) - Math.abs(b.y - b.aisle));
+    return order;
+  }
+
+  // Boarding: bucket by boarding group (1..9), with realistic latecomers from groups 1–7.
+  const buckets: CabinSeat[][] = Array.from({ length: BOARDING_GROUP_COUNT + 1 }, () => []);
+  const straggleRng = rng.fork('stragglers');
+  const shuffleRng = rng.fork('group-shuffle');
+  let group1Kept = 0;
+  for (const seat of order) {
+    let g = seat.boardingGroup;
+    // Keep the first wave of Group 1 (First Class) strictly at the head of boarding; a small share
+    // of remaining Groups 1–7 passengers arrive late from lounges/shops and join a later group.
+    if (g === 1) {
+      if (group1Kept >= 4 && straggleRng.chance(0.05)) g = Math.min(BOARDING_GROUP_COUNT, 2 + straggleRng.int(3));
+      else group1Kept++;
+    } else if (g <= 7 && straggleRng.chance(0.06)) {
+      g = Math.min(BOARDING_GROUP_COUNT, g + 1 + straggleRng.int(2));
+    }
+    buckets[g].push(seat);
+  }
+
+  // Fisher-Yates shuffle inside each boarding group so unrelated passengers do NOT enter in
+  // perfect adjacent or window-middle-aisle order.
+  const result: CabinSeat[] = [];
+  for (let g = 1; g <= BOARDING_GROUP_COUNT; g++) {
+    const group = buckets[g];
+    for (let i = group.length - 1; i > 0; i--) {
+      const j = shuffleRng.int(i + 1);
+      const tmp = group[i];
+      group[i] = group[j];
+      group[j] = tmp;
+    }
+    for (const s of group) result.push(s);
+  }
+  return result;
 }
 
 interface Point {
