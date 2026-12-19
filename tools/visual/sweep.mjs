@@ -25,15 +25,17 @@
 // changed are left out of the jumps and kept in the manifest as `moved`.
 // Writes manifest.json beside the captures: the view each one ended at, frames per second, the
 // GPU that drew it, its jumps, and any console errors. Then measures the frame rate at the morning
-// peak at 1920×1080 with the clock running at 1× and 60× in the busiest views. Exits 1 if the page
-// logged an error, drew on a software renderer, showed a sheet that fights, or ran slower than 45
-// frames a second at 1× or 20 at 60×.
+// peak at 1920×1080 with the clock running at 1× and 60× in the busiest views, once the GPU is not
+// busy with anything else (after mote.gs's bench: two loads on one card are measured together).
+// Exits 1 if the page logged an error, drew on a software renderer, showed a sheet that fights,
+// ran slower than 45 frames a second at 1× or 20 at 60×, or could not be timed for a busy GPU.
 // Last, deletes all but the newest 100 images under artifacts/, this run kept whole (prune.ts).
 
 import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { chromium } from 'playwright';
 import { BLOCK, MOST, TURN, jumps, jumpsWithSheet, steady } from './jumps.mjs';
 import { ARTIFACTS, prune, report, sweepFolder } from './prune.ts';
@@ -84,6 +86,36 @@ const random = () => {
   return state / 4294967296;
 };
 const between = (a, b) => a + (b - a) * random();
+
+// ---- the GPU's load from anything else ------------------------------------------------------
+/** A GPU busier than this, in percent, is busy with something else; frames timed on it are not ours alone. */
+const BUSY = 20;
+/** How long to wait for a busy GPU to come quiet before giving up the frame rates, ms. */
+const QUIET_WAIT = 60_000;
+/** The GPU's load, the highest of five looks 0.3 s apart, in percent; null where nvidia-smi is missing. */
+const cardLoad = async () => {
+  let most = 0;
+  for (let i = 0; i < 5; i += 1) {
+    try {
+      const text = execFileSync('nvidia-smi', ['--query-gpu=utilization.gpu', '--format=csv,noheader,nounits'], { encoding: 'utf8' });
+      most = Math.max(most, ...text.trim().split(/\r?\n/).map(Number));
+    } catch {
+      return null;
+    }
+    await new Promise((done) => setTimeout(done, 300));
+  }
+  return most;
+};
+/** The load once it falls to BUSY or below, or the last load seen after QUIET_WAIT; null if unknown. */
+const quietCard = async () => {
+  const until = Date.now() + QUIET_WAIT;
+  for (;;) {
+    const load = await cardLoad();
+    if (load === null || load <= BUSY || Date.now() > until) return load;
+    console.log(`  the GPU is ${load} % busy with something else; waiting for it before timing frames`);
+    await new Promise((done) => setTimeout(done, 3000));
+  }
+};
 
 const errors = [];
 let browser;
@@ -231,7 +263,11 @@ try {
   // Frames counted in the page while the simulation runs at 1× and at 60×, in the views that draw
   // the most; the captures above are taken paused and say nothing about this.
   const perf = [];
-  if (!argv.includes('--no-perf')) {
+  let cardBusy = null;
+  if (!argv.includes('--no-perf')) cardBusy = await quietCard();
+  if (cardBusy !== null && cardBusy > BUSY) {
+    errors.push(`frame rates not measured: the GPU stayed ${cardBusy} % busy with something else for ${QUIET_WAIT / 1000} s, and the two would have been measured together`);
+  } else if (!argv.includes('--no-perf')) {
     const perfPage = await browser.newPage({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 });
     perfPage.on('pageerror', (error) => errors.push(`pageerror (perf): ${error.message}`));
     await perfPage.goto(`http://127.0.0.1:${port}/?t=08:00`);
@@ -276,7 +312,7 @@ try {
   }
 
   const worstJumps = captures.reduce((w, c) => (c.jumps.worst > w.jumps.worst ? c : w), captures[0]);
-  writeFileSync(join(outDir, 'manifest.json'), `${JSON.stringify({ stamp, size: [width, height], gpu, loadMs, seed, slowestFps: slowest, jumps: { turn: TURN, block: BLOCK, most: MOST, sheet: proof && { worst: proof.worst, over: proof.over.length }, worst: worstJumps && { file: worstJumps.file, worst: worstJumps.jumps.worst } }, performance: perf, errors, captures }, null, 2)}\n`);
+  writeFileSync(join(outDir, 'manifest.json'), `${JSON.stringify({ stamp, size: [width, height], gpu, loadMs, seed, slowestFps: slowest, cardBusy, jumps: { turn: TURN, block: BLOCK, most: MOST, sheet: proof && { worst: proof.worst, over: proof.over.length }, worst: worstJumps && { file: worstJumps.file, worst: worstJumps.jumps.worst } }, performance: perf, errors, captures }, null, 2)}\n`);
   if (worstJumps) console.log(`jumps: worst block ${worstJumps.jumps.worst} of ${BLOCK * BLOCK} pixels, in ${worstJumps.file}; the sheet that fights gave ${proof?.worst}`);
   console.log(`${captures.length} captures in ${outDir}; slowest paused ${slowest} fps; running at the morning peak, slowest ${perf.length ? Math.min(...perf.map((p) => p.fps)) : "-"} fps`);
 } catch (error) {
