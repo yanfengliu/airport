@@ -4,18 +4,25 @@ export function roadZoomCoverage() {
   const { world, stage, camera, layout } = window.__sfo;
   const edge = layout.roads.edges.find(e => e.name === 'Adrian Road' && e.pts.length === 6 && e.len > 900);
   const [ax, ay, , bx, by] = edge.pts;
-  const pavement = world.group.getObjectByName('road-plain');
-  const { material: surface, geometry } = pavement;
-  const pos = geometry.getAttribute('position');
-  // Isolate this segment of the batched asphalt so a parallel street cannot pad the reading.
-  let section = -1, vertex = -1;
-  for (let k = 0; k < geometry.index.count; k += 6) {
-    const i = geometry.index.getX(k) - 1;
-    const matches = (i, x, y) => Math.abs((pos.getX(i) + pos.getX(i + 1)) / 2 - x) < 0.01
-      && Math.abs((pos.getZ(i) + pos.getZ(i + 1)) / 2 + y) < 0.01;
-    if (matches(i, ax, ay) && matches(i + 2, bx, by)) { section = k; vertex = i; break; }
+  // Local streets carry their own curb-and-gutter asphalt mesh ('road-local'); fall back to 'road-plain'.
+  let pavement = null, geometry = null, pos = null, section = -1, vertex = -1;
+  for (const name of ['road-local', 'road-plain']) {
+    const candidate = world.group.getObjectByName(name);
+    if (!candidate) continue;
+    const g = candidate.geometry;
+    const p = g.getAttribute('position');
+    const matches = (i, x, y) => Math.abs((p.getX(i) + p.getX(i + 1)) / 2 - x) < 0.01
+      && Math.abs((p.getZ(i) + p.getZ(i + 1)) / 2 + y) < 0.01;
+    for (let k = 0; k < g.index.count; k += 6) {
+      const i = g.index.getX(k) - 1;
+      if (matches(i, ax, ay) && matches(i + 2, bx, by)) {
+        pavement = candidate; geometry = g; pos = p; section = k; vertex = i; break;
+      }
+    }
+    if (section >= 0) break;
   }
   if (section < 0) throw Error('Missing surveyed Adrian Road pavement');
+  const surface = pavement.material;
   const range = { ...geometry.drawRange };
   const land = world.group.getObjectByName('land');
   const { renderer } = stage, gl = renderer.getContext();
