@@ -28,6 +28,9 @@
 // A smaller turn lowers the clean views' worst (40 at 0.002°), but leaves the sheet under the limit in
 // some views (254 at 0.002°, 255 at 0.001°).
 //
+// Its first run found Boarding Area C's walls drawn over Harvey Milk Terminal 1's, 460 in a block
+// (test/terminal-shells.test.ts, docs/design/depth.md).
+//
 // Two pictures drawn with nothing changed must come out the same: a pixel that differs moved while
 // paused (a clock left running, a fade still going), and is kept out of the jumps and counted apart.
 // The pictures are read from the canvas, not the screen: the panels over it are not the scene, and

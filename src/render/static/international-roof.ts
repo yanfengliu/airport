@@ -4,7 +4,7 @@
 // The spans and depth are a visual approximation of that exterior, in metres.
 
 import * as THREE from 'three';
-import type { Building } from '../../shared/layout.ts';
+import type { Building, PolygonData } from '../../shared/layout.ts';
 import { MeshBuilder, rgb, type RGB } from '../builder.ts';
 import { textTexture } from '../textures.ts';
 import { solidMesh } from './common.ts';
@@ -67,10 +67,24 @@ function steel(beams: Beam[]): THREE.InstancedMesh {
   return bars;
 }
 
-export function buildInternationalRoof(hall: Building, glazing: THREE.MeshStandardMaterial): { group: THREE.Group; skylights: THREE.MeshStandardMaterial } {
+/** The box fitted round the hall's mapped part, and its bearing: local x goes towards the north shoulder, local -z towards the curb. */
+function hallFrame(hall: Building): { fit: ReturnType<typeof footprintBox>; angle: number } {
   const fit = footprintBox(hall.poly.outer);
-  // Local x goes towards the north shoulder, local -z towards the curb.
-  const angle = Math.sin(fit.angle) >= 0 ? fit.angle : fit.angle + Math.PI;
+  return { fit, angle: Math.sin(fit.angle) >= 0 ? fit.angle : fit.angle + Math.PI };
+}
+
+/** The outline the hall's curtain wall stands on, counter-clockwise, as `buildInternationalRoof` draws it: for the podium's walls to leave it room. */
+export function curtainWallOutline(hall: Building): PolygonData {
+  const { fit, angle } = hallFrame(hall);
+  const [c, s] = [Math.cos(angle), Math.sin(angle)];
+  const [half, width] = [fit.length / 2, fit.width / 2];
+  const outer: number[] = [];
+  for (const [u, v] of [[-half, -width], [half, -width], [half, width], [-half, width]]) outer.push(fit.x + u * c - v * s, fit.y + u * s + v * c);
+  return { outer };
+}
+
+export function buildInternationalRoof(hall: Building, glazing: THREE.MeshStandardMaterial): { group: THREE.Group; skylights: THREE.MeshStandardMaterial } {
+  const { fit, angle } = hallFrame(hall);
   const result = new THREE.Group();
   result.name = 'international-departures-hall';
   result.position.set(fit.x, 0, -fit.y);

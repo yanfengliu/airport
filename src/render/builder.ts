@@ -231,22 +231,34 @@ export function mergeOpenings(openings: readonly Opening[]): Opening[] {
   return out;
 }
 
-/** Vertical walls around every ring of a polygon, from h0 up to h1, facing away from the solid. */
-export function wallPolygon(b: MeshBuilder, poly: PolygonData, h0: number, h1: number, c: RGB, uvScale = 0, openings?: WallApertures): void {
+/**
+ * The edges a polygon's walls stand on, ring by ring, each as x0, y0, x1, y1 in the order its wall
+ * walks them: with the solid on the left, counter-clockwise round the outer ring and clockwise round
+ * the holes. The edge given to a wall's `openings` is one of these.
+ */
+export function wallEdges(poly: PolygonData): [number, number, number, number][][] {
   const rings: { flat: Flat; outer: boolean }[] = [{ flat: poly.outer, outer: true }, ...(poly.holes ?? []).map((flat) => ({ flat, outer: false }))];
+  const out: [number, number, number, number][][] = [];
   for (const { flat, outer } of rings) {
     const n = flat.length / 2;
     if (n < 3) continue;
-    // Walk so the solid is on the left: counter-clockwise for the outer ring, clockwise for holes.
     const forward = signedArea(flat) > 0 === outer;
-    let run = 0;
+    const edges: [number, number, number, number][] = [];
     for (let k = 0; k < n; k += 1) {
       const i = forward ? k : n - 1 - k;
       const j = forward ? (k + 1) % n : (n - 2 - k + n) % n;
-      const x0 = flat[i * 2];
-      const y0 = flat[i * 2 + 1];
-      const x1 = flat[j * 2];
-      const y1 = flat[j * 2 + 1];
+      edges.push([flat[i * 2], flat[i * 2 + 1], flat[j * 2], flat[j * 2 + 1]]);
+    }
+    out.push(edges);
+  }
+  return out;
+}
+
+/** Vertical walls around every ring of a polygon, from h0 up to h1, facing away from the solid. */
+export function wallPolygon(b: MeshBuilder, poly: PolygonData, h0: number, h1: number, c: RGB, uvScale = 0, openings?: WallApertures): void {
+  for (const ring of wallEdges(poly)) {
+    let run = 0;
+    for (const [x0, y0, x1, y1] of ring) {
       const len = Math.hypot(x1 - x0, y1 - y0);
       if (len < 0.01) continue;
       const nx = (y1 - y0) / len;

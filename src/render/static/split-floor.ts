@@ -127,17 +127,18 @@ export function boxOf(poly: PolygonData): [number, number, number, number] {
 
 /**
  * A floor `h` metres up over a polygon, drawn `lift` metres above that, but none where a road runs
- * through it (paving.ts): there it stops `FLOOR_EDGE` short of the paving, along the road.
+ * through it (paving.ts): there it stops `FLOOR_EDGE` short of the paving, along the road. Nor
+ * within `minus`, convex outlines counter-clockwise, as a roof leaves out where another lies at its height.
  */
-export function fillClear(b: MeshBuilder, poly: PolygonData, paving: Paving, h: number, lift: number, colour: RGB, uv: number): void {
+export function fillClear(b: MeshBuilder, poly: PolygonData, paving: Paving, h: number, lift: number, colour: RGB, uv: number, minus: readonly number[][] = []): void {
   const box = boxOf(poly);
-  const cuts = paving.cuts(...box, h, h, FLOOR_EDGE);
+  const cuts = [...paving.cuts(...box, h, h, FLOOR_EDGE), ...minus];
   if (!cuts.length) fillPolygon(b, poly, h + lift, colour, uv);
   else fillWithin(b, poly, [box], h + lift, colour, uv, cuts);
 }
 
 /** A polygon's triangles, each its corners' x, y by twos, counter-clockwise in the map's plane. */
-function trianglesOf(poly: PolygonData): number[][] {
+export function trianglesOf(poly: PolygonData): number[][] {
   const rings = [poly.outer, ...(poly.holes ?? [])].map((r) => Array.from({ length: r.length / 2 }, (_, k) => new Vector2(r[k * 2], r[k * 2 + 1])));
   const corners = rings.flat();
   return ShapeUtils.triangulateShape(rings[0], rings.slice(1)).map((face) => {
