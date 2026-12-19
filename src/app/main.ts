@@ -806,8 +806,8 @@ async function start(): Promise<void> {
       return pos ? screenOfWorld(stage.camera, canvas, pos.x, pos.y, pos.h) : null;
     },
     screenOfPerson: (serial: number) => {
-      const pos = peopleLayer.positionOfPerson(serial);
-      return pos ? screenOfWorld(stage.camera, canvas, pos.x, pos.y, pos.h + 0.9) : null;
+      const pos = peopleLayer.positionOfPerson(serial, undefined, 0.5);
+      return pos ? screenOfWorld(stage.camera, canvas, pos.x, pos.y, pos.h) : null;
     },
     screenOfCityPerson: (id: number) => {
       const pos = cityLife.positionOfPerson(id);
@@ -924,11 +924,12 @@ async function start(): Promise<void> {
   progress(1, 'Ready');
   const tFirstDraw = performance.now();
   updateSceneForFrame(0);
-  const tCompile = performance.now();
+  const tCompile = mark('firstUpdate', tFirstDraw);
   // Compile WebGL programs in parallel across worker threads (KHR_parallel_shader_compile) before the first draw.
   await stage.renderer.compileAsync(stage.scene, stage.camera);
-  mark('compileAsync', tCompile);
+  const tRender = mark('compileAsync', tCompile);
   finishDrawFrame(0);
+  mark('firstRender', tRender);
   mark('firstDraw', tFirstDraw);
   mark('totalStart', tStart);
   sfoHandle.ready = true;

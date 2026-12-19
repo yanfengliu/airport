@@ -22,15 +22,26 @@ export function mix(a: RGB, b: RGB, t: number): RGB {
 }
 
 export class MeshBuilder {
-  private positions = new Float32Array(256 * 3);
-  private normals = new Float32Array(256 * 3);
-  private colors = new Float32Array(256 * 3);
-  private uvs = new Float32Array(256 * 2);
-  private indices = new Uint32Array(512 * 3);
-  private vCap = 256;
-  private iCap = 512 * 3;
+  private positions: Float32Array;
+  private normals: Float32Array;
+  private colors: Float32Array;
+  private uvs: Float32Array;
+  private indices: Uint32Array;
+  private vCap: number;
+  private iCap: number;
   private count = 0;
   private idxCount = 0;
+
+  constructor(initialVerts = 256) {
+    const cap = Math.max(256, initialVerts);
+    this.vCap = cap;
+    this.iCap = cap * 6;
+    this.positions = new Float32Array(cap * 3);
+    this.normals = new Float32Array(cap * 3);
+    this.colors = new Float32Array(cap * 3);
+    this.uvs = new Float32Array(cap * 2);
+    this.indices = new Uint32Array(this.iCap);
+  }
   /**
    * The mark of the triangles added from now on: 0, or 1 for one that a view leaves out, as the
    * Arrivals view leaves out what lies over the arrivals curbs (src/render/static/cut-away.ts).

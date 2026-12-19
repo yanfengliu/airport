@@ -754,16 +754,16 @@ export function buildResidentialYards(plan: YardPlan, models?: Models): Resident
   const group = new THREE.Group();
   group.name = 'residential-yards';
 
-  const lawns = new MeshBuilder();
-  const patchyLawns = new MeshBuilder();
-  const wildLawns = new MeshBuilder();
-  const groundDetails = new MeshBuilder();
-  const paving = new MeshBuilder();
-  const pools = new MeshBuilder();
-  const fences = new MeshBuilder();
-  const details = new MeshBuilder();
-  const yardGlow = new MeshBuilder();
-  const trunks = new MeshBuilder();
+  const lawns = new MeshBuilder(32768);
+  const patchyLawns = new MeshBuilder(16384);
+  const wildLawns = new MeshBuilder(8192);
+  const groundDetails = new MeshBuilder(32768);
+  const paving = new MeshBuilder(65536);
+  const pools = new MeshBuilder(8192);
+  const fences = new MeshBuilder(131072);
+  const details = new MeshBuilder(16384);
+  const yardGlow = new MeshBuilder(4096);
+  const trunks = new MeshBuilder(4096);
 
   const foundry = new FoundryPropBatcher(models);
   const useFoundryHouses = Boolean(models && HOUSE_FOUNDRY_IDS.every((id) => models.has(id)));

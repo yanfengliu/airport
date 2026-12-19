@@ -70,8 +70,19 @@ export interface DrawnCityPeople {
 export class CityLifeLayer {
   readonly group = new THREE.Group();
   readonly plan: CityLifePlan;
+  private readonly models: Models;
+  private crowdsBuilt = false;
   private readonly byId = new Map<number, CityPerson>();
-  private readonly pools: Record<CityPerson['castGroup'], Crowd[]>;
+  private pools: Record<CityPerson['castGroup'], Crowd[]> = {
+    everyday: [],
+    child: [],
+    server: [],
+    shopkeeper: [],
+    office: [],
+    hotel: [],
+    cargo: [],
+    hangar: [],
+  };
   private readonly allCrowds: Crowd[] = [];
   private readonly shadows: FootShadows;
   private readonly farBody: THREE.InstancedMesh;
@@ -92,6 +103,7 @@ export class CityLifeLayer {
   constructor(plan: CityLifePlan, models: Models) {
     this.group.name = 'city-life';
     this.plan = plan;
+    this.models = models;
     for (const p of plan.people) this.byId.set(p.id, p);
 
     const dummyPerson: CityPerson = plan.people[0] ?? {
@@ -123,12 +135,35 @@ export class CityLifeLayer {
       nextUp: '',
     };
 
+    this.shadows = new FootShadows(MAX_DRAWN);
+    this.shadows.mesh.name = 'city-life-shadows';
+    this.group.add(this.shadows.mesh);
+
+    const far = farFigureGeometry();
+    const farMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    this.farBody = new THREE.InstancedMesh(far.body, farMat, MAX_DRAWN);
+    this.farBody.name = 'city-life-far-body';
+    this.farBody.count = 0;
+    this.farBody.frustumCulled = false;
+    this.farBody.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.farHead = new THREE.InstancedMesh(far.head, farMat, MAX_DRAWN);
+    this.farHead.name = 'city-life-far-head';
+    this.farHead.count = 0;
+    this.farHead.frustumCulled = false;
+    this.farHead.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.group.add(this.farBody, this.farHead);
+  }
+
+  /** Allocate detailed GPU-skinned Crowd meshes lazily on first close-up draw so cold startup stays light. */
+  private ensureCrowds(): void {
+    if (this.crowdsBuilt) return;
+    this.crowdsBuilt = true;
     const created = new Map<string, Crowd>();
     const ensureCrowd = (id: string, uniform: boolean, seed: number): Crowd | null => {
       const key = `${id}|${uniform ? 'u' : 'v'}`;
       const existing = created.get(key);
       if (existing) return existing;
-      const model = models.get(id);
+      const model = this.models.get(id);
       if (!model?.poses) return null;
       const crowd = new Crowd(model, PER_MODEL, outfitTable(model, uniform, seed));
       crowd.mesh.name = `city-life-${id}`;
@@ -166,24 +201,6 @@ export class CityLifeLayer {
       cargo: cargo.length ? cargo : everyday,
       hangar: hangar.length ? hangar : cargo.length ? cargo : everyday,
     };
-
-    this.shadows = new FootShadows(MAX_DRAWN);
-    this.shadows.mesh.name = 'city-life-shadows';
-    this.group.add(this.shadows.mesh);
-
-    const far = farFigureGeometry();
-    const farMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-    this.farBody = new THREE.InstancedMesh(far.body, farMat, MAX_DRAWN);
-    this.farBody.name = 'city-life-far-body';
-    this.farBody.count = 0;
-    this.farBody.frustumCulled = false;
-    this.farBody.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.farHead = new THREE.InstancedMesh(far.head, farMat, MAX_DRAWN);
-    this.farHead.name = 'city-life-far-head';
-    this.farHead.count = 0;
-    this.farHead.frustumCulled = false;
-    this.farHead.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.group.add(this.farBody, this.farHead);
   }
 
   /** Drawn outdoor city people from the latest frame, for screen-space picking. */
@@ -242,6 +259,7 @@ export class CityLifeLayer {
       return;
     }
 
+    if (cameraDistance < NEAR_CAMERA_MAX) this.ensureCrowds();
     const drawChars = cameraDistance < NEAR_CAMERA_MAX && this.allCrowds.length > 0;
     const nearReach = drawChars ? Math.min(280, Math.max(95, cameraDistance * 1.6)) : 0;
     const farReach = Math.min(480, Math.max(nearReach + 45, cameraDistance * 1.7));

@@ -95,12 +95,33 @@ export interface StaticWorld {
 export function mappedBuildings(layout: Layout, replaced: ReadonlySet<Building> = new Set()): { own: Building[]; aboveRoofs: Building[]; mainHallParts: Building[] } {
   const [towerX, towerY] = layout.airfield.tower;
   const mappedTower = (b: Building): boolean => b.height > 40 && Math.hypot(b.poly.outer[0] - towerX, b.poly.outer[1] - towerY) < 40;
+  const termBoxes = layout.terminals.buildings.map((t) => {
+    const ring = t.poly.outer;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i < ring.length; i += 2) {
+      const x = ring[i], y = ring[i + 1];
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+    return { t, x0: x0 - 1, y0: y0 - 1, x1: x1 + 1, y1: y1 + 1 };
+  });
   const terminalOf = (outer: number[]): TerminalBuilding | null => {
-    for (const t of layout.terminals.buildings) {
-      const ring = t.poly.outer;
+    let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+    for (let i = 0; i < outer.length; i += 2) {
+      const x = outer[i], y = outer[i + 1];
+      if (x < bx0) bx0 = x;
+      if (x > bx1) bx1 = x;
+      if (y < by0) by0 = y;
+      if (y > by1) by1 = y;
+    }
+    for (const tb of termBoxes) {
+      if (bx1 < tb.x0 || bx0 > tb.x1 || by1 < tb.y0 || by0 > tb.y1) continue;
+      const ring = tb.t.poly.outer;
       let within = 0;
       for (let i = 0; i < outer.length; i += 2) if (insideOrOn(ring, outer[i], outer[i + 1], 1)) within += 1;
-      if (within >= 0.8 * (outer.length / 2)) return t;
+      if (within >= 0.8 * (outer.length / 2)) return tb.t;
     }
     return null;
   };

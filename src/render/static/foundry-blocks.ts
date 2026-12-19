@@ -132,21 +132,44 @@ export function buildFoundryBlocks(
 
   const mat4 = new THREE.Matrix4();
   const color = new THREE.Color();
+  const geoSphere = model.geometry.boundingSphere;
+  const geoPad = geoSphere ? geoSphere.center.length() + geoSphere.radius : 12;
   for (const [key, list] of buckets) {
     const mesh = new THREE.InstancedMesh(model.geometry, material, list.length);
     mesh.name = `${name}-${key}`;
+    let minX = Infinity, maxX = -Infinity;
+    let minY = Infinity, maxY = -Infinity;
+    let minZ = Infinity, maxZ = -Infinity;
+    let maxScale = 1;
     for (let i = 0; i < list.length; i += 1) {
       const it = list[i];
-      placement(mat4, it.x, it.y, it.h ?? 0, it.facing, it.sx ?? 1, it.sy ?? 1, it.sz ?? 1);
+      const h = it.h ?? 0;
+      const sx = it.sx ?? 1;
+      const sy = it.sy ?? 1;
+      const sz = it.sz ?? 1;
+      placement(mat4, it.x, it.y, h, it.facing, sx, sy, sz);
       mesh.setMatrixAt(i, mat4);
       if (useColor) {
         color.setHex(it.tint ?? 0xffffff);
         mesh.setColorAt(i, color);
       }
+      const wz = -it.y;
+      if (it.x < minX) minX = it.x;
+      if (it.x > maxX) maxX = it.x;
+      if (h < minY) minY = h;
+      if (h > maxY) maxY = h;
+      if (wz < minZ) minZ = wz;
+      if (wz > maxZ) maxZ = wz;
+      const s = Math.max(sx, sy, sz);
+      if (s > maxScale) maxScale = s;
     }
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
+    const cx = (minX + maxX) * 0.5;
+    const cy = (minY + maxY) * 0.5;
+    const cz = (minZ + maxZ) * 0.5;
+    const halfDiag = Math.hypot(maxX - cx, maxY - cy, maxZ - cz);
+    mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(cx, cy, cz), halfDiag + geoPad * maxScale);
     mesh.castShadow = castShadow;
     mesh.receiveShadow = true;
     group.add(mesh);

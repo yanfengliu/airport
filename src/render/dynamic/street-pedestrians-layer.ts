@@ -56,6 +56,8 @@ function farFigureGeometry(): { body: THREE.BufferGeometry; head: THREE.BufferGe
 export class StreetPedestrianLayer {
   readonly group = new THREE.Group();
   private readonly plan: StreetPedestrianPlan;
+  private readonly models: Models;
+  private crowdsBuilt = false;
   private readonly walkers: Crowd[] = [];
   private readonly joggers: Crowd[] = [];
   private readonly allCrowds: Crowd[] = [];
@@ -70,29 +72,7 @@ export class StreetPedestrianLayer {
   constructor(plan: StreetPedestrianPlan, models: Models) {
     this.group.name = 'street-pedestrians';
     this.plan = plan;
-
-    const byId = new Map<string, Crowd>();
-    const ensureCrowd = (id: string, seed: number): Crowd | null => {
-      const existing = byId.get(id);
-      if (existing) return existing;
-      const model = models.get(id);
-      if (!model?.poses) return null;
-      const crowd = new Crowd(model, PER_MODEL, outfitTable(model, false, seed));
-      crowd.mesh.name = `street-ped-${id}`;
-      byId.set(id, crowd);
-      this.allCrowds.push(crowd);
-      this.group.add(crowd.mesh);
-      return crowd;
-    };
-
-    WALKER_MODELS.forEach((id, i) => {
-      const c = ensureCrowd(id, 4100 + i * 37);
-      if (c) this.walkers.push(c);
-    });
-    JOGGER_MODELS.forEach((id, i) => {
-      const c = ensureCrowd(id, 5200 + i * 53);
-      if (c) this.joggers.push(c);
-    });
+    this.models = models;
 
     this.shadows = new FootShadows(MAX_DRAWN);
     this.shadows.mesh.name = 'street-ped-shadows';
@@ -111,6 +91,33 @@ export class StreetPedestrianLayer {
     this.farHead.frustumCulled = false;
     this.farHead.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.group.add(this.farBody, this.farHead);
+  }
+
+  /** Allocate detailed GPU-skinned Crowd meshes lazily on first close-up draw so cold startup stays light. */
+  private ensureCrowds(): void {
+    if (this.crowdsBuilt) return;
+    this.crowdsBuilt = true;
+    const byId = new Map<string, Crowd>();
+    const ensureCrowd = (id: string, seed: number): Crowd | null => {
+      const existing = byId.get(id);
+      if (existing) return existing;
+      const model = this.models.get(id);
+      if (!model?.poses) return null;
+      const crowd = new Crowd(model, PER_MODEL, outfitTable(model, false, seed));
+      crowd.mesh.name = `street-ped-${id}`;
+      byId.set(id, crowd);
+      this.allCrowds.push(crowd);
+      this.group.add(crowd.mesh);
+      return crowd;
+    };
+    WALKER_MODELS.forEach((id, i) => {
+      const c = ensureCrowd(id, 4100 + i * 37);
+      if (c) this.walkers.push(c);
+    });
+    JOGGER_MODELS.forEach((id, i) => {
+      const c = ensureCrowd(id, 5200 + i * 53);
+      if (c) this.joggers.push(c);
+    });
   }
 
   /**
@@ -139,6 +146,7 @@ export class StreetPedestrianLayer {
       return;
     }
 
+    if (cameraDistance < NEAR_CAMERA_MAX) this.ensureCrowds();
     const drawChars = cameraDistance < NEAR_CAMERA_MAX && this.walkers.length > 0;
     const nearReach = drawChars ? Math.min(260, Math.max(85, cameraDistance * 1.55)) : 0;
     const farReach = Math.min(460, Math.max(nearReach + 40, cameraDistance * 1.65));
