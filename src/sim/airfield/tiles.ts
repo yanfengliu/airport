@@ -35,22 +35,72 @@ export class TileGrid {
 
   /** Add to `out` every tile a fuselage lying from a to b holds. Points off the grid hold nothing. */
   cover(ax: number, ay: number, bx: number, by: number, out: number[]): void {
-    const c0 = Math.max(0, Math.floor((Math.min(ax, bx) - REACH - this.x0) / TILE));
-    const c1 = Math.min(this.cols - 1, Math.floor((Math.max(ax, bx) + REACH - this.x0) / TILE));
-    const r0 = Math.max(0, Math.floor((Math.min(ay, by) - REACH - this.y0) / TILE));
-    const r1 = Math.min(this.rows - 1, Math.floor((Math.max(ay, by) + REACH - this.y0) / TILE));
+    const x0 = this.x0;
+    const y0 = this.y0;
+    const cols = this.cols;
+    const minX = ax < bx ? ax : bx;
+    const maxX = ax < bx ? bx : ax;
+    const minY = ay < by ? ay : by;
+    const maxY = ay < by ? by : ay;
+    let c0 = Math.floor((minX - REACH - x0) / TILE);
+    if (c0 < 0) c0 = 0;
+    let c1 = Math.floor((maxX + REACH - x0) / TILE);
+    if (c1 >= cols) c1 = cols - 1;
+    let r0 = Math.floor((minY - REACH - y0) / TILE);
+    if (r0 < 0) r0 = 0;
+    let r1 = Math.floor((maxY + REACH - y0) / TILE);
+    if (r1 >= this.rows) r1 = this.rows - 1;
     const dx = bx - ax;
     const dy = by - ay;
     const len2 = dx * dx + dy * dy;
     const reach2 = REACH * REACH;
+    if (len2 === 0) {
+      for (let r = r0; r <= r1; r += 1) {
+        const ey = y0 + (r + 0.5) * TILE - ay;
+        const ey2 = ey * ey;
+        const rowBase = r * cols;
+        for (let c = c0; c <= c1; c += 1) {
+          const ex = x0 + (c + 0.5) * TILE - ax;
+          if (ex * ex + ey2 <= reach2) out.push(rowBase + c);
+        }
+      }
+      return;
+    }
+    const ady = dy < 0 ? -dy : dy;
+    const adx = dx < 0 ? -dx : dx;
+    const bandX = ady > 1e-6 ? (REACH * Math.sqrt(len2)) / ady : Infinity;
     for (let r = r0; r <= r1; r += 1) {
-      const py = this.y0 + (r + 0.5) * TILE;
-      for (let c = c0; c <= c1; c += 1) {
-        const px = this.x0 + (c + 0.5) * TILE;
-        const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
-        const ex = px - (ax + dx * t);
-        const ey = py - (ay + dy * t);
-        if (ex * ex + ey * ey <= reach2) out.push(r * this.cols + c);
+      const py = y0 + (r + 0.5) * TILE;
+      let rc0 = c0;
+      let rc1 = c1;
+      if (ady > 1e-6 && adx > 1e-6) {
+        const xLine = ax + ((py - ay) * dx) / dy;
+        const b0 = Math.floor((xLine - bandX - x0) / TILE) - 1;
+        const b1 = Math.floor((xLine + bandX - x0) / TILE) + 1;
+        if (b0 > rc0) rc0 = b0;
+        if (b1 < rc1) rc1 = b1;
+        if (rc0 > rc1) continue;
+      }
+      const pyAy = py - ay;
+      const dotY = pyAy * dy;
+      const rowBase = r * cols;
+      for (let c = rc0; c <= rc1; c += 1) {
+        const px = x0 + (c + 0.5) * TILE;
+        const dot = (px - ax) * dx + dotY;
+        let ex: number;
+        let ey: number;
+        if (dot <= 0) {
+          ex = px - ax;
+          ey = pyAy;
+        } else if (dot >= len2) {
+          ex = px - (ax + dx);
+          ey = py - (ay + dy);
+        } else {
+          const t = dot / len2;
+          ex = px - (ax + dx * t);
+          ey = py - (ay + dy * t);
+        }
+        if (ex * ex + ey * ey <= reach2) out.push(rowBase + c);
       }
     }
   }

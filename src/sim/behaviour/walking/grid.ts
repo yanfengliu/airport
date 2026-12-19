@@ -80,7 +80,14 @@ export class NavGrid {
    * out from is kept to be checked. Adding them up again at every step it looked at was a third of
    * a field's time, and fields were a twentieth of a day of people (9 December).
    */
-  private steps: Uint32Array | null = null;
+  /**
+   * Compacted outgoing edges for `field`: `adjStart[id]..adjStart[id + 1]` in `adjEdges` as
+   * interleaved `(neighbourId, stepCost)` pairs, excluding `-1` neighbours. Packing only live edges
+   * into one contiguous buffer halves cache misses inside Dial's inner loop while yielding the exact
+   * same distances.
+   */
+  private adjStart: Int32Array | null = null;
+  private adjEdges: Int32Array | null = null;
   private stepsExtra: Uint8Array | null = null;
   private stepsEdge = NaN;
 
@@ -247,7 +254,8 @@ export class NavGrid {
   /** Make every step between neighbouring cells that crosses the wall from (ax, ay) to (bx, by) cost `cost` more, both ways, up to UNREACHABLE. */
   addWall(ax: number, ay: number, bx: number, by: number, cost: number): void {
     this.reachInfo = null;
-    this.steps = null;
+    this.adjStart = null;
+    this.adjEdges = null;
     const [c0, c1] = [Math.floor((Math.min(ax, bx) - this.x0) / this.cell) - 1, Math.floor((Math.max(ax, bx) - this.x0) / this.cell) + 1];
     const [r0, r1] = [Math.floor((Math.min(ay, by) - this.y0) / this.cell) - 1, Math.floor((Math.max(ay, by) - this.y0) / this.cell) + 1];
     const crosses = (px: number, py: number, qx: number, qy: number): boolean => {
@@ -362,28 +370,80 @@ export class NavGrid {
    */
   alongFloor(ax: number, ay: number, bx: number, by: number, walkable?: (col: number, row: number) => boolean): boolean {
     const g = this.cell;
-    // Or on whatever floor `walkable` says is there, by this grid's columns and rows.
-    const on = walkable ?? ((c: number, r: number): boolean => c >= 0 && r >= 0 && c < this.cols && r < this.rows && this.index[r * this.cols + c] >= 0);
-    let [col, row] = [Math.floor((ax - this.x0) / g), Math.floor((ay - this.y0) / g)];
-    const [lastCol, lastRow] = [Math.floor((bx - this.x0) / g), Math.floor((by - this.y0) / g)];
-    if (!on(col, row) || !on(lastCol, lastRow)) return false;
-    const [dx, dy] = [bx - ax, by - ay];
-    const [stepC, stepR] = [Math.sign(dx), Math.sign(dy)];
-    // How far along the stretch, as a share of it, it crosses the next edge between columns and
-    // between rows, and how far apart such edges are.
-    const [eachC, eachR] = [stepC ? g / Math.abs(dx) : Infinity, stepR ? g / Math.abs(dy) : Infinity];
-    let nextC = stepC ? (stepC > 0 ? this.x0 + (col + 1) * g - ax : ax - (this.x0 + col * g)) / Math.abs(dx) : Infinity;
-    let nextR = stepR ? (stepR > 0 ? this.y0 + (row + 1) * g - ay : ay - (this.y0 + row * g)) / Math.abs(dy) : Infinity;
-    while ((col !== lastCol || row !== lastRow) && Math.min(nextC, nextR) <= 1) {
-      if (Math.abs(nextC - nextR) < 1e-12) {
-        if (!on(col + stepC, row) || !on(col, row + stepR)) return false;
-        [col, row, nextC, nextR] = [col + stepC, row + stepR, nextC + eachC, nextR + eachR];
-      } else if (nextC < nextR) {
-        [col, nextC] = [col + stepC, nextC + eachC];
-      } else {
-        [row, nextR] = [row + stepR, nextR + eachR];
+    const x0 = this.x0;
+    const y0 = this.y0;
+    let col = Math.floor((ax - x0) / g);
+    let row = Math.floor((ay - y0) / g);
+    const lastCol = Math.floor((bx - x0) / g);
+    const lastRow = Math.floor((by - y0) / g);
+    if (walkable === undefined) {
+      const cols = this.cols;
+      const rows = this.rows;
+      const index = this.index;
+      if (col < 0 || row < 0 || col >= cols || row >= rows || index[row * cols + col] < 0) return false;
+      if (lastCol < 0 || lastRow < 0 || lastCol >= cols || lastRow >= rows || index[lastRow * cols + lastCol] < 0) return false;
+      if (col === lastCol && row === lastRow) return true;
+      const dx = bx - ax;
+      const dy = by - ay;
+      const stepC = dx > 0 ? 1 : dx < 0 ? -1 : 0;
+      const stepR = dy > 0 ? 1 : dy < 0 ? -1 : 0;
+      const adx = dx < 0 ? -dx : dx;
+      const ady = dy < 0 ? -dy : dy;
+      const eachC = stepC ? g / adx : Infinity;
+      const eachR = stepR ? g / ady : Infinity;
+      let nextC = stepC ? (stepC > 0 ? x0 + (col + 1) * g - ax : ax - (x0 + col * g)) / adx : Infinity;
+      let nextR = stepR ? (stepR > 0 ? y0 + (row + 1) * g - ay : ay - (y0 + row * g)) / ady : Infinity;
+      while ((col !== lastCol || row !== lastRow) && (nextC < nextR ? nextC : nextR) <= 1) {
+        const diff = nextC - nextR;
+        if (diff > -1e-12 && diff < 1e-12) {
+          const c1 = col + stepC;
+          const r1 = row + stepR;
+          if (c1 < 0 || c1 >= cols || index[row * cols + c1] < 0) return false;
+          if (r1 < 0 || r1 >= rows || index[r1 * cols + col] < 0) return false;
+          col = c1;
+          row = r1;
+          nextC += eachC;
+          nextR += eachR;
+        } else if (nextC < nextR) {
+          col += stepC;
+          nextC += eachC;
+        } else {
+          row += stepR;
+          nextR += eachR;
+        }
+        if (col < 0 || row < 0 || col >= cols || row >= rows || index[row * cols + col] < 0) return false;
       }
-      if (!on(col, row)) return false;
+      return true;
+    }
+    // Or on whatever floor `walkable` says is there, by this grid's columns and rows.
+    if (!walkable(col, row) || !walkable(lastCol, lastRow)) return false;
+    if (col === lastCol && row === lastRow) return true;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const stepC = dx > 0 ? 1 : dx < 0 ? -1 : 0;
+    const stepR = dy > 0 ? 1 : dy < 0 ? -1 : 0;
+    const adx = dx < 0 ? -dx : dx;
+    const ady = dy < 0 ? -dy : dy;
+    const eachC = stepC ? g / adx : Infinity;
+    const eachR = stepR ? g / ady : Infinity;
+    let nextC = stepC ? (stepC > 0 ? x0 + (col + 1) * g - ax : ax - (x0 + col * g)) / adx : Infinity;
+    let nextR = stepR ? (stepR > 0 ? y0 + (row + 1) * g - ay : ay - (y0 + row * g)) / ady : Infinity;
+    while ((col !== lastCol || row !== lastRow) && (nextC < nextR ? nextC : nextR) <= 1) {
+      const diff = nextC - nextR;
+      if (diff > -1e-12 && diff < 1e-12) {
+        if (!walkable(col + stepC, row) || !walkable(col, row + stepR)) return false;
+        col += stepC;
+        row += stepR;
+        nextC += eachC;
+        nextR += eachR;
+      } else if (nextC < nextR) {
+        col += stepC;
+        nextC += eachC;
+      } else {
+        row += stepR;
+        nextR += eachR;
+      }
+      if (!walkable(col, row)) return false;
     }
     return true;
   }
@@ -440,7 +500,9 @@ export class NavGrid {
     const head = DIAL_HEAD;
     const prev = dialPrev;
     const next = dialNext;
-    const steps = this.stepCosts();
+    this.ensureAdjacency();
+    const adjStart = this.adjStart!;
+    const adjEdges = this.adjEdges!;
     let remaining = 0;
     let maxCost = 0;
     // Dial's algorithm with doubly-linked buckets: improving a cell unlinks it from its old bucket
@@ -456,28 +518,27 @@ export class NavGrid {
       head[0] = g;
       remaining += 1;
     }
-    const neighbours = this.neighbours;
     for (let cost = 0; cost <= maxCost && remaining > 0; cost += 1) {
       let id = head[cost];
       if (id < 0) continue;
       head[cost] = -1;
+      const minNext = cost + STRAIGHT;
       while (id >= 0) {
         const nextId = next[id];
         remaining -= 1;
-        const base = id * 8;
-        for (let k = 0; k < 8; k += 1) {
-          const n = neighbours[base + k];
-          if (n < 0) continue;
-          // This is the loop a field spends its time in: what the step counts, walls and all, worked out once (`stepCosts`).
-          const step = cost + steps[base + k];
+        const end = adjStart[id + 1];
+        for (let p = adjStart[id]; p < end; p += 2) {
+          const n = adjEdges[p];
           const old = distance[n];
+          if (old <= minNext) continue;
+          const step = cost + adjEdges[p + 1];
           if (step < old && step < UNREACHABLE) {
             if (old < UNREACHABLE) {
-              const p = prev[n];
+              const pr = prev[n];
               const q = next[n];
-              if (p >= 0) next[p] = q;
+              if (pr >= 0) next[pr] = q;
               else head[old] = q;
-              if (q >= 0) prev[q] = p;
+              if (q >= 0) prev[q] = pr;
             } else {
               remaining += 1;
             }
@@ -497,32 +558,52 @@ export class NavGrid {
   }
 
   /**
-   * What `field` counts for each step, cell * 8 + k: `stepCost` and the walls (`through`), the
-   * numbers it added up at every step until 9 December, added up once while they hold (`steps`).
-   * Whole numbers, tenths of a cell: `field` keeps its cells in buckets by what they count.
+   * Build or validate the compact `(neighbour, stepCost)` adjacency list for `field`, refreshed
+   * whenever `addWall`, `extra`, or `way.edge` has changed since the last call.
    */
-  private stepCosts(): Uint32Array {
+  private ensureAdjacency(): void {
     const { extra, edge, through, neighbours, count } = this;
     const edgeCost = this.way.edge;
     if (!Number.isInteger(edgeCost)) throw new Error(`way.edge is ${edgeCost}: a walking field counts whole tenths of a cell`);
-    const kept = this.steps;
     const was = this.stepsExtra;
-    if (kept && was && this.stepsEdge === edgeCost) {
+    if (this.adjStart && this.adjEdges && was && this.stepsEdge === edgeCost) {
+      // Compare 4 bytes per iteration via Uint32Array views when aligned, plus tail bytes.
+      const n4 = count >> 2;
+      const a32 = new Uint32Array(extra.buffer, extra.byteOffset, n4);
+      const b32 = new Uint32Array(was.buffer, was.byteOffset, n4);
       let same = true;
-      for (let i = 0; i < count && same; i += 1) same = extra[i] === was[i];
-      if (same) return kept;
-    }
-    const steps = new Uint32Array(count * 8);
-    for (let id = 0; id < count; id += 1) {
-      for (let k = 0; k < 8; k += 1) {
-        const n = neighbours[id * 8 + k];
-        if (n >= 0) steps[id * 8 + k] = (k < 4 ? STRAIGHT : DIAGONAL) + (edge[n] ? edgeCost : 0) + extra[n] + through[id * 8 + k];
+      for (let i = 0; i < n4; i += 1) {
+        if (a32[i] !== b32[i]) { same = false; break; }
+      }
+      if (same) {
+        for (let i = n4 << 2; i < count; i += 1) {
+          if (extra[i] !== was[i]) { same = false; break; }
+        }
+        if (same) return;
       }
     }
-    this.steps = steps;
+    let liveEdges = 0;
+    const totalSlots = count * 8;
+    for (let i = 0; i < totalSlots; i += 1) if (neighbours[i] >= 0) liveEdges += 1;
+    const adjStart = new Int32Array(count + 1);
+    const adjEdges = new Int32Array(liveEdges * 2);
+    let write = 0;
+    for (let id = 0; id < count; id += 1) {
+      adjStart[id] = write;
+      const base = id * 8;
+      for (let k = 0; k < 8; k += 1) {
+        const n = neighbours[base + k];
+        if (n < 0) continue;
+        adjEdges[write] = n;
+        adjEdges[write + 1] = (k < 4 ? STRAIGHT : DIAGONAL) + (edge[n] ? edgeCost : 0) + extra[n] + through[base + k];
+        write += 2;
+      }
+    }
+    adjStart[count] = write;
+    this.adjStart = adjStart;
+    this.adjEdges = adjEdges;
     this.stepsExtra = extra.slice();
     this.stepsEdge = edgeCost;
-    return steps;
   }
 
   /** What the walls add to the step from cell `a` to cell `b`: 0 for the same cell, UNREACHABLE when they are not neighbours. */

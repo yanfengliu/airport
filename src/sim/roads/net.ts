@@ -1098,75 +1098,115 @@ export class RoadNet {
    */
   route(from: number, goal: (link: Link) => boolean, avoid?: (link: Link) => number, round = false): number[] | null {
     const n = this.links.length;
-    // One more for the end of `from` where the search goes round to it again (`round`).
-    const cost = new Float64Array(n + 1).fill(Infinity);
-    const prev = new Int32Array(n + 1).fill(-1);
-    const done = new Uint8Array(n + 1);
-    const heapCost: number[] = [];
-    const heapLink: number[] = [];
-    const push = (c: number, l: number): void => {
-      let i = heapCost.length;
-      heapCost.push(c);
-      heapLink.push(l);
-      while (i > 0) {
-        const p = (i - 1) >> 1;
-        if (heapCost[p] <= c) break;
-        heapCost[i] = heapCost[p];
-        heapLink[i] = heapLink[p];
-        i = p;
-      }
-      heapCost[i] = c;
-      heapLink[i] = l;
-    };
-    const pop = (): number => {
-      const top = heapLink[0];
-      const c = heapCost.pop()!;
-      const l = heapLink.pop()!;
-      const size = heapCost.length;
-      if (size) {
-        let i = 0;
-        for (;;) {
-          let child = i * 2 + 1;
-          if (child >= size) break;
-          if (child + 1 < size && heapCost[child + 1] < heapCost[child]) child += 1;
-          if (heapCost[child] >= c) break;
-          heapCost[i] = heapCost[child];
-          heapLink[i] = heapLink[child];
-          i = child;
-        }
-        heapCost[i] = c;
-        heapLink[i] = l;
-      }
-      return top;
-    };
+    const need = n + 1;
+    if (routeSeen.length < need) {
+      routeSeen = new Uint32Array(need);
+      routeDone = new Uint32Array(need);
+      routeCost = new Float64Array(need);
+      routePrev = new Int32Array(need);
+      routeStamp = 0;
+    }
+    routeStamp += 1;
+    if (routeStamp === 0xffffffff) {
+      routeSeen.fill(0);
+      routeDone.fill(0);
+      routeStamp = 1;
+    }
+    const stamp = routeStamp;
+    const seen = routeSeen;
+    const done = routeDone;
+    const cost = routeCost;
+    const prev = routePrev;
+    routeHeapSize = 0;
     // From the end of `from`: from `from` itself, or, to go round to it again, from a stand-in for
     // its end, with `from` not yet reached.
     const start = round ? n : from;
+    seen[start] = stamp;
     cost[start] = 0;
-    push(0, start);
-    while (heapLink.length) {
-      const id = pop();
-      if (done[id]) continue;
-      done[id] = 1;
-      const link = this.links[id === n ? from : id];
+    prev[start] = -1;
+    routePush(0, start);
+    const links = this.links;
+    while (routeHeapSize) {
+      const id = routePop();
+      if (done[id] === stamp) continue;
+      done[id] = stamp;
+      const link = links[id === n ? from : id];
       if (id !== start && goal(link)) {
         const path: number[] = [];
         for (let at = id; at !== start && at !== -1; at = prev[at]) path.push(at);
         return path.reverse();
       }
-      for (const c of link.next) {
-        const next = this.links[c.link];
+      const baseCost = cost[id];
+      const nextList = link.next;
+      for (let j = 0; j < nextList.length; j += 1) {
+        const c = nextList[j];
+        const nextId = c.link;
+        if (done[nextId] === stamp) continue;
+        const next = links[nextId];
         // Sharp turns cost time; U-turn-like ones are for dead ends only.
-        const turn = Math.abs(c.turn);
+        const turn = c.turn < 0 ? -c.turn : c.turn;
         const step = next.len / next.speed + (turn > 2.4 ? 40 : turn > 0.9 ? 6 : 0) + (next.signal ? 8 : 0) + (avoid ? avoid(next) : 0);
-        const total = cost[id] + step;
-        if (total < cost[c.link]) {
-          cost[c.link] = total;
-          prev[c.link] = id;
-          push(total, c.link);
+        const total = baseCost + step;
+        if (seen[nextId] !== stamp || total < cost[nextId]) {
+          seen[nextId] = stamp;
+          cost[nextId] = total;
+          prev[nextId] = id;
+          routePush(total, nextId);
         }
       }
     }
     return null;
   }
+}
+
+let routeStamp = 0;
+let routeSeen = new Uint32Array(0);
+let routeDone = new Uint32Array(0);
+let routeCost = new Float64Array(0);
+let routePrev = new Int32Array(0);
+let routeHeapCost = new Float64Array(512);
+let routeHeapLink = new Int32Array(512);
+let routeHeapSize = 0;
+
+function routePush(c: number, l: number): void {
+  if (routeHeapSize === routeHeapCost.length) {
+    const nc = new Float64Array(routeHeapSize * 2);
+    const nl = new Int32Array(routeHeapSize * 2);
+    nc.set(routeHeapCost);
+    nl.set(routeHeapLink);
+    routeHeapCost = nc;
+    routeHeapLink = nl;
+  }
+  let i = routeHeapSize++;
+  while (i > 0) {
+    const p = (i - 1) >> 1;
+    if (routeHeapCost[p] <= c) break;
+    routeHeapCost[i] = routeHeapCost[p];
+    routeHeapLink[i] = routeHeapLink[p];
+    i = p;
+  }
+  routeHeapCost[i] = c;
+  routeHeapLink[i] = l;
+}
+
+function routePop(): number {
+  const top = routeHeapLink[0];
+  routeHeapSize -= 1;
+  if (routeHeapSize > 0) {
+    const c = routeHeapCost[routeHeapSize];
+    const l = routeHeapLink[routeHeapSize];
+    let i = 0;
+    for (;;) {
+      let child = i * 2 + 1;
+      if (child >= routeHeapSize) break;
+      if (child + 1 < routeHeapSize && routeHeapCost[child + 1] < routeHeapCost[child]) child += 1;
+      if (routeHeapCost[child] >= c) break;
+      routeHeapCost[i] = routeHeapCost[child];
+      routeHeapLink[i] = routeHeapLink[child];
+      i = child;
+    }
+    routeHeapCost[i] = c;
+    routeHeapLink[i] = l;
+  }
+  return top;
 }

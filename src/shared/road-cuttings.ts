@@ -281,11 +281,23 @@ function reversed(pts: readonly number[]): number[] {
   return out;
 }
 
+const CUTTINGS_CACHE = new WeakMap<Roads, Map<number, Cuttings>>();
+
 /**
  * The cuttings of the map's roads. `deckFrom` is the height above which a road is on a deck and
  * not on the ground: the ground is opened under a deck as it is under the sky.
  */
 export function cuttings(roads: Roads, deckFrom: number): Cuttings {
+  let byDeck = CUTTINGS_CACHE.get(roads);
+  const cached = byDeck?.get(deckFrom);
+  if (cached) return cached;
+  const result = computeCuttings(roads, deckFrom);
+  if (!byDeck) CUTTINGS_CACHE.set(roads, (byDeck = new Map()));
+  byDeck.set(deckFrom, result);
+  return result;
+}
+
+function computeCuttings(roads: Roads, deckFrom: number): Cuttings {
   const pieces: Piece[] = [];
   /** The corners of the floor's ends at each node a cutting comes to, for filling out between them. */
   const ends = new Map<number, [number, number][]>();

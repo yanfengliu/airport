@@ -102,7 +102,8 @@ function pop(): number {
   const node = heapNode[0];
   heapSize -= 1;
   if (heapSize > 0) {
-    const [f, n] = [heapCost[heapSize], heapNode[heapSize]];
+    const f = heapCost[heapSize];
+    const n = heapNode[heapSize];
     let at = 0;
     for (;;) {
       let down = at * 2 + 1;
@@ -402,10 +403,14 @@ export class WaysRound {
         const tile = this.tile(ti, tj);
         const ia = Math.max(i0, ti * TILE);
         const ib = Math.min(i1, ti * TILE + TILE - 1);
-        for (let j = Math.max(j0, tj * TILE), jb = Math.min(j1, tj * TILE + TILE - 1); j <= jb; j += 1) {
-          let from = (j - tj * TILE) * TILE + (ia - ti * TILE);
-          let to = (j - j0) * cols + (ia - i0);
-          for (let i = ia; i <= ib; i += 1) blocked[to++] = tile[from++];
+        const span = ib - ia + 1;
+        const fromOff = ia - ti * TILE;
+        const toOff = ia - i0;
+        const ja = Math.max(j0, tj * TILE);
+        const jb = Math.min(j1, tj * TILE + TILE - 1);
+        for (let j = ja; j <= jb; j += 1) {
+          const from = (j - tj * TILE) * TILE + fromOff;
+          blocked.set(tile.subarray(from, from + span), (j - j0) * cols + toOff);
         }
       }
     }
@@ -432,34 +437,57 @@ export class WaysRound {
   private tighter(ax: number, ay: number, bx: number, by: number, i0: number, j0: number, cols: number, rows: number): boolean {
     const g = this.spec.step;
     const level = this.level;
-    const [first, blk, done, seen, ending, queue] = [search, blocked, doneAt, seenAt, endAt, line];
+    const first = search;
+    const blk = blocked;
+    const done = doneAt;
+    const seen = seenAt;
+    const ending = endAt;
+    const queue = line;
     search += 1;
     const stamp = search;
     const reachN = Math.ceil(JOIN / g);
-    const [openA, openB] = [this.inTheOpen(ax, ay), this.inTheOpen(bx, by)];
+    const openA = this.inTheOpen(ax, ay);
+    const openB = this.inTheOpen(bx, by);
     let ends = 0;
-    const [bi, bj] = [Math.round(bx / g) - i0, Math.round(by / g) - j0];
+    const bi = Math.round(bx / g) - i0;
+    const bj = Math.round(by / g) - j0;
+    const join2 = JOIN * JOIN;
     for (let dj = -reachN; dj <= reachN; dj += 1) {
+      const j = bj + dj;
+      if (j < 0 || j >= rows) continue;
+      const y = (j0 + j) * g;
+      const dy = y - by;
+      const dy2 = dy * dy;
+      const rowBase = j * cols;
       for (let di = -reachN; di <= reachN; di += 1) {
-        const [i, j] = [bi + di, bj + dj];
-        if (i < 0 || j < 0 || i >= cols || j >= rows || blk[j * cols + i] & 2) continue;
-        const [x, y] = [(i0 + i) * g, (j0 + j) * g];
-        if (Math.sqrt((x - bx) * (x - bx) + (y - by) * (y - by)) > JOIN || (!openB && !this.open(x, y, bx, by, 0))) continue;
-        ending[j * cols + i] = stamp;
+        const i = bi + di;
+        if (i < 0 || i >= cols || blk[rowBase + i] & 2) continue;
+        const x = (i0 + i) * g;
+        const dx = x - bx;
+        if (dx * dx + dy2 > join2 || (!openB && !this.open(x, y, bx, by, 0))) continue;
+        ending[rowBase + i] = stamp;
         ends += 1;
       }
     }
     if (!ends) return false;
     let n1 = 0;
-    const [ai, aj] = [Math.round(ax / g) - i0, Math.round(ay / g) - j0];
+    const ai = Math.round(ax / g) - i0;
+    const aj = Math.round(ay / g) - j0;
     for (let dj = -reachN; dj <= reachN; dj += 1) {
+      const j = aj + dj;
+      if (j < 0 || j >= rows) continue;
+      const y = (j0 + j) * g;
+      const dy = y - ay;
+      const dy2 = dy * dy;
+      const rowBase = j * cols;
       for (let di = -reachN; di <= reachN; di += 1) {
-        const [i, j] = [ai + di, aj + dj];
-        if (i < 0 || j < 0 || i >= cols || j >= rows) continue;
-        const k = j * cols + i;
+        const i = ai + di;
+        if (i < 0 || i >= cols) continue;
+        const k = rowBase + i;
         if (blk[k] & 2 || done[k] === first) continue;
-        const [x, y] = [(i0 + i) * g, (j0 + j) * g];
-        if (Math.sqrt((x - ax) * (x - ax) + (y - ay) * (y - ay)) > JOIN || (!openA && !this.open(ax, ay, x, y, 0))) continue;
+        const x = (i0 + i) * g;
+        const dx = x - ax;
+        if (dx * dx + dy2 > join2 || (!openA && !this.open(ax, ay, x, y, 0))) continue;
         if (ending[k] === stamp) return true;
         seen[k] = stamp;
         queue[n1++] = k;
@@ -493,66 +521,85 @@ export class WaysRound {
    * of within reach of them, and floor under all of it. Most places a way starts or ends at are so.
    */
   private inTheOpen(x: number, y: number): boolean {
-    const [level, grid, far] = [this.level, this.grid, JOIN + this.spec.step];
-    return !this.also && level.clearance(x, y, far) >= far && grid.cellAt(x - JOIN, y - JOIN) >= 0 && grid.cellAt(x + JOIN, y - JOIN) >= 0 && grid.cellAt(x - JOIN, y + JOIN) >= 0 && grid.cellAt(x + JOIN, y + JOIN) >= 0;
+    const far = JOIN + this.spec.step;
+    const grid = this.grid;
+    return !this.also && this.level.clearance(x, y, far) >= far && grid.cellAt(x - JOIN, y - JOIN) >= 0 && grid.cellAt(x + JOIN, y - JOIN) >= 0 && grid.cellAt(x - JOIN, y + JOIN) >= 0 && grid.cellAt(x + JOIN, y + JOIN) >= 0;
   }
 
   /** The way over the points not marked `bit`, each stretch of it then `r` clear where it can be; null for none. */
   private find(ax: number, ay: number, bx: number, by: number, i0: number, j0: number, cols: number, rows: number, bit: number, r: number): number[] | null {
     const g = this.spec.step;
     const level = this.level;
-    const [openA, openB] = [this.inTheOpen(ax, ay), this.inTheOpen(bx, by)];
-    // The least a way from a point to b is, over the points and then straight to b: as a king moves
-    // to where b is, less what the last stretch may save by not keeping to them. Never more than
-    // the way is, and close to it where nothing stands between; counted for `NEARER_FIRST` times
-    // itself, so that few points are looked over on the way.
-    const least = (x: number, y: number): number => {
-      const [dx, dy] = [Math.abs(x - bx), Math.abs(y - by)];
-      const d = (dx > dy ? dx + ACROSS * dy : dy + ACROSS * dx) - OVER_STRAIGHT * JOIN;
-      return d > 0 ? d * NEARER_FIRST : 0;
-    };
+    const openA = this.inTheOpen(ax, ay);
+    const openB = this.inTheOpen(bx, by);
     search += 1;
+    const stamp = search;
     heapSize = 0;
     if (bit === 1) brinks = 0;
     const goal = cols * rows;
     const reachN = Math.ceil(JOIN / g);
+    const blk = blocked;
+    const seen = seenAt;
+    const done = doneAt;
+    const costs = cost;
+    const from = cameFrom;
+    const ending = endAt;
+    const endCosts = endCost;
+    const short = OVER_STRAIGHT * JOIN;
     // The points the way may end at: near b, clear, and in sight of it.
     let ends = 0;
-    const [bi, bj] = [Math.round(bx / g) - i0, Math.round(by / g) - j0];
+    const bi = Math.round(bx / g) - i0;
+    const bj = Math.round(by / g) - j0;
     for (let dj = -reachN; dj <= reachN; dj += 1) {
+      const j = bj + dj;
+      if (j < 0 || j >= rows) continue;
+      const y = (j0 + j) * g;
+      const dy = y - by;
+      const dy2 = dy * dy;
+      const rowBase = j * cols;
       for (let di = -reachN; di <= reachN; di += 1) {
-        const [i, j] = [bi + di, bj + dj];
-        if (i < 0 || j < 0 || i >= cols || j >= rows || blocked[j * cols + i] & bit) continue;
-        const [x, y] = [(i0 + i) * g, (j0 + j) * g];
-        const d = Math.sqrt((x - bx) * (x - bx) + (y - by) * (y - by));
+        const i = bi + di;
+        if (i < 0 || i >= cols || blk[rowBase + i] & bit) continue;
+        const x = (i0 + i) * g;
+        const dx = x - bx;
+        const d = Math.sqrt(dx * dx + dy2);
         if (d > JOIN || (!openB && !this.open(x, y, bx, by, 0))) continue;
-        endAt[j * cols + i] = search;
-        endCost[j * cols + i] = d;
+        ending[rowBase + i] = stamp;
+        endCosts[rowBase + i] = d;
         ends += 1;
       }
     }
     if (!ends) return null;
     // And those it may start from, near a.
-    const [ai, aj] = [Math.round(ax / g) - i0, Math.round(ay / g) - j0];
+    const ai = Math.round(ax / g) - i0;
+    const aj = Math.round(ay / g) - j0;
     for (let dj = -reachN; dj <= reachN; dj += 1) {
+      const j = aj + dj;
+      if (j < 0 || j >= rows) continue;
+      const y = (j0 + j) * g;
+      const dy = y - ay;
+      const dy2 = dy * dy;
+      const rowBase = j * cols;
       for (let di = -reachN; di <= reachN; di += 1) {
-        const [i, j] = [ai + di, aj + dj];
-        if (i < 0 || j < 0 || i >= cols || j >= rows || blocked[j * cols + i] & bit) continue;
-        const [x, y] = [(i0 + i) * g, (j0 + j) * g];
-        const d = Math.sqrt((x - ax) * (x - ax) + (y - ay) * (y - ay));
+        const i = ai + di;
+        if (i < 0 || i >= cols || blk[rowBase + i] & bit) continue;
+        const x = (i0 + i) * g;
+        const dx = x - ax;
+        const d = Math.sqrt(dx * dx + dy2);
         if (d > JOIN || (!openA && !this.open(ax, ay, x, y, 0))) continue;
-        const k = j * cols + i;
-        seenAt[k] = search;
-        cost[k] = d;
-        cameFrom[k] = -1;
-        push(d + least(x, y), k);
+        const k = rowBase + i;
+        seen[k] = stamp;
+        costs[k] = d;
+        from[k] = -1;
+        const hdx = Math.abs(x - bx);
+        const hdy = Math.abs(y - by);
+        const hd = (hdx > hdy ? hdx + ACROSS * hdy : hdy + ACROSS * hdx) - short;
+        push(hd > 0 ? d + hd * NEARER_FIRST : d, k);
       }
     }
     // The search's own loop, where looking for ways spends its time: what it keeps is read here
     // once, and nothing is made in it, not a pair of numbers.
-    const [stamp, blk, seen, done, costs, from, ending, endCosts] = [search, blocked, seenAt, doneAt, cost, cameFrom, endAt, endCost];
     const aslant = g * Math.SQRT2;
-    const short = OVER_STRAIGHT * JOIN;
     let found = false;
     let looked = 0;
     while (heapSize) {
@@ -625,17 +672,17 @@ export class WaysRound {
     if (!found) return null;
     // The way as its points, a first.
     const pts: number[] = [bx, by];
-    for (let k = cameFrom[goal]; k >= 0; k = cameFrom[k]) {
+    for (let k = from[goal]; k >= 0; k = from[k]) {
       const i = k % cols;
       pts.push((i0 + i) * g, (j0 + (k - i) / cols) * g);
     }
     pts.push(ax, ay);
     const n = pts.length / 2;
-    const at = (p: number): [number, number] => [pts[(n - 1 - p) * 2], pts[(n - 1 - p) * 2 + 1]];
     const last = (n - 1) * 2;
     // Every stretch as clear as its ends are: a place close by something is left, and come to, as
     // close by it as it stands.
-    const [ra, rb] = [Math.min(r, level.clearance(ax, ay, r)), Math.min(r, level.clearance(bx, by, r))];
+    const ra = Math.min(r, level.clearance(ax, ay, r));
+    const rb = Math.min(r, level.clearance(bx, by, r));
     const clearTo = (p: number, q: number): boolean => {
       if (q === p + 1) return true;
       const width = Math.min(r, p === 0 ? ra : r, q === n - 1 ? rb : r) - SLACK;
@@ -668,7 +715,10 @@ export class WaysRound {
       else k += 1;
     }
     const way: number[] = [];
-    for (let k = 1; k < kept.length; k += 1) way.push(...at(kept[k]));
+    for (let k = 1; k < kept.length; k += 1) {
+      const idx = (n - 1 - kept[k]) * 2;
+      way.push(pts[idx], pts[idx + 1]);
+    }
     return way;
   }
 }

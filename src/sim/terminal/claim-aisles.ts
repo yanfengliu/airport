@@ -31,17 +31,12 @@ function bounds(points: Vec2[]) {
     south: Math.min(...points.map(p => p[1])), north: Math.max(...points.map(p => p[1]))};
 }
 
-function crosses(ax: number, ay: number, bx: number, by: number, c: Vec2, d: Vec2): boolean {
-  const dx = bx-ax, dy = by-ay, ux = d[0]-c[0], uy = d[1]-c[1];
-  const det = dx*uy - dy*ux;
-  if (Math.abs(det) < 1e-9) return false;
-  const cx = c[0]-ax, cy = c[1]-ay;
-  const t = (cx*uy-cy*ux)/det, u = (cx*dy-cy*dx)/det;
-  return t >= 0 && t <= 1 && u >= 0 && u <= 1;
-}
-
 export class ClaimAisles {
-  private islands: ({ring: Vec2[]} & ReturnType<typeof bounds>)[] = [];
+  private islands: ({ring: Vec2[]; flat: Float64Array} & ReturnType<typeof bounds>)[] = [];
+  private allWest = Infinity;
+  private allEast = -Infinity;
+  private allSouth = Infinity;
+  private allNorth = -Infinity;
   private nodes: Vec2[] = [];
   private edges: {node: number; distance: number}[][] = [];
 
@@ -66,10 +61,24 @@ export class ClaimAisles {
   }
 
   private setIslands(rings: number[][]): void {
+    let w = Infinity;
+    let e = -Infinity;
+    let s = Infinity;
+    let n = -Infinity;
     this.islands = rings.map(r => {
-      const ring = points(offsetClaimRing(r, -0.3));
-      return {ring, ...bounds(ring)};
+      const off = offsetClaimRing(r, -0.3);
+      const ring = points(off);
+      const b = bounds(ring);
+      if (b.west < w) w = b.west;
+      if (b.east > e) e = b.east;
+      if (b.south < s) s = b.south;
+      if (b.north > n) n = b.north;
+      return { ring, flat: Float64Array.from(off), ...b };
     });
+    this.allWest = w;
+    this.allEast = e;
+    this.allSouth = s;
+    this.allNorth = n;
     this.nodes = rings.flatMap(r => points(offsetClaimRing(r, -0.48)));
     this.edges = [];
   }
@@ -107,12 +116,36 @@ export class ClaimAisles {
   }
 
   clear(ax: number, ay: number, bx: number, by: number): boolean {
-    for (const b of this.islands) {
-      if (Math.max(ax,bx) < b.west || Math.min(ax,bx) > b.east ||
-          Math.max(ay,by) < b.south || Math.min(ay,by) > b.north) continue;
-      if (pointInRing(ax,ay,b.ring) || pointInRing(bx,by,b.ring)) return false;
-      for (let i = 0, j = b.ring.length-1; i < b.ring.length; j=i++) {
-        if (crosses(ax,ay,bx,by,b.ring[j],b.ring[i])) return false;
+    const minX = ax < bx ? ax : bx;
+    const maxX = ax < bx ? bx : ax;
+    const minY = ay < by ? ay : by;
+    const maxY = ay < by ? by : ay;
+    if (maxX < this.allWest || minX > this.allEast || maxY < this.allSouth || minY > this.allNorth) return true;
+    const islands = this.islands;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const pointQuery = dx === 0 && dy === 0;
+    for (let k = 0; k < islands.length; k += 1) {
+      const b = islands[k];
+      if (maxX < b.west || minX > b.east || maxY < b.south || minY > b.north) continue;
+      if (pointInRing(ax, ay, b.ring)) return false;
+      if (pointQuery) continue;
+      if (pointInRing(bx, by, b.ring)) return false;
+      const flat = b.flat;
+      const len = flat.length;
+      for (let i = 0, j = len - 2; i < len; j = i, i += 2) {
+        const cx = flat[j];
+        const cy = flat[j + 1];
+        const ux = flat[i] - cx;
+        const uy = flat[i + 1] - cy;
+        const det = dx * uy - dy * ux;
+        if (det > -1e-9 && det < 1e-9) continue;
+        const rx = cx - ax;
+        const ry = cy - ay;
+        const t = (rx * uy - ry * ux) / det;
+        if (t < 0 || t > 1) continue;
+        const u = (rx * dy - ry * dx) / det;
+        if (u >= 0 && u <= 1) return false;
       }
     }
     return true;

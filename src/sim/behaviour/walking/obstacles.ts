@@ -132,64 +132,129 @@ export class Obstacles {
     const { i0, j0, cols, rows, start, coords } = (this.buckets ??= this.index());
     // A long way is asked in stretches of a bucket's size, so that one aslant is not asked of every
     // bucket of the square it spans.
-    const span = Math.max(Math.abs(bx - ax), Math.abs(by - ay));
+    const adx = bx > ax ? bx - ax : ax - bx;
+    const ady = by > ay ? by - ay : ay - by;
+    const span = adx > ady ? adx : ady;
     const pieces = span > size ? Math.ceil(span / size) : 1;
     const r2 = r * r;
+    const invSize = 1 / size;
+    const totalDx = bx - ax;
+    const totalDy = by - ay;
     for (let piece = 0; piece < pieces; piece += 1) {
-      const px = ax + ((bx - ax) * piece) / pieces;
-      const py = ay + ((by - ay) * piece) / pieces;
-      const qx = piece + 1 === pieces ? bx : ax + ((bx - ax) * (piece + 1)) / pieces;
-      const qy = piece + 1 === pieces ? by : ay + ((by - ay) * (piece + 1)) / pieces;
+      const px = pieces === 1 ? ax : ax + (totalDx * piece) / pieces;
+      const py = pieces === 1 ? ay : ay + (totalDy * piece) / pieces;
+      const qx = piece + 1 === pieces ? bx : ax + (totalDx * (piece + 1)) / pieces;
+      const qy = piece + 1 === pieces ? by : ay + (totalDy * (piece + 1)) / pieces;
       const xLo = (px < qx ? px : qx) - r;
       const xHi = (px < qx ? qx : px) + r;
       const yLo = (py < qy ? py : qy) - r;
       const yHi = (py < qy ? qy : py) + r;
-      const iLast = Math.min(Math.floor(xHi / size) - i0, cols - 1);
-      const jFirst = Math.max(Math.floor(yLo / size) - j0, 0);
-      const jLast = Math.min(Math.floor(yHi / size) - j0, rows - 1);
+      let iFirst = Math.floor(xLo * invSize) - i0;
+      if (iFirst < 0) iFirst = 0;
+      let iLast = Math.floor(xHi * invSize) - i0;
+      if (iLast >= cols) iLast = cols - 1;
+      let jFirst = Math.floor(yLo * invSize) - j0;
+      if (jFirst < 0) jFirst = 0;
+      let jLast = Math.floor(yHi * invSize) - j0;
+      if (jLast >= rows) jLast = rows - 1;
       const pqx = qx - px;
       const pqy = qy - py;
       const pq2 = pqx * pqx + pqy * pqy;
-      for (let i = Math.max(Math.floor(xLo / size) - i0, 0); i <= iLast; i += 1) {
+      for (let i = iFirst; i <= iLast; i += 1) {
         const colBase = i * rows;
         for (let j = jFirst; j <= jLast; j += 1) {
           const k = colBase + j;
           for (let o = start[k] * 4, end = start[k + 1] * 4; o < end; o += 4) {
             const cx = coords[o];
-            const cy = coords[o + 1];
             const dx = coords[o + 2];
+            if ((cx < xLo && dx < xLo) || (cx > xHi && dx > xHi)) continue;
+            const cy = coords[o + 1];
             const dy = coords[o + 3];
-            if ((cx < xLo && dx < xLo) || (cx > xHi && dx > xHi) || (cy < yLo && dy < yLo) || (cy > yHi && dy > yHi)) continue;
+            if ((cy < yLo && dy < yLo) || (cy > yHi && dy > yHi)) continue;
             const cdx = dx - cx;
             const cdy = dy - cy;
             // Crossing it: each end of either on a different side of the other.
             const d1 = cdx * (py - cy) - cdy * (px - cx);
             const d2 = cdx * (qy - cy) - cdy * (qx - cx);
-            const d3 = pqx * (cy - py) - pqy * (cx - px);
-            const d4 = pqx * (dy - py) - pqy * (dx - px);
-            if (d1 * d2 < 0 && d3 * d4 < 0) return true;
-            // Else the nearest they come is at an end of one of them.
+            if (d1 * d2 < 0) {
+              const d3 = pqx * (cy - py) - pqy * (cx - px);
+              const d4 = pqx * (dy - py) - pqy * (dx - px);
+              if (d3 * d4 < 0) return true;
+            }
+            // Else the nearest they come is at an end of one of them (branch on endpoint clamp to skip divisions).
             const cd2 = cdx * cdx + cdy * cdy;
-            let t = cd2 > 0 ? ((px - cx) * cdx + (py - cy) * cdy) / cd2 : 0;
-            t = t < 0 ? 0 : t > 1 ? 1 : t;
-            let ex = cx + cdx * t - px;
-            let ey = cy + cdy * t - py;
-            if (ex * ex + ey * ey < r2) return true;
-            t = cd2 > 0 ? ((qx - cx) * cdx + (qy - cy) * cdy) / cd2 : 0;
-            t = t < 0 ? 0 : t > 1 ? 1 : t;
-            ex = cx + cdx * t - qx;
-            ey = cy + cdy * t - qy;
-            if (ex * ex + ey * ey < r2) return true;
-            t = pq2 > 0 ? ((cx - px) * pqx + (cy - py) * pqy) / pq2 : 0;
-            t = t < 0 ? 0 : t > 1 ? 1 : t;
-            ex = px + pqx * t - cx;
-            ey = py + pqy * t - cy;
-            if (ex * ex + ey * ey < r2) return true;
-            t = pq2 > 0 ? ((dx - px) * pqx + (dy - py) * pqy) / pq2 : 0;
-            t = t < 0 ? 0 : t > 1 ? 1 : t;
-            ex = px + pqx * t - dx;
-            ey = py + pqy * t - dy;
-            if (ex * ex + ey * ey < r2) return true;
+            let ex: number;
+            let ey: number;
+            if (cd2 > 0) {
+              const dot1 = (px - cx) * cdx + (py - cy) * cdy;
+              if (dot1 <= 0) {
+                ex = cx - px;
+                ey = cy - py;
+              } else if (dot1 >= cd2) {
+                ex = cx + cdx - px;
+                ey = cy + cdy - py;
+              } else {
+                const t = dot1 / cd2;
+                ex = cx + cdx * t - px;
+                ey = cy + cdy * t - py;
+              }
+              if (ex * ex + ey * ey < r2) return true;
+              const dot2 = (qx - cx) * cdx + (qy - cy) * cdy;
+              if (dot2 <= 0) {
+                ex = cx - qx;
+                ey = cy - qy;
+              } else if (dot2 >= cd2) {
+                ex = cx + cdx - qx;
+                ey = cy + cdy - qy;
+              } else {
+                const t = dot2 / cd2;
+                ex = cx + cdx * t - qx;
+                ey = cy + cdy * t - qy;
+              }
+              if (ex * ex + ey * ey < r2) return true;
+            } else {
+              ex = cx - px;
+              ey = cy - py;
+              if (ex * ex + ey * ey < r2) return true;
+              ex = cx - qx;
+              ey = cy - qy;
+              if (ex * ex + ey * ey < r2) return true;
+            }
+            if (pq2 > 0) {
+              const dot3 = (cx - px) * pqx + (cy - py) * pqy;
+              if (dot3 <= 0) {
+                ex = px - cx;
+                ey = py - cy;
+              } else if (dot3 >= pq2) {
+                ex = px + pqx - cx;
+                ey = py + pqy - cy;
+              } else {
+                const t = dot3 / pq2;
+                ex = px + pqx * t - cx;
+                ey = py + pqy * t - cy;
+              }
+              if (ex * ex + ey * ey < r2) return true;
+              const dot4 = (dx - px) * pqx + (dy - py) * pqy;
+              if (dot4 <= 0) {
+                ex = px - dx;
+                ey = py - dy;
+              } else if (dot4 >= pq2) {
+                ex = px + pqx - dx;
+                ey = py + pqy - dy;
+              } else {
+                const t = dot4 / pq2;
+                ex = px + pqx * t - dx;
+                ey = py + pqy * t - dy;
+              }
+              if (ex * ex + ey * ey < r2) return true;
+            } else {
+              ex = px - cx;
+              ey = py - cy;
+              if (ex * ex + ey * ey < r2) return true;
+              ex = px - dx;
+              ey = py - dy;
+              if (ex * ex + ey * ey < r2) return true;
+            }
           }
         }
       }
@@ -202,25 +267,61 @@ export class Obstacles {
     const size = this.size;
     const { i0, j0, cols, rows, start, coords } = (this.buckets ??= this.index());
     let best2 = most * most;
-    const iLast = Math.min(Math.floor((x + most) / size) - i0, cols - 1);
-    const jFirst = Math.max(Math.floor((y - most) / size) - j0, 0);
-    const jLast = Math.min(Math.floor((y + most) / size) - j0, rows - 1);
-    for (let i = Math.max(Math.floor((x - most) / size) - i0, 0); i <= iLast; i += 1) {
+    let xLo = x - most;
+    let xHi = x + most;
+    let yLo = y - most;
+    let yHi = y + most;
+    const invSize = 1 / size;
+    let iFirst = Math.floor(xLo * invSize) - i0;
+    if (iFirst < 0) iFirst = 0;
+    let iLast = Math.floor(xHi * invSize) - i0;
+    if (iLast >= cols) iLast = cols - 1;
+    let jFirst = Math.floor(yLo * invSize) - j0;
+    if (jFirst < 0) jFirst = 0;
+    let jLast = Math.floor(yHi * invSize) - j0;
+    if (jLast >= rows) jLast = rows - 1;
+    for (let i = iFirst; i <= iLast; i += 1) {
       const colBase = i * rows;
       for (let j = jFirst; j <= jLast; j += 1) {
         const k = colBase + j;
         for (let o = start[k] * 4, end = start[k + 1] * 4; o < end; o += 4) {
           const cx = coords[o];
+          const dx = coords[o + 2];
+          if ((cx < xLo && dx < xLo) || (cx > xHi && dx > xHi)) continue;
           const cy = coords[o + 1];
-          const cdx = coords[o + 2] - cx;
-          const cdy = coords[o + 3] - cy;
+          const dy = coords[o + 3];
+          if ((cy < yLo && dy < yLo) || (cy > yHi && dy > yHi)) continue;
+          const cdx = dx - cx;
+          const cdy = dy - cy;
           const cd2 = cdx * cdx + cdy * cdy;
-          let t = cd2 > 0 ? ((x - cx) * cdx + (y - cy) * cdy) / cd2 : 0;
-          t = t < 0 ? 0 : t > 1 ? 1 : t;
-          const ex = cx + cdx * t - x;
-          const ey = cy + cdy * t - y;
+          let ex: number;
+          let ey: number;
+          if (cd2 > 0) {
+            const dot = (x - cx) * cdx + (y - cy) * cdy;
+            if (dot <= 0) {
+              ex = cx - x;
+              ey = cy - y;
+            } else if (dot >= cd2) {
+              ex = cx + cdx - x;
+              ey = cy + cdy - y;
+            } else {
+              const t = dot / cd2;
+              ex = cx + cdx * t - x;
+              ey = cy + cdy * t - y;
+            }
+          } else {
+            ex = cx - x;
+            ey = cy - y;
+          }
           const d2 = ex * ex + ey * ey;
-          if (d2 < best2) best2 = d2;
+          if (d2 < best2) {
+            best2 = d2;
+            const b = Math.sqrt(best2);
+            xLo = x - b;
+            xHi = x + b;
+            yLo = y - b;
+            yHi = y + b;
+          }
         }
       }
     }

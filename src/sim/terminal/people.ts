@@ -225,7 +225,7 @@ export interface PeopleEvents {
 /** Initial backing store size for `People`; doubles on demand up to `capacity`. */
 const INITIAL_STORE = 4096;
 /** Idle goal-based distance fields kept resident alongside recently used fields (~9 MB idle buffer): with 64, a busy three hours worked out 2,137 fields of 993 different ones, more than half of them again after dropping them (9 December). */
-const IDLE_FIELD_CACHE = 256;
+const IDLE_FIELD_CACHE = 512;
 /** Steps between idle field cache sweeps (120 steps = 60 s of simulation time). */
 const FIELD_SWEEP_STEPS = 120;
 /** Steps without a walker before a cached goal field counts as idle (240 steps = 120 s). */
@@ -397,6 +397,34 @@ export class People {
   private lineSpots = new Float64Array(0);
   /** The next point of someone's way along a line or out of it. */
   private readonly way: LineSpot = { x: 0, y: 0, dx: 0, dy: 0 };
+  private lastStandCell = -1;
+  private stepQ = 0;
+  private stepQRef: ServiceQueue | null = null;
+  private stepNow = 0;
+  private readonly onQueueServiceTime = (person: number): number => this.events?.serviceTime(person, this.stepQ) ?? 30;
+  private readonly onQueueCalled = (person: number, server: number, waited: number): void => {
+    const queue = this.stepQRef!;
+    this.callTo(person, queue, server);
+    if (hypot(this.x[person] - this.tx[person], this.y[person] - this.ty[person]) < 0.05) queue.arrive(person, this.stepNow);
+    this.events?.called(person, this.stepQ, server, waited);
+  };
+  private readonly onQueueServed = (person: number, server: number): void => {
+    const q = this.stepQ;
+    if (!this.alive[person] || this.queue[person] !== q) return;
+    this.queue[person] = -1;
+    this.next(person);
+    const s = this.stepQRef!.servers[server];
+    if (s.reader) this.lastScans.set(person, { lane: s, arrivedAt: s.arrivedAt, until: s.until });
+    if (!Number.isNaN(s.exitX)) {
+      this.act[person] = ACT.exit;
+      this.tx[person] = s.exitX;
+      this.ty[person] = s.exitY;
+      this.viaX[person] = s.exitViaX;
+      this.viaY[person] = s.exitViaY;
+      if (s.exitWay.length) this.exits.set(person, { way: s.exitWay, at: 0, standing: false, queue: q, server });
+    }
+    this.events?.served(person, q, server);
+  };
   events: PeopleEvents | null = null;
   claimAisles?: ClaimAisles;
   /** What walkers keep their way clear of, by floor: on check-in and the gates, the same where they are one slab, and each its own where check-in is a storey over the gates. */
@@ -1546,21 +1574,23 @@ export class People {
       // there is more than a step over the floor (up to 0.4 m more, at each turn of every lane,
       // until 8 December). So only as far up the line as is a step from where they stand; and
       // where the swing alone is more than a step, as for someone slow, straight across it.
-      const [x, y] = [this.x[id], this.y[id]];
-      const within = (d: number): boolean => {
-        this.standAt(id, line, d);
-        return hypot(this.spot.x - x, this.spot.y - y) <= distance + 1e-6;
-      };
-      if (!within(at)) {
+      const x = this.x[id];
+      const y = this.y[id];
+      const lim = distance + 1e-6;
+      this.standAt(id, line, at);
+      if (hypot(this.spot.x - x, this.spot.y - y) > lim) {
         // Not at their place yet, having cut across a turn: on to it.
         this.stepTo(id, this.spot.x, this.spot.y, distance);
         return;
       }
-      if (!within(next)) {
-        let [near, far] = [at, next];
+      this.standAt(id, line, next);
+      if (hypot(this.spot.x - x, this.spot.y - y) > lim) {
+        let near = at;
+        let far = next;
         for (let k = 0; k < 10; k += 1) {
           const mid = (near + far) / 2;
-          if (within(mid)) near = mid;
+          this.standAt(id, line, mid);
+          if (hypot(this.spot.x - x, this.spot.y - y) <= lim) near = mid;
           else far = mid;
         }
         if (at - near < 1e-3) {
@@ -1858,14 +1888,16 @@ export class People {
       if (!this.setOut(id, grid, field, cell)) return;
     }
     const way = this.routes[id];
-    const [gx, gy] = way ? [way[0], way[1]] : [this.placeX[id], this.placeY[id]];
+    const gx = way ? way[0] : this.placeX[id];
+    const gy = way ? way[1] : this.placeY[id];
     // Crowding in the cell just ahead slows the pace.
-    const [dx, dy] = [gx - this.x[id], gy - this.y[id]];
+    const dx = gx - this.x[id];
+    const dy = gy - this.y[id];
     const far = hypot(dx, dy);
     const ahead = far > grid.cell ? grid.cellAt(this.x[id] + (dx / far) * grid.cell, this.y[id] + (dy / far) * grid.cell) : grid.cellAt(gx, gy);
     const pace = ahead >= 0 ? paceIn(CROWD, grid.occupancy[ahead]) : 1;
     const there = this.moveTowards(id, gx, gy, this.speed[id] * pace * dt);
-    const now = grid.cellAt(this.x[id], this.y[id]);
+    const now = this.lastStandCell;
     if (now >= 0 && now !== cell) {
       if (!this.dry) {
         if (grid.occupancy[cell] > 0) grid.occupancy[cell] -= 1;
@@ -1935,30 +1967,26 @@ export class People {
     // Checkpoint F's way out, from the gates' floor at the edge of the hall's, a walk went straight
     // across a corner where neither floor is (seed 8 from 07:00, 10 December), and past Checkpoint
     // B onto the gates' floor the way to Gate B4 across a gap where neither is.
-    const [x, y, h] = [this.x[id], this.y[id], this.h[id]];
+    const x = this.x[id];
+    const y = this.y[id];
+    const h = this.h[id];
     const slab = grid.cellAt(x, y) < 0 && this.overFloor(x, y, h) ? this.overFloorAlong(grid, h) : undefined;
     const also = aisles && slab ? (ax: number, ay: number, bx: number, by: number): boolean => aisles(ax, ay, bx, by) && slab(ax, ay, bx, by) : aisles ?? slab;
-    if (!nextStretch(grid, field, this.x[id], this.y[id], cell, this.ox[id], this.oy[id], preference(id), this.obstacles?.[floor], this.roundOn(floor), LOOK, also, s)) {
+    if (!nextStretch(grid, field, x, y, cell, this.ox[id], this.oy[id], preference(id), this.obstacles?.[floor], this.roundOn(floor), LOOK, also, s)) {
       this.walked(id);
       return false;
     }
-    // Its last resort, where nothing in sight is clear of what stands between, is the field's next
-    // cell straight through it. From over another floor, where the way to that cell leaves the floor
-    // and the way to the middle of the cell they are counted in does not, it is to that middle: by
-    // MAC Cosmetics, where the hall's floor reaches in between the gates' floor's walls, those come
-    // onto the gates' floor there went through those walls and across the gap beside the hall's
-    // floor (seeds 3 and 6 from 07:00, 11 December).
     if (slab && s.forced && cell >= 0 && !slab(x, y, s.x, s.y) && slab(x, y, grid.cx[cell], grid.cy[cell])) {
-      [s.cell, s.x, s.y, s.via] = [cell, grid.cx[cell], grid.cy[cell], null];
+      s.cell = cell;
+      s.x = grid.cx[cell];
+      s.y = grid.cy[cell];
+      s.via = null;
     }
-    // The last stretch of a walk that a point is next after, and the point in clear sight on the
-    // floor from here: straight to the point. The walk was only the way to somewhere near it, and
-    // went on to its own place in the last cell first: whoever came to a line went past the way in
-    // by a metre and a half and back, a hook in the way of everyone joining it.
     const after = id * STEPS * 2 + (this.pc[id] + 1) * 2;
     if (field[s.cell] <= ARRIVED && this.aim[id] === -1 && this.pc[id] + 1 < this.length[id] && this.script[after] === STEP.point && !this.pointOwn[this.script[after + 1]]) {
-      const [x, y] = [this.x[id], this.y[id]];
-      const [px, py] = [this.points[this.script[after + 1] * 2], this.points[this.script[after + 1] * 2 + 1]];
+      const pt = this.script[after + 1] * 2;
+      const px = this.points[pt];
+      const py = this.points[pt + 1];
       const level = this.obstacles?.[floor];
       const width = level ? Math.min(LOOK.clear, level.clearance(x, y, LOOK.clear) * 0.98) : 0;
       if (grid.cellAt(x, y) >= 0 && grid.alongFloor(x, y, px, py) && !(level && (width > 0.001 ? level.within(x, y, px, py, width) : level.crosses(x, y, px, py))) && (!also || also(x, y, px, py))) {
@@ -2106,14 +2134,20 @@ export class People {
   /** Step towards a point; true once there. */
   private moveTowards(id: number, x: number, y: number, distance: number): boolean {
     let final = true;
-    if (this.floor[id] === 0 && this.claimAisles && !this.claimAisles.clear(this.x[id], this.y[id], x, y)) {
-      const corner = this.claimAisles.detour(this.x[id], this.y[id], x, y);
-      if (!corner) return false;
-      [x,y] = corner;
+    const px = this.x[id];
+    const py = this.y[id];
+    if (this.floor[id] === 0 && this.claimAisles && !this.claimAisles.clear(px, py, x, y)) {
+      const corner = this.claimAisles.detour(px, py, x, y);
+      if (!corner) {
+        this.lastStandCell = this.grids[0]?.cellAt(px, py) ?? -1;
+        return false;
+      }
+      x = corner[0];
+      y = corner[1];
       final = false;
     }
-    const dx = x - this.x[id];
-    const dy = y - this.y[id];
+    const dx = x - px;
+    const dy = y - py;
     const d = hypot(dx, dy);
     if (d <= distance || d < 0.05) {
       this.x[id] = x;
@@ -2122,8 +2156,8 @@ export class People {
       this.mark(id);
       return final;
     }
-    this.x[id] += (dx / d) * distance;
-    this.y[id] += (dy / d) * distance;
+    this.x[id] = px + (dx / d) * distance;
+    this.y[id] = py + (dy / d) * distance;
     this.standOn(id);
     return false;
   }
@@ -2132,7 +2166,10 @@ export class People {
   private mark(id: number): void {
     const trail = this.trail;
     if (!trail) return;
-    const [x, y, h, floor] = [this.x[id], this.y[id], this.h[id], this.floor[id]];
+    const x = this.x[id];
+    const y = this.y[id];
+    const h = this.h[id];
+    const floor = this.floor[id];
     const last = trail[trail.length - 1];
     if (!last || last.floor !== floor || Math.hypot(x - last.x, y - last.y, h - last.h) > 0.02) trail.push({ x, y, h, floor, act: this.act[id], step: this.dryStep + this.pc[id] });
   }
@@ -2144,9 +2181,11 @@ export class People {
    * into Boarding Area A, someone kept the height they left (review 0 of work unit 9, F12).
    */
   private standOn(id: number): void {
-    const grid = this.grids[this.floor[id]];
+    const floor = this.floor[id];
+    const grid = this.grids[floor];
     const here = grid ? grid.cellAt(this.x[id], this.y[id]) : -1;
-    if (here >= 0) this.h[id] = this.floorHeight(this.floor[id], here);
+    this.lastStandCell = here;
+    if (here >= 0) this.h[id] = this.floorHeight(floor, here);
   }
 
   /**
@@ -2231,33 +2270,10 @@ export class People {
         }
         ahead += this.room(id);
       }
-      queue.step(
-        now,
-        (person) => this.events?.serviceTime(person, q) ?? 30,
-        (person, server, waited) => {
-          this.callTo(person, queue, server);
-          // Called while already standing at the server: there from the call.
-          if (hypot(this.x[person] - this.tx[person], this.y[person] - this.ty[person]) < 0.05) queue.arrive(person, now);
-          this.events?.called(person, q, server, waited);
-        },
-        (person, server) => {
-          // Someone whose script was rewritten while being served has already moved on.
-          if (!this.alive[person] || this.queue[person] !== q) return;
-          this.queue[person] = -1;
-          this.next(person);
-          const s = queue.servers[server];
-          if (s.reader) this.lastScans.set(person, { lane: s, arrivedAt: s.arrivedAt, until: s.until });
-          if (!Number.isNaN(s.exitX)) {
-            this.act[person] = ACT.exit;
-            this.tx[person] = s.exitX;
-            this.ty[person] = s.exitY;
-            this.viaX[person] = s.exitViaX;
-            this.viaY[person] = s.exitViaY;
-            if (s.exitWay.length) this.exits.set(person, { way: s.exitWay, at: 0, standing: false, queue: q, server });
-          }
-          this.events?.served(person, q, server);
-        },
-      );
+      this.stepQ = q;
+      this.stepQRef = queue;
+      this.stepNow = now;
+      queue.step(now, this.onQueueServiceTime, this.onQueueCalled, this.onQueueServed);
     }
   }
 

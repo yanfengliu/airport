@@ -170,11 +170,47 @@ export function layOutStalls(poly: PolygonData, ground: Ground = OPEN): Stall[] 
     for (let i = 0; i < spans.length; i += 2) if (spans[i] < to - TOUCHING && spans[i + 1] > from + TOUCHING) return false;
     return true;
   };
-  const world = (u: number, v: number): [number, number] => [u * c - v * s, u * s + v * c];
   const solid = (u: number, v: number): boolean => ground.solid(u * c - v * s, u * s + v * c);
   const blocked = (u: number, v: number): boolean => {
-    const [x, y] = world(u, v);
+    const x = u * c - v * s;
+    const y = u * s + v * c;
     return ground.solid(x, y) || ground.road(x, y);
+  };
+
+  /** Fast stall count by outline alone without allocating Stall objects. */
+  const countOutline = (phase: number): number => {
+    let total = 0;
+    const first = phase - Math.ceil((phase - (v0 - period)) / period) * period;
+    for (let base = first; base < v1; base += period) {
+      const vAisle = base + depth + aisle / 2;
+      const aisleSpans = crossed(vAisle - aisle / 2 + 0.1, vAisle + aisle / 2 - 0.1);
+      const aisleIn = crossings(vAisle);
+      for (const side of [-1, 1]) {
+        const vc = vAisle + side * (aisle / 2 + depth / 2);
+        const spans = crossed(vc - depth / 2 - edge, vc + depth / 2 + edge);
+        const within = crossings(vc);
+        if (!within.length) continue;
+        let runCount = 0;
+        for (let j = 0; ; j += 1) {
+          const uc = u0 + edge + Math.floor(j / run) * block + ((j % run) + 0.5) * width;
+          if (uc > u1) break;
+          if (j % run === 0) {
+            if (runCount >= LEAST_TOGETHER) total += runCount;
+            runCount = 0;
+          }
+          const ua = uc - width / 2;
+          const ub = uc + width / 2;
+          if (inside(within, uc) && clear(spans, ua - edge, ub + edge) && inside(aisleIn, uc) && clear(aisleSpans, ua, ub)) {
+            runCount += 1;
+          } else {
+            if (runCount >= LEAST_TOGETHER) total += runCount;
+            runCount = 0;
+          }
+        }
+        if (runCount >= LEAST_TOGETHER) total += runCount;
+      }
+    }
+    return total;
   };
 
   /** The stalls with the lower row of each pair starting at `phase` across the lot, a pair every `period`; with `checked`, clear of the ground's own things too. */
@@ -197,14 +233,17 @@ export function layOutStalls(poly: PolygonData, ground: Ground = OPEN): Stall[] 
           if (together.length >= LEAST_TOGETHER) stalls.push(...together);
           together = [];
         };
+        const va = vc - depth / 2;
+        const vb = vc + depth / 2;
+        const heading = angle + (side * Math.PI) / 2;
         for (let j = 0; ; j += 1) {
           const uc = u0 + edge + Math.floor(j / run) * block + ((j % run) + 0.5) * width;
           if (uc > u1) break;
           if (j % run === 0) keep();
-          const [ua, ub] = [uc - width / 2, uc + width / 2];
+          const ua = uc - width / 2;
+          const ub = uc + width / 2;
           let fits = inside(within, uc) && clear(spans, ua - edge, ub + edge) && inside(aisleIn, uc) && clear(aisleSpans, ua, ub);
           if (fits && checked) {
-            const [va, vb] = [vc - depth / 2, vc + depth / 2];
             // Nothing of the ground's in the stall, at its corners, its sides' middles or a margin beyond its corners; nor in its aisle.
             fits =
               !blocked(uc, vc) && !blocked(ua, va) && !blocked(ub, va) && !blocked(ua, vb) && !blocked(ub, vb) && !blocked(ua, vc) && !blocked(ub, vc) &&
@@ -215,8 +254,7 @@ export function layOutStalls(poly: PolygonData, ground: Ground = OPEN): Stall[] 
             keep();
             continue;
           }
-          const [x, y] = world(uc, vc);
-          together.push({ x, y, heading: angle + (side * Math.PI) / 2 });
+          together.push({ x: uc * c - vc * s, y: uc * s + vc * c, heading });
         }
         keep();
       }
@@ -227,7 +265,7 @@ export function layOutStalls(poly: PolygonData, ground: Ground = OPEN): Stall[] 
   // A row against the lower edge, or the upper; an aisle along the lower edge, or the upper; and between.
   const phases = [v0 + edge, v1 - edge - period, v0 - depth, v1 - depth - aisle, v0 + edge + period / 3, v0 + edge + (2 * period) / 3];
   // By the outline alone first: only the two that fit the most are then held to the ground's things.
-  const byOutline = phases.map((phase, index) => ({ phase, index, count: rows(phase, false).length })).sort((p, q) => q.count - p.count || p.index - q.index);
+  const byOutline = phases.map((phase, index) => ({ phase, index, count: countOutline(phase) })).sort((p, q) => q.count - p.count || p.index - q.index);
   if (!byOutline[0].count) return [];
   let best: Stall[] = [];
   for (const candidate of ground === OPEN ? byOutline.slice(0, 1) : byOutline.slice(0, TRIED)) {
@@ -321,8 +359,23 @@ function along(ring: readonly number[]): number[] {
 /** The least distance from a point to any of `points` (x, y, x, y, ...). */
 function nearest(points: readonly number[], x: number, y: number): number {
   let least = Infinity;
-  for (let i = 0; i < points.length; i += 2) least = Math.min(least, (points[i] - x) ** 2 + (points[i + 1] - y) ** 2);
+  for (let i = 0; i < points.length; i += 2) {
+    const dx = points[i] - x;
+    const dy = points[i + 1] - y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < least) least = d2;
+  }
   return Math.sqrt(least);
+}
+
+/** Whether any point in `points` (x, y, x, y, ...) lies within `maxDistSq` squared distance of (x, y). */
+function withinPointsSq(points: readonly number[], x: number, y: number, maxDistSq: number): boolean {
+  for (let i = 0; i < points.length; i += 2) {
+    const dx = points[i] - x;
+    const dy = points[i + 1] - y;
+    if (dx * dx + dy * dy <= maxDistSq) return true;
+  }
+  return false;
 }
 
 /**
@@ -348,9 +401,20 @@ export function doorFinder(layout: Pick<Layout, 'buildings' | 'terminals'>): (st
     let wall: number[] | null = null;
     let largest = 0;
     const within = DESTINATION_WITHIN;
+    const within2 = within * within;
     for (const d of destinations) {
       if (d.poly === own || d.area <= largest || d.box[0] > x1 + within || d.box[2] < x0 - within || d.box[1] > y1 + within || d.box[3] < y0 - within) continue;
-      if (!stalls.some((stall) => nearest(d.wall, stall.x, stall.y) <= within)) continue;
+      const bx0 = d.box[0] - within;
+      const bx1 = d.box[2] + within;
+      const by0 = d.box[1] - within;
+      const by1 = d.box[3] + within;
+      let hit = false;
+      for (let i = 0; i < stalls.length; i += 1) {
+        const st = stalls[i];
+        if (st.x < bx0 || st.x > bx1 || st.y < by0 || st.y > by1) continue;
+        if (withinPointsSq(d.wall, st.x, st.y, within2)) { hit = true; break; }
+      }
+      if (!hit) continue;
       largest = d.area;
       wall = d.wall;
     }
@@ -392,17 +456,37 @@ export function parkingLots(layout: Pick<Layout, 'land' | 'roads' | 'buildings' 
     }
   }
   const onRoad = (x: number, y: number): boolean => {
-    for (const [ax, ay, bx, by, reach] of roads.at(x, y)) {
+    const list = roads.at(x, y);
+    for (let i = 0; i < list.length; i += 1) {
+      const seg = list[i];
+      const ax = seg[0], ay = seg[1], bx = seg[2], by = seg[3], reach = seg[4];
       const dx = bx - ax;
       const dy = by - ay;
-      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
-      if (Math.hypot(x - ax - t * dx, y - ay - t * dy) < reach) return true;
+      const len2 = dx * dx + dy * dy;
+      const dot = (x - ax) * dx + (y - ay) * dy;
+      let ux: number;
+      let uy: number;
+      if (dot <= 0 || len2 === 0) {
+        ux = x - ax;
+        uy = y - ay;
+      } else if (dot >= len2) {
+        ux = x - bx;
+        uy = y - by;
+      } else {
+        const t = dot / len2;
+        ux = x - ax - t * dx;
+        uy = y - ay - t * dy;
+      }
+      if (ux * ux + uy * uy < reach * reach) return true;
     }
     return false;
   };
   // What stands on the ground whatever the lot: buildings, terminals and aprons.
-  const standing = new Buckets<PolygonData>(CELL);
-  const stand = (poly: PolygonData): void => standing.add(...boxOf(poly.outer), poly);
+  const standing = new Buckets<{ poly: PolygonData; x0: number; y0: number; x1: number; y1: number }>(CELL);
+  const stand = (poly: PolygonData): void => {
+    const b = boxOf(poly.outer);
+    standing.add(b[0], b[1], b[2], b[3], { poly, x0: b[0], y0: b[1], x1: b[2], y1: b[3] });
+  };
   for (const b of layout.buildings.buildings) if (b.kind !== 'roof' && !(b.minHeight && b.minHeight > 2.5)) stand(b.poly);
   for (const b of layout.terminals.buildings) if (b.minHeight <= 2.5) stand(b.poly);
   for (const a of layout.airfield.aprons) stand(a.poly);
@@ -420,12 +504,25 @@ export function parkingLots(layout: Pick<Layout, 'land' | 'roads' | 'buildings' 
     if (surface.kind !== 'parking') return;
     const [x0, y0, x1, y1] = boxes2[index];
     // Smaller patches drawn over this lot.
-    const over = surfaces.flatMap((other, k) => (k > index && boxes2[k][0] < x1 && boxes2[k][2] > x0 && boxes2[k][1] < y1 && boxes2[k][3] > y0 ? [other.poly] : []));
+    const over: { poly: PolygonData; x0: number; y0: number; x1: number; y1: number }[] = [];
+    for (let k = index + 1; k < surfaces.length; k += 1) {
+      const bk = boxes2[k];
+      if (bk[0] < x1 && bk[2] > x0 && bk[1] < y1 && bk[3] > y0) {
+        over.push({ poly: surfaces[k].poly, x0: bk[0], y0: bk[1], x1: bk[2], y1: bk[3] });
+      }
+    }
     const ground: Ground = {
       road: onRoad,
       solid: (x, y) => {
-        for (const poly of standing.at(x, y)) if (inPolygon(poly, x, y)) return true;
-        for (const poly of over) if (inPolygon(poly, x, y)) return true;
+        const list = standing.at(x, y);
+        for (let i = 0; i < list.length; i += 1) {
+          const item = list[i];
+          if (x >= item.x0 && x <= item.x1 && y >= item.y0 && y <= item.y1 && inPolygon(item.poly, x, y)) return true;
+        }
+        for (let i = 0; i < over.length; i += 1) {
+          const item = over[i];
+          if (x >= item.x0 && x <= item.x1 && y >= item.y0 && y <= item.y1 && inPolygon(item.poly, x, y)) return true;
+        }
         return false;
       },
     };

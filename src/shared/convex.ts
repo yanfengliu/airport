@@ -242,35 +242,55 @@ export function boxFile(boxes: readonly (readonly number[])[]): (box: readonly n
  * holes), as fractions along it, in order.
  */
 export function insidePolygonRuns(ax: number, ay: number, bx: number, by: number, rings: readonly (readonly number[])[]): [number, number][] {
-  const [dx, dy] = [bx - ax, by - ay];
+  const dx = bx - ax;
+  const dy = by - ay;
+  const minX = ax < bx ? ax : bx;
+  const maxX = ax < bx ? bx : ax;
+  const minY = ay < by ? ay : by;
+  const maxY = ay < by ? by : ay;
   const ts = [0, 1];
-  for (const r of rings) {
-    for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
-      const [px, py, qx, qy] = [r[j], r[j + 1], r[i], r[i + 1]];
-      const [ex, ey] = [qx - px, qy - py];
+  for (let ri = 0; ri < rings.length; ri += 1) {
+    const r = rings[ri];
+    const len = r.length;
+    for (let i = 0, j = len - 2; i < len; j = i, i += 2) {
+      const px = r[j];
+      const qx = r[i];
+      if ((px < minX && qx < minX) || (px > maxX && qx > maxX)) continue;
+      const py = r[j + 1];
+      const qy = r[i + 1];
+      if ((py < minY && qy < minY) || (py > maxY && qy > maxY)) continue;
+      const ex = qx - px;
+      const ey = qy - py;
       const den = dx * ey - dy * ex;
-      if (Math.abs(den) < 1e-12) continue;
-      const t = ((px - ax) * ey - (py - ay) * ex) / den;
-      const u = ((px - ax) * dy - (py - ay) * dx) / den;
-      if (t > 0 && t < 1 && u >= 0 && u <= 1) ts.push(t);
+      if (den > -1e-12 && den < 1e-12) continue;
+      const rx = px - ax;
+      const ry = py - ay;
+      const t = (rx * ey - ry * ex) / den;
+      if (t <= 0 || t >= 1) continue;
+      const u = (rx * dy - ry * dx) / den;
+      if (u >= 0 && u <= 1) ts.push(t);
     }
   }
-  ts.sort((p, q) => p - q);
-  const inside = (x: number, y: number): boolean => {
-    let odd = false;
-    for (const r of rings) {
-      for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
-        if (r[i + 1] > y !== r[j + 1] > y && x < r[i] + ((y - r[i + 1]) / (r[j + 1] - r[i + 1])) * (r[j] - r[i])) odd = !odd;
-      }
-    }
-    return odd;
-  };
+  if (ts.length > 2) ts.sort((p, q) => p - q);
   const out: [number, number][] = [];
   for (let k = 0; k + 1 < ts.length; k += 1) {
-    const [t0, t1] = [ts[k], ts[k + 1]];
+    const t0 = ts[k];
+    const t1 = ts[k + 1];
     if (t1 - t0 < 1e-9) continue;
     const t = (t0 + t1) / 2;
-    if (!inside(ax + dx * t, ay + dy * t)) continue;
+    const mx = ax + dx * t;
+    const my = ay + dy * t;
+    let odd = false;
+    for (let ri = 0; ri < rings.length; ri += 1) {
+      const r = rings[ri];
+      const len = r.length;
+      for (let i = 0, j = len - 2; i < len; j = i, i += 2) {
+        const yi = r[i + 1];
+        const yj = r[j + 1];
+        if ((yi > my) !== (yj > my) && mx < r[i] + ((my - yi) / (yj - yi)) * (r[j] - r[i])) odd = !odd;
+      }
+    }
+    if (!odd) continue;
     const last = out[out.length - 1];
     if (last && Math.abs(last[1] - t0) < 1e-12) last[1] = t1;
     else out.push([t0, t1]);

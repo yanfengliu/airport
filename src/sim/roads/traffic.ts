@@ -928,12 +928,19 @@ export class RoadTraffic {
     this.dt = dt;
     this.signals.step(now, this.wanted);
     // Forget the vehicles that are clear of the lane they left, or gone from the link.
-    const links = this.changingOn.splice(0);
-    for (const linkId of links) {
-      const list = this.changing[linkId];
-      const kept = list.filter((v) => this.stillLeaving(v, linkId, v.fromLane));
-      list.length = 0;
-      for (const v of kept) this.addChanging(v);
+    if (this.changingOn.length) {
+      const links = this.changingOn.splice(0);
+      for (let li = 0; li < links.length; li += 1) {
+        const linkId = links[li];
+        const list = this.changing[linkId];
+        let write = 0;
+        for (let k = 0; k < list.length; k += 1) {
+          const v = list[k];
+          if (this.stillLeaving(v, linkId, v.fromLane)) list[write++] = v;
+        }
+        list.length = write;
+        if (write > 0) this.changingOn.push(linkId);
+      }
     }
     // First decide every acceleration from the present state, lane by lane from the front.
     for (let linkId = 0; linkId < this.lanes.length; linkId += 1) {
@@ -1056,12 +1063,21 @@ export class RoadTraffic {
         // the lane it is leaving, into whoever is ahead there: it is moving out of their way and
         // need not keep its distance, only not touch (`outOfLane`). Either only while the two are
         // not yet clear of each other to one side.
-        for (const other of [this.leavingAhead(linkId, lane, vehicle.s, s - vehicle.s + 1, vehicle), this.aheadInLaneLeft(vehicle, linkId, s - vehicle.s + 1)]) {
-          if (!other) continue;
-          const room = other.s - other.length - TOUCHING;
+        const lookSpan = s - vehicle.s + 1;
+        const other1 = this.leavingAhead(linkId, lane, vehicle.s, lookSpan, vehicle);
+        if (other1) {
+          const room = other1.s - other1.length - TOUCHING;
           if (s > room) {
             s = Math.max(vehicle.s, room);
-            vehicle.v = Math.min(vehicle.v, other.v);
+            vehicle.v = Math.min(vehicle.v, other1.v);
+          }
+        }
+        const other2 = this.aheadInLaneLeft(vehicle, linkId, lookSpan);
+        if (other2) {
+          const room = other2.s - other2.length - TOUCHING;
+          if (s > room) {
+            s = Math.max(vehicle.s, room);
+            vehicle.v = Math.min(vehicle.v, other2.v);
           }
         }
         // Nor into the one ahead in a lane that has only just parted from this one.

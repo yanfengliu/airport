@@ -145,42 +145,78 @@ function freeRun(cum: readonly number[], limit: readonly number[]): number[] {
   return clock;
 }
 
+/** Reusable stamp-based scratch buffers for `sweep` (synchronous, non-reentrant). */
+let sweepStamp = 0;
+let sweepMark = new Uint32Array(0);
+let sweepFirst = new Float64Array(0);
+let sweepLast = new Float64Array(0);
+const sweepOrder: number[] = [];
+const sweepBody = newFuselage();
+const sweepFound: number[] = [];
+
 /** Work out the tiles the fuselage covers from the path's origin to its end. */
 function sweep(net: TaxiNet, path: Path): void {
   const grid = net.grid;
-  const first = new Map<number, number>();
-  const last = new Map<number, number>();
-  const body = newFuselage();
-  const found: number[] = [];
-  for (let s = path.origin; ; s = Math.min(path.total, s + SWEEP_STEP)) {
+  const count = grid.count;
+  if (sweepMark.length < count) {
+    sweepMark = new Uint32Array(count);
+    sweepFirst = new Float64Array(count);
+    sweepLast = new Float64Array(count);
+    sweepStamp = 0;
+  }
+  sweepStamp += 1;
+  if (sweepStamp === 0xffffffff) {
+    sweepMark.fill(0);
+    sweepStamp = 1;
+  }
+  const stamp = sweepStamp;
+  const mark = sweepMark;
+  const first = sweepFirst;
+  const last = sweepLast;
+  const order = sweepOrder;
+  order.length = 0;
+  const body = sweepBody;
+  const found = sweepFound;
+  const total = path.total;
+  const origin = path.origin;
+  for (let s = origin; ; s = Math.min(total, s + SWEEP_STEP)) {
     fuselageAt(path, s, body);
     found.length = 0;
     grid.cover(body.nx, body.ny, body.tx, body.ty, found);
-    for (const tile of found) {
-      if (!first.has(tile)) first.set(tile, s);
-      last.set(tile, s);
+    for (let j = 0; j < found.length; j += 1) {
+      const tile = found[j];
+      if (mark[tile] !== stamp) {
+        mark[tile] = stamp;
+        first[tile] = s;
+        order.push(tile);
+      }
+      last[tile] = s;
     }
-    if (s >= path.total) break;
+    if (s >= total) break;
   }
-  const n = first.size;
+  const n = order.length;
   const tiles = new Int32Array(n);
   const from = new Float64Array(n);
   const to = new Float64Array(n);
-  // Map keeps the order the tiles were first met in, which is the order of `from`.
-  let i = 0;
-  for (const [tile, s] of first) {
+  const idx = path.index;
+  const byToArr = new Array<number>(n);
+  for (let i = 0; i < n; i += 1) {
+    const tile = order[i];
     tiles[i] = tile;
+    const f = first[tile];
+    const l = last[tile];
     // What is covered where the aircraft is put on the path is covered from the start.
-    from[i] = s <= path.origin ? -Infinity : s - SWEEP_STEP;
+    from[i] = f <= origin ? -Infinity : f - SWEEP_STEP;
     // What is still covered at the end of the path is never left on this path.
-    to[i] = last.get(tile)! >= path.total ? Infinity : last.get(tile)! + SWEEP_STEP;
-    path.index.set(tile, i);
-    i += 1;
+    to[i] = l >= total ? Infinity : l + SWEEP_STEP;
+    idx.set(tile, i);
+    byToArr[i] = i;
   }
   path.tiles = tiles;
   path.from = from;
   path.to = to;
-  path.byTo = Int32Array.from(Array.from({ length: n }, (_, k) => k).sort((p, q) => to[p] - to[q] || p - q));
+  byToArr.sort((p, q) => to[p] - to[q] || p - q);
+  path.byTo = Int32Array.from(byToArr);
 }
 
 /** Index of the segment containing distance s. */

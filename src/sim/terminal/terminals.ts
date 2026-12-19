@@ -1628,7 +1628,10 @@ export class Terminals {
   private field(place: Place): number {
     let id = this.fieldId.get(place.id);
     if (id === undefined) {
-      id = this.people.addField(place.floor, this.plan.field(place), place.x, place.y);
+      const existing = this.plan.fields.get(place.id);
+      id = existing
+        ? this.people.addField(place.floor, existing, place.x, place.y)
+        : this.people.addGoalField(place.floor, [place.cell], place.x, place.y);
       this.fieldId.set(place.id, id);
     }
     return id;
@@ -1744,7 +1747,6 @@ export class Terminals {
   private gateField(holdroom: Place): number {
     let id = this.gateFieldId.get(holdroom.id);
     if (id === undefined) {
-      id = this.field(holdroom);
       this.queueAt(holdroom);
       const line = this.queues.get(holdroom.id);
       if (line) {
@@ -1754,6 +1756,7 @@ export class Terminals {
         const cell = grid.cellAt(spot.x, spot.y);
         if (cell >= 0 && cell !== holdroom.cell) id = this.people.addGoalField(holdroom.floor, [cell], grid.cx[cell], grid.cy[cell]);
       }
+      if (id === undefined) id = this.field(holdroom);
       this.gateFieldId.set(holdroom.id, id);
     }
     return id;
@@ -1824,7 +1827,6 @@ export class Terminals {
     if (way) return way;
     const queue = this.queues.get(place.id);
     const grid = this.plan.grids[place.floor];
-    way = [STEP.walk, this.field(place)];
     if (queue) {
       const { x, y, heading } = queue.shape;
       const [ux, uy] = [Math.cos(heading), Math.sin(heading)];
@@ -1887,6 +1889,7 @@ export class Terminals {
       const [px, py] = clearAt ?? [grid.cx[cell], grid.cy[cell]];
       if (cell >= 0) way = [STEP.walk, this.people.addGoalField(place.floor, [cell], grid.cx[cell], grid.cy[cell]), STEP.point, this.people.addPoint(px, py)];
     }
+    way ??= [STEP.walk, this.field(place)];
     this.entryWays.set(place.id, way);
     return way;
   }

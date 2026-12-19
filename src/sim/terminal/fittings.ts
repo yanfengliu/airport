@@ -1078,38 +1078,58 @@ class Layouter {
 
   /** Mark a rectangle as taken, and the cells under it as furnished for walkers. */
   claim(floor: number, x: number, y: number, heading: number, halfL: number, halfW: number, furnish: boolean, footprint?: PolygonData): void {
+    const ux = Math.cos(heading);
+    const uy = Math.sin(heading);
     const at = this.claimed.length;
-    this.claimed.push(this.storeyOf(floor, x, y), x, y, Math.cos(heading), Math.sin(heading), halfL, halfW);
+    this.claimed.push(this.storeyOf(floor, x, y), x, y, ux, uy, halfL, halfW);
     const around = Math.hypot(halfL, halfW);
-    for (let r = Math.floor((y - around) / CLAIM_SQUARE); r <= Math.floor((y + around) / CLAIM_SQUARE); r += 1) {
-      for (let c = Math.floor((x - around) / CLAIM_SQUARE); c <= Math.floor((x + around) / CLAIM_SQUARE); c += 1) {
-        const square = (r + 50_000) * 1e6 + (c + 50_000);
+    const r0c = Math.floor((y - around) / CLAIM_SQUARE);
+    const r1c = Math.floor((y + around) / CLAIM_SQUARE);
+    const c0c = Math.floor((x - around) / CLAIM_SQUARE);
+    const c1c = Math.floor((x + around) / CLAIM_SQUARE);
+    for (let r = r0c; r <= r1c; r += 1) {
+      const rowBase = (r + 50_000) * 1e6;
+      for (let c = c0c; c <= c1c; c += 1) {
+        const square = rowBase + (c + 50_000);
         const list = this.claimedAt.get(square);
         if (list) list.push(at);
         else this.claimedAt.set(square, [at]);
       }
     }
-    const pts = this.samples(x, y, heading, halfL, halfW, TAKEN_CELL * 0.8);
-    for (let i = 0; i < pts.length; i += 2) {
-      if (!footprint || insidePolygon(footprint, pts[i], pts[i+1])) this.taken.add(this.key(floor, pts[i], pts[i+1]));
+    const step = TAKEN_CELL * 0.8;
+    const ns = Math.max(1, Math.ceil((2 * halfL) / step));
+    const nt = Math.max(1, Math.ceil((2 * halfW) / step));
+    const taken = this.taken;
+    for (let i = 0; i <= ns; i += 1) {
+      const s = -halfL + (2 * halfL * i) / ns;
+      const sx = x + ux * s;
+      const sy = y + uy * s;
+      for (let j = 0; j <= nt; j += 1) {
+        const t = -halfW + (2 * halfW * j) / nt;
+        const px = sx - uy * t;
+        const py = sy + ux * t;
+        if (!footprint || insidePolygon(footprint, px, py)) taken.add(this.key(floor, px, py));
+      }
     }
     if (!furnish) return;
-    const ux = Math.cos(heading);
-    const uy = Math.sin(heading);
-    const reach = Math.hypot(halfL, halfW) + 0.5;
+    const reach = around + 0.5;
     for (const grid of this.gridsAt(floor, x, y)) {
-      const c0 = Math.floor((x - reach - grid.x0) / grid.cell);
-      const c1 = Math.floor((x + reach - grid.x0) / grid.cell);
-      const r0 = Math.floor((y - reach - grid.y0) / grid.cell);
-      const r1 = Math.floor((y + reach - grid.y0) / grid.cell);
-      for (let r = Math.max(0, r0); r <= Math.min(grid.rows - 1, r1); r += 1) {
-        for (let c = Math.max(0, c0); c <= Math.min(grid.cols - 1, c1); c += 1) {
-          const id = grid.index[r * grid.cols + c];
+      const c0 = Math.max(0, Math.floor((x - reach - grid.x0) / grid.cell));
+      const c1 = Math.min(grid.cols - 1, Math.floor((x + reach - grid.x0) / grid.cell));
+      const r0 = Math.max(0, Math.floor((y - reach - grid.y0) / grid.cell));
+      const r1 = Math.min(grid.rows - 1, Math.floor((y + reach - grid.y0) / grid.cell));
+      for (let r = r0; r <= r1; r += 1) {
+        const rowBase = r * grid.cols;
+        for (let c = c0; c <= c1; c += 1) {
+          const id = grid.index[rowBase + c];
           if (id < 0) continue;
-          const dx = grid.cx[id] - x;
-          const dy = grid.cy[id] - y;
-          if (footprint && !insidePolygon(footprint, grid.cx[id], grid.cy[id])) continue;
-          if (Math.abs(dx * ux + dy * uy) <= halfL + 0.4 && Math.abs(-dx * uy + dy * ux) <= halfW + 0.4) grid.extra[id] = FURNISHED;
+          const cx = grid.cx[id];
+          const cy = grid.cy[id];
+          const dx = cx - x;
+          const dy = cy - y;
+          if (Math.abs(dx * ux + dy * uy) <= halfL + 0.4 && Math.abs(-dx * uy + dy * ux) <= halfW + 0.4) {
+            if (!footprint || insidePolygon(footprint, cx, cy)) grid.extra[id] = FURNISHED;
+          }
         }
       }
     }
@@ -1417,14 +1437,25 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
  * sidewalk, and until 10 December those walking it between their car and the doors walked through
  * its walls (seed 6 from 08:00).
  */
+const WITHIN_WALLS_CACHE = new WeakMap<Layout, (x: number, y: number) => boolean>();
+const KEPT_ROOMS_CACHE = new WeakMap<TerminalPlan, number[]>();
+
 export function outsideTheWalls(layout: Layout, room: number): boolean {
-  const withinWalls = withinAny(layout.terminals.buildings.map((b) => b.poly));
+  let withinWalls = WITHIN_WALLS_CACHE.get(layout);
+  if (!withinWalls) {
+    withinWalls = withinAny(layout.terminals.buildings.map((b) => b.poly));
+    WITHIN_WALLS_CACHE.set(layout, withinWalls);
+  }
   const poly = layout.terminals.areas[room].poly;
   const f = orient(poly);
-  let [cells, within] = [0, 0];
+  let cells = 0;
+  let within = 0;
   for (let s = -f.halfL; s <= f.halfL; s += 1) {
+    const sx = f.x + f.ux * s;
+    const sy = f.y + f.uy * s;
     for (let t = -f.halfW; t <= f.halfW; t += 1) {
-      const [x, y] = at(f, s, t);
+      const x = sx - f.uy * t;
+      const y = sy + f.ux * t;
       if (!insidePolygon(poly, x, y)) continue;
       cells += 1;
       if (withinWalls(x, y)) within += 1;
@@ -1435,13 +1466,14 @@ export function outsideTheWalls(layout: Layout, room: number): boolean {
 
 /** The rooms that get walls and furniture: shops, cafés, lounges and toilets, upper mapped levels first within each passenger floor; none the map draws outside the terminals' walls (`outsideTheWalls`). */
 export function keptRooms(layout: Layout, plan: TerminalPlan): number[] {
+  const cached = KEPT_ROOMS_CACHE.get(plan);
+  if (cached) return cached;
   const kinds = new Set<AreaKind>(['shop', 'food', 'lounge', 'toilets']);
   const order = layout.terminals.areas
     .map((a, i) => ({ a, i }))
     .filter(({ a }) => kinds.has(a.kind))
     .sort((p, q) => q.a.level - p.a.level || p.i - q.i);
   const coveredByFloor = { arrivals: new Set<number>(), departures: new Set<number>() };
-  const key = (x: number, y: number): number => Math.floor(y / 2 + 10_000) * 100_000 + Math.floor(x / 2 + 10_000);
   const kept: number[] = [];
   for (const { a, i } of order) {
     const covered = coveredByFloor[plan.mappedFloors.rooms[i]];
@@ -1449,10 +1481,13 @@ export function keptRooms(layout: Layout, plan: TerminalPlan): number[] {
     const cells: number[] = [];
     let overlap = 0;
     for (let s = -f.halfL; s <= f.halfL; s += 1) {
+      const sx = f.x + f.ux * s;
+      const sy = f.y + f.uy * s;
       for (let t = -f.halfW; t <= f.halfW; t += 1) {
-        const [x, y] = at(f, s, t);
+        const x = sx - f.uy * t;
+        const y = sy + f.ux * t;
         if (!insidePolygon(a.poly, x, y)) continue;
-        const k = key(x, y);
+        const k = Math.floor(y / 2 + 10_000) * 100_000 + Math.floor(x / 2 + 10_000);
         cells.push(k);
         if (covered.has(k)) overlap += 1;
       }
@@ -1461,7 +1496,9 @@ export function keptRooms(layout: Layout, plan: TerminalPlan): number[] {
     for (const k of cells) covered.add(k);
     kept.push(i);
   }
-  return kept.sort((p, q) => p - q);
+  kept.sort((p, q) => p - q);
+  KEPT_ROOMS_CACHE.set(plan, kept);
+  return kept;
 }
 
 /**

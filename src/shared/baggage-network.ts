@@ -489,18 +489,32 @@ function siteBhsHall(
     }
     return false;
   };
+  const airN = airsidePts.length;
+  const airX = new Float64Array(airN);
+  const airY = new Float64Array(airN);
+  for (let i = 0; i < airN; i += 1) {
+    airX[i] = airsidePts[i].x;
+    airY[i] = airsidePts[i].y;
+  }
   const nearestAir = (px: number, py: number): { d: number; x: number; y: number } => {
-    let best = Infinity, bx = px, by = py;
-    for (const a of airsidePts) {
-      const d = hypot(a.x - px, a.y - py);
-      if (d < best) { best = d; bx = a.x; by = a.y; }
+    let best2 = Infinity, bx = px, by = py;
+    for (let i = 0; i < airN; i += 1) {
+      const dx = airX[i] - px;
+      const dy = airY[i] - py;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < best2) { best2 = d2; bx = airX[i]; by = airY[i]; }
     }
-    return { d: best, x: bx, y: by };
+    return { d: Math.sqrt(best2), x: bx, y: by };
   };
   const nearestCheckin = (px: number, py: number): number => {
-    let best = Infinity;
-    for (const c of checkins) best = Math.min(best, hypot(c.x - px, c.y - py));
-    return Number.isFinite(best) ? best : 0;
+    let best2 = Infinity;
+    for (let i = 0; i < checkins.length; i += 1) {
+      const dx = checkins[i].x - px;
+      const dy = checkins[i].y - py;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < best2) best2 = d2;
+    }
+    return Number.isFinite(best2) ? Math.sqrt(best2) : 0;
   };
 
   const evaluate = (x: number, y: number): { x: number; y: number; heading: number; airPt: { x: number; y: number }; score: number } | null => {
