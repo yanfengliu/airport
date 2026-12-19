@@ -150,11 +150,11 @@ export class MeshBuilder {
     g.setAttribute('color', new THREE.BufferAttribute(this.colors.slice(0, n3), 3));
     g.setAttribute('uv', new THREE.BufferAttribute(this.uvs.slice(0, n2), 2));
     if (this.count > 65535) {
-      g.setIndex(new THREE.BufferAttribute(this.indices.slice(0, this.idxCount), 1));
+      g.setIndex(new THREE.Uint32BufferAttribute(this.indices.slice(0, this.idxCount), 1));
     } else {
       const u16 = new Uint16Array(this.idxCount);
       u16.set(this.indices.subarray(0, this.idxCount));
-      g.setIndex(new THREE.BufferAttribute(u16, 1));
+      g.setIndex(new THREE.Uint16BufferAttribute(u16, 1));
     }
     g.computeBoundingSphere();
     g.computeBoundingBox();

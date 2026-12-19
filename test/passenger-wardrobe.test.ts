@@ -69,19 +69,20 @@ it('spreads adjacent arrivals across the wardrobe, keeping their colours from th
 
 it('keeps companions in their own clothes when they sit, including two children in the same party', () => {
   const layer = new PeopleLayer(256, models), p = new People(40, [], () => 0);
-  const visit = { id: 501, rotation: { type: 'A320', paxIn: 160 }, deplaned: 0 } as Visit;
+  const seats = AIRCRAFT.A320.seats;
+  const visit = { id: 501, rotation: { type: 'A320', paxIn: seats }, deplaned: 0 } as Visit;
   const plane = new Aircraft(1, visit, AIRCRAFT.A320, AIRLINES[0]);
   const cabin = new LandingCabin(visit, 1, { due: 3600, seconds: 3 }, new Rng(7), () => 4, () => p.reserveSerial());
   for (const party of cabin.parties) p.add(ROLE.passenger, 0, 0, 0, 1, 0, 0, party.size, party.serial);
   layer.update(p, 1, 30, 0, 0, 0);
   const terminal = detailed(layer, 'crowd-');
   const kids = terminal.filter(m => m.id === CHILD);
-  expect(kids).toHaveLength(80);
+  expect(kids).toHaveLength(seats / 2);
   for (let i = 0; i < kids.length; i += 2) expect(kids[i].shirt).not.toBe(kids[i+1].shirt);
   layer.floors = [false, false, false];
   layer.update(p, 1, 30, 0, 0, 0, { plane, level: 0, inbound: cabin });
   const seated = [...detailed(layer, 'row-'), ...detailed(layer, 'gesture-')];
   const outfit = (m: typeof kids[number]) => [m.id, m.row, m.head, m.shirt].join('/');
-  expect(seated).toHaveLength(160);
+  expect(seated).toHaveLength(seats);
   expect(seated.map(outfit).sort()).toEqual(terminal.map(outfit).sort());
 });

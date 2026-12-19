@@ -185,7 +185,7 @@ const GATE_SHORT = 2.5;
 const EVENT = { airside: 1, board: 2, atClaim: 3, leave: 4, shop: 5, roam: 6, aboard: 7, atGate: 8, atShop: 9, enterBridge: 10, pickup: 11, atRestroom: 12, stallDone: 13, washed: 14, restroomGiveUp: 15, janitorAt: 16, janitorCheck: 17, janitorMore: 18, atMachines: 19, ticketDone: 20, ticketGiveUp: 21, outOfRestroom: 22, atPost: 23, atDoor: 24, atService: 25, reported: 26, penDrop: 27, atDesks: 28, deskDone: 29, atRoom: 30, atLoad: 31, atBeltEnd: 32, inspected: 33, atRoomPlace: 34, exitCurb: 35, atKiosk: 36, kioskDone: 37, kioskGiveUp: 38, exitGarage: 39, policeThere: 40, released: 41, atTill: 42, tender: 43, paid: 44, leaveShop: 45 } as const;
 /** Boarding is called in this many groups (Group 1 First Class through Group 9), over this share of the boarding window. */
 const BOARDING_GROUPS = CONFIG.turnaround.boardingGroups;
-const GROUPS_OVER = 0.55;
+const GROUPS_OVER = 0.5;
 
 /** Leave time to walk to the gate and board even when the cabin was released late. */
 export function boardingGroupDelay(visit: Visit, openedAt: number, rng: Rng, group?: number): number {
@@ -3526,15 +3526,17 @@ export class Terminals {
     }
     const board = [STEP.walk, this.gateField(holdroom), STEP.queue, this.queueAt(holdroom), STEP.notify, EVENT.board];
     if (visit.boardingOpen) {
-      const group = this.boardingGroupOf(this.people.serial[person], visit, this.rng);
-      const openedAt = this.boardingOpenedAt.get(visit.id) ?? this.boardingStarts(visit);
-      const callAt = openedAt + boardingGroupDelay(visit, openedAt, this.rng, group);
-      const wait = Math.floor(callAt - this.now);
-      if (wait > 0 && this.now + wait < visit.etd - CONFIG.turnaround.doorsClose * 60 - 60) {
-        this.people.setScript(person, [STEP.wait, wait, ...board]);
-      } else {
-        this.people.setScript(person, board);
+      const openedAt = this.boardingOpenedAt.get(visit.id);
+      if (openedAt !== undefined) {
+        const group = this.boardingGroupOf(this.people.serial[person], visit, this.rng);
+        const callAt = openedAt + boardingGroupDelay(visit, openedAt, this.rng, group);
+        const wait = Math.floor(callAt - this.now);
+        if (wait > 0 && this.now + wait < visit.etd - CONFIG.turnaround.doorsClose * 60 - 60) {
+          this.people.setScript(person, [STEP.wait, wait, ...board]);
+          return;
+        }
       }
+      this.people.setScript(person, board);
       return;
     }
     const party = this.gatePlan(person, visit, holdroom);

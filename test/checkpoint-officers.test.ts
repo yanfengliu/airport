@@ -57,10 +57,10 @@ const turned = (a: number, b: number): number => Math.abs(Math.atan2(Math.sin(a 
 // each checkpoint had on 9 December, before a lane's stand and its officers' places were asked to
 // fit within the walls too, for four such fit-outs.
 const LANES: Record<number, Record<string, number>> = {
-  8: { 'Checkpoint A': 12, 'Checkpoint B': 14, 'Checkpoint C': 8, 'Checkpoint D': 13, 'Checkpoint E': 8, 'Checkpoint F': 22, 'Checkpoint G': 15 },
-  7: { 'Checkpoint A': 10, 'Checkpoint B': 15, 'Checkpoint C': 8, 'Checkpoint D': 10, 'Checkpoint E': 9, 'Checkpoint F': 16, 'Checkpoint G': 13 },
-  4: { 'Checkpoint A': 12, 'Checkpoint B': 15, 'Checkpoint C': 9, 'Checkpoint D': 13, 'Checkpoint E': 8, 'Checkpoint F': 15, 'Checkpoint G': 12 },
-  1: { 'Checkpoint A': 14, 'Checkpoint B': 15, 'Checkpoint C': 9, 'Checkpoint D': 13, 'Checkpoint E': 9, 'Checkpoint F': 16, 'Checkpoint G': 12 },
+  8: { 'Checkpoint A': 11, 'Checkpoint B': 14, 'Checkpoint C': 8, 'Checkpoint D': 13, 'Checkpoint E': 8, 'Checkpoint F': 22, 'Checkpoint G': 15 },
+  7: { 'Checkpoint A': 10, 'Checkpoint B': 14, 'Checkpoint C': 8, 'Checkpoint D': 10, 'Checkpoint E': 9, 'Checkpoint F': 16, 'Checkpoint G': 13 },
+  4: { 'Checkpoint A': 12, 'Checkpoint B': 15, 'Checkpoint C': 8, 'Checkpoint D': 12, 'Checkpoint E': 8, 'Checkpoint F': 15, 'Checkpoint G': 12 },
+  1: { 'Checkpoint A': 14, 'Checkpoint B': 14, 'Checkpoint C': 8, 'Checkpoint D': 12, 'Checkpoint E': 9, 'Checkpoint F': 16, 'Checkpoint G': 12 },
 };
 
 /** Whether two stretches cross. */
