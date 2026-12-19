@@ -3,7 +3,11 @@
 
 import * as THREE from 'three';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { StreetPedestrianLayer } from '../src/render/dynamic/street-pedestrians-layer.ts';
+import {
+  JOGGER_MODELS,
+  StreetPedestrianLayer,
+  WALKER_MODELS,
+} from '../src/render/dynamic/street-pedestrians-layer.ts';
 import { OPENED, ORDER } from '../src/render/static/common.ts';
 import { buildResidentialYards } from '../src/render/static/residential-yards.ts';
 import { buildRoads } from '../src/render/static/roads.ts';
@@ -196,6 +200,25 @@ describe('urban street pavement, trees, and pedestrians', () => {
     const lateNight = sampleStreetPedestrians(pedPlan, 10_800, 3 * 3600, -2550, -350, 450, pool);
     expect(midday).toBeGreaterThan(30);
     expect(midday).toBeGreaterThan(lateNight * 3);
+
+    // Every walker/jogger model ID must exist in public/models/index.json, and jogger ground speed
+    // must match the Polyfork `run` clip stride * scale within a natural running cadence [0.85, 1.45] Hz.
+    const allModels = loadModelsFromDisk([...new Set([...WALKER_MODELS, ...JOGGER_MODELS])]);
+    for (const id of [...WALKER_MODELS, ...JOGGER_MODELS]) {
+      const m = allModels.get(id);
+      expect(m, `missing character model ${id}`).toBeDefined();
+      expect(m!.info.poses?.walk).toBeDefined();
+      expect(m!.info.poses?.run).toBeDefined();
+    }
+    const joggerList = pedPlan.pedestrians.filter((p) => p.jogger);
+    expect(joggerList.length).toBeGreaterThan(100);
+    for (const p of joggerList) {
+      const id = JOGGER_MODELS[p.castSeed % JOGGER_MODELS.length];
+      const runStride = (allModels.get(id)!.info.runStride ?? 4.255) * p.scale;
+      const cadenceHz = p.speed / runStride;
+      expect(cadenceHz).toBeGreaterThanOrEqual(0.85);
+      expect(cadenceHz).toBeLessThanOrEqual(1.45);
+    }
 
     // StreetPedestrianLayer updates animated GPU crowds cleanly and hides completely when indoors.
     const models = loadModelsFromDisk(['city-commuter-52a53f', 'cafe-customer-ca7e8e']);

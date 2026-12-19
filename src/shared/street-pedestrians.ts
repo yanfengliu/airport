@@ -556,7 +556,9 @@ export function planStreetPedestrians(
       activeTo = DAY;
     }
 
-    const baseSpeed = stationary ? 0 : jogger ? 2.35 + rand() * 0.5 : 1.05 + rand() * 0.42;
+    // Match jogger ground speed (~3.85-4.5 m/s) to the Polyfork `run` clip stride (~3.6-4.25 m/cycle)
+    // so runners maintain a crisp ~1.0-1.25 Hz cadence with 1:1 planted-foot ground lock.
+    const baseSpeed = stationary ? 0 : jogger ? 3.85 + rand() * 0.65 : 1.05 + rand() * 0.42;
     // Stationary residents stand strictly on a non-crosswalk sidewalk segment.
     let phase0 = rand() * route.totalLen;
     if (stationary) {

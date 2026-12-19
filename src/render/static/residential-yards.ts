@@ -831,43 +831,6 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
     if (fFrontLawn > 0.05) lotQuad(frontLawnMesh, lot, sMin, sMax, 0, fFrontLawn, frontLawnColor);
     if (fBack < -0.05) lotQuad(backLawnMesh, lot, sMin, sMax, fBack, 0, backLawnColor);
 
-    // Untidy/lived-in organic ground patches on sun-baked or shaggy lawns (dry spots, clover patches).
-    if (!isXeriscape && frontStyle >= 0.36 && lot.frontReach >= 2.8) {
-      const [px, py] = at((frac(h * 27.1) - 0.5) * lot.sideHalf * 1.1, lot.frontHalf + lot.frontReach * (0.4 + frac(h * 28.3) * 0.32));
-      if (plan.pointClear(px, py, 0.7, lot.id)) {
-        addGroundPatch(
-          groundDetails,
-          px,
-          py,
-          0.95 + frac(h * 29.7) * 0.9,
-          0.7 + frac(h * 30.1) * 0.65,
-          frac(h * 31.1) * Math.PI,
-          frontStyle < 0.74 ? pick(DRY_DIRT_PATCHES, h * 32.3) : pick(WILDFLOWER_PATCHES, h * 32.3),
-          h * 33.7,
-        );
-      }
-    }
-    if (backStyle >= 0.32 && lot.backReach >= 3.2) {
-      const patchCount = backStyle >= 0.72 ? 2 : 1 + (frac(h * 34.1) < 0.55 ? 1 : 0);
-      for (let p = 0; p < patchCount; p += 1) {
-        const ps = (frac(h * (35.3 + p * 11.7)) - 0.5) * (sMax - sMin - 2.2);
-        const pf = fBack + 1.0 + frac(h * (36.9 + p * 13.3)) * Math.max(0.8, lot.backReach - 2.4);
-        const [px, py] = at(ps, pf);
-        if (plan.pointClear(px, py, 0.6, lot.id)) {
-          addGroundPatch(
-            groundDetails,
-            px,
-            py,
-            0.9 + frac(h * (37.7 + p * 5.3)) * 1.05,
-            0.65 + frac(h * (38.9 + p * 7.1)) * 0.75,
-            frac(h * (39.3 + p * 9.1)) * Math.PI,
-            backStyle < 0.72 ? pick(DRY_DIRT_PATCHES, h * (40.1 + p * 3.1)) : pick(WILDFLOWER_PATCHES, h * (40.1 + p * 3.1)),
-            h * (41.3 + p * 6.7),
-          );
-        }
-      }
-    }
-
     // Foundation mulch bed hugging front wall (left/right segments avoiding garage & front door).
     const bedDepth = Math.min(0.85, lot.frontReach * 0.35);
     if (bedDepth >= 0.35) {
@@ -1509,6 +1472,52 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
       return true;
     };
 
+    // Place untidy organic lawn wear/clover patches strictly clear of pools, patios, driveways & walkways
+    // (because transparent ground patches render after opaque decals and must never bleed over water or concrete).
+    if (!isXeriscape && frontStyle >= 0.36 && lot.frontReach >= 2.8) {
+      const ps = (frac(h * 27.1) - 0.5) * lot.sideHalf * 1.1;
+      const pf = lot.frontHalf + lot.frontReach * (0.4 + frac(h * 28.3) * 0.32);
+      const rx = 0.85 + frac(h * 29.7) * 0.65;
+      const ry = 0.65 + frac(h * 30.1) * 0.5;
+      const pad = Math.max(rx, ry) + 0.35;
+      const [px, py] = at(ps, pf);
+      if (clearOfLotFeatures(ps, pf, pad) && plan.pointClear(px, py, pad, lot.id)) {
+        addGroundPatch(
+          groundDetails,
+          px,
+          py,
+          rx,
+          ry,
+          frac(h * 31.1) * Math.PI,
+          frontStyle < 0.74 ? pick(DRY_DIRT_PATCHES, h * 32.3) : pick(WILDFLOWER_PATCHES, h * 32.3),
+          h * 33.7,
+        );
+      }
+    }
+    if (backStyle >= 0.32 && lot.backReach >= 3.2 && !hasPool) {
+      const patchCount = backStyle >= 0.72 ? 2 : 1 + (frac(h * 34.1) < 0.55 ? 1 : 0);
+      for (let p = 0; p < patchCount; p += 1) {
+        const ps = (frac(h * (35.3 + p * 11.7)) - 0.5) * (sMax - sMin - 2.2);
+        const pf = fBack + 1.0 + frac(h * (36.9 + p * 13.3)) * Math.max(0.8, lot.backReach - 2.4);
+        const rx = 0.85 + frac(h * (37.7 + p * 5.3)) * 0.75;
+        const ry = 0.65 + frac(h * (38.9 + p * 7.1)) * 0.55;
+        const pad = Math.max(rx, ry) + 0.35;
+        const [px, py] = at(ps, pf);
+        if (clearOfLotFeatures(ps, pf, pad) && plan.pointClear(px, py, pad, lot.id)) {
+          addGroundPatch(
+            groundDetails,
+            px,
+            py,
+            rx,
+            ry,
+            frac(h * (39.3 + p * 9.1)) * Math.PI,
+            backStyle < 0.72 ? pick(DRY_DIRT_PATCHES, h * (40.1 + p * 3.1)) : pick(WILDFLOWER_PATCHES, h * (40.1 + p * 3.1)),
+            h * (41.3 + p * 6.7),
+          );
+        }
+      }
+    }
+
     const placeTree = (
       kind: 'broadleaf' | 'cypress' | 'ornamental',
       s: number,
@@ -1538,8 +1547,8 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
       if (kind === 'broadleaf') {
         addTrunk(trunks, tx, ty, 0.22 * scale, 0.14 * scale, 2.8 * sY, bark);
         broadleaf.push({ x: tx, y: ty, yaw, sXZ: scale, sY, tint: pick(BROADLEAF_TINTS, h * (salt + 17.3)) });
-        // Natural fallen dry leaf / shaded mulch ring around big backyard shade trees on untidy lawns!
-        if (f < 0 && backStyle >= 0.32 && frac(h * (salt + 29.1)) < 0.65) {
+        // Natural fallen dry leaf / shaded mulch ring around big backyard shade trees on untidy lawns (clear of pools & patios!).
+        if (f < 0 && !hasPool && backStyle >= 0.32 && frac(h * (salt + 29.1)) < 0.65 && clearOfLotFeatures(s, f, 1.35 * scale)) {
           addGroundPatch(groundDetails, tx, ty, 1.05 * scale, 0.95 * scale, yaw, pick(LEAF_LITTER_PATCHES, h * (salt + 31.7)), h * salt);
         }
       } else if (kind === 'cypress') {

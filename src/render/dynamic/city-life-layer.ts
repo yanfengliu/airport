@@ -279,7 +279,7 @@ export class CityLifeLayer {
             frame = crowd.pose('sit')[0];
           } else if (s.pose === 'walk') {
             const [start, count] = crowd.pose('walk');
-            const stride = crowd.model.info.stride ?? STRIDE_FALLBACK;
+            const stride = (crowd.model.info.stride ?? STRIDE_FALLBACK) * p.scale;
             const phase = (((s.strideDist / stride) + p.stridePhase) % 1 + 1) % 1;
             frame = start + (Math.floor(phase * count) % count);
           } else {

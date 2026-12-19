@@ -14,23 +14,24 @@ import { Crowd, OUTFITS, outfitTable, placement, uploadInstances, type Models } 
 import { FootShadows } from './foot-shadows.ts';
 import { CLOTHING } from './people-layer.ts';
 
-const WALKER_MODELS = [
+export const WALKER_MODELS = [
   'city-commuter-52a53f',
-  'commuter-student',
-  'senior-traveller',
+  'commuter-381e7f',
+  'student-in-a-hoodie-7c8223',
+  'student-with-backpack-65d2b4',
   'cafe-customer-ca7e8e',
-  'salaryman-commuter-4170c1',
   'family-traveller-9af47e',
   'backpacker-f56207',
-  'photographer-traveller',
-  'business-flyer',
-  'family-parent-traveller',
+  'spectator-d086fe',
+  'traveller-92f20c',
+  'salaryman-commuter-4170c1',
 ] as const;
 
-const JOGGER_MODELS = [
-  'athlete-team-traveller',
+export const JOGGER_MODELS = [
+  'student-in-a-hoodie-7c8223',
   'backpacker-f56207',
   'city-commuter-52a53f',
+  'spectator-d086fe',
 ] as const;
 
 const SKIN = [0xf1c9a5, 0xe0ac84, 0xc68658, 0x8d5a3b, 0x5c3a25, 0xf6d7bd];
@@ -39,8 +40,8 @@ const MAX_DRAWN = 480;
 const PER_MODEL = 160;
 const NEAR_CAMERA_MAX = 460;
 const FAR_CAMERA_MAX = 780;
-const STRIDE_FALLBACK = 1.25;
-const RUN_STRIDE_FALLBACK = 3.2;
+const STRIDE_FALLBACK = 1.095;
+const RUN_STRIDE_FALLBACK = 4.255;
 const IDLE_SECONDS = 2.6;
 
 /** Simple upright human silhouette (body + head) for mid-distance street pedestrians beyond character LOD. */
@@ -171,12 +172,12 @@ export class StreetPedestrianLayer {
           frame = start + Math.floor(phase * count) % count;
         } else if (p.jogger) {
           const [start, count] = crowd.pose('run');
-          const stride = crowd.model.info.runStride ?? RUN_STRIDE_FALLBACK;
+          const stride = (crowd.model.info.runStride ?? RUN_STRIDE_FALLBACK) * p.scale;
           const phase = (((p.strideDist / stride) + p.stridePhase) % 1 + 1) % 1;
           frame = start + Math.floor(phase * count) % count;
         } else {
           const [start, count] = crowd.pose('walk');
-          const stride = crowd.model.info.stride ?? STRIDE_FALLBACK;
+          const stride = (crowd.model.info.stride ?? STRIDE_FALLBACK) * p.scale;
           const phase = (((p.strideDist / stride) + p.stridePhase) % 1 + 1) % 1;
           frame = start + Math.floor(phase * count) % count;
         }

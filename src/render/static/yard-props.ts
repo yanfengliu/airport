@@ -304,12 +304,13 @@ export function addPoolExtras(
   const bx = cx - fx * fOff * 0.6 - sx * sOff * 0.7;
   const by = cy - fy * fOff * 0.6 - sy * sOff * 0.7;
   addPrism(b, bx, by, 0.19, 0.16, 0.02, 0.28, 6, ballCol, rgb(0xfaf8f2));
-  // Stainless steel pool ladder grab rails at one coping edge
-  const lx = cx + fx * (halfF + 0.08) + sx * (halfS * 0.55);
-  const ly = cy + fy * (halfF + 0.08) + sy * (halfS * 0.55);
+  // Stainless steel pool ladder grab rails at the side coping edge (strictly clear of the +f chaise loungers!)
+  const sideAng = angle + Math.PI * 0.5;
+  const lx = cx + sx * (halfS + 0.08) - fx * (halfF * 0.45);
+  const ly = cy + sy * (halfS + 0.08) - fy * (halfF * 0.45);
   for (const d of [-0.22, 0.22]) {
-    localBox(b, lx, ly, angle, -0.03, 0.03, d - 0.025, d + 0.025, 0, 0.68, chrome, chrome);
-    localBox(b, lx, ly, angle, -0.35, 0.03, d - 0.025, d + 0.025, 0.64, 0.69, chrome, chrome);
+    localBox(b, lx, ly, sideAng, -0.03, 0.03, d - 0.025, d + 0.025, 0, 0.68, chrome, chrome);
+    localBox(b, lx, ly, sideAng, -0.35, 0.03, d - 0.025, d + 0.025, 0.64, 0.69, chrome, chrome);
   }
 }
 
