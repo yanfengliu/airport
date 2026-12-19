@@ -22,12 +22,15 @@ export function mix(a: RGB, b: RGB, t: number): RGB {
 }
 
 export class MeshBuilder {
-  private positions: number[] = [];
-  private normals: number[] = [];
-  private colors: number[] = [];
-  private uvs: number[] = [];
-  private indices: number[] = [];
+  private positions = new Float32Array(256 * 3);
+  private normals = new Float32Array(256 * 3);
+  private colors = new Float32Array(256 * 3);
+  private uvs = new Float32Array(256 * 2);
+  private indices = new Uint32Array(512 * 3);
+  private vCap = 256;
+  private iCap = 512 * 3;
   private count = 0;
+  private idxCount = 0;
   /**
    * The mark of the triangles added from now on: 0, or 1 for one that a view leaves out, as the
    * Arrivals view leaves out what lies over the arrivals curbs (src/render/static/cut-away.ts).
@@ -44,12 +47,30 @@ export class MeshBuilder {
   }
 
   get triangleCount(): number {
-    return this.indices.length / 3;
+    return this.idxCount / 3;
+  }
+
+  private growVerts(): void {
+    const next = this.vCap * 2;
+    const p = new Float32Array(next * 3); p.set(this.positions); this.positions = p;
+    const n = new Float32Array(next * 3); n.set(this.normals); this.normals = n;
+    const c = new Float32Array(next * 3); c.set(this.colors); this.colors = c;
+    const u = new Float32Array(next * 2); u.set(this.uvs); this.uvs = u;
+    this.vCap = next;
+  }
+
+  private growIdx(need: number): void {
+    let next = this.iCap * 2;
+    while (next < need) next *= 2;
+    const idx = new Uint32Array(next);
+    idx.set(this.indices);
+    this.indices = idx;
+    this.iCap = next;
   }
 
   private marked(): void {
     if (this.mark === this.lastMark) return;
-    this.markRuns.push(this.indices.length / 3, this.mark);
+    this.markRuns.push(this.idxCount / 3, this.mark);
     this.lastMark = this.mark;
     if (this.mark !== 0) this.anyMarked = true;
   }
@@ -58,46 +79,83 @@ export class MeshBuilder {
   unmarkedIndex(): number[] | null {
     if (!this.anyMarked) return null;
     const out: number[] = [];
+    const indices = this.indices;
     const keep = (from: number, to: number): void => {
-      for (let i = from * 3; i < to * 3; i += 1) out.push(this.indices[i]);
+      for (let i = from * 3; i < to * 3; i += 1) out.push(indices[i]);
     };
-    let [from, mark] = [0, 0];
+    let from = 0;
+    let mark = 0;
     for (let i = 0; i < this.markRuns.length; i += 2) {
       if (mark === 0) keep(from, this.markRuns[i]);
-      [from, mark] = [this.markRuns[i], this.markRuns[i + 1]];
+      from = this.markRuns[i];
+      mark = this.markRuns[i + 1];
     }
-    if (mark === 0) keep(from, this.indices.length / 3);
+    if (mark === 0) keep(from, this.idxCount / 3);
     return out;
   }
 
   /** Add a vertex given in map coordinates with a map-space normal (nx east, ny north, nz up). */
   vertex(x: number, y: number, h: number, nx: number, ny: number, nz: number, c: RGB, u = 0, v = 0): number {
-    this.positions.push(x, h, -y);
-    this.normals.push(nx, nz, -ny);
-    this.colors.push(c[0], c[1], c[2]);
-    this.uvs.push(u, v);
-    this.count += 1;
-    return this.count - 1;
+    const id = this.count;
+    if (id === this.vCap) this.growVerts();
+    const o3 = id * 3;
+    const o2 = id * 2;
+    this.positions[o3] = x;
+    this.positions[o3 + 1] = h;
+    this.positions[o3 + 2] = -y;
+    this.normals[o3] = nx;
+    this.normals[o3 + 1] = nz;
+    this.normals[o3 + 2] = -ny;
+    this.colors[o3] = c[0];
+    this.colors[o3 + 1] = c[1];
+    this.colors[o3 + 2] = c[2];
+    this.uvs[o2] = u;
+    this.uvs[o2 + 1] = v;
+    this.count = id + 1;
+    return id;
   }
 
   tri(a: number, b: number, c: number): void {
     this.marked();
-    this.indices.push(a, b, c);
+    const at = this.idxCount;
+    if (at + 3 > this.iCap) this.growIdx(at + 3);
+    const idx = this.indices;
+    idx[at] = a;
+    idx[at + 1] = b;
+    idx[at + 2] = c;
+    this.idxCount = at + 3;
   }
 
   /** Two triangles a-b-c, a-c-d; give the corners counter-clockwise seen from the front. */
   quad(a: number, b: number, c: number, d: number): void {
     this.marked();
-    this.indices.push(a, b, c, a, c, d);
+    const at = this.idxCount;
+    if (at + 6 > this.iCap) this.growIdx(at + 6);
+    const idx = this.indices;
+    idx[at] = a;
+    idx[at + 1] = b;
+    idx[at + 2] = c;
+    idx[at + 3] = a;
+    idx[at + 4] = c;
+    idx[at + 5] = d;
+    this.idxCount = at + 6;
   }
 
   build(): THREE.BufferGeometry {
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(this.positions, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.normals, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(this.colors, 3));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uvs, 2));
-    g.setIndex(this.count > 65535 ? new THREE.Uint32BufferAttribute(this.indices, 1) : new THREE.Uint16BufferAttribute(this.indices, 1));
+    const n3 = this.count * 3;
+    const n2 = this.count * 2;
+    g.setAttribute('position', new THREE.BufferAttribute(this.positions.slice(0, n3), 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(this.normals.slice(0, n3), 3));
+    g.setAttribute('color', new THREE.BufferAttribute(this.colors.slice(0, n3), 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(this.uvs.slice(0, n2), 2));
+    if (this.count > 65535) {
+      g.setIndex(new THREE.BufferAttribute(this.indices.slice(0, this.idxCount), 1));
+    } else {
+      const u16 = new Uint16Array(this.idxCount);
+      u16.set(this.indices.subarray(0, this.idxCount));
+      g.setIndex(new THREE.BufferAttribute(u16, 1));
+    }
     g.computeBoundingSphere();
     g.computeBoundingBox();
     return g;

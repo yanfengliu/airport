@@ -82,6 +82,7 @@ export function buildGroundGlow(airfield: Airfield, streets: THREE.Group, lamps:
     shader.fragmentShader = 'varying float drop;\n' + shader.fragmentShader
       .replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.a *= 1.0 - smoothstep(1.6, 4.0, abs(drop));');
   };
+  material.customProgramCacheKey = () => 'ground-glow';
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'ground-glow';
   mesh.renderOrder = 12;

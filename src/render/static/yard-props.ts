@@ -38,6 +38,8 @@ const TOY_COLOURS: RGB[] = [
   0xd85a90, // flamingo pink
 ].map(rgb);
 
+const SHADED: [number, number, number] = [0, 0, 0];
+
 /** Strictly outward-wound box in a right-handed frame `(fx, fy)` & `sx = -fy, sy = fx`. */
 export function localBox(
   b: MeshBuilder,
@@ -58,27 +60,47 @@ export function localBox(
   const fy = Math.sin(angle);
   const sx = -fy;
   const sy = fx;
-  const p0: [number, number] = [cx + fx * f0 + sx * s0, cy + fy * f0 + sy * s0];
-  const p1: [number, number] = [cx + fx * f1 + sx * s0, cy + fy * f1 + sy * s0];
-  const p2: [number, number] = [cx + fx * f1 + sx * s1, cy + fy * f1 + sy * s1];
-  const p3: [number, number] = [cx + fx * f0 + sx * s1, cy + fy * f0 + sy * s1];
-  const pts = [p0, p1, p2, p3];
-  const nms: [number, number][] = [[-sx, -sy], [fx, fy], [sx, sy], [-fx, -fy]];
-  for (let i = 0; i < 4; i += 1) {
-    const a = pts[i];
-    const bb = pts[(i + 1) % 4];
-    const v0 = b.vertex(a[0], a[1], h0, nms[i][0], nms[i][1], 0, shade(sideCol, 0.9));
-    const v1 = b.vertex(bb[0], bb[1], h0, nms[i][0], nms[i][1], 0, shade(sideCol, 0.9));
-    const v2 = b.vertex(bb[0], bb[1], h1, nms[i][0], nms[i][1], 0, sideCol);
-    const v3 = b.vertex(a[0], a[1], h1, nms[i][0], nms[i][1], 0, sideCol);
-    b.quad(v0, v1, v2, v3);
-  }
-  const t0 = b.vertex(p0[0], p0[1], h1, 0, 0, 1, topCol);
-  const t1 = b.vertex(p1[0], p1[1], h1, 0, 0, 1, topCol);
-  const t2 = b.vertex(p2[0], p2[1], h1, 0, 0, 1, topCol);
-  const t3 = b.vertex(p3[0], p3[1], h1, 0, 0, 1, topCol);
-  b.quad(t0, t1, t2, t3);
+  const p0x = cx + fx * f0 + sx * s0, p0y = cy + fy * f0 + sy * s0;
+  const p1x = cx + fx * f1 + sx * s0, p1y = cy + fy * f1 + sy * s0;
+  const p2x = cx + fx * f1 + sx * s1, p2y = cy + fy * f1 + sy * s1;
+  const p3x = cx + fx * f0 + sx * s1, p3y = cy + fy * f0 + sy * s1;
+  SHADED[0] = sideCol[0] * 0.9;
+  SHADED[1] = sideCol[1] * 0.9;
+  SHADED[2] = sideCol[2] * 0.9;
+  // Side 0: p0 -> p1, normal (-sx, -sy)
+  let v0 = b.vertex(p0x, p0y, h0, -sx, -sy, 0, SHADED);
+  let v1 = b.vertex(p1x, p1y, h0, -sx, -sy, 0, SHADED);
+  let v2 = b.vertex(p1x, p1y, h1, -sx, -sy, 0, sideCol);
+  let v3 = b.vertex(p0x, p0y, h1, -sx, -sy, 0, sideCol);
+  b.quad(v0, v1, v2, v3);
+  // Side 1: p1 -> p2, normal (fx, fy)
+  v0 = b.vertex(p1x, p1y, h0, fx, fy, 0, SHADED);
+  v1 = b.vertex(p2x, p2y, h0, fx, fy, 0, SHADED);
+  v2 = b.vertex(p2x, p2y, h1, fx, fy, 0, sideCol);
+  v3 = b.vertex(p1x, p1y, h1, fx, fy, 0, sideCol);
+  b.quad(v0, v1, v2, v3);
+  // Side 2: p2 -> p3, normal (sx, sy)
+  v0 = b.vertex(p2x, p2y, h0, sx, sy, 0, SHADED);
+  v1 = b.vertex(p3x, p3y, h0, sx, sy, 0, SHADED);
+  v2 = b.vertex(p3x, p3y, h1, sx, sy, 0, sideCol);
+  v3 = b.vertex(p2x, p2y, h1, sx, sy, 0, sideCol);
+  b.quad(v0, v1, v2, v3);
+  // Side 3: p3 -> p0, normal (-fx, -fy)
+  v0 = b.vertex(p3x, p3y, h0, -fx, -fy, 0, SHADED);
+  v1 = b.vertex(p0x, p0y, h0, -fx, -fy, 0, SHADED);
+  v2 = b.vertex(p0x, p0y, h1, -fx, -fy, 0, sideCol);
+  v3 = b.vertex(p3x, p3y, h1, -fx, -fy, 0, sideCol);
+  b.quad(v0, v1, v2, v3);
+  // Top face
+  v0 = b.vertex(p0x, p0y, h1, 0, 0, 1, topCol);
+  v1 = b.vertex(p1x, p1y, h1, 0, 0, 1, topCol);
+  v2 = b.vertex(p2x, p2y, h1, 0, 0, 1, topCol);
+  v3 = b.vertex(p3x, p3y, h1, 0, 0, 1, topCol);
+  b.quad(v0, v1, v2, v3);
 }
+
+const PRISM_COS = new Float64Array(32);
+const PRISM_SIN = new Float64Array(32);
 
 /** Outward-wound tapered prism/cylinder with optional top cap (CCW around +Z). */
 function addPrism(
@@ -93,33 +115,37 @@ function addPrism(
   sideCol: RGB,
   topCol: RGB | null = sideCol,
 ): void {
-  const ringBot: [number, number][] = [];
-  const ringTop: [number, number][] = [];
+  const step = (Math.PI * 2) / sides;
   for (let i = 0; i < sides; i += 1) {
-    const a = (i / sides) * Math.PI * 2;
-    const ca = Math.cos(a);
-    const sa = Math.sin(a);
-    ringBot.push([cx + ca * rBot, cy + sa * rBot]);
-    ringTop.push([cx + ca * rTop, cy + sa * rTop]);
+    const a = i * step;
+    PRISM_COS[i] = Math.cos(a);
+    PRISM_SIN[i] = Math.sin(a);
   }
+  SHADED[0] = sideCol[0] * 0.88;
+  SHADED[1] = sideCol[1] * 0.88;
+  SHADED[2] = sideCol[2] * 0.88;
   for (let i = 0; i < sides; i += 1) {
-    const j = (i + 1) % sides;
-    const am = ((i + 0.5) / sides) * Math.PI * 2;
+    const j = i + 1 === sides ? 0 : i + 1;
+    const am = (i + 0.5) * step;
     const nx = Math.cos(am);
     const ny = Math.sin(am);
-    const v0 = b.vertex(ringBot[i][0], ringBot[i][1], h0, nx, ny, 0, shade(sideCol, 0.88));
-    const v1 = b.vertex(ringBot[j][0], ringBot[j][1], h0, nx, ny, 0, shade(sideCol, 0.88));
-    const v2 = b.vertex(ringTop[j][0], ringTop[j][1], h1, nx, ny, 0, sideCol);
-    const v3 = b.vertex(ringTop[i][0], ringTop[i][1], h1, nx, ny, 0, sideCol);
+    const ci = PRISM_COS[i], si = PRISM_SIN[i];
+    const cj = PRISM_COS[j], sj = PRISM_SIN[j];
+    const v0 = b.vertex(cx + ci * rBot, cy + si * rBot, h0, nx, ny, 0, SHADED);
+    const v1 = b.vertex(cx + cj * rBot, cy + sj * rBot, h0, nx, ny, 0, SHADED);
+    const v2 = b.vertex(cx + cj * rTop, cy + sj * rTop, h1, nx, ny, 0, sideCol);
+    const v3 = b.vertex(cx + ci * rTop, cy + si * rTop, h1, nx, ny, 0, sideCol);
     b.quad(v0, v1, v2, v3);
   }
   if (topCol) {
     const c = b.vertex(cx, cy, h1, 0, 0, 1, topCol);
+    const first = b.vertexCount;
     for (let i = 0; i < sides; i += 1) {
-      const j = (i + 1) % sides;
-      const a = b.vertex(ringTop[i][0], ringTop[i][1], h1, 0, 0, 1, topCol);
-      const bb = b.vertex(ringTop[j][0], ringTop[j][1], h1, 0, 0, 1, topCol);
-      b.tri(c, a, bb);
+      b.vertex(cx + PRISM_COS[i] * rTop, cy + PRISM_SIN[i] * rTop, h1, 0, 0, 1, topCol);
+    }
+    for (let i = 0; i < sides; i += 1) {
+      const j = i + 1 === sides ? 0 : i + 1;
+      b.tri(c, first + i, first + j);
     }
   }
 }

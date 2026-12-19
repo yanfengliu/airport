@@ -128,18 +128,19 @@ function frac(v: number): number {
   return v - Math.floor(v);
 }
 
-function cellKey(cx: number, cy: number): string {
-  return `${cx},${cy}`;
+function cellKey(cx: number, cy: number): number {
+  return (cx + 32768) * 65536 + (cy + 32768);
 }
 
-function insertGrid(grid: Map<string, number[]>, id: number, minX: number, maxX: number, minY: number, maxY: number): void {
+function insertGrid(grid: Map<number, number[]>, id: number, minX: number, maxX: number, minY: number, maxY: number): void {
   const c0x = Math.floor(minX / CELL);
   const c1x = Math.floor(maxX / CELL);
   const c0y = Math.floor(minY / CELL);
   const c1y = Math.floor(maxY / CELL);
   for (let cx = c0x; cx <= c1x; cx += 1) {
+    const base = (cx + 32768) * 65536;
     for (let cy = c0y; cy <= c1y; cy += 1) {
-      const k = cellKey(cx, cy);
+      const k = base + (cy + 32768);
       let list = grid.get(k);
       if (!list) {
         list = [];
@@ -150,14 +151,50 @@ function insertGrid(grid: Map<string, number[]>, id: number, minX: number, maxX:
   }
 }
 
-function pointSegDist(px: number, py: number, x0: number, y0: number, x1: number, y1: number): { dist: number; cx: number; cy: number } {
+function pointSegDistSq(px: number, py: number, x0: number, y0: number, x1: number, y1: number): number {
   const dx = x1 - x0;
   const dy = y1 - y0;
   const l2 = dx * dx + dy * dy;
-  const t = l2 > 1e-8 ? Math.max(0, Math.min(1, ((px - x0) * dx + (py - y0) * dy) / l2)) : 0;
-  const cx = x0 + dx * t;
-  const cy = y0 + dy * t;
-  return { dist: Math.hypot(px - cx, py - cy), cx, cy };
+  let cx = x0;
+  let cy = y0;
+  if (l2 > 1e-8) {
+    const dot = (px - x0) * dx + (py - y0) * dy;
+    if (dot >= l2) {
+      cx = x1;
+      cy = y1;
+    } else if (dot > 0) {
+      const t = dot / l2;
+      cx = x0 + dx * t;
+      cy = y0 + dy * t;
+    }
+  }
+  const ex = px - cx;
+  const ey = py - cy;
+  return ex * ex + ey * ey;
+}
+
+const segClosest = { dist: 0, cx: 0, cy: 0 };
+
+function pointSegDistInto(px: number, py: number, x0: number, y0: number, x1: number, y1: number): void {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const l2 = dx * dx + dy * dy;
+  let cx = x0;
+  let cy = y0;
+  if (l2 > 1e-8) {
+    const dot = (px - x0) * dx + (py - y0) * dy;
+    if (dot >= l2) {
+      cx = x1;
+      cy = y1;
+    } else if (dot > 0) {
+      const t = dot / l2;
+      cx = x0 + dx * t;
+      cy = y0 + dy * t;
+    }
+  }
+  segClosest.cx = cx;
+  segClosest.cy = cy;
+  segClosest.dist = Math.hypot(px - cx, py - cy);
 }
 
 function obbCorners(cx: number, cy: number, ux: number, uy: number, hl: number, hw: number): [number, number][] {
@@ -169,16 +206,6 @@ function obbCorners(cx: number, cy: number, ux: number, uy: number, hl: number, 
     [cx + ux * hl + vx * hw, cy + uy * hl + vy * hw],
     [cx - ux * hl + vx * hw, cy - uy * hl + vy * hw],
   ];
-}
-
-function pointToObbDist(px: number, py: number, b: ObstacleBox): number {
-  const dx = px - b.cx;
-  const dy = py - b.cy;
-  const u = dx * b.ux + dy * b.uy;
-  const v = -dx * b.uy + dy * b.ux;
-  const ex = Math.max(0, Math.abs(u) - b.hl);
-  const ey = Math.max(0, Math.abs(v) - b.hw);
-  return Math.hypot(ex, ey);
 }
 
 /** Exact 2D segment-vs-OBB slab intersection test (inflated by `pad` metres on both axes). */
@@ -255,7 +282,7 @@ export function planResidentialYards(
 ): YardPlan {
   // 1. Index all ground-level road segments.
   const segs: StreetSegment[] = [];
-  const segGrid = new Map<string, number[]>();
+  const segGrid = new Map<number, number[]>();
   for (const e of layout.roads.edges) {
     if (e.tunnel) continue;
     const roadHalf = roadWidth(e) / 2;
@@ -277,7 +304,7 @@ export function planResidentialYards(
 
   // 2. Index ground-level rail corridors and waterways as line obstacles.
   const lines: LineObstacle[] = [];
-  const lineGrid = new Map<string, number[]>();
+  const lineGrid = new Map<number, number[]>();
   for (const rl of layout.rail.lines) {
     for (let i = 0; i < rl.pts.length - 3; i += 3) {
       if (rl.pts[i + 2] > 1.5 && rl.pts[i + 5] > 1.5) continue;
@@ -306,7 +333,7 @@ export function planResidentialYards(
 
   // 3. Index non-residential exclusion surfaces (parking lots, water, airfield, wetlands).
   const exclusions: ExclusionPoly[] = [];
-  const exGrid = new Map<string, number[]>();
+  const exGrid = new Map<number, number[]>();
   for (const s of layout.land.surfaces) {
     if (!EXCLUDED_SURFACES.has(s.kind)) continue;
     const outer = s.poly.outer;
@@ -329,7 +356,7 @@ export function planResidentialYards(
 
   // 4. Collect all buildings (house boxes + mapped buildings + terminals) into obstacle grid.
   const obstacles: ObstacleBox[] = [];
-  const obsGrid = new Map<string, number[]>();
+  const obsGrid = new Map<number, number[]>();
   const rawHouses: {
     id: number;
     boxIndex: number;
@@ -414,25 +441,24 @@ export function planResidentialYards(
   };
 
   const clearOfRoads = (px: number, py: number, radius: number): boolean => {
-    const cx = Math.floor(px / CELL);
-    const cy = Math.floor(py / CELL);
-    const span = radius > 10 ? 2 : 1;
-    for (let gx = cx - span; gx <= cx + span; gx += 1) {
-      for (let gy = cy - span; gy <= cy + span; gy += 1) {
-        const list = segGrid.get(cellKey(gx, gy));
+    const extra = radius > 2 ? radius - 2 : 0;
+    const gx0 = Math.floor((px - extra) / CELL);
+    const gx1 = Math.floor((px + extra) / CELL);
+    const gy0 = Math.floor((py - extra) / CELL);
+    const gy1 = Math.floor((py + extra) / CELL);
+    for (let gx = gx0; gx <= gx1; gx += 1) {
+      const base = (gx + 32768) * 65536;
+      for (let gy = gy0; gy <= gy1; gy += 1) {
+        const list = segGrid.get(base + (gy + 32768));
         if (!list) continue;
-        for (const id of list) {
-          const s = segs[id];
+        for (let i = 0; i < list.length; i += 1) {
+          const s = segs[list[i]];
           const minDist = s.curbHalf + radius;
-          if (
-            px < Math.min(s.x0, s.x1) - minDist ||
-            px > Math.max(s.x0, s.x1) + minDist ||
-            py < Math.min(s.y0, s.y1) - minDist ||
-            py > Math.max(s.y0, s.y1) + minDist
-          ) {
-            continue;
-          }
-          if (pointSegDist(px, py, s.x0, s.y0, s.x1, s.y1).dist < minDist) return false;
+          const x0 = s.x0, x1 = s.x1;
+          if (px < (x0 < x1 ? x0 : x1) - minDist || px > (x0 < x1 ? x1 : x0) + minDist) continue;
+          const y0 = s.y0, y1 = s.y1;
+          if (py < (y0 < y1 ? y0 : y1) - minDist || py > (y0 < y1 ? y1 : y0) + minDist) continue;
+          if (pointSegDistSq(px, py, x0, y0, x1, y1) < minDist * minDist) return false;
         }
       }
     }
@@ -440,15 +466,23 @@ export function planResidentialYards(
   };
 
   const clearOfLines = (px: number, py: number, radius: number): boolean => {
-    const cx = Math.floor(px / CELL);
-    const cy = Math.floor(py / CELL);
-    for (let gx = cx - 1; gx <= cx + 1; gx += 1) {
-      for (let gy = cy - 1; gy <= cy + 1; gy += 1) {
-        const list = lineGrid.get(cellKey(gx, gy));
+    const gx0 = Math.floor((px - radius) / CELL);
+    const gx1 = Math.floor((px + radius) / CELL);
+    const gy0 = Math.floor((py - radius) / CELL);
+    const gy1 = Math.floor((py + radius) / CELL);
+    for (let gx = gx0; gx <= gx1; gx += 1) {
+      const base = (gx + 32768) * 65536;
+      for (let gy = gy0; gy <= gy1; gy += 1) {
+        const list = lineGrid.get(base + (gy + 32768));
         if (!list) continue;
-        for (const id of list) {
-          const l = lines[id];
-          if (pointSegDist(px, py, l.x0, l.y0, l.x1, l.y1).dist < l.halfWidth + radius) return false;
+        for (let i = 0; i < list.length; i += 1) {
+          const l = lines[list[i]];
+          const md = l.halfWidth + radius;
+          const x0 = l.x0, x1 = l.x1;
+          if (px < (x0 < x1 ? x0 : x1) - md || px > (x0 < x1 ? x1 : x0) + md) continue;
+          const y0 = l.y0, y1 = l.y1;
+          if (py < (y0 < y1 ? y0 : y1) - md || py > (y0 < y1 ? y1 : y0) + md) continue;
+          if (pointSegDistSq(px, py, x0, y0, x1, y1) < md * md) return false;
         }
       }
     }
@@ -456,20 +490,29 @@ export function planResidentialYards(
   };
 
   const clearOfBuildings = (px: number, py: number, radius: number, ignoreId = -1): boolean => {
-    const cx = Math.floor(px / CELL);
-    const cy = Math.floor(py / CELL);
-    for (let gx = cx - 1; gx <= cx + 1; gx += 1) {
-      for (let gy = cy - 1; gy <= cy + 1; gy += 1) {
-        const list = obsGrid.get(cellKey(gx, gy));
+    const gx0 = Math.floor((px - radius) / CELL);
+    const gx1 = Math.floor((px + radius) / CELL);
+    const gy0 = Math.floor((py - radius) / CELL);
+    const gy1 = Math.floor((py + radius) / CELL);
+    const r2 = radius * radius;
+    for (let gx = gx0; gx <= gx1; gx += 1) {
+      const base = (gx + 32768) * 65536;
+      for (let gy = gy0; gy <= gy1; gy += 1) {
+        const list = obsGrid.get(base + (gy + 32768));
         if (!list) continue;
-        for (const id of list) {
+        for (let i = 0; i < list.length; i += 1) {
+          const id = list[i];
           if (id === ignoreId) continue;
           const b = obstacles[id];
           const dx = px - b.cx;
           const dy = py - b.cy;
           const maxR = b.rad + radius;
           if (dx * dx + dy * dy > maxR * maxR) continue;
-          if (pointToObbDist(px, py, b) < radius) return false;
+          const u = dx * b.ux + dy * b.uy;
+          const v = -dx * b.uy + dy * b.ux;
+          const ex = Math.max(0, Math.abs(u) - b.hl);
+          const ey = Math.max(0, Math.abs(v) - b.hw);
+          if (ex * ex + ey * ey < r2) return false;
         }
       }
     }
@@ -482,45 +525,53 @@ export function planResidentialYards(
     clearOfLines(px, py, radius) &&
     !inExclusion(px, py);
 
-  // Helper: collect unique nearby IDs from a 3x3 cell neighbourhood.
-  const nearbyObs = (px: number, py: number): number[] => {
-    const out: number[] = [];
-    const seen = new Set<number>();
+  const obsSeen = new Uint32Array(obstacles.length);
+  const segSeen = new Uint32Array(segs.length);
+  let nearStamp = 0;
+  const obsScratch: number[] = [];
+  const segScratch: number[] = [];
+
+  // Helper: collect unique nearby IDs from a 3x3 cell neighbourhood into reusable scratch arrays.
+  const nearbyObs = (px: number, py: number, stamp: number): number[] => {
+    obsScratch.length = 0;
     const cx = Math.floor(px / CELL);
     const cy = Math.floor(py / CELL);
     for (let gx = cx - 1; gx <= cx + 1; gx += 1) {
+      const base = (gx + 32768) * 65536;
       for (let gy = cy - 1; gy <= cy + 1; gy += 1) {
-        const list = obsGrid.get(cellKey(gx, gy));
+        const list = obsGrid.get(base + (gy + 32768));
         if (!list) continue;
-        for (const id of list) {
-          if (!seen.has(id)) {
-            seen.add(id);
-            out.push(id);
+        for (let i = 0; i < list.length; i += 1) {
+          const id = list[i];
+          if (obsSeen[id] !== stamp) {
+            obsSeen[id] = stamp;
+            obsScratch.push(id);
           }
         }
       }
     }
-    return out;
+    return obsScratch;
   };
 
-  const nearbySegs = (px: number, py: number): number[] => {
-    const out: number[] = [];
-    const seen = new Set<number>();
+  const nearbySegs = (px: number, py: number, stamp: number): number[] => {
+    segScratch.length = 0;
     const cx = Math.floor(px / CELL);
     const cy = Math.floor(py / CELL);
     for (let gx = cx - 1; gx <= cx + 1; gx += 1) {
+      const base = (gx + 32768) * 65536;
       for (let gy = cy - 1; gy <= cy + 1; gy += 1) {
-        const list = segGrid.get(cellKey(gx, gy));
+        const list = segGrid.get(base + (gy + 32768));
         if (!list) continue;
-        for (const id of list) {
-          if (!seen.has(id)) {
-            seen.add(id);
-            out.push(id);
+        for (let i = 0; i < list.length; i += 1) {
+          const id = list[i];
+          if (segSeen[id] !== stamp) {
+            segSeen[id] = stamp;
+            segScratch.push(id);
           }
         }
       }
     }
-    return out;
+    return segScratch;
   };
 
   // 5. Solve each house's street-facing front and exact non-overlapping yard extents.
@@ -530,8 +581,9 @@ export function planResidentialYards(
 
   for (const h of rawHouses) {
     const isShed = h.hl < 2.6 || h.hw < 2.2 || h.height < 4.2;
-    const obsIds = nearbyObs(h.x, h.y);
-    const segIds = nearbySegs(h.x, h.y);
+    nearStamp += 1;
+    const obsIds = nearbyObs(h.x, h.y, nearStamp);
+    const segIds = nearbySegs(h.x, h.y, nearStamp);
 
     // Find best unobstructed frontage street within 28 m.
     let bestScore = Infinity;
@@ -542,10 +594,13 @@ export function planResidentialYards(
     let bestStreetName: string | undefined;
 
     if (!isShed) {
-      for (const sid of segIds) {
-        const s = segs[sid];
+      for (let si = 0; si < segIds.length; si += 1) {
+        const s = segs[segIds[si]];
         if (!s.frontage) continue;
-        const { dist, cx: px, cy: py } = pointSegDist(h.x, h.y, s.x0, s.y0, s.x1, s.y1);
+        pointSegDistInto(h.x, h.y, s.x0, s.y0, s.x1, s.y1);
+        const dist = segClosest.dist;
+        const px = segClosest.cx;
+        const py = segClosest.cy;
         const gapFromCenter = dist - s.curbHalf;
         if (gapFromCenter - Math.max(h.hl, h.hw) > 20) continue;
         const pref = s.cls === 'local' ? 0 : s.cls === 'tertiary' ? 2.5 : s.cls === 'secondary' ? 4.5 : s.cls === 'service' ? 5.5 : 6.0;

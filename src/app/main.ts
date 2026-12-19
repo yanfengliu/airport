@@ -99,9 +99,17 @@ function progress(fraction: number, text: string): void {
 const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
 
 async function start(): Promise<void> {
+  const tStart = performance.now();
+  const loadTimings: Record<string, number> = {};
+  const mark = (name: string, since: number): number => {
+    const now = performance.now();
+    loadTimings[name] = Math.round((now - since) * 10) / 10;
+    return now;
+  };
   const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
   const stage = new Stage({ canvas, preserveDrawingBuffer: params.has('capture') });
   const camera = new MapCamera(stage.camera, canvas);
+  let t = mark('stage', tStart);
 
   // The furniture and people models load alongside the map; without them the terminals are drawn bare.
   const modelsLoading: Promise<Models> = loadModels().catch((error: unknown) => {
@@ -109,7 +117,9 @@ async function start(): Promise<void> {
     return new Map();
   });
   const { layout, provenance } = await loadLayout((done, total) => progress((done / total) * 0.6, 'Loading the airport…'));
+  t = mark('layout', t);
   const models = await modelsLoading;
+  t = mark('modelsWait', t);
   const [west, south, east, north] = layout.land.bounds;
   // The camera looks at mapped ground, short of its edges, never past them at nothing.
   const EDGE = 500;
@@ -139,12 +149,16 @@ async function start(): Promise<void> {
   };
   progress(0.7, 'Starting the day…');
   await nextFrame();
+  t = performance.now();
   let sim = startSim(secondsOfDay);
+  t = mark('simAndWarmUp', t);
   progress(0.85, 'Building the scene…');
   await nextFrame();
+  t = performance.now();
   const signals = signalSites(layout.roads, sim.roads!.net, viaductColumns(layout));
   const world = buildStaticWorld(layout, models, signals);
   stage.scene.add(world.group);
+  t = mark('staticWorld', t);
   /** Simulated seconds owed to the simulation, less than one step. */
   let owed = 0;
   const aircraftLayer = new AircraftLayer(models, world.bridgeEnds);
@@ -184,6 +198,7 @@ async function start(): Promise<void> {
     stage.scene.add(interiors.departures, interiors.arrivals, interiors.baggage);
   };
   stage.scene.add(aircraftLayer.group, gseLayer.group, baggageLogisticsLayer.group, bridgeLayer.group, vehicleLayer.group, garageCarLayer.group, parked.group, trainLayer.group, railPassengers.group, peopleLayer.group, streetPedestrians.group, cityLife.group, selectionPathLayer.group);
+  t = mark('dynamicLayers', t);
   let inside: Inside = 'off';
   let cabin: CabinView | undefined;
   let cabinAngle: CabinAngle | undefined;
@@ -611,7 +626,7 @@ async function start(): Promise<void> {
 
   const focus = new THREE.Vector3();
   const normalFov = stage.camera.fov;
-  const drawFrame = (realSeconds: number, elapsed: number): void => {
+  const updateSceneForFrame = (elapsed: number): void => {
     const poseTime = sim.time - CONFIG.dt + owed;
     const prior = cabin;
     cabin = inside === 'off' || inside === 'departures'
@@ -666,6 +681,8 @@ async function start(): Promise<void> {
     // Whatever moves on its own, the water and the lights that flash, keeps the simulation's time
     // as drawn, as people standing about do, so that nothing moves while it is paused.
     world.update(poseTime, stage.day, { wind: sim.airside.wind.at(poseTime), height: canvas.height, fov: stage.camera.fov, fog: stage.fogDensity, lamp: stage.lampGain });
+  };
+  const finishDrawFrame = (realSeconds: number): void => {
     stage.render();
     if (baggageRoom.isOpen) baggageRoom.draw(realSeconds);
     hud.update({ secondsOfDay, speed, fps, presetId, inside, panels });
@@ -693,6 +710,10 @@ async function start(): Promise<void> {
       nextPanels = realSeconds + 1;
       refreshPanels();
     }
+  };
+  const drawFrame = (realSeconds: number, elapsed: number): void => {
+    updateSceneForFrame(elapsed);
+    finishDrawFrame(realSeconds);
   };
   let nextPanels = 0;
 
@@ -740,8 +761,9 @@ async function start(): Promise<void> {
     const box = canvas.getBoundingClientRect();
     return { x: box.left + ((p.x + 1) / 2) * box.width, y: box.top + ((1 - p.y) / 2) * box.height, onScreen: p.z > -1 && p.z < 1 && Math.abs(p.x) < 1 && Math.abs(p.y) < 1 };
   };
-  window.__sfo = {
-    ready: true,
+  const sfoHandle: Record<string, unknown> = {
+    ready: false,
+    loadTimings,
     gpu,
     layout,
     stage,
@@ -869,6 +891,7 @@ async function start(): Promise<void> {
       person: c.person,
     })),
   };
+  window.__sfo = sfoHandle;
   window.render_game_to_text = () =>
     JSON.stringify({
       clock: formatClock(secondsOfDay, true),
@@ -897,7 +920,16 @@ async function start(): Promise<void> {
   };
 
   progress(1, 'Ready');
-  drawFrame(0, 0);
+  const tFirstDraw = performance.now();
+  updateSceneForFrame(0);
+  const tCompile = performance.now();
+  // Compile WebGL programs in parallel across worker threads (KHR_parallel_shader_compile) before the first draw.
+  await stage.renderer.compileAsync(stage.scene, stage.camera);
+  mark('compileAsync', tCompile);
+  finishDrawFrame(0);
+  mark('firstDraw', tFirstDraw);
+  mark('totalStart', tStart);
+  sfoHandle.ready = true;
   requestAnimationFrame(frame);
   loading.classList.add('done');
   canvas.focus();

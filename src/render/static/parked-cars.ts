@@ -69,6 +69,7 @@ function paintLines(lots: readonly ParkingLot[]): THREE.Mesh[] {
         .replace('#include <common>', '#include <common>\nvarying float vAway;')
         .replace('#include <color_fragment>', `#include <color_fragment>\ndiffuseColor.a *= 1.0 - smoothstep(${LINES_FADE[0].toFixed(1)}, ${LINES_FADE[1].toFixed(1)}, vAway);`);
     };
+    material.customProgramCacheKey = () => 'parking-lines-fade';
     return material;
   };
   const meshes = [decalMesh(ground, ORDER.paint, fading(ofTheGround(decalMaterial({ transparent: true }))), 'parking-lines')];
@@ -136,6 +137,7 @@ export class ParkedCars {
         .replace('#include <common>', '#include <common>\nuniform float modelReach;')
         .replace('#include <project_vertex>', '#include <project_vertex>\n#ifdef USE_INSTANCING\nif (distance(instanceMatrix[3].xyz, cameraPosition) < modelReach) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n#endif');
     };
+    material.customProgramCacheKey = () => 'parked-far';
     const shape = farShape();
     const byBlock = new Map<string, number[]>();
     cars.forEach((car, index) => {

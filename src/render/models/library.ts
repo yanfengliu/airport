@@ -181,26 +181,59 @@ export function flatMaterial(): THREE.MeshLambertMaterial {
   return new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
 }
 
+function slotMaskWords(slots: readonly number[]): [number, number, number, number] {
+  let m0 = 0;
+  let m1 = 0;
+  let m2 = 0;
+  let m3 = 0;
+  for (let i = 0; i < slots.length; i += 1) {
+    const s = slots[i];
+    if (s >= 0 && s < 30) m0 |= 1 << s;
+    else if (s >= 30 && s < 60) m1 |= 1 << (s - 30);
+    else if (s >= 60 && s < 90) m2 |= 1 << (s - 60);
+    else if (s >= 90 && s < 120) m3 |= 1 << (s - 90);
+  }
+  return [m0, m1, m2, m3];
+}
+
+const SLOT_MASK_GLSL = `attribute float slot;
+uniform int uSlotMask0;
+uniform int uSlotMask1;
+uniform int uSlotMask2;
+uniform int uSlotMask3;
+bool slotInMask(float s) {
+  int si = int(s + 0.5);
+  if (si < 0 || si >= 120) return false;
+  int word = si < 30 ? uSlotMask0 : (si < 60 ? uSlotMask1 : (si < 90 ? uSlotMask2 : uSlotMask3));
+  int bit = si - (si < 30 ? 0 : (si < 60 ? 30 : (si < 90 ? 60 : 90)));
+  return ((word >> bit) & 1) != 0;
+}`;
+
 /**
  * The flat look with some colour slots painted per instance: the vertices of `slots` take the
  * instance's colour (InstancedMesh.setColorAt), the rest keep the colour they were made with. An
- * airline's colour on an airliner's tail, a vehicle's paint.
+ * airline's colour on an airliner's tail, a vehicle's paint. Uses a uniform bitmask so every
+ * painted model shares one compiled WebGL program.
  */
 export function paintedMaterial(slots: readonly number[]): THREE.MeshLambertMaterial {
   const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
-  const test = slots.length ? slots.map((s) => `abs(slot - ${s.toFixed(1)}) < 0.5`).join(' || ') : 'false';
+  const [m0, m1, m2, m3] = slotMaskWords(slots);
   material.onBeforeCompile = (shader) => {
+    shader.uniforms.uSlotMask0 = { value: m0 };
+    shader.uniforms.uSlotMask1 = { value: m1 };
+    shader.uniforms.uSlotMask2 = { value: m2 };
+    shader.uniforms.uSlotMask3 = { value: m3 };
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float slot;')
+      .replace('#include <common>', `#include <common>\n${SLOT_MASK_GLSL}`)
       .replace(
         '#include <color_vertex>',
         `vColor = vec4(color.rgb, 1.0);
 #ifdef USE_INSTANCING_COLOR
-        if (${test}) vColor.rgb = instanceColor.rgb;
+        if (slotInMask(slot)) vColor.rgb = instanceColor.rgb;
 #endif`,
       );
   };
-  material.customProgramCacheKey = () => `painted-${slots.join(',')}`;
+  material.customProgramCacheKey = () => 'painted';
   return material;
 }
 
@@ -211,16 +244,20 @@ export function paintedMaterial(slots: readonly number[]): THREE.MeshLambertMate
  */
 export function glowingMaterial(slots: readonly number[], emissive: number): THREE.MeshLambertMaterial {
   const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, emissive, emissiveIntensity: 0 });
-  const test = slots.length ? slots.map((s) => `abs(slot - ${s.toFixed(1)}) < 0.5`).join(' || ') : 'false';
+  const [m0, m1, m2, m3] = slotMaskWords(slots);
   material.onBeforeCompile = (shader) => {
+    shader.uniforms.uSlotMask0 = { value: m0 };
+    shader.uniforms.uSlotMask1 = { value: m1 };
+    shader.uniforms.uSlotMask2 = { value: m2 };
+    shader.uniforms.uSlotMask3 = { value: m3 };
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float slot;\nvarying float vGlow;')
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvGlow = (${test}) ? 1.0 : 0.0;`);
+      .replace('#include <common>', `#include <common>\n${SLOT_MASK_GLSL}\nvarying float vGlow;`)
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = slotInMask(slot) ? 1.0 : 0.0;');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying float vGlow;')
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vGlow;');
   };
-  material.customProgramCacheKey = () => `glowing-${slots.join(',')}`;
+  material.customProgramCacheKey = () => 'glowing';
   return material;
 }
 
@@ -363,6 +400,8 @@ export function shareBaseGeometry({ geometry: source, lining }: Pick<Model, 'geo
 
 /** Initial instance storage per Crowd; doubles on demand up to `capacity`. */
 const CROWD_INITIAL = 64;
+const poseTextures = new WeakMap<Model, THREE.DataTexture>();
+const outfitTextures = new WeakMap<Float32Array, THREE.DataTexture>();
 
 /**
  * A character model drawn for many people at once: each instance carries a pose frame and an
@@ -390,10 +429,19 @@ export class Crowd {
     const info = model.info;
     const bones = info.bones ?? 1;
     const frames = model.poses!.length / (bones * 12);
-    const poses = this.poseTexture = new THREE.DataTexture(model.poses!, bones * 3, frames, THREE.RGBAFormat, THREE.FloatType);
-    poses.needsUpdate = true;
-    const table = new THREE.DataTexture(outfits, info.palette.length / 3, OUTFITS, THREE.RGBAFormat, THREE.FloatType);
-    table.needsUpdate = true;
+    let poses = poseTextures.get(model);
+    if (!poses) {
+      poses = new THREE.DataTexture(model.poses!, bones * 3, frames, THREE.RGBAFormat, THREE.FloatType);
+      poses.needsUpdate = true;
+      poseTextures.set(model, poses);
+    }
+    this.poseTexture = poses;
+    let table = outfitTextures.get(outfits);
+    if (!table) {
+      table = new THREE.DataTexture(outfits, info.palette.length / 3, OUTFITS, THREE.RGBAFormat, THREE.FloatType);
+      table.needsUpdate = true;
+      outfitTextures.set(outfits, table);
+    }
     const geometry = shareBaseGeometry(model);
     this.look = new THREE.InstancedBufferAttribute(new Float32Array(initial * 4), 4);
     this.look.setUsage(THREE.DynamicDrawUsage);

@@ -625,7 +625,7 @@ export function buildInstancedBlocks(
 /** Fast spatial spacing tracker so trees across adjacent lots never jam together. */
 export class SpacingGrid {
   private readonly cell: number;
-  private readonly cells = new Map<string, [number, number][]>();
+  private readonly cells = new Map<number, number[]>();
 
   constructor(cell: number) {
     this.cell = cell;
@@ -636,12 +636,13 @@ export class SpacingGrid {
     const cy = Math.floor(y / this.cell);
     const r2 = minDist * minDist;
     for (let gx = cx - 1; gx <= cx + 1; gx += 1) {
+      const base = (gx + 32768) * 65536;
       for (let gy = cy - 1; gy <= cy + 1; gy += 1) {
-        const list = this.cells.get(`${gx},${gy}`);
+        const list = this.cells.get(base + (gy + 32768));
         if (!list) continue;
-        for (const [px, py] of list) {
-          const dx = px - x;
-          const dy = py - y;
+        for (let i = 0; i < list.length; i += 2) {
+          const dx = list[i] - x;
+          const dy = list[i + 1] - y;
           if (dx * dx + dy * dy < r2) return false;
         }
       }
@@ -650,20 +651,20 @@ export class SpacingGrid {
   }
 
   add(x: number, y: number): void {
-    const k = `${Math.floor(x / this.cell)},${Math.floor(y / this.cell)}`;
+    const k = (Math.floor(x / this.cell) + 32768) * 65536 + (Math.floor(y / this.cell) + 32768);
     let list = this.cells.get(k);
     if (!list) {
       list = [];
       this.cells.set(k, list);
     }
-    list.push([x, y]);
+    list.push(x, y);
   }
 }
 
 /** Deduplicate shared property-line fences so neighbouring yards share one clean fence instead of a double-fence alley. */
 class FenceDeduper {
   private readonly cell = 12;
-  private readonly cells = new Map<string, { x0: number; y0: number; x1: number; y1: number; tx: number; ty: number }[]>();
+  private readonly cells = new Map<number, number[]>();
 
   /** Return true if a nearly parallel fence already exists within `tol` metres of this segment's span. */
   hasParallelNear(x0: number, y0: number, x1: number, y1: number, tol = 1.1): boolean {
@@ -677,20 +678,24 @@ class FenceDeduper {
     const my = (y0 + y1) * 0.5;
     const cx = Math.floor(mx / this.cell);
     const cy = Math.floor(my / this.cell);
+    const tol2 = tol * tol;
     for (let gx = cx - 1; gx <= cx + 1; gx += 1) {
+      const base = (gx + 32768) * 65536;
       for (let gy = cy - 1; gy <= cy + 1; gy += 1) {
-        const list = this.cells.get(`${gx},${gy}`);
+        const list = this.cells.get(base + (gy + 32768));
         if (!list) continue;
-        for (const s of list) {
-          if (Math.abs(tx * s.tx + ty * s.ty) < 0.88) continue;
-          // Distance from our midpoint to existing segment's line & bounded span.
-          const sdx = s.x1 - s.x0;
-          const sdy = s.y1 - s.y0;
+        for (let i = 0; i < list.length; i += 6) {
+          if (Math.abs(tx * list[i + 4] + ty * list[i + 5]) < 0.88) continue;
+          const sx0 = list[i];
+          const sy0 = list[i + 1];
+          const sdx = list[i + 2] - sx0;
+          const sdy = list[i + 3] - sy0;
           const l2 = sdx * sdx + sdy * sdy || 1;
-          const t = Math.max(0, Math.min(1, ((mx - s.x0) * sdx + (my - s.y0) * sdy) / l2));
-          const px = s.x0 + sdx * t;
-          const py = s.y0 + sdy * t;
-          if (Math.hypot(mx - px, my - py) < tol) return true;
+          const dot = (mx - sx0) * sdx + (my - sy0) * sdy;
+          const t = dot <= 0 ? 0 : dot >= l2 ? 1 : dot / l2;
+          const ex = mx - (sx0 + sdx * t);
+          const ey = my - (sy0 + sdy * t);
+          if (ex * ex + ey * ey < tol2) return true;
         }
       }
     }
@@ -704,13 +709,13 @@ class FenceDeduper {
     if (len < 0.3) return;
     const mx = (x0 + x1) * 0.5;
     const my = (y0 + y1) * 0.5;
-    const k = `${Math.floor(mx / this.cell)},${Math.floor(my / this.cell)}`;
+    const k = (Math.floor(mx / this.cell) + 32768) * 65536 + (Math.floor(my / this.cell) + 32768);
     let list = this.cells.get(k);
     if (!list) {
       list = [];
       this.cells.set(k, list);
     }
-    list.push({ x0, y0, x1, y1, tx: dx / len, ty: dy / len });
+    list.push(x0, y0, x1, y1, dx / len, dy / len);
   }
 }
 
