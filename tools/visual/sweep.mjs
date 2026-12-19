@@ -18,10 +18,16 @@
 // right-drag from a preset, so the input path is exercised and not only the camera state. At each
 // time of day the cut-away is then taken close up inside: a gate's seating, a checkpoint, check-in
 // and a claim hall, the camera put on the busiest of each by the page's handle.
+// After each capture, the jump check (jumps.mjs): the view drawn again with the eye turned by a
+// hair, and any block of the picture that changes as only surfaces that fight do is an error, its
+// picture saved beside the capture as <name>-jumps.png. Before the first, the check is shown a sheet
+// laid down to fight, and must find it. Pixels that changed between two pictures drawn with nothing
+// changed are left out of the jumps and kept in the manifest as `moved`.
 // Writes manifest.json beside the captures: the view each one ended at, frames per second, the
-// GPU that drew it, and any console errors. Then measures the frame rate at the morning peak at
-// 1920×1080 with the clock running at 1× and 60× in the busiest views. Exits 1 if the page logged
-// an error, drew on a software renderer, or ran slower than 45 frames a second at 1× or 20 at 60×.
+// GPU that drew it, its jumps, and any console errors. Then measures the frame rate at the morning
+// peak at 1920×1080 with the clock running at 1× and 60× in the busiest views. Exits 1 if the page
+// logged an error, drew on a software renderer, showed a sheet that fights, or ran slower than 45
+// frames a second at 1× or 20 at 60×.
 // Last, deletes all but the newest 100 images under artifacts/, this run kept whole (prune.ts).
 
 import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
@@ -29,6 +35,7 @@ import { createServer } from 'node:http';
 import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { BLOCK, MOST, TURN, jumps, jumpsWithSheet, steady } from './jumps.mjs';
 import { ARTIFACTS, prune, report, sweepFolder } from './prune.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -109,12 +116,23 @@ try {
     await page.waitForTimeout(settle);
   };
   const captures = [];
+  let proof = null;
   const capture = async (name, extra = {}) => {
     const file = `${name}.png`;
     await page.screenshot({ path: join(outDir, file) });
     const info = await page.evaluate(() => ({ view: window.__sfo.view(), fps: window.__sfo.fps(), render: window.__sfo.renderInfo(), text: window.render_game_to_text() }));
-    captures.push({ file, ...extra, view: info.view, fps: Math.round(info.fps * 10) / 10, render: info.render, state: JSON.parse(info.text) });
-    console.log(`  ${file}  ${Math.round(info.fps)} fps, ${info.render.calls} calls, ${info.render.triangles} triangles`);
+    if (!proof) {
+      // A check never seen to fail may be blind: first show it a sheet laid down to fight.
+      proof = await jumpsWithSheet(page);
+      console.log(`  jump check shown a sheet that fights: ${proof.over.length} blocks over ${MOST}, worst ${proof.worst}`);
+      if (proof.blank || steady(proof)) errors.push(`jumps: a sheet laid down to fight in ${name} was not found (${proof.blank ? 'the canvas read blank' : `worst block ${proof.worst}`}), so the check cannot be trusted`);
+    }
+    const jumped = await jumps(page);
+    if (jumped.png) writeFileSync(join(outDir, `${name}-jumps.png`), Buffer.from(jumped.png, 'base64'));
+    if (jumped.blank) errors.push(`jumps: the canvas of ${name} read blank, so nothing was measured`);
+    else if (!steady(jumped)) errors.push(`z-fighting: ${name} has ${jumped.over.length} blocks of ${BLOCK}×${BLOCK} in which more than ${MOST} pixels jump when the eye turns ${TURN}°, worst ${jumped.worst} (${name}-jumps.png)`);
+    captures.push({ file, ...extra, view: info.view, fps: Math.round(info.fps * 10) / 10, render: info.render, jumps: { worst: jumped.worst, over: jumped.over.length, moved: jumped.moved }, state: JSON.parse(info.text) });
+    console.log(`  ${file}  ${Math.round(info.fps)} fps, ${info.render.calls} calls, ${info.render.triangles} triangles, jumps ${jumped.worst}${jumped.moved ? ` (${jumped.moved} pixels moved while paused)` : ''}${jumped.over.length ? `  ${jumped.over.length} BLOCKS OVER ${MOST}` : ''}`);
   };
 
   const presetIds = await page.$$eval('[data-preset]', (nodes) => nodes.map((n) => n.dataset.preset));
@@ -257,7 +275,9 @@ try {
     await perfPage.close();
   }
 
-  writeFileSync(join(outDir, 'manifest.json'), `${JSON.stringify({ stamp, size: [width, height], gpu, loadMs, seed, slowestFps: slowest, performance: perf, errors, captures }, null, 2)}\n`);
+  const worstJumps = captures.reduce((w, c) => (c.jumps.worst > w.jumps.worst ? c : w), captures[0]);
+  writeFileSync(join(outDir, 'manifest.json'), `${JSON.stringify({ stamp, size: [width, height], gpu, loadMs, seed, slowestFps: slowest, jumps: { turn: TURN, block: BLOCK, most: MOST, sheet: proof && { worst: proof.worst, over: proof.over.length }, worst: worstJumps && { file: worstJumps.file, worst: worstJumps.jumps.worst } }, performance: perf, errors, captures }, null, 2)}\n`);
+  if (worstJumps) console.log(`jumps: worst block ${worstJumps.jumps.worst} of ${BLOCK * BLOCK} pixels, in ${worstJumps.file}; the sheet that fights gave ${proof?.worst}`);
   console.log(`${captures.length} captures in ${outDir}; slowest paused ${slowest} fps; running at the morning peak, slowest ${perf.length ? Math.min(...perf.map((p) => p.fps)) : "-"} fps`);
 } catch (error) {
   errors.push(`sweep: ${error.message}`);

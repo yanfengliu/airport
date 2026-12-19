@@ -32,6 +32,7 @@ import { CEILING } from '../render/models/cabin-bin.ts';
 import { loadModels, type Models } from '../render/models/library.ts';
 import { Stage, approachHaze, hazeFor } from '../render/stage.ts';
 import { buildStaticWorld, lampLevel } from '../render/world.ts';
+import { disposeSheet, fightingSheet } from '../render/fighting-sheet.ts';
 import { signalSites } from '../render/road-signal-sites.ts';
 import { formatClock } from '../shared/sun.ts';
 import { CONFIG } from '../sim/config.ts';
@@ -763,6 +764,8 @@ async function start(): Promise<void> {
     const box = canvas.getBoundingClientRect();
     return { x: box.left + ((p.x + 1) / 2) * box.width, y: box.top + ((1 - p.y) / 2) * box.height, onScreen: p.z > -1 && p.z < 1 && Math.abs(p.x) < 1 && Math.abs(p.y) < 1 };
   };
+  // For the visual sweep's jump check, which must see it fail once (src/render/fighting-sheet.ts).
+  let sheet: THREE.Group | null = null;
   const sfoHandle: Record<string, unknown> = {
     ready: false,
     loadTimings,
@@ -777,6 +780,20 @@ async function start(): Promise<void> {
     sim: () => sim,
     fps: () => fps,
     renderInfo: () => ({ calls: stage.renderer.info.render.calls, triangles: stage.renderer.info.render.triangles }),
+    /**
+     * Lay down (true) or take away (false) a sheet that fights, a third of the way from the point
+     * looked at to the camera, where nothing stands between them and it, a quarter of the camera's
+     * distance across. Only for the jump check to prove it can fail; nothing in the app calls it.
+     */
+    fightingSheet: (on: boolean) => {
+      if (sheet) disposeSheet(sheet);
+      sheet = null;
+      if (!on) return;
+      const v = camera.view();
+      const at = new THREE.Vector3(v.x, v.h ?? 0, -v.y).lerp(stage.camera.position, 1 / 3);
+      sheet = fightingSheet(at, v.distance / 4);
+      stage.scene.add(sheet);
+    },
     ops: () => opsSnapshot(sim),
     /** What is drawn: the terminal roofs, each cut-away level, the walkers; and the weather's haze. */
     layers: () => ({
