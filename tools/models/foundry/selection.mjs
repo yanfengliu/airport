@@ -18,3 +18,26 @@ export const retail = [
   'chocolate-confection-gondola', 'airport-electronics-kiosk', 'duty-free-perfume-display',
   'souvenir-gift-carousel','airport-coffee-condiment-bar','airport-pastry-vitrine',
 ];
+export const gardenPatio = [
+  'cedar-adirondack-chair', 'teak-poolside-chaise-lounger', 'stone-garden-fire-pit',
+  'picnic-table-umbrella-set', 'curved-arc-hammock-stand', 'cantilever-patio-parasol',
+  'slatted-teak-garden-bench', 'wrought-iron-bistro-table', 'folding-teak-bistro-chair',
+];
+export const gardenStructures = ['garden-pergola-archway', 'garden-potting-shed'];
+export const gardenFlora = ['cedar-raised-garden-bed', 'terracotta-tiered-planter'];
+export const gardenTools = ['vintage-garden-wheelbarrow', 'push-reel-lawn-mower'];
+export const sportsPlay = ['street-basketball-hoop'];
+export const streetCivic = ['three-bin-recycling-bank'];
+export const peninsulaYardPlay = [
+  'backyard-trampoline', 'wooden-swing-set', 'inflatable-kiddie-pool', 'pool-float-ring-set',
+  'backyard-bbq-grill-station', 'kids-wooden-sandbox', 'backyard-doghouse',
+  'backyard-soccer-goal', 'kids-ride-on-toy-car',
+];
+export const peninsulaTrees = [
+  'california-coast-live-oak', 'peninsula-broadleaf-tree', 'italian-cypress-tree',
+  'ornamental-flowering-tree', 'california-garden-shrub',
+];
+export const peninsulaHouses = [
+  'peninsula-california-ranch', 'peninsula-craftsman-bungalow', 'peninsula-spanish-mission',
+  'peninsula-midcentury-eichler', 'peninsula-two-story-bay',
+];

@@ -6,13 +6,16 @@ import {pathToFileURL,fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {Group} from 'three';
 import {compactProp} from './foundry/pack-mesh.mjs';
-import {luggageGrips,retail} from './foundry/selection.mjs';
+import {
+  gardenFlora, gardenPatio, gardenStructures, gardenTools, luggageGrips,
+  peninsulaHouses, peninsulaTrees, peninsulaYardPlay, retail, sportsPlay, streetCivic,
+} from './foundry/selection.mjs';
 
 const repo=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
 const maker=resolve(process.argv[2]??resolve(repo,'../3d-maker'));
 const sourceRevision=()=>execFileSync('git',['-C',maker,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
 const assertClean=()=>{
-  const status=execFileSync('git',['-C',maker,'status','--porcelain','--','src','LICENSE'],{encoding:'utf8'});
+  const status=execFileSync('git',['-C',maker,'status','--porcelain','--','src/models','LICENSE'],{encoding:'utf8'});
   if(status.trim())throw Error('The catalog sources must match the recorded commit. Use a clean 3d-maker checkout.');
 };
 assertClean();
@@ -31,21 +34,42 @@ const source=rel=>import(new URL('src/'+rel,url));
 const {finishes}=await source('models/parts.ts');
 const {airportLuggagePack}=await source('models/expansion/packs/airport-luggage.ts');
 const {airportStoreRetailPack}=await source('models/expansion/packs/airport-store-retail.ts');
+const {gardenPatioPack}=await source('models/expansion/packs/garden-patio.ts');
+const {gardenStructuresPack}=await source('models/expansion/packs/garden-structures.ts');
+const {gardenFloraPack}=await source('models/expansion/packs/garden-flora.ts');
+const {gardenToolsPack}=await source('models/expansion/packs/garden-tools.ts');
+const {sportsPlayPack}=await source('models/expansion/packs/sports-play.ts');
+const {streetCivicPack}=await source('models/expansion/packs/street-civic.ts');
+const {peninsulaYardPlayPack}=await source('models/expansion/packs/peninsula-yard-play.ts');
+const {peninsulaTreesPack}=await source('models/expansion/packs/peninsula-trees.ts');
+const {peninsulaHousesPack}=await source('models/expansion/packs/peninsula-houses.ts');
 const out=resolve(repo,'public/models/foundry');
 mkdirSync(out,{recursive:true});
 const entries=[];
-function build(def){
+function build(def,detail=false){
   const root=new Group(),params=Object.fromEntries((def.params??[]).map(p=>[p.name,p.default]));
-  def.build(root,finishes({primary:def.primary,accent:def.accent,quality:'standard'}),false,params);
+  def.build(root,finishes({primary:def.primary,accent:def.accent,quality:'standard'}),detail,params);
   root.updateMatrixWorld(true);
   return root;
 }
-for(const [pack,ids] of [[airportLuggagePack,Object.keys(luggageGrips)],[airportStoreRetailPack,retail]]){
+for(const [pack,ids,detail] of [
+  [airportLuggagePack,Object.keys(luggageGrips),false],
+  [airportStoreRetailPack,retail,false],
+  [gardenPatioPack,gardenPatio,true],
+  [gardenStructuresPack,gardenStructures,true],
+  [gardenFloraPack,gardenFlora,true],
+  [gardenToolsPack,gardenTools,true],
+  [sportsPlayPack,sportsPlay,true],
+  [streetCivicPack,streetCivic,true],
+  [peninsulaYardPlayPack,peninsulaYardPlay,true],
+  [peninsulaTreesPack,peninsulaTrees,true],
+  [peninsulaHousesPack,peninsulaHouses,true],
+]){
   for(const id of ids){
     const def=pack.find(d=>d.id===id);
     if(!def)throw Error('Missing Form Foundry catalog entry '+id);
-    const row=compactProp(build(def),def,out,luggageGrips[id]);
-    entries.push(row);console.log(id,row.triangles,row.bytes,row.grip??'');
+    const row=compactProp(build(def,detail),def,out,luggageGrips[id]);
+    entries.push(row);console.log(id,row.triangles,row.bytes,row.size.map(n=>n.toFixed(2)).join('x'),row.grip??'');
   }
 }
 const helper=resolve(repo,'tools/models/foundry-people.ts');

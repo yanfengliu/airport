@@ -129,7 +129,7 @@ function fitWaistband(info: ModelInfo, position: Float32Array, bone: Uint8Array,
 }
 
 /** A model from its entry in index.json and the contents of its file. */
-export function decode(info: ModelInfo, data: ArrayBuffer): Model {
+export function decode(info: ModelInfo, data: ArrayBuffer, raw = false): Model {
   const n = info.vertices;
   const q = new Int16Array(data, 0, n * 3);
   const position = new Float32Array(n * 3);
@@ -151,12 +151,12 @@ export function decode(info: ModelInfo, data: ArrayBuffer): Model {
   at += count * (wide ? 4 : 2);
   at = Math.ceil(at / 4) * 4;
   const poses = info.bones ? new Float32Array(data.slice(at)) : null;
-  if (bones) {
+  if (!raw && bones) {
     tuckShirt(info, position, bones, slots);
     fitWaistband(info, position, bones, slots);
     bones = fitSatchel(info, position, bones, slots);
   }
-  if (info.source === 'form-foundry' && info.humanBase && info.parts && bones) {
+  if (!raw && info.source === 'form-foundry' && info.humanBase && info.parts && bones) {
     fitChest(info.id, info.parts, position, bones, slots);
     fitHeadset(info.id, info.parts, position, bones, slots);
   }

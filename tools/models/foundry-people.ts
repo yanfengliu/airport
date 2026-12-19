@@ -15,7 +15,7 @@ export function convertFoundryPerson(root: Group, def: Definition, out: string):
   const human=original.find(m=>m.id===donor);
   if(!human)throw Error('Missing wardrobe performer '+donor);
   const data=readFileSync(new URL(human.file,dir));
-  const base=decode(human,data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength));
+  const base=decode(human,data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength),true);
   const fit=new WardrobeFit(base),geometry=base.geometry;
   const positions=Array.from(geometry.getAttribute('position').array);
   const bones=Array.from(geometry.getAttribute('bone').array);
