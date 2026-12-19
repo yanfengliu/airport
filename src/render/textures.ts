@@ -667,3 +667,86 @@ export function facadeTextures(): FacadeTextures {
     flatRoof,
   };
 }
+
+let cachedLawn: THREE.CanvasTexture | null = null;
+let cachedYardPaving: THREE.CanvasTexture | null = null;
+let cachedFencePlanks: THREE.CanvasTexture | null = null;
+
+/** Crisp mowed suburban turf texture (tiles every 6 m, multiplies per-lot lawn vertex colour). */
+export function lawnTexture(): THREE.CanvasTexture {
+  if (cachedLawn) return cachedLawn;
+  const n = 256;
+  const [c, ctx] = makeCanvas(n, n);
+  const coarse = tileNoise(n, 7103, 3, 6);
+  const fine = tileNoise(n, 7309, 3, 28);
+  const img = ctx.createImageData(n, n);
+  for (let y = 0; y < n; y += 1) {
+    // Soft 1.5 m alternating lawnmower bands along local yard width.
+    const band = Math.sin((y / n) * Math.PI * 4) * 0.045;
+    for (let x = 0; x < n; x += 1) {
+      const idx = y * n + x;
+      const g = 0.91 + band + (coarse[idx] - 0.5) * 0.14 + (fine[idx] - 0.5) * 0.16;
+      const r = Math.max(0, Math.min(255, Math.round(g * 248)));
+      const gr = Math.max(0, Math.min(255, Math.round(g * 255)));
+      const b = Math.max(0, Math.min(255, Math.round(g * 242)));
+      img.data[idx * 4] = r;
+      img.data[idx * 4 + 1] = gr;
+      img.data[idx * 4 + 2] = b;
+      img.data[idx * 4 + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  cachedLawn = metres(finish(c), 6, 6);
+  return cachedLawn;
+}
+
+/** Light broom-finished residential concrete with subtle expansion joints (tiles every 3.6 m). */
+export function yardPavingTexture(): THREE.CanvasTexture {
+  if (cachedYardPaving) return cachedYardPaving;
+  const n = 256;
+  const [c, ctx] = makeCanvas(n, n);
+  const grain = tileNoise(n, 8111, 3, 24);
+  const img = ctx.createImageData(n, n);
+  for (let i = 0; i < n * n; i += 1) {
+    const v = Math.max(0, Math.min(255, Math.round((0.92 + (grain[i] - 0.5) * 0.14) * 255)));
+    img.data[i * 4] = v;
+    img.data[i * 4 + 1] = v;
+    img.data[i * 4 + 2] = Math.max(0, v - 3);
+    img.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  // Subtle concrete control joints every 1.8 m (128 px).
+  ctx.fillStyle = 'rgba(40,42,46,0.18)';
+  ctx.fillRect(0, 0, n, 2);
+  ctx.fillRect(0, 128, n, 2);
+  ctx.fillRect(0, 0, 2, n);
+  ctx.fillRect(128, 0, 2, n);
+  cachedYardPaving = metres(finish(c), 3.6, 3.6);
+  return cachedYardPaving;
+}
+
+/** Vertical redwood/cedar privacy-fence planks with board seams and top rail (tiles 2.4 m x 1.8 m). */
+export function fencePlankTexture(): THREE.CanvasTexture {
+  if (cachedFencePlanks) return cachedFencePlanks;
+  const n = 128;
+  const [c, ctx] = makeCanvas(n, n);
+  const random = lcg(9203);
+  const boards = 16;
+  const bw = n / boards;
+  for (let i = 0; i < boards; i += 1) {
+    const tone = 210 + Math.floor(random() * 44);
+    ctx.fillStyle = `rgb(${tone},${Math.round(tone * 0.97)},${Math.round(tone * 0.93)})`;
+    ctx.fillRect(i * bw, 0, bw - 1, n);
+    // Vertical plank seam.
+    ctx.fillStyle = 'rgba(28,20,14,0.34)';
+    ctx.fillRect(i * bw + bw - 1, 0, 1, n);
+  }
+  // Subtle top cap shadow & mid backing rail shadow.
+  ctx.fillStyle = 'rgba(24,18,12,0.24)';
+  ctx.fillRect(0, 0, n, 5);
+  ctx.fillStyle = 'rgba(24,18,12,0.12)';
+  ctx.fillRect(0, 56, n, 4);
+  ctx.fillRect(0, n - 12, n, 12);
+  cachedFencePlanks = metres(finish(c), 2.4, 1.8);
+  return cachedFencePlanks;
+}

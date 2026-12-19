@@ -8,6 +8,7 @@ import { courtyard3 } from '../shared/courtyard3.ts';
 import type { Building, Layout, TerminalBuilding } from '../shared/layout.ts';
 import { pavingOf } from '../shared/paving.ts';
 import { overArrivalsCurbs } from '../shared/over-arrivals-curbs.ts';
+import type { ParkedCar } from '../shared/parking.ts';
 import { pierless } from '../shared/piers.ts';
 import { cuttings } from '../shared/road-cuttings.ts';
 import { insidePolygon } from '../sim/terminal/fittings.ts';
@@ -26,10 +27,12 @@ import { buildKitBuildings, kitBuildings } from './static/kit-buildings.ts';
 import { buildGround } from './static/ground.ts';
 import { buildTower } from './static/landmarks.ts';
 import { buildRail } from './static/rail.ts';
+import { buildResidentialYards } from './static/residential-yards.ts';
 import { buildRoadLamps } from './static/road-lamps.ts';
 import type { SignalSite } from './road-signal-sites.ts';
 import { ELEVATED_FROM, buildRoads } from './static/roads.ts';
 import { INTERNATIONAL_MAIN_HALL, buildTerminalShells } from './static/terminals.ts';
+import { planResidentialYards } from './static/yard-layout.ts';
 import { facadeTextures } from './textures.ts';
 
 /** Running lights come on through dusk before the sky is fully dark. */
@@ -59,6 +62,8 @@ export interface StaticWorld {
   bridgeEnds: BridgeEnd[];
   /** Kit buildings placed in this static world, reused for roof parking decks. */
   kit: ReturnType<typeof kitBuildings> | null;
+  /** Family vehicles parked in residential driveways (rendered alongside car parks via ParkedCars). */
+  drivewayCars: ParkedCar[];
   /** Fixed lights, and the moving ones other layers add each frame between `begin` and `end`. */
   lights: Lights;
   /** What the Arrivals view leaves out, as it lies over the arrivals curbs, and leaving it out. */
@@ -143,7 +148,10 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map(), sig
   const kit = models.size ? kitBuildings(layout, new Map([...models].map(([id, m]) => [id, m.info.box]))) : null;
   if (kit) group.add(buildKitBuildings(kit.placements, models));
   const drawn = mappedBuildings(layout, kit?.replaced);
-  const buildings = buildBuildings({ ...layout.buildings, buildings: drawn.own }, facades, undefined, true, cutAway);
+  const yardPlan = planResidentialYards({ ...layout, buildings: { ...layout.buildings, buildings: drawn.own } });
+  const residentialYards = buildResidentialYards(yardPlan);
+  group.add(residentialYards.group);
+  const buildings = buildBuildings({ ...layout.buildings, buildings: drawn.own }, facades, undefined, true, cutAway, yardPlan);
   group.add(buildings.group);
   glows.push(...buildings.glows);
 
@@ -191,6 +199,7 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map(), sig
     fixedBridges: bridges.group,
     bridgeEnds: bridges.ends,
     kit,
+    drivewayCars: residentialYards.drivewayCars,
     lights,
     cutAway,
     update(seconds: number, day: number, view: FrameView): void {

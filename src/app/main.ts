@@ -160,10 +160,10 @@ async function start(): Promise<void> {
     if (poser?.of !== sim) poser = { of: sim, poser: new VehiclePoser(sim.roads!.net) };
     poser.poser.pose(vehicle, share, out);
   };
-  // Cars stand in the car parks on the ground and on the roofs of the multi-storey ones, as those are drawn.
+  // Cars stand in the car parks on the ground, on the roofs of the multi-storey ones, and in residential driveways.
   const kit = world.kit;
   const lots = [...parkingLots(layout), ...garageRoofs(layout, kit?.placements ?? [], kit?.replaced ?? new Set())];
-  const parked = new ParkedCars(lots, parkedCars(lots), models);
+  const parked = new ParkedCars(lots, [...parkedCars(lots), ...world.drivewayCars], models);
   const trainLayer = new TrainLayer(models);
   const railPassengers = new RailPassengers(models);
   const selectionPathLayer = new SelectionPathLayer();

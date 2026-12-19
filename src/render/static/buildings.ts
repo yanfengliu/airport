@@ -9,6 +9,7 @@ import { addHangarDetails, addLoadingDocks, addRooftopEquipment, addTankDome, ca
 import { solidMesh } from './common.ts';
 import type { CutAway } from './cut-away.ts';
 import { buildDetailedHouse, housePalette } from './house-geometry.ts';
+import { isDetailedPolygonHouse, type YardPlan } from './yard-layout.ts';
 
 /** A material whose emissive channel is switched on at night, and how bright it gets. */
 export interface NightGlow {
@@ -68,6 +69,7 @@ export function buildBuildings(
   skip: (b: Building) => boolean = () => false,
   houses = true,
   cut?: CutAway,
+  yards?: YardPlan,
 ): { group: THREE.Group; glows: NightGlow[] } {
   const group = new THREE.Group();
   group.name = 'buildings';
@@ -123,9 +125,10 @@ export function buildBuildings(
 
     if (b.kind === 'house') {
       // Rectangular residential footprints get full pitched 3D houses; larger L/U apartment blocks get residential facades + rooftop penthouses.
-      if (!b.minHeight && !(b.poly.holes?.length) && ob.area < 650 && ob.rectangularity >= 0.88 && ob.hl >= 2.2 && ob.hw >= 1.8) {
+      if (isDetailedPolygonHouse(b, ob)) {
         const fill = Math.sqrt(ob.rectangularity);
-        buildDetailedHouse(houseTargets, ob.cx, ob.cy, ob.hl * fill, ob.hw * fill, ob.rot, b.height, h);
+        const frontFace = yards?.byBuilding.get(b)?.frontFace;
+        buildDetailedHouse(houseTargets, ob.cx, ob.cy, ob.hl * fill, ob.hw * fill, ob.rot, b.height, h, frontFace);
         continue;
       }
       const pal = housePalette(h);
@@ -200,9 +203,10 @@ export function buildBuildings(
     const rot = data.boxes[i + 4];
     const height = data.boxes[i + 5];
     const h = hash(x, y);
+    const frontFace = yards?.byBoxIndex.get(i / 6)?.frontFace;
     // The ridge runs along the longer side.
-    if (hl >= hw) buildDetailedHouse(houseTargets, x, y, hl, hw, rot, height, h);
-    else buildDetailedHouse(houseTargets, x, y, hw, hl, rot + Math.PI / 2, height, h);
+    if (hl >= hw) buildDetailedHouse(houseTargets, x, y, hl, hw, rot, height, h, frontFace);
+    else buildDetailedHouse(houseTargets, x, y, hw, hl, rot + Math.PI / 2, height, h, frontFace);
   }
 
   const plainMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0 });

@@ -3,6 +3,16 @@
 // tight Peninsula rowhouses and side yards never clip into neighbouring homes or streets.
 
 import { MeshBuilder, mix, rgb, shade, type RGB } from '../builder.ts';
+import type { FrontFace } from './yard-layout.ts';
+
+export interface HouseFrontAnchors {
+  /** Offset along the right-handed street-parallel `side` axis for the front entry door, or null if none. */
+  doorSide: number | null;
+  /** Offset along `side` for the attached garage door centre, or null if no garage door. */
+  garageSide: number | null;
+  /** Half-width of the garage door opening (metres), or 0 if no garage door. */
+  garageHalf: number;
+}
 
 export interface HouseBuilders {
   /** Textured residential siding/stucco walls with multi-pane windows (lit at night, casts shadows). */
@@ -427,19 +437,22 @@ function addEntryDoor(
   eave: number,
   pal: HousePalette,
   withAwning: boolean,
+  maxProj = 0.34,
 ): void {
   const doorTop = Math.min(eave - 0.25, PLINTH_H + 2.08);
   if (doorTop <= PLINTH_H + 1.4) return;
   // Crisp flush door casing & painted door leaf (2 outward quads = 4 tris, proud by 3 & 5 cm).
   frontQuadV(trim, f, uCenter - 0.62, uCenter + 0.62, vWall + sign * 0.03, sign, PLINTH_H, doorTop + 0.1, pal.trim);
   frontQuadV(trim, f, uCenter - 0.48, uCenter + 0.48, vWall + sign * 0.055, sign, PLINTH_H + 0.02, doorTop, pal.door);
-  // Concrete front stoop (stays within 0.26 m of wall, inside overhang envelope).
-  const stepA = sign > 0 ? vWall : vWall - 0.26;
-  const stepB = sign > 0 ? vWall + 0.26 : vWall;
+  // Concrete front stoop (stays within overhang envelope).
+  const stoop = Math.min(0.26, maxProj);
+  const stepA = sign > 0 ? vWall : vWall - stoop;
+  const stepB = sign > 0 ? vWall + stoop : vWall;
   localBox(trim, f, uCenter - 0.72, uCenter + 0.72, stepA, stepB, 0, PLINTH_H, shade(pal.plinth, 1.08));
   if (withAwning && eave >= doorTop + 0.35) {
-    const awA = sign > 0 ? vWall : vWall - 0.34;
-    const awB = sign > 0 ? vWall + 0.34 : vWall;
+    const aw = Math.min(0.32, maxProj);
+    const awA = sign > 0 ? vWall : vWall - aw;
+    const awB = sign > 0 ? vWall + aw : vWall;
     localBox(trim, f, uCenter - 0.85, uCenter + 0.85, awA, awB, doorTop + 0.12, doorTop + 0.24, pal.trim, pal.roof, true);
   }
 }
@@ -649,8 +662,55 @@ function addPitchedRoof(
 }
 
 /**
+ * Exact entry-door and attached-garage anchor offsets along the street-parallel `side` axis
+ * (right-handed: side x front = +1), shared by `buildDetailedHouse` and `buildResidentialYards`
+ * so driveways and front walkways connect seamlessly to each house's actual doors.
+ */
+export function houseFrontAnchors(
+  hl: number,
+  hw: number,
+  height: number,
+  h: number,
+  frontFace: FrontFace,
+): HouseFrontAnchors {
+  const style = chooseHouseStyle(hl, hw, height, h);
+  if (style === 'shed' || frontFace === 'none') {
+    return { doorSide: null, garageSide: null, garageHalf: 0 };
+  }
+  const longFront = frontFace === '+v' || frontFace === '-v';
+  const sideHalf = longFront ? hl : hw;
+
+  if (style === 'crossGable' && longFront) {
+    const wingSplit = hl * 0.14;
+    const wingHalf = (hl - wingSplit) / 2;
+    return {
+      doorSide: (-hl + wingSplit) / 2,
+      garageSide: (wingSplit + hl) / 2,
+      garageHalf: Math.min(2.15, wingHalf * 0.72),
+    };
+  }
+
+  if (sideHalf < 3.0) {
+    return { doorSide: 0, garageSide: null, garageHalf: 0 };
+  }
+  const garageSign = frac(h * 27.3) < 0.5 ? 1 : -1;
+  const garageHalf = Math.min(2.1, Math.max(1.18, sideHalf * 0.34));
+  const garageSide = garageSign * (sideHalf - garageHalf - Math.min(0.65, sideHalf * 0.12));
+  const doorSide = -garageSign * Math.min(sideHalf - 0.95, Math.max(1.05, sideHalf * 0.38));
+  return { doorSide, garageSide, garageHalf };
+}
+
+/** Local frame whose +v axis points outward through `frontFace` and +u axis matches `side`. */
+function doorFrameOf(x: number, y: number, rot: number, frontFace: FrontFace): LocalFrame {
+  if (frontFace === '-v') return frameOf(x, y, rot + Math.PI);
+  if (frontFace === '+u') return frameOf(x, y, rot - Math.PI / 2);
+  if (frontFace === '-u') return frameOf(x, y, rot + Math.PI / 2);
+  return frameOf(x, y, rot);
+}
+
+/**
  * Build one detailed 3D residential house strictly inside its (hl, hw) footprint + modest roof eave.
- * Expects `hl >= hw` (ridge along local u-axis).
+ * Expects `hl >= hw` (ridge along local u-axis). `frontFace` aligns entry & garage doors to the street.
  */
 export function buildDetailedHouse(
   builders: HouseBuilders,
@@ -661,12 +721,17 @@ export function buildDetailedHouse(
   rot: number,
   height: number,
   h: number,
+  frontFace?: FrontFace,
 ): HouseStyle {
+  const face: FrontFace = frontFace ?? (frac(h * 19.3) < 0.5 ? '+v' : '-v');
+  const longFront = face === '+v' || face === '-v';
   const f = frameOf(x, y, rot);
+  const df = doorFrameOf(x, y, rot, face);
+  const frontWallDist = longFront ? hw : hl;
   const pal = housePalette(h);
   const style = chooseHouseStyle(hl, hw, height, h);
+  const anchors = houseFrontAnchors(hl, hw, height, h, face);
   const uOffset = Math.floor(frac(h * 31.7) * 8) * 3.2;
-  const frontSign: 1 | -1 = frac(h * 19.3) < 0.5 ? 1 : -1;
   const over = Math.min(0.34, Math.min(hl, hw) * 0.14);
   const det = builders.detail ?? builders.trim;
 
@@ -693,35 +758,33 @@ export function buildDetailedHouse(
     const clTop = mainH + 1.05;
     texturedWalls(builders.houseWalls, f, -clU, clU, -clV, clV, mainH + 0.2, clTop, shade(pal.wall, 0.96), uOffset + 3.2, 1);
     localBox(builders.trim, f, -clU - 0.22, clU + 0.22, -clV - 0.22, clV + 0.22, clTop - FASCIA_H, clTop + 0.02, pal.trim, shade(pal.trim, 0.9), true);
-    addEntryDoor(det, f, -hl * 0.28, hw * frontSign, frontSign, mainH, pal, true);
-    if (hl >= 4.6) addGarageDoor(det, f, hl * 0.42, Math.min(2.1, hl * 0.34), hw * frontSign, frontSign, mainH, pal);
+    if (anchors.doorSide !== null) addEntryDoor(det, df, anchors.doorSide, frontWallDist, 1, mainH, pal, true, over);
+    if (anchors.garageSide !== null) addGarageDoor(det, df, anchors.garageSide, anchors.garageHalf, frontWallDist, 1, mainH, pal);
     return style;
   }
 
-  if (style === 'crossGable') {
+  if (style === 'crossGable' && longFront) {
     // Real L-wing cross-gable Peninsula ranch strictly inside [-hl..hl] x [-hw..hw].
-    // The main wing steps back 0.7 m on the front side, creating a covered front porch nook beside the forward gable wing.
+    // Built in `df` (+v always points to the street, +u is `side`), so the forward wing & porch match `anchors`.
     const setback = Math.min(0.75, hw * 0.2);
     const wingSplit = hl * 0.14; // forward gable occupies [wingSplit..hl], main recessed wing covers [-hl..hl]
     const rise = Math.min(2.3, hw * 0.65);
     const eave = Math.max(2.9, height - rise);
-    const mainV0 = frontSign > 0 ? -hw : -hw + setback;
-    const mainV1 = frontSign > 0 ? hw - setback : hw;
+    const mainV0 = -hw;
+    const mainV1 = hw - setback;
 
     // Concrete foundation plinth for main wing + forward garage/living wing.
-    localSides(det, f, -hl, hl, mainV0, mainV1, 0, PLINTH_H, pal.plinth);
-    localSides(det, f, wingSplit, hl, -hw, hw, 0, PLINTH_H, pal.plinth);
+    localSides(det, df, -hl, hl, mainV0, mainV1, 0, PLINTH_H, pal.plinth);
+    localSides(det, df, wingSplit, hl, -hw, hw, 0, PLINTH_H, pal.plinth);
     // Recessed covered front porch slab inside the footprint!
-    const porchV0 = frontSign > 0 ? mainV1 : -hw;
-    const porchV1 = frontSign > 0 ? hw : mainV0;
-    localBox(det, f, -hl + 0.2, wingSplit, porchV0, porchV1, 0, PLINTH_H, shade(pal.plinth, 1.08));
+    localBox(det, df, -hl + 0.2, wingSplit, mainV1, hw, 0, PLINTH_H, shade(pal.plinth, 1.08));
 
     // Textured residential walls for both intersecting volumes.
-    texturedWalls(builders.houseWalls, f, -hl, hl, mainV0, mainV1, PLINTH_H, eave, pal.wall, uOffset);
-    texturedWalls(builders.houseWalls, f, wingSplit, hl, -hw, hw, PLINTH_H, eave, pal.wall, uOffset + 6.4);
+    texturedWalls(builders.houseWalls, df, -hl, hl, mainV0, mainV1, PLINTH_H, eave, pal.wall, uOffset);
+    texturedWalls(builders.houseWalls, df, wingSplit, hl, -hw, hw, PLINTH_H, eave, pal.wall, uOffset + 6.4);
 
     // Main pitched gable roof spanning full [-hl..hl].
-    addPitchedRoof(builders, f, -hl, hl, mainV0, mainV1, eave, rise, over, 'gable', pal);
+    addPitchedRoof(builders, df, -hl, hl, mainV0, mainV1, eave, rise, over, 'gable', pal);
 
     // Perpendicular cross-gable roof over the forward wing [wingSplit..hl] x [mainVm..hw].
     const wingU0 = wingSplit;
@@ -732,47 +795,45 @@ export function buildDetailedHouse(
     const wingTop = eave + wingRise;
     const wU0 = wingU0 - over * 0.5;
     const wU1 = wingU1 + over;
-    const wVFront = frontSign > 0 ? hw + over : -hw - over;
+    const wVFront = hw + over;
     const wVBack = (mainV0 + mainV1) / 2;
-    // Keep fascia only over the forward wing front/outer overhang, never jutting behind the main ridge.
-    eaveRim(det, f, wU0, wU1, Math.min(wVFront, frontSign > 0 ? mainV1 : mainV0), Math.max(wVFront, frontSign > 0 ? mainV1 : mainV0), eave, pal.trim);
-    const fl = f.at(wU0, wVFront);
-    const fr = f.at(wU1, wVFront);
-    const bl = f.at(wU0, wVBack);
-    const br = f.at(wU1, wVBack);
-    const rf = f.at(wingUm, wVFront);
-    const rb = f.at(wingUm, wVBack);
+    eaveRim(det, df, wU0, wU1, mainV1, wVFront, eave, pal.trim);
+    const fl = df.at(wU0, wVFront);
+    const fr = df.at(wU1, wVFront);
+    const bl = df.at(wU0, wVBack);
+    const br = df.at(wU1, wVBack);
+    const rf = df.at(wingUm, wVFront);
+    const rb = df.at(wingUm, wVBack);
     roofQuad(builders.roofs, [fl[0], fl[1], eave], [bl[0], bl[1], eave], [rb[0], rb[1], wingTop], [rf[0], rf[1], wingTop], pal.roof);
     roofQuad(builders.roofs, [br[0], br[1], eave], [fr[0], fr[1], eave], [rf[0], rf[1], wingTop], [rb[0], rb[1], wingTop], pal.roof);
     // Cross-gable front triangle.
-    const gl = f.at(wingU0, hw * frontSign);
-    const gr = f.at(wingU1, hw * frontSign);
-    const gp = f.at(wingUm, hw * frontSign);
-    const vgl = builders.trim.vertex(gl[0], gl[1], eave, f.nx * frontSign, f.ny * frontSign, 0, pal.wall);
-    const vgr = builders.trim.vertex(gr[0], gr[1], eave, f.nx * frontSign, f.ny * frontSign, 0, pal.wall);
-    const vgp = builders.trim.vertex(gp[0], gp[1], wingTop, f.nx * frontSign, f.ny * frontSign, 0, pal.wall);
-    if (frontSign > 0) builders.trim.tri(vgr, vgl, vgp);
-    else builders.trim.tri(vgl, vgr, vgp);
+    const gl = df.at(wingU0, hw);
+    const gr = df.at(wingU1, hw);
+    const gp = df.at(wingUm, hw);
+    const vgl = builders.trim.vertex(gl[0], gl[1], eave, df.nx, df.ny, 0, pal.wall);
+    const vgr = builders.trim.vertex(gr[0], gr[1], eave, df.nx, df.ny, 0, pal.wall);
+    const vgp = builders.trim.vertex(gp[0], gp[1], wingTop, df.nx, df.ny, 0, pal.wall);
+    builders.trim.tri(vgr, vgl, vgp);
 
     // Porch roof slab + two slender white porch columns inside the setback nook.
     const porchCoverH = Math.min(eave, 2.75);
-    localBox(det, f, -hl, wingSplit, porchV0, porchV1, porchCoverH - 0.14, porchCoverH, pal.trim, pal.roof, true);
-    const colV = frontSign > 0 ? hw - 0.14 : -hw + 0.14;
+    localBox(det, df, -hl, wingSplit, mainV1, hw, porchCoverH - 0.14, porchCoverH, pal.trim, pal.roof, true);
+    const colV = hw - 0.14;
     for (const colU of [-hl + 0.24, wingSplit - 0.24]) {
-      localSides(det, f, colU - 0.08, colU + 0.08, colV - 0.08, colV + 0.08, PLINTH_H, porchCoverH - 0.14, pal.trim);
+      localSides(det, df, colU - 0.08, colU + 0.08, colV - 0.08, colV + 0.08, PLINTH_H, porchCoverH - 0.14, pal.trim);
     }
 
     // Front entry door inside covered porch + garage door on forward gable wing.
-    addEntryDoor(det, f, (-hl + wingSplit) / 2, frontSign > 0 ? mainV1 : mainV0, frontSign, porchCoverH, pal, false);
-    addGarageDoor(det, f, wingUm, Math.min(2.15, wingHalf * 0.72), hw * frontSign, frontSign, eave, pal);
+    if (anchors.doorSide !== null) addEntryDoor(det, df, anchors.doorSide, mainV1, 1, porchCoverH, pal, false, over);
+    if (anchors.garageSide !== null) addGarageDoor(det, df, anchors.garageSide, anchors.garageHalf, hw, 1, eave, pal);
     if (frac(h * 41.3) < 0.72) {
-      addChimney(builders.trim, f, -hl * 0.45, -frontSign * hw * 0.35, eave, eave + rise + 0.75, pal.chimney);
+      addChimney(builders.trim, df, -hl * 0.45, -hw * 0.35, eave, eave + rise + 0.75, pal.chimney);
     }
     return style;
   }
 
-  // Hipped, Craftsman (jerkinhead), or Dormer-Gable home.
-  const rise = Math.min(2.45, hw * (style === 'dormerGable' ? 0.72 : 0.62));
+  // Hipped, Craftsman (jerkinhead), Dormer-Gable, or front-gable Peninsula home (short side facing street).
+  const rise = Math.min(2.45, hw * (style === 'dormerGable' || style === 'crossGable' ? 0.72 : 0.62));
   const eave = Math.max(2.95, height - rise);
 
   // Foundation plinth + textured residential walls.
@@ -782,11 +843,10 @@ export function buildDetailedHouse(
   const roofKind = style === 'hipped' ? 'hipped' : style === 'craftsman' ? 'jerkinhead' : 'gable';
   addPitchedRoof(builders, f, -hl, hl, -hw, hw, eave, rise, over, roofKind, pal);
 
-  // Add 1 or 2 real 3D gabled roof dormers on dormerGable homes.
+  // Add 1 or 2 real 3D gabled roof dormers on dormerGable homes (on the street slope when long-front, or sunny side slope).
   if (style === 'dormerGable' && rise >= 1.55) {
     const count = hl >= 7.2 ? 2 : 1;
-    const dWallV = frontSign > 0 ? hw * 0.62 : -hw * 0.62;
-    const dBackV = 0;
+    const dormerSign: 1 | -1 = face === '-v' ? -1 : face === '+v' ? 1 : frac(h * 19.3) < 0.5 ? 1 : -1;
     const dBase = eave + rise * 0.1;
     const dEave = eave + rise * 0.78;
     const dPeak = eave + rise * 1.02;
@@ -794,28 +854,23 @@ export function buildDetailedHouse(
     const baseBay = Math.floor(frac(h * 31.7) * 8);
     for (let k = 0; k < uList.length; k += 1) {
       const du = uList[k];
-      if (frontSign > 0) {
-        addDormer(builders, f, du, dWallV, dBackV, dBase, dEave, dPeak, pal, baseBay + k);
+      if (dormerSign > 0) {
+        addDormer(builders, f, du, hw * 0.62, 0, dBase, dEave, dPeak, pal, baseBay + k);
       } else {
-        // Flip local frame 180 deg around z so dormer projects cleanly on the -v slope too.
         const flipped = frameOf(x, y, rot + Math.PI);
         addDormer(builders, flipped, -du, hw * 0.62, 0, dBase, dEave, dPeak, pal, baseBay + k);
       }
     }
   }
 
-  // Front entry door + awning, plus attached garage door on wider homes.
-  const hasGarage = hl >= 4.9 && hw >= 3.0;
-  const doorU = hasGarage ? -hl * 0.34 : 0;
-  addEntryDoor(det, f, doorU, hw * frontSign, frontSign, eave, pal, true);
-  if (hasGarage) {
-    addGarageDoor(det, f, hl * 0.36, Math.min(2.15, hl * 0.32), hw * frontSign, frontSign, eave, pal);
-  }
+  // Front entry door + awning and attached garage door right on the street-facing wall!
+  if (anchors.doorSide !== null) addEntryDoor(det, df, anchors.doorSide, frontWallDist, 1, eave, pal, true, over);
+  if (anchors.garageSide !== null) addGarageDoor(det, df, anchors.garageSide, anchors.garageHalf, frontWallDist, 1, eave, pal);
 
-  // Brick/stucco chimney on ~70% of homes.
+  // Brick/stucco chimney on ~70% of homes, kept toward the rear slope away from street front.
   if (frac(h * 37.9) < 0.7) {
-    const cu = (frac(h * 43.1) - 0.5) * hl * 0.8;
-    const cv = -frontSign * hw * 0.36;
+    const cu = longFront ? (frac(h * 43.1) - 0.5) * hl * 0.8 : (face === '+u' ? -1 : 1) * hl * 0.36;
+    const cv = longFront ? (face === '+v' ? -1 : 1) * hw * 0.36 : (frac(h * 43.1) - 0.5) * hw * 0.5;
     addChimney(builders.trim, f, cu, cv, eave, eave + rise + 0.72, pal.chimney);
   }
 
