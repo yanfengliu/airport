@@ -43,6 +43,21 @@ describe('tracked files', () => {
   it('do not include task output', () => {
     expect(tracked.filter((f) => f.startsWith('artifacts/') || f.startsWith('dist/') || f.startsWith('node_modules/'))).toEqual([]);
   });
+
+  it('do not include committed Polyfork .mjs source modules', () => {
+    const modelMjs = tracked.filter((f) => /^(public|src\/render)\/models\/.*\.mjs$/i.test(f));
+    const polyforkMjsRefs = tracked.filter(
+      (f) => /^(src|tools|public)\//.test(f) && /\.mjs$/i.test(f) && /polyfork\.dev/i.test(readFileSync(join(repoRoot, f), 'utf8')),
+    );
+    const polyforkMjsImports = tracked.filter(
+      (f) => /^(src|tools)\/.*\.(ts|mjs)$/.test(f) && /(?:from\s+|import\s*\(\s*|import\s+)['"][^'"]*polyfork[^'"]*\.mjs['"]/i.test(code(f)),
+    );
+    expect({ modelMjs, polyforkMjsRefs, polyforkMjsImports }).toEqual({
+      modelMjs: [],
+      polyforkMjsRefs: [],
+      polyforkMjsImports: [],
+    });
+  });
 });
 
 /** A file's code without its comments. */
