@@ -143,12 +143,35 @@ describe('city building life, outdoor venues, and 24-hour daily schedules', () =
 
     expect(yards.activitySpots.length).toBeGreaterThan(4000);
     expect(yards.activitySpots.filter((y) => y.patioSeats.length >= 2).length).toBeGreaterThan(1000);
-    expect(yards.activitySpots.filter((y) => y.grill).length).toBeGreaterThan(500);
-    expect(yards.activitySpots.filter((y) => y.poolSpots.length >= 2).length).toBeGreaterThan(100);
+    expect(yards.activitySpots.filter((y) => y.grill).length).toBeGreaterThan(800);
+    expect(yards.activitySpots.filter((y) => y.poolSpots.length >= 2).length).toBeGreaterThan(250);
+    expect(yards.activitySpots.filter((y) => y.firePitSeats.length >= 3).length).toBeGreaterThan(300);
+    expect(yards.activitySpots.filter((y) => y.picnicSeats.length >= 2).length).toBeGreaterThan(300);
+    expect(yards.activitySpots.filter((y) => y.lawnChairs.length >= 1).length).toBeGreaterThan(1000);
+    expect(yards.activitySpots.filter((y) => y.playSpots.some((p) => p.kind === 'trampoline')).length).toBeGreaterThan(400);
+    expect(yards.activitySpots.filter((y) => y.playSpots.some((p) => p.kind === 'swings')).length).toBeGreaterThan(300);
+    expect(yards.activitySpots.filter((y) => y.playSpots.some((p) => p.kind === 'kiddiePool')).length).toBeGreaterThan(400);
 
     const plan = planCityLife(yards.activitySpots, venues.venues);
-    expect(plan.stats.total).toBeGreaterThan(4000);
-    expect(plan.stats.residents).toBeGreaterThan(1500);
+    expect(plan.stats.total).toBeGreaterThan(9000);
+    expect(plan.stats.residents).toBeGreaterThan(6000);
+
+    // Kids jumping on backyard trampolines bounce cleanly above the mat (h >= 0.8) driven purely by poseTime.
+    const jumper = plan.people.find((p) => p.segments.some((s) => (s.bounceAmp ?? 0) > 0));
+    expect(jumper).toBeDefined();
+    const jumpSeg = jumper!.segments.find((s) => (s.bounceAmp ?? 0) > 0)!;
+    const tMid = (jumpSeg.startSec + jumpSeg.endSec) * 0.5;
+    const jScratch: SampledCityPerson = {
+      id: 0, person: jumper!, visible: false, pose: 'inside', x: 0, y: 0, h: 0, heading: 0, strideDist: 0, activity: '', nextUp: '',
+    };
+    let minH = Infinity, maxH = -Infinity;
+    for (let step = 0; step < 12; step += 1) {
+      expect(evaluateCityPerson(jumper!, tMid + step * 0.12, tMid + step * 0.12, jScratch)).toBe(true);
+      minH = Math.min(minH, jScratch.h);
+      maxH = Math.max(maxH, jScratch.h);
+    }
+    expect(minH).toBeGreaterThanOrEqual(0.75);
+    expect(maxH - minH).toBeGreaterThan(0.2);
     expect(plan.stats.diners).toBeGreaterThan(800);
     expect(plan.stats.servers).toBeGreaterThan(80);
     expect(plan.stats.shoppers).toBeGreaterThan(200);

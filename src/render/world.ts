@@ -158,6 +158,7 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map(), sig
   const yardPlan = planResidentialYards({ ...layout, buildings: { ...layout.buildings, buildings: drawn.own } });
   const residentialYards = buildResidentialYards(yardPlan);
   group.add(residentialYards.group);
+  glows.push(...residentialYards.glows);
   const cityVenues = buildCityVenues(layout, drawn.own, yardPlan);
   group.add(cityVenues.group);
   glows.push(...cityVenues.glows);

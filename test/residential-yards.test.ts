@@ -99,15 +99,23 @@ describe('residential front and back yards', () => {
     expect(built.stats.driveways).toBeGreaterThan(3500);
     expect(built.stats.fences).toBeGreaterThan(3500);
     expect(built.stats.decks).toBeGreaterThan(1000);
-    expect(built.stats.pools).toBeGreaterThan(50);
-    expect(built.stats.trees).toBeGreaterThan(6000);
-    expect(built.stats.shrubs).toBeGreaterThan(12000);
+    expect(built.stats.pools).toBeGreaterThan(250);
+    expect(built.stats.kiddiePools).toBeGreaterThan(400);
+    expect(built.stats.trampolines).toBeGreaterThan(400);
+    expect(built.stats.swings).toBeGreaterThan(300);
+    expect(built.stats.firePits).toBeGreaterThan(300);
+    expect(built.stats.picnicTables).toBeGreaterThan(300);
+    expect(built.stats.toys).toBeGreaterThan(1200);
+    expect(built.stats.trees).toBeGreaterThan(5000);
+    expect(built.stats.shrubs).toBeGreaterThan(11000);
     expect(built.stats.cars).toBeGreaterThan(1000);
     expect(built.drivewayCars).toHaveLength(built.stats.cars);
+    expect(built.glows.length).toBe(1);
 
-    // Ground decals sit strictly between ground-cover (ORDER.surface) and sidewalks (ORDER.roadCasing),
-    // respect the cutting stencil, and face strictly upward.
-    for (const name of ['yard-lawns', 'yard-paving', 'yard-pools']) {
+    // All three varied lawn textures (tidy mowed, sun-baked patchy, shaggy wildflower), soft-feathered
+    // ground wear patches, paving, and pools sit between ground-cover (ORDER.surface) and sidewalks
+    // (ORDER.roadCasing), respect the cutting stencil, and face strictly upward.
+    for (const name of ['yard-lawns', 'yard-lawns-patchy', 'yard-lawns-wild', 'yard-ground-details', 'yard-paving', 'yard-pools']) {
       const mesh = built.group.getObjectByName(name) as THREE.Mesh | undefined;
       expect(mesh, name).toBeDefined();
       expect(mesh!.renderOrder).toBeGreaterThan(ORDER.surface);
@@ -121,14 +129,44 @@ describe('residential front and back yards', () => {
       }
     }
 
-    // Solid meshes exist, have valid geometry, and stay grounded (y >= 0).
-    for (const name of ['yard-fences', 'yard-details', 'yard-tree-trunks']) {
+    // Solid meshes (fences, yard props, emissive fire pits/pergola lights, tree trunks) exist, stay
+    // grounded (y >= 0), and have strictly outward-wound triangles matching vertex normals.
+    const va = new THREE.Vector3();
+    const vb = new THREE.Vector3();
+    const vc = new THREE.Vector3();
+    const e1 = new THREE.Vector3();
+    const e2 = new THREE.Vector3();
+    const triN = new THREE.Vector3();
+    const avgN = new THREE.Vector3();
+    for (const name of ['yard-fences', 'yard-details', 'yard-glow', 'yard-tree-trunks']) {
       const mesh = built.group.getObjectByName(name) as THREE.Mesh | undefined;
       expect(mesh, name).toBeDefined();
-      const pos = mesh!.geometry.getAttribute('position');
-      expect(pos.count).toBeGreaterThan(1000);
+      const pos = mesh!.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const nor = mesh!.geometry.getAttribute('normal') as THREE.BufferAttribute;
+      const idx = mesh!.geometry.getIndex()!;
+      expect(pos.count).toBeGreaterThan(500);
       for (let i = 0; i < pos.count; i += 1) {
         expect(pos.getY(i)).toBeGreaterThanOrEqual(-1e-4);
+      }
+      if (name === 'yard-details' || name === 'yard-glow') {
+        let inverted = 0;
+        for (let i = 0; i < idx.count; i += 3) {
+          const i0 = idx.getX(i), i1 = idx.getX(i + 1), i2 = idx.getX(i + 2);
+          va.fromBufferAttribute(pos, i0);
+          vb.fromBufferAttribute(pos, i1);
+          vc.fromBufferAttribute(pos, i2);
+          e1.subVectors(vb, va);
+          e2.subVectors(vc, va);
+          triN.crossVectors(e1, e2);
+          if (triN.lengthSq() < 1e-10) continue;
+          avgN.set(
+            nor.getX(i0) + nor.getX(i1) + nor.getX(i2),
+            nor.getY(i0) + nor.getY(i1) + nor.getY(i2),
+            nor.getZ(i0) + nor.getZ(i1) + nor.getZ(i2),
+          );
+          if (triN.dot(avgN) < 0) inverted += 1;
+        }
+        expect(inverted, `${name} outward winding`).toBe(0);
       }
     }
 

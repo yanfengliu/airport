@@ -44,10 +44,10 @@ const HANGAR_MODELS = ['aircraft-maintenance-engineer-8bd28d', 'fuel-technician-
 
 const SKIN = [0xf1c9a5, 0xe0ac84, 0xc68658, 0x8d5a3b, 0x5c3a25, 0xf6d7bd];
 const WHITE: RGB = [1, 1, 1];
-const MAX_DRAWN = 520;
-const PER_MODEL = 180;
-const NEAR_CAMERA_MAX = 480;
-const FAR_CAMERA_MAX = 820;
+const MAX_DRAWN = 680;
+const PER_MODEL = 220;
+const NEAR_CAMERA_MAX = 500;
+const FAR_CAMERA_MAX = 840;
 const STRIDE_FALLBACK = 1.25;
 const IDLE_SECONDS = 2.6;
 

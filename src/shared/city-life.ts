@@ -13,6 +13,14 @@ export interface SeatSpot {
   facing: number;
 }
 
+export interface YardPlaySpot {
+  x: number;
+  y: number;
+  h: number;
+  facing: number;
+  kind: 'trampoline' | 'swings' | 'sandbox' | 'soccer' | 'kiddiePool' | 'hoop';
+}
+
 export interface YardActivitySpot {
   lotId: number;
   x: number;
@@ -30,7 +38,17 @@ export interface YardActivitySpot {
   grill?: SeatSpot;
   /** Poolside sun loungers / standing deck spots. */
   poolSpots: SeatSpot[];
-  /** Standing spot facing the raised backyard vegetable planter bed. */
+  /** Colorful Adirondack chairs encircling a backyard stone fire pit. */
+  firePitSeats: SeatSpot[];
+  /** Attached benches of a backyard redwood picnic table. */
+  picnicSeats: SeatSpot[];
+  /** Casual Adirondack/folding chairs set out on the backyard or front lawn. */
+  lawnChairs: SeatSpot[];
+  /** Active backyard/driveway play spots (trampoline, swings, sandbox, soccer, kiddie pool, hoop). */
+  playSpots: YardPlaySpot[];
+  /** Standing cornhole / yard-game player spots (pairs facing each other across boards). */
+  gameSpots: SeatSpot[];
+  /** Standing spot facing the raised backyard vegetable planter bed or wheelbarrow. */
   garden?: SeatSpot;
   /** Open backyard lawn spot for casual standing / backyard living. */
   lawn?: { x: number; y: number; facing: number };
@@ -103,6 +121,8 @@ export interface ActivitySegment {
   stops?: readonly LoopStop[];
   /** Phase offset (seconds) for `'loop'` segments so neighbours stay unsynchronized. */
   loopPhase?: number;
+  /** Optional vertical bounce amplitude (metres) for kids jumping on a backyard trampoline. */
+  bounceAmp?: number;
   label: string;
   nextLabel: string;
 }
@@ -861,95 +881,121 @@ export function planCityLife(
     }
   }
 
-  // ---- 2. Residential Households, Backyard BBQ, Patio Entertaining, Pools & Gardens -----------
+  // ---- 2. Residential Households, Backyard Hangouts, Trampolines, Pools, Fire Pits & BBQs -----
   // Sample uniformly across ALL mapped residential yards (never stop sequentially partway through
   // the map!) so every Peninsula neighbourhood from South SF through San Bruno, Millbrae, and
-  // Burlingame has realistic everyday backyard and front-walkway living.
+  // Burlingame feels genuinely lived in across morning, midday, afternoon, and sunset.
   for (const yard of yards) {
     const hasPatio = yard.patioSeats.length > 0;
     const hasGrill = Boolean(yard.grill);
     const hasPool = yard.poolSpots.length > 0;
+    const hasFirePit = yard.firePitSeats.length > 0;
+    const hasPicnic = yard.picnicSeats.length > 0;
+    const hasLawnChairs = yard.lawnChairs.length > 0;
+    const hasPlay = yard.playSpots.length > 0;
+    const hasGames = yard.gameSpots.length >= 2;
     const hasGarden = Boolean(yard.garden);
     const hasFront = Boolean(yard.door && (yard.walkwayEnd || yard.drivewayCar));
 
-    const keepProb = hasPool ? 0.85 : hasPatio && hasGrill ? 0.65 : hasPatio || hasGarden ? 0.34 : hasFront ? 0.14 : 0;
+    const richCount =
+      (hasPool ? 2 : 0) +
+      (hasFirePit ? 2 : 0) +
+      (hasPlay ? 2 : 0) +
+      (hasPicnic ? 1 : 0) +
+      (hasGames ? 1 : 0) +
+      (hasPatio ? 1 : 0) +
+      (hasGrill ? 1 : 0) +
+      (hasLawnChairs ? 1 : 0);
+
+    const keepProb = richCount >= 3 ? 0.84 : richCount >= 1 ? 0.56 : hasGarden ? 0.34 : hasFront ? 0.14 : 0;
     if (keepProb === 0 || rng() > keepProb) continue;
 
     const houseLabel = yard.streetName ? `Home on ${yard.streetName}` : 'Peninsula Residence';
     const doorPt = yard.door ? { x: yard.door.x, y: yard.door.y, h: 0 } : { x: yard.x, y: yard.y, h: 0 };
     const frontGoal = yard.drivewayCar ?? yard.walkwayEnd;
 
-    // --- Resident 1: Primary Homeowner (morning commute/coffee, gardening/pool, evening BBQ grill/patio) ---
+    // --- Resident 1: Primary Homeowner (commute/WFH, gardening, lounging, BBQ & fire pit) ---
     {
       const segs: ActivitySegment[] = [];
-      const wfh = rng() < 0.42;
+      const wfh = rng() < 0.52;
 
       if (!wfh && yard.door && frontGoal) {
-        // Morning walk out front door to driveway car or street sidewalk!
         const dep = (7.1 + rng() * 1.45) * 3600;
         const walkSec = Math.max(5, Math.hypot(frontGoal.x - yard.door.x, frontGoal.y - yard.door.y) / 1.2);
         segs.push(walkSeg(dep, dep + walkSec, yard.door.x, yard.door.y, 0, frontGoal.x, frontGoal.y, 0, 1.2, 'Heading out to work', 'Commuting'));
-        const ret = (16.7 + rng() * 1.2) * 3600;
-        segs.push(walkSeg(ret, ret + walkSec, frontGoal.x, frontGoal.y, 0, yard.door.x, yard.door.y, 0, 1.18, 'Arriving home from work', 'Unwinding at home'));
+        const ret = (16.4 + rng() * 1.1) * 3600;
+        segs.push(walkSeg(ret, ret + walkSec, frontGoal.x, frontGoal.y, 0, yard.door.x, yard.door.y, 0, 1.18, 'Arriving home from work', 'Hanging out in the yard'));
       } else {
-        // WFH / retiree: morning coffee on backyard patio or front mail walk
-        if (hasPatio) {
-          const s0 = (7.8 + rng() * 1.4) * 3600;
+        // Morning coffee on patio, picnic table, or lawn chair
+        const morningSeat = yard.patioSeats[0] ?? yard.lawnChairs[0] ?? yard.picnicSeats[0];
+        if (morningSeat) {
+          const s0 = (7.8 + rng() * 1.3) * 3600;
           const s1 = s0 + (45 + rng() * 45) * 60;
-          segs.push(sitSeg(s0, s1, yard.patioSeats[0], 'Morning coffee on backyard patio', 'Gardening & home tasks'));
+          segs.push(sitSeg(s0, s1, morningSeat, 'Morning coffee outside in the yard', 'Midday chores & hangout'));
         }
-        if (hasGarden && yard.garden) {
-          const g0 = (10.3 + rng() * 1.5) * 3600;
-          const g1 = g0 + (40 + rng() * 40) * 60;
-          segs.push(idleSeg(g0, g1, yard.garden, 'Tending backyard vegetable garden', 'Lunch at home'));
-        } else if (hasPool) {
-          const p0 = (11.5 + rng() * 2.2) * 3600;
-          const p1 = p0 + (55 + rng() * 50) * 60;
-          segs.push(sitSeg(p0, p1, yard.poolSpots[0], 'Relaxing by backyard pool', 'Afternoon indoors'));
+        // Midday hangout: pool lounger, garden/yard work, lawn chair, or picnic table
+        if (hasPool) {
+          const p0 = (11.2 + rng() * 2.0) * 3600;
+          const p1 = p0 + (75 + rng() * 65) * 60;
+          segs.push(sitSeg(p0, p1, yard.poolSpots[0], 'Lounging by the backyard pool', 'Afternoon hangout'));
+        } else if (hasGarden && yard.garden && rng() < 0.55) {
+          const g0 = (10.8 + rng() * 1.8) * 3600;
+          const g1 = g0 + (55 + rng() * 55) * 60;
+          segs.push(idleSeg(g0, g1, yard.garden, 'Tending backyard garden & yard', 'Afternoon break'));
+        } else if (hasLawnChairs) {
+          const l0 = (11.4 + rng() * 1.8) * 3600;
+          const l1 = l0 + (75 + rng() * 60) * 60;
+          segs.push(sitSeg(l0, l1, yard.lawnChairs[0], 'Relaxing in a backyard lawn chair', 'Evening hangout'));
+        } else if (hasPicnic) {
+          const l0 = (11.6 + rng() * 1.4) * 3600;
+          const l1 = l0 + (65 + rng() * 55) * 60;
+          segs.push(sitSeg(l0, l1, yard.picnicSeats[0], 'Lunch at the backyard picnic table', 'Afternoon indoors'));
         } else if (hasPatio) {
-          const l0 = (12.1 + rng() * 1.2) * 3600;
-          const l1 = l0 + (45 + rng() * 35) * 60;
+          const l0 = (11.8 + rng() * 1.4) * 3600;
+          const l1 = l0 + (60 + rng() * 45) * 60;
           segs.push(sitSeg(l0, l1, yard.patioSeats[0], 'Working from backyard patio', 'Afternoon indoors'));
+        } else if (hasFirePit) {
+          const f0 = (12.0 + rng() * 2.0) * 3600;
+          const f1 = f0 + (60 + rng() * 50) * 60;
+          segs.push(sitSeg(f0, f1, yard.firePitSeats[0], 'Hanging out in Adirondack chair', 'Evening fire pit'));
         }
-        // Quick midday front-walkway mail check
-        if (yard.door && yard.walkwayEnd && rng() < 0.65) {
-          const m0 = (14.4 + rng() * 1.6) * 3600;
+        if (yard.door && yard.walkwayEnd && rng() < 0.55) {
+          const m0 = (14.8 + rng() * 1.4) * 3600;
           const mailSpot: SeatSpot = {
             x: yard.walkwayEnd.x,
             y: yard.walkwayEnd.y,
             h: 0,
             facing: Math.atan2(yard.door.fy, yard.door.fx),
           };
-          pushVisit(segs, m0, m0 + 48, yard.door, mailSpot, 'idle', 1.1, 'Walking out to mailbox', 'Checking front mail', 'Heading back indoors', 'Evening dinner prep');
+          pushVisit(segs, m0, m0 + 48, yard.door, mailSpot, 'idle', 1.1, 'Walking out to mailbox', 'Checking front mail', 'Heading back indoors', 'Evening BBQ & hangout');
         }
       }
 
-      // Golden-hour / evening backyard BBQ & patio dinner entertaining (17:15-21:15)!
-      if (hasGrill && yard.grill && hasPatio) {
-        // Host moves naturally between BBQ grill and patio dining table!
-        const b0 = (17.25 + rng() * 0.7) * 3600;
-        const b1 = Math.min(21.15 * 3600, b0 + (115 + rng() * 65) * 60);
+      // Golden-hour & evening hangout (17:00-21:20): BBQ grilling, fire pit circle, picnic, patio, or pool!
+      if (hasGrill && yard.grill && (hasPatio || hasPicnic)) {
+        const b0 = (17.1 + rng() * 0.65) * 3600;
+        const b1 = Math.min(21.2 * 3600, b0 + (125 + rng() * 65) * 60);
         const grillPt = yard.grill;
-        const patioHost = yard.patioSeats[0];
+        const hostSeat = yard.patioSeats[0] ?? yard.picnicSeats[0];
         const stops: LoopStop[] = [
           {
             x: grillPt.x,
             y: grillPt.y,
             h: grillPt.h,
             facing: grillPt.facing,
-            dwellSec: 28 + rng() * 20,
+            dwellSec: 26 + rng() * 18,
             label: 'Grilling dinner on backyard BBQ',
             walkLabel: 'Walking over to BBQ grill',
-            nextLabel: 'Bringing food to patio table',
+            nextLabel: 'Serving food & drinks',
           },
           {
-            x: patioHost.x,
-            y: patioHost.y,
-            h: patioHost.h,
-            facing: patioHost.facing,
+            x: hostSeat.x,
+            y: hostSeat.y,
+            h: hostSeat.h,
+            facing: hostSeat.facing,
             dwellSec: 18 + rng() * 14,
-            label: 'Serving dinner & chatting at patio table',
-            walkLabel: 'Carrying plates to patio table',
+            label: 'Hanging out & serving BBQ dinner',
+            walkLabel: 'Carrying plates from the grill',
             nextLabel: 'Checking the BBQ grill',
           },
         ];
@@ -967,10 +1013,26 @@ export function planCityLife(
           label: 'Hosting backyard BBQ',
           nextLabel: 'Heading indoors for the night',
         });
+      } else if (hasFirePit) {
+        const d0 = (17.2 + rng() * 0.7) * 3600;
+        const d1 = Math.min(21.4 * 3600, d0 + (125 + rng() * 65) * 60);
+        segs.push(sitSeg(d0, d1, yard.firePitSeats[0], 'Hanging out around backyard fire pit', 'Heading indoors for the night'));
+      } else if (hasGrill && yard.grill) {
+        const d0 = (17.2 + rng() * 0.7) * 3600;
+        const d1 = Math.min(20.9 * 3600, d0 + (95 + rng() * 55) * 60);
+        segs.push(idleSeg(d0, d1, yard.grill, 'Grilling on the backyard BBQ', 'Dinner indoors'));
+      } else if (hasPicnic) {
+        const d0 = (17.2 + rng() * 0.8) * 3600;
+        const d1 = Math.min(21.1 * 3600, d0 + (100 + rng() * 55) * 60);
+        segs.push(sitSeg(d0, d1, yard.picnicSeats[0], 'Dinner at the redwood picnic table', 'Relaxing indoors'));
       } else if (hasPatio) {
-        const d0 = (17.35 + rng() * 0.8) * 3600;
+        const d0 = (17.3 + rng() * 0.8) * 3600;
         const d1 = Math.min(21.1 * 3600, d0 + (95 + rng() * 55) * 60);
         segs.push(sitSeg(d0, d1, yard.patioSeats[0], 'Dinner & wine on backyard patio', 'Relaxing indoors'));
+      } else if (hasLawnChairs) {
+        const d0 = (17.2 + rng() * 0.8) * 3600;
+        const d1 = Math.min(20.8 * 3600, d0 + (90 + rng() * 55) * 60);
+        segs.push(sitSeg(d0, d1, yard.lawnChairs[0], 'Unwinding in lawn chair at dusk', 'Heading indoors'));
       } else if (hasPool) {
         const d0 = (17.2 + rng() * 0.9) * 3600;
         const d1 = Math.min(20.6 * 3600, d0 + (75 + rng() * 50) * 60);
@@ -993,35 +1055,54 @@ export function planCityLife(
       );
     }
 
-    // --- Resident 2: Partner / Entertaining Guest on Patio Seat #2 or Poolside ---
-    if (yard.patioSeats.length >= 2 || yard.poolSpots.length >= 2) {
+    // --- Resident 2: Partner / Family Member (seat index [1] on pool/patio/firePit/picnic/lawnChairs) ---
+    if (
+      yard.patioSeats.length >= 2 ||
+      yard.poolSpots.length >= 2 ||
+      yard.firePitSeats.length >= 2 ||
+      yard.picnicSeats.length >= 2 ||
+      yard.lawnChairs.length >= 2
+    ) {
       const segs: ActivitySegment[] = [];
-      // Midday pool or patio reading
-      if (yard.poolSpots.length >= 2 && rng() < 0.75) {
-        const p0 = (12.2 + rng() * 2.0) * 3600;
-        const p1 = p0 + (60 + rng() * 55) * 60;
-        segs.push(sitSeg(p0, p1, yard.poolSpots[1], 'Sunbathing by the pool', 'Afternoon indoors'));
-      } else if (yard.patioSeats.length >= 2 && rng() < 0.55) {
-        const m0 = (12.0 + rng() * 1.6) * 3600;
-        const m1 = m0 + (50 + rng() * 40) * 60;
+      // Midday lounging / watching kids / reading outside
+      if (yard.poolSpots.length >= 2 && rng() < 0.8) {
+        const p0 = (11.5 + rng() * 1.8) * 3600;
+        const p1 = p0 + (80 + rng() * 65) * 60;
+        segs.push(sitSeg(p0, p1, yard.poolSpots[1], 'Sunbathing on poolside lounger', 'Afternoon break'));
+      } else if (yard.lawnChairs.length >= 2 && rng() < 0.72) {
+        const m0 = (11.6 + rng() * 1.8) * 3600;
+        const m1 = m0 + (75 + rng() * 60) * 60;
+        segs.push(sitSeg(m0, m1, yard.lawnChairs[1], 'Hanging out on the lawn', 'Evening dinner'));
+      } else if (yard.picnicSeats.length >= 2 && rng() < 0.65) {
+        const m0 = (11.8 + rng() * 1.4) * 3600;
+        const m1 = m0 + (65 + rng() * 50) * 60;
+        segs.push(sitSeg(m0, m1, yard.picnicSeats[1], 'Hanging out at the picnic table', 'Afternoon indoors'));
+      } else if (yard.patioSeats.length >= 2 && rng() < 0.6) {
+        const m0 = (12.0 + rng() * 1.5) * 3600;
+        const m1 = m0 + (55 + rng() * 45) * 60;
         segs.push(sitSeg(m0, m1, yard.patioSeats[1], 'Reading & lunch on backyard patio', 'Afternoon indoors'));
       }
-      // Evening backyard dinner & entertaining face-to-face!
-      if (yard.patioSeats.length >= 2) {
-        const e0 = (17.4 + rng() * 0.65) * 3600;
-        const e1 = Math.min(21.15 * 3600, e0 + (110 + rng() * 60) * 60);
-        segs.push(
-          sitSeg(
-            e0,
-            e1,
-            yard.patioSeats[1],
-            hasGrill ? 'Backyard BBQ dinner with family' : 'Evening drinks on the patio',
-            'Heading indoors for the evening',
-          ),
-        );
+
+      // Golden-hour / evening socializing!
+      if (yard.firePitSeats.length >= 2) {
+        const e0 = (17.3 + rng() * 0.65) * 3600;
+        const e1 = Math.min(21.4 * 3600, e0 + (120 + rng() * 65) * 60);
+        segs.push(sitSeg(e0, e1, yard.firePitSeats[1], 'Chatting & drinks by the fire pit', 'Heading indoors for the evening'));
+      } else if (yard.patioSeats.length >= 2) {
+        const e0 = (17.3 + rng() * 0.65) * 3600;
+        const e1 = Math.min(21.2 * 3600, e0 + (115 + rng() * 60) * 60);
+        segs.push(sitSeg(e0, e1, yard.patioSeats[1], hasGrill ? 'Backyard BBQ dinner with family' : 'Evening drinks on the patio', 'Heading indoors'));
+      } else if (yard.picnicSeats.length >= 2) {
+        const e0 = (17.3 + rng() * 0.65) * 3600;
+        const e1 = Math.min(21.1 * 3600, e0 + (100 + rng() * 55) * 60);
+        segs.push(sitSeg(e0, e1, yard.picnicSeats[1], 'Backyard dinner at the picnic table', 'Heading indoors'));
+      } else if (yard.lawnChairs.length >= 2) {
+        const e0 = (17.4 + rng() * 0.7) * 3600;
+        const e1 = Math.min(20.9 * 3600, e0 + (90 + rng() * 55) * 60);
+        segs.push(sitSeg(e0, e1, yard.lawnChairs[1], 'Evening chat on the backyard lawn', 'Heading indoors'));
       } else if (yard.poolSpots.length >= 2) {
-        const e0 = (17.7 + rng() * 0.9) * 3600;
-        const e1 = Math.min(20.5 * 3600, e0 + (60 + rng() * 45) * 60);
+        const e0 = (17.5 + rng() * 0.8) * 3600;
+        const e1 = Math.min(20.6 * 3600, e0 + (70 + rng() * 45) * 60);
         segs.push(sitSeg(e0, e1, yard.poolSpots[1], 'Evening chat beside the pool', 'Heading indoors'));
       }
       if (segs.length > 0) {
@@ -1038,68 +1119,156 @@ export function planCityLife(
       }
     }
 
-    // --- Resident 3 (30% of family yards with lawn or 3rd patio chair): Neighborhood Child playing ---
-    if ((yard.lawn || yard.patioSeats.length >= 3) && rng() < 0.32) {
-      const segs: ActivitySegment[] = [];
-      if (yard.lawn) {
-        const lx = yard.lawn.x;
-        const ly = yard.lawn.y;
-        const a0 = yard.lawn.facing;
-        const stops: LoopStop[] = [
-          {
-            x: lx + Math.cos(a0) * 1.4,
-            y: ly + Math.sin(a0) * 1.4,
-            h: 0,
-            facing: a0 + Math.PI,
-            dwellSec: 6 + rng() * 8,
-            label: 'Playing in the backyard',
-            walkLabel: 'Running across backyard lawn',
-            nextLabel: 'Playing in the backyard',
-          },
-          {
-            x: lx - Math.cos(a0) * 1.4,
-            y: ly - Math.sin(a0) * 1.4,
+    // --- Visiting Friends / Neighbors on Fire Pit Seat [2]/[3], Picnic Seat [2]/[3], or Cornhole ---
+    if (yard.firePitSeats.length >= 3 || yard.picnicSeats.length >= 3 || hasGames) {
+      const friendCount = yard.firePitSeats.length >= 4 || yard.picnicSeats.length >= 4 || hasGames ? 2 : 1;
+      for (let fIdx = 0; fIdx < friendCount; fIdx += 1) {
+        const segs: ActivitySegment[] = [];
+        const seatIdx = 2 + fIdx;
+        if (hasGames && yard.gameSpots[fIdx]) {
+          // Afternoon cornhole yard game!
+          const g0 = (11.8 + rng() * 2.2) * 3600;
+          const g1 = g0 + (65 + rng() * 55) * 60;
+          segs.push(idleSeg(g0, g1, yard.gameSpots[fIdx], 'Playing backyard cornhole', 'Evening hangout'));
+        }
+        const eveningSeat = yard.firePitSeats[seatIdx] ?? yard.picnicSeats[seatIdx];
+        if (eveningSeat) {
+          const e0 = (17.4 + rng() * 0.65) * 3600;
+          const e1 = Math.min(21.35 * 3600, e0 + (115 + rng() * 65) * 60);
+          const lbl = yard.firePitSeats[seatIdx]
+            ? 'Hanging out with neighbors by the fire pit'
+            : 'Backyard cookout at the picnic table';
+          segs.push(sitSeg(e0, e1, eveningSeat, lbl, 'Heading home'));
+        } else if (hasGames && yard.gameSpots[fIdx]) {
+          const e0 = (17.5 + rng() * 0.7) * 3600;
+          const e1 = Math.min(20.6 * 3600, e0 + (75 + rng() * 50) * 60);
+          segs.push(idleSeg(e0, e1, yard.gameSpots[fIdx], 'Sunset cornhole game in the yard', 'Heading home'));
+        }
+        if (segs.length > 0) {
+          addPerson(
+            'resident',
+            'Visiting Neighbor',
+            houseLabel,
+            yard.streetName,
+            'everyday',
+            yard.x,
+            yard.y,
+            finalizeSchedule(segs, doorPt.x, doorPt.y, 'Visiting nearby', 'At home for the night'),
+          );
+        }
+      }
+    }
+
+    // --- Kids & Teens playing on Trampolines, Swing Sets, Sandboxes, Soccer Goals, Kiddie Pools & Hoops ---
+    if (hasPlay || ((yard.lawn || yard.patioSeats.length >= 3) && rng() < 0.36)) {
+      const kidCount = yard.playSpots.length >= 2 && rng() < 0.68 ? 2 : 1;
+      for (let kIdx = 0; kIdx < kidCount; kIdx += 1) {
+        const segs: ActivitySegment[] = [];
+        const play = yard.playSpots[kIdx];
+        if (play) {
+          const playLabel =
+            play.kind === 'trampoline'
+              ? 'Jumping on the backyard trampoline'
+              : play.kind === 'swings'
+                ? 'Playing on the backyard swing set'
+                : play.kind === 'sandbox'
+                  ? 'Building sandcastles in the sandbox'
+                  : play.kind === 'soccer'
+                    ? 'Kicking a soccer ball in the yard'
+                    : play.kind === 'kiddiePool'
+                      ? 'Splashing in the backyard kiddie pool'
+                      : 'Shooting hoops in the driveway';
+          const bounce = play.kind === 'trampoline' ? 0.42 : 0;
+          // Midday play session (weekend / summer afternoon vibe!)
+          const m0 = (11.2 + rng() * 2.1) * 3600;
+          const m1 = m0 + (75 + rng() * 65) * 60;
+          segs.push({
+            startSec: m0,
+            endSec: m1,
+            mode: 'idle',
+            x: play.x,
+            y: play.y,
+            h: play.h,
+            facing: play.facing,
+            bounceAmp: bounce,
+            label: playLabel,
+            nextLabel: 'Snack break indoors',
+          });
+          // Golden-hour / after-school play session!
+          const p0 = (16.4 + rng() * 1.4) * 3600;
+          const p1 = Math.min(19.6 * 3600, p0 + (75 + rng() * 55) * 60);
+          segs.push({
+            startSec: p0,
+            endSec: p1,
+            mode: 'idle',
+            x: play.x,
+            y: play.y,
+            h: play.h,
+            facing: play.facing,
+            bounceAmp: bounce,
+            label: playLabel,
+            nextLabel: 'Backyard family dinner',
+          });
+        } else if (yard.lawn) {
+          const lx = yard.lawn.x;
+          const ly = yard.lawn.y;
+          const a0 = yard.lawn.facing;
+          const stops: LoopStop[] = [
+            {
+              x: lx + Math.cos(a0) * 1.4,
+              y: ly + Math.sin(a0) * 1.4,
+              h: 0,
+              facing: a0 + Math.PI,
+              dwellSec: 6 + rng() * 8,
+              label: 'Playing in the backyard',
+              walkLabel: 'Running across backyard lawn',
+              nextLabel: 'Playing in the backyard',
+            },
+            {
+              x: lx - Math.cos(a0) * 1.4,
+              y: ly - Math.sin(a0) * 1.4,
+              h: 0,
+              facing: a0,
+              dwellSec: 6 + rng() * 8,
+              label: 'Playing in the backyard',
+              walkLabel: 'Playing across backyard lawn',
+              nextLabel: 'Family dinner on patio',
+            },
+          ];
+          const p0 = (15.4 + rng() * 1.5) * 3600;
+          const p1 = p0 + (70 + rng() * 45) * 60;
+          segs.push({
+            startSec: p0,
+            endSec: p1,
+            mode: 'loop',
+            x: lx,
+            y: ly,
             h: 0,
             facing: a0,
-            dwellSec: 6 + rng() * 8,
-            label: 'Playing in the backyard',
-            walkLabel: 'Playing across backyard lawn',
-            nextLabel: 'Family dinner on patio',
-          },
-        ];
-        const p0 = (15.4 + rng() * 1.3) * 3600;
-        const p1 = p0 + (55 + rng() * 45) * 60;
-        segs.push({
-          startSec: p0,
-          endSec: p1,
-          mode: 'loop',
-          x: lx,
-          y: ly,
-          h: 0,
-          facing: a0,
-          speed: 1.35,
-          stops,
-          loopPhase: rng() * 40,
-          label: 'Playing in backyard after school',
-          nextLabel: 'Backyard family dinner',
-        });
-      }
-      if (yard.patioSeats.length >= 3) {
-        const e0 = (18.1 + rng() * 0.5) * 3600;
-        const e1 = Math.min(20.4 * 3600, e0 + (65 + rng() * 35) * 60);
-        segs.push(sitSeg(e0, e1, yard.patioSeats[2], 'Family dinner on backyard patio', 'Bedtime indoors'));
-      }
-      if (segs.length > 0) {
-        addPerson(
-          'resident',
-          'Neighborhood Kid',
-          houseLabel,
-          yard.streetName,
-          'child',
-          yard.x,
-          yard.y,
-          finalizeSchedule(segs, doorPt.x, doorPt.y, 'At school / indoors', 'Sleeping at home'),
-        );
+            speed: 1.35,
+            stops,
+            loopPhase: rng() * 40,
+            label: 'Playing in backyard after school',
+            nextLabel: 'Backyard family dinner',
+          });
+        }
+        if (kIdx === 0 && yard.patioSeats.length >= 3) {
+          const e0 = (19.65 + rng() * 0.25) * 3600;
+          const e1 = Math.min(20.8 * 3600, e0 + (50 + rng() * 25) * 60);
+          segs.push(sitSeg(e0, e1, yard.patioSeats[2], 'Family dinner on backyard patio', 'Bedtime indoors'));
+        }
+        if (segs.length > 0) {
+          addPerson(
+            'resident',
+            play?.kind === 'hoop' ? 'Neighborhood Teen' : 'Neighborhood Kid',
+            houseLabel,
+            yard.streetName,
+            play?.kind === 'hoop' ? 'everyday' : 'child',
+            yard.x,
+            yard.y,
+            finalizeSchedule(segs, doorPt.x, doorPt.y, 'Indoors at home', 'Sleeping at home'),
+          );
+        }
       }
     }
   }
@@ -1159,7 +1328,12 @@ export function evaluateCityPerson(
     out.pose = seg.mode;
     out.x = seg.x;
     out.y = seg.y;
-    out.h = seg.h;
+    // Playful bounce on backyard trampolines driven purely by simulated `poseTime` (0 pause drift).
+    const bounce =
+      seg.bounceAmp && seg.bounceAmp > 0
+        ? Math.abs(Math.sin(poseTime * 4.6 + person.stridePhase * Math.PI * 2)) * seg.bounceAmp
+        : 0;
+    out.h = seg.h + bounce;
     out.heading = seg.facing;
     out.strideDist = 0;
     out.activity = seg.label;

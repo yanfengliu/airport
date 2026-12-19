@@ -669,6 +669,9 @@ export function facadeTextures(): FacadeTextures {
 }
 
 let cachedLawn: THREE.CanvasTexture | null = null;
+let cachedPatchyLawn: THREE.CanvasTexture | null = null;
+let cachedWildLawn: THREE.CanvasTexture | null = null;
+let cachedYardPatch: THREE.CanvasTexture | null = null;
 let cachedYardPaving: THREE.CanvasTexture | null = null;
 let cachedFencePlanks: THREE.CanvasTexture | null = null;
 let cachedSidewalk: THREE.CanvasTexture | null = null;
@@ -700,6 +703,106 @@ export function lawnTexture(): THREE.CanvasTexture {
   ctx.putImageData(img, 0, 0);
   cachedLawn = metres(finish(c), 6, 6);
   return cachedLawn;
+}
+
+/** Sun-baked, drought-stressed California lawn with organic dry straw patches and worn thatch (tiles 8 m). */
+export function patchyLawnTexture(): THREE.CanvasTexture {
+  if (cachedPatchyLawn) return cachedPatchyLawn;
+  const n = 256;
+  const [c, ctx] = makeCanvas(n, n);
+  const blotch = tileNoise(n, 7517, 3, 4);
+  const clumps = tileNoise(n, 7603, 3, 12);
+  const blade = tileNoise(n, 7727, 2, 30);
+  const img = ctx.createImageData(n, n);
+  for (let i = 0; i < n * n; i += 1) {
+    // Organic summer-dryness mask: > 0.56 turns warm golden-straw, > 0.74 exposes dusty thatch/dirt.
+    const dryRaw = blotch[i] * 0.68 + clumps[i] * 0.32;
+    const dry = Math.max(0, Math.min(1, (dryRaw - 0.48) / 0.34));
+    const bare = Math.max(0, Math.min(1, (dryRaw - 0.72) / 0.2));
+    const grain = (blade[i] - 0.5) * 0.22 + (clumps[i] - 0.5) * 0.14;
+    // Multiply-friendly bright palette: healthy grass near white-green, dry patches warm yellow-tan, bare earth warm brown.
+    let r = 0.88 + grain + dry * 0.22 - bare * 0.16;
+    let g = 0.94 + grain - dry * 0.04 - bare * 0.26;
+    let b = 0.84 + grain - dry * 0.16 - bare * 0.22;
+    img.data[i * 4] = Math.max(0, Math.min(255, Math.round(r * 255)));
+    img.data[i * 4 + 1] = Math.max(0, Math.min(255, Math.round(g * 255)));
+    img.data[i * 4 + 2] = Math.max(0, Math.min(255, Math.round(b * 255)));
+    img.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  cachedPatchyLawn = metres(finish(c), 8, 8);
+  return cachedPatchyLawn;
+}
+
+/** Shaggy overgrown backyard grass with coarse tufts, damp shade blotches, and scattered clover/dandelions (tiles 7.5 m). */
+export function wildLawnTexture(): THREE.CanvasTexture {
+  if (cachedWildLawn) return cachedWildLawn;
+  const n = 256;
+  const [c, ctx] = makeCanvas(n, n);
+  const shadeField = tileNoise(n, 7817, 3, 5);
+  const tuft = tileNoise(n, 7901, 3, 18);
+  const fine = tileNoise(n, 7993, 2, 32);
+  const img = ctx.createImageData(n, n);
+  for (let i = 0; i < n * n; i += 1) {
+    const shadeAmt = (shadeField[i] - 0.5) * 0.28;
+    const rough = (tuft[i] - 0.5) * 0.24 + (fine[i] - 0.5) * 0.22;
+    const base = 0.87 + shadeAmt + rough;
+    const r = Math.max(0, Math.min(255, Math.round(base * 238)));
+    const g = Math.max(0, Math.min(255, Math.round(base * 255)));
+    const b = Math.max(0, Math.min(255, Math.round(base * 224)));
+    img.data[i * 4] = r;
+    img.data[i * 4 + 1] = g;
+    img.data[i * 4 + 2] = b;
+    img.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  // Subtle unmowed white clover clusters & golden dandelion dots scattered naturally.
+  const rand = lcg(8011);
+  for (let i = 0; i < 95; i += 1) {
+    const fx = rand() * n;
+    const fy = rand() * n;
+    const yellow = rand() < 0.42;
+    ctx.fillStyle = yellow ? 'rgba(255,235,120,0.72)' : 'rgba(248,248,236,0.62)';
+    const rad = yellow ? 1.4 + rand() * 1.1 : 1.1 + rand() * 1.2;
+    ctx.beginPath();
+    ctx.arc(fx, fy, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  cachedWildLawn = metres(finish(c), 7.5, 7.5);
+  return cachedWildLawn;
+}
+
+/** Soft organic radial alpha-feathered patch texture for dry lawn wear, leaf litter, and dirt scuffs. */
+export function yardPatchTexture(): THREE.CanvasTexture {
+  if (cachedYardPatch) return cachedYardPatch;
+  const n = 128;
+  const [c, ctx] = makeCanvas(n, n);
+  const grain = tileNoise(n, 8219, 3, 10);
+  const fine = tileNoise(n, 8291, 2, 24);
+  const img = ctx.createImageData(n, n);
+  for (let y = 0; y < n; y += 1) {
+    const dy = (y + 0.5) / n - 0.5;
+    for (let x = 0; x < n; x += 1) {
+      const dx = (x + 0.5) / n - 0.5;
+      const idx = y * n + x;
+      const r = Math.hypot(dx, dy) * 2;
+      const edgeNoise = (grain[idx] - 0.5) * 0.34;
+      const falloff = Math.max(0, Math.min(1, 1 - (r + edgeNoise - 0.25) / 0.72));
+      const smooth = falloff * falloff * (3 - 2 * falloff);
+      const shadeVal = 0.88 + (fine[idx] - 0.5) * 0.24 + (grain[idx] - 0.5) * 0.14;
+      const v = Math.max(0, Math.min(255, Math.round(shadeVal * 255)));
+      img.data[idx * 4] = v;
+      img.data[idx * 4 + 1] = v;
+      img.data[idx * 4 + 2] = Math.max(0, v - 6);
+      img.data[idx * 4 + 3] = Math.round(smooth * 218);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = finish(c);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  cachedYardPatch = tex;
+  return cachedYardPatch;
 }
 
 /** Light broom-finished residential concrete with subtle expansion joints (tiles every 3.6 m). */
