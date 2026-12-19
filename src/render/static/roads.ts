@@ -7,9 +7,10 @@ import { passageOnTheGround } from '../../shared/apron-roads.ts';
 import type { Carried } from '../../shared/piers.ts';
 import type { Cuttings } from '../../shared/road-cuttings.ts';
 import { DECK_LIFT, ELEVATED_FROM, LANE_WIDTH, SHOULDER, pavedSides, surfaceHeight } from '../../shared/road-spec.ts';
+import { streetIntersections } from '../../shared/street-network.ts';
 import { MeshBuilder, disc, ribbon, shade, type RGB } from '../builder.ts';
 import { roadJunctions, type Corner } from '../road-junctions.ts';
-import { LANE_PERIOD, laneRibbonWidth, laneTexture, type LaneSpec } from '../textures.ts';
+import { LANE_PERIOD, laneRibbonWidth, laneTexture, localStreetTexture, sidewalkTexture, type LaneSpec } from '../textures.ts';
 import { ORDER, PALETTE, decalMaterial, decalMesh, grainTexture, solidMesh } from './common.ts';
 import { roadSurface } from './road-surface.ts';
 import type { CutAway } from './cut-away.ts';
@@ -182,8 +183,10 @@ export function buildRoads(
 
   const casing = new MeshBuilder();
   const plain = new MeshBuilder();
+  const localRoad = new MeshBuilder();
   const plainDeck = new MeshBuilder();
   const junction = new MeshBuilder();
+  const crosswalks = new MeshBuilder();
   const raisedJunction = new MeshBuilder();
   const structure = new MeshBuilder();
   const painted = new Map<string, { spec: LaneSpec; layer: number; ground: MeshBuilder; raised: MeshBuilder }>();
@@ -226,15 +229,17 @@ export function buildRoads(
       for (const run of runs) {
         const stretch = { from: run.from, to: run.to };
         if (run.up) ribbon(plainDeck, surface, 3, width, tone, { vLength: width, ...sides, ...stretch, marks });
-        else {
-          if (e.cls === 'local') ribbon(casing, e.pts, 3, width + 2.4, PALETTE.roadCasing, { ...cased, ...stretch });
+        else if (e.cls === 'local') {
+          ribbon(casing, e.pts, 3, width + 2.4, PALETTE.roadCasing, { vLength: 3, ...cased, ...stretch });
+          ribbon(localRoad, e.pts, 3, width, white, { vLength: 10, ...sides, ...stretch });
+        } else {
           ribbon(plain, e.pts, 3, width, tone, { vLength: width, ...sides, ...stretch });
         }
       }
       return;
     }
     if (!e.cls.startsWith('motorway')) {
-      for (const run of runs) if (!run.up) ribbon(casing, e.pts, 3, width + 2.4, PALETTE.roadCasing, { ...cased, from: run.from, to: run.to });
+      for (const run of runs) if (!run.up) ribbon(casing, e.pts, 3, width + 2.4, PALETTE.roadCasing, { vLength: 3, ...cased, from: run.from, to: run.to });
     }
     // Its paint, with the line along whatever lies against another road as the two of them have it.
     for (const strip of strips(e)) {
@@ -298,6 +303,46 @@ export function buildRoads(
 
   for (const j of junctionDiscs(roads)) disc(junction, j.x, j.y, j.z, j.radius, PALETTE.asphalt);
 
+  // Urban street intersections: rounded sidewalk corner pads, local-street asphalt discs (so curb
+  // gutters stop cleanly at corners), and painted continental/parallel crosswalks + stop bars.
+  const urban = streetIntersections(roads);
+  for (const c of urban.sidewalkCorners) disc(casing, c.x, c.y, c.z, c.radius, PALETTE.roadCasing, 16);
+  for (const j of urban.localJunctions) disc(junction, j.x, j.y, j.z, j.radius, PALETTE.asphalt, 16);
+  for (const p of urban.localArmPatches) ribbon(junction, [p.x0, p.y0, p.x1, p.y1], 2, p.width, PALETTE.asphalt);
+  const paintQuad = (cx: number, cy: number, tx: number, ty: number, nx: number, ny: number, halfL: number, halfW: number, color: RGB): void => {
+    const v0 = crosswalks.vertex(cx - tx * halfL - nx * halfW, cy - ty * halfL - ny * halfW, 0, 0, 0, 1, color);
+    const v1 = crosswalks.vertex(cx + tx * halfL - nx * halfW, cy + ty * halfL - ny * halfW, 0, 0, 0, 1, color);
+    const v2 = crosswalks.vertex(cx + tx * halfL + nx * halfW, cy + ty * halfL + ny * halfW, 0, 0, 0, 1, color);
+    const v3 = crosswalks.vertex(cx - tx * halfL + nx * halfW, cy - ty * halfL + ny * halfW, 0, 0, 0, 1, color);
+    crosswalks.quad(v0, v1, v2, v3);
+  };
+  const walkWhite = shade(PALETTE.paintWhite, 0.94);
+  for (const cw of urban.crosswalks) {
+    if (cw.zebra) {
+      // Continental zebra bars across the carriageway.
+      const barHalfW = 0.24;
+      const pitch = 0.96;
+      const count = Math.max(2, Math.floor((cw.halfWidth * 2 - 0.3) / pitch));
+      const span = (count - 1) * pitch;
+      for (let k = 0; k < count; k += 1) {
+        const off = -span / 2 + k * pitch;
+        paintQuad(cw.x + cw.nx * off, cw.y + cw.ny * off, cw.tx, cw.ty, cw.nx, cw.ny, cw.depth / 2, barHalfW, walkWhite);
+      }
+    } else {
+      // Classic California residential parallel-line crosswalk.
+      for (const s of [-cw.depth / 2 + 0.14, cw.depth / 2 - 0.14]) {
+        paintQuad(cw.x + cw.tx * s, cw.y + cw.ty * s, cw.tx, cw.ty, cw.nx, cw.ny, 0.13, cw.halfWidth, walkWhite);
+      }
+    }
+    if (cw.stopBar) {
+      // Incoming approach lane sits on the +n (left when facing AWAY from junction) side of a right-hand-traffic road.
+      const barDist = cw.depth / 2 + 1.15;
+      const laneHalf = Math.max(1.1, cw.halfWidth * 0.46);
+      const laneOff = cw.halfWidth * 0.5;
+      paintQuad(cw.x + cw.tx * barDist + cw.nx * laneOff, cw.y + cw.ty * barDist + cw.ny * laneOff, cw.tx, cw.ty, cw.nx, cw.ny, 0.2, laneHalf, walkWhite);
+    }
+  }
+
   // Close V-shaped outer wedge gaps where two ground-level outdoor airside apron road segments meet at a bend
   // (fills ONLY the exact exterior bend arc between the two ribbon ends — zero bulge on straight edges or building glass).
   const airsideTone = shade(PALETTE.asphalt, 1.25);
@@ -358,9 +403,11 @@ export function buildRoads(
     map.wrapS = THREE.RepeatWrapping;
     group.add(solidMesh(raisedJunction, new THREE.MeshLambertMaterial({ map }), 'road-raised-junctions', false));
   }
-  group.add(decalMesh(casing, ORDER.roadCasing, decalMaterial(), 'road-casing'));
+  group.add(decalMesh(casing, ORDER.roadCasing, decalMaterial({ map: sidewalkTexture() }), 'road-casing'));
   group.add(roadSurface(plain, decalMaterial({ map: grain }), 'road-plain'));
+  if (localRoad.vertexCount) group.add(roadSurface(localRoad, decalMaterial({ map: localStreetTexture() }), 'road-local'));
   group.add(decalMesh(junction, ORDER.junction, decalMaterial({ map: grain }), 'road-junctions'));
+  if (crosswalks.vertexCount) group.add(decalMesh(crosswalks, ORDER.paint, decalMaterial(), 'road-crosswalks'));
   const deckMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 });
   const structures = solidMesh(structure, deckMaterial, 'road-structures');
   group.add(structures);

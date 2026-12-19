@@ -671,6 +671,8 @@ export function facadeTextures(): FacadeTextures {
 let cachedLawn: THREE.CanvasTexture | null = null;
 let cachedYardPaving: THREE.CanvasTexture | null = null;
 let cachedFencePlanks: THREE.CanvasTexture | null = null;
+let cachedSidewalk: THREE.CanvasTexture | null = null;
+let cachedLocalStreet: THREE.CanvasTexture | null = null;
 
 /** Crisp mowed suburban turf texture (tiles every 6 m, multiplies per-lot lawn vertex colour). */
 export function lawnTexture(): THREE.CanvasTexture {
@@ -749,4 +751,83 @@ export function fencePlankTexture(): THREE.CanvasTexture {
   ctx.fillRect(0, n - 12, n, 12);
   cachedFencePlanks = metres(finish(c), 2.4, 1.8);
   return cachedFencePlanks;
+}
+
+/** Poured concrete sidewalk slabs with 1.5 m expansion joints (ribbon UV: u across width, v = run / 3 m). */
+export function sidewalkTexture(): THREE.CanvasTexture {
+  if (cachedSidewalk) return cachedSidewalk;
+  const n = 256;
+  const [c, ctx] = makeCanvas(n, n);
+  const grain = tileNoise(n, 9407, 3, 24);
+  const img = ctx.createImageData(n, n);
+  for (let i = 0; i < n * n; i += 1) {
+    const v = Math.max(0, Math.min(255, Math.round((0.94 + (grain[i] - 0.5) * 0.14) * 255)));
+    img.data[i * 4] = v;
+    img.data[i * 4 + 1] = v;
+    img.data[i * 4 + 2] = Math.max(0, v - 3);
+    img.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  // Crisp expansion-joint grooves every 1.5 m (2 slabs per 3 m tile) with subtle sunlit bevel.
+  for (const y of [0, 128]) {
+    ctx.fillStyle = 'rgba(35,38,42,0.26)';
+    ctx.fillRect(0, y, n, 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.14)';
+    ctx.fillRect(0, y + 2, n, 1);
+  }
+  // Subtle outer back-of-sidewalk edge shadow against lawns.
+  ctx.fillStyle = 'rgba(35,38,42,0.16)';
+  ctx.fillRect(0, 0, 3, n);
+  ctx.fillRect(n - 3, 0, 3, n);
+  const tex = finish(c);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  cachedSidewalk = tex;
+  return cachedSidewalk;
+}
+
+/** Weathered residential street asphalt with wheel-track patina and concrete curb-and-gutter edges. */
+export function localStreetTexture(): THREE.CanvasTexture {
+  if (cachedLocalStreet) return cachedLocalStreet;
+  const n = 256;
+  const [c, ctx] = makeCanvas(n, n);
+  const grain = tileNoise(n, 9511, 3, 24);
+  const img = ctx.createImageData(n, n);
+  for (let y = 0; y < n; y += 1) {
+    for (let x = 0; x < n; x += 1) {
+      const idx = y * n + x;
+      const u = x / n;
+      // Subtle twin wheel-track wear darkening in each travel lane.
+      const wearL = Math.exp(-(((u - 0.30) / 0.11) ** 2)) * 0.06;
+      const wearR = Math.exp(-(((u - 0.70) / 0.11) ** 2)) * 0.06;
+      const g = 0.96 - wearL - wearR + (grain[idx] - 0.5) * 0.15;
+      img.data[idx * 4] = Math.max(0, Math.min(255, Math.round(92 * g)));
+      img.data[idx * 4 + 1] = Math.max(0, Math.min(255, Math.round(95 * g)));
+      img.data[idx * 4 + 2] = Math.max(0, Math.min(255, Math.round(100 * g)));
+      img.data[idx * 4 + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  // Concrete curb top lip, curb drop shadow, and gutter pan along both sides of the carriageway.
+  const drawCurb = (left: boolean): void => {
+    const lipX = left ? 0 : n - 3;
+    const shadeX = left ? 3 : n - 6;
+    const gutX = left ? 6 : n - 13;
+    ctx.fillStyle = '#cfccc3';
+    ctx.fillRect(lipX, 0, 3, n);
+    ctx.fillStyle = '#4e5156';
+    ctx.fillRect(shadeX, 0, 3, n);
+    ctx.fillStyle = '#a8a69e';
+    ctx.fillRect(gutX, 0, 7, n);
+    // Faint gutter joint lines every 2.5 m (64 px on 10 m repeat).
+    ctx.fillStyle = 'rgba(40,42,46,0.22)';
+    for (let y = 0; y < n; y += 64) ctx.fillRect(gutX, y, 7, 2);
+  };
+  drawCurb(true);
+  drawCurb(false);
+  const tex = finish(c);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  cachedLocalStreet = tex;
+  return cachedLocalStreet;
 }

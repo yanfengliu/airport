@@ -13,6 +13,7 @@ import { GseLayer } from '../render/dynamic/gse-layer.ts';
 import { PeopleLayer } from '../render/dynamic/people-layer.ts';
 import { SelectionPathLayer } from '../render/dynamic/selection-path-layer.ts';
 import { RailPassengers } from '../render/dynamic/rail-passengers.ts';
+import { StreetPedestrianLayer } from '../render/dynamic/street-pedestrians-layer.ts';
 import { TrainLayer } from '../render/dynamic/train-layer.ts';
 import { buildInteriors } from '../render/static/interiors.ts';
 import { VehicleLayer } from '../render/dynamic/vehicle-layer.ts';
@@ -23,6 +24,7 @@ import { GarageCarLayer } from '../render/dynamic/garage-car-layer.ts';
 import { garageRoofs } from '../render/static/garage-decks.ts';
 import { ParkedCars } from '../render/static/parked-cars.ts';
 import { parkedCars, parkingLots } from '../shared/parking.ts';
+import { planStreetPedestrians } from '../shared/street-pedestrians.ts';
 import { wingOver } from '../render/models/aircraft.ts';
 import { CEILING } from '../render/models/cabin-bin.ts';
 import { loadModels, type Models } from '../render/models/library.ts';
@@ -171,13 +173,14 @@ async function start(): Promise<void> {
   // first near draw). Each level inside the terminals is built the first time it is shown
   // (`Interiors.show`), so the outside loads light and the first look inside waits for that level alone.
   const peopleLayer = new PeopleLayer(60_000, models);
+  const streetPedestrians = new StreetPedestrianLayer(planStreetPedestrians(layout), models);
   let interiors: ReturnType<typeof buildInteriors> | null = null;
   const ensureInteriors = (): void => {
     if (interiors) return;
     interiors = buildInteriors(layout, sim.terminals!, models, []);
     stage.scene.add(interiors.departures, interiors.arrivals, interiors.baggage);
   };
-  stage.scene.add(aircraftLayer.group, gseLayer.group, baggageLogisticsLayer.group, bridgeLayer.group, vehicleLayer.group, garageCarLayer.group, parked.group, trainLayer.group, railPassengers.group, peopleLayer.group, selectionPathLayer.group);
+  stage.scene.add(aircraftLayer.group, gseLayer.group, baggageLogisticsLayer.group, bridgeLayer.group, vehicleLayer.group, garageCarLayer.group, parked.group, trainLayer.group, railPassengers.group, peopleLayer.group, streetPedestrians.group, selectionPathLayer.group);
   let inside: Inside = 'off';
   let cabin: CabinView | undefined;
   let cabinAngle: CabinAngle | undefined;
@@ -650,6 +653,8 @@ async function start(): Promise<void> {
         aircraftLayer.cabinLockers);
       if (inside !== 'off' && interiors) interiors.update(sim.terminals, poseTime, camera.distance, stage.camera.position, focus);
     }
+    // Update city street pedestrians strictly from simulated `poseTime` (0 pause drift, hidden indoors/in cabin).
+    streetPedestrians.update(poseTime, secondsOfDay, camera.distance, camera.x, camera.y, inside === 'off' && !cabin);
     // Update 3D planned-path ribbon, marching directional chevrons (driven by poseTime -> 0 pause drift), and destination beacon.
     activePath = selected ? entityPlannedPath(sim, selected, pickSources()) : null;
     selectionPathLayer.update(activePath, camera.distance, poseTime);

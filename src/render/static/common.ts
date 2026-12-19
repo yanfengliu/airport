@@ -26,7 +26,7 @@ export const PALETTE = {
   paintWhite: rgb(0xe6e6e0),
   paintYellow: rgb(0xe3b93a),
   asphalt: rgb(0x5c5f64),
-  roadCasing: rgb(0x8e8f8a),
+  roadCasing: rgb(0xbebbb2),
   concrete: rgb(0xb4b2ab),
 };
 

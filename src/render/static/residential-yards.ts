@@ -13,10 +13,27 @@ import { ORDER, decalMaterial, decalMesh, ofTheGround, solidMesh } from './commo
 import { houseFrontAnchors } from './house-geometry.ts';
 import type { HouseLot, YardPlan } from './yard-layout.ts';
 
+export interface DrivewayClearance {
+  /** World centre of the paved driveway or front walkway strip. */
+  cx: number;
+  cy: number;
+  /** Outward front unit vector and right-handed side unit vector. */
+  fx: number;
+  fy: number;
+  sx: number;
+  sy: number;
+  halfFront: number;
+  halfSide: number;
+}
+
 export interface ResidentialYards {
   group: THREE.Group;
   /** Family vehicles parked in residential driveways (rendered by ParkedCars with full LOD). */
   drivewayCars: ParkedCar[];
+  /** World positions of placed yard trees, so street trees compose cleanly without crowding. */
+  treePositions: [number, number][];
+  /** Driveway curb-entry points and half-widths so boulevard trees never block a residential driveway. */
+  driveways: DrivewayClearance[];
   stats: {
     yards: number;
     driveways: number;
@@ -86,11 +103,11 @@ const UMBRELLA_COLOURS: RGB[] = [
   0x7d3642, // wine burgundy
 ].map(rgb);
 
-const BROADLEAF_TINTS = [0x3d6c31, 0x4a7a39, 0x558440, 0x37612d, 0x5e8844, 0x678542];
+export const BROADLEAF_TINTS = [0x3d6c31, 0x4a7a39, 0x558440, 0x37612d, 0x5e8844, 0x678542];
 const CYPRESS_TINTS = [0x2d5133, 0x365c3b, 0x28472e, 0x3b633f];
-const ORNAMENTAL_TINTS = [0x4c7e3b, 0x5b8a44, 0x65934b, 0x457338, 0x5d8746, 0x507d3f, 0x5a3b42, 0x769c4d];
+export const ORNAMENTAL_TINTS = [0x4c7e3b, 0x5b8a44, 0x65934b, 0x457338, 0x5d8746, 0x507d3f, 0x5a3b42, 0x769c4d];
 const SHRUB_TINTS = [0x2f5b2a, 0x3b6833, 0x46743b, 0x4f7d41, 0x356131, 0x476f3d];
-const TRUNK_BARK: RGB[] = [0x5d4736, 0x685240, 0x524032, 0x6e5b4a].map(rgb);
+export const TRUNK_BARK: RGB[] = [0x5d4736, 0x685240, 0x524032, 0x6e5b4a].map(rgb);
 
 function frac(v: number): number {
   return v - Math.floor(v);
@@ -276,7 +293,7 @@ function addFenceSegment(
 }
 
 /** Add a slim 5-sided tapered wooden tree trunk at world (x, y) (10 tris, zero bottom/top waste). */
-function addTrunk(b: MeshBuilder, x: number, y: number, rBot: number, rTop: number, height: number, color: RGB): void {
+export function addTrunk(b: MeshBuilder, x: number, y: number, rBot: number, rTop: number, height: number, color: RGB): void {
   const sides = 5;
   for (let i = 0; i < sides; i += 1) {
     const a0 = (i / sides) * Math.PI * 2;
@@ -407,7 +424,7 @@ function addOrganicCluster(
 }
 
 /** Build the 4 smooth organic multi-cluster botanical foliage prototypes once. */
-function buildFoliagePrototypes(): {
+export function buildFoliagePrototypes(): {
   broadleaf: THREE.BufferGeometry;
   cypress: THREE.BufferGeometry;
   ornamental: THREE.BufferGeometry;
@@ -446,7 +463,7 @@ function buildFoliagePrototypes(): {
   };
 }
 
-interface FoliageInstance {
+export interface FoliageInstance {
   x: number;
   y: number;
   yaw: number;
@@ -456,7 +473,7 @@ interface FoliageInstance {
 }
 
 /** Pack foliage instances into frustum-culled 320 m x 320 m InstancedMesh spatial blocks. */
-function buildInstancedBlocks(
+export function buildInstancedBlocks(
   name: string,
   geometry: THREE.BufferGeometry,
   material: THREE.Material,
@@ -499,7 +516,7 @@ function buildInstancedBlocks(
 }
 
 /** Fast spatial spacing tracker so trees across adjacent lots never jam together. */
-class SpacingGrid {
+export class SpacingGrid {
   private readonly cell: number;
   private readonly cells = new Map<string, [number, number][]>();
 
@@ -610,6 +627,8 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
   const ornamental: FoliageInstance[] = [];
   const shrubs: FoliageInstance[] = [];
   const drivewayCars: ParkedCar[] = [];
+  const treePositions: [number, number][] = [];
+  const driveways: DrivewayClearance[] = [];
 
   const treeGrid = new SpacingGrid(8);
   const shrubGrid = new SpacingGrid(3);
@@ -683,6 +702,18 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
         if (driveS1 - driveS0 >= 2.15) {
           hasDriveway = true;
           stats.driveways += 1;
+          const fStart = lot.frontHalf - 0.05;
+          const [cx, cy] = at((driveS0 + driveS1) * 0.5, (fStart + fCurb) * 0.5);
+          driveways.push({
+            cx,
+            cy,
+            fx: lot.fx,
+            fy: lot.fy,
+            sx: lot.sx,
+            sy: lot.sy,
+            halfFront: (fCurb - fStart) * 0.5 + 0.8,
+            halfSide: (driveS1 - driveS0) * 0.5 + 0.55,
+          });
           const flare0 = Math.max(sMin, driveS0 - 0.32);
           const flare1 = Math.min(sMax, driveS1 + 0.32);
           if (fCurb - lot.frontHalf > 2.2) {
@@ -701,7 +732,19 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
           driveS1 = onRight ? lot.sideHalf + 2.65 : -lot.sideHalf - 0.2;
           hasDriveway = true;
           stats.driveways += 1;
-          lotQuad(paving, lot, driveS0, driveS1, -lot.frontHalf * 0.2, fCurb, concrete);
+          const fStart = -lot.frontHalf * 0.2;
+          const [cx, cy] = at((driveS0 + driveS1) * 0.5, (fStart + fCurb) * 0.5);
+          driveways.push({
+            cx,
+            cy,
+            fx: lot.fx,
+            fy: lot.fy,
+            sx: lot.sx,
+            sy: lot.sy,
+            halfFront: (fCurb - fStart) * 0.5 + 0.8,
+            halfSide: (driveS1 - driveS0) * 0.5 + 0.55,
+          });
+          lotQuad(paving, lot, driveS0, driveS1, fStart, fCurb, concrete);
         }
       }
 
@@ -720,6 +763,18 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
           lotQuad(paving, lot, link0, link1, turnF - 0.5, turnF + 0.55, walkTone);
         } else {
           lotQuad(paving, lot, wS0, wS1, lot.frontHalf + 0.05, fCurb, walkTone);
+          const fStart = lot.frontHalf + 0.05;
+          const [wcx, wcy] = at((wS0 + wS1) * 0.5, (fStart + fCurb) * 0.5);
+          driveways.push({
+            cx: wcx,
+            cy: wcy,
+            fx: lot.fx,
+            fy: lot.fy,
+            sx: lot.sx,
+            sy: lot.sy,
+            halfFront: (fCurb - fStart) * 0.5 + 0.6,
+            halfSide: (wS1 - wS0) * 0.5 + 0.45,
+          });
         }
       }
 
@@ -962,6 +1017,7 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
         return false;
       }
       treeGrid.add(tx, ty);
+      treePositions.push([tx, ty]);
       const yaw = frac(h * salt) * Math.PI * 2;
       const scale = kind === 'broadleaf'
         ? 0.74 + frac(h * (salt + 3.1)) * 0.54
@@ -1105,5 +1161,5 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
   if (ornamental.length) group.add(buildInstancedBlocks('yard-trees-ornamental', protos.ornamental, foliageMat, ornamental, true));
   if (shrubs.length) group.add(buildInstancedBlocks('yard-shrubs', protos.shrub, foliageMat, shrubs, false));
 
-  return { group, drivewayCars, stats };
+  return { group, drivewayCars, treePositions, driveways, stats };
 }

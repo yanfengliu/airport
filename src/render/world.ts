@@ -29,6 +29,7 @@ import { buildTower } from './static/landmarks.ts';
 import { buildRail } from './static/rail.ts';
 import { buildResidentialYards } from './static/residential-yards.ts';
 import { buildRoadLamps } from './static/road-lamps.ts';
+import { buildStreetTrees } from './static/street-trees.ts';
 import type { SignalSite } from './road-signal-sites.ts';
 import { ELEVATED_FROM, buildRoads } from './static/roads.ts';
 import { INTERNATIONAL_MAIN_HALL, buildTerminalShells } from './static/terminals.ts';
@@ -175,6 +176,8 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map(), sig
 
   const lamps = buildRoadLamps(layout, cutAway, paving, signals);
   group.add(lamps.mesh);
+  const streetTrees = buildStreetTrees(layout, yardPlan, residentialYards.treePositions, residentialYards.driveways, lamps.sites, signals);
+  group.add(streetTrees.group);
   const lights = new Lights(layout.airfield, layout.roads, layout.land, undefined, furniture ? airfieldLamps(furniture) : null, lamps);
   group.add(lights.group);
   const glow = buildGroundGlow(layout.airfield, streets, lamps.sites, cutAway);
