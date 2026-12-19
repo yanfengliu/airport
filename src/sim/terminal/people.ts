@@ -1398,7 +1398,26 @@ export class People {
               this.standAt(id, line, end);
               const [ex, ey] = [this.spot.x, this.spot.y];
               const floor = this.floor[id];
-              const way = this.obstacles?.[floor]?.crosses(this.x[id], this.y[id], ex, ey) ? this.roundOn(floor)?.route(this.x[id], this.y[id], ex, ey) : null;
+              const obs = this.obstacles?.[floor];
+              let way = obs?.crosses(this.x[id], this.y[id], ex, ey) ? this.roundOn(floor)?.route(this.x[id], this.y[id], ex, ey) : null;
+              if (!way && obs?.crosses(this.x[id], this.y[id], ex, ey)) {
+                // When the local corner graph finds no route from a tight crowd spot, step around
+                // the queue's own rope corners (`line.approach`) until the file's end is clear.
+                for (let hops = 0; hops < 4 && obs.crosses(this.x[id], this.y[id], ex, ey); hops += 1) {
+                  if (!line.approach(this.x[id], this.y[id], end, ex, ey, this.way)) break;
+                  const ax = this.way.x;
+                  const ay = this.way.y;
+                  if (hypot(ax - this.x[id], ay - this.y[id]) < 0.05) break;
+                  this.x[id] = ax;
+                  this.y[id] = ay;
+                  this.standOn(id);
+                  this.mark(id);
+                  if (obs.crosses(ax, ay, ex, ey)) {
+                    way = this.roundOn(floor)?.route(ax, ay, ex, ey) ?? null;
+                    if (way) break;
+                  }
+                }
+              }
               for (const [x, y] of way ? Array.from({ length: way.length / 2 }, (_, k) => [way[k * 2], way[k * 2 + 1]]) : [[ex, ey]]) {
                 this.x[id] = x;
                 this.y[id] = y;

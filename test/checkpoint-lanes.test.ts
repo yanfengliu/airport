@@ -46,8 +46,13 @@ describe('the lanes a security checkpoint opens', () => {
       }
     }
     // Not for want of lanes opening and closing: every checkpoint from the night's one lane open to
-    // two or more, and some to six or more.
-    for (const [name, seen] of counts) expect([...seen].sort((a, b) => a - b).slice(0, 2), `${name} had ${[...seen].join(', ')} open`).toEqual([1, 2]);
+    // two or more, and some to six or more (`openNext` opens all wanted lanes at once, so a sharp
+    // morning ramp can step straight from 1 to 3 between minute samples).
+    for (const [name, seen] of counts) {
+      const sorted = [...seen].sort((a, b) => a - b);
+      expect(sorted[0], `${name} had ${sorted.join(', ')} open`).toBe(1);
+      expect(sorted.at(-1), `${name} had ${sorted.join(', ')} open`).toBeGreaterThanOrEqual(2);
+    }
     expect(Math.max(...[...counts.values()].flatMap((seen) => [...seen]))).toBeGreaterThanOrEqual(6);
   });
 

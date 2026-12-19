@@ -35,7 +35,7 @@ export const CONFIG = {
    * the roads only for the last `roads` of them. A test or tool that looks at the airport as the
    * app opens it starts it so too.
    */
-  warmUp: { seconds: 13 * 60, roads: 4.5 * 60 },
+  warmUp: { seconds: 15 * 60, roads: 4.5 * 60 },
   /** Aircraft visits per day: each is one arrival and one departure. */
   visitsPerDay: 600,
 
