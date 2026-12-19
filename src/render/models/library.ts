@@ -238,6 +238,77 @@ export function paintedMaterial(slots: readonly number[]): THREE.MeshLambertMate
 }
 
 /**
+ * The flat look with some colour slots multiplied by the instance colour (`InstancedMesh.setColorAt`),
+ * keeping authored shading variation across masked slots while leaving unmasked slots (bark, blossoms,
+ * roof shingles) untouched. Shares one compiled WebGL program across all tinted models.
+ */
+export function tintedMaterial(slots: readonly number[]): THREE.MeshLambertMaterial {
+  const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+  const [m0, m1, m2, m3] = slotMaskWords(slots);
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uSlotMask0 = { value: m0 };
+    shader.uniforms.uSlotMask1 = { value: m1 };
+    shader.uniforms.uSlotMask2 = { value: m2 };
+    shader.uniforms.uSlotMask3 = { value: m3 };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${SLOT_MASK_GLSL}`)
+      .replace(
+        '#include <color_vertex>',
+        `vColor = vec4(color.rgb, 1.0);
+#ifdef USE_INSTANCING_COLOR
+        if (slotInMask(slot)) vColor.rgb *= instanceColor.rgb;
+#endif`,
+      );
+  };
+  material.customProgramCacheKey = () => 'tinted';
+  return material;
+}
+
+/**
+ * Residential Form Foundry house material: subtly tints wall slots per instance via `instanceColor`
+ * while lighting window-glass slots warmly at night via `emissive` and `emissiveIntensity`.
+ */
+export function houseGlowMaterial(
+  wallSlots: readonly number[],
+  glassSlots: readonly number[],
+  emissive: number,
+): THREE.MeshLambertMaterial {
+  const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, emissive, emissiveIntensity: 0 });
+  const [m0, m1, m2, m3] = slotMaskWords(wallSlots);
+  const [g0] = slotMaskWords(glassSlots);
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uSlotMask0 = { value: m0 };
+    shader.uniforms.uSlotMask1 = { value: m1 };
+    shader.uniforms.uSlotMask2 = { value: m2 };
+    shader.uniforms.uSlotMask3 = { value: m3 };
+    shader.uniforms.uGlowMask0 = { value: g0 };
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>\n${SLOT_MASK_GLSL}\nuniform int uGlowMask0;\nvarying float vGlow;`,
+      )
+      .replace(
+        '#include <color_vertex>',
+        `vColor = vec4(color.rgb, 1.0);
+#ifdef USE_INSTANCING_COLOR
+        if (slotInMask(slot)) vColor.rgb *= instanceColor.rgb;
+#endif`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        int gi = int(slot + 0.5);
+        vGlow = (gi >= 0 && gi < 30 && ((uGlowMask0 >> gi) & 1) != 0) ? 1.0 : 0.0;`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vGlow;')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vGlow;');
+  };
+  material.customProgramCacheKey = () => 'house-glow';
+  return material;
+}
+
+/**
  * The flat look with some colour slots glowing: the vertices of `slots` give off `emissive`, as
  * strongly as the material's emissiveIntensity, which starts at nothing. A control tower's cab
  * lit at night.

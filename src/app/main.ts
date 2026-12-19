@@ -645,6 +645,8 @@ async function start(): Promise<void> {
     const haze = hazeFor(sim.airside.weather);
     stage.haze = approachHaze(stage.haze, haze, elapsed);
     stage.update(secondsOfDay, focus, Math.max(160, camera.distance * 0.9));
+    const showYardDetails = camera.distance < 950;
+    for (const g of world.yardDetailGroups) g.visible = showYardDetails;
     // Brake lights are visible even with the running lights switched off.
     world.lights.begin(lampLevel(stage.day) * stage.lampGain);
     const lamps = stage.day < 0.85 ? world.lights : null;

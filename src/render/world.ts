@@ -69,6 +69,8 @@ export interface StaticWorld {
   drivewayCars: ParkedCar[];
   /** Residential yard living/BBQ/patio/pool/garden anchors for the 24-hour city daily-life engine. */
   yardActivitySpots: YardActivitySpot[];
+  /** Fine-detail yard prop & shrub groups toggled off when zoomed far out (> 950 m) for fast overview FPS. */
+  yardDetailGroups: THREE.Object3D[];
   /** Outdoor commercial cafes, storefronts, office/hotel plazas, and cargo/hangar workplace venues. */
   cityVenues: CityVenue[];
   /** Fixed lights, and the moving ones other layers add each frame between `begin` and `end`. */
@@ -156,7 +158,7 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map(), sig
   if (kit) group.add(buildKitBuildings(kit.placements, models));
   const drawn = mappedBuildings(layout, kit?.replaced);
   const yardPlan = planResidentialYards({ ...layout, buildings: { ...layout.buildings, buildings: drawn.own } });
-  const residentialYards = buildResidentialYards(yardPlan);
+  const residentialYards = buildResidentialYards(yardPlan, models);
   group.add(residentialYards.group);
   glows.push(...residentialYards.glows);
   const cityVenues = buildCityVenues(layout, drawn.own, yardPlan);
@@ -186,7 +188,7 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map(), sig
 
   const lamps = buildRoadLamps(layout, cutAway, paving, signals);
   group.add(lamps.mesh);
-  const streetTrees = buildStreetTrees(layout, yardPlan, residentialYards.treePositions, residentialYards.driveways, lamps.sites, signals);
+  const streetTrees = buildStreetTrees(layout, yardPlan, residentialYards.treePositions, residentialYards.driveways, lamps.sites, signals, models);
   group.add(streetTrees.group);
   const lights = new Lights(layout.airfield, layout.roads, layout.land, undefined, furniture ? airfieldLamps(furniture) : null, lamps);
   group.add(lights.group);
@@ -214,6 +216,7 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map(), sig
     kit,
     drivewayCars: residentialYards.drivewayCars,
     yardActivitySpots: residentialYards.activitySpots,
+    yardDetailGroups: residentialYards.detailGroups,
     cityVenues: cityVenues.venues,
     lights,
     cutAway,

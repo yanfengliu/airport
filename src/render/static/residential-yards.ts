@@ -9,6 +9,16 @@ import type { SeatSpot, YardActivitySpot } from '../../shared/city-life.ts';
 import { PARKED_MODELS, type ParkedCar } from '../../shared/parking.ts';
 import { CAR_PAINT, PLAIN_PAINTS, PLAIN_SHARE } from '../../shared/vehicle-paint.ts';
 import { MeshBuilder, mix, rgb, shade, type RGB } from '../builder.ts';
+import type { Models } from '../models/library.ts';
+import {
+  CYPRESS_TINT_FACTORS,
+  FoundryPropBatcher,
+  SHRUB_TINT_FACTORS,
+  TREE_TINT_FACTORS,
+  buildFoundryBlocks,
+  treeMaterialFor,
+  type FoundryInstance,
+} from './foundry-blocks.ts';
 import {
   fencePlankTexture,
   lawnTexture,
@@ -64,12 +74,16 @@ export interface DrivewayClearance {
 
 export interface ResidentialYards {
   group: THREE.Group;
+  /** Fine-detail yard prop & shrub groups hidden when the camera is zoomed far out (> 950 m). */
+  detailGroups: THREE.Object3D[];
   /** Emissive backyard fire pits, charcoal BBQs & pergola string lights warmed up at dusk/night. */
   glows: NightGlow[];
   /** Family vehicles parked in residential driveways (rendered by ParkedCars with full LOD). */
   drivewayCars: ParkedCar[];
   /** World positions of placed yard trees, so street trees compose cleanly without crowding. */
   treePositions: [number, number][];
+  /** World OBBs of placed in-ground swimming pools (water + coping apron) for cross-lot clearance. */
+  poolClearances: DrivewayClearance[];
   /** Driveway curb-entry points and half-widths so boulevard trees never block a residential driveway. */
   driveways: DrivewayClearance[];
   /** Exact residential home, deck, grill, pool, fire pit, trampoline, and garden anchors for live residents. */
@@ -93,7 +107,18 @@ export interface ResidentialYards {
 }
 
 /** Spatial block size (metres) for frustum-culled instanced tree & shrub batches. */
-const TREE_BLOCK = 320;
+const TREE_BLOCK = 640;
+/** Coarser spatial block size for sparse backyard & driveway Form Foundry props. */
+const PROP_BLOCK = 800;
+/** Tall backyard structures (> 2 m) that cast shadows; low props skip shadow pass for GPU headroom. */
+const YARD_SHADOW_PROPS: ReadonlySet<string> = new Set([
+  'wooden-swing-set',
+  'garden-pergola-archway',
+  'garden-potting-shed',
+  'cantilever-patio-parasol',
+  'picnic-table-umbrella-set',
+  'street-basketball-hoop',
+]);
 /** Family passenger car indices in PARKED_MODELS (excludes commercial delivery vans). */
 const FAMILY_CAR_MODELS = [0, 1, 2, 3, 4, 5, 6] as const;
 
@@ -722,8 +747,9 @@ class FenceDeduper {
 /**
  * Build all residential yards, lawns, driveways, walkways, privacy fences, patios, decks, pools,
  * garden sheds, hedges, trees, shrubs, and residential driveway parked cars from `plan`.
+ * When `models` includes Form Foundry yard props & trees, renders GPU-instanced Form Foundry meshes.
  */
-export function buildResidentialYards(plan: YardPlan): ResidentialYards {
+export function buildResidentialYards(plan: YardPlan, models?: Models): ResidentialYards {
   const group = new THREE.Group();
   group.name = 'residential-yards';
 
@@ -738,18 +764,80 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
   const yardGlow = new MeshBuilder();
   const trunks = new MeshBuilder();
 
+  const foundry = new FoundryPropBatcher(models);
+  const useFoundryTrees = Boolean(
+    models?.has('california-coast-live-oak') &&
+      models?.has('peninsula-broadleaf-tree') &&
+      models?.has('italian-cypress-tree') &&
+      models?.has('ornamental-flowering-tree') &&
+      models?.has('california-garden-shrub'),
+  );
+  const oakTrees: FoundryInstance[] = [];
+  const sycamoreTrees: FoundryInstance[] = [];
+  const cypressFoundry: FoundryInstance[] = [];
+  const ornamentalFoundry: FoundryInstance[] = [];
+  const shrubFoundry: FoundryInstance[] = [];
+
   const broadleaf: FoliageInstance[] = [];
   const cypress: FoliageInstance[] = [];
   const ornamental: FoliageInstance[] = [];
   const shrubs: FoliageInstance[] = [];
   const drivewayCars: ParkedCar[] = [];
   const treePositions: [number, number][] = [];
+  const poolClearances: DrivewayClearance[] = [];
   const driveways: DrivewayClearance[] = [];
   const activitySpots: YardActivitySpot[] = [];
 
   const treeGrid = new SpacingGrid(8);
   const shrubGrid = new SpacingGrid(3);
   const fenceDeduper = new FenceDeduper();
+
+  // Global spatial lookup for all placed swimming pools so no neighbouring lot's tree, shrub,
+  // fence, prop, or dirt patch can ever encroach onto another lot's pool or coping deck.
+  const POOL_CELL = 24;
+  const poolCells = new Map<string, DrivewayClearance[]>();
+  const registerPoolClearance = (d: DrivewayClearance): void => {
+    poolClearances.push(d);
+    const rad = Math.hypot(d.halfFront, d.halfSide) + 2.0;
+    const c0x = Math.floor((d.cx - rad) / POOL_CELL);
+    const c1x = Math.floor((d.cx + rad) / POOL_CELL);
+    const c0y = Math.floor((d.cy - rad) / POOL_CELL);
+    const c1y = Math.floor((d.cy + rad) / POOL_CELL);
+    for (let gx = c0x; gx <= c1x; gx += 1) {
+      for (let gy = c0y; gy <= c1y; gy += 1) {
+        const k = `${gx},${gy}`;
+        let list = poolCells.get(k);
+        if (!list) {
+          list = [];
+          poolCells.set(k, list);
+        }
+        list.push(d);
+      }
+    }
+  };
+  const hitsAnyPool = (px: number, py: number, pad: number): boolean => {
+    const gx0 = Math.floor((px - pad) / POOL_CELL);
+    const gx1 = Math.floor((px + pad) / POOL_CELL);
+    const gy0 = Math.floor((py - pad) / POOL_CELL);
+    const gy1 = Math.floor((py + pad) / POOL_CELL);
+    for (let gx = gx0; gx <= gx1; gx += 1) {
+      for (let gy = gy0; gy <= gy1; gy += 1) {
+        const list = poolCells.get(`${gx},${gy}`);
+        if (!list) continue;
+        for (const d of list) {
+          const dx = px - d.cx;
+          const dy = py - d.cy;
+          if (
+            Math.abs(dx * d.fx + dy * d.fy) <= d.halfFront + pad &&
+            Math.abs(dx * d.sx + dy * d.sy) <= d.halfSide + pad
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
 
   const stats = {
     yards: 0,
@@ -991,7 +1079,7 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
         const t = k / samples;
         const px = x0 + (x1 - x0) * t;
         const py = y0 + (y1 - y0) * t;
-        if (!plan.clearOfRoads(px, py, 0.24) || !plan.clearOfBuildings(px, py, 0.14, lot.id)) return false;
+        if (!plan.clearOfRoads(px, py, 0.24) || !plan.clearOfBuildings(px, py, 0.14, lot.id) || hitsAnyPool(px, py, 0.15)) return false;
       }
       addFenceSegment(fences, x0, y0, x1, y1, height, col);
       if (dedupe) fenceDeduper.add(x0, y0, x1, y1);
@@ -1068,7 +1156,27 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
           lotBox(details, lot, -0.85, 0.85, patioF0 - 0.36, patioF0, 0, 0.13, shade(deckCol, 0.88), deckCol);
           stats.decks += 1;
           if (patioHalfW >= 2.0 && patioDepth >= 2.2 && frac(h * 81.7) < 0.28) {
-            addPergola(details, yardGlow, pmx, pmy, surfaceH, lotFrontAng, patioDepth * 0.5, patioHalfW);
+            if (foundry.has('garden-pergola-archway')) {
+              foundry.add('garden-pergola-archway', {
+                x: pmx,
+                y: pmy,
+                h: surfaceH,
+                facing: lotFrontAng,
+                sx: Math.min(1.45, Math.max(0.82, (patioHalfW * 1.88) / 3.04)),
+                sy: 0.94,
+                sz: Math.min(1.25, Math.max(0.75, (patioDepth * 0.92) / 2.44)),
+              });
+              // Warm dusk string-light bulbs strung under the pergola rafters.
+              const bulbCol = rgb(0xffe19c);
+              for (const k of [-0.6, 0, 0.6]) {
+                const [bx, by] = at(k * patioHalfW * 0.72, -lot.frontHalf - patioDepth * 0.5);
+                lotBox(yardGlow, lot, k * patioHalfW * 0.72 - 0.05, k * patioHalfW * 0.72 + 0.05, -lot.frontHalf - patioDepth * 0.5 - 0.05, -lot.frontHalf - patioDepth * 0.5 + 0.05, surfaceH + 2.22, surfaceH + 2.34, bulbCol, bulbCol);
+                void bx;
+                void by;
+              }
+            } else {
+              addPergola(details, yardGlow, pmx, pmy, surfaceH, lotFrontAng, patioDepth * 0.5, patioHalfW);
+            }
           }
         } else if (deckKind < 0.88) {
           // Brushed stone / travertine concrete patio.
@@ -1079,38 +1187,88 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
 
         // Patio table, chairs & colourful market umbrella on ~48% of patios & decks.
         if (hasPatioOrDeck && patioDepth >= 2.1 && frac(h * 91.7) < 0.48) {
-          const uS = (frac(h * 97.1) - 0.5) * (patioHalfW * 0.65);
+          const uS = (frac(h * 97.1) - 0.5) * (patioHalfW * 0.55);
           const uF = -lot.frontHalf - patioDepth * 0.52;
           const [ux, uy] = at(uS, uF);
           if (plan.pointClear(ux, uy, 1.2, lot.id)) {
-            addPatioUmbrella(details, ux, uy, surfaceH, pick(UMBRELLA_COLOURS, h * 103.3));
-            const baseAng = lotSideAng;
-            const chairCount = patioHalfW >= 2.15 && patioDepth >= 2.45 ? 3 : 2;
-            const angles = chairCount === 3 ? [0, Math.PI, -Math.PI * 0.5] : [0, Math.PI];
-            for (const offA of angles) {
-              const ang = baseAng + offA;
-              const cx = ux + Math.cos(ang) * 0.86;
-              const cy = uy + Math.sin(ang) * 0.86;
-              if (plan.pointClear(cx, cy, 0.35, lot.id)) {
-                const face = ang + Math.PI;
-                addPatioChair(details, cx, cy, surfaceH, face);
-                spot.patioSeats.push({ x: cx, y: cy, h: surfaceH, facing: face });
+            const useBistro = frac(h * 99.7) < 0.42 && foundry.has('wrought-iron-bistro-table');
+            if (useBistro) {
+              foundry.add('wrought-iron-bistro-table', { x: ux, y: uy, h: surfaceH, facing: lotBackAng, sx: 0.94, sy: 0.94, sz: 0.94 });
+              for (const offA of [0, Math.PI]) {
+                const ang = lotSideAng + offA;
+                const cx = ux + Math.cos(ang) * 0.62;
+                const cy = uy + Math.sin(ang) * 0.62;
+                if (plan.pointClear(cx, cy, 0.35, lot.id)) {
+                  spot.patioSeats.push({ x: cx, y: cy, h: surfaceH, facing: ang + Math.PI });
+                }
+              }
+            } else if (foundry.has('cantilever-patio-parasol')) {
+              foundry.add('cantilever-patio-parasol', {
+                x: ux,
+                y: uy,
+                h: surfaceH,
+                facing: lotBackAng + (frac(h * 101.3) - 0.5) * 0.6,
+                sx: 0.84,
+                sy: 0.88,
+                sz: 0.84,
+              });
+              const baseAng = lotSideAng;
+              const chairCount = patioHalfW >= 2.15 && patioDepth >= 2.45 ? 3 : 2;
+              const angles = chairCount === 3 ? [0, Math.PI, -Math.PI * 0.5] : [0, Math.PI];
+              for (const offA of angles) {
+                const ang = baseAng + offA;
+                const cx = ux + Math.cos(ang) * 0.86;
+                const cy = uy + Math.sin(ang) * 0.86;
+                if (plan.pointClear(cx, cy, 0.35, lot.id)) {
+                  const face = ang + Math.PI;
+                  if (!foundry.add('folding-teak-bistro-chair', { x: cx, y: cy, h: surfaceH, facing: face, sx: 1.0, sy: 1.0, sz: 1.0 })) {
+                    addPatioChair(details, cx, cy, surfaceH, face);
+                  }
+                  spot.patioSeats.push({ x: cx, y: cy, h: surfaceH, facing: face });
+                }
+              }
+            } else {
+              addPatioUmbrella(details, ux, uy, surfaceH, pick(UMBRELLA_COLOURS, h * 103.3));
+              const baseAng = lotSideAng;
+              const chairCount = patioHalfW >= 2.15 && patioDepth >= 2.45 ? 3 : 2;
+              const angles = chairCount === 3 ? [0, Math.PI, -Math.PI * 0.5] : [0, Math.PI];
+              for (const offA of angles) {
+                const ang = baseAng + offA;
+                const cx = ux + Math.cos(ang) * 0.86;
+                const cy = uy + Math.sin(ang) * 0.86;
+                if (plan.pointClear(cx, cy, 0.35, lot.id)) {
+                  const face = ang + Math.PI;
+                  addPatioChair(details, cx, cy, surfaceH, face);
+                  spot.patioSeats.push({ x: cx, y: cy, h: surfaceH, facing: face });
+                }
               }
             }
           }
         }
-        // Upgraded Weber kettle / stainless gas BBQ station + cooler on ~46% of patios & decks!
+        // Upgraded stainless gas BBQ grill & ice cooler on ~46% of patios & decks!
         if (hasPatioOrDeck && patioHalfW >= 1.85 && frac(h * 105.9) < 0.46) {
           const gSide = frac(h * 106.3) < 0.5 ? -1 : 1;
-          const gS = gSide * (patioHalfW - 0.55);
-          const gF = -lot.frontHalf - 0.52;
+          const gS = gSide * Math.max(0.25, patioHalfW - (foundry.has('backyard-bbq-grill-station') ? 0.96 : 0.55));
+          const gF = -lot.frontHalf - 0.54;
           const [bgx, bgy] = at(gS, gF);
           if (plan.pointClear(bgx, bgy, 0.45, lot.id)) {
-            addBbqStation(details, yardGlow, bgx, bgy, surfaceH, lotBackAng, h * 106.9);
-            const [gx, gy] = at(gS, gF - 0.82);
+            if (foundry.add('backyard-bbq-grill-station', { x: bgx, y: bgy, h: surfaceH, facing: lotBackAng, sx: 0.74, sy: 0.78, sz: 0.74 })) {
+              lotBox(yardGlow, lot, gS - 0.16, gS + 0.16, gF - 0.08, gF + 0.08, surfaceH + 0.72, surfaceH + 0.78, rgb(0xff6b22), rgb(0xff9c38));
+            } else {
+              addBbqStation(details, yardGlow, bgx, bgy, surfaceH, lotBackAng, h * 106.9);
+            }
+            const [gx, gy] = at(gS, gF - 0.84);
             if (plan.pointClear(gx, gy, 0.35, lot.id)) {
               spot.grill = { x: gx, y: gy, h: surfaceH, facing: lotFrontAng };
             }
+          }
+        }
+        // Decorative terracotta tiered planter at a patio corner on ~30% of decks & patios.
+        if (hasPatioOrDeck && patioHalfW >= 1.9 && frac(h * 107.3) < 0.30 && foundry.has('terracotta-tiered-planter')) {
+          const pSide = frac(h * 106.3) < 0.5 ? 1 : -1;
+          const [plx, ply] = at(pSide * (patioHalfW - 0.42), patioF0 + 0.42);
+          if (plan.pointClear(plx, ply, 0.42, lot.id)) {
+            foundry.add('terracotta-tiered-planter', { x: plx, y: ply, h: surfaceH, facing: frac(h * 107.9) * Math.PI * 2, sx: 0.66, sy: 0.66, sz: 0.66 });
           }
         }
         // Subtle garden stepping-stone path extending into the backyard lawn on ~32% of patios.
@@ -1124,7 +1282,8 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
         }
       }
 
-      // California backyard swimming pool (~14% of spacious open backyards) with floaties, beach ball, ladder & cushioned loungers!
+      // California backyard swimming pool (~14% of spacious open backyards) with raised travertine coping,
+      // float ring & beach ball, stainless pool ladder, and rolling teak sun loungers!
       const backWidth = sMax - sMin;
       if (lot.backReach >= 6.2 && backWidth >= 7.2 && frac(h * 109.7) < 0.14) {
         const pHalfW = Math.min(2.65, (backWidth - 2.6) * 0.5);
@@ -1136,19 +1295,70 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
         poolF1 = Math.min(-lot.frontHalf - 2.2, poolF0 + pDepth);
         if (poolF1 - poolF0 >= 2.2 && poolS1 - poolS0 >= 3.2) {
           const [cx, cy] = at(0, (poolF0 + poolF1) * 0.5);
-          if (plan.pointClear(cx, cy, Math.hypot(pHalfW, pDepth * 0.5) + 0.6, lot.id)) {
+          const poolRad = Math.hypot(pHalfW, pDepth * 0.5) + 0.6;
+          if (
+            plan.pointClear(cx, cy, poolRad, lot.id) &&
+            !hitsAnyPool(cx, cy, poolRad) &&
+            treeGrid.canPlace(cx, cy, poolRad + 1.2) &&
+            shrubGrid.canPlace(cx, cy, poolRad + 0.4)
+          ) {
             hasPool = true;
             stats.pools += 1;
-            lotQuad(paving, lot, poolS0 - 0.58, poolS1 + 0.58, poolF0 - 0.58, poolF1 + 0.58, rgb(0xe0ddd4));
+            const deckFront = Math.min(-lot.frontHalf - 0.15, poolF1 + 1.85);
+            const [pcx, pcy] = at(0, (poolF0 - 0.62 + deckFront) * 0.5);
+            registerPoolClearance({
+              cx: pcx,
+              cy: pcy,
+              fx: lot.fx,
+              fy: lot.fy,
+              sx: lot.sx,
+              sy: lot.sy,
+              halfFront: (deckFront - (poolF0 - 0.62)) * 0.5,
+              halfSide: pHalfW + 0.62,
+            });
+            lotQuad(paving, lot, poolS0 - 0.62, poolS1 + 0.62, poolF0 - 0.62, deckFront, rgb(0xe0ddd4));
+            // Crisp raised 6 cm travertine coping lip framing the turquoise water basin.
+            const copeCol = rgb(0xeae6dc);
+            const copeSide = shade(copeCol, 0.86);
+            const cw = 0.26;
+            lotBox(details, lot, poolS0 - cw, poolS1 + cw, poolF0 - cw, poolF0, 0, 0.06, copeSide, copeCol);
+            lotBox(details, lot, poolS0 - cw, poolS1 + cw, poolF1, poolF1 + cw, 0, 0.06, copeSide, copeCol);
+            lotBox(details, lot, poolS0 - cw, poolS0, poolF0, poolF1, 0, 0.06, copeSide, copeCol);
+            lotBox(details, lot, poolS1, poolS1 + cw, poolF0, poolF1, 0, 0.06, copeSide, copeCol);
             lotQuad(pools, lot, poolS0, poolS1, poolF0, poolF1, rgb(0x36b5cf));
-            lotQuad(pools, lot, poolS0 + 0.38, poolS1 - 0.38, poolF0 + 0.38, poolF1 - 0.38, rgb(0x1f92b0));
-            addPoolExtras(details, cx, cy, lotFrontAng, pHalfW, (poolF1 - poolF0) * 0.5, h * 111.7);
-            const loungeF = poolF1 + 0.72;
+            lotQuad(pools, lot, poolS0 + 0.36, poolS1 - 0.36, poolF0 + 0.36, poolF1 - 0.36, rgb(0x1f92b0));
+            if (foundry.has('pool-float-ring-set')) {
+              const floatOffS = (frac(h * 111.7) - 0.5) * Math.max(0.4, (pHalfW - 0.95) * 1.4);
+              const floatOffF = (frac(h * 111.9) - 0.5) * Math.max(0.25, ((poolF1 - poolF0) * 0.5 - 0.85) * 1.1);
+              const [fx, fy] = at(floatOffS, (poolF0 + poolF1) * 0.5 + floatOffF);
+              foundry.add('pool-float-ring-set', {
+                x: fx,
+                y: fy,
+                h: 0.01,
+                facing: frac(h * 112.1) * Math.PI * 2,
+                sx: 0.88,
+                sy: 0.88,
+                sz: 0.88,
+              });
+              // Crisp stainless-steel poolside entry ladder anchored to the right coping lip.
+              const chrome = rgb(0xd4dce2);
+              const lSide = pHalfW - 0.04;
+              const lF = (poolF0 + poolF1) * 0.5 + (poolF1 - poolF0) * 0.25;
+              lotBox(details, lot, lSide, lSide + 0.08, lF - 0.22, lF - 0.16, 0.06, 0.58, chrome, chrome);
+              lotBox(details, lot, lSide, lSide + 0.08, lF + 0.16, lF + 0.22, 0.06, 0.58, chrome, chrome);
+              lotBox(details, lot, lSide - 0.18, lSide + 0.08, lF - 0.22, lF - 0.16, 0.54, 0.60, chrome, chrome);
+              lotBox(details, lot, lSide - 0.18, lSide + 0.08, lF + 0.16, lF + 0.22, 0.54, 0.60, chrome, chrome);
+            } else {
+              addPoolExtras(details, cx, cy, lotFrontAng, pHalfW, (poolF1 - poolF0) * 0.5, h * 111.7);
+            }
+            const loungeF = foundry.has('teak-poolside-chaise-lounger') ? Math.min(deckFront - 0.72, poolF1 + 1.08) : poolF1 + 0.72;
             for (let li = 0; li < 2; li += 1) {
-              const ls = li === 0 ? -0.95 : 0.95;
+              const ls = li === 0 ? -0.98 : 0.98;
               const [lx, ly] = at(ls, loungeF);
               if (plan.pointClear(lx, ly, 0.5, lot.id)) {
-                addPoolLounger(details, lx, ly, 0, lotBackAng, h * (112.3 + li * 7.1));
+                if (!foundry.add('teak-poolside-chaise-lounger', { x: lx, y: ly, h: 0, facing: lotBackAng, sx: 0.94, sy: 0.94, sz: 0.94 })) {
+                  addPoolLounger(details, lx, ly, 0, lotBackAng, h * (112.3 + li * 7.1));
+                }
                 spot.poolSpots.push({ x: lx, y: ly, h: 0, facing: lotBackAng });
               }
             }
@@ -1166,6 +1376,7 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
           if (Math.hypot(s - pf.s, f - pf.f) < r + pf.r + 0.35) return false;
         }
         const [wx, wy] = at(s, f);
+        if (hitsAnyPool(wx, wy, r + 0.35)) return false;
         return plan.pointClear(wx, wy, Math.min(r, 1.35), lot.id);
       };
 
@@ -1204,7 +1415,9 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
           // Backyard trampoline + bare grass circle underneath + kid bouncing on mat!
           const p = tryBackSpot(1.85, 121.1, primaryCands);
           if (p) {
-            addTrampoline(details, p.x, p.y, h * 121.7);
+            if (!foundry.add('backyard-trampoline', { x: p.x, y: p.y, h: 0, facing: frac(h * 121.7) * Math.PI * 2, sx: 1.14, sy: 1.14, sz: 1.14 })) {
+              addTrampoline(details, p.x, p.y, h * 121.7);
+            }
             addGroundPatch(groundDetails, p.x, p.y, 1.85, 1.85, 0, pick(DRY_DIRT_PATCHES, h * 122.3), h * 122.9);
             if (hasPatioOrDeck) {
               const [px0, py0] = at(0, patioF0 - 0.2);
@@ -1214,11 +1427,13 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
             stats.trampolines += 1;
           }
         } else if (anchorRoll < 0.44) {
-          // Wooden A-frame swing set with side slide + worn dirt scuff under swings!
+          // Wooden A-frame swing set with play fort & slide + worn dirt scuff under swings!
           const p = tryBackSpot(1.95, 124.1, primaryCands);
           if (p) {
             const swAng = lotFrontAng + (frac(h * 124.7) - 0.5) * 0.35;
-            addSwingSet(details, p.x, p.y, swAng, h * 125.3);
+            if (!foundry.add('wooden-swing-set', { x: p.x, y: p.y, h: 0, facing: swAng, sx: 0.98, sy: 0.98, sz: 0.98 })) {
+              addSwingSet(details, p.x, p.y, swAng, h * 125.3);
+            }
             addGroundPatch(groundDetails, p.x, p.y, 1.35, 0.75, swAng, pick(DRY_DIRT_PATCHES, h * 125.9), h * 126.1);
             const [kx, ky] = at(p.s, p.f + 1.15);
             if (plan.pointClear(kx, ky, 0.35, lot.id)) {
@@ -1227,42 +1442,66 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
             stats.swings += 1;
           }
         } else if (anchorRoll < 0.68) {
-          // Stone fire pit circle with warm dusk embers + 3-4 colourful Adirondack chairs around it!
+          // Stone fire pit circle with warm dusk embers + 3-4 cedar Adirondack chairs around it!
           const p = tryBackSpot(1.85, 127.3, primaryCands);
           if (p) {
             addGroundPatch(groundDetails, p.x, p.y, 1.75, 1.75, 0, pick(DRY_DIRT_PATCHES, h * 127.9), h * 128.3);
-            addFirePit(details, yardGlow, p.x, p.y);
+            if (foundry.add('stone-garden-fire-pit', { x: p.x, y: p.y, h: 0, facing: frac(h * 128.1) * Math.PI * 2, sx: 0.96, sy: 0.96, sz: 0.96 })) {
+              lotBox(yardGlow, lot, p.s - 0.24, p.s + 0.24, p.f - 0.24, p.f + 0.24, 0.44, 0.52, rgb(0xff6a1f), rgb(0xffa43b));
+            } else {
+              addFirePit(details, yardGlow, p.x, p.y);
+            }
             const chairN = frac(h * 128.9) < 0.55 ? 4 : 3;
             const baseA = frac(h * 129.7) * Math.PI * 2;
             for (let c = 0; c < chairN; c += 1) {
               const ang = baseA + (c / chairN) * Math.PI * 2 + (frac(h * (130.1 + c * 4.3)) - 0.5) * 0.25;
-              const dist = 1.32 + (frac(h * (131.3 + c * 5.1)) - 0.5) * 0.14;
+              const dist = 1.36 + (frac(h * (131.3 + c * 5.1)) - 0.5) * 0.14;
               const cx = p.x + Math.cos(ang) * dist;
               const cy = p.y + Math.sin(ang) * dist;
               if (plan.pointClear(cx, cy, 0.4, lot.id)) {
                 const face = ang + Math.PI;
-                addAdirondackChair(details, cx, cy, 0, face, h * (132.7 + c * 9.3));
+                if (!foundry.add('cedar-adirondack-chair', { x: cx, y: cy, h: 0, facing: face, sx: 0.95, sy: 0.95, sz: 0.95 })) {
+                  addAdirondackChair(details, cx, cy, 0, face, h * (132.7 + c * 9.3));
+                }
                 spot.firePitSeats.push({ x: cx, y: cy, h: 0, facing: face });
               }
             }
             stats.firePits += 1;
           }
         } else if (anchorRoll < 0.86) {
-          // Classic California redwood picnic table with attached benches!
+          // Classic California cedar picnic table with attached benches & sun umbrella!
           const p = tryBackSpot(1.45, 133.1, primaryCands);
           if (p) {
             const pAng = lotFrontAng + (frac(h * 133.9) - 0.5) * 0.3;
-            const seats = addPicnicTable(details, p.x, p.y, 0, pAng);
-            for (const st of seats) {
-              if (plan.pointClear(st.x, st.y, 0.35, lot.id)) spot.picnicSeats.push(st);
+            if (foundry.add('picnic-table-umbrella-set', { x: p.x, y: p.y, h: 0, facing: pAng, sx: 1.0, sy: 1.0, sz: 1.0 })) {
+              const fpx = Math.cos(pAng);
+              const fpy = Math.sin(pAng);
+              const spx = -fpy;
+              const spy = fpx;
+              for (const sz of [-1, 1]) {
+                for (const dx of [-0.44, 0.44]) {
+                  const sxp = p.x + fpx * (sz * 0.62) + spx * dx;
+                  const syp = p.y + fpy * (sz * 0.62) + spy * dx;
+                  if (plan.pointClear(sxp, syp, 0.35, lot.id)) {
+                    spot.picnicSeats.push({ x: sxp, y: syp, h: 0, facing: sz > 0 ? pAng + Math.PI : pAng });
+                  }
+                }
+              }
+            } else {
+              const seats = addPicnicTable(details, p.x, p.y, 0, pAng);
+              for (const st of seats) {
+                if (plan.pointClear(st.x, st.y, 0.35, lot.id)) spot.picnicSeats.push(st);
+              }
             }
             stats.picnicTables += 1;
           }
         } else {
-          // Inflatable bright blue/coral kiddie splash pool!
+          // Inflatable bright blue/white 3-ring kiddie splash pool with duck & beach ball!
           const p = tryBackSpot(1.25, 134.7, primaryCands);
           if (p) {
-            addKiddiePool(details, p.x, p.y, h * 135.3);
+            if (!foundry.add('inflatable-kiddie-pool', { x: p.x, y: p.y, h: 0, facing: frac(h * 135.3) * Math.PI * 2, sx: 0.98, sy: 0.98, sz: 0.98 })) {
+              addKiddiePool(details, p.x, p.y, h * 135.3);
+            }
             const [kx, ky] = at(p.s, p.f + 1.28);
             if (plan.pointClear(kx, ky, 0.35, lot.id)) {
               spot.playSpots.push({ x: kx, y: ky, h: 0, facing: lotBackAng, kind: 'kiddiePool' });
@@ -1286,7 +1525,10 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
       if (lot.backReach >= 3.8 && playRoll < 0.22) {
         const p = tryBackSpot(1.18, 136.9, secCands);
         if (p) {
-          addSandbox(details, p.x, p.y, lotFrontAng + (frac(h * 137.1) - 0.5) * 0.3);
+          const sAng = lotFrontAng + (frac(h * 137.1) - 0.5) * 0.3;
+          if (!foundry.add('kids-wooden-sandbox', { x: p.x, y: p.y, h: 0, facing: sAng, sx: 0.94, sy: 0.94, sz: 0.94 })) {
+            addSandbox(details, p.x, p.y, sAng);
+          }
           spot.playSpots.push({ x: p.x, y: p.y + 0.15, h: 0.26, facing: lotFrontAng, kind: 'sandbox' });
           stats.toys += 1;
         }
@@ -1294,7 +1536,9 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
         const p = tryBackSpot(1.25, 138.1, secCands);
         if (p) {
           const gAng = lotFrontAng + (frac(h * 138.7) - 0.5) * 0.4;
-          addSoccerGoal(details, p.x, p.y, gAng, h * 139.3);
+          if (!foundry.add('backyard-soccer-goal', { x: p.x, y: p.y, h: 0, facing: gAng, sx: 0.88, sy: 0.88, sz: 0.88 })) {
+            addSoccerGoal(details, p.x, p.y, gAng, h * 139.3);
+          }
           const [kx, ky] = at(p.s, p.f + 1.45);
           if (plan.pointClear(kx, ky, 0.35, lot.id)) {
             spot.playSpots.push({ x: kx, y: ky, h: 0, facing: lotBackAng, kind: 'soccer' });
@@ -1304,7 +1548,9 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
       } else if (!hasPool && lot.backReach >= 4.2 && playRoll < 0.54) {
         const p = tryBackSpot(1.2, 139.9, secCands);
         if (p) {
-          addKiddiePool(details, p.x, p.y, h * 140.3);
+          if (!foundry.add('inflatable-kiddie-pool', { x: p.x, y: p.y, h: 0, facing: frac(h * 140.3) * Math.PI * 2, sx: 0.98, sy: 0.98, sz: 0.98 })) {
+            addKiddiePool(details, p.x, p.y, h * 140.3);
+          }
           const [kx, ky] = at(p.s, p.f + 1.25);
           if (plan.pointClear(kx, ky, 0.35, lot.id)) {
             spot.playSpots.push({ x: kx, y: ky, h: 0, facing: lotBackAng, kind: 'kiddiePool' });
@@ -1322,44 +1568,66 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
         }
       }
 
-      // Casual lawn chairs right on the grass (~36% of backyards!) so people hang out on the lawn too!
+      // Casual lawn chairs or teak garden bench right on the grass (~38% of backyards!)
       if (lot.backReach >= 3.4 && frac(h * 142.3) < 0.38) {
         const p = tryBackSpot(0.95, 142.9, secCands);
         if (p) {
-          const chCount = frac(h * 143.3) < 0.62 ? 2 : 1;
-          for (let ci = 0; ci < chCount; ci += 1) {
-            const cOff = chCount === 2 ? (ci === 0 ? -0.58 : 0.58) : 0;
-            const [cx, cy] = at(p.s + cOff, p.f);
-            if (plan.pointClear(cx, cy, 0.38, lot.id)) {
-              const face = lotFrontAng + (ci === 0 ? 0.32 : -0.32) + (frac(h * (144.1 + ci * 5.1)) - 0.5) * 0.4;
-              addAdirondackChair(details, cx, cy, 0, face, h * (144.7 + ci * 11.3));
-              spot.lawnChairs.push({ x: cx, y: cy, h: 0, facing: face });
+          if (frac(h * 143.1) < 0.24 && foundry.add('slatted-teak-garden-bench', { x: p.x, y: p.y, h: 0, facing: lotFrontAng, sx: 0.92, sy: 0.92, sz: 0.92 })) {
+            spot.lawnChairs.push({ x: p.x, y: p.y, h: 0, facing: lotFrontAng });
+          } else {
+            const chCount = frac(h * 143.3) < 0.62 ? 2 : 1;
+            for (let ci = 0; ci < chCount; ci += 1) {
+              const cOff = chCount === 2 ? (ci === 0 ? -0.62 : 0.62) : 0;
+              const [cx, cy] = at(p.s + cOff, p.f);
+              if (plan.pointClear(cx, cy, 0.38, lot.id)) {
+                const face = lotFrontAng + (ci === 0 ? 0.32 : -0.32) + (frac(h * (144.1 + ci * 5.1)) - 0.5) * 0.4;
+                if (!foundry.add('cedar-adirondack-chair', { x: cx, y: cy, h: 0, facing: face, sx: 0.95, sy: 0.95, sz: 0.95 })) {
+                  addAdirondackChair(details, cx, cy, 0, face, h * (144.7 + ci * 11.3));
+                }
+                spot.lawnChairs.push({ x: cx, y: cy, h: 0, facing: face });
+              }
             }
           }
         }
       }
 
-      // Scattered kids' toys left out on the backyard grass (cozy coupe car, toddler slide, wagon, balls — ~42%!)
+      // Scattered kids' ride-on coupe toy car left out on the backyard grass (~42%)
       if (lot.backReach >= 3.2 && frac(h * 145.3) < 0.42) {
         const p = tryBackSpot(0.75, 145.9, secCands);
         if (p) {
-          addScatteredKidsToys(details, p.x, p.y, h * 146.3);
+          if (!foundry.add('kids-ride-on-toy-car', { x: p.x, y: p.y, h: 0, facing: frac(h * 146.3) * Math.PI * 2, sx: 0.78, sy: 0.78, sz: 0.78 })) {
+            addScatteredKidsToys(details, p.x, p.y, h * 146.3);
+          }
           stats.toys += 1;
         }
       }
 
-      // Backyard hammock (~14%), doghouse (~18%), garden wheelbarrow (~22%), firewood stack (~20%), or messy tarp pile (~16% of untidy yards)!
+      // Backyard hammock (~16%), doghouse (~18%), garden wheelbarrow / push mower (~22%), firewood (~18%), or tarp pile (~16%)
       const livingRoll = frac(h * 147.1);
       if (lot.backReach >= 4.2 && livingRoll < 0.16) {
         const p = tryBackSpot(1.35, 147.7, secCands);
-        if (p) addHammock(details, p.x, p.y, lotFrontAng + (frac(h * 148.1) - 0.5) * 0.5, h * 148.3);
+        if (p) {
+          const hAng = lotFrontAng + (frac(h * 148.1) - 0.5) * 0.5;
+          if (!foundry.add('curved-arc-hammock-stand', { x: p.x, y: p.y, h: 0, facing: hAng, sx: 0.90, sy: 0.90, sz: 0.90 })) {
+            addHammock(details, p.x, p.y, hAng, h * 148.3);
+          }
+        }
       } else if (lot.backReach >= 3.4 && livingRoll < 0.34) {
         const p = tryBackSpot(0.85, 148.9, secCands);
-        if (p) addDoghouse(details, p.x, p.y, lotFrontAng + (frac(h * 149.1) - 0.5) * 0.6);
+        if (p) {
+          const dAng = lotFrontAng + (frac(h * 149.1) - 0.5) * 0.6;
+          if (!foundry.add('backyard-doghouse', { x: p.x, y: p.y, h: 0, facing: dAng, sx: 0.82, sy: 0.82, sz: 0.82 })) {
+            addDoghouse(details, p.x, p.y, dAng);
+          }
+        }
       } else if (lot.backReach >= 3.6 && livingRoll < 0.56) {
         const p = tryBackSpot(0.85, 149.9, secCands);
         if (p) {
-          addWheelbarrow(details, p.x, p.y, frac(h * 150.3) * Math.PI * 2, h * 150.7);
+          const wAng = frac(h * 150.3) * Math.PI * 2;
+          const toolId = frac(h * 150.7) < 0.58 ? 'vintage-garden-wheelbarrow' : 'push-reel-lawn-mower';
+          if (!foundry.add(toolId, { x: p.x, y: p.y, h: 0, facing: wAng, sx: 0.94, sy: 0.94, sz: 0.94 })) {
+            addWheelbarrow(details, p.x, p.y, wAng, h * 150.7);
+          }
           if (!spot.garden && plan.pointClear(p.x, p.y + 0.7, 0.35, lot.id)) {
             spot.garden = { x: p.x, y: p.y + 0.7, h: 0, facing: lotBackAng };
           }
@@ -1373,30 +1641,36 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
         if (p) addMessyTarpPile(details, p.x, p.y, lotFrontAng + (frac(h * 152.9) - 0.5) * 0.4, h * 153.1);
       }
 
-      // Backyard cedar vegetable planter box (~24%) or corner garden shed (~14%).
+      // Backyard cedar raised vegetable bed (~24%) or corner potting shed (~14%).
       if (!hasPool && lot.backReach >= 4.4) {
         const extra = frac(h * 127.1);
         if (extra < 0.24) {
-          const bS = sideSign * Math.min(lot.sideHalf * 0.72, (sideSign > 0 ? sMax : -sMin) - 1.5);
-          const bF = fBack + 1.45;
-          if (canPlaceBack(bS, bF, 1.05)) {
-            placedFeatures.push({ s: bS, f: bF, r: 1.05 });
-            lotBox(details, lot, bS - 1.0, bS + 1.0, bF - 0.48, bF + 0.48, 0, 0.42, rgb(0x8a6042), rgb(0x4c3a2b));
-            lotBox(details, lot, bS - 0.86, bS + 0.86, bF - 0.32, bF + 0.32, 0.42, 0.56, rgb(0x4c7c3b), rgb(0x5a8d45));
+          const bS = sideSign * Math.min(lot.sideHalf * 0.72, (sideSign > 0 ? sMax : -sMin) - 1.55);
+          const bF = fBack + 1.65;
+          if (canPlaceBack(bS, bF, 0.95)) {
+            placedFeatures.push({ s: bS, f: bF, r: 0.95 });
+            const [bx, by] = at(bS, bF);
+            if (!foundry.add('cedar-raised-garden-bed', { x: bx, y: by, h: 0, facing: lotFrontAng, sx: 1.06, sy: 1.0, sz: 1.06 })) {
+              lotBox(details, lot, bS - 1.0, bS + 1.0, bF - 0.48, bF + 0.48, 0, 0.42, rgb(0x8a6042), rgb(0x4c3a2b));
+              lotBox(details, lot, bS - 0.86, bS + 0.86, bF - 0.32, bF + 0.32, 0.42, 0.56, rgb(0x4c7c3b), rgb(0x5a8d45));
+            }
             const [gx, gy] = at(bS, bF + 0.86);
             if (plan.pointClear(gx, gy, 0.35, lot.id)) {
               spot.garden = { x: gx, y: gy, h: 0, facing: lotBackAng };
             }
           }
-        } else if (extra < 0.38 && lot.backReach >= 5.6) {
-          const shS = sideSign > 0 ? sMax - 1.45 : sMin + 1.45;
-          const shF = fBack + 1.35;
-          if (canPlaceBack(shS, shF, 1.35)) {
-            placedFeatures.push({ s: shS, f: shF, r: 1.35 });
-            const wallCol = pick([rgb(0xd8d1c2), rgb(0xc4b8a4), rgb(0xb8c2ba)], h * 137.3);
-            const roofCol = rgb(0x5b524c);
-            lotBox(details, lot, shS - 1.05, shS + 1.05, shF - 0.82, shF + 0.82, 0, 1.95, wallCol, roofCol);
-            lotBox(details, lot, shS - 1.15, shS + 1.15, shF - 0.9, shF + 0.9, 1.95, 2.22, roofCol, shade(roofCol, 1.08));
+        } else if (extra < 0.38 && lot.backReach >= 5.2) {
+          const shS = sideSign > 0 ? sMax - 1.75 : sMin + 1.75;
+          const shF = fBack + 1.75;
+          if (canPlaceBack(shS, shF, 1.15)) {
+            placedFeatures.push({ s: shS, f: shF, r: 1.15 });
+            const [shx, shy] = at(shS, shF);
+            if (!foundry.add('garden-potting-shed', { x: shx, y: shy, h: 0, facing: lotFrontAng, sx: 0.88, sy: 0.88, sz: 0.88 })) {
+              const wallCol = pick([rgb(0xd8d1c2), rgb(0xc4b8a4), rgb(0xb8c2ba)], h * 137.3);
+              const roofCol = rgb(0x5b524c);
+              lotBox(details, lot, shS - 1.05, shS + 1.05, shF - 0.82, shF + 0.82, 0, 1.95, wallCol, roofCol);
+              lotBox(details, lot, shS - 1.15, shS + 1.15, shF - 0.9, shF + 0.9, 1.95, 2.22, roofCol, shade(roofCol, 1.08));
+            }
           }
         }
       }
@@ -1404,30 +1678,37 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
 
     // ---- 4c. Front-Yard Character: Recology Bins, Basketball Hoops, Front Lawn Chairs & Scattered Toys ----
     if (lot.hasStreet && lot.frontReach >= 2.6) {
-      // Iconic Peninsula Recology blue/green/black wheelie bins tucked cleanly beside garage or side wall!
+      // Iconic Peninsula Recology three-bin recycling bank tucked cleanly beside garage or side wall!
       if (hasDriveway && frac(h * 154.1) < 0.44) {
         const binOnLeft = driveS0 - sMin >= sMax - driveS1;
-        const binS = binOnLeft ? Math.max(sMin + 0.45, driveS0 - 0.42) : Math.min(sMax - 0.45, driveS1 + 0.42);
+        const binS = binOnLeft ? Math.max(sMin + 0.48, driveS0 - 0.45) : Math.min(sMax - 0.48, driveS1 + 0.45);
         const binF = lot.frontHalf + 0.95;
         const [bx, by] = at(binS, binF);
         if (plan.pointClear(bx, by, 0.5, lot.id) && (anchors.doorSide === null || Math.abs(binS - anchors.doorSide) > 1.25)) {
-          addWheelieBins(details, bx, by, binOnLeft ? lotSideAng : lotSideAng + Math.PI);
+          const binAng = binOnLeft ? lotSideAng : lotSideAng + Math.PI;
+          if (!foundry.add('three-bin-recycling-bank', { x: bx, y: by, h: 0, facing: binAng, sx: 0.65, sy: 0.68, sz: 0.68 })) {
+            addWheelieBins(details, bx, by, binAng);
+          }
           placedFeatures.push({ s: binS, f: binF, r: 0.75 });
         }
       }
-      // Driveway basketball hoop beside unobstructed driveways (~16%)!
+      // Regulation driveway street basketball hoop beside unobstructed driveways (~16%)!
       if (hasDriveway && lot.frontReach >= 5.2 && frac(h * 155.3) < 0.16) {
         const hoopOnLeft = driveS0 - sMin >= sMax - driveS1;
-        const hoopS = hoopOnLeft ? driveS0 - 0.55 : driveS1 + 0.55;
+        const hoopOffset = foundry.has('street-basketball-hoop') ? 0.74 : 0.55;
+        const hoopS = hoopOnLeft ? driveS0 - hoopOffset : driveS1 + hoopOffset;
         const hoopF = lot.frontHalf + Math.min(lot.frontReach - 1.6, 3.6);
         const [hx, hy] = at(hoopS, hoopF);
         if (
-          hoopS > sMin + 0.4 &&
-          hoopS < sMax - 0.4 &&
+          hoopS > sMin + 0.48 &&
+          hoopS < sMax - 0.48 &&
           plan.pointClear(hx, hy, 0.65, lot.id) &&
           (anchors.doorSide === null || Math.abs(hoopS - anchors.doorSide) > 1.2)
         ) {
-          addBasketballHoop(details, hx, hy, hoopOnLeft ? lotSideAng : lotSideAng + Math.PI);
+          const hoopFace = hoopOnLeft ? lotSideAng : lotSideAng + Math.PI;
+          if (!foundry.add('street-basketball-hoop', { x: hx, y: hy, h: 0, facing: hoopFace, sx: 0.94, sy: 0.94, sz: 0.94 })) {
+            addBasketballHoop(details, hx, hy, hoopFace);
+          }
           placedFeatures.push({ s: hoopS, f: hoopF, r: 0.75 });
           // Shoot hoops from the driveway if no parked car blocks it
           if (!spot.drivewayCar) {
@@ -1438,7 +1719,7 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
           }
         }
       }
-      // Casual front-lawn Adirondack chair (~18%) or scattered kids' toy left on the front grass (~16%)!
+      // Casual front-lawn Adirondack chair (~18%) or kids' ride-on toy car left on the front grass (~16%)!
       const openFrontS = hasDriveway
         ? ((driveS0 + driveS1) * 0.5 > 0 ? (sMin + driveS0) * 0.5 : (driveS1 + sMax) * 0.5)
         : -lot.sideHalf * 0.45;
@@ -1453,11 +1734,16 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
         if (plan.pointClear(fx, fy, 0.65, lot.id)) {
           const frontRoll = frac(h * 156.7);
           if (frontRoll < 0.18) {
-            addAdirondackChair(details, fx, fy, 0, lotFrontAng + (frac(h * 157.3) - 0.5) * 0.6, h * 157.9);
+            const chFace = lotFrontAng + (frac(h * 157.3) - 0.5) * 0.6;
+            if (!foundry.add('cedar-adirondack-chair', { x: fx, y: fy, h: 0, facing: chFace, sx: 0.95, sy: 0.95, sz: 0.95 })) {
+              addAdirondackChair(details, fx, fy, 0, chFace, h * 157.9);
+            }
             spot.lawnChairs.push({ x: fx, y: fy, h: 0, facing: lotFrontAng });
             placedFeatures.push({ s: openFrontS, f: openFrontF, r: 0.75 });
           } else if (frontRoll < 0.34) {
-            addScatteredKidsToys(details, fx, fy, h * 158.3);
+            if (!foundry.add('kids-ride-on-toy-car', { x: fx, y: fy, h: 0, facing: frac(h * 158.3) * Math.PI * 2, sx: 0.78, sy: 0.78, sz: 0.78 })) {
+              addScatteredKidsToys(details, fx, fy, h * 158.3);
+            }
             placedFeatures.push({ s: openFrontS, f: openFrontF, r: 0.75 });
             stats.toys += 1;
           }
@@ -1486,7 +1772,7 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
       const ry = 0.65 + frac(h * 30.1) * 0.5;
       const pad = Math.max(rx, ry) + 0.35;
       const [px, py] = at(ps, pf);
-      if (clearOfLotFeatures(ps, pf, pad) && plan.pointClear(px, py, pad, lot.id)) {
+      if (clearOfLotFeatures(ps, pf, pad) && !hitsAnyPool(px, py, pad) && plan.pointClear(px, py, pad, lot.id)) {
         addGroundPatch(
           groundDetails,
           px,
@@ -1508,7 +1794,7 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
         const ry = 0.65 + frac(h * (38.9 + p * 7.1)) * 0.55;
         const pad = Math.max(rx, ry) + 0.35;
         const [px, py] = at(ps, pf);
-        if (clearOfLotFeatures(ps, pf, pad) && plan.pointClear(px, py, pad, lot.id)) {
+        if (clearOfLotFeatures(ps, pf, pad) && !hitsAnyPool(px, py, pad) && plan.pointClear(px, py, pad, lot.id)) {
           addGroundPatch(
             groundDetails,
             px,
@@ -1535,6 +1821,7 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
       const roadClear = kind === 'cypress' ? 0.55 : 0.75;
       if (!clearOfLotFeatures(s, f, featurePad)) return false;
       const [tx, ty] = at(s, f);
+      if (hitsAnyPool(tx, ty, kind === 'cypress' ? 0.9 : 1.45)) return false;
       if (!treeGrid.canPlace(tx, ty, minTreeSpacing)) return false;
       if (!plan.clearOfBuildings(tx, ty, bldgClear, -1) || !plan.clearOfRoads(tx, ty, roadClear) || plan.inExclusion(tx, ty)) {
         return false;
@@ -1549,7 +1836,27 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
           : 0.68 + frac(h * (salt + 7.7)) * 0.44;
       const sY = scale * (0.9 + frac(h * (salt + 11.1)) * 0.24);
       const bark = pick(TRUNK_BARK, h * (salt + 13.7));
-      if (kind === 'broadleaf') {
+      if (useFoundryTrees) {
+        if (kind === 'broadleaf') {
+          const isOak = frac(h * (salt + 15.1)) < 0.58;
+          const sXZ = (isOak ? 1.38 : 1.28) + frac(h * (salt + 3.1)) * 0.58;
+          const sY = sXZ * (0.94 + frac(h * (salt + 11.1)) * 0.18);
+          const inst: FoundryInstance = { x: tx, y: ty, h: 0, facing: yaw, sx: sXZ, sy: sY, sz: sXZ, tint: pick(TREE_TINT_FACTORS, h * (salt + 17.3)) };
+          if (isOak) oakTrees.push(inst);
+          else sycamoreTrees.push(inst);
+          if (f < 0 && !hasPool && backStyle >= 0.32 && frac(h * (salt + 29.1)) < 0.65 && clearOfLotFeatures(s, f, 1.35 * scale)) {
+            addGroundPatch(groundDetails, tx, ty, 1.05 * scale, 0.95 * scale, yaw, pick(LEAF_LITTER_PATCHES, h * (salt + 31.7)), h * salt);
+          }
+        } else if (kind === 'cypress') {
+          const sXZ = 1.25 + frac(h * (salt + 5.3)) * 0.55;
+          const sY = 1.38 + frac(h * (salt + 11.1)) * 0.68;
+          cypressFoundry.push({ x: tx, y: ty, h: 0, facing: yaw, sx: sXZ, sy: sY, sz: sXZ, tint: pick(CYPRESS_TINT_FACTORS, h * (salt + 19.1)) });
+        } else {
+          const sXZ = 1.15 + frac(h * (salt + 7.7)) * 0.48;
+          const sY = sXZ * (0.94 + frac(h * (salt + 11.1)) * 0.18);
+          ornamentalFoundry.push({ x: tx, y: ty, h: 0, facing: yaw, sx: sXZ, sy: sY, sz: sXZ, tint: pick(TREE_TINT_FACTORS, h * (salt + 23.9)) });
+        }
+      } else if (kind === 'broadleaf') {
         addTrunk(trunks, tx, ty, 0.22 * scale, 0.14 * scale, 2.8 * sY, bark);
         broadleaf.push({ x: tx, y: ty, yaw, sXZ: scale, sY, tint: pick(BROADLEAF_TINTS, h * (salt + 17.3)) });
         // Natural fallen dry leaf / shaded mulch ring around big backyard shade trees on untidy lawns (clear of pools & patios!).
@@ -1570,6 +1877,7 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
     const placeShrub = (s: number, f: number, salt: number): boolean => {
       if (!clearOfLotFeatures(s, f, 0.35)) return false;
       const [sx, sy] = at(s, f);
+      if (hitsAnyPool(sx, sy, 0.55)) return false;
       if (!shrubGrid.canPlace(sx, sy, 0.85)) return false;
       if (!plan.clearOfBuildings(sx, sy, 0.32, -1) || !plan.clearOfRoads(sx, sy, 0.35) || plan.inExclusion(sx, sy)) {
         return false;
@@ -1577,14 +1885,27 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
       shrubGrid.add(sx, sy);
       const sXZ = 0.65 + frac(h * salt) * 0.52;
       const sY = 0.55 + frac(h * (salt + 4.3)) * 0.48;
-      shrubs.push({
-        x: sx,
-        y: sy,
-        yaw: frac(h * (salt + 9.1)) * Math.PI * 2,
-        sXZ,
-        sY,
-        tint: pick(SHRUB_TINTS, h * (salt + 13.3)),
-      });
+      if (useFoundryTrees) {
+        shrubFoundry.push({
+          x: sx,
+          y: sy,
+          h: 0,
+          facing: frac(h * (salt + 9.1)) * Math.PI * 2,
+          sx: 0.54 + frac(h * salt) * 0.34,
+          sy: 0.56 + frac(h * (salt + 4.3)) * 0.36,
+          sz: 0.54 + frac(h * salt) * 0.34,
+          tint: pick(SHRUB_TINT_FACTORS, h * (salt + 13.3)),
+        });
+      } else {
+        shrubs.push({
+          x: sx,
+          y: sy,
+          yaw: frac(h * (salt + 9.1)) * Math.PI * 2,
+          sXZ,
+          sY,
+          tint: pick(SHRUB_TINTS, h * (salt + 13.3)),
+        });
+      }
       stats.shrubs += 1;
       return true;
     };
@@ -1716,26 +2037,68 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
     group.add(solidMesh(yardGlow, glowMat, 'yard-glow', false));
     glows.push({ material: glowMat, strength: 2.2 });
   }
-  if (trunks.vertexCount) {
-    const trunkMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.94,
-      metalness: 0,
-    });
-    group.add(solidMesh(trunks, trunkMat, 'yard-tree-trunks', false));
+  const detailGroups: THREE.Object3D[] = [];
+  const propGroup = new THREE.Group();
+  propGroup.name = 'yard-props';
+  foundry.flush(propGroup, 'yard-prop', PROP_BLOCK, YARD_SHADOW_PROPS);
+  if (propGroup.children.length) {
+    group.add(propGroup);
+    detailGroups.push(propGroup);
   }
 
-  const protos = buildFoliagePrototypes();
-  const foliageMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.88,
-    metalness: 0,
-    flatShading: false,
-  });
-  if (broadleaf.length) group.add(buildInstancedBlocks('yard-trees-broadleaf', protos.broadleaf, foliageMat, broadleaf, true));
-  if (cypress.length) group.add(buildInstancedBlocks('yard-trees-cypress', protos.cypress, foliageMat, cypress, true));
-  if (ornamental.length) group.add(buildInstancedBlocks('yard-trees-ornamental', protos.ornamental, foliageMat, ornamental, true));
-  if (shrubs.length) group.add(buildInstancedBlocks('yard-shrubs', protos.shrub, foliageMat, shrubs, false));
+  if (useFoundryTrees && models) {
+    const broadGroup = new THREE.Group();
+    broadGroup.name = 'yard-trees-broadleaf';
+    if (oakTrees.length) {
+      const oakModel = models.get('california-coast-live-oak')!;
+      broadGroup.add(buildFoundryBlocks('yard-trees-oak', oakModel, treeMaterialFor(oakModel), oakTrees, TREE_BLOCK, true, true));
+    }
+    if (sycamoreTrees.length) {
+      const sycModel = models.get('peninsula-broadleaf-tree')!;
+      broadGroup.add(buildFoundryBlocks('yard-trees-sycamore', sycModel, treeMaterialFor(sycModel), sycamoreTrees, TREE_BLOCK, true, true));
+    }
+    if (broadGroup.children.length) group.add(broadGroup);
 
-  return { group, glows, drivewayCars, treePositions, driveways, activitySpots, stats };
+    if (cypressFoundry.length) {
+      const cypModel = models.get('italian-cypress-tree')!;
+      group.add(buildFoundryBlocks('yard-trees-cypress', cypModel, treeMaterialFor(cypModel), cypressFoundry, TREE_BLOCK, true, true));
+    }
+    if (ornamentalFoundry.length) {
+      const ornModel = models.get('ornamental-flowering-tree')!;
+      group.add(buildFoundryBlocks('yard-trees-ornamental', ornModel, treeMaterialFor(ornModel), ornamentalFoundry, TREE_BLOCK, true, true));
+    }
+    if (shrubFoundry.length) {
+      const shModel = models.get('california-garden-shrub')!;
+      const shGroup = buildFoundryBlocks('yard-shrubs', shModel, treeMaterialFor(shModel), shrubFoundry, TREE_BLOCK, false, true);
+      group.add(shGroup);
+      detailGroups.push(shGroup);
+    }
+  } else {
+    if (trunks.vertexCount) {
+      const trunkMat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.94,
+        metalness: 0,
+      });
+      group.add(solidMesh(trunks, trunkMat, 'yard-tree-trunks', false));
+    }
+
+    const protos = buildFoliagePrototypes();
+    const foliageMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.88,
+      metalness: 0,
+      flatShading: false,
+    });
+    if (broadleaf.length) group.add(buildInstancedBlocks('yard-trees-broadleaf', protos.broadleaf, foliageMat, broadleaf, true));
+    if (cypress.length) group.add(buildInstancedBlocks('yard-trees-cypress', protos.cypress, foliageMat, cypress, true));
+    if (ornamental.length) group.add(buildInstancedBlocks('yard-trees-ornamental', protos.ornamental, foliageMat, ornamental, true));
+    if (shrubs.length) {
+      const shGroup = buildInstancedBlocks('yard-shrubs', protos.shrub, foliageMat, shrubs, false);
+      group.add(shGroup);
+      detailGroups.push(shGroup);
+    }
+  }
+
+  return { group, detailGroups, glows, drivewayCars, treePositions, poolClearances, driveways, activitySpots, stats };
 }

@@ -10,10 +10,12 @@ import { MeshBuilder } from '../src/render/builder.ts';
 import { OPENED, ORDER } from '../src/render/static/common.ts';
 import { buildDetailedHouse, houseFrontAnchors } from '../src/render/static/house-geometry.ts';
 import { buildResidentialYards } from '../src/render/static/residential-yards.ts';
+import { TREE_FOUNDRY_IDS, YARD_PROP_FOUNDRY_IDS } from '../src/render/static/foundry-blocks.ts';
 import { planResidentialYards, type FrontFace } from '../src/render/static/yard-layout.ts';
 import { PARKED_MODELS } from '../src/shared/parking.ts';
 import { standInCanvases } from './helpers/canvas.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
+import { loadModelsFromDisk } from './helpers/models.ts';
 
 const layout = loadLayoutFromDisk();
 
@@ -211,5 +213,80 @@ describe('residential front and back yards', () => {
       });
     }
     expect(checkedInstances).toBe(built.stats.trees + built.stats.shrubs);
+  });
+
+  it('replaces procedural yard props, trees, and shrubs with grounded GPU-instanced Form Foundry models when loaded', () => {
+    const plan = planResidentialYards(layout);
+    const models = loadModelsFromDisk([...TREE_FOUNDRY_IDS, ...YARD_PROP_FOUNDRY_IDS]);
+    const built = buildResidentialYards(plan, models);
+
+    // Every botanical model and every Form Foundry yard prop model is instantiated in spatial blocks.
+    expect(built.group.getObjectByName('yard-tree-trunks')).toBeUndefined();
+    const mat4 = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    let treeAndShrubCount = 0;
+    for (const groupName of ['yard-trees-broadleaf', 'yard-trees-cypress', 'yard-trees-ornamental', 'yard-shrubs']) {
+      const sub = built.group.getObjectByName(groupName);
+      expect(sub, groupName).toBeDefined();
+      const isShrub = groupName === 'yard-shrubs';
+      sub!.traverse((obj) => {
+        const im = obj as THREE.InstancedMesh;
+        if (!im.isInstancedMesh) return;
+        for (let i = 0; i < im.count; i += 1) {
+          im.getMatrixAt(i, mat4);
+          pos.setFromMatrixPosition(mat4);
+          expect(Math.abs(pos.y)).toBeLessThan(0.03);
+          expect(plan.clearOfRoads(pos.x, -pos.z, isShrub ? 0.3 : 0.5)).toBe(true);
+          expect(plan.clearOfBuildings(pos.x, -pos.z, isShrub ? 0.28 : 0.8, -1)).toBe(true);
+          treeAndShrubCount += 1;
+        }
+      });
+    }
+    expect(treeAndShrubCount).toBe(built.stats.trees + built.stats.shrubs);
+
+    // Cross-lot clearance invariant: ZERO trees or shrubs from any lot may land inside any
+    // in-ground swimming pool basin or coping apron (even across adjacent/shared rear yards).
+    expect(built.poolClearances.length).toBe(built.stats.pools);
+    let poolHits = 0;
+    for (const groupName of ['yard-trees-broadleaf', 'yard-trees-cypress', 'yard-trees-ornamental', 'yard-shrubs']) {
+      const sub = built.group.getObjectByName(groupName)!;
+      sub.traverse((obj) => {
+        const im = obj as THREE.InstancedMesh;
+        if (!im.isInstancedMesh) return;
+        for (let i = 0; i < im.count; i += 1) {
+          im.getMatrixAt(i, mat4);
+          pos.setFromMatrixPosition(mat4);
+          const wx = pos.x;
+          const wy = -pos.z;
+          for (const p of built.poolClearances) {
+            const dx = wx - p.cx;
+            const dy = wy - p.cy;
+            if (Math.abs(dx * p.fx + dy * p.fy) < p.halfFront && Math.abs(dx * p.sx + dy * p.sy) < p.halfSide) {
+              poolHits += 1;
+            }
+          }
+        }
+      });
+    }
+    expect(poolHits).toBe(0);
+
+    // All 26 crafted Form Foundry yard props are actively placed across the Peninsula neighbourhoods.
+    for (const id of YARD_PROP_FOUNDRY_IDS) {
+      const sub = built.group.getObjectByName(`yard-prop-${id}`);
+      expect(sub, `yard-prop-${id}`).toBeDefined();
+      let count = 0;
+      sub!.traverse((obj) => {
+        const im = obj as THREE.InstancedMesh;
+        if (!im.isInstancedMesh) return;
+        count += im.count;
+        for (let i = 0; i < im.count; i += 1) {
+          im.getMatrixAt(i, mat4);
+          pos.setFromMatrixPosition(mat4);
+          expect(Number.isFinite(pos.x) && Number.isFinite(pos.y) && Number.isFinite(pos.z)).toBe(true);
+          expect(pos.y).toBeGreaterThanOrEqual(-0.02);
+        }
+      });
+      expect(count, `${id} count`).toBeGreaterThan(20);
+    }
   });
 });

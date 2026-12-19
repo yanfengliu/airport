@@ -9,8 +9,10 @@ import { ELEVATED_FROM, roadWidth } from '../../shared/road-spec.ts';
 import { SIDEWALK_WIDTH, URBAN_STREET_CLASSES } from '../../shared/street-network.ts';
 import { insidePolygon } from '../../sim/terminal/fittings.ts';
 import { MeshBuilder, disc, rgb, type RGB } from '../builder.ts';
+import type { Models } from '../models/library.ts';
 import type { SignalSite } from '../road-signal-sites.ts';
 import { ORDER, decalMaterial, decalMesh, ofTheGround, solidMesh } from './common.ts';
+import { TREE_TINT_FACTORS, buildFoundryBlocks, treeMaterialFor, type FoundryInstance } from './foundry-blocks.ts';
 import {
   BROADLEAF_TINTS,
   ORNAMENTAL_TINTS,
@@ -98,6 +100,7 @@ export function buildStreetTrees(
   driveways: readonly DrivewayClearance[] = [],
   lamps: readonly RoadLamp[] = [],
   signals: readonly SignalSite[] = [],
+  models?: Models,
 ): StreetTrees {
   const group = new THREE.Group();
   group.name = 'street-trees';
@@ -163,6 +166,14 @@ export function buildStreetTrees(
   const trunks = new MeshBuilder();
   const broadleaf: FoliageInstance[] = [];
   const ornamental: FoliageInstance[] = [];
+  const useFoundryTrees = Boolean(
+    models?.has('peninsula-broadleaf-tree') &&
+      models?.has('california-coast-live-oak') &&
+      models?.has('ornamental-flowering-tree'),
+  );
+  const sycamoreFoundry: FoundryInstance[] = [];
+  const oakFoundry: FoundryInstance[] = [];
+  const ornamentalFoundry: FoundryInstance[] = [];
   const positions: [number, number][] = [];
 
   for (const e of layout.roads.edges) {
@@ -231,7 +242,20 @@ export function buildStreetTrees(
             disc(wells, cx, cy, 0, 0.58, rgb(0x574534), 8);
           }
 
-          if (useBroadleaf) {
+          if (useFoundryTrees) {
+            if (useBroadleaf) {
+              const isOak = !isArterial && frac(h * 11.3) < 0.28;
+              const sXZ = (isArterial ? 1.42 : 1.28) + frac(h * 13.7) * 0.44;
+              const sY = sXZ * (0.94 + frac(h * 23.1) * 0.16);
+              const inst: FoundryInstance = { x: cx, y: cy, h: 0, facing: yaw, sx: sXZ, sy: sY, sz: sXZ, tint: pick(TREE_TINT_FACTORS, h * 41.3) };
+              if (isOak) oakFoundry.push(inst);
+              else sycamoreFoundry.push(inst);
+            } else {
+              const sXZ = (isArterial ? 1.32 : 1.18) + frac(h * 17.9) * 0.42;
+              const sY = sXZ * (0.94 + frac(h * 29.3) * 0.18);
+              ornamentalFoundry.push({ x: cx, y: cy, h: 0, facing: yaw, sx: sXZ, sy: sY, sz: sXZ, tint: pick(TREE_TINT_FACTORS, h * 47.9) });
+            }
+          } else if (useBroadleaf) {
             const scale = (isArterial ? 0.88 : 0.78) + frac(h * 13.7) * 0.36;
             const sY = scale * (0.94 + frac(h * 23.1) * 0.18);
             addTrunk(trunks, cx, cy, 0.21 * scale, 0.13 * scale, 2.85 * sY, bark);
@@ -251,19 +275,37 @@ export function buildStreetTrees(
   if (wells.vertexCount) {
     group.add(decalMesh(wells, ORDER.surface + 0.8, ofTheGround(decalMaterial()), 'street-tree-wells'));
   }
-  if (trunks.vertexCount) {
-    const trunkMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, metalness: 0 });
-    group.add(solidMesh(trunks, trunkMat, 'street-tree-trunks', false));
+  if (useFoundryTrees && models) {
+    const broadGroup = new THREE.Group();
+    broadGroup.name = 'street-trees-broadleaf';
+    if (sycamoreFoundry.length) {
+      const m = models.get('peninsula-broadleaf-tree')!;
+      broadGroup.add(buildFoundryBlocks('street-trees-sycamore', m, treeMaterialFor(m), sycamoreFoundry, 640, true, true));
+    }
+    if (oakFoundry.length) {
+      const m = models.get('california-coast-live-oak')!;
+      broadGroup.add(buildFoundryBlocks('street-trees-oak', m, treeMaterialFor(m), oakFoundry, 640, true, true));
+    }
+    if (broadGroup.children.length) group.add(broadGroup);
+    if (ornamentalFoundry.length) {
+      const m = models.get('ornamental-flowering-tree')!;
+      group.add(buildFoundryBlocks('street-trees-ornamental', m, treeMaterialFor(m), ornamentalFoundry, 640, true, true));
+    }
+  } else {
+    if (trunks.vertexCount) {
+      const trunkMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, metalness: 0 });
+      group.add(solidMesh(trunks, trunkMat, 'street-tree-trunks', false));
+    }
+    const protos = buildFoliagePrototypes();
+    const foliageMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.88,
+      metalness: 0,
+      flatShading: false,
+    });
+    if (broadleaf.length) group.add(buildInstancedBlocks('street-trees-broadleaf', protos.broadleaf, foliageMat, broadleaf, true));
+    if (ornamental.length) group.add(buildInstancedBlocks('street-trees-ornamental', protos.ornamental, foliageMat, ornamental, true));
   }
-  const protos = buildFoliagePrototypes();
-  const foliageMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.88,
-    metalness: 0,
-    flatShading: false,
-  });
-  if (broadleaf.length) group.add(buildInstancedBlocks('street-trees-broadleaf', protos.broadleaf, foliageMat, broadleaf, true));
-  if (ornamental.length) group.add(buildInstancedBlocks('street-trees-ornamental', protos.ornamental, foliageMat, ornamental, true));
 
   return { group, positions, count: positions.length };
 }
