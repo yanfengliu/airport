@@ -5,6 +5,7 @@
 // trees and shrubs in frustum-culled spatial blocks, and parked family cars in driveways.
 
 import * as THREE from 'three';
+import type { SeatSpot, YardActivitySpot } from '../../shared/city-life.ts';
 import { PARKED_MODELS, type ParkedCar } from '../../shared/parking.ts';
 import { CAR_PAINT, PLAIN_PAINTS, PLAIN_SHARE } from '../../shared/vehicle-paint.ts';
 import { MeshBuilder, mix, rgb, shade, type RGB } from '../builder.ts';
@@ -12,6 +13,8 @@ import { fencePlankTexture, lawnTexture, yardPavingTexture } from '../textures.t
 import { ORDER, decalMaterial, decalMesh, ofTheGround, solidMesh } from './common.ts';
 import { houseFrontAnchors } from './house-geometry.ts';
 import type { HouseLot, YardPlan } from './yard-layout.ts';
+
+export type { SeatSpot, YardActivitySpot };
 
 export interface DrivewayClearance {
   /** World centre of the paved driveway or front walkway strip. */
@@ -34,6 +37,8 @@ export interface ResidentialYards {
   treePositions: [number, number][];
   /** Driveway curb-entry points and half-widths so boulevard trees never block a residential driveway. */
   driveways: DrivewayClearance[];
+  /** Exact residential home, deck, grill, pool, and garden anchors for live daily-life residents. */
+  activitySpots: YardActivitySpot[];
   stats: {
     yards: number;
     driveways: number;
@@ -94,7 +99,7 @@ const FENCE_WOODS: RGB[] = [
 
 const DECK_WOODS: RGB[] = [0x8b5a3c, 0x7c5037, 0x976646].map(rgb);
 
-const UMBRELLA_COLOURS: RGB[] = [
+export const UMBRELLA_COLOURS: RGB[] = [
   0x2c4f6e, // coastal navy
   0xb5533c, // terracotta
   0x356244, // forest green
@@ -309,8 +314,50 @@ export function addTrunk(b: MeshBuilder, x: number, y: number, rBot: number, rTo
   }
 }
 
+/** Add a crisp patio / sidewalk-cafe chair at (x, y) on floor `baseH`, facing `facing` radians. */
+export function addPatioChair(
+  b: MeshBuilder,
+  x: number,
+  y: number,
+  baseH: number,
+  facing: number,
+  frameCol: RGB = rgb(0x4b4844),
+  seatCol: RGB = rgb(0x8c684a),
+): void {
+  const fx = Math.cos(facing);
+  const fy = Math.sin(facing);
+  const sx = -fy;
+  const sy = fx;
+  const addQuadBox = (f0: number, f1: number, s0: number, s1: number, h0: number, h1: number, col: RGB): void => {
+    const p0: [number, number] = [x + fx * f0 + sx * s0, y + fy * f0 + sy * s0];
+    const p1: [number, number] = [x + fx * f1 + sx * s0, y + fy * f1 + sy * s0];
+    const p2: [number, number] = [x + fx * f1 + sx * s1, y + fy * f1 + sy * s1];
+    const p3: [number, number] = [x + fx * f0 + sx * s1, y + fy * f0 + sy * s1];
+    const pts = [p0, p1, p2, p3];
+    const nms: [number, number][] = [[-sx, -sy], [fx, fy], [sx, sy], [-fx, -fy]];
+    for (let i = 0; i < 4; i += 1) {
+      const a = pts[i];
+      const bb = pts[(i + 1) % 4];
+      const v0 = b.vertex(a[0], a[1], h0, nms[i][0], nms[i][1], 0, shade(col, 0.9));
+      const v1 = b.vertex(bb[0], bb[1], h0, nms[i][0], nms[i][1], 0, shade(col, 0.9));
+      const v2 = b.vertex(bb[0], bb[1], h1, nms[i][0], nms[i][1], 0, col);
+      const v3 = b.vertex(a[0], a[1], h1, nms[i][0], nms[i][1], 0, col);
+      b.quad(v0, v1, v2, v3);
+    }
+    const t0 = b.vertex(p0[0], p0[1], h1, 0, 0, 1, col);
+    const t1 = b.vertex(p1[0], p1[1], h1, 0, 0, 1, col);
+    const t2 = b.vertex(p2[0], p2[1], h1, 0, 0, 1, col);
+    const t3 = b.vertex(p3[0], p3[1], h1, 0, 0, 1, col);
+    b.quad(t0, t1, t2, t3);
+  };
+  // Compact base + seat slab (0..0.44 m) and backrest (-0.23..-0.15 m, 0.44..0.84 m).
+  addQuadBox(-0.2, 0.2, -0.2, 0.2, baseH, baseH + 0.43, frameCol);
+  addQuadBox(-0.22, 0.22, -0.22, 0.22, baseH + 0.41, baseH + 0.46, seatCol);
+  addQuadBox(-0.24, -0.17, -0.22, 0.22, baseH + 0.46, baseH + 0.85, seatCol);
+}
+
 /** Add a backyard patio table + crisp 6-sided pitched market umbrella (~16 tris). */
-function addPatioUmbrella(b: MeshBuilder, x: number, y: number, baseH: number, canopyColor: RGB): void {
+export function addPatioUmbrella(b: MeshBuilder, x: number, y: number, baseH: number, canopyColor: RGB): void {
   // Round tabletop at baseH + 0.74 (hexagonal slab).
   const tableH = baseH + 0.74;
   const tableR = 0.56;
@@ -629,6 +676,7 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
   const drivewayCars: ParkedCar[] = [];
   const treePositions: [number, number][] = [];
   const driveways: DrivewayClearance[] = [];
+  const activitySpots: YardActivitySpot[] = [];
 
   const treeGrid = new SpacingGrid(8);
   const shrubGrid = new SpacingGrid(3);
@@ -660,6 +708,18 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
     const sMin = -(lot.sideHalf + lot.leftReach);
     const sMax = lot.sideHalf + lot.rightReach;
     const fBack = -(lot.frontHalf + lot.backReach);
+    const spot: YardActivitySpot = {
+      lotId: lot.id,
+      x: lot.x,
+      y: lot.y,
+      streetName: lot.streetName,
+      patioSeats: [],
+      poolSpots: [],
+    };
+    if (anchors.doorSide !== null) {
+      const [dx, dy] = at(anchors.doorSide, lot.frontHalf + 0.42);
+      spot.door = { x: dx, y: dy, fx: lot.fx, fy: lot.fy };
+    }
     // Tuck street-facing front lawn cleanly under the sidewalk edge (ORDER.roadCasing draws over it)
     // only when frontReach actually reached the street (never overshoot a front obstacle).
     const reachedStreet = lot.hasStreet && lot.frontReach >= lot.streetGap - 0.9;
@@ -763,6 +823,8 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
           lotQuad(paving, lot, link0, link1, turnF - 0.5, turnF + 0.55, walkTone);
         } else {
           lotQuad(paving, lot, wS0, wS1, lot.frontHalf + 0.05, fCurb, walkTone);
+          const [wx, wy] = at(anchors.doorSide, fCurb + 0.35);
+          spot.walkwayEnd = { x: wx, y: wy };
           const fStart = lot.frontHalf + 0.05;
           const [wcx, wcy] = at((wS0 + wS1) * 0.5, (fStart + fCurb) * 0.5);
           driveways.push({
@@ -814,6 +876,7 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
               model,
               colour,
             });
+            spot.drivewayCar = { x: cx, y: cy };
             stats.cars += 1;
           }
         }
@@ -916,19 +979,37 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
           hasPatioOrDeck = false;
         }
 
-        // Patio table & colourful market umbrella on ~38% of patios & decks, plus occasional backyard grill.
+        // Patio table, chairs & colourful market umbrella on ~38% of patios & decks, plus occasional backyard grill.
         if (hasPatioOrDeck && patioDepth >= 2.1 && frac(h * 91.7) < 0.38) {
           const uS = (frac(h * 97.1) - 0.5) * (patioHalfW * 0.65);
           const uF = -lot.frontHalf - patioDepth * 0.52;
           const [ux, uy] = at(uS, uF);
           if (plan.pointClear(ux, uy, 1.2, lot.id)) {
             addPatioUmbrella(details, ux, uy, surfaceH, pick(UMBRELLA_COLOURS, h * 103.3));
+            // Place 2-3 real patio chairs facing inward around the umbrella table for seated dining & entertaining.
+            const baseAng = Math.atan2(lot.sy, lot.sx);
+            const chairCount = patioHalfW >= 2.15 && patioDepth >= 2.45 ? 3 : 2;
+            const angles = chairCount === 3 ? [0, Math.PI, -Math.PI * 0.5] : [0, Math.PI];
+            for (const offA of angles) {
+              const ang = baseAng + offA;
+              const cx = ux + Math.cos(ang) * 0.86;
+              const cy = uy + Math.sin(ang) * 0.86;
+              if (plan.pointClear(cx, cy, 0.35, lot.id)) {
+                const face = ang + Math.PI;
+                addPatioChair(details, cx, cy, surfaceH, face);
+                spot.patioSeats.push({ x: cx, y: cy, h: surfaceH, facing: face });
+              }
+            }
           }
         }
         if (hasPatioOrDeck && patioHalfW >= 1.9 && frac(h * 105.9) < 0.28) {
           const gS = (frac(h * 106.3) < 0.5 ? -1 : 1) * (patioHalfW - 0.45);
           const gF = -lot.frontHalf - 0.42;
           lotBox(details, lot, gS - 0.4, gS + 0.4, gF - 0.24, gF + 0.24, surfaceH, surfaceH + 0.95, rgb(0x3a3d42), rgb(0x4b4f56));
+          const [gx, gy] = at(gS, gF - 0.72);
+          if (plan.pointClear(gx, gy, 0.35, lot.id)) {
+            spot.grill = { x: gx, y: gy, h: surfaceH, facing: Math.atan2(lot.fy, lot.fx) };
+          }
         }
         // Subtle garden stepping-stone path extending into the backyard lawn on ~32% of patios.
         if (hasPatioOrDeck && lot.backReach >= 5.2 && frac(h * 108.1) < 0.32) {
@@ -961,6 +1042,16 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
             // Turquoise shallow rim + rich aqua deep centre.
             lotQuad(pools, lot, poolS0, poolS1, poolF0, poolF1, rgb(0x36b5cf));
             lotQuad(pools, lot, poolS0 + 0.38, poolS1 - 0.38, poolF0 + 0.38, poolF1 - 0.38, rgb(0x1f92b0));
+            // Poolside lounge chairs beside the pool coping deck.
+            const loungeF = poolF1 + 0.65;
+            for (const ls of [-0.9, 0.9]) {
+              const [lx, ly] = at(ls, loungeF);
+              if (plan.pointClear(lx, ly, 0.45, lot.id)) {
+                const face = Math.atan2(-lot.fy, -lot.fx);
+                addPatioChair(details, lx, ly, 0, face, rgb(0xdad7cf), rgb(0x5891b0));
+                spot.poolSpots.push({ x: lx, y: ly, h: 0, facing: face });
+              }
+            }
           }
         }
       }
@@ -976,6 +1067,10 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
           if (plan.pointClear(bx, by, 1.1, lot.id)) {
             lotBox(details, lot, bS - 1.0, bS + 1.0, bF - 0.48, bF + 0.48, 0, 0.42, rgb(0x8a6042), rgb(0x4c3a2b));
             lotBox(details, lot, bS - 0.86, bS + 0.86, bF - 0.32, bF + 0.32, 0.42, 0.56, rgb(0x4c7c3b), rgb(0x5a8d45));
+            const [gx, gy] = at(bS, bF + 0.86);
+            if (plan.pointClear(gx, gy, 0.35, lot.id)) {
+              spot.garden = { x: gx, y: gy, h: 0, facing: Math.atan2(-lot.fy, -lot.fx) };
+            }
           }
         } else if (extra < 0.34 && lot.backReach >= 5.6) {
           const shS = sideSign > 0 ? sMax - 1.45 : sMin + 1.45;
@@ -1111,6 +1206,16 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
       if (frac(h * 251.1) < 0.65) placeShrub(-lot.sideHalf + 0.65, -lot.frontHalf - 0.55, 257.9);
       if (frac(h * 263.3) < 0.65) placeShrub(lot.sideHalf - 0.65, -lot.frontHalf - 0.55, 269.1);
     }
+
+    if (lot.backReach >= 3.2 && !hasPool) {
+      const [lx, ly] = at((frac(h * 277.3) - 0.5) * lot.sideHalf * 0.8, fBack + lot.backReach * 0.48);
+      if (plan.pointClear(lx, ly, 0.6, lot.id)) {
+        spot.lawn = { x: lx, y: ly, facing: Math.atan2(lot.fy, lot.fx) + (frac(h * 281.9) - 0.5) * 1.4 };
+      }
+    }
+    if (spot.patioSeats.length || spot.grill || spot.poolSpots.length || spot.garden || (spot.door && spot.walkwayEnd)) {
+      activitySpots.push(spot);
+    }
   }
 
   // ---- Assemble static meshes & frustum-culled instanced foliage blocks ---------------------
@@ -1161,5 +1266,5 @@ export function buildResidentialYards(plan: YardPlan): ResidentialYards {
   if (ornamental.length) group.add(buildInstancedBlocks('yard-trees-ornamental', protos.ornamental, foliageMat, ornamental, true));
   if (shrubs.length) group.add(buildInstancedBlocks('yard-shrubs', protos.shrub, foliageMat, shrubs, false));
 
-  return { group, drivewayCars, treePositions, driveways, stats };
+  return { group, drivewayCars, treePositions, driveways, activitySpots, stats };
 }

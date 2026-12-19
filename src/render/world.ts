@@ -2,6 +2,7 @@
 
 import * as THREE from 'three';
 import { bridgeLines } from '../shared/jet-bridge.ts';
+import type { CityVenue, YardActivitySpot } from '../shared/city-life.ts';
 import { curbDecksOf } from '../shared/curb-decks.ts';
 import { buildCurbDoors } from '../shared/curb-doors.ts';
 import { courtyard3 } from '../shared/courtyard3.ts';
@@ -19,6 +20,7 @@ import { airfieldFurniture, airfieldLamps, buildAirfieldProps } from './static/a
 import { buildAirfieldGround } from './static/airfield.ts';
 import { buildBridges, type BridgeEnd } from './static/bridges.ts';
 import { buildBuildings, type NightGlow } from './static/buildings.ts';
+import { buildCityVenues } from './static/city-venues.ts';
 import { buildCurbDeckMeshes } from './static/curb-decks.ts';
 import { CUT_AWAY, CutAway } from './static/cut-away.ts';
 import { buildCuttings } from './static/cuttings.ts';
@@ -65,6 +67,10 @@ export interface StaticWorld {
   kit: ReturnType<typeof kitBuildings> | null;
   /** Family vehicles parked in residential driveways (rendered alongside car parks via ParkedCars). */
   drivewayCars: ParkedCar[];
+  /** Residential yard living/BBQ/patio/pool/garden anchors for the 24-hour city daily-life engine. */
+  yardActivitySpots: YardActivitySpot[];
+  /** Outdoor commercial cafes, storefronts, office/hotel plazas, and cargo/hangar workplace venues. */
+  cityVenues: CityVenue[];
   /** Fixed lights, and the moving ones other layers add each frame between `begin` and `end`. */
   lights: Lights;
   /** What the Arrivals view leaves out, as it lies over the arrivals curbs, and leaving it out. */
@@ -152,6 +158,9 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map(), sig
   const yardPlan = planResidentialYards({ ...layout, buildings: { ...layout.buildings, buildings: drawn.own } });
   const residentialYards = buildResidentialYards(yardPlan);
   group.add(residentialYards.group);
+  const cityVenues = buildCityVenues(layout, drawn.own, yardPlan);
+  group.add(cityVenues.group);
+  glows.push(...cityVenues.glows);
   const buildings = buildBuildings({ ...layout.buildings, buildings: drawn.own }, facades, undefined, true, cutAway, yardPlan);
   group.add(buildings.group);
   glows.push(...buildings.glows);
@@ -203,6 +212,8 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map(), sig
     bridgeEnds: bridges.ends,
     kit,
     drivewayCars: residentialYards.drivewayCars,
+    yardActivitySpots: residentialYards.activitySpots,
+    cityVenues: cityVenues.venues,
     lights,
     cutAway,
     update(seconds: number, day: number, view: FrameView): void {

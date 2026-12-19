@@ -9,6 +9,7 @@ import { cabinOf } from '../shared/cabin.ts';
 import { AircraftLayer } from '../render/dynamic/aircraft-layer.ts';
 import { BaggageLogisticsLayer } from '../render/dynamic/baggage-logistics-layer.ts';
 import { BridgeLayer } from '../render/dynamic/bridge-layer.ts';
+import { CityLifeLayer } from '../render/dynamic/city-life-layer.ts';
 import { GseLayer } from '../render/dynamic/gse-layer.ts';
 import { PeopleLayer } from '../render/dynamic/people-layer.ts';
 import { SelectionPathLayer } from '../render/dynamic/selection-path-layer.ts';
@@ -24,6 +25,7 @@ import { GarageCarLayer } from '../render/dynamic/garage-car-layer.ts';
 import { garageRoofs } from '../render/static/garage-decks.ts';
 import { ParkedCars } from '../render/static/parked-cars.ts';
 import { parkedCars, parkingLots } from '../shared/parking.ts';
+import { planCityLife } from '../shared/city-life.ts';
 import { planStreetPedestrians } from '../shared/street-pedestrians.ts';
 import { wingOver } from '../render/models/aircraft.ts';
 import { CEILING } from '../render/models/cabin-bin.ts';
@@ -174,13 +176,14 @@ async function start(): Promise<void> {
   // (`Interiors.show`), so the outside loads light and the first look inside waits for that level alone.
   const peopleLayer = new PeopleLayer(60_000, models);
   const streetPedestrians = new StreetPedestrianLayer(planStreetPedestrians(layout), models);
+  const cityLife = new CityLifeLayer(planCityLife(world.yardActivitySpots, world.cityVenues), models);
   let interiors: ReturnType<typeof buildInteriors> | null = null;
   const ensureInteriors = (): void => {
     if (interiors) return;
     interiors = buildInteriors(layout, sim.terminals!, models, []);
     stage.scene.add(interiors.departures, interiors.arrivals, interiors.baggage);
   };
-  stage.scene.add(aircraftLayer.group, gseLayer.group, baggageLogisticsLayer.group, bridgeLayer.group, vehicleLayer.group, garageCarLayer.group, parked.group, trainLayer.group, railPassengers.group, peopleLayer.group, streetPedestrians.group, selectionPathLayer.group);
+  stage.scene.add(aircraftLayer.group, gseLayer.group, baggageLogisticsLayer.group, bridgeLayer.group, vehicleLayer.group, garageCarLayer.group, parked.group, trainLayer.group, railPassengers.group, peopleLayer.group, streetPedestrians.group, cityLife.group, selectionPathLayer.group);
   let inside: Inside = 'off';
   let cabin: CabinView | undefined;
   let cabinAngle: CabinAngle | undefined;
@@ -311,6 +314,7 @@ async function start(): Promise<void> {
     people: peopleLayer,
     gse: gseLayer,
     baggageLogistics: baggageLogisticsLayer,
+    cityLife,
     interiors,
     poseOf,
     share: owed / CONFIG.dt,
@@ -653,8 +657,9 @@ async function start(): Promise<void> {
         aircraftLayer.cabinLockers);
       if (inside !== 'off' && interiors) interiors.update(sim.terminals, poseTime, camera.distance, stage.camera.position, focus);
     }
-    // Update city street pedestrians strictly from simulated `poseTime` (0 pause drift, hidden indoors/in cabin).
+    // Update city street pedestrians and building/yard life strictly from simulated time (0 pause drift).
     streetPedestrians.update(poseTime, secondsOfDay, camera.distance, camera.x, camera.y, inside === 'off' && !cabin);
+    cityLife.update(poseTime, secondsOfDay, camera.distance, camera.x, camera.y, inside === 'off' && !cabin);
     // Update 3D planned-path ribbon, marching directional chevrons (driven by poseTime -> 0 pause drift), and destination beacon.
     activePath = selected ? entityPlannedPath(sim, selected, pickSources()) : null;
     selectionPathLayer.update(activePath, camera.distance, poseTime);
@@ -779,6 +784,23 @@ async function start(): Promise<void> {
     screenOfPerson: (serial: number) => {
       const pos = peopleLayer.positionOfPerson(serial);
       return pos ? screenOfWorld(stage.camera, canvas, pos.x, pos.y, pos.h + 0.9) : null;
+    },
+    screenOfCityPerson: (id: number) => {
+      const pos = cityLife.positionOfPerson(id);
+      return pos ? screenOfWorld(stage.camera, canvas, pos.x, pos.y, pos.h + 0.9) : null;
+    },
+    cityLife: () => {
+      const d = cityLife.drawnPeople();
+      const visibleIds: number[] = [];
+      for (let i = 0; i < d.count; i += 1) visibleIds.push(d.id[i]);
+      return {
+        stats: cityLife.plan.stats,
+        venues: world.cityVenues.length,
+        yards: world.yardActivitySpots.length,
+        drawn: d.count,
+        visibleIds,
+        inspect: (id: number) => cityLife.inspectPerson(id),
+      };
     },
     screenOfBag: (id: number) => {
       const pos = interiors?.positionOfBag(id) ?? baggageLogisticsLayer.positionOfBag(id) ?? gseLayer.positionOfBag(id) ?? peopleLayer.positionOfBag(id);

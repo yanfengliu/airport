@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import type { AircraftLayer } from '../render/dynamic/aircraft-layer.ts';
 import type { BaggageLogisticsLayer } from '../render/dynamic/baggage-logistics-layer.ts';
+import type { CityLifeLayer } from '../render/dynamic/city-life-layer.ts';
 import type { DrawnRampCrew, GseLayer } from '../render/dynamic/gse-layer.ts';
 import type { PeopleLayer } from '../render/dynamic/people-layer.ts';
 import type { TrainLayer } from '../render/dynamic/train-layer.ts';
@@ -34,6 +35,7 @@ import type { InspectorInfo, InspectorLink, InspectorValue } from '../ui/inspect
 
 export type SelectedEntity =
   | SimEntityRef
+  | { kind: 'cityPerson'; id: number }
   | { kind: 'destination'; x: number; y: number; h: number; label: string; floorHint: FloorLevelHint; color: number; fromLabel: string };
 
 export interface PickSources {
@@ -42,6 +44,7 @@ export interface PickSources {
   people: PeopleLayer;
   gse: GseLayer;
   baggageLogistics: BaggageLogisticsLayer;
+  cityLife?: CityLifeLayer | null;
   interiors: {
     drawnBags(): { count: number; id: Float64Array; pos: Float32Array };
     positionOfBag(id: number): { x: number; y: number; h: number } | null;
@@ -66,6 +69,7 @@ export function sameEntity(a: SelectedEntity | null, b: SelectedEntity | null): 
   if (a.kind === 'baggageWorker' && b.kind === 'baggageWorker') return a.id === b.id;
   if (a.kind === 'vehicle' && b.kind === 'vehicle') return a.id === b.id;
   if (a.kind === 'garageCar' && b.kind === 'garageCar') return a.id === b.id;
+  if (a.kind === 'cityPerson' && b.kind === 'cityPerson') return a.id === b.id;
   if (a.kind === 'destination' && b.kind === 'destination') return a.label === b.label && Math.hypot(a.x - b.x, a.y - b.y) < 1;
   return false;
 }
@@ -236,6 +240,29 @@ export function pickEntity(
       bestPerson = { entity: { kind: 'baggageWorker', id: w.id }, dist, px };
     }
   }
+  const cityDrawn = sources.cityLife?.drawnPeople();
+  if (cityDrawn) {
+    for (let i = 0; i < cityDrawn.count; i += 1) {
+      const o = i * 4;
+      const x = cityDrawn.pos[o], y = cityDrawn.pos[o + 1], h = cityDrawn.pos[o + 2], height = cityDrawn.pos[o + 3];
+      const feet = projectWorld(camera, box, x, y, h, scratch);
+      const head = projectWorld(camera, box, x, y, h + height, scratchTop);
+      if (!feet || !head) continue;
+      const minY = Math.min(feet.sy, head.sy);
+      const maxY = Math.max(feet.sy, head.sy);
+      const span = maxY - minY;
+      const padX = Math.max(10, Math.min(26, span * 0.36 + 4));
+      const padY = Math.max(8, Math.min(16, span * 0.15 + 4));
+      const midX = (feet.sx + head.sx) * 0.5;
+      if (Math.abs(clientX - midX) > padX || clientY < minY - padY || clientY > maxY + padY) continue;
+      const clampedY = Math.max(minY, Math.min(maxY, clientY));
+      const px = Math.hypot(clientX - midX, clientY - clampedY);
+      const dist = (feet.dist + head.dist) * 0.5;
+      if (!bestPerson || dist < bestPerson.dist - 0.8 || (Math.abs(dist - bestPerson.dist) <= 0.8 && px < bestPerson.px)) {
+        bestPerson = { entity: { kind: 'cityPerson', id: cityDrawn.id[i] }, dist, px };
+      }
+    }
+  }
 
   // 3b. Visible road vehicles and dynamic parking-garage cars.
   let bestVehicle: { entity: SelectedEntity; dist: number; px: number } | null = null;
@@ -306,6 +333,9 @@ export function entityWorldPosition(sim: Sim, entity: SelectedEntity, sources: P
   if (entity.kind === 'destination') {
     return { x: entity.x, y: entity.y, h: entity.h };
   }
+  if (entity.kind === 'cityPerson') {
+    return sources.cityLife?.positionOfPerson(entity.id) ?? null;
+  }
   if (entity.kind === 'train') {
     // Camera Follow runs before the layer updates. Sample the frame about to be drawn.
     const car = trainCar(sim, entity, sources.share);
@@ -365,17 +395,20 @@ export function entityWorldPosition(sim: Sim, entity: SelectedEntity, sources: P
 /** Exact cutaway floor level that reveals `entity` cleanly when jumping or going Back. */
 export function entityFloorHint(sim: Sim, entity: SelectedEntity): FloorLevelHint {
   if (entity.kind === 'destination') return entity.floorHint;
+  if (entity.kind === 'cityPerson') return 'off';
   return floorHintForEntity(sim, entity);
 }
 
 /** The level `entity` is on now, for the view that follows it; null once it is gone (`levelOfEntity`). */
 export function entityLevel(sim: Sim, entity: SelectedEntity): FloorLevelHint | null {
   if (entity.kind === 'destination') return entity.floorHint;
+  if (entity.kind === 'cityPerson') return 'off';
   return levelOfEntity(sim, entity);
 }
 
 /** Live 3D planned route & destination marker for `entity`. */
 export function entityPlannedPath(sim: Sim, entity: SelectedEntity, sources: PickSources): EntityPlannedPath | null {
+  if (entity.kind === 'cityPerson') return null;
   if (entity.kind === 'destination') {
     return {
       points: [{ x: entity.x, y: entity.y, h: entity.h }],
@@ -402,6 +435,7 @@ export function entityPlannedPath(sim: Sim, entity: SelectedEntity, sources: Pic
 /** Short human label for an entity shown on the inspector's `← Back` button. */
 export function shortEntityLabel(sim: Sim, entity: SelectedEntity): string {
   if (entity.kind === 'destination') return entity.label;
+  if (entity.kind === 'cityPerson') return `City Resident #${entity.id}`;
   if (entity.kind === 'train') return `Train #${entity.id} · Car ${entity.car + 1}`;
   if (entity.kind === 'aircraft') {
     const a = sim.airside.byIdMap.get(entity.id);
@@ -602,6 +636,45 @@ export function describeEntity(
   onSelect: (next: SelectedEntity) => void,
   backLabel?: string,
 ): InspectorInfo | null {
+  if (entity.kind === 'cityPerson') {
+    const state = sources.cityLife?.inspectPerson(entity.id);
+    if (!state) return null;
+    const p = state.person;
+    const badge =
+      p.role === 'resident'
+        ? 'Neighborhood'
+        : p.role === 'diner' || p.role === 'server'
+          ? 'Dining'
+          : p.role === 'shopper'
+            ? 'Shopping'
+            : p.role === 'hotel'
+              ? 'Hospitality'
+              : 'Workplace';
+    const place = p.streetName ? `${p.venueName} · ${p.streetName}` : p.venueName;
+    const status = !state.visible
+      ? 'Indoors'
+      : state.pose === 'sit'
+        ? 'Seated outdoors'
+        : state.pose === 'walk'
+          ? 'Walking'
+          : 'Active outdoors';
+    return {
+      kind: 'person',
+      badge,
+      title: p.name,
+      subtitle: `${p.roleLabel} · ${p.venueName}`,
+      rows: [
+        ['Now', state.activity],
+        ['Place', place],
+        ['Next up', state.nextUp],
+        ['Status', status],
+      ],
+      following,
+      canFollow: state.visible,
+      backLabel,
+    };
+  }
+
   if (entity.kind === 'destination') {
     const floorText =
       entity.floorHint === 'departures'

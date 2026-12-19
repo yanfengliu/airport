@@ -16,6 +16,7 @@ export interface StreetSegment {
   x1: number;
   y1: number;
   cls: RoadClass;
+  name?: string;
   roadHalf: number;
   curbHalf: number;
   /** True when houses can front directly onto this street (not motorways or airside roads). */
@@ -82,6 +83,7 @@ export interface HouseLot {
   /** Distance from front wall to the nearest street's sidewalk outer edge (0 if !hasStreet). */
   streetGap: number;
   streetCls?: RoadClass;
+  streetName?: string;
   /** Non-overlapping yard extents measured outward from the house walls (metres). */
   frontReach: number;
   backReach: number;
@@ -267,7 +269,7 @@ export function planResidentialYards(
       const y1 = e.pts[i + 4];
       if (Math.hypot(x1 - x0, y1 - y0) < 0.1) continue;
       const id = segs.length;
-      segs.push({ x0, y0, x1, y1, cls: e.cls, roadHalf, curbHalf, frontage });
+      segs.push({ x0, y0, x1, y1, cls: e.cls, name: e.name, roadHalf, curbHalf, frontage });
       const pad = curbHalf + 2;
       insertGrid(segGrid, id, Math.min(x0, x1) - pad, Math.max(x0, x1) + pad, Math.min(y0, y1) - pad, Math.max(y0, y1) + pad);
     }
@@ -537,6 +539,7 @@ export function planResidentialYards(
     let bestPy = 0;
     let bestCurb = 0;
     let bestCls: RoadClass | undefined;
+    let bestStreetName: string | undefined;
 
     if (!isShed) {
       for (const sid of segIds) {
@@ -589,6 +592,7 @@ export function planResidentialYards(
         bestPy = py;
         bestCurb = s.curbHalf;
         bestCls = s.cls;
+        bestStreetName = s.name;
       }
     }
 
@@ -801,6 +805,7 @@ export function planResidentialYards(
       hasStreet: hasStreetFinal,
       streetGap,
       streetCls: bestCls,
+      streetName: bestStreetName,
       frontReach,
       backReach,
       leftReach,
