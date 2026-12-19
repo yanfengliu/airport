@@ -37,6 +37,199 @@ export interface HousePalette {
 
 export type HouseStyle = 'hipped' | 'crossGable' | 'dormerGable' | 'craftsman' | 'midCentury' | 'shed';
 
+export type FoundryHouseId =
+  | 'peninsula-california-ranch'
+  | 'peninsula-craftsman-bungalow'
+  | 'peninsula-spanish-mission'
+  | 'peninsula-midcentury-eichler'
+  | 'peninsula-two-story-bay';
+
+export interface FoundryHouseSpec {
+  id: FoundryHouseId;
+  /** Model-space X coordinate of the front entry door centre. */
+  doorX: number;
+  /** Model-space X coordinate of the attached front garage door centre, or null if none. */
+  garageX: number | null;
+  /** Model-space half-width of the attached garage door opening. */
+  garageHalf: number;
+  /** Authored bounding-box centre (cx, cz) and full dimensions (sx, sy, sz) in metres. */
+  cx: number;
+  cz: number;
+  sx: number;
+  sy: number;
+  sz: number;
+}
+
+const FOUNDRY_HOUSES: Record<FoundryHouseId, FoundryHouseSpec> = {
+  'peninsula-california-ranch': {
+    id: 'peninsula-california-ranch',
+    doorX: -0.34,
+    garageX: 1.08,
+    garageHalf: 0.83,
+    cx: 0.0,
+    cz: 0.095,
+    sx: 4.46,
+    sy: 2.56,
+    sz: 3.25,
+  },
+  'peninsula-craftsman-bungalow': {
+    id: 'peninsula-craftsman-bungalow',
+    doorX: -0.45,
+    garageX: null,
+    garageHalf: 0,
+    cx: 0.0,
+    cz: 0.19,
+    sx: 3.88,
+    sy: 2.88,
+    sz: 3.919,
+  },
+  'peninsula-spanish-mission': {
+    id: 'peninsula-spanish-mission',
+    doorX: -0.42,
+    garageX: 1.18,
+    garageHalf: 0.72,
+    cx: -0.069,
+    cz: 0.123,
+    sx: 4.103,
+    sy: 2.645,
+    sz: 3.307,
+  },
+  'peninsula-midcentury-eichler': {
+    id: 'peninsula-midcentury-eichler',
+    doorX: -0.44,
+    garageX: 1.06,
+    garageHalf: 0.82,
+    cx: 0.0,
+    cz: 0.012,
+    sx: 4.56,
+    sy: 2.35,
+    sz: 3.216,
+  },
+  'peninsula-two-story-bay': {
+    id: 'peninsula-two-story-bay',
+    doorX: 0.98,
+    garageX: -0.70,
+    garageHalf: 0.81,
+    cx: -0.07,
+    cz: 0.165,
+    sx: 3.98,
+    sy: 3.518,
+    sz: 3.45,
+  },
+};
+
+export interface FoundryHousePlacement {
+  spec: FoundryHouseSpec;
+  x: number;
+  y: number;
+  facing: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  tint: number;
+}
+
+const FOUNDRY_WALL_TINTS = [
+  0xffffff, // authored warm stucco / clapboard
+  0xfff8ec, // sunlit California ivory
+  0xf5efe6, // soft warm putty
+  0xedf2eb, // coastal sage mist
+  0xeef3f7, // bay fog cool white
+  0xfbf0e2, // warm sand cream
+  0xf4ece4, // pale terracotta-ivory
+  0xf6f4e4, // buttercream stucco
+] as const;
+
+/**
+ * Choose which of the 5 Form Foundry California Peninsula house archetypes fits a residential lot,
+ * or return null for tiny sheds / extreme-aspect footprints that stay on procedural `buildDetailedHouse`.
+ */
+export function chooseFoundryHouse(
+  hl: number,
+  hw: number,
+  height: number,
+  h: number,
+  frontFace?: FrontFace,
+): FoundryHouseSpec | null {
+  if (hl < 2.6 || hw < 2.2 || height < 4.2) return null;
+  const face: FrontFace = frontFace && frontFace !== 'none' ? frontFace : (frac(h * 19.3) < 0.5 ? '+v' : '-v');
+  const longFront = face === '+v' || face === '-v';
+  const sideHalf = longFront ? hl : hw;
+  const frontHalf = longFront ? hw : hl;
+  if (sideHalf < 3.0 || frontHalf < 2.5) return null;
+  const aspect = Math.max(sideHalf / frontHalf, frontHalf / sideHalf);
+  if (aspect > 2.35) return null;
+
+  const r = frac(h * 17.31);
+  if (height >= 6.4) {
+    if (r < 0.56) return FOUNDRY_HOUSES['peninsula-two-story-bay'];
+    if (r < 0.72) return FOUNDRY_HOUSES['peninsula-craftsman-bungalow'];
+    if (r < 0.86) return FOUNDRY_HOUSES['peninsula-spanish-mission'];
+    return FOUNDRY_HOUSES['peninsula-california-ranch'];
+  }
+  if (sideHalf < frontHalf * 0.92) {
+    if (r < 0.34) return FOUNDRY_HOUSES['peninsula-craftsman-bungalow'];
+    if (r < 0.54) return FOUNDRY_HOUSES['peninsula-two-story-bay'];
+    if (r < 0.72) return FOUNDRY_HOUSES['peninsula-spanish-mission'];
+    if (r < 0.86) return FOUNDRY_HOUSES['peninsula-california-ranch'];
+    return FOUNDRY_HOUSES['peninsula-midcentury-eichler'];
+  }
+  if (r < 0.28) return FOUNDRY_HOUSES['peninsula-california-ranch'];
+  if (r < 0.50) return FOUNDRY_HOUSES['peninsula-spanish-mission'];
+  if (r < 0.72) return FOUNDRY_HOUSES['peninsula-midcentury-eichler'];
+  if (r < 0.88) return FOUNDRY_HOUSES['peninsula-craftsman-bungalow'];
+  return FOUNDRY_HOUSES['peninsula-two-story-bay'];
+}
+
+/**
+ * Compute exact world-space placement, non-clipping footprint scale, and street-facing heading for
+ * a Form Foundry Peninsula house on a residential lot `(x, y, hl, hw, rot, height, frontFace)`.
+ */
+export function foundryHousePlacement(
+  x: number,
+  y: number,
+  hl: number,
+  hw: number,
+  rot: number,
+  height: number,
+  h: number,
+  frontFace?: FrontFace,
+): FoundryHousePlacement | null {
+  const spec = chooseFoundryHouse(hl, hw, height, h, frontFace);
+  if (!spec) return null;
+  const face: FrontFace = frontFace && frontFace !== 'none' ? frontFace : (frac(h * 19.3) < 0.5 ? '+v' : '-v');
+  const ux = Math.cos(rot);
+  const uy = Math.sin(rot);
+  const vx = -uy;
+  const vy = ux;
+  let fx = vx;
+  let fy = vy;
+  if (face === '-v') { fx = -vx; fy = -vy; }
+  else if (face === '+u') { fx = ux; fy = uy; }
+  else if (face === '-u') { fx = -ux; fy = -uy; }
+
+  const longFront = face === '+v' || face === '-v';
+  const sideHalf = longFront ? hl : hw;
+  const frontHalf = longFront ? hw : hl;
+  // Fit the full house bounding box (including porch steps, roof eaves & side chimney) snugly into the footprint.
+  const sx = (2 * sideHalf * 1.02) / spec.sx;
+  const sz = (2 * frontHalf * 1.02) / spec.sz;
+  const targetH =
+    spec.id === 'peninsula-two-story-bay'
+      ? Math.max(height, 6.2)
+      : spec.id === 'peninsula-midcentury-eichler'
+        ? Math.min(Math.max(height * 0.86, 4.3), 5.4)
+        : Math.min(Math.max(height * 1.02, 4.8), 6.4);
+  const sy = targetH / spec.sy;
+
+  // Under library.ts `placement()`, model +X points along (-fy, fx) and model +Z points along (fx, fy).
+  // Subtracting the authored bounding-box centre keeps asymmetric chimneys and stoops symmetrically centred.
+  const px = x - -fy * (spec.cx * sx) - fx * (spec.cz * sz);
+  const py = y - fx * (spec.cx * sx) - fy * (spec.cz * sz);
+  const tint = pick(FOUNDRY_WALL_TINTS, frac(h * 29.7));
+  return { spec, x: px, y: py, facing: Math.atan2(fy, fx), sx, sy, sz, tint };
+}
+
 const HOUSE_WALLS: RGB[] = [
   0xe2d6c3, // warm Peninsula stucco
   0xd2c3ab, // sand beige
@@ -672,13 +865,33 @@ export function houseFrontAnchors(
   height: number,
   h: number,
   frontFace: FrontFace,
+  useFoundry = false,
 ): HouseFrontAnchors {
-  const style = chooseHouseStyle(hl, hw, height, h);
-  if (style === 'shed' || frontFace === 'none') {
+  if (frontFace === 'none') {
     return { doorSide: null, garageSide: null, garageHalf: 0 };
   }
   const longFront = frontFace === '+v' || frontFace === '-v';
   const sideHalf = longFront ? hl : hw;
+
+  if (useFoundry) {
+    const spec = chooseFoundryHouse(hl, hw, height, h, frontFace);
+    if (spec) {
+      // Model +X points along -side, so authored X maps to -(x - cx) * scaleX along the lot's side axis.
+      const sx = (2 * sideHalf * 1.02) / spec.sx;
+      const doorSide = Math.max(-sideHalf + 0.6, Math.min(sideHalf - 0.6, -(spec.doorX - spec.cx) * sx));
+      const garageSide =
+        spec.garageX !== null
+          ? Math.max(-sideHalf + 1.1, Math.min(sideHalf - 1.1, -(spec.garageX - spec.cx) * sx))
+          : null;
+      const garageHalf = spec.garageX !== null ? Math.min(2.25, spec.garageHalf * sx) : 0;
+      return { doorSide, garageSide, garageHalf };
+    }
+  }
+
+  const style = chooseHouseStyle(hl, hw, height, h);
+  if (style === 'shed') {
+    return { doorSide: null, garageSide: null, garageHalf: 0 };
+  }
 
   if (style === 'crossGable' && longFront) {
     const wingSplit = hl * 0.14;

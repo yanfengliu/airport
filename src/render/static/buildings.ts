@@ -4,11 +4,18 @@
 import * as THREE from 'three';
 import type { Building, BuildingKind, Buildings } from '../../shared/layout.ts';
 import { MeshBuilder, fillPolygon, mix, rgb, shade, wallPolygon, type RGB } from '../builder.ts';
+import { houseGlowMaterial, type Models } from '../models/library.ts';
 import type { FacadeTextures } from '../textures.ts';
 import { addHangarDetails, addLoadingDocks, addRooftopEquipment, addTankDome, cargoAccentColor, fitOrientedBox } from './building-details.ts';
 import { solidMesh } from './common.ts';
 import type { CutAway } from './cut-away.ts';
-import { buildDetailedHouse, housePalette } from './house-geometry.ts';
+import {
+  HOUSE_FOUNDRY_IDS,
+  buildFoundryBlocks,
+  houseSlotsOf,
+  type FoundryInstance,
+} from './foundry-blocks.ts';
+import { buildDetailedHouse, foundryHousePlacement, housePalette, type FoundryHouseId } from './house-geometry.ts';
 import { isDetailedPolygonHouse, type YardPlan } from './yard-layout.ts';
 
 /** A material whose emissive channel is switched on at night, and how bright it gets. */
@@ -70,6 +77,7 @@ export function buildBuildings(
   houses = true,
   cut?: CutAway,
   yards?: YardPlan,
+  models?: Models,
 ): { group: THREE.Group; glows: NightGlow[] } {
   const group = new THREE.Group();
   group.name = 'buildings';
@@ -82,6 +90,30 @@ export function buildBuildings(
   const houseTrim = new MeshBuilder();
   const commercial = new MeshBuilder();
   const industrial = new MeshBuilder();
+
+  const useFoundryHouses = Boolean(houses && models && HOUSE_FOUNDRY_IDS.every((id) => models.has(id)));
+  const foundryHouses = new Map<FoundryHouseId, FoundryInstance[]>();
+  const addFoundryHouse = (
+    x: number,
+    y: number,
+    hl: number,
+    hw: number,
+    rot: number,
+    height: number,
+    h: number,
+    frontFace?: YardPlan['lots'][number]['frontFace'],
+  ): boolean => {
+    if (!useFoundryHouses) return false;
+    const p = foundryHousePlacement(x, y, hl, hw, rot, height, h, frontFace);
+    if (!p) return false;
+    let list = foundryHouses.get(p.spec.id);
+    if (!list) {
+      list = [];
+      foundryHouses.set(p.spec.id, list);
+    }
+    list.push({ x: p.x, y: p.y, h: 0, facing: p.facing, sx: p.sx, sy: p.sy, sz: p.sz, tint: p.tint });
+    return true;
+  };
 
   const builders = [plain, windowed, decks, roofs, shingled, houseWalls, houseTrim, commercial, industrial];
   const houseTargets = { houseWalls, trim: plain, detail: houseTrim, roofs: shingled };
@@ -124,10 +156,14 @@ export function buildBuildings(
     const ob = fitOrientedBox(b.poly.outer);
 
     if (b.kind === 'house') {
-      // Rectangular residential footprints get full pitched 3D houses; larger L/U apartment blocks get residential facades + rooftop penthouses.
+      // Rectangular residential footprints get 3D Form Foundry Peninsula homes (or procedural pitched fallback for sheds/tight shapes);
+      // larger L/U apartment blocks get residential facades + rooftop penthouses.
       if (isDetailedPolygonHouse(b, ob)) {
         const fill = Math.sqrt(ob.rectangularity);
         const frontFace = yards?.byBuilding.get(b)?.frontFace;
+        if (!cut?.over.buildings.has(b) && addFoundryHouse(ob.cx, ob.cy, ob.hl * fill, ob.hw * fill, ob.rot, b.height, h, frontFace)) {
+          continue;
+        }
         buildDetailedHouse(houseTargets, ob.cx, ob.cy, ob.hl * fill, ob.hw * fill, ob.rot, b.height, h, frontFace);
         continue;
       }
@@ -205,8 +241,12 @@ export function buildBuildings(
     const h = hash(x, y);
     const frontFace = yards?.byBoxIndex.get(i / 6)?.frontFace;
     // The ridge runs along the longer side.
-    if (hl >= hw) buildDetailedHouse(houseTargets, x, y, hl, hw, rot, height, h, frontFace);
-    else buildDetailedHouse(houseTargets, x, y, hw, hl, rot + Math.PI / 2, height, h, frontFace);
+    const rHl = hl >= hw ? hl : hw;
+    const rHw = hl >= hw ? hw : hl;
+    const rRot = hl >= hw ? rot : rot + Math.PI / 2;
+    if (!addFoundryHouse(x, y, rHl, rHw, rRot, height, h, frontFace)) {
+      buildDetailedHouse(houseTargets, x, y, rHl, rHw, rRot, height, h, frontFace);
+    }
   }
 
   const plainMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0 });
@@ -294,14 +334,28 @@ export function buildBuildings(
     cut?.twin(mesh, builder);
   }
 
-  return {
-    group,
-    glows: [
-      { material: windowMaterial, strength: 1.15 },
-      { material: deckMaterial, strength: 0.7 },
-      { material: houseWallMaterial, strength: 0.95 },
-      { material: commercialMaterial, strength: 1.05 },
-      { material: industrialMaterial, strength: 0.8 },
-    ],
-  };
+  const glows: NightGlow[] = [
+    { material: windowMaterial, strength: 1.15 },
+    { material: deckMaterial, strength: 0.7 },
+    { material: houseWallMaterial, strength: 0.95 },
+    { material: commercialMaterial, strength: 1.05 },
+    { material: industrialMaterial, strength: 0.8 },
+  ];
+
+  if (useFoundryHouses && models && foundryHouses.size) {
+    const housesGroup = new THREE.Group();
+    housesGroup.name = 'building-foundry-houses';
+    for (const id of HOUSE_FOUNDRY_IDS) {
+      const list = foundryHouses.get(id);
+      const model = models.get(id);
+      if (!list?.length || !model) continue;
+      const { wallSlots, glassSlots } = houseSlotsOf(model);
+      const mat = houseGlowMaterial(wallSlots, glassSlots, 0xffd28a);
+      housesGroup.add(buildFoundryBlocks(`building-foundry-${id}`, model, mat, list, 640, true, true));
+      glows.push({ material: mat, strength: 0.95 });
+    }
+    if (housesGroup.children.length) group.add(housesGroup);
+  }
+
+  return { group, glows };
 }

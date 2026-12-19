@@ -13,6 +13,7 @@ import type { Models } from '../models/library.ts';
 import {
   CYPRESS_TINT_FACTORS,
   FoundryPropBatcher,
+  HOUSE_FOUNDRY_IDS,
   SHRUB_TINT_FACTORS,
   TREE_TINT_FACTORS,
   buildFoundryBlocks,
@@ -765,6 +766,7 @@ export function buildResidentialYards(plan: YardPlan, models?: Models): Resident
   const trunks = new MeshBuilder();
 
   const foundry = new FoundryPropBatcher(models);
+  const useFoundryHouses = Boolean(models && HOUSE_FOUNDRY_IDS.every((id) => models.has(id)));
   const useFoundryTrees = Boolean(
     models?.has('california-coast-live-oak') &&
       models?.has('peninsula-broadleaf-tree') &&
@@ -862,7 +864,7 @@ export function buildResidentialYards(plan: YardPlan, models?: Models): Resident
     stats.yards += 1;
 
     const h = lot.hash;
-    const anchors = houseFrontAnchors(lot.hl, lot.hw, lot.height, h, lot.frontFace);
+    const anchors = houseFrontAnchors(lot.hl, lot.hw, lot.height, h, lot.frontFace, useFoundryHouses);
     const at = (s: number, f: number): [number, number] => [
       lot.x + lot.sx * s + lot.fx * f,
       lot.y + lot.sy * s + lot.fy * f,
@@ -1678,13 +1680,18 @@ export function buildResidentialYards(plan: YardPlan, models?: Models): Resident
 
     // ---- 4c. Front-Yard Character: Recology Bins, Basketball Hoops, Front Lawn Chairs & Scattered Toys ----
     if (lot.hasStreet && lot.frontReach >= 2.6) {
+      const driveMid = (driveS0 + driveS1) * 0.5;
+      const preferOuterLeft =
+        anchors.doorSide !== null
+          ? (anchors.doorSide > driveMid ? driveS0 - sMin >= 0.85 : sMax - driveS1 < 0.85)
+          : driveS0 - sMin >= sMax - driveS1;
       // Iconic Peninsula Recology three-bin recycling bank tucked cleanly beside garage or side wall!
       if (hasDriveway && frac(h * 154.1) < 0.44) {
-        const binOnLeft = driveS0 - sMin >= sMax - driveS1;
+        const binOnLeft = preferOuterLeft;
         const binS = binOnLeft ? Math.max(sMin + 0.48, driveS0 - 0.45) : Math.min(sMax - 0.48, driveS1 + 0.45);
         const binF = lot.frontHalf + 0.95;
         const [bx, by] = at(binS, binF);
-        if (plan.pointClear(bx, by, 0.5, lot.id) && (anchors.doorSide === null || Math.abs(binS - anchors.doorSide) > 1.25)) {
+        if (plan.pointClear(bx, by, 0.5, lot.id) && (anchors.doorSide === null || Math.abs(binS - anchors.doorSide) > 1.45)) {
           const binAng = binOnLeft ? lotSideAng : lotSideAng + Math.PI;
           if (!foundry.add('three-bin-recycling-bank', { x: bx, y: by, h: 0, facing: binAng, sx: 0.65, sy: 0.68, sz: 0.68 })) {
             addWheelieBins(details, bx, by, binAng);
@@ -1694,7 +1701,7 @@ export function buildResidentialYards(plan: YardPlan, models?: Models): Resident
       }
       // Regulation driveway street basketball hoop beside unobstructed driveways (~16%)!
       if (hasDriveway && lot.frontReach >= 5.2 && frac(h * 155.3) < 0.16) {
-        const hoopOnLeft = driveS0 - sMin >= sMax - driveS1;
+        const hoopOnLeft = preferOuterLeft;
         const hoopOffset = foundry.has('street-basketball-hoop') ? 0.74 : 0.55;
         const hoopS = hoopOnLeft ? driveS0 - hoopOffset : driveS1 + hoopOffset;
         const hoopF = lot.frontHalf + Math.min(lot.frontReach - 1.6, 3.6);
@@ -1703,7 +1710,7 @@ export function buildResidentialYards(plan: YardPlan, models?: Models): Resident
           hoopS > sMin + 0.48 &&
           hoopS < sMax - 0.48 &&
           plan.pointClear(hx, hy, 0.65, lot.id) &&
-          (anchors.doorSide === null || Math.abs(hoopS - anchors.doorSide) > 1.2)
+          (anchors.doorSide === null || Math.abs(hoopS - anchors.doorSide) > 1.55)
         ) {
           const hoopFace = hoopOnLeft ? lotSideAng : lotSideAng + Math.PI;
           if (!foundry.add('street-basketball-hoop', { x: hx, y: hy, h: 0, facing: hoopFace, sx: 0.94, sy: 0.94, sz: 0.94 })) {

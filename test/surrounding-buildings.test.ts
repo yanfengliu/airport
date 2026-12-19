@@ -10,9 +10,12 @@ import { MeshBuilder } from '../src/render/builder.ts';
 import { boxFitsInPolygon, fitOrientedBox, ringVecs } from '../src/render/static/building-details.ts';
 import { buildBuildings } from '../src/render/static/buildings.ts';
 import { CutAway } from '../src/render/static/cut-away.ts';
-import { buildDetailedHouse, chooseHouseStyle, type HouseStyle } from '../src/render/static/house-geometry.ts';
+import { HOUSE_FOUNDRY_IDS } from '../src/render/static/foundry-blocks.ts';
+import { buildDetailedHouse, chooseHouseStyle, houseFrontAnchors, type HouseStyle } from '../src/render/static/house-geometry.ts';
+import { planResidentialYards } from '../src/render/static/yard-layout.ts';
 import { facadeTextures } from '../src/render/textures.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
+import { loadModelsFromDisk } from './helpers/models.ts';
 import { standInCanvases } from './helpers/canvas.ts';
 
 const layout = loadLayoutFromDisk();
@@ -186,5 +189,53 @@ describe('surrounding buildings geometry and realism', () => {
     expect(ob.hl).toBeCloseTo(7, 3);
     expect(ob.hw).toBeCloseTo(4, 3);
     expect(ob.rectangularity).toBeCloseTo(1, 3);
+  });
+
+  it('replaces eligible Peninsula houses with GPU-instanced Form Foundry house archetypes aligned to streets with night window glows', () => {
+    const facades = facadeTextures();
+    const yards = planResidentialYards(layout);
+    const models = loadModelsFromDisk([...HOUSE_FOUNDRY_IDS]);
+    const built = buildBuildings(layout.buildings, facades, undefined, true, undefined, yards, models);
+
+    const group = built.group.getObjectByName('building-foundry-houses');
+    expect(group).toBeDefined();
+    expect(built.glows).toHaveLength(5 + HOUSE_FOUNDRY_IDS.length);
+
+    const mat4 = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const scl = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    let totalFoundryHouses = 0;
+    for (const id of HOUSE_FOUNDRY_IDS) {
+      const sub = group!.getObjectByName(`building-foundry-${id}`);
+      expect(sub, id).toBeDefined();
+      let count = 0;
+      sub!.traverse((obj) => {
+        const im = obj as THREE.InstancedMesh;
+        if (!im.isInstancedMesh) return;
+        count += im.count;
+        for (let i = 0; i < im.count; i += 1) {
+          im.getMatrixAt(i, mat4);
+          mat4.decompose(pos, quat, scl);
+          expect(Number.isFinite(pos.x) && Number.isFinite(pos.y) && Number.isFinite(pos.z)).toBe(true);
+          expect(Math.abs(pos.y)).toBeLessThan(1e-4);
+          expect(scl.x).toBeGreaterThan(1.0);
+          expect(scl.y).toBeGreaterThan(1.0);
+          expect(scl.z).toBeGreaterThan(1.0);
+        }
+      });
+      expect(count, `${id} count`).toBeGreaterThan(200);
+      totalFoundryHouses += count;
+    }
+    expect(totalFoundryHouses).toBeGreaterThan(4500);
+
+    // Every street-facing lot's Form Foundry door & garage anchors remain strictly separated.
+    for (const lot of yards.lots) {
+      if (!lot.hasStreet) continue;
+      const a = houseFrontAnchors(lot.hl, lot.hw, lot.height, lot.hash, lot.frontFace, true);
+      if (a.doorSide !== null && a.garageSide !== null) {
+        expect(Math.abs(a.doorSide - a.garageSide)).toBeGreaterThan(a.garageHalf + 0.35);
+      }
+    }
   });
 });
