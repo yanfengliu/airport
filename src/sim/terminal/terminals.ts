@@ -3292,7 +3292,7 @@ export class Terminals {
     if (id < 0) return -1;
     if (landing) {
       landing.person = id;
-      this.people.wardrobe[id] = landing.look ?? landing.serial;
+      this.people.arrivalLook[id] = landing.look ?? -1;
       this.people.cabinLuggage[id] = landing.bags;
     }
     this.people.flags[id] = kind | (visit && (kind === KIND.departing ? visit.rotation.internationalOut : visit.rotation.customs) ? INTERNATIONAL : 0);

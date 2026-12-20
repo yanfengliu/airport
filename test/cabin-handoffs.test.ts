@@ -138,7 +138,7 @@ it('carries real parties, their identities and cases through both directions at 
         if (inbound.has(serial)) continue;
         const source = arrival!.parties.find(q => q.serial === serial)!;
         expect(source.person).toBe(id);
-        expect(p.wardrobe[id]).toBe(source.look);
+        expect(p.wardrobe(id)).toBe(source.look);
         for (const rider of source.travellers) {
           const seat = approaching.get(rider.route.seat.index)!;
           expect([seat.look, seat.member]).toEqual([source.look, rider.member]);
@@ -156,7 +156,7 @@ it('carries real parties, their identities and cases through both directions at 
         const group = departure!.passengers.filter(q => q.party.serial === serial);
         expect(group).toHaveLength(size);
         expect(group[0].party.person).toBe(id);
-        expect(group[0].party.look).toBe(p.wardrobe[id]);
+        expect(group[0].party.look).toBe(p.wardrobe(id));
         expect(group.filter(q => q.bagTime > 0)).toHaveLength(p.cabinLuggage[id]);
         cases += p.cabinLuggage[id];
         on += size;

@@ -394,7 +394,7 @@ export class BoardingCabin {
   /** Reserve seats in bridge admission order, which can differ from the order
    * of acceptance at the two readers and from the order of pool slots. */
   admit(people: People, id: number, preferredGroup?: number): void {
-    const party = { serial: people.serial[id], look: people.wardrobe[id], person: id, size: people.size[id], bags: people.cabinLuggage[id] };
+    const party = { serial: people.serial[id], look: people.wardrobe(id), person: id, size: people.size[id], bags: people.cabinLuggage[id] };
     const routes = this.claimRoutes(party.size, preferredGroup);
     const group: BoardingPassenger[] = [];
     for (let member = 0; member < routes.length; member++) {

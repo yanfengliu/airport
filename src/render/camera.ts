@@ -122,6 +122,13 @@ export class MapCamera {
     this.apply();
   }
 
+  /** A shortcut and an orbit or zoom can arrive before the first ride().
+   * The eye is already on the aircraft, even beyond the edge of the map. */
+  setCabinView(view: CameraView): void {
+    this.setView(view, true);
+    this.aboard = true;
+  }
+
   /** True once the camera has arrived at the view it was last sent to. */
   isSettled(): boolean {
     const g = this.goal;
@@ -297,6 +304,9 @@ export class MapCamera {
     if (has('KeyZ', 'Equal', 'NumpadAdd')) this.goal.distance *= Math.exp(-1.6 * dt);
     if (has('KeyX', 'Minus', 'NumpadSubtract')) this.goal.distance *= Math.exp(1.6 * dt);
     if (has('KeyQ', 'KeyE', 'KeyR', 'KeyV', 'KeyZ', 'Equal', 'NumpadAdd', 'KeyX', 'Minus', 'NumpadSubtract')) this.userMoved();
+    // A cabin shortcut may still be down on the first frame, before ride().
+    // Only navigation keys can move a distant approach back inside the map.
+    else if (!forward && !right) return;
     this.stiffness = 9;
     this.clampGoal();
   }

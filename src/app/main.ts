@@ -510,7 +510,7 @@ async function start(): Promise<void> {
     cabin = { ...next, attached: true };
     cabinAngle = angle;
     presetId = 'cabin';
-    camera.setView(cabinCamera(sim, next, angle), true);
+    camera.setCabinView(cabinCamera(sim, next, angle));
     return true;
   };
   const leaveCabin = (current: CabinView) => {

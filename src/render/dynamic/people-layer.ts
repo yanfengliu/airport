@@ -497,7 +497,7 @@ export class PeopleLayer {
       const list = this.staff.get(role);
       return list?.length ? this.getCrowd(list[mix(serial, 3) % list.length]) : null;
     }
-    const character = this.travellerId(people.wardrobe[id], member);
+    const character = this.travellerId(people.wardrobe(id), member);
     return character ? this.getCrowd(character, seated) : null;
   }
 
@@ -966,8 +966,8 @@ export class PeopleLayer {
         const acting = member > 0 && people.doing[id] === DOING.pay ? undefined
           : !member && collect ? ACT_CLIP[DOING.pay] : partyAct;
         if (!crowd) continue;
-        const outfit = this.outfit(people.wardrobe[id], member);
-        const tall = 0.94 + (mix(people.wardrobe[id], 31 + member) % 120) / 1000;
+        const outfit = this.outfit(people.wardrobe(id), member);
+        const tall = 0.94 + (mix(people.wardrobe(id), 31 + member) % 120) / 1000;
         const bodyScale = member >= 2 && size >= 3 ? 1 : tall;
         const pose = this.memberPoses[Math.min(member, MAX_PARTY_MEMBERS - 1)];
         const place = row ? placeInClaimRow(row, member, size, x, y) : undefined;
@@ -1249,10 +1249,10 @@ export class PeopleLayer {
           const smoothFar = farBlend * farBlend * (3 - 2 * farBlend);
           const farHeight = standFar + (seatFar - standFar) * smoothFar;
           if (owned?.length) {
-            const tall=member>=2 && size>=3 ? 1 : 0.94+(mix(people.wardrobe[id],31+member)%120)/1000;
+            const tall=member>=2 && size>=3 ? 1 : 0.94+(mix(people.wardrobe(id),31+member)%120)/1000;
             const walked=this.walked[id];
             if (this.checked.draw(owned,member,this.crowdOf(people,id,member),this.fittings,this.time,x,y,h,heading,size,dx*dx+dy*dy>0.0004,tall,walked,
-              this.outfit(people.wardrobe[id], member),place,
+              this.outfit(people.wardrobe(id), member),place,
               (ax, ay, ah) => this.recordPerson(people.serial[id], member, ax, ay, ah, farHeight),
               (bid, bx, by, bh) => this.recordBag(bid, bx, by, bh))) continue;
           }
@@ -1285,10 +1285,10 @@ export class PeopleLayer {
           const key = serial * MAX_PARTY_MEMBERS + member + 1;
           const passenger = people.role[id] === ROLE.passenger;
           if (!passenger || this.farPerson[count] !== key) {
-            const cast = passenger ? this.travellerId(people.wardrobe[id], member) : undefined;
+            const cast = passenger ? this.travellerId(people.wardrobe(id), member) : undefined;
             const colours = cast && this.distant.get(cast);
             if (colours) {
-              const row = this.outfit(people.wardrobe[id], member);
+              const row = this.outfit(people.wardrobe(id), member);
               this.bodies.setColorAt(count, colours.coat[row]);
               this.heads.setColorAt(count, colours.head[row]);
               this.farPerson[count] = key;

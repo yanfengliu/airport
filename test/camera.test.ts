@@ -2,6 +2,27 @@ import { PerspectiveCamera } from 'three';
 import { expect, it, vi } from 'vitest';
 import { MapCamera } from '../src/render/camera.ts';
 
+it('lets C open an approach beyond the map even when the key spans the first frame', () => {
+  const keys = new EventTarget();
+  vi.stubGlobal('window', keys);
+  const camera = new MapCamera(new PerspectiveCamera(), new EventTarget() as HTMLElement);
+  try {
+    keys.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyC' }));
+    const view = { x: 12_420, y: -6610, h: 670, distance: 5 };
+    camera.setView(view, true);
+    camera.update(1 / 60);
+    expect(camera.view()).toMatchObject(view);
+    keys.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyQ' }));
+    camera.setCabinView({ ...view, bearing: 90, tilt: 85 });
+    camera.update(1 / 60);
+    expect(camera.view()).toMatchObject(view);
+    expect(camera.view().bearing).toBeLessThan(90);
+  } finally {
+    camera.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
 it('limits the clipping plane for a close preset until another view or a manual move', () => {
   const keys = new EventTarget();
   vi.stubGlobal('window', keys);
