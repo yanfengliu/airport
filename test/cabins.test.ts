@@ -1,6 +1,6 @@
 import { DoubleSide, MeshBasicMaterial, PerspectiveCamera, Raycaster, Vector3 } from 'three';
 import { expect, it, vi } from 'vitest';
-import { apronCamera, atStand, cabinCamera, cabinOffers, cabinUnderCamera, followLens, nextCabin } from '../src/app/cabins.ts';
+import { apronCamera, atStand, cabinCamera, cabinOffers, cabinPreset, cabinUnderCamera, followLens, nextCabin } from '../src/app/cabins.ts';
 import { MapCamera } from '../src/render/camera.ts';
 import { cabinSeats } from '../src/render/models/cabin-seats.ts';
 import { cabinOf } from '../src/shared/cabin.ts';
@@ -16,11 +16,12 @@ import { People, ROLE } from '../src/sim/terminal/people.ts';
 
 function stand(side: number) {
   const aircraft: Aircraft[] = [];
+  const byIdMap = new Map<number, Aircraft>();
   const t = {
     inboundCabins: new WeakMap<Visit, LandingCabin>(), outboundCabins: new WeakMap<Visit, BoardingCabin>(),
     bridges: { side: () => side, occupied: () => false }, people: new People(1, [], () => 0),
   };
-  const sim = { airside: { aircraft }, terminals: t, time: 204 } as unknown as Sim;
+  const sim = { airside: { aircraft, byIdMap }, terminals: t, time: 204 } as unknown as Sim;
   function dock(type = AIRCRAFT.A320) {
     const n = aircraft.length;
     const visit = { stand: 'X' + n, rotation: { type: type.id, paxIn: 50, paxOut: 50 }, onBlockAt: 100,
@@ -31,6 +32,7 @@ function stand(side: number) {
     plane.y = 22;
     plane.heading = -0.718;
     aircraft.push(plane);
+    byIdMap.set(plane.id, plane);
     return plane;
   }
   return { sim, t, dock };
@@ -68,6 +70,23 @@ function checkAisle(view: ReturnType<typeof cabinCamera>, plane: Aircraft, level
     vi.unstubAllGlobals();
   }
 }
+
+it('never substitutes another flight for the selected aircraft, even when already inside', () => {
+  const { sim, dock } = stand(1);
+  const other = dock(), plane = dock(AIRCRAFT.A388);
+  const pick = { kind: 'aircraft', id: plane.id } as const;
+  expect(cabinPreset(sim, 160, null)?.plane).toBe(other);
+  expect(cabinPreset(sim, 160, pick)?.plane).toBe(plane);
+  const upper = atStand(sim, plane, 160, 1)!;
+  expect(cabinPreset(sim, 160, pick, upper)).toEqual(upper);
+  expect(cabinPreset(sim, 160, { ...pick, id: other.id }, upper)?.level).toBe(0);
+  plane.visit.doorsClosed = true;
+  expect(cabinPreset(sim, 160, pick, upper)).toBeUndefined();
+  plane.phase = 'taxiOut';
+  expect(cabinPreset(sim, 160, pick)).toBeUndefined();
+  expect(cabinPreset(sim, 160, { ...pick, id: 9999 })).toBeUndefined();
+  expect(cabinPreset(sim, 160, null)?.plane).toBe(other);
+});
 
 it('only enters a docked cabin and retains it through small camera movements', () => {
   const { sim, t, dock } = stand(1);

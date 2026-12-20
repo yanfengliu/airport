@@ -146,6 +146,15 @@ export function nextCabin(sim: Sim, time: number, previous?: Aircraft, direction
   return choices[index + 1]?.cabin ?? choices[0]?.cabin;
 }
 
+/** An explicit aircraft pick takes precedence over the tour, even if the
+ * camera has already cut into that aircraft or its doors just closed. */
+export function cabinPreset(sim: Sim, time: number, selected: SelectedEntity | null, current?: CabinView): CabinView | undefined {
+  if (selected?.kind !== 'aircraft') return nextCabin(sim, time, current?.plane);
+  const plane = sim.airside.byIdMap.get(selected.id);
+  if (!plane) return;
+  return atStand(sim, plane, time, current?.plane === plane ? current.level : 0);
+}
+
 /** Cut only when focused on the aircraft itself or the last few metres
  * of its bridge. Pulling back to see the apron restores the ordinary hull. */
 export function cabinUnderCamera(sim: Sim, time: number, view: CameraView, current?: CabinView): CabinView | undefined {

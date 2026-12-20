@@ -20,6 +20,7 @@ import { cuttingsSeen } from './cuttings-seen.mjs';
 import { roadZoomCoverage } from './road-visibility.mjs';
 import { pausedPictures, stoodStill } from './paused.mjs';
 import { BOARD_STATUSES } from '../../src/sim/airside/flights.ts';
+import { BRIDGE_TRAVEL_SECONDS } from '../../src/shared/jet-bridge.ts';
 import { ARTIFACTS, controlsFolder, prune, report } from './prune.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -113,6 +114,12 @@ try {
   await run(800);
   const p1 = await sfo('window.__sfo.time()');
   await check('Space pauses', p1 === p0, `${p1 - p0} s while paused`);
+  const views = page.getByRole('navigation', { name: 'Views' });
+  await check('camera and terminal levels share one bar with credits by SFO and no FPS strip',
+    await views.locator('[data-preset]').count() === await page.locator('[data-preset]').count() &&
+    await views.locator('[data-inside]').count() === 4 && !await page.isVisible('.fps') &&
+    /OpenStreetMap contributors.*Polyfork.*Form Foundry/.test(await page.innerText('.brand .credit')) &&
+    (await page.getAttribute('.credit a', 'href')) === 'https://www.openstreetmap.org/copyright');
   // Look through both sides of a turnaround, without advancing the clock.
   const cabin = (id) => page.locator('[data-cabin="' + id + '"]');
   const openRoom = () => sfo("window.__sfo.stage.scene.getObjectByName('aircraft-interior').visible");
@@ -146,7 +153,54 @@ try {
   await check('returning to the apron restores the aircraft', !await page.isVisible('.cabin-bar') && !await openRoom() && !await seatsVisible());
   await page.keyboard.press('KeyC');
   await check('C opens a cabin while paused', await openRoom() && await sfo('window.__sfo.time()') === p0);
+  // Pick a different aircraft from the automatic tour's first stop, so a
+  // fallback to the tour cannot pass for respecting the selection.
+  const room = () => sfo('JSON.parse(window.render_game_to_text()).cabin');
+  const firstStop = await room();
   await page.keyboard.press('Escape');
+  await views.locator('[data-preset="terminals"]').click();
+  await page.waitForFunction(() => window.__sfo.settled());
+  const aircraftId = await page.evaluate(({ skip, travel }) => {
+    const s = window.__sfo, sim = s.sim();
+    for (const a of sim.airside.aircraft) {
+      if (a.id === skip || a.phase !== 'parked' || a.visit.doorsClosed || !sim.terminals.bridges.side(a.visit) ||
+          sim.time - a.visit.onBlockAt <= travel) continue;
+      const p = s.screenOf(a.id);
+      if (!p?.onScreen || document.elementFromPoint(p.x, p.y)?.id !== 'view') continue;
+      const hit = s.pickEntityAt(Math.floor(p.x), Math.floor(p.y));
+      if (hit?.kind === 'aircraft' && hit.id === a.id) return a.id;
+    }
+  }, { skip: firstStop.aircraft, travel: BRIDGE_TRAVEL_SECONDS });
+  if (aircraftId === undefined) throw new Error('No other docked aircraft in the Terminals view');
+  const inspectCabin = page.locator('.inspector [data-action="cabin"]');
+  for (const input of ['View cabin', 'C', 'Cabins']) {
+    const point = await sfo(`window.__sfo.screenOf(${aircraftId})`);
+    await page.mouse.click(point.x, point.y);
+    const same = await sfo('window.__sfo.selected()') === aircraftId;
+    if (input === 'View cabin') {
+      await check('the picked aircraft offers a direct cabin view', same && await inspectCabin.isVisible() && await inspectCabin.isEnabled());
+      await inspectCabin.click();
+    } else if (input === 'C') await page.keyboard.press('KeyC');
+    else await views.locator('[data-preset="cabin"]').click();
+    await page.waitForSelector('[data-cabin="aisle"][aria-pressed="true"]');
+    const opened = await room();
+    await check(input + ' opens the selected aircraft at aisle height', same && await openRoom() &&
+      opened.aircraft === aircraftId && opened.angle === 'aisle' && await sfo('window.__sfo.time()') === p0,
+      `#${opened.aircraft} at ${opened.gate}, tour starts at ${firstStop.gate}`);
+    await cabin('leave').click();
+  }
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.keyboard.press('KeyC');
+  await page.keyboard.press('KeyO');
+  await page.waitForSelector('.cabin-bar');
+  const reachable = await page.evaluate(() => [...document.querySelectorAll('.bar button, .cabin-bar button:not([hidden])')].every(button => {
+    const r = button.getBoundingClientRect();
+    return r.left >= 0 && r.right <= innerWidth && button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  }));
+  await check('laptop view controls stay clear of Operations and the minimap', reachable);
+  await page.keyboard.press('KeyO');
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width, height });
   await page.click('[data-preset="terminals"]');
   await page.waitForFunction(() => window.__sfo.settled());
   await page.keyboard.press('Space');
@@ -287,6 +341,10 @@ try {
     const offMiddle = Math.hypot(wing.x - middle.x, wing.y - middle.y);
     await check('clicking an aircraft on its wing opens its own card', selected === target.id && offMiddle > 60 && (await page.isVisible('.inspector')), `aimed at #${target.id} ${Math.round(offMiddle)} px from its middle, picked #${selected}`);
     await page.keyboard.press('KeyF');
+    await page.keyboard.press('KeyC');
+    await check('a taxiing pick keeps Follow and never substitutes a different cabin',
+      await inspectCabin.isDisabled() && await views.locator('[data-preset="cabin"]').isDisabled() &&
+      await sfo('window.__sfo.following()') === target.id && !await openRoom());
     await page.click('[data-speed="5"]');
     const before = await sfo(`(() => { const a = window.__sfo.sim().airside.byIdMap.get(${target.id}); return { x: a.x, y: a.y }; })()`);
     // Followed as it moves, which a taxiing aircraft may stop doing for a while at a hold: watched
@@ -483,7 +541,7 @@ try {
     const plan = await sfo('window.__sfo.plannedPath()');
     await check(
       'clicking a passenger opens a grounded person inspector',
-      sel?.kind === 'person' && /Passenger/.test(txt) && /Now/.test(txt) && /Heading to/.test(txt) && /Flight/.test(txt),
+      sel?.kind === 'person' && !await inspectCabin.isVisible() && /Passenger/.test(txt) && /Now/.test(txt) && /Heading to/.test(txt) && /Flight/.test(txt),
       `${JSON.stringify(sel)} · ${txt.slice(0, 120)}`,
     );
     await check(

@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { bridgeCutaway } from '../render/bridge-cutaway.ts';
 import { MapCamera } from '../render/camera.ts';
-import { apronCamera, atStand, cabinCamera, cabinMarker, cabinOffers, cabinUnderCamera, followedCabin, followLens, nextCabin, type CabinAction, type CabinAngle, type CabinView } from './cabins.ts';
+import { apronCamera, atStand, cabinCamera, cabinMarker, cabinOffers, cabinPreset, cabinUnderCamera, followedCabin, followLens, nextCabin, type CabinAction, type CabinAngle, type CabinView } from './cabins.ts';
 import { cabinBar, cabinPointer } from '../ui/cabin-bar.ts';
 import { cabinOf } from '../shared/cabin.ts';
 import { AircraftLayer } from '../render/dynamic/aircraft-layer.ts';
@@ -248,18 +248,18 @@ async function start(): Promise<void> {
     if (next > 0) resumeSpeed = next;
     speed = next;
   };
+  const requestedCabin = () => cabinPreset(sim, sim.time - CONFIG.dt + owed, selected, cabin);
   const goToPreset = (id: string, immediate = false): void => {
     const preset = presetById(id);
     if (!preset) return;
+    if (id === 'cabin') {
+      // Recheck at click time. If the bridge undocked, leave the camera and Follow alone.
+      const picked = selected?.kind === 'aircraft';
+      if (openCabin(requestedCabin(), picked ? 'aisle' : 'cutaway') || picked) return;
+      return goToPreset('gates', immediate);
+    }
     presetId = id;
     camera.setFollow(null);
-    if (id === 'cabin') {
-      const time = sim.time - CONFIG.dt + owed;
-      const chosen = selected?.kind === 'aircraft' ? sim.airside.byIdMap.get(selected.id) : undefined;
-      const next = chosen && chosen !== cabin?.plane ? atStand(sim, chosen, time) : undefined;
-      if (openCabin(next ?? nextCabin(sim, time, cabin?.plane), 'cutaway')) return;
-      presetId = 'gates';
-    }
     cabinAngle = undefined;
     const view = id === 'airtrain' && sim.transit ? airTrainView(sim.transit, sim.time, preset.view) : preset.view;
     camera.setView({ h: 0, ...view }, immediate || !!cabin);
@@ -356,6 +356,7 @@ async function start(): Promise<void> {
 
   const inspector = createInspector({
     toggleFollow: () => follow(!(camera.isFollowing && sameEntity(followed, selected))),
+    viewCabin: () => goToPreset('cabin'),
     close: () => select(null),
     goBack,
   });
@@ -383,6 +384,7 @@ async function start(): Promise<void> {
       inspector.show(null);
       return;
     }
+    if (selected.kind === 'aircraft') info.canViewCabin = !!requestedCabin();
     inspector.show(info);
   };
   const follow = (on: boolean): void => {
@@ -503,6 +505,7 @@ async function start(): Promise<void> {
     select(null);
     follow(false);
     if (panels.map) togglePanel('map');
+    if (panels.flights) togglePanel('flights');
     if (inside === 'arrivals' || inside === 'baggage') setInside('departures');
     cabin = next;
     cabinAngle = angle;
@@ -531,8 +534,7 @@ async function start(): Promise<void> {
   };
   const showCabin = cabinBar(hudRoot, chooseCabin);
   const pointToSeat = cabinPointer(hudRoot);
-  const credit = models.size ? `${provenance.attribution} · Models by Polyfork (CC BY 4.0) and Form Foundry (MIT)` : provenance.attribution;
-  const hud = createHud(hudRoot, PRESETS, credit, {
+  const hud = createHud(hudRoot, PRESETS, provenance.attribution, models.size > 0, {
     setSpeed,
     jumpTo: (seconds) => {
       // Another time of day is another run of the same day, set up as the viewer left it.
@@ -688,7 +690,7 @@ async function start(): Promise<void> {
   const finishDrawFrame = (realSeconds: number): void => {
     stage.render();
     if (baggageRoom.isOpen) baggageRoom.draw(realSeconds);
-    hud.update({ secondsOfDay, speed, fps, presetId, inside, panels });
+    hud.update({ secondsOfDay, speed, presetId, inside, panels, cabinUnavailable: selected?.kind === 'aircraft' && !requestedCabin() });
     if (hud.visible) minimap.update(camera.view(), stage.camera);
     const item = hud.visible && cabin && selected ? cabinMarker(sim, cabin, selected, peopleLayer) : undefined;
     pointToSeat(item, item && screenOfWorld(stage.camera, canvas, item.x, item.y, item.h));
@@ -917,6 +919,8 @@ async function start(): Promise<void> {
       speed,
       view: camera.view(),
       preset: presetId,
+      inside,
+      cabin: cabin && { aircraft: cabin.plane.id, gate: cabin.plane.visit.stand, level: cabin.level, angle: cabinAngle },
       aircraft: sim.airside.aircraft.reduce<Record<string, number>>((count, a) => {
         count[a.phase] = (count[a.phase] ?? 0) + 1;
         return count;

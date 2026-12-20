@@ -41,7 +41,7 @@ export interface HudActions {
 export interface HudState {
   secondsOfDay: number;
   speed: number;
-  fps: number;
+  cabinUnavailable: boolean;
   presetId: string | null;
   inside: Inside;
   panels: Record<PanelId, boolean>;
@@ -53,7 +53,35 @@ export interface Hud {
   readonly visible: boolean;
 }
 
-export function createHud(root: HTMLElement, presets: readonly Preset[], attribution: string, actions: HudActions): Hud {
+function brand(attribution: string, models: boolean): HTMLElement {
+  const [source, url] = attribution.split(', ');
+  const link = (text: string, href: string, title: string) =>
+    el('a', { text, title, attrs: { href, target: '_blank', rel: 'noopener noreferrer' } });
+  const credit = el('div', { class: 'credit' }, [link(source, url, 'Map data · Open Database License')]);
+  if (models) credit.append(' · ', link('Polyfork', './models/CREDITS.md', 'Model credits · CC BY 4.0'),
+    ' · ', link('Form Foundry', './models/foundry/LICENSE.txt', 'Model credits · MIT'));
+  return el('div', { class: 'brand' }, [
+    el('span', { class: 'brand-code', text: 'SFO' }),
+    el('div', {}, [el('div', { class: 'brand-name', text: 'San Francisco International' }), credit]),
+  ]);
+}
+
+function viewGroup(label: string, path: string, buttons: HTMLButtonElement[]): HTMLElement {
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  icon.setAttribute('viewBox', '0 0 24 24');
+  icon.setAttribute('aria-hidden', 'true');
+  const line = document.createElementNS(icon.namespaceURI, 'path');
+  line.setAttribute('d', path);
+  icon.append(line);
+  return el('div', { class: 'view-group', attrs: { role: 'group', 'aria-label': label } }, [icon, ...buttons]);
+}
+
+function press(button: HTMLButtonElement, on: boolean): void {
+  button.classList.toggle('on', on);
+  button.setAttribute('aria-pressed', String(on));
+}
+
+export function createHud(root: HTMLElement, presets: readonly Preset[], attribution: string, models: boolean, actions: HudActions): Hud {
   const clock = el('div', { class: 'clock', text: '--:--' });
   const phase = el('div', { class: 'phase', text: '' });
 
@@ -79,14 +107,14 @@ export function createHud(root: HTMLElement, presets: readonly Preset[], attribu
     el('button', {
       class: 'chip',
       text: preset.label,
-      title: preset.id === 'cabin' ? 'Inside a boarding or arriving aircraft (C)' : index < 9 ? `${preset.label} (key ${index + 1})` : preset.label,
+      title: preset.id === 'cabin' ? 'Look inside the selected aircraft or find an active cabin (C)' : index < 9 ? `${preset.label} (key ${index + 1})` : preset.label,
       attrs: { 'data-preset': preset.id, type: 'button' },
       on: { click: () => actions.goToPreset(preset.id) },
     }),
   );
   const insideButtons = INSIDE.map((option) =>
     el('button', {
-      class: 'chip ghost',
+      class: 'chip',
       text: option.label,
       title: option.title,
       attrs: { 'data-inside': option.id, type: 'button' },
@@ -102,19 +130,20 @@ export function createHud(root: HTMLElement, presets: readonly Preset[], attribu
       on: { click: () => actions.togglePanel(panel.id) },
     }),
   );
-  const fps = el('span', { class: 'fps', text: '' });
+  const cabins = presetButtons.find(button => button.dataset.preset === 'cabin')!;
+  const cabinTitle = cabins.title;
 
   const top = el('div', { class: 'bar top' }, [
-    el('div', { class: 'brand' }, [el('span', { class: 'brand-code', text: 'SFO' }), el('span', { class: 'brand-name', text: 'San Francisco International' })]),
     el('div', { class: 'group' }, [clock, phase]),
     el('div', { class: 'group', attrs: { role: 'group', 'aria-label': 'Simulation speed' } }, speedButtons),
     el('div', { class: 'group', attrs: { role: 'group', 'aria-label': 'Time of day' } }, jumpButtons),
-    el('div', { class: 'group', attrs: { role: 'group', 'aria-label': 'Inside the terminals' } }, insideButtons),
     el('div', { class: 'group', attrs: { role: 'group', 'aria-label': 'Panels' } }, panelButtons),
   ]);
-  const bottom = el('div', { class: 'bar bottom' }, [el('div', { class: 'group wrap', attrs: { role: 'group', 'aria-label': 'Camera views' } }, presetButtons)]);
-  const credit = el('div', { class: 'credit' }, [fps, el('span', { text: attribution })]);
-  root.append(top, bottom, credit);
+  const views = el('nav', { class: 'bar bottom group', attrs: { 'aria-label': 'Views' } }, [
+    viewGroup('Camera views', 'M4 6h4l2-3h4l2 3h4a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2ZM16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z', presetButtons),
+    viewGroup('Inside the terminals', 'M2 7l10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5', insideButtons),
+  ]);
+  root.append(el('div', { class: 'masthead' }, [brand(attribution, models), top]), views);
 
   let shownSpeed = -1;
   let shownPreset: string | null | undefined;
@@ -124,18 +153,21 @@ export function createHud(root: HTMLElement, presets: readonly Preset[], attribu
       setText(clock, formatClock(state.secondsOfDay, true));
       const hour = state.secondsOfDay / 3600;
       setText(phase, hour < 5.5 ? 'Night' : hour < 7.5 ? 'Dawn' : hour < 18 ? 'Day' : hour < 20 ? 'Dusk' : 'Night');
-      setText(fps, `${Math.round(state.fps)} fps`);
+      if (cabins.disabled !== state.cabinUnavailable) {
+        cabins.disabled = state.cabinUnavailable;
+        cabins.title = cabins.disabled ? 'The selected aircraft needs a docked jet bridge' : cabinTitle;
+      }
       if (state.speed !== shownSpeed) {
         shownSpeed = state.speed;
         for (const button of speedButtons) button.classList.toggle('on', Number(button.dataset.speed) === state.speed);
       }
       if (state.presetId !== shownPreset) {
         shownPreset = state.presetId;
-        for (const button of presetButtons) button.classList.toggle('on', button.dataset.preset === state.presetId);
+        for (const button of presetButtons) press(button, button.dataset.preset === state.presetId);
       }
       if (state.inside !== shownInside) {
         shownInside = state.inside;
-        for (const button of insideButtons) button.classList.toggle('on', button.dataset.inside === state.inside);
+        for (const button of insideButtons) press(button, button.dataset.inside === state.inside);
       }
       for (const button of panelButtons) button.classList.toggle('on', state.panels[button.dataset.panel as PanelId]);
     },

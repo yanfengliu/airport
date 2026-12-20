@@ -17,15 +17,16 @@ The page takes a few parameters: `t=14:30` starts at that time of day, `seed=7` 
 
 ## Controls
 
-- Drag to pan; right-drag, or drag with Shift held, to turn and tilt; wheel to zoom. The number keys go to the camera presets along the bottom. W, A, S and D pan, Q and E turn, R and V tilt, Z and X zoom.
+- Drag to pan, right-drag or Shift-drag to turn and tilt, and use the wheel to zoom. The bottom bar groups camera presets and terminal levels. Keys 1–9 select the first nine presets. W, A, S and D pan, Q and E turn, R and V tilt, Z and X zoom.
 - Click the minimap at the bottom right to move the camera. North stays up. The arrow marks the focus and the outline shows the visible ground. A hollow arrow at the edge means the focus is beyond the map.
 - Space pauses; `[` and `]` change speed (1×, 5×, 15×, 60×); the top bar jumps to dawn, day, dusk or night.
-- `I` lifts the terminal roofs to show the departures level, then the arrivals level. Open `?gate=B20&t=08:30&ops=0` to watch a specific bridge. The departures cutaway reveals the walk from the gate reader to the aircraft. Families finish boarding when their last member and bag clear the sill.
-- `C` or **Cabins** takes you inside a parked aircraft. Choose **Boarding** or **Getting off** to find an active gate. **Rows** looks down on the action, **Aisle** looks along the cabin, **Seat** looks across from a window and **Door** looks at the jet bridge entrance. **Plan** shows the whole deck. The A380 has an upper deck button. Use **×** to return to the apron.
+- `I` cycles through Departures, Arrivals, Baggage and Roofs. Open `?gate=B20&t=08:30&ops=0` to watch a specific bridge. The departures cutaway reveals the walk from the gate reader to the aircraft. Families finish boarding when their last member and bag clear the sill.
+- Select an aircraft on the apron or from **Flights**. Click **View cabin** on its card, press `C` or choose **Cabins** to look down its aisle. The aircraft needs an open door and a docked jet bridge. With no aircraft selected, `C` or **Cabins** finds a parked flight for you.
+- Inside the cabin, **Rows** looks down on the action, **Aisle** looks along the cabin, **Seat** looks across from a window and **Door** looks at the jet bridge entrance. **Plan** shows the whole deck. The A380 has an upper deck button. Choose **Boarding** or **Getting off** to switch flights. Use **×** to return to the apron.
 - `M` opens the passenger map. Select a terminal, floor and destination to locate it in the cutaway. Each terminal links to its official printable SFO map.
 - `O` opens the operations panel: the runway plan, weather, landing and take-off rates, delays, gates, every security checkpoint, bags, road speeds and an event log. Its buttons change the weather, close runways and close checkpoints, and the airport responds. A closed runway takes no new traffic, while aircraft already on their way to it still use it; a closed checkpoint works through its line and sends new travellers to the next one.
 - `B` opens the departure and arrival boards. Click a row, or click an aircraft anywhere on it on the map, to see its card; `F` follows it with the camera and `Esc` lets it go.
-- `H` hides everything but the view and the map's credit.
+- `H` hides the controls. The map and model credits stay in the upper left.
 - Fog and low cloud close in, a storm darkens the sky and the windsocks turn and lift with the wind. Try `?t=13:30&weather=storm&seed=7`, select an aircraft on approach and press `F`. The card shows the crosswind, the nose heading and the track over the ground. Watch the heading come back to the runway track as the wheels touch.
 
 ## Public terminal maps

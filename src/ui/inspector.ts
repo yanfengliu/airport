@@ -19,6 +19,7 @@ export interface InspectorInfo {
   rows: [string, InspectorValue][];
   following: boolean;
   canFollow?: boolean;
+  canViewCabin?: boolean;
   /** Label of the previous entity when inspector navigation history is non-empty (shows `← Back`). */
   backLabel?: string;
 }
@@ -29,7 +30,7 @@ export interface Inspector {
   show(info: InspectorInfo | null): void;
 }
 
-export function createInspector(actions: { toggleFollow(): void; close(): void; goBack(): void }): Inspector {
+export function createInspector(actions: { toggleFollow(): void; viewCabin(): void; close(): void; goBack(): void }): Inspector {
   const back = el('button', {
     class: 'inspect-back',
     text: '← Back',
@@ -38,13 +39,21 @@ export function createInspector(actions: { toggleFollow(): void; close(): void; 
     on: { click: () => actions.goBack() },
   });
   back.hidden = true;
+  const cabin = el('button', {
+    class: 'chip',
+    title: 'Look down the aisle of this aircraft (C)',
+    attrs: { type: 'button', 'data-action': 'cabin', 'aria-keyshortcuts': 'C' },
+    on: { click: () => actions.viewCabin() },
+  }, ['View cabin', el('kbd', { text: 'C', attrs: { 'aria-hidden': 'true' } })]);
+  const unavailable = el('small', { text: 'Jet bridge required' });
+  const cabinAction = el('div', { class: 'inspect-cabin' }, [cabin, unavailable]);
   const badge = el('div', { class: 'inspect-badge' });
   const title = el('div', { class: 'inspect-title' });
   const subtitle = el('div', { class: 'ops-dim' });
   const table = el('dl', { class: 'ops-stats' });
   const follow = el('button', { class: 'chip', text: 'Follow', title: 'Keep the camera on this selection (F)', attrs: { type: 'button', 'data-action': 'follow' }, on: { click: () => actions.toggleFollow() } });
   const close = el('button', { class: 'chip ghost', text: 'Close', title: 'Close (Esc)', attrs: { type: 'button', 'data-action': 'close' }, on: { click: () => actions.close() } });
-  const root = el('aside', { class: 'panel inspector', attrs: { 'aria-label': 'Inspector' } }, [back, badge, title, subtitle, table, el('div', { class: 'ops-chips' }, [follow, close])]);
+  const root = el('aside', { class: 'panel inspector', attrs: { 'aria-label': 'Inspector' } }, [back, cabinAction, badge, title, subtitle, table, el('div', { class: 'ops-chips' }, [follow, close])]);
   root.hidden = true;
   const cells: { dt: HTMLElement; dd: HTMLElement; key: string }[] = [];
   return {
@@ -61,6 +70,9 @@ export function createInspector(actions: { toggleFollow(): void; close(): void; 
       root.setAttribute('aria-label', info.badge ?? 'Inspector');
       back.hidden = !info.backLabel;
       setText(back, info.backLabel ? `← Back · ${info.backLabel}` : '');
+      cabinAction.hidden = info.kind !== 'aircraft';
+      cabin.disabled = !info.canViewCabin;
+      unavailable.hidden = !cabin.disabled;
       badge.hidden = !info.badge;
       setText(badge, info.badge ?? '');
       setText(title, info.title);

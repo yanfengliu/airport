@@ -2,7 +2,7 @@
   top: 64px;
   left: 12px;
   width: 364px;
-  max-height: calc(100% - 128px);
+  max-height: calc(100% - 64px - var(--footer));
   padding: 12px;
   overflow-y: auto;
   display: grid;

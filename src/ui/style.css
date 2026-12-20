@@ -45,10 +45,16 @@ body {
 }
 
 #hud {
-  --footer: 60px;
+  --views-top: 64px;
+  --footer: var(--views-top);
   position: fixed;
   inset: 0;
   pointer-events: none;
+}
+
+/* Keep panels and the minimap above both rows of controls, even with Operations open. */
+#hud:has(> .cabin-bar:not([hidden])) {
+  --footer: calc(var(--views-top) + 64px);
 }
 
 #hud > :not(.dest-pin-label, .cabin-pointer) {
@@ -56,27 +62,25 @@ body {
 }
 
 /* H hides the bars and panels; the map credit stays. */
-#hud.hud-hidden > :not(.credit) {
+#hud.hud-hidden > :not(.masthead),
+#hud.hud-hidden :is(.bar.top, .brand-code, .brand-name) {
   display: none;
 }
 
-.bar {
+.masthead, .bar.bottom {
   position: absolute;
   left: 12px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
   max-width: calc(100% - 24px);
 }
 
-.bar.top {
-  top: 12px;
+.masthead, .bar.top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
-.bar.bottom {
-  bottom: 12px;
-  max-width: calc(100% - 300px);
+.masthead {
+  top: 12px;
 }
 
 .brand,
@@ -92,8 +96,77 @@ body {
   -webkit-backdrop-filter: blur(10px) saturate(1.2);
 }
 
-.group.wrap {
-  flex-wrap: wrap;
+.bar.bottom {
+  bottom: 12px;
+  gap: 10px;
+  background: rgba(13, 20, 29, 0.86);
+}
+
+.view-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.view-group + .view-group {
+  border-left: 1px solid #ffffff38;
+  padding-left: 10px;
+}
+
+.view-group svg {
+  width: 17px;
+  height: 17px;
+  margin: 0 6px 0 4px;
+  fill: none;
+  stroke: #b6c4d4;
+  stroke-width: 1.7;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.view-group .chip:not(.on, :hover) {
+  background: transparent;
+}
+
+@media (max-width: 1440px) {
+  .view-group .chip {
+    padding-inline: 5px;
+  }
+}
+
+@media (max-width: 1300px) {
+  .masthead, .bar.top {
+    gap: 5px;
+  }
+  .bar.top .group {
+    gap: 2px;
+    padding-inline: 5px;
+  }
+  .bar.top .chip, .view-group .chip {
+    font-size: 12px;
+    padding-inline: 4px;
+  }
+}
+
+@media (max-width: 1180px) {
+  #hud {
+    --views-top: 98px;
+  }
+  .bar.bottom {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+  }
+  .view-group + .view-group {
+    border: 0;
+    padding-left: 0;
+  }
+}
+
+@media (max-width: 1080px) {
+  .phase {
+    display: none;
+  }
 }
 
 .cabin-pointer {
@@ -152,7 +225,7 @@ body {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  bottom: var(--footer);
+  bottom: var(--views-top);
   padding: 8px;
   gap: 10px;
   max-width: calc(100% - 24px);
@@ -191,7 +264,7 @@ body {
   padding-left: 10px;
 }
 
-.cabin-bar button:disabled {
+.chip:disabled {
   color: var(--dim);
   opacity: 0.55;
   cursor: default;
@@ -204,27 +277,37 @@ body {
   background: transparent;
 }
 
-@media (max-width: 1580px) {
-  .cabin-bar {
-    top: 112px;
-    bottom: auto;
-  }
-}
-
 .brand {
-  gap: 9px;
-  padding: 6px 12px;
+  gap: 12px;
+  padding: 5px 12px;
+  line-height: 1.25;
+  white-space: nowrap;
 }
 
 .brand-code {
   font-weight: 800;
-  font-size: 15px;
+  font-size: 19px;
   letter-spacing: 0.08em;
   color: var(--accent);
 }
 
 .brand-name {
-  color: var(--dim);
+  font-weight: 600;
+}
+
+.credit {
+  color: #c1cad6;
+  font-size: 11px;
+}
+
+.credit a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.credit a:hover, .credit a:focus-visible {
+  color: var(--accent);
+  text-decoration: underline;
 }
 
 .clock {
@@ -254,7 +337,7 @@ body {
   transition: background 0.12s ease, color 0.12s ease;
 }
 
-.chip:hover {
+.chip:where(:enabled):hover {
   background: rgba(255, 255, 255, 0.16);
 }
 
@@ -277,43 +360,6 @@ body {
   background: var(--accent);
   color: var(--accent-ink);
   font-weight: 600;
-}
-
-.credit {
-  position: absolute;
-  right: 12px;
-  bottom: 12px;
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  padding: 5px 9px;
-  font-size: 11.5px;
-  color: var(--dim);
-  background: var(--panel);
-  border: 1px solid var(--panel-line);
-  border-radius: 8px;
-}
-
-.fps {
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  min-width: 7ch;
-  text-align: right;
-}
-
-/* On laptop displays the presets and full map attribution wrap alongside each other.
-   Leave the same space above them for the minimap and whichever panels are open. */
-@media (max-width: 1860px) {
-  #hud {
-    --footer: 96px;
-  }
-  .bar.bottom {
-    max-width: calc(100% - 430px);
-  }
-  .credit {
-    max-width: 390px;
-  }
 }
 
 #loading {
@@ -593,6 +639,15 @@ body {
   flex-direction: column;
 }
 
+/* Leave the selected flight's actions and the other rows reachable together. */
+.board:has(~ .inspector:not([hidden])) {
+  max-height: calc(100% - 74px - var(--footer) - min(50vh, 510px));
+}
+
+.board:not([hidden]) ~ .inspector {
+  max-height: min(50vh, 510px);
+}
+
 .board .tabs {
   display: flex;
   gap: 4px;
@@ -701,12 +756,43 @@ body {
   margin-bottom: 2px;
 }
 
+.inspect-cabin {
+  float: right;
+  margin: 0 0 6px 10px;
+  text-align: center;
+}
+
+.inspect-cabin .chip:enabled {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.inspect-cabin .chip:enabled:hover {
+  background: #ffda8a;
+}
+
+.inspect-cabin kbd {
+  margin-left: 8px;
+  padding: 0 4px;
+  border: 1px solid;
+  border-radius: 4px;
+  font: 600 11px var(--mono);
+  opacity: .75;
+}
+
+.inspect-cabin small:not([hidden]) {
+  display: block;
+  color: #c1cad6;
+}
+
 .inspector .inspect-title {
   font-weight: 700;
   font-size: 15px;
 }
 
 .inspector .ops-stats {
+  clear: both;
   grid-template-columns: auto 1fr;
   margin: 6px 0 10px;
 }
