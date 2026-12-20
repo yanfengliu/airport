@@ -26,6 +26,13 @@ export interface FollowTarget {
   h: number;
 }
 
+interface Carrier {
+  x: number;
+  y: number;
+  alt: number;
+  heading: number;
+}
+
 const DEG = Math.PI / 180;
 const MIN_TILT = 2 * DEG;
 const MAX_TILT = 88.5 * DEG;
@@ -54,6 +61,8 @@ export class MapCamera {
   private drag: { mode: 'pan' | 'orbit'; anchor: THREE.Vector3 | null; lastX: number; lastY: number; moved: number } | null = null;
   private readonly raycaster = new THREE.Raycaster();
   private readonly ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private readonly correction = new THREE.Matrix4();
+  private aboard = false;
   private readonly cleanup: (() => void)[] = [];
   /** World half-extent the look-at point is kept inside. */
   /** Where the point looked at may go, in metres east and north: over the mapped ground. */
@@ -84,6 +93,7 @@ export class MapCamera {
 
   /** Move to a view. With `immediate` the camera jumps; otherwise it eases there. */
   setView(view: Partial<CameraView>, immediate = false): void {
+    this.aboard = false;
     this.nearLimit = view.nearLimit ?? Infinity;
     this.zoomToCursor = false;
     if (view.x !== undefined) this.goal.x = view.x;
@@ -129,8 +139,32 @@ export class MapCamera {
     this.previousTarget = matchMotion && source ? source() : null;
   }
 
+  /** Carry both ends of a manual orbit or zoom with the aircraft without
+   * easing out its motion. Bearings are clockwise, headings anticlockwise. */
+  carry(from: Carrier, to: Carrier): void {
+    const turn = Math.atan2(Math.sin(to.heading - from.heading), Math.cos(to.heading - from.heading));
+    const c = Math.cos(turn), s = Math.sin(turn);
+    for (const point of [this, this.goal]) {
+      const dx = point.x - from.x, dy = point.y - from.y;
+      point.x = to.x + c * dx - s * dy;
+      point.y = to.y + s * dx + c * dy;
+      point.h += to.alt - from.alt;
+      point.bearing -= turn;
+    }
+  }
+
+  /** Orbit controls work in a level frame. Apply interpolation, pitch and
+   * bank to the eye and focus together after the ordinary camera update. */
+  ride(plane: Carrier, pose: THREE.Matrix4, focus: THREE.Vector3): void {
+    this.aboard = true;
+    this.correction.makeRotationY(plane.heading).setPosition(plane.x, plane.alt, -plane.y).invert().premultiply(pose);
+    this.camera.applyMatrix4(this.correction);
+    focus.applyMatrix4(this.correction);
+  }
+
   update(dt: number): void {
     this.applyKeys(dt);
+    this.aboard = false;
     if (this.follow) {
       const target = this.follow();
       if (target) {
@@ -216,8 +250,11 @@ export class MapCamera {
 
   private clampGoal(): void {
     const area = this.area;
-    this.goal.x = THREE.MathUtils.clamp(this.goal.x, area.west, area.east);
-    this.goal.y = THREE.MathUtils.clamp(this.goal.y, area.south, area.north);
+    // A flight can be beyond the map edge. Orbiting it must not return to the airport.
+    if (!this.aboard) {
+      this.goal.x = THREE.MathUtils.clamp(this.goal.x, area.west, area.east);
+      this.goal.y = THREE.MathUtils.clamp(this.goal.y, area.south, area.north);
+    }
     this.goal.distance = THREE.MathUtils.clamp(this.goal.distance, MIN_DISTANCE, MAX_DISTANCE);
     this.goal.tilt = THREE.MathUtils.clamp(this.goal.tilt, MIN_TILT, MAX_TILT);
   }

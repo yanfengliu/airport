@@ -1,4 +1,5 @@
 import type { CabinAction, CabinAngle, CabinView } from '../app/cabins.ts';
+import { isDeparture, PHASES } from '../app/inspect.ts';
 import { cabinOf } from '../shared/cabin.ts';
 import { el, setText } from './dom.ts';
 
@@ -38,12 +39,12 @@ export function cabinBar(root: HTMLElement, choose: (action: CabinAction) => voi
     chip('cutaway', 'Rows', 'Look down into the active rows'),
     chip('aisle', 'Aisle', 'Stand in the aisle'),
     chip('seat', 'Seat', 'Look across the aisle from a window seat'),
-    chip('door', 'Door', 'Watch passengers at the jet bridge door'),
+    chip('door', 'Door', 'Look across the forward galley at the door'),
     chip('whole', 'Plan', 'See the whole cabin'),
   ];
   const arriving = chip('arriving', 'Getting off', 'Find a flight letting passengers off');
   const boarding = chip('boarding', 'Boarding', 'Find a flight taking passengers on');
-  const leave = chip('leave', '×', 'Return to the apron');
+  const leave = chip('leave', '×', 'Return to the exterior view');
   const bar = el('section', { class: 'cabin-bar group', attrs: { 'aria-label': 'Aircraft cabin' } }, [
     gate, el('div', { class: 'cabin-details' }, [route, progress]),
     el('div', { class: 'cabin-buttons' }, [...angles, deck]),
@@ -55,10 +56,13 @@ export function cabinBar(root: HTMLElement, choose: (action: CabinAction) => voi
     if (bar.hidden === !!current) bar.hidden = !current;
     if (!current) return;
     const { plane, inbound, outbound, level } = current, v = plane.visit, r = v.rotation;
-    setText(gate, v.stand);
-    const trip = inbound ? r.arrFlight + ' · ' + r.from + ' → SFO' : r.depFlight + ' · SFO → ' + r.to;
+    const departing = !inbound && (!!outbound || isDeparture(plane));
+    setText(gate, plane.phase === 'parked' ? v.stand : (departing ? v.departureRunway : v.arrivalRunway) || v.stand);
+    const trip = departing ? r.depFlight + ' · SFO → ' + r.to : r.arrFlight + ' · ' + r.from + ' → SFO';
     setText(route, trip + ' · ' + plane.type.id);
-    setText(progress, inbound ? 'Getting off · ' + Math.max(0, r.paxIn - v.deplaned) + ' remaining'
+    const phase = plane.phase === 'parked' && v.doorsClosed ? 'Doors closed' : PHASES[plane.phase];
+    setText(progress, current.seated ? phase + ' · ' + current.seated.length + ' seated'
+      : inbound ? 'Getting off · ' + Math.max(0, r.paxIn - v.deplaned) + ' remaining'
       : outbound ? 'Boarding · ' + outbound.activeGroupLabel + ' · ' + outbound.settled + ' seated' : 'At gate');
     const single = cabinOf(plane.type).decks.length === 1;
     if (deck.hidden !== single) deck.hidden = single;

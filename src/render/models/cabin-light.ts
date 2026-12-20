@@ -1,5 +1,5 @@
 import { bridgeLamp } from '../bridge-light.ts';
-import { Vector4, type Material } from 'three';
+import { Matrix4, Vector4, type Material } from 'three';
 import { cabinOf } from '../../shared/cabin.ts';
 import type { Aircraft } from '../../sim/airside/aircraft.ts';
 import { CEILING, LIGHT_DEPTH, SHELF } from './cabin-bin.ts';
@@ -9,6 +9,7 @@ import { CEILING, LIGHT_DEPTH, SHELF } from './cabin-bin.ts';
 // straight up. Soften the falloff within 25 cm to represent the translucent cover.
 const lightsHeader = bridgeLamp + `
 uniform vec4 uPort, uBins;
+uniform mat4 uCabinFrame;
 float stripIrradiance(vec3 n, float height, float offset) {
   vec2 r = vec2(height, offset);
   float r2 = dot(r,r);
@@ -20,11 +21,11 @@ float stripIrradiance(vec3 n, float height, float offset) {
 `;
 
 // World coordinates come from Three’s existing view vector. Project into the
-// parked aircraft to find the closest pair of ceiling strips or the strip under
+// aircraft to find the closest pair of ceiling strips or the strip under
 // the bins. Let only a fraction of the exterior sun reach the enclosed room.
 const lights = `
-vec3 p = cameraPosition - vViewPosition * mat3(viewMatrix);
-vec3 n = normal * mat3(viewMatrix);
+vec3 p = (uCabinFrame * vec4(cameraPosition - vViewPosition * mat3(viewMatrix), 1.)).xyz;
+vec3 n = mat3(uCabinFrame) * (normal * mat3(viewMatrix));
 vec2 fore = vec2(-uPort.y, uPort.x);
 float y = dot(uPort.xy, p.xz) + uPort.z;
 float h = p.y - uPort.w;
@@ -60,15 +61,23 @@ totalEmissiveRadiance += diffuseColor.rgb * mix(bridgeWash(n.y) * bridge, occlus
 /** A separate pair of uniforms for each interior. The camera can move, the plane
  * can turn and the aisle lamps can still illuminate cases, people and seats alike. */
 export class CabinLight {
+  private readonly frame = new Matrix4();
   private readonly radius = { value: 0 };
   readonly port = new Vector4(0, -1, 0, 0);
   readonly bins = new Vector4(0, 0, 2, 0);
 
-  place(plane: Pick<Aircraft, 'x' | 'y' | 'alt' | 'heading' | 'type'>, level: number): void {
+  place(plane: Pick<Aircraft, 'x' | 'y' | 'alt' | 'heading' | 'type'>, level: number, pose?: Matrix4): void {
     const { x, y, heading, alt, type } = plane;
     const { decks, door, radius } = cabinOf(type);
     this.radius.value = radius;
     const { aisles, floor, wall } = decks[level];
+    if (pose) {
+      this.frame.copy(pose).invert();
+      this.port.set(0, -1, 0, floor);
+      this.bins.set(aisles[0], aisles.at(-1)!, wall, door);
+      return;
+    }
+    this.frame.identity();
     const s = Math.sin(heading), c = Math.cos(heading);
     this.port.set(-s, -c, s * x - c * y, floor + alt);
     this.bins.set(aisles[0], aisles.at(-1)!, wall, door + c * x + s * y);
@@ -79,6 +88,7 @@ export class CabinLight {
     const key = material.customProgramCacheKey();
     material.onBeforeCompile = (shader, renderer) => {
       previous.call(material, shader, renderer);
+      shader.uniforms.uCabinFrame = { value: this.frame };
       shader.uniforms.uPort = { value: this.port };
       shader.uniforms.uBins = { value: this.bins };
       // From the cab pivot to the sill, passage actors use the bridge lamps.

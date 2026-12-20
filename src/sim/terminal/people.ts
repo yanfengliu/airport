@@ -322,6 +322,9 @@ export class People {
   readonly departureCases=new Map<number,number[]>();
   /** Who each one is: a number given once and never again, unlike the index, which is reused. */
   serial: Float64Array;
+  /** Key for clothes and passenger models. Arriving parties already have
+   * their clothes before the terminal assigns a walker or a serial. */
+  wardrobe: Float64Array;
   private serials = 0;
   /** The point a person is walking to, by index, to face the way it says on arrival; SEAT for their seat; -1 for neither. */
   private aim: Int32Array;
@@ -493,6 +496,7 @@ export class People {
     this.luggage = new Uint8Array(n);
     this.cabinLuggage = new Uint8Array(n);
     this.serial = new Float64Array(n);
+    this.wardrobe = new Float64Array(n);
     this.aim = new Int32Array(n).fill(-1);
     this.toward = new Int32Array(n).fill(-1);
     this.placeX = new Float32Array(n);
@@ -554,6 +558,7 @@ export class People {
     this.luggage = u8(this.luggage);
     this.cabinLuggage = u8(this.cabinLuggage);
     this.serial = f64(this.serial);
+    this.wardrobe = f64(this.wardrobe);
     this.aim = i32(this.aim, -1);
     this.toward = i32(this.toward, -1);
     this.placeX = f32(this.placeX);
@@ -778,6 +783,7 @@ export class People {
     this.bridge[id] = 0;
     this.curb[id] = 0;
     this.serial[id] = reserved ?? this.reserveSerial();
+    this.wardrobe[id] = this.serial[id];
     this.role[id] = role;
     this.size[id] = size;
     this.act[id] = ACT.idle;

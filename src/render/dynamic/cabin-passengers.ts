@@ -19,7 +19,7 @@ import { FootShadows } from './foot-shadows.ts';
 import { lightTravellers } from '../bridge-light.ts';
 import { CabinLight } from '../models/cabin-light.ts';
 import type { CabinLockers } from '../models/cabin-lockers.ts';
-import { cabinOf, CABIN_STAIRS } from '../../shared/cabin.ts';
+import { cabinOf, CABIN_STAIRS, type CabinSeat } from '../../shared/cabin.ts';
 import { JET_BRIDGE, sillPlateLength } from '../../shared/jet-bridge.ts';
 import { overheads, parkedCase } from '../models/cabin-bin.ts';
 import { binMotion } from '../models/bin-motion.ts';
@@ -37,6 +37,11 @@ export interface Appearance {
   outfit: number;
   size: number;
   child: boolean;
+}
+
+export interface SeatedFlight {
+  seats: readonly { seat: CabinSeat; look: number; member: number }[];
+  pose: Matrix4;
 }
 
 function cabinKey({ rider }: CabinWalker): number {
@@ -116,6 +121,7 @@ export class CabinPassengers {
   constructor(models: Models | null) {
     this.models = models;
     this.group.name = 'cabin-travellers';
+    this.group.matrixAutoUpdate = false;
     this.shadows.mesh.name = 'cabin-foot-shadows';
     this.bags = new LuggageBatches(models, 'cabin-bags', 512, 'cabin');
     this.light.apply(this.bags.material, 'case');
@@ -216,6 +222,8 @@ export class CabinPassengers {
     this.attention.begin();
     if (!cabin) return;
     const { plane } = cabin;
+    this.group.matrix.identity();
+    this.group.matrixWorldNeedsUpdate = true;
     this.light.place(plane, cabin.level);
     this.cabLength = JET_BRIDGE.door - JET_BRIDGE.drum + sillPlateLength(plane.type);
     this.passes.mesh.count = 0;
@@ -362,6 +370,23 @@ export class CabinPassengers {
       const at = placement(this.origin, x, y, p.h + plane.alt, plane.heading + side * Math.PI / 2);
       parkedCase(this.matrix, roller, p.inbound ? side : -side).premultiply(at);
       drawBag(key, style, roller, 1);
+    }
+  }
+
+  /** Between stands, the seats, people and fastened belts are all fixed
+   * in the same aircraft frame. These are not walkers on the ground. */
+  seatedFlight(cabin: OpenCabin, flight: SeatedFlight, appearance: (look: number, member: number) => Appearance | undefined): void {
+    this.group.matrix.copy(flight.pose);
+    this.light.place(cabin.plane, cabin.level, flight.pose);
+    const { floor } = cabinOf(cabin.plane.type).decks[cabin.level];
+    for (const { seat, look, member } of flight.seats) {
+      if (seat.deck !== cabin.level) continue;
+      const person = appearance(look, member);
+      if (!person) continue;
+      const crowd = this.dressed(person, true);
+      const pose = cabinMotion(crowd.model, person.size, 0);
+      crowd.add(seat.x, seat.y, floor, 0, pose.frame, person.outfit, pose.size);
+      this.belts.add(crowd.model, pose.size, seat.x, seat.y, floor, 0);
     }
   }
 

@@ -11,6 +11,7 @@ import { AIRCRAFT, AIRLINES } from '../src/sim/fleet.ts';
 import { Rng } from '../src/sim/rng.ts';
 import type { Sim } from '../src/sim/sim.ts';
 import { BoardingCabin, LandingCabin } from '../src/sim/terminal/cabin-traffic.ts';
+import { seatOrder } from '../src/sim/terminal/cabin-route.ts';
 import { cabinWalk } from '../src/sim/terminal/cabin-walk.ts';
 import { People, ROLE } from '../src/sim/terminal/people.ts';
 
@@ -19,13 +20,15 @@ function stand(side: number) {
   const byIdMap = new Map<number, Aircraft>();
   const t = {
     inboundCabins: new WeakMap<Visit, LandingCabin>(), outboundCabins: new WeakMap<Visit, BoardingCabin>(),
+    flightSeats: (v: Visit, departing: boolean) => seatOrder(AIRCRAFT[v.rotation.type],
+      departing ? v.rotation.paxOut : v.rotation.paxIn, departing, new Rng(12)).map(seat => ({ seat, look: seat.index, member: 0 })),
     bridges: { side: () => side, occupied: () => false }, people: new People(1, [], () => 0),
   };
   const sim = { airside: { aircraft, byIdMap }, terminals: t, time: 204 } as unknown as Sim;
   function dock(type = AIRCRAFT.A320) {
     const n = aircraft.length;
     const visit = { stand: 'X' + n, rotation: { type: type.id, paxIn: 50, paxOut: 50 }, onBlockAt: 100,
-      doorsClosed: false, deplaned: 0 } as Visit;
+      doorsClosed: false, deplaned: 0, boarded: 0 } as Visit;
     const plane = new Aircraft(n, visit, type, AIRLINES[0]);
     plane.phase = 'parked';
     plane.x = -241 - n * 101;
@@ -78,17 +81,63 @@ it('never substitutes another flight for the selected aircraft, even when alread
   expect(cabinPreset(sim, 160, null)?.plane).toBe(other);
   expect(cabinPreset(sim, 160, pick)?.plane).toBe(plane);
   const upper = atStand(sim, plane, 160, 1)!;
-  expect(cabinPreset(sim, 160, pick, upper)).toEqual(upper);
+  expect(cabinPreset(sim, 160, pick, upper)).toEqual({ ...upper, attached: true });
   expect(cabinPreset(sim, 160, { ...pick, id: other.id }, upper)?.level).toBe(0);
   plane.visit.doorsClosed = true;
-  expect(cabinPreset(sim, 160, pick, upper)).toBeUndefined();
+  expect(cabinPreset(sim, 160, pick, upper)?.level).toBe(1);
   plane.phase = 'taxiOut';
+  expect(cabinPreset(sim, 160, pick)?.plane).toBe(plane);
+  plane.phase = 'gone';
   expect(cabinPreset(sim, 160, pick)).toBeUndefined();
   expect(cabinPreset(sim, 160, { ...pick, id: 9999 })).toBeUndefined();
   expect(cabinPreset(sim, 160, null)?.plane).toBe(other);
 });
 
-it('only enters a docked cabin and retains it through small camera movements', () => {
+it('keeps the same selected cabin from approach through a remote turn and climb without a bridge', () => {
+  const { sim, dock } = stand(0);
+  const plane = dock(), pick = { kind: 'aircraft', id: plane.id } as const;
+  const view = { x: plane.x, y: plane.y, distance: 6, tilt: 80, bearing: 0 };
+  plane.phase = 'approach';
+  let room = cabinPreset(sim, 120, pick)!;
+  for (const phase of ['approach', 'goAround', 'landing', 'taxiIn', 'parked'] as const) {
+    plane.phase = phase;
+    room = cabinUnderCamera(sim, 120, view, room)!;
+    expect(room.plane).toBe(plane);
+    expect(room.seated).toHaveLength(50);
+    expect(room.departing).toBe(false);
+    expect(nextCabin(sim, 120)).toBeUndefined();
+  }
+  plane.visit.deplaned = 50;
+  plane.visit.boarded = 37;
+  plane.visit.doorsClosed = true;
+  for (const phase of ['parked', 'pushback', 'starting', 'taxiOut', 'lineUp', 'takeoff', 'climb'] as const) {
+    plane.phase = phase;
+    room = cabinUnderCamera(sim, 260, view, room)!;
+    expect(room.seated).toHaveLength(37);
+    expect(room.departing).toBe(true);
+    expect(cabinPreset(sim, 260, pick)?.plane).toBe(plane);
+  }
+  expect(cabinUnderCamera(sim, 260, { ...view, distance: 100 }, room)).toBeUndefined();
+  plane.phase = 'gone';
+  expect(cabinUnderCamera(sim, 260, view, room)).toBeUndefined();
+});
+
+it('transfers the actual occupied seats and outfits across door closure', () => {
+  const { sim, dock, t } = stand(1);
+  const plane = dock(), v = plane.visit;
+  const manifest = new BoardingCabin(v, 1, new Rng(99));
+  t.outboundCabins.set(v, manifest);
+  v.deplaned = 50;
+  v.boarded = 21;
+  manifest.seated(v.boarded, () => t.people.reserveSerial());
+  const room = cabinPreset(sim, 200, { kind: 'aircraft', id: plane.id })!;
+  expect(room.outbound).toBe(manifest);
+  v.doorsClosed = true;
+  const closed = cabinUnderCamera(sim, 201, cabinCamera(sim, room, 'aisle'), room)!;
+  expect(closed.seated).toEqual(manifest.passengers.map(p => ({ seat: p.route.seat, look: p.party.serial, member: p.member })));
+});
+
+it('only enters a docked cabin automatically and retains it through small camera movements', () => {
   const { sim, t, dock } = stand(1);
   const a = dock(), b = dock(), c = dock();
   const rng = new Rng(21);

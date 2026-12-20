@@ -35,7 +35,7 @@ import { uploadInstances, Crowd, OUTFITS, outfitTable, placement, type Model, ty
 import { checkedStyle, personalStyle, LuggageBatches, travelModel } from '../models/luggage.ts';
 import { placeTravelBag, travelClip } from './travel-bag.ts';
 import { FootShadows } from './foot-shadows.ts';
-import { BridgePassengers, CabinPassengers } from './cabin-passengers.ts';
+import { BridgePassengers, CabinPassengers, type SeatedFlight } from './cabin-passengers.ts';
 import type { CabinLockers } from '../models/cabin-lockers.ts';
 import type { OpenCabin } from '../../sim/terminal/cabin-walk.ts';
 
@@ -497,7 +497,7 @@ export class PeopleLayer {
       const list = this.staff.get(role);
       return list?.length ? this.getCrowd(list[mix(serial, 3) % list.length]) : null;
     }
-    const character = this.travellerId(serial, member);
+    const character = this.travellerId(people.wardrobe[id], member);
     return character ? this.getCrowd(character, seated) : null;
   }
 
@@ -615,7 +615,7 @@ export class PeopleLayer {
    * still while it is paused.
    */
   update(people: People, alpha: number, cameraDistance: number, focusX = 0, focusY = 0, time = 0, cabin?: OpenCabin,
-    lockers?: CabinLockers): void {
+    lockers?: CabinLockers, flight?: SeatedFlight): void {
     if (people.high > this.storeCap) this.growStore(people.high);
     this.pickPersonCount = 0;
     this.pickBagCount = 0;
@@ -632,16 +632,18 @@ export class PeopleLayer {
     this.cafeCups?.begin();
     this.payments.begin();
     this.passes.mesh.count = 0;
-    this.cabin.update(near ? cabin : undefined, people, time, alpha, ({ rider }) => {
-      const { party: { serial }, member } = rider;
+    const appearance = (serial: number, member: number) => {
       const id = this.travellerId(serial, member);
       const walker = id && this.getCrowd(id);
       if (!walker) return;
       const outfit = this.outfit(serial, member);
       const size = id === CHILD ? 1 : 0.94 + (mix(serial, 31 + member) % 120) / 1000;
       return { walker, seed: this.crowdDefs.get(id)!.seed, outfit, size, child: id === CHILD };
-    }, (p, x, y, h, height) => this.recordPerson(p.rider.party.serial, p.rider.member, x, y, h, height),
+    };
+    this.cabin.update(near ? cabin : undefined, people, time, alpha, ({ rider }) => appearance(rider.party.look ?? rider.party.serial, rider.member),
+    (p, x, y, h, height) => this.recordPerson(p.rider.party.serial, p.rider.member, x, y, h, height),
     (id, x, y, h) => this.recordBag(id, x, y, h), lockers, this.selectedCarryOn);
+    if (near && cabin && flight) this.cabin.seatedFlight(cabin, flight, appearance);
     this.bridgeWalkers.begin();
     if (near) this.drawNear(people, alpha);
     else this.drawnNear.fill(0, 0, people.high);
@@ -964,8 +966,8 @@ export class PeopleLayer {
         const acting = member > 0 && people.doing[id] === DOING.pay ? undefined
           : !member && collect ? ACT_CLIP[DOING.pay] : partyAct;
         if (!crowd) continue;
-        const outfit = this.outfit(serial, member);
-        const tall = 0.94 + (mix(serial, 31 + member) % 120) / 1000;
+        const outfit = this.outfit(people.wardrobe[id], member);
+        const tall = 0.94 + (mix(people.wardrobe[id], 31 + member) % 120) / 1000;
         const bodyScale = member >= 2 && size >= 3 ? 1 : tall;
         const pose = this.memberPoses[Math.min(member, MAX_PARTY_MEMBERS - 1)];
         const place = row ? placeInClaimRow(row, member, size, x, y) : undefined;
@@ -1247,10 +1249,10 @@ export class PeopleLayer {
           const smoothFar = farBlend * farBlend * (3 - 2 * farBlend);
           const farHeight = standFar + (seatFar - standFar) * smoothFar;
           if (owned?.length) {
-            const tall=member>=2 && size>=3 ? 1 : 0.94+(mix(people.serial[id],31+member)%120)/1000;
+            const tall=member>=2 && size>=3 ? 1 : 0.94+(mix(people.wardrobe[id],31+member)%120)/1000;
             const walked=this.walked[id];
             if (this.checked.draw(owned,member,this.crowdOf(people,id,member),this.fittings,this.time,x,y,h,heading,size,dx*dx+dy*dy>0.0004,tall,walked,
-              this.outfit(people.serial[id], member),place,
+              this.outfit(people.wardrobe[id], member),place,
               (ax, ay, ah) => this.recordPerson(people.serial[id], member, ax, ay, ah, farHeight),
               (bid, bx, by, bh) => this.recordBag(bid, bx, by, bh))) continue;
           }
@@ -1283,10 +1285,10 @@ export class PeopleLayer {
           const key = serial * MAX_PARTY_MEMBERS + member + 1;
           const passenger = people.role[id] === ROLE.passenger;
           if (!passenger || this.farPerson[count] !== key) {
-            const cast = passenger ? this.travellerId(serial, member) : undefined;
+            const cast = passenger ? this.travellerId(people.wardrobe[id], member) : undefined;
             const colours = cast && this.distant.get(cast);
             if (colours) {
-              const row = this.outfit(serial, member);
+              const row = this.outfit(people.wardrobe[id], member);
               this.bodies.setColorAt(count, colours.coat[row]);
               this.heads.setColorAt(count, colours.head[row]);
               this.farPerson[count] = key;

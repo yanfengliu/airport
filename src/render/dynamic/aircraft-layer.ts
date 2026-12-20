@@ -128,22 +128,21 @@ export class AircraftLayer {
     }
   }
 
-  /** Keep the ordinary body for flight and remote stands. Build a contact-door assembly only
-   * when a fully docked aircraft first uses that side, then instance it for subsequent visits. */
+  /** A cutaway can be opened in any phase. Only a docked bridge opens a door. */
   private bodyFor(a: Aircraft, now: number, rampJob?: RampJobLookup, cut?: CabinCut): TypeMeshes | undefined {
     const ordinary = this.meshes.get(a.type.id);
-    if (!ordinary || a.phase !== 'parked') return ordinary;
-    const end = this.ends.get(a.visit.stand);
+    const inside = cut?.plane === a && !!cabinOf(a.type).decks[cut.level];
+    if (!ordinary || !inside && a.phase !== 'parked') return ordinary;
+    const end = a.phase === 'parked' && this.ends.get(a.visit.stand);
     const side = end && !a.visit.doorsClosed && bridgeExtension(a.visit, now) >= 1 ? boardingSide(a, end.x0, end.y0) : undefined;
-    const cargo = now >= a.visit.onBlockAt && isRampWork(rampJob?.(a.visit.id, now), now);
-    if (!side && !cargo) return ordinary;
-    const inside = !!side && cut?.plane === a && !!cabinOf(a.type).decks[cut.level];
+    const cargo = a.phase === 'parked' && now >= a.visit.onBlockAt && isRampWork(rampJob?.(a.visit.id, now), now);
+    if (!inside && !side && !cargo) return ordinary;
     if (inside) {
       const key = a.type.id + '/' + side + '/' + cut.level;
       if (this.room?.key !== key) {
         this.room?.interior.dispose();
         this.roomFrame.clear();
-        const interior = new CabinRoom(a.type, side, cut.level);
+        const interior = new CabinRoom(a.type, side ?? 0, cut.level);
         this.roomFrame.add(interior.group);
         this.room = { key, interior, owner: a.id };
       }
@@ -173,6 +172,22 @@ export class AircraftLayer {
     return entry;
   }
 
+  /** Body to world for both the airframe and the lens inside it. Wheel
+   * contact limits pitch and raises the nose even before lift-off. */
+  pose(a: Aircraft, alpha: number, target: THREE.Matrix4): THREE.Matrix4 {
+    const contact = this.meshes.get(a.type.id)!.contact;
+    const x = a.px + (a.x - a.px) * alpha;
+    const y = a.py + (a.y - a.py) * alpha;
+    const alt = a.palt + (a.alt - a.palt) * alpha;
+    const turn = a.heading - a.pheading;
+    const heading = a.pheading + Math.atan2(Math.sin(turn), Math.cos(turn)) * alpha;
+    const pitch = contact.pitch(a.ppitch + (a.pitch - a.ppitch) * alpha, alt);
+    this.position.set(x, alt + contact.lift(pitch), -y);
+    this.euler.set(a.bank, heading, pitch, 'YZX');
+    this.quaternion.setFromEuler(this.euler);
+    return target.compose(this.position, this.quaternion, this.scale);
+  }
+
   /**
    * Place every aircraft; `alpha` is how far the frame is between the last two simulation steps.
    * With `lights`, each aircraft also shows its navigation lights, beacon, strobes and landing light.
@@ -188,23 +203,13 @@ export class AircraftLayer {
       const index = entry.ids.length;
       entry.ids.push(a.id);
       this.displayed.set(a.id, entry);
-      const x = a.px + (a.x - a.px) * alpha;
-      const y = a.py + (a.y - a.py) * alpha;
-      const alt = a.palt + (a.alt - a.palt) * alpha;
-      let turn = a.heading - a.pheading;
-      turn = Math.atan2(Math.sin(turn), Math.cos(turn));
-      const heading = a.pheading + turn * alpha;
-      const pitch = entry.contact.pitch(a.ppitch + (a.pitch - a.ppitch) * alpha, alt);
-      this.position.set(x, alt + entry.contact.lift(pitch), -y);
-      this.euler.set(a.bank, heading, pitch, 'YZX');
-      this.quaternion.setFromEuler(this.euler);
-      this.matrix.compose(this.position, this.quaternion, this.scale);
+      this.pose(a, alpha, this.matrix);
       entry.body.setMatrixAt(index, this.matrix);
       if (cut && this.room && entry.cutaway) {
         this.roomFrame.visible = true;
         this.roomFrame.matrix.copy(this.matrix);
         this.roomFrame.matrixWorldNeedsUpdate = true;
-        this.room.interior.light.place(a, cut.level);
+        this.room.interior.light.place(a, cut.level, a.phase === 'parked' ? undefined : this.matrix);
         const body = this.matrix.clone().invert();
         this.room.interior.reveal(cut.eye.clone().applyMatrix4(body), cut.focus?.clone().applyMatrix4(body).z);
       }

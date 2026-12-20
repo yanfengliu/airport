@@ -341,9 +341,36 @@ try {
     const offMiddle = Math.hypot(wing.x - middle.x, wing.y - middle.y);
     await check('clicking an aircraft on its wing opens its own card', selected === target.id && offMiddle > 60 && (await page.isVisible('.inspector')), `aimed at #${target.id} ${Math.round(offMiddle)} px from its middle, picked #${selected}`);
     await page.keyboard.press('KeyF');
+    await check('a taxiing aircraft offers a cabin without a bridge',
+      await inspectCabin.isEnabled() && await views.locator('[data-preset="cabin"]').isEnabled());
     await page.keyboard.press('KeyC');
-    await check('a taxiing pick keeps Follow and never substitutes a different cabin',
-      await inspectCabin.isDisabled() && await views.locator('[data-preset="cabin"]').isDisabled() &&
+    await page.waitForSelector('[data-cabin="aisle"][aria-pressed="true"]');
+    const lens = () => page.evaluate(() => {
+      const { scene, camera } = window.__sfo.stage;
+      const body = scene.getObjectByName('aircraft-interior');
+      const local = body.matrixWorld.clone().invert().multiply(camera.matrixWorld);
+      return { local: local.elements, world: camera.position.toArray(), phase: document.querySelector('.cabin-progress').textContent };
+    });
+    const initialLens = await lens();
+    await page.click('[data-speed="5"]');
+    await run(900);
+    await page.click('[data-speed="0"]');
+    const taxiLens = await lens();
+    const drift = Math.max(...initialLens.local.map((n, i) => Math.abs(n - taxiLens.local[i])));
+    const travel = Math.hypot(...initialLens.world.map((n, i) => n - taxiLens.world[i]));
+    const taxiCabin = await room();
+    await check('the aisle rides with the selected taxiing flight', taxiCabin?.aircraft === target.id &&
+      taxiCabin.angle === 'aisle' && await openRoom() && await seatsVisible() && drift < 0.001 && travel > 0.1 &&
+      /Taxiing/.test(initialLens.phase), JSON.stringify({ travel, drift, taxiCabin }));
+    await page.keyboard.press('Escape');
+    await check('leaving a moving cabin follows that aircraft outside',
+      await sfo('window.__sfo.following()') === target.id && !await openRoom());
+    await inspectCabin.click();
+    await page.waitForSelector('[data-cabin="aisle"][aria-pressed="true"]');
+    await page.mouse.move(width / 2, height / 2);
+    for (let i = 0; i < 9; i++) await page.mouse.wheel(0, 240);
+    await run(1000);
+    await check('zooming out of the cabin keeps the flight in view',
       await sfo('window.__sfo.following()') === target.id && !await openRoom());
     await page.click('[data-speed="5"]');
     const before = await sfo(`(() => { const a = window.__sfo.sim().airside.byIdMap.get(${target.id}); return { x: a.x, y: a.y }; })()`);
@@ -377,6 +404,8 @@ try {
     await page.click('[data-speed="1"]');
     await page.keyboard.press('Escape');
     await check('Escape closes the card', !(await page.isVisible('.inspector')));
+    // Entering the cabin dismissed the board. Reopen it for the next pick.
+    await page.keyboard.press('KeyB');
   } else {
     await check('clicking an aircraft on its wing opens its own card', false, 'no aircraft taxiing in view for half a minute');
   }

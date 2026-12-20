@@ -756,19 +756,16 @@ body {
   margin-bottom: 2px;
 }
 
-.inspect-cabin {
+.chip.inspect-cabin {
   float: right;
   margin: 0 0 6px 10px;
   text-align: center;
-}
-
-.inspect-cabin .chip:enabled {
   background: var(--accent);
   color: var(--accent-ink);
   font-weight: 600;
 }
 
-.inspect-cabin .chip:enabled:hover {
+.chip.inspect-cabin:hover {
   background: #ffda8a;
 }
 
@@ -779,11 +776,6 @@ body {
   border-radius: 4px;
   font: 600 11px var(--mono);
   opacity: .75;
-}
-
-.inspect-cabin small:not([hidden]) {
-  display: block;
-  color: #c1cad6;
 }
 
 .inspector .inspect-title {

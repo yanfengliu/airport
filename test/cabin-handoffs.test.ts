@@ -87,6 +87,7 @@ it('carries real parties, their identities and cases through both directions at 
   const sim = new Sim(loadLayoutFromDisk(), { seed: 7, startTime: start, people: true });
   const t = sim.terminals!, p = t.people;
   const visit = sim.airside.aircraft.find(a => a.visit.stand === 'C11')!.visit;
+  const approaching = new Map(t.flightSeats(visit, false).map(p => [p.seat.index, p]));
   const inbound = new Set<number>(), outbound = new Set<number>();
   let offParty = 0, onParty = 0, stowed = false;
   let checking: BoardingPassenger | undefined, lifted = false;
@@ -137,6 +138,11 @@ it('carries real parties, their identities and cases through both directions at 
         if (inbound.has(serial)) continue;
         const source = arrival!.parties.find(q => q.serial === serial)!;
         expect(source.person).toBe(id);
+        expect(p.wardrobe[id]).toBe(source.look);
+        for (const rider of source.travellers) {
+          const seat = approaching.get(rider.route.seat.index)!;
+          expect([seat.look, seat.member]).toEqual([source.look, rider.member]);
+        }
         expect(source.bags).toBe(p.cabinLuggage[id]);
         expect(source.travellers).toHaveLength(size);
         if (serial === offParty) {
@@ -150,6 +156,7 @@ it('carries real parties, their identities and cases through both directions at 
         const group = departure!.passengers.filter(q => q.party.serial === serial);
         expect(group).toHaveLength(size);
         expect(group[0].party.person).toBe(id);
+        expect(group[0].party.look).toBe(p.wardrobe[id]);
         expect(group.filter(q => q.bagTime > 0)).toHaveLength(p.cabinLuggage[id]);
         cases += p.cabinLuggage[id];
         on += size;

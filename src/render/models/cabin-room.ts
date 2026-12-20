@@ -193,7 +193,7 @@ export class CabinRoom {
     const top = new CabinParts();
     deckSlab(top, c, outer, CEILING + 0.015, 0.030, 0xd9e0e1, level + 1 < c.decks.length);
     if (level + 1 < c.decks.length) upperVestibule(top, c);
-    cabinLighting(top, c, d, side, CEILING);
+    cabinLighting(top, c, d, side || 1, CEILING);
     this.top = put(top, 'ceiling');
   }
 

@@ -1,7 +1,7 @@
 // Cabin views stay attached to a real visit. Opening one never spawns a
 // passenger or advances the clock, even when jumping to another stand.
 import { MIN_DISTANCE, type CameraView } from '../render/camera.ts';
-import { cabinOf } from '../shared/cabin.ts';
+import { cabinOf, type CabinSeat } from '../shared/cabin.ts';
 import { bridgeExtension } from '../shared/jet-bridge.ts';
 import type { Aircraft } from '../sim/airside/aircraft.ts';
 import { CONFIG } from '../sim/config.ts';
@@ -9,12 +9,17 @@ import type { Sim } from '../sim/sim.ts';
 import { cabinWalk, type OpenCabin } from '../sim/terminal/cabin-walk.ts';
 import { decodeCarryOnKey } from '../sim/terminal/inspect.ts';
 import type { PeopleLayer } from '../render/dynamic/people-layer.ts';
-import type { SelectedEntity } from './inspect.ts';
+import { isDeparture, type SelectedEntity } from './inspect.ts';
 
 export type CabinAngle = 'cutaway' | 'aisle' | 'seat' | 'door' | 'whole';
 export type CabinAction = CabinAngle | 'deck' | 'boarding' | 'arriving' | 'leave';
 export interface CabinView extends OpenCabin {
   side: number;
+  /** A deliberately opened view rides with its aircraft, even after the doors close. */
+  attached?: boolean;
+  /** Until the bridge opens, everyone is seated. No terminal walkers are created. */
+  seated?: { seat: CabinSeat; look: number; member: number }[];
+  departing?: boolean;
 }
 
 function ownerKey(target: SelectedEntity) {
@@ -146,19 +151,44 @@ export function nextCabin(sim: Sim, time: number, previous?: Aircraft, direction
   return choices[index + 1]?.cabin ?? choices[0]?.cabin;
 }
 
-/** An explicit aircraft pick takes precedence over the tour, even if the
- * camera has already cut into that aircraft or its doors just closed. */
+/** Only the automatic tour needs a working jet bridge. The selected flight
+ * keeps its own cabin through touchdown, the turnaround and departure. */
+function aboard(sim: Sim, plane: Aircraft, time: number, current?: CabinView): CabinView | undefined {
+  if (plane.phase === 'gone' || sim.airside.byIdMap.get(plane.id) !== plane) return;
+  const level = current?.level ?? 0;
+  const docked = atStand(sim, plane, time, level);
+  if (docked) return { ...docked, attached: true };
+  const t = sim.terminals, v = plane.visit;
+  const departing = isDeparture(plane);
+  const count = Math.max(0, Math.round(departing ? v.boarded : v.rotation.paxIn - v.deplaned));
+  if (current?.departing === departing && current.seated?.length === count) return current;
+  const manifest = departing && t?.outboundCabins.get(v);
+  // Preserve actual assigned seats after boarding. Arrivals use their
+  // flight's party and seat draw even before the door opens.
+  const seated = manifest && manifest.passengers.length === count
+    ? manifest.passengers.map(p => ({ seat: p.route.seat, look: p.party.look ?? p.party.serial, member: p.member }))
+    : (t?.flightSeats(v, departing) ?? []).slice(departing ? 0 : v.deplaned, departing ? count : v.rotation.paxIn);
+  return { plane, level, side: current?.side ?? 1, attached: true, seated, departing };
+}
+
 export function cabinPreset(sim: Sim, time: number, selected: SelectedEntity | null, current?: CabinView): CabinView | undefined {
   if (selected?.kind !== 'aircraft') return nextCabin(sim, time, current?.plane);
   const plane = sim.airside.byIdMap.get(selected.id);
   if (!plane) return;
-  return atStand(sim, plane, time, current?.plane === plane ? current.level : 0);
+  return aboard(sim, plane, time, current?.plane === plane ? current : undefined);
 }
 
 /** Cut only when focused on the aircraft itself or the last few metres
  * of its bridge. Pulling back to see the apron restores the ordinary hull. */
 export function cabinUnderCamera(sim: Sim, time: number, view: CameraView, current?: CabinView): CabinView | undefined {
   if (view.distance > 82) return;
+  if (current?.attached) {
+    const a = current.plane;
+    const dx = view.x - a.x, dy = view.y - a.y;
+    const across = dy * Math.cos(a.heading) - dx * Math.sin(a.heading);
+    if (Math.abs(across) > cabinOf(a.type).radius + 7 || Math.hypot(dx, dy) > a.type.length * 0.5 + 7) return;
+    return aboard(sim, a, time, current);
+  }
   let best = Infinity, selected: CabinView | undefined;
   for (const plane of sim.airside.aircraft) {
     if (plane.phase !== 'parked') continue;
@@ -203,7 +233,9 @@ export function cabinCamera(sim: Sim, cabin: CabinView, angle: CabinAngle): Came
       tilt: Math.atan2(Math.hypot(dx, dy), dh) * 180 / Math.PI,
     };
   };
-  const { x, aisle, rowX, binSide, head, lastStop } = activity(sim, cabin);
+  const { x, aisle, rowX, binSide, head, lastStop } = cabin.seated
+    ? { x: (plan.fore + plan.aft) / 2, aisle: deck.aisles[0], rowX: undefined, binSide: 0, head: undefined, lastStop: undefined }
+    : activity(sim, cabin);
   const { door, aft, fore, radius } = plan;
   if (angle === 'seat') {
     // A window beside the active aisle. Align with the legroom even
@@ -221,7 +253,7 @@ export function cabinCamera(sim: Sim, cabin: CabinView, angle: CabinAngle): Came
     // to step past the lens matter more than seated neighbours. Decide
     // once when the viewer clicks Seat, never flip underneath them.
     let bank = deck.aisles.length === 1 ? -binSide || side : Math.sign(aisle);
-    if (deck.aisles.length === 1) {
+    if (deck.aisles.length === 1 && !cabin.seated) {
       let crowd = 0;
       cabinWalk(cabin, sim.terminals!.people, sim.time, 1, p => {
         const seat = p.rider.route.seat;
@@ -248,6 +280,7 @@ export function cabinCamera(sim: Sim, cabin: CabinView, angle: CabinAngle): Came
   }
   const aim = Math.max(aft + 4.5, Math.min(door - 3.45, x - 0.55));
   if (angle === 'aisle') {
+    if (cabin.seated) return shot(door - 1.1, aisle, 1.60, door - 6, aisle, 1.29);
     // Keep the centred shot only when everyone stops short of the eye.
     // Otherwise watch from just above the aisle seat. The near plane
     // must clear both the shelf overhead and passing shoulders.

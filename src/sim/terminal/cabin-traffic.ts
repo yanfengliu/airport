@@ -14,6 +14,7 @@ const cfg = CONFIG.turnaround.cabin;
 
 export interface CabinParty {
   serial: number;
+  look?: number;
   size: number;
   bags: number;
   /** Kept after the terminal reuses the party's walker. */
@@ -101,6 +102,17 @@ function stepOut(party: LandingParty, member: number, route: CabinRoute, lane: L
   return rider;
 }
 
+/** Draw a flight's groups in seat order. The same seeded stream can show
+ * the rows before landing without issuing a passenger serial or door time. */
+export function* arrivingGroups(visit: Pick<Visit, 'rotation' | 'deplaned'>, rng: Rng, group: () => number) {
+  const seats = seatOrder(AIRCRAFT[visit.rotation.type], visit.rotation.paxIn, false, rng);
+  for (let i = visit.deplaned; i < seats.length;) {
+    const size = Math.min(seats.length - i, group());
+    yield { seats: seats.slice(i, i + size), bagRoll: rng.next() };
+    i += size;
+  }
+}
+
 /** Produce the disembarkation sequence once. A delay at the bridge pushes
  * back the file behind it. Rendering or hiding the cabin never changes it. */
 export class LandingCabin {
@@ -110,7 +122,6 @@ export class LandingCabin {
 
   constructor(visit: Pick<Visit, 'rotation' | 'deplaned'>, side: number, door: CabinExit, rng: Rng, group: () => number, reserve: () => number) {
     const type = AIRCRAFT[visit.rotation.type];
-    const seats = seatOrder(type, visit.rotation.paxIn, false, rng);
     const retrieve = rng.fork('retrieve'), preference = rng.fork('preference');
     const belts = rng.fork('unbuckle');
     // A single flight-level pace describes both the door and how many
@@ -124,13 +135,13 @@ export class LandingCabin {
     const timing = { ...door };
     const lanes: LandingPassenger[][] = [[], [], [], []];
     let due = door.due, stairFree = -Infinity, bridgeFree = -Infinity;
-    for (let i = visit.deplaned; i < seats.length;) {
-      const size = Math.min(seats.length - i, group());
-      const party: LandingParty = { serial: reserve(), size, bags: Number(rng.chance(carries)), person: -1,
+    for (const { seats, bagRoll } of arrivingGroups(visit, rng, group)) {
+      const size = seats.length;
+      const party: LandingParty = { serial: reserve(), size, bags: Number(bagRoll < carries), person: -1,
         due: Math.ceil(due / CONFIG.dt) * CONFIG.dt, travellers: [] };
       this.parties.push(party);
       for (let j = 0; j < size; j++) {
-        const path = seatRoute(type, side, seats[i++]);
+        const path = seatRoute(type, side, seats[j]);
         const bag = j < party.bags;
         party.travellers.push(stepOut(party, j, path, lanes[path.lane],
           bag ? quick + extra * retrieve.next() ** 2 : 0, bag ? preference.range(...cfg.unhurried) : 0,
@@ -383,7 +394,7 @@ export class BoardingCabin {
   /** Reserve seats in bridge admission order, which can differ from the order
    * of acceptance at the two readers and from the order of pool slots. */
   admit(people: People, id: number, preferredGroup?: number): void {
-    const party = { serial: people.serial[id], person: id, size: people.size[id], bags: people.cabinLuggage[id] };
+    const party = { serial: people.serial[id], look: people.wardrobe[id], person: id, size: people.size[id], bags: people.cabinLuggage[id] };
     const routes = this.claimRoutes(party.size, preferredGroup);
     const group: BoardingPassenger[] = [];
     for (let member = 0; member < routes.length; member++) {

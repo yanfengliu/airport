@@ -41,7 +41,6 @@ export interface HudActions {
 export interface HudState {
   secondsOfDay: number;
   speed: number;
-  cabinUnavailable: boolean;
   presetId: string | null;
   inside: Inside;
   panels: Record<PanelId, boolean>;
@@ -130,8 +129,6 @@ export function createHud(root: HTMLElement, presets: readonly Preset[], attribu
       on: { click: () => actions.togglePanel(panel.id) },
     }),
   );
-  const cabins = presetButtons.find(button => button.dataset.preset === 'cabin')!;
-  const cabinTitle = cabins.title;
 
   const top = el('div', { class: 'bar top' }, [
     el('div', { class: 'group' }, [clock, phase]),
@@ -153,10 +150,6 @@ export function createHud(root: HTMLElement, presets: readonly Preset[], attribu
       setText(clock, formatClock(state.secondsOfDay, true));
       const hour = state.secondsOfDay / 3600;
       setText(phase, hour < 5.5 ? 'Night' : hour < 7.5 ? 'Dawn' : hour < 18 ? 'Day' : hour < 20 ? 'Dusk' : 'Night');
-      if (cabins.disabled !== state.cabinUnavailable) {
-        cabins.disabled = state.cabinUnavailable;
-        cabins.title = cabins.disabled ? 'The selected aircraft needs a docked jet bridge' : cabinTitle;
-      }
       if (state.speed !== shownSpeed) {
         shownSpeed = state.speed;
         for (const button of speedButtons) button.classList.toggle('on', Number(button.dataset.speed) === state.speed);

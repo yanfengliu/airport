@@ -48,7 +48,8 @@ import { STRAIGHT, UNREACHABLE } from '../behaviour/walking/grid.ts';
 import { arrivalStart, holdroomForStand } from './passenger-halls.ts';
 import { PassengerBridges, type ParkedAircraft, type Passage } from './passenger-bridges.ts';
 import { cabinExit, nextParty, type CabinExit } from './cabin-exit.ts';
-import { BoardingCabin, LandingCabin, type LandingParty } from './cabin-traffic.ts';
+import { arrivingGroups, BoardingCabin, LandingCabin, type LandingParty } from './cabin-traffic.ts';
+import { seatOrder } from './cabin-route.ts';
 import { cabinBag, cabinMember, cabinPerson } from './cabin-inspect.ts';
 import { ACT, BRIDGE_FLOW, CURB_FLOW, DOING, People, POSE, ROLE, STEP, STEPS, type CurbAction, type CurbWaypoint, type PathVertex } from './people.ts';
 import { arrivalEnvelope } from './arrival-envelope.ts';
@@ -577,6 +578,8 @@ interface RestroomState {
 
 /** Travel party sizes and how often each comes. */
 const PARTY: [number, number][] = [[1, 52], [2, 30], [3, 11], [4, 7]];
+/** Stable across a go-around, a change of gate, and the walk into the terminal. */
+const flightLook = (visit: Visit, seat: number) => (Math.imul(visit.id, 1024) + seat) >>> 0;
 /** How departing parties reach the airport, and how arriving ones leave it. */
 const ARRIVE_BY: [PlaceKind, number][] = [['curb', 55], ['garage', 15], ['airtrain', 18], ['bart', 12]];
 const LEAVE_BY: [PlaceKind, number][] = [['pickup', 52], ['garage', 16], ['airtrain', 18], ['bart', 14]];
@@ -3289,6 +3292,7 @@ export class Terminals {
     if (id < 0) return -1;
     if (landing) {
       landing.person = id;
+      this.people.wardrobe[id] = landing.look ?? landing.serial;
       this.people.cabinLuggage[id] = landing.bags;
     }
     this.people.flags[id] = kind | (visit && (kind === KIND.departing ? visit.rotation.internationalOut : visit.rotation.customs) ? INTERNATIONAL : 0);
@@ -4909,6 +4913,21 @@ export class Terminals {
 
   // ---- arrivals ------------------------------------------------------------------------------
 
+  /** The same seat draw used by the manifests at the gate. Forking leaves the
+   * live stream and passenger serials alone, even before touchdown. */
+  flightSeats(visit: Visit, departing: boolean) {
+    const r = visit.rotation;
+    const stream = this.rng.fork((departing ? 'outbound cabin ' : 'inbound cabin ') + visit.id);
+    if (departing) {
+      return seatOrder(AIRCRAFT[r.type], r.paxOut, true, stream).map(seat => ({ seat, look: flightLook(visit, seat.index), member: 0 }));
+    }
+    const groups = arrivingGroups({ rotation: r, deplaned: 0 }, stream, () => stream.weighted(PARTY, p => p[1])[0]);
+    return Array.from(groups).flatMap(({ seats }) => {
+      const look = flightLook(visit, seats[0].index);
+      return seats.map((seat, member) => ({ seat, look, member }));
+    });
+  }
+
   private startDeplaning(now: number, first: boolean): void {
     for (const visit of this.book.visits.values()) {
       if (visit.onBlockAt === NOT_YET || visit.deplaned >= visit.rotation.paxIn || this.deplaning.has(visit.id)) continue;
@@ -4925,8 +4944,10 @@ export class Terminals {
         const side = this.bridges.side(visit);
         if (side) {
           const stream = this.rng.fork('inbound cabin ' + visit.id);
-          this.inboundCabins.set(visit, new LandingCabin(visit, side, door, stream,
-            () => stream.weighted(PARTY, p => p[1])[0], () => this.people.reserveSerial()));
+          const cabin = new LandingCabin(visit, side, door, stream,
+            () => stream.weighted(PARTY, p => p[1])[0], () => this.people.reserveSerial());
+          for (const party of cabin.parties) party.look = flightLook(visit, party.travellers[0].route.seat.index);
+          this.inboundCabins.set(visit, cabin);
         }
         this.deplaning.set(visit.id, door);
       }

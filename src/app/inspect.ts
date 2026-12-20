@@ -464,7 +464,7 @@ export function shortEntityLabel(sim: Sim, entity: SelectedEntity): string {
   return gc ? `${gc.garageName} Car #${entity.id}` : `Garage Car #${entity.id}`;
 }
 
-const PHASES: Record<string, string> = {
+export const PHASES: Record<string, string> = {
   approach: 'On approach',
   goAround: 'Going around',
   landing: 'Landing',
@@ -482,6 +482,12 @@ const clock = (t: number): string => (Number.isFinite(t) ? formatClock(secondsOf
 
 const bearing = (angle: number): string => String(Math.round(magneticBearing(angle)) % 360).padStart(3, '0') + '°';
 
+/** Switch the displayed flight once the arriving passengers have left. */
+export function isDeparture(a: Aircraft): boolean {
+  return a.phase === 'pushback' || a.phase === 'starting' || a.phase === 'taxiOut' || a.phase === 'lineUp' ||
+    a.phase === 'takeoff' || a.phase === 'climb' || (a.phase === 'parked' && a.visit.deplaned >= a.visit.rotation.paxIn);
+}
+
 export function describeAircraft(sim: Sim, a: Aircraft, following: boolean): InspectorInfo {
   const v = a.visit;
   const r = v.rotation;
@@ -489,8 +495,7 @@ export function describeAircraft(sim: Sim, a: Aircraft, following: boolean): Ins
   const type = AIRCRAFT[r.type];
   const from = DESTINATIONS[r.from];
   const to = DESTINATIONS[r.to];
-  // Once its passengers are off at the gate, an aircraft is known by the flight it leaves as.
-  const departing = a.phase === 'pushback' || a.phase === 'starting' || a.phase === 'taxiOut' || a.phase === 'lineUp' || a.phase === 'takeoff' || a.phase === 'climb' || (a.phase === 'parked' && v.deplaned >= r.paxIn);
+  const departing = isDeparture(a);
   let doing = PHASES[a.phase] ?? a.phase;
   if (a.phase === 'parked') doing = v.doorsClosed ? 'Doors closed, waiting to push back' : v.boardingOpen ? 'Boarding' : v.deplaned < r.paxIn ? 'Passengers getting off' : 'Turning round';
   if (a.waitingSince >= 0 && a.holdKind && a.phase !== 'parked') doing += `, holding (${a.holdKind})`;
