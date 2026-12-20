@@ -1,5 +1,7 @@
 # Defect register
 
+2026-12-20 · Ten types shared two airliner shapes, making different aircraft look alike. Each now has its own wing profile, engine proportions and fin. The finished meshes in `test/outline.test.ts` must differ even at equal scale and fit the stand clearances on both wings.
+
 2026-12-20 · Cabin inspection depended on a docked jet bridge, so selecting a taxiing or airborne aircraft left the viewer outside. A selected cabin now moves with the airframe and keeps its doors shut away from the bridge. Only the gate tour needs a bridge. `test/cabins.test.ts` covers every live phase and the transfer of seats at door closure, `test/cabin-cutaway.test.ts` checks the lens against the drawn airframe, and `tools/visual/controls.mjs` enters and leaves a taxiing aircraft.
 
 2026-12-20 · An aircraft card had no direct way into its cabin, and the Cabins preset could switch to another flight when the selected aircraft was already under the camera or its doors had closed. View cabin, C and Cabins now use the selected aircraft and its current deck. An unavailable cabin leaves the camera and Follow alone. `test/cabins.test.ts` checks the selection and deck, and `tools/visual/controls.mjs` drives all three entry points and checks the combined camera and terminal controls.

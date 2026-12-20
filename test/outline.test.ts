@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { LIVERY_SLOTS } from '../src/render/dynamic/aircraft-layer.ts';
+import { AircraftLayer, LIVERY_SLOTS } from '../src/render/dynamic/aircraft-layer.ts';
 import { buildAircraftGeometry } from '../src/render/models/aircraft.ts';
 import { MODEL_SHAPES, OWN_MODEL, modelFit } from '../src/shared/airframe.ts';
 import { outline, shapeClearance } from '../src/shared/footprint.ts';
@@ -22,6 +22,7 @@ import { AIRCRAFT, type AircraftType } from '../src/sim/fleet.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { loadLayoutFromDisk, repoRoot } from './helpers/layout.ts';
 import { once } from './helpers/once.ts';
+import { loadModelsFromDisk } from './helpers/models.ts';
 
 /** Metres within which two points are one: the mesh is kept in 32-bit numbers. */
 const TOL = 1e-3;
@@ -149,6 +150,32 @@ const looseness = (type: AircraftType): number => (modelFit(type) || OWN_MODEL[t
 const airport = once(() => new Sim(loadLayoutFromDisk(), { seed: 7, startTime: 4 * 3600 }));
 
 describe('the outline the stands are judged by', () => {
+  it('bounds the finished fleet, with distinct wing profiles even after normalising each model to size', () => {
+    const types = Object.values(AIRCRAFT);
+    const models = loadModelsFromDisk(types.map(t => modelFit(t)?.id ?? OWN_MODEL[t.id]));
+    const fleet = new AircraftLayer(models);
+    const profiles = new Set<string>();
+    for (const type of types) {
+      const mesh = fleet.group.getObjectByName('aircraft-' + type.id) as THREE.InstancedMesh;
+      const { index, attributes: { position } } = mesh.geometry;
+      const points: [number, number][] = [];
+      const tip = new THREE.Box3();
+      const corners = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+      for (let i = 0; i < index!.count; i += 3) {
+        for (const [j, v] of corners.entries()) {
+          v.fromBufferAttribute(position, index!.getX(i + j));
+          if (v.z > 0.47 * type.span) tip.expandByPoint(v);
+        }
+        samples(corners[0], corners[1], corners[2], 0.3, points);
+      }
+      expect(mismatches(points, outline(type, 0, 0, 0), looseness(type)).slice(0, 3), type.id).toEqual([]);
+      if (modelFit(type)) expect(tip.max.z).toBeCloseTo(type.span / 2, 1);
+      profiles.add([tip.max.y / type.height, tip.min.y / type.height, tip.min.x / type.length]
+        .map(n => n.toFixed(2)).join('/'));
+    }
+    expect(profiles.size).toBe(types.length);
+  });
+
   it('is what the model draws, for every type', () => {
     for (const type of Object.values(AIRCRAFT)) {
       const found = mismatches(drawn(type), outline(type, 0, 0, 0), looseness(type));

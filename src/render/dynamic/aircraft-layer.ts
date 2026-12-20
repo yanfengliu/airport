@@ -1,8 +1,6 @@
-// Draws every aircraft, placed from simulation state and eased between simulation steps: most types
-// with one of Polyfork's airliners fitted to their size (src/shared/airframe.ts), the A380, which
-// Polyfork has no model of, with our own (tools/models/original/airliner.ts); each with its accent
-// colour the airline's. Open contact doors are instanced by type and side. Without the models, each type is drawn from
-// its proportions, with a tail in the airline's colour.
+// Aircraft share the simulation's placement and size. The fitted twins get
+// type-specific geometry, the A380 its own double deck. An open door or cut
+// cabin uses the same finished mesh. The fallback uses airframe proportions.
 
 import * as THREE from 'three';
 import type { Aircraft } from '../../sim/airside/aircraft.ts';
@@ -16,6 +14,7 @@ import { CabinRoom } from '../models/cabin-room.ts';
 import { cabinOf } from '../../shared/cabin.ts';
 import { OWN_MODEL, modelFit } from '../../shared/airframe.ts';
 import { buildAircraftGeometry, lightsOf, type AircraftGeometry } from '../models/aircraft.ts';
+import { fittedJet } from '../models/aircraft-variants.ts';
 import { paintedMaterial, type Models } from '../models/library.ts';
 import { RunwayContact } from './runway-contact.ts';
 
@@ -92,8 +91,8 @@ export class AircraftLayer {
       if (fit && model) {
         // The model's frame (+z its nose, +x its left) turned to this layer's (+x the nose, -z the
         // left), its middle on the aircraft's point, and scaled to the type's length, span and height.
-        const geometry = model.geometry.clone();
-        geometry.applyMatrix4(new THREE.Matrix4().makeRotationY(Math.PI / 2).multiply(new THREE.Matrix4().makeScale(fit.across, fit.up, fit.along)).multiply(new THREE.Matrix4().makeTranslation(0, 0, -fit.mid)));
+        const lights = lightsOf(type);
+        const geometry = fittedJet(model, type, fit, lights);
         const contact = new RunwayContact(geometry, type.length);
         // The livery slots: listed for Polyfork's, named 'livery' in our own.
         const livery = LIVERY_SLOTS[fit.id] ?? (model.info.parts ?? []).flatMap((name, slot) => (name === 'livery' ? [slot] : []));
@@ -107,7 +106,7 @@ export class AircraftLayer {
         body.name = `aircraft-${type.id}`;
         body.setColorAt(0, this.colour.set(0xffffff));
         this.group.add(body);
-        this.meshes.set(type.id, { body, livery: null, ids: [], lights: lightsOf(type), contact });
+        this.meshes.set(type.id, { body, livery: null, ids: [], lights, contact });
         continue;
       }
       const geometry = buildAircraftGeometry(type);
