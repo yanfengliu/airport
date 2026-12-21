@@ -39,6 +39,10 @@ export interface GroundGlow {
 
 /** `cut` gives the glow a twin without what lies on a deck over an arrivals curb, which the Arrivals view draws instead (cut-away.ts). */
 export function buildGroundGlow(airfield: Airfield, streets: THREE.Group, lamps: readonly RoadLamp[], cut?: CutAway): GroundGlow {
+  return drawGroundGlow(glowMeshes(airfield, streets, lamps, cut), cut);
+}
+
+export function glowMeshes(airfield: Airfield, streets: THREE.Group, lamps: readonly RoadLamp[], cut?: CutAway) {
   const b = new MeshBuilder();
 
   // One pool per stand, centred where the aircraft sits behind its stop point.
@@ -58,9 +62,13 @@ export function buildGroundGlow(airfield: Airfield, streets: THREE.Group, lamps:
 
   const apron = b.vertexCount;
   const levels = roadPools(b, streets, lamps, cut);
-  const geometry = b.build();
   const delta = new Float32Array(b.vertexCount);
   delta.set(levels, apron);
+  return { b, delta };
+}
+
+export function drawGroundGlow({ b, delta }: ReturnType<typeof glowMeshes>, cut?: CutAway): GroundGlow {
+  const geometry = b.build();
   geometry.setAttribute('levelDelta', new THREE.BufferAttribute(delta, 1));
   const material = new THREE.MeshBasicMaterial({
     map: poolTexture(),

@@ -32,6 +32,8 @@ import { wingOver } from '../render/models/aircraft.ts';
 import { CEILING } from '../render/models/cabin-bin.ts';
 import { decode, type Models } from '../render/models/library.ts';
 import { Stage, approachHaze, hazeFor } from '../render/stage.ts';
+import { useTiles, type PaintedTile } from '../render/textures.ts';
+import { readLibrary, readScenery, type Scenery } from '../render/scenery.ts';
 import { buildOverview } from '../render/static/overview.ts';
 import { buildBase, lampLevel, prepareStaticWorld, type StaticWorld } from '../render/world.ts';
 import { disposeSheet, fightingSheet } from '../render/fighting-sheet.ts';
@@ -70,7 +72,7 @@ import {
   type SelectedEntity,
 } from './inspect.ts';
 import { LevelFollower } from './follow-level.ts';
-import type { Assets } from './preload.ts';
+import { fetchModels, type Assets } from './preload.ts';
 import { loadLayout, loadProvenance } from './layout-loader.ts';
 import { opsSnapshot } from './ops-source.ts';
 import { airTrainView, PRESETS, presetById } from './presets.ts';
@@ -97,8 +99,17 @@ function progress(fraction: number, text: string): void {
 
 const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
 
-function decodeModels(files: Assets['models']): Models {
+async function decodeModels(assets: Assets): Promise<Models> {
+  const library = await assets.library;
+  if (library) {
+    try {
+      return readLibrary(library);
+    } catch (error) {
+      console.warn('Loading individual models', error);
+    }
+  }
   try {
+    const files = await fetchModels(assets.base + 'models/');
     return new Map(files.map(({ info, data }) => [info.id, decode(info, data)]));
   } catch (error) {
     console.warn('Could not decode models', error);
@@ -106,7 +117,7 @@ function decodeModels(files: Assets['models']): Models {
   }
 }
 
-export async function start(assets: Promise<Assets>, requestedTime: number, seed: number, opening: boolean): Promise<void> {
+export async function start(assets: Assets, requestedTime: number, seed: number, opening: boolean, tiles: Promise<Record<string, PaintedTile> | null>): Promise<void> {
   const tStart = performance.now();
   const loadTimings: Record<string, number> = {};
   const mark = (name: string, since: number): number => {
@@ -128,7 +139,7 @@ export async function start(assets: Promise<Assets>, requestedTime: number, seed
   const panoramic = opening && (params.get('view') ?? 'overview') === 'overview' && !params.has('gate') && !params.has('inside');
   if (panoramic) {
     // Filter the sky for reflections while the worker fetches the airport.
-    stage.update(secondsOfDay, new THREE.Vector3(), 2600, false);
+    stage.update(secondsOfDay, new THREE.Vector3(), 2600);
     stage.renderer.compile(stage.scene, stage.camera);
   }
   const camera = new MapCamera(stage.camera, canvas);
@@ -136,7 +147,8 @@ export async function start(assets: Promise<Assets>, requestedTime: number, seed
 
   const load = () => loadLayout((done, total) => progress((done / total) * 0.6, 'Loading the airport…'));
   if (opening) progress(0.4, 'Loading the airport…');
-  const { bytes, models: files } = await assets;
+  const bank = decodeModels(assets);
+  const bytes = await assets.opening;
   let initial: Sim | undefined;
   if (bytes) {
     try {
@@ -150,8 +162,18 @@ export async function start(assets: Promise<Assets>, requestedTime: number, seed
     ? { layout: initial.layout, provenance: await provenanceLoading ?? await loadProvenance() }
     : await load();
   t = mark('layout', t);
-  const models: Models = decodeModels(files);
+  const models = await bank;
   t = mark('decodeModels', t);
+  const streets = await assets.scenery;
+  let scenery: Scenery | undefined;
+  if (streets && models.size) {
+    try {
+      scenery = readScenery(streets);
+    } catch (error) {
+      console.warn('Rebuilding streets from the map', error);
+    }
+  }
+  t = mark('scenery', t);
   const [west, south, east, north] = layout.land.bounds;
   // The camera looks at mapped ground, short of its edges, never past them at nothing.
   const EDGE = 500;
@@ -177,8 +199,10 @@ export async function start(assets: Promise<Assets>, requestedTime: number, seed
   initial = undefined;
   t = mark('simAndWarmUp', t);
   progress(0.85, 'Building the scene…');
+  const painted = await tiles;
+  if (painted) useTiles(painted);
   const base = buildBase(layout, models);
-  let overview = panoramic ? buildOverview(layout) : null;
+  let overview = panoramic && !scenery ? buildOverview(layout) : null;
   if (overview) {
     stage.scene.add(base.group, overview.group);
     stage.renderer.compile(stage.scene, stage.camera);
@@ -211,23 +235,30 @@ export async function start(assets: Promise<Assets>, requestedTime: number, seed
   let world: StaticWorld | undefined;
   let roadSignals: RoadSignals | undefined;
   let parked: ParkedCars | undefined;
+  let beams: HeadlightBeams | undefined;
   let streetPedestrians: StreetPedestrianLayer | undefined;
   let cityLife: CityLifeLayer | undefined;
   function* prepareDetails() {
-    const signals = yield* prepareSignals(layout.roads, sim.roads!.net, viaductColumns(layout));
+    const net = sim.roads!.net;
+    const signals = scenery
+      ? scenery.signals.map(site => ({ ...site, link: net.links[site.link] }))
+      : yield* prepareSignals(layout.roads, net, viaductColumns(layout));
     yield;
-    const lots = yield* prepareLots(layout);
+    const pedestrians = new StreetPedestrianLayer(scenery?.pedestrians ?? planStreetPedestrians(layout), models);
     yield;
-    const pedestrians = new StreetPedestrianLayer(planStreetPedestrians(layout), models);
-    yield;
-    const full = yield* prepareStaticWorld(layout, models, signals, base);
-    const kit = full.kit;
-    const spaces = [...lots, ...garageRoofs(layout, kit?.placements ?? [], kit?.replaced ?? new Set())];
-    parked = new ParkedCars(spaces, [...parkedCars(spaces), ...full.drivewayCars], models);
-    vehicleLayer.attachBeams(new HeadlightBeams(full.streets, full.cutAway));
+    const full = yield* prepareStaticWorld(layout, models, signals, base, scenery?.streets, sim.terminals?.plan.curbDecks);
+    if (scenery) {
+      parked = new ParkedCars(scenery.parking, scenery.cars, models);
+    } else {
+      const lots = yield* prepareLots(layout);
+      const kit = full.kit;
+      const spaces = [...lots, ...garageRoofs(layout, kit?.placements ?? [], kit?.replaced ?? new Set())];
+      parked = new ParkedCars(spaces, [...parkedCars(spaces), ...full.drivewayCars], models);
+    }
     roadSignals = new RoadSignals(signals, full.cutAway);
     streetPedestrians = pedestrians;
-    cityLife = new CityLifeLayer(planCityLife(full.yardActivitySpots, full.cityVenues), models);
+    cityLife = new CityLifeLayer(scenery?.city ?? planCityLife(full.yardActivitySpots, full.cityVenues), models);
+    scenery = undefined;
     stage.scene.add(full.group, roadSignals.group, parked.group, pedestrians.group, cityLife.group);
     overview?.dispose();
     overview = null;
@@ -713,6 +744,11 @@ export async function start(assets: Promise<Assets>, requestedTime: number, seed
     for (const g of world?.yardDetailGroups ?? []) g.visible = showYardDetails;
     // Brake lights are visible even with the running lights switched off.
     world?.lights.begin(lampLevel(stage.day) * stage.lampGain);
+    // The pavement index is only used when dipped beams are lit.
+    if (world?.lights.running && !beams) {
+      beams = new HeadlightBeams(world.streets, world.cutAway);
+      vehicleLayer.attachBeams(beams);
+    }
     const lamps = stage.day < 0.85 && world ? world.lights : null;
     const cut = cabin && { plane: cabin.plane, level: cabin.level, eye: stage.camera.position, focus };
     // A door is less than a pixel wide at the opening distance. Use the fleet
@@ -1024,6 +1060,7 @@ export async function start(assets: Promise<Assets>, requestedTime: number, seed
   mark('firstRender', tRender);
   mark('firstDraw', tFirstDraw);
   mark('totalStart', tStart);
+  if (world) mark('detailReady', tStart);
   progress(1, 'Ready');
   sfoHandle.ready = true;
   requestAnimationFrame(frame);

@@ -1,10 +1,10 @@
 // The static world: everything that does not move, built once from the layout.
 
 import * as THREE from 'three';
-import { finishBuild } from '../shared/build-steps.ts';
+import { finishBuild, type Built } from '../shared/build-steps.ts';
 import { bridgeLines } from '../shared/jet-bridge.ts';
 import type { CityVenue, YardActivitySpot } from '../shared/city-life.ts';
-import { curbDecksOf } from '../shared/curb-decks.ts';
+import { curbDecksOf, type CurbDecks } from '../shared/curb-decks.ts';
 import { buildCurbDoors } from '../shared/curb-doors.ts';
 import { courtyard3 } from '../shared/courtyard3.ts';
 import type { Building, Layout, TerminalBuilding } from '../shared/layout.ts';
@@ -20,22 +20,22 @@ import type { Models } from './models/library.ts';
 import { airfieldFurniture, airfieldLamps, buildAirfieldProps } from './static/airfield-props.ts';
 import { buildAirfieldGround } from './static/airfield.ts';
 import { buildBridges, type BridgeEnd } from './static/bridges.ts';
-import { buildBuildings, type NightGlow } from './static/buildings.ts';
-import { buildCityVenues } from './static/city-venues.ts';
+import { buildingMeshes, drawBuildings, type NightGlow } from './static/buildings.ts';
+import { drawCityVenues, venueMeshes } from './static/city-venues.ts';
 import { buildCurbDeckMeshes } from './static/curb-decks.ts';
 import { CUT_AWAY, CutAway } from './static/cut-away.ts';
 import { buildCuttings } from './static/cuttings.ts';
-import { buildGroundGlow } from './static/glow.ts';
+import { drawGroundGlow, glowMeshes } from './static/glow.ts';
 import { buildKitBuildings, kitBuildings } from './static/kit-buildings.ts';
 import { buildGround } from './static/ground.ts';
 import { buildTower } from './static/landmarks.ts';
-import { buildRail } from './static/rail.ts';
-import { prepareYards } from './static/residential-yards.ts';
-import { buildRoadLamps } from './static/road-lamps.ts';
-import { buildStreetTrees } from './static/street-trees.ts';
+import { drawRail, railMeshes } from './static/rail.ts';
+import { drawYards, yardMeshes } from './static/residential-yards.ts';
+import { drawRoadLamps, lampMeshes } from './static/road-lamps.ts';
+import { drawStreetTrees, streetTreeMeshes } from './static/street-trees.ts';
 import type { SignalSite } from './road-signal-sites.ts';
-import { ELEVATED_FROM, prepareRoads } from './static/roads.ts';
-import { INTERNATIONAL_MAIN_HALL, buildTerminalShells } from './static/terminals.ts';
+import { ELEVATED_FROM, drawRoads, roadMeshes } from './static/roads.ts';
+import { INTERNATIONAL_MAIN_HALL, drawTerminals, terminalMeshes } from './static/terminals.ts';
 import { prepareYardPlan } from './static/yard-layout.ts';
 import { facadeTextures } from './textures.ts';
 
@@ -158,33 +158,93 @@ export function buildBase(layout: Layout, models: Models) {
   return { group, ground, lines, bridges };
 }
 
+/** Keep references to the current layout for buildings, cutaways and walking surfaces. */
+function sitesOf(layout: Layout, decks?: CurbDecks) {
+  const paving = pavingOf(layout.roads.edges);
+  const curbDecks = decks ?? curbDecksOf(layout, paving);
+  const cutAway = new CutAway(overArrivalsCurbs(layout.roads.edges, curbDecks, layout.buildings.buildings));
+  return { paving, curbDecks, cutAway };
+}
+
+function mappedSites(layout: Layout, models: Models) {
+  const kit = models.size ? kitBuildings(layout, new Map([...models].map(([id, m]) => [id, m.info.box]))) : null;
+  const drawn = mappedBuildings(layout, kit?.replaced);
+  return { kit, drawn };
+}
+
+/** Only these calculations depend entirely on the map and model library. */
+function* streetScene(layout: Layout, models: Models, signals: readonly SignalSite[], sites: ReturnType<typeof sitesOf>, lines: ReturnType<typeof bridgeLines>) {
+  const { paving, curbDecks, cutAway } = sites;
+  const { kit, drawn } = mappedSites(layout, models);
+  const cut = cuttings(layout.roads, ELEVATED_FROM);
+  // Where a road or a railway passes through a terminal, the building carries it.
+  const noPier = pierless(layout, cut);
+  const rail = railMeshes(layout.rail, noPier);
+  const roads = yield* roadMeshes(layout.roads, noPier, cut.ends, curbDecks.suppressParapet, cutAway);
+  yield;
+  const furniture = models.size ? airfieldFurniture(layout) : null;
+  yield;
+  const houses = { ...layout.buildings, buildings: drawn.own };
+  const yards = yield* prepareYardPlan({ ...layout, buildings: houses });
+  yield;
+  const residential = yield* yardMeshes(yards, models);
+  yield;
+  const venues = venueMeshes(layout, drawn.own, yards);
+  yield;
+  const buildings = buildingMeshes(houses, undefined, true, cutAway, yards, models);
+  yield;
+  const lamps = lampMeshes(layout, cutAway, paving, signals);
+  yield;
+  const trees = streetTreeMeshes(layout, yards, residential.treePositions, residential.driveways, lamps.sites, signals, models);
+  const indices = new Map(layout.buildings.buildings.map((b, i) => [b, i]));
+  const placements = (kit?.placements ?? []).map(p => ({ ...p, building: indices.get(p.building)! }));
+  const hallIdx = layout.terminals.buildings.findIndex((b) => b.name === INTERNATIONAL_MAIN_HALL);
+  const shellParts = hallIdx >= 0 && drawn.mainHallParts.length ? new Map([[hallIdx, drawn.mainHallParts]]) : new Map();
+  const curbDoors = buildCurbDoors(layout, curbDecks, shellParts, paving);
+  const terminals = terminalMeshes(layout.terminals, drawn.mainHallParts, lines, paving, curbDoors);
+  const roofs = buildingMeshes({ buildings: drawn.aboveRoofs, boxes: [] }, () => false, false);
+  return { cut, rail, roads, furniture, residential, venues, buildings, lamps, trees, terminals, roofs, placements };
+}
+
+export type StreetScene = Built<ReturnType<typeof streetScene>> & { glow: ReturnType<typeof glowMeshes> };
+
+/** The kit and garage must refer to the actual buildings in the running layout. */
+export function restoreKit(layout: Layout, plans: Pick<StreetScene, 'placements'>, enabled = true) {
+  if (!enabled) return null;
+  const placements = plans.placements.map(p => ({ ...p, building: layout.buildings.buildings[p.building] }));
+  return { placements, replaced: new Set(placements.map(p => p.building)) };
+}
+
+/** The same surfaces as the renderer, without making any canvas textures in Node. */
+export function bakeStreets(layout: Layout, models: Models, signals: readonly SignalSite[]): StreetScene {
+  const sites = sitesOf(layout);
+  const scene = finishBuild(streetScene(layout, models, signals, sites, bridgeLines(layout)));
+  const streets = drawRoads(scene.roads, sites.cutAway, false);
+  const glow = glowMeshes(layout.airfield, streets, scene.lamps.sites, sites.cutAway);
+  return { ...scene, glow };
+}
+
 /** Stop between independent parts so that the map can run and accept input. */
-export function* prepareStaticWorld(layout: Layout, models: Models, signals: readonly SignalSite[], base: ReturnType<typeof buildBase>): Generator<void, StaticWorld> {
+export function* prepareStaticWorld(layout: Layout, models: Models, signals: readonly SignalSite[], base: ReturnType<typeof buildBase>, saved?: StreetScene, decks?: CurbDecks): Generator<void, StaticWorld> {
   const group = new THREE.Group();
   group.name = 'static-world';
   const facades = facadeTextures();
   const glows: NightGlow[] = [];
-
   const { ground, lines, bridges } = base;
-  // The roads below the ground that are not in a tunnel: the ground is opened over them.
+  const sites = sitesOf(layout, decks);
+  const { curbDecks, cutAway } = sites;
+  const plans = saved ?? (yield* streetScene(layout, models, signals, sites, lines));
+  const kit = restoreKit(layout, plans, models.size > 0);
+  group.add(buildCuttings(plans.cut));
   yield;
-  const cut = cuttings(layout.roads, ELEVATED_FROM);
-  group.add(buildCuttings(cut));
-  // Where a road or a railway passes through a terminal, the building carries it: no piers in the
-  // halls. And none in a cutting, on the road below (src/shared/piers.ts).
-  const noPier = pierless(layout, cut);
-  const paving = pavingOf(layout.roads.edges);
-  const curbDecks = curbDecksOf(layout, paving);
-  const cutAway = new CutAway(overArrivalsCurbs(layout.roads.edges, curbDecks, layout.buildings.buildings));
-  yield;
-  const streets = yield* prepareRoads(layout.roads, noPier, cut.ends, curbDecks.suppressParapet, cutAway);
+  const streets = drawRoads(plans.roads, cutAway);
   group.add(streets);
   group.add(buildCurbDeckMeshes(curbDecks, cutAway));
   yield;
-  group.add(buildRail(layout.rail, noPier));
+  group.add(drawRail(plans.rail));
   yield;
   // The airfield's furniture, drawn with the models: the gates' floodlights are on its masts.
-  const furniture = models.size ? airfieldFurniture(layout) : null;
+  const { furniture } = plans;
   const props = furniture && buildAirfieldProps(furniture, models);
   if (props) {
     group.add(props.group);
@@ -194,31 +254,24 @@ export function* prepareStaticWorld(layout: Layout, models: Models, signals: rea
   yield;
   const [towerX, towerY] = layout.airfield.tower;
   // The kit's buildings where the map has one of their kind of near their shape, in place of it.
-  const kit = models.size ? kitBuildings(layout, new Map([...models].map(([id, m]) => [id, m.info.box]))) : null;
   if (kit) group.add(buildKitBuildings(kit.placements, models));
-  const drawn = mappedBuildings(layout, kit?.replaced);
   yield;
-  const yardPlan = yield* prepareYardPlan({ ...layout, buildings: { ...layout.buildings, buildings: drawn.own } });
-  yield;
-  const residentialYards = yield* prepareYards(yardPlan, models);
+  const residentialYards = drawYards(plans.residential, models);
   group.add(residentialYards.group);
   glows.push(...residentialYards.glows);
   yield;
-  const cityVenues = buildCityVenues(layout, drawn.own, yardPlan);
+  const cityVenues = drawCityVenues(plans.venues);
   group.add(cityVenues.group);
   glows.push(...cityVenues.glows);
   yield;
-  const buildings = buildBuildings({ ...layout.buildings, buildings: drawn.own }, facades, undefined, true, cutAway, yardPlan, models);
+  const buildings = drawBuildings(plans.buildings, facades, cutAway, models);
   group.add(buildings.group);
   glows.push(...buildings.glows);
 
   yield;
-  const hallIdx = layout.terminals.buildings.findIndex((b) => b.name === INTERNATIONAL_MAIN_HALL);
-  const shellParts = hallIdx >= 0 && drawn.mainHallParts.length ? new Map([[hallIdx, drawn.mainHallParts]]) : new Map();
-  const curbDoors = buildCurbDoors(layout, curbDecks, shellParts, paving);
-  const terminals = buildTerminalShells(layout.terminals, facades, drawn.mainHallParts, lines, paving, curbDoors);
+  const terminals = drawTerminals(plans.terminals, facades);
   // The parts of the terminals above their roofs only: the houses are in the buildings above already.
-  const roofParts = buildBuildings({ buildings: drawn.aboveRoofs, boxes: [] }, facades, () => false, false);
+  const roofParts = drawBuildings(plans.roofs, facades);
   terminals.shell.add(roofParts.group);
   // The docking displays hang from the gate facade. They leave the view with the fixed links.
   group.add(terminals.shell);
@@ -229,16 +282,16 @@ export function* prepareStaticWorld(layout: Layout, models: Models, signals: rea
   glows.push({ material: tower.glass, strength: 0.5 });
 
   yield;
-  const lamps = buildRoadLamps(layout, cutAway, paving, signals);
+  const lamps = drawRoadLamps(plans.lamps, cutAway);
   group.add(lamps.mesh);
   yield;
-  const streetTrees = buildStreetTrees(layout, yardPlan, residentialYards.treePositions, residentialYards.driveways, lamps.sites, signals, models);
+  const streetTrees = drawStreetTrees(plans.trees, models);
   group.add(streetTrees.group);
   yield;
   const lights = new Lights(layout.airfield, layout.roads, layout.land, undefined, furniture ? airfieldLamps(furniture) : null, lamps);
   group.add(lights.group);
   yield;
-  const glow = buildGroundGlow(layout.airfield, streets, lamps.sites, cutAway);
+  const glow = drawGroundGlow(saved?.glow ?? glowMeshes(layout.airfield, streets, lamps.sites, cutAway), cutAway);
   group.add(glow.mesh);
 
   if (props?.displays) bridges.group.add(props.displays);

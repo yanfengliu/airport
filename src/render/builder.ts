@@ -26,11 +26,12 @@ export class MeshBuilder {
   private normals: Float32Array;
   private colors: Float32Array;
   private uvs: Float32Array;
-  private indices: Uint32Array;
+  private indices: Uint32Array | Uint16Array;
   private vCap: number;
   private iCap: number;
   private count = 0;
   private idxCount = 0;
+  private bounds?: number[];
 
   constructor(initialVerts = 256) {
     const cap = Math.max(256, initialVerts);
@@ -152,23 +153,47 @@ export class MeshBuilder {
     this.idxCount = at + 6;
   }
 
+  /** Finalize an immutable batch for the build. Leave out spare capacity and
+   * compute the identical Three.js bounds once, while we still have the CPU data. */
+  seal(): void {
+    this.positions = this.positions.subarray(0, this.count * 3);
+    this.normals = this.normals.subarray(0, this.count * 3);
+    this.colors = this.colors.subarray(0, this.count * 3);
+    this.uvs = this.uvs.subarray(0, this.count * 2);
+    this.indices = this.indices.subarray(0, this.idxCount);
+    if (this.count <= 65535) this.indices = new Uint16Array(this.indices);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
+    g.computeBoundingBox();
+    g.computeBoundingSphere();
+    const box = g.boundingBox!, sphere = g.boundingSphere!;
+    this.bounds = [...box.min.toArray(), ...box.max.toArray(), ...sphere.center.toArray(), sphere.radius];
+  }
+
   build(): THREE.BufferGeometry {
     const g = new THREE.BufferGeometry();
     const n3 = this.count * 3;
     const n2 = this.count * 2;
-    g.setAttribute('position', new THREE.BufferAttribute(this.positions.slice(0, n3), 3));
-    g.setAttribute('normal', new THREE.BufferAttribute(this.normals.slice(0, n3), 3));
-    g.setAttribute('color', new THREE.BufferAttribute(this.colors.slice(0, n3), 3));
-    g.setAttribute('uv', new THREE.BufferAttribute(this.uvs.slice(0, n2), 2));
-    if (this.count > 65535) {
-      g.setIndex(new THREE.Uint32BufferAttribute(this.indices.slice(0, this.idxCount), 1));
+    g.setAttribute('position', new THREE.BufferAttribute(this.bounds ? this.positions : this.positions.slice(0, n3), 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(this.bounds ? this.normals : this.normals.slice(0, n3), 3));
+    g.setAttribute('color', new THREE.BufferAttribute(this.bounds ? this.colors : this.colors.slice(0, n3), 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(this.bounds ? this.uvs : this.uvs.slice(0, n2), 2));
+    if (this.bounds) {
+      g.setIndex(new THREE.BufferAttribute(this.indices, 1));
+    } else if (this.count > 65535) {
+      g.setIndex(new THREE.Uint32BufferAttribute(this.indices.subarray(0, this.idxCount), 1));
     } else {
       const u16 = new Uint16Array(this.idxCount);
       u16.set(this.indices.subarray(0, this.idxCount));
       g.setIndex(new THREE.Uint16BufferAttribute(u16, 1));
     }
-    g.computeBoundingSphere();
-    g.computeBoundingBox();
+    if (this.bounds) {
+      g.boundingBox = new THREE.Box3(new THREE.Vector3().fromArray(this.bounds), new THREE.Vector3().fromArray(this.bounds, 3));
+      g.boundingSphere = new THREE.Sphere(new THREE.Vector3().fromArray(this.bounds, 6), this.bounds[9]);
+    } else {
+      g.computeBoundingSphere();
+      g.computeBoundingBox();
+    }
     return g;
   }
 }

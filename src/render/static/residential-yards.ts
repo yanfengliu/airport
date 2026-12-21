@@ -4,7 +4,7 @@
 // door, redwood privacy fences, raised decks, patios, umbrellas, pools, garden sheds, GPU-instanced
 // trees and shrubs in frustum-culled spatial blocks, and parked family cars in driveways.
 
-import { finishBuild } from '../../shared/build-steps.ts';
+import { finishBuild, type Built } from '../../shared/build-steps.ts';
 import * as THREE from 'three';
 import type { SeatSpot, YardActivitySpot } from '../../shared/city-life.ts';
 import { PARKED_MODELS, type ParkedCar } from '../../shared/parking.ts';
@@ -756,9 +756,10 @@ export function buildResidentialYards(plan: YardPlan, models?: Models): Resident
 }
 
 export function* prepareYards(plan: YardPlan, models?: Models): Generator<void, ResidentialYards> {
-  const group = new THREE.Group();
-  group.name = 'residential-yards';
+  return drawYards(yield* yardMeshes(plan, models), models);
+}
 
+export function* yardMeshes(plan: YardPlan, models?: Models) {
   const lawns = new MeshBuilder(32768);
   const patchyLawns = new MeshBuilder(16384);
   const wildLawns = new MeshBuilder(8192);
@@ -1996,7 +1997,22 @@ export function* prepareYards(plan: YardPlan, models?: Models): Generator<void, 
     }
   }
 
-  // ---- Assemble static meshes & frustum-culled instanced foliage blocks ---------------------
+  return {
+    lawns, patchyLawns, wildLawns, groundDetails, paving, pools, fences, details, yardGlow, trunks,
+    props: foundry.queues, useFoundryTrees, oakTrees, sycamoreTrees, cypressFoundry, ornamentalFoundry, shrubFoundry,
+    broadleaf, cypress, ornamental, shrubs, drivewayCars, treePositions, poolClearances, driveways, activitySpots, stats,
+  };
+}
+
+/** Textures, materials and model instances are shared by baked and live construction. */
+export function drawYards(data: Built<ReturnType<typeof yardMeshes>>, models?: Models): ResidentialYards {
+  const {
+    lawns, patchyLawns, wildLawns, groundDetails, paving, pools, fences, details, yardGlow, trunks,
+    props, useFoundryTrees, oakTrees, sycamoreTrees, cypressFoundry, ornamentalFoundry, shrubFoundry,
+    broadleaf, cypress, ornamental, shrubs, drivewayCars, treePositions, poolClearances, driveways, activitySpots, stats,
+  } = data;
+  const group = new THREE.Group();
+  group.name = 'residential-yards';
   const glows: NightGlow[] = [];
   if (lawns.vertexCount) {
     group.add(decalMesh(lawns, ORDER.surface + 0.4, ofTheGround(decalMaterial({ map: lawnTexture() })), 'yard-lawns'));
@@ -2054,7 +2070,7 @@ export function* prepareYards(plan: YardPlan, models?: Models): Generator<void, 
   const detailGroups: THREE.Object3D[] = [];
   const propGroup = new THREE.Group();
   propGroup.name = 'yard-props';
-  foundry.flush(propGroup, 'yard-prop', PROP_BLOCK, YARD_SHADOW_PROPS);
+  new FoundryPropBatcher(models, props).flush(propGroup, 'yard-prop', PROP_BLOCK, YARD_SHADOW_PROPS);
   if (propGroup.children.length) {
     group.add(propGroup);
     detailGroups.push(propGroup);

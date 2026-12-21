@@ -3,7 +3,7 @@
 
 import * as THREE from 'three';
 import { MeshBuilder, rgb } from '../builder.ts';
-import { detailTexture } from '../textures.ts';
+export { grainTexture, slabTexture } from '../textures.ts';
 
 export const PALETTE = {
   water: rgb(0x2f5d74),
@@ -44,19 +44,6 @@ export const ORDER = {
   paint: 10,
   paintText: 11,
 } as const;
-
-let grain: THREE.Texture | null = null;
-let slabs: THREE.Texture | null = null;
-
-export function grainTexture(): THREE.Texture {
-  grain ??= detailTexture(11, 0.2);
-  return grain;
-}
-
-export function slabTexture(): THREE.Texture {
-  slabs ??= detailTexture(23, 0.14, 4);
-  return slabs;
-}
 
 /**
  * Material for something painted flat on the ground. Decals are drawn after everything solid, in

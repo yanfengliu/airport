@@ -275,9 +275,10 @@ export function buildCityVenues(
   buildings: readonly Building[],
   yardPlan: YardPlan,
 ): CityVenuesBuilt {
-  const group = new THREE.Group();
-  group.name = 'city-venues';
+  return drawCityVenues(venueMeshes(layout, buildings, yardPlan));
+}
 
+export function venueMeshes(layout: Layout, buildings: readonly Building[], yardPlan: YardPlan) {
   const decks = new MeshBuilder();
   const furniture = new MeshBuilder();
   const glowBuilder = new MeshBuilder();
@@ -691,6 +692,13 @@ export function buildCityVenues(
     });
   }
 
+  return { decks, furniture, glowBuilder, venues, stats };
+}
+
+export function drawCityVenues(data: ReturnType<typeof venueMeshes>): CityVenuesBuilt {
+  const { decks, furniture, glowBuilder, venues, stats } = data;
+  const group = new THREE.Group();
+  group.name = 'city-venues';
   const glows: NightGlow[] = [];
   if (decks.vertexCount) {
     group.add(decalMesh(decks, ORDER.surface + 0.75, ofTheGround(decalMaterial({ map: yardPavingTexture() })), 'city-venue-decks'));

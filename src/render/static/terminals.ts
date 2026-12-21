@@ -182,11 +182,14 @@ export function buildTerminalShells(
   paving?: Paving,
   curbDoors: readonly CurbDoor[] = [],
 ): TerminalShells {
-  const shell = new THREE.Group();
-  shell.name = 'terminal-shells';
+  return drawTerminals(terminalMeshes(terminals, mainHallParts, bridges, paving, curbDoors), facades);
+}
 
-  const glassMaterial = terminalGlazing(facades);
-  const glows: NightGlow[] = [];
+export function terminalMeshes(
+  terminals: Terminals, mainHallParts: readonly Building[], bridges: readonly BridgeLine[],
+  paving: Paving | undefined, curbDoors: readonly CurbDoor[],
+) {
+  const halls: Building[] = [];
   const glass = new MeshBuilder();
   const trim = new MeshBuilder();
   const roofs = new MeshBuilder();
@@ -268,9 +271,7 @@ export function buildTerminalShells(
           drawShell({ ...part, minHeight: terrace });
         } else drawShell(part);
       }
-      const roof = buildInternationalRoof(hall, glassMaterial);
-      shell.add(roof.group);
-      glows.push({ material: roof.skylights, strength: 0.38 });
+      halls.push(hall);
       walls.push({ poly: curtainWallOutline(hall), bands: [], standsFrom: hall.minHeight ?? 0 });
     } else drawShell(b);
   }
@@ -339,6 +340,19 @@ export function buildTerminalShells(
     const by = fy - d.ny * (depth + 0.08);
     box(vestibules, bx, by, h0, h1, 0.06, innerHalf - 0.06, heading, lobbyBack, lobbyBack);
   });
+  return { glass, trim, roofs, vestibules, halls };
+}
+
+export function drawTerminals({ glass, trim, roofs, vestibules, halls }: ReturnType<typeof terminalMeshes>, facades: FacadeTextures): TerminalShells {
+  const shell = new THREE.Group();
+  shell.name = 'terminal-shells';
+  const glassMaterial = terminalGlazing(facades);
+  const glows: NightGlow[] = [];
+  for (const hall of halls) {
+    const roof = buildInternationalRoof(hall, glassMaterial);
+    shell.add(roof.group);
+    glows.push({ material: roof.skylights, strength: 0.38 });
+  }
   const trimMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0.05 });
   const roofMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05 });
   shell.add(solidMesh(glass, glassMaterial, 'terminal-glass'));

@@ -2,12 +2,14 @@
 // even while the main thread is setting up WebGL and filtering the sky.
 import type { ModelInfo } from '../render/models/library.ts';
 
-export interface AssetRequest {
+export interface Assets {
   base: string;
-  opening?: string;
+  opening: Promise<ArrayBuffer | null>;
+  scenery: Promise<ArrayBuffer | null>;
+  library: Promise<ArrayBuffer | null>;
 }
 
-async function fetchModels(base: string) {
+export async function fetchModels(base: string) {
   const banks = await Promise.all(['', 'foundry/'].map(async folder => {
     const response = await fetch(base + folder + 'index.json');
     if (!response.ok) throw new Error('Could not load ' + folder + ' model index (' + response.status + ')');
@@ -21,23 +23,10 @@ async function fetchModels(base: string) {
   return banks.flat();
 }
 
-async function fetchOpening(url: string): Promise<ArrayBuffer | null> {
+export async function fetchArchive(url: string): Promise<ArrayBuffer | null> {
   const response = await fetch(url);
   if (!response.ok || !response.body) return null;
   // Vite serves with Content-Encoding. A plain file server can send raw gzip.
   if (response.headers.get('Content-Encoding') === 'gzip') return response.arrayBuffer();
   return new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
 }
-
-export async function fetchAssets({ base, opening }: AssetRequest) {
-  const [bytes, models] = await Promise.all([
-    opening ? fetchOpening(new URL(opening, base).href).catch(() => null) : null,
-    fetchModels(base + 'models/').catch((error: unknown) => {
-      console.warn('Could not load models', error);
-      return [];
-    }),
-  ]);
-  return { bytes, models };
-}
-
-export type Assets = Awaited<ReturnType<typeof fetchAssets>>;

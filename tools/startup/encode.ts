@@ -1,10 +1,15 @@
 // Build-only encoder for the opening. Store each set of property names once.
 // Typed arrays stay aligned for direct views into the downloaded buffer.
-import { classes, sharedReferences, tag, views, type Directory } from '../../src/sim/opening.ts';
+import { tag, views, type Directory } from '../../src/shared/archive.ts';
+import { classes, sharedReferences } from '../../src/sim/opening.ts';
 import type { Sim } from '../../src/sim/sim.ts';
 
 export function writeOpening(sim: Sim): Uint8Array {
-  const ids = new Map(sharedReferences().map((item, index) => [item, index]));
+  return writeArchive(sim, classes, sim.checksum(), sharedReferences());
+}
+
+export function writeArchive(root: object, classes: readonly Function[], checksum: number, references: object[] = [], prepare?: (item: object) => void): Uint8Array {
+  const ids = new Map(references.map((item, index) => [item, index]));
   const strings = new Map<string, number>();
   const callbacks = new Map<object, number>();
   const types = new Map<Function, number>(classes.map((c, i) => [c, i]));
@@ -77,6 +82,7 @@ export function writeOpening(sim: Sim): Uint8Array {
       word(tag.weak);
       weak.push(v);
     } else {
+      prepare?.(v);
       const kind = types.get(v.constructor);
       if (kind === undefined) throw new Error('Missing opening class ' + v.constructor?.name);
       const keys = Object.keys(v);
@@ -91,7 +97,7 @@ export function writeOpening(sim: Sim): Uint8Array {
     }
   }
 
-  put(sim);
+  put(root);
   // Weak keys only live while reachable from the simulation, e.g. an active
   // visit. Values can introduce new keys, including for an earlier table.
   const seen: number[] = [];
@@ -109,7 +115,7 @@ export function writeOpening(sim: Sim): Uint8Array {
     }
   }
   word(0);
-  const directory: Directory = { strings: [...strings.keys()], shapes, count: ids.size, checksum: sim.checksum() };
+  const directory: Directory = { strings: [...strings.keys()], shapes, count: ids.size, checksum };
   const header = Buffer.from(JSON.stringify(directory));
   const offset = Math.ceil((header.length + 4) / 8) * 8;
   const output = Buffer.alloc(offset + at);

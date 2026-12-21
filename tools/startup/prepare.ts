@@ -9,12 +9,12 @@ import { WEATHER_PRESETS } from '../../src/sim/weather.ts';
 import { simuFingerprint } from '../simu.ts';
 import { writeOpening } from './encode.ts';
 
-export function fingerprint(root: string): string {
+export function fingerprint(root: string, extra: string[] = []): string {
   const hash = createHash('sha256').update(simuFingerprint(root));
-  for (const folder of ['src/sim', 'src/shared', 'public/data', 'tools/startup']) {
+  for (const folder of ['src/sim', 'src/shared', 'public/data', 'tools/startup', ...extra]) {
     const base = join(root, folder);
     for (const file of readdirSync(base, { recursive: true, encoding: 'utf8' }).sort()) {
-      if (/\.(ts|json)$/.test(file)) hash.update(file).update(readFileSync(join(base, file)));
+      if (/\.(ts|json|bin)$/.test(file)) hash.update(file).update(readFileSync(join(base, file)));
     }
   }
   return hash.digest('hex').slice(0, 20);

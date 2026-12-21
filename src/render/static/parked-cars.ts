@@ -53,7 +53,7 @@ function farShape(): THREE.BufferGeometry {
  * ground's, not drawn where it is opened over a road in a cutting; the ones on a roof are not,
  * since what is marked as opened is the ground, whatever stands in front of it.
  */
-function paintLines(lots: readonly ParkingLot[]): THREE.Mesh[] {
+export function parkingLines(lots: readonly ParkingLot[]) {
   const ground = new MeshBuilder();
   const raised = new MeshBuilder();
   const paint = shade(PALETTE.paintWhite, 0.92);
@@ -62,6 +62,10 @@ function paintLines(lots: readonly ParkingLot[]): THREE.Mesh[] {
     const segments = stallLines(lot);
     for (let i = 0; i < segments.length; i += 4) ribbon(lot.h ? raised : ground, segments.slice(i, i + 4), 2, LINE_WIDTH, paint, { lift: lot.h ?? 0 });
   }
+  return { ground, raised };
+}
+
+function paintLines({ ground, raised }: ReturnType<typeof parkingLines>): THREE.Mesh[] {
   const fading = (material: THREE.Material): THREE.Material => {
     material.onBeforeCompile = (shader) => {
       shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying float vAway;').replace('#include <project_vertex>', '#include <project_vertex>\nvAway = -mvPosition.z;');
@@ -121,14 +125,14 @@ export class ParkedCars {
   private readonly colour = new THREE.Color();
 
   /** `most` is the most cars drawn as models at once. */
-  constructor(lots: readonly ParkingLot[], cars: readonly ParkedCar[], models: Models = new Map(), most = MODELS_MOST) {
+  constructor(lots: readonly ParkingLot[] | ReturnType<typeof parkingLines>, cars: readonly ParkedCar[], models: Models = new Map(), most = MODELS_MOST) {
     this.group.name = 'parked-cars';
     this.cars = cars;
     this.most = most;
     this.count = cars.length;
     this.near = new Int32Array(cars.length);
     this.away = new Float32Array(cars.length);
-    this.group.add(...paintLines(lots));
+    this.group.add(...paintLines('ground' in lots ? lots : parkingLines(lots)));
 
     const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.25, envMapIntensity: 0.8 });
     material.onBeforeCompile = (shader) => {

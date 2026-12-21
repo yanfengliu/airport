@@ -298,12 +298,20 @@ function addLamp(b: MeshBuilder, site: RoadLamp): void {
 
 /** One opaque batch for the airport. CutAway shares its vertices, excluding complete lamps. */
 export function buildRoadLamps(layout: Layout, cutAway: CutAway, paving: Paving, signals: readonly SignalSite[] = []): RoadLamps {
+  return drawRoadLamps(lampMeshes(layout, cutAway, paving, signals), cutAway);
+}
+
+export function lampMeshes(layout: Layout, cutAway: CutAway, paving: Paving, signals: readonly SignalSite[]) {
   const sites = lampSites(layout, cutAway, paving, signals);
   const builder = new MeshBuilder();
   for (const site of sites) {
     builder.mark = site.cut ? 1 : 0;
     addLamp(builder, site);
   }
+  return { builder, sites };
+}
+
+export function drawRoadLamps({ builder, sites }: ReturnType<typeof lampMeshes>, cutAway: CutAway): RoadLamps {
   const mesh = solidMesh(builder, new THREE.MeshLambertMaterial({ vertexColors: true }), 'road-lamps', false);
   cutAway.twin(mesh, builder);
   return { mesh, sites };

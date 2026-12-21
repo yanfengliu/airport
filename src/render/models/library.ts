@@ -116,6 +116,11 @@ function fitWaistband(info: ModelInfo, position: Float32Array, bone: Uint8Array,
 
 /** A model from its entry in index.json and the contents of its file. */
 export function decode(info: ModelInfo, data: ArrayBuffer, raw = false): Model {
+  return modelFrom(prepareModel(info, data, raw));
+}
+
+/** Fit clothes and expand the palette once when packing the model bank. */
+export function prepareModel(info: ModelInfo, data: ArrayBuffer, raw = false) {
   const n = info.vertices;
   const q = new Int16Array(data, 0, n * 3);
   const position = new Float32Array(n * 3);
@@ -146,18 +151,22 @@ export function decode(info: ModelInfo, data: ArrayBuffer, raw = false): Model {
     fitChest(info.id, info.parts, position, bones, slots);
     fitHeadset(info.id, info.parts, position, bones, slots);
   }
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
-  geometry.setAttribute('slot', new THREE.BufferAttribute(slots.slice(), 1));
-  if (bones) geometry.setAttribute('bone', new THREE.BufferAttribute(bones.slice(), 1));
-  geometry.setIndex(new THREE.BufferAttribute(index, 1));
   const slotCounts = new Array<number>(info.palette.length / 3).fill(0);
   for (const s of slots) slotCounts[s] += 1;
-  if (info.role === 'prop') {
-    const colour = new Float32Array(n * 3);
+  const colour = info.role === 'prop' ? new Float32Array(n * 3) : null;
+  if (colour) {
     for (let i = 0; i < n; i += 1) for (let k = 0; k < 3; k += 1) colour[i * 3 + k] = info.palette[slots[i] * 3 + k];
-    geometry.setAttribute('color', new THREE.BufferAttribute(colour, 3));
   }
+  return { info, position, slots: slots.slice(), bones: bones?.slice(), index, colour, poses, slotCounts };
+}
+
+export function modelFrom({ info, position, slots, bones, index, colour, poses, slotCounts }: ReturnType<typeof prepareModel>): Model {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
+  geometry.setAttribute('slot', new THREE.BufferAttribute(slots, 1));
+  if (bones) geometry.setAttribute('bone', new THREE.BufferAttribute(bones, 1));
+  geometry.setIndex(new THREE.BufferAttribute(index, 1));
+  if (colour) geometry.setAttribute('color', new THREE.BufferAttribute(colour, 3));
   geometry.computeBoundingSphere();
   return { info, geometry, poses, slotCounts };
 }

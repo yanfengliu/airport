@@ -102,9 +102,18 @@ export function buildStreetTrees(
   signals: readonly SignalSite[] = [],
   models?: Models,
 ): StreetTrees {
-  const group = new THREE.Group();
-  group.name = 'street-trees';
+  return drawStreetTrees(streetTreeMeshes(layout, yardPlan, existingTrees, driveways, lamps, signals, models), models);
+}
 
+export function streetTreeMeshes(
+  layout: Layout,
+  yardPlan: YardPlan,
+  existingTrees: readonly [number, number][],
+  driveways: readonly DrivewayClearance[],
+  lamps: readonly RoadLamp[],
+  signals: readonly SignalSite[],
+  models?: Models,
+) {
   const inAirport = makeAirportGuard(layout.land.airport, 32);
 
   // Build spatial grids for intersections, road lamps, traffic signals, driveways, and existing trees.
@@ -272,6 +281,13 @@ export function buildStreetTrees(
     }
   }
 
+  return { positions, wells, trunks, broadleaf, ornamental, useFoundryTrees, sycamoreFoundry, oakFoundry, ornamentalFoundry };
+}
+
+export function drawStreetTrees(data: ReturnType<typeof streetTreeMeshes>, models?: Models): StreetTrees {
+  const { positions, wells, trunks, broadleaf, ornamental, useFoundryTrees, sycamoreFoundry, oakFoundry, ornamentalFoundry } = data;
+  const group = new THREE.Group();
+  group.name = 'street-trees';
   if (wells.vertexCount) {
     group.add(decalMesh(wells, ORDER.surface + 0.8, ofTheGround(decalMaterial()), 'street-tree-wells'));
   }

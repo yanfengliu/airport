@@ -3,9 +3,8 @@ import * as THREE from 'three';
 import type { MeshBuilder } from '../builder.ts';
 import { ORDER, decalMesh, solidMesh } from './common.ts';
 
-export function roadSurface(builder: MeshBuilder, material: THREE.Material, name: string, raised = false): THREE.Mesh {
-  const mesh = raised ? solidMesh(builder, material, name, false) : decalMesh(builder, ORDER.road, material, name);
-  const positions = mesh.geometry.getAttribute('position');
+export function roadAttributes(geometry: THREE.BufferGeometry) {
+  const positions = geometry.getAttribute('position');
   const offsets = new Float32Array(positions.count * 2);
   // ribbon() emits the left and right edge of each cross-section as a pair.
   for (let i = 0; i < positions.count; i += 2) {
@@ -13,15 +12,20 @@ export function roadSurface(builder: MeshBuilder, material: THREE.Material, name
     const z = (positions.getZ(i) - positions.getZ(i + 1)) / 2;
     offsets.set([x, z, -x, -z], i * 2);
   }
-  mesh.geometry.setAttribute('roadOffset', new THREE.BufferAttribute(offsets, 2));
-
   // The lighting normals in a paved ribbon point up. Keep the actual surface plane
   // separately so the widened edges still meet the ground and follow sloped ramps.
-  const lightingNormals = mesh.geometry.getAttribute('normal');
-  mesh.geometry.deleteAttribute('normal');
-  mesh.geometry.computeVertexNormals();
-  mesh.geometry.setAttribute('roadPlane', mesh.geometry.getAttribute('normal'));
-  mesh.geometry.setAttribute('normal', lightingNormals);
+  const surface = new THREE.BufferGeometry();
+  surface.setAttribute('position', positions);
+  surface.setIndex(geometry.index);
+  surface.computeVertexNormals();
+  return { offsets, normals: surface.getAttribute('normal').array };
+}
+
+export function roadSurface(builder: MeshBuilder, material: THREE.Material, name: string, raised = false, saved?: ReturnType<typeof roadAttributes>): THREE.Mesh {
+  const mesh = raised ? solidMesh(builder, material, name, false) : decalMesh(builder, ORDER.road, material, name);
+  const { offsets, normals } = saved ?? roadAttributes(mesh.geometry);
+  mesh.geometry.setAttribute('roadOffset', new THREE.BufferAttribute(offsets, 2));
+  mesh.geometry.setAttribute('roadPlane', new THREE.BufferAttribute(normals, 3));
 
   const viewport = new THREE.Vector2();
   material.onBeforeRender = renderer => { renderer.getSize(viewport); };

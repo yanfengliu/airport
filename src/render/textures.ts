@@ -58,7 +58,9 @@ export function tileNoise(size: number, seed: number, octaves = 4, baseCells = 4
   return out;
 }
 
-function finish(canvas: HTMLCanvasElement, repeat = true): THREE.CanvasTexture {
+type Tile = THREE.CanvasTexture<HTMLCanvasElement | OffscreenCanvas>;
+
+function finish(canvas: Tile['image'], repeat = true): Tile {
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.wrapS = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
@@ -69,7 +71,11 @@ function finish(canvas: HTMLCanvasElement, repeat = true): THREE.CanvasTexture {
   return texture;
 }
 
-function makeCanvas(width: number, height: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+function makeCanvas(width: number, height: number): [HTMLCanvasElement | OffscreenCanvas, CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D] {
+  if (typeof document === 'undefined') {
+    const canvas = new OffscreenCanvas(width, height);
+    return [canvas, canvas.getContext('2d')!];
+  }
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -80,7 +86,7 @@ function makeCanvas(width: number, height: number): [HTMLCanvasElement, CanvasRe
  * A grey-scale detail texture centred on white, meant to multiply a vertex colour: fine grain
  * plus broad blotches, with optional slab joints. `contrast` is the total light-to-dark swing.
  */
-export function detailTexture(seed: number, contrast: number, joints = 0, size = 512): THREE.CanvasTexture {
+export function detailTexture(seed: number, contrast: number, joints = 0, size = 512): Tile {
   const [canvas, ctx] = makeCanvas(size, size);
   const broad = tileNoise(size, seed, 4, 3);
   const fine = tileNoise(size, seed + 101, 3, 48);
@@ -168,14 +174,14 @@ export const laneRibbonWidth = (s: LaneSpec): number => (s.forward + s.back) * s
 export const LANE_PERIOD = 12;
 const DOTS = 3;
 
-const laneGrainCache = new Map<number, Float32Array>();
+const laneGrainCache = new Map<number, Uint8ClampedArray>();
 
 /**
  * Road surface with its paint, one 12 m period long: solid edge lines, dashed lane lines, and a
  * double yellow line between directions. u runs left to right across the road, so with a ribbon
  * built in the direction of travel the opposing lanes are on the left.
  */
-export function laneTexture(spec: LaneSpec): THREE.CanvasTexture {
+export function laneTexture(spec: LaneSpec): Tile {
   const metres = laneRibbonWidth(spec);
   const pxPerMetre = Math.min(20, 512 / metres);
   const width = Math.max(32, Math.round(metres * pxPerMetre));
@@ -183,19 +189,25 @@ export function laneTexture(spec: LaneSpec): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(width, height);
   const seed = 77 + spec.forward * 13 + spec.back * 5;
   let grain = laneGrainCache.get(seed);
-  if (!grain) laneGrainCache.set(seed, (grain = tileNoise(64, seed, 3, 16)));
-  const image = ctx.createImageData(width, height);
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const g = grain[(y % 64) * 64 + (x % 64)];
-      const v = 90 + Math.round((g - 0.5) * 22);
-      const i = (y * width + x) * 4;
-      image.data[i] = v;
-      image.data[i + 1] = v + 1;
-      image.data[i + 2] = v + 4;
-      image.data[i + 3] = 255;
+  if (!grain) {
+    const noise = tileNoise(64, seed, 3, 16);
+    grain = new Uint8ClampedArray(noise.length * 4);
+    for (let i = 0; i < noise.length; i++) {
+      const v = 90 + Math.round((noise[i] - 0.5) * 22);
+      grain[i * 4] = v;
+      grain[i * 4 + 1] = v + 1;
+      grain[i * 4 + 2] = v + 4;
+      grain[i * 4 + 3] = 255;
     }
+    laneGrainCache.set(seed, grain);
   }
+  const image = ctx.createImageData(width, height);
+  for (let y = 0; y < 64; y++) {
+    const at = y * width * 4;
+    image.data.set(grain.subarray(y * 256, y * 256 + Math.min(width, 64) * 4), at);
+    for (let x = 64; x < width; x *= 2) image.data.copyWithin(at + x * 4, at, at + Math.min(width - x, x) * 4);
+  }
+  for (let y = 64; y < height; y *= 2) image.data.copyWithin(y * width * 4, 0, y * width * 4);
   ctx.putImageData(image, 0, 0);
   const line = Math.max(1.5, 0.18 * pxPerMetre);
   const xAt = (metresFromLeft: number): number => metresFromLeft * pxPerMetre;
@@ -231,7 +243,7 @@ export function laneTexture(spec: LaneSpec): THREE.CanvasTexture {
 }
 
 /** White or coloured text on a transparent ground, for paint on pavement and for labels. */
-export function textTexture(text: string, options: { colour?: string; background?: string; font?: string; padding?: number; height?: number } = {}): { texture: THREE.CanvasTexture; aspect: number } {
+export function textTexture(text: string, options: { colour?: string; background?: string; font?: string; padding?: number; height?: number } = {}): { texture: Tile; aspect: number } {
   const height = options.height ?? 128;
   const padding = options.padding ?? 0.12;
   const font = options.font ?? '700 100px "Helvetica Neue", Helvetica, Arial, sans-serif';
@@ -259,28 +271,28 @@ export function textTexture(text: string, options: { colour?: string; background
 
 export interface FacadeTextures {
   /** Wall with a grid of windows; multiplies the building's own colour. u and v are in metres. */
-  windows: THREE.CanvasTexture;
+  windows: Tile;
   /** The same grid with some windows lit, for the emissive channel at night. */
-  windowsLit: THREE.CanvasTexture;
+  windowsLit: Tile;
   /** Parking decks: a slab and a dark opening per level. */
-  decks: THREE.CanvasTexture;
-  decksLit: THREE.CanvasTexture;
+  decks: Tile;
+  decksLit: Tile;
   /** Terminal curtain wall: glass panels between mullions. */
-  glass: THREE.CanvasTexture;
-  glassLit: THREE.CanvasTexture;
+  glass: Tile;
+  glassLit: Tile;
   /** Residential siding/stucco with framed multi-pane windows; multiplies wall vertex colour. */
-  houseWalls?: THREE.CanvasTexture;
-  houseWallsLit?: THREE.CanvasTexture;
+  houseWalls?: Tile;
+  houseWallsLit?: Tile;
   /** Low-rise commercial/retail architectural bays with pilasters and transom windows. */
-  commercial?: THREE.CanvasTexture;
-  commercialLit?: THREE.CanvasTexture;
+  commercial?: Tile;
+  commercialLit?: Tile;
   /** Corrugated metal / tilt-up warehouse panels with upper clerestory glazing. */
-  industrial?: THREE.CanvasTexture;
-  industrialLit?: THREE.CanvasTexture;
+  industrial?: Tile;
+  industrialLit?: Tile;
   /** Staggered residential roof shingles / tiles; multiplies roof vertex colour. */
-  shingles?: THREE.CanvasTexture;
+  shingles?: Tile;
   /** Built-up gravel / TPO commercial roof membrane with panel seams. */
-  flatRoof?: THREE.CanvasTexture;
+  flatRoof?: Tile;
 }
 
 const WINDOW_BAY = 3.5;
@@ -290,12 +302,13 @@ const HOUSE_FLOOR = 2.85;
 const COMMERCIAL_BAY = 3.6;
 
 /** Set a texture so one tile covers `metresU` by `metresV` when u and v are given in metres. */
-function metres(texture: THREE.CanvasTexture, metresU: number, metresV: number): THREE.CanvasTexture {
+function metres(texture: Tile, metresU: number, metresV: number): Tile {
   texture.repeat.set(1 / metresU, 1 / metresV);
   return texture;
 }
 
 export function facadeTextures(): FacadeTextures {
+  if (tiles.windows) return tiles as FacadeTextures;
   const random = lcg(9001);
 
   // Windows: 4 bays by 4 floors per tile (hotels & multi-storey offices) with mullions & spandrel bands.
@@ -668,18 +681,49 @@ export function facadeTextures(): FacadeTextures {
   };
 }
 
-let cachedLawn: THREE.CanvasTexture | null = null;
-let cachedPatchyLawn: THREE.CanvasTexture | null = null;
-let cachedWildLawn: THREE.CanvasTexture | null = null;
-let cachedYardPatch: THREE.CanvasTexture | null = null;
-let cachedYardPaving: THREE.CanvasTexture | null = null;
-let cachedFencePlanks: THREE.CanvasTexture | null = null;
-let cachedSidewalk: THREE.CanvasTexture | null = null;
-let cachedLocalStreet: THREE.CanvasTexture | null = null;
+const tiles: Partial<FacadeTextures> & Partial<Record<'grain' | 'slabs' | 'lawn' | 'patchyLawn' | 'wildLawn' | 'yardPatch' | 'yardPaving' | 'fencePlanks' | 'sidewalk' | 'localStreet', Tile>> = {};
+
+export function grainTexture(): Tile {
+  return tiles.grain ??= detailTexture(11, 0.2);
+}
+
+export function slabTexture(): Tile {
+  return tiles.slabs ??= detailTexture(23, 0.14, 4);
+}
+
+export function surfaceTiles() {
+  return {
+    ...facadeTextures(), grain: grainTexture(), slabs: slabTexture(),
+    lawn: lawnTexture(), patchyLawn: patchyLawnTexture(), wildLawn: wildLawnTexture(),
+    yardPatch: yardPatchTexture(), yardPaving: yardPavingTexture(), fencePlanks: fencePlankTexture(),
+    sidewalk: sidewalkTexture(), localStreet: localStreetTexture(),
+  };
+}
+
+export interface PaintedTile {
+  image: ImageData;
+  u: number;
+  v: number;
+  wrapS: THREE.Wrapping;
+  wrapT: THREE.Wrapping;
+}
+
+/** Preserve the same UV scaling, mipmaps and filtering as a local canvas. */
+export function useTiles(batch: Record<string, PaintedTile>): void {
+  for (const [name, { image, u, v, wrapS, wrapT }] of Object.entries(batch)) {
+    const [canvas, ctx] = makeCanvas(image.width, image.height);
+    ctx.putImageData(image, 0, 0);
+    const tile = finish(canvas);
+    tile.repeat.set(u, v);
+    tile.wrapS = wrapS;
+    tile.wrapT = wrapT;
+    tiles[name as keyof typeof tiles] = tile;
+  }
+}
 
 /** Crisp mowed suburban turf texture (tiles every 6 m, multiplies per-lot lawn vertex colour). */
-export function lawnTexture(): THREE.CanvasTexture {
-  if (cachedLawn) return cachedLawn;
+export function lawnTexture(): Tile {
+  if (tiles.lawn) return tiles.lawn;
   const n = 256;
   const [c, ctx] = makeCanvas(n, n);
   const coarse = tileNoise(n, 7103, 3, 6);
@@ -701,13 +745,13 @@ export function lawnTexture(): THREE.CanvasTexture {
     }
   }
   ctx.putImageData(img, 0, 0);
-  cachedLawn = metres(finish(c), 6, 6);
-  return cachedLawn;
+  tiles.lawn = metres(finish(c), 6, 6);
+  return tiles.lawn;
 }
 
 /** Sun-baked, drought-stressed California lawn with organic dry straw patches and worn thatch (tiles 8 m). */
-export function patchyLawnTexture(): THREE.CanvasTexture {
-  if (cachedPatchyLawn) return cachedPatchyLawn;
+export function patchyLawnTexture(): Tile {
+  if (tiles.patchyLawn) return tiles.patchyLawn;
   const n = 256;
   const [c, ctx] = makeCanvas(n, n);
   const blotch = tileNoise(n, 7517, 3, 4);
@@ -730,13 +774,13 @@ export function patchyLawnTexture(): THREE.CanvasTexture {
     img.data[i * 4 + 3] = 255;
   }
   ctx.putImageData(img, 0, 0);
-  cachedPatchyLawn = metres(finish(c), 8, 8);
-  return cachedPatchyLawn;
+  tiles.patchyLawn = metres(finish(c), 8, 8);
+  return tiles.patchyLawn;
 }
 
 /** Shaggy overgrown backyard grass with coarse tufts, damp shade blotches, and scattered clover/dandelions (tiles 7.5 m). */
-export function wildLawnTexture(): THREE.CanvasTexture {
-  if (cachedWildLawn) return cachedWildLawn;
+export function wildLawnTexture(): Tile {
+  if (tiles.wildLawn) return tiles.wildLawn;
   const n = 256;
   const [c, ctx] = makeCanvas(n, n);
   const shadeField = tileNoise(n, 7817, 3, 5);
@@ -768,13 +812,13 @@ export function wildLawnTexture(): THREE.CanvasTexture {
     ctx.arc(fx, fy, rad, 0, Math.PI * 2);
     ctx.fill();
   }
-  cachedWildLawn = metres(finish(c), 7.5, 7.5);
-  return cachedWildLawn;
+  tiles.wildLawn = metres(finish(c), 7.5, 7.5);
+  return tiles.wildLawn;
 }
 
 /** Soft organic radial alpha-feathered patch texture for dry lawn wear, leaf litter, and dirt scuffs. */
-export function yardPatchTexture(): THREE.CanvasTexture {
-  if (cachedYardPatch) return cachedYardPatch;
+export function yardPatchTexture(): Tile {
+  if (tiles.yardPatch) return tiles.yardPatch;
   const n = 128;
   const [c, ctx] = makeCanvas(n, n);
   const grain = tileNoise(n, 8219, 3, 10);
@@ -801,13 +845,13 @@ export function yardPatchTexture(): THREE.CanvasTexture {
   const tex = finish(c);
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
-  cachedYardPatch = tex;
-  return cachedYardPatch;
+  tiles.yardPatch = tex;
+  return tiles.yardPatch;
 }
 
 /** Light broom-finished residential concrete with subtle expansion joints (tiles every 3.6 m). */
-export function yardPavingTexture(): THREE.CanvasTexture {
-  if (cachedYardPaving) return cachedYardPaving;
+export function yardPavingTexture(): Tile {
+  if (tiles.yardPaving) return tiles.yardPaving;
   const n = 256;
   const [c, ctx] = makeCanvas(n, n);
   const grain = tileNoise(n, 8111, 3, 24);
@@ -826,13 +870,13 @@ export function yardPavingTexture(): THREE.CanvasTexture {
   ctx.fillRect(0, 128, n, 2);
   ctx.fillRect(0, 0, 2, n);
   ctx.fillRect(128, 0, 2, n);
-  cachedYardPaving = metres(finish(c), 3.6, 3.6);
-  return cachedYardPaving;
+  tiles.yardPaving = metres(finish(c), 3.6, 3.6);
+  return tiles.yardPaving;
 }
 
 /** Vertical redwood/cedar privacy-fence planks with board seams and top rail (tiles 2.4 m x 1.8 m). */
-export function fencePlankTexture(): THREE.CanvasTexture {
-  if (cachedFencePlanks) return cachedFencePlanks;
+export function fencePlankTexture(): Tile {
+  if (tiles.fencePlanks) return tiles.fencePlanks;
   const n = 128;
   const [c, ctx] = makeCanvas(n, n);
   const random = lcg(9203);
@@ -852,13 +896,13 @@ export function fencePlankTexture(): THREE.CanvasTexture {
   ctx.fillStyle = 'rgba(24,18,12,0.12)';
   ctx.fillRect(0, 56, n, 4);
   ctx.fillRect(0, n - 12, n, 12);
-  cachedFencePlanks = metres(finish(c), 2.4, 1.8);
-  return cachedFencePlanks;
+  tiles.fencePlanks = metres(finish(c), 2.4, 1.8);
+  return tiles.fencePlanks;
 }
 
 /** Poured concrete sidewalk slabs with 1.5 m expansion joints (ribbon UV: u across width, v = run / 3 m). */
-export function sidewalkTexture(): THREE.CanvasTexture {
-  if (cachedSidewalk) return cachedSidewalk;
+export function sidewalkTexture(): Tile {
+  if (tiles.sidewalk) return tiles.sidewalk;
   const n = 256;
   const [c, ctx] = makeCanvas(n, n);
   const grain = tileNoise(n, 9407, 3, 24);
@@ -885,13 +929,13 @@ export function sidewalkTexture(): THREE.CanvasTexture {
   const tex = finish(c);
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  cachedSidewalk = tex;
-  return cachedSidewalk;
+  tiles.sidewalk = tex;
+  return tiles.sidewalk;
 }
 
 /** Weathered residential street asphalt with wheel-track patina and concrete curb-and-gutter edges. */
-export function localStreetTexture(): THREE.CanvasTexture {
-  if (cachedLocalStreet) return cachedLocalStreet;
+export function localStreetTexture(): Tile {
+  if (tiles.localStreet) return tiles.localStreet;
   const n = 256;
   const [c, ctx] = makeCanvas(n, n);
   const grain = tileNoise(n, 9511, 3, 24);
@@ -931,6 +975,6 @@ export function localStreetTexture(): THREE.CanvasTexture {
   const tex = finish(c);
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  cachedLocalStreet = tex;
-  return cachedLocalStreet;
+  tiles.localStreet = tex;
+  return tiles.localStreet;
 }

@@ -79,8 +79,17 @@ export function buildBuildings(
   yards?: YardPlan,
   models?: Models,
 ): { group: THREE.Group; glows: NightGlow[] } {
-  const group = new THREE.Group();
-  group.name = 'buildings';
+  return drawBuildings(buildingMeshes(data, skip, houses, cut, yards, models), facades, cut, models);
+}
+
+export function buildingMeshes(
+  data: Buildings,
+  skip: (b: Building) => boolean = () => false,
+  houses = true,
+  cut?: CutAway,
+  yards?: YardPlan,
+  models?: Models,
+) {
   const plain = new MeshBuilder();
   const windowed = new MeshBuilder();
   const decks = new MeshBuilder();
@@ -249,6 +258,13 @@ export function buildBuildings(
     }
   }
 
+  return { plain, windowed, decks, roofs, shingled, houseWalls, houseTrim, commercial, industrial, useFoundryHouses, foundryHouses };
+}
+
+export function drawBuildings(data: ReturnType<typeof buildingMeshes>, facades: FacadeTextures, cut?: CutAway, models?: Models) {
+  const { plain, windowed, decks, roofs, shingled, houseWalls, houseTrim, commercial, industrial, useFoundryHouses, foundryHouses } = data;
+  const group = new THREE.Group();
+  group.name = 'buildings';
   const plainMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0 });
   const roofMaterial = new THREE.MeshStandardMaterial({
     vertexColors: true,

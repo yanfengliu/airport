@@ -179,11 +179,12 @@ export function buildFoundryBlocks(
 
 /** Collect Form Foundry prop placements across lots and flush each model into spatial instanced blocks. */
 export class FoundryPropBatcher {
-  private readonly queues = new Map<string, FoundryInstance[]>();
+  readonly queues: Map<string, FoundryInstance[]>;
   private readonly models: Models | undefined;
 
-  constructor(models?: Models) {
+  constructor(models?: Models, queues = new Map<string, FoundryInstance[]>()) {
     this.models = models;
+    this.queues = queues;
   }
 
   has(id: string): boolean {

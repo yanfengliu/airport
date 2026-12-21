@@ -52,8 +52,10 @@ function trackHeading(rail: Rail, station: RailStation): number {
 
 /** The railways; `carried` says where a building carries a viaduct, so that no pier stands there. */
 export function buildRail(rail: Rail, carried: Carried = () => false): THREE.Group {
-  const group = new THREE.Group();
-  group.name = 'rail';
+  return drawRail(railMeshes(rail, carried));
+}
+
+export function railMeshes(rail: Rail, carried: Carried) {
   const structure = new MeshBuilder();
   const columns = new MeshBuilder();
   const running = new MeshBuilder();
@@ -152,6 +154,12 @@ export function buildRail(rail: Rail, carried: Carried = () => false): THREE.Gro
     if (s.kind !== 'caltrain') box(structure, s.x, s.y, roof, roof + 0.6, length / 2 + 2, halfWidth + 1, heading, canopyTone, canopyTone);
   }
 
+  return { structure, columns, running, ballast, steel, platforms, lamps };
+}
+
+export function drawRail({ structure, columns, running, ballast, steel, platforms, lamps }: ReturnType<typeof railMeshes>): THREE.Group {
+  const group = new THREE.Group();
+  group.name = 'rail';
   if (platforms.vertexCount) {
     const lit = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 });
     underRailLights(lit, 0.085);

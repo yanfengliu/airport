@@ -1,6 +1,6 @@
 // Roads: painted on the ground where they are at grade, built as decks on piers where they fly.
 
-import { finishBuild } from '../../shared/build-steps.ts';
+import { finishBuild, type Built } from '../../shared/build-steps.ts';
 import * as THREE from 'three';
 import type { ParapetSuppression } from '../../shared/curb-decks.ts';
 import type { RoadClass, RoadEdge, Roads } from '../../shared/layout.ts';
@@ -13,7 +13,7 @@ import { MeshBuilder, disc, ribbon, shade, type RGB } from '../builder.ts';
 import { roadJunctions, type Corner } from '../road-junctions.ts';
 import { LANE_PERIOD, laneRibbonWidth, laneTexture, localStreetTexture, sidewalkTexture, type LaneSpec } from '../textures.ts';
 import { ORDER, PALETTE, decalMaterial, decalMesh, grainTexture, solidMesh } from './common.ts';
-import { roadSurface } from './road-surface.ts';
+import { roadAttributes, roadSurface } from './road-surface.ts';
 import type { CutAway } from './cut-away.ts';
 import { deck, piers } from './structures.ts';
 
@@ -189,9 +189,16 @@ export function* prepareRoads(
   suppressParapet?: ReadonlyMap<number, ParapetSuppression>,
   cut?: CutAway,
 ): Generator<void, THREE.Group> {
-  const group = new THREE.Group();
-  group.name = 'roads';
+  return drawRoads(yield* roadMeshes(roads, carried, open, suppressParapet, cut), cut);
+}
 
+export function* roadMeshes(
+  roads: Roads,
+  carried: Carried,
+  open: Cuttings['ends'],
+  suppressParapet?: ReadonlyMap<number, ParapetSuppression>,
+  cut?: CutAway,
+) {
   const casing = new MeshBuilder();
   const plain = new MeshBuilder();
   const localRoad = new MeshBuilder();
@@ -410,15 +417,28 @@ export function* prepareRoads(
     }
   }
 
-  const grain = grainTexture();
+  const attributes = new Map<MeshBuilder, ReturnType<typeof roadAttributes>>();
+  return { tileWidth, raisedJunction, casing, plain, localRoad, junction, crosswalks, structure, plainDeck, painted, attributes };
+}
+
+/** A build needs just the triangles when projecting light pools onto roads. */
+export function drawRoads(data: Built<ReturnType<typeof roadMeshes>>, cut?: CutAway, paint = true): THREE.Group {
+  const { tileWidth, raisedJunction, casing, plain, localRoad, junction, crosswalks, structure, plainDeck, painted } = data;
+  const group = new THREE.Group();
+  group.name = 'roads';
+  function surface(builder: MeshBuilder, material: THREE.Material, name: string, raised = false) {
+    if (!paint) data.attributes.set(builder, roadAttributes(builder.build()));
+    return roadSurface(builder, material, name, raised, data.attributes.get(builder));
+  }
+  const grain = paint ? grainTexture() : null;
   if (raisedJunction.vertexCount) {
-    const map = laneTexture({ forward: 1, back: 0, laneWidth: tileWidth, shoulder: 0, left: 'none', right: 'none' });
-    map.wrapS = THREE.RepeatWrapping;
+    const map = paint ? laneTexture({ forward: 1, back: 0, laneWidth: tileWidth, shoulder: 0, left: 'none', right: 'none' }) : null;
+    if (map) map.wrapS = THREE.RepeatWrapping;
     group.add(solidMesh(raisedJunction, new THREE.MeshLambertMaterial({ map }), 'road-raised-junctions', false));
   }
-  group.add(decalMesh(casing, ORDER.roadCasing, decalMaterial({ map: sidewalkTexture() }), 'road-casing'));
-  group.add(roadSurface(plain, decalMaterial({ map: grain }), 'road-plain'));
-  if (localRoad.vertexCount) group.add(roadSurface(localRoad, decalMaterial({ map: localStreetTexture() }), 'road-local'));
+  group.add(decalMesh(casing, ORDER.roadCasing, decalMaterial({ map: paint ? sidewalkTexture() : null }), 'road-casing'));
+  group.add(surface(plain, decalMaterial({ map: grain }), 'road-plain'));
+  if (localRoad.vertexCount) group.add(surface(localRoad, decalMaterial({ map: paint ? localStreetTexture() : null }), 'road-local'));
   group.add(decalMesh(junction, ORDER.junction, decalMaterial({ map: grain }), 'road-junctions'));
   if (crosswalks.vertexCount) group.add(decalMesh(crosswalks, ORDER.paint, decalMaterial(), 'road-crosswalks'));
   const deckMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 });
@@ -428,26 +448,26 @@ export function* prepareRoads(
   // A deck's running surface is lit as the ground's is, so that a road is one colour where it comes
   // down off a deck: the sky's light on the solid things of the scene is not on what is painted
   // on the ground, and would make every deck paler than the road either side of it.
-  const plainDecks = roadSurface(plainDeck, new THREE.MeshLambertMaterial({ vertexColors: true, map: grain }), 'road-plain-decks', true);
+  const plainDecks = surface(plainDeck, new THREE.MeshLambertMaterial({ vertexColors: true, map: grain }), 'road-plain-decks', true);
   group.add(plainDecks);
   cut?.twin(plainDecks, plainDeck);
   // The layers in their order: on the ground by being drawn one after another, on a deck by each
   // standing a hair nearer the eye than the one below. Entries that differ only in `layer` share
   // one CanvasTexture so identical road specs are neither painted nor uploaded twice.
-  const laneTextures = new Map<string, THREE.CanvasTexture>();
+  const laneTextures = new Map<string, ReturnType<typeof laneTexture>>();
   for (const [key, entry] of [...painted].sort((p, q) => p[1].layer - q[1].layer)) {
     const specKey = key.slice(0, key.lastIndexOf('|'));
     let texture = laneTextures.get(specKey);
-    if (!texture) laneTextures.set(specKey, (texture = laneTexture(entry.spec)));
+    if (paint && !texture) laneTextures.set(specKey, (texture = laneTexture(entry.spec)));
     if (entry.ground.vertexCount) {
-      const mesh = roadSurface(entry.ground, decalMaterial({ map: texture }), `road-${key}`);
+      const mesh = surface(entry.ground, decalMaterial({ map: texture }), `road-${key}`);
       mesh.renderOrder = ORDER.road + entry.layer / 4;
       group.add(mesh);
     }
     if (entry.raised.vertexCount) {
       const nearer = entry.layer - LAYER.lesser;
-      const material = new THREE.MeshLambertMaterial({ map: texture, polygonOffset: nearer !== 0, polygonOffsetFactor: -nearer, polygonOffsetUnits: -2 * nearer });
-      const raised = roadSurface(entry.raised, material, `road-deck-${key}`, true);
+      const material = new THREE.MeshLambertMaterial({ map: texture ?? null, polygonOffset: nearer !== 0, polygonOffsetFactor: -nearer, polygonOffsetUnits: -2 * nearer });
+      const raised = surface(entry.raised, material, `road-deck-${key}`, true);
       group.add(raised);
       cut?.twin(raised, entry.raised);
     }

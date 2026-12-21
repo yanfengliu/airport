@@ -1,8 +1,6 @@
-import { fetchAssets, type AssetRequest } from './preload.ts';
+import { fetchArchive } from './preload.ts';
 
-onmessage = async ({ data }: MessageEvent<AssetRequest>) => {
-  const assets = await fetchAssets(data);
-  const transfer = assets.models.map(model => model.data);
-  if (assets.bytes) transfer.push(assets.bytes);
-  postMessage(assets, { transfer });
+onmessage = async ({ data }: MessageEvent<string>) => {
+  const archive = await fetchArchive(data).catch(() => null);
+  postMessage(archive, { transfer: archive ? [archive] : [] });
 };
