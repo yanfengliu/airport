@@ -13,6 +13,8 @@ npm run dev
 
 Then open the address Vite prints. `npm run build && npm run preview` serves the production build instead.
 
+The first development start or build prepares the default 08:30 airport under `artifacts/startup/`. The cache is keyed by the simulation and map inputs. The browser can open straight into the running morning, drawing the distant view first while it builds street details. Custom times, schedules and weather use the regular simulation warm-up.
+
 The page takes a few parameters: `t=14:30` starts at that time of day, `seed=7` picks the day's schedule, `view=terminals` a camera preset, `gate=B20` frames the gate and its bridge on the departures level, `speed=15` the speed, `weather=fog` the weather (`clear`, `low-cloud`, `fog`, `storm`), `inside=departures` the cut-away view, `board=1` opens the flight board and `ops=0` closes the operations panel.
 
 ## Controls

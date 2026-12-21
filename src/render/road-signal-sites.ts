@@ -1,5 +1,6 @@
 // Work in the fitted road coordinates. The signal controls a particular incoming link, even when
 // its mast stands across a large intersection made of several links.
+import { finishBuild } from '../shared/build-steps.ts';
 import type { RoadEdge, Roads } from '../shared/layout.ts';
 import { pavingOf, pavingPieces, type Paving } from '../shared/paving.ts';
 import { inColumn, pierColumns, pierSpots, roadOnDeck, type PierColumn } from '../shared/piers.ts';
@@ -153,6 +154,10 @@ function visibleFrom(paving: Paving, columns: readonly PierColumn[], mast: Mast,
 /** A mast on the receiving street, facing the approaching traffic. Follow the straight path through
  * the junction rather than extending the incoming line across a bend or an unrelated bridge. */
 export function signalSites(roads: Roads, net: RoadNet, supports?: readonly PierColumn[]): SignalSite[] {
+  return finishBuild(prepareSignals(roads, net, supports));
+}
+
+export function* prepareSignals(roads: Roads, net: RoadNet, supports?: readonly PierColumn[]): Generator<void, SignalSite[]> {
   const paving = pavingOf(roads.edges);
   const columns = supports ?? roads.edges.filter(roadOnDeck).flatMap((e) => {
     const width = roadWidth(e);
@@ -170,8 +175,10 @@ export function signalSites(roads: Roads, net: RoadNet, supports?: readonly Pier
   }
   const occupied: Point[] = [], sites: SignalSite[] = [];
   const panels = pavingPieces(roads.edges.filter((e) => !covered.has(e) && !e.tunnel && e.cls !== 'airside')).filter((p) => p.length === 12);
+  let batch = 0;
   for (const link of net.links) {
     if (!link.signal || roads.edges[link.edge].tunnel) continue;
+    if (++batch % 32 === 0) yield;
     // Keep the downstream edge 1 cm inside its strip to allow for mesh-coordinate rounding.
     const stop = link.len - link.hold - 0.01;
     // An 18-inch stop bar immediately before the driver's line, split at any grade break.

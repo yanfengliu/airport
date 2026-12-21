@@ -4,6 +4,7 @@
 // door, redwood privacy fences, raised decks, patios, umbrellas, pools, garden sheds, GPU-instanced
 // trees and shrubs in frustum-culled spatial blocks, and parked family cars in driveways.
 
+import { finishBuild } from '../../shared/build-steps.ts';
 import * as THREE from 'three';
 import type { SeatSpot, YardActivitySpot } from '../../shared/city-life.ts';
 import { PARKED_MODELS, type ParkedCar } from '../../shared/parking.ts';
@@ -751,6 +752,10 @@ class FenceDeduper {
  * When `models` includes Form Foundry yard props & trees, renders GPU-instanced Form Foundry meshes.
  */
 export function buildResidentialYards(plan: YardPlan, models?: Models): ResidentialYards {
+  return finishBuild(prepareYards(plan, models));
+}
+
+export function* prepareYards(plan: YardPlan, models?: Models): Generator<void, ResidentialYards> {
   const group = new THREE.Group();
   group.name = 'residential-yards';
 
@@ -858,7 +863,9 @@ export function buildResidentialYards(plan: YardPlan, models?: Models): Resident
     cars: 0,
   };
 
+  let batch = 0;
   for (const lot of plan.lots) {
+    if (++batch % 500 === 0) yield;
     if (lot.frontFace === 'none') continue;
     if (lot.frontReach < 0.3 && lot.backReach < 0.3 && lot.leftReach < 0.3 && lot.rightReach < 0.3) continue;
     stats.yards += 1;

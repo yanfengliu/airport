@@ -1,3 +1,4 @@
+import { openingAsset } from './tools/startup/plugin.ts';
 import { configDefaults, defineConfig } from 'vitest/config';
 
 /**
@@ -33,6 +34,7 @@ const TESTS = { environment: 'node', testTimeout: 180_000, hookTimeout: 180_000 
 
 export default defineConfig({
   base: './',
+  plugins: [openingAsset()],
   build: {
     target: 'es2023',
     chunkSizeWarningLimit: 2000,

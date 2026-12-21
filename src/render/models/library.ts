@@ -65,20 +65,6 @@ export interface Model {
 
 export type Models = ReadonlyMap<string, Model>;
 
-export async function loadModels(base = `${import.meta.env.BASE_URL}models/`): Promise<Models> {
-  const banks = await Promise.all(['', 'foundry/'].map(async folder => {
-    const response = await fetch(base + folder + 'index.json');
-    if (!response.ok) throw new Error('Could not load '+folder+' model index ('+response.status+')');
-    const index = await response.json() as {models: ModelInfo[]};
-    return Promise.all(index.models.map(async info => {
-      const file = await fetch(base + folder + info.file);
-      if (!file.ok) throw new Error('Could not load '+info.file+' ('+file.status+')');
-      return [info.id, decode(info, await file.arrayBuffer())] as const;
-    }));
-  }));
-  return new Map(banks.flat());
-}
-
 /** The credits for every model, one line each, as CC BY asks. */
 export function credits(models: Models): string[] {
   return [...models.values()].map((m) => m.info.credit);

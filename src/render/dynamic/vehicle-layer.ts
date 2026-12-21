@@ -87,7 +87,12 @@ export class VehicleLayer {
   private readonly contact: RoadContact;
   /** Ground contacts of the truck in both kits. Forward, left, in metres. */
   private readonly truckTread: number[] = [];
-  private readonly beams?: HeadlightBeams;
+  private beams?: HeadlightBeams;
+
+  attachBeams(beams: HeadlightBeams): void {
+    this.beams = beams;
+    this.group.add(beams.mesh);
+  }
   private readonly blockers = new BeamObstacles();
   private readonly shade = new VehicleShade();
   /** Vehicles are skipped when the camera is too far for them to cover a pixel. */
@@ -97,8 +102,7 @@ export class VehicleLayer {
 
   constructor(models: Models = new Map(), roads?: Roads, beams?: HeadlightBeams) {
     this.contact = new RoadContact(roads);
-    this.beams = beams;
-    if (beams) this.group.add(beams.mesh);
+    if (beams) this.attachBeams(beams);
     this.group.name = 'vehicles';
     const fleet = (id: string, paint: number[], length: number, stretchOnly = false): Fleet | null => {
       const model = models.get(id);

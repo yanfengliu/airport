@@ -8,14 +8,21 @@ export interface LoadedLayout {
   provenance: Provenance;
 }
 
+async function section<T>(name: string): Promise<T> {
+  const response = await fetch(`${import.meta.env.BASE_URL}data/${name}.json`);
+  if (!response.ok) throw new Error(`Could not load ${name}.json (${response.status})`);
+  return response.json();
+}
+
+export function loadProvenance(): Promise<Provenance> {
+  return section('provenance');
+}
+
 export async function loadLayout(onProgress: (done: number, total: number) => void): Promise<LoadedLayout> {
-  const base = `${import.meta.env.BASE_URL}data/`;
   const total = LAYOUT_FILES.length + 1;
   let done = 0;
   const get = async <T,>(name: string): Promise<T> => {
-    const response = await fetch(`${base}${name}.json`);
-    if (!response.ok) throw new Error(`Could not load ${name}.json (${response.status})`);
-    const data = (await response.json()) as T;
+    const data = await section<T>(name);
     done += 1;
     onProgress(done, total);
     return data;

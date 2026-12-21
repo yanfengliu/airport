@@ -2,6 +2,7 @@
 // Pure geometry (no Three.js or DOM) so both the renderer and deterministic tests share one source
 // of truth for house street fronts, non-overlapping lot bounds, and road/building clearance checks.
 
+import { finishBuild } from '../../shared/build-steps.ts';
 import type { Building, Layout, PolygonData, RoadClass } from '../../shared/layout.ts';
 import { ELEVATED_FROM, roadWidth } from '../../shared/road-spec.ts';
 import { insidePolygon } from '../../sim/terminal/fittings.ts';
@@ -280,6 +281,13 @@ export function planResidentialYards(
   layout: Pick<Layout, 'buildings' | 'roads' | 'land' | 'rail' | 'terminals'>,
   skip: (b: Building) => boolean = () => false,
 ): YardPlan {
+  return finishBuild(prepareYardPlan(layout, skip));
+}
+
+export function* prepareYardPlan(
+  layout: Pick<Layout, 'buildings' | 'roads' | 'land' | 'rail' | 'terminals'>,
+  skip: (b: Building) => boolean = () => false,
+): Generator<void, YardPlan> {
   // 1. Index all ground-level road segments.
   const segs: StreetSegment[] = [];
   const segGrid = new Map<number, number[]>();
@@ -579,7 +587,9 @@ export function planResidentialYards(
   const byBoxIndex = new Map<number, HouseLot>();
   const byBuilding = new Map<Building, HouseLot>();
 
+  let batch = 0;
   for (const h of rawHouses) {
+    if (++batch % 840 === 0) yield;
     const isShed = h.hl < 2.6 || h.hw < 2.2 || h.height < 4.2;
     nearStamp += 1;
     const obsIds = nearbyObs(h.x, h.y, nearStamp);

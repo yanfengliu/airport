@@ -128,7 +128,8 @@ export class Stage {
    * the camera looks at. `focus` is that point in three.js space; `reach` is how far from it
    * shadows should extend, in metres.
    */
-  update(secondsOfDay: number, focus: THREE.Vector3, reach: number): void {
+  update(secondsOfDay: number, focus: THREE.Vector3, reach: number, detailed = true): void {
+    this.renderer.shadowMap.enabled = detailed;
     const sun = sunAt(secondsOfDay);
     const day = daylight(secondsOfDay);
     this.day = day;

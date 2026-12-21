@@ -1,5 +1,6 @@
 // Roads: painted on the ground where they are at grade, built as decks on piers where they fly.
 
+import { finishBuild } from '../../shared/build-steps.ts';
 import * as THREE from 'three';
 import type { ParapetSuppression } from '../../shared/curb-decks.ts';
 import type { RoadClass, RoadEdge, Roads } from '../../shared/layout.ts';
@@ -178,6 +179,16 @@ export function buildRoads(
   suppressParapet?: ReadonlyMap<number, ParapetSuppression>,
   cut?: CutAway,
 ): THREE.Group {
+  return finishBuild(prepareRoads(roads, carried, open, suppressParapet, cut));
+}
+
+export function* prepareRoads(
+  roads: Roads,
+  carried: Carried = () => false,
+  open: Cuttings['ends'] = [],
+  suppressParapet?: ReadonlyMap<number, ParapetSuppression>,
+  cut?: CutAway,
+): Generator<void, THREE.Group> {
   const group = new THREE.Group();
   group.name = 'roads';
 
@@ -288,7 +299,9 @@ export function buildRoads(
       }
     }
   }
+  let batch = 0;
   for (let i = 0; i < roads.edges.length; i += 1) {
+    if (++batch % 1100 === 0) yield;
     const e = roads.edges[i];
     if (joined.has(e)) continue;
     if (!e.tunnel || passageOnTheGround(e)) lay(e, suppressParapet?.get(i), cut?.over.segments.get(i));

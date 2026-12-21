@@ -191,13 +191,13 @@ export class AircraftLayer {
    * Place every aircraft; `alpha` is how far the frame is between the last two simulation steps.
    * With `lights`, each aircraft also shows its navigation lights, beacon, strobes and landing light.
    */
-  update(aircraft: readonly Aircraft[], alpha: number, lights: Lights | null = null, now = 0, rampJob?: RampJobLookup, cut?: CabinCut): void {
+  update(aircraft: readonly Aircraft[], alpha: number, lights: Lights | null = null, now = 0, rampJob?: RampJobLookup, cut?: CabinCut, doors = true): void {
     this.displayed.clear();
     this.roomFrame.visible = false;
     for (const entry of this.meshes.values()) entry.ids.length = 0;
     for (const a of aircraft) {
       if (a.phase === 'gone') continue;
-      const entry = this.bodyFor(a, now, rampJob, cut);
+      const entry = doors || cut ? this.bodyFor(a, now, rampJob, cut) : this.meshes.get(a.type.id);
       if (!entry || entry.ids.length >= CAPACITY) continue;
       const index = entry.ids.length;
       entry.ids.push(a.id);

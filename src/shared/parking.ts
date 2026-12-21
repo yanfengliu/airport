@@ -8,6 +8,7 @@
 // The roof of a multi-storey car park is a lot as well, but what its stalls are depends on how the
 // building is drawn, so those are made beside the drawing (src/render/static/garage-decks.ts).
 
+import { finishBuild } from './build-steps.ts';
 import type { Layout, PolygonData } from './layout.ts';
 import { roadWidth } from './road-spec.ts';
 import { CAR_PAINT, PLAIN_PAINTS, PLAIN_SHARE } from './vehicle-paint.ts';
@@ -434,6 +435,10 @@ const lots = new WeakMap<object, ParkingLot[]>();
  * smaller patch the map draws over its lot, another car park included: that one lays out its own.
  */
 export function parkingLots(layout: Pick<Layout, 'land' | 'roads' | 'buildings' | 'terminals' | 'airfield'>): ParkingLot[] {
+  return finishBuild(prepareLots(layout));
+}
+
+export function* prepareLots(layout: Pick<Layout, 'land' | 'roads' | 'buildings' | 'terminals' | 'airfield'>): Generator<void, ParkingLot[]> {
   const cached = lots.get(layout.land);
   if (cached) return cached;
   const CELL = 40;
@@ -500,8 +505,10 @@ export function parkingLots(layout: Pick<Layout, 'land' | 'roads' | 'buildings' 
   const surfaces = layout.land.surfaces;
   const boxes2 = surfaces.map((sf) => boxOf(sf.poly.outer));
   const result: ParkingLot[] = [];
-  surfaces.forEach((surface, index) => {
-    if (surface.kind !== 'parking') return;
+  let batch = 0;
+  for (const [index, surface] of surfaces.entries()) {
+    if (surface.kind !== 'parking') continue;
+    if (++batch % 24 === 0) yield;
     const [x0, y0, x1, y1] = boxes2[index];
     // Smaller patches drawn over this lot.
     const over: { poly: PolygonData; x0: number; y0: number; x1: number; y1: number }[] = [];
@@ -528,7 +535,7 @@ export function parkingLots(layout: Pick<Layout, 'land' | 'roads' | 'buildings' 
     };
     const stalls = layOutStalls(surface.poly, ground);
     result.push({ surface: index, name: surface.name, poly: surface.poly, stalls, doors: doorsOf(stalls) });
-  });
+  }
   lots.set(layout.land, result);
   return result;
 }
