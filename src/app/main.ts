@@ -249,12 +249,14 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     yield;
     const pedestrians = new StreetPedestrianLayer(scenery?.pedestrians ?? planStreetPedestrians(layout), models);
     yield;
+    // Finishing the world moves the ground out of the preview. Do all
+    // yielding work first so that the handoff happens in a single frame.
+    const lots = scenery ? [] : yield* prepareLots(layout);
     const full = yield* prepareStaticWorld(layout, models, signals, base, scenery?.streets, sim.terminals?.plan.curbDecks);
     if (opening && !overview) stage.renderer.compile(full.group, stage.camera, stage.scene);
     if (scenery) {
       parked = new ParkedCars(scenery.parking, scenery.cars, models);
     } else {
-      const lots = yield* prepareLots(layout);
       const kit = full.kit;
       const spaces = [...lots, ...garageRoofs(layout, kit?.placements ?? [], kit?.replaced ?? new Set())];
       parked = new ParkedCars(spaces, [...parkedCars(spaces), ...full.drivewayCars], models);

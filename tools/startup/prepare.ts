@@ -9,6 +9,10 @@ import { WEATHER_PRESETS } from '../../src/sim/weather.ts';
 import { simuFingerprint } from '../simu.ts';
 import { writeOpening } from './encode.ts';
 
+export const SKY_INPUTS = [
+  'src/render/stage.ts', 'src/render/reflections.ts', 'tools/scenery/sky.ts', 'tools/scenery/capture-sky.ts',
+];
+
 function addFiles(root: string, hash: Hash, folders: string[]): Hash {
   for (const folder of folders) {
     const base = join(root, folder);
@@ -30,9 +34,7 @@ export function fingerprints(root: string) {
     'package-lock.json', 'src/sim', 'src/shared', 'public/data', 'tools/startup',
   ]);
   const geometry = key(addFiles(root, common.copy(), ['src/render', 'tools/scenery/prepare.ts', 'public/models']));
-  const sky = key(addFiles(root, common.copy(), [
-    'src/render/stage.ts', 'src/render/reflections.ts', 'tools/scenery/sky.ts', 'tools/scenery/capture-sky.ts',
-  ]));
+  const sky = key(addFiles(root, common.copy(), SKY_INPUTS));
   return { opening: key(common), library: geometry, scenery: geometry, sky };
 }
 

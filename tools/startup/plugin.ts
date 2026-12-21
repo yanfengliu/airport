@@ -10,8 +10,9 @@ import { gzip } from 'node:zlib';
 import { normalizePath, type HtmlTagDescriptor, type Plugin } from 'vite';
 import { prepareLibrary, prepareScenery } from '../scenery/prepare.ts';
 import { prepareSky } from '../scenery/sky.ts';
-import { fingerprints } from './prepare.ts';
+import { fingerprints, SKY_INPUTS } from './prepare.ts';
 
+const OPENING_WORKER = 'tools/startup/opening.worker.ts';
 const generators = { opening: prepareOpening, library: prepareLibrary, scenery: prepareScenery, sky: prepareSky };
 type Kind = keyof typeof generators;
 interface Asset {
@@ -25,7 +26,7 @@ const compress = promisify(gzip);
 // Only on a cache miss. The longest job, simulating the opening, can run
 // alongside all the mesh and reflection work. Node 24 runs this TS directly.
 async function prepareOpening(root: string): Promise<Uint8Array> {
-  const worker = new Worker(join(root, 'tools/startup/opening.worker.ts'), { workerData: root });
+  const worker = new Worker(join(root, OPENING_WORKER), { workerData: root });
   try {
     const [bytes] = await once(worker, 'message');
     return bytes;
@@ -68,6 +69,14 @@ export function openingAsset(): Plugin {
     configResolved(config) {
       build = config.command === 'build';
       root = config.root;
+      // The worker and the sky's browser bundle are loaded by path. Vite
+      // cannot discover their inputs by following imports from vite.config.
+      if (!build) {
+        for (const file of [OPENING_WORKER, ...SKY_INPUTS]) {
+          const path = normalizePath(join(root, file));
+          if (!config.configFileDependencies.includes(path)) config.configFileDependencies.push(path);
+        }
+      }
       const keys = fingerprints(root);
       assets = (Object.keys(generators) as Kind[]).map(kind => {
         // Keep the URL binary so each browser worker can inflate its own

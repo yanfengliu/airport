@@ -1158,6 +1158,24 @@ try {
   await pausedPictures(page, `http://127.0.0.1:${server.address().port}`, (r) =>
     check(`paused, nothing moves: ${r.name}`, stoodStill(r),
       `the clock ran ${r.clock} s; ${r.pixels} pixels and ${r.changed.length} of ${r.objects} objects changed${r.changed.length ? ` (${r.changed.slice(0, 4).join(', ')})` : ''}; ${r.still} people standing in view, ${r.flashing} lights that flash${r.needs.flashing ? (r.night ? ', by night' : ', but by day') : ''}`));
+
+  // Check every frame of a live rebuild, including the switch to the full scene.
+  let interrupted = false;
+  await page.route('**/scenery-*.bin', route => {
+    interrupted = true;
+    return route.fulfill({ contentType: 'application/octet-stream', body: Buffer.from([31, 139, 8]) });
+  });
+  await page.goto(`http://127.0.0.1:${server.address().port}/?capture=1&speed=0`);
+  const rebuild = await (await page.waitForFunction(() => {
+    const app = window.__sfo;
+    if (!app?.ready) return;
+    const sample = window.rebuildSample ??= { previews: 0, gaps: 0 };
+    if (!app.stage.scene.getObjectByName('ground')) sample.gaps++;
+    if (app.world) return sample;
+    sample.previews++;
+  }, null, { polling: 'raf', timeout: 120_000 })).jsonValue();
+  await check('interrupted scenery download keeps the ground in every frame',
+    interrupted && rebuild.previews > 0 && !rebuild.gaps, JSON.stringify(rebuild));
 } catch (error) {
   results.push({ name: 'run', ok: false, detail: error.message });
   console.log(`FAIL  ${error.message}`);
