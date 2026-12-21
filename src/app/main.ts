@@ -33,7 +33,7 @@ import { CEILING } from '../render/models/cabin-bin.ts';
 import { decode, type Models } from '../render/models/library.ts';
 import { Stage, approachHaze, hazeFor } from '../render/stage.ts';
 import { useTiles, type PaintedTile } from '../render/textures.ts';
-import { readLibrary, readScenery, type Scenery } from '../render/scenery.ts';
+import { readLibrary, readScenery, type Library, type Scenery } from '../render/scenery.ts';
 import { buildOverview } from '../render/static/overview.ts';
 import { buildBase, lampLevel, prepareStaticWorld, type StaticWorld } from '../render/world.ts';
 import { disposeSheet, fightingSheet } from '../render/fighting-sheet.ts';
@@ -99,7 +99,7 @@ function progress(fraction: number, text: string): void {
 
 const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
 
-async function decodeModels(assets: Assets): Promise<Models> {
+async function decodeModels(assets: Assets): Promise<{ models: Models; base?: Library['base'] }> {
   const library = await assets.library;
   if (library) {
     try {
@@ -110,10 +110,10 @@ async function decodeModels(assets: Assets): Promise<Models> {
   }
   try {
     const files = await fetchModels(assets.base + 'models/');
-    return new Map(files.map(({ info, data }) => [info.id, decode(info, data)]));
+    return { models: new Map(files.map(({ info, data }) => [info.id, decode(info, data)])) };
   } catch (error) {
     console.warn('Could not decode models', error);
-    return new Map();
+    return { models: new Map() };
   }
 }
 
@@ -137,9 +137,9 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
   const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
   const stage = new Stage({ canvas, preserveDrawingBuffer: params.has('capture') });
   const panoramic = opening && (params.get('view') ?? 'overview') === 'overview' && !params.has('gate') && !params.has('inside');
-  if (panoramic) {
+  if (opening) {
     // Filter the sky for reflections while the worker fetches the airport.
-    stage.update(secondsOfDay, new THREE.Vector3(), 2600);
+    stage.update(secondsOfDay, new THREE.Vector3(), 2600, true, await assets.sky);
     stage.renderer.compile(stage.scene, stage.camera);
   }
   const camera = new MapCamera(stage.camera, canvas);
@@ -162,18 +162,8 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     ? { layout: initial.layout, provenance: await provenanceLoading ?? await loadProvenance() }
     : await load();
   t = mark('layout', t);
-  const models = await bank;
+  const { models, base: airport } = await bank;
   t = mark('decodeModels', t);
-  const streets = await assets.scenery;
-  let scenery: Scenery | undefined;
-  if (streets && models.size) {
-    try {
-      scenery = readScenery(streets);
-    } catch (error) {
-      console.warn('Rebuilding streets from the map', error);
-    }
-  }
-  t = mark('scenery', t);
   const [west, south, east, north] = layout.land.bounds;
   // The camera looks at mapped ground, short of its edges, never past them at nothing.
   const EDGE = 500;
@@ -201,12 +191,8 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
   progress(0.85, 'Building the scene…');
   const painted = await tiles;
   if (painted) useTiles(painted);
-  const base = buildBase(layout, models);
-  let overview = panoramic && !scenery ? buildOverview(layout) : null;
-  if (overview) {
-    stage.scene.add(base.group, overview.group);
-    stage.renderer.compile(stage.scene, stage.camera);
-  }
+  const base = buildBase(layout, models, airport);
+  if (opening) stage.renderer.compile(base.group, stage.camera, stage.scene);
   t = mark('staticWorld', t);
   /** Simulated seconds owed to the simulation, less than one step. */
   let owed = 0;
@@ -216,7 +202,20 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
   const rampJob = (visitId: number, now: number) => sim.terminals?.currentRampJob(visitId, now);
   const bridgeLayer = new BridgeLayer(base.bridges.ends, models);
   const showBridgeInterior = bridgeCutaway(base.bridges.group, bridgeLayer.group);
-  const vehicleLayer = new VehicleLayer(models, layout.roads);
+  const apron = [aircraftLayer.group, gseLayer.group, baggageLogisticsLayer.group, bridgeLayer.group];
+  if (opening) for (const group of apron) stage.renderer.compile(group, stage.camera, stage.scene);
+  t = mark('traffic', t);
+  const streets = await assets.scenery;
+  let scenery: Scenery | undefined;
+  if (streets && models.size) {
+    try {
+      scenery = readScenery(streets);
+    } catch (error) {
+      console.warn('Rebuilding streets from the map', error);
+    }
+  }
+  t = mark('scenery', t);
+  const vehicleLayer = new VehicleLayer(models, scenery?.contact ?? layout.roads);
   const garageCarLayer = new GarageCarLayer(models);
   // The traffic keeps how far along its road each vehicle is; where that is on the ground is
   // worked out for the instant drawn. One poser for each run of the day, since each has its roads.
@@ -232,6 +231,10 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
   // first near draw). Each level inside the terminals is built the first time it is shown
   // (`Interiors.show`), so the outside loads light and the first look inside waits for that level alone.
   const peopleLayer = new PeopleLayer(60_000, models);
+  const traffic = [vehicleLayer.group, garageCarLayer.group, trainLayer.group, railPassengers.group, peopleLayer.group, selectionPathLayer.group];
+  if (opening) for (const group of traffic) stage.renderer.compile(group, stage.camera, stage.scene);
+  let overview = panoramic && !scenery ? buildOverview(layout) : null;
+  if (overview) stage.scene.add(base.group, overview.group);
   let world: StaticWorld | undefined;
   let roadSignals: RoadSignals | undefined;
   let parked: ParkedCars | undefined;
@@ -247,6 +250,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     const pedestrians = new StreetPedestrianLayer(scenery?.pedestrians ?? planStreetPedestrians(layout), models);
     yield;
     const full = yield* prepareStaticWorld(layout, models, signals, base, scenery?.streets, sim.terminals?.plan.curbDecks);
+    if (opening && !overview) stage.renderer.compile(full.group, stage.camera, stage.scene);
     if (scenery) {
       parked = new ParkedCars(scenery.parking, scenery.cars, models);
     } else {
@@ -275,7 +279,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     interiors = buildInteriors(layout, sim.terminals!, models, []);
     stage.scene.add(interiors.departures, interiors.arrivals, interiors.baggage);
   };
-  stage.scene.add(aircraftLayer.group, gseLayer.group, baggageLogisticsLayer.group, bridgeLayer.group, vehicleLayer.group, garageCarLayer.group, trainLayer.group, railPassengers.group, peopleLayer.group, selectionPathLayer.group);
+  stage.scene.add(...apron, ...traffic);
   if (overview) stage.renderer.compile(stage.scene, stage.camera);
   t = mark('dynamicLayers', t);
   let inside: Inside = 'off';
@@ -1053,9 +1057,16 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
   const tFirstDraw = performance.now();
   updateSceneForFrame(0);
   const tCompile = mark('firstUpdate', tFirstDraw);
-  // Compile WebGL programs in parallel across worker threads (KHR_parallel_shader_compile) before the first draw.
-  if (world) await stage.renderer.compileAsync(stage.scene, stage.camera);
-  const tRender = mark('compileAsync', tCompile);
+  // Resolve shader bindings together. A first use between geometry uploads would
+  // otherwise force a round trip to the GPU for each new material.
+  if (world) {
+    stage.renderer.compile(stage.scene, stage.camera);
+    for (const program of stage.renderer.info.programs ?? []) {
+      program.getUniforms();
+      program.getAttributes();
+    }
+  }
+  const tRender = mark('programs', tCompile);
   finishDrawFrame(0);
   mark('firstRender', tRender);
   mark('firstDraw', tFirstDraw);

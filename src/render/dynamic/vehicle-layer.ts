@@ -100,8 +100,8 @@ export class VehicleLayer {
   /** Where not to draw a vehicle: at (x, y), `z` metres up, as on a deck the Arrivals view leaves out (static/cut-away.ts). */
   hidden: ((x: number, y: number, z: number) => boolean) | null = null;
 
-  constructor(models: Models = new Map(), roads?: Roads, beams?: HeadlightBeams) {
-    this.contact = new RoadContact(roads);
+  constructor(models: Models = new Map(), roads?: Roads | RoadContact, beams?: HeadlightBeams) {
+    this.contact = roads instanceof RoadContact ? roads : new RoadContact(roads);
     if (beams) this.attachBeams(beams);
     this.group.name = 'vehicles';
     const fleet = (id: string, paint: number[], length: number, stretchOnly = false): Fleet | null => {

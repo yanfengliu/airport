@@ -106,19 +106,19 @@ export function houseSlotsOf(model: Model): { wallSlots: number[]; glassSlots: n
  * Split a list of Form Foundry model placements into frustum-culled `blockSize x blockSize`
  * spatial `InstancedMesh` blocks using exact map-to-world `placement()` transforms.
  */
-export function buildFoundryBlocks(
-  name: string,
-  model: Model,
-  material: THREE.Material,
-  instances: readonly FoundryInstance[],
-  blockSize = 320,
-  castShadow = true,
-  useColor = false,
-): THREE.Group {
-  const group = new THREE.Group();
-  group.name = name;
-  if (!instances.length) return group;
+interface Block {
+  key: string;
+  matrices: Float32Array;
+  colors: Float32Array | null;
+  cx: number;
+  cy: number;
+  cz: number;
+  halfDiag: number;
+  maxScale: number;
+}
 
+export function planBlocks(instances: readonly FoundryInstance[], blockSize: number, useColor = true): Block[] {
+  const blocks: Block[] = [];
   const buckets = new Map<string, FoundryInstance[]>();
   for (const inst of instances) {
     const k = `${Math.floor(inst.x / blockSize)},${Math.floor(inst.y / blockSize)}`;
@@ -132,11 +132,9 @@ export function buildFoundryBlocks(
 
   const mat4 = new THREE.Matrix4();
   const color = new THREE.Color();
-  const geoSphere = model.geometry.boundingSphere;
-  const geoPad = geoSphere ? geoSphere.center.length() + geoSphere.radius : 12;
   for (const [key, list] of buckets) {
-    const mesh = new THREE.InstancedMesh(model.geometry, material, list.length);
-    mesh.name = `${name}-${key}`;
+    const matrices = new Float32Array(list.length * 16);
+    const colors = useColor ? new Float32Array(list.length * 3) : null;
     let minX = Infinity, maxX = -Infinity;
     let minY = Infinity, maxY = -Infinity;
     let minZ = Infinity, maxZ = -Infinity;
@@ -148,11 +146,8 @@ export function buildFoundryBlocks(
       const sy = it.sy ?? 1;
       const sz = it.sz ?? 1;
       placement(mat4, it.x, it.y, h, it.facing, sx, sy, sz);
-      mesh.setMatrixAt(i, mat4);
-      if (useColor) {
-        color.setHex(it.tint ?? 0xffffff);
-        mesh.setColorAt(i, color);
-      }
+      mat4.toArray(matrices, i * 16);
+      if (colors) color.setHex(it.tint ?? 0xffffff).toArray(colors, i * 3);
       const wz = -it.y;
       if (it.x < minX) minX = it.x;
       if (it.x > maxX) maxX = it.x;
@@ -163,12 +158,26 @@ export function buildFoundryBlocks(
       const s = Math.max(sx, sy, sz);
       if (s > maxScale) maxScale = s;
     }
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     const cx = (minX + maxX) * 0.5;
     const cy = (minY + maxY) * 0.5;
     const cz = (minZ + maxZ) * 0.5;
     const halfDiag = Math.hypot(maxX - cx, maxY - cy, maxZ - cz);
+    blocks.push({ key, matrices, colors, cx, cy, cz, halfDiag, maxScale });
+  }
+  return blocks;
+}
+
+export function buildFoundryBlocks(name: string, model: Model, material: THREE.Material, blocks: Block[], castShadow = true): THREE.Group {
+  const group = new THREE.Group();
+  group.name = name;
+  const sphere = model.geometry.boundingSphere;
+  const geoPad = sphere ? sphere.center.length() + sphere.radius : 12;
+  for (const { key, matrices, colors, cx, cy, cz, halfDiag, maxScale } of blocks) {
+    const mesh = new THREE.InstancedMesh(model.geometry, material, 0);
+    mesh.name = `${name}-${key}`;
+    mesh.instanceMatrix = new THREE.InstancedBufferAttribute(matrices, 16);
+    if (colors) mesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
+    mesh.count = matrices.length / 16;
     mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(cx, cy, cz), halfDiag + geoPad * maxScale);
     mesh.castShadow = castShadow;
     mesh.receiveShadow = true;
@@ -179,12 +188,11 @@ export function buildFoundryBlocks(
 
 /** Collect Form Foundry prop placements across lots and flush each model into spatial instanced blocks. */
 export class FoundryPropBatcher {
-  readonly queues: Map<string, FoundryInstance[]>;
+  private readonly queues = new Map<string, FoundryInstance[]>();
   private readonly models: Models | undefined;
 
-  constructor(models?: Models, queues = new Map<string, FoundryInstance[]>()) {
+  constructor(models?: Models) {
     this.models = models;
-    this.queues = queues;
   }
 
   has(id: string): boolean {
@@ -202,16 +210,22 @@ export class FoundryPropBatcher {
     return true;
   }
 
-  flush(parent: THREE.Group, prefix: string, blockSize = 320, shadowIds?: ReadonlySet<string>): void {
-    if (!this.models || !this.queues.size) return;
-    const sharedFlat = flatMaterial();
-    for (const [id, list] of this.queues) {
-      const model = this.models.get(id);
-      if (!model || !list.length) continue;
-      const castShadow = shadowIds ? shadowIds.has(id) : true;
-      parent.add(buildFoundryBlocks(`${prefix}-${id}`, model, sharedFlat, list, blockSize, castShadow, false));
+  blocks(blockSize: number) {
+    return Array.from(this.queues, ([id, instances]) => ({ id, blocks: planBlocks(instances, blockSize, false) }));
+  }
+}
+
+export function drawProps(models: Models | undefined, props: ReturnType<FoundryPropBatcher['blocks']>, shadowIds: ReadonlySet<string>) {
+  const group = new THREE.Group();
+  group.name = 'yard-props';
+  if (models && props.length) {
+    const material = flatMaterial();
+    for (const { id, blocks } of props) {
+      const model = models.get(id);
+      if (model && blocks.length) group.add(buildFoundryBlocks(`yard-prop-${id}`, model, material, blocks, shadowIds.has(id)));
     }
   }
+  return group;
 }
 
 /** Shared multiplicative greenery tints for Peninsula trees & shrubs (keeps bark/blossoms natural). */

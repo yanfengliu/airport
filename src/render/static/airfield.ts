@@ -121,16 +121,11 @@ function groundText(text: string, cx: number, cy: number, height: number, upHead
   return mesh;
 }
 
-export function buildAirfieldGround(airfield: Airfield): THREE.Group {
-  const group = new THREE.Group();
-  group.name = 'airfield';
-
+export function airfieldMeshes(airfield: Airfield) {
   // ---- pavement -------------------------------------------------------------------------
   const apron = new MeshBuilder();
   for (const a of airfield.aprons) fillPolygon(apron, a.poly, 0, PALETTE.apron, TILE);
   for (const e of airfield.edges) if (e.kind === 'stand') ribbon(apron, e.pts, 2, STAND_PAVEMENT, PALETTE.apron, { vLength: STAND_PAVEMENT });
-  const slab = slabTexture();
-  group.add(decalMesh(apron, ORDER.apron, ofTheGround(decalMaterial({ map: slab })), 'aprons'));
 
   const shoulder = new MeshBuilder();
   const taxi = new MeshBuilder();
@@ -139,8 +134,6 @@ export function buildAirfieldGround(airfield: Airfield): THREE.Group {
     ribbon(shoulder, e.pts, 2, TAXIWAY_SHOULDER, PALETTE.taxiShoulder, { vLength: TAXIWAY_SHOULDER });
     ribbon(taxi, e.pts, 2, TAXIWAY_WIDTH, PALETTE.taxiway, { vLength: TAXIWAY_WIDTH });
   }
-  group.add(decalMesh(shoulder, ORDER.taxiShoulder, ofTheGround(decalMaterial({ map: grainTexture() })), 'taxiway-shoulders'));
-  group.add(decalMesh(taxi, ORDER.taxiway, ofTheGround(decalMaterial({ map: slab })), 'taxiways'));
 
   const runwayShoulder = new MeshBuilder();
   const runway = new MeshBuilder();
@@ -152,8 +145,6 @@ export function buildAirfieldGround(airfield: Airfield): THREE.Group {
     ribbon(runwayShoulder, line, 2, r.width + 2 * RUNWAY_SHOULDER, PALETTE.runwayShoulder, { vLength: r.width });
     ribbon(runway, line, 2, r.width, PALETTE.runway, { vLength: r.width });
   }
-  group.add(decalMesh(runwayShoulder, ORDER.runwayShoulder, ofTheGround(decalMaterial({ map: grainTexture() })), 'runway-shoulders'));
-  group.add(decalMesh(runway, ORDER.runway, ofTheGround(decalMaterial({ map: grainTexture() })), 'runways'));
 
   // ---- paint ----------------------------------------------------------------------------
   const paint = new MeshBuilder();
@@ -182,6 +173,19 @@ export function buildAirfieldGround(airfield: Airfield): THREE.Group {
       rect(paint, node.x + ux * 1.5 - uy * k * 2.4, node.y + uy * 1.5 + ux * k * 2.4, 0.45, 0.6, ux, uy, PALETTE.paintYellow);
     }
   });
+  return { apron, shoulder, taxi, runwayShoulder, runway, paint };
+}
+
+export function buildAirfieldGround(airfield: Airfield, saved?: ReturnType<typeof airfieldMeshes>): THREE.Group {
+  const group = new THREE.Group();
+  group.name = 'airfield';
+  const { apron, shoulder, taxi, runwayShoulder, runway, paint } = saved ?? airfieldMeshes(airfield);
+  const slab = slabTexture();
+  group.add(decalMesh(apron, ORDER.apron, ofTheGround(decalMaterial({ map: slab })), 'aprons'));
+  group.add(decalMesh(shoulder, ORDER.taxiShoulder, ofTheGround(decalMaterial({ map: grainTexture() })), 'taxiway-shoulders'));
+  group.add(decalMesh(taxi, ORDER.taxiway, ofTheGround(decalMaterial({ map: slab })), 'taxiways'));
+  group.add(decalMesh(runwayShoulder, ORDER.runwayShoulder, ofTheGround(decalMaterial({ map: grainTexture() })), 'runway-shoulders'));
+  group.add(decalMesh(runway, ORDER.runway, ofTheGround(decalMaterial({ map: grainTexture() })), 'runways'));
   group.add(decalMesh(paint, ORDER.paint, ofTheGround(decalMaterial()), 'airfield-paint'));
 
   // Runway designations: the letter nearer the threshold, the number beyond it.

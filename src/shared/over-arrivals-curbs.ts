@@ -47,6 +47,9 @@ interface Footing {
   high: number;
 }
 
+/** Use indices into a layout to preserve object keys when loading a prepared map. */
+export type CurbMarks = ReturnType<typeof markCurbs>;
+
 export interface OverArrivalsCurbs {
   /** The arrivals curbs' ground, as triangles: their sidewalks, islands and crosswalks, and their roads' paving along the curb. */
   ground: readonly Piece[];
@@ -240,7 +243,31 @@ function segmentsCross(ax: number, ay: number, bx: number, by: number, cx: numbe
  * whose sidewalks, islands and crosswalks are `decks`: the stretches of the roads' decks, of the
  * sidewalks and islands and the crosswalks over them, and of `buildings` the ones raised over them.
  */
-export function overArrivalsCurbs(edges: readonly RoadEdge[], decks: CurbDecks, buildings: readonly Building[] = []): OverArrivalsCurbs {
+export function overArrivalsCurbs(edges: readonly RoadEdge[], decks: CurbDecks, buildings: readonly Building[] = [], saved?: CurbMarks): OverArrivalsCurbs & { marks: CurbMarks } {
+  const ground = saved?.ground ?? curbGround(edges, decks);
+  const groundBuckets = new Buckets(ground);
+  const over = (ring: readonly number[], low: number): boolean => {
+    const [x0, y0, x1, y1] = box(ring);
+    return groundBuckets.near(x0, y0, x1, y1, (piece) => low > above(piece) && convexOverlap(piece.ring, ring));
+  };
+
+  const marks = saved ?? markCurbs(edges, decks, buildings, ground, groundBuckets, over);
+  // These are keys in live maps. Use the current objects, not copies of their coordinates.
+  const all = [...decks.sidewalks, ...decks.islands];
+  const strips = new Map(Array.from(marks.strips, ([i, m]) => [all[i], m] as const));
+  const crosswalks = new Set(Array.from(marks.crosswalks, i => decks.crosswalks[i]));
+  const raised = new Set(Array.from(marks.raised, i => buildings[i]));
+  const footingBuckets = new Buckets(marks.footings);
+  const standsOn = (x: number, y: number, z: number): boolean =>
+    footingBuckets.near(x, y, x, y, (f) => z >= f.low - STANDS_UNDER && z <= f.high + STANDS_OVER && insideConvex(f.ring, x, y));
+
+  return { marks, ground, segments: marks.segments, strips, crosswalks, buildings: raised, over, standsOn };
+}
+
+/** How high something is to be over a piece of that ground to be over it. */
+const above = (piece: Piece): number => Math.max(piece.h, 0) + CUT_ABOVE;
+
+function curbGround(edges: readonly RoadEdge[], decks: CurbDecks) {
   // The ground: the walks of each arrivals curb and its road's paving from where its curb begins to where it ends.
   const ground: Piece[] = [];
   for (const strip of [...decks.sidewalks, ...decks.islands]) {
@@ -266,14 +293,10 @@ export function overArrivalsCurbs(edges: readonly RoadEdge[], decks: CurbDecks, 
       ground.push({ ring: [piece[0], piece[1], piece[4], piece[5], piece[8], piece[9]], h: Math.max(piece[2], piece[6], piece[10]) });
     }
   });
-  const groundBuckets = new Buckets(ground);
-  /** How high something is to be over a piece of that ground to be over it. */
-  const above = (piece: Piece): number => Math.max(piece.h, 0) + CUT_ABOVE;
-  const over = (ring: readonly number[], low: number): boolean => {
-    const [x0, y0, x1, y1] = box(ring);
-    return groundBuckets.near(x0, y0, x1, y1, (piece) => low > above(piece) && convexOverlap(piece.ring, ring));
-  };
+  return ground;
+}
 
+function markCurbs(edges: readonly RoadEdge[], decks: CurbDecks, buildings: readonly Building[], ground: Piece[], buckets: Buckets<Piece>, over: OverArrivalsCurbs['over']) {
   const footings: Footing[] = [];
   const segments = new Map<number, Uint8Array>();
   edges.forEach((e, index) => {
@@ -293,8 +316,8 @@ export function overArrivalsCurbs(edges: readonly RoadEdge[], decks: CurbDecks, 
     if (marks) segments.set(index, marks);
   });
 
-  const strips = new Map<CurbStrip, Uint8Array>();
-  for (const strip of [...decks.sidewalks, ...decks.islands]) {
+  const strips = new Map<number, Uint8Array>();
+  for (const [index, strip] of [...decks.sidewalks, ...decks.islands].entries()) {
     if (!strip.elevated) continue;
     let marks: Uint8Array | null = null;
     for (let k = 1; k < strip.sections.length; k += 1) {
@@ -306,12 +329,12 @@ export function overArrivalsCurbs(edges: readonly RoadEdge[], decks: CurbDecks, 
       marks[k - 1] = 1;
       for (const ring of triangles(outline)) footings.push({ ring, low: Math.min(a.za, a.zb, b.za, b.zb), high: Math.max(a.za, a.zb, b.za, b.zb) });
     }
-    if (marks) strips.set(strip, marks);
+    if (marks) strips.set(index, marks);
   }
 
   // A crosswalk goes with the stretch of deck it is painted on.
-  const crosswalks = new Set<CurbCrosswalk>();
-  for (const cw of decks.crosswalks) {
+  const crosswalks = new Set<number>();
+  for (const [index, cw] of decks.crosswalks.entries()) {
     const marks = segments.get(cw.innerEdge);
     if (!marks) continue;
     const e = edges[cw.innerEdge];
@@ -323,26 +346,22 @@ export function overArrivalsCurbs(edges: readonly RoadEdge[], decks: CurbDecks, 
       const d = Math.hypot(ax + dx * t - cw.x, ay + dy * t - cw.y);
       if (d < least) [nearest, least] = [k, d];
     }
-    if (nearest >= 0 && marks[nearest]) crosswalks.add(cw);
+    if (nearest >= 0 && marks[nearest]) crosswalks.add(index);
   }
 
   // A building raised off the ground over it: a skybridge from a garage.
-  const raised = new Set<Building>();
-  for (const b of buildings) {
+  const raised = new Set<number>();
+  for (const [index, b] of buildings.entries()) {
     const base = b.minHeight ?? 0;
     if (base <= ELEVATED_FROM) continue;
     const [x0, y0, x1, y1] = box(b.poly.outer);
-    if (groundBuckets.near(x0, y0, x1, y1, (piece) => base > above(piece) && polygonMeetsConvex(b.poly.outer, piece.ring))) {
-      raised.add(b);
+    if (buckets.near(x0, y0, x1, y1, (piece) => base > above(piece) && polygonMeetsConvex(b.poly.outer, piece.ring))) {
+      raised.add(index);
       // Its floor, for anyone on it.
       const ring = b.poly.outer;
       for (let i = 2; i + 3 < ring.length; i += 2) footings.push({ ring: [ring[0], ring[1], ring[i], ring[i + 1], ring[i + 2], ring[i + 3]], low: base, high: base });
     }
   }
 
-  const footingBuckets = new Buckets(footings);
-  const standsOn = (x: number, y: number, z: number): boolean =>
-    footingBuckets.near(x, y, x, y, (f) => z >= f.low - STANDS_UNDER && z <= f.high + STANDS_OVER && insideConvex(f.ring, x, y));
-
-  return { ground, segments, strips, crosswalks, buildings: raised, over, standsOn };
+  return { ground, footings, segments, strips, crosswalks, raised };
 }

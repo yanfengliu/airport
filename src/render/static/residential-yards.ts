@@ -18,6 +18,8 @@ import {
   SHRUB_TINT_FACTORS,
   TREE_TINT_FACTORS,
   buildFoundryBlocks,
+  drawProps,
+  planBlocks,
   treeMaterialFor,
   type FoundryInstance,
 } from './foundry-blocks.ts';
@@ -1999,7 +2001,10 @@ export function* yardMeshes(plan: YardPlan, models?: Models) {
 
   return {
     lawns, patchyLawns, wildLawns, groundDetails, paving, pools, fences, details, yardGlow, trunks,
-    props: foundry.queues, useFoundryTrees, oakTrees, sycamoreTrees, cypressFoundry, ornamentalFoundry, shrubFoundry,
+    props: foundry.blocks(PROP_BLOCK), useFoundryTrees,
+    oakTrees: planBlocks(oakTrees, TREE_BLOCK), sycamoreTrees: planBlocks(sycamoreTrees, TREE_BLOCK),
+    cypressFoundry: planBlocks(cypressFoundry, TREE_BLOCK), ornamentalFoundry: planBlocks(ornamentalFoundry, TREE_BLOCK),
+    shrubFoundry: planBlocks(shrubFoundry, TREE_BLOCK),
     broadleaf, cypress, ornamental, shrubs, drivewayCars, treePositions, poolClearances, driveways, activitySpots, stats,
   };
 }
@@ -2068,9 +2073,7 @@ export function drawYards(data: Built<ReturnType<typeof yardMeshes>>, models?: M
     glows.push({ material: glowMat, strength: 2.2 });
   }
   const detailGroups: THREE.Object3D[] = [];
-  const propGroup = new THREE.Group();
-  propGroup.name = 'yard-props';
-  new FoundryPropBatcher(models, props).flush(propGroup, 'yard-prop', PROP_BLOCK, YARD_SHADOW_PROPS);
+  const propGroup = drawProps(models, props, YARD_SHADOW_PROPS);
   if (propGroup.children.length) {
     group.add(propGroup);
     detailGroups.push(propGroup);
@@ -2081,25 +2084,25 @@ export function drawYards(data: Built<ReturnType<typeof yardMeshes>>, models?: M
     broadGroup.name = 'yard-trees-broadleaf';
     if (oakTrees.length) {
       const oakModel = models.get('california-coast-live-oak')!;
-      broadGroup.add(buildFoundryBlocks('yard-trees-oak', oakModel, treeMaterialFor(oakModel), oakTrees, TREE_BLOCK, true, true));
+      broadGroup.add(buildFoundryBlocks('yard-trees-oak', oakModel, treeMaterialFor(oakModel), oakTrees));
     }
     if (sycamoreTrees.length) {
       const sycModel = models.get('peninsula-broadleaf-tree')!;
-      broadGroup.add(buildFoundryBlocks('yard-trees-sycamore', sycModel, treeMaterialFor(sycModel), sycamoreTrees, TREE_BLOCK, true, true));
+      broadGroup.add(buildFoundryBlocks('yard-trees-sycamore', sycModel, treeMaterialFor(sycModel), sycamoreTrees));
     }
     if (broadGroup.children.length) group.add(broadGroup);
 
     if (cypressFoundry.length) {
       const cypModel = models.get('italian-cypress-tree')!;
-      group.add(buildFoundryBlocks('yard-trees-cypress', cypModel, treeMaterialFor(cypModel), cypressFoundry, TREE_BLOCK, true, true));
+      group.add(buildFoundryBlocks('yard-trees-cypress', cypModel, treeMaterialFor(cypModel), cypressFoundry));
     }
     if (ornamentalFoundry.length) {
       const ornModel = models.get('ornamental-flowering-tree')!;
-      group.add(buildFoundryBlocks('yard-trees-ornamental', ornModel, treeMaterialFor(ornModel), ornamentalFoundry, TREE_BLOCK, true, true));
+      group.add(buildFoundryBlocks('yard-trees-ornamental', ornModel, treeMaterialFor(ornModel), ornamentalFoundry));
     }
     if (shrubFoundry.length) {
       const shModel = models.get('california-garden-shrub')!;
-      const shGroup = buildFoundryBlocks('yard-shrubs', shModel, treeMaterialFor(shModel), shrubFoundry, TREE_BLOCK, false, true);
+      const shGroup = buildFoundryBlocks('yard-shrubs', shModel, treeMaterialFor(shModel), shrubFoundry, false);
       group.add(shGroup);
       detailGroups.push(shGroup);
     }

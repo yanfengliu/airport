@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { layoutFrom } from '../../src/shared/layout-from.ts';
 import { CONFIG, OPENING } from '../../src/sim/config.ts';
 import { readOpening } from '../../src/sim/opening.ts';
@@ -11,8 +11,12 @@ import { writeOpening } from './encode.ts';
 
 export function fingerprint(root: string, extra: string[] = []): string {
   const hash = createHash('sha256').update(simuFingerprint(root));
-  for (const folder of ['src/sim', 'src/shared', 'public/data', 'tools/startup', ...extra]) {
+  for (const folder of ['package-lock.json', 'src/sim', 'src/shared', 'public/data', 'tools/startup/prepare.ts', 'tools/startup/encode.ts', ...extra]) {
     const base = join(root, folder);
+    if (statSync(base).isFile()) {
+      hash.update(folder).update(readFileSync(base));
+      continue;
+    }
     for (const file of readdirSync(base, { recursive: true, encoding: 'utf8' }).sort()) {
       if (/\.(ts|json|bin)$/.test(file)) hash.update(file).update(readFileSync(join(base, file)));
     }

@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { daylight, sunAt } from '../shared/sun.ts';
+import { loadReflections } from './reflections.ts';
 
 const DEG = Math.PI / 180;
 /** The widest the "aperture" opens, at night. */
@@ -128,7 +129,7 @@ export class Stage {
    * the camera looks at. `focus` is that point in three.js space; `reach` is how far from it
    * shadows should extend, in metres.
    */
-  update(secondsOfDay: number, focus: THREE.Vector3, reach: number, detailed = true): void {
+  update(secondsOfDay: number, focus: THREE.Vector3, reach: number, detailed = true, sky?: ArrayBuffer | null): void {
     this.renderer.shadowMap.enabled = detailed;
     const sun = sunAt(secondsOfDay);
     const day = daylight(secondsOfDay);
@@ -213,11 +214,16 @@ export class Stage {
     this.stars.position.copy(this.camera.position);
     this.sky.position.copy(this.camera.position);
 
-    if (Math.abs(elevationDeg - this.envSunElevation) > 1.5 || Math.abs(this.haze - this.envHaze) > 0.1) this.refreshEnvironment(elevationDeg);
+    if (Math.abs(elevationDeg - this.envSunElevation) > 1.5 || Math.abs(this.haze - this.envHaze) > 0.1) this.refreshEnvironment(elevationDeg, sky);
+  }
+
+  /** The build reads this cube once, at the opening clock time. */
+  get reflections(): THREE.WebGLRenderTarget | null {
+    return this.envTarget;
   }
 
   /** Reflections: a small cube map of the sky, redone when the sun has moved noticeably. */
-  private refreshEnvironment(elevationDeg: number): void {
+  private refreshEnvironment(elevationDeg: number, sky?: ArrayBuffer | null): void {
     this.envSunElevation = elevationDeg;
     this.envHaze = this.haze;
     const from = this.sky.material.uniforms;
@@ -228,7 +234,15 @@ export class Stage {
       else to[key].value = value;
     }
     const previous = this.envTarget;
-    this.envTarget = this.pmrem.fromScene(this.envScene, 0, 1, 2000);
+    let prepared = null;
+    if (sky && sky.byteLength >= 8) {
+      try {
+        prepared = loadReflections(this.renderer, sky);
+      } catch (error) {
+        console.warn('Generating sky reflections locally', error);
+      }
+    }
+    this.envTarget = prepared ?? this.pmrem.fromScene(this.envScene, 0, 1, 2000);
     this.scene.environment = this.envTarget.texture;
     this.scene.environmentIntensity = 0.06 + 0.2 * this.day;
     previous?.dispose();

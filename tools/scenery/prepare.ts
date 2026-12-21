@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MeshBuilder } from '../../src/render/builder.ts';
+import { RoadContact } from '../../src/render/dynamic/road-contact.ts';
 import { modelFrom, prepareModel, type ModelInfo } from '../../src/render/models/library.ts';
 import { signalSites } from '../../src/render/road-signal-sites.ts';
-import { sceneryClasses, type Scenery } from '../../src/render/scenery.ts';
-import { parkingLines } from '../../src/render/static/parked-cars.ts';
-import { bakeStreets, restoreKit } from '../../src/render/world.ts';
+import { sceneryClasses, type Library, type Scenery } from '../../src/render/scenery.ts';
+import { parkingPlan } from '../../src/render/static/parked-cars.ts';
+import { bakeBase, bakeStreets, restoreKit } from '../../src/render/world.ts';
 import { planCityLife } from '../../src/shared/city-life.ts';
 import { layoutFrom } from '../../src/shared/layout-from.ts';
 import { garageRoofs } from '../../src/shared/garage-decks.ts';
@@ -26,27 +27,37 @@ function readModels(root: string) {
   });
 }
 
+function inputs(root: string) {
+  const layout = layoutFrom(name => JSON.parse(readFileSync(join(root, 'public/data', name + '.json'), 'utf8')));
+  const files = readModels(root);
+  const models = new Map(files.map(data => [data.info.id, modelFrom(data)]));
+  return { layout, files, models };
+}
+
+function seal(item: object): void {
+  if (item instanceof MeshBuilder) item.seal();
+}
+
 export function prepareLibrary(root: string): Uint8Array {
-  const models = readModels(root);
-  return writeArchive(models, [Object], models.length);
+  const { layout, files, models } = inputs(root);
+  const data: Library = { models: files, base: bakeBase(layout, models) };
+  return writeArchive(data, sceneryClasses, files.length, [], seal);
 }
 
 export function prepareScenery(root: string): Uint8Array {
-  const layout = layoutFrom(name => JSON.parse(readFileSync(join(root, 'public/data', name + '.json'), 'utf8')));
-  const models = new Map(readModels(root).map(data => [data.info.id, modelFrom(data)]));
+  const { layout, models } = inputs(root);
   const signals = signalSites(layout.roads, new RoadNet(layout.roads), viaductColumns(layout));
   const streets = bakeStreets(layout, models, signals);
   const kit = restoreKit(layout, streets)!;
   const spaces = [...parkingLots(layout), ...garageRoofs(layout, kit.placements, kit.replaced)];
+  const cars = [...parkedCars(spaces), ...streets.residential.drivewayCars];
   const data: Scenery = {
+    contact: new RoadContact(layout.roads),
     signals: signals.map(({ link, ...site }) => ({ ...site, link: link.id })),
-    parking: parkingLines(spaces),
-    cars: [...parkedCars(spaces), ...streets.residential.drivewayCars],
+    parking: parkingPlan(spaces, cars), cars,
     streets,
     pedestrians: planStreetPedestrians(layout),
     city: planCityLife(streets.residential.activitySpots, streets.venues.venues),
   };
-  return writeArchive(data, sceneryClasses, data.signals.length + data.cars.length, [], item => {
-    if (item instanceof MeshBuilder) item.seal();
-  });
+  return writeArchive(data, sceneryClasses, data.signals.length + data.cars.length, [], seal);
 }

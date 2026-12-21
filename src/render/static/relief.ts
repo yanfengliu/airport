@@ -32,6 +32,10 @@ const elevations = Float32Array.from(atob(grid), (value, k) => {
 });
 
 export function bayRelief(land: PolygonData[], water: number): THREE.Mesh {
+  return drawRelief(reliefMesh(land, water));
+}
+
+export function reliefMesh(land: PolygonData[], water: number) {
   const b = new MeshBuilder(), h = elevations.slice();
   const bay = rgb(0x908b7e), foothill = rgb(0x87825e), ridge = rgb(0x52664f);
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
@@ -46,6 +50,10 @@ export function bayRelief(land: PolygonData[], water: number): THREE.Mesh {
     const k = j * nx + i;
     if (Math.max(h[k], h[k + 1], h[k + nx], h[k + nx + 1]) > water) b.quad(k, k + 1, k + 1 + nx, k + nx);
   }
+  return b;
+}
+
+export function drawRelief(b: MeshBuilder): THREE.Mesh {
   const mesh = solidMesh(b, new THREE.MeshLambertMaterial({ vertexColors: true }), 'bay-relief', false);
   mesh.geometry.computeVertexNormals();
   return mesh;

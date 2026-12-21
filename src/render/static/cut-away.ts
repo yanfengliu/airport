@@ -37,7 +37,7 @@ export class CutAway {
     const whole = mesh.geometry;
     const geometry = new THREE.BufferGeometry();
     for (const [name, attribute] of Object.entries(whole.attributes)) geometry.setAttribute(name, attribute);
-    geometry.setIndex(whole.index?.array instanceof Uint32Array ? new THREE.Uint32BufferAttribute(index, 1) : new THREE.Uint16BufferAttribute(index, 1));
+    geometry.setIndex(new THREE.BufferAttribute(index, 1));
     geometry.boundingBox = whole.boundingBox?.clone() ?? null;
     geometry.boundingSphere = whole.boundingSphere?.clone() ?? null;
     const cut = new THREE.Mesh(geometry, mesh.material);

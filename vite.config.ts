@@ -37,6 +37,19 @@ export default defineConfig({
   plugins: [openingAsset()],
   build: {
     target: 'es2023',
+    // The tiny loader needs only settings. Let the browser parse graphics,
+    // simulation and application code concurrently with the map downloads.
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'settings', priority: 10, test: /src\/sim\/config\.ts$/ },
+            { name: 'three', test: /node_modules\/three\// },
+            { name: 'simulation', test: /src\/(sim|shared)\// },
+          ],
+        },
+      },
+    },
     chunkSizeWarningLimit: 2000,
   },
   server: {

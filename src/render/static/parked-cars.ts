@@ -53,7 +53,7 @@ function farShape(): THREE.BufferGeometry {
  * ground's, not drawn where it is opened over a road in a cutting; the ones on a roof are not,
  * since what is marked as opened is the ground, whatever stands in front of it.
  */
-export function parkingLines(lots: readonly ParkingLot[]) {
+function parkingLines(lots: readonly ParkingLot[]) {
   const ground = new MeshBuilder();
   const raised = new MeshBuilder();
   const paint = shade(PALETTE.paintWhite, 0.92);
@@ -63,6 +63,42 @@ export function parkingLines(lots: readonly ParkingLot[]) {
     for (let i = 0; i < segments.length; i += 4) ribbon(lot.h ? raised : ground, segments.slice(i, i + 4), 2, LINE_WIDTH, paint, { lift: lot.h ?? 0 });
   }
   return { ground, raised };
+}
+
+function carBlocks(cars: readonly ParkedCar[], shape: THREE.BufferGeometry) {
+  if (!shape.boundingSphere) shape.computeBoundingSphere();
+  const matrix = new THREE.Matrix4();
+  const colour = new THREE.Color();
+  const one = new THREE.Sphere();
+  const byBlock = new Map<string, number[]>();
+  cars.forEach((car, index) => {
+    const key = `${Math.floor(car.x / BLOCK)},${Math.floor(car.y / BLOCK)}`;
+    const list = byBlock.get(key);
+    if (list) list.push(index);
+    else byBlock.set(key, [index]);
+  });
+  return Array.from(byBlock, ([key, list]) => {
+    const matrices = new Float32Array(list.length * 16);
+    const colors = new Float32Array(list.length * 3);
+    const sphere = new THREE.Sphere();
+    list.forEach((index, at) => {
+      const car = cars[index];
+      const { length, width, height } = PARKED_MODELS[car.model];
+      const c = Math.cos(car.heading);
+      const s = Math.sin(car.heading);
+      // Turned to its heading (forward +X turns towards -Z), stretched to its size, set on the ground.
+      matrix.set(c * length, 0, s * width, car.x, 0, height, 0, car.h + LIFT, -s * length, 0, c * width, -car.y, 0, 0, 0, 1).toArray(matrices, at * 16);
+      colour.set(car.colour).toArray(colors, at * 3);
+      // Use the rounded GPU transform, just as InstancedMesh.computeBoundingSphere does.
+      sphere.union(one.copy(shape.boundingSphere!).applyMatrix4(matrix.fromArray(matrices, at * 16)));
+    });
+    return { key, list, matrices, colors, center: sphere.center.toArray(), radius: sphere.radius };
+  });
+}
+
+/** Keep the full positions for near models, and the exact far transforms for each block. */
+export function parkingPlan(lots: readonly ParkingLot[], cars: readonly ParkedCar[], shape = farShape()) {
+  return { ...parkingLines(lots), blocks: carBlocks(cars, shape) };
 }
 
 function paintLines({ ground, raised }: ReturnType<typeof parkingLines>): THREE.Mesh[] {
@@ -125,14 +161,16 @@ export class ParkedCars {
   private readonly colour = new THREE.Color();
 
   /** `most` is the most cars drawn as models at once. */
-  constructor(lots: readonly ParkingLot[] | ReturnType<typeof parkingLines>, cars: readonly ParkedCar[], models: Models = new Map(), most = MODELS_MOST) {
+  constructor(lots: readonly ParkingLot[] | ReturnType<typeof parkingPlan>, cars: readonly ParkedCar[], models: Models = new Map(), most = MODELS_MOST) {
     this.group.name = 'parked-cars';
     this.cars = cars;
     this.most = most;
     this.count = cars.length;
     this.near = new Int32Array(cars.length);
     this.away = new Float32Array(cars.length);
-    this.group.add(...paintLines('ground' in lots ? lots : parkingLines(lots)));
+    const shape = farShape();
+    const parking = 'blocks' in lots ? lots : parkingPlan(lots, cars, shape);
+    this.group.add(...paintLines(parking));
 
     const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.25, envMapIntensity: 0.8 });
     material.onBeforeCompile = (shader) => {
@@ -142,34 +180,18 @@ export class ParkedCars {
         .replace('#include <project_vertex>', '#include <project_vertex>\n#ifdef USE_INSTANCING\nif (distance(instanceMatrix[3].xyz, cameraPosition) < modelReach) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n#endif');
     };
     material.customProgramCacheKey = () => 'parked-far';
-    const shape = farShape();
-    const byBlock = new Map<string, number[]>();
-    cars.forEach((car, index) => {
-      const key = `${Math.floor(car.x / BLOCK)},${Math.floor(car.y / BLOCK)}`;
-      const list = byBlock.get(key);
-      if (list) list.push(index);
-      else byBlock.set(key, [index]);
-    });
-    for (const [key, list] of byBlock) {
-      const mesh = new THREE.InstancedMesh(shape, material, list.length);
-      list.forEach((index, at) => {
-        const car = cars[index];
-        const { length, width, height } = PARKED_MODELS[car.model];
-        const c = Math.cos(car.heading);
-        const s = Math.sin(car.heading);
-        // Turned to its heading (forward +X turns towards -Z), stretched to its size, set on the ground.
-        mesh.setMatrixAt(at, this.matrix.set(c * length, 0, s * width, car.x, 0, height, 0, car.h + LIFT, -s * length, 0, c * width, -car.y, 0, 0, 0, 1));
-        mesh.setColorAt(at, this.colour.set(car.colour));
-      });
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-      mesh.computeBoundingSphere();
+    for (const { key, list, matrices, colors, center, radius } of parking.blocks) {
+      const mesh = new THREE.InstancedMesh(shape, material, 0);
+      mesh.count = list.length;
+      mesh.instanceMatrix = new THREE.InstancedBufferAttribute(matrices, 16);
+      mesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
+      mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3().fromArray(center), radius);
       mesh.name = `parked-far-${key}`;
       mesh.matrixAutoUpdate = false;
       mesh.castShadow = false;
       mesh.receiveShadow = false;
       this.group.add(mesh);
-      this.blocks.push({ cars: list, sphere: mesh.boundingSphere! });
+      this.blocks.push({ cars: list, sphere: mesh.boundingSphere });
     }
 
     // A model of every sort, or none: a car park drawn half in models would show which were missing.

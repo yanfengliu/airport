@@ -4,21 +4,23 @@ import type { ParkedCar } from '../shared/parking.ts';
 import type { StreetPedestrianPlan } from '../shared/street-pedestrians.ts';
 import { modelFrom, type Models, type prepareModel } from './models/library.ts';
 import { MeshBuilder } from './builder.ts';
+import { RoadContact } from './dynamic/road-contact.ts';
 import type { SignalSite } from './road-signal-sites.ts';
-import type { parkingLines } from './static/parked-cars.ts';
-import type { StreetScene } from './world.ts';
+import type { parkingPlan } from './static/parked-cars.ts';
+import type { bakeBase, StreetScene } from './world.ts';
 
 /** A signal's link belongs to the live simulation. Only its index crosses the wire. */
 export interface Scenery {
+  contact: RoadContact;
   signals: (Omit<SignalSite, 'link'> & { link: number })[];
-  parking: ReturnType<typeof parkingLines>;
+  parking: ReturnType<typeof parkingPlan>;
   cars: ParkedCar[];
   streets: StreetScene;
   pedestrians: StreetPedestrianPlan;
   city: CityLifePlan;
 }
 
-export const sceneryClasses = [Object, MeshBuilder];
+export const sceneryClasses = [Object, MeshBuilder, RoadContact];
 
 export function readScenery(bytes: ArrayBuffer): Scenery {
   const { root, checksum, callbacks } = readArchive(bytes, sceneryClasses);
@@ -28,8 +30,14 @@ export function readScenery(bytes: ArrayBuffer): Scenery {
   return data;
 }
 
-export function readLibrary(bytes: ArrayBuffer): Models {
-  const { root, checksum, callbacks } = readArchive(bytes, [Object]);
-  if (callbacks.length || !Array.isArray(root) || !checksum || root.length !== checksum) throw new Error('Invalid model library');
-  return new Map(root.map((m: ReturnType<typeof prepareModel>) => [m.info.id, modelFrom(m)]));
+export interface Library {
+  models: ReturnType<typeof prepareModel>[];
+  base: ReturnType<typeof bakeBase>;
+}
+
+export function readLibrary(bytes: ArrayBuffer): { models: Models; base: Library['base'] } {
+  const { root, checksum, callbacks } = readArchive(bytes, sceneryClasses);
+  const { models, base } = root as Library;
+  if (callbacks.length || !checksum || models.length !== checksum || !(base.ground.solid instanceof MeshBuilder)) throw new Error('Invalid model library');
+  return { models: new Map(models.map(m => [m.info.id, modelFrom(m)])), base };
 }

@@ -36,7 +36,7 @@ function closeReturns(link: THREE.BufferGeometry): THREE.BufferGeometry {
   return mergeGeometries([link, slice(b.build(), [])]);
 }
 
-export function fixedGallery(lines: readonly BridgeLine[], buildings: Layout['terminals']['buildings'], source: THREE.BufferGeometry, sourceFloor: number, material: THREE.Material): THREE.Mesh {
+export function galleryMesh(lines: readonly BridgeLine[], buildings: Layout['terminals']['buildings'], source: THREE.BufferGeometry, sourceFloor: number) {
   source = splitLink(source);
   if (sourceFloor === JET_BRIDGE.linkFloor) source = closeReturns(source);
   const vertex = source.getAttribute('position');
@@ -97,6 +97,21 @@ export function fixedGallery(lines: readonly BridgeLine[], buildings: Layout['te
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
   geometry.computeBoundingSphere();
+  const sphere = geometry.boundingSphere!;
+  return {
+    position: geometry.getAttribute('position').array, color: geometry.getAttribute('color').array,
+    bridgeFrame: geometry.getAttribute('bridgeFrame').array, normal: geometry.getAttribute('normal').array,
+    index: geometry.index!.array, sphere: [...sphere.center.toArray(), sphere.radius],
+  };
+}
+
+export function fixedGallery(data: ReturnType<typeof galleryMesh>, material: THREE.Material): THREE.Mesh {
+  const geometry = new THREE.BufferGeometry();
+  for (const name of ['position', 'color', 'bridgeFrame', 'normal'] as const) {
+    geometry.setAttribute(name, new THREE.BufferAttribute(data[name], 3));
+  }
+  geometry.setIndex(new THREE.BufferAttribute(data.index, 1));
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3().fromArray(data.sphere), data.sphere[3]);
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'jet-bridge-links';
   mesh.castShadow = mesh.receiveShadow = true;

@@ -88,12 +88,14 @@ export class MeshBuilder {
   }
 
   /** The index of the triangles not marked, in the order they were added; null if none is marked. */
-  unmarkedIndex(): number[] | null {
+  unmarkedIndex(): Uint16Array | Uint32Array | null {
     if (!this.anyMarked) return null;
-    const out: number[] = [];
+    const out = this.count > 65535 ? new Uint32Array(this.idxCount) : new Uint16Array(this.idxCount);
     const indices = this.indices;
+    let at = 0;
     const keep = (from: number, to: number): void => {
-      for (let i = from * 3; i < to * 3; i += 1) out.push(indices[i]);
+      out.set(indices.subarray(from * 3, to * 3), at);
+      at += (to - from) * 3;
     };
     let from = 0;
     let mark = 0;
@@ -103,7 +105,7 @@ export class MeshBuilder {
       mark = this.markRuns[i + 1];
     }
     if (mark === 0) keep(from, this.idxCount / 3);
-    return out;
+    return out.subarray(0, at);
   }
 
   /** Add a vertex given in map coordinates with a map-space normal (nx east, ny north, nz up). */

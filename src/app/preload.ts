@@ -7,6 +7,7 @@ export interface Assets {
   opening: Promise<ArrayBuffer | null>;
   scenery: Promise<ArrayBuffer | null>;
   library: Promise<ArrayBuffer | null>;
+  sky: Promise<ArrayBuffer | null>;
 }
 
 export async function fetchModels(base: string) {

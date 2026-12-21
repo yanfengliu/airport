@@ -5,17 +5,33 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import type { Plugin } from 'vite';
 import { prepareLibrary, prepareScenery } from '../scenery/prepare.ts';
+import { prepareSky } from '../scenery/sky.ts';
 import { fingerprint, prepareOpening } from './prepare.ts';
 
 export function openingAsset(): Plugin[] {
   return [
+    {
+      name: 'sfo-preload',
+      apply: 'build',
+      transformIndexHtml(_html, { bundle, chunk }) {
+        if (!bundle || !chunk) return [];
+        const main = Object.values(bundle).find(c => c.type === 'chunk' && c.facadeModuleId?.endsWith('/src/app/main.ts'));
+        if (!main || main.type !== 'chunk') return [];
+        // Vite already preloads the entry's own imports. Include the renderer
+        // and its dependencies as soon as the HTML arrives.
+        return [main.fileName, ...main.imports].filter(file => !chunk.imports.includes(file)).map(file => ({
+          tag: 'link', attrs: { rel: 'modulepreload', crossorigin: true, href: './' + file }, injectTo: 'head-prepend' as const,
+        }));
+      },
+    },
     prepared('opening', prepareOpening),
-    prepared('library', prepareLibrary, ['src/render/models', 'tools/scenery', 'public/models']),
-    prepared('scenery', prepareScenery, ['src/render', 'tools/scenery', 'public/models']),
+    prepared('library', prepareLibrary, ['src/render', 'tools/scenery/prepare.ts', 'public/models']),
+    prepared('scenery', prepareScenery, ['src/render', 'tools/scenery/prepare.ts', 'public/models']),
+    prepared('sky', prepareSky, ['src/render/stage.ts', 'src/render/reflections.ts', 'tools/scenery/sky.ts', 'tools/scenery/capture-sky.ts']),
   ];
 }
 
-function prepared(kind: string, make: (root: string) => Uint8Array, extra: string[] = []): Plugin {
+function prepared(kind: string, make: (root: string) => Uint8Array | Promise<Uint8Array | null>, extra: string[] = []): Plugin {
   let root = '';
   let name = '';
   let file = '';
@@ -29,9 +45,11 @@ function prepared(kind: string, make: (root: string) => Uint8Array, extra: strin
       name = kind + '-' + fingerprint(root, extra) + '.bin.gz';
       file = join(config.root, 'artifacts', 'startup', name);
     },
-    buildStart() {
+    async buildStart() {
       if (!existsSync(file)) {
-        const bytes = gzipSync(make(root), { level: 3 });
+        const input = await make(root);
+        if (!input) return;
+        const bytes = gzipSync(input, { level: 3 });
         mkdirSync(join(root, 'artifacts', 'startup'), { recursive: true });
         const pending = file + '.' + process.pid;
         writeFileSync(pending, bytes);
@@ -52,7 +70,7 @@ function prepared(kind: string, make: (root: string) => Uint8Array, extra: strin
       });
     },
     transformIndexHtml() {
-      if (!build && !existsSync(file)) return [];
+      if (!existsSync(file)) return [];
       return [
         { tag: 'meta', attrs: { name: 'sfo-' + kind, content: './' + name }, injectTo: 'head-prepend' },
       ];

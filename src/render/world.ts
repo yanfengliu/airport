@@ -2,14 +2,14 @@
 
 import * as THREE from 'three';
 import { finishBuild, type Built } from '../shared/build-steps.ts';
-import { bridgeLines } from '../shared/jet-bridge.ts';
+import { bridgeLines, JET_BRIDGE } from '../shared/jet-bridge.ts';
 import type { CityVenue, YardActivitySpot } from '../shared/city-life.ts';
 import { curbDecksOf, type CurbDecks } from '../shared/curb-decks.ts';
 import { buildCurbDoors } from '../shared/curb-doors.ts';
 import { courtyard3 } from '../shared/courtyard3.ts';
 import type { Building, Layout, TerminalBuilding } from '../shared/layout.ts';
 import { pavingOf } from '../shared/paving.ts';
-import { overArrivalsCurbs } from '../shared/over-arrivals-curbs.ts';
+import { overArrivalsCurbs, type CurbMarks } from '../shared/over-arrivals-curbs.ts';
 import type { ParkedCar } from '../shared/parking.ts';
 import { pierless } from '../shared/piers.ts';
 import { cuttings } from '../shared/road-cuttings.ts';
@@ -18,8 +18,9 @@ import type { Wind } from '../sim/weather.ts';
 import { Lights } from './lights.ts';
 import type { Models } from './models/library.ts';
 import { airfieldFurniture, airfieldLamps, buildAirfieldProps } from './static/airfield-props.ts';
-import { buildAirfieldGround } from './static/airfield.ts';
-import { buildBridges, type BridgeEnd } from './static/bridges.ts';
+import { airfieldMeshes, buildAirfieldGround } from './static/airfield.ts';
+import { BRIDGE_PARTS, buildBridges, type BridgeEnd } from './static/bridges.ts';
+import { galleryMesh } from './static/fixed-gallery.ts';
 import { buildingMeshes, drawBuildings, type NightGlow } from './static/buildings.ts';
 import { drawCityVenues, venueMeshes } from './static/city-venues.ts';
 import { buildCurbDeckMeshes } from './static/curb-decks.ts';
@@ -27,7 +28,7 @@ import { CUT_AWAY, CutAway } from './static/cut-away.ts';
 import { buildCuttings } from './static/cuttings.ts';
 import { drawGroundGlow, glowMeshes } from './static/glow.ts';
 import { buildKitBuildings, kitBuildings } from './static/kit-buildings.ts';
-import { buildGround } from './static/ground.ts';
+import { buildGround, groundMeshes } from './static/ground.ts';
 import { buildTower } from './static/landmarks.ts';
 import { drawRail, railMeshes } from './static/rail.ts';
 import { drawYards, yardMeshes } from './static/residential-yards.ts';
@@ -148,22 +149,29 @@ export function buildStaticWorld(layout: Layout, models: Models = new Map(), sig
   return finishBuild(prepareStaticWorld(layout, models, signals, buildBase(layout, models)));
 }
 
-/** These parts are used both at map scale and in the detailed scene. */
-export function buildBase(layout: Layout, models: Models) {
-  const ground = buildGround(layout.land);
+export function bakeBase(layout: Layout, models: Models) {
   const lines = bridgeLines(layout);
-  const bridges = buildBridges(layout, models, lines);
+  const link = models.get(BRIDGE_PARTS.link);
+  const gallery = link && galleryMesh(lines, layout.terminals.buildings, link.geometry, JET_BRIDGE.linkFloor);
+  return { lines, gallery, ground: groundMeshes(layout.land), pavement: airfieldMeshes(layout.airfield) };
+}
+
+/** These parts are used both at map scale and in the detailed scene. */
+export function buildBase(layout: Layout, models: Models, saved?: ReturnType<typeof bakeBase>) {
+  const ground = buildGround(layout.land, saved?.ground);
+  const lines = saved?.lines ?? bridgeLines(layout);
+  const bridges = buildBridges(layout, models, lines, saved?.gallery);
   const group = new THREE.Group();
-  group.add(ground.group, buildAirfieldGround(layout.airfield), bridges.group);
+  group.add(ground.group, buildAirfieldGround(layout.airfield, saved?.pavement), bridges.group);
   return { group, ground, lines, bridges };
 }
 
 /** Keep references to the current layout for buildings, cutaways and walking surfaces. */
-function sitesOf(layout: Layout, decks?: CurbDecks) {
+function sitesOf(layout: Layout, decks?: CurbDecks, marks?: CurbMarks) {
   const paving = pavingOf(layout.roads.edges);
   const curbDecks = decks ?? curbDecksOf(layout, paving);
-  const cutAway = new CutAway(overArrivalsCurbs(layout.roads.edges, curbDecks, layout.buildings.buildings));
-  return { paving, curbDecks, cutAway };
+  const over = overArrivalsCurbs(layout.roads.edges, curbDecks, layout.buildings.buildings, marks);
+  return { paving, curbDecks, cutAway: new CutAway(over), marks: over.marks };
 }
 
 function mappedSites(layout: Layout, models: Models) {
@@ -203,7 +211,7 @@ function* streetScene(layout: Layout, models: Models, signals: readonly SignalSi
   const curbDoors = buildCurbDoors(layout, curbDecks, shellParts, paving);
   const terminals = terminalMeshes(layout.terminals, drawn.mainHallParts, lines, paving, curbDoors);
   const roofs = buildingMeshes({ buildings: drawn.aboveRoofs, boxes: [] }, () => false, false);
-  return { cut, rail, roads, furniture, residential, venues, buildings, lamps, trees, terminals, roofs, placements };
+  return { marks: sites.marks, cut, rail, roads, furniture, residential, venues, buildings, lamps, trees, terminals, roofs, placements };
 }
 
 export type StreetScene = Built<ReturnType<typeof streetScene>> & { glow: ReturnType<typeof glowMeshes> };
@@ -231,7 +239,7 @@ export function* prepareStaticWorld(layout: Layout, models: Models, signals: rea
   const facades = facadeTextures();
   const glows: NightGlow[] = [];
   const { ground, lines, bridges } = base;
-  const sites = sitesOf(layout, decks);
+  const sites = sitesOf(layout, decks, saved?.marks);
   const { curbDecks, cutAway } = sites;
   const plans = saved ?? (yield* streetScene(layout, models, signals, sites, lines));
   const kit = restoreKit(layout, plans, models.size > 0);

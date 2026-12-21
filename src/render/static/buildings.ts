@@ -12,6 +12,7 @@ import type { CutAway } from './cut-away.ts';
 import {
   HOUSE_FOUNDRY_IDS,
   buildFoundryBlocks,
+  planBlocks,
   houseSlotsOf,
   type FoundryInstance,
 } from './foundry-blocks.ts';
@@ -258,7 +259,8 @@ export function buildingMeshes(
     }
   }
 
-  return { plain, windowed, decks, roofs, shingled, houseWalls, houseTrim, commercial, industrial, useFoundryHouses, foundryHouses };
+  const houseBlocks = new Map(Array.from(foundryHouses, ([id, list]) => [id, planBlocks(list, 640)] as const));
+  return { plain, windowed, decks, roofs, shingled, houseWalls, houseTrim, commercial, industrial, useFoundryHouses, foundryHouses: houseBlocks };
 }
 
 export function drawBuildings(data: ReturnType<typeof buildingMeshes>, facades: FacadeTextures, cut?: CutAway, models?: Models) {
@@ -367,7 +369,7 @@ export function drawBuildings(data: ReturnType<typeof buildingMeshes>, facades: 
       if (!list?.length || !model) continue;
       const { wallSlots, glassSlots } = houseSlotsOf(model);
       const mat = houseGlowMaterial(wallSlots, glassSlots, 0xffd28a);
-      housesGroup.add(buildFoundryBlocks(`building-foundry-${id}`, model, mat, list, 640, true, true));
+      housesGroup.add(buildFoundryBlocks(`building-foundry-${id}`, model, mat, list));
       glows.push({ material: mat, strength: 0.95 });
     }
     if (housesGroup.children.length) group.add(housesGroup);

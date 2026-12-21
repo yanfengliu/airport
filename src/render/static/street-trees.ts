@@ -12,7 +12,7 @@ import { MeshBuilder, disc, rgb, type RGB } from '../builder.ts';
 import type { Models } from '../models/library.ts';
 import type { SignalSite } from '../road-signal-sites.ts';
 import { ORDER, decalMaterial, decalMesh, ofTheGround, solidMesh } from './common.ts';
-import { TREE_TINT_FACTORS, buildFoundryBlocks, treeMaterialFor, type FoundryInstance } from './foundry-blocks.ts';
+import { TREE_TINT_FACTORS, buildFoundryBlocks, planBlocks, treeMaterialFor, type FoundryInstance } from './foundry-blocks.ts';
 import {
   BROADLEAF_TINTS,
   ORNAMENTAL_TINTS,
@@ -281,7 +281,11 @@ export function streetTreeMeshes(
     }
   }
 
-  return { positions, wells, trunks, broadleaf, ornamental, useFoundryTrees, sycamoreFoundry, oakFoundry, ornamentalFoundry };
+  return {
+    positions, wells, trunks, broadleaf, ornamental, useFoundryTrees,
+    sycamoreFoundry: planBlocks(sycamoreFoundry, 640), oakFoundry: planBlocks(oakFoundry, 640),
+    ornamentalFoundry: planBlocks(ornamentalFoundry, 640),
+  };
 }
 
 export function drawStreetTrees(data: ReturnType<typeof streetTreeMeshes>, models?: Models): StreetTrees {
@@ -296,16 +300,16 @@ export function drawStreetTrees(data: ReturnType<typeof streetTreeMeshes>, model
     broadGroup.name = 'street-trees-broadleaf';
     if (sycamoreFoundry.length) {
       const m = models.get('peninsula-broadleaf-tree')!;
-      broadGroup.add(buildFoundryBlocks('street-trees-sycamore', m, treeMaterialFor(m), sycamoreFoundry, 640, true, true));
+      broadGroup.add(buildFoundryBlocks('street-trees-sycamore', m, treeMaterialFor(m), sycamoreFoundry));
     }
     if (oakFoundry.length) {
       const m = models.get('california-coast-live-oak')!;
-      broadGroup.add(buildFoundryBlocks('street-trees-oak', m, treeMaterialFor(m), oakFoundry, 640, true, true));
+      broadGroup.add(buildFoundryBlocks('street-trees-oak', m, treeMaterialFor(m), oakFoundry));
     }
     if (broadGroup.children.length) group.add(broadGroup);
     if (ornamentalFoundry.length) {
       const m = models.get('ornamental-flowering-tree')!;
-      group.add(buildFoundryBlocks('street-trees-ornamental', m, treeMaterialFor(m), ornamentalFoundry, 640, true, true));
+      group.add(buildFoundryBlocks('street-trees-ornamental', m, treeMaterialFor(m), ornamentalFoundry));
     }
   } else {
     if (trunks.vertexCount) {

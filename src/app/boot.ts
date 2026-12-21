@@ -38,7 +38,10 @@ function archive(name: string, enabled = true) {
 }
 
 const opening = time === OPENING.time && seed === OPENING.seed && weather === OPENING.weather;
-const assets: Assets = { base, opening: archive('opening', opening), scenery: archive('scenery'), library: archive('library') };
+const assets: Assets = {
+  base, opening: archive('opening', opening), scenery: archive('scenery'),
+  library: archive('library'), sky: archive('sky', opening),
+};
 const tiles = background<Record<string, PaintedTile> | null>(() => new Worker(new URL('./textures.worker.ts', import.meta.url), { type: 'module' }), null)
   .catch(() => null);
 import('./main.ts').then(({ start }) => start(assets, time, seed, opening, tiles)).catch((error: unknown) => {

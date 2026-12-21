@@ -5,7 +5,7 @@ import type { Land, SurfaceKind } from '../../shared/layout.ts';
 import { MeshBuilder, box, fillPolygon, ribbon, rgb, wallPolygon, type RGB } from '../builder.ts';
 import { waterNormals } from '../textures.ts';
 import { ORDER, PALETTE, decalMaterial, decalMesh, grainTexture, ofTheGround, solidMesh } from './common.ts';
-import { bayRelief, localLand } from './relief.ts';
+import { drawRelief, reliefMesh, localLand } from './relief.ts';
 
 const WATER_LEVEL = -1.4;
 const TILE = 1 / 40;
@@ -31,7 +31,58 @@ export interface Ground {
   animate(seconds: number): void;
 }
 
-export function buildGround(land: Land): Ground {
+export function groundMeshes(land: Land) {
+  // ---- dry land, with a rock edge down to the water ---------------------------------------
+  // The flat of it is one mesh and its edges and rocks another: only the flat is left undrawn
+  // over a cutting, and a rock in front of one is not to have a hole in it.
+  const solid = new MeshBuilder();
+  const edges = new MeshBuilder();
+  const rock = SURFACE_COLOUR.rock;
+  const patches = land.land.map(localLand);
+  for (const p of patches) {
+    fillPolygon(solid, p, 0, PALETTE.land, TILE);
+    wallPolygon(edges, p, WATER_LEVEL - 0.4, 0, rock);
+  }
+  for (const s of land.surfaces) {
+    if (s.kind !== 'rock') continue;
+    fillPolygon(edges, s.poly, 0.7, rock, TILE);
+    wallPolygon(edges, s.poly, WATER_LEVEL - 0.4, 0.7, rock);
+  }
+
+  // ---- ground cover, largest patches first so smaller ones draw over them -----------------
+  const cover = new MeshBuilder();
+  for (const s of land.surfaces) {
+    if (s.kind === 'rock') continue;
+    fillPolygon(cover, s.poly, 0, SURFACE_COLOUR[s.kind], TILE);
+  }
+  for (const w of land.waterways) ribbon(cover, w.pts, 2, w.width, PALETTE.water);
+
+  // ---- approach-light piers ---------------------------------------------------------------
+  const pier = new MeshBuilder();
+  const timber = rgb(0x8a8273);
+  for (const line of land.piers) {
+    const deck: number[] = [];
+    for (let i = 0; i < line.length; i += 2) deck.push(line[i], line[i + 1], 2.6);
+    ribbon(pier, deck, 3, 2.4, timber);
+    let carried = 0;
+    for (let i = 2; i < line.length; i += 2) {
+      const x0 = line[i - 2];
+      const y0 = line[i - 1];
+      const x1 = line[i];
+      const y1 = line[i + 1];
+      const len = Math.hypot(x1 - x0, y1 - y0);
+      const heading = Math.atan2(y1 - y0, x1 - x0);
+      for (let s = 18 - carried; s <= len; s += 18) {
+        const t = s / len;
+        box(pier, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, WATER_LEVEL - 1, 2.6, 0.25, 1.1, heading, timber, timber);
+      }
+      carried = (carried + len) % 18;
+    }
+  }
+  return { solid, edges, cover, pier, relief: reliefMesh(patches, WATER_LEVEL) };
+}
+
+export function buildGround(land: Land, saved?: ReturnType<typeof groundMeshes>): Ground {
   const group = new THREE.Group();
   group.name = 'ground';
 
@@ -57,58 +108,12 @@ export function buildGround(land: Land): Ground {
   water.name = 'bay';
   group.add(water);
 
-  // ---- dry land, with a rock edge down to the water ---------------------------------------
-  // The flat of it is one mesh and its edges and rocks another: only the flat is left undrawn
-  // over a cutting, and a rock in front of one is not to have a hole in it.
-  const solid = new MeshBuilder();
-  const edges = new MeshBuilder();
-  const rock = SURFACE_COLOUR.rock;
-  const patches = land.land.map(localLand);
-  group.add(bayRelief(patches, WATER_LEVEL));
-  for (const p of patches) {
-    fillPolygon(solid, p, 0, PALETTE.land, TILE);
-    wallPolygon(edges, p, WATER_LEVEL - 0.4, 0, rock);
-  }
-  for (const s of land.surfaces) {
-    if (s.kind !== 'rock') continue;
-    fillPolygon(edges, s.poly, 0.7, rock, TILE);
-    wallPolygon(edges, s.poly, WATER_LEVEL - 0.4, 0.7, rock);
-  }
+  const { solid, edges, cover, pier, relief } = saved ?? groundMeshes(land);
+  group.add(drawRelief(relief));
   const landMaterial = (): THREE.Material => new THREE.MeshLambertMaterial({ vertexColors: true, map: grainTexture() });
   group.add(solidMesh(solid, ofTheGround(landMaterial()), 'land', false));
   group.add(solidMesh(edges, landMaterial(), 'shore', false));
-
-  // ---- ground cover, largest patches first so smaller ones draw over them -----------------
-  const cover = new MeshBuilder();
-  for (const s of land.surfaces) {
-    if (s.kind === 'rock') continue;
-    fillPolygon(cover, s.poly, 0, SURFACE_COLOUR[s.kind], TILE);
-  }
-  for (const w of land.waterways) ribbon(cover, w.pts, 2, w.width, PALETTE.water);
   group.add(decalMesh(cover, ORDER.surface, ofTheGround(decalMaterial({ map: grainTexture() })), 'ground-cover'));
-
-  // ---- approach-light piers ---------------------------------------------------------------
-  const pier = new MeshBuilder();
-  const timber = rgb(0x8a8273);
-  for (const line of land.piers) {
-    const deck: number[] = [];
-    for (let i = 0; i < line.length; i += 2) deck.push(line[i], line[i + 1], 2.6);
-    ribbon(pier, deck, 3, 2.4, timber);
-    let carried = 0;
-    for (let i = 2; i < line.length; i += 2) {
-      const x0 = line[i - 2];
-      const y0 = line[i - 1];
-      const x1 = line[i];
-      const y1 = line[i + 1];
-      const len = Math.hypot(x1 - x0, y1 - y0);
-      const heading = Math.atan2(y1 - y0, x1 - x0);
-      for (let s = 18 - carried; s <= len; s += 18) {
-        const t = s / len;
-        box(pier, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, WATER_LEVEL - 1, 2.6, 0.25, 1.1, heading, timber, timber);
-      }
-      carried = (carried + len) % 18;
-    }
-  }
   group.add(solidMesh(pier, new THREE.MeshLambertMaterial({ vertexColors: true }), 'light-piers'));
 
   return {
