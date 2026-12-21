@@ -3,6 +3,7 @@
 export const views = [Int8Array, Uint8Array, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array];
 export const tag = {
   nil: 0, absent: 1, yes: 2, no: 3, double: 4, array: 5, map: 6, set: 7, weak: 8, hole: 9,
+  numbers: 10, point: 11, raisedPoint: 12,
   view: 16, record: 32, string: 0x100000, callback: 0x200000, ref: 0x400000, integer: 0x10000000,
 };
 
@@ -30,8 +31,14 @@ export function readArchive(data: ArrayBuffer, classes: readonly Function[], ref
   function read(): unknown {
     const n = words[at++];
     if (n >= tag.integer) return n - tag.integer;
-    if (n >= tag.ref) return refs[n - tag.ref];
-    if (n >= tag.string) return strings[n - tag.string];
+    if (n >= tag.ref) {
+      if (n - tag.ref >= next) throw new Error('Missing archive object');
+      return refs[n - tag.ref];
+    }
+    if (n >= tag.string) {
+      if (n - tag.string >= strings.length) throw new Error('Missing archive string');
+      return strings[n - tag.string];
+    }
     if (n >= tag.record) {
       const [kind, keys] = shapes[n - tag.record];
       const item: Record<string, unknown> = kind ? Object.create(classes[kind].prototype) : {};
@@ -61,6 +68,24 @@ export function readArchive(data: ArrayBuffer, classes: readonly Function[], ref
       case tag.yes: return true;
       case tag.no: return false;
       case tag.double: at += 2; return floats.getFloat64((at - 2) * 4, true);
+      case tag.point:
+      case tag.raisedPoint: {
+        const x = floats.getFloat64(at * 4, true);
+        const y = floats.getFloat64((at + 2) * 4, true);
+        at += 4;
+        if (n === tag.point) return refs[next++] = { x, y };
+        const h = floats.getFloat64(at * 4, true);
+        at += 2;
+        return refs[next++] = { x, y, h };
+      }
+      case tag.numbers: {
+        const length = words[at++];
+        if (2 * length > words.length - at) throw new Error('Invalid coordinate array');
+        const a = new Array<number>(length);
+        for (let i = 0; i < length; i++) a[i] = floats.getFloat64((at + 2 * i) * 4, true);
+        at += 2 * length;
+        return refs[next++] = a;
+      }
       case tag.array: {
         const length = words[at++];
         if (length > words.length - at) throw new Error('Invalid opening array');

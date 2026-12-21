@@ -195,7 +195,7 @@ function* streetScene(layout: Layout, models: Models, signals: readonly SignalSi
   const houses = { ...layout.buildings, buildings: drawn.own };
   const yards = yield* prepareYardPlan({ ...layout, buildings: houses });
   yield;
-  const residential = yield* yardMeshes(yards, models);
+  const { layout: yardLayout, ...residential } = yield* yardMeshes(yards, models);
   yield;
   const venues = venueMeshes(layout, drawn.own, yards);
   yield;
@@ -203,7 +203,9 @@ function* streetScene(layout: Layout, models: Models, signals: readonly SignalSi
   yield;
   const lamps = lampMeshes(layout, cutAway, paving, signals);
   yield;
-  const trees = streetTreeMeshes(layout, yards, residential.treePositions, residential.driveways, lamps.sites, signals, models);
+  // The placement checks and lot measurements have done their job once
+  // the trees are planted. Keep only the instance buffers for drawing.
+  const { positions: _positions, ...trees } = streetTreeMeshes(layout, yards, yardLayout.treePositions, yardLayout.driveways, lamps.sites, signals, models);
   const indices = new Map(layout.buildings.buildings.map((b, i) => [b, i]));
   const placements = (kit?.placements ?? []).map(p => ({ ...p, building: indices.get(p.building)! }));
   const hallIdx = layout.terminals.buildings.findIndex((b) => b.name === INTERNATIONAL_MAIN_HALL);
@@ -294,7 +296,7 @@ export function* prepareStaticWorld(layout: Layout, models: Models, signals: rea
   group.add(lamps.mesh);
   yield;
   const streetTrees = drawStreetTrees(plans.trees, models);
-  group.add(streetTrees.group);
+  group.add(streetTrees);
   yield;
   const lights = new Lights(layout.airfield, layout.roads, layout.land, undefined, furniture ? airfieldLamps(furniture) : null, lamps);
   group.add(lights.group);

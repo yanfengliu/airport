@@ -758,7 +758,8 @@ export function buildResidentialYards(plan: YardPlan, models?: Models): Resident
 }
 
 export function* prepareYards(plan: YardPlan, models?: Models): Generator<void, ResidentialYards> {
-  return drawYards(yield* yardMeshes(plan, models), models);
+  const { layout, ...meshes } = yield* yardMeshes(plan, models);
+  return { ...drawYards(meshes, models), ...layout };
 }
 
 export function* yardMeshes(plan: YardPlan, models?: Models) {
@@ -2005,16 +2006,17 @@ export function* yardMeshes(plan: YardPlan, models?: Models) {
     oakTrees: planBlocks(oakTrees, TREE_BLOCK), sycamoreTrees: planBlocks(sycamoreTrees, TREE_BLOCK),
     cypressFoundry: planBlocks(cypressFoundry, TREE_BLOCK), ornamentalFoundry: planBlocks(ornamentalFoundry, TREE_BLOCK),
     shrubFoundry: planBlocks(shrubFoundry, TREE_BLOCK),
-    broadleaf, cypress, ornamental, shrubs, drivewayCars, treePositions, poolClearances, driveways, activitySpots, stats,
+    broadleaf, cypress, ornamental, shrubs, drivewayCars, activitySpots,
+    layout: { treePositions, poolClearances, driveways, stats },
   };
 }
 
 /** Textures, materials and model instances are shared by baked and live construction. */
-export function drawYards(data: Built<ReturnType<typeof yardMeshes>>, models?: Models): ResidentialYards {
+export function drawYards(data: Omit<Built<ReturnType<typeof yardMeshes>>, 'layout'>, models?: Models) {
   const {
     lawns, patchyLawns, wildLawns, groundDetails, paving, pools, fences, details, yardGlow, trunks,
     props, useFoundryTrees, oakTrees, sycamoreTrees, cypressFoundry, ornamentalFoundry, shrubFoundry,
-    broadleaf, cypress, ornamental, shrubs, drivewayCars, treePositions, poolClearances, driveways, activitySpots, stats,
+    broadleaf, cypress, ornamental, shrubs, drivewayCars, activitySpots,
   } = data;
   const group = new THREE.Group();
   group.name = 'residential-yards';
@@ -2133,5 +2135,5 @@ export function drawYards(data: Built<ReturnType<typeof yardMeshes>>, models?: M
     }
   }
 
-  return { group, detailGroups, glows, drivewayCars, treePositions, poolClearances, driveways, activitySpots, stats };
+  return { group, detailGroups, glows, drivewayCars, activitySpots };
 }

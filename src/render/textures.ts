@@ -117,7 +117,7 @@ export function detailTexture(seed: number, contrast: number, joints = 0, size =
 }
 
 /** A normal map of small waves, tileable, for the bay. */
-export function waterNormals(size = 256): THREE.DataTexture {
+export function waterPixels(size = 256) {
   const height = tileNoise(size, 4242, 4, 6);
   const data = new Uint8Array(size * size * 4);
   const strength = 2.2;
@@ -140,6 +140,10 @@ export function waterNormals(size = 256): THREE.DataTexture {
       data[i + 3] = 255;
     }
   }
+  return { data, size };
+}
+
+export function waterNormals(size = 256, data = waterPixels(size).data): THREE.DataTexture {
   const texture = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;

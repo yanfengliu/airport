@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import type { Land, SurfaceKind } from '../../shared/layout.ts';
 import { MeshBuilder, box, fillPolygon, ribbon, rgb, wallPolygon, type RGB } from '../builder.ts';
-import { waterNormals } from '../textures.ts';
+import { waterNormals, waterPixels } from '../textures.ts';
 import { ORDER, PALETTE, decalMaterial, decalMesh, grainTexture, ofTheGround, solidMesh } from './common.ts';
 import { drawRelief, reliefMesh, localLand } from './relief.ts';
 
@@ -79,7 +79,7 @@ export function groundMeshes(land: Land) {
       carried = (carried + len) % 18;
     }
   }
-  return { solid, edges, cover, pier, relief: reliefMesh(patches, WATER_LEVEL) };
+  return { solid, edges, cover, pier, relief: reliefMesh(patches, WATER_LEVEL), water: waterPixels() };
 }
 
 export function buildGround(land: Land, saved?: ReturnType<typeof groundMeshes>): Ground {
@@ -87,7 +87,8 @@ export function buildGround(land: Land, saved?: ReturnType<typeof groundMeshes>)
   group.name = 'ground';
 
   // ---- the bay --------------------------------------------------------------------------
-  const ripples = waterNormals();
+  const { solid, edges, cover, pier, relief, water: normals } = saved ?? groundMeshes(land);
+  const ripples = waterNormals(normals.size, normals.data);
   ripples.repeat.set(330, 330);
   // It lies under the land too, and is not to be seen in a cutting that goes below it.
   const waterMaterial = ofTheGround(new THREE.MeshStandardMaterial({
@@ -108,7 +109,6 @@ export function buildGround(land: Land, saved?: ReturnType<typeof groundMeshes>)
   water.name = 'bay';
   group.add(water);
 
-  const { solid, edges, cover, pier, relief } = saved ?? groundMeshes(land);
   group.add(drawRelief(relief));
   const landMaterial = (): THREE.Material => new THREE.MeshLambertMaterial({ vertexColors: true, map: grainTexture() });
   group.add(solidMesh(solid, ofTheGround(landMaterial()), 'land', false));

@@ -102,7 +102,8 @@ export function buildStreetTrees(
   signals: readonly SignalSite[] = [],
   models?: Models,
 ): StreetTrees {
-  return drawStreetTrees(streetTreeMeshes(layout, yardPlan, existingTrees, driveways, lamps, signals, models), models);
+  const { positions, ...meshes } = streetTreeMeshes(layout, yardPlan, existingTrees, driveways, lamps, signals, models);
+  return { group: drawStreetTrees(meshes, models), positions, count: positions.length };
 }
 
 export function streetTreeMeshes(
@@ -288,8 +289,8 @@ export function streetTreeMeshes(
   };
 }
 
-export function drawStreetTrees(data: ReturnType<typeof streetTreeMeshes>, models?: Models): StreetTrees {
-  const { positions, wells, trunks, broadleaf, ornamental, useFoundryTrees, sycamoreFoundry, oakFoundry, ornamentalFoundry } = data;
+export function drawStreetTrees(data: Omit<ReturnType<typeof streetTreeMeshes>, 'positions'>, models?: Models): THREE.Group {
+  const { wells, trunks, broadleaf, ornamental, useFoundryTrees, sycamoreFoundry, oakFoundry, ornamentalFoundry } = data;
   const group = new THREE.Group();
   group.name = 'street-trees';
   if (wells.vertexCount) {
@@ -327,5 +328,5 @@ export function drawStreetTrees(data: ReturnType<typeof streetTreeMeshes>, model
     if (ornamental.length) group.add(buildInstancedBlocks('street-trees-ornamental', protos.ornamental, foliageMat, ornamental, true));
   }
 
-  return { group, positions, count: positions.length };
+  return group;
 }

@@ -30,6 +30,22 @@ export function writeArchive(root: object, classes: readonly Function[], checksu
     bytes.writeUInt32LE(n, at);
     at += 4;
   }
+  // The map is mostly long lists of coordinates. Keep each list contiguous
+  // without changing the JS array, its precision, or its identity on reload.
+  function coordinates(list: unknown[]) {
+    if (list.length < 4) return false;
+    let fractional = false;
+    for (let i = 0; i < list.length; i++) {
+      const n = list[i];
+      if (typeof n !== 'number') return false;
+      if (!Number.isInteger(n)) fractional = true;
+    }
+    return fractional;
+  }
+  function writeDoubles(list: readonly number[]) {
+    reserve(list.length * 8);
+    for (let i = 0; i < list.length; i++) at = bytes.writeDoubleLE(list[i], at);
+  }
   function put(v: unknown): void {
     if (v === null) return word(tag.nil);
     if (v === undefined) return word(tag.absent);
@@ -64,6 +80,11 @@ export function writeArchive(root: object, classes: readonly Function[], checksu
       bytes.set(new Uint8Array(v.buffer, v.byteOffset, v.byteLength), at);
       at += Math.ceil(v.byteLength / 4) * 4;
     } else if (Array.isArray(v)) {
+      if (coordinates(v)) {
+        word(tag.numbers);
+        word(v.length);
+        return writeDoubles(v);
+      }
       word(tag.array);
       word(v.length);
       for (let i = 0; i < v.length; i++) {
@@ -86,6 +107,19 @@ export function writeArchive(root: object, classes: readonly Function[], checksu
       const kind = types.get(v.constructor);
       if (kind === undefined) throw new Error('Missing opening class ' + v.constructor?.name);
       const keys = Object.keys(v);
+      if (kind === 0 && keys[0] === 'x' && keys[1] === 'y') {
+        const { x, y, h } = v as { x: unknown; y: unknown; h?: unknown };
+        if (typeof x === 'number' && typeof y === 'number') {
+          if (keys.length === 2) {
+            word(tag.point);
+            return writeDoubles([x, y]);
+          }
+          if (keys.length === 3 && keys[2] === 'h' && typeof h === 'number') {
+            word(tag.raisedPoint);
+            return writeDoubles([x, y, h]);
+          }
+        }
+      }
       const key = JSON.stringify([kind, keys]);
       let id = byShape.get(key);
       if (id === undefined) {
