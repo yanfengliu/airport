@@ -27,7 +27,7 @@ function addFiles(root: string, hash: Hash, folders: string[]): Hash {
 export function fingerprints(root: string) {
   const key = (hash: Hash) => hash.digest('hex').slice(0, 20);
   const common = addFiles(root, createHash('sha256').update(simuFingerprint(root)), [
-    'package-lock.json', 'src/sim', 'src/shared', 'public/data', 'tools/startup/prepare.ts', 'tools/startup/encode.ts',
+    'package-lock.json', 'src/sim', 'src/shared', 'public/data', 'tools/startup',
   ]);
   const geometry = key(addFiles(root, common.copy(), ['src/render', 'tools/scenery/prepare.ts', 'public/models']));
   const sky = key(addFiles(root, common.copy(), [
@@ -36,8 +36,8 @@ export function fingerprints(root: string) {
   return { opening: key(common), library: geometry, scenery: geometry, sky };
 }
 
-export function prepareOpening(): Uint8Array {
-  const layout = layoutFrom(name => JSON.parse(readFileSync(`public/data/${name}.json`, 'utf8')));
+export function prepareOpening(root: string): Uint8Array {
+  const layout = layoutFrom(name => JSON.parse(readFileSync(join(root, 'public/data', name + '.json'), 'utf8')));
   const { seed, time, weather } = OPENING;
   const { seconds, roads } = CONFIG.warmUp;
   const sim = new Sim(layout, {

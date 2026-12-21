@@ -844,7 +844,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     secondsOfDay = (sim.secondsOfDay + owed) % DAY;
   };
 
-  let last = performance.now();
+  let last: number;
   const frame = (now: number): void => {
     const elapsed = Math.max(0, now - last) / 1000;
     const dt = Math.min(0.1, elapsed);
@@ -1078,9 +1078,11 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
   if (world) mark('detailReady', tStart);
   progress(1, 'Ready');
   sfoHandle.ready = true;
-  requestAnimationFrame(frame);
   loading.classList.add('done');
   canvas.focus();
+  // Initial GPU setup is not elapsed time on the simulation clock.
+  last = performance.now();
+  requestAnimationFrame(frame);
 
   // Give each slice its own frame. A direct request for an interior can
   // finish the same iterator immediately, without starting a second build.
