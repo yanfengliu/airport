@@ -10,7 +10,9 @@ const runs = Number(process.argv[2] ?? 5);
 if (!Number.isSafeInteger(runs) || runs < 1) throw new Error('Expected a positive number of runs');
 const folders = process.argv.length > 3 ? process.argv.slice(3) : ['dist'];
 const results = new Map(folders.map(folder => [folder, []]));
-const viewport = { width: 2560, height: 1440 };
+const size = /^(\d+)x(\d+)$/.exec(process.env.SFO_VIEWPORT ?? '2560x1440');
+if (!size || !size.slice(1).every(n => Number.isSafeInteger(+n) && +n > 0)) throw new Error('Expected SFO_VIEWPORT=WIDTHxHEIGHT');
+const viewport = { width: Number(size[1]), height: Number(size[2]) };
 
 async function measure(page, url) {
   const errors = [];
@@ -29,16 +31,42 @@ async function measure(page, url) {
       const fullMs = now();
       const { triangles, calls } = app.renderInfo();
       const time = app.time();
-      requestAnimationFrame(() => {
-        window.startupFrame = { fullMs, nextFrameMs: now(), triangles, calls, time, gpu: app.gpu };
+      // Check completion without blocking rendering. Includes the delay until
+      // JS next runs, so this bounds GPU completion, not display scan-out.
+      const gl = app.stage.renderer.getContext();
+      const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (!fence) {
+        window.startupError = 'Could not create a WebGL fence';
+        return;
+      }
+      gl.flush();
+      const nextFrame = new Promise(resolve => requestAnimationFrame(() => resolve(now())));
+      const completed = new Promise(resolve => {
+        function check() {
+          const status = gl.clientWaitSync(fence, 0, 0);
+          if (status === gl.TIMEOUT_EXPIRED) return setTimeout(check, 1);
+          gl.deleteSync(fence);
+          if (status === gl.WAIT_FAILED) {
+            window.startupError = 'WebGL fence failed';
+            return;
+          }
+          resolve(now());
+        }
+        setTimeout(check, 0);
+      });
+      Promise.all([nextFrame, completed]).then(([nextFrameMs, gpuCompletedMs]) => {
+        window.startupFrame = { fullMs, nextFrameMs, gpuCompletedMs, triangles, calls, time, gpu: app.gpu };
       });
     };
     requestAnimationFrame(sample);
   });
   await page.goto(url, { waitUntil: 'commit' });
-  await page.waitForFunction(() => window.startupFrame || document.querySelector('#loading-text.error'), null, { timeout: 120_000 });
-  const frame = await page.evaluate(() => window.startupFrame);
-  if (!frame || errors.length) throw new Error(errors.join('\n') || 'The airport failed to load');
+  await page.waitForFunction(() => window.startupFrame || window.startupError || document.querySelector('#loading-text.error'), null, { timeout: 120_000 });
+  const { frame, error } = await page.evaluate(() => ({
+    frame: window.startupFrame,
+    error: window.startupError ?? document.querySelector('#loading-text.error')?.textContent,
+  }));
+  if (!frame || errors.length) throw new Error(error || errors.join('\n') || 'The airport failed to load');
   if (/swiftshader|llvmpipe|software/i.test(frame.gpu)) throw new Error('Software renderer ' + frame.gpu);
   await page.waitForFunction(() => window.__sfo.time() > window.startupFrame.time, null, { timeout: 10_000 });
   if (errors.length) throw new Error(errors.join('\n'));
@@ -75,7 +103,7 @@ for (let run = 0; run < runs; run++) {
     const folder = folders[(i + run) % folders.length];
     const sample = await coldVisit(folder);
     results.get(folder).push(sample);
-    console.log(JSON.stringify({ folder, run: run + 1, ...sample }));
+    console.log(JSON.stringify({ folder, run: run + 1, viewport, ...sample }));
   }
 }
 function median(values) {
@@ -86,5 +114,6 @@ function median(values) {
 for (const [folder, samples] of results) {
   const fullMs = median(samples.map(s => s.fullMs));
   const nextFrameMs = median(samples.map(s => s.nextFrameMs));
-  console.log(JSON.stringify({ folder, runs, median: { fullMs, nextFrameMs } }));
+  const gpuCompletedMs = median(samples.map(s => s.gpuCompletedMs));
+  console.log(JSON.stringify({ folder, runs, viewport, median: { fullMs, nextFrameMs, gpuCompletedMs } }));
 }

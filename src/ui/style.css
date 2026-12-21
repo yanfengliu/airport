@@ -375,6 +375,22 @@ body {
   display: none;
 }
 
+#loading .minimap {
+  bottom: 64px;
+}
+
+#loading .minimap-focus {
+  display: none;
+}
+
+.loading-credit {
+  position: absolute;
+  bottom: 40px;
+  right: 12px;
+  font-size: 11px;
+  color: var(--dim);
+}
+
 .loading-card {
   width: min(420px, 80vw);
   text-align: center;

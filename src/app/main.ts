@@ -33,7 +33,8 @@ import { CEILING } from '../render/models/cabin-bin.ts';
 import { decode, type Models } from '../render/models/library.ts';
 import { Stage, approachHaze, hazeFor } from '../render/stage.ts';
 import { useTiles, type PaintedTile } from '../render/textures.ts';
-import { readLibrary, readScenery, type Library, type Scenery } from '../render/scenery.ts';
+import { prepareShadows } from '../render/warm-shadows.ts';
+import { readLibrary, readScenery, readTiles, type Library, type Scenery } from '../render/scenery.ts';
 import { buildOverview } from '../render/static/overview.ts';
 import { buildBase, lampLevel, prepareStaticWorld, type StaticWorld } from '../render/world.ts';
 import { disposeSheet, fightingSheet } from '../render/fighting-sheet.ts';
@@ -117,7 +118,7 @@ async function decodeModels(assets: Assets): Promise<{ models: Models; base?: Li
   }
 }
 
-export async function start(assets: Assets, requestedTime: number, seed: number, opening: boolean, tiles: Promise<Record<string, PaintedTile> | null>): Promise<void> {
+export async function start(assets: Assets, requestedTime: number, seed: number, opening: boolean, tiles: Promise<ArrayBuffer | Record<string, PaintedTile> | null>): Promise<void> {
   const tStart = performance.now();
   const loadTimings: Record<string, number> = {};
   const mark = (name: string, since: number): number => {
@@ -136,6 +137,9 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
   const provenanceLoading = opening ? loadProvenance().catch(() => null) : null;
   const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
   const stage = new Stage({ canvas, preserveDrawingBuffer: params.has('capture') });
+  const gl = stage.renderer.getContext();
+  const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
+  const gpu = debugInfo ? String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL)) : 'unknown';
   const panoramic = opening && (params.get('view') ?? 'overview') === 'overview' && !params.has('gate') && !params.has('inside');
   if (opening) {
     // Filter the sky for reflections while the worker fetches the airport.
@@ -143,11 +147,26 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     stage.renderer.compile(stage.scene, stage.camera);
   }
   const camera = new MapCamera(stage.camera, canvas);
+  const releaseShadows = opening ? prepareShadows(stage.renderer, stage.camera, stage.scene) : null;
   let t = mark('stage', tStart);
 
   const load = () => loadLayout((done, total) => progress((done / total) * 0.6, 'Loading the airport…'));
   if (opening) progress(0.4, 'Loading the airport…');
   const bank = decodeModels(assets);
+  // Queue texture uploads while the CPU restores the morning and builds the
+  // traffic layers. The live painters remain available if the file was lost.
+  const paint = await tiles;
+  let painted: Record<string, PaintedTile> | null = null;
+  try {
+    painted = paint instanceof ArrayBuffer ? readTiles(paint) : paint;
+  } catch (error) {
+    console.warn('Painting the airport surfaces locally', error);
+  }
+  if (painted) {
+    useTiles(painted, stage.renderer);
+    gl.flush();
+  }
+  t = mark('textures', t);
   const bytes = await assets.opening;
   let initial: Sim | undefined;
   if (bytes) {
@@ -189,11 +208,23 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
   initial = undefined;
   t = mark('simAndWarmUp', t);
   progress(0.85, 'Building the scene…');
-  const painted = await tiles;
-  if (painted) useTiles(painted);
   const base = buildBase(layout, models, airport);
   if (opening) stage.renderer.compile(base.group, stage.camera, stage.scene);
   t = mark('staticWorld', t);
+  const minimap = createMinimap(layout, camera.area, (x, y) => {
+    select(null);
+    presetId = null;
+    // Bring a whole-airport view in, and rise clear of the roofs when jumping from close up.
+    camera.setView({ x, y, h: 0, distance: Math.max(300, Math.min(1400, camera.distance)), tilt: Math.min(60, camera.view().tilt) });
+  });
+  if (panoramic && params.get('hud') !== '0') {
+    // Rasterise the actual runway map while the city is being assembled.
+    // It only becomes interactive when the camera and panels are ready.
+    const [source, href] = provenance.attribution.split(', ');
+    minimap.root.inert = true;
+    loading.append(minimap.root, el('a', { class: 'loading-credit', text: source, attrs: { href, target: '_blank', rel: 'noopener noreferrer' } }));
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+  }
   /** Simulated seconds owed to the simulation, less than one step. */
   let owed = 0;
   const aircraftLayer = new AircraftLayer(models, base.bridges.ends, fleet);
@@ -648,13 +679,9 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     setInside: showLevel,
     togglePanel,
   });
-  const minimap = createMinimap(layout, camera.area, (x, y) => {
-    select(null);
-    presetId = null;
-    // Bring a whole-airport view in, and rise clear of the roofs when jumping from close up.
-    camera.setView({ x, y, h: 0, distance: Math.max(300, Math.min(1400, camera.distance)), tilt: Math.min(60, camera.view().tilt) });
-  });
+  minimap.root.inert = false;
   hudRoot.append(board.root, ops.root, inspector.root, map.root, destPin, minimap.root);
+  loading.querySelector('.loading-credit')?.remove();
   refreshPanels();
   if (params.get('hud') === '0') hud.setVisible(false);
 
@@ -862,10 +889,6 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     drawFrame(now / 1000, elapsed);
     requestAnimationFrame(frame);
   };
-
-  const gl = stage.renderer.getContext();
-  const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
-  const gpu = debugInfo ? String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL)) : 'unknown';
 
   /**
    * Screen position of a point on an aircraft, for driving clicks at it: its middle, or `forward`
@@ -1075,6 +1098,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
   }
   const tRender = mark('programs', tCompile);
   finishDrawFrame(0);
+  releaseShadows?.();
   mark('firstRender', tRender);
   mark('firstDraw', tFirstDraw);
   mark('totalStart', tStart);

@@ -1159,8 +1159,15 @@ try {
     check(`paused, nothing moves: ${r.name}`, stoodStill(r),
       `the clock ran ${r.clock} s; ${r.pixels} pixels and ${r.changed.length} of ${r.objects} objects changed${r.changed.length ? ` (${r.changed.slice(0, 4).join(', ')})` : ''}; ${r.still} people standing in view, ${r.flashing} lights that flash${r.needs.flashing ? (r.night ? ', by night' : ', but by day') : ''}`));
 
-  // Check every frame of a live rebuild, including the switch to the full scene.
+  // Lose both the streets and their paint. Check every frame of the rebuild,
+  // including the switch to the full scene. The paint file is optional.
   let interrupted = false;
+  let lostTiles = false;
+  const usesTiles = await page.locator('meta[name="sfo-tiles"]').count() > 0;
+  await page.route('**/tiles-*.bin', route => {
+    lostTiles = true;
+    return route.fulfill({ contentType: 'application/octet-stream', body: Buffer.from([31, 139, 8]) });
+  });
   await page.route('**/scenery-*.bin', route => {
     interrupted = true;
     return route.fulfill({ contentType: 'application/octet-stream', body: Buffer.from([31, 139, 8]) });
@@ -1176,6 +1183,16 @@ try {
   }, null, { polling: 'raf', timeout: 120_000 })).jsonValue();
   await check('interrupted scenery download keeps the ground in every frame',
     interrupted && rebuild.previews > 0 && !rebuild.gaps, JSON.stringify(rebuild));
+  const painted = await page.evaluate(() => {
+    const roads = window.__sfo.stage.scene.getObjectByName('roads');
+    const lanes = roads.children.filter(child => /^road-(deck-)?\d/.test(child.name));
+    const local = roads.getObjectByName('road-local');
+    return lanes.length > 0 && [local, ...lanes].every(mesh => {
+      const map = mesh?.material?.map;
+      return map?.image?.height === 256 && map.generateMipmaps && map.anisotropy === 8;
+    });
+  });
+  await check('repaints streets and lane markings when the texture file is unavailable', (!usesTiles || lostTiles) && painted);
 } catch (error) {
   results.push({ name: 'run', ok: false, detail: error.message });
   console.log(`FAIL  ${error.message}`);

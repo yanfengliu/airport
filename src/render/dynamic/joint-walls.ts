@@ -41,29 +41,76 @@ function curtain(center: number, floor: number, fixed: boolean): THREE.BufferGeo
 }
 
 const BINS = 32;
+
+// Each hinge has a finite set of openings. Only the matrices and the
+// choice of opening depend on the live aircraft and the extension.
+function panelCutter(source: THREE.BufferGeometry, floor: number, center: number, fixedLink: boolean) {
+  // Allow for the angular sweep within one batch on both sides.
+  const half = fixedLink ? 0.70 : 0.94;
+  let band = slice(source, wallBand(floor));
+  // The back of the rotunda meets the 2.6 m fixed gallery.
+  if (fixedLink) band = slice(band, [v => center - v.x, v => 1.45 - v.z, v => 1.45 + v.z], true);
+  if (floor > 0) band = mergeGeometries([band, curtain(center, floor, fixedLink)]);
+  return (bin: number) => {
+    const a = bin * 2 * Math.PI / BINS, c = Math.cos(a), s = Math.sin(a);
+    const forward = (v: Vertex) => (v.x - center) * c + v.z * s;
+    const across = (v: Vertex) => -(v.x - center) * s + v.z * c;
+    const width = (v: Vertex) => half + forward(v) * Math.tan(Math.PI / BINS);
+    return slice(band, [v => forward(v) + 0.55, v => width(v) - across(v), v => width(v) + across(v)], true);
+  };
+}
+
+export function preparePanels(source: THREE.BufferGeometry, floor: number, center: number, fixedLink: boolean) {
+  const cut = panelCutter(source, floor, center, fixedLink);
+  return Array.from({ length: BINS }, (_, bin) => {
+    const g = cut(bin);
+    const { position, color, normal } = g.attributes;
+    const bounds = g.boundingSphere!;
+    return { position: position.array, color: color.array, normal: normal.array, sphere: [...bounds.center.toArray(), bounds.radius] };
+  });
+}
+
 const byGeometry = new WeakMap<THREE.BufferGeometry, Map<number, THREE.BufferGeometry>>();
+
+/** Seed the same per-model cache used when cutting the openings on demand. */
+export function loadPanels(source: THREE.BufferGeometry, panels: ReturnType<typeof preparePanels>): void {
+  if (panels.length !== BINS) throw new Error('Incomplete bridge walls');
+  const variants = new Map<number, THREE.BufferGeometry>();
+  for (const [bin, { position, color, normal, sphere }] of panels.entries()) {
+    if (position.length % 9 || color.length !== position.length || normal.length !== position.length || sphere.length !== 4) {
+      throw new Error('Invalid bridge panel');
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(position, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(color, 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3().fromArray(sphere), sphere[3]);
+    variants.set(bin, g);
+  }
+  byGeometry.set(source, variants);
+}
+
 export class JointWalls {
   readonly group = new THREE.Group();
   private meshes = new Map<number, THREE.InstancedMesh>();
-  private variants: Map<number, THREE.BufferGeometry>;
-  private band: THREE.BufferGeometry;
-  private center: number;
+  private readonly panel: (bin: number) => THREE.BufferGeometry;
   private capacity: number;
   private material: THREE.Material;
-  private half: number;
 
   constructor(source: THREE.BufferGeometry, floor: number, center: number, material: THREE.Material, capacity: number, fixedLink = false) {
-    this.center = center; this.capacity = capacity; this.material = material;
-    // The rotating tunnel starts at a 1.07 m half-width and ends at
-    // 1.31 m. Allow for the angular sweep within one batch on both sides.
-    this.half = fixedLink ? 0.70 : 0.94;
-    this.band = slice(source, wallBand(floor));
-    // The back of the rotunda meets the 2.6 m fixed gallery. Leave its full opening
-    // clear, including where the last fixed link turns beside the pedestal.
-    if (fixedLink) this.band = slice(this.band, [v => center - v.x, v => 1.45 - v.z, v => 1.45 + v.z], true);
-    if (floor > 0) this.band = mergeGeometries([this.band, curtain(center, floor, fixedLink)]);
-    this.variants = byGeometry.get(source) ?? new Map();
-    byGeometry.set(source, this.variants);
+    this.capacity = capacity;
+    this.material = material;
+    const variants = byGeometry.get(source) ?? new Map<number, THREE.BufferGeometry>();
+    byGeometry.set(source, variants);
+    let cut: ReturnType<typeof panelCutter> | undefined;
+    this.panel = bin => {
+      const panel = variants.get(bin);
+      if (panel) return panel;
+      cut ??= panelCutter(source, floor, center, fixedLink);
+      const geometry = cut(bin);
+      variants.set(bin, geometry);
+      return geometry;
+    };
     this.group.name = 'jet-bridge-joint-walls';
   }
 
@@ -74,16 +121,7 @@ export class JointWalls {
     const bin = (Math.round(angle / (2 * Math.PI) * BINS) + BINS) % BINS;
     let mesh = this.meshes.get(bin);
     if (!mesh) {
-      let geometry = this.variants.get(bin);
-      if (!geometry) {
-        const a = bin * 2 * Math.PI / BINS, c = Math.cos(a), s = Math.sin(a);
-        const forward = (v: Vertex) => (v.x - this.center) * c + v.z * s;
-        const across = (v: Vertex) => -(v.x - this.center) * s + v.z * c;
-        const width = (v: Vertex) => this.half + forward(v) * Math.tan(Math.PI / BINS);
-        geometry = slice(this.band, [v => forward(v) + 0.55, v => width(v) - across(v), v => width(v) + across(v)], true);
-        this.variants.set(bin, geometry);
-      }
-      mesh = new THREE.InstancedMesh(geometry, this.material, this.capacity);
+      mesh = new THREE.InstancedMesh(this.panel(bin), this.material, this.capacity);
       mesh.name = 'jet-bridge-swivel-panels';
       mesh.count = 0; mesh.castShadow = mesh.receiveShadow = true; mesh.frustumCulled = false;
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);

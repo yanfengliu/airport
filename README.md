@@ -22,7 +22,7 @@ npm run dev
 
 Then open the address Vite prints. `npm run build && npm run preview` serves the production build instead.
 
-The first development start or build prepares the default 08:30 simulation, fitted models and full street geometry under `artifacts/startup/`. Subsequent starts reuse unchanged inputs. When Playwright's Chromium is installed, the build also filters the morning sky for reflections. Otherwise the browser does that work. The generated files stay out of Git and travel with the production build.
+The first development start or build prepares the default 08:30 simulation, fitted models and full street geometry under `artifacts/startup/`. Subsequent starts reuse unchanged inputs. When Playwright's Chromium is installed, the build also filters the morning sky for reflections and paints the road markings, building facades and ground textures. Otherwise the viewer does that work. The generated files stay out of Git and travel with the production build.
 
 The browser unpacks the scene while it starts WebGL. The first frame includes the detailed streets, parked cars, moving traffic and shadows. Changing the opening time, seed or weather runs the regular simulation warm-up. If a prepared file is unavailable, the browser rebuilds that part from the bundled map and models. It can show the distant view while rebuilding the streets.
 
@@ -81,7 +81,7 @@ The 11 cabin layouts fit the modelled hulls and capacities. They are examples, w
 - `node tools/sim/scenario.ts --weather storm@11:00 --close 28L@13:00` tells what the airport does through a change of weather or a closure, hour by hour, and fails if aircraft meet or fly at each other.
 - `node tools/sim/roads.ts --hours 24 --start 04:00` and `node tools/sim/people.ts --start 04:00 --hours 24` run and judge a day of roads and of people.
 - `npm run visual` drives the built app on the GPU through its real controls, writes full-resolution captures, measures the frame rate at the morning peak with the clock running, and then checks every control does what it says (`tools/visual/controls.mjs`, which can also be run alone).
-- `node tools/visual/startup.mjs 5 dist` measures five cold visits in separate headless Chromium processes at 2560 × 1440 on the local GPU. It reports milliseconds from navigation to the full scene and to the following animation frame, and checks that the clock advances. List several build folders after the run count to compare them in rotating order. The timer excludes building and starting the server.
+- `node tools/visual/startup.mjs 5 dist` measures five cold visits in separate headless Chromium processes at 2560 × 1440 on the local GPU. Set `SFO_VIEWPORT=3835x1973` to change the resolution. It times navigation to submission of the fully lit scene, the following animation frame and confirmation that the GPU finished the first scene. The GPU measurement includes time until the next poll. The check also requires the simulation clock to advance. List several build folders after the run count to compare them in rotating order. The timer excludes building and starting the server.
 
 The plan, its acceptance criteria and the record of the work are in [docs/work/0_sfo-simulation/plan.md](docs/work/0_sfo-simulation/plan.md).
 

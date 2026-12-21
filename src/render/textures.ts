@@ -58,9 +58,9 @@ export function tileNoise(size: number, seed: number, octaves = 4, baseCells = 4
   return out;
 }
 
-type Tile = THREE.CanvasTexture<HTMLCanvasElement | OffscreenCanvas>;
+type Tile = THREE.CanvasTexture<HTMLCanvasElement | OffscreenCanvas> | THREE.DataTexture;
 
-function finish(canvas: Tile['image'], repeat = true): Tile {
+function finish(canvas: HTMLCanvasElement | OffscreenCanvas, repeat = true): Tile {
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.wrapS = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
@@ -179,13 +179,22 @@ export const LANE_PERIOD = 12;
 const DOTS = 3;
 
 const laneGrainCache = new Map<number, Uint8ClampedArray>();
+const laneTiles = new Map<string, Tile>();
+
+/** Two decks with the same paint can share every mip level. */
+export function laneTileKey(s: LaneSpec): string {
+  return 'lane:' + [s.forward, s.back, s.laneWidth, s.shoulder, s.left, s.right].join('|');
+}
 
 /**
  * Road surface with its paint, one 12 m period long: solid edge lines, dashed lane lines, and a
  * double yellow line between directions. u runs left to right across the road, so with a ribbon
  * built in the direction of travel the opposing lanes are on the left.
  */
-export function laneTexture(spec: LaneSpec): Tile {
+export function laneTexture(spec: LaneSpec, junction = false): Tile {
+  // A junction repeats across its full width. Never modify a shared lane's wrap mode.
+  const cached = !junction && laneTiles.get(laneTileKey(spec));
+  if (cached) return cached;
   const metres = laneRibbonWidth(spec);
   const pxPerMetre = Math.min(20, 512 / metres);
   const width = Math.max(32, Math.round(metres * pxPerMetre));
@@ -242,7 +251,7 @@ export function laneTexture(spec: LaneSpec): Tile {
   }
   for (let k = 1; k < spec.forward; k += 1) dashed(spec.shoulder + (spec.back + k) * spec.laneWidth);
   const texture = finish(canvas);
-  texture.wrapS = THREE.ClampToEdgeWrapping;
+  if (!junction) texture.wrapS = THREE.ClampToEdgeWrapping;
   return texture;
 }
 
@@ -705,23 +714,32 @@ export function surfaceTiles() {
 }
 
 export interface PaintedTile {
-  image: ImageData;
+  image: { width: number; height: number; data: Uint8Array | Uint8ClampedArray };
   u: number;
   v: number;
   wrapS: THREE.Wrapping;
   wrapT: THREE.Wrapping;
 }
 
-/** Preserve the same UV scaling, mipmaps and filtering as a local canvas. */
-export function useTiles(batch: Record<string, PaintedTile>): void {
+/** Upload the worker's RGBA bytes directly. Match the orientation, UV scaling,
+ * colour space and mip filtering the canvas path uses. */
+export function useTiles(batch: Record<string, PaintedTile>, renderer: Pick<THREE.WebGLRenderer, 'initTexture'>): void {
   for (const [name, { image, u, v, wrapS, wrapT }] of Object.entries(batch)) {
-    const [canvas, ctx] = makeCanvas(image.width, image.height);
-    ctx.putImageData(image, 0, 0);
-    const tile = finish(canvas);
+    const { data, width, height } = image;
+    const tile = new THREE.DataTexture(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), width, height);
+    tile.colorSpace = THREE.SRGBColorSpace;
+    tile.flipY = true;
+    tile.anisotropy = 8;
+    tile.minFilter = THREE.LinearMipmapLinearFilter;
+    tile.magFilter = THREE.LinearFilter;
+    tile.generateMipmaps = true;
     tile.repeat.set(u, v);
     tile.wrapS = wrapS;
     tile.wrapT = wrapT;
-    tiles[name as keyof typeof tiles] = tile;
+    tile.needsUpdate = true;
+    renderer.initTexture(tile);
+    if (name.startsWith('lane:')) laneTiles.set(name, tile);
+    else tiles[name as keyof typeof tiles] = tile;
   }
 }
 

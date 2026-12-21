@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MeshBuilder } from '../../src/render/builder.ts';
 import { prepareFleet } from '../../src/render/dynamic/aircraft-layer.ts';
+import { preparePanels } from '../../src/render/dynamic/joint-walls.ts';
+import { BRIDGE_PARTS, JET_BRIDGE } from '../../src/render/static/bridges.ts';
 import { signalMeshes } from '../../src/render/dynamic/road-signals.ts';
 import { RoadContact } from '../../src/render/dynamic/road-contact.ts';
 import { modelFrom, prepareModel, type ModelInfo } from '../../src/render/models/library.ts';
@@ -42,7 +44,14 @@ function seal(item: object): void {
 
 export function prepareLibrary(root: string): Uint8Array {
   const { layout, files, models } = inputs(root);
-  const data: Library = { models: files, fleet: prepareFleet(models), base: bakeBase(layout, models) };
+  const panels: Library['panels'] = new Map();
+  for (const fixed of [true, false]) {
+    const id = fixed ? BRIDGE_PARTS.rotunda : BRIDGE_PARTS.cab;
+    const source = models.get(id);
+    if (source) panels.set(id, preparePanels(source.geometry, fixed ? JET_BRIDGE.linkFloor : JET_BRIDGE.cabFloor,
+      fixed ? JET_BRIDGE.rotunda : JET_BRIDGE.drum, fixed));
+  }
+  const data: Library = { models: files, fleet: prepareFleet(models), base: bakeBase(layout, models), panels };
   return writeArchive(data, sceneryClasses, files.length, [], seal);
 }
 

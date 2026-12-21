@@ -10,11 +10,11 @@ import { gzip } from 'node:zlib';
 import { normalizePath, type HtmlTagDescriptor, type Plugin } from 'vite';
 import { prepareLibrary, prepareScenery } from '../scenery/prepare.ts';
 import { prepareSky } from '../scenery/sky.ts';
-import { fingerprints, SKY_INPUTS } from './prepare.ts';
+import { prepareTiles } from '../scenery/tiles.ts';
+import { fingerprints, SKY_INPUTS, TILE_INPUTS } from './prepare.ts';
 
 const OPENING_WORKER = 'tools/startup/opening.worker.ts';
-const generators = { opening: prepareOpening, library: prepareLibrary, scenery: prepareScenery, sky: prepareSky };
-type Kind = keyof typeof generators;
+type Kind = keyof ReturnType<typeof fingerprints>;
 interface Asset {
   kind: Kind;
   name: string;
@@ -35,9 +35,9 @@ async function prepareOpening(root: string): Promise<Uint8Array> {
   }
 }
 
-async function cache(root: string, { kind, file }: Asset): Promise<void> {
+async function cache(root: string, { file }: Asset, prepare: () => Uint8Array | Promise<Uint8Array | null>): Promise<void> {
   if (existsSync(file)) return;
-  const input = await generators[kind](root);
+  const input = await prepare();
   if (!input) return;
   const bytes = await compress(input, { level: 3 });
   mkdirSync(join(root, 'artifacts', 'startup'), { recursive: true });
@@ -69,16 +69,16 @@ export function openingAsset(): Plugin {
     configResolved(config) {
       build = config.command === 'build';
       root = config.root;
-      // The worker and the sky's browser bundle are loaded by path. Vite
+      // The worker and the browser bundles are loaded by path. Vite
       // cannot discover their inputs by following imports from vite.config.
       if (!build) {
-        for (const file of [OPENING_WORKER, ...SKY_INPUTS]) {
+        for (const file of [OPENING_WORKER, ...SKY_INPUTS, ...TILE_INPUTS]) {
           const path = normalizePath(join(root, file));
           if (!config.configFileDependencies.includes(path)) config.configFileDependencies.push(path);
         }
       }
       const keys = fingerprints(root);
-      assets = (Object.keys(generators) as Kind[]).map(kind => {
+      assets = (Object.keys(keys) as Kind[]).map(kind => {
         // Keep the URL binary so each browser worker can inflate its own
         // stream instead of the server or network process unpacking it.
         const name = kind + '-' + keys[kind] + '.bin';
@@ -88,7 +88,15 @@ export function openingAsset(): Plugin {
     async buildStart() {
       // Vite can run separate plugins' build hooks in series. Launch all jobs
       // in this hook and let every resource close even when one job fails.
-      const jobs = await Promise.allSettled(assets.map(asset => cache(root, asset)));
+      const byKind = (kind: Kind) => assets.find(asset => asset.kind === kind)!;
+      const scenery = byKind('scenery');
+      const jobs = await Promise.allSettled([
+        cache(root, byKind('opening'), () => prepareOpening(root)),
+        cache(root, byKind('library'), () => prepareLibrary(root)),
+        cache(root, scenery, () => prepareScenery(root))
+          .then(() => cache(root, byKind('tiles'), () => prepareTiles(root, scenery.file))),
+        cache(root, byKind('sky'), () => prepareSky(root)),
+      ]);
       const failed = jobs.find(job => job.status === 'rejected');
       if (failed) throw failed.reason;
       for (const asset of assets) {

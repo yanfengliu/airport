@@ -42,8 +42,13 @@ const assets: Assets = {
   base, opening: archive('opening', opening), scenery: archive('scenery'),
   library: archive('library'), sky: archive('sky', opening),
 };
-const tiles = background<Record<string, PaintedTile> | null>(() => new Worker(new URL('./textures.worker.ts', import.meta.url), { type: 'module' }), null)
-  .catch(() => null);
+async function loadTiles() {
+  const bytes = await archive('tiles');
+  if (bytes) return bytes;
+  return background<Record<string, PaintedTile> | null>(() => new Worker(new URL('./textures.worker.ts', import.meta.url), { type: 'module' }), null)
+    .catch(() => null);
+}
+const tiles = loadTiles();
 import('./main.ts').then(({ start }) => start(assets, time, seed, opening, tiles)).catch((error: unknown) => {
   const loadingText = document.querySelector<HTMLElement>('#loading-text')!;
   console.error(error);

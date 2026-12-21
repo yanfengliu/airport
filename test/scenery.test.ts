@@ -8,10 +8,12 @@ import { PARKED_MODELS } from '../src/shared/parking.ts';
 import { viaductColumns } from '../src/shared/piers.ts';
 import { RoadNet } from '../src/sim/roads/net.ts';
 import { AircraftLayer, prepareFleet } from '../src/render/dynamic/aircraft-layer.ts';
+import { JointWalls } from '../src/render/dynamic/joint-walls.ts';
 import { RoadSignals } from '../src/render/dynamic/road-signals.ts';
 import { RoadContact } from '../src/render/dynamic/road-contact.ts';
 import { readLibrary, readScenery } from '../src/render/scenery.ts';
 import { signalSites } from '../src/render/road-signal-sites.ts';
+import { BRIDGE_PARTS, JET_BRIDGE } from '../src/render/static/bridges.ts';
 import { buildBase, buildStaticWorld, prepareStaticWorld, type StaticWorld } from '../src/render/world.ts';
 import { prepareLibrary, prepareScenery } from '../tools/scenery/prepare.ts';
 import { standInCanvases } from './helpers/canvas.ts';
@@ -60,6 +62,20 @@ it('packs the same fitted model and pose buffers as the individual files', () =>
   const jets = (layer: AircraftLayer) => layer.group.children.flatMap(o =>
     o instanceof THREE.InstancedMesh ? [[o.name, geometryHash(o.geometry), o.geometry.boundingSphere]] : []);
   expect(jets(new AircraftLayer(bank, [], fleet))).toEqual(jets(new AircraftLayer(direct)));
+  // Swing each end of the bridge all the way around, including openings
+  // that aren't needed at any of the stands on the default morning.
+  for (const fixed of [true, false]) {
+    const id = fixed ? BRIDGE_PARTS.rotunda : BRIDGE_PARTS.cab;
+    const floor = fixed ? JET_BRIDGE.linkFloor : JET_BRIDGE.cabFloor;
+    const centre = fixed ? JET_BRIDGE.rotunda : JET_BRIDGE.drum;
+    const panels = (geometry: THREE.BufferGeometry) => {
+      const walls = new JointWalls(geometry, floor, centre, new THREE.MeshBasicMaterial(), 1, fixed);
+      for (let bin = 0; bin < 32; bin++) walls.add(bin * Math.PI / 16, new THREE.Matrix4());
+      expect(walls.group.children).toHaveLength(32);
+      return (walls.group.children as THREE.InstancedMesh[]).map(mesh => geometryHash(mesh.geometry));
+    };
+    expect(panels(bank.get(id)!.geometry)).toEqual(panels(direct.get(id)!.geometry));
+  }
   const live = prepareFleet(direct);
   expect([...fleet.keys()]).toEqual([...live.keys()]);
   for (const [type, { lights, contact }] of fleet) {

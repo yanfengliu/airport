@@ -432,8 +432,7 @@ export function drawRoads(data: Built<ReturnType<typeof roadMeshes>>, cut?: CutA
   }
   const grain = paint ? grainTexture() : null;
   if (raisedJunction.vertexCount) {
-    const map = paint ? laneTexture({ forward: 1, back: 0, laneWidth: tileWidth, shoulder: 0, left: 'none', right: 'none' }) : null;
-    if (map) map.wrapS = THREE.RepeatWrapping;
+    const map = paint ? laneTexture({ forward: 1, back: 0, laneWidth: tileWidth, shoulder: 0, left: 'none', right: 'none' }, true) : null;
     group.add(solidMesh(raisedJunction, new THREE.MeshLambertMaterial({ map }), 'road-raised-junctions', false));
   }
   group.add(decalMesh(casing, ORDER.roadCasing, decalMaterial({ map: paint ? sidewalkTexture() : null }), 'road-casing'));
@@ -453,7 +452,7 @@ export function drawRoads(data: Built<ReturnType<typeof roadMeshes>>, cut?: CutA
   cut?.twin(plainDecks, plainDeck);
   // The layers in their order: on the ground by being drawn one after another, on a deck by each
   // standing a hair nearer the eye than the one below. Entries that differ only in `layer` share
-  // one CanvasTexture so identical road specs are neither painted nor uploaded twice.
+  // one texture so identical road specs are neither painted nor uploaded twice.
   const laneTextures = new Map<string, ReturnType<typeof laneTexture>>();
   for (const [key, entry] of [...painted].sort((p, q) => p[1].layer - q[1].layer)) {
     const specKey = key.slice(0, key.lastIndexOf('|'));

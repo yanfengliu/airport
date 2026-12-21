@@ -12,6 +12,7 @@ import { writeOpening } from './encode.ts';
 export const SKY_INPUTS = [
   'src/render/stage.ts', 'src/render/reflections.ts', 'tools/scenery/sky.ts', 'tools/scenery/capture-sky.ts',
 ];
+export const TILE_INPUTS = ['src/app/textures.worker.ts', 'tools/scenery/tiles.ts', 'tools/scenery/sky.ts'];
 
 function addFiles(root: string, hash: Hash, folders: string[]): Hash {
   for (const folder of folders) {
@@ -35,7 +36,8 @@ export function fingerprints(root: string) {
   ]);
   const geometry = key(addFiles(root, common.copy(), ['src/render', 'tools/scenery/prepare.ts', 'public/models']));
   const sky = key(addFiles(root, common.copy(), SKY_INPUTS));
-  return { opening: key(common), library: geometry, scenery: geometry, sky };
+  const tiles = key(addFiles(root, createHash('sha256').update(geometry), TILE_INPUTS));
+  return { opening: key(common), library: geometry, scenery: geometry, sky, tiles };
 }
 
 export function prepareOpening(root: string): Uint8Array {
