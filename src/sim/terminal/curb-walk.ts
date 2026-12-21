@@ -601,6 +601,11 @@ export class CurbWalks {
       list.push({ linkId: link.id, reversed, len: link.len });
       this.edgeLinks.set(link.edge, list);
     }
+    this.listenForArrivals(roads);
+  }
+
+  /** Restore arrivals without resetting cars already waiting at the curb. */
+  listenForArrivals(roads: RoadSim): void {
     const prevArrive = roads.traffic.onArrive;
     roads.traffic.onArrive = (vehicle) => {
       prevArrive?.(vehicle);

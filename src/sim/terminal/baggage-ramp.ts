@@ -203,7 +203,7 @@ export class BaggageRamp {
   private readonly holdCases = new Map<number, number[]>();
   private readonly counts: OutboundBagCounts;
   private readonly random: Random;
-  private readonly site: BagRoomSite;
+  site: BagRoomSite;
   private readonly terms: SortTerms;
   private nextId = 0;
   constructor(counts: OutboundBagCounts, random: Random, site: BagRoomSite, terms: SortTerms = CONFIG.sorting) {

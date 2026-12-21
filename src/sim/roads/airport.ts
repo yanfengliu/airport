@@ -55,6 +55,11 @@ export interface CurbStretch {
   hi: number;
 }
 
+function airportExit(atEdge: (x: number, y: number) => boolean): (link: Link) => boolean {
+  const end = (l: Link): [number, number] => [l.pts[l.pts.length - 3], l.pts[l.pts.length - 2]];
+  return (l) => l.exits && atEdge(...end(l)) && (l.cls === 'motorway' || l.cls === 'primary' || l.cls === 'motorway_link');
+}
+
 /**
  * Whether vehicles may pull up at a link's kerb, of the roads `edges`: it has two lanes or more and
  * the layout marks its road a curb (curbs.ts). Where a curb's stretch is (`curbStretch`) is a matter
@@ -133,12 +138,11 @@ export class AirportTraffic {
     this.starts = starts;
     this.rng = rng;
     const start = (l: Link): [number, number] => [l.pts[0], l.pts[1]];
-    const end = (l: Link): [number, number] => [l.pts[l.pts.length - 3], l.pts[l.pts.length - 2]];
     // People come to the airport mostly by freeway.
     this.ways = net.links
       .filter((l) => l.enters && atEdge(...start(l)) && (l.cls === 'motorway' || l.cls === 'primary'))
       .map((link) => ({ link, weight: link.lanes * (link.cls === 'motorway' ? 6 : 1) }));
-    this.out = (l) => l.exits && atEdge(...end(l)) && (l.cls === 'motorway' || l.cls === 'primary' || l.cls === 'motorway_link');
+    this.out = airportExit(atEdge);
     // The curbs the layout marks on the roads (curbs.ts), each in the direction it is driven.
     const stops = curbRoads(edges);
     const curbsOn = (floor: IndoorFloor): Link[] =>
@@ -267,13 +271,18 @@ export class AirportTraffic {
   }
 
   /** An errand's vehicle has come onto the road where it started, after waiting there `waited` seconds. */
-  private readonly cameOn = (vehicle: Vehicle, waited: number): void => {
+  private admitted(vehicle: Vehicle, waited: number): void {
     if (waited > 0) {
       this.stats.waited += 1;
       this.stats.longestWait = Math.max(this.stats.longestWait, waited);
     }
     if (vehicle.purpose === PURPOSE.fromGarage) this.stats.outOfGarages += 1;
-  };
+  }
+  private readonly cameOn = this.admitted.bind(this);
+
+  reconnect(atEdge: (x: number, y: number) => boolean): void {
+    Object.assign(this, { out: airportExit(atEdge), cameOn: this.admitted.bind(this) });
+  }
 
   /** Errands still waiting where they start since the roads last let on all there was room for: how long, and how many at one place. */
   private noteWaiting(now: number): void {

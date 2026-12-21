@@ -13,6 +13,11 @@ import { RoadTraffic } from './traffic.ts';
 /** A road that ends within this distance of the edge of the mapped area leaves the map there. */
 const EDGE_MARGIN = 150;
 
+function edgeOf(bounds: readonly [number, number, number, number]) {
+  const [west, south, east, north] = bounds;
+  return (x: number, y: number): boolean => x < west + EDGE_MARGIN || x > east - EDGE_MARGIN || y < south + EDGE_MARGIN || y > north - EDGE_MARGIN;
+}
+
 export class RoadSim {
   readonly net: RoadNet;
   readonly traffic: RoadTraffic;
@@ -25,10 +30,20 @@ export class RoadSim {
   constructor(roads: Roads, bounds: readonly [number, number, number, number], parks: readonly CarPark[], rng: Rng) {
     this.net = new RoadNet(roads);
     this.traffic = new RoadTraffic(this.net, rng.fork('drivers'));
-    const [west, south, east, north] = bounds;
-    const atEdge = (x: number, y: number): boolean => x < west + EDGE_MARGIN || x > east - EDGE_MARGIN || y < south + EDGE_MARGIN || y > north - EDGE_MARGIN;
+    const atEdge = edgeOf(bounds);
     this.through = new ThroughTraffic(this.net, rng.fork('through'), atEdge, this.starts);
     this.airport = new AirportTraffic(this.net, roads.edges, rng.fork('airport'), atEdge, parks, this.starts);
+    this.linkTraffic();
+  }
+
+  reconnect(bounds: readonly [number, number, number, number]): void {
+    this.linkTraffic();
+    this.traffic.reconnect();
+    this.airport.reconnect(edgeOf(bounds));
+    this.through.reconnect();
+  }
+
+  private linkTraffic(): void {
     this.traffic.onArrive = (vehicle) => this.airport.arrived(vehicle);
     this.traffic.onLeave = (vehicle) => {
       this.through.left(vehicle);

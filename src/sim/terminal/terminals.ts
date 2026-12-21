@@ -12,7 +12,7 @@
 import { BaggageRamp, nextFlight, type BagRoomSite, type Offload, type OutboundBagCounts } from './baggage-ramp.ts';
 import { BaggageClaim } from './baggage-claim.ts';
 import { BaggageLogistics, type BaggageWorkerInspection } from './baggage-logistics.ts';
-import { buildBaggageNetwork } from '../../shared/baggage-network.ts';
+import { buildBaggageNetwork, reconnectBaggage } from '../../shared/baggage-network.ts';
 import { cabinOf } from '../../shared/cabin.ts';
 import {
   bagKindOf,
@@ -56,7 +56,7 @@ import { arrivalEnvelope } from './arrival-envelope.ts';
 import { CurbWalks } from './curb-walk.ts';
 import { GarageWalks, type GarageDepartingRider, type GarageElevatorIn, type GarageElevatorOut } from './garage-walk.ts';
 import type { RoadSim } from '../roads/roads.ts';
-import { FLOOR, WALL_THROUGH, buildTerminalPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
+import { FLOOR, WALL_THROUGH, buildTerminalPlan, reconnectPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
 import { LANE_WIDTH, LINE_GAP, lanesFor, ROPE_FOOT, ROUND_OUT, ServiceQueue, TURN_IN, wayToServer, wayFromServer, type ServerAt } from './queue.ts';
 import { Obstacles, Solids } from '../behaviour/walking/obstacles.ts';
 import { PierClearance } from '../behaviour/walking/piers.ts';
@@ -812,7 +812,7 @@ export class Terminals {
   private readonly partyBoardingGroup = new Map<number, number>();
   /** Simulation time each visit first opened boarding, so late-arriving Group 4–9 passengers still wait for their group call. */
   private readonly boardingOpenedAt = new Map<number, number>();
-  private readonly parked?: ParkedAircraft;
+  private parked?: ParkedAircraft;
   private readonly settling = new Set<BoardingCabin>();
   /** Checkpoints closed, by place id, and where each boarding area's travellers go instead. */
   readonly closedCheckpoints = new Set<number>();
@@ -852,7 +852,7 @@ export class Terminals {
   /** The walls inside, the map's and round the rooms closed to travellers: no line or lane stands across one. */
   private innerWalls: InnerWalls;
   /** Whether a point stands within the terminals' walls, as drawn. */
-  private readonly withinWalls: (x: number, y: number) => boolean;
+  private withinWalls: (x: number, y: number) => boolean;
   private readonly nearShops = new Map<number, { shop: Place; dist: number }[]>();
   private shops: Place[];
   private readonly concessions: Concessions;
@@ -1137,82 +1137,7 @@ export class Terminals {
       this.standAt.set(s.id, s);
     }
     this.people.claimAisles = this.plan.claimAisles;
-    this.people.events = {
-      cabinRoom: person => {
-        const visit = this.bridges.flightOf(person);
-        return visit ? this.outboundCabins.get(visit)?.room ?? Infinity : Infinity;
-      },
-      bridgeEnded: (person, direction) => {
-        const visit = this.bridges.finish(person);
-        if (visit && direction === BRIDGE_FLOW.boarding) this.finishBoarding(person, visit);
-      },
-      curbEnded: (person, direction) => {
-        if (this.garageWalks.isWalking(person)) {
-          if (direction === CURB_FLOW.entering) this.intoGarageElevator(person);
-          else if (direction === CURB_FLOW.leaving) {
-            this.garageWalks.finishBoardingCar(person, this.now);
-            this.finishCurbLeave(person);
-          }
-          return;
-        }
-        if (direction === CURB_FLOW.entering) {
-          const pending = this.pendingCurbLuggage.get(person);
-          if (pending) {
-            this.pendingCurbLuggage.delete(person);
-            this.people.luggage[person] = pending.luggage;
-            this.people.cabinLuggage[person] = pending.cabinLuggage;
-          }
-        } else if (direction === CURB_FLOW.leaving) {
-          this.finishCurbLeave(person);
-        }
-      },
-      curbAction: (person, action) => this.onCurbAction(person, action),
-      crosswalkClear: (innerEdge, innerS) => this.curbWalks.crosswalkClear(innerEdge, innerS),
-      notify: (person, event) => this.onNotify(person, event),
-      called: (person, queue, _server, waited) => this.onCalled(person, queue, waited),
-      served: (person, queue, server) => this.onServed(person, queue, server),
-      stage: (person, queue, server, stop, until) => this.onStage(person, queue, server, stop, until),
-      left: (person) => {
-        this.reclaim.forget(this.people.serial[person]);
-        // Out of any restroom or line for the ticket machines, so that whoever has the place next starts clear.
-        this.leaveRestroom(person);
-        this.forgetHeld(person);
-        this.ticketWay[person] = -1;
-        this.kioskPlace[person] = -1;
-        this.kioskNextCheckin[person] = -1;
-        this.homeWay[person] = -1;
-        this.leavingPost.delete(person);
-        this.shopPlans.delete(person);
-        this.receipts.delete(person);
-        if (this.people.role[person] === ROLE.cleaner) this.shiftsOfCleaners.delete(person);
-        this.offAfterHold.delete(person);
-        this.curbExitDoor[person] = -1;
-        this.garageExitWay[person] = -1;
-        this.pendingCurbLuggage.delete(person);
-        this.curbWalks.forgetPerson(person, this.now);
-        this.garageWalks.forgetPerson(person, this.now);
-        // Out of an office's line or counter; a runner gone in by the door is done.
-        const office = this.reportAt.get(person);
-        if (office) {
-          this.reportAt.delete(person);
-          office.waitingAt.delete(person);
-          const next = office.facility.forget(person);
-          if (next) this.serveReport(office, next.person);
-          this.placeLine(office);
-        }
-        const out = this.runnerOf.get(person);
-        if (out) {
-          this.runnerOf.delete(person);
-          out.runner = -1;
-          out.carrying = [];
-        }
-        // Out of customs' lines, desks, benches and X-ray.
-        this.fromAbroad.delete(person);
-        const c = this.clearing.get(person);
-        if (c) this.dropClearing(person, c);
-      },
-      serviceTime: (person, queue) => this.serviceTimeAt(person, queue),
-    };
+    this.linkPeople();
     // Every desk, lane, booth and gate exists from the start, so the place can be drawn whole; each
     // gate's doorstep kept for it first.
     for (const place of this.plan.places) {
@@ -1460,17 +1385,7 @@ export class Terminals {
       now,
       id => this.ramp.cartAccess(id),
     );
-    this.ramp.observer = {
-      onSort: (id, visitId, enteredAt, readyAt, opensAt, closesAt, flags, input, fromVisitId) =>
-        this.baggageLogistics.onSortScheduled(id, visitId, enteredAt, readyAt, opensAt, closesAt, flags, input, fromVisitId),
-      onMakeUpCart: (id, visitId, at, slot) => this.baggageLogistics.onMakeUpCart(id, visitId, at, slot),
-      onCartDispatched: (visitId, ids, leftAt, arriveAt, via, fromVisitId) =>
-        this.baggageLogistics.onCartDispatched(visitId, ids, leftAt, arriveAt, via, fromVisitId),
-      onSortedTransferDrive: (visitId, fromVisitId, ids, leftAt, arriveAt) =>
-        this.baggageLogistics.onSortedTransferDrive(visitId, fromVisitId, ids, leftAt, arriveAt),
-      onLoadBatch: (visitId, ids, startsAt, endsAt) => this.baggageLogistics.onLoadBatch(visitId, ids, startsAt, endsAt),
-    };
-    this.reclaim.onFed = (id, fedAt) => this.baggageLogistics.onClaimFed(id, fedAt);
+    this.linkBags();
     this.claimStances = claimStances(this.fittings, this.plan, this.people, this.innerWalls);
     const receiving = receivingCells(this.plan, this.fittings, this.claimStances, this.innerWalls, layout.terminals);
     this.claimLines = this.claimStances.map((fronts, belt) => {
@@ -1629,6 +1544,155 @@ export class Terminals {
     );
     this.checkouts = new Checkouts(this.concessions, rng.fork('checkout'));
     this.housekeeping(true);
+  }
+
+  /** Reconnect the live systems after reading the prepared opening. Do not
+   * restaff, place passengers or dispatch vehicles a second time. */
+  reconnect(parked: ParkedAircraft, transit: Transit, roads: RoadSim): void {
+    this.parked = parked;
+    this.withinWalls = withinAny(this.layout.terminals.buildings.map((b) => b.poly));
+    reconnectPlan(this.layout, this.plan);
+    this.people.reconnect(this.plan.heights);
+    this.linkPeople();
+    this.linkTrains(transit);
+    this.curbWalks.listenForArrivals(roads);
+    this.garageWalks.connectRoads(roads);
+    this.duty = this.dutyFor(false);
+    this.openingDuty = this.dutyFor(true);
+    for (const [placeId, queue] of this.queues) {
+      const place = this.plan.places[placeId];
+      const level = this.people.obstacles![place.floor];
+      queue.blocked = (ax, ay, bx, by) => level.crosses(ax, ay, bx, by);
+      // All the rows are now in deskRows, including this line's own.
+      queue.standable = this.queueSpace(place, this.queueId.get(placeId)!, []).tail;
+    }
+    for (const id of this.staffFloors.keys()) this.staffFloors.set(id, this.staffFloor(this.plan.places[id]).floor);
+    this.bridges.parked = parked;
+    this.ramp.site = this.bagRoomSite();
+    reconnectBaggage(this.baggageLogistics.network);
+    this.baggageLogistics.connect(id => this.book.visits.get(id), v => this.areaOf(v), id => this.ramp.cartAccess(id));
+    this.linkBags();
+  }
+
+  private linkPeople(): void {
+    this.people.events = {
+      cabinRoom: person => {
+        const visit = this.bridges.flightOf(person);
+        return visit ? this.outboundCabins.get(visit)?.room ?? Infinity : Infinity;
+      },
+      bridgeEnded: (person, direction) => {
+        const visit = this.bridges.finish(person);
+        if (visit && direction === BRIDGE_FLOW.boarding) this.finishBoarding(person, visit);
+      },
+      curbEnded: (person, direction) => {
+        if (this.garageWalks.isWalking(person)) {
+          if (direction === CURB_FLOW.entering) this.intoGarageElevator(person);
+          else if (direction === CURB_FLOW.leaving) {
+            this.garageWalks.finishBoardingCar(person, this.now);
+            this.finishCurbLeave(person);
+          }
+          return;
+        }
+        if (direction === CURB_FLOW.entering) {
+          const pending = this.pendingCurbLuggage.get(person);
+          if (pending) {
+            this.pendingCurbLuggage.delete(person);
+            this.people.luggage[person] = pending.luggage;
+            this.people.cabinLuggage[person] = pending.cabinLuggage;
+          }
+        } else if (direction === CURB_FLOW.leaving) {
+          this.finishCurbLeave(person);
+        }
+      },
+      curbAction: (person, action) => this.onCurbAction(person, action),
+      crosswalkClear: (innerEdge, innerS) => this.curbWalks.crosswalkClear(innerEdge, innerS),
+      notify: (person, event) => this.onNotify(person, event),
+      called: (person, queue, _server, waited) => this.onCalled(person, queue, waited),
+      served: (person, queue, server) => this.onServed(person, queue, server),
+      stage: (person, queue, server, stop, until) => this.onStage(person, queue, server, stop, until),
+      left: (person) => {
+        this.reclaim.forget(this.people.serial[person]);
+        // Out of any restroom or line for the ticket machines, so that whoever has the place next starts clear.
+        this.leaveRestroom(person);
+        this.forgetHeld(person);
+        this.ticketWay[person] = -1;
+        this.kioskPlace[person] = -1;
+        this.kioskNextCheckin[person] = -1;
+        this.homeWay[person] = -1;
+        this.leavingPost.delete(person);
+        this.shopPlans.delete(person);
+        this.receipts.delete(person);
+        if (this.people.role[person] === ROLE.cleaner) this.shiftsOfCleaners.delete(person);
+        this.offAfterHold.delete(person);
+        this.curbExitDoor[person] = -1;
+        this.garageExitWay[person] = -1;
+        this.pendingCurbLuggage.delete(person);
+        this.curbWalks.forgetPerson(person, this.now);
+        this.garageWalks.forgetPerson(person, this.now);
+        // Out of an office's line or counter; a runner gone in by the door is done.
+        const office = this.reportAt.get(person);
+        if (office) {
+          this.reportAt.delete(person);
+          office.waitingAt.delete(person);
+          const next = office.facility.forget(person);
+          if (next) this.serveReport(office, next.person);
+          this.placeLine(office);
+        }
+        const out = this.runnerOf.get(person);
+        if (out) {
+          this.runnerOf.delete(person);
+          out.runner = -1;
+          out.carrying = [];
+        }
+        // Out of customs' lines, desks, benches and X-ray.
+        this.fromAbroad.delete(person);
+        const c = this.clearing.get(person);
+        if (c) this.dropClearing(person, c);
+      },
+      serviceTime: (person, queue) => this.serviceTimeAt(person, queue),
+    };
+  }
+
+  private linkBags(): void {
+    this.ramp.observer = {
+      onSort: (id, visitId, enteredAt, readyAt, opensAt, closesAt, flags, input, fromVisitId) =>
+        this.baggageLogistics.onSortScheduled(id, visitId, enteredAt, readyAt, opensAt, closesAt, flags, input, fromVisitId),
+      onMakeUpCart: (id, visitId, at, slot) => this.baggageLogistics.onMakeUpCart(id, visitId, at, slot),
+      onCartDispatched: (visitId, ids, leftAt, arriveAt, via, fromVisitId) =>
+        this.baggageLogistics.onCartDispatched(visitId, ids, leftAt, arriveAt, via, fromVisitId),
+      onSortedTransferDrive: (visitId, fromVisitId, ids, leftAt, arriveAt) =>
+        this.baggageLogistics.onSortedTransferDrive(visitId, fromVisitId, ids, leftAt, arriveAt),
+      onLoadBatch: (visitId, ids, startsAt, endsAt) => this.baggageLogistics.onLoadBatch(visitId, ids, startsAt, endsAt),
+    };
+    this.reclaim.onFed = (id, fedAt) => this.baggageLogistics.onClaimFed(id, fedAt);
+  }
+
+  private queueSpace(place: Place, own: number, ownRows: FloorRect[]) {
+    const onFloor = (x: number, y: number): boolean => this.onStoreyOf(place.floor, x, y);
+    const withinWalls = this.withinWalls;
+    const standable = (x: number, y: number): boolean => onFloor(x, y) && withinWalls(x, y) && (place.kind !== 'holdroom' || !this.inMappedRoom(place.floor, x, y));
+    // Nor in a row of another hall's check-in desks.
+    const ownTurned = ownRows.map(turned);
+    const inDesks = (x: number, y: number): boolean => {
+      const list = this.desksAt(x, y);
+      if (list) for (let i = 0; i < list.length; i += 1) if (holds(list[i], x, y)) return true;
+      for (let i = 0; i < ownTurned.length; i += 1) if (holds(ownTurned[i], x, y)) return true;
+      return false;
+    };
+    const inOtherLine = (x: number, y: number): boolean => {
+      const list = this.lineAreasAt(x, y);
+      if (!list) return false;
+      const areas = this.lineAreas;
+      for (let i = 0; i < list.length; i += 1) {
+        const k = list[i];
+        const o = areas[k];
+        // Whether it is in the way there, asked of the buildings' storeys, only where it would be.
+        if (k !== own && o && holds(o, x, y) && this.inTheWay(o.floor, place.floor, x, y)) return true;
+      }
+      return false;
+    };
+    const tail = (x: number, y: number) => standable(x, y) && !inDesks(x, y) && !inOtherLine(x, y) && !this.solids[place.floor].holds(x, y, STAND_CLEAR);
+    return { standable, inDesks, tail };
   }
 
   // ---- tables -----------------------------------------------------------------------------
@@ -2455,15 +2519,7 @@ export class Terminals {
     // of other halls' desks: where the area behind the row does not, the nearest that does, back
     // from the row or to one side of it, as large as may be.
     // Check-in and the gates are one floor as people see it where they are one slab.
-    const standable = (x: number, y: number): boolean => onFloor(x, y) && withinWalls(x, y) && (place.kind !== 'holdroom' || !this.inMappedRoom(place.floor, x, y));
-    // Nor in a row of another hall's check-in desks.
-    const ownTurned = ownRows.map(turned);
-    const inDesks = (x: number, y: number): boolean => {
-      const list = this.desksAt(x, y);
-      if (list) for (let i = 0; i < list.length; i += 1) if (holds(list[i], x, y)) return true;
-      for (let i = 0; i < ownTurned.length; i += 1) if (holds(ownTurned[i], x, y)) return true;
-      return false;
-    };
+    const { standable, inDesks, tail } = this.queueSpace(place, own, ownRows);
     // Nor in another line: two lines' ropes on one floor would cross, and their people stand in each
     // other's lanes. Nor beside one with no way between: their ropes `LINE_GAP` apart at the least.
     // Nor on another gate's doorstep, kept for that gate's own line, nor with no way between.
@@ -2471,18 +2527,6 @@ export class Terminals {
       const ropes = { x: cx, y: cy, heading: h, halfL: len / 2 + LINE_GAP, halfW: (lanesFor(wide) * LANE_WIDTH) / 2 + LINE_GAP };
       return this.lineAreas.some((o, k) => k !== own && (rectsOverlap({ x: cx, y: cy, heading: h, halfL: len / 2, halfW: wide / 2 }, o) || rectsOverlap(ropes, { ...o, halfW: o.ropeHalfW })) && this.inTheWay(o.floor, place.floor, cx, cy))
         || this.doorsteps.some((d) => d.owner !== place.id && rectsOverlap({ x: cx, y: cy, heading: h, halfL: len / 2, halfW: wide / 2 }, d) && this.inTheWay(d.floor, place.floor, cx, cy));
-    };
-    const inOtherLine = (x: number, y: number): boolean => {
-      const list = this.lineAreasAt(x, y);
-      if (!list) return false;
-      const areas = this.lineAreas;
-      for (let i = 0; i < list.length; i += 1) {
-        const k = list[i];
-        const o = areas[k];
-        // Whether it is in the way there, asked of the buildings' storeys, only where it would be.
-        if (k !== own && o && holds(o, x, y) && this.inTheWay(o.floor, place.floor, x, y)) return true;
-      }
-      return false;
     };
     // Nor across the ways another line's people are called by to its servers and leave them by, nor
     // with its own ways there through another line: on 3 December those boarding at gate B10 walked
@@ -2670,7 +2714,7 @@ export class Terminals {
         }
       }
     }
-    return { heading, wanted, front, reached: reached(area.x, area.y, area.length, area.width), area, ownRows, tail: (x, y) => standable(x, y) && !inDesks(x, y) && !inOtherLine(x, y) && !this.solids[place.floor].holds(x, y, STAND_CLEAR) };
+    return { heading, wanted, front, reached: reached(area.x, area.y, area.length, area.width), area, ownRows, tail };
   }
 
   /**
@@ -2837,6 +2881,10 @@ export class Terminals {
   connectTrains(transit: Transit): void {
     this.trainsRun = true;
     this.airTrain = new AirTrainPassengers(transit, (name) => this.stations.has(`airtrain:${name}`), this.rng.fork('airtrain'));
+    this.linkTrains(transit);
+  }
+
+  private linkTrains(transit: Transit): void {
     transit.onDoorsOpen = (train, route, stop) => this.trainDoors(train, route, stop, true);
     transit.onDoorsClose = (train, route, stop) => this.trainDoors(train, route, stop, false);
   }
@@ -6149,9 +6197,9 @@ export class Terminals {
    * break is spent behind the post's door; whoever covers it comes from behind the door, as many at
    * a time as the place can spare, and goes back behind it.
    */
-  private readonly duty = this.dutyFor(false);
+  private duty = this.dutyFor(false);
   /** The same at the start of a run, when those on duty are at their posts already. */
-  private readonly openingDuty = this.dutyFor(true);
+  private openingDuty = this.dutyFor(true);
 
   private dutyFor(opening: boolean): Duty<string, PostOf, Hand> {
     return {
@@ -6731,6 +6779,34 @@ export class Terminals {
       this.staffWays.set(place.id, way);
       return way;
     }
+    const { floor, queue, near, posts } = this.staffFloor(place);
+    if (!queue) {
+      const fallback = posts[0];
+      const mapped = place.room >= 0 ? this.layout.terminals.areas[place.room].poly : null;
+      // A kiosk can open on a floor with ropes and seat banks as well as
+      // shop walls. Use the same barriers a party actually walks around.
+      const level = this.people.obstacles![place.floor];
+      const shopFloor: Floor = { ...floor, clear: (ax, ay, bx, by) =>
+        !level.crosses(ax, ay, bx, by) && floor.clear(ax, ay, bx, by) };
+      const site = shopCounter(mapped, near.filter(i => i.floor === place.floor), fallback, shopFloor,
+        (x, y) => level.clearance(x, y, BODY) >= BODY && this.plan.grids[place.floor].cellAt(x, y) >= 0);
+      if (site) this.counters.set(place.id, site);
+      const till = site?.clerk ?? fallback;
+      const door = site?.door ?? staffDoor(till, floor, (x, y) => !mapped || !insidePolygon(mapped, ...till) || insidePolygon(mapped, x, y));
+      way = { ways: [door ? [door, till] : [till]], makeshift: !door };
+    } else {
+      way = staffWay(place, queue.servers, floor);
+      // A security lane's further posts, past the scanner and at the stand, and the police's.
+      if (place.kind === 'checkpoint') {
+        way = screeningWays(queue.servers.map((_, i) => this.laneAt(place, i)), way, floor);
+        this.staffFloors.set(place.id, floor);
+      }
+    }
+    this.staffWays.set(place.id, way);
+    return way;
+  }
+
+  private staffFloor(place: Place) {
     // Check-in and the gates are one floor as staff walk it where they are one slab.
     const onStorey = (x: number, y: number): boolean => this.onStoreyOf(place.floor, x, y);
     // A door stands clear of the furniture about, by a body's width.
@@ -6769,30 +6845,7 @@ export class Terminals {
         return length > 1e-6 && this.innerWalls.across(place.floor, (ax + bx) / 2, (ay + by) / 2, Math.atan2(by - ay, bx - ax), length / 2, 0);
       },
     };
-    if (!queue) {
-      const fallback = posts[0];
-      const mapped = place.room >= 0 ? this.layout.terminals.areas[place.room].poly : null;
-      // A kiosk can open on a floor with ropes and seat banks as well as
-      // shop walls. Use the same barriers a party actually walks around.
-      const level = this.people.obstacles![place.floor];
-      const shopFloor: Floor = { ...floor, clear: (ax, ay, bx, by) =>
-        !level.crosses(ax, ay, bx, by) && floor.clear(ax, ay, bx, by) };
-      const site = shopCounter(mapped, near.filter(i => i.floor === place.floor), fallback, shopFloor,
-        (x, y) => level.clearance(x, y, BODY) >= BODY && this.plan.grids[place.floor].cellAt(x, y) >= 0);
-      if (site) this.counters.set(place.id, site);
-      const till = site?.clerk ?? fallback;
-      const door = site?.door ?? staffDoor(till, floor, (x, y) => !mapped || !insidePolygon(mapped, ...till) || insidePolygon(mapped, x, y));
-      way = { ways: [door ? [door, till] : [till]], makeshift: !door };
-    } else {
-      way = staffWay(place, queue.servers, floor);
-      // A security lane's further posts, past the scanner and at the stand, and the police's.
-      if (place.kind === 'checkpoint') {
-        way = screeningWays(queue.servers.map((_, i) => this.laneAt(place, i)), way, floor);
-        this.staffFloors.set(place.id, floor);
-      }
-    }
-    this.staffWays.set(place.id, way);
-    return way;
+    return { floor, queue, near, posts };
   }
 
   private boardingAt(holdroom: Place): boolean {

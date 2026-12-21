@@ -554,10 +554,15 @@ export class RoadTraffic {
    * Whether anyone is at the stop line a link ends at, or coming to it: within `SIGNAL.zone` metres
    * of it, or `SIGNAL.gap` seconds further off at its speed. What the lights go by (`Signals.step`).
    */
-  private readonly wanted = (line: number): boolean => {
+  private wantsSignal(line: number): boolean {
     const link = this.net.links[line];
     return this.comingTo(link, AT_ITS_END, -link.hold);
-  };
+  }
+  private wanted = this.wantsSignal.bind(this);
+
+  reconnect(): void {
+    this.wanted = this.wantsSignal.bind(this);
+  }
 
   /**
    * Whether anyone on `link` is at a stop line or coming to it that lies `beyond` metres past the

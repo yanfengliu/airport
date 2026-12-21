@@ -212,7 +212,7 @@ export class ServiceQueue extends ServiceLine<Server> {
    * Where the line past the ropes may stand, or null for anywhere: a matter of the floor alone,
    * the same for the same place whenever it is asked, as `tail` counts on.
    */
-  private readonly standable: ((x: number, y: number) => boolean) | null;
+  standable: ((x: number, y: number) => boolean) | null;
   /**
    * The line past its ropes, as x, y pairs from the entrance: one file, out of the ropes the way
    * the last lane runs and on over the floor (`traceTail`), and how far along it each point is.

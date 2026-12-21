@@ -131,7 +131,12 @@ export class Tower {
    */
   departuresWaiting: (end: string) => boolean = () => false;
   private readonly net: TaxiNet;
-  private readonly position: (aircraft: number) => RunwayPosition | null;
+  private position: (aircraft: number) => RunwayPosition | null;
+
+  reconnect(position: (aircraft: number) => RunwayPosition | null): void {
+    this.position = position;
+  }
+
   /** Counters for the operations panel and the tests. */
   stats = { landings: 0, takeoffs: 0, goArounds: 0, crossings: 0 };
   /** How many go-arounds each kind of obstruction has caused. */

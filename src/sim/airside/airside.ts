@@ -92,15 +92,8 @@ export class Airside {
     this.net = net;
     this.usable = usable.span;
     this.conflicts = usable.conflicts;
-    const flow = flowCosts(net);
-    // Arcs other aircraft are routed along, refreshed whenever one plans a route.
-    const routed = new Uint8Array(net.blocks.length * 2);
-    const ahead: number[] = [];
     this.traffic = new Traffic(this.net);
-    this.tower = new Tower(this.net, (id) => this.byId.get(id)?.runwayPosition() ?? null);
-    // On their way to the end, on it, or still climbing out from it along the line an arrival to
-    // the other end would come in on.
-    this.tower.departuresWaiting = (end) => this.aircraft.some((a) => a.runwayEnd === end && (a.phase === 'pushback' || a.phase === 'starting' || a.phase === 'taxiOut' || a.phase === 'lineUp' || a.phase === 'takeoff' || a.phase === 'climb'));
+    this.tower = new Tower(this.net, this.positionLookup());
     this.book = new FlightBook(rotations);
     this.now = startTime;
     this.startTime = startTime;
@@ -113,24 +106,9 @@ export class Airside {
       rng: rng.fork('aircraft'),
       now: startTime,
       wind: this.wind.at(startTime),
-      arcCost: (arc) => flow[arc] + (routed[arc ^ 1] ? AGAINST_TRAFFIC : 0),
-      planFor: (aircraft) => {
-        routed.fill(0);
-        for (const a of this.aircraft) {
-          if (a.id === aircraft) continue;
-          ahead.length = 0;
-          a.routeAhead(ahead);
-          for (const arc of ahead) routed[arc] = 1;
-        }
-      },
-      opposed: (arc) => routed[arc ^ 1] === 1,
-      standFree: (stand, forVisit) => this.standFree(stand, forVisit),
-      otherStand: (visit, avoid) => this.otherStand(visit, avoid),
-      departuresFor: (end) => this.aircraft.reduce((n, a) => n + (a.runwayEnd === end && (a.phase === 'pushback' || a.phase === 'starting' || a.phase === 'taxiOut' || a.phase === 'lineUp') ? 1 : 0), 0),
-      openGap: (end, after) => this.openGap(end, after),
-      leadsTo: (arc, end) => this.leadsTo(arc, end),
-      event: (kind, text, aircraft) => this.event(kind, text, aircraft),
+      ...this.routing(),
     };
+    this.linkTower();
     this.book.extendTo(startTime + 8 * 3600);
     // Aircraft that arrived before the simulation starts are at their stands.
     for (const visit of this.book.parkedAt(startTime)) {
@@ -151,6 +129,50 @@ export class Airside {
     for (const visit of this.book.visits.values()) {
       if (visit.state === 'scheduled' && visit.std <= startTime) visit.state = 'done';
     }
+  }
+
+  /** Recreate the route search scratch space and the callbacks into this run. */
+  reconnect(): void {
+    Object.assign(this.svc, this.routing());
+    this.tower.reconnect(this.positionLookup());
+    this.linkTower();
+  }
+
+  private positionLookup() {
+    return (id: number) => this.byId.get(id)?.runwayPosition() ?? null;
+  }
+
+  private linkTower(): void {
+    // On their way to the end, on it, or still climbing out from it along the line an arrival to
+    // the other end would come in on.
+    this.tower.departuresWaiting = (end) => this.aircraft.some((a) => a.runwayEnd === end && (a.phase === 'pushback' || a.phase === 'starting' || a.phase === 'taxiOut' || a.phase === 'lineUp' || a.phase === 'takeoff' || a.phase === 'climb'));
+  }
+
+  private routing(): Omit<AirsideServices, 'net' | 'traffic' | 'tower' | 'rng' | 'now' | 'wind'> {
+    const net = this.net;
+    const flow = flowCosts(net);
+    // Arcs other aircraft are routed along, refreshed whenever one plans a route.
+    const routed = new Uint8Array(net.blocks.length * 2);
+    const ahead: number[] = [];
+    return {
+      arcCost: (arc) => flow[arc] + (routed[arc ^ 1] ? AGAINST_TRAFFIC : 0),
+      planFor: (aircraft) => {
+        routed.fill(0);
+        for (const a of this.aircraft) {
+          if (a.id === aircraft) continue;
+          ahead.length = 0;
+          a.routeAhead(ahead);
+          for (const arc of ahead) routed[arc] = 1;
+        }
+      },
+      opposed: (arc) => routed[arc ^ 1] === 1,
+      standFree: (stand, forVisit) => this.standFree(stand, forVisit),
+      otherStand: (visit, avoid) => this.otherStand(visit, avoid),
+      departuresFor: (end) => this.aircraft.reduce((n, a) => n + (a.runwayEnd === end && (a.phase === 'pushback' || a.phase === 'starting' || a.phase === 'taxiOut' || a.phase === 'lineUp') ? 1 : 0), 0),
+      openGap: (end, after) => this.openGap(end, after),
+      leadsTo: (arc, end) => this.leadsTo(arc, end),
+      event: (kind, text, aircraft) => this.event(kind, text, aircraft),
+    };
   }
 
   get byIdMap(): ReadonlyMap<number, Aircraft> {

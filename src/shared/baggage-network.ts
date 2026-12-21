@@ -883,6 +883,27 @@ function buildApronRoadGraph(
     standNode.set(s.id, n);
   }
 
+  const route = apronRouter(nodes, edges, adj);
+  return { graph: { nodes, edges, standNode, standDock, route }, hallNodes, intakeNodes };
+}
+
+const areaToHall = new Map<string, BhsHallId>();
+for (const s of HALL_SPECS) for (const a of s.areas) areaToHall.set(a, s.id);
+const hallForArea = (area: string): BhsHallId => areaToHall.get(area) ?? 'T1';
+/** The road graph is data. Its route lookup and cache belong to this run. */
+export function reconnectBaggage(network: BaggageNetwork): void {
+  const { nodes, edges } = network.apron;
+  const adj = nodes.map((): { to: number; edge: number; len: number }[] => []);
+  edges.forEach(({ a, b, length }, edge) => {
+    adj[a].push({ to: b, edge, len: length });
+    adj[b].push({ to: a, edge, len: length });
+  });
+  network.apron.route = apronRouter(nodes, edges, adj);
+  network.hallForArea = hallForArea;
+  network.hallForCheckin = (id) => network.checkinByPlace.get(id)?.hallId ?? 'T1';
+}
+
+function apronRouter(nodes: readonly ApronNode[], edges: readonly ApronEdge[], adj: { to: number; edge: number; len: number }[][]) {
   // Cached Dijkstra shortest-path router across the connected SFO apron graph.
   const cache = new Map<number, Path3D>();
   const route = (fromNode: number, toNode: number): Path3D => {
@@ -981,8 +1002,7 @@ function buildApronRoadGraph(
     cache.set(key, res);
     return res;
   };
-
-  return { graph: { nodes, edges, standNode, standDock, route }, hallNodes, intakeNodes };
+  return route;
 }
 
 const networkCache = new WeakMap<Layout, { key: string; network: BaggageNetwork }>();
@@ -1008,10 +1028,6 @@ export function buildBaggageNetwork(
   const sited = HALL_SPECS.map((spec) => ({ spec, site: siteBhsHall(spec, layout, plan, paving, airsidePts) }));
 
   // 2. Map every boarding area, check-in hall, and claim carousel to its true SFO BHS hall.
-  const areaToHall = new Map<string, BhsHallId>();
-  for (const s of HALL_SPECS) for (const a of s.areas) areaToHall.set(a, s.id);
-  const hallForArea = (area: string): BhsHallId => areaToHall.get(area) ?? 'T1';
-
   const hallIdForBuilding = (buildingName: string, x: number, y: number): BhsHallId => {
     if (buildingName === 'Harvey Milk Terminal 1' || buildingName === 'Boarding Area C') return 'T1';
     if (buildingName === 'Terminal 2') return 'T2';

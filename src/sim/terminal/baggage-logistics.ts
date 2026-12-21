@@ -410,9 +410,9 @@ function lerpAngle(a: number, b: number, t: number): number {
 export class BaggageLogistics {
   readonly network: BaggageNetwork;
   private readonly rng: Rng;
-  private readonly cartAccess?: (id: number) => CartAccess;
-  private readonly visitLookup: (visitId: number) => Visit | undefined;
-  private readonly areaOfVisit: (visit: Visit) => string;
+  private cartAccess?: (id: number) => CartAccess;
+  private visitLookup: (visitId: number) => Visit | undefined;
+  private areaOfVisit: (visit: Visit) => string;
   private readonly bagsMap = new Map<number, TrackedLogisticsBag>();
   private readonly activeBags: TrackedLogisticsBag[] = [];
   private readonly wakeHeap: { bag: TrackedLogisticsBag; at: number }[] = [];
@@ -457,6 +457,12 @@ export class BaggageLogistics {
   private nextTugId = 1;
   private stepTick = 0;
   private now = 0;
+
+  connect(lookup: (visitId: number) => Visit | undefined, area: (visit: Visit) => string, access: (id: number) => CartAccess): void {
+    this.visitLookup = lookup;
+    this.areaOfVisit = area;
+    this.cartAccess = access;
+  }
 
   constructor(
     network: BaggageNetwork,

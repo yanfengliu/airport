@@ -1,0 +1,120 @@
+// Build-only encoder for the opening. Store each set of property names once.
+// Typed arrays stay aligned for direct views into the downloaded buffer.
+import { classes, sharedReferences, tag, views, type Directory } from '../../src/sim/opening.ts';
+import type { Sim } from '../../src/sim/sim.ts';
+
+export function writeOpening(sim: Sim): Uint8Array {
+  const ids = new Map(sharedReferences().map((item, index) => [item, index]));
+  const strings = new Map<string, number>();
+  const callbacks = new Map<object, number>();
+  const types = new Map<Function, number>(classes.map((c, i) => [c, i]));
+  const typed = new Map<Function, number>(views.map((c, i) => [c, i]));
+  const shapes: Directory['shapes'] = [];
+  const byShape = new Map<string, number>();
+  const weak: WeakMap<object, unknown>[] = [];
+  let bytes = Buffer.alloc(8 * 1024 * 1024);
+  let at = 0;
+  function reserve(n: number) {
+    if (at + n <= bytes.length) return;
+    const next = Buffer.alloc(Math.max(at + n, bytes.length * 2));
+    bytes.copy(next);
+    bytes = next;
+  }
+  function word(n: number) {
+    reserve(4);
+    bytes.writeUInt32LE(n, at);
+    at += 4;
+  }
+  function put(v: unknown): void {
+    if (v === null) return word(tag.nil);
+    if (v === undefined) return word(tag.absent);
+    if (typeof v === 'boolean') return word(v ? tag.yes : tag.no);
+    if (typeof v === 'number') {
+      if (Number.isInteger(v) && v >= 0 && v < 0x70000000 && !Object.is(v, -0)) return word(tag.integer + v);
+      word(tag.double);
+      reserve(8);
+      bytes.writeDoubleLE(v, at);
+      at += 8;
+      return;
+    }
+    if (typeof v === 'string') {
+      if (!strings.has(v)) strings.set(v, strings.size);
+      return word(tag.string + strings.get(v)!);
+    }
+    if (typeof v === 'function') {
+      if (!callbacks.has(v)) callbacks.set(v, callbacks.size);
+      return word(tag.callback + callbacks.get(v)!);
+    }
+    if (typeof v !== 'object') throw new Error('Unsupported opening value');
+    const existing = ids.get(v);
+    if (existing !== undefined) return word(tag.ref + existing);
+    ids.set(v, ids.size);
+    if (ArrayBuffer.isView(v)) {
+      const kind = typed.get(v.constructor);
+      if (kind === undefined) throw new Error('Unknown typed array');
+      word(tag.view + kind);
+      word(v.byteLength / views[kind].BYTES_PER_ELEMENT);
+      if (at % 8) word(0);
+      reserve(v.byteLength);
+      bytes.set(new Uint8Array(v.buffer, v.byteOffset, v.byteLength), at);
+      at += Math.ceil(v.byteLength / 4) * 4;
+    } else if (Array.isArray(v)) {
+      word(tag.array);
+      word(v.length);
+      for (let i = 0; i < v.length; i++) {
+        if (i in v) put(v[i]);
+        else word(tag.hole);
+      }
+    } else if (v instanceof Map) {
+      word(tag.map);
+      word(v.size);
+      for (const [key, item] of v) { put(key); put(item); }
+    } else if (v instanceof Set) {
+      word(tag.set);
+      word(v.size);
+      for (const item of v) put(item);
+    } else if (v instanceof WeakMap) {
+      word(tag.weak);
+      weak.push(v);
+    } else {
+      const kind = types.get(v.constructor);
+      if (kind === undefined) throw new Error('Missing opening class ' + v.constructor?.name);
+      const keys = Object.keys(v);
+      const key = JSON.stringify([kind, keys]);
+      let id = byShape.get(key);
+      if (id === undefined) {
+        id = shapes.push([kind, keys]) - 1;
+        byShape.set(key, id);
+      }
+      word(tag.record + id);
+      for (const field of keys) put((v as Record<string, unknown>)[field]);
+    }
+  }
+
+  put(sim);
+  // Weak keys only live while reachable from the simulation, e.g. an active
+  // visit. Values can introduce new keys, including for an earlier table.
+  const seen: number[] = [];
+  while (seen.length < weak.length || seen.some(n => n < ids.size)) {
+    for (const [i, map] of weak.entries()) {
+      const start = seen[i] ?? 0;
+      for (const [key, id] of ids) {
+        if (id < start || !map.has(key)) continue;
+        word(1);
+        word(i);
+        word(id);
+        put(map.get(key));
+      }
+      seen[i] = ids.size;
+    }
+  }
+  word(0);
+  const directory: Directory = { strings: [...strings.keys()], shapes, count: ids.size, checksum: sim.checksum() };
+  const header = Buffer.from(JSON.stringify(directory));
+  const offset = Math.ceil((header.length + 4) / 8) * 8;
+  const output = Buffer.alloc(offset + at);
+  output.writeUInt32LE(header.length);
+  header.copy(output, 4);
+  bytes.copy(output, offset, 0, at);
+  return output;
+}

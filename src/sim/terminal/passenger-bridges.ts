@@ -78,7 +78,7 @@ export class PassengerBridges {
   private readonly accepted = new Map<number, number>();
   private readonly people: People;
   private readonly plan: TerminalPlan;
-  private readonly parked?: ParkedAircraft;
+  parked?: ParkedAircraft;
   private readonly layout: Layout;
   private readonly fittings: Fittings;
   private readonly approachWalls: InnerWalls;

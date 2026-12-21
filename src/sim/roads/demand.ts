@@ -103,7 +103,6 @@ export class ThroughTraffic {
       let run = 0;
       // A road that ends inside the map, so that all its traffic has to turn off, brings less.
       const through = options.some((o) => net.links[o.link].name !== '' && net.links[o.link].name === link.name);
-      const road = this.byRoad(link.name);
       this.entries.push({
         link,
         peak: link.lanes * LANE_FLOW[link.cls] * (through ? 1 : 0.55),
@@ -112,12 +111,21 @@ export class ThroughTraffic {
           return { link: o.link, share: run, route: o.route };
         }),
         owed: 0,
-        on: (vehicle) => {
-          road.admitted += 1;
-          this.onMap.set(vehicle.id, road);
-        },
+        on: this.admit(link),
       });
     }
+  }
+
+  private admit(link: Link): Entry['on'] {
+    const road = this.byRoad(link.name);
+    return (vehicle) => {
+      road.admitted += 1;
+      this.onMap.set(vehicle.id, road);
+    };
+  }
+
+  reconnect(): void {
+    for (const entry of this.entries) entry.on = this.admit(entry.link);
   }
 
   get entryCount(): number {

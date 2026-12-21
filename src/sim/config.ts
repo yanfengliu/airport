@@ -5,6 +5,8 @@ import { CONCESSION_CONFIG } from './terminal/concession-config.ts';
 import type { OddKind } from '../shared/odd-size.ts';
 import type { VehicleKind } from './roads/traffic.ts';
 
+export const OPENING = { seed: 7, time: 8.5 * 3600, weather: 'clear' } as const;
+
 export const CONFIG = {
   concessions: CONCESSION_CONFIG,
   groundService: {

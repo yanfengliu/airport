@@ -532,7 +532,7 @@ function mappedRestrooms(layout: Layout, places: Place[], evidence: ReturnType<t
 }
 
 /** Layout-dependent floor geometry before pockets and wall costs are applied. */
-function prepareFloors(layout: Layout) {
+function floorLocations(layout: Layout) {
   const buildings = layout.terminals.buildings.map((b) => b.poly);
   // The departures road along the front of every hall.
   const segments: number[] = [];
@@ -566,6 +566,25 @@ function prepareFloors(layout: Layout) {
     return split[i] === true ? !gated.has(i) : road.distance(x, y) < HALL_DEPTH;
   };
   const departuresHeights = storeysOf.map((s, i) => s[split[i] && !gated.has(i) ? FLOOR.landside : FLOOR.airside]);
+  const withWalkways = (walkways: readonly (readonly number[])[]) => {
+    const onWalkway = withinAny(walkways.map((outer) => ({ outer: [...outer] })));
+    const landside = (x: number, y: number): boolean => inHall(x, y) || onWalkway(x, y);
+    // Each floor where it is: as high as that floor of the building a point is in, or of the nearest;
+    // on a walkway across a boarding area, which has no check-in of its own, the landside is on the
+    // gates' floor, as the arrivals floor there is: the hall's arrivals and Terminal 1's departures,
+    // SFO's Level 2 both, are joined along it.
+    const walkwayStoreys = storeysOf.map((s): Storeys => [s[FLOOR.arrivals], s[FLOOR.airside], s[FLOOR.airside]]);
+    const storeyAt = (x: number, y: number): Storeys => {
+      const i = buildingAt(x, y);
+      return (split[i] && gated.has(i) && onWalkway(x, y) ? walkwayStoreys[i] : storeysOf[i]) ?? FLOOR_HEIGHT;
+    };
+    return { landside, storeyAt };
+  };
+  return { buildings, doors, gated, split, storeysOf, departuresHeights, inHall, buildingAt, withWalkways };
+}
+
+function prepareFloors(layout: Layout) {
+  const { buildings, doors, gated, split, storeysOf, departuresHeights, inHall, buildingAt, withWalkways } = floorLocations(layout);
   // Courtyard 3 is a departures-level gallery, mapped separately from the two terminal shells.
   // Only passengers already on the gate side may use its floor outside those shells.
   const gallery = courtyard3(layout.terminals);
@@ -574,17 +593,7 @@ function prepareFloors(layout: Layout) {
   // The same for every plan of a map: found for its first.
   const walkways = WALKWAYS.get(layout) ?? landsideWalkways(whole, inHall, buildingAt, split.map((s, i) => s && !gated.has(i)), split.map((s, i) => s && gated.has(i)));
   WALKWAYS.set(layout, walkways);
-  const onWalkway = withinAny(walkways.map((outer) => ({ outer })));
-  const landside = (x: number, y: number): boolean => inHall(x, y) || onWalkway(x, y);
-  // Each floor where it is: as high as that floor of the building a point is in, or of the nearest;
-  // on a walkway across a boarding area, which has no check-in of its own, the landside is on the
-  // gates' floor, as the arrivals floor there is: the hall's arrivals and Terminal 1's departures,
-  // SFO's Level 2 both, are joined along it.
-  const walkwayStoreys = storeysOf.map((s): Storeys => [s[FLOOR.arrivals], s[FLOOR.airside], s[FLOOR.airside]]);
-  const storeyAt = (x: number, y: number): Storeys => {
-    const i = buildingAt(x, y);
-    return (split[i] && gated.has(i) && onWalkway(x, y) ? walkwayStoreys[i] : storeysOf[i]) ?? FLOOR_HEIGHT;
-  };
+  const { landside, storeyAt } = withWalkways(walkways);
   const claimAisles = new ClaimAisles(layout.terminals);
   const floorEvidence = passengerFloorEvidence(layout.terminals);
   const sterile = floorEvidence.publicArrivalAreas.filter(
@@ -1044,18 +1053,6 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
   }
 
   const fields = new Map<number, Uint16Array>();
-  const field = (place: Place): Uint16Array => {
-    let f = fields.get(place.id);
-    if (!f) {
-      f = grids[place.floor].field([place.cell]);
-      fields.set(place.id, f);
-    }
-    return f;
-  };
-  // Someone on the landside floor who comes down where they stand needs the floor below joined to
-  // where they are going; where it is not, they go to the nearest of the ways down beyond the exits
-  // from which it is.
-  const waysDown = [...down.values()].filter((p) => p.kind === 'down');
   return {
     walls,
     doorways: shape?.doors ?? [],
@@ -1068,15 +1065,7 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
     buildingAt,
     arrivalsSlab,
     heights,
-    heightAt(floor: number, x: number, y: number): number {
-      const cell = grids[floor].nearestCell(x, y, HEIGHT_REACH);
-      return cell >= 0 ? heights[floor][cell] : storeyAt(x, y)[floor];
-    },
-    levelHeightAt(level: IndoorFloor, x: number, y: number): number {
-      if (level === 'departures') return storeyAt(x, y)[landside(x, y) ? FLOOR.landside : FLOOR.airside];
-      const cell = grids[FLOOR.arrivals].nearestCell(x, y, HEIGHT_REACH);
-      return cell >= 0 ? heights[FLOOR.arrivals][cell] : storeyAt(x, y)[FLOOR.arrivals];
-    },
+    ...planQueries(grids, heights, landside, storeyAt, down, fields),
     landside,
     floorsAt: storeyed.floorsAt,
     piecesOn: storeyed.piecesOn,
@@ -1096,10 +1085,54 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
     checkin,
     ways,
     fields,
+  };
+}
+
+function planQueries(grids: NavGrid[], heights: Float64Array[], landside: TerminalPlan['landside'],
+  storeyAt: (x: number, y: number) => Storeys, down: ReadonlyMap<string, Place>, fields: Map<number, Uint16Array>) {
+  const [below, above] = [grids[FLOOR.arrivals], grids[FLOOR.landside]];
+  const { enterReach } = CONFIG.walking;
+  const field = (place: Place): Uint16Array => {
+    let f = fields.get(place.id);
+    if (!f) {
+      f = grids[place.floor].field([place.cell]);
+      fields.set(place.id, f);
+    }
+    return f;
+  };
+  // Someone on the landside floor who comes down where they stand needs the floor below joined to
+  // where they are going; where it is not, they go to the nearest of the ways down beyond the exits
+  // from which it is.
+  const waysDown = [...down.values()].filter((p) => p.kind === 'down');
+  return {
     field,
+    heightAt(floor: number, x: number, y: number): number {
+      const cell = grids[floor].nearestCell(x, y, HEIGHT_REACH);
+      return cell >= 0 ? heights[floor][cell] : storeyAt(x, y)[floor];
+    },
+    levelHeightAt(level: IndoorFloor, x: number, y: number): number {
+      if (level === 'departures') return storeyAt(x, y)[landside(x, y) ? FLOOR.landside : FLOOR.airside];
+      const cell = grids[FLOOR.arrivals].nearestCell(x, y, HEIGHT_REACH);
+      return cell >= 0 ? heights[FLOOR.arrivals][cell] : storeyAt(x, y)[FLOOR.arrivals];
+    },
     downFrom(x: number, y: number, goal: Place): Place | 'here' | 'none' {
       if (goal.floor !== FLOOR.arrivals) throw new Error(`coming down to the arrivals floor for ${goal.name ?? goal.kind}, on floor ${goal.floor}`);
       return wayDown(above, below, enterReach, field(goal), waysDown.map((way) => [way, field(way)] as const), x, y);
     },
   };
+}
+
+/** Restore the lookups over an already laid out terminal. Keep the original
+ * walkable cells and the fields the passengers are currently using. */
+export function reconnectPlan(layout: Layout, plan: TerminalPlan): void {
+  const { buildingAt, withWalkways } = floorLocations(layout);
+  const { landside, storeyAt } = withWalkways(plan.walkways);
+  const storeyed = storeyFloors(storeyAt, landside);
+  const fields = new Map(plan.fields);
+  Object.assign(plan, {
+    buildingAt, landside, fields, floorsAt: storeyed.floorsAt, piecesOn: storeyed.piecesOn,
+    paving: pavingOf(layout.roads.edges),
+    mappedFloors: mappedFloors(layout.terminals, plan.places, passengerFloorEvidence(layout.terminals)),
+    ...planQueries(plan.grids, plan.heights, landside, storeyAt, plan.down, fields),
+  });
 }

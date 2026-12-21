@@ -55,7 +55,7 @@ const MARGIN = 2 * WINDOW + 1;
  * What is known of a link's bends for those who came by some links and go on by others: one step
  * along that list of links, from which the next are reached.
  */
-class Known {
+export class Known {
   private more: Map<number, Known> | null = null;
   /** The radius at each place of the link, and the least of them as a driver at the link's start has it: each as much wider as it is further on. */
   radius: Float32Array | null = null;

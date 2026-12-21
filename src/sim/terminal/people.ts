@@ -357,7 +357,7 @@ export class People {
   count = 0;
 
   private readonly grids: NavGrid[];
-  private readonly floorHeight: ((floor: number, cell: number) => number);
+  private floorHeight: ((floor: number, cell: number) => number);
   private readonly fields: (Uint16Array | null)[] = [];
   private readonly fieldGoals: (readonly number[] | null)[] = [];
   private readonly fieldKey: (string | null)[] = [];
@@ -403,30 +403,34 @@ export class People {
   private stepQ = 0;
   private stepQRef: ServiceQueue | null = null;
   private stepNow = 0;
-  private readonly onQueueServiceTime = (person: number): number => this.events?.serviceTime(person, this.stepQ) ?? 30;
-  private readonly onQueueCalled = (person: number, server: number, waited: number): void => {
-    const queue = this.stepQRef!;
-    this.callTo(person, queue, server);
-    if (hypot(this.x[person] - this.tx[person], this.y[person] - this.ty[person]) < 0.05) queue.arrive(person, this.stepNow);
-    this.events?.called(person, this.stepQ, server, waited);
-  };
-  private readonly onQueueServed = (person: number, server: number): void => {
-    const q = this.stepQ;
-    if (!this.alive[person] || this.queue[person] !== q) return;
-    this.queue[person] = -1;
-    this.next(person);
-    const s = this.stepQRef!.servers[server];
-    if (s.reader) this.lastScans.set(person, { lane: s, arrivedAt: s.arrivedAt, until: s.until });
-    if (!Number.isNaN(s.exitX)) {
-      this.act[person] = ACT.exit;
-      this.tx[person] = s.exitX;
-      this.ty[person] = s.exitY;
-      this.viaX[person] = s.exitViaX;
-      this.viaY[person] = s.exitViaY;
-      if (s.exitWay.length) this.exits.set(person, { way: s.exitWay, at: 0, standing: false, queue: q, server });
-    }
-    this.events?.served(person, q, server);
-  };
+  private queueHandlers() {
+    const onQueueServiceTime = (person: number): number => this.events?.serviceTime(person, this.stepQ) ?? 30;
+    const onQueueCalled = (person: number, server: number, waited: number): void => {
+      const queue = this.stepQRef!;
+      this.callTo(person, queue, server);
+      if (hypot(this.x[person] - this.tx[person], this.y[person] - this.ty[person]) < 0.05) queue.arrive(person, this.stepNow);
+      this.events?.called(person, this.stepQ, server, waited);
+    };
+    const onQueueServed = (person: number, server: number): void => {
+      const q = this.stepQ;
+      if (!this.alive[person] || this.queue[person] !== q) return;
+      this.queue[person] = -1;
+      this.next(person);
+      const s = this.stepQRef!.servers[server];
+      if (s.reader) this.lastScans.set(person, { lane: s, arrivedAt: s.arrivedAt, until: s.until });
+      if (!Number.isNaN(s.exitX)) {
+        this.act[person] = ACT.exit;
+        this.tx[person] = s.exitX;
+        this.ty[person] = s.exitY;
+        this.viaX[person] = s.exitViaX;
+        this.viaY[person] = s.exitViaY;
+        if (s.exitWay.length) this.exits.set(person, { way: s.exitWay, at: 0, standing: false, queue: q, server });
+      }
+      this.events?.served(person, q, server);
+    };
+    return { onQueueServiceTime, onQueueCalled, onQueueServed };
+  }
+  private handlers = this.queueHandlers();
   events: PeopleEvents | null = null;
   claimAisles?: ClaimAisles;
   /** What walkers keep their way clear of, by floor: on check-in and the gates, the same where they are one slab, and each its own where check-in is a storey over the gates. */
@@ -434,7 +438,7 @@ export class People {
   /** The ways round what stands on each floor, made when first asked for, for the obstacles and claim aisles there then were. */
   private readonly rounds: (WaysRound | null)[] = [];
   private roundsOf: { levels: Obstacles[] | undefined; aisles: ClaimAisles | undefined } = { levels: undefined, aisles: undefined };
-  private readonly aisleClear = (ax: number, ay: number, bx: number, by: number): boolean => this.claimAisles!.clear(ax, ay, bx, by);
+  private aisleClear = (ax: number, ay: number, bx: number, by: number): boolean => this.claimAisles!.clear(ax, ay, bx, by);
   private readonly stretch: Stretch = { cell: -1, x: 0, y: 0, via: null, forced: false };
   /**
    * Whether someone is being walked ahead along their way to show it (`plannedPath`), not moved:
@@ -453,6 +457,12 @@ export class People {
   /** Steps of the scripts already done with in the walk ahead, before the one now being followed. */
   private dryStep = 0;
   private trail: PathVertex[] | null = null;
+
+  reconnect(heights: Float64Array[]): void {
+    this.handlers = this.queueHandlers();
+    this.floorHeight = (floor, cell) => heights[floor][cell];
+    this.aisleClear = (ax, ay, bx, by) => this.claimAisles!.clear(ax, ay, bx, by);
+  }
 
   constructor(capacity: number, grids: NavGrid[], floorHeight: (floor: number, cell: number) => number, signals = 4096) {
     this.capacity = capacity;
@@ -2301,7 +2311,7 @@ export class People {
       this.stepQ = q;
       this.stepQRef = queue;
       this.stepNow = now;
-      queue.step(now, this.onQueueServiceTime, this.onQueueCalled, this.onQueueServed);
+      queue.step(now, this.handlers.onQueueServiceTime, this.handlers.onQueueCalled, this.handlers.onQueueServed);
     }
   }
 
