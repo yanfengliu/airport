@@ -24,6 +24,11 @@ it('continues the prepared morning exactly like a fresh run, including arrivals 
   expect(restored.airside.tower.plan).toBe(fresh.airside.tower.plan);
   let checked = 0;
   const terminal = restored.terminals!;
+  const paving = terminal.plan.paving;
+  expect(paving.index).toBeDefined();
+  for (const { pts } of fresh.layout.roads.edges.slice(0, 100)) {
+    expect(paving.heights(pts[0], pts[1])).toEqual(fresh.terminals!.plan.paving.heights(pts[0], pts[1]));
+  }
   for (const { type, visit } of restored.airside.aircraft) {
     expect(type).toBe(AIRCRAFT[type.id]);
     const cabin = cabinOf(type);

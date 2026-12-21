@@ -1131,7 +1131,7 @@ export function reconnectPlan(layout: Layout, plan: TerminalPlan): void {
   const fields = new Map(plan.fields);
   Object.assign(plan, {
     buildingAt, landside, fields, floorsAt: storeyed.floorsAt, piecesOn: storeyed.piecesOn,
-    paving: pavingOf(layout.roads.edges),
+    paving: pavingOf(layout.roads.edges, plan.paving.index),
     mappedFloors: mappedFloors(layout.terminals, plan.places, passengerFloorEvidence(layout.terminals)),
     ...planQueries(plan.grids, plan.heights, landside, storeyAt, plan.down, fields),
   });

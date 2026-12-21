@@ -41,6 +41,8 @@ const END_SIDES = 16;
 const SLIVER = 1e-9;
 
 export interface Paving {
+  /** Static data behind the queries. The opening can reuse the exact index. */
+  index?: ReturnType<typeof indexPaving>;
   /**
    * Whether a floor `h` metres up at (x, y) is clear of every road's paving within `margin` metres
    * of the point (at most `MOST_MARGIN`): the paving there is far enough under it or over it.
@@ -123,17 +125,18 @@ export function pavingPieces(edges: readonly Pick<RoadEdge, 'pts' | 'cls' | 'lan
 
 /** The paving made of each list of roads: one for the map's roads, however many ask for it. */
 const MADE = new WeakMap<readonly object[], Paving>();
+const key = (bx: number, by: number): number => (bx + 32768) * 65536 + (by + 32768);
 
 /** The paving of the given roads. */
-export function pavingOf(edges: readonly Pick<RoadEdge, 'pts' | 'cls' | 'lanes' | 'back' | 'taper'>[]): Paving {
+export function pavingOf(edges: readonly Pick<RoadEdge, 'pts' | 'cls' | 'lanes' | 'back' | 'taper'>[], index?: Paving['index']): Paving {
   const made = MADE.get(edges);
   if (made) return made;
-  const paving = paved(edges);
+  const paving = paved(index ?? indexPaving(edges));
   MADE.set(edges, paving);
   return paving;
 }
 
-function paved(edges: readonly Pick<RoadEdge, 'pts' | 'cls' | 'lanes' | 'back' | 'taper'>[]): Paving {
+function indexPaving(edges: readonly Pick<RoadEdge, 'pts' | 'cls' | 'lanes' | 'back' | 'taper'>[]) {
   const rawPieces = pavingPieces(edges);
   const count = rawPieces.length;
   // Pack every piece's vertices, bounding boxes and spatial buckets into flat typed arrays so a
@@ -149,7 +152,6 @@ function paved(edges: readonly Pick<RoadEdge, 'pts' | 'cls' | 'lanes' | 'back' |
   const boxes = new Float64Array(count * 4);
   const bucketId = new Map<number, number>();
   const bucketCounts: number[] = [];
-  const key = (bx: number, by: number): number => (bx + 32768) * 65536 + (by + 32768);
   let totalEntries = 0;
   for (let s = 0; s < count; s += 1) {
     const piece = rawPieces[s];
@@ -206,6 +208,11 @@ function paved(edges: readonly Pick<RoadEdge, 'pts' | 'cls' | 'lanes' | 'back' |
       }
     }
   }
+  return { offsets, verts, boxes, bucketId, bucketItems, bucketStart };
+}
+
+function paved(index: ReturnType<typeof indexPaving>): Paving {
+  const { offsets, verts, boxes, bucketId, bucketItems, bucketStart } = index;
   const copyPiece = (s: number): Piece => {
     const start = offsets[s], end = offsets[s + 1];
     const out = new Array<number>(end - start);
@@ -224,6 +231,7 @@ function paved(edges: readonly Pick<RoadEdge, 'pts' | 'cls' | 'lanes' | 'back' |
     }
   };
   return {
+    index,
     clear(x, y, h, margin = 0) {
       const minSurf = h - UNDER_FLOOR;
       const maxLine = h + OVER_FLOOR;
