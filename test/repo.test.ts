@@ -6,6 +6,12 @@ import { execFileSync } from 'node:child_process';
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { SIMU_REVISION, SIMU_RULES, simuFingerprint } from '../tools/simu.ts';
+import { Facility, NavGrid, ServiceLine, profileAt } from '../../Simu/src/index.ts';
+import { Facility as TerminalFacility } from '../src/sim/behaviour/lines/facility.ts';
+import { ServiceLine as TerminalLine } from '../src/sim/behaviour/lines/line.ts';
+import { profileAt as trafficAt } from '../src/sim/behaviour/time/day.ts';
+import { NavGrid as WalkingGrid } from '../src/sim/behaviour/walking/grid.ts';
 import { repoRoot } from './helpers/layout.ts';
 
 // Tracked files, and new ones not ignored that are about to be: both would reach the repository.
@@ -97,7 +103,16 @@ describe('floor heights', () => {
 });
 
 describe('simulation boundary', () => {
-  const sources = tracked.filter((f) => /^src\/(sim|shared)\/.*\.ts$/.test(f));
+  const sharedRules = SIMU_RULES.map(rule => '../Simu/src/' + rule);
+  const sources = [...tracked.filter((f) => /^src\/(sim|shared)\/.*\.ts$/.test(f)), ...sharedRules];
+
+  it('runs the pinned Simu rules directly, including the grid used by the prepared morning', () => {
+    expect(simuFingerprint(repoRoot), 'Simu ' + SIMU_REVISION).toBe('a254bc13aa55d2b1156842a3ed2d337a60456169f1252db4ced048a343927563');
+    expect(TerminalFacility).toBe(Facility);
+    expect(TerminalLine).toBe(ServiceLine);
+    expect(trafficAt).toBe(profileAt);
+    expect(WalkingGrid).toBe(NavGrid);
+  });
 
   it('has sources to check', () => {
     expect(sources.length).toBeGreaterThan(0);
@@ -120,10 +135,10 @@ describe('simulation boundary', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('keeps the library of behaviour free of the airport: it loads nothing outside itself', () => {
+  it('keeps behaviour and its shared Simu rules free of airport dependencies', () => {
     // A rule here is for any simulation (docs/design/behaviour.md): the airport's numbers, and its
     // random source, come in as parameters, so the folder can be lifted out whole.
-    const library = tracked.filter((f) => f.startsWith('src/sim/behaviour/'));
+    const library = [...tracked.filter((f) => f.startsWith('src/sim/behaviour/')), ...sharedRules];
     const offenders: string[] = [];
     expect(library.length).toBeGreaterThan(0);
     for (const file of library) {
@@ -136,7 +151,7 @@ describe('simulation boundary', () => {
       if (/\bimport\s*\(|\brequire\s*\(/.test(code)) offenders.push(`${file}: loads at run time`);
       for (const match of code.matchAll(/\b(?:from|import)\s*['"`]([^'"`]+)['"`]/g)) {
         const target = match[1].startsWith('.') ? posix.normalize(posix.join(posix.dirname(file), match[1])) : match[1];
-        if (!target.startsWith('src/sim/behaviour/')) offenders.push(`${file}: loads ${target}`);
+        if (!library.includes(target)) offenders.push(`${file}: loads ${target}`);
       }
     }
     expect(offenders).toEqual([]);

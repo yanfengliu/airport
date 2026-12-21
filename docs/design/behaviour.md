@@ -2,7 +2,9 @@
 
 How it stands now. Edit this in place when a rule moves into the library or changes; the plan of the move is [work unit 6](../work/6_behaviour-library/plan.md).
 
-`src/sim/behaviour/` holds the rules by which the simulation's drivers and people behave, as plain functions and small state over parameter types of their own, for this simulation and any other. It loads nothing outside itself (`test/repo.test.ts` holds that): its random numbers come from any seeded source with the methods of `Random` (`random.ts`; the airport's is `src/sim/rng.ts`), and the little geometry it needs is its own (`geometry.ts`). The airport's values for the parameters are in `src/sim/config.ts`, and its systems (the road traffic, the terminals, the people) call the rules. Each rule is held by tests on made-up scenes of its own, with made-up numbers (`test/behaviour-*.test.ts`); what the airport makes of it, by the airport's own tests. A rule given what it cannot work with (a junction with no turns, a pool of no crews, nowhere to wander, someone joining a line they are in) throws rather than answering.
+`src/sim/behaviour/` holds the rules for drivers and people. Four modules re-export [Simu](../../README.md#running-it) directly. The walking grid, line, facility and clock have one implementation across projects. `test/repo.test.ts` checks their pinned contents and checks the simulation boundary across both checkouts. Run `node tools/sim/goldens.ts` before and after updating Simu to compare each system over the day.
+
+The library takes its random numbers from a seeded source with the methods of `Random` (`random.ts`) and uses its own geometry (`geometry.ts`). Airport supplies its source in `src/sim/rng.ts` and its parameters in `src/sim/config.ts`. Tests exercise each rule in small scenes (`test/behaviour-*.test.ts`) and in the airport.
 
 Units throughout are metres, seconds, m/s and m/s², unless a rule says otherwise: the walking grid counts in tenths of a cell, and an hour of the day runs from 0 to 24.
 

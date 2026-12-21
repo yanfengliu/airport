@@ -6,10 +6,11 @@ import { CONFIG, OPENING } from '../../src/sim/config.ts';
 import { readOpening } from '../../src/sim/opening.ts';
 import { Sim } from '../../src/sim/sim.ts';
 import { WEATHER_PRESETS } from '../../src/sim/weather.ts';
+import { simuFingerprint } from '../simu.ts';
 import { writeOpening } from './encode.ts';
 
 export function fingerprint(root: string): string {
-  const hash = createHash('sha256');
+  const hash = createHash('sha256').update(simuFingerprint(root));
   for (const folder of ['src/sim', 'src/shared', 'public/data', 'tools/startup']) {
     const base = join(root, folder);
     for (const file of readdirSync(base, { recursive: true, encoding: 'utf8' }).sort()) {

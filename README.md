@@ -4,7 +4,16 @@ A simulation of San Francisco International Airport in the browser. The airfield
 
 ## Running it
 
-Node 24 or later.
+Use Node 24 or later and a sibling checkout of [Simu](https://github.com/yanfengliu/Simu). Airport uses Simu's walking grid, service lines, shared facilities and time rules. The browser bundle includes those rules. Only development, tests and builds need the source checkout.
+
+From the Airport root, if you do not already have Simu alongside it, run
+
+```bash
+git clone https://github.com/yanfengliu/Simu.git ../Simu
+git -C ../Simu checkout 7838228fe9567a67cd139bb6a6c97119af7f9190
+```
+
+With both checkouts in place, start the airport with
 
 ```bash
 npm ci
