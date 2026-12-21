@@ -80,29 +80,34 @@ function hardware(b: MeshBuilder, lenses: MeshBuilder, mast: Mast): void {
   }
 }
 
+export function signalMeshes(sites: readonly SignalSite[], segments?: ReadonlyMap<number, Uint8Array>) {
+  const lines = new MeshBuilder(), steel = new MeshBuilder(), lenses = new MeshBuilder();
+  for (const { link, segment, line, mast } of sites) {
+    lines.mark = segments?.get(link.edge)?.[segment] ?? 0;
+    for (const [k, { points }] of line.entries()) {
+      for (const [i, p] of points.entries()) {
+        const v = lines.vertex(p.x, p.y, p.h + 0.008, 0, 0, 1, STRIPE);
+        if (k && i) lines.quad(v - points.length, v, v - 1, v - points.length - 1);
+      }
+    }
+    if (!mast) continue;
+    steel.mark = lenses.mark = segments?.get(mast.edge)?.[mast.segment] ?? 0;
+    hardware(steel, lenses, mast);
+  }
+  return { lines, steel, lenses };
+}
+
 export class RoadSignals {
   readonly group = new THREE.Group();
   readonly sites: readonly SignalSite[];
   private readonly lenses: THREE.BufferAttribute;
   private readonly shown: Int8Array;
 
-  constructor(sites: readonly SignalSite[], cut?: CutAway) {
+  constructor(sites: readonly SignalSite[], cut?: CutAway, saved?: ReturnType<typeof signalMeshes>) {
     this.group.name = 'road-signals';
     this.sites = sites;
     this.shown = new Int8Array(this.sites.length).fill(-1);
-    const lines = new MeshBuilder(), steel = new MeshBuilder(), lenses = new MeshBuilder();
-    for (const { link, segment, line, mast } of this.sites) {
-      lines.mark = cut?.over.segments.get(link.edge)?.[segment] ?? 0;
-      for (const [k, { points }] of line.entries()) {
-        for (const [i, p] of points.entries()) {
-          const v = lines.vertex(p.x, p.y, p.h + 0.008, 0, 0, 1, STRIPE);
-          if (k && i) lines.quad(v - points.length, v, v - 1, v - points.length - 1);
-        }
-      }
-      if (!mast) continue;
-      steel.mark = lenses.mark = cut?.over.segments.get(mast.edge)?.[mast.segment] ?? 0;
-      hardware(steel, lenses, mast);
-    }
+    const { lines, steel, lenses } = saved ?? signalMeshes(sites, cut?.over.segments);
     const bars = decalMesh(lines, ORDER.paint, decalMaterial(), 'road-stop-bars');
     const masts = solidMesh(steel, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.65, metalness: 0.22, side: THREE.DoubleSide }), 'road-signal-masts');
     const faces = solidMesh(lenses, new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }), 'road-signal-lenses', false);

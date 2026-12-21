@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MeshBuilder } from '../../src/render/builder.ts';
+import { prepareFleet } from '../../src/render/dynamic/aircraft-layer.ts';
+import { signalMeshes } from '../../src/render/dynamic/road-signals.ts';
 import { RoadContact } from '../../src/render/dynamic/road-contact.ts';
 import { modelFrom, prepareModel, type ModelInfo } from '../../src/render/models/library.ts';
 import { signalSites } from '../../src/render/road-signal-sites.ts';
@@ -40,7 +42,7 @@ function seal(item: object): void {
 
 export function prepareLibrary(root: string): Uint8Array {
   const { layout, files, models } = inputs(root);
-  const data: Library = { models: files, base: bakeBase(layout, models) };
+  const data: Library = { models: files, fleet: prepareFleet(models), base: bakeBase(layout, models) };
   return writeArchive(data, sceneryClasses, files.length, [], seal);
 }
 
@@ -53,6 +55,7 @@ export function prepareScenery(root: string): Uint8Array {
   const cars = [...parkedCars(spaces), ...streets.residential.drivewayCars];
   const data: Scenery = {
     contact: new RoadContact(layout.roads),
+    hardware: signalMeshes(signals, streets.marks.segments),
     signals: signals.map(({ link, ...site }) => ({ ...site, link: link.id })),
     parking: parkingPlan(spaces, cars), cars,
     streets,

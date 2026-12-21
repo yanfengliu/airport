@@ -157,17 +157,21 @@ export function prepareModel(info: ModelInfo, data: ArrayBuffer, raw = false) {
   if (colour) {
     for (let i = 0; i < n; i += 1) for (let k = 0; k < 3; k += 1) colour[i * 3 + k] = info.palette[slots[i] * 3 + k];
   }
-  return { info, position, slots: slots.slice(), bones: bones?.slice(), index, colour, poses, slotCounts };
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
+  geometry.computeBoundingSphere();
+  const sphere = geometry.boundingSphere!;
+  return { info, position, slots: slots.slice(), bones: bones?.slice(), index, colour, poses, slotCounts, sphere: [...sphere.center.toArray(), sphere.radius] };
 }
 
-export function modelFrom({ info, position, slots, bones, index, colour, poses, slotCounts }: ReturnType<typeof prepareModel>): Model {
+export function modelFrom({ info, position, slots, bones, index, colour, poses, slotCounts, sphere }: ReturnType<typeof prepareModel>): Model {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
   geometry.setAttribute('slot', new THREE.BufferAttribute(slots, 1));
   if (bones) geometry.setAttribute('bone', new THREE.BufferAttribute(bones, 1));
   geometry.setIndex(new THREE.BufferAttribute(index, 1));
   if (colour) geometry.setAttribute('color', new THREE.BufferAttribute(colour, 3));
-  geometry.computeBoundingSphere();
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3().fromArray(sphere), sphere[3]);
   return { info, geometry, poses, slotCounts };
 }
 

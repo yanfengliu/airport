@@ -35,6 +35,7 @@ function prepared(kind: string, make: (root: string) => Uint8Array | Promise<Uin
   let root = '';
   let name = '';
   let file = '';
+  let size = 0;
   let build = false;
   return {
     name: 'sfo-' + kind,
@@ -42,8 +43,10 @@ function prepared(kind: string, make: (root: string) => Uint8Array | Promise<Uin
     configResolved(config) {
       build = config.command === 'build';
       root = config.root;
-      name = kind + '-' + fingerprint(root, extra) + '.bin.gz';
-      file = join(config.root, 'artifacts', 'startup', name);
+      // A .gz URL invites the server to unpack the stream in the network
+      // process. Keep it as binary data so each worker inflates in parallel.
+      name = kind + '-' + fingerprint(root, extra) + '.bin';
+      file = join(config.root, 'artifacts', 'startup', name + '.gz');
     },
     async buildStart() {
       if (!existsSync(file)) {
@@ -55,7 +58,10 @@ function prepared(kind: string, make: (root: string) => Uint8Array | Promise<Uin
         writeFileSync(pending, bytes);
         renameSync(pending, file);
       }
-      if (build) this.emitFile({ type: 'asset', fileName: name, source: readFileSync(file) });
+      const source = readFileSync(file);
+      // One gzip member, well under 4 GiB. Its trailer has the exact output length.
+      size = source.readUInt32LE(source.byteLength - 4);
+      if (build) this.emitFile({ type: 'asset', fileName: name, source });
     },
     configureServer(server) {
       // Vite watches config imports. Map changes also invalidate the prepared run.
@@ -65,14 +71,13 @@ function prepared(kind: string, make: (root: string) => Uint8Array | Promise<Uin
       server.middlewares.use('/' + name, (_req, res, next) => {
         if (!existsSync(file)) return next();
         res.setHeader('Content-Type', 'application/octet-stream');
-        res.setHeader('Content-Encoding', 'gzip');
         createReadStream(file).on('error', next).pipe(res);
       });
     },
     transformIndexHtml() {
-      if (!existsSync(file)) return [];
+      if (!size || !existsSync(file)) return [];
       return [
-        { tag: 'meta', attrs: { name: 'sfo-' + kind, content: './' + name }, injectTo: 'head-prepend' },
+        { tag: 'meta', attrs: { name: 'sfo-' + kind, content: './' + name, 'data-size': String(size) }, injectTo: 'head-prepend' },
       ];
     },
   };

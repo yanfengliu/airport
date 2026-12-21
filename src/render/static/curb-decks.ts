@@ -262,10 +262,7 @@ function addCrosswalk(builder: MeshBuilder, cw: CurbCrosswalk, lift: number, pai
  * that has some over an arrivals curb a twin without it, which the Arrivals view draws instead
  * (cut-away.ts).
  */
-export function buildCurbDeckMeshes(decks: CurbDecks, cut?: CutAway): THREE.Group {
-  const group = new THREE.Group();
-  group.name = 'curb-decks';
-
+export function deckMeshes(decks: CurbDecks, cut?: CutAway) {
   const topBuilder = new MeshBuilder();
   const sideBuilder = new MeshBuilder();
   const groundWalks = new MeshBuilder();
@@ -307,6 +304,29 @@ export function buildCurbDeckMeshes(decks: CurbDecks, cut?: CutAway): THREE.Grou
   }
   raisedWalks.mark = 0;
 
+  // With what lies over the arrivals curbs left out, an arrivals walk that lies below the ground,
+  // as Terminal 1's sidewalk does down to its sunken road, is seen with the ground left undrawn
+  // over it, as over a road in a cutting (cuttings.ts): marked where it is seen, at its own height,
+  // so that no gap opens at its edges.
+  const sunken = new MeshBuilder();
+  for (const strip of cut ? drawn : []) {
+    if (strip.floor !== 'arrivals' || strip.elevated || !strip.sections.some((q) => Math.min(q.za, q.zb) < -CUT_BELOW)) continue;
+    for (let i = 0; i + 1 < strip.sections.length; i += 1) {
+      const [s0, s1] = [strip.sections[i], strip.sections[i + 1]];
+      addQuad(sunken, [s0.ax, s0.ay, s0.za], [s0.bx, s0.by, s0.zb], [s1.bx, s1.by, s1.zb], [s1.ax, s1.ay, s1.za], 0, 0, 1, sidewalkTop);
+    }
+  }
+  return { topBuilder, sideBuilder, groundWalks, raisedWalks, sunken };
+}
+
+export function buildCurbDeckMeshes(decks: CurbDecks, cut?: CutAway) {
+  return drawDecks(deckMeshes(decks, cut), cut);
+}
+
+export function drawDecks(meshes: ReturnType<typeof deckMeshes>, cut?: CutAway): THREE.Group {
+  const group = new THREE.Group();
+  group.name = 'curb-decks';
+  const { topBuilder, sideBuilder, groundWalks, raisedWalks, sunken } = meshes;
   if (topBuilder.vertexCount) {
     const topMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: slabTexture(), roughness: 0.9, metalness: 0 });
     const tops = solidMesh(topBuilder, topMat, 'curb-sidewalks');
@@ -321,18 +341,6 @@ export function buildCurbDeckMeshes(decks: CurbDecks, cut?: CutAway): THREE.Grou
   }
   if (groundWalks.vertexCount) {
     group.add(decalMesh(groundWalks, ORDER.paintText + 1, decalMaterial(), 'curb-crosswalks-ground'));
-  }
-  // With what lies over the arrivals curbs left out, an arrivals walk that lies below the ground,
-  // as Terminal 1's sidewalk does down to its sunken road, is seen with the ground left undrawn
-  // over it, as over a road in a cutting (cuttings.ts): marked where it is seen, at its own height,
-  // so that no gap opens at its edges.
-  const sunken = new MeshBuilder();
-  for (const strip of cut ? drawn : []) {
-    if (strip.floor !== 'arrivals' || strip.elevated || !strip.sections.some((q) => Math.min(q.za, q.zb) < -CUT_BELOW)) continue;
-    for (let i = 0; i + 1 < strip.sections.length; i += 1) {
-      const [s0, s1] = [strip.sections[i], strip.sections[i + 1]];
-      addQuad(sunken, [s0.ax, s0.ay, s0.za], [s0.bx, s0.by, s0.zb], [s1.bx, s1.by, s1.zb], [s1.ax, s1.ay, s1.za], 0, 0, 1, sidewalkTop);
-    }
   }
   if (cut && sunken.vertexCount) {
     const opening = new THREE.Mesh(sunken.build(), mark(OPENED));

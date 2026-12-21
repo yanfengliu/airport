@@ -99,7 +99,7 @@ function progress(fraction: number, text: string): void {
 
 const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
 
-async function decodeModels(assets: Assets): Promise<{ models: Models; base?: Library['base'] }> {
+async function decodeModels(assets: Assets): Promise<{ models: Models; base?: Library['base']; fleet?: Library['fleet'] }> {
   const library = await assets.library;
   if (library) {
     try {
@@ -162,7 +162,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     ? { layout: initial.layout, provenance: await provenanceLoading ?? await loadProvenance() }
     : await load();
   t = mark('layout', t);
-  const { models, base: airport } = await bank;
+  const { models, base: airport, fleet } = await bank;
   t = mark('decodeModels', t);
   const [west, south, east, north] = layout.land.bounds;
   // The camera looks at mapped ground, short of its edges, never past them at nothing.
@@ -196,7 +196,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
   t = mark('staticWorld', t);
   /** Simulated seconds owed to the simulation, less than one step. */
   let owed = 0;
-  const aircraftLayer = new AircraftLayer(models, base.bridges.ends);
+  const aircraftLayer = new AircraftLayer(models, base.bridges.ends, fleet);
   const gseLayer = new GseLayer(new Set(layout.airfield.stands.filter((s) => !s.contact).map((s) => s.id)), models);
   const baggageLogisticsLayer = new BaggageLogisticsLayer(models);
   const rampJob = (visitId: number, now: number) => sim.terminals?.currentRampJob(visitId, now);
@@ -259,11 +259,13 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
       const spaces = [...lots, ...garageRoofs(layout, kit?.placements ?? [], kit?.replaced ?? new Set())];
       parked = new ParkedCars(spaces, [...parkedCars(spaces), ...full.drivewayCars], models);
     }
-    roadSignals = new RoadSignals(signals, full.cutAway);
+    roadSignals = new RoadSignals(signals, full.cutAway, scenery?.hardware);
     streetPedestrians = pedestrians;
     cityLife = new CityLifeLayer(scenery?.city ?? planCityLife(full.yardActivitySpots, full.cityVenues), models);
     scenery = undefined;
-    stage.scene.add(full.group, roadSignals.group, parked.group, pedestrians.group, cityLife.group);
+    const streetLayers = [roadSignals.group, parked.group, pedestrians.group, cityLife.group];
+    if (opening && !overview) for (const group of streetLayers) stage.renderer.compile(group, stage.camera, stage.scene);
+    stage.scene.add(full.group, ...streetLayers);
     overview?.dispose();
     overview = null;
     world = full;
@@ -1060,7 +1062,9 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
   // Resolve shader bindings together. A first use between geometry uploads would
   // otherwise force a round trip to the GPU for each new material.
   if (world) {
-    stage.renderer.compile(stage.scene, stage.camera);
+    // The ordinary opening already scheduled the exterior materials as
+    // each group became available, overlapping compilation with setup.
+    if (!opening || interiors || cabin) stage.renderer.compile(stage.scene, stage.camera);
     for (const program of stage.renderer.info.programs ?? []) {
       program.getUniforms();
       program.getAttributes();

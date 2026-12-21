@@ -24,10 +24,27 @@ export async function fetchModels(base: string) {
   return banks.flat();
 }
 
-export async function fetchArchive(url: string): Promise<ArrayBuffer | null> {
+export interface ArchiveFile {
+  url: string;
+  size: number;
+}
+
+/** Inflate straight into the transferable buffer. Never expose a partial file. */
+export async function fetchArchive({ url, size }: ArchiveFile): Promise<ArrayBuffer | null> {
+  if (!Number.isSafeInteger(size) || size < 1) return null;
   const response = await fetch(url);
   if (!response.ok || !response.body) return null;
-  // Vite serves with Content-Encoding. A plain file server can send raw gzip.
-  if (response.headers.get('Content-Encoding') === 'gzip') return response.arrayBuffer();
-  return new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  const bytes = new Uint8Array(size);
+  const reader = response.body.pipeThrough(new DecompressionStream('gzip')).getReader();
+  let offset = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return offset === size ? bytes.buffer : null;
+    if (value.byteLength > size - offset) {
+      await reader.cancel();
+      return null;
+    }
+    bytes.set(value, offset);
+    offset += value.byteLength;
+  }
 }

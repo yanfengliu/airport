@@ -46,10 +46,14 @@ export function mark(ref: number): THREE.Material {
 }
 
 /** Triangles flat on the ground, drawn first of all: `order` is before everything that is seen. */
-function marked(tris: readonly number[], stride: 6 | 9, ref: number, order: number, name: string): THREE.Mesh {
+function marks(tris: readonly number[], stride: 6 | 9) {
   const b = new MeshBuilder();
   const step = stride / 3;
   for (let i = 0; i < tris.length; i += stride) b.tri(b.vertex(tris[i], tris[i + 1], 0, 0, 0, 1, DARK), b.vertex(tris[i + step], tris[i + step + 1], 0, 0, 0, 1, DARK), b.vertex(tris[i + 2 * step], tris[i + 2 * step + 1], 0, 0, 0, 1, DARK));
+  return b;
+}
+
+function marked(b: MeshBuilder, ref: number, order: number, name: string): THREE.Mesh {
   const mesh = new THREE.Mesh(b.build(), mark(ref));
   mesh.name = name;
   mesh.renderOrder = order;
@@ -57,15 +61,10 @@ function marked(tris: readonly number[], stride: 6 | 9, ref: number, order: numb
   return mesh;
 }
 
-export function buildCuttings(cut: Cuttings): THREE.Group {
-  const group = new THREE.Group();
-  group.name = 'cuttings';
-  if (!cut.floor.length) return group;
-
-  // ---- the opening: where the ground is not drawn ------------------------------------------
-  group.add(marked(cut.floor, 9, OPENED, -1000, 'cutting-openings'));
-  if (cut.over.length) group.add(marked(cut.over, 6, 0, -999, 'cutting-crossings'));
-
+export function cuttingMeshes(cut: Cuttings) {
+  if (!cut.floor.length) return null;
+  const openings = marks(cut.floor, 9);
+  const crossings = cut.over.length ? marks(cut.over, 6) : null;
   // ---- the floor ------------------------------------------------------------------------
   const floor = new MeshBuilder();
   const box = [Infinity, Infinity, -Infinity, -Infinity];
@@ -79,8 +78,6 @@ export function buildCuttings(cut: Cuttings): THREE.Group {
       box[3] = Math.max(box[3], f[i + k + 1]);
     }
   }
-  // Lit as the ground is, as the road painted on it is.
-  group.add(solidMesh(floor, new THREE.MeshLambertMaterial({ vertexColors: true }), 'cutting-floors', false));
 
   // ---- the walls, each facing into its cutting ---------------------------------------------
   const walls = new MeshBuilder();
@@ -93,7 +90,6 @@ export function buildCuttings(cut: Cuttings): THREE.Group {
     const h = top < -1e-6 ? top - UNDER : top;
     walls.quad(walls.vertex(bx, by, bz - UNDER, nx, ny, 0, FOOT), walls.vertex(ax, ay, az - UNDER, nx, ny, 0, FOOT), walls.vertex(ax, ay, h, nx, ny, 0, WALL), walls.vertex(bx, by, h, nx, ny, 0, WALL));
   }
-  group.add(solidMesh(walls, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0 }), 'cutting-walls'));
 
   // ---- the tunnels' mouths: the dark of the tunnel, just in front of the wall across its end --
   const mouths = new MeshBuilder();
@@ -106,12 +102,29 @@ export function buildCuttings(cut: Cuttings): THREE.Group {
     const [lx, ly, rx, ry] = [cx - dy * half, cy + dx * half, cx + dy * half, cy - dx * half];
     mouths.quad(mouths.vertex(lx, ly, z - UNDER, -dx, -dy, 0, DARK), mouths.vertex(rx, ry, z - UNDER, -dx, -dy, 0, DARK), mouths.vertex(rx, ry, z + height, -dx, -dy, 0, DARK), mouths.vertex(lx, ly, z + height, -dx, -dy, 0, DARK));
   }
-  group.add(solidMesh(mouths, new THREE.MeshBasicMaterial({ vertexColors: true }), 'tunnel-mouths', false));
 
   // ---- and the dark under it all -----------------------------------------------------------
   const pit = new MeshBuilder();
   const [x0, y0, x1, y1] = [box[0] - 20, box[1] - 20, box[2] + 20, box[3] + 20];
   pit.quad(pit.vertex(x0, y0, -PIT, 0, 0, 1, DARK), pit.vertex(x1, y0, -PIT, 0, 0, 1, DARK), pit.vertex(x1, y1, -PIT, 0, 0, 1, DARK), pit.vertex(x0, y1, -PIT, 0, 0, 1, DARK));
+  return { openings, crossings, floor, walls, mouths, pit };
+}
+
+export function buildCuttings(cut: Cuttings): THREE.Group {
+  return drawCuttings(cuttingMeshes(cut));
+}
+
+export function drawCuttings(meshes: ReturnType<typeof cuttingMeshes>): THREE.Group {
+  const group = new THREE.Group();
+  group.name = 'cuttings';
+  if (!meshes) return group;
+
+  const { openings, crossings, floor, walls, mouths, pit } = meshes;
+  group.add(marked(openings, OPENED, -1000, 'cutting-openings'));
+  if (crossings) group.add(marked(crossings, 0, -999, 'cutting-crossings'));
+  group.add(solidMesh(floor, new THREE.MeshLambertMaterial({ vertexColors: true }), 'cutting-floors', false));
+  group.add(solidMesh(walls, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0 }), 'cutting-walls'));
+  group.add(solidMesh(mouths, new THREE.MeshBasicMaterial({ vertexColors: true }), 'tunnel-mouths', false));
   group.add(solidMesh(pit, new THREE.MeshBasicMaterial({ vertexColors: true }), 'cutting-pit', false));
   return group;
 }

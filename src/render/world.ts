@@ -23,9 +23,9 @@ import { BRIDGE_PARTS, buildBridges, type BridgeEnd } from './static/bridges.ts'
 import { galleryMesh } from './static/fixed-gallery.ts';
 import { buildingMeshes, drawBuildings, type NightGlow } from './static/buildings.ts';
 import { drawCityVenues, venueMeshes } from './static/city-venues.ts';
-import { buildCurbDeckMeshes } from './static/curb-decks.ts';
+import { deckMeshes, drawDecks } from './static/curb-decks.ts';
 import { CUT_AWAY, CutAway } from './static/cut-away.ts';
-import { buildCuttings } from './static/cuttings.ts';
+import { cuttingMeshes, drawCuttings } from './static/cuttings.ts';
 import { drawGroundGlow, glowMeshes } from './static/glow.ts';
 import { buildKitBuildings, kitBuildings } from './static/kit-buildings.ts';
 import { buildGround, groundMeshes } from './static/ground.ts';
@@ -211,7 +211,7 @@ function* streetScene(layout: Layout, models: Models, signals: readonly SignalSi
   const curbDoors = buildCurbDoors(layout, curbDecks, shellParts, paving);
   const terminals = terminalMeshes(layout.terminals, drawn.mainHallParts, lines, paving, curbDoors);
   const roofs = buildingMeshes({ buildings: drawn.aboveRoofs, boxes: [] }, () => false, false);
-  return { marks: sites.marks, cut, rail, roads, furniture, residential, venues, buildings, lamps, trees, terminals, roofs, placements };
+  return { marks: sites.marks, cut: cuttingMeshes(cut), decks: deckMeshes(curbDecks, cutAway), rail, roads, furniture, residential, venues, buildings, lamps, trees, terminals, roofs, placements };
 }
 
 export type StreetScene = Built<ReturnType<typeof streetScene>> & { glow: ReturnType<typeof glowMeshes> };
@@ -240,14 +240,14 @@ export function* prepareStaticWorld(layout: Layout, models: Models, signals: rea
   const glows: NightGlow[] = [];
   const { ground, lines, bridges } = base;
   const sites = sitesOf(layout, decks, saved?.marks);
-  const { curbDecks, cutAway } = sites;
+  const { cutAway } = sites;
   const plans = saved ?? (yield* streetScene(layout, models, signals, sites, lines));
   const kit = restoreKit(layout, plans, models.size > 0);
-  group.add(buildCuttings(plans.cut));
+  group.add(drawCuttings(plans.cut));
   yield;
   const streets = drawRoads(plans.roads, cutAway);
   group.add(streets);
-  group.add(buildCurbDeckMeshes(curbDecks, cutAway));
+  group.add(drawDecks(plans.decks, cutAway));
   yield;
   group.add(drawRail(plans.rail));
   yield;

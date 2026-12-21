@@ -30,11 +30,11 @@ const seed = Number(params.get('seed') ?? OPENING.seed) || OPENING.seed;
 const weather = params.get('weather') ?? OPENING.weather;
 const base = new URL(import.meta.env.BASE_URL, document.baseURI).href;
 function archive(name: string, enabled = true) {
-  const path = enabled && document.querySelector<HTMLMetaElement>(`meta[name="sfo-${name}"]`)?.content;
-  if (!path) return Promise.resolve(null);
-  const url = new URL(path, base).href;
-  return background<ArrayBuffer | null>(() => new Worker(new URL('./preload.worker.ts', import.meta.url), { type: 'module' }), url)
-    .catch(() => fetchArchive(url).catch(() => null));
+  const meta = enabled && document.querySelector<HTMLMetaElement>(`meta[name="sfo-${name}"]`);
+  if (!meta || !meta.content) return Promise.resolve(null);
+  const file = { url: new URL(meta.content, base).href, size: Number(meta.dataset.size) };
+  return background<ArrayBuffer | null>(() => new Worker(new URL('./preload.worker.ts', import.meta.url), { type: 'module' }), file)
+    .catch(() => fetchArchive(file).catch(() => null));
 }
 
 const opening = time === OPENING.time && seed === OPENING.seed && weather === OPENING.weather;

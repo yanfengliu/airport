@@ -7,6 +7,8 @@ import { pavingOf } from '../src/shared/paving.ts';
 import { PARKED_MODELS } from '../src/shared/parking.ts';
 import { viaductColumns } from '../src/shared/piers.ts';
 import { RoadNet } from '../src/sim/roads/net.ts';
+import { AircraftLayer, prepareFleet } from '../src/render/dynamic/aircraft-layer.ts';
+import { RoadSignals } from '../src/render/dynamic/road-signals.ts';
 import { RoadContact } from '../src/render/dynamic/road-contact.ts';
 import { readLibrary, readScenery } from '../src/render/scenery.ts';
 import { signalSites } from '../src/render/road-signal-sites.ts';
@@ -44,15 +46,31 @@ function describeWorld(world: StaticWorld) {
 
 it('packs the same fitted model and pose buffers as the individual files', () => {
   const bytes = prepareLibrary(repoRoot);
-  const { models: bank } = readLibrary(Uint8Array.from(bytes).buffer);
+  const { models: bank, fleet } = readLibrary(Uint8Array.from(bytes).buffer);
   const direct = loadModelsFromDisk();
   expect([...bank.keys()]).toEqual([...direct.keys()]);
   for (const [id, model] of direct) {
     const packed = bank.get(id)!;
     expect(geometryHash(packed.geometry), id).toBe(geometryHash(model.geometry));
+    expect(packed.geometry.boundingSphere?.equals(model.geometry.boundingSphere!), id).toBe(true);
     expect(packed.slotCounts, id).toEqual(model.slotCounts);
     expect(packed.poses?.length, id).toBe(model.poses?.length);
     if (model.poses) expect(packed.poses!.every((x, i) => Object.is(x, model.poses![i])), id).toBe(true);
+  }
+  const jets = (layer: AircraftLayer) => layer.group.children.flatMap(o =>
+    o instanceof THREE.InstancedMesh ? [[o.name, geometryHash(o.geometry), o.geometry.boundingSphere]] : []);
+  expect(jets(new AircraftLayer(bank, [], fleet))).toEqual(jets(new AircraftLayer(direct)));
+  const live = prepareFleet(direct);
+  expect([...fleet.keys()]).toEqual([...live.keys()]);
+  for (const [type, { lights, contact }] of fleet) {
+    const original = live.get(type)!;
+    expect(lights.left.equals(original.lights.left)).toBe(true);
+    expect(lights.right.equals(original.lights.right)).toBe(true);
+    for (const altitude of [0, 0.12, 4, 100]) {
+      const pitch = contact.pitch(0.4, altitude);
+      expect(pitch).toBe(original.contact.pitch(0.4, altitude));
+      expect(contact.lift(pitch)).toBe(original.contact.lift(pitch));
+    }
   }
 });
 
@@ -101,9 +119,12 @@ it('draws the same full airport and Arrivals cutaways from packed scenery and th
         colour.fromArray(colors, j * 3).getHex() === car.colour;
     })).toBe(true);
   }
-  const direct = describeWorld(buildStaticWorld(layout, models, signals));
+  const liveWorld = buildStaticWorld(layout, models, signals);
+  const direct = describeWorld(liveWorld);
   const restored = finishBuild(prepareStaticWorld(layout, models, linked, buildBase(layout, models, base), data.streets));
   expect(describeWorld(restored)).toEqual(direct);
+  const hardware = (s: RoadSignals) => s.group.children.map(o => geometryHash((o as THREE.Mesh).geometry));
+  expect(hardware(new RoadSignals(linked, restored.cutAway, data.hardware))).toEqual(hardware(new RoadSignals(signals, liveWorld.cutAway)));
   const buildings = new Set(layout.buildings.buildings);
   expect(restored.kit!.placements.every(p => buildings.has(p.building) && restored.kit!.replaced.has(p.building))).toBe(true);
   const decks = curbDecksOf(layout, pavingOf(layout.roads.edges));

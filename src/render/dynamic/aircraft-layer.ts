@@ -36,6 +36,29 @@ export const LIVERY_SLOTS: Record<string, number[]> = {
   'widebody-airliner-ae0a5a': [4, 18],
 };
 
+/** Evaluate the shape, wingtip lights, wheel plane and rotation limits together.
+ * Only these type-level values are immutable. Door cuts and cabin state belong to the live aircraft. */
+export function prepareFleet(models: Models) {
+  const entries = [];
+  for (const type of Object.values(AIRCRAFT)) {
+    // Our own model is made at the type's size, centred on its point.
+    const fit = modelFit(type) ?? (OWN_MODEL[type.id] ? { id: OWN_MODEL[type.id], along: 1, across: 1, up: 1, mid: 0 } : null);
+    const model = fit ? models.get(fit.id) : undefined;
+    if (fit && model) {
+      // The model's frame (+z its nose, +x its left) turned to this layer's (+x the nose, -z the
+      // left), its middle on the aircraft's point, and scaled to the type's length, span and height.
+      const lights = lightsOf(type);
+      const geometry = fittedJet(model, type, fit, lights);
+      const contact = new RunwayContact(geometry, type.length);
+      const attributes = Object.entries(geometry.attributes).map(([name, a]) => ({ name, array: a.array, size: a.itemSize }));
+      const bound = geometry.boundingSphere!;
+      const sphere = [...bound.center.toArray(), bound.radius];
+      entries.push([type.id, { id: fit.id, lights, contact, attributes, index: geometry.index!.array, sphere }] as const);
+    }
+  }
+  return new Map(entries);
+}
+
 interface TypeMeshes {
   /** The model, coloured as made but for its livery slots, which take the airline's colour. */
   body: THREE.InstancedMesh;
@@ -74,7 +97,7 @@ export class AircraftLayer {
     return this.roomFrame.visible ? this.room?.interior.lockers : undefined;
   }
 
-  constructor(models: Models = new Map(), ends: readonly BridgeEnd[] = []) {
+  constructor(models: Models = new Map(), ends: readonly BridgeEnd[] = [], fleet = prepareFleet(models)) {
     this.ends = new Map(ends.map(end => [end.stand, end]));
     this.group.name = 'aircraft';
     this.roomFrame.name = 'aircraft-interior';
@@ -85,19 +108,18 @@ export class AircraftLayer {
     const liveryMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.1, envMapIntensity: 0.9 });
     const painted = new Map<string, THREE.Material>();
     for (const type of Object.values(AIRCRAFT)) {
-      // Our own model is made at the type's size, centred on its point.
-      const fit = modelFit(type) ?? (OWN_MODEL[type.id] ? { id: OWN_MODEL[type.id], along: 1, across: 1, up: 1, mid: 0 } : null);
-      const model = fit ? models.get(fit.id) : undefined;
-      if (fit && model) {
-        // The model's frame (+z its nose, +x its left) turned to this layer's (+x the nose, -z the
-        // left), its middle on the aircraft's point, and scaled to the type's length, span and height.
-        const lights = lightsOf(type);
-        const geometry = fittedJet(model, type, fit, lights);
-        const contact = new RunwayContact(geometry, type.length);
+      const jet = fleet.get(type.id);
+      if (jet) {
+        const { id, lights, contact, attributes, index, sphere } = jet;
+        const model = models.get(id)!;
+        const geometry = new THREE.BufferGeometry();
+        for (const { name, array, size } of attributes) geometry.setAttribute(name, new THREE.BufferAttribute(array, size));
+        geometry.setIndex(new THREE.BufferAttribute(index, 1));
+        geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3().fromArray(sphere), sphere[3]);
         // The livery slots: listed for Polyfork's, named 'livery' in our own.
-        const livery = LIVERY_SLOTS[fit.id] ?? (model.info.parts ?? []).flatMap((name, slot) => (name === 'livery' ? [slot] : []));
-        if (!painted.has(fit.id)) painted.set(fit.id, paintedMaterial(livery));
-        const body = new THREE.InstancedMesh(geometry, painted.get(fit.id)!, CAPACITY);
+        const livery = LIVERY_SLOTS[id] ?? (model.info.parts ?? []).flatMap((name, slot) => (name === 'livery' ? [slot] : []));
+        if (!painted.has(id)) painted.set(id, paintedMaterial(livery));
+        const body = new THREE.InstancedMesh(geometry, painted.get(id)!, CAPACITY);
         body.count = 0;
         body.castShadow = true;
         body.receiveShadow = true;
