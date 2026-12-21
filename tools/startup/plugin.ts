@@ -1,12 +1,16 @@
 // Bake the deterministic, default morning into the local build. Never keep the
 // binary in source control. Different source or map inputs get a different URL.
 import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import type { Plugin } from 'vite';
+import { normalizePath, type Plugin, type ResolvedConfig } from 'vite';
 import { prepareLibrary, prepareScenery } from '../scenery/prepare.ts';
 import { prepareSky } from '../scenery/sky.ts';
-import { fingerprint, prepareOpening } from './prepare.ts';
+import { fingerprints, prepareOpening } from './prepare.ts';
+
+type Keys = ReturnType<typeof fingerprints>;
+const inputs = new WeakMap<ResolvedConfig, Keys>();
 
 export function openingAsset(): Plugin[] {
   return [
@@ -25,13 +29,13 @@ export function openingAsset(): Plugin[] {
       },
     },
     prepared('opening', prepareOpening),
-    prepared('library', prepareLibrary, ['src/render', 'tools/scenery/prepare.ts', 'public/models']),
-    prepared('scenery', prepareScenery, ['src/render', 'tools/scenery/prepare.ts', 'public/models']),
-    prepared('sky', prepareSky, ['src/render/stage.ts', 'src/render/reflections.ts', 'tools/scenery/sky.ts', 'tools/scenery/capture-sky.ts']),
+    prepared('library', prepareLibrary),
+    prepared('scenery', prepareScenery),
+    prepared('sky', prepareSky),
   ];
 }
 
-function prepared(kind: string, make: (root: string) => Uint8Array | Promise<Uint8Array | null>, extra: string[] = []): Plugin {
+function prepared(kind: keyof Keys, make: (root: string) => Uint8Array | Promise<Uint8Array | null>): Plugin {
   let root = '';
   let name = '';
   let file = '';
@@ -39,13 +43,15 @@ function prepared(kind: string, make: (root: string) => Uint8Array | Promise<Uin
   let build = false;
   return {
     name: 'sfo-' + kind,
-    apply: (_config, env) => env.mode !== 'test' && !process.env.VITEST,
+    apply: (_config, env) => env.mode !== 'test' && !env.isPreview && !process.env.VITEST,
     configResolved(config) {
       build = config.command === 'build';
       root = config.root;
       // A .gz URL invites the server to unpack the stream in the network
       // process. Keep it as binary data so each worker inflates in parallel.
-      name = kind + '-' + fingerprint(root, extra) + '.bin';
+      const keys = inputs.get(config) ?? fingerprints(root);
+      inputs.set(config, keys);
+      name = kind + '-' + keys[kind] + '.bin';
       file = join(config.root, 'artifacts', 'startup', name + '.gz');
     },
     async buildStart() {
@@ -58,19 +64,32 @@ function prepared(kind: string, make: (root: string) => Uint8Array | Promise<Uin
         writeFileSync(pending, bytes);
         renameSync(pending, file);
       }
-      const source = readFileSync(file);
       // One gzip member, well under 4 GiB. Its trailer has the exact output length.
-      size = source.readUInt32LE(source.byteLength - 4);
-      if (build) this.emitFile({ type: 'asset', fileName: name, source });
+      if (build) {
+        const source = readFileSync(file);
+        size = source.readUInt32LE(source.byteLength - 4);
+        this.emitFile({ type: 'asset', fileName: name, source });
+      } else {
+        const stream = await open(file);
+        try {
+          const trailer = Buffer.alloc(4);
+          const length = (await stream.stat()).size;
+          await stream.read(trailer, 0, 4, length - 4);
+          size = trailer.readUInt32LE();
+        } finally {
+          await stream.close();
+        }
+      }
     },
     configureServer(server) {
-      // Vite watches config imports. Map changes also invalidate the prepared run.
+      // Vite watches config imports. Model and map changes also invalidate the prepared run.
       if (kind === 'opening') server.watcher.on('change', path => {
-        if (path.startsWith(server.config.publicDir) && path.endsWith('.json')) void server.restart();
+        if (normalizePath(path).startsWith(server.config.publicDir + '/') && /\.(json|bin)$/.test(path)) void server.restart();
       });
       server.middlewares.use('/' + name, (_req, res, next) => {
         if (!existsSync(file)) return next();
         res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
         createReadStream(file).on('error', next).pipe(res);
       });
     },

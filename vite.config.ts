@@ -35,6 +35,8 @@ const TESTS = { environment: 'node', testTimeout: 180_000, hookTimeout: 180_000 
 export default defineConfig({
   base: './',
   plugins: [openingAsset()],
+  // The captures and reports in artifacts/ include HTML. None are app entries.
+  optimizeDeps: { entries: ['index.html'] },
   build: {
     target: 'es2023',
     // The tiny loader needs only settings. Let the browser parse graphics,
@@ -54,6 +56,8 @@ export default defineConfig({
   },
   server: {
     port: 5183,
+    watch: { ignored: ['**/artifacts/**', '**/docs/**', ...(process.env.VITEST ? [] : ['**/test/**'])] },
+    warmup: { clientFiles: ['./src/**/*.ts'] },
   },
   preview: {
     port: 4183,

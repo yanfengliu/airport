@@ -12,7 +12,10 @@ const ink = (p: MapDestination): string => p.group === 'Gates' ? colours.gate : 
 
 export type MapLocation = { x: number; y: number; floor: IndoorFloor; distance: number };
 
-export function createTerminalMap(maps: PassengerMap[], locate: (p: MapLocation) => void, close: () => void) {
+export function createTerminalMap(load: () => PassengerMap[], locate: (p: MapLocation) => void, close: () => void) {
+  // The directory and floor plans are needed only when the panel is open.
+  let maps: PassengerMap[] | undefined;
+  const mapAt = (index: number) => (maps ??= load())[index];
   const terminal = el('select', { attrs: { 'aria-label': 'Passenger terminal' } }, PASSENGER_TERMINALS.map((t, i) => el('option', { text: t.name, attrs: { value: String(i) } })));
   const level = el('select', { attrs: { 'aria-label': 'Passenger floor' } }, ['Departures', 'Arrivals'].map((s) => el('option', { text: s, attrs: { value: s.toLowerCase() } })));
   const place = el('select', { attrs: { 'aria-label': 'Passenger destination' } });
@@ -60,7 +63,7 @@ export function createTerminalMap(maps: PassengerMap[], locate: (p: MapLocation)
       ctx.strokeStyle = stroke;
       ctx.stroke();
     };
-    const map = maps[Number(terminal.value)];
+    const map = mapAt(Number(terminal.value));
     if (floor() === 'arrivals') {
       ctx.save();
       ctx.beginPath();
@@ -114,7 +117,7 @@ export function createTerminalMap(maps: PassengerMap[], locate: (p: MapLocation)
 
   function populate(): void {
     const index = Number(terminal.value);
-    const map = maps[index];
+    const map = mapAt(index);
     const arrivals = floor() === 'arrivals';
     reference.href = arrivals ? 'https://www.flysfo.com/maps' : PASSENGER_TERMINALS[index].map;
     reference.textContent = arrivals ? 'Official SFO interactive floor map ↗' : 'Official terminal map (PDF) ↗';

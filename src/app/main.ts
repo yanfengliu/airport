@@ -550,7 +550,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
       else ops.notice('That flight has no aircraft here yet');
     },
   );
-  const map = createTerminalMap(passengerMaps(layout, sim.terminals!.plan), (p) => {
+  const map = createTerminalMap(() => passengerMaps(layout, sim.terminals!.plan), (p) => {
     select(null);
     presetId = null;
     setInside(p.floor);
