@@ -35,9 +35,11 @@ export function openHatch(source: THREE.BufferGeometry, side: 1 | -1, hatch: Hat
 }
 
 function clip(source: THREE.BufferGeometry, planes: number[][], top: number, lining?: Hatch & { side: number }): THREE.BufferGeometry {
-  const attributes = Object.entries(source.attributes).map(([name, attribute]) => ({
-    name, size: attribute.itemSize, values: Array.from(attribute.array),
-  }));
+  const attributes = Object.entries(source.attributes).map(([name, attribute]) => {
+    const values = new Array<number>(attribute.array.length);
+    for (let i = 0; i < values.length; i++) values[i] = attribute.array[i];
+    return { name, size: attribute.itemSize, values };
+  });
   const pos = attributes.find(a => a.name === 'position')!.values;
   const indices: number[] = [];
   const reveals: { a: number; b: number; axis: number; sign: number }[] = [];
@@ -52,15 +54,23 @@ function clip(source: THREE.BufferGeometry, planes: number[][], top: number, lin
   function keep(face: number[]): void {
     for (let i = 2; i < face.length; i++) indices.push(face[0], face[i - 1], face[i]);
   }
-  const count = source.index?.count ?? source.getAttribute('position').count;
+  // Classify each original vertex once against the five faces of the cut.
+  // A bit common to all three corners leaves the entire triangle outside.
+  const outsideMask = new Uint8Array(pos.length / 3);
+  for (const [bit, [axis, sign, limit]] of planes.entries()) {
+    for (let i = 0; i < outsideMask.length; i++) {
+      if (sign * pos[3 * i + axis] <= limit) outsideMask[i] |= 1 << bit;
+    }
+  }
+  const index = source.index?.array;
+  const count = index?.length ?? outsideMask.length;
   for (let at = 0; at < count; at += 3) {
-    const tri = [at, at + 1, at + 2].map(i => source.index?.getX(i) ?? i);
-    // Almost all triangles are entirely outside the prism.
-    if (tri.some(i => pos[i * 3 + 1] > top) || planes.some(([axis, sign, limit]) => tri.every(i => sign * pos[i * 3 + axis] <= limit))) {
-      indices.push(tri[0], tri[1], tri[2]);
+    const a = index?.[at] ?? at, b = index?.[at + 1] ?? at + 1, c = index?.[at + 2] ?? at + 2;
+    if ((outsideMask[a] & outsideMask[b] & outsideMask[c]) || pos[3 * a + 1] > top || pos[3 * b + 1] > top || pos[3 * c + 1] > top) {
+      indices.push(a, b, c);
       continue;
     }
-    let rest = tri;
+    let rest = [a, b, c];
     for (const [axis, sign, limit] of planes) {
       if (!rest.length) break;
       const outside: number[] = [], inside: number[] = [];

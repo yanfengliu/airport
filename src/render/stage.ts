@@ -31,6 +31,24 @@ export interface StageOptions {
   preserveDrawingBuffer?: boolean;
 }
 
+/** Three uploads buffers and resolves materials for even an empty instance
+ * batch. Skip those leaves in both the colour and shadow passes. Restore
+ * visibility before picking or the next simulation update can see it. */
+export function renderPopulated(renderer: Pick<THREE.WebGLRenderer, 'render'>, scene: THREE.Scene, camera: THREE.Camera): void {
+  const empty: THREE.InstancedMesh[] = [];
+  scene.traverseVisible(object => {
+    if (object instanceof THREE.InstancedMesh && object.count === 0 && !object.children.length) {
+      empty.push(object);
+      object.visible = false;
+    }
+  });
+  try {
+    renderer.render(scene, camera);
+  } finally {
+    for (const mesh of empty) mesh.visible = true;
+  }
+}
+
 export class Stage {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
@@ -249,7 +267,7 @@ export class Stage {
   }
 
   render(): void {
-    this.renderer.render(this.scene, this.camera);
+    renderPopulated(this.renderer, this.scene, this.camera);
   }
 
   dispose(): void {
