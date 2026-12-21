@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { bridgeCutaway } from '../render/bridge-cutaway.ts';
 import { MapCamera } from '../render/camera.ts';
-import { apronCamera, atStand, cabinCamera, cabinMarker, cabinOffers, cabinPreset, cabinUnderCamera, followedCabin, followLens, nextCabin, type CabinAction, type CabinAngle, type CabinView } from './cabins.ts';
+import { apronCamera, cabinCamera, cabinMarker, cabinOffers, cabinPreset, cabinUnderCamera, followedCabin, followLens, nextCabin, type CabinAction, type CabinAngle, type CabinView } from './cabins.ts';
 import { cabinBar, cabinPointer } from '../ui/cabin-bar.ts';
 import { finishBuild } from '../shared/build-steps.ts';
 import { cabinOf } from '../shared/cabin.ts';
@@ -700,18 +700,19 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
   // Open a little above the first view and settle into it.
   const gateId = params.get('gate')?.toUpperCase();
   const gate = gateId ? layout.airfield.stands.find((stand) => stand.id === gateId && stand.contact) : undefined;
-  const requested = presetId === 'cabin' && gate ? sim.airside.aircraft.find(a => a.phase === 'parked' && a.visit.stand === gate.id) : undefined;
-  const direct = requested && atStand(sim, requested, sim.time - CONFIG.dt);
+  // A cabin link selects the parked aircraft even on a remote stand or
+  // after the doors have closed. Only the bridge view needs a terminal door.
+  const plane = gateId ? sim.airside.aircraft.find(a => a.phase === 'parked' && a.visit.stand === gateId) : undefined;
+  const direct = presetId === 'cabin' && plane && cabinPreset(sim, sim.time - CONFIG.dt, { kind: 'aircraft', id: plane.id });
   if (direct) {
     openCabin(direct, 'cutaway');
   } else if (gate?.door) {
     const [x, y] = gate.door;
-    const plane = sim.airside.aircraft.find((aircraft) => aircraft.phase === 'parked' && aircraft.visit.stand === gate.id);
     const dx = (plane?.x ?? gate.x) - x, dy = (plane?.y ?? gate.y) - y;
     camera.setView({ x: x + 0.45 * dx, y: y + 0.45 * dy, h: 5, bearing: Math.atan2(dx, dy) * 180 / Math.PI - 75, distance: Math.max(52, Math.hypot(dx, dy) * 1.15), tilt: 47 }, true);
     if (!asked) setInside('departures');
     presetId = null;
-  } else goToPreset(presetId ?? 'overview', true);
+  } else goToPreset(gateId && presetId === 'cabin' ? 'gates' : presetId ?? 'overview', true);
   if (presetId && presetId !== 'cabin' && !params.has('capture')) {
     const view = camera.view();
     camera.setView({ distance: view.distance * 1.5, tilt: Math.max(8, view.tilt - 14) }, true);

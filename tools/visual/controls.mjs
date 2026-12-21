@@ -1141,6 +1141,19 @@ try {
     await check('Escape releases the train and closes the inspector', !(await sfo('window.__sfo.followingEntity()')) && !(await page.isVisible('.inspector')));
   }
 
+  // The default morning has a flight with closed doors on the remote stand R29.
+  await page.goto(`http://127.0.0.1:${server.address().port}/?capture=1&speed=0&view=cabin&gate=R29`);
+  await page.waitForFunction(() => window.__sfo?.ready && window.__sfo.settled(), null, { timeout: 120_000 });
+  const remote = await page.evaluate(() => {
+    const sim = window.__sfo.sim();
+    const plane = sim.airside.aircraft.find(a => a.phase === 'parked' && a.visit.stand === 'R29');
+    return plane && { id: plane.id, closed: plane.visit.doorsClosed, bridge: !!sim.terminals.bridges.side(plane.visit) };
+  });
+  const remoteCabin = await room();
+  await check('a cabin link selects the requested remote flight without a bridge',
+    remote?.closed && !remote.bridge && remoteCabin?.aircraft === remote.id && remoteCabin.gate === 'R29' &&
+      await openRoom() && await seatsVisible(), JSON.stringify({ remote, remoteCabin }));
+
   // Paused, nothing drawn moves: people standing about and walking, the water, the lights that flash.
   await pausedPictures(page, `http://127.0.0.1:${server.address().port}`, (r) =>
     check(`paused, nothing moves: ${r.name}`, stoodStill(r),
