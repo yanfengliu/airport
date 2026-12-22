@@ -18,10 +18,12 @@
 // gains or loses at a corner is made up evenly over `JOIN_REACH` either side of the node, so that
 // it neither races up to a corner nor crawls away from one.
 
+import { LANE_WIDTH, SHOULDER } from '../../shared/road-spec.ts';
 import { CONFIG } from '../config.ts';
-import { JOIN_REACH, type LaneRun, type LaneSum, type Link, type RoadNet } from './net.ts';
+import { JOIN_REACH, RUNS_ON, type LaneRun, type LaneSum, type Link, type RoadNet } from './net.ts';
 
 const DRIVING = CONFIG.driving;
+const LONG_SIDE = Math.max(DRIVING.crossing.widths.bus, DRIVING.crossing.widths.truck) / 2;
 
 /** The shortest a lane's line along a link is taken to be, metres, where its two corners would otherwise pass each other. */
 const SHORTEST_RUN = 1;
@@ -134,6 +136,25 @@ export class LanePath {
         part.outY = after.y - point.y;
       }
     }
+    // Where several lanes open at once, a short first piece of the wider
+    // road can ask for three lanes of sideways travel in just 13 m. Carry
+    // its taper across a plain continuation. The same displacement on
+    // either side of the cut makes one straight approach to the new lane.
+    for (let i = 1; i + 1 < n; i += 1) {
+      const a = parts[i], b = parts[i + 1];
+      const length = a.end - a.begin;
+      if (length >= JOIN_REACH || a.link.lanes < parts[i - 1].link.lanes + 2 ||
+        a.link.lanes !== b.link.lanes || a.offset !== b.offset || a.link.prev.length !== 1 ||
+        a.link.next.length !== 1 || b.link.prev.length !== 1 || Math.abs(a.link.next[0].turn) >= RUNS_ON ||
+        a.reachIn !== length || a.reachOut !== length) continue;
+      const left = Math.min(JOIN_REACH - length, b.reachIn);
+      const carry = left / (length + left);
+      a.outX += a.inX * carry;
+      a.outY += a.inY * carry;
+      b.inX += a.inX * carry;
+      b.inY += a.inY * carry;
+      b.reachIn = left;
+    }
     // Along the path, each link's line carries on where the one before stopped.
     const own = this.own;
     parts[own].shift = 0;
@@ -196,11 +217,53 @@ export class LanePath {
     const along = this.along(at);
     this.middle(along - half, along + half, out);
     this.moving(along, half, going);
+    if (half > DRIVING.turnRadius * Math.SQRT2 && this.count > 1) this.swing(at, half, going, out);
   }
 
   /** How a rear axle `at` metres along the road moves as it goes on: what `rear` gives as `going`, for whoever wants no more than that. */
   going(at: number, half: number, going: PathPoint): void {
     this.moving(this.along(at), half, going);
+    if (half > DRIVING.turnRadius * Math.SQRT2 && this.count > 1) this.swing(at, half, going);
+  }
+
+  /** A long vehicle turning right between two kerb lanes can use some
+   * of the adjacent lane on each leg. Carry the whole bend out along
+   * the bisector so its radius is unchanged. Ease into that position
+   * and back, adding the derivative to the heading and bend readings. */
+  private swing(at: number, half: number, going: PathPoint, rear?: PathPoint): void {
+    for (let i = 1; i < this.count; i += 1) {
+      const a = this.parts[i - 1], b = this.parts[i];
+      const d = at - b.start;
+      if (Math.abs(d) >= JOIN_REACH || a.link.lanes < 2 || b.link.lanes < 2 ||
+        a.offset !== this.net.offset(a.link, a.link.lanes - 1) || b.offset !== this.net.offset(b.link, b.link.lanes - 1)) continue;
+      const n = a.link.mitre.length;
+      const ax = a.link.mitre[n - 2], ay = a.link.mitre[n - 1], bx = b.link.mitre[0], by = b.link.mitre[1];
+      const cross = ay * bx - ax * by, dot = ax * bx + ay * by;
+      if (cross <= 0 || dot <= -0.87) continue;
+      // At the middle of the turn the average of the outgoing half
+      // of the lane puts the axle half * sin(turn) / 4 inside its line.
+      // Add the side of the body projected onto the road's normal.
+      const room = Math.min(LANE_WIDTH[a.link.cls] / 2 + SHOULDER[a.link.cls], LANE_WIDTH[b.link.cls] / 2 + SHOULDER[b.link.cls]);
+      const need = half * cross / 4 + LONG_SIDE * Math.sqrt((1 + dot) / 2);
+      if (need <= room) continue;
+      // Do not start a swing that would crowd a vehicle centred in the
+      // next lane. Where there is not enough room to complete it, stay
+      // inside our own lane on approach. The sharp inside corner then
+      // still needs a kerb return, just as on single-lane streets.
+      const margin = Math.min(LANE_WIDTH[a.link.cls], LANE_WIDTH[b.link.cls]) / 2 - LONG_SIDE;
+      const want = need - room;
+      const amount = (want <= 2 * margin ? want : margin) / (1 + dot);
+      const x = (ax + bx) * amount, y = (ay + by) * amount;
+      const t = Math.max(0, (Math.abs(d) - half) / (JOIN_REACH - half));
+      const rate = 6 * t * (1 - t) * Math.sign(d) / (JOIN_REACH - half);
+      if (rear) {
+        const weight = 1 - t * t * (3 - 2 * t);
+        rear.x -= x * weight;
+        rear.y -= y * weight;
+      }
+      going.x += x * rate;
+      going.y += y * rate;
+    }
   }
 
   /** How the middle of the stretch `half` either side of `along`, which `along` has just given, moves for each metre the vehicle drives. */

@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { laneOffset } from '../src/shared/road-spec.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { carParks } from '../src/sim/roads/car-parks.ts';
-import { axleBack } from '../src/sim/roads/lane-path.ts';
+import { axleBack, LanePath, turnHalfSpan } from '../src/sim/roads/lane-path.ts';
 import { VehiclePoser, type Pose } from '../src/sim/roads/pose.ts';
 import { RoadSim } from '../src/sim/roads/roads.ts';
 import { VEHICLE_LENGTH, type VehicleKind } from '../src/sim/roads/traffic.ts';
@@ -154,6 +154,28 @@ describe('a vehicle turning at a junction', () => {
     const run = turn(side, kind, true);
     expect(motion(run.samples).tightest).toBeGreaterThan(tightestTurn(kind) * 0.99);
     expect(offRoad(run, junction(side, true), kind)).toBe(0);
+    expect(motion(run.samples).slip).toBeLessThan(0.005);
+    expect(seams(run).apart).toBeLessThan(1e-6);
+    expect(seams(run).turned).toBeLessThan(1e-6);
+    if (side === 1) {
+      const outer = laneOffset('secondary', 2, 2, 1);
+      expect(run.samples[0].rx).toBeCloseTo(outer, 6);
+      expect(run.samples.at(-1)!.ry).toBeCloseTo(-outer, 6);
+    }
+  });
+
+  it.each(['truck', 'bus'] as const)('keeps the rear axle of a %s in the kerb lane where the next lane is too close for a full swing', (kind) => {
+    // A centred 2.5 m vehicle would leave 0.8 m in a 3.3 m lane.
+    // A full swing would use more than a metre. Use the width within
+    // the lane instead, reducing the remaining cut over the square kerb.
+    const ways = junction(1, true).map(way => ({ ...way, cls: 'tertiary' as const }));
+    const on = scene(ways, 5);
+    const run = drive(on, enter(on, kind, [0, 1], 1), { poses: 10 });
+    const boundary = (laneOffset('tertiary', 2, 2, 0) + laneOffset('tertiary', 2, 2, 1)) / 2;
+    const clearance = Math.min(...run.samples.map(s => Math.min(s.rx, -s.ry))) - WIDTH[kind] / 2;
+    expect(clearance).toBeGreaterThanOrEqual(boundary);
+    expect(offRoad(run, ways, kind)).toBeLessThan(0.7);
+    expect(motion(run.samples).tightest).toBeGreaterThan(tightestTurn(kind) * 0.99);
   });
 
   it('has a long vehicle no further over the square corner of two narrow roads than it is now', () => {
@@ -239,6 +261,43 @@ describe('a bend in a road', () => {
 });
 
 describe('a road that forks', () => {
+  it('opens several new lanes on one taper even when the map cuts it short', () => {
+    // Compare against the uncut road, including the direction used
+    // by the bend tables. The old lane opening ended at the cut.
+    const opening = (cut: number, lane: number) => {
+      const narrow = { lanes: 3, back: 0, cls: 'primary' } as const;
+      const wide = { ...narrow, lanes: 6 };
+      const ways: Way[] = [{ ...narrow, pts: [[0, -100], [0, 0]] }];
+      if (cut) ways.push({ ...wide, pts: [[0, 0], [0, cut]] });
+      ways.push({ ...wide, pts: [[0, cut], [0, 120]] });
+      const on = scene(ways, 15.6);
+      const path = new LanePath(on.net);
+      let start = 0;
+      for (let i = 0; i < ways.length; i++) {
+        path.add(on.net.links[on.link(i)], i ? lane : 2, start);
+        start = path.end;
+      }
+      path.close();
+      return path;
+    };
+    const a = { x: 0, y: 0, z: 0 }, b = { ...a }, u = { ...a }, v = { ...a };
+    for (const lane of [4, 5]) {
+      const whole = opening(0, lane);
+      for (const cut of [7, 13.5, 24]) {
+        const split = opening(cut, lane);
+        let drift = 0;
+        for (let s = 88; s <= 142; s += 0.5) {
+          const half = turnHalfSpan(VEHICLE_LENGTH.car);
+          whole.rear(s, half, a, u);
+          split.rear(s, half, b, v);
+          drift = Math.max(drift, Math.hypot(a.x - b.x, a.y - b.y), Math.hypot(u.x - v.x, u.y - v.y));
+        }
+        expect(drift).toBeLessThan(1e-6);
+        expect(b.x).toBeCloseTo(laneOffset('primary', 6, 0, lane), 6);
+      }
+    }
+  });
+
   // Three lanes one way, forking from the middle of the road as the map draws it: two lanes
   // bearing left and one bearing right.
   const left: number[][] = [[0, 0], [-4, 30], [-8, 120]];
