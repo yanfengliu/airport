@@ -7,6 +7,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { critiqueAircraft } from './aircraft-critic.ts';
+import { critiqueWardrobe } from './wardrobe-critic.ts';
 import { critiqueAirfield } from './airfield-critic.ts';
 import { critiqueRoads } from './road-critic.ts';
 import { critiqueGallery } from './gallery-critic.ts';
@@ -131,6 +132,7 @@ for (const key of ['tests','sweep','controls','experience','replay','studio','ga
 await add('queue','Boarding passes and arrival order',()=>critiqueOrder());
 await add('timing','Aisle timing and recovery',()=>critiqueBoarding());
 await add('motion','Body motion, reach and grip',()=>critiqueBodies());
+await add('wardrobe','Clothing, equipment and joint limits',()=>critiqueWardrobe());
 await add('portraits','Faces, variation and eyelids',()=>critiquePortraits());
 await add('aircraft','Aircraft dimensions, landing gear and flight paths',()=>critiqueAircraft());
 await add('runways','Runway lights and closures',()=>critiqueAirfield());

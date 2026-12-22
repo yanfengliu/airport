@@ -3,7 +3,7 @@ import { results, type Finding } from './critic-result.ts';
 type Group = [string,RegExp];
 const families: Group[] = [
   ['Whole day, replay and recovery', /^(soak|day|archive|goldens|sim$|standing|stand-recovery|still-while-paused|opening$)/],
-  ['People, faces, clothing and motion', /^(body|portrait|traveller|satchel|sleeves|chest|head-fit|gaze|gate-pose|seated|cabin-(gaze|pose|step|turn|motion|rest|elbows|clasp|belts|lap)|seat-attention|foot-shadows|foundry-people|passenger-wardrobe|studio-critic)/],
+  ['People, faces, clothing and motion', /^(body|wardrobe|portrait|traveller|satchel|sleeves|chest|head-fit|gaze|gate-pose|seated|cabin-(gaze|pose|step|turn|motion|rest|elbows|clasp|belts|lap)|seat-attention|foot-shadows|foundry-people|passenger-wardrobe|studio-critic)/],
   ['Boarding, baggage stowage and the cabin', /^(aisle|bin-|boarding|bridge|cabin|check-seat|locker|order-critic|replay-critic|reader|seat-upholstery|stair|passenger-bridges)/],
   ['Luggage, connections and retrieval', /^(bag|international-connections|claim|connection|customs|distant-luggage|make-up|mapped-baggage|odd-size|roller|standard-claim|terminal3-claim|travel-bag)/],
   ['Flights, equipment, weather and airfield', /^(aircraft|airfield|apron|conflict|crosswind|flight-|gate-|ground-|gse|mast|ramp|runway|stand|weather|windsock)/],

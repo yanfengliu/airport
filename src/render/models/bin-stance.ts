@@ -8,7 +8,7 @@ const mix = (a: number, b: number, n: number) => a + (b - a) * n;
 // Work in the aisle frame. The centre of the step is different for
 // each slot, even among the travellers sharing one compartment.
 export function binFeet(rig: CabinRig, root: Matrix4, t: number, trail: number,
-  slot: number, pitch: number, entry: Matrix4[] | undefined) {
+  slot: number, pitch: number, entry: Matrix4[] | undefined, base?: Matrix4) {
   if (!t || t >= 1) return;
   const { bind, pose } = rig;
   const inverse = root.clone().invert();
@@ -70,28 +70,35 @@ export function binFeet(rig: CabinRig, root: Matrix4, t: number, trail: number,
   sum.y = 0;
   const phase = progress(t,.002,.063)-progress(t,.928,.998);
   const shift = sum.multiplyScalar(.64).clampLength(0,.108).multiplyScalar(phase);
+  // A shift has to be a turn about the base of the chest. Shearing
+  // the column instead left a longer spine at the top of the reach.
+  const ribs = rig.joint(3).applyMatrix4(root);
+  const spine = ribs.clone().sub(hip);
+  const direction = spine.clone().sub(shift);
+  direction.y = Math.sqrt(Math.max(.001,spine.lengthSq()-direction.x**2-direction.z**2));
+  const pivot = new Matrix4().makeRotationFromQuaternion(
+    new Quaternion().setFromUnitVectors(spine.normalize(), direction.normalize()));
+  pivot.setPosition(ribs).multiply(new Matrix4().makeTranslation(-ribs.x,-ribs.y,-ribs.z));
+  pivot.premultiply(inverse).multiply(root);
+  for (let b=0; b<3; b++) pose[b].premultiply(pivot);
+  // Both feet set a ceiling on the height of the hips. Keep a little
+  // bend at the knee as the foot changes from a heel to toe contact.
   let lower = 0;
   for (const leg of both) {
     const foot = leg+2;
-    const socket = bind[leg].clone().applyMatrix4(pose[0]).applyMatrix4(root).add(shift);
+    const socket = bind[leg].clone().applyMatrix4(pose[0]).applyMatrix4(root);
     const ankle = rig.joint(foot).applyMatrix4(root);
     const length = .995*size*(bind[leg].distanceTo(bind[leg+1])+bind[leg+1].distanceTo(bind[foot]));
-    const r = socket.clone().sub(ankle);
+    const r = socket.sub(ankle);
     const excess = r.y-Math.sqrt(Math.max(.01,length*length-r.x*r.x-r.z*r.z));
     const margin = .025, d=excess-lower;
     if (d > -margin) lower += d>=margin ? d : (d+margin)**2/(4*margin);
   }
-  shift.y = -lower*phase;
-  const top = rig.joint(3).applyMatrix4(root).y;
-  const gain = shift.divideScalar(Math.max(.22,top-hip.y));
-  for (let b=0;b<3;b++) {
-    const m = root.clone().multiply(pose[b]), e = m.elements;
-    for (let j=0; j<16; j+=4) {
-      const u = (j===12?top:0)-e[j+1];
-      e[j]+=u*gain.x; e[j+1]+=u*gain.y; e[j+2]+=u*gain.z;
-    }
-    pose[b].multiplyMatrices(inverse,m);
+  const down = lower*phase/size;
+  for (let b=0; b<pose.length; b++) {
+    if (b<14 || b>=22) pose[b].elements[13] -= down;
   }
+  if (base) base.elements[13] -= down;
   for (const leg of both) {
     const foot = leg+2;
     const rest = pose[leg].clone(), shin = pose[leg+1].clone();

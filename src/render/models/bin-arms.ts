@@ -40,6 +40,10 @@ export function reachLocker(rig: CabinRig, right: boolean, turn: Matrix4, trail:
   // the elbow back through the wearer's cheek in a narrow arc.
   if (push) steer.addScaledVector(new Vector3(sign*.78,.69,1.8),push);
   if (!near && door === undefined) steer.set(sign * 0.24, -0.94, 0.31);
+  // Carry the crook of the arm outside the cheek as the case turns.
+  if (near && bind[arm].y > 1.25 && cup) {
+    steer.addScaledVector(new Vector3().setFromMatrixColumn(turn,0),sign*.36*cup*(1-push));
+  }
   const shoulder = rig.joint(arm);
   const pad = rig.palms[Number(right)], wrist = bind[arm + 2];
   const wristPose = pose[arm + 2];
@@ -107,6 +111,11 @@ export function reachLocker(rig: CabinRig, right: boolean, turn: Matrix4, trail:
     target.lerp(wrist.clone().applyMatrix4(open),amount);
     target.addScaledVector(new Vector3().setFromMatrixColumn(turn,2),.094*arc);
     target.y += .106*arc;
+    if (bind[arm].y > 1.25) {
+      const outward = new Vector3().setFromMatrixColumn(turn,0).multiplyScalar(sign);
+      target.addScaledVector(outward,.165*arc);
+      steer.addScaledVector(outward,.68*arc);
+    }
     steer.lerp(new Vector3(sign*.61,-1,-.1),amount);
     const q = new Quaternion().setFromRotationMatrix(mat);
     mat.makeRotationFromQuaternion(q.slerp(new Quaternion().setFromRotationMatrix(open),amount));
@@ -119,7 +128,7 @@ export function reachLocker(rig: CabinRig, right: boolean, turn: Matrix4, trail:
     // A straight drop from the open door or the back of the case
     // passes through the shoulder, reversing the elbow in a frame.
     const arc = Math.sin(followCase * Math.PI);
-    const forward = door === undefined ? (near ? 0.183 : 0.112) : door ? .073 : -0.065;
+    const forward = door === undefined ? (near ? (rig.actor.neck ? .067 : .183) : .112) : door ? .073 : -0.065;
     target.z += (push ? -0.074 : forward) * arc;
     if (door || push) target.x += sign * (push ? 0.135 : 0.16) * arc;
     if (push) target.y += 0.08 * arc;

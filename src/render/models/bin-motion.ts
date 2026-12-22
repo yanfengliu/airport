@@ -99,16 +99,18 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
   // Transfer the hips back above the boot that lands on the floor.
   const opposite = trail*(-side*(bay.x-stop)) >= .1;
   x += (opposite ? -trail : trail) * land*.04;
+  const stretch = small ? 1 : progress(1 - size, 0, 0.06);
+  // Shorter arms need to start closer to the latch. The upper body
+  // rocks back with the opening door while the shoes turn in place.
   const turnLid = progress(t, 0.036, 0.102) - progress(t, 0.17, 0.22)
     + progress(t, 0.817, 0.87) - progress(t, 0.915, 0.965);
   const z = land*.04 + ((0.137 + 0.046 * turnWrist) * push - 0.038 * reach) * (1 - release)
-    + (small ? (climbing ? .046 : .128) * (1 - raised) * operate : -0.087 * turnLid);
+    + (small ? (climbing ? .046 : .128) * (1 - raised) * operate : (-0.087 + (rig.actor.neck ? .052 * stretch : 0)) * turnLid);
   const turn = new Matrix4().makeRotationY(-yaw);
   const local = turn.clone().multiply(new Matrix4().makeTranslation(-x, 0, -z));
   const hip = bind[14].y;
   const stand = progress(t, 0.041, 0.10) - progress(t, 0.135, 0.22) + reach
     + progress(t, 0.855, 0.89) - progress(t, 0.922, 0.964);
-  const stretch = small ? 1 : progress(1 - size, 0, 0.06);
   const rise = mix(0.072 * stretch, 0.116 + 0.018 * stretch, raised);
   let toe = mix((small ? 0.113 : 0.06) * stand, small ? 0.134 : rise, operate);
   if (climbing) toe *= 1-progress(t,.94,.973);
@@ -128,9 +130,10 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
   // Keep both shoulders high until the near hand takes the load.
   // Rolling early lowers the supporting elbow below the case.
   const highReach = climbing ? .31 + .08*(progress(t,.101,.161)-progress(t,.19,.26))
-    + .165*(progress(t,.779,.825)-progress(t,.86,.922)) : .54;
+    + .165*(progress(t,.779,.825)-progress(t,.86,.922)) : .54 + .202 * progress(t,.809,.83);
+  const raiseOther = small ? operate : operate + progress(t,.796,.83) - progress(t,.756,.83);
   const roll = trail * ((0.125 + (climbing ? .02 : .51) * progress(t, 0.691, 0.747)) * carry
-    - highReach * stretch * operate * (1 - carry) * (small ? 1 : raised));
+    - highReach * stretch * raiseOther * (1 - carry) * (small ? 1 : raised));
   bendUnderLid(rig, root, base, centre, box[5] / 2, trail, t, open, roll);
   for (const [i, thigh] of [14, 18].entries()) {
     const foot = thigh + 2;
@@ -138,7 +141,9 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
   }
   // While standing on the tread the knee constrains the maximum
   // shoulder height. Fit it before placing the two wrists.
+  const standing = !small && !!rig.actor.neck;
   const early = t>=.056 && t<=.947;
+  if (standing && early) binFeet(rig, root, t, trail, -side*(bay.x-stop), pitch, start, base);
   let tread = footing && early ? stepUp(rig,root,bay,stop,pitch,footing,trail,t,base,start) : undefined;
   const shut = new Vector3(...roller.info.grip!);
   const grip = pulledGrip(roller, new Vector3()).lerp(shut, retract).applyMatrix4(at);
@@ -171,7 +176,7 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
       palm.lerp(shoulderEdge.clone().applyMatrix4(at), end);
       // Guide the hard corner over the rail, then push the handle
       // instead of driving the wrist and cuff through the shelf.
-      const loop = endOfCase(roller,trail*.048);
+      const loop = endOfCase(roller,trail*(.048 - (small ? 0 : .097*progress(size,.98,1.04))));
       const pressure = progress(t,.737,.765);
       palm.lerp(loop.clone().applyMatrix4(at),pressure);
       // Cross the shoulder of a tote before rolling onto its raised
@@ -189,10 +194,11 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
     // Once the spring holds the door open, let the hand descend while
     // the passenger bends their knees to collect the case.
     const door = near ? 0 : operate + progress(t, 0.192, 0.236) - progress(t, 0.192, 0.292);
-    // Rest the sleeve on the fitted shoulder. Allow a shrug while
-    // transferring the case between the floor grip and the shelf.
+    // Aim from the fitted rib cage. A bulky pack can shift that
+    // origin by several centimetres. The arm solve itself supplies
+    // the shrug, so a second offset here would detach the sleeve.
     const shoulder = pose[arm].elements, coat = pose[3].elements;
-    const shrug = followCase * (1 - carry) * (1 - progress(t, 0.526, 0.65));
+    const shrug = standing ? 0 : followCase * (1 - carry) * (1 - progress(t, 0.526, 0.65));
     for (let i = 0; i < 16; i++) shoulder[i] = mix(coat[i], shoulder[i], shrug);
     const flip = Math.PI * (progress(t, 0.388, 0.474) - 0.5) - 0.58 * push;
     const returning = !near && t > .711 && t < .83;
@@ -224,7 +230,7 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
       reachLocker(rig,right,turn,trail,flip,followCase+door,rest,point,door ? angle : undefined,near ? turnWrist : 0,cup,z);
     }
   }
-  clearAisle(rig, root, centre, box[5] / 2, trail, t, angle, operate, end * grasp, box[3], box[4], tip, climbing && early);
+  clearAisle(rig, root, centre, box[5] / 2, trail, t, angle, operate, end * grasp, box[3], box[4], tip, (climbing || standing) && early);
   if (start && t < .048) {
     // Interpolate in the aisle, not in the turning passenger's frame.
     // Otherwise the outgoing stride can sweep sideways through a chair.
@@ -235,7 +241,7 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
       for (let j = 0; j < 16; j++) e[j] = mix(prev[j], e[j], weight);
     }
   }
-  if (!small && rig.actor.neck) binFeet(rig, root, t, trail, -side*(bay.x-stop), pitch, start);
+  if (standing && !early) binFeet(rig, root, t, trail, -side*(bay.x-stop), pitch, start);
   if (climbing) {
     // Track the load as it crosses eye level. Keep the face beside
     // the rising forearm, with the hat clear of the opposite rail.

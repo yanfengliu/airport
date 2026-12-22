@@ -7,6 +7,7 @@ import type { Model } from './library.ts';
 import { TAU, Surface, border, clamp, spot, type Tint } from './tailor.ts';
 import { CabinRig } from './cabin-rig.ts';
 import { wardrobe, dress } from './traveller-wardrobe.ts';
+import { belongings } from './travel-accessories.ts';
 import { claimRig } from './claim-motion.ts';
 import { action } from './portrait-skin.ts';
 import { stitchJoint } from './cloth-skin.ts';
@@ -209,7 +210,6 @@ export function travellerFace(model: Model): Model {
   const s = new Surface();
   const { position, slot, bone } = geometry.attributes, parts = info.parts;
   const headwear = new Set<number>();
-  const lookup = new Int32Array(position.count).fill(-1);
   let key = 0;
   for (const c of info.id) key = (Math.imul(key,31) + c.charCodeAt(0)) >>> 0;
   const variant = (key % 997) / 997;
@@ -223,28 +223,12 @@ export function travellerFace(model: Model): Model {
   s.wide = (child ? .90 : small ? .92 : 1) * (.965 + .087 * (key % 53) / 53);
   for (let i = 0; i < position.count; i++) {
     const joint = bone.getX(i), colour = slot.getX(i), part = parts[colour];
-    if (joint === 5 || joint >= 22) {
-      if (joint === 5 && part !== 'hair' && part !== 'Silver hair' && part !== 'face' && part !== 'body') headwear.add(colour);
-      continue;
-    }
-    // Preserve carried articles and their original placement. Replace the
-    // body as a whole to keep the jacket, hands and articulated legs joined.
-    if (['body','coat','top','bottom','hands','feet','belt','Catalog cloth'].includes(part)) continue;
-    lookup[i] = s.slots.length;
-    s.xyz.push(position.getX(i),position.getY(i),position.getZ(i));
-    s.bones.push(joint);
-    s.slots.push(colour);
-    s.lining.push(model.lining?.getX(i) ?? colour);
-    s.attributes.push(0,0,0);
-    s.tint.push(1,1,1,0);
-  }
-  const indices = geometry.index.array;
-  for (let i = 0; i < indices.length; i+=3) {
-    const a = lookup[indices[i]], b = lookup[indices[i+1]], c = lookup[indices[i+2]];
-    if (Math.min(a,b,c) >= 0) s.triangles.push(a,b,c);
+    if (joint === 5 && part !== 'hair' && part !== 'Silver hair' && part !== 'face' && part !== 'body') headwear.add(colour);
   }
   const rig = new CabinRig(model);
-  dress(s, wardrobe(model,rig.bind,rig.palms));
+  const cut = wardrobe(model,rig.bind,rig.palms);
+  const jacket = dress(s,cut);
+  const carry = belongings(s,cut,parts,jacket);
   const build = character(info.id,child);
   const neck = face(s, skin, child ? -.036 : ((key % 89)/89-.36)*.114, build,
     variant, child ? .915 : small ? 1.235 : 1.381, headwear.size > 0, locks);
@@ -258,7 +242,7 @@ export function travellerFace(model: Model): Model {
     const [main, trim = main] = [...headwear];
     hat(s, info.id, main, trim);
   }
-  const result = { ...model, neck, geometry: s.finish(), lining: new Uint8BufferAttribute(s.lining,1) };
+  const result = { ...model, neck, carry, geometry: s.finish(), lining: new Uint8BufferAttribute(s.lining,1) };
   cache.set(model, result);
   return result;
 }

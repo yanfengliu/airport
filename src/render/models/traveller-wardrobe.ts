@@ -164,10 +164,12 @@ function body(s: Surface, cut: Cut) {
       }
     }
   }
+  return { front, n };
 }
 
-export function dress(s: Surface, cut: Cut): void {
-  body(s,cut);
+export function dress(s: Surface, cut: Cut) {
+  const jacket = body(s,cut);
   trousers(s,cut);
   for (const side of [-1,1]) sleeve(s,cut,side);
+  return jacket;
 }

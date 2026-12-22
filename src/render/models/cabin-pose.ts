@@ -92,7 +92,8 @@ export function cabinPassenger(model: Model, child: boolean): Model {
         .lerp(other.fromBufferAttribute(position,i).applyMatrix4(pose[3]), t*t*(3-2*t));
     } else if (code>0 && code<8388608)
       p.lerp(other.fromBufferAttribute(position,i).applyMatrix4(pose[code>>8]),(code&255)/255);
-    if (part==='back' || satchelPocket(model.info, b, part) || (b===3 && model.info.source==='form-foundry' && part!=='Catalog cloth' &&
+    const carry = model.carry;
+    if (carry ? i>=carry.first && i<carry.first+carry.count : part==='back' || satchelPocket(model.info, b, part) || (b===3 && model.info.source==='form-foundry' && part!=='Catalog cloth' &&
       part!=='top' && part!=='body' && p.z < 0)) stowed.add(i);
     if ((b === 15 || b === 19) && (part === 'coat' || part === 'Catalog cloth')) longCoat = true;
     const leg = b >= 14 && b <= 21;
