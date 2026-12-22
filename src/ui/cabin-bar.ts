@@ -40,7 +40,7 @@ export function cabinBar(root: HTMLElement, choose: (action: CabinAction) => voi
   const deck = chip('deck', 'Upper deck', 'Switch between main and upper deck');
   const angles = [
     chip('cutaway', 'Rows', 'Look down into the active rows'),
-    chip('aisle', 'Aisle', 'Stand in the aisle'),
+    chip('aisle', 'Aisle', 'Look down the aisle or towards the selected passenger’s row'),
     chip('seat', 'Seat', 'Look across the aisle from a window seat'),
     chip('door', 'Door', 'Look across the forward galley at the door'),
     chip('whole', 'Plan', 'See the whole cabin'),

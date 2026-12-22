@@ -635,6 +635,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
 
   const openCabin = (next: CabinView | undefined, angle: CabinAngle): boolean => {
     if (!next) return false;
+    const view = cabinCamera(sim, next, angle, selected);
     select(null);
     follow(false);
     if (panels.map) togglePanel('map');
@@ -643,7 +644,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     cabin = { ...next, attached: true };
     cabinAngle = angle;
     presetId = 'cabin';
-    camera.setCabinView(cabinCamera(sim, next, angle));
+    camera.setCabinView(view);
     return true;
   };
   const leaveCabin = (current: CabinView) => {

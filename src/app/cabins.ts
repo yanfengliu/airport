@@ -104,13 +104,17 @@ export function cabinOffers(sim: Sim, time: number) {
 
 /** Centre the first cutaway near someone moving. At high occupancies,
  * favour the place the head of a queue is slowing for a bag or a seat. */
-function activity(sim: Sim, cabin: CabinView) {
+function activity(sim: Sim, cabin: CabinView, selected?: SelectedEntity | null) {
+  const target = selected && ownerKey(selected);
+  let chosen: CabinSeat | undefined;
   const deck = cabinOf(cabin.plane.type).decks[cabin.level];
   let score = -1, x = deck.seats[0].x, aisle = deck.aisles[0], binSide = 0;
   let rowX: number | undefined;
   const front = new Map<number, number>(), lastStop = new Map<number, number>();
   let walking = 0, moving = 0, seated = 0;
   cabinWalk(cabin, sim.terminals!.people, sim.time, 1, p => {
+    if (target && target.serial === p.rider.party.serial && target.member === p.rider.member &&
+      p.rider.route.seat.deck === cabin.level) chosen = p.rider.route.seat;
     if (p.rise === 0) seated++;
     else {
       moving++;
@@ -128,7 +132,7 @@ function activity(sim: Sim, cabin: CabinView) {
       binSide = p.atBin === undefined ? 0 : Math.sign(p.rider.route.seat.y - aisle);
     }
   });
-  return { x, aisle, rowX, binSide, walking, moving, seated, head: front.get(aisle), lastStop: lastStop.get(aisle) };
+  return { x, aisle, rowX, binSide, chosen, walking, moving, seated, head: front.get(aisle), lastStop: lastStop.get(aisle) };
 }
 
 /** New flights with passengers crossing the threshold outrank cabins where
@@ -212,7 +216,7 @@ export function cabinUnderCamera(sim: Sim, time: number, view: CameraView, curre
 }
 
 /** Eye and target specified in metres in the aircraft frame. */
-export function cabinCamera(sim: Sim, cabin: CabinView, angle: CabinAngle): CameraView {
+export function cabinCamera(sim: Sim, cabin: CabinView, angle: CabinAngle, selected?: SelectedEntity | null): CameraView {
   const { plane, level, side } = cabin;
   const plan = cabinOf(plane.type), deck = plan.decks[level];
   const floor = plane.alt + deck.floor;
@@ -233,10 +237,34 @@ export function cabinCamera(sim: Sim, cabin: CabinView, angle: CabinAngle): Came
       tilt: Math.atan2(Math.hypot(dx, dy), dh) * 180 / Math.PI,
     };
   };
-  const { x, aisle, rowX, binSide, head, lastStop } = cabin.seated
-    ? { x: (plan.fore + plan.aft) / 2, aisle: deck.aisles[0], rowX: undefined, binSide: 0, head: undefined, lastStop: undefined }
-    : activity(sim, cabin);
+  const { x, aisle, rowX, binSide, head, lastStop, chosen } = cabin.seated
+    ? { x: (plan.fore + plan.aft) / 2, aisle: deck.aisles[0], rowX: undefined, binSide: 0, chosen: undefined, head: undefined, lastStop: undefined }
+    : activity(sim, cabin, selected);
   const { door, aft, fore, radius } = plan;
+  if (angle === 'aisle' && chosen) {
+    // A window seat cannot see the compartment over the passenger's
+    // head. When the user has picked a ticket, look along the aisle
+    // from just over the opposite armrest. Keep the lens still when
+    // the row empties or the line advances past it.
+    const stop = chosen.x + .5 * CONFIG.turnaround.cabin.rowOffset;
+    const bank = Math.sign(chosen.y - chosen.aisle);
+    const towards = cabin.inbound ? 1 : -1;
+    // Give priority to the end clear of the approaching line. Keep
+    // the eye away from a class divider, galley, or standing traveller.
+    for (const dir of [towards, -towards]) {
+      const along = dir * 1.79;
+      const eye = stop + along, offset = chosen.aisle - bank * .44;
+      if (eye < aft + .5 || eye > door - .75 ||
+        deck.dividers.some(d => (d.x-stop)*dir >= -.05 && (d.x-eye)*dir <= .12)) continue;
+      let clear = true;
+      cabinWalk(cabin, sim.terminals!.people, sim.time, 1, p => {
+        if (p.rise === 0) return;
+        const dx = p.x + .32 * (p.rise ?? 0) - eye;
+        if (Math.abs(dx) < .34 && Math.hypot(dx, p.y-offset) < .34) clear = false;
+      });
+      if (clear) return { ...shot(eye, offset, 1.50, stop, chosen.aisle + bank * .04, 1.24), nearLimit:.035 };
+    }
+  }
   if (angle === 'seat') {
     // A window beside the active aisle. Align with the legroom even
     // if the traveller is still in a cross-aisle or turning at the door.

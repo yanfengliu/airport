@@ -93,6 +93,50 @@ it('never substitutes another flight for the selected aircraft, even when alread
   expect(cabinPreset(sim, 160, null)?.plane).toBe(other);
 });
 
+it('uses the selected ticket to put Aisle by the row and keep the locker in frame', () => {
+  for (const type of Object.values(AIRCRAFT)) {
+    const { sim, t, dock } = stand(1), plane = dock(type);
+    plane.visit.rotation.paxOut = type.seats;
+    const plan = cabinOf(type), outbound = new BoardingCabin(plane.visit, 1, new Rng(42));
+    outbound.seated(type.seats, () => t.people.reserveSerial());
+    for (const [level, deck] of plan.decks.entries()) {
+      const cabin = { plane, level, side: 1, outbound };
+      expect(cabinCamera(sim,cabin,'aisle',{kind:'person',serial:-1})).toEqual(cabinCamera(sim,cabin,'aisle'));
+      for (const aisle of deck.aisles) for (const bank of [-1,1]) {
+        const options = outbound.passengers.filter(({route:{seat}}) =>
+          seat.deck===level && seat.aisle===aisle && (seat.y-aisle)*bank>0);
+        const passenger = options[Math.floor(options.length/2)];
+        const view = cabinCamera(sim,cabin,'aisle',{kind:'person',serial:passenger.party.serial});
+        const { seat } = passenger.route;
+        const which = type.id+' '+seat.label;
+        expect(view.nearLimit,which).toBeLessThan(.04);
+        checkAisle(view,plane,level,aisle);
+        const from = localEye(view, plane);
+        const stop = seat.x+.5*CONFIG.turnaround.cabin.rowOffset;
+        expect((from.y-aisle)*bank,which).toBeLessThan(-.35);
+        expect(Math.abs(from.x-stop),which).toBeCloseTo(1.79);
+        expect(from.x,which).toBeGreaterThan(plan.aft);
+        expect(from.x,which).toBeLessThan(plan.door);
+        expect(deck.dividers.some(d=>(d.x-from.x)*(d.x-stop)<=0),which).toBe(false);
+        const tilt = view.tilt*Math.PI/180, bearing=view.bearing*Math.PI/180;
+        const eyeY = view.h!+Math.cos(tilt)*view.distance;
+        const lens = new PerspectiveCamera(64,16/9,.035,60_000);
+        lens.position.set(view.x-Math.sin(bearing)*Math.sin(tilt)*view.distance,eyeY,
+          -view.y+Math.cos(bearing)*Math.sin(tilt)*view.distance);
+        lens.lookAt(view.x,view.h!,-view.y);
+        lens.updateMatrixWorld();
+        const c=Math.cos(plane.heading),s=Math.sin(plane.heading);
+        for (const x of [stop-.35,stop+.35]) for (const h of [.68,2.06]) {
+          const y=aisle+bank*.29;
+          const p=new Vector3(plane.x+x*c-y*s,plane.alt+deck.floor+h,-plane.y-x*s-y*c).project(lens);
+          expect(Math.max(Math.abs(p.x),Math.abs(p.y)),which).toBeLessThan(.94);
+          expect(p.z,which).toBeLessThan(1);
+        }
+      }
+    }
+  }
+});
+
 it('keeps the same selected cabin from approach through a remote turn and climb without a bridge', () => {
   const { sim, dock } = stand(0);
   const plane = dock(), pick = { kind: 'aircraft', id: plane.id } as const;

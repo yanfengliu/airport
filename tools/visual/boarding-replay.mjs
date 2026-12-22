@@ -19,7 +19,7 @@ import { encode, encoderPath, FPS } from './boarding-video.mjs';
 const USAGE = `node tools/visual/boarding-replay.mjs [options]
   --build DIR    Existing production build (default dist). Never runs a build.
   --out DIR      New folder (default artifacts/gallery-work/boarding-<timestamp>)
-  --views LIST   Comma-separated cameras (default wide,seat,oblique)
+  --views LIST   Comma-separated cameras (default wide,seat,oblique,aisle)
   --times LIST   PNGs at elapsed seconds (default 0,2,4,9,13.5,16,18,22,28)
   --visibility   Measure head, hand and case visibility at stills and at 5 Hz on film
   --video        Also encode a continuous 25 fps WebM for each camera
@@ -45,7 +45,7 @@ use --offset. Allow time for everyone in the row to sit before the end.
 Seat images include a separate 1:1 detail of the legs, armrest and footwell.`;
 const { values } = parseArgs({ options: {
   build: { type: 'string' }, out: { type: 'string' }, video: { type: 'boolean' }, visibility: { type:'boolean' }, help: { type: 'boolean' },
-  arriving: { type: 'boolean' }, views: { type: 'string', default: 'wide,seat,oblique' }, times: { type: 'string' },
+  arriving: { type: 'boolean' }, views: { type: 'string', default: 'wide,seat,oblique,aisle' }, times: { type: 'string' },
   gate: { type: 'string', default: 'A12' }, seat: { type: 'string', default: '26F' },
   start: { type: 'string', default: '08:30' }, seed: { type: 'string', default: '7' },
   duration: { type: 'string', default: '28' }, offset: { type: 'string', default: '9' },
@@ -76,6 +76,8 @@ assert(start + end / 1000 < 86400, 'Choose a segment within one simulation day')
 const query = `?view=cabin&gate=${gate}&seed=${seed}&t=${clock}&speed=0&capture=1`;
 const cameras = {
   // Yaw relative to a view across the cabin from A to F. Tilt from vertical.
+  // Use the operating UI to place the shoulder-height view.
+  aisle: { passenger:true },
   wide: { distance: 4.8, yaw: 65, tilt: 32, forward: 0 },
   seat: { distance: 3, yaw: 0, tilt: 80, forward: 1.23 },
   oblique: { distance: 3.45, yaw: Number(values.yaw) % 360, tilt: 54, forward: 0 },
@@ -105,7 +107,7 @@ const record = {
   viewport, seed, gate, arriving, plannedViews:views, target: seat, start, offsetMs: offset, durationMs: end, pauseMs: pause,
   timeline: 'Elapsed milliseconds from clip start. Seconds of day include the fractional tick. The rendered pose interpolates one tick behind the HUD.',
   coordinates: 'Row x and y are cabin-local pose origins in meters. The seat and aisle rigs have different origins. Do not infer foot speed across a change of rig.',
-  controls: ['Click ' + seat + (arriving ? ' on the overhead bag strip' : ' on the door strip'), 'H hides HUD', 'Escape releases Follow', 'Frame using held keys',
+  controls: ['Click ' + seat + (arriving ? ' on the overhead bag strip' : ' on the door strip'), 'H hides HUD', 'Aisle uses the selected row. Other views release Follow with Escape and use held keys',
     'Space starts 1×', 'Space pauses at ' + pause / 1000 + ' s', 'Space resumes', 'Space pauses at ' + end / 1000 + ' s'],
   reachMasks:values.visibility || undefined,
   stillsMs: [...stills], seatCropPx: crop,
@@ -205,6 +207,47 @@ async function frameCamera(page, lens) {
   assert.equal(anchor.seat, record.target);
   if (!arriving) assert(anchor.blockers.length, seat + ' has no earlier arrivals to pass in this row');
   assert(anchor.hudHidden && anchor.tick > 0, 'Expected a paused cabin with a hidden HUD');
+  const { keys, bearing } = await aim(page, anchor, lens, tick);
+  const frame = await page.evaluate(() => {
+    const app = window.__sfo, { renderer, camera } = app.stage, gl = renderer.getContext();
+    return {
+      view: app.view(), following: app.followingEntity(), worldMatrix: camera.matrixWorld.toArray(),
+      fov: camera.fov, near: camera.near, far: camera.far, projection: camera.projectionMatrix.toArray(),
+      quality: {
+        preset: 'Production defaults, capture buffer', gpu: app.gpu, pixelRatio: renderer.getPixelRatio(),
+        interior: app.stage.interiorQuality?.() ?? null,
+        width: gl.drawingBufferWidth, height: gl.drawingBufferHeight, antialias: gl.getContextAttributes().antialias,
+        samples: gl.getParameter(gl.SAMPLES), shadows: renderer.shadowMap.enabled, shadowMapType: renderer.shadowMap.type,
+        toneMapping: renderer.toneMapping, colorSpace: renderer.outputColorSpace, weather: app.operator().weather,
+      },
+    };
+  });
+  assert(!frame.following && !/swiftshader|llvmpipe|software/i.test(frame.quality.gpu), 'Expected a fixed, hardware-rendered shot');
+  for (const key of ['width', 'height']) assert.equal(frame.quality[key], viewport[key]);
+  if (lens.passenger) {
+    assert(frame.near < .04 && frame.view.distance <= 3.01, 'Aisle did not frame the selected row');
+  } else {
+    for (const key of ['distance', 'tilt']) assert(Math.abs(frame.view[key] - lens[key]) < 0.001, 'Camera ' + key + ' changed');
+    assert(Math.abs((frame.view.bearing - bearing + 540) % 360 - 180) < 0.001, 'Camera yaw changed');
+  }
+  return { anchor, clickedAtMs: clickedAt, keys, ...frame };
+}
+
+// Frame the chosen subject after reading the still-active selection.
+async function aim(page,anchor,lens,tick) {
+  if (lens.passenger) {
+    await page.keyboard.press('h');
+    await tick(500);
+    const aisle = page.locator('[data-cabin="aisle"]');
+    const { x,y,width,height } = await aisle.boundingBox();
+    await page.mouse.click(x+width/2,y+height/2);
+    await tick(500);
+    assert.equal(await aisle.getAttribute('aria-pressed'),'true');
+    await page.keyboard.press('h');
+    await tick(1000);
+    assert(await page.evaluate(()=>!!document.querySelector('.hud-hidden')));
+    return { keys:[{ click:'Aisle', seat:anchor.seat }] };
+  }
   await page.keyboard.press('Escape');
   await tick(1000);
   const keys = [];
@@ -237,25 +280,7 @@ async function frameCamera(page, lens) {
   const right = pan ? dx * Math.cos(a) - dy * Math.sin(a) : 0;
   await hold(along > 0 ? 'w' : 's', Math.abs(along) / (0.9 * lens.distance));
   await hold(right > 0 ? 'd' : 'a', Math.abs(right) / (0.9 * lens.distance));
-  const frame = await page.evaluate(() => {
-    const app = window.__sfo, { renderer, camera } = app.stage, gl = renderer.getContext();
-    return {
-      view: app.view(), following: app.followingEntity(), worldMatrix: camera.matrixWorld.toArray(),
-      fov: camera.fov, near: camera.near, far: camera.far, projection: camera.projectionMatrix.toArray(),
-      quality: {
-        preset: 'Production defaults, capture buffer', gpu: app.gpu, pixelRatio: renderer.getPixelRatio(),
-        interior: app.stage.interiorQuality?.() ?? null,
-        width: gl.drawingBufferWidth, height: gl.drawingBufferHeight, antialias: gl.getContextAttributes().antialias,
-        samples: gl.getParameter(gl.SAMPLES), shadows: renderer.shadowMap.enabled, shadowMapType: renderer.shadowMap.type,
-        toneMapping: renderer.toneMapping, colorSpace: renderer.outputColorSpace, weather: app.operator().weather,
-      },
-    };
-  });
-  assert(!frame.following && !/swiftshader|llvmpipe|software/i.test(frame.quality.gpu), 'Expected a fixed, hardware-rendered shot');
-  for (const key of ['width', 'height']) assert.equal(frame.quality[key], viewport[key]);
-  for (const key of ['distance', 'tilt']) assert(Math.abs(frame.view[key] - lens[key]) < 0.001, 'Camera ' + key + ' changed');
-  assert(Math.abs((frame.view.bearing - bearing + 540) % 360 - 180) < 0.001, 'Camera yaw changed');
-  return { anchor, clickedAtMs: clickedAt, keys, ...frame };
+  return { keys, bearing };
 }
 
 // Read poses at the interpolated drawing instant, including pauses.
