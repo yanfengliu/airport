@@ -76,6 +76,9 @@ it.each([false, true])('reopens the same locker for its neighbour and hides the 
       for (let i = 0; i < o.count; i++) {
         const key = o.userData.caseIds[i];
         expect(live.has(key)).toBe(false);
+        const alpha = o.geometry.attributes.cutaway.getX(i);
+        const fade = aircraft.cabinLockers!.visibility(seat(0));
+        expect(alpha).toBe(key === keys[1] || t > .82 ? fade : 1);
         expect(o.userData.modelId).toBe(personalStyle(key));
         const matrix = new Matrix4();
         o.getMatrixAt(i, matrix);
@@ -94,6 +97,10 @@ it.each([false, true])('reopens the same locker for its neighbour and hides the 
     return live;
   };
   expect([...render(0.02).keys()]).toEqual([keys[0]]);
+  render(.115);
+  const partial = aircraft.cabinLockers!.visibility(seat(0));
+  expect(partial).toBeGreaterThan(0);
+  expect(partial).toBeLessThan(1);
   const raised = render(0.65);
   expect(raised.size).toBe(2);
   expect(aircraft.cabinLockers!.accessible(seat(1))).toBe(true);

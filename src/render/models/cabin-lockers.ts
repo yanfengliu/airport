@@ -1,4 +1,4 @@
-import { Group, InstancedMesh, Matrix4, Mesh, Vector3, type Material } from 'three';
+import { Group, InstancedBufferAttribute, InstancedMesh, Matrix4, Mesh, Vector3, type Material } from 'three';
 import type { Cabin, CabinSeat } from '../../shared/cabin.ts';
 import { CEILING, overheads, SHELF, type Locker } from './cabin-bin.ts';
 import { CabinParts } from './cabin-seats.ts';
@@ -18,7 +18,9 @@ interface Rack {
   shelves: InstancedMesh;
   doors: InstancedMesh;
   channel: Mesh;
-  edge: Mesh;
+  edge: InstancedMesh;
+  cutaway: InstancedMesh[];
+  reveal: InstancedBufferAttribute;
   mounts: InstancedMesh;
   backs: InstancedMesh;
   barrels: InstancedMesh;
@@ -40,13 +42,15 @@ interface Panel {
 const across = new Vector3(1, 1, 1);
 const matrix = new Matrix4();
 function support({ rack, box }: Panel, section = false): void {
+  matrix.makeScale(box.length, 1, 1).setPosition(box.x, SHELF.hinge, -box.aisle - box.side * SHELF.front);
   if (!rack.mounts.visible) {
     rack.edge.visible = true;
+    rack.edge.setMatrixAt(rack.edge.count++, matrix);
+    rack.edge.instanceMatrix.needsUpdate = true;
     return;
   }
   rack.channel.visible = true;
-  rack.mounts.setMatrixAt(rack.mounts.count++, matrix.makeScale(box.length, 1, 1)
-    .setPosition(box.x, SHELF.hinge, -box.aisle - box.side * SHELF.front));
+  rack.mounts.setMatrixAt(rack.mounts.count++, matrix);
   rack.mounts.instanceMatrix.needsUpdate = true;
   if (!section && rack.backs.visible) {
     rack.backs.setMatrixAt(rack.backs.count++, matrix);
@@ -91,8 +95,23 @@ export class CabinLockers {
   private readonly active = new Set<Panel>();
   private inspected?: Panel;
   private readonly wall: number;
+  private readonly section: Material;
 
   constructor(cabin: Cabin, level: number, material: Material) {
+    // When the observer is looking through a removed bank, reveal a
+    // local section as the door starts to swing. The full cabin stays
+    // opaque, and the reveal is a pure function of the hinge angle.
+    this.section = material.clone();
+    this.section.transparent = true;
+    this.section.forceSinglePass = true;
+    this.section.customProgramCacheKey = () => 'section-' + material.customProgramCacheKey();
+    this.section.onBeforeCompile = (shader, renderer) => {
+      material.onBeforeCompile(shader, renderer);
+      shader.vertexShader = 'attribute float reveal; varying float vReveal;\n' +
+        shader.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\nvReveal = reveal;');
+      shader.fragmentShader = 'varying float vReveal;\n' + shader.fragmentShader.replace(
+        '#include <opaque_fragment>', 'diffuseColor.a *= vReveal;\n#include <opaque_fragment>');
+    };
     const { lockers } = overheads(cabin, level);
     const { aisles, wall } = cabin.decks[level];
     this.wall = wall;
@@ -114,10 +133,6 @@ export class CabinLockers {
         const mid = (start + end) / 2, length = end - start;
         lockerLining(lineup, mid, length, outside, side, w);
         lockerChannel(rail, mid, length, bound, side, w);
-        // Looking through a removed wall, stop at the inner beam where
-        // the webs meet the cheeks. No bracket ends in mid-air.
-        cut.block(mid, outside + side * 0.01, SHELF.hinge - 0.016, length, 0.024, 0.032, 0x94a7b1, 0.004);
-        cut.block(mid, outside + side * 0.022, SHELF.hinge - 0.018, length, 0.003, 0.009, 0x364956);
         lineup.block(mid, aisle + side * (SHELF.front + WIDTH / 2), CEILING - 0.006, length, WIDTH, 0.010, 0xa4b4bd);
         if (next) end = next.x + next.length / 2;
       }
@@ -136,7 +151,13 @@ export class CabinLockers {
       shelves.frustumCulled = doors.frustumCulled = false;
       for (const part of [base, shelves, doors]) part.castShadow = part.receiveShadow = true;
       this.groups.push(bank);
-      const channel = new Mesh(rail.build(), material), edge = new Mesh(cut.build(), material);
+      // Looking through a removed wall, stop at the inner beam where
+      // the webs meet the cheeks. Expose only the length of this bay.
+      cut.block(0, side * (WIDTH + .01), -.016, 1, .024, .032, 0x94a7b1, .004);
+      cut.block(0, side * (WIDTH + .022), -.018, 1, .003, .009, 0x364956);
+      const channel = new Mesh(rail.build(), material), edge = new InstancedMesh(cut.build(), material, boxes.length);
+      edge.frustumCulled = false;
+      edge.count = 0;
       channel.name = 'locker-channel';
       edge.name = 'locker-cut-beam';
       channel.visible = edge.visible = false;
@@ -153,10 +174,13 @@ export class CabinLockers {
       };
       const rack: Rack = {
         side, centre: first.centre, shown: true, base, shelves, doors, panels: [], channel, edge,
+        cutaway: [], reveal: new InstancedBufferAttribute(new Float32Array(boxes.length), 1),
         mounts: moving('mounts', lockerMount(side, w)), backs: moving('backs', lockerBack(side)),
         flags: moving('flags', releaseFlag(side)),
         barrels: moving('barrels', gasSprings(false)), rods: moving('rods', gasSprings(true)),
       };
+      rack.cutaway = [shelves, doors, edge, rack.flags, rack.barrels, rack.rods, rack.mounts, rack.backs];
+      for (const part of rack.cutaway) part.geometry.setAttribute('reveal', rack.reveal);
       this.banks.push(rack);
       for (const [index, box] of boxes.entries()) {
         const panel = { rack, index, at: index, stroke: 0, box, opening: 0 };
@@ -187,6 +211,8 @@ export class CabinLockers {
       rack.shown = height < CEILING || sideView && rack.side * eye.z > 0 && (!rack.centre || rack.side * focusZ > SHELF.front);
       rack.base.visible = rack.shown;
       rack.edge.visible = false;
+      rack.edge.count = 0;
+      for (const mesh of rack.cutaway) mesh.material = rack.shown ? rack.base.material : this.section;
       rack.backs.visible = -rack.side * (eye.z + rack.panels[0].box.aisle) < SHELF.back;
       rack.mounts.visible = rack.centre ? rack.backs.visible : -rack.side * eye.z < this.wall;
       rack.channel.visible = !rack.shown && !rack.centre && rack.mounts.visible;
@@ -212,6 +238,11 @@ export class CabinLockers {
       this.active.add(rack.panels[panel.at]);
     }
     panel.opening = Math.min(fraction, 1);
+    if (!rack.shown) {
+      const t = Math.min(1, panel.opening / .64);
+      rack.reveal.setX(panel.at, t*t*(3 - 2*t));
+      rack.reveal.needsUpdate = true;
+    }
     this.active.add(panel);
     install(panel, reset);
   }
@@ -243,8 +274,23 @@ export class CabinLockers {
       rack.section.position.set(box.x, SHELF.hinge, -box.aisle - box.side * SHELF.front);
       rack.section.scale.x = box.length;
       rack.section.visible = true;
+      // The extra mount is after the active doors and has no door of its own.
+      rack.reveal.setX(rack.shelves.count, 1);
+      rack.reveal.needsUpdate = true;
       support(panel, true);
     }
+  }
+
+  dispose(): void {
+    this.section.dispose();
+  }
+
+  /** Include the contents in the cutaway. Otherwise a stored roller
+   * pops into existence on the first fraction of a degree of hinge travel. */
+  visibility(seat: CabinSeat): number {
+    const panel = this.panels.get(seat);
+    if (!panel || panel.rack.shown || panel === this.inspected) return 1;
+    return panel.opening ? panel.rack.reveal.getX(panel.at) : 0;
   }
 
   accessible(seat: CabinSeat): boolean {

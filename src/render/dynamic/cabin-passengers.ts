@@ -241,8 +241,8 @@ export class CabinPassengers {
     for (const { batch } of this.steps.values()) batch.begin();
     for (const batch of this.live) batch.begin();
     this.bags.begin();
-    const drawBag = (key: number, style: string, model: Model, retract: number, pastSill = 1) => {
-      this.bags.add(key, this.matrix, style, retract, pastSill);
+    const drawBag = (key: number, style: string, model: Model, retract: number, pastSill = 1, visible = 1) => {
+      this.bags.add(key, this.matrix, style, retract, pastSill, 0, visible);
       // The pivot goes from wheels down to wheels first. Keep the pick
       // target inside the case while the hand turns it onto its edge.
       const [x, y, z, w, h, d] = model.info.box;
@@ -353,7 +353,7 @@ export class CabinPassengers {
           return;
         }
         this.matrix.premultiply(placement(this.origin, x, y, h, facing));
-        drawBag(key, style, roller, motion.retract);
+        drawBag(key, style, roller, motion.retract, 1, t > .75 ? lockers?.visibility(seat) : 1);
         return;
       } else if (pose && file && p.pivot) {
         // The turn is built in aircraft coordinates with the feet on
@@ -393,7 +393,7 @@ export class CabinPassengers {
       const x = plane.x + c * bay.x - s * seat.aisle, y = plane.y + s * bay.x + c * seat.aisle;
       const at = placement(this.origin, x, y, p.h + plane.alt, plane.heading + side * Math.PI / 2);
       parkedCase(this.matrix, roller, p.inbound ? side : -side).premultiply(at);
-      drawBag(key, style, roller, 1);
+      drawBag(key, style, roller, 1, 1, lockers!.visibility(seat));
     }
   }
 

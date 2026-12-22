@@ -92,6 +92,40 @@ it('connects a cut bay to the surviving wall and exposes the roller when looking
   expect([...Array(doors.count).keys()].map(i => pose(doors, i).elements)).toContainEqual(raised.elements);
 });
 
+it('reveals just the cut beams belonging to the doors in motion and recovers after a seek', () => {
+  const material = new MeshBasicMaterial();
+  const lockers = new CabinLockers(cabin, 0, material);
+  const [a, b] = overheads(cabin, 0).lockers.filter(l => l.side === row[0].side);
+  const bank = lockers.groups[0];
+  const beam = instances(bank, 'cut-beam'), door = instances(bank, 'doors');
+  const weight = beam.geometry.getAttribute('reveal');
+  const eye = new Vector3(a.x, 2.8, 5);
+  lockers.reveal(eye, 2.8, 0);
+  lockers.open(a.seats[0], .32);
+  lockers.open(b.seats[0], .01);
+  expect(beam.count).toBe(2);
+  expect(beam.material).not.toBe(material);
+  expect(door.geometry.getAttribute('reveal')).toBe(weight);
+  expect(weight.getX(0)).toBeCloseTo(.5);
+  expect(weight.getX(1)).toBeLessThan(.001);
+  for (const [i, box] of [a,b].entries()) {
+    const bounds = beam.geometry.boundingBox!.clone().applyMatrix4(pose(beam, i));
+    expect(bounds.min.x).toBeCloseTo(box.x - box.length/2, 5);
+    expect(bounds.max.x).toBeCloseTo(box.x + box.length/2, 5);
+  }
+  lockers.open(b.seats[0], .83);
+  expect(beam.count).toBe(2);
+  expect(weight.getX(1)).toBe(1);
+  lockers.reveal(eye, 2.8, 0);
+  lockers.inspect(a.seats[0]);
+  expect(beam.count).toBe(1);
+  expect(weight.getX(0)).toBe(1);
+  lockers.reveal(new Vector3(0,1.6,0), 1.6, 0);
+  expect(beam.count).toBe(0);
+  expect(door.material).toBe(material);
+  lockers.dispose();
+});
+
 it('keeps a 4 mm gap between every roller and both moving stays at the shortest three-place pitch', () => {
   const lockers = new CabinLockers(cabin, 0, new MeshBasicMaterial());
   const models = loadModelsFromDisk(CHECKED_STYLES);

@@ -230,6 +230,7 @@ function retractable(model:Model,capacity:number):BufferGeometry {
   for(let i=0;i<src.count;i++)delta[i]=src.getY(i)-dst.getY(i);
   open.setAttribute('pullSlide',new BufferAttribute(delta,1));
   open.setAttribute('pastSill',new InstancedBufferAttribute(new Float32Array(capacity),1).setUsage(DynamicDrawUsage));
+  open.setAttribute('cutaway',new InstancedBufferAttribute(new Float32Array(capacity),1).setUsage(DynamicDrawUsage));
   open.setAttribute('retract',new InstancedBufferAttribute(new Float32Array(capacity),1).setUsage(DynamicDrawUsage));
   return open;
 }
@@ -255,10 +256,15 @@ export class LuggageBatches {
     this.onBridge=onBridge&&(usage==='personal'||usage==='distant');
     if(this.onBridge)lightTravellers(this.material);
     if(usage==='cabin'){
+      this.material.transparent=true;
+      this.material.forceSinglePass=true;
       this.material.onBeforeCompile=shader=>{
-        shader.vertexShader=shader.vertexShader
+        shader.vertexShader='attribute float cutaway; varying float vCutaway;\n'+shader.vertexShader
+          .replace('#include <project_vertex>','#include <project_vertex>\nvCutaway = cutaway;')
           .replace('#include <common>','#include <common>\nattribute float pullSlide;\nattribute float retract;')
           .replace('#include <begin_vertex>','#include <begin_vertex>\ntransformed.y += pullSlide * retract;');
+        if(shader.fragmentShader)shader.fragmentShader='varying float vCutaway;\n'+shader.fragmentShader.replace(
+          '#include <opaque_fragment>', 'diffuseColor.a *= vCutaway;\n#include <opaque_fragment>');
       };
       this.material.customProgramCacheKey=()=>'cabin-case';
     }
@@ -294,6 +300,7 @@ export class LuggageBatches {
       if(this.usage==='cabin'){
         shape.attributes.retract.array.set(old.geometry.attributes.retract.array);
         shape.attributes.pastSill.array.set(old.geometry.attributes.pastSill.array);
+        shape.attributes.cutaway.array.set(old.geometry.attributes.cutaway.array);
         old.geometry.dispose();
       }
       this.group.remove(old);old.dispose();
@@ -306,7 +313,7 @@ export class LuggageBatches {
   begin():void{
     for(const mesh of this.batches.values()){mesh.count=0;mesh.userData.caseIds.length=0;}
   }
-  add(key:number,matrix:Matrix4,style=this.usage==='checked'?checkedStyle(key):personalStyle(key),closed=0,pastSill=1,bridge=0):void{
+  add(key:number,matrix:Matrix4,style=this.usage==='checked'?checkedStyle(key):personalStyle(key),closed=0,pastSill=1,bridge=0,cutaway=1):void{
     const source=luggageModel(this.models,style);
     const compact=source && key<0 && this.usage!=='checked'?carryOnModel(source):source;
     const model=this.usage==='distant'?source:compact;
@@ -323,6 +330,7 @@ export class LuggageBatches {
     if(this.usage==='cabin'){
       mesh.geometry.attributes.retract.setX(slot,closed);
       mesh.geometry.attributes.pastSill.setX(slot,pastSill);
+      mesh.geometry.attributes.cutaway.setX(slot,cutaway);
     }
     if(this.onBridge)mesh.geometry.attributes.bridgeLevel.setX(slot,bridge);
     if(!model.info.grip)mesh.setColorAt(slot,caseColour(key,this.colour));
@@ -333,6 +341,7 @@ export class LuggageBatches {
       if(this.usage==='cabin'){
         uploadInstances(mesh.geometry.attributes.retract as InstancedBufferAttribute,mesh.count);
         uploadInstances(mesh.geometry.attributes.pastSill as InstancedBufferAttribute,mesh.count);
+        uploadInstances(mesh.geometry.attributes.cutaway as InstancedBufferAttribute,mesh.count);
       }
       if(this.onBridge)uploadInstances(mesh.geometry.attributes.bridgeLevel as InstancedBufferAttribute,mesh.count);
       uploadInstances(mesh.instanceColor,mesh.count);

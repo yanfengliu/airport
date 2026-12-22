@@ -214,6 +214,7 @@ export class CabinRoom {
       if (node instanceof THREE.InstancedMesh) node.dispose();
       if (node instanceof THREE.Mesh) node.geometry.dispose();
     });
+    this.lockers.dispose();
     this.material.dispose();
   }
 }
