@@ -61,6 +61,33 @@ float sky = mix(mix(1., bridgeSky, bridge), .45, vEntry);
     vec3 highlight = glint(l, normalize(vViewPosition), normal, diffuseColor.rgb);
     #ifdef PORTRAIT_SKIN
       highlight += warmBounce(l, normalize(vViewPosition), normal, diffuseColor.rgb);
+      if (vLock.w < -2.5) {
+        // Intersect the reflected view ray with the long diffusers. Each
+        // eye sees a different part of a strip when the head turns.
+        vec3 v = normalize(vViewPosition);
+        vec3 back = mat3(uCabinFrame) * (reflect(-v,normal) * mat3(viewMatrix));
+        vec3 ray = vec3(dot(fore,back.xz), back.y, dot(uPort.xy,back.xz));
+        float blur = min(.55, .065*length(vViewPosition));
+        float wet = 1. - .74*smoothstep(5.6,8.6,length(vLock.xy));
+        float rails = aperture(ray, vec2(height,d-.198), blur)
+                    + aperture(ray, vec2(height,d+.198), blur);
+        float under = aperture(ray, vec2(1.681-h,rail-y), blur);
+        float eyeLight = mix(rails,.85*under,row);
+        // A row of windows forms a cooler reflection at eye level.
+        // Match the same width and nominal cadence as the liner.
+        float dist = max(.04,uBins.z - sign(ray.z)*y);
+        float run = dist / max(.04,abs(ray.z));
+        float pitch = uBins.x==uBins.y ? .542 : .635;
+        vec2 gap = vec2((fract((behind-ray.x*run)/pitch)-.5)*pitch, h+ray.y*run-.98);
+        vec2 bound = vec2(.12,.18)*(pitch/.542);
+        float smudge = .027+blur*run;
+        vec2 pane = gap/(bound+smudge);
+        float area = (bound.x*bound.y)/((bound.x+smudge)*(bound.y+smudge));
+        float windowLight = area * smoothstep(.15,.67,abs(ray.z)) *
+          (1.-smoothstep(.43,1.04,dot(pane,pane))) * (1.-smoothstep(1.,4.,toneMappingExposure));
+        float fresnel = .64 + .32*pow(1.-max(.0,dot(normal,v)),3.);
+        highlight += wet*fresnel*(eyeLight + windowLight * vec3(.63,.9,1.25));
+      }
     #endif
     totalEmissiveRadiance += highlight * vec3(1.,.93,.84) * clamp(lamp+.30, .25, 1.63) * vEntry / toneMappingExposure;
   }

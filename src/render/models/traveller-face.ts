@@ -118,24 +118,27 @@ function eyes(s: Surface, hair: number, build:Character, points:Float32Array) {
   const variant = build.iris, surface = browSurface(points);
   const [ex,, ez] = data.eye.map(v => v / 100);
   const iris: Tint = variant < 0.23 ? [.051,.14,.16] : variant < .37 ? [.124,.156,.082] : [.125,.055,.023];
-  const segments = 24;
+  const segments = 32;
   for (const side of [-1,1]) {
-    // A shallow cap of sclera sits behind the eyelids. The pupil, iris and
-    // catchlight sit on that same sphere, with a dark limbal ring.
-    const centre = s.point(side*ex, 0, ez+15.6, -1, 1,[.004,.003,.003]);
+    // A shallow corneal bulge over a deeper, pigmented iris. Store the
+    // local meridian in the two free expression channels for the wet
+    // surface normal. No white dot painted into the iris.
+    const centre = s.point(side*ex, .3, ez+16.24, -1, 1,[.004,.003,.003]);
     s.attributes[centre*3+2] = 1;
     action(s,centre,4);
     let prior = -1;
-    for (const [r, colour] of [[2.66,[.006,.005,.004]], [2.9,iris], [5.4,iris],
-        [5.8,[.019,.016,.016]], [6.15,[.415,.392,.347]], [9,[.365,.347,.306]], [13,[.265,.232,.215]], [15.25,[.183,.115,.113]]] as [number, Tint][]) {
+    for (const [r, colour] of [[2.28,[.006,.005,.004]], [2.56,iris], [3.9,iris], [5.32,iris],
+        [5.68,[.019,.016,.016]], [6.16,[.403,.369,.346]], [9,[.365,.347,.306]], [13,[.265,.232,.215]], [15.25,[.183,.115,.113]]] as [number, Tint][]) {
       const first = s.slots.length;
       for (let i = 0; i < segments; i++) {
         const t = TAU * i / segments;
         const x = r * Math.cos(t), y = r * Math.sin(t);
-        const highlight = spot((x+2.4)/1.27, (y-1.65)/1.24);
-        const pt = s.point(side*ex+x, y+.3, ez + Math.sqrt(15.6**2 - r*r) - .68*Math.max(0,r-8.5), -1, .83 - .035*y,
-          colour.map(c => c*(1+(r<5.6?.20*Math.sin(t*23):0)) + highlight*.74) as Tint);
-        action(s,pt,4);
+        const fibre = .20*Math.sin(13*t+variant*6) + .16*Math.cos(7*t-r*.28);
+        const relief = r<=5.4 && r>=2.5 ? 1+fibre-(r>5?.20:0) : 1;
+        const dome = .64 * Math.max(0,1-r*r/39);
+        const pt = s.point(side*ex+x, y+.3, ez + Math.sqrt(15.6**2 - r*r) + dome - .68*Math.max(0,r-8.5),
+          -1, (.83-.032*y)*relief, colour);
+        action(s,pt,4,x,y);
         s.attributes[pt*3+2] = clamp((13-r)/6);
       }
       if (prior >= 0) s.stitch(prior, first, segments);

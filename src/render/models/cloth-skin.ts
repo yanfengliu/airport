@@ -19,6 +19,7 @@ vec3 drape(vec3 moved, vec4 p, int f) {
   return mix(moved, second, mod(portrait.w,256.)/255.);
 }
 vec3 drapeNormal(vec3 n, int b, int f) {
+  n = surfaceNormal(n);
   vec3 moved = posedNormal(n,b,f);
   if (!sewn()) return moved;
   return mix(moved, posedNormal(n, int(portrait.w/256.), f), mod(portrait.w,256.)/255.);

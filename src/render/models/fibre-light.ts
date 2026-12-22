@@ -75,6 +75,15 @@ export const daylightGlint = `
 #ifdef COMBED_HAIR
   #if NUM_DIR_LIGHTS > 0
     vec3 skyGlint = glint(directionalLights[0].direction, normalize(vViewPosition), normal, diffuseColor.rgb);
+    #ifdef PORTRAIT_SKIN
+      if (vLock.w < -2.5) {
+        vec3 v = normalize(vViewPosition);
+        vec3 incoming = directionalLights[0].direction;
+        float energy = max(0.,dot(reflect(-v,normal),incoming));
+        float spread = 1.+min(240.,.86*dot(vViewPosition,vViewPosition));
+        skyGlint += (1.7/spread)*pow(energy,230./spread) * smoothstep(.0,.38,dot(normal,incoming));
+      }
+    #endif
     #ifdef CABIN_LIGHT
       skyGlint *= daylight;
     #endif

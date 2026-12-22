@@ -41,6 +41,22 @@ if (portrait.z > 0.) {
 p.x *= 1. + (.101 * trait - .0505) * portrait.y;
 `;
 
+// Approximate the central 7.8 mm radius tear film. Outside the limbus
+// the normal rejoins the sclera. Preserve the same meridian through
+// the transition between the standing and seated vertex buffers.
+export const cornea = `
+vec2 meridian() {
+  return (mod(floor(-portrait.w/vec2(1.,128.)),128.) - 64.) * .2;
+}
+vec3 surfaceNormal(vec3 n) {
+  if (portrait.w > -8388608.) return n;
+  vec2 xy = meridian();
+  float r = length(xy);
+  vec3 dome = normalize(vec3(xy,sqrt(max(12.,60.84-r*r))));
+  return mix(dome,n,smoothstep(4.9,7.8,r));
+}
+`;
+
 // Carry the local point in the same varying as the hair tangent. Wrapping
 // a little warm diffuse around the bridge of the nose softens the abrupt
 // change between sun and shade. Thin, convex skin sees the strip source
@@ -49,6 +65,7 @@ export const tissue = `
 if (portrait.w < 0.) {
   float area = floor(-portrait.w/2097152.);
   vLock = vec4(position, area==4. ? -3. : area==3. ? -2. : -1.);
+  if (area == 4.) vLock.xy = meridian();
 }
 `;
 
@@ -63,10 +80,22 @@ vec3 warmBounce(vec3 l, vec3 v, vec3 n, vec3 pigment) {
   float glaze = max(0., dot(n,h));
   float eye = smoothstep(2.1,2.8,-vLock.w);
   float lip = smoothstep(1.,1.85,-vLock.w) * (1.-eye);
-  float gloss = (.024+.016*lip)*pow(glaze,24.) + eye*.71*pow(glaze,181.);
+  float gloss = (.024+.016*lip)*pow(glaze,24.) * (1.-eye);
   gloss *= smoothstep(-.25,.5,side) * (.75 + pow(1.-facing,3.));
   vec3 tint = sqrt(max(pigment,vec3(0.)));
   vec3 warm = vec3(.07,.025,.014)*tint * (1.-abs(side)) * (1.-eye);
   return warm + gloss;
+}
+// Two finite sources. Broaden their footprints as a highlight shrinks
+// below a pixel. Conserve its energy by lowering its peak.
+float aperture(vec3 r, vec2 offset, float blur) {
+  vec2 ray = r.yz;
+  float radial = max(.01,length(ray));
+  vec2 toward = offset * inversesqrt(max(.006,dot(offset,offset)));
+  float side = dot(ray, vec2(-toward.y,toward.x));
+  float width = .048 + .026 / max(.3,length(offset));
+  float area = width*width + blur*blur;
+  return smoothstep(0.,.17,dot(ray,toward)) * exp2(-1.6*side*side/area)
+       * width * inversesqrt(area) * smoothstep(.08,.65,radial);
 }
 `;
