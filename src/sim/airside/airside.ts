@@ -410,6 +410,7 @@ export class Airside {
     if (this.now >= this.nextHousekeeping) {
       this.nextHousekeeping = this.now + 5;
       this.schedule();
+      if (this.tower.closed.size) this.recheckDepartures();
       this.turnarounds();
       this.tower.tidy(this.now);
     }
@@ -565,6 +566,7 @@ export class Airside {
       }
       if (this.tower.setPaired(paired)) this.event('runways', paired ? 'Paired approaches resume on the parallel runways' : 'Cloud too low for paired approaches: one arrival stream', -1);
     });
+    if (this.tower.closed.size) this.recheckDepartures();
   }
 
   /** Close a runway to new movements, or open it again. What is already cleared onto it goes on. */
@@ -574,7 +576,15 @@ export class Airside {
       if (closed) this.tower.closed.add(runway);
       else this.tower.closed.delete(runway);
     });
-    this.event('runways', closed ? `Runway ${runway} closed to new traffic: aircraft already on their way to it still use it` : `Runway ${runway} open again`, -1);
+    this.event('runways', closed ? `Runway ${runway} closed to takeoffs and landings. Existing clearances stand.` : `Runway ${runway} open again`, -1);
+    this.recheckDepartures();
+  }
+
+  /** Retry blocked routes in the same order as ground control grants movement. */
+  private recheckDepartures(): void {
+    const outbound = this.aircraft.filter((a) => a.phase === 'pushback' || a.phase === 'starting' || a.phase === 'taxiOut');
+    outbound.sort((a, b) => a.mover.rank - b.mover.rank);
+    for (const aircraft of outbound) aircraft.recheckRunway(this.svc);
   }
 
   /**

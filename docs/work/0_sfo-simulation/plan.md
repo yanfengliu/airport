@@ -13,6 +13,8 @@ The baseline shows a rectangular change of terrain at the edge of the map, repea
 
 The first repair restores the International podium trim at a pair of offset walls. The regression ray misses with the former 5 cm tolerance and hits the trim 6.41 m above the ground with the 5 mm tolerance. The visual timing check now bounds its GPU queries and the test scheduler reserves its final group for the airside day even on a single worker.
 
+Departures can change taxi routes after pushback. Ground control preserves the current movement and stopping distance and refuses a new route if it would create a cycle of waiting aircraft. Tests cover all runway closure combinations in both plans, a closure while a jet is turning onto the strip, the last available turn and reopening. The 08:00 run closing 01R at 08:23 and reopening at 08:50 saw 77 landings and 49 departures in three hours. Switching to storm at 11:00 and closing 28L at 13:00 saw 207 landings and 166 departures over six hours. Both runs had zero runway conflicts, contacts and out-of-order reservations.
+
 ## Problem and outcome
 
 The repository is empty. The owner asked for a realistic simulation of San Francisco International Airport, "including but not limited to graphics, traffic, orchestration, airplanes, travelers, staff, the highway coming in and out, luggage, security, shops", built to a plan that is then kept, under the fleet rules.
@@ -196,7 +198,7 @@ A browser application that opens on the running airport, built from OpenStreetMa
 Where the work falls short of the scope as written, or of what the reviewers asked:
 - **Bags** move individually from check-in to a departing hold and from an arriving hold to a carousel and their owner. Through-checked domestic transfers go to the connecting flight. International onward recheck remains open. The baggage room shows an illustrative cart-to-intake replay.
 - **Staff** hand over their posts at each shift, but new staff appear at their posts rather than walking in.
-- **A runway closed** takes no new traffic; departures already sent to it still use it (review finding F1, by design: re-planning a taxiing departure's claimed way mid-journey is not something the ground model does).
+- **Runway closures** reroute departing aircraft through the mapped forward taxiways. An aircraft with no way forward, such as a widebody at the last F2 turn to 28L, holds until the runway reopens. Tower clearances already issued remain valid. See the December 22 checks above.
 - **Road junctions**: traffic crossing inside a junction is not kept apart; the lights and merges are (F78).
 - **Tuning numbers**: the tower's, the slots', the schedule's, the weather's and the staff's are in `src/sim/config.ts`, as `AGENTS.md` asks; about seventy in the ground traffic, roads, trains and terminals are still in their modules (F8).
 - **Road errands** at the curbs follow flight loads and actual gate arrival times. Individual cars and traveller parties still have separate identities. Garage trips retain their traffic profile.
@@ -204,4 +206,4 @@ Where the work falls short of the scope as written, or of what the reviewers ask
 - **The edge of the map** shows in the widest views; the camera no longer looks past it.
 - **Customs flights** are parked at gates with no customs hall when the international terminal's are taken (31 of 130 a day on seed 7, at B, C, D and F), and their passengers walk off the bridge and are moved to the customs hall at A or G. The map has 24 contact stands at A and G, of which 17 are usable, against 42 customs aircraft on the ground at the evening peak: aircraft on long stays towed off the gates, or buses from remote stands to the customs halls, would settle it (found 2026-12-03).
 
-Follow-ups proposed to the owner: re-planning a departure to another runway when its runway closes; the remaining tuning numbers into the config, checked by unchanged checksums; crossing traffic inside road junctions.
+Remaining follow-ups include consolidating tuning numbers in the config and resolving crossing traffic inside road junctions.

@@ -253,6 +253,68 @@ export class Traffic {
     for (let i = 0; i < mover.entered; i += 1) this.unwant(mover, next.tiles[i]);
   }
 
+  /**
+   * Change a departure's route in place, keeping a valid order for all journeys.
+   * During a push only the following path changes. Taxiing, the replacement starts under the
+   * aircraft at its present speed and must be free through its braking distance.
+   */
+  redirect(mover: Mover, path: Path, through: number): boolean {
+    const old = mover.path;
+    if (!old || mover.rank < 0 || mover.rests || this.restingOn(mover, path) !== -1) return false;
+
+    // A new want on another aircraft's ground puts its holder ahead of us. Anyone who wants
+    // ground we hold has to stay behind, as does anyone who depends on them, and so on.
+    // A holder in that set would close a cycle. Refuse before changing a single claim.
+    const holders = new Set<Mover>();
+    let last = mover.rank;
+    for (const tile of path.tiles) {
+      const id = this.holder[tile];
+      if (id === -1 || id === mover.id) continue;
+      const holder = this.movers.get(id)!;
+      holders.add(holder);
+      last = Math.max(last, holder.rank);
+    }
+    const behind = [mover];
+    const pass: Mover[] = [];
+    for (let rank = mover.rank + 1; rank <= last; rank += 1) {
+      const other = this.order[rank];
+      if (behind.some((m) => this.holdsWantedBy(m, other))) {
+        if (holders.has(other)) return false;
+        behind.push(other);
+      } else pass.push(other);
+    }
+    let take = 0;
+    if (!mover.next) {
+      while (take < path.tiles.length && path.from[take] <= through) {
+        const tile = path.tiles[take++];
+        if (this.inTheWay(mover, tile) !== -1 || pass.some((m) => this.wants(m, tile))) return false;
+      }
+    }
+
+    // Commit the new order and exchange the old wants for the new ones together.
+    if (pass.length) {
+      const first = mover.rank;
+      this.order.splice(first, last - first + 1, ...pass, ...behind);
+      for (let rank = first; rank <= last; rank += 1) this.order[rank].rank = rank;
+    }
+    if (mover.next) {
+      for (const tile of mover.next.tiles) this.unwant(mover, tile);
+      mover.next = path;
+      this.want(mover, old, mover.entered);
+      this.want(mover, path, 0);
+    } else {
+      for (let i = mover.entered; i < old.tiles.length; i += 1) this.unwant(mover, old.tiles[i]);
+      const speed = mover.v;
+      this.put(mover, path, mover.startAt);
+      mover.v = speed;
+      while (mover.entered < take) this.take(mover, path.tiles[mover.entered++]);
+      this.want(mover, path, mover.entered);
+      mover.firm = false;
+      mover.nextAsk = 0;
+    }
+    return true;
+  }
+
   /** The journey is over and the aircraft stays where it is, holding the ground under it. */
   finish(mover: Mover): void {
     this.dropJourney(mover);

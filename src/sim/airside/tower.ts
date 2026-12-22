@@ -342,6 +342,7 @@ export class Tower {
   /** What is in the way of a landing, in a word, or null when the runway is clear. */
   private landingBlockedBy(aircraft: number, end: string): string | null {
     const runway = this.runwayOf(end);
+    if (this.closed.has(runway.id)) return 'runway closed';
     if (runway.cleared !== null) return 'departure lining up';
     for (const [id, occupant] of runway.occupants) {
       if (id === aircraft) continue;
@@ -377,9 +378,8 @@ export class Tower {
 
   /**
    * The runway ends a departure may use, the long runways for the big aircraft: the plan's open
-   * ones, not sorted. With all of them closed, the plan's others that are long enough for it. A
-   * big aircraft with none of those waits at its stand; a small one, failing all, takes the
-   * closed ones: it has to leave from somewhere.
+   * ones, not sorted. With all of them closed, the plan's others that are long enough for it.
+   * With none it can use, the aircraft waits for a runway to reopen.
    */
   departureEndsFor(body: BodyClass): readonly string[] {
     const big = body === 'wide' || body === 'super';
@@ -387,8 +387,7 @@ export class Tower {
     const open = own.filter((end) => this.open(end));
     if (open.length) return open;
     const shortest = shortestRunway(body);
-    const other = (big ? this.plan.departures : this.plan.longDepartures).filter((end) => this.open(end) && this.net.runwayEnds.get(end)!.runway.length >= shortest);
-    return other.length ? other : big ? [] : own;
+    return (big ? this.plan.departures : this.plan.longDepartures).filter((end) => this.open(end) && this.net.runwayEnds.get(end)!.runway.length >= shortest);
   }
 
   /** The runway ends a departure may use, the one with the shortest queue first. */
@@ -399,6 +398,7 @@ export class Tower {
   /** May the aircraft at the hold line enter the runway and line up? */
   mayLineUp(aircraft: number, end: string, now: number, lineUpSeconds: number, rollSeconds: number): boolean {
     const runway = this.runwayOf(end);
+    if (this.closed.has(runway.id)) return this.deny('runway closed');
     let mine = runway.asking.get(aircraft);
     if (!mine) {
       mine = { since: now, last: now, failed: -Infinity };
@@ -483,6 +483,12 @@ export class Tower {
    */
   mayTakeOff(aircraft: number, end: string, now: number, wake: WakeClass, rollSeconds: number, toCrossings: { across: string; from: number; to: number }[]): boolean {
     const runway = this.runwayOf(end);
+    // A closure honours a line-up clearance already taken. The aircraft still needs every
+    // normal departure check, including the wake gap and any active crossing.
+    if (this.closed.has(runway.id)) {
+      const here = runway.occupants.get(aircraft);
+      if (runway.cleared !== aircraft || here?.kind !== 'linedUp' || here.end !== end) return this.deny('runway closed');
+    }
     for (const [id, occupant] of runway.occupants) {
       if (id === aircraft) continue;
       const p = this.position(id);

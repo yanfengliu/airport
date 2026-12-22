@@ -454,9 +454,15 @@ try {
   await run(2000);
   await check('clear weather clears it again', (await sfo('window.__sfo.layers()')).haze < 0.05);
 
-  // Runways and checkpoints. A closed runway takes no new departures; those already on their way
-  // to it still use it, by design. So the clock runs on twenty minutes and every departure sent
-  // on its way after the closure is looked at, not just the list the tower would choose from.
+  // Include aircraft already on their way without a line-up clearance. Hold the clock
+  // between reading the queue and pressing the closure button.
+  await page.click('[data-speed="0"]');
+  const taxiingAtClosure = await page.evaluate(() => {
+    const { aircraft, tower } = window.__sfo.sim().airside;
+    const cleared = tower.runwayOf('01R').cleared;
+    return aircraft.filter(a => ['pushback', 'starting', 'taxiOut'].includes(a.phase) && a.runwayEnd === '01R' && a.id !== cleared)
+      .map(a => a.visit.id);
+  });
   await page.click('[data-runway="01R/19L"]');
   await run(300);
   const closedRunway = await sfo('window.__sfo.ops()');
@@ -464,15 +470,19 @@ try {
   await page.click('[data-speed="60"]');
   await run(20_000);
   await page.click('[data-speed="1"]');
-  const sentOff = await page.evaluate((at) => {
+  const sentOff = await page.evaluate(([at, earlier]) => {
     const sim = window.__sfo.sim();
     const since = at ?? Infinity;
     const sent = [...sim.airside.book.visits.values()].filter((v) => v.offBlockAt > since);
-    return { minutes: (sim.time - since) / 60, sent: sent.length, toClosed: sent.filter((v) => v.departureRunway === '01R').map((v) => v.rotation.depFlight) };
-  }, closedAt);
+    const bad = earlier.filter(id => {
+      const v = sim.airside.book.visits.get(id);
+      return !v || (v.departureRunway === '01R' && Number.isFinite(v.airborneAt));
+    });
+    return { minutes: (sim.time - since) / 60, sent: sent.length, bad, toClosed: sent.filter((v) => v.departureRunway === '01R').map((v) => v.rotation.depFlight) };
+  }, [closedAt, taxiingAtClosure]);
   await check(
     'closing 01R sends no new departures to it',
-    closedRunway.runways.find((r) => r.id === '01R/19L').closed && !closedRunway.departing.includes('01R') && closedAt !== null && sentOff.sent >= 3 && sentOff.toClosed.length === 0,
+    closedRunway.runways.find((r) => r.id === '01R/19L').closed && !closedRunway.departing.includes('01R') && closedAt !== null && sentOff.sent >= 3 && sentOff.toClosed.length === 0 && sentOff.bad.length === 0,
     `taking off from ${closedRunway.departing.join(' ')}; ${sentOff.sent} departures pushed back in the ${Math.round(sentOff.minutes)} minutes after the closure, ${sentOff.toClosed.length} of them for 01R${sentOff.toClosed.length ? `: ${sentOff.toClosed.join(' ')}` : ''}`,
   );
   await page.click('[data-runway="01R/19L"]');
