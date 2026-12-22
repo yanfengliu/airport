@@ -255,7 +255,7 @@ export class PeopleLayer {
 
   selectedCarryOn?: number;
   claims: ClaimProvider | null = null;
-  counters: Pick<Terminals, 'counterParty'> & Partial<Pick<Terminals, 'activeCheckout'>> | null = null;
+  counters: Pick<Terminals, 'counterParty'> & Partial<Pick<Terminals, 'activeCheckout' | 'checkinDesk'>> | null = null;
   private readonly payments: Payments;
   private readonly passes: MobilePasses;
   cafeCups?: CafeCups;
@@ -855,6 +855,7 @@ export class PeopleLayer {
       const pass = scan && presentPass(scan, size, this.time, facing);
       const cases = this.claims?.passengerCases(id, this.time);
       const owned = this.inHand(id, cases, people.h[id]);
+      const operator = people.role[id] === ROLE.agent && !walking ? this.counters?.checkinDesk?.(id, serial) : undefined;
       const ringing = partyAct && people.doing[id] === DOING.ring;
       const checkout = atTill || ringing ? this.counters?.activeCheckout?.(id, serial) : undefined;
       const reach = CONFIG.concessions.checkout.reachSeconds;
@@ -890,6 +891,9 @@ export class PeopleLayer {
           goalX = seats[seat * 3];
           goalY = seats[seat * 3 + 1];
           targetFace = seats[seat * 3 + 2];
+        } else if (operator) {
+          // This post is fixed relative to a physical keyboard.
+          constrained = true;
         } else if (atTill?.[member]) {
           // Leave the lead traveller facing the register or the next
           // customer. Companions turn in towards them as they settle.
@@ -1132,7 +1136,7 @@ export class PeopleLayer {
           const px = at?.x ?? mx, py = at?.y ?? my, ph = at?.height ?? feet;
           // Subtle personal torso posture and stride rhythm for free-handed walkers (kept 0 with
           // bags or on jet bridges so every luggage handle grip and doorway ray stays exact).
-          const freeHanded = !memberSeated && !fitted && !people.bridge[id] && style === undefined && !owned?.length;
+          const freeHanded = !memberSeated && !operator && !fitted && !people.bridge[id] && style === undefined && !owned?.length;
           const hipPitch = freeHanded
             ? (memberWalking ? pose.traits.gaitLean + pose.traits.gaitBob * Math.sin(cycle * Math.PI * 4) : pose.traits.gaitLean * 0.5)
             : 0;
@@ -1154,7 +1158,7 @@ export class PeopleLayer {
                 style, tow,
                 speed: size === 1 ? partySpeed : pose.speed,
                 walking: memberWalking, running: gaitClip === 'run' || gaitClip === 'pullRightRun',
-              }, frame, weight);
+              }, frame, weight, operator);
               if (gaitModel) gaitFrame = crowd.count;
             }
           }

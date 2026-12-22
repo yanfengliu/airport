@@ -2,11 +2,14 @@
 // When close walkers need a live pose, submit one row per instance instead.
 import { DataTexture, FloatType, RGBAFormat, type Material } from 'three';
 import { Crowd, type Model } from '../models/library.ts';
+import { ease } from '../models/cabin-rig.ts';
+import { DeskMotion, type DeskVisit } from '../models/desk-motion.ts';
 import { GroundMotion, GroundTracks, type GroundSample } from './gait-motion.ts';
 export { GroundTracks };
 
 export class WalkingCrowd extends Crowd {
   private motion?: GroundMotion;
+  private desk?: DeskMotion;
   private readonly tracks: GroundTracks;
   private readonly privateTracks: boolean;
   private dynamic?: Model;
@@ -54,10 +57,18 @@ export class WalkingCrowd extends Crowd {
   }
 
   /** Call immediately before add(). The case uses the same matrix row as the hand. */
-  gait(p: GroundSample, frame: number, weight: number): Model | undefined {
+  gait(p: GroundSample, frame: number, weight: number, operator?: DeskVisit): Model | undefined {
     if (weight <= 0 || this.count >= this.capacity || !this.model.info.poses?.[p.clip]?.[1]) return;
     this.motion ??= new GroundMotion(this.model, this.tracks);
-    const pose = this.motion.sample(p);
+    let pose = this.motion.sample(p);
+    if (operator) {
+      const settled = this.tracks.take(p.key, this.width).settled;
+      const amount = ease((p.time - settled - .23) / .76);
+      if (amount) {
+        this.desk ??= new DeskMotion(this.model);
+        pose = this.desk.fit(pose, p.size, p.time, operator, amount);
+      }
+    }
     this.reserve(this.count + 1);
     const dest = this.dynamic!.poses!, offset = this.count * this.width;
     if (weight === 1) dest.set(pose, offset);

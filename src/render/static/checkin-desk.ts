@@ -7,6 +7,7 @@ import { checkinFeed, checkinReturn, FEED_SECONDS } from '../dynamic/checkin-cas
 import { MeshBuilder, box, rgb, shade, type RGB } from '../builder.ts';
 import type { Fitting } from '../../sim/terminal/fittings.ts';
 import type { Terminals } from '../../sim/terminal/terminals.ts';
+import { deskWork, keyboard, keyId, keyX, keyZ } from '../models/desk-motion.ts';
 import { counterBays, deskDisplays, deskSignal, displayMesh, type CounterBay } from './checkin-signs.ts';
 
 const steel = rgb(0xa9b5bc), alloy = rgb(0x687984), dark = rgb(0x192535), rubber = rgb(0x212835);
@@ -35,8 +36,8 @@ export function checkinGeometry(model: T.BufferGeometry, overhead: boolean) {
   const {position:p, slot} = model.attributes, index = model.getIndex()!;
   // In the added geometry the UV channel selects a finish. This keeps a
   // row of mixed metals, laminate and rubber in a single instanced draw.
-  const vertex = (x:number,y:number,z:number,c:RGB,kind:number) =>
-    b.vertex(x,-z,y,0,0,0,c,kind,0);
+  const vertex = (x:number,y:number,z:number,c:RGB,kind:number,key=0) =>
+    b.vertex(x,-z,y,0,0,0,c,kind,key);
   const copy = (i:number,c:RGB,kind:number) => vertex(p.getX(i),p.getY(i),p.getZ(i),c,kind);
   for (let k=0; k<index.count; k+=3) {
     const i=index.getX(k), j=index.getX(k+1), m=index.getX(k+2);
@@ -47,7 +48,7 @@ export function checkinGeometry(model: T.BufferGeometry, overhead: boolean) {
   const catalogVertices = b.vertexCount;
   // A folded sheet or moulding. Chamfer the visible corners and return
   // the front lip to catch the task light at a grazing angle.
-  function part(x:number,y:number,z:number,w:number,h:number,d:number,c:RGB,kind=plain,r=0) {
+  function part(x:number,y:number,z:number,w:number,h:number,d:number,c:RGB,kind=plain,r=0,key=0) {
     const a=w/2, u=h/2;
     const ring = (offset:number, depth:number) => {
       const wx=a-offset, hy=u-offset;
@@ -56,7 +57,7 @@ export function checkinGeometry(model: T.BufferGeometry, overhead: boolean) {
         [-wx+bevel,-hy],[wx-bevel,-hy],[wx,-hy+bevel],[wx,hy-bevel],
         [wx-bevel,hy],[-wx+bevel,hy],[-wx,hy-bevel],[-wx,-hy+bevel],
       ] : [[-wx,-hy],[wx,-hy],[wx,hy],[-wx,hy]];
-      return points.map(([dx,dy])=>vertex(x+dx,y+dy,z+depth,c,kind));
+      return points.map(([dx,dy])=>vertex(x+dx,y+dy,z+depth,c,kind,key));
     };
     const lip = Math.min(d*.2,r*.3,.003);
     const back=ring(0,-d/2), edge=ring(0,d/2-lip), front=lip ? ring(lip,d/2) : edge;
@@ -96,9 +97,23 @@ export function checkinGeometry(model: T.BufferGeometry, overhead: boolean) {
   // receipt chute and a rubber comfort mat in the agent's footwell.
   part(-.575,1.258,.651,.155,.15,.053,housing,plain,.008);
   part(-.575,1.359,.655,.327,.041,.015,dark,grille);
-  part(-.575,.799,.485,.325,.038,.145,housing,plain,.013);
-  part(-.575,.821,.485,.304,.009,.13,rubber,keys);
-  part(-.333,.799,.495,.061,.038,.086,dark,plain,.012);
+  // A pull-out keyboard on two brackets, screwed to the worktop. At
+  // the back of the desk a standing agent could not reach the keys.
+  const k = keyboard;
+  for (const x of [-.766,-.288]) {
+    part(x,.788,.467,.06,.016,.114,alloy,brushed);
+    part(x,.861,.477,.034,.13,.041,steel,brushed);
+    part(x,.917,.311,.024,.028,.369,alloy,brushed);
+    part(x,.931,.227,.019,.015,.32,steel,brushed);
+  }
+  part(-.523,.942,k.z+.009,.51,.018,.159,housing,plain,.005);
+  part(k.x,.960,k.z,.321,.018,.137,dark,plain,.003);
+  for (let row=0; row<k.rows; row++) for (let col=0; col<k.columns; col++) {
+    part(keyX(col), k.top-.0045, keyZ(row), k.dx-.0019, .009, k.dz-.0019,
+      row<1 || col===0 || col===15 ? dark : rubber,keys,0,keyId(col,row));
+  }
+  part(k.mouse,.9695,k.z,.058,.037,.093,dark,plain,.016);
+  part(k.mouse,.983,k.z-.002,.003,.009,.038,housing,plain);
   part(-.075,.864,.508,.228,.016,.006,dark,plain);
   part(-.352,.00175,-.046,1.16,.0035,.90,rubber,rubberMat);
   if (overhead) {
@@ -186,10 +201,14 @@ const deskFinish = `
     diffuseColor.rgb *= border*(.91+.24*wear-.39*groove*(1.-smoothstep(.085,.35,width)));
     roughnessFactor = .77-.19*wear;
   } else if (surface == ${keys}) {
-    vec2 size = change.xz/vec2(.019,.022);
-    vec2 uv = abs(fract((q.xz+vec2(.575,.485))/vec2(.019,.022))-.5);
-    float key = 1.-smoothstep(.29,.46,max(uv.x,uv.y));
-    diffuseColor.rgb += vec3(.048,.06,.065)*key*(1.-smoothstep(.25,.55,max(size.x,size.y)));
+    // A short pale legend near the back left of each cap. Fade ink
+    // below a pixel instead of shimmering as the eye pulls away.
+    vec2 pitch = vec2(${keyboard.dx},${keyboard.dz});
+    vec2 uv = fract((q.xz-vec2(${keyboard.x},${keyboard.z}))/pitch);
+    vec2 size = change.xz/pitch;
+    vec2 glyph = abs(uv-vec2(.68,.68));
+    float letter = 1.-smoothstep(.064,.095+length(size),max(.56*glyph.x,glyph.y));
+    diffuseColor.rgb += vec3(.29,.323,.34)*letter*(1.-smoothstep(.09,.32,max(size.x,size.y)));
   } else if (surface == ${caution}) {
     float u = (q.x+q.y)*11.;
     float w = clamp((change.x+change.y)*5.5,.018,.45);
@@ -210,8 +229,12 @@ export function deskMaterial() {
   material.name = 'Check-in millwork';
   material.onBeforeCompile = shader => {
     const variables = 'varying vec4 vCounter; varying vec4 vJob;\n';
-    shader.vertexShader = variables+'attribute vec3 deskMotion;\n'+shader.vertexShader.replace('#include <begin_vertex>',`
+    shader.vertexShader = variables+'attribute vec3 deskMotion; attribute vec4 deskKeys;\n'+shader.vertexShader.replace('#include <begin_vertex>',`
       #include <begin_vertex>
+      if (uv.x == float(${keys})) {
+        if (uv.y == deskKeys.x) transformed.y -= deskKeys.y;
+        if (uv.y == deskKeys.z) transformed.y -= deskKeys.w;
+      }
       vCounter=vec4(position,uv.x);
       vJob=vec4(deskMotion, dot(instanceMatrix[3].xz,vec2(.75,.68)));
     `);
@@ -291,6 +314,7 @@ interface Station {
   feed: number;
   row: { returnTravel:number; stations: Station[] };
   motion?: T.InstancedBufferAttribute;
+  press?: T.InstancedBufferAttribute;
   slot: number;
 }
 
@@ -320,12 +344,15 @@ export function checkinCounters(terminal: Terminals, arrivals: boolean, model: T
       const motion = new T.InstancedBufferAttribute(new Float32Array(3*fixtures.length),3);
       motion.setUsage(T.DynamicDrawUsage);
       tile.setAttribute('deskMotion',motion);
+      const press = new T.InstancedBufferAttribute(new Float32Array(4*fixtures.length),4);
+      press.setUsage(T.DynamicDrawUsage);
+      tile.setAttribute('deskKeys',press);
       mesh.geometry = tile;
       mesh.material = material;
       mesh.computeBoundingSphere();
       fixtures.forEach((f,i) => {
         const station = byDesk.get(f);
-        if (station) { station.motion = motion; station.slot = i; }
+        if (station) { station.motion = motion; station.press = press; station.slot = i; }
       });
     },
     update(world:Terminals,time:number) {
@@ -341,10 +368,18 @@ export function checkinCounters(terminal: Terminals, arrivals: boolean, model: T
         // strokes. Removing a completed stroke changes only whole ribs.
         station.row.returnTravel+=returnPitch(age);
       }
-      for (const { bay, i, motion, slot, feed, row } of byDesk.values()) {
+      for (const { bay, i, motion, press, slot, feed, row } of byDesk.values()) {
         const server = world.queues.get(bay.place)?.servers[bay.server];
         display.change(i,deskSignal(server,time));
-        if (!motion) continue;
+        if (!motion || !press) continue;
+        const strokes = server?.arrived && server.serving >= 0 ? deskWork(server, time) : undefined;
+        const l = strokes?.left, r = strokes?.right;
+        const left = l?.travel ? l.key : 0, right = r?.travel ? r.key : 0;
+        const dl = Math.fround(l?.travel ?? 0), dr = Math.fround(r?.travel ?? 0);
+        if (left !== press.getX(slot) || right !== press.getZ(slot) || dl !== press.getY(slot) || dr !== press.getW(slot)) {
+          press.setXYZW(slot,left,dl,right,dr);
+          press.needsUpdate=true;
+        }
         const a=Math.fround(feed), b=Math.fround(row.returnTravel);
         if (motion.getX(slot)===a && motion.getY(slot)===b && motion.getZ(slot)===display.current[i]) continue;
         motion.setXYZ(slot,a,b,display.current[i]);

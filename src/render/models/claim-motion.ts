@@ -13,11 +13,14 @@ import { sleeveLining, sleeves } from './sleeves.ts';
  * original model and its shared vertex buffers intact. */
 function workingHands(model: Model): BufferGeometry {
   const source = model.geometry;
-  if (model.info.id !== foundryStaff.shop || !source.index) return source;
+  const { id } = model.info;
+  if ((id !== foundryStaff.shop && id !== foundryStaff.agent) || !source.index) return source;
   const { bone, slot } = source.attributes;
   const keep: number[] = [];
   const triangles = source.index.array;
-  const prop = (i: number) => bone.getX(i) === 13 && slot.getX(i) >= 13;
+  // The gate uniform also holds a rigid tablet through its resting
+  // palm. Keep the cuff, removing just the chassis and its marking.
+  const prop = (i: number) => bone.getX(i) === 13 && slot.getX(i) >= (id === foundryStaff.agent ? 27 : 13);
   for (let i = 0; i < triangles.length; i += 3) {
     const a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
     if (!(prop(a) && prop(b) && prop(c))) keep.push(a, b, c);
