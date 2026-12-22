@@ -19,9 +19,19 @@ export function readArchive(data: ArrayBuffer, classes: readonly Function[], ref
   const header = new TextDecoder().decode(new Uint8Array(data, 4, words[0]));
   const { strings, shapes, count, checksum }: Directory = JSON.parse(header);
   if (!Number.isInteger(count) || count < 1 || count > words.length ||
-      shapes.some(([kind, keys]) => !classes[kind] || keys.includes('__proto__'))) {
+      shapes.some(([kind, keys]) => !classes[kind] || !Array.isArray(keys) ||
+        keys.some(key => typeof key !== 'string' || key === '__proto__'))) {
     throw new Error('Invalid archive directory');
   }
+  // Wide records like vehicles and bags are read on every step. Adding
+  // their fields one by one puts them in dictionary mode in V8. Parse
+  // one blank per shape so it has space for all its fields like the
+  // literals used by new arrivals, then copy it for each record. Only
+  // the field names pass through JSON, never the values or references.
+  const blanks = shapes.map(([, keys]): Record<string, unknown> | undefined => {
+    if (keys.length < 20) return;
+    return JSON.parse(JSON.stringify(Object.fromEntries(keys.map(key => [key, null]))));
+  });
   const floats = new DataView(data);
   let at = Math.ceil((words[0] + 4) / 8) * 2;
   let next = refs.length;
@@ -41,7 +51,9 @@ export function readArchive(data: ArrayBuffer, classes: readonly Function[], ref
     }
     if (n >= tag.record) {
       const [kind, keys] = shapes[n - tag.record];
-      const item: Record<string, unknown> = kind ? Object.create(classes[kind].prototype) : {};
+      const blank = blanks[n - tag.record];
+      const item: Record<string, unknown> = blank ? { ...blank } : kind ? Object.create(classes[kind].prototype) : {};
+      if (blank && kind) Object.setPrototypeOf(item, classes[kind].prototype);
       refs[next++] = item;
       for (const key of keys) {
         const code = words[at];

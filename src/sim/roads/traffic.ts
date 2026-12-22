@@ -844,12 +844,13 @@ export class RoadTraffic {
       const a = approaches[i];
       // The lanes that lead into its own, further back: whoever is there is behind it.
       if (me >= 0 && i > me && i < approaches[me].end) continue;
+      const list = this.lanes[a.link][a.lane];
+      if (!list.length) continue;
       const otherLink = this.net.links[a.link];
       // A road whose light is not green has no turn to go first: its traffic is stopping at the line.
       if (a.link !== link.id && this.signals.light(otherLink) !== GREEN) continue;
       // Its own lane, here and on the links ahead: whoever is there it follows anyway.
       const own = i === me || (i < me && me < a.end);
-      const list = this.lanes[a.link][a.lane];
       const bound = a.via;
       // From the one nearest the lanes' end back, as far as the zone reaches.
       let filed: Vehicle | null = null;
@@ -1025,10 +1026,10 @@ export class RoadTraffic {
           accel = Math.min(accel, this.merging(vehicle, link, now, desired, holds));
           if (link.twins[lane].length) accel = Math.min(accel, this.parting(vehicle, link, lane, desired, true));
           // Someone ahead pulling out of this lane is still in it until they are across.
-          const leaving = this.leavingAhead(linkId, lane, vehicle.s, leader ? leader.s - vehicle.s : 200, vehicle);
+          const leaving = this.changing[linkId].length && this.leavingAhead(linkId, lane, vehicle.s, leader ? leader.s - vehicle.s : 200, vehicle);
           if (leaving) accel = Math.min(accel, follow(FOLLOW, vehicle.v, desired, leaving.s - leaving.length - vehicle.s, leaving.v, leaving.accel));
           // Pulling out of a lane, not into whoever is ahead in it before it is out of their way.
-          accel = Math.min(accel, this.outOfLane(vehicle, linkId, dt));
+          if (vehicle.fromLane !== lane) accel = Math.min(accel, this.outOfLane(vehicle, linkId, dt));
           // Ease off for someone who has asked to come in ahead.
           const guest = vehicle.letIn;
           if (guest) {
@@ -1111,7 +1112,7 @@ export class RoadTraffic {
         // need not keep its distance, only not touch (`outOfLane`). Either only while the two are
         // not yet clear of each other to one side.
         const lookSpan = s - vehicle.s + 1;
-        const other1 = this.leavingAhead(linkId, lane, vehicle.s, lookSpan, vehicle);
+        const other1 = this.changing[linkId].length && this.leavingAhead(linkId, lane, vehicle.s, lookSpan, vehicle);
         if (other1) {
           const room = other1.s - other1.length - TOUCHING;
           if (s > room) {
@@ -1119,7 +1120,7 @@ export class RoadTraffic {
             vehicle.v = Math.min(vehicle.v, other1.v);
           }
         }
-        const other2 = this.aheadInLaneLeft(vehicle, linkId, lookSpan);
+        const other2 = vehicle.fromLane !== lane && this.aheadInLaneLeft(vehicle, linkId, lookSpan);
         if (other2) {
           const room = other2.s - other2.length - TOUCHING;
           if (s > room) {
@@ -1561,6 +1562,7 @@ export class RoadTraffic {
       return;
     }
     // May: a faster lane within those that still lead the right way.
+    if (vehicle.laneLo === vehicle.laneHi) return;
     // Keep the approach lane through the crossing. A driver swapping for
     // a momentary gain here would need to cut across the queue to turn.
     if (link.junction >= 0 && (!link.signal || link.len - vehicle.s < link.hold + vehicle.length)) return;

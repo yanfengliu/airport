@@ -61,6 +61,7 @@ interface Request extends Approach {
 interface Crossings {
   group: Int32Array;
   enter: Int32Array;
+  toLine: Float64Array;
   reach: number;
   cache: Map<string, Movement>;
 }
@@ -97,7 +98,26 @@ function crossings(net: RoadNet): Crossings {
   for (const l of net.links) {
     if (group[l.to] !== group[l.from]) enter[l.id] = group[l.to];
   }
-  const data = { group, enter, reach, cache: new Map() };
+  // A lower bound from each link's end to the end of any link where
+  // the look ahead can encounter a crossing or signal. Include every
+  // exit, even those the lane or route cannot take. Each pass covers at
+  // least one more link, up to the same limit as the driver looks.
+  const toLine = Float64Array.from(net.links, l => l.signal || enter[l.id] >= 0 ? 0 : Infinity);
+  for (let i = 1; i < CONFIG.driving.trail; ++i) {
+    let changed = false;
+    for (const l of net.links) {
+      if (!toLine[l.id]) continue;
+      for (const c of l.next) {
+        const d = net.links[c.link].len + toLine[c.link];
+        if (d < toLine[l.id]) {
+          toLine[l.id] = d;
+          changed = true;
+        }
+      }
+    }
+    if (!changed) break;
+  }
+  const data = { group, enter, toLine, reach, cache: new Map() };
   known.set(net, data);
   return data;
 }
@@ -236,7 +256,7 @@ function leaveRoom(net: RoadNet, data: Crossings, turn: Approach, car: Approach,
 /** Stop lines still to wait at, in metres ahead of the front bumper. */
 export function crossingHolds(net: RoadNet, vehicles: readonly Vehicle[], stops: Stops): Map<Vehicle, number> {
   const data = known.get(net) ?? crossings(net);
-  const { reach, group, enter } = data;
+  const { reach, group, enter, toLine } = data;
   const requests = new Map<number, Request[]>();
   const holds = new Map<Vehicle, number>();
   const turns = new Map<number, Approach>();
@@ -303,6 +323,9 @@ export function crossingHolds(net: RoadNet, vehicles: readonly Vehicle[], stops:
       }
     }
     const look = Math.max(SIGNAL.zone + v.v * RULE.look, stoppingDistance(FOLLOW, v.v) + v.v * CONFIG.dt);
+    // Skip the lane-by-lane search only when even the shortest route
+    // cannot reach a line. Allow a metre for sums taken in reverse.
+    if (end + toLine[current.id] > look + reach + 1) continue;
     for (let i = 0; end <= look + reach && i < CONFIG.driving.trail; ++i) {
       if (link.id === v.stopLink && lane === link.lanes - 1 && (i || v.stopS > v.s)) break;
       if (link.signal && enter[link.id] < 0 && stops(v, link, end - link.hold)) break;

@@ -51,8 +51,8 @@ export interface Lanes {
 }
 
 /** The connections a way takes from a link, and the link each is taken from: scratch for `lanesFor`. */
-const CHAIN: Connection[] = [];
-const SOURCES: Link[] = [];
+const CHAIN = new Array<Connection>(LOOK_AHEAD);
+const SOURCES = new Array<Link>(LOOK_AHEAD);
 
 /**
  * Which lanes of `link` keep a driver `s` metres along it on its way, which is `route[at]` and
@@ -68,8 +68,7 @@ const SOURCES: Link[] = [];
 export function lanesFor(net: RoadNet, link: Link, s: number, route: readonly number[], at: number, stopLink: number, out: Lanes, length: number, pastCurbs = true): Lanes {
   // The connections the route takes from here, as far as the driver is thinking: the junctions
   // within the next few hundred metres. Sorting into lane any earlier wastes the other lanes.
-  CHAIN.length = 0;
-  SOURCES.length = 0;
+  let count = 0;
   let from = link.id;
   let reach = link.len - s;
   const look = lookDistance(link);
@@ -87,8 +86,8 @@ export function lanesFor(net: RoadNet, link: Link, s: number, route: readonly nu
     }
     const c = net.connection(from, nextId);
     if (!c) break;
-    CHAIN.push(c);
-    SOURCES.push(net.links[from]);
+    CHAIN[count] = c;
+    SOURCES[count++] = net.links[from];
     from = nextId;
     reach += net.links[nextId].len;
     if (nextId === stopLink) {
@@ -98,18 +97,23 @@ export function lanesFor(net: RoadNet, link: Link, s: number, route: readonly nu
   }
   let lo = 0;
   let hi = link.lanes - 1;
-  if (CHAIN.length) {
+  if (count) {
     // Backwards from the furthest junction: a lane is good if it can be taken into a good lane,
     // the one it runs into or one that opens beside that for it (`RoadNet.entryFirst`). Where
     // none can, the lanes that come in nearest to one are: the fewest lanes to cross once on
     // that road.
     let goodLo = curbLane >= 0 ? curbLane : 0;
     let goodHi = curbLane >= 0 ? curbLane : Infinity;
-    for (let k = CHAIN.length - 1; k >= 0; k -= 1) {
+    for (let k = count - 1; k >= 0; k -= 1) {
       const c = CHAIN[k];
       const into = net.links[c.link];
-      if (pastCurbs) goodHi = offKerb(net, into, goodLo, goodHi, length);
       const source = SOURCES[k];
+      // One lane gives every route the same answer on this link.
+      if (source.lanes === 1) {
+        goodLo = goodHi = 0;
+        continue;
+      }
+      if (pastCurbs) goodHi = offKerb(net, into, goodLo, goodHi, length);
       // On the way to a crossing choose a marked lane *before* entering
       // it. If no marked lane was reachable a short piece between two
       // carriageways can still admit a driver from another lane (leadsTo).
@@ -125,6 +129,14 @@ export function lanesFor(net: RoadNet, link: Link, s: number, route: readonly nu
       if (crossing && !source.pointed && Math.abs(c.turn) < RUNS_ON) {
         if (first < last && c.base < 0 && source.next.some(t => t.turn > RUNS_ON)) first++;
         if (first < last && c.base + last - c.lo >= into.lanes && source.next.some(t => t.turn < -RUNS_ON)) last--;
+      }
+      // With one candidate, or when every landing lane is good, none
+      // can be better than another. There is no extra kerb exception
+      // here: it requires the lane beside the kerb to be a candidate.
+      if (first === last || goodLo === 0 && goodHi >= into.lanes - 1) {
+        goodLo = first;
+        goodHi = last;
+        continue;
       }
       let newLo = -1;
       let newHi = -1;
@@ -238,7 +250,7 @@ export function drivable(net: RoadNet, from: number, route: readonly number[]): 
  */
 export function entryLane(net: RoadNet, c: Connection, lane: number, route: readonly number[], at: number, stopLink: number, length: number, pastCurbs = true): number {
   const landed = net.landingLane(c, lane);
-  if (c.opensLeft === 0 && c.opensRight === 0) return landed;
+  if ((!c.opensLeft || lane > c.lo) && (!c.opensRight || lane < c.hi)) return landed;
   const first = net.entryFirst(c, lane);
   const last = net.entryLast(c, lane);
   if (first === last) return landed;
