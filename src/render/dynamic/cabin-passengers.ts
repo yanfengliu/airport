@@ -25,7 +25,7 @@ import { JET_BRIDGE, sillPlateLength } from '../../shared/jet-bridge.ts';
 import { overheads, parkedCase } from '../models/cabin-bin.ts';
 import { binMotion, settleAtShelf } from '../models/bin-motion.ts';
 import { BIN_ACTION, binPhase } from '../models/bin-timing.ts';
-import { arrivingLids, cutawayWork } from '../models/cabin-retrieval.ts';
+import { arrivingLids } from '../models/cabin-retrieval.ts';
 import { checkSeat } from '../models/check-seat.ts';
 import { CrewSteps } from './crew-steps.ts';
 import { CabinPasses } from './cabin-pass.ts';
@@ -252,7 +252,7 @@ export class CabinPassengers {
     this.belts.begin();
     const bays = overheads(cabinOf(plane.type), cabin.level).bySeat;
     const retrieval = cabin.inbound ?
-      arrivingLids(cabin.inbound, bays, time, seat => lockers?.open(seat, 1, 0)) : undefined;
+      arrivingLids(cabin.inbound, bays, time, (seat, visible) => lockers?.open(seat, 1, visible ? 1 : 0)) : undefined;
     const c = Math.cos(plane.heading), s = Math.sin(plane.heading);
     for (const crowd of this.crowds.values()) crowd.begin();
     for (const { batch } of this.steps.values()) batch.begin();
@@ -359,7 +359,7 @@ export class CabinPassengers {
           settleAtShelf(last, rest, t, motion.stepped);
           motion.pose = last;
         }
-        lockers?.open(seat, motion.open, cutawayWork(t, lid));
+        lockers?.open(seat, motion.open, p.inbound && retrieval ? retrieval.cutaway(p.rider, t) : 1);
         const side = bay.locker.side, forward = -side * motion.x, left = side * motion.z;
         const ax = x + forward * c - left * s, ay = y + forward * s + left * c;
         const facing = plane.heading + side * Math.PI / 2;

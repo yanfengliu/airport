@@ -51,6 +51,31 @@ it('holds the right compartment using the stopped bridge clock and forgets later
   expect(cutawayWork(1, 'none')).toBe(0);
 });
 
+it('keeps the shared compartment and the next case in view while the first traveller leaves', () => {
+  const type = AIRCRAFT.B77W;
+  const visit = { rotation: { type: type.id, paxIn: type.seats }, deplaned: 0 } as Visit;
+  let serial = 0;
+  const cabin = new LandingCabin(visit, 1, { due: 100, seconds: 3 }, new Rng(7), () => 1, () => ++serial);
+  const bays = overheads(cabinOf(type), 0).bySeat;
+  const all = cabin.parties.flatMap(p => p.travellers);
+  for (const r of all) r.bagTime = 0;
+  const [first, next] = ['9G','9H'].map(label => all.find(p => p.route.seat.label === label)!);
+  for (const [i,r] of [first,next].entries()) {
+    r.bagTime = 5;
+    r.freeAt = 60 + i*7 + r.route.length / CONFIG.turnaround.cabin.aisleSpeed;
+  }
+  for (const [clock, expected] of [[61,true],[69,false],[63,false],[62,true],[60,true]] as const) {
+    const raised: string[] = [];
+    const pose = arrivingLids(cabin,bays,clock-CONFIG.dt,(seat,visible) => {
+      if (visible) raised.push(seat.label);
+    });
+    expect(raised).toEqual(expected ? ['9G'] : []);
+    expect(pose.cutaway(first,0)).toBe(1);
+    expect(pose.cutaway(next,1)).toBe(1);
+    expect(pose.cutaway(next,0)).toBe(0);
+  }
+});
+
 it('detects a door shutting, opening on its own, or obstructing the moving roller', () => {
   const open = [0, .1, .6, 1, 1];
   expect(doorChecks(open, true, 3)).toEqual([]);
