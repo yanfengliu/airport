@@ -5,6 +5,7 @@ import { beltLook, SeatedHead } from '../src/render/models/cabin-gaze.ts';
 import { cabinPassenger, cabinSit } from '../src/render/models/cabin-pose.ts';
 import { cabinSeats } from '../src/render/models/cabin-seats.ts';
 import { withClaimMotions } from '../src/render/models/claim-motion.ts';
+import { travellerFace } from '../src/render/models/traveller-face.ts';
 import { cabinOf } from '../src/shared/cabin.ts';
 import { SHELF } from '../src/shared/cabin-overheads.ts';
 import { CONFIG } from '../src/sim/config.ts';
@@ -25,7 +26,7 @@ it('looks down before moving the belt and clears the gesture at either end', () 
   expect(beltLook(Infinity, 0)).toBeUndefined();
 });
 
-it('keeps even the widest brim between its neighbours and both seat backs', () => {
+it.each(['base', 'dressed'])('keeps even the widest brim between its neighbours and both seat backs (%s)', version => {
   const ids = [...TRAVELLERS.map(([id]) => id), CHILD], models = loadModelsFromDisk(ids);
   const decks = Object.values(AIRCRAFT).flatMap(t => cabinOf(t).decks);
   const seats = decks.flatMap(d => d.seats);
@@ -50,7 +51,8 @@ it('keeps even the widest brim between its neighbours and both seat backs', () =
   }
   for (const id of ids) {
     const child = id === CHILD;
-    const model = cabinPassenger(withClaimMotions(models.get(id)!, child ? 'child' : 'adult'), child);
+    const actor = withClaimMotions(models.get(id)!, child ? 'child' : 'adult');
+    const model = cabinPassenger(version === 'dressed' ? travellerFace(actor) : actor, child);
     const head = new SeatedHead(model), stride = model.info.bones! * 12;
     const indices = model.geometry.index!.array;
     const { bone } = model.geometry.attributes;
@@ -61,7 +63,8 @@ it('keeps even the widest brim between its neighbours and both seat backs', () =
     const seams = [];
     for (let j = 0; j < indices.length; j++) {
       const a = indices[j], b = indices[j % 3 === 2 ? j - 2 : j + 1];
-      if (bone.getX(a) === 4 && bone.getX(b) !== 4) seams.push([a, b]);
+      const joint = bone.getX(a);
+      if ((joint === 4 || version==='dressed' && joint>=22) && bone.getX(b)!==joint) seams.push([a, b]);
     }
     expect(seams.length).toBeGreaterThan(0);
     let min = Infinity, max = 0, side = 0, high = 0, stretch = 0;

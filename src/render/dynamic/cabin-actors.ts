@@ -1,5 +1,5 @@
 import { BufferGeometry, type Material } from 'three';
-import { cabinMotion } from '../models/cabin-motion.ts';
+import { rowSample, sampleRow } from '../models/cabin-motion.ts';
 import { Crowd, outfitTable, type Model } from '../models/library.ts';
 import type { CabinSeat } from '../../shared/cabin.ts';
 
@@ -88,7 +88,7 @@ export class CabinActors extends Crowd {
     data.set(pose, frame * pose.length);
     if (row) {
       const fitted = this.fitted!, { seat } = row;
-      const target = cabinMotion(fitted, size, 1, seat.aisle - seat.y);
+      const target = rowSample(fitted, size, 1, seat.aisle - seat.y);
       // Pivot the crouch three quarters towards the nose about its own hips.
       // Rotating the whole distance to the seat sweeps the passenger
       // sideways into the seat ahead. Convert back to the walker's frame.
@@ -96,12 +96,13 @@ export class CabinActors extends Crowd {
       const c = Math.cos(turn), s = Math.sin(turn), hip = 0.32 / size;
       const forward = hip + ((seat.width > 0.655 ? 0.055 : 0) - row.ahead) / size;
       const dx = s * hip - Math.sin(yaw) * forward, dz = Math.cos(yaw) * forward - c * hip;
-      const scale = target.size / size, source = target.frame * pose.length, dest = (frame + 1) * pose.length;
+      const scale = target.size / size, dest = (frame + 1) * pose.length;
+      sampleRow(fitted,target,data,dest);
       for (let i = 0; i < pose.length; i += 12) {
         for (let j = i; j < i + 4; j++) {
-          const x = fitted.poses![source + j] * scale, z = fitted.poses![source + j + 8] * scale;
+          const x = data[dest + j] * scale, z = data[dest + j + 8] * scale;
           data[dest + j] = c * x - s * z;
-          data[dest + j + 4] = fitted.poses![source + j + 4] * scale;
+          data[dest + j + 4] *= scale;
           data[dest + j + 8] = s * x + c * z;
         }
         data[dest + i + 3] += dx;

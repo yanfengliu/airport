@@ -21,12 +21,14 @@ export function beltLook(atSeat: number, wait: number): Gaze | undefined {
  * accessories together about the top of the neck. Measure the swept
  * brim against the same bay and sloping headrest as the seated mesh. */
 export class SeatedHead {
+  private readonly continuous: boolean;
   private readonly top: number;
   private readonly brim: number;
   private readonly points: Float32Array;
   private readonly count: number;
 
   constructor(model: Model) {
+    this.continuous = !!model.neck;
     this.top = model.info.poses!.sit[1] === 1 ? 1.02 : 1.15;
     this.count = model.info.bones!;
     const { position, bone } = model.geometry.attributes;
@@ -62,11 +64,11 @@ export class SeatedHead {
     }
     // The child's neck is joined to the jaw. The adult heads pivot
     // separately and the neck joint also carries the jacket collar.
-    const neck = this.top === 1.02 ? 0.45 : 0.10;
+    const neck = !this.continuous && this.top === 1.02 ? 0.45 : 0.10;
     const lift = row[7];
     for (let b = 4; b < this.count; b++) {
       if (b > 5 && b < 22) continue;
-      const k = b * 12, w = b === 4 ? neck : 1;
+      const k = b * 12, w = b === 4 ? neck : this.continuous && b>=22 && b<30 ? (31-b)/10 : 1;
       const s = w === 1 ? sy : Math.sin(yaw * w), c = w === 1 ? cy : Math.cos(yaw * w);
       const a = w === 1 ? sp : Math.sin(pitch * w), d = w === 1 ? cp : Math.cos(pitch * w);
       const centre = a * this.top + d * 0.125;

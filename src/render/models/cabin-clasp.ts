@@ -1,5 +1,6 @@
 import { Box3, BufferGeometry, Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import type { Model } from './library.ts';
+import { sampleRow, type RowSample } from './cabin-motion.ts';
 import { beltAngle, beltRadius, claspParts, type Clasp } from './cabin-belts.ts';
 import { ease, orientLimb, readBone, writeBone } from './cabin-rig.ts';
 
@@ -194,9 +195,10 @@ export class SeatGestures {
     this.model = { ...fitted, poses: this.row, info: { ...source.info, bones } };
   }
 
-  sample(frame: number, size: number, clasp?: Clasp): Float32Array {
+  sample(frame: number, size: number, clasp?: Clasp, sample?: RowSample): Float32Array {
     const stride = 12 * this.source.info.bones!;
-    this.row.set(this.source.poses!.subarray(frame * stride, (frame + 1) * stride));
+    if (sample) sampleRow(this.source,sample,this.row);
+    else this.row.set(this.source.poses!.subarray(frame * stride, (frame + 1) * stride));
     if (clasp) fasten(this.arms, this.row, size, clasp);
     for (const { hand, rings } of this.arms) {
       if (clasp) twist(this.row, rings, readBone(this.row, hand - 1), readBone(this.row, hand));

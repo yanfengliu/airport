@@ -24,6 +24,33 @@ export function cabinMotion(model: Model, size: number, rise: number, across = 0
   return { frame, size: child ? 1 : sizes[group] };
 }
 
+export interface RowSample { frame: number; next: number; mix: number; size: number }
+
+/** The pose atlas is sampled every centimetre. Locate the two surrounding
+ * samples by signed distance. A support shoe moves exactly opposite the
+ * passenger between samples, including when travelling towards the aisle. */
+export function rowSample(model: Model, size: number, rise: number, across=0): RowSample {
+  const clips=model.info.poses!;
+  if (rise<=0 || !clips.rise) {
+    const frame=cabinSit(model,size);
+    return { frame,next:frame,mix:0,size };
+  }
+  const walk=rise>=1;
+  const t=walk ? across*STEP/DISTANCE : rise*(RISE-1);
+  const whole=Math.floor(t);
+  const i = walk ? ((whole%STEP)+STEP)%STEP : whole;
+  const child=clips.sit[1]===1;
+  const group=child ? 0 : Math.max(0,Math.min(sizes.length-1,Math.round((size-.94)/.03)));
+  const start=walk ? clips.scoot[0]+group*STEP : clips.rise[0]+group*RISE;
+  return { frame:start+i, next:start+(walk ? (i+1)%STEP : i+1), mix:t-whole, size:child ? 1 : sizes[group] };
+}
+
+export function sampleRow(model: Model, {frame,next,mix}: RowSample, out: Float32Array, offset=0): void {
+  const stride=12*model.info.bones!, atlas=model.poses!;
+  const a=stride*frame, b=stride*next;
+  for (let i=0;i<stride;i++) out[i+offset] = atlas[a+i]+mix*(atlas[b+i]-atlas[a+i]);
+}
+
 /** Attach to the seat model once. Its coordinates already describe the fitted
  * seated surface, including the fold of the coat. Keep the original seated poses. */
 export function withCabinMotion(model: Model): Model {
@@ -34,6 +61,7 @@ export function withCabinMotion(model: Model): Model {
   const poses = new Float32Array((walking + scales.length * STEP) * stride);
   poses.set(src);
   const { position, bone } = model.geometry.attributes;
+  const fitted = !!model.neck && !child;
   let crown = 0, coat = 0.32, camera = 0, visor = 0, sole = Infinity, gatherRoom = 0.12;
   for (const i of model.geometry.index!.array) {
     const b = bone.getX(i), z = position.getZ(i);
@@ -111,10 +139,21 @@ export function withCabinMotion(model: Model): Model {
             // Fold both forearms forward before the turn. Leave space
             // between the coat and the latch on the next tray table.
             const left = b < 10;
-            rotate(y(child ? 0.71 : 0.73), 0.087 * size, (child ? 0.025 : 0.189) * slide + bob,
-              (child ? 0.222 : 0.092) * slide, (left ? -0.19 : -0.08) * gather, (left ? -gatherRoom : gatherRoom) * gather,
-              (left ? 1 : -1) * (child ? 0.109 : 0.163) * size);
-            squeeze(child ? 0.462 : 0.413, 1 - (child ? 0.74 : 0.79) * ease(time, 0.035, child ? 0.74 : 0.58));
+            if (fitted) {
+              // Gather the hands by turning at the elbow. Fold the right
+              // a little farther so the fingers overlap in depth as the
+              // passenger squeezes between the armrest and the next tray.
+              const inward = (left ? -1 : 1) * Math.min(.24, gatherRoom*1.3);
+              const reach = .135 + .22*(sizes[sizes.length-1]-size);
+              rotate(y(.73), .18 * size, .19*slide + bob, reach*slide,
+                (left ? .37 : .47)*gather, inward*gather, (left ? .163 : -.163)*size);
+              squeeze(.408,1-.34*ease(time,.1,.65));
+            } else {
+              rotate(y(child ? 0.71 : 0.73), 0.087 * size, (child ? 0.025 : 0.189) * slide + bob,
+                (child ? 0.222 : 0.092) * slide, (left ? -0.19 : -0.08) * gather, (left ? -gatherRoom : gatherRoom) * gather,
+                (left ? 1 : -1) * (child ? 0.109 : 0.163) * size);
+              squeeze(child ? 0.462 : 0.413, 1 - (child ? 0.74 : 0.79) * ease(time, 0.035, child ? 0.74 : 0.58));
+            }
           } else {
             const hip = b === 0, spine = b === 1 || b === 2, neck = b === 4;
             const high = child ? 0.02 : hip ? 0.259 : spine ? 0.203 : neck ? headRise : headRise * 0.48 + 0.117;
@@ -138,12 +177,16 @@ export function withCabinMotion(model: Model): Model {
           const a = m.elements;
           a[12] /= size; a[13] /= size; a[14] /= size;
           if (time < 0.33 && (b === 8 || b === 9 || b === 12 || b === 13)) {
-            lowerArm(t.identity(), info.id, b, cabinSit(model, size), 1 - ease(time, 0, 0.33));
+            lowerArm(t.identity(), info.id, b, cabinSit(model, size), 1 - ease(time, 0, 0.33), model.geometry.hasAttribute('portrait'));
             m.multiply(t);
           }
         }
         const a = m.elements, k = frame * stride + b * 12;
         for (let j = 0; j < 12; j++) poses[k + j] = a[(j % 4) * 4 + Math.floor(j / 4)];
+        if (model.neck && b>=22 && b<30) {
+          const w=(31-b)/10, chest=frame*stride+36, head=frame*stride+60;
+          for (let j=0;j<12;j++) poses[k+j] = poses[chest+j]*(1-w) + poses[head+j]*w;
+        }
       }
     }
   }

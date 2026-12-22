@@ -5,18 +5,20 @@ import { AIRCRAFT } from '../src/sim/fleet.ts';
 import { CONFIG } from '../src/sim/config.ts';
 import { CHILD, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
 import { withClaimMotions } from '../src/render/models/claim-motion.ts';
+import { travellerFace } from '../src/render/models/traveller-face.ts';
 import { cabinMotion, withCabinMotion } from '../src/render/models/cabin-motion.ts';
 import { cabinPassenger } from '../src/render/models/cabin-pose.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 import { posedVertices } from './helpers/posed.ts';
 
-it('leaves room for the next pair of cuffs even when a vacant seat puts both feet out at once', () => {
+it.each(['base', 'dressed'])('leaves room for the next pair of cuffs even when a vacant seat puts both feet out at once (%s)', version => {
   const ids = [...TRAVELLERS.map(([id]) => id), CHILD];
   const models = loadModelsFromDisk(ids);
   const reach = Array.from({ length: 24 }, () => [0, 0]);
   for (const id of ids) {
     const child = id === CHILD;
-    const walker = withClaimMotions(models.get(id)!, child ? 'child' : 'adult');
+    const actor = withClaimMotions(models.get(id)!, child ? 'child' : 'adult');
+    const walker = version === 'dressed' ? travellerFace(actor) : actor;
     const row = withCabinMotion(cabinPassenger(walker, child));
     const shown = [...new Set(row.geometry.index!.array)];
     for (const size of child ? [1] : [0.94, 0.97, 1, 1.03, 1.059]) {

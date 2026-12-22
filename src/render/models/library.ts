@@ -61,6 +61,8 @@ export interface Model {
   slotCounts: number[];
   /** Optional garment lining, for drawing only. */
   lining?: THREE.Uint8BufferAttribute;
+  /** Rings of neck vertices from the head down, for the seated pose. */
+  neck?: { first: number; count: number };
 }
 
 export type Models = ReadonlyMap<string, Model>;

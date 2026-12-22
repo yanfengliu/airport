@@ -4,9 +4,10 @@ import { cabinOf } from '../src/shared/cabin.ts';
 import { AIRCRAFT } from '../src/sim/fleet.ts';
 import { CHILD, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
 import { withClaimMotions } from '../src/render/models/claim-motion.ts';
+import { travellerFace } from '../src/render/models/traveller-face.ts';
 import { aisleMotion } from '../src/render/models/aisle-motion.ts';
 import { CabinRig, ease } from '../src/render/models/cabin-rig.ts';
-import { cabinMotion, withCabinMotion } from '../src/render/models/cabin-motion.ts';
+import { rowSample, withCabinMotion } from '../src/render/models/cabin-motion.ts';
 import { placement } from '../src/render/models/library.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 import { posedVertices } from './helpers/posed.ts';
@@ -14,7 +15,7 @@ import { cabinPassenger } from '../src/render/models/cabin-pose.ts';
 import { CabinActors } from '../src/render/dynamic/cabin-actors.ts';
 import { FootShadows } from '../src/render/dynamic/foot-shadows.ts';
 
-it('meets the exact first row pose and keeps shoe contact across mixed live and fitted frames', () => {
+it.each(['base', 'dressed'])('meets the exact first row pose and keeps shoe contact across mixed live and fitted frames (%s)', version => {
   const ids = [...TRAVELLERS.map(([id]) => id), CHILD];
   const models = loadModelsFromDisk(ids);
   const seats = [cabinOf(AIRCRAFT.A21N).seats.at(-1)!, cabinOf(AIRCRAFT.B789).seats[0]];
@@ -23,7 +24,8 @@ it('meets the exact first row pose and keeps shoe contact across mixed live and 
   let samples = 0;
   for (const id of ids) {
     const child = id === CHILD;
-    const source = withClaimMotions(models.get(id)!, child ? 'child' : 'adult');
+    const actor = withClaimMotions(models.get(id)!, child ? 'child' : 'adult');
+    const source = version === 'dressed' ? travellerFace(actor) : actor;
     const fitted = withCabinMotion(cabinPassenger(source, child));
     const rig = new CabinRig(source);
     const actors = new CabinActors(source, 5, 4, fitted);
@@ -62,9 +64,11 @@ it('meets the exact first row pose and keeps shoe contact across mixed live and 
       shadows.update([], [actors]);
       expect(actors.mesh.count).toBe(4);
       expect(actors.model.poses!.length).toBeGreaterThanOrEqual(6 * pose.length);
-      const row = cabinMotion(fitted, size, 1, seat.aisle - seat.y);
+      const row = rowSample(fitted, size, 1, seat.aisle - seat.y);
       const draw = placement(new Matrix4(), seat.width > 0.655 ? 0.055 : 0, 0, 0, 0, row.size, row.size, row.size);
       const end = posedVertices(fitted, row.frame, draw);
+      const after = posedVertices(fitted, row.next, draw);
+      for (let i=0;i<end.length;i++) end[i].at.lerp(after[i].at,row.mix);
       let missed = 0;
       for (const [i, amount] of weights.entries()) {
         const f = actors.look.getX(i);

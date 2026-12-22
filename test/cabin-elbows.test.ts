@@ -2,19 +2,22 @@ import { expect, it } from 'vitest';
 import { CHILD, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
 import { cabinPassenger, cabinSit } from '../src/render/models/cabin-pose.ts';
 import { withClaimMotions } from '../src/render/models/claim-motion.ts';
-import { elbowFit } from './helpers/elbow-fit.ts';
+import { travellerFace } from '../src/render/models/traveller-face.ts';
+import { elbowFit, elbowSizes } from './helpers/elbow-fit.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 
-it('rests each hand against the actual thigh mesh, rotating its forearm and wrist together', () => {
+it.each(['base', 'dressed'])('rests each hand against the actual thigh mesh, rotating its forearm and wrist together (%s)', version => {
   const ids = [...TRAVELLERS.map(([id]) => id), CHILD], models = loadModelsFromDisk(ids);
   let hands = 0;
   for (const id of ids) {
     const child = id === CHILD;
-    const seated = cabinPassenger(withClaimMotions(models.get(id)!, child ? 'child' : 'adult'), child);
+    const actor = withClaimMotions(models.get(id)!, child ? 'child' : 'adult');
+    const seated = cabinPassenger(version === 'dressed' ? travellerFace(actor) : actor, child);
     const poses = seated.poses!, stride = seated.info.bones! * 12;
+    const sizes = elbowSizes(seated, child);
+    expect(sizes.length).toBe(child ? 1 : version === 'dressed' ? 9 : 5);
     for (const hand of [9, 13] as const) {
       const measured = elbowFit(seated, child, hand);
-      const sizes = child ? [1] : [0.94, 0.97, 1, 1.03, 1.059];
       for (const [i, size] of sizes.entries()) {
         const k = cabinSit(seated, size) * stride + hand * 12;
         expect(Math.atan2(poses[k + 9], poses[k + 5]) * 1000, id).toBeCloseTo(measured[i], 3);

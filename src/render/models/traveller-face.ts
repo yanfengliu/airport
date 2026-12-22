@@ -5,6 +5,8 @@ import { Uint8BufferAttribute } from 'three';
 import data from './traveller-anatomy.json' with { type: 'json' };
 import type { Model } from './library.ts';
 import { TAU, Surface, border, clamp, spot, type Tint } from './tailor.ts';
+import { CabinRig } from './cabin-rig.ts';
+import { wardrobe, dress } from './traveller-wardrobe.ts';
 import { claimRig } from './claim-motion.ts';
 
 const cache = new WeakMap<Model, Model>();
@@ -40,13 +42,16 @@ function face(s: Surface, skin: number, jaw: number, beard: boolean, variant: nu
     const scalp = locks>=0 && (y>70 || (z<38 && y>27) || (z<-26 && y>-54));
     s.point(x * (1 + jaw * clamp(-y/95)), y + (1+variant*2.4)*smile - .24*lid*y*temple,
       z + neck*27 + .7*temple + (variant-.4)*10*tip, scalp ? locks : skin, scalp ? .43 : shade * (1-.53*throat),
-      [1+.1*cheek, .96-flush, .928-.53*flush], neck > .64 ? 4 : 5, lid * (-1.1 - .76*y) * s.size * .001);
+      [1+.1*cheek, .96-flush, .928-.53*flush], 5, lid * (-1.1 - .76*y) * s.size * .001);
   }
   for (const i of faces) s.triangles.push(start + i);
   // Continue the cut at the base of the scanned neck all the way to the
   // collar. The upper loop follows the nod. The shoulders own the last one.
+  const first = s.slots.length;
   let loop = rim.map(i => start + i);
-  for (const [fraction, scale, joint, value] of [[.34,1,4,.8],[.61,1.05,4,.85],[.91,1.26,3,.69],[1.4,1.36,3,.55]]) {
+  for (let j=1;j<=11;j++) {
+    const fraction = j===11 ? 1.38 : j/10, scale = 1 + .31*clamp((fraction-.5)*2)**2;
+    const joint = j<10 ? 4 : 3, value = .72 + .15*Math.sin(fraction*3.14);
     const next = rim.map(i => {
       const id = start+i, k = 3*id;
       const dx = s.xyz[k]/.053, dz = (s.xyz[k+2]-.004)/.052;
@@ -60,6 +65,7 @@ function face(s: Surface, skin: number, jaw: number, beard: boolean, variant: nu
     }
     loop = next;
   }
+  return { first, count: rim.length };
 }
 
 function eyes(s: Surface, hair: number, variant: number) {
@@ -233,7 +239,9 @@ export function travellerFace(model: Model): Model {
       if (joint === 5 && part !== 'hair' && part !== 'Silver hair' && part !== 'face' && part !== 'body') headwear.add(colour);
       continue;
     }
-    if (joint === 4 && part === 'body') continue;
+    // Preserve carried articles and their original placement. Replace the
+    // body as a whole to keep the jacket, hands and articulated legs joined.
+    if (['body','coat','top','bottom','hands','feet','belt','Catalog cloth'].includes(part)) continue;
     lookup[i] = s.slots.length;
     s.xyz.push(position.getX(i),position.getY(i),position.getZ(i));
     s.bones.push(joint);
@@ -247,8 +255,10 @@ export function travellerFace(model: Model): Model {
     const a = lookup[indices[i]], b = lookup[indices[i+1]], c = lookup[indices[i+2]];
     if (Math.min(a,b,c) >= 0) s.triangles.push(a,b,c);
   }
+  const rig = new CabinRig(model);
+  dress(s, wardrobe(model,rig.bind,rig.palms));
   const brow = locks >= 0 ? locks : skin;
-  face(s, skin, child ? -.075 : ((key % 89)/89-.5)*.21, /salaryman|business-flyer|visitor-with|photographer|athlete/.test(info.id),
+  const neck = face(s, skin, child ? -.075 : ((key % 89)/89-.5)*.21, /salaryman|business-flyer|visitor-with|photographer|athlete/.test(info.id),
     variant, child ? .915 : small ? 1.235 : 1.381, headwear.size > 0, locks);
   eyes(s, brow, variant);
   const long = /family|traveller-92|passenger-|hoodie|ski-|senior|luxury|business-/.test(info.id);
@@ -261,7 +271,7 @@ export function travellerFace(model: Model): Model {
     const [main, trim = main] = [...headwear];
     hat(s, info.id, main, trim);
   }
-  const result = { ...model, geometry: s.finish(), lining: new Uint8BufferAttribute(s.lining,1) };
+  const result = { ...model, neck, geometry: s.finish(), lining: new Uint8BufferAttribute(s.lining,1) };
   cache.set(model, result);
   return result;
 }

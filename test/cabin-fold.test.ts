@@ -2,17 +2,19 @@ import { Matrix4 } from 'three';
 import { expect, it } from 'vitest';
 import { CHILD, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
 import { withClaimMotions } from '../src/render/models/claim-motion.ts';
+import { travellerFace } from '../src/render/models/traveller-face.ts';
 import { cabinMotion, withCabinMotion } from '../src/render/models/cabin-motion.ts';
 import { cabinPassenger } from '../src/render/models/cabin-pose.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 import { posedVertices } from './helpers/posed.ts';
 
-it('gathers the hands in front of the jacket and its hem for the shuffle', () => {
+it.each(['base', 'dressed'])('gathers the hands in front of the jacket and its hem for the shuffle (%s)', version => {
   const ids = [...TRAVELLERS.map(([id]) => id), CHILD];
   const models = loadModelsFromDisk(ids);
   for (const id of ids) {
     const child = id === CHILD;
-    const source = withClaimMotions(models.get(id)!, child ? 'child' : 'adult');
+    const actor = withClaimMotions(models.get(id)!, child ? 'child' : 'adult');
+    const source = version === 'dressed' ? travellerFace(actor) : actor;
     const row = withCabinMotion(cabinPassenger(source, child));
     const shown = [...new Set(row.geometry.index!.array)];
     for (const size of child ? [1] : [0.94, 0.97, 1, 1.03, 1.059]) {

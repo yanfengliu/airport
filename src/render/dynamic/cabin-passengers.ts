@@ -5,7 +5,7 @@ import { cabinWalk, inLocker, type CabinWalker, type OpenCabin } from '../../sim
 import { CONFIG } from '../../sim/config.ts';
 import { carryOnKey } from '../../sim/terminal/inspect.ts';
 import { TRAILING_BAG, type People } from '../../sim/terminal/people.ts';
-import { withCabinMotion, cabinMotion } from '../models/cabin-motion.ts';
+import { withCabinMotion, cabinMotion, rowSample } from '../models/cabin-motion.ts';
 import { cabinPassenger } from '../models/cabin-pose.ts';
 import { Crowd, outfitTable, placement, type Model, type Models } from '../models/library.ts';
 import { LuggageBatches, personalStyle, travelModel } from '../models/luggage.ts';
@@ -258,12 +258,12 @@ export class CabinPassengers {
       const { model } = crowd;
       if (lockers && inLocker(p) && this.bags.available) this.stored.push(p);
       if (p.rise !== undefined) {
-        const pose = cabinMotion(model, look.size, p.rise, p.y - route.seat.y);
+        const pose = rowSample(model, look.size, p.rise, p.y - route.seat.y);
         const clasp = p.belt === undefined ? undefined : this.belts.add(model, pose.size, x, y, h, face, p.belt, p.inbound);
         const gaze = this.attention.look(p, time);
-        if (clasp || gaze) {
+        if (clasp || gaze || pose.mix) {
           const { actor, batch, head } = this.seated(crowd, look.seed);
-          const movement = actor.sample(pose.frame, pose.size, clasp);
+          const movement = actor.sample(pose.frame, pose.size, clasp, pose);
           if (gaze) head.turn(movement, pose.size, route.seat.width, gaze);
           batch.draw(movement, x, y, h, face, look.outfit, pose.size);
         } else crowd.add(x, y, h, face, pose.frame, look.outfit, pose.size);

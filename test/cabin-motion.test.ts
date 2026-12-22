@@ -7,9 +7,10 @@ import { cabinSeats } from '../src/render/models/cabin-seats.ts';
 import { cabinOf } from '../src/shared/cabin.ts';
 import { AIRCRAFT } from '../src/sim/fleet.ts';
 import { withClaimMotions } from '../src/render/models/claim-motion.ts';
+import { travellerFace } from '../src/render/models/traveller-face.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 
-it('keeps the shuffle grounded and clear of the shelf through every size, pose and stride', () => {
+it.each(['base', 'dressed'])('keeps the shuffle grounded and clear of the shelf through every size, pose and stride (%s)', version => {
   const ids = [...TRAVELLERS.map(([id]) => id), CHILD];
   const models = loadModelsFromDisk(ids);
   // Project both meshes onto the normal of the seat back. This
@@ -28,7 +29,8 @@ it('keeps the shuffle grounded and clear of the shelf through every size, pose a
   let frames = 0;
   for (const id of ids) {
     const child = id === CHILD;
-    const rest = cabinPassenger(withClaimMotions(models.get(id)!, child ? 'child' : 'adult'), child);
+    const actor = withClaimMotions(models.get(id)!, child ? 'child' : 'adult');
+    const rest = cabinPassenger(version === 'dressed' ? travellerFace(actor) : actor, child);
     const m = withCabinMotion(rest);
     expect(withCabinMotion(m)).toBe(m);
     const poses = m.poses!, clips = m.info.poses!;

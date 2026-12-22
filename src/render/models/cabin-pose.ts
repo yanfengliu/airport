@@ -157,6 +157,13 @@ export function cabinPassenger(model: Model, child: boolean): Model {
     const b = bone.getX(i);
     position.setXYZ(i, 0, 0.57 + Math.min(3, b) * 0.123, b ? 0.072 : 0.145);
   }
+  // The new face has no separate box-shaped eyelids, brows or lips. Reuse
+  // those eight tracks only on this private seated rig. The neck can then
+  // twist gradually from the jaw to the collar without stretching one seam.
+  if (model.neck && bones>=30) {
+    const { first, count } = model.neck;
+    for (let i=0;i<8*count;i++) bone.setX(first+i,22+Math.floor(i/count));
+  }
   geometry.setIndex(keep);
   if (geometry.hasAttribute('portrait')) geometry.computeVertexNormals();
   geometry.computeBoundingSphere();
@@ -170,7 +177,7 @@ export function cabinPassenger(model: Model, child: boolean): Model {
       poses[k]=poses[k+10]=poses[k+5]=lower ? 1/size : 1;
       if (!lower) poses[k+7]=0.45*(1/size-1);
       if (b === 8 || b === 9 || b === 12 || b === 13) {
-        lowerArm(elbow.identity(), model.info.id, b, f, 1);
+        lowerArm(elbow.identity(), model.info.id, b, f, 1, geometry.hasAttribute('portrait'));
         const a = elbow.elements;
         poses[k+5] = poses[k+10] = a[5];
         poses[k+6] = a[9]; poses[k+9] = a[6];

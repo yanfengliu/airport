@@ -6,6 +6,8 @@ import { beltLook, SeatedHead } from '../src/render/models/cabin-gaze.ts';
 import { withCabinMotion } from '../src/render/models/cabin-motion.ts';
 import { cabinPassenger, cabinSit } from '../src/render/models/cabin-pose.ts';
 import { withClaimMotions } from '../src/render/models/claim-motion.ts';
+import { travellerFace } from '../src/render/models/traveller-face.ts';
+import { lapContacts } from './helpers/lap-mesh.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 import { posedVertices } from './helpers/posed.ts';
 
@@ -76,6 +78,30 @@ it('rests both hands within 3 mm of the thighs without piercing either knee or j
   }
   expect(checked).toBe(3 * TRAVELLERS.length + 1);
   expect(cuts).toBe(0);
+});
+
+it('keeps each dressed palm less than 3 mm off its own knee at every seated size, clear of both legs and jacket', () => {
+  const ids = [...TRAVELLERS.map(([id]) => id), CHILD], models = loadModelsFromDisk(ids);
+  let hands = 0;
+  for (const id of ids) {
+    const child = id === CHILD;
+    const moving = withClaimMotions(models.get(id)!, child ? 'child' : 'adult');
+    const row = cabinPassenger(travellerFace(moving), child);
+    const measure = lapContacts(row);
+    // A fingertip can cross a knee crease between two perfectly fitted knots.
+    // Check the actual per-millimetre pose rows including both endpoints.
+    for (let i = 0; i < (child ? 1 : 120); i++) {
+      const size = child ? 1 : (940 + i) / 1000;
+      const { left, right, thighCuts, jacketCuts } = measure(cabinSit(row, size), size);
+      const at = id + ' at ' + size;
+      expect(thighCuts, at).toBe(0);
+      expect(jacketCuts, at).toBe(0);
+      expect(left, at + ' left hand').toBeLessThan(0.003);
+      expect(right, at + ' right hand').toBeLessThan(0.003);
+      hands += 2;
+    }
+  }
+  expect(hands).toBe(2 * (120 * TRAVELLERS.length + 1));
 });
 
 it('clears the lanyard throughout the nod to buckle and unbuckle', () => {

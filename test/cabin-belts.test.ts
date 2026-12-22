@@ -4,6 +4,7 @@ import { CHILD, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
 import { LapBelts } from '../src/render/models/cabin-belts.ts';
 import { cabinPassenger, cabinSit } from '../src/render/models/cabin-pose.ts';
 import { withClaimMotions } from '../src/render/models/claim-motion.ts';
+import { travellerFace } from '../src/render/models/traveller-face.ts';
 import { cabinOf } from '../src/shared/cabin.ts';
 import { AIRCRAFT } from '../src/sim/fleet.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
@@ -28,7 +29,7 @@ function blocks(g: BufferGeometry) {
   return pieces;
 }
 
-it('places one visible buckle on the lap, clear of hands, folds and armrests', () => {
+it.each(['base', 'dressed'])('places one visible buckle on the lap, clear of hands, folds and armrests (%s)', version => {
   const ids = [...TRAVELLERS.map(([id]) => id), CHILD], models = loadModelsFromDisk(ids);
   const belts = new LapBelts(), { mesh } = belts;
   const pieces = blocks(mesh.geometry);
@@ -39,7 +40,8 @@ it('places one visible buckle on the lap, clear of hands, folds and armrests', (
   let poses = 0, tests = 0, cuts = 0, seen = 0;
   for (const id of ids) {
     const child = id === CHILD;
-    const row = cabinPassenger(withClaimMotions(models.get(id)!, child ? 'child' : 'adult'), child);
+    const actor = withClaimMotions(models.get(id)!, child ? 'child' : 'adult');
+    const row = cabinPassenger(version === 'dressed' ? travellerFace(actor) : actor, child);
     const faces = row.geometry.index!.array;
     for (const size of child ? [1] : [0.94, 1, 1.059]) {
       belts.add(row, size, 0, 0, 0, -Math.PI / 2);
