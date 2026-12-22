@@ -657,7 +657,8 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
       openCabin(action === 'door' ? { ...cabin, level: 0 } : cabin, action);
     }
   };
-  const showCabin = cabinBar(hudRoot, chooseCabin);
+  const showCabin = cabinBar(hudRoot, chooseCabin, (serial, member) =>
+    select({ kind: 'person', serial, member }, { follow: true }));
   const pointToSeat = cabinPointer(hudRoot);
   const hud = createHud(hudRoot, PRESETS, provenance.attribution, models.size > 0, {
     setSpeed,

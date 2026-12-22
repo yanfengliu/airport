@@ -89,6 +89,8 @@ it('carries real parties, their identities and cases through both directions at 
   const visit = sim.airside.aircraft.find(a => a.visit.stand === 'C11')!.visit;
   const approaching = new Map(t.flightSeats(visit, false).map(p => [p.seat.index, p]));
   const inbound = new Set<number>(), outbound = new Set<number>();
+  const tickets = new Map<number, { group: number; seats: string[] }>();
+  let matched = 0;
   let offParty = 0, onParty = 0, stowed = false;
   let checking: BoardingPassenger | undefined, lifted = false;
   let off = 0, on = 0, cases = 0, hold = false, turning = false;
@@ -96,6 +98,17 @@ it('carries real parties, their identities and cases through both directions at 
     sim.step();
     const arrival = t.inboundCabins.get(visit);
     const departure = t.outboundCabins.get(visit);
+    if (departure && !tickets.size) {
+      for (let id = 0; id < p.alive.length; id++) {
+        if (!p.alive[id] || p.visit[id] !== visit.id) continue;
+        const serial = p.serial[id], card = t.inspectPerson(serial);
+        if (!card?.seats || !card.boardingGroup) continue;
+        expect(card.seats).toHaveLength(p.size[id]);
+        tickets.set(serial, { group: card.boardingGroup, seats: card.seats });
+      }
+      const issued = [...tickets.values()].flatMap(p => p.seats);
+      expect(new Set(issued).size).toBe(issued.length);
+    }
     if (departure && !lifted) {
       const action = CONFIG.turnaround.cabin.binAction;
       checking ??= departure.passengers.find(r => !r.member && r.party.person < 0 &&
@@ -155,6 +168,12 @@ it('carries real parties, their identities and cases through both directions at 
         if (outbound.has(serial)) continue;
         const group = departure!.passengers.filter(q => q.party.serial === serial);
         expect(group).toHaveLength(size);
+        const ticket = tickets.get(serial);
+        if (ticket) {
+          expect(group.map(p => p.route.seat.label)).toEqual(ticket.seats);
+          expect(group.every(p => p.boardingGroup === ticket.group)).toBe(true);
+          matched += size;
+        }
         expect(group[0].party.person).toBe(id);
         expect(group[0].party.look).toBe(p.wardrobe(id));
         expect(group.filter(q => q.bagTime > 0)).toHaveLength(p.cabinLuggage[id]);
@@ -172,6 +191,7 @@ it('carries real parties, their identities and cases through both directions at 
   expect(off).toBeGreaterThan(100);
   expect(off).toBe(visit.rotation.paxIn);
   expect(on).toBeGreaterThan(100);
+  expect(matched).toBeGreaterThan(on / 2);
   expect(on).toBe(visit.boarded);
   // Most of these parties were created at their gate before the first tick.
   expect(cases).toBeGreaterThan(10);
@@ -185,6 +205,12 @@ it('carries real parties, their identities and cases through both directions at 
   expect(t.bagWorldHint(carryOnKey(onParty, 0), sim.time)).toBeNull();
   const seats = t.outboundCabins.get(visit)!;
   expect(seats.settled).toBe(on);
+  const entrants = seats.passengers.map(p => p.boardingGroup);
+  expect(entrants[0]).toBe(1);
+  expect(new Set(entrants).size).toBe(CONFIG.turnaround.boardingGroups);
+  const first = entrants.slice(0, 15), last = entrants.slice(-15);
+  expect(Math.max(...first)).toBeLessThan(Math.max(...last));
+  expect(first.reduce((a, b) => a + b)).toBeLessThan(last.reduce((a, b) => a + b));
   expect(new Set(seats.passengers.map(q => q.route.seat.index)).size).toBe(on);
   expect(seats.passengers.every(q => q.party.person === -1 && outbound.has(q.party.serial))).toBe(true);
   expect(t.bridges.occupied(visit)).toBe(false);

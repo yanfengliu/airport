@@ -101,6 +101,50 @@ it('keeps multi-person parties together while solo passengers scatter across row
   expect(nonMonotonic).toBeGreaterThan(5);
 });
 
+it('honours the passes issued before the queue forms even if the readers admit parties in reverse', () => {
+  for (const type of Object.values(AIRCRAFT)) {
+    const visit = { id: 77, rotation: { type: type.id, paxOut: type.seats } } as Visit;
+    const cabin = new BoardingCabin(visit, 1, new Rng(101));
+    const people = new People(type.seats, [], () => 0);
+    const rng = new Rng(76);
+    const tickets = [];
+    for (let remaining = type.seats; remaining > 0;) {
+      const size = Math.min(remaining, 1 + rng.int(4));
+      const id = people.add(ROLE.passenger, 0, 0, 0, 1.2, 0, 0, size);
+      const pass = cabin.reserve(people.serial[id], size, rng);
+      expect(cabin.reserve(people.serial[id], size, rng)).toBe(pass);
+      tickets.push({ pass, id });
+      remaining -= size;
+    }
+    for (const { id, pass } of tickets.reverse()) {
+      const before = cabin.passengers.length;
+      cabin.admit(people, id);
+      const entered = cabin.passengers.slice(before);
+      expect(entered.map(p => p.route.seat.index)).toEqual(pass.routes.map(r => r.seat.index));
+      expect(entered.every(p => p.boardingGroup === pass.group)).toBe(true);
+      cabin.receive(people, id);
+      expect(cabin.activeGroupLabel).toMatch(new RegExp('^Group ' + pass.group + '( |$)'));
+      expect(cabin.passFor(people.serial[id])).toBeUndefined();
+    }
+    expect(new Set(cabin.passengers.map(p => p.route.seat)).size).toEqual(type.seats);
+  }
+});
+
+it('returns an unused ticket without freeing a seat already crossing the bridge', () => {
+  const type = AIRCRAFT.A320;
+  const visit = { id: 8, rotation: { type: type.id, paxOut: 2 } } as Visit;
+  const cabin = new BoardingCabin(visit, 1, new Rng(304));
+  const people = new People(4, [], () => 0);
+  const id = people.add(ROLE.passenger, 0, 0, 0, 1.2, 0, 0, 1);
+  const used = cabin.reserve(people.serial[id], 1);
+  const released = cabin.reserve(80, 1);
+  cabin.admit(people, id);
+  cabin.cancel(people.serial[id]);
+  cabin.cancel(80);
+  expect(cabin.passFor(people.serial[id])).toBe(used);
+  expect(cabin.reserve(81, 1).routes[0]).toBe(released.routes[0]);
+});
+
 it('animates seated aisle/middle blockers standing up and stepping into the aisle for a later window passenger', () => {
   const type = AIRCRAFT.A320;
   const seats = cabinOf(type).seats;

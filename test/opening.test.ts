@@ -33,11 +33,14 @@ it('continues the prepared morning exactly like a fresh run, including arrivals 
     expect(type).toBe(AIRCRAFT[type.id]);
     const cabin = cabinOf(type);
     const arrivals = terminal.inboundCabins.get(visit)?.parties.flatMap(p => p.travellers) ?? [];
-    const departures = terminal.outboundCabins.get(visit)?.passengers ?? [];
+    const flight = terminal.outboundCabins.get(visit);
+    const departures = flight?.passengers ?? [];
     expect(new Set(departures.map(p => p.route.seat)).size).toBe(departures.length);
     // Measure the actual sequence across the bridge. Ignore people placed
     // directly in seats on startup and the order chosen by a family.
-    const singles = departures.filter(p => p.atRow !== -Infinity && p.party.person < 0 && p.party.size === 1);
+    const crossed = departures.filter(p => p.atRow !== -Infinity && p.party.person < 0);
+    expect(flight?.entered.map(p => p.route.seat.label) ?? []).toEqual(crossed.map(p => p.route.seat.label));
+    const singles = crossed.filter(p => p.party.size === 1);
     for (let i = 1; i < singles.length; i++) {
       const jump = singles[i].route.seat.row - singles[i - 1].route.seat.row;
       if (jump > 1) aft++;

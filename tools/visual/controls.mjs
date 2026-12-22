@@ -136,6 +136,27 @@ try {
     if (await cabin(action).isEnabled()) {
       await cabin(action).click();
       await check(text + ' finds a matching flight', live && (await page.textContent('.cabin-progress')).startsWith(text), await page.textContent('.cabin-route'));
+      if (action === 'boarding') {
+        const crossed = await page.evaluate(() => {
+          const sim = window.__sfo.sim(), gate = document.querySelector('.cabin-gate').textContent;
+          const plane = sim.airside.aircraft.find(a => a.phase === 'parked' && a.visit.stand === gate);
+          const passengers = sim.terminals.outboundCabins.get(plane.visit).passengers;
+          return passengers.filter(p => p.party.person < 0 && p.atRow !== -Infinity).slice(-8)
+            .map(p => ({ seat: p.route.seat.label, serial: p.party.serial, member: p.member }));
+        });
+        const seats = page.locator('.door-order [data-seat]');
+        const shown = await seats.allTextContents();
+        await check('the door shows the actual boarding order', crossed.length > 0 &&
+          shown.join() === crossed.map(p => p.seat).join(), shown.join(' → '));
+        if (shown.length && crossed.length) {
+          await seats.last().click();
+          const pick = await sfo('window.__sfo.selectedEntity()'), last = crossed.at(-1);
+          await check('a seat at the door follows its passenger inside the aircraft',
+            pick?.kind === 'person' && pick.serial === last.serial && (pick.member ?? 0) === last.member &&
+            (await page.isVisible('.inspector')) && (await page.innerText('.inspector')).includes(last.seat) && await openRoom());
+          await page.click('.inspector [data-action="close"]');
+        }
+      }
     } else await check(text + ' unavailable between flights', !live);
     const angle = action === 'boarding' ? 'aisle' : 'door';
     await cabin(angle).click();

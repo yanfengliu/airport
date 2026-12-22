@@ -13,7 +13,7 @@ import { BaggageRamp, nextFlight, type BagRoomSite, type Offload, type OutboundB
 import { BaggageClaim } from './baggage-claim.ts';
 import { BaggageLogistics, type BaggageWorkerInspection } from './baggage-logistics.ts';
 import { buildBaggageNetwork, reconnectBaggage } from '../../shared/baggage-network.ts';
-import { cabinOf } from '../../shared/cabin.ts';
+import { CABIN_CLASS_LABEL, cabinOf } from '../../shared/cabin.ts';
 import {
   bagKindOf,
   clockAt,
@@ -3580,7 +3580,7 @@ export class Terminals {
     if (visit.boardingOpen) {
       const openedAt = this.boardingOpenedAt.get(visit.id);
       if (openedAt !== undefined) {
-        const group = this.boardingGroupOf(this.people.serial[person], visit, this.rng);
+        const group = this.boardingGroupOf(person, visit, this.rng);
         const callAt = openedAt + boardingGroupDelay(visit, openedAt, this.rng, group);
         const wait = Math.floor(callAt - this.now);
         if (wait > 0 && this.now + wait < visit.etd - CONFIG.turnaround.doorsClose * 60 - 60) {
@@ -3597,12 +3597,15 @@ export class Terminals {
       return;
     }
     const rng = party.moved ? this.rng.fork('new seat ' + visit.id + ' ' + holdroom.id + ' ' + party.serial) : this.rng;
-    const until = [STEP.until, this.signalOf(visit)];
+    // Someone still on the way to a seat at the instant the gate opens
+    // misses the waiting-room announcement. Check their pass on arrival
+    // instead of sending them straight to the first group's scanner.
+    const until = [STEP.until, this.signalOf(visit), STEP.notify, EVENT.atGate];
     // Seats shared with the next gate can be more than 50 m from the reader.
     // After a move stay within earshot, standing here if no nearby row fits.
     const seat = this.takeSeats(person, holdroom, 'gate', rng, party.moved ? CONFIG.turnaround.gateCallRadius : Infinity);
     if (seat >= 0) {
-      this.people.setScript(person, [STEP.sit, seat, ...until, ...board]);
+      this.people.setScript(person, [STEP.sit, seat, ...until]);
       if (placed) {
         // Already in the seat.
         this.people.x[person] = this.people.px[person] = this.fittings.seats[seat * 3];
@@ -3615,7 +3618,7 @@ export class Terminals {
     const spots = this.around(holdroom, 16, 30, holdroom.heading, rng);
     const level = this.people.obstacles?.[holdroom.floor];
     const clear = level ? spots.filter((p) => !level.crosses(this.people.x[person], this.people.y[person], ...this.people.pointAt(p))) : spots;
-    this.people.setScript(person, [STEP.point, rng.pick(clear.length ? clear : spots), ...until, ...board]);
+    this.people.setScript(person, [STEP.point, rng.pick(clear.length ? clear : spots), ...until]);
   }
 
   /** A departing party has reached the shop, café or lounge it made for: it browses, eats or sits, then goes to its next stop or gate. */
@@ -3854,6 +3857,8 @@ export class Terminals {
     this.forgetHeld(person);
     people.flags[person] |= MISSED;
     const visit = this.book.visits.get(people.visit[person]);
+    this.partyBoardingGroup.delete(people.serial[person]);
+    if (visit) this.outboundCabins.get(visit)?.cancel(people.serial[person]);
     if (cancelled) this.stats.departing.cancelled += people.size[person];
     else this.stats.departing.missed += people.size[person];
     if (!cancelled && people.flags[person] & CONNECTING) this.stats.connecting.missed += people.size[person];
@@ -5233,7 +5238,11 @@ export class Terminals {
     return cabin;
   }
 
-  private boardingGroupOf(serial: number, visit: Visit, rng: Rng): number {
+  private boardingGroupOf(person: number, visit: Visit, rng: Rng): number {
+    const serial = this.people.serial[person];
+    const cabin = this.outboundCabins.get(visit);
+    if (cabin) return cabin.reserve(serial, this.people.size[person], rng).group;
+    // A remote stand may have no aircraft interior connected to a bridge.
     let group = this.partyBoardingGroup.get(serial);
     if (group === undefined) {
       const seats = cabinOf(AIRCRAFT[visit.rotation.type]).seats;
@@ -5396,7 +5405,7 @@ export class Terminals {
       case EVENT.enterBridge:
         this.bridges.board(person);
         if (visit && people.bridge[person] === BRIDGE_FLOW.boarding) {
-          this.startCabin(visit)?.admit(people, person, this.partyBoardingGroup.get(people.serial[person]));
+          this.startCabin(visit)?.admit(people, person);
         }
         return;
       case EVENT.exitCurb:
@@ -6054,7 +6063,7 @@ export class Terminals {
           }
           const away = Math.hypot(this.people.x[person] - holdroom.x, this.people.y[person] - holdroom.y) > CONFIG.turnaround.gateCallRadius;
           const rng = tracked?.moved ? this.rng.fork('new gate call ' + visit.id + ' ' + tracked.serial) : this.rng;
-          const group = this.boardingGroupOf(this.people.serial[person], visit, rng);
+          const group = this.boardingGroupOf(person, visit, rng);
           const delay = boardingGroupDelay(visit, now, rng, group);
           if (away) {
             const afterWalk = Math.max(0, delay - 45);
@@ -6093,6 +6102,7 @@ export class Terminals {
         }
         closePassengerDoors(visit, now);
         this.boarding.delete(visit.id);
+        this.boardingOpenedAt.delete(visit.id);
         this.people.setSignal(signal, false);
         for (const person of [...(remaining ?? [])]) this.missed(person);
         this.partiesOf.delete(visit.id);
@@ -8183,7 +8193,9 @@ export class Terminals {
     return {
       serial,
       personId: id,
-      boardingGroup: this.partyBoardingGroup.get(serial),
+      boardingGroup: pass?.group ?? this.partyBoardingGroup.get(serial),
+      seats: pass?.routes.map(route => route.seat.label),
+      cabinClass: assigned && CABIN_CLASS_LABEL[assigned.cabinClass],
       category: 'passenger',
       roleLabel,
       partySize: size,
@@ -8418,6 +8430,8 @@ export class Terminals {
       return null;
     }
 
+    const pass = visit && this.outboundCabins.get(visit)?.passFor(serial);
+    const assigned = pass?.routes[index]?.seat;
     return {
       id,
       tagLabel,

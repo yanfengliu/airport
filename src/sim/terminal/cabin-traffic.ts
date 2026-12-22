@@ -268,11 +268,47 @@ function behindLift(p: BoardingPassenger, prior: BoardingPassenger, dt: number):
   return margin * Math.max(0, 1 - (prior.route.length - prior.distance) / (cfg.aisleSpeed * dt));
 }
 
+/** Choose neighbours from the actual load. Prefer an unbroken seat bank
+ * in the chosen cabin, then the same row across an aisle. A late party
+ * with no such block takes the nearest seats still available. */
+function companions(pool: CabinRoute[], anchor: CabinSeat, size: number): CabinRoute[] {
+  const ordered = [...pool].sort((a, b) => a.seat.index - b.seat.index);
+  let best = -1, span = Infinity, gap = Infinity;
+  for (let i = 0; i <= ordered.length - size; i++) {
+    const first = ordered[i].seat, last = ordered[i + size - 1].seat;
+    if (first.deck !== last.deck || first.row !== last.row) continue;
+    // Rank by empty seats between companions and the number of aisles
+    // crossed. Break ties near the randomly drawn seat, never at row one.
+    let separation = last.index - first.index + 1 - size;
+    for (let j = i + 1; j < i + size; j++) if (ordered[j].seat.left) separation++;
+    const near = Math.max(0, first.index - anchor.index, anchor.index - last.index);
+    const same = first.cabinClass === anchor.cabinClass && first.economyPlus === anchor.economyPlus;
+    if (best >= 0) {
+      const other = ordered[best].seat;
+      const preferred = other.cabinClass === anchor.cabinClass && other.economyPlus === anchor.economyPlus;
+      if (preferred && !same) continue;
+      if (same === preferred && (separation > span || (separation === span && near >= gap))) continue;
+    }
+    best = i;
+    span = separation;
+    gap = near;
+  }
+  const seats = best >= 0 ? ordered.slice(best, best + size) :
+    ordered.sort((a, b) => Math.abs(a.seat.index - anchor.index) - Math.abs(b.seat.index - anchor.index)).slice(0, size);
+  // Members of one party can coordinate. The order of unrelated parties
+  // follows the reader queues and is independent of this local choice.
+  return seats.sort((a, b) => depthOf(b) - depthOf(a));
+}
+
+interface BoardingPass {
+  group: number;
+  routes: CabinRoute[];
+}
+
 export class BoardingCabin {
   readonly passengers: BoardingPassenger[] = [];
-  private readonly paths: CabinRoute[];
-  /** Remaining unassigned routes (spliced as solo passengers & multi-person parties are admitted). */
   private readonly remaining: CabinRoute[];
+  private readonly passes = new Map<number, BoardingPass>();
   private readonly walking: BoardingPassenger[] = [];
   private readonly waiting = new Map<number, BoardingPassenger[]>();
   private readonly stream: Rng;
@@ -280,9 +316,8 @@ export class BoardingCabin {
   /** Space beyond the sill available to the next party coming through. */
   room = Infinity;
   settled = 0;
-  /** Current highest boarding group (1 through 9) actively boarding (requires >=2 passengers or early boarding so a lone straggler never jumps the display). */
-  activeGroup = 1;
-  private readonly groupAdmitted = new Int32Array(BOARDING_GROUP_COUNT + 1);
+  /** Actual order through the aircraft door, excluding initial occupants. */
+  readonly entered: BoardingPassenger[] = [];
   /** Latest time any seated passenger finishes a stand-up-and-let-past shuffle. */
   private yieldUntil = -Infinity;
 
@@ -290,96 +325,47 @@ export class BoardingCabin {
     const type = AIRCRAFT[visit.rotation.type];
     this.stream = rng;
     this.belts = rng.fork('fasten');
-    this.paths = (customOrder ?? seatOrder(type, visit.rotation.paxOut, true, rng)).map(s => seatRoute(type, side, s));
-    this.remaining = [...this.paths];
+    this.remaining = (customOrder ?? seatOrder(type, visit.rotation.paxOut, true, rng)).map(s => seatRoute(type, side, s));
   }
 
-  /** Human-readable active boarding phase (e.g. "Group 1 · First Class" or "Group 6"). */
+  /** Report the last party through the aircraft door. A latecomer can
+   * belong to an earlier group than the one now called at the gate. */
   get activeGroupLabel(): string {
-    const last = this.passengers.at(-1);
-    const g = this.activeGroup;
-    if (!last) return `Group ${g}`;
-    if (g === 1) return `Group 1 · ${CABIN_CLASS_LABEL[last.route.seat.cabinClass]}`;
-    if (g === 2 && (last.route.seat.cabinClass === 'business' || last.route.seat.cabinClass === 'first')) {
-      return `Group 2 · ${CABIN_CLASS_LABEL[last.route.seat.cabinClass]}`;
-    }
-    if (g === 3 && last.route.seat.cabinClass === 'premium') return 'Group 3 · Premium Economy';
-    if (g === 9) return 'Group 9 · Basic Economy';
-    return `Group ${g}`;
+    const rider = this.entered.at(-1);
+    if (!rider) return 'Waiting for passengers';
+    const { boardingGroup: group, route: { seat } } = rider;
+    const cabin = seat.cabinClass === 'economy' ? (seat.economyPlus ? 'Economy Plus' :
+      group === BOARDING_GROUP_COUNT ? 'Basic Economy' : '') : CABIN_CLASS_LABEL[seat.cabinClass];
+    return 'Group ' + group + (cabin ? ' · ' + cabin : '');
   }
 
-  /**
-   * Pick `size` routes from `this.remaining` for an arriving party (optionally targeting a
-   * specific boarding group `preferredGroup`). Solo travellers take the next route in realistic
-   * shuffled group order; multi-person parties (`size > 1`) take adjacent seats in the same row
-   * within the same boarding group so families and couples sit together while unrelated solo
-   * passengers enter in realistic scrambled order.
-   */
-  private claimRoutes(size: number, preferredGroup?: number): CabinRoute[] {
+  passFor(serial: number): BoardingPass | undefined {
+    return this.passes.get(serial);
+  }
+
+  /** Assign a whole party before the gate call. Its seats are then
+   * unavailable to either scanner, even if another party gets there first.
+   * Direct admissions without a gate use the pre-shuffled cabin order. */
+  reserve(serial: number, size: number, rng?: Rng): BoardingPass {
+    const issued = this.passes.get(serial);
+    if (issued) return issued;
     const pool = this.remaining;
-    if (pool.length <= size) return pool.splice(0, pool.length);
-
-    // Choose anchor route: first matching preferredGroup if provided and still available, else pool[0].
-    let anchorIdx = 0;
-    if (preferredGroup !== undefined) {
-      const idx = pool.findIndex(r => r.seat.boardingGroup === preferredGroup);
-      if (idx >= 0) anchorIdx = idx;
-    }
-
-    if (size === 1) return pool.splice(anchorIdx, 1);
-
-    const anchor = pool[anchorIdx];
-    const targetGroup = anchor.seat.boardingGroup;
-    // Search within the same boarding group for `size` companions in the same row/bank, then same row.
-    const findPartyBlock = (strictGroup: boolean): number[] | null => {
-      for (let i = 0; i < pool.length; i++) {
-        const seed = pool[i];
-        if (strictGroup && seed.seat.boardingGroup !== targetGroup) continue;
-        const bankMatches: number[] = [];
-        for (let j = 0; j < pool.length; j++) {
-          if (sameBank(seed.seat, pool[j].seat)) bankMatches.push(j);
-        }
-        if (bankMatches.length >= size) {
-          // Sort party members deep-seat first so a family naturally files into its own row without
-          // stepping over its own members.
-          bankMatches.sort((a, b) => Math.abs(pool[b].seat.y - pool[b].seat.aisle) - Math.abs(pool[a].seat.y - pool[a].seat.aisle));
-          return bankMatches.slice(0, size);
-        }
-      }
-      for (let i = 0; i < pool.length; i++) {
-        const seed = pool[i];
-        if (strictGroup && seed.seat.boardingGroup !== targetGroup) continue;
-        const rowMatches: number[] = [];
-        for (let j = 0; j < pool.length; j++) {
-          if (pool[j].seat.deck === seed.seat.deck && pool[j].seat.row === seed.seat.row) rowMatches.push(j);
-        }
-        if (rowMatches.length >= size) return rowMatches.slice(0, size);
-      }
-      return null;
-    };
-
-    const pickedIndices = findPartyBlock(true) ?? findPartyBlock(false);
-    if (pickedIndices) {
-      const picked = pickedIndices.map(idx => pool[idx]);
-      for (const idx of [...pickedIndices].sort((a, b) => b - a)) pool.splice(idx, 1);
-      return picked;
-    }
-
-    // Fallback: take `size` seats starting at anchorIdx.
-    const chosen: CabinRoute[] = [];
-    for (let k = 0; k < size && pool.length; k++) {
-      const idx = Math.min(anchorIdx, pool.length - 1);
-      chosen.push(pool.splice(idx, 1)[0]);
-    }
-    return chosen;
+    if (size > pool.length || size < 1) throw new Error('Party does not fit the remaining cabin');
+    const index = rng ? rng.int(pool.length) : 0;
+    const anchor = pool[index];
+    const routes = size === 1 ? pool.splice(index, 1) : companions(pool, anchor.seat, size);
+    if (size > 1) for (const route of routes) pool.splice(pool.indexOf(route), 1);
+    const group = (routes.includes(anchor) ? anchor : routes[0]).seat.boardingGroup;
+    const pass = { group, routes };
+    this.passes.set(serial, pass);
+    return pass;
   }
 
-  private recordGroup(group: number): void {
-    const g = Math.max(1, Math.min(BOARDING_GROUP_COUNT, group));
-    this.groupAdmitted[g]++;
-    if (g > this.activeGroup && (this.groupAdmitted[g] >= 2 || this.passengers.length <= 2)) {
-      this.activeGroup = g;
-    }
+  cancel(serial: number): void {
+    const pass = this.passes.get(serial);
+    if (!pass || this.waiting.has(serial)) return;
+    this.remaining.push(...pass.routes);
+    this.passes.delete(serial);
   }
 
   /** Include parties already on board at a mid-day start. */
@@ -396,16 +382,14 @@ export class BoardingCabin {
         rowChecked: true,
         boardingGroup: g,
       });
-      this.recordGroup(g);
       this.settled++;
     }
   }
 
-  /** Reserve seats in bridge admission order, which can differ from the order
-   * of acceptance at the two readers and from the order of pool slots. */
-  admit(people: People, id: number, preferredGroup?: number): void {
+  /** Preserve the ticket while the two reader queues merge on the bridge. */
+  admit(people: People, id: number): void {
     const party = { serial: people.serial[id], look: people.wardrobe(id), person: id, size: people.size[id], bags: people.cabinLuggage[id] };
-    const routes = this.claimRoutes(party.size, preferredGroup);
+    const { routes, group: called } = this.reserve(party.serial, party.size);
     const group: BoardingPassenger[] = [];
     for (let member = 0; member < routes.length; member++) {
       const path = routes[member];
@@ -416,7 +400,7 @@ export class BoardingCabin {
         previous: 0,
         distance: 0,
         atRow: Infinity,
-        boardingGroup: path.seat.boardingGroup,
+        boardingGroup: called,
       };
       // The file cannot overtake in an aisle. At admission we already
       // know how many people will have to get up, even during a long lift.
@@ -426,7 +410,6 @@ export class BoardingCabin {
       }
       group.push(rider);
       this.passengers.push(rider);
-      this.recordGroup(path.seat.boardingGroup);
     }
     this.waiting.set(party.serial, group);
     // This party's crossing continues past the sill into its assigned cabin.
@@ -487,6 +470,8 @@ export class BoardingCabin {
       this.walking.push(p);
     }
     this.waiting.delete(serial);
+    this.passes.delete(serial);
+    this.entered.push(...group);
     return group[0]?.party;
   }
 
