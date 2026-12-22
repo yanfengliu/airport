@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { carryOnKey } from '../../sim/terminal/inspect.ts';
 import { foundryPassengers, foundryStaff } from '../models/foundry-wardrobe.ts';
 import { claimRig, withClaimMotions } from '../models/claim-motion.ts';
+import { travellerFace } from '../models/traveller-face.ts';
 import { cabinSit } from '../models/cabin-pose.ts';
 import { gatePassenger, parkRoller } from './gate-rest.ts';
 import { blendBagMatrix, SeatTransitions, type SeatPose } from './seat-transition.ts';
@@ -472,14 +473,17 @@ export class PeopleLayer {
     this.drawnNear = u8(this.drawnNear);
   }
 
-  private getCrowd(id: string, seated = false): Crowd | null {
-    const key = seated ? 'gate-' + id : id;
+  private getCrowd(id: string, seated = false, portrait = false): Crowd | null {
+    const key = (portrait ? 'close-' : '') + (seated ? 'gate-' : '') + id;
     let crowd = this.crowds.get(key);
     if (crowd) return crowd;
     const def = this.crowdDefs.get(id);
     if (!def) return null;
     // Staff lift bags off the belts too: a baggage service office's runner.
-    const walker = withClaimMotions(def.model, def.uniform ? undefined : id === CHILD ? 'child' : 'adult');
+    const fitted = withClaimMotions(def.model, def.uniform ? undefined : id === CHILD ? 'child' : 'adult');
+    // Fit before bending the lap. Share the cabin's skin, the distant
+    // walk cycles and the same foot contacts across both levels of detail.
+    const walker = portrait ? travellerFace(fitted) : fitted;
     // At the gate, rest forearms on thighs and keep both legs clear of the trestle.
     // The lap has its own mesh, separate from standing and café cup motions.
     const outfits = this.distant.get(id)?.outfits ?? outfitTable(def.model, def.uniform, def.seed);
@@ -487,7 +491,7 @@ export class PeopleLayer {
       ? new WalkingCrowd(walker, PER_MODEL, outfits, true, this.gaitTracks)
       : new Crowd(seated ? gatePassenger(walker, id === CHILD) : walker, PER_MODEL, outfits, true);
     crowd.mesh.userData.crowdOrder = def.seed;
-    if (seated) crowd.mesh.name = 'crowd-' + key;
+    if (seated || portrait) crowd.mesh.name = 'crowd-' + key;
     this.crowds.set(key, crowd);
     this.group.add(crowd.mesh);
     // Insert right after bodies/heads in registration order so draw order stays identical to eager creation.
@@ -500,15 +504,15 @@ export class PeopleLayer {
   }
 
   /** The character a member of a party is drawn as. */
-  private crowdOf(people: People, id: number, member: number, seated = false): Crowd | null {
+  private crowdOf(people: People, id: number, member: number, seated = false, portrait = false): Crowd | null {
     const serial = people.serial[id];
     const role = people.role[id];
     if (role !== ROLE.passenger) {
       const list = this.staff.get(role);
-      return list?.length ? this.getCrowd(list[mix(serial, 3) % list.length]) : null;
+      return list?.length ? this.getCrowd(list[mix(serial, 3) % list.length], false, portrait) : null;
     }
     const character = this.travellerId(people.wardrobe(id), member);
-    return character ? this.getCrowd(character, seated) : null;
+    return character ? this.getCrowd(character, seated, portrait) : null;
   }
 
   private outfit(serial: number, member: number): number {
@@ -669,7 +673,10 @@ export class PeopleLayer {
     if (clip) this.space.begin(stage);
     this.drawFar(people, alpha, visible, !!clip, tracked);
     this.checked.end();
-    for (const crowd of this.crowds.values()) crowd.end();
+    for (const crowd of this.crowds.values()) {
+      crowd.clock.value = time;
+      crowd.end();
+    }
     this.bags.end();
     this.payments.end();
     this.passes.end();
@@ -980,14 +987,19 @@ export class PeopleLayer {
         const onGateSeat = Boolean(seatIndex >= 0 && !people.bridge[id] && !owned?.length && !pass &&
           people.role[id] === ROLE.passenger && this.atGate(seatIndex));
         const atGate = memberSeated && onGateSeat;
-        const crowd = this.crowdOf(people, id, member, atGate);
+        // Use the eye position, including its height on the upper floor.
+        // Spread the boundary by identity so a row doesn't all change at once.
+        const pose = this.memberPoses[Math.min(member, MAX_PARTY_MEMBERS - 1)];
+        const radius = 19 + 6 * mix(serial, 47 + member) / 2 ** 32;
+        const portrait = eye && (eye.x - pose.x) ** 2 + (eye.z + pose.y) ** 2 +
+          (eye.y - h - .9) ** 2 < radius * radius;
+        const crowd = this.crowdOf(people, id, member, atGate, portrait);
         const acting = member > 0 && people.doing[id] === DOING.pay ? undefined
           : !member && collect ? ACT_CLIP[DOING.pay] : partyAct;
         if (!crowd) continue;
         const outfit = this.outfit(people.wardrobe(id), member);
         const tall = 0.94 + (mix(people.wardrobe(id), 31 + member) % 120) / 1000;
         const bodyScale = member >= 2 && size >= 3 ? 1 : tall;
-        const pose = this.memberPoses[Math.min(member, MAX_PARTY_MEMBERS - 1)];
         const place = row ? placeInClaimRow(row, member, size, x, y) : undefined;
         const corner = turn ? memberOnTurn(turn, member, size) : null;
         if (corner?.inside) continue;
@@ -1147,7 +1159,7 @@ export class PeopleLayer {
           if (gateBagModel && seatBlend >= 1) {
             targetBag = parkRoller(this.bagTargetMatrix, gateBagModel, mx, my, feet, face);
           } else if (gateBagModel && seatBlend > 0) {
-            const standCrowd = this.crowdOf(people, id, member, false) ?? crowd;
+            const standCrowd = this.crowdOf(people, id, member, false, portrait) ?? crowd;
             const standFrame = standCrowd.pose(held('idle', false, false))[0];
             placeTravelBag(this.bagWalkMatrix, this.models, style, standCrowd.model, standFrame, bodyScale,
               mx, my, feet, face, mx + fs * 0.42 + fc * 0.05, my - fc * 0.42 + fs * 0.05, feet, false, false, key);

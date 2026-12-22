@@ -4,7 +4,7 @@
 // Reference for stance and double support:
 // https://now.aapmr.org/biomechanics-normal-gait/
 import { pathToFileURL } from 'node:url';
-import { Matrix4, Vector3, type DataTexture, type InstancedMesh, type Material } from 'three';
+import { DirectionalLight, Matrix4, PerspectiveCamera, Vector3, type DataTexture, type InstancedMesh, type Material } from 'three';
 import { CONFIG } from '../../src/sim/config.ts';
 import { carryOnKey } from '../../src/sim/terminal/inspect.ts';
 import { ACT, People, ROLE } from '../../src/sim/terminal/people.ts';
@@ -108,9 +108,10 @@ function bagSample(model: Model, mesh: InstancedMesh, instance: number, frame: F
 }
 
 let fixtures: Models;
-export function recordWalk(trial: GaitTrial, hz: number) {
+export function recordWalk(trial: GaitTrial, hz: number, close = false) {
   const models = fixtures ??= loadModelsFromDisk([...TRAVELLERS.map(t => t[0]), CHILD, ...CHECKED_STYLES]);
   const layer = new PeopleLayer(16, models), p = new People(4, [], () => 0);
+  const stage = close ? { camera: new PerspectiveCamera(48, 16/9, .05, 5000), sun: new DirectionalLight() } : undefined;
   const id = p.add(ROLE.passenger, FLOOR.airside, 0, 0, trial.speed, 0, 0x6464, trial.members);
   p.serial[id] = trial.serial;
   p.cabinLuggage[id] = trial.rollers;
@@ -137,10 +138,12 @@ export function recordWalk(trial: GaitTrial, hz: number) {
     }
     const repeats = n === hz / 2 || n === hz || n === 3 * hz ? 2 : 1;
     for (let pass = 0; pass < repeats; pass++) {
-      layer.update(p, (n % (hz * step)) / (hz * step), 5, x, y, 30000 + t);
+      stage?.camera.position.set(x, 1, 5 - y);
+      layer.update(p, (n % (hz * step)) / (hz * step), 5, x, y, 30000 + t, undefined, undefined, undefined, stage);
       const rows = new Map<Crowd, number>();
       for (let member = 0; member < trial.members; member++) {
-        const actor = layer['crowdOf'](p, id, member)!;
+        const actor = layer['crowdOf'](p, id, member, false, close)!;
+        if (actor.model.geometry.hasAttribute('portrait') !== close) throw Error('Unexpected detail level for ' + actor.model.info.id);
         if (!probes.has(actor)) probes.set(actor, probe(actor));
         const instance = rows.get(actor) ?? 0;
         if (instance >= actor.mesh.count) throw Error('Missing actor at ' + t + ' s');
@@ -345,9 +348,10 @@ export function judgeWalk(trial: GaitTrial, recordings: Run[]): Finding[] {
 
 export function critiqueGait() {
   const findings: Finding[] = [], coverage: string[] = [];
-  for (const trial of trials) {
+  for (const close of [false, true]) for (const source of trials) {
+    const trial = { ...source, name: (close ? 'Portrait · ' : 'Standard · ') + source.name };
     try {
-      const runs = rates.map(hz => recordWalk(trial, hz));
+      const runs = rates.map(hz => recordWalk(trial, hz, close));
       findings.push(...judgeWalk(trial, runs));
       const total = runs.flatMap(r => r.actors).reduce((n, frames) => n + frames.length, 0);
       coverage.push(trial.name + ' · party ' + trial.serial + ' · ' + total + ' actor frames at 30, 60 and 120 Hz');
@@ -358,7 +362,7 @@ export function critiqueGait() {
     }
   }
   return results(findings, coverage, [
-    'Controlled paths over a level departure floor, viewed at 5 m. Uses the renderer’s skin texture and instance data on the CPU. Does not test lighting, the GPU driver, other pedestrians or obstacles.',
+    'Controlled paths over a level departure floor. Both meshes tested at full gait weight. The portrait uses a 5 m camera. Uses the renderer’s skin texture and instance data on the CPU. Does not test lighting, the GPU driver, other pedestrians or obstacles.',
     'Slip tracks each material point while within 2 mm of the ground. Support uses a 3 mm band and footfalls require a preceding 15 mm lift.',
     'The steady-walk reference is roughly 60% stance and 20% double support. Cadence uses successive strikes of the same foot. The displayed percentages are at 60 Hz and checked at all three rates.',
     'Speed and midpoint deviation are review budgets scaled to pace. They include scripted instant corners and changes of speed. Ten points cover the palms, legs, hips and neck.',
