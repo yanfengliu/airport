@@ -2,6 +2,29 @@ import { Matrix4, Quaternion, Vector3 } from 'three';
 import type { CabinRig } from './cabin-rig.ts';
 import { handTip, lipContact } from './bin-clearance.ts';
 
+const curlAtLatch = 0.51;
+function doorGrip(sign: number, pitch: number): Matrix4 {
+  const s = Math.sin(pitch), c = Math.cos(pitch);
+  return new Matrix4().set(0,0,-sign,0, sign*s,c,0,0, sign*c,-s,0,0, 0,0,0,1);
+}
+
+/** The hand turns almost halfway round from the aisle to the latch.
+ * Blending matrix columns collapses the fingers halfway through. Turn
+ * between two fixed directions in cabin space, preserving the fitted
+ * wrist path and gradually easing out the original hand compression. */
+export function approachLid(rig: CabinRig, trail: number, turn: Matrix4, from: Matrix4, amount: number): void {
+  const hand = trail > 0 ? 13 : 9, joint = rig.joint(hand);
+  from.premultiply(new Matrix4().makeRotationY(-trail * Math.PI / 2));
+  const start = new Quaternion().setFromRotationMatrix(new Matrix4().extractRotation(from)).normalize();
+  const grip = new Quaternion().setFromRotationMatrix(doorGrip(-trail, curlAtLatch));
+  const q = start.clone().slerp(grip, amount);
+  from.premultiply(new Matrix4().makeRotationFromQuaternion(q.clone().multiply(start.invert())));
+  const m = rig.pose[hand].makeRotationFromQuaternion(q);
+  for (const i of [0, 1, 2, 4, 5, 6, 8, 9, 10]) m.elements[i] += (from.elements[i] - m.elements[i]) * (1 - amount);
+  m.premultiply(turn);
+  m.setPosition(joint.sub(rig.bind[hand].clone().applyMatrix4(m)));
+}
+
 /** Drive the wrist from the contact point. Aiming the palm centre at
  * the outer face would put the finger tips inside the shell. */
 export function reachLocker(rig: CabinRig, right: boolean, turn: Matrix4, trail: number,
@@ -18,17 +41,19 @@ export function reachLocker(rig: CabinRig, right: boolean, turn: Matrix4, trail:
   const reachHand = (end: Vector3, target: Vector3, aim: Vector3) => {
     const delta = target.clone().sub(shoulder);
     const span = bind[arm].distanceTo(bind[arm+1]) + bind[arm+1].distanceTo(end);
-    if (delta.length() > span) {
-      // Allow a small shrug, then limit the hand to the arm span.
-      const extra = delta.clone().setLength(Math.min(0.105, delta.length() - span));
+    const excess = delta.length() - span;
+    if (excess > -0.04) {
+      // Ease into the shrug before the elbow fully straightens. The
+      // bend is proportional to the square root of the spare reach.
+      const lift = excess < 0.04 ? (excess + 0.04) ** 2 / 0.16 : excess;
+      const extra = delta.clone().setLength(Math.min(0.105, lift));
       pose[arm].premultiply(new Matrix4().makeTranslation(extra.x, extra.y, extra.z));
-      target.copy(shoulder).add(extra).add(delta.setLength(span));
+      if (excess > 0.105) target.copy(shoulder).add(extra).add(delta.setLength(span));
     }
     rig.reach(arm, end, target, aim);
   };
   // When the arm is resting there is no constraint at the fingertips.
-  // During the change of grip, keep
-  // the upper arm and forearm connected by blending the wrist target.
+  // Keep the elbow connected by blending the wrist target.
   let idle: Matrix4 | undefined;
   if (followCase < 1) {
     const base = pose[arm].clone();
@@ -36,25 +61,31 @@ export function reachLocker(rig: CabinRig, right: boolean, turn: Matrix4, trail:
     wristPose.copy(pose[arm + 1]);
     if (followCase === 0) return;
     idle = wristPose.clone();
+    // The pad extends beyond the wrist. Reproject the actual bent arm
+    // when changing targets so that either solve gives the same elbow.
+    pole.copy(rig.joint(arm + 1)).sub(shoulder).normalize();
     pose[arm].copy(base);
   }
   // Approach the contact at an angle. Keep the heel of the hand
   // and the wider cuff away from the case as the fingers turn up.
-  const curl = door === undefined ? 0 : 0.51 * Math.max(0, 1 - door / 0.88) ** 2;
-  const pitch = (door ?? flip) + curl, s = Math.sin(pitch), c = Math.cos(pitch);
-  const face = new Matrix4();
+  let face: Matrix4;
   let tipAt: Vector3;
   if (door !== undefined) {
     // Lead with the fingertips, rather than putting the centre of the
     // palm on the lid. Turn their contact normal with the moving lip.
+    const curl = curlAtLatch * Math.max(0, 1 - door / 0.88) ** 2;
     tipAt = lipContact(rig, arm, sign, door, curl);
-    face.set(0,0,-sign,0, sign*s,c,0,0, sign*c,-s,0,0, 0,0,0,1);
+    face = doorGrip(sign, door + curl);
   } else {
-    face.set(0,-trail,0,0, sign*s,0,-sign*trail*c,0, sign*c,0,sign*trail*s,0, 0,0,0,1);
-    const grip = 0.805 - 0.395 * Math.max(0, s) * (1 - push) + 0.07 * push + (near ? -0.327 : 0.89) * cup;
+    const s = Math.sin(flip), c = Math.cos(flip);
+    face = new Matrix4().set(0,-trail,0,0, sign*s,0,-sign*trail*c,0, sign*c,0,sign*trail*s,0, 0,0,0,1);
+    const rotation = near ? -0.327 : bind[arm].y < 1.25 ? 0.105 : 0.89;
+    const grip = 0.805 - 0.395 * Math.max(0, s) * (1 - push) + 0.07 * push + rotation * cup;
     face.multiply(new Matrix4().makeRotationZ(-sign * grip));
     if (cup) face.multiply(new Matrix4().makeRotationX(sign * (near ? -0.48 : Math.PI) * cup));
-    tipAt = handTip(rig, arm, face, trail);
+    // Transfer the pressure across neighbouring pads while cupping
+    // the side, then return to the leading digit at the hard corner.
+    tipAt = handTip(rig, arm, face, trail, near ? Math.min(0.005, 0.09 * cup) : 0.005);
     if (push) face.premultiply(new Matrix4().makeRotationY(-trail * push * Math.PI / 2));
   }
   const mat = turn.clone().multiply(face);
@@ -65,14 +96,20 @@ export function reachLocker(rig: CabinRig, right: boolean, turn: Matrix4, trail:
     target.lerp(start, 1 - followCase);
     // Bring the hand forward in an arc over the coat on the way
     // down. Interpolating straight across would cross the chest.
-    target.z += (door === undefined && !push ? 0.183 : push ? -0.24 : -0.065) * Math.sin(followCase * Math.PI);
-    if (push) target.y += 0.19 * Math.sin(followCase * Math.PI);
+    // A straight drop from the open door or the back of the case
+    // passes through the shoulder, reversing the elbow in a frame.
+    const arc = Math.sin(followCase * Math.PI);
+    const forward = door === undefined ? (near ? 0.183 : 0.112) : door ? 0.18 : -0.065;
+    target.z += (push ? -0.074 : forward) * arc;
+    if (door || push) target.x += sign * (push ? 0.135 : 0.16) * arc;
+    if (push) target.y += 0.08 * arc;
     const turn = new Quaternion().setFromRotationMatrix(idle)
       .slerp(new Quaternion().setFromRotationMatrix(mat), followCase);
     mat.makeRotationFromQuaternion(turn);
-    if (door !== undefined) target.y -= 0.13 * Math.sin(followCase * Math.PI);
-    if (push) pole.set(sign * 1.15, -0.6, 0.06);
     steer.lerp(pole, 1 - followCase);
+    // Swing the elbow outward before lowering the pushing arm.
+    if (push) steer.x += sign * arc;
+    if (door) steer.z -= 0.54 * arc;
   }
   reachHand(wrist, target, steer);
   wristPose.copy(mat).setPosition(0, 0, 0);

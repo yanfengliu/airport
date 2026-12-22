@@ -3,7 +3,7 @@
 import { Matrix4, Vector3 } from 'three';
 import { type Bay, SHELF } from './cabin-bin.ts';
 import { type CabinRig } from './cabin-rig.ts';
-import { reachLocker } from './bin-arms.ts';
+import { approachLid, reachLocker } from './bin-arms.ts';
 import { bendUnderLid, clearAisle, handTip, plant } from './bin-clearance.ts';
 import { binLift, progress } from './bin-lift.ts';
 import { pulledGrip } from './luggage.ts';
@@ -47,6 +47,7 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
   const small = bind[11].y < 1.25;
   const start = t < 0.048 ? pose.map(b => b.clone()) : undefined;
   const turnIn = progress(t, 0, 0.072), turnOut = waitAtShelf ? 0 : progress(t, 0.94, 0.994);
+  const arriving = turnIn > 0 && turnIn < 1 ? pose[trail > 0 ? 13 : 9].clone() : undefined;
   const operate = progress(t, 0.014, 0.072) - progress(t, 0.192, 0.236)
     + progress(t, 0.756, 0.83) - progress(t, 0.94, 0.99);
   const raised = progress(open, 0.36, 0.95);
@@ -92,7 +93,9 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
     .multiply(new Matrix4().makeRotationX(lean)).multiply(new Matrix4().makeTranslation(0, -hip, 0));
   const root = new Matrix4().makeRotationY(yaw).setPosition(x, 0, z).scale(new Vector3(size, size, size));
   const carry = small ? progress(t, 0.50, 0.606) - progress(t, 0.791, 0.818) : 0;
-  const roll = trail * ((0.25 + 0.385 * progress(t, 0.662, 0.732)) * carry
+  // Keep both shoulders high until the near hand takes the load.
+  // Rolling early lowers the supporting elbow below the case.
+  const roll = trail * ((0.125 + 0.51 * progress(t, 0.691, 0.747)) * carry
     - 0.54 * stretch * operate * (1 - carry) * (small ? 1 : raised));
   bendUnderLid(rig, root, base, centre, box[5] / 2, trail, t, open, roll);
   for (const [i, thigh] of [14, 18].entries()) {
@@ -127,12 +130,16 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
       // instead of driving the wrist and cuff through the shelf.
       palm.lerp(endOfCase(roller, trail * 0.048).clone().applyMatrix4(at), progress(t, 0.737, 0.765));
     }
-    const brace = new Vector3(edge + trail * 0.0015 * cup, centre.y - mix(0.124, box[3] / 2 - 0.024, tip),
-      Math.min(0.202, centre.z + 0.115 + 0.025 * cup));
+    // With a short reach, brace closer to the body and tuck the pads
+    // underneath the bottom corner as the case tips onto its edge.
+    const brace = new Vector3(edge + trail * 0.0015 * cup, centre.y - mix(0.124, box[3] / 2 - (small ? 0.006 : 0.024), tip),
+      Math.min(0.202, centre.z + (small ? 0.065 + 0.05 * tip : 0.115) + 0.025 * cup));
     const working = near ? grip.clone().lerp(palm, change) : brace;
     if (near) working.x = mix(grip.x, palm.x, progress(t, 0.381, 0.399));
     const followCase = near ? grasp : progress(t, 0.308, 0.365) - progress(t, 0.711, 0.754);
-    const door = near ? 0 : operate;
+    // Once the spring holds the door open, let the hand descend while
+    // the passenger bends their knees to collect the case.
+    const door = near ? 0 : operate + progress(t, 0.192, 0.236) - progress(t, 0.192, 0.292);
     // Rest the sleeve on the fitted shoulder. Allow a shrug while
     // transferring the case between the floor grip and the shelf.
     const shoulder = pose[arm].elements, coat = pose[3].elements;
@@ -172,5 +179,6 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
       for (let j = 0; j < 16; j++) e[j] = mix(prev[j], e[j], weight);
     }
   }
+  if (arriving) approachLid(rig, trail, turn, arriving, turnIn);
   return { pose: rig.finish(), x, z, yaw, open, retract, row: waitAtShelf ? 0 : progress(t, 0.94, 1) };
 }

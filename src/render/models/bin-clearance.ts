@@ -118,7 +118,9 @@ export function clearAisle(rig: CabinRig, root: Matrix4, centre: Vector3, half: 
       }
     }
     if (!Number.isFinite(low)) continue;
-    const room = low < 1.32 ? 0.263 : 0.314;
+    // Ease out of the seat-back envelope over a cuff's height. A hard
+    // height switch used to move a whole arm 51 mm with the last vertex.
+    const room = 0.263 + 0.051 * progress(low, 1.32, 1.42);
     // Apply a single fit around the hand. Independent clamps can
     // separate the elbow from the sleeve or the palm from the case.
     const hand = g >= 2 ? p.copy(rig.palms[g-2]).applyMatrix4(rig.pose[bones[2]]).z : 0;
@@ -147,13 +149,17 @@ export function clearAisle(rig: CabinRig, root: Matrix4, centre: Vector3, half: 
       over = Math.max(over, p.y + p.z * depth + shift - lid);
     }
     const duck = Math.min(0, ceiling - high, -over * dodge);
-    let fit = g < 2 ? 1 : 1 - (g === (trail > 0 ? 3 : 2) ? operate : push);
+    const operating = g === (trail > 0 ? 3 : 2);
+    let fit = g < 2 ? 1 : 1 - (operating ? operate : push);
     if (fit < 1) for (const b of bones) for (const v of byBone[b]) {
       p.copy(v).applyMatrix4(rig.pose[b]);
-      const bound = p.y < 1.32 ? 0.265 : p.y < SHELF.floor + 0.004 ? 0.321 : Infinity;
-      if (Math.abs(p.z) > bound) {
+      const bound = 0.265 + 0.056 * progress(p.y, 1.32, 1.42);
+      if (Math.abs(p.z) > bound && p.y < SHELF.floor + 0.054) {
         const delta = p.z * (1 - depth) - shift;
-        fit = Math.max(fit, Math.min(1, (p.z - Math.sign(p.z) * bound) / delta));
+        // The operating fingers must be able to touch the trim directly.
+        const clear = operating ? Number(p.y >= SHELF.floor + 0.004)
+          : progress(p.y, SHELF.floor + 0.004, SHELF.floor + 0.054);
+        if (clear < 1) fit = Math.max(fit, (1 - clear) * Math.min(1, (p.z - Math.sign(p.z) * bound) / delta));
       }
     }
     for (const b of bones) {
@@ -174,7 +180,7 @@ export function clearAisle(rig: CabinRig, root: Matrix4, centre: Vector3, half: 
 }
 
 /** Support point of the posed hand in the direction of the roller. */
-export function handTip(rig: CabinRig, arm: number, mat: Matrix4, trail: number): Vector3 {
+export function handTip(rig: CabinRig, arm: number, mat: Matrix4, trail: number, pad = 0): Vector3 {
   const e = mat.elements, out = new Vector3();
   let high = -Infinity, n = 0;
   for (const v of points(rig.actor)[arm+2]) {
@@ -188,7 +194,21 @@ export function handTip(rig: CabinRig, arm: number, mat: Matrix4, trail: number)
       n++;
     }
   }
-  return out.divideScalar(n);
+  if (!pad) return out.divideScalar(n);
+  // A rolling grip transfers pressure between fingers. Keep the
+  // foremost depth exact, but move the anchor along the surface
+  // continuously as the neighbouring finger pads come into contact.
+  const normal = new Vector3(e[0], e[4], e[8]).multiplyScalar(trail);
+  out.setScalar(0);
+  n = 0;
+  for (const v of points(rig.actor)[arm+2]) {
+    const weight = progress(v.dot(normal), high - pad, high);
+    if (!weight) continue;
+    out.addScaledVector(v, weight);
+    n += weight;
+  }
+  out.divideScalar(n);
+  return out.addScaledVector(normal, high - out.dot(normal));
 }
 
 /** The wear strip projects a little beyond the skin of a shut door.
