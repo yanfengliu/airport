@@ -17,6 +17,7 @@ import { checkedBack, checkedGeometry, LuggageBatches } from '../models/luggage.
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { gears } from '../../shared/aircraft-gear.ts';
 import { angleDiff } from '../../shared/geo.ts';
+import { AircraftGroundShade } from './aircraft-ground-shade.ts';
 import { noseSteering, taxiSample } from './aircraft-motion.ts';
 import { uploadInstances, Crowd, OUTFITS, flatMaterial, outfitTable, placement, type Models } from '../models/library.ts';
 import { GSE_MODELS, LOW_STAIRS, gseAround, type GseKind, type GsePlace } from './gse-places.ts';
@@ -120,6 +121,7 @@ export class GseLayer {
   private readonly counts = new Map<GseKind, number>();
   private readonly matrix = new THREE.Matrix4();
   private readonly grips?: THREE.InstancedMesh;
+  private readonly shade = new AircraftGroundShade('tow-contact', 12 * CAPACITY_REST);
   private readonly remote: ReadonlySet<string>;
   private readonly places: GsePlace[] = [];
   private readonly morph = new THREE.Mesh();
@@ -141,7 +143,7 @@ export class GseLayer {
     this.remote = remote;
     this.models = models;
     this.cases = new LuggageBatches(models, 'gse-case', 2200);
-    this.group.add(this.cases.group);
+    this.group.add(this.cases.group, this.shade);
     this.morph.morphTargetInfluences = [0];
     this.group.name = 'ground-equipment';
     const material = flatMaterial();
@@ -221,6 +223,7 @@ export class GseLayer {
   update(aircraft: readonly Aircraft[], now: number, alpha: number, cameraDistance: number, rampJob?: RampJobLookup): void {
     for (const kind of this.meshes.keys()) this.counts.set(kind, 0);
     if (this.grips) this.grips.count = 0;
+    this.shade.begin();
     for (const crowd of this.crowds.values()) crowd.begin();
     this.cases.begin();
     this.pickBagCount = 0;
@@ -267,6 +270,7 @@ export class GseLayer {
       uploadInstances(mesh.instanceMatrix, mesh.count);
       if (mesh.morphTexture && mesh.count) mesh.morphTexture.needsUpdate = true;
     }
+    this.shade.end();
     if (this.grips) uploadInstances(this.grips.instanceMatrix, this.grips.count);
     this.cases.end();
     for (const crowd of this.crowds.values()) crowd.end();
@@ -339,5 +343,6 @@ export class GseLayer {
       mesh.setMorphAt(index, this.morph);
     }
     mesh.setMatrixAt(index, this.matrix);
+    if (p.kind === 'pushback' || p.kind === 'towbarless' || p.kind === 'towbar') this.shade.tow(this.matrix, p.kind);
   }
 }

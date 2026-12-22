@@ -1,5 +1,9 @@
 import { DirectionalLight, DoubleSide, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, PerspectiveCamera, Raycaster, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
+import { fixedPanels, tyreShadeGap } from '../tools/visual/aircraft-support.ts';
+import { AircraftGroundShade } from '../src/render/dynamic/aircraft-ground-shade.ts';
+import { lightsOf } from '../src/render/models/aircraft.ts';
+import { fittedJet } from '../src/render/models/aircraft-variants.ts';
 import { AircraftLayer, prepareFleet } from '../src/render/dynamic/aircraft-layer.ts';
 import { aircraftMotion } from '../src/render/dynamic/aircraft-motion.ts';
 import type { Stage } from '../src/render/stage.ts';
@@ -75,6 +79,74 @@ it('keeps the rendered aircraft, shadows and wheel count through near, distant a
   sun.position.x = sun.target.position.x = 500;
   expect(draw(500,120)).toEqual([0,0,0,0]);
   expect(draw(0,120)).toEqual([22,0,4,0]);
+});
+
+it('removes the blue well plates on the original 737 and A220 as well as the unpainted plates', () => {
+  for (const type of [AIRCRAFT.B738, AIRCRAFT.BCS3, AIRCRAFT.A320]) {
+    const fit = modelFit(type)!;
+    const before = fittedJet(models.get(fit.id)!, type, fit, lightsOf(type));
+    const after = layer.group.getObjectByName('aircraft-' + type.id) as InstancedMesh;
+    expect(fixedPanels(before, type), type.id).toBeGreaterThan(0);
+    expect(fixedPanels(after.geometry, type), type.id).toBe(0);
+    const mesh = new Mesh(after.geometry, new MeshBasicMaterial());
+    for (const z of [-.014, -.004, .004, .014]) {
+      const ray = new Raycaster(new Vector3(.332 * type.length, 0, z * type.span), new Vector3(0, 1, 0));
+      const hit = ray.intersectObject(mesh, false)[0];
+      expect(hit.distance / type.height, type.id).toBeGreaterThan(.137);
+      expect(hit.distance / type.height, type.id).toBeLessThan(.151);
+    }
+    mesh.material.dispose();
+  }
+});
+
+it('keeps the wheel patches under the steering axle without intercepting the ray or marking a distant runway', () => {
+  const a = aircraft(AIRCRAFT.B77W);
+  a.phase = 'taxiIn';
+  a.x = a.px = 2350;
+  a.y = a.py = -1530;
+  a.heading = a.pheading = -.75;
+  a.curvature = a.pcurvature = .011;
+  layer.update([a], .37, null, 0);
+  const shade = layer.group.getObjectByName('aircraft-contact') as AircraftGroundShade;
+  expect(tyreShadeGap(layer.group)).toBeLessThan(.001);
+  const i = shade.count - 1, last = at(shade, i);
+  const ray = new Raycaster(new Vector3().setFromMatrixPosition(last).setY(3), new Vector3(0, -1, 0));
+  expect(shade.castShadow || shade.receiveShadow || shade.material.depthWrite).toBe(false);
+  expect(ray.intersectObject(shade, false)).toEqual([]);
+  const shifted = last.clone();
+  shifted.elements[12] += .2;
+  shade.setMatrixAt(i, shifted);
+  expect(tyreShadeGap(layer.group)).toBeGreaterThan(.15);
+  layer.update([a], .37, null, 0);
+  expect(at(shade, i)).toEqual(last);
+  a.phase = 'approach';
+  a.alt = a.palt = 25;
+  layer.update([a], .37, null, 0);
+  expect(part('tyre').count).toBe(14);
+  expect(shade.count).toBe(0);
+});
+
+it('softens a contact patch with wheel lift, then clears it completely', () => {
+  const shade = new AircraftGroundShade('sample', 1);
+  const weights = shade.geometry.getAttribute('density');
+  let lastWeight = Infinity, lastRadius = 0;
+  for (const lift of [0, .04, .13, .36, .64]) {
+    shade.begin();
+    shade.wheel(new Matrix4().makeTranslation(0, .502 + lift, 0), .5, .28);
+    shade.end();
+    expect(shade.count).toBe(1);
+    const radius = at(shade).elements[0];
+    const weight = weights.getX(0) + weights.getY(0);
+    expect(radius).toBeGreaterThan(lastRadius);
+    expect(weight).toBeLessThan(lastWeight);
+    expect(weight).toBeLessThan(.8);
+    lastRadius = radius;
+    lastWeight = weight;
+  }
+  shade.begin();
+  shade.wheel(new Matrix4().makeTranslation(0, 1.3, 0), .5, .28);
+  shade.end();
+  expect(shade.visible).toBe(false);
 });
 
 it('spools down, stays parked and starts in sequence on the simulation clock, including a seek back', () => {

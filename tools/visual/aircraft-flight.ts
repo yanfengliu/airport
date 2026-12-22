@@ -20,6 +20,7 @@ import { buildSchedule } from '../../src/sim/schedule.ts';
 import { pavement } from './aircraft-pavement.ts';
 import { measureGlazing } from './aircraft-glazing.ts';
 import { measureA380Nose } from './aircraft-nose.ts';
+import { fixedPanels, tractorSupport, tyreShadeGap, wellOpening } from './aircraft-support.ts';
 import { clearance, ductIntrusions, fans, gearClearance, panelMotion, readSurface, silhouette, wheelRoll, wingSections, type Sections, type Surface } from './aircraft-mesh.ts';
 
 const dt = CONFIG.dt;
@@ -91,6 +92,7 @@ export function towAlignment(group: Group, nose: Matrix4, wide: boolean): number
   const t = probe.elements;
   const pin = wide ? -3.15 : 2.9;
   const x = t[12] + pin * t[8], z = t[14] + pin * t[10];
+  const y = t[13] + pin * t[9] + .54 * t[5];
   const sign = wide ? 1 : -1;
   let gap = Math.hypot(sign * t[8] - c, sign * t[10] - s);
   if (wide) {
@@ -110,7 +112,7 @@ export function towAlignment(group: Group, nose: Matrix4, wide: boolean): number
     const dx = t[8] / 2, dy = t[9] / 2, dz = t[10] / 2;
     gap = Math.max(gap,
       Math.hypot(t[12] - dx - a[12], t[13] - dy - a[13], t[14] - dz - a[14]),
-      Math.hypot(t[12] + dx - x, t[13] + dy - .54, t[14] + dz - z));
+      Math.hypot(t[12] + dx - x, t[13] + dy - y, t[14] + dz - z));
   }
   return gap;
 }
@@ -124,6 +126,9 @@ function fly(scene: Airside, layer: AircraftLayer, tugs: GseLayer, type: Aircraf
   const lateralMain = peak(), lateralNose = peak(), coupling = peak();
   const axle = new Matrix4(), wide = type.body === 'wide' || type.body === 'super';
   let coupled = 0;
+  let ground = NaN, leaves = NaN, transit = 0, closed = NaN, tugGap = NaN, shadeSamples = 0, shadeGap = 0, highShade = NaN;
+  const panels = fixedPanels(body.geometry, type);
+  const shade = layer.group.getObjectByName('aircraft-contact');
   let subframes = 0;
   const steering = peak(), towing = peak(), tractor = peak(), scrub = peak(), sideLoad = peak();
   let taxiSteps = 0, noseSteps = 0, contacts = 0, shoulders = 0, uncovered = 0;
@@ -170,6 +175,11 @@ function fly(scene: Airside, layer: AircraftLayer, tugs: GseLayer, type: Aircraf
     draw(a, 0, m0);
     const first = taxi && nosePose(tyres, w0, tmp);
     draw(a, 1, m1);
+    if (taxi && (phase !== previous || steps % 20 === 0)) {
+      shadeGap = Math.max(shadeGap, tyreShadeGap(layer.group));
+      shadeSamples++;
+      if (phase === 'pushback' && previous !== phase) tugGap = tractorSupport(tugs.group, wide);
+    }
     if (previous) record(seam, boundaryGap(prior, m0, type), a, now);
     prior.copy(m1);
     const u = m0.elements, v = m1.elements;
@@ -274,6 +284,11 @@ function fly(scene: Airside, layer: AircraftLayer, tugs: GseLayer, type: Aircraf
         if (phase === 'landing' && now - landed >= 2 && !roll) roll = wingSections(geometry, type);
         if (phase === 'parked') {
           profile = silhouette(geometry, type);
+          if (type.body === 'wide') {
+            const opening = wellOpening(layer.group, pose);
+            ground = opening.length;
+            leaves = opening.sides;
+          }
           glazing = measureGlazing(body.geometry,type);
           blocked = ductIntrusions(body.geometry,type);
           if (type.id==='A388') nose = measureA380Nose(body.geometry);
@@ -286,8 +301,10 @@ function fly(scene: Airside, layer: AircraftLayer, tugs: GseLayer, type: Aircraf
       // Mid-tick samples expose binary gear hiding even when the terminal
       // state is clean. The distance is in the body frame, independent of altitude.
       for (const alpha of [.5, 1]) {
-        const h = gearClearance(readSurface(layer.group,draw(a,alpha,new Matrix4()),scratch,false),profile);
+        const scratchPose = draw(a, alpha, new Matrix4());
+        const h = gearClearance(readSurface(layer.group,scratchPose,scratch,false),profile);
         const fraction = h.gear / profile.belly;
+        if (type.body === 'wide') transit = Math.max(transit, wellOpening(layer.group, scratchPose).sides);
         if (now - airborne <= 24) {
           if (fraction > .035 && fraction < .55) transitions++;
           const rise = Math.min(.55, fraction);
@@ -296,6 +313,8 @@ function fly(scene: Airside, layer: AircraftLayer, tugs: GseLayer, type: Aircraf
         }
         if (alpha === 1 && a.alt >= 700) {
           high = a.alt;
+          highShade = shade instanceof InstancedMesh ? shade.count : NaN;
+          if (type.body === 'wide') closed = wellOpening(layer.group, scratchPose).sides;
           low = h.floor;
           stowed = fraction;
         }
@@ -318,6 +337,7 @@ function fly(scene: Airside, layer: AircraftLayer, tugs: GseLayer, type: Aircraf
   }
   return {
     id: type.id, route, phases: [...phases], departed: scene.totals.departed, steps, profile, glazing, nose, blocked, engines, wheels, repeat,
+    panels, ground, leaves, transit, closed, tugGap, shadeSamples, shadeGap, highShade,
     seam, speed, pitchRate, taxiRate, slide, contact, touches, floor, tail,
     subframes, lateralMain, lateralNose, coupled, coupling, taxiSteps, noseSteps, steering, towing, tractor, scrub, sideLoad, contacts, shoulders, uncovered, edge,
     touchPitch, touchNose, noseDown, maxSink, finalSink, rotation: airborne - rotated, liftPitch, liftNose, high, low, stowed, transitions, gearStep,

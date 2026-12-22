@@ -14,6 +14,7 @@ import { GseLayer } from '../src/render/dynamic/gse-layer.ts';
 import { gears, mainAxle } from '../src/shared/aircraft-gear.ts';
 import { Aircraft } from '../src/sim/airside/aircraft.ts';
 import type { Visit } from '../src/sim/airside/flights.ts';
+import { tractorSupport } from '../tools/visual/aircraft-support.ts';
 import { towAlignment } from '../tools/visual/aircraft-flight.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 import { GSE_MODELS, gseAround, pushbackLayout, turnaroundLayout, type GseKind, type GsePlace, type Served } from '../src/render/dynamic/gse-places.ts';
@@ -267,6 +268,7 @@ describe('ground equipment round a parked aircraft', () => {
         a.curvature = a.pcurvature = Math.tan(yaw) / (along - mainAxle(type));
         layer.update([a], 13, .37, 25);
         expect(towAlignment(layer.group, axle, wide), type.id + ' at ' + angle).toBeLessThan(.001);
+        expect(tractorSupport(layer.group, wide), type.id + ' tread at ' + angle).toBeLessThan(.005);
         for (const p of pushbackLayout(type)) {
           const r = p.along - along;
           const turned = { ...p, along: along + r * Math.cos(yaw), side: r * Math.sin(yaw), turn: p.turn + yaw };
@@ -283,6 +285,11 @@ describe('ground equipment round a parked aircraft', () => {
         moved.elements[12] += .4;
         coupling.setMatrixAt(0, moved);
         expect(towAlignment(layer.group, axle, wide)).toBeGreaterThan(.025);
+        const tractor = layer.group.getObjectByName(wide ? 'gse-towbarless' : 'gse-pushback') as InstancedMesh;
+        tractor.getMatrixAt(0, moved);
+        moved.elements[13] += .048;
+        tractor.setMatrixAt(0, moved);
+        expect(tractorSupport(layer.group, wide)).toBeGreaterThan(.045);
       }
     }
     expect(faults).toEqual([]);

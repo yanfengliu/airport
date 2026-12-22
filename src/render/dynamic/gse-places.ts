@@ -149,8 +149,11 @@ const GAP = 0.15;
 const CLEAR = 0.6;
 /** Length of the tow bar from the tug to the nose gear, metres, at least: long enough for the tug to stand clear ahead of the nose. */
 const TOWBAR = 3.78;
-// Pivot through the two plates of pushback-tug-8eab46. The bumper is
-// another 8 cm forward of the pin, which sits 54 cm above the pavement.
+// Both tug meshes have their lowest tread 5 cm above the local origin.
+// Seat it as close to the pavement as the aircraft tyres.
+const TUG_HEIGHT = .002 - .05;
+// Pivot through the two plates of pushback-tug-8eab46. These are model
+// coordinates. The bumper is another 8 cm forward of the pin.
 const PIN = { forward: 2.9, height: .54 };
 /** How far into the towbarless tug's cradle the nose wheel sits, metres. */
 const CRADLE = 1.1;
@@ -320,15 +323,15 @@ export function pushbackLayout(type: Aircraft['type']): readonly GsePlace[] {
   const out: GsePlace[] = [];
   if (wide) {
     // Heading the way the aircraft heads, the nose wheel in the cradle at its back.
-    out.push({ kind: 'towbarless', task: 'push', along: nose - CRADLE - GSE_MODELS.towbarless.back, side: 0, h: 0, turn: 0 });
+    out.push({ kind: 'towbarless', task: 'push', along: nose - CRADLE - GSE_MODELS.towbarless.back, side: 0, h: TUG_HEIGHT, turn: 0 });
   } else {
     // Facing the aircraft, the bar from its front to the nose gear.
     const bar = Math.max(TOWBAR, gear.nose + CLEAR + GSE_MODELS.pushback.front - PIN.forward);
     const axle = gear.noseDiameter / 2;
-    const rise = PIN.height - axle;
+    const rise = TUG_HEIGHT + PIN.height - axle;
     out.push({ kind: 'towbar', task: 'push', along: nose + bar / 2, side: 0, h: axle + rise / 2, turn: 0,
       length: Math.hypot(bar, rise), tilt: -Math.atan2(rise, bar) });
-    out.push({ kind: 'pushback', task: 'push', along: nose + bar + PIN.forward, side: 0, h: 0, turn: Math.PI });
+    out.push({ kind: 'pushback', task: 'push', along: nose + bar + PIN.forward, side: 0, h: TUG_HEIGHT, turn: Math.PI });
   }
   pushes.set(type.id, out);
   return out;

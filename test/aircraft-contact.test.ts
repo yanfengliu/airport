@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { AircraftLayer } from '../src/render/dynamic/aircraft-layer.ts';
+import { AircraftGroundShade } from '../src/render/dynamic/aircraft-ground-shade.ts';
 import { Lights } from '../src/render/lights.ts';
 import { lightsOf } from '../src/render/models/aircraft.ts';
 import { buildAirfieldGround } from '../src/render/static/airfield.ts';
@@ -57,6 +58,12 @@ describe.each(['fitted', 'procedural'])('%s aircraft over the runway', source =>
           if (part.parent === layer.group) expect(m.elements).toEqual(matrix.elements);
           for (let i = 0; i < vertices.count; i++) {
             const h = v.fromBufferAttribute(vertices,i).applyMatrix4(m).y;
+            // The decal belongs to the apron. It must lie exactly on
+            // the ground and cannot count as a tyre or a tail contact.
+            if (part instanceof AircraftGroundShade) {
+              expect(h).toBe(0);
+              continue;
+            }
             // The moving trucks share the body's frame, not its local pivots.
             v.applyMatrix4(inverse);
             lowest = Math.min(lowest, h);

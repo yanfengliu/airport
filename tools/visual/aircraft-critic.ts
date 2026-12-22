@@ -181,6 +181,22 @@ export function critiqueAircraft(evidence = observeAircraft()) {
     check('Tow speed', [d.tractor.value], d.tractor.value > .5 && d.tractor.value <= 1.5,
       'Nose pair moves at walking pace under tow, above 0.5 m/s and at most 1.5 m/s including half-second sampling.',
       'Check the speed at the tractor as the nose swings out, not just at the main wheels.', 'fail', d.tractor.where);
+    check('Tyre shadows', [d.shadeGap, d.shadeSamples, d.highShade],
+      d.shadeSamples >= 3 && d.shadeGap <= .005 && d.highShade === 0,
+      'One near-field contact per loaded tyre, position and heading at one metre within 5 mm. No patch above 700 m.',
+      'Project each steered wheel onto the pavement, fade with tyre lift and clear the batch before every draw.');
+    check('Tug ground contact', [d.tugGap], d.tugGap <= .005,
+      'Each tread within 5 mm of the apron, contact shadow centred within 5 mm.',
+      'Use the lowest strip of all four tyres. Refit the hitch after moving the model origin.');
+    check('Fixed gear panels', [d.panels], d.panels === 0,
+      'No fixed triangles under the nose below 10.8% of fitted height, independent of paint slot.',
+      'Remove the original open plates and wheels before placing the articulated assembly.');
+    if (t.body === 'wide') {
+      check('Nose well doors', [d.ground, d.leaves, d.transit, d.closed],
+        d.ground >= .9 && d.ground <= 2 && d.leaves === 2 && d.transit === 4 && d.closed === 0,
+        'Open length 0.9–2 m on the apron. Leaves hanging over 53° from horizontal, 2 on the ground, 4 in transit and none aloft.',
+        'Keep the short pair around the extended strut. Close the longer pair after transit.');
+    }
     check('Tug coupling', [d.coupling.value, d.coupled], d.coupled > 0 && d.coupling.value <= .015,
       'Axle to hitch or cradle, roller contact and steering at one metre. Maximum error ≤15 mm during pushback.',
       'Attach the bar or cradle to the fitted nose gear and follow its steering between steps.', 'fail', d.coupling.where);
@@ -210,11 +226,13 @@ export function critiqueAircraft(evidence = observeAircraft()) {
     data.reduce((n,d) => n + d.noseSteps, 0) + ' taxi steps with both nose tyres measured from the submitted wheel matrices',
     data.reduce((n,d) => n + d.subframes, 0) + ' wheel motions at 25 ms spacing in turns above 0.002 radians per tick',
     data.reduce((n,d) => n + d.coupled, 0) + ' tow poses checked against the visible hitch and steering axle',
+    data.reduce((n,d) => n + d.shadeSamples, 0) + ' near-field wheel and apron shadow poses',
     'Fitted indexed triangles, submitted transforms, FAA dimensions and gear configurations',
     'Airbus A380 orthographic drawings, §2-2-0 sheets 2–3, December 2026',
   ], [
     'Screening tolerances for visual defects. These are not operating limits or manufacturer approval.',
     'Pavement checks project wheel centres onto ground triangles at half-second intervals. They do not prove edge clearance between samples.',
+    'Contact checks cover shade placement. They do not evaluate lighting intensity. Gear door lengths are visual estimates on the original wells. Internal mechanism clearance is unchecked.',
     'Cradle supports meet the loaded nose tyres. Hydraulic lift, coupling and uncoupling tasks are outside this check.',
     'Steering and acceleration use fleet screening envelopes. They do not model tyre forces, individual truck scrub or differential braking.',
     'One clear-weather route per type. No traffic conflicts, go-arounds, GPU-only animation or pixel appearance.',

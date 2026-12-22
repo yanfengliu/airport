@@ -1,6 +1,7 @@
 // Read only triangles submitted for a single aircraft. Strip out rigid flight
 // motion so that a banking or pitching wing cannot be mistaken for a moving flap.
 import { Box3, BufferGeometry, DoubleSide, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, Raycaster, Vector3, type Object3D } from 'three';
+import { AircraftGroundShade } from '../../src/render/dynamic/aircraft-ground-shade.ts';
 import type { AircraftType } from '../../src/sim/fleet.ts';
 import { airframe } from '../../src/shared/airframe.ts';
 
@@ -54,7 +55,9 @@ export function readSurface(root: Object3D, body: Matrix4,
   const inverse = body.clone().invert();
   root.updateWorldMatrix(true, true);
   root.traverseVisible(mesh => {
-    if (!(mesh instanceof Mesh)) return;
+    // An apron decal has no airframe surface. Its separate check uses
+    // the actual tyre positions before and after the gear retracts.
+    if (!(mesh instanceof Mesh) || mesh instanceof AircraftGroundShade) return;
     if (!Array.isArray(mesh.material) && !mesh.material.visible) return;
     const instanced = mesh instanceof InstancedMesh;
     const count = instanced ? mesh.count : 1;

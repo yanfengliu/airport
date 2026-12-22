@@ -47,10 +47,27 @@ describe('fitted aircraft in motion', () => {
     const physical = ['Flight coverage', 'Wing silhouette', 'Runway contact', 'Touchdown', 'Flare', 'Rotation', 'Intakes',
       'Tyre count', 'Wheel stations', 'Tyre shape', 'All tyres down', 'Gear retraction', 'Rolling hubs', 'Fan motion',
       'Flaps', 'Spoilers', 'Flight continuity', 'Time coherence', 'Flight deck glazing', 'Cabin glazing', 'Window reveals',
-      'Taxi rotation', 'Taxi pavement', 'Axle sideslip', 'Nose steering', 'Tow speed', 'Tug coupling', 'Nose tyre scrub', 'Turning wheels between ticks', 'Taxi lateral acceleration',
+      'Tyre shadows', 'Tug ground contact', 'Fixed gear panels', 'Nose well doors', 'Taxi rotation', 'Taxi pavement', 'Axle sideslip', 'Nose steering', 'Tow speed', 'Tug coupling', 'Nose tyre scrub', 'Turning wheels between ticks', 'Taxi lateral acceleration',
       'Fan clearance', 'Forebody sections', 'Radome curvature', 'Flight deck panels', 'Barrel straightness'];
     const report = critiqueAircraft(evidence);
     expect(report.findings.filter(f => physical.includes(f.check) && f.severity !== 'pass')).toEqual([]);
+  });
+
+  it('flags ground gaps, static plates, doors left open and airborne apron marks', () => {
+    const evidence = structuredClone(flights());
+    const d = evidence.data.find(r => r.id === 'B77W')!;
+    const check = (name: string) => critiqueAircraft(evidence).findings.find(f => f.check === name && f.location.startsWith(d.id));
+    expect(check('Nose well doors')?.severity).toBe('pass');
+    d.ground = d.transit;
+    d.panels = 16;
+    d.tugGap = .05;
+    d.highShade = 1;
+    for (const name of ['Nose well doors', 'Fixed gear panels', 'Tug ground contact', 'Tyre shadows']) {
+      expect(check(name)?.severity, name).toBe('fail');
+    }
+    d.highShade = 0;
+    d.shadeGap = .1;
+    expect(check('Tyre shadows')?.severity).toBe('fail');
   });
 
   it('rejects transient skid in either axle between clean end poses, or a missing turn sample', () => {

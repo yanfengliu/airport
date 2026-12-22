@@ -24,7 +24,7 @@ export interface Panel {
 
 export interface AircraftRig {
   trucks: Truck[];
-  bay?: { x: number; y: number; length: number; slope: number; half: number; movable: boolean };
+  bay?: { x: number; y: number; length: number; slope: number; half: number };
   rotors: { x: number; y: number; z: number; radius: number; depth: number }[];
   flaps: Panel[];
   spoilers: Panel[];
@@ -73,8 +73,9 @@ function detach(g: BufferGeometry, type: AircraftType) {
     } else {
       if (s >= 20 && s <= 23) continue;
       // The two side plates of the original open nose well share the belly
-      // paint. They would otherwise hang down behind the replacement strut.
-      if (s === 2 && x > .29 && Math.min(p.getY(a),p.getY(b),p.getY(c)) < .10*type.height) continue;
+      // paint, including the blue slot on the 737 and A220. They would
+      // otherwise hang down behind the replacement strut.
+      if ((s === 1 || s === 2) && x > .29 && Math.min(p.getY(a),p.getY(b),p.getY(c)) < .10*type.height) continue;
       if ((s === 3 || s === 15) && x > .12 && z > .12 && z < .20 && y < .24) continue;
       // Only the central spinner. Slot 11 also colours the inlet ring.
       if (s === 11 && x > .13 && Math.hypot(z-.162, (y-.135)*.33) < .012) continue;
@@ -82,6 +83,28 @@ function detach(g: BufferGeometry, type: AircraftType) {
       if (s === 11 && (same(a,b) || same(b,c) || same(c,a))) continue;
     }
     indices.push(a,b,c);
+  }
+  // On the narrow source the old recess is aft of every new leg. Join
+  // the two actual rim sections with belly-coloured triangles. The x,y,z
+  // fractions locate existing lip vertices, independent of the variant's
+  // scale and slot remapping. This also seals the shadow and cutaway skin.
+  if (!giant && !wide) {
+    const lip = (x: number, y: number, z: number) => {
+      let best = .005 ** 2, index = -1;
+      for (let i = 0; i < p.count; i++) {
+        if (slot.getX(i) !== 1 && slot.getX(i) !== 2) continue;
+        const d = (p.getX(i) - x * type.length) ** 2 + (p.getY(i) - y * type.height) ** 2 + (p.getZ(i) - z * type.span) ** 2;
+        if (d < best) { best = d; index = i; }
+      }
+      if (index < 0) throw new Error('Missing nose well rim on ' + type.id);
+      return index;
+    };
+    const a = lip(.314, .1381, 0), b = lip(.3508, .1383, 0);
+    for (const sign of [-1, 1]) {
+      const c = lip(.3508, .1508, .0223 * sign), d = lip(.314, .1506, .0224 * sign);
+      if (sign > 0) indices.push(a, b, c, a, c, d);
+      else indices.push(a, c, b, a, d, c);
+    }
   }
   g.setIndex(indices);
 }
@@ -170,11 +193,10 @@ export function fitMechanisms(g: BufferGeometry, type: AircraftType): AircraftRi
       top: 4.7, tucked: 3.9, swing: Math.PI/2+.23, radius: body.diameter/2, width: body.width,
       rows: body.rows, pitch: body.pitch, dual: body.dual });
   }
-  // The imported twins have a real recessed nose wheel well. On the narrow
-  // source it is aft of every replacement leg, so close it permanently.
-  const bay = giant ? undefined : wide
-    ? { x: type.length*.4215, y: type.height*.157, length: type.length*.062, slope: type.height*.028, half: type.span*.012, movable: true }
-    : { x: type.length*.3324, y: type.height*.148, length: type.length*.039, slope: 0, half: type.span*.0225, movable: false };
+  // The wide-body source retains its open well for the moving doors.
+  const bay = wide
+    ? { x: type.length*.4215, y: type.height*.157, length: type.length*.062, slope: type.height*.028, half: type.span*.012 }
+    : undefined;
   const rotors = frame.sides.flatMap(s => s.engines.map(e => {
     // Each fitted variant has its own cowling, sometimes flatter at
     // the bottom. Size the spinning disc to its shortest lip radius.

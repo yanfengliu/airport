@@ -4,11 +4,12 @@ import * as THREE from 'three';
 import type { Aircraft } from '../../sim/airside/aircraft.ts';
 import { aircraftHardware, TREAD_FACETS } from '../models/aircraft-hardware.ts';
 import type { AircraftRig, Panel, Truck } from '../models/aircraft-rig.ts';
+import { AircraftGroundShade } from './aircraft-ground-shade.ts';
 import { aircraftMotion, fanAngle, wheelAngle, type AircraftMotion } from './aircraft-motion.ts';
 
 type Part = keyof typeof aircraftHardware;
 const perPlane: Record<Part, number> = {
-  tyre: 22, rim: 22, leg: 5, beam: 30, cover: 6, door: 2, fan: 4, inlet: 4, flap: 8, spoiler: 8,
+  tyre: 22, rim: 22, leg: 5, beam: 30, cover: 6, door: 6, fan: 4, inlet: 4, flap: 8, spoiler: 8,
   wheelFar: 22, inletFar: 4,
 };
 const names = Object.keys(perPlane) as Part[];
@@ -51,10 +52,13 @@ export class AircraftArticulation {
   private readonly pose = new THREE.Matrix4();
   private readonly pivot = new THREE.Matrix4();
   private readonly bogie = new THREE.Matrix4();
+  private readonly shade: AircraftGroundShade;
   private id = 0;
 
   constructor(capacity: number) {
     this.group.name = 'flight-hardware';
+    this.shade = new AircraftGroundShade('aircraft-contact', capacity * (perPlane.tyre + 5));
+    this.group.add(this.shade);
     const surface = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
     const both = surface.clone();
     both.side = THREE.DoubleSide;
@@ -70,10 +74,12 @@ export class AircraftArticulation {
   }
 
   begin() {
+    this.shade.begin();
     for (const name of names) this.batches[name].mesh.count = 0;
   }
 
   end() {
+    this.shade.end();
     for (const name of names) this.batches[name].flush();
   }
 
@@ -92,7 +98,7 @@ export class AircraftArticulation {
     this.emit('beam',base);
   }
 
-  private gear(body: THREE.Matrix4, t: Truck, m: AircraftMotion, scale: number, aft: number) {
+  private gear(body: THREE.Matrix4, t: Truck, m: AircraftMotion, scale: number, aft: number, separateDoors: boolean) {
     const nose = t.kind === 'nose';
     const side = Math.sign(t.z);
     const angle = m.gear * t.swing;
@@ -142,7 +148,7 @@ export class AircraftArticulation {
       // nose. Their lower ends clear the tyre even on the short regional legs.
       const bottom = radius*(nose ? 1.58 : 1.68);
       const depth = exposed-bottom;
-      if (detailed && depth > .001) {
+      if (detailed && depth > .001 && !(nose && separateDoors)) {
         if (nose) {
           for (const sign of [-1,1]) this.piece('cover',base,0,bottom,sign*t.dual*.55,radius*1.63,depth,.035);
         } else this.piece('cover',base,0,bottom,side*t.dual*.36,radius*1.28,depth,.05);
@@ -160,6 +166,7 @@ export class AircraftArticulation {
       for (const sign of [-1,1]) {
         const z = sign*t.dual/2;
         this.piece(detailed ? 'tyre' : 'wheelFar',base,x,0,z,radius,radius,t.width);
+        if (scale >= 3) this.shade.wheel(this.pose, radius, t.width);
         if (!detailed) continue;
         const theta = wheelAngle(m,radius,nose,j,t.z+z) + (nose ? 0 : j*2.84+t.z*1.91+this.id*.655);
         const c = Math.cos(theta)*radius, s = Math.sin(theta)*radius;
@@ -169,6 +176,37 @@ export class AircraftArticulation {
         this.emit('rim',base);
       }
     }
+  }
+
+  /** Close one part of the recessed well without changing the belly
+   * slope. The two leaves meet along the low point of its centre seam. */
+  private leaves(body: THREE.Matrix4, bay: NonNullable<AircraftRig['bay']>, from: number, to: number, closed: number) {
+    const length = to - from;
+    if (length <= .001) return;
+    const f = Math.max(0, Math.min(1, closed));
+    const theta = f * f * (3 - 2 * f) * (Math.PI / 2 - .16);
+    const s = Math.sin(theta), c = Math.cos(theta);
+    const x = (from + to) / 2, slope = bay.slope / bay.length;
+    const y = bay.y + slope * (x - bay.x);
+    const half = bay.half, reach = half / Math.cos(.16);
+    for (const sign of [-1, 1]) {
+      this.work.set(length, 0, 0, x, slope * length, -reach * c, .035 * sign * s, y,
+        0, -sign * reach * s, -.035 * c, sign * half, 0, 0, 0, 1);
+      this.emit('door', body);
+    }
+  }
+
+  private bay(body: THREE.Matrix4, bay: NonNullable<AircraftRig['bay']>, nose: Truck, gear: number) {
+    const back = bay.x - bay.length / 2, front = bay.x + bay.length / 2;
+    // Keep only a short aft pair open around the extended leg. The
+    // forward pair closes again after each transit (Airbus A350 AC
+    // 2-9-0 p.2, Boeing 777 FCOM 14.20). The registered twins share a
+    // recess. Blank its unused length behind the type-specific axle.
+    const rear = Math.max(back, nose.x - 1.36 * nose.radius);
+    const split = Math.min(front, nose.x + 1.36 * nose.radius);
+    this.leaves(body, bay, back, rear, 1);
+    this.leaves(body, bay, rear, split, (gear - .75) * 4);
+    this.leaves(body, bay, split, front, Math.max(1 - gear / .15, (gear - .8) * 5));
   }
 
   private panel(body: THREE.Matrix4, p: Panel, kind: 'flap'|'spoiler', fraction: number) {
@@ -186,21 +224,13 @@ export class AircraftArticulation {
   place(a: Aircraft, rig: AircraftRig, body: THREE.Matrix4, alpha: number, now: number, scale: number) {
     this.id = a.id;
     const motion = aircraftMotion(a,alpha,now,rig.trucks[0].x);
+    if (scale >= 3) this.shade.body(body, a.type, rig);
     if (motion.gear < 1) {
       let aft = Infinity;
       if (motion.load) for (const t of rig.trucks) aft = Math.min(aft,t.x-(t.rows-1)*t.pitch*.5);
-      for (const t of rig.trucks) this.gear(body,t,motion,scale,aft);
+      for (const t of rig.trucks) this.gear(body,t,motion,scale,aft,!!rig.bay);
     }
-    if (rig.bay) {
-      const {x,y,length,slope,half,movable} = rig.bay;
-      const f = movable ? Math.max(0,(motion.gear-.75)*4) : 1;
-      const theta = f*f*(3-2*f)*(Math.PI/2-.16);
-      const s = Math.sin(theta), c = Math.cos(theta);
-      for (const sign of [-1,1]) {
-        this.work.set(length,0,0,x, slope,-half*c,.035*sign*s,y, 0,-sign*half*s,-.035*c,sign*half, 0,0,0,1);
-        this.emit('door',body);
-      }
-    }
+    if (rig.bay) this.bay(body, rig.bay, rig.trucks[0], motion.gear);
     for (let i=0;i<rig.rotors.length;i++) {
       const { x,y,z,radius,depth } = rig.rotors[i];
       if (radius*scale < 4) {
