@@ -18,12 +18,14 @@ interface Hatch {
 
 /** Replace the entire room in the closed model, including the wheel boxes and
  * the original window panels. The new inner and outer walls meet the belly at
- * the underside of the floor. Keep the tail fin above the roof intact. */
+ * the underside of the floor. The tail stays attached to the aft cap.
+ * The dorsal fillet can extend several rows into the removed roof. Cut
+ * it at the same station so it cannot hang over the passengers. */
 export function cutCabin(source: THREE.BufferGeometry, type: AirframeType): THREE.BufferGeometry {
   const f = airframe(type), cabin = cabinOf(type);
   const limit = f.ry + 0.14;
   return clip(source, [[0, 1, cabin.aft], [0, -1, -cabin.fore], [1, 1, f.doors.front.sill - CABIN_FLOOR_DEPTH],
-    [2, 1, -limit], [2, -1, -limit]], f.zc + f.rz + 0.05);
+    [2, 1, -limit], [2, -1, -limit]]);
 }
 
 /** Cut a visual opening in the existing aircraft skin; separate livery surfaces only need
@@ -31,10 +33,10 @@ export function cutCabin(source: THREE.BufferGeometry, type: AirframeType): THRE
 export function openHatch(source: THREE.BufferGeometry, side: 1 | -1, hatch: Hatch, line = true): THREE.BufferGeometry {
   const { x, sill, half, header, inner } = hatch;
   return clip(source, [[0, 1, x - half], [0, -1, -(x + half)], [1, 1, sill], [1, -1, -header], [2, -side, inner]],
-    Infinity, line ? { ...hatch, side } : undefined);
+    line ? { ...hatch, side } : undefined);
 }
 
-function clip(source: THREE.BufferGeometry, planes: number[][], top: number, lining?: Hatch & { side: number }): THREE.BufferGeometry {
+function clip(source: THREE.BufferGeometry, planes: number[][], lining?: Hatch & { side: number }): THREE.BufferGeometry {
   const attributes = Object.entries(source.attributes).map(([name, attribute]) => {
     const values = new Array<number>(attribute.array.length);
     for (let i = 0; i < values.length; i++) values[i] = attribute.array[i];
@@ -66,7 +68,7 @@ function clip(source: THREE.BufferGeometry, planes: number[][], top: number, lin
   const count = index?.length ?? outsideMask.length;
   for (let at = 0; at < count; at += 3) {
     const a = index?.[at] ?? at, b = index?.[at + 1] ?? at + 1, c = index?.[at + 2] ?? at + 2;
-    if ((outsideMask[a] & outsideMask[b] & outsideMask[c]) || pos[3 * a + 1] > top || pos[3 * b + 1] > top || pos[3 * c + 1] > top) {
+    if (outsideMask[a] & outsideMask[b] & outsideMask[c]) {
       indices.push(a, b, c);
       continue;
     }

@@ -51,9 +51,16 @@ it.each(['registered', 'fallback'])('clears every seat and both approaches throu
     expect(geometries).toHaveLength(source === 'registered' ? 1 : 2);
     const original = geometries.map(g => new THREE.Mesh(g, both));
     const section = geometries.map(g => new THREE.Mesh(cutCabin(g, type), both));
-    const { decks, seats, door, radius } = cabinOf(type);
+    const { decks, seats, door, radius, aft, fore } = cabinOf(type);
     const floor = decks[0].floor;
     const down = new THREE.Vector3(0, -1, 0);
+    // Looking through a narrow-body roof, the long dorsal fillet of
+    // the fin used to hang over the last three rows with no support.
+    for (let x = aft + .05; x < fore; x += .16) {
+      ray.set(new THREE.Vector3(x, 40, 0), down);
+      const hit = ray.intersectObjects(section)[0]?.point.y ?? -Infinity;
+      expect(hit - floor, type.id + ' skin over aisle at ' + x.toFixed(2)).toBeLessThan(-.0799);
+    }
     for (const seat of seats) {
       ray.set(new THREE.Vector3(seat.x, decks[seat.deck].floor + 2.10, -seat.y), down);
       const hit = ray.intersectObjects(section)[0]?.point.y ?? -Infinity;
