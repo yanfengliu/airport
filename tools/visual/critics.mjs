@@ -20,8 +20,12 @@ import { landing } from './flight-scenes.ts';
 import { critiqueAccessories } from './accessory-critic.ts';
 import { critiqueGait } from './gait-critic.ts';
 import { critiqueQueue } from './queue-critic.ts';
+import { critiqueCrossings } from './crossing-critic.ts';
 import { critiquePropDetail } from './prop-detail-critic.ts';
 import { critiqueConcourse } from './concourse-critic.ts';
+import { critiqueCounter } from './counter-critic.ts';
+import { critiqueInduction } from './induction-critic.ts';
+import { critiqueScreening } from './screening-critic.ts';
 import { critiqueDeskWork } from './desk-critic.ts';
 import { critiqueOrder } from './order-critic.ts';
 import { critiquePortraits } from './portrait-critic.ts';
@@ -38,12 +42,12 @@ const help = `npm run critique
 npm run critique -- --full [--gallery DIR]
   Build, run all tests including the simulated days, sweep the airport,
   exercise controls, measure performance, film boarding and arrival from four angles,
-  inspect the studio poses and check three traffic peaks. Serial, local,
+  film the transfer desk, inspect the studio poses and check three traffic peaks. Serial, local,
   headless. Uses the visual gate's
   normal image retention policy. Writes artifacts/critics/index.html.
   Requires the normal development tools, GPU Chromium and Playwright FFmpeg.
 npm run critique -- [--out DIR] [--replay DIR] [--arrival DIR] [--video] [--tests FILE]
-  [--experience DIR] [--sweep DIR] [--controls DIR] [--studio DIR] [--gallery DIR] [--roads]
+  [--counter DIR] [--experience DIR] [--sweep DIR] [--controls DIR] [--studio DIR] [--gallery DIR] [--roads]
   Read explicit existing captures. Use the experience directory with evidence.json.
   --roads runs the contact checks on this checkout. --gallery verifies the local
   stream and, with a film or --full, compares its flight build to the captures.
@@ -58,11 +62,11 @@ const receipt = dir => read(join(dir,'manifest.json'));
 const files = dir => existsSync(dir) ? readdirSync(dir) : [];
 const tests = () => readdirSync(join(root,'test'),{recursive:true}).filter(f=>f.endsWith('.test.ts')).map(f=>'test/'+f);
 const say = (...values) => console.log('[critique]',...values);
-const opts = Object.fromEntries(['out','tests','sweep','controls','experience','replay','arrival','studio','gallery'].map(k=>[k,{type:'string'}]));
+const opts = Object.fromEntries(['out','tests','sweep','controls','experience','replay','arrival','counter','studio','gallery'].map(k=>[k,{type:'string'}]));
 for (const k of ['strict','help','full','video','roads']) opts[k]={type:'boolean'};
 const {values:args} = parseArgs({options:opts});
 if (args.help) { console.log(help); process.exit(0); }
-if (args.full && ['tests','sweep','controls','experience','replay','arrival','studio'].some(k=>args[k])) throw Error('Do not combine --full with existing evidence.');
+if (args.full && ['tests','sweep','controls','experience','replay','arrival','counter','studio'].some(k=>args[k])) throw Error('Do not combine --full with existing evidence.');
 if (args.video && !args.full && !args.replay && !args.arrival) throw Error('--video requires --replay DIR or --arrival DIR');
 const out = resolve(args.out ?? join(root,'artifacts/critics',args.full?'':'quick'));
 const started = new Date().toISOString(), stamp = started.replace(/[:.]/g,'-');
@@ -127,6 +131,8 @@ async function buildEvidence() {
     '--out',args.replay,'--views','seat,wide,oblique,aisle','--video','--visibility',
     '--times','0,1.76,2.2,3.8,4.6,7,9,11.5,12,13,13.5,14,14.5,16,17.6,17.64,17.68,18,20,21,23,24,26,28',
   ]);
+  args.counter=join(dir,'counter');
+  await command('Recheck films','tools/visual/counter-replay.mjs',['--out',args.counter,'--video']);
   args.arrival=join(dir,'arrival');
   await command('Shared bin replay','tools/visual/boarding-replay.mjs',[
     '--out',args.arrival,'--arriving','--gate','F21','--seat','9G',
@@ -143,7 +149,7 @@ if (args.full) await add('commands','Production run',async()=>{
     severity:c.code?'fail':'pass',tolerance:'Exit 0',suggestion:'See the corresponding measurements and command output.',
   })),['One process at a time'],['Reported durations include process startup.']);
 });
-for (const key of ['tests','sweep','controls','experience','replay','arrival','studio','gallery']) if (args[key]) {
+for (const key of ['tests','sweep','controls','experience','replay','arrival','counter','studio','gallery']) if (args[key]) {
   run.inputs[key]=relative(root,resolve(args[key])).replaceAll('\\','/');
 }
 
@@ -154,8 +160,11 @@ await add('spacing','Lower legs and roller clearance',()=>critiqueCaseSpacing())
 await add('transfer','Footwork at the overhead locker',()=>critiqueRowTurns());
 await add('gait','Walking, turning, stopping and running',()=>critiqueGait());
 await add('queueFlow','Rolling cases through queue bends',()=>critiqueQueue());
+await add('crossings','Families and seated passengers at the gate',()=>critiqueCrossings());
 await add('concourse','Check-in desks, signs, belts and queues',()=>critiqueConcourse());
 await add('operators','Clerks, keyboards and timing',()=>critiqueDeskWork());
+await add('handoff','Family handovers and the check-in scale',()=>critiqueInduction());
+await add('screening','Checked baggage screening and lane merges',()=>critiqueScreening());
 await add('motion','Body motion, reach and grip',()=>critiqueBodies());
 await add('wardrobe','Clothing, equipment and joint limits',()=>critiqueWardrobe());
 await add('wear','Cameras, travel pouches and neck cushions',()=>critiqueAccessories());
@@ -183,6 +192,11 @@ for (const [key,title,images,where] of [
     return lens(args[key],{video:args.video,allStills:true});
   });
 }
+await need('counter','Baggage transfers on film',()=>{
+  const m=receipt(args.counter);
+  captures.push(['Recheck',m.build]);
+  return critiqueCounter(m);
+});
 await need('experience','Controls, performance and recovery',()=>{
   const c = read(join(args.experience,'evidence.json'));
   captures.push(['Experience',c.assets]);
