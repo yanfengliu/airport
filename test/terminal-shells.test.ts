@@ -165,6 +165,13 @@ it('draws no two faces of the terminals’ shells on top of each other', () => {
     vi.unstubAllGlobals();
   }
   const faces = facesOf(shells.shell);
+  // Look down through the join of the International podium levels at the south corner.
+  // These parallel walls are a few centimetres apart. Removing the lower return
+  // leaves sky visible between them even though no two faces overlap.
+  const ray = new THREE.Raycaster(new THREE.Vector3(-1149.66, 11.41, 466.32), new THREE.Vector3(-1, -1, 0).normalize(), 0, 7.1);
+  const hit = ray.intersectObject(shells.shell, true)[0];
+  expect(hit?.object.name).toBe('terminal-trim');
+  expect(hit.point.y).toBeCloseTo(6.41, 2);
   // The shells are all there to look at: glass, trim and roofs of every terminal.
   for (const name of ['terminal-glass', 'terminal-trim', 'terminal-roofs']) expect(faces.some((f) => f.mesh === name)).toBe(true);
   expect(faces.length).toBeGreaterThan(10_000);

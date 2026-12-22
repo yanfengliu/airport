@@ -35,7 +35,7 @@ import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from
 import { createServer } from 'node:http';
 import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { BUSY, QUIET_WAIT, quietCard } from './card-load.ts';
 import { chromium } from 'playwright';
 import { BLOCK, MOST, TURN, jumps, jumpsWithSheet, steady } from './jumps.mjs';
 import { ARTIFACTS, prune, report, sweepFolder } from './prune.ts';
@@ -86,36 +86,6 @@ const random = () => {
   return state / 4294967296;
 };
 const between = (a, b) => a + (b - a) * random();
-
-// ---- the GPU's load from anything else ------------------------------------------------------
-/** A GPU busier than this, in percent, is busy with something else; frames timed on it are not ours alone. */
-const BUSY = 20;
-/** How long to wait for a busy GPU to come quiet before giving up the frame rates, ms. */
-const QUIET_WAIT = 60_000;
-/** The GPU's load, the highest of five looks 0.3 s apart, in percent; null where nvidia-smi is missing. */
-const cardLoad = async () => {
-  let most = 0;
-  for (let i = 0; i < 5; i += 1) {
-    try {
-      const text = execFileSync('nvidia-smi', ['--query-gpu=utilization.gpu', '--format=csv,noheader,nounits'], { encoding: 'utf8' });
-      most = Math.max(most, ...text.trim().split(/\r?\n/).map(Number));
-    } catch {
-      return null;
-    }
-    await new Promise((done) => setTimeout(done, 300));
-  }
-  return most;
-};
-/** The load once it falls to BUSY or below, or the last load seen after QUIET_WAIT; null if unknown. */
-const quietCard = async () => {
-  const until = Date.now() + QUIET_WAIT;
-  for (;;) {
-    const load = await cardLoad();
-    if (load === null || load <= BUSY || Date.now() > until) return load;
-    console.log(`  the GPU is ${load} % busy with something else; waiting for it before timing frames`);
-    await new Promise((done) => setTimeout(done, 3000));
-  }
-};
 
 const errors = [];
 let browser;

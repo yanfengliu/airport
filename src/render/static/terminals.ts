@@ -22,8 +22,8 @@ import { boxOf, fillClear, trianglesOf } from './split-floor.ts';
 
 export const INTERNATIONAL_MAIN_HALL = 'International Terminal Main Hall';
 
-/** How near two walls' lines may be to be taken as one, metres, and how far they must run together. */
-const ONE_LINE = 0.05;
+/** Only subtract coplanar faces. Adjacent podium levels can be centimetres apart. */
+const ONE_LINE = 0.005;
 /** How far from parallel two walls' lines may be to be taken as one: the sine of the angle between them. */
 const PARALLEL = 0.01;
 

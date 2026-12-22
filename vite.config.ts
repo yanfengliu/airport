@@ -66,9 +66,10 @@ export default defineConfig({
     // A quarter of the processor's threads (above).
     maxWorkers: '25%',
     projects: [
-      { test: { ...TESTS, name: '1 days', include: DAYS, sequence: { groupOrder: 0 } } },
-      { test: { ...TESTS, name: '2 checks', include: ['test/**/*.test.ts'], exclude: [...configDefaults.exclude, ...AIRSIDE_DAY, ...DAYS], sequence: { groupOrder: 0 } } },
-      { test: { ...TESTS, name: '3 airside day', include: AIRSIDE_DAY, sequence: { groupOrder: 1 } } },
+      // Vitest treats zero as unordered with one worker. Keep the timed day last on small machines too.
+      { test: { ...TESTS, name: '1 days', include: DAYS, sequence: { groupOrder: 1 } } },
+      { test: { ...TESTS, name: '2 checks', include: ['test/**/*.test.ts'], exclude: [...configDefaults.exclude, ...AIRSIDE_DAY, ...DAYS], sequence: { groupOrder: 1 } } },
+      { test: { ...TESTS, name: '3 airside day', include: AIRSIDE_DAY, sequence: { groupOrder: 2 } } },
     ],
   },
 });

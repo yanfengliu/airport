@@ -1,9 +1,17 @@
 # SFO airport simulation
 
 Status: active
-Owner: Claude Code session in airport worktree sfo-sim
+Owner: Codex in the primary airport checkout
 Created: 2026-11-26
-Updated: 2026-11-28
+Updated: 2026-12-22
+
+## December 22 realism and operations pass
+
+We started on main at `6ffa80b8dc5934174735e3a861cb5fa18dd6b226`. I own the scene, passenger experience, integration and release checks. The gallery worker keeps the full-resolution baseline and matching milestone views in `artifacts/gallery/`. The roads worker owns turning conflicts and yielding. The tower worker owns diversion of departures after runway closures. Neither simulation change may strand traffic, sidestep a separation rule or lose a passenger or bag.
+
+The baseline shows a rectangular change of terrain at the edge of the map, repeating water, gaps between stands, blank terminal roofs and a simplified control tower. Work outward from the airport overview and approaches to the aprons, terminals and close views. Compare the same views in daylight, at dusk and at night. Exercise weather changes and runway closures while the clock runs. Keep the map, motion, lighting and camera in agreement through pauses, acceleration and changes of view.
+
+The first repair restores the International podium trim at a pair of offset walls. The regression ray misses with the former 5 cm tolerance and hits the trim 6.41 m above the ground with the 5 mm tolerance. The visual timing check now bounds its GPU queries and the test scheduler reserves its final group for the airside day even on a single worker.
 
 ## Problem and outcome
 
