@@ -16,6 +16,7 @@
     "data:fetch": "node tools/osm/fetch.mjs",
     "data:build": "node tools/osm/build-layout.ts",
     "replay": "node tools/visual/boarding-replay.mjs",
+    "critique": "node tools/visual/critics.mjs",
     "visual": "node tools/visual/sweep.mjs && node tools/visual/controls.mjs"
   },
   "dependencies": {

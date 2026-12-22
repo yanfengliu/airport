@@ -31,12 +31,11 @@
 // ran slower than 45 frames a second at 1× or 20 at 60×, or could not be timed for a busy GPU.
 // Last, deletes all but the newest 100 images under artifacts/, this run kept whole (prune.ts).
 
-import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BUSY, QUIET_WAIT, quietCard } from './card-load.ts';
-import { chromium } from 'playwright';
 import { BLOCK, MOST, TURN, jumps, jumpsWithSheet, steady } from './jumps.mjs';
 import { ARTIFACTS, prune, report, sweepFolder } from './prune.ts';
 
@@ -91,11 +90,15 @@ const errors = [];
 let browser;
 let exitCode = 0;
 try {
+  const build = readdirSync(join(dist,'assets')).filter(name => name.endsWith('.js'));
+  if (existsSync(join(root, 'artifacts/pw'))) process.env.PLAYWRIGHT_BROWSERS_PATH ??= join(root, 'artifacts/pw');
+  const { chromium } = await import('playwright');
   // The full Chromium build in new headless mode draws on the GPU; the headless shell does not.
   browser = await chromium.launch({
     headless: true,
     channel: 'chromium',
-    args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist', '--enable-gpu-rasterization', '--disable-renderer-backgrounding'],
+    args: [...(process.platform==='darwin' ? ['--use-angle=metal'] : []),
+      '--enable-gpu', '--ignore-gpu-blocklist', '--enable-gpu-rasterization', '--disable-renderer-backgrounding', '--sfo-sweep='+process.pid],
   });
   const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
   page.on('console', (message) => {
@@ -282,15 +285,14 @@ try {
   }
 
   const worstJumps = captures.reduce((w, c) => (c.jumps.worst > w.jumps.worst ? c : w), captures[0]);
-  writeFileSync(join(outDir, 'manifest.json'), `${JSON.stringify({ stamp, size: [width, height], gpu, loadMs, seed, slowestFps: slowest, cardBusy, jumps: { turn: TURN, block: BLOCK, most: MOST, sheet: proof && { worst: proof.worst, over: proof.over.length }, worst: worstJumps && { file: worstJumps.file, worst: worstJumps.jumps.worst } }, performance: perf, errors, captures }, null, 2)}\n`);
+  writeFileSync(join(outDir, 'manifest.json'), `${JSON.stringify({ stamp, build, size: [width, height], gpu, loadMs, seed, slowestFps: slowest, cardBusy, jumps: { turn: TURN, block: BLOCK, most: MOST, sheet: proof && { worst: proof.worst, over: proof.over.length }, worst: worstJumps && { file: worstJumps.file, worst: worstJumps.jumps.worst } }, performance: perf, errors, captures }, null, 2)}\n`);
   if (worstJumps) console.log(`jumps: worst block ${worstJumps.jumps.worst} of ${BLOCK * BLOCK} pixels, in ${worstJumps.file}; the sheet that fights gave ${proof?.worst}`);
   console.log(`${captures.length} captures in ${outDir}; slowest paused ${slowest} fps; running at the morning peak, slowest ${perf.length ? Math.min(...perf.map((p) => p.fps)) : "-"} fps`);
 } catch (error) {
   errors.push(`sweep: ${error.message}`);
   exitCode = 1;
 } finally {
-  await browser?.close();
-  server.close();
+  try { await browser?.close(); } finally { await new Promise(done => server.close(done)); }
 }
 try {
   console.log(report(prune(ARTIFACTS)));

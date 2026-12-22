@@ -15,7 +15,8 @@ const usage = `node tools/visual/experience.mjs --build dist --out <new-director
   Opens a cold headless Chromium instance, records native timings and
   exercises production controls in the overview, A12 HA 491 and AirTrain.
   Writes report.json, evidence.json and four unscaled PNGs. Fails on errors.
-  --profile-wide instead saves two V8 profiles at 1× and 8× in row 26.`;
+  --profile-wide instead saves two V8 profiles at 1× and 8× in row 26.
+  --profile-fast saves a separate V8 trace of the overview at 60×.`;
 const save = (dir, file, value) => writeFileSync(join(dir,file), JSON.stringify(value,null,2)+'\n');
 
 async function screenshot(page, dir, name) {
@@ -91,6 +92,7 @@ async function visit(browser, url, out, name, record, profiling) {
     shot.preset = await page.evaluate(() => JSON.parse(window.render_game_to_text()).preset);
     if (name!=='reserved') {
       if (profiling) {
+        if (profiling==='fast') await page.locator('[data-speed="60"]').click();
         const session = await page.context().newCDPSession(page);
         try {
           await session.send('Profiler.enable');
@@ -100,14 +102,14 @@ async function visit(browser, url, out, name, record, profiling) {
           const { profile } = await session.send('Profiler.stop');
           writeFileSync(join(out,name+'.cpuprofile'),JSON.stringify(profile));
           shot.stacks = hotStacks(profile);
-          if (!(shot.intervals.passenger?.travel>.05))
+          if (row && !(shot.intervals.passenger?.travel>.05))
             record.errors.push(name+' profile missed the entry of 26F into the row');
         } finally { await session.detach(); }
       } else shot.intervals = await page.evaluate(intervals,{warmup:36,count:180,row});
       shot.profile = await profilePage(page);
     }
     shot.picture = await screenshot(page,out,name);
-    if (name==='overview') {
+    if (name==='overview' && !profiling) {
       await page.locator('[data-speed="60"]').click();
       shot.fast = await page.evaluate(intervals,{warmup:36,count:180,row:false});
       await page.locator('[data-speed="1"]').click();
@@ -148,7 +150,8 @@ async function capture({ build='dist', out }, profiling) {
     record.browser = browser.version();
     if (profiling) record.inputs = ['A12 wide CPU traces. 1× and 8× with V8 sampling enabled.',
       'At 8× the 36 warmup frames precede the resumed simulation so the row exchange stays in the trace.'];
-    for (const name of profiling ? ['wide','wide8'] : Object.keys(routes)) {
+    if (profiling==='fast') record.inputs = ['Overview, select 60×, profile 36 warm and 180 moving frames.'];
+    for (const name of profiling==='fast' ? ['overview'] : profiling ? ['wide','wide8'] : Object.keys(routes)) {
       try { await visit(browser,server.resolvedUrls.local[0],out,name,record,profiling); }
       catch (error) { record.errors.push(name+' '+error.message.slice(0,600)); }
       save(out,'evidence.json',record);
@@ -178,10 +181,10 @@ export async function critique({build='dist',out} = {}) {
 
 if (import.meta.main) {
   const { values } = parseArgs({options:{build:{type:'string'},out:{type:'string'},help:{type:'boolean'},
-    'profile-wide':{type:'boolean'}}});
+    'profile-wide':{type:'boolean'}, 'profile-fast':{type:'boolean'}}});
   if (values.help) console.log(usage);
-  else if (values['profile-wide']) {
-    const record = await capture(values,true);
+  else if (values['profile-wide'] || values['profile-fast']) {
+    const record = await capture(values,values['profile-fast']?'fast':'wide');
     const timings = {};
     for (const [key,view] of Object.entries(record.views)) if (view.profile) timings[key]=summarize(view);
     console.log(JSON.stringify({out:values.out,timings,errors:record.errors}));
