@@ -26,12 +26,16 @@ function points(model: Model): Vector3[][] {
 }
 
 const p = new Vector3();
-export function plant(rig: CabinRig, foot: number): void {
-  const verts = points(rig.actor);
-  const m = rig.pose[foot], e = m.elements;
+export function soleHeight(actor: Model, foot: number, m: Matrix4): number {
+  const verts = points(actor), e = m.elements;
   let low = Infinity;
   for (const b of [foot, foot+1]) for (const v of verts[b]) low = Math.min(low, e[1]*v.x + e[5]*v.y + e[9]*v.z);
-  e[13] = -low;
+  return low + e[13];
+}
+
+export function plant(rig: CabinRig, foot: number): void {
+  const m = rig.pose[foot];
+  m.elements[13] -= soleHeight(rig.actor,foot,m);
   rig.pose[foot+1].copy(m);
 }
 

@@ -28,7 +28,9 @@ export function binFeet(rig: CabinRig, root: Matrix4, t: number, trail: number,
     const set = near ? progress(t,.308,.489) : progress(t,.491,.58);
     const return1 = near ? 0 : progress(t,.708,.793);
     const shift = near ? progress(t,.795,.842) : progress(t,.843,.912);
-    const settle = near ? progress(t,.917,.955) : progress(t,.956,.994);
+    // The transfer to a row has its own step. Only a passenger
+    // waiting at the shelf needs to settle back into this stance.
+    const settle = !entry ? 0 : near ? progress(t,.917,.955) : progress(t,.956,.994);
     const load = set-shift;
     const travel = (s: number) => 4*s*(1-s);
     const lift = (travel(turn)*.033 + travel(set)*(.029+.039*large) + travel(plant1)*.029 + travel(return1)*.032
@@ -47,7 +49,7 @@ export function binFeet(rig: CabinRig, root: Matrix4, t: number, trail: number,
     if (turn < 1 || settle) {
       const from = turn<1
         ? new Matrix4().makeRotationY(-trail*Math.PI/2).scale(scale).multiply(entry![foot])
-        : entry ? new Matrix4().makeScale(size,size,size).multiply(entry[foot]) : root.clone().multiply(pose[foot]);
+        : new Matrix4().makeScale(size,size,size).multiply(entry![foot]);
       const weight = turn<1 ? turn : 1-settle;
       const ankle = bind[foot].clone().applyMatrix4(from).lerp(bind[foot].clone().applyMatrix4(m),weight);
       const rotation = (a: Matrix4) => new Quaternion().setFromRotationMatrix(new Matrix4().extractRotation(a)).normalize();

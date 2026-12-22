@@ -14,6 +14,11 @@ import { critiqueGallery } from './gallery-critic.ts';
 import { critiqueBoarding } from './boarding-critic.ts';
 import { critiqueRetrieval } from './retrieval-critic.ts';
 import { critiqueBodies } from './body-critic.ts';
+import { critiqueRowTurns } from './transfer-critic.ts';
+import { critiqueCaseSpacing } from './exit-spacing-critic.ts';
+import { landing } from './flight-scenes.ts';
+import { critiqueGait } from './gait-critic.ts';
+import { critiqueConcourse } from './concourse-critic.ts';
 import { critiqueOrder } from './order-critic.ts';
 import { critiquePortraits } from './portrait-critic.ts';
 import { critiqueReplay } from './replay-critic.ts';
@@ -24,11 +29,11 @@ import { assess } from './experience-score.mjs';
 import { aggregate, issue, section, writeReport } from './critic-report.mjs';
 
 const help = `npm run critique
-  Run the deterministic admission, timing, pose, face, aircraft and runway checks on this checkout.
+  Run the deterministic admission, timing, walk, pose, face, concourse, aircraft and runway checks on this checkout.
   The default report goes to artifacts/critics/quick/index.html.
 npm run critique -- --full [--gallery DIR]
   Build, run all tests including the simulated days, sweep the airport,
-  exercise controls, measure performance, film boarding and arrival from three angles,
+  exercise controls, measure performance, film boarding and arrival from four angles,
   inspect the studio poses and check three traffic peaks. Serial, local,
   headless. Uses the visual gate's
   normal image retention policy. Writes artifacts/critics/index.html.
@@ -121,8 +126,9 @@ async function buildEvidence() {
   args.arrival=join(dir,'arrival');
   await command('Shared bin replay','tools/visual/boarding-replay.mjs',[
     '--out',args.arrival,'--arriving','--gate','F21','--seat','9G',
-    '--offset','0','--duration','17','--pause','6','--views','seat,wide,oblique,aisle','--video','--visibility',
-    '--times','0,1,2,3,3.9,4.2,4.5,4.8,5,5.5,6,6.5,7,7.5,8,8.75,9.5,10,10.6,11,11.2,11.8,12,12.4,12.8,13,13.6,14,14.5,15,16,17',
+    '--start',landing.start,'--offset',String(landing.lead),'--duration',String(landing.duration),
+    '--pause',String(landing.pause),'--views','seat,wide,oblique,aisle','--video','--visibility',
+    '--times','0,1,2,2.5,3,3.32,3.52,3.8,4,4.4,4.8,5.4,6,6.5,7,7.5,8,8.75,9.5,10,10.6,11,11.2,11.8,12,12.4,12.6,12.8,13,13.2,13.6,14,14.5,15,16,17,18,19,20',
   ]);
 }
 
@@ -140,6 +146,10 @@ for (const key of ['tests','sweep','controls','experience','replay','arrival','s
 await add('queue','Boarding passes and arrival order',()=>critiqueOrder());
 await add('timing','Aisle timing and recovery',()=>critiqueBoarding());
 await add('retrieval','Shared compartments and retrievals',()=>critiqueRetrieval());
+await add('spacing','Lower legs and roller clearance',()=>critiqueCaseSpacing());
+await add('transfer','Footwork at the overhead locker',()=>critiqueRowTurns());
+await add('gait','Walking, turning, stopping and running',()=>critiqueGait());
+await add('concourse','Check-in desks, signs, belts and queues',()=>critiqueConcourse());
 await add('motion','Body motion, reach and grip',()=>critiqueBodies());
 await add('wardrobe','Clothing, equipment and joint limits',()=>critiqueWardrobe());
 await add('portraits','Faces, variation and eyelids',()=>critiquePortraits());

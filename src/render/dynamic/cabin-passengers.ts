@@ -12,7 +12,7 @@ import { LuggageBatches, personalStyle, travelModel } from '../models/luggage.ts
 import { onStair, stairCarry, StairActor, carryWeight } from '../models/stair-motion.ts';
 import { aisleHeadroom, aisleMotion, aisleStride } from '../models/aisle-motion.ts';
 import { CabinRig, ease } from '../models/cabin-rig.ts';
-import { CabinActors } from './cabin-actors.ts';
+import { CabinActors, fromLocker } from './cabin-actors.ts';
 import { memberTraits } from './party-members.ts';
 import { travelClip, placeTravelBag } from './travel-bag.ts';
 import { FootShadows } from './foot-shadows.ts';
@@ -364,7 +364,7 @@ export class CabinPassengers {
         const ax = x + forward * c - left * s, ay = y + forward * s + left * c;
         const facing = plane.heading + side * Math.PI / 2;
         if (motion.tread) this.ledges.add(placement(this.origin, x, y, h, facing), motion.tread);
-        const row = motion.row ? { seat, ahead: p.x - seat.x + forward, amount: motion.row } : undefined;
+        const row = fromLocker(file.rig, seat, bay, p.x, p.inbound, t, motion, p.waitAtShelf);
         file.reachIds[file.count] = key;
         file.reachPhase[file.count] = t;
         file.draw(motion.pose, ax, ay, h, facing + motion.yaw, look.outfit, look.size, row);

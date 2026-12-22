@@ -5,6 +5,7 @@ import type { CabinSeat } from '../../shared/cabin.ts';
 import { CONFIG } from '../../sim/config.ts';
 import type { CabinRig } from './cabin-rig.ts';
 import { ease, orientLimb, readBone, writeBone } from './cabin-rig.ts';
+import { soleHeight } from './bin-clearance.ts';
 import type { Model } from './library.ts';
 
 export interface RowPivot {
@@ -150,5 +151,73 @@ export function pivotRow(data: Float32Array, frame: number, fitted: Model, seat:
   for (let b=0; b<n; b++) {
     writeBone(data, base+b, standing[b].premultiply(inverse));
     writeBone(data, base+n+b, crouch[b].premultiply(inverse));
+  }
+}
+
+export interface LockerTurn {
+  rig: CabinRig;
+  /** Heading in the cabin frame and lateral displacement from the aisle. */
+  face: number;
+  left: number;
+  phase: number;
+  /** Signed slot position and direction of the trailing bag along the shelf. */
+  slot: number;
+  trail: number;
+}
+
+function attitude(m: Matrix4): Quaternion {
+  return new Quaternion().setFromRotationMatrix(new Matrix4().extractRotation(m)).normalize();
+}
+
+/** Carry one rigid pair of shoes through the two skins. Translate the
+ * fitted crouch into the turning person's frame first. Move one ankle
+ * at a time and solve the knees in each skin before blending on the GPU. */
+export function lockerRow(data: Float32Array, frame: number, fitted: Model, seat: CabinSeat,
+  size: number, fitSize: number, ahead: number, turn: LockerTurn) {
+  const { rig, phase:t, left, face, trail, slot } = turn;
+  const n = rig.bind.length, base = frame*n, final = base+n;
+  const legs = fitted.foldedLegs!;
+  const forward = (seat.width > .655 ? .055 : 0) - ahead;
+  const relative = new Matrix4().makeRotationY(-face)
+    .multiply(new Matrix4().makeTranslation(-left/size,0,forward/size))
+    .scale(new Vector3().setScalar(fitSize/size));
+  const standing:Matrix4[] = [], target:Matrix4[] = [];
+  for (let b=0;b<n;b++) {
+    standing.push(readBone(data,base+b));
+    target.push(readBone(data,final+b).premultiply(relative));
+  }
+  const climb = rig.bind[11].y < 1.25 && !!rig.actor.neck;
+  const lead = slot*trail >= .1 ? trail : -trail;
+  for (const b of [14,18]) {
+    const foot = b+2, ankle = rig.bind[foot];
+    // On the step, bring the free boot off the side first. On the
+    // carpet the nearer foot goes first after the latch has caught.
+    const first = (b===14) === (climb ? lead<0 : trail>0);
+    const u = climb ? (first ? ease((t-.870)/.061) : ease((t-.948)/.047)) :
+      first ? ease((t-.914)/.042) : ease((t-.957)/.039);
+    const from = standing[foot], to = target[foot].clone().multiply(legs[foot-14]);
+    const at = point(ankle,from).lerp(point(ankle,to),u);
+    if (first && climb) {
+      // The drawer has two projecting rails below the tread.
+      const pass = ease((t-.875)/.042);
+      at.x -= .045*lead*4*pass*(1-pass);
+    }
+    const scale = new Vector3().setFromMatrixScale(from).lerp(new Vector3().setFromMatrixScale(to),u);
+    const pose = new Matrix4().makeRotationFromQuaternion(attitude(from).slerp(attitude(to),u)).scale(scale);
+    pose.setPosition(at.clone().sub(point(ankle,pose)));
+    // The first shoe carries the weight until its partner has landed.
+    // Take the final few millimetres of toe-off from the next shuffle.
+    const y = soleHeight(rig.actor,foot,from)*(1-u) + .195*u*(1-u) +
+      soleHeight(rig.actor,foot,to)*(first ? ease((t-.992)/.008) : u);
+    const rise = y - soleHeight(rig.actor,foot,pose);
+    pose.elements[13] += rise;
+    at.y += rise;
+    const bend = ease((t-(climb ? .877 : .917))/.024)*ease((1-t)/.022);
+    legPose(standing,undefined,rig,b,{pose,at},0,bend);
+    legPose(target,legs,rig,b,{pose,at},-face,bend);
+  }
+  for (let b=0;b<n;b++) {
+    writeBone(data,base+b,standing[b]);
+    writeBone(data,final+b,target[b]);
   }
 }

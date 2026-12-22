@@ -1,7 +1,10 @@
 import { BufferGeometry, Float32BufferAttribute, type Material } from 'three';
 import { rowSample, sampleRow } from '../models/cabin-motion.ts';
-import { pivotRow, type RowPivot } from '../models/cabin-turn.ts';
+import { pivotRow, lockerRow, type LockerTurn, type RowPivot } from '../models/cabin-turn.ts';
 import { Crowd, outfitTable, type Model } from '../models/library.ts';
+import type { Bay } from '../../shared/cabin-overheads.ts';
+import type { CabinRig } from '../models/cabin-rig.ts';
+import type { binMotion } from '../models/bin-motion.ts';
 import type { CabinSeat } from '../../shared/cabin.ts';
 
 export interface RowTransfer {
@@ -14,6 +17,22 @@ export interface RowTransfer {
   /** Walk direction relative to the nose during the turn, in radians. */
   yaw?: number;
   pivot?: RowPivot;
+  locker?: LockerTurn;
+}
+
+/** Start the foot transfer before the upper body turns away from
+ * the locker. Someone waiting for a neighbour stays facing the shelf. */
+export function fromLocker(rig: CabinRig, seat: CabinSeat, bay: Bay, stop: number,
+  inbound: boolean, phase: number, motion: ReturnType<typeof binMotion>, wait = false): RowTransfer | undefined {
+  if (wait || phase < .87) return;
+  const side = bay.locker.side;
+  return {
+    seat, ahead: stop - seat.x - side*motion.x, amount: motion.row,
+    locker: {
+      rig, phase, left: side*motion.z, face: side*Math.PI/2 + motion.yaw,
+      slot: -side*(bay.x-stop), trail: inbound ? side : -side,
+    },
+  };
 }
 
 function rowMaterial(material: Material, portrait: boolean): void {
@@ -102,9 +121,10 @@ export class CabinActors extends Crowd {
     if (row) {
       const fitted = this.fitted!, { seat } = row;
       const target = rowSample(fitted, size, 1, seat.aisle - seat.y);
-      if (row.pivot && fitted.foldedLegs) {
+      if ((row.locker || row.pivot) && fitted.foldedLegs) {
         sampleRow(fitted, target, data, (frame + 1) * pose.length);
-        pivotRow(data, frame, fitted, seat, size, target.size, row.pivot);
+        if (row.locker) lockerRow(data, frame, fitted, seat, size, target.size, row.ahead, row.locker);
+        else pivotRow(data, frame, fitted, seat, size, target.size, row.pivot!);
         this.add(x, y, h, face, frame, outfit, size, 0, -row.amount);
         return;
       }
