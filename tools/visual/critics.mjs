@@ -128,7 +128,7 @@ async function buildEvidence() {
     '--out',args.arrival,'--arriving','--gate','F21','--seat','9G',
     '--start',landing.start,'--offset',String(landing.lead),'--duration',String(landing.duration),
     '--pause',String(landing.pause),'--views','seat,wide,oblique,aisle','--video','--visibility',
-    '--times','0,1,2,2.5,3,3.32,3.52,3.8,4,4.4,4.8,5.4,6,6.5,7,7.5,8,8.75,9.5,10,10.6,11,11.2,11.8,12,12.4,12.6,12.8,13,13.2,13.6,14,14.5,15,16,17,18,19,20',
+    '--times','0,1,2,2.5,3,3.32,3.52,3.8,4,4.4,4.8,5.4,6,6.5,7,7.5,8,8.75,9.5,10,10.6,11,11.2,11.8,12,12.4,12.6,12.8,13,13.2,13.6,14,14.5,15,16,16.4,16.6,16.8,17,17.4',
   ]);
 }
 

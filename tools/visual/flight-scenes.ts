@@ -5,4 +5,4 @@ export const boarding = {
 };
 // This earlier warm-up includes both sides of a shared locker handoff.
 // Starting from the prepared opening catches only the second traveller.
-export const landing = { start: '08:29', lead: 80, duration: 20, pause: 6 };
+export const landing = { start: '08:29', lead: 80, duration: 17.4, pause: 6 };
