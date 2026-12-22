@@ -3004,7 +3004,9 @@ describe("a morning's traffic on the map", () => {
       // What is left on slip roads is at their ends among the streets, where a queue at the
       // lights changes lane at a crawl; and the streets' own junctions make up the rest.
       expect(fitted.slips, `seed ${seed}`).toBeLessThan(25);
-      expect(fitted.all, `seed ${seed}`).toBeLessThan(620);
+      // Before choosing turn lanes early and giving way across the
+      // junction, 188 and 181 pairs in the same two mornings.
+      expect(fitted.all, `seed ${seed}`).toBeLessThan(110);
     }
   });
 });

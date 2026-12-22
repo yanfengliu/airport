@@ -448,6 +448,16 @@ export const CONFIG = {
      * the light shows (src/sim/behaviour/driving/signals.ts).
      */
     signal: { amber: 3, clear: 1, least: 7, most: 40, idle: 5, zone: 20, gap: 2.5, short: 0.6, late: 2, over: 1 },
+    /**
+     * At junctions look at least `look` seconds ahead for traffic. A left
+     * turn needs a `gap` in opposing traffic. At an uncontrolled crossing
+     * prefer the wider road by `lane` seconds per lane and give way to
+     * someone waiting `patience` seconds. Widths in metres.
+     */
+    crossing: {
+      look: 5, gap: 3.5, lane: 0.8, patience: 9,
+      widths: { car: 1.9, suv: 2, taxi: 1.9, van: 2, shuttle: 2.4, bus: 2.5, truck: 2.5 },
+    },
   },
 
   roadDemand: {

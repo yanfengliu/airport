@@ -6,7 +6,7 @@
 // lays its lane's path through the junction before it is there (pose.ts), come to the same lane.
 
 import { CONFIG } from '../config.ts';
-import { JUNCTION_LENGTH, type Connection, type Link, type RoadNet } from './net.ts';
+import { JUNCTION_LENGTH, RUNS_ON, type Connection, type Link, type RoadNet } from './net.ts';
 
 /**
  * The most junctions ahead the choice of lane looks through. How far it looks is what bounds it
@@ -109,13 +109,23 @@ export function lanesFor(net: RoadNet, link: Link, s: number, route: readonly nu
       const c = CHAIN[k];
       const into = net.links[c.link];
       if (pastCurbs) goodHi = offKerb(net, into, goodLo, goodHi, length);
-      // Inside a junction the turn is made from any lane (`RoadNet.leadsTo`), and one that the
-      // turn is not marked from goes where the nearest that is does. A short piece of a road
-      // whose lanes each lead somewhere of their own is not that.
       const source = SOURCES[k];
-      const any = source.len < JUNCTION_LENGTH && !source.pointed;
-      const first = any ? 0 : c.lo;
-      const last = any ? source.lanes - 1 : c.hi;
+      // On the way to a crossing choose a marked lane *before* entering
+      // it. If no marked lane was reachable a short piece between two
+      // carriageways can still admit a driver from another lane (leadsTo).
+      // A wide right turn with its own crossing list meters every feeder
+      // separately. Do not funnel all of its traffic into one at source.
+      const crossing = source.signal || (k > 0 && source.hold > 0 && !(c.crossing && c.turn < -RUNS_ON) &&
+        (source.junction >= 0 || source.next.some(turn => net.links[turn.link].prev.length > 1)));
+      const any = source.len < JUNCTION_LENGTH && !source.pointed && !crossing;
+      let first = any ? 0 : c.lo;
+      let last = any ? source.lanes - 1 : c.hi;
+      // An outer lane pointing at a turn as well as at the same receiving
+      // lane as its neighbour is a turn pocket. Keep through traffic clear.
+      if (crossing && !source.pointed && Math.abs(c.turn) < RUNS_ON) {
+        if (first < last && c.base < 0 && source.next.some(t => t.turn > RUNS_ON)) first++;
+        if (first < last && c.base + last - c.lo >= into.lanes && source.next.some(t => t.turn < -RUNS_ON)) last--;
+      }
       let newLo = -1;
       let newHi = -1;
       let least = Infinity;

@@ -1,4 +1,4 @@
-# Junctions: where a driver waits, the lights, and what is still to come
+# Junctions, traffic lights and giving way
 
 How it stands now. Edit this in place when the code changes; what was tried and dropped is at the end. Where the lanes of a road lie, and how fast a bend is taken, is in [road lanes](road-lanes.md).
 
@@ -38,18 +38,41 @@ Every driver on a link that ends at lights stops for them on its own account, no
 
 Stopping for a light from where it only just can, a driver's speed falls by 3.2 m/s² at the most: the car-following rule begins gently and ends more firmly than the 2.6 it reckoned with.
 
-## What is still wrong at a junction
+## Where to turn
 
-Found by counting, on made-up junctions and on the map, the pairs of vehicles drawn one inside the other (`drawnInside`), and not yet mended:
+On the way to a junction a driver picks a lane for its turn even when the turn itself is at the end of a short piece between the two carriageways (`lanesFor`). If a lane at the edge takes a turn and feeds the very same through lane as its neighbour, through traffic prefers the neighbour. Anyone who could not get over in time can still take the turn from a short link. A right turn onto a two-way street with other traffic joining it goes into the near lane. At the line and inside the lights drivers keep to their lanes unless they have a reason to change other than passing a slower vehicle.
 
-- A turn at the end of a short piece of road inside a junction is made from any lane of it, across the others (`lanesFor`, `RoadNet.leadsTo`). On the map, of 222 pairs in ten minutes of a morning, 145 have one of the two turning from a lane its turn is not marked from.
-- A right turn lands in the far lane of the road it turns into, across the near ones (`landing` in `RoadNet.connect`).
-- A lane's line turns a corner where the two lanes' lines cross, in the middle of the junction, so a left turn is driven as far as the middle and then round the tightest turn the vehicle makes, and two drivers turning left from opposite ways cross each other's paths, as they do not on a road.
-- Nobody gives way: a driver turning left across traffic coming the other way is drawn through it, as is everyone at a crossing with no lights.
-- Where a turn from one road and the traffic of another run into one lane at a crossroads, they take turns as two lanes of a freeway do where one ends (`RoadTraffic.merging`), whichever of them has the red.
-- The lights and the lines are not drawn.
-- A left turn at lights has no arrow of its own: it goes on the green of its road, through those coming the other way, since nobody gives way yet. The lights of neighbouring junctions are not timed to each other, and they give no time to anybody on foot, for nobody walks on these roads.
+The odometer counts distance along the middle of the road. A car turning right travels a shorter arc and one turning left a longer one. Two drivers waiting in one lane for different turns can be much closer on the ground than their odometers suggest. Near the junction they check the gap between their bumpers as the vehicles stand on their paths (`VehiclePoser`). Someone waiting at red also checks the tail of a car that got over the line but no further.
+
+## Who gives way
+
+The two directions of a street have the green together. A driver turning left still needs a gap in oncoming traffic. At an unlit junction, traffic may approach from any direction. Where a short two-way link joins the opposite one-way carriageways of a street with the same name, a driver looks across both before entering the median. Where the map marks a signal on a separate node upstream, the light controls that line and turning drivers give way where the roads actually meet. On San Bruno Avenue East the signal is almost 28 m before the road that crosses it.
+
+`crossingHolds` in `src/sim/roads/crossings.ts` works this out before anyone moves. A movement follows the driver's chosen lane from the line through the junction and into the exit. Every metre along it the rear axle and heading come from the same rounded line as the vehicle on the screen (`LanePath`). A rectangle covers the body and half a metre beyond each end, the distance halfway to the next sample. For each pair of movements the simulation finds the first and last positions at which those rectangles can overlap on the same level. It remembers the geometry for that road network. It decides who waits afresh each step, including the first step after loading a prepared morning.
+
+Someone inside the junction goes on through. Its trail tells where it came from even once its front is on the next link. A driver waiting to cross can start before the other has gone if even accelerating freely it will reach the disputed space after the other clears it at its present speed, with time to react. Drivers on paths that do not meet need no turn-taking.
+
+Of those still outside, only the first vehicle in a lane has a claim. A pair of lanes still sharing pavement where one opens into two counts as one file. A driver who must stop for a light has no claim. Those clear to go take turns by when they can reach the line. A left turn allows another 3.5 seconds for traffic coming the other way. Without lights a wider road gets 0.8 seconds per lane of preference. Waiting more than 9 seconds starts to count in a driver's favour. A driver already pulling away from the line or too close to stop comfortably keeps priority over those who can wait. A tie goes by distance and then vehicle number. These choices in `CONFIG.driving.crossing` are simulation assumptions.
+
+A long vehicle turning right into a street of one lane each way may need part of the opposite lane as its nose swings wide. A driver who sees the turn coming when stopping at red leaves room for it. If the queue already stands in the way the turn waits for it to clear. A driver yielding at the line and its followers do not take a place in the merge beyond the crossing while they wait.
+
+A driver following a crawling queue checks whether the vehicle ahead has left room for the whole vehicle on the far side of the crossing. On Angus Avenue West a succession of vehicles had been entering a little at a time, keeping Huntington Avenue waiting for over ten minutes. Where two streets feed the same lane, someone who has had a long wait keeps their place as the queue moves off. At Jenevein Avenue and San Mateo Avenue the smaller vehicles had kept taking each gap before a truck could fit in it.
+
+## Measuring contact and flow
+
+`drawnInside` checks the vehicle outlines at their drawn positions every half second. It takes 20 cm off every edge to exclude a brush in passing. One event starts when a pair first overlaps and ends when they separate. The small pair tests in `test/road-crossings.test.ts` also check five positions per step.
+
+On the fitted map from 07:30 to 07:40 using seeds 1, 2 and 7, before and after this change, the same 10,301 vehicles entered. The number of contact events fell from 188, 181 and 178 to 70, 58 and 38. In all, 4,724 vehicles finished their trips within the ten minutes, down from 4,790. The longest stand went from 45 to 50.5 seconds. The first two mornings are checked by `test/merging.test.ts`.
+
+The small scenes use `runThrough` in `test/helpers/junction-scenes.ts` with seeds 11, 2 and 17 and ten minutes of 430 vehicles per hour from each arm. For each of one, two and three lanes each way, run a straight crossing, a crossing with turns, and a divided road with turns and up to two lanes on the cross street. Run each with and without lights. Where drivers turn, one fifth turn each way. Across these 54 runs the count fell from 1,757 events to 12, with 13,488 trips completed against 13,819 before and no missed turns. No straight crossing had a contact. Four narrow crossings with lights completed over ten percent fewer trips, the largest fall from 252 to 191. The longest stand was 109 seconds.
+
+## Limits
+
+The map gives neither protected left-turn arrows nor coordinated timings between junctions. Pedestrians do not use the street crossings. The model estimates who gives way at unsigned crossings.
+
+The paths still follow the mapped lane corners. Opposing left turns can have to take turns even where drivers on the ground could pass in front of one another. On narrow streets a late decision or another member of the queue entering the sweep of a bus can still put two bodies inside each other. The three signal groups with wide right turns across a pair of through lanes keep their own lane-by-lane merge rule (`Connection.crossing`). On East Millbrae Avenue these groups have several more turns than the rule covers.
 
 ## Tried and dropped
 
 - A road whose light is at amber counted as still coming where two roads take turns to run into one lane (`RoadTraffic.merging`), so that only a red light took its turn away. Put back to what it was when the last 4 s of a phase were red for all: a road whose light is not green has no turn to go first. Nothing made up tells the two apart, and the rule is to be replaced where roads cross.
+- Reserving a whole compound junction all the way from an outer signal to a shared exit held up drivers still tens of metres apart. A queue then grew back past the entry to the map at El Camino Real.

@@ -186,7 +186,7 @@ const TURN_FROM = 0.5;
 /** How far from a node, metres, a road is looked at to tell which side of another it comes in on or goes out on. */
 const APPROACH = 15;
 /** Two links that meet at less than this, radians, run on into each other: neither turns off the other. */
-const RUNS_ON = 0.6;
+export const RUNS_ON = 0.6;
 /** A lane within this much of a lane's width of another's line, across a node, carries on as it. */
 const LINED_UP = 0.25;
 /** The classes of road on which where lanes run together is counted back along the road: see `RoadNet.carriesOn`. */
@@ -200,7 +200,7 @@ const TOGETHER = 150;
 /** Two lanes whose lines are nearer than their widths by more than this, metres, lie one over the other. */
 const OVERLAP = 0.5;
 /** Lanes this far apart in height, metres, are on different levels. */
-const LEVELS_APART = 2;
+export const LEVELS_APART = 2;
 
 /** Per vertex of a line of x, y, z triples, the mitre of a line a metre to its right; see `Link.mitre`. */
 function mitres(pts: readonly number[]): number[] {
@@ -475,8 +475,14 @@ export class RoadNet {
         before += weights[index];
         let hi = Math.max(lo, Math.min(link.lanes - 1, Math.ceil((before / total) * link.lanes - 1e-9) - 1));
         if (pointed) [lo, hi] = pointed[index];
-        const base = this.pointedAt(link, lo, hi, out) ?? landing.get(key(link.id, out.id)) ?? 0;
-        link.next.push({ link: out.id, lo, hi, base, turn: angleDiff(out.headIn, link.headOut), opensLeft: 0, opensRight: 0 });
+        const turn = angleDiff(out.headIn, link.headOut);
+        // Turn right into the near lane. The whole width of the approach
+        // used to count towards this turn, including its straight lanes.
+        const near = turn < 0 && crosses(turn, 0, RUNS_ON) && hi === link.lanes - 1 &&
+          out.opposing > 0 && into[link.to].some(id => id !== link.id && this.links[id].edge !== out.edge);
+        const base = near ? Math.max(0, out.lanes - (hi - lo + 1)) :
+          this.pointedAt(link, lo, hi, out) ?? landing.get(key(link.id, out.id)) ?? 0;
+        link.next.push({ link: out.id, lo, hi, base, turn, opensLeft: 0, opensRight: 0 });
         out.prev.push(link.id);
       });
     }
