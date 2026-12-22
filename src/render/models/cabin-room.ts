@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { airframe, type AirframeType } from '../../shared/airframe.ts';
 import { CABIN_FLOOR_DEPTH, cabinOf, type Cabin, type CabinClass, type CabinDeck } from '../../shared/cabin.ts';
 import { rgb, shade } from '../builder.ts';
+import { stepMounts } from './crew-step.ts';
 import { CabinParts, cabinSeats } from './cabin-seats.ts';
 import { placard } from './cabin-signs.ts';
 import { deckSlab, forwardStair, upperVestibule } from './cabin-stairs.ts';
@@ -29,6 +30,7 @@ const SECTION_CARPET: Record<CabinClass, { floor: number; aisle: number; trim: n
 
 function floorParts(c: Cabin, deck: CabinDeck, outer: number): CabinParts {
   const b = new CabinParts();
+  stepMounts(b,deck.seats);
   deckSlab(b, c, outer, -CABIN_FLOOR_DEPTH / 2, CABIN_FLOOR_DEPTH, 0x28333f, deck !== c.decks[0]);
   const end = c.door - 0.56;
   // Base aisle runner + class-distinct carpet & aisle strips per cabin section.

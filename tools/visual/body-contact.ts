@@ -40,7 +40,7 @@ function distanceTo(geometry: BufferGeometry) {
   };
 }
 
-export function bodyContact(actor: Model, roller: Model, locker: Locker, stop: number) {
+export function bodyContact(actor: Model, roller: Model, locker: Locker, stop: number, inbound = false) {
   const { attributes: { position, bone }, index } = actor.geometry;
   const hands = [9, 13].map(b => {
     const points = new Map<string, Vector3>();
@@ -68,7 +68,7 @@ export function bodyContact(actor: Model, roller: Model, locker: Locker, stop: n
     if ((t >= 0.072 && t <= 0.192) || (t >= 0.83 && t <= 0.94)) {
       local.makeRotationX(open * Math.PI / 2)
         .setPosition(-locker.side * (locker.x - stop), SHELF.hinge, SHELF.front).invert();
-      const free = locker.side < 0 ? 1 : 0;
+      const free = (locker.side < 0) !== inbound ? 1 : 0;
       return { door: lid(hands[free], local.multiply(free ? right : left)) };
     }
     return {};

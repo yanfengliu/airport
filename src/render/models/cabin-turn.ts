@@ -139,7 +139,11 @@ export function pivotRow(data: Float32Array, frame: number, fitted: Model, seat:
     start.elements[14] += initial;
     const end = new Matrix4().makeRotationY(face).multiply(metres(size)).multiply(readBone(data, base+b+2));
     const goal = plant(fromShelf ? end : start, end, !fromShelf && leftUp === (b===14), b, rig, face, stepX, u);
-    legPose(standing, undefined, rig, b, goal, heading, 1);
+    // The knee is almost straight in a stopped aisle pose. Blend in
+    // the flex for a step before the sole rises, then relax into the
+    // idle angle again after landing. The ankle remains on its mark.
+    const bend = ease((1-u)/.11) * (fromShelf ? ease(u/.11) : 1);
+    legPose(standing, undefined, rig, b, goal, heading, bend);
     legPose(crouch, legs, rig, b, goal, heading, unfold);
   }
   const inverse = metres(1/size);

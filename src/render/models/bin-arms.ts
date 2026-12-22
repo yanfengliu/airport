@@ -28,12 +28,17 @@ export function approachLid(rig: CabinRig, trail: number, turn: Matrix4, from: M
 /** Drive the wrist from the contact point. Aiming the palm centre at
  * the outer face would put the finger tips inside the shell. */
 export function reachLocker(rig: CabinRig, right: boolean, turn: Matrix4, trail: number,
-  flip: number, followCase: number, rest: Vector3, point: Vector3, door: number | undefined, push: number, cup: number): void {
+  flip: number, followCase: number, rest: Vector3, point: Vector3, door: number | undefined, push: number, cup: number, offset: number,
+  handoff?: { latch: Vector3; amount: number }): void {
   const { bind, pose } = rig;
   const arm = right ? 11 : 7, sign = right ? -1 : 1;
   const near = sign === trail;
   const pole = new Vector3(sign * 0.17, -0.91, -0.43);
   const steer = new Vector3(sign * (near ? -0.67 : 0.61), -1 + 0.95 * push, -0.1 - 1.08 * push);
+  // Keep the pole across the plane through shoulder and hand as
+  // the back of the hand rises. A pole aimed into this plane flips
+  // the elbow back through the wearer's cheek in a narrow arc.
+  if (push) steer.addScaledVector(new Vector3(sign*.78,.69,1.8),push);
   if (!near && door === undefined) steer.set(sign * 0.24, -0.94, 0.31);
   const shoulder = rig.joint(arm);
   const pad = rig.palms[Number(right)], wrist = bind[arm + 2];
@@ -91,6 +96,21 @@ export function reachLocker(rig: CabinRig, right: boolean, turn: Matrix4, trail:
   const mat = turn.clone().multiply(face);
   mat.setPosition(point.sub(tipAt.applyMatrix4(mat)));
   const target = wrist.clone().applyMatrix4(mat);
+  if (handoff) {
+    // Keep the support hand above the shoulder. Trace an arc around
+    // the crown directly from the case to the underside of the lid.
+    const { latch, amount } = handoff;
+    const open = turn.clone().multiply(doorGrip(sign,Math.PI/2));
+    const tip = lipContact(rig,arm,sign,Math.PI/2,0);
+    open.setPosition(latch.sub(tip.applyMatrix4(open)));
+    const arc = Math.sin(Math.PI*amount);
+    target.lerp(wrist.clone().applyMatrix4(open),amount);
+    target.addScaledVector(new Vector3().setFromMatrixColumn(turn,2),.094*arc);
+    target.y += .106*arc;
+    steer.lerp(new Vector3(sign*.61,-1,-.1),amount);
+    const q = new Quaternion().setFromRotationMatrix(mat);
+    mat.makeRotationFromQuaternion(q.slerp(new Quaternion().setFromRotationMatrix(open),amount));
+  }
   if (idle) {
     const start = wrist.clone().applyMatrix4(idle);
     target.lerp(start, 1 - followCase);
@@ -99,17 +119,32 @@ export function reachLocker(rig: CabinRig, right: boolean, turn: Matrix4, trail:
     // A straight drop from the open door or the back of the case
     // passes through the shoulder, reversing the elbow in a frame.
     const arc = Math.sin(followCase * Math.PI);
-    const forward = door === undefined ? (near ? 0.183 : 0.112) : door ? 0.18 : -0.065;
+    const forward = door === undefined ? (near ? 0.183 : 0.112) : door ? .073 : -0.065;
     target.z += (push ? -0.074 : forward) * arc;
     if (door || push) target.x += sign * (push ? 0.135 : 0.16) * arc;
     if (push) target.y += 0.08 * arc;
-    const turn = new Quaternion().setFromRotationMatrix(idle)
+    const rotation = new Quaternion().setFromRotationMatrix(idle)
       .slerp(new Quaternion().setFromRotationMatrix(mat), followCase);
-    mat.makeRotationFromQuaternion(turn);
+    mat.makeRotationFromQuaternion(rotation);
     steer.lerp(pole, 1 - followCase);
     // Swing the elbow outward before lowering the pushing arm.
-    if (push) steer.x += sign * arc;
+    if (push) steer.addScaledVector(new Vector3(sign*2.12,.5,.42),arc);
     if (door) steer.z -= 0.54 * arc;
+    if (door) {
+      // Pull the knuckles back before passing the seat at shoulder
+      // height. Keep the return arc on the open side of the elbow.
+      const across = new Vector3().setFromMatrixColumn(turn,2);
+      const outward = new Vector3().setFromMatrixColumn(turn,0).multiplyScalar(sign);
+      steer.addScaledVector(outward,-.88*arc);
+      steer.addScaledVector(across,-2.15*arc);
+      steer.addScaledVector(new Vector3(sign*1.8,3,.53),arc);
+      target.addScaledVector(outward,.135*arc);
+      target.addScaledVector(new Vector3(-sign*.089,-.1,0),arc);
+      const palm = pad.clone().sub(wrist).applyQuaternion(rotation).add(target);
+      const dz = palm.dot(across) - (.165 - offset);
+      const tuck = dz <= -.08 ? 0 : dz >= .08 ? dz : (dz+.08)**2/.32;
+      target.addScaledVector(across,-tuck * (1 - (1-arc)**2));
+    }
   }
   reachHand(wrist, target, steer);
   wristPose.copy(mat).setPosition(0, 0, 0);

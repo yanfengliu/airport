@@ -225,7 +225,7 @@ function seatGeometry(seat: CabinSeat): THREE.BufferGeometry {
   return b.build();
 }
 
-export function cabinSeats(deck: CabinDeck, material: THREE.Material): THREE.InstancedMesh[] {
+export function cabinSeats(deck: Pick<CabinDeck, 'seats'>, material: THREE.Material): THREE.InstancedMesh[] {
   const groups = new Map<string, CabinSeat[]>();
   for (const s of deck.seats) {
     const aisleSide = Math.sign(s.aisle - s.y) || 1;

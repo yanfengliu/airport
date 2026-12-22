@@ -2,7 +2,7 @@
 // render frame or a nearby passenger cannot cause a false pose jump.
 import { pathToFileURL } from 'node:url';
 import { personalStyle } from '../../src/render/models/luggage.ts';
-import { bodyTrials, sampleBodyMotion, stressTrial, type BodyFrame, type BodyTrial } from './body-samples.ts';
+import { bodyTrials, retrievals, sampleBodyMotion, stressTrial, type BodyFrame, type BodyTrial } from './body-samples.ts';
 
 type Severity = 'pass' | 'warn' | 'fail' | 'unavailable';
 type Peak = { i: number; part: string; value: number; at30Hz?: number };
@@ -30,9 +30,19 @@ function unavailable(name: string, check: string, reason: string): Finding {
  * through exactly the same analysis as the shipped actor. */
 export function critiqueBodyFrames(trial: BodyTrial, frames: BodyFrame[]): Finding[] {
   const findings: Finding[] = [];
-  if (frames.length < 5 || frames.at(-1)!.time < trial.duration + trial.step || !frames.some(f => f.stage === 'step aside') ||
+  if (frames.length < 5 || frames.at(-1)!.time < trial.duration + (trial.inbound ? 0 : trial.step) ||
+    !frames.some(f => f.stage === (trial.inbound ? 'take roller' : 'step aside')) ||
     frames.some((f, i) => Math.abs(f.time - i / hz) > 1e-6 || !Number.isFinite(f.time + f.phase))) {
     return [unavailable(trial.name, 'Sampling', 'Missing or irregular frames')];
+  }
+  if (trial.inbound) {
+    // The first fraction of the retrieval mixes two distinct vertex
+    // sets on the GPU. Only score the actual single-skin lift here.
+    frames = frames.filter(f => f.phase <= .94);
+    if (frames.length < 5 || frames[0].phase < .9 || frames.at(-1)!.phase > 0 ||
+      frames.some((f,i) => i && f.phase > frames[i-1].phase)) {
+      return [unavailable(trial.name,'Retrieval','Incomplete or reversed trajectory')];
+    }
   }
   function report(check: string, samples: Peak[], budget: number, tolerance: string, suggestion: string,
     fails: (p: Peak) => boolean = () => false) {
@@ -76,7 +86,7 @@ export function critiqueBodyFrames(trial: BodyTrial, frames: BodyFrame[]): Findi
         ? q[i].angleTo(q[i-k].clone().slerp(q[i+k], 0.5)) * degrees
         : p[i].distanceTo(p[i-k].clone().lerp(p[i+k], 0.5)) * 1000;
       for (let i = 1; i < frames.length; i++) {
-        if (step && frames[i].time < trial.duration - 1/hz) continue;
+        if (step && (trial.inbound ? frames[i].phase > .072 : frames[i].time < trial.duration - 1/hz)) continue;
         if (!step) {
           const speed = angular ? q[i].angleTo(q[i-1]) * degrees : p[i].distanceTo(p[i-1]);
           (angular ? rates : speeds).push({ i, part, value: speed * hz });
@@ -94,10 +104,42 @@ export function critiqueBodyFrames(trial: BodyTrial, frames: BodyFrame[]): Findi
   track('Elbow path', paired('elbow'), false, 'Check the wrist path near the shoulder and elbow direction on release.');
   track('Grip path', [...paired('wrist'), ...paired('palm')], false, 'Check pressure transfer between fingers and aisle clearance.');
   track('Body path', ['head', ...paired('ankle')], false, 'Inspect the planted feet and overhead clearance.');
-  track('Step from locker', ['head', ...paired('ankle'), ...paired('wrist')], false, 'Check the stance change at the end of the lift.', true);
+  track(trial.inbound ? 'Take roller' : 'Step from locker', ['head', ...paired('ankle'), ...paired('wrist')], false,
+    'Check the stance change at the end of the lift.', true);
   track('Hand rotation', paired('hand'), true, 'Check wrist rotation and the blend back to a resting arm.');
   track('Roller path', ['roller'], false, 'Check the case path at grip changes and shelf contact.');
   track('Roller rotation', ['roller'], true, 'Check the pitch when tipping the roller onto its edge.');
+  if (frames.some(f=>f.stance)) {
+    track('Knee path', paired('knee'), false, 'Check knee direction during the turn and load transfer.');
+    const active = frames.filter(f=>f.time < trial.duration);
+    const measure = (key: keyof NonNullable<BodyFrame['stance']>, check: string, factor: number,
+      budget: number, fail: number, tolerance: string, suggestion: string, hold=1) => {
+      const samples: Peak[] = [];
+      for (let i=0; i<=active.length-hold; i++) {
+        let value = Infinity;
+        for (let j=i; j<i+hold; j++) value = Math.min(value, (active[j].stance?.[key] ?? NaN) * factor);
+        samples.push({ i, part: key, value });
+      }
+      report(check, samples, budget, tolerance, suggestion, p=>p.value>fail);
+    };
+    measure('face','Face clearance',1,0,0,'No arm vertices inside the head with a 3 mm inset',
+      'Route the elbow and fingers beside the temple while passing the load.');
+    measure('seat','Seat clearance',1,0,0,'No leg or shoe vertices inside the aisle seat with a 2 mm inset',
+      'Check both knees as the wearer rises and turns across the aisle.');
+    measure('surface','Tread and floor penetration',1000,1,2,'No more than 2 mm below floor or inside the step',
+      'Delay foot transfer until the moving tread clears the other leg.');
+    measure('runner','Step runner clearance',1,0,0,'No leg vertices inside the metal runners with a 2 mm inset',
+      'Slide the tread back to the seat before moving the carriage along its guide.');
+    measure('slide','Shoe slide',1000,4,8,'At most 8 mm per frame while the same point stays in contact at 60 Hz',
+      'Turn the lifted foot about the loaded toe and keep the other on its mark.');
+    measure('support','Weight-bearing shoe',1000,1,2,'A sole within 2 mm of the carpet or the step',
+      'Keep a foot in contact while the other foot moves.');
+    measure('balance','Sustained lean beyond the shoes',1000,65,120,
+      'Review over 65 mm, fail above 120 mm outside support for 0.25 s',
+      'Reposition the weight-bearing shoe under the torso or give the traveller a handhold.',1+hz/4);
+    measure('lean','Shoulder and hip offset',1000,215,280,'Review over 215 mm, fail over 280 mm horizontal trunk offset',
+      'Check for a stretched waist between the rib cage and the planted leg.');
+  }
   report('Peak speed', speeds, 4.5, 'Review over 150 mm per 30 Hz frame (4.5 m/s)', 'Allow more time for the reach or turn.');
   report('Peak turn rate', rates, 720, 'Review over 24° per 30 Hz frame (720°/s)', 'Spread the turn across more of the motion.');
   function contact(key: string, check: string, suggestion: string, active: (t: number) => boolean) {
@@ -114,13 +156,14 @@ export function critiqueBodyFrames(trial: BodyTrial, frames: BodyFrame[]): Findi
 
 export function critiqueBodies(seed = 7) {
   const findings: Finding[] = [], coverage: string[] = [];
-  for (const trial of [...bodyTrials, stressTrial(seed)]) {
+  for (const trial of [...bodyTrials, stressTrial(seed), ...retrievals]) {
     try {
-      const frames = sampleBodyMotion(trial, hz);
+      const frames = sampleBodyMotion(trial, hz, true);
       findings.push(...critiqueBodyFrames(trial, frames));
       const name = trial.name.endsWith(trial.seat) ? trial.name : trial.name + ' ' + trial.seat;
       coverage.push([name, trial.actor, 'scale ' + trial.size, personalStyle(trial.key),
-        trial.duration + ' s lift', frames.length + ' poses at 60 Hz including the step'].join(' · '));
+        trial.duration + (trial.inbound ? ' s retrieval' : ' s lift'),
+        frames.filter(f=>f.stance).length + ' lift poses at 60 Hz'].join(' · '));
     } catch (error) {
       findings.push(unavailable(trial.name, 'Pose capture', String(error)));
     }
@@ -130,9 +173,11 @@ export function critiqueBodies(seed = 7) {
   const limits = [
     'A12 26F times are seconds from the seed 7 replay at offset 9, with negative times before the cut. Variants start at the lift.',
     'Dressed CPU poses in the cabin frame. No camera, neighbours, force model or frame scheduling. The 30 Hz comparison uses alternate samples.',
+    'Retrieval follows the inbound aisle with reversed grip and door hand, from the first door movement to the pull handle. It excludes the mixed row skin before that.',
     'Motion budgets are animation review cues. A miss over five times budget fails if it persists above half the 30 Hz error or exceeds ten times budget.',
     'Unsigned vertex-to-mesh distances cannot rule out penetration. Check support at phases .302–.73 and both hands .48–.69. The final slide through .792 is measured separately.',
-    'A short wearer may need help with the last push and starting the door return. A spring can finish opening the lid without hand contact.',
+    'Stance screen during the lift. Projects a point 40% from hips to ribs against the hull of sole vertices within 8 mm of a support. No luggage inertia or contact forces.',
+    'Uses the fitted head and aisle seat, rigid vertices before cloth blending, a 22 mm solid tread and the runners below. Excludes hair, hats, loose fabric and adjacent rows.',
   ];
   return { summary, findings, coverage, limits };
 }

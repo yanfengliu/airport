@@ -40,27 +40,60 @@ function clearLid(t: number): number {
     + progress(t, 0.82, 0.853) - progress(t, 0.914, 0.96);
 }
 
+// The eyes lead the gesture. Watch the pull, check the floor handle,
+// then track the leading end of the case before turning to the lid.
+// Positive pitch in the actor frame looks down.
+function headTurn(rig: CabinRig, trail: number, t: number) {
+  if (!rig.actor.neck || rig.bind[11].y<1.25 || !t || t >= 1) return;
+  const door = progress(t,.002,.054)-progress(t,.137,.219);
+  const grip = progress(t,.156,.247)-progress(t,.31,.439);
+  const follow = progress(t,.354,.532)-progress(t,.715,.806);
+  const close = progress(t,.72,.83)-progress(t,.903,.981);
+  const pitch = -.32*door+.366*grip-.307*follow-.34*close;
+  const pan = trail*(.273*grip+.143*follow-.265*door-.215*close);
+  const pivot = rig.bind[5];
+  return (weight: number) => new Matrix4().makeTranslation(pivot.x,pivot.y,pivot.z)
+    .multiply(new Matrix4().makeRotationY(pan*weight))
+    .multiply(new Matrix4().makeRotationX(pitch*weight))
+    .multiply(new Matrix4().makeTranslation(-pivot.x,-pivot.y,-pivot.z));
+}
+
 // Keep the face, jaw and collar on one frame. Lower the hips before
 // solving the legs and arms so the feet can plant and palms can aim.
 export function bendUnderLid(rig: CabinRig, root: Matrix4, base: Matrix4, centre: Vector3, half: number,
   trail: number, t: number, open: number, roll: number): void {
   const byBone = points(rig.actor), body = root.clone().multiply(base);
+  const brace = rig.bind[11].y<1.25 ? rig.actor.neck ? progress(t,.51,.615) - progress(t,.794,.838) : 0 :
+    progress(t,.62,.723) - progress(t,.763,.823);
+  if (brace>0) {
+    // Rock back at the hips as the suitcase passes eye level. Both
+    // shoulders follow the spine. Leave space to bring the far arm
+    // forward of the cheek before reaching over the crown for the lid.
+    const y = rig.bind[14].clone().applyMatrix4(body).y, z=root.elements[14];
+    const rock = new Matrix4().makeRotationX((rig.bind[11].y<1.25 ? -.246 : -.245) * brace);
+    rock.setPosition(0,y,z).multiply(new Matrix4().makeTranslation(0,-y,-z));
+    body.premultiply(rock);
+  }
   const chest = rig.bind[3].y;
   const tilt = roll ? new Matrix4().makeTranslation(0, chest, 0).multiply(new Matrix4().makeRotationZ(roll))
     .multiply(new Matrix4().makeTranslation(0, -chest, 0)) : undefined;
   const lean = tilt ? body.clone().multiply(tilt) : body;
+  const look = headTurn(rig,trail,t);
+  const turned = look?.(1);
+  const head = turned ? lean.clone().multiply(turned) : lean;
   let high = -Infinity, min = Infinity, max = -Infinity, ahead = -Infinity;
   for (const b of upper) for (const v of byBone[b] ?? []) {
-    p.copy(v).applyMatrix4(b < 3 ? body : lean);
+    p.copy(v).applyMatrix4(b < 3 ? body : b===5 ? head : lean);
     high = Math.max(high, p.y);
     min = Math.min(min, p.z);
     max = Math.max(max, p.z);
-    ahead = Math.max(ahead, p.x * trail);
+    ahead = Math.max(ahead, p.x * trail - (rig.bind[11].y<1.25 && rig.actor.neck ? .4*progress(centre.y-p.y,.19,.32) : 0));
   }
   const room = 0.263, depth = Math.min(1, 2 * room / (max - min));
   const shift = Math.max(-room - min * depth, Math.min(room - max * depth, 0));
   const limit = centre.x * trail - half - 0.009;
-  const move = Math.max(0, ahead - limit) * (1 - progress(t, 0.733, 0.82)) * (1 - progress(centre.y - high, 0.18, 0.24));
+  const shed = rig.bind[11].y<1.25 && rig.actor.neck ? progress(t,.690,.760) : progress(t,.733,.82);
+  const move = Math.max(0, ahead - limit) * (1 - shed) * (1 - progress(centre.y - high, 0.18, 0.24));
   const e = body.elements;
   for (const i of [2, 6, 10, 14]) e[i] *= depth;
   e[14] += shift;
@@ -71,9 +104,10 @@ export function bendUnderLid(rig: CabinRig, root: Matrix4, base: Matrix4, centre
   const dodge = clearLid(t);
   if (dodge) {
     if (tilt) lean.copy(body).multiply(tilt);
+    if (turned) head.copy(lean).multiply(turned);
     let edge = -Infinity;
     for (const b of upper) for (const v of byBone[b] ?? []) {
-      p.copy(v).applyMatrix4(b < 3 ? body : lean);
+      p.copy(v).applyMatrix4(b < 3 ? body : b===5 ? head : lean);
       edge = Math.max(edge, p.y + p.z);
     }
     const clear = SHELF.front + SHELF.hinge - 0.381 * Math.SQRT2 - 0.018;
@@ -81,7 +115,15 @@ export function bendUnderLid(rig: CabinRig, root: Matrix4, base: Matrix4, centre
     // Standing straight here gives the operator room to reach the lip.
     const angle = open * Math.PI / 2;
     const behind = angle ? high - SHELF.hinge + ((SHELF.front - min) * Math.cos(angle) + 0.019) / Math.sin(angle) : Infinity;
-    drop = Math.max(drop, Math.min(edge - clear, behind) * dodge);
+    const anticipate = t>.5 ? .082*progress(high,1.781,1.882) : 0;
+    const cross = edge - clear, gap = cross - behind - anticipate;
+    // Round both changes of constraint. Keep a conservative clearance
+    // as the crown passes under the hinge, then settle into the duck.
+    const span = .116;
+    const arc = gap <= 0 ? cross : gap >= span ? behind+anticipate : cross - gap*gap/span*(2-gap/span);
+    const advance = arc*dodge - drop;
+    const pad = .029 * dodge;
+    if (advance > -pad) drop += advance >= pad ? advance : (advance+pad)**2 / (4*pad);
   }
   // Distances above are in metres. The leg and arm solves run in rig space.
   e[13] -= drop;
@@ -89,17 +131,23 @@ export function bendUnderLid(rig: CabinRig, root: Matrix4, base: Matrix4, centre
   body.premultiply(root.clone().invert());
   if (tilt) lean.copy(body).multiply(tilt);
   for (const b of upper) rig.pose[b]?.copy(b < 3 ? body : lean);
+  if (turned && look) {
+    rig.pose[5].multiply(turned);
+    // The intermediate skin rings distribute the look along the neck.
+    for (let b=22; b<=30; b++) rig.pose[b]?.multiply(look((31-b)/10));
+  }
   for (const b of [7, 11, 14, 18]) rig.pose[b].copy(base);
 }
 
 export function clearAisle(rig: CabinRig, root: Matrix4, centre: Vector3, half: number,
-  trail: number, t: number, angle: number, operate: number, push: number, width: number, length: number, tip: number): void {
+  trail: number, t: number, angle: number, operate: number, push: number, width: number, length: number, tip: number, planted = false): void {
   const byBone = points(rig.actor), inverse = root.clone().invert();
   const dodge = clearLid(t);
   const s = Math.sin(tip * Math.PI / 2), c = Math.cos(tip * Math.PI / 2);
   const height = (c * length + s * width) / 2;
   const front = centre.z - (s * length + c * width) / 2;
   for (const [g, bones] of groups.entries()) {
+    if (g < 2 && planted) continue;
     let sleeve = -Infinity, low = Infinity, high = -Infinity, min = Infinity, max = -Infinity, ahead = -Infinity;
     for (const b of bones) {
       const m = rig.pose[b];
@@ -112,8 +160,11 @@ export function clearAisle(rig: CabinRig, root: Matrix4, centre: Vector3, half: 
         min = Math.min(min, p.z);
         max = Math.max(max, p.z);
         ahead = Math.max(ahead, p.x * trail);
-        if (g >= 2 && b !== bones[2] && Math.abs(p.y - centre.y) < height + 0.006 && p.z > front - 0.006) {
-          sleeve = Math.max(sleeve, p.x * trail);
+        if (g >= 2 && b !== bones[2] && Math.abs(p.y - centre.y) < height + .045 && p.z > front - .045) {
+          // Do not release the entire cuff on the frame the last
+          // vertex passes the corner. Relax through the clear band.
+          const margin = Math.max(Math.abs(p.y-centre.y)-height,front-p.z);
+          sleeve = Math.max(sleeve, p.x*trail - .5*progress(margin,.006,.045));
         }
       }
     }
@@ -135,8 +186,10 @@ export function clearAisle(rig: CabinRig, root: Matrix4, centre: Vector3, half: 
     const span = sleeve - wrist * trail;
     // Take in the loose sleeve around the wrist without changing
     // finger contact or pulling the forearm off the elbow.
-    const press = span > 0 && t > 0.16 && t < 0.83
-      ? Math.max(0.22, Math.min(1, (limit - wrist * trail) / span)) : 1;
+    const free = progress(wrist*trail-limit,-.023,.016);
+    let press = span>0 && t>.16 && t<.83
+      ? 1 - (1-Math.max(.22, Math.min(1, (limit-wrist*trail)/span))) * progress(span,0,.028) * (1-free) : 1;
+    if (rig.bind[11].y < 1.25 && rig.actor.neck) press = Math.max(press, .82);
     const ceiling = SHELF.hinge - 0.043;
     // At either end of the lift keep the cuff below and in front
     // of the rotating door. Its leading corner sweeps furthest at 45°.

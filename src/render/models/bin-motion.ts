@@ -1,6 +1,9 @@
 // Fit a traveller to the moving case. Work in the coordinates of the
 // locker until both palm targets are known, then solve in the actor rig.
 import { Matrix4, Vector3 } from 'three';
+import { binFeet } from './bin-stance.ts';
+import { climb, stepUp } from './bin-step.ts';
+import { TREAD } from './crew-step.ts';
 import { type Bay, SHELF } from './cabin-bin.ts';
 import { type CabinRig } from './cabin-rig.ts';
 import { approachLid, reachLocker } from './bin-arms.ts';
@@ -45,7 +48,12 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
   const { pose, bind } = rig;
   const { box } = roller.info;
   const small = bind[11].y < 1.25;
-  const start = t < 0.048 ? pose.map(b => b.clone()) : undefined;
+  // Load the step only after planting the leading shoe. Make a
+  // separate ascent with the case once the lid is open.
+  const climbing = small && !!rig.actor.neck;
+  const footing = climbing ? climb(t) : undefined;
+  const liftBody = footing ? footing.weight*TREAD.rise/size : 0;
+  const start = t < .135 || (t > .917 && waitAtShelf) ? pose.map(b => b.clone()) : undefined;
   const turnIn = progress(t, 0, 0.072), turnOut = waitAtShelf ? 0 : progress(t, 0.94, 0.994);
   const arriving = turnIn > 0 && turnIn < 1 ? pose[trail > 0 ? 13 : 9].clone() : undefined;
   const operate = progress(t, 0.014, 0.072) - progress(t, 0.192, 0.236)
@@ -54,24 +62,47 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
   const collect = progress(t, 0.17, 0.285);
   const release = progress(t, 0.787, 0.83);
   const reach = progress(t, 0.412, 0.626) - progress(t, 0.78, 0.86);
-  const grasp = progress(t, 0.153, 0.22) - progress(t, 0.792, 0.846);
+  const grasp = progress(t, 0.153, 0.22) - progress(t, 0.792, small ? 0.846 : 0.866);
   const end = progress(t, 0.676, 0.728);
   const turnWrist = progress(t, 0.73, 0.77);
   const load = progress(t, 0.197, 0.285) - progress(t, 0.307, 0.392);
   // Face the weight as the far hand takes the lower corner. A short
   // traveller can step under the case as it clears their head.
   const support = progress(t, 0.51, 0.613) - progress(t, 0.694, 0.766);
-  const step = small ? 0.161 * (progress(t, 0.568, 0.628) - progress(t, 0.798, 0.826)) : 0;
+  const step = small && !climbing ? 0.161 * (progress(t, 0.568, 0.628) - progress(t, 0.798, 0.826)) : 0;
   const yaw = -trail * Math.PI / 2 * (1 - turnIn) + trail * (0.91 * (collect - lift) + 0.49 * (first - lift)
-    + 0.08 * (release - lift) + (small ? 1.34 : 0.78) * support) - side * Math.PI / 2 * turnOut;
+    + 0.08 * (release - lift) + (small && !climbing ? 1.34 : 0.78) * support) - side * Math.PI / 2 * turnOut;
   // Side-step to keep the head beside the roller until it is resting
   // on the shelf, then return to the row opening.
   const follow = progress(t, 0.277, 0.376);
-  const x = (centre.x - trail * (0.441 + 0.111 * first - 0.204 * lift - step)) * follow * (1 - progress(t, 0.792, 0.83));
+  let x = (centre.x - trail * (0.441 + 0.111 * first - 0.204 * lift - step)) * follow * (1 - progress(t, 0.744, 0.850));
+  if (!small) {
+    const slot = (stop-bay.x)*side;
+    const exit = progress(t,.712,.782)-progress(t,.782,.85);
+    x = mix(x,slot*.78-trail*.134,exit);
+  }
+  if (climbing) {
+    // Between slots, put the hips over the planted shoe first.
+    const cross = progress(t,.342,.443)-progress(t,.46,.548);
+    const depth = .135 + side*(bay.x-stop)*trail;
+    x += trail * .062 * cross * progress(depth,.025,.058)*(1-progress(depth,.117,.196));
+    x = mix(x,centre.x - trail*.278,progress(t,.49,.641));
+    const align = progress(t,.698,.793) - progress(t,.882,.944);
+    // Keep the working shoulder near the outside corner, then stay
+    // within the last 145 mm of usable lid on either bank.
+    const goal = centre.x - trail*.095;
+    const corner = -side*(bay.locker.x-stop) - trail*(bay.locker.length/2-.145);
+    x = mix(x, trail*Math.max(goal*trail, corner*trail), align);
+    x *= 1-progress(t,.864,.931);
+  }
+  const land = climbing ? progress(t,.865,.922)-progress(t,.951,.994) : 0;
+  // Transfer the hips back above the boot that lands on the floor.
+  const opposite = trail*(-side*(bay.x-stop)) >= .1;
+  x += (opposite ? -trail : trail) * land*.04;
   const turnLid = progress(t, 0.036, 0.102) - progress(t, 0.17, 0.22)
     + progress(t, 0.817, 0.87) - progress(t, 0.915, 0.965);
-  const z = ((0.137 + 0.046 * turnWrist) * push - 0.038 * reach) * (1 - release)
-    + (small ? 0.128 * (1 - raised) * operate : -0.087 * turnLid);
+  const z = land*.04 + ((0.137 + 0.046 * turnWrist) * push - 0.038 * reach) * (1 - release)
+    + (small ? (climbing ? .046 : .128) * (1 - raised) * operate : -0.087 * turnLid);
   const turn = new Matrix4().makeRotationY(-yaw);
   const local = turn.clone().multiply(new Matrix4().makeTranslation(-x, 0, -z));
   const hip = bind[14].y;
@@ -80,6 +111,7 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
   const stretch = small ? 1 : progress(1 - size, 0, 0.06);
   const rise = mix(0.072 * stretch, 0.116 + 0.018 * stretch, raised);
   let toe = mix((small ? 0.113 : 0.06) * stand, small ? 0.134 : rise, operate);
+  if (climbing) toe *= 1-progress(t,.94,.973);
   const pitch = Math.min(0.944, toe * 8.4);
   for (const [i, foot] of [16, 20].entries()) {
     const stagger = (i ? -0.034 : 0.028) * (1 - pitch);
@@ -89,19 +121,25 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
   }
   const knee = (small ? 0.213 : 0.278) * load + 0.077 * turnLid * (1 - raised) * (1 - stretch);
   const lean = 0.51 * load;
-  const base = new Matrix4().makeTranslation(0, hip + toe - knee - 0.02 * (1 - operate) * (1 - reach), -0.074 * load)
+  const base = new Matrix4().makeTranslation(0, hip + liftBody + toe - land*.006 - knee - 0.02 * (1 - operate) * (1 - reach), -0.074 * load)
     .multiply(new Matrix4().makeRotationX(lean)).multiply(new Matrix4().makeTranslation(0, -hip, 0));
   const root = new Matrix4().makeRotationY(yaw).setPosition(x, 0, z).scale(new Vector3(size, size, size));
   const carry = small ? progress(t, 0.50, 0.606) - progress(t, 0.791, 0.818) : 0;
   // Keep both shoulders high until the near hand takes the load.
   // Rolling early lowers the supporting elbow below the case.
-  const roll = trail * ((0.125 + 0.51 * progress(t, 0.691, 0.747)) * carry
-    - 0.54 * stretch * operate * (1 - carry) * (small ? 1 : raised));
+  const highReach = climbing ? .31 + .08*(progress(t,.101,.161)-progress(t,.19,.26))
+    + .165*(progress(t,.779,.825)-progress(t,.86,.922)) : .54;
+  const roll = trail * ((0.125 + (climbing ? .02 : .51) * progress(t, 0.691, 0.747)) * carry
+    - highReach * stretch * operate * (1 - carry) * (small ? 1 : raised));
   bendUnderLid(rig, root, base, centre, box[5] / 2, trail, t, open, roll);
   for (const [i, thigh] of [14, 18].entries()) {
     const foot = thigh + 2;
     rig.reach(thigh, bind[foot], rig.joint(foot), new Vector3(i ? -0.042 : 0.042, 0, 1));
   }
+  // While standing on the tread the knee constrains the maximum
+  // shoulder height. Fit it before placing the two wrists.
+  const early = t>=.056 && t<=.947;
+  let tread = footing && early ? stepUp(rig,root,bay,stop,pitch,footing,trail,t,base,start) : undefined;
   const shut = new Vector3(...roller.info.grip!);
   const grip = pulledGrip(roller, new Vector3()).lerp(shut, retract).applyMatrix4(at);
 
@@ -114,11 +152,16 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
   for (const right of [true, false]) {
     const arm = right ? 11 : 7, sign = right ? -1 : 1;
     const near = sign === trail;
-    const ready = near ? 0 : progress(t, 0.68, 0.75) - progress(t, 0.831, 0.9);
-    const rest = new Vector3(sign * (0.216 - 0.074 * ready), bind[arm].y * 0.679, 0.197 - 0.04 * ready).applyMatrix4(base);
-    rest.y += 0.48 * ready;
+    const rest = new Vector3(sign * .216,bind[arm].y * .679,.197).applyMatrix4(base);
+    if (near && t < .153) {
+      // While pivoting from the aisle, draw the free hand in front
+      // of the coat. The seat must not force the whole elbow inward.
+      const normal = new Vector3().setFromMatrixColumn(turn, 2);
+      const excess = rest.dot(normal) - (.158-z)/size;
+      rest.addScaledVector(normal, -Math.max(0, excess)*(1-progress(t,.10,.15)));
+    }
     const change = progress(t, 0.394, 0.459);
-    const cup = progress(t, 0.55, 0.627) - (near ? progress(t, 0.692, 0.73) : 0);
+    const cup = progress(t, small || near ? .55 : .46, .627) - (near ? progress(t, 0.692, 0.73) : 0);
     const shoulderEdge = endOfCase(roller, trail * 0.108);
     const skin = Math.min(0.0115, shoulderEdge.z - box[2] - 0.001);
     const edge = centre.x - trail * (box[5] / 2 - mix(0.005, skin, cup));
@@ -128,7 +171,13 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
       palm.lerp(shoulderEdge.clone().applyMatrix4(at), end);
       // Guide the hard corner over the rail, then push the handle
       // instead of driving the wrist and cuff through the shelf.
-      palm.lerp(endOfCase(roller, trail * 0.048).clone().applyMatrix4(at), progress(t, 0.737, 0.765));
+      const loop = endOfCase(roller,trail*.048);
+      const pressure = progress(t,.737,.765);
+      palm.lerp(loop.clone().applyMatrix4(at),pressure);
+      // Cross the shoulder of a tote before rolling onto its raised
+      // handle. Following a straight chord skips across the recess.
+      const inset = Math.max(0,loop.y-shoulderEdge.y-.035);
+      palm.z += inset * (pressure - progress(t,.749,.765));
     }
     // With a short reach, brace closer to the body and tuck the pads
     // underneath the bottom corner as the case tips onto its edge.
@@ -146,7 +195,9 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
     const shrug = followCase * (1 - carry) * (1 - progress(t, 0.526, 0.65));
     for (let i = 0; i < 16; i++) shoulder[i] = mix(coat[i], shoulder[i], shrug);
     const flip = Math.PI * (progress(t, 0.388, 0.474) - 0.5) - 0.58 * push;
-    if (door) {
+    const returning = !near && t > .711 && t < .83;
+    const bracePoint = returning ? working.clone().applyMatrix4(local).divideScalar(size) : undefined;
+    if (door || returning) {
       // As the shoulders tilt, reach straight up beside the head.
       // Allow for the offset between the palm and the leading digit.
       const axis = -side * (bay.locker.x - stop), span = bay.locker.length / 2 - 0.02;
@@ -166,19 +217,50 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
       working.z += SHELF.front - 0.0007 * Math.cos(angle);
     }
     const point = working.applyMatrix4(local).divideScalar(size);
-    reachLocker(rig, right, turn, trail, flip, followCase + door, rest, point, door ? angle : undefined, near ? turnWrist : 0, cup);
+    if (bracePoint) {
+      reachLocker(rig,right,turn,trail,flip,1,rest,bracePoint,undefined,0,cup,z,
+        { latch:point, amount:progress(t,.711,.83) });
+    } else {
+      reachLocker(rig,right,turn,trail,flip,followCase+door,rest,point,door ? angle : undefined,near ? turnWrist : 0,cup,z);
+    }
   }
-  clearAisle(rig, root, centre, box[5] / 2, trail, t, angle, operate, end * grasp, box[3], box[4], tip);
-  if (start) {
+  clearAisle(rig, root, centre, box[5] / 2, trail, t, angle, operate, end * grasp, box[3], box[4], tip, climbing && early);
+  if (start && t < .048) {
     // Interpolate in the aisle, not in the turning passenger's frame.
     // Otherwise the outgoing stride can sweep sideways through a chair.
     const from = new Matrix4().makeRotationY(-trail * Math.PI / 2 - yaw);
     const weight = progress(t, 0, 0.048);
     for (const [i, bone] of pose.entries()) {
-      const e = bone.elements, prev = start[i].premultiply(from).elements;
+      const e = bone.elements, prev = start[i].clone().premultiply(from).elements;
       for (let j = 0; j < 16; j++) e[j] = mix(prev[j], e[j], weight);
     }
   }
+  if (!small && rig.actor.neck) binFeet(rig, root, t, trail, -side*(bay.x-stop), pitch, start);
+  if (climbing) {
+    // Track the load as it crosses eye level. Keep the face beside
+    // the rising forearm, with the hat clear of the opposite rail.
+    const track = progress(t,.462,.52) - progress(t,.731,.807);
+    const neck = rig.joint(4).applyMatrix4(root);
+    const pivot = new Matrix4().makeRotationZ(trail*.34*progress(t,.55,.612)*track)
+      .multiply(new Matrix4().makeRotationX(-.373*track)).setPosition(neck)
+      .multiply(new Matrix4().makeTranslation(-neck.x,-neck.y,-neck.z));
+    pivot.premultiply(root.clone().invert()).multiply(root);
+    for (const b of [4,5,22,23,24,25,26,27,28,29,30]) if (rig.pose[b]) rig.pose[b].premultiply(pivot);
+  }
+  if (footing && !early) tread = stepUp(rig,root,bay,stop,pitch,footing,trail,t,undefined,start);
   if (arriving) approachLid(rig, trail, turn, arriving, turnIn);
-  return { pose: rig.finish(), x, z, yaw, open, retract, row: waitAtShelf ? 0 : progress(t, 0.94, 1) };
+  return { pose: rig.finish(), tread, stepped: !!rig.actor.neck, x, z, yaw, open, retract, row: waitAtShelf ? 0 : progress(t, 0.94, 1) };
+}
+
+// Only relax a shoe that has actually landed. A torso-wide blend to the
+// standing pose used to drag the other foot along the carpet mid-step.
+export function settleAtShelf(pose: Float32Array, rest: Float32Array, phase: number, stepped: boolean) {
+  const relax = progress(phase,.95,1);
+  if (!relax) return;
+  for (let i=0; i<pose.length; i++) {
+    const b = Math.floor(i/12);
+    const shoe = b===16 || b===17 || b===20 || b===21;
+    const w = shoe && stepped ? progress(phase,.994,1) : relax;
+    pose[i] += w*(rest[i]-pose[i]);
+  }
 }

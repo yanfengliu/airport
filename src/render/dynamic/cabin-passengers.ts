@@ -23,9 +23,10 @@ import type { CabinLockers } from '../models/cabin-lockers.ts';
 import { cabinOf, CABIN_STAIRS, type CabinSeat } from '../../shared/cabin.ts';
 import { JET_BRIDGE, sillPlateLength } from '../../shared/jet-bridge.ts';
 import { overheads, parkedCase } from '../models/cabin-bin.ts';
-import { binMotion } from '../models/bin-motion.ts';
+import { binMotion, settleAtShelf } from '../models/bin-motion.ts';
 import { BIN_ACTION, binPhase } from '../models/bin-timing.ts';
 import { checkSeat } from '../models/check-seat.ts';
+import { CrewSteps } from './crew-steps.ts';
 import { CabinPasses } from './cabin-pass.ts';
 import { SeatGestures } from '../models/cabin-clasp.ts';
 import { restAmount, restPose } from '../models/cabin-rest.ts';
@@ -112,6 +113,7 @@ export class CabinPassengers {
   private readonly steps = new Map<Crowd, { actor: StairActor; batch: CabinActors }>();
   private readonly shadows = new FootShadows(512);
   private readonly bags: LuggageBatches;
+  private readonly ledges = new CrewSteps();
   private readonly passes = new CabinPasses(32);
   private readonly belts = new LapBelts();
   private readonly models: Models | null;
@@ -132,7 +134,8 @@ export class CabinPassengers {
     this.passes.mesh.name = 'cabin-passes';
     this.light.apply(this.passes.mesh.material as Material);
     this.light.apply(this.belts.mesh.material);
-    this.group.add(this.belts.mesh, this.belts.loose, this.belts.moving);
+    this.light.apply(this.ledges.mesh.material);
+    this.group.add(...this.ledges.parts, this.belts.mesh, this.belts.loose, this.belts.moving);
     this.group.add(this.shadows.mesh, this.bags.group, this.passes.mesh);
     this.group.visible = false;
   }
@@ -234,6 +237,7 @@ export class CabinPassengers {
     this.light.place(plane, cabin.level);
     this.cabLength = JET_BRIDGE.door - JET_BRIDGE.drum + sillPlateLength(plane.type);
     this.passes.mesh.count = 0;
+    this.ledges.begin();
     this.belts.begin();
     const bays = overheads(cabinOf(plane.type), cabin.level).bySeat;
     const c = Math.cos(plane.heading), s = Math.sin(plane.heading);
@@ -338,13 +342,14 @@ export class CabinPassengers {
           const last = motion.pose.slice();
           const { pose: rest } = aisleMotion(file.rig, frame, look.size, undefined, this.matrix, 1, 0,
             { headroom: aisleHeadroom(route, p.distance), stride: 0, remaining: 0 });
-          const blend = ease((t-.95)/.05);
-          for (let i=0; i<last.length; i++) motion.pose[i] = last[i] + blend * (rest[i]-last[i]);
+          settleAtShelf(last, rest, t, motion.stepped);
+          motion.pose = last;
         }
         lockers?.open(seat, motion.open);
         const side = bay.locker.side, forward = -side * motion.x, left = side * motion.z;
         const ax = x + forward * c - left * s, ay = y + forward * s + left * c;
         const facing = plane.heading + side * Math.PI / 2;
+        if (motion.tread) this.ledges.add(placement(this.origin, x, y, h, facing), motion.tread);
         const row = motion.row ? { seat, ahead: p.x - seat.x + forward, amount: motion.row } : undefined;
         file.draw(motion.pose, ax, ay, h, facing + motion.yaw, look.outfit, look.size, row);
         person(p, ax, ay, h, look.size * 1.75);
