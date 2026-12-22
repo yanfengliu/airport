@@ -57,7 +57,7 @@ import { CurbWalks } from './curb-walk.ts';
 import { GarageWalks, type GarageDepartingRider, type GarageElevatorIn, type GarageElevatorOut } from './garage-walk.ts';
 import type { RoadSim } from '../roads/roads.ts';
 import { FLOOR, WALL_THROUGH, buildTerminalPlan, reconnectPlan, type Place, type PlaceKind, type TerminalPlan } from './plan.ts';
-import { LANE_WIDTH, LINE_GAP, lanesFor, ROPE_FOOT, ROUND_OUT, ServiceQueue, TURN_IN, wayToServer, wayFromServer, type ServerAt } from './queue.ts';
+import { LANE_WIDTH, LINE_GAP, lanesFor, ROPE_FOOT, ROUND_OUT, ServiceQueue, TURN_IN, wayToServer, wayFromServer, type Server, type ServerAt } from './queue.ts';
 import { Obstacles, Solids } from '../behaviour/walking/obstacles.ts';
 import { PierClearance } from '../behaviour/walking/piers.ts';
 import { WaysRound } from '../behaviour/walking/ways-round.ts';
@@ -6902,7 +6902,10 @@ export class Terminals {
     // At an office's counter, the agent faces the hall; at customs, each officer as their spot is turned.
     // At a security lane, each to their work: the belt, the scanner's way out, the stand; the police, the lanes.
     const atLane = post.place.kind !== 'checkpoint' ? undefined : post.job === JOB.police ? post.place.heading + Math.PI : lanePost(this.laneAt(post.place, post.server), post.job ?? JOB.belt).facing;
-    const facing = this.serviceOfHall.get(post.place.id)?.service.agent[2] ?? this.customsOfficer(post)?.[2] ?? atLane ?? this.counters.get(post.place.id)?.facing ?? NaN;
+    // The last leg can run along either side of a row. At check-in and
+    // recheck the agent turns back towards the passenger across the desk.
+    const desk = post.place.kind === 'checkin' ? post.place.heading + Math.PI : undefined;
+    const facing = this.serviceOfHall.get(post.place.id)?.service.agent[2] ?? this.customsOfficer(post)?.[2] ?? atLane ?? desk ?? this.counters.get(post.place.id)?.facing ?? NaN;
     // A break script holds the way out and back. Keep the walk across the public hall
     // as one step in either direction, counting all its turns in the time to the post.
     const end = walk.at(-1) ?? door;
@@ -7086,6 +7089,19 @@ export class Terminals {
     const held = this.posts.get(key);
     if (!held || !this.worked(key)) return -1;
     return held.onBreak === 'no' ? held.holder.id : held.cover!.id;
+  }
+
+  /** Only the agent working this particular desk, including a break cover.
+   * The outgoing agent finishes the last transaction before leaving. */
+  checkinDesk(id: number, serial: number): Readonly<Server> | undefined {
+    if (!this.people.alive[id] || this.people.serial[id] !== serial || !(this.people.flags[id] & AT_POST)) return;
+    const key = this.staffPost.get(id);
+    if (!key) return;
+    const job = this.postOf.get(key);
+    if (job?.place.kind !== 'checkin') return;
+    const held = this.posts.get(key);
+    if (this.workerAt(key) !== id && !(held?.onBreak === 'closing' && held.holder.id === id)) return;
+    return this.queues.get(job.place.id)?.servers[job.server];
   }
 
   /** What rides the belt of each security lane now: for each tray, where it is, x and y, its floor and the way the belt runs, four numbers each. */
