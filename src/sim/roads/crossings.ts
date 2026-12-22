@@ -392,15 +392,32 @@ export function crossingHolds(net: RoadNet, vehicles: readonly Vehicle[], stops:
           // leaves room for the whole vehicle on the far side. Otherwise
           // the cross street never gets a gap between successive tails.
           const lead = other.vehicle;
-          if (a.lane === b.lane && other.distance < 0 && lead.v < FOLLOW.slowest &&
-            (lead.link !== a.exit.id || lead.s - lead.length < mine.entry.hold + mine.vehicle.length + FOLLOW.minGap)) {
-            holds.set(mine.vehicle, Math.min(mine.distance, holds.get(mine.vehicle) ?? Infinity));
-            break;
+          if (a.lane === b.lane && other.distance < 0) {
+            const v = mine.vehicle;
+            const room = mine.entry.hold + v.length + FOLLOW.minGap;
+            // At consecutive junctions the leader may still be moving
+            // when a truck commits. If they cannot both wait at the
+            // next line, the trailer would shut the crossing behind it.
+            const short = b.long && b.exit.hold > 0 && b.exit.len - b.exit.hold - SIGNAL.short < room + lead.length;
+            if ((short || lead.v < FOLLOW.slowest) && (lead.link !== a.exit.id || lead.s - lead.length < room)) {
+              // On a bend the truck's nose can swing across the opposing
+              // lane before the axle reaches the line. Leave a nose length
+              // to the junction if the driver can still stop comfortably.
+              let line = mine.distance;
+              if (short && mine.entry.opposing) {
+                const stop = SIGNAL.short + v.v * v.v / (2 * FOLLOW.brake);
+                line = Math.min(line, Math.max(stop, line + mine.entry.hold - v.rearAxle));
+              }
+              holds.set(v, Math.min(line, holds.get(v) ?? Infinity));
+              break;
+            }
           }
-          // These are already one file, or merging directly into one.
-          // The ordinary lane-end rule orders their arrivals.
+          // On a short approach, two adjacent lanes can take the
+          // same right turn even if only one feeds the exit in the
+          // merge table. Reserve the turn for one of them at a time.
           if (other.entry === mine.entry && (other.lane === mine.lane || a.straight && b.straight)) continue;
-          if (a.lane === b.lane && a.direct && b.direct && !a.left && !b.left) continue;
+          if (a.lane === b.lane && a.direct && b.direct && !a.left && !b.left &&
+            (other.entry !== mine.entry || a.straight || b.straight)) continue;
         }
         const remaining = other.distance + conflict(a, b).leave;
         if (remaining <= 0) continue;
