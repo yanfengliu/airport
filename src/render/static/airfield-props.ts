@@ -1,9 +1,8 @@
 // The airfield's furniture, from Polyfork's airport kit, placed from the mapped runways, taxiways,
 // roads, buildings and stands, each where such things usually stand, or moved as little as keeps it
 // clear of what is there, as a real one is; where nowhere near is clear, it is left out:
-// - beside each runway end, a windsock that follows the wind and
-//   the four light units of the approach-slope indicator on the left of the landing direction,
-//   facing down the approach (on the right where the left has no room);
+// - beside each runway end, a windsock that follows the wind. On the six P4L approaches,
+//   four light units on the left of the landing direction, facing down the approach;
 // - for each runway end the simulation lands on, the ILS: the localizer's antenna array across the
 //   centreline beyond the far end, and the glide-path antenna beside the touchdown zone;
 // - the airport's rotating beacon, in the open nearest the tower;
@@ -24,6 +23,7 @@ import { AIRCRAFT, type AircraftType } from '../../sim/fleet.ts';
 import type { Wind } from '../../sim/weather.ts';
 import { animateWindsocks } from '../dynamic/windsocks.ts';
 import type { AirfieldLamps } from '../lights.ts';
+import { FT, SFO_APPROACH, papiSetback, type SlopeUnit } from '../runway-lights.ts';
 import { flatMaterial, propInstances, type Models } from '../models/library.ts';
 import { floodMaterial, mastLenses, type Floodlight } from './apron-lamps.ts';
 import { parkedDrum } from '../../shared/jet-bridge.ts';
@@ -32,9 +32,8 @@ import { BRIDGE_SHORTEST, JET_BRIDGE, bridgeLines, parkedReach } from './bridges
 /** Metres into the runway from the landing threshold, and out from its edge, of each kind: the windsock's the first of these with room. */
 const WINDSOCK_IN = 300;
 const WINDSOCK_OUT = [60, 45, 80, 100, 130];
-const PAPI_IN = 300;
-const PAPI_OUT = 15;
-const PAPI_SPACING = 9;
+const PAPI_OUT = 50 * FT;
+const PAPI_SPACING = 30 * FT;
 /** The glide-path antenna: metres in from the threshold, and out from the centreline, the first of these with room. */
 const GLIDE_IN = 300;
 const GLIDE_OUT = [120, 150, 100, 180];
@@ -89,7 +88,7 @@ export interface PropPlace {
 export interface Furniture {
   socks: PropPlace[];
   /** The approach-slope units, four to a runway end, each with its place in the row: 0 nearest the runway. */
-  lights: (PropPlace & { unit: number })[];
+  lights: (PropPlace & SlopeUnit)[];
   localizers: (PropPlace & { end: string })[];
   glidePaths: (PropPlace & { end: string })[];
   beacons: PropPlace[];
@@ -103,14 +102,11 @@ export interface Furniture {
 /** Height of the beacon's lamps, metres: in the head of the 10 m model. */
 const BEACON_LAMP = 9.6;
 
-/**
- * The furniture's lamps: the floodlights; the approach-slope units', the two nearer the runway red
- * and the others white, as a pilot on the slope sees them; and the beacon's.
- */
+/** The light layer resolves the two faces per PAPI unit and colours them by sight line. */
 export function airfieldLamps(f: Furniture): AirfieldLamps {
   return {
     floodlights: f.floodlights.flatMap(l => l.wall ? [l] : mastLenses(l)),
-    slopes: f.lights.map((l) => ({ x: l.x, y: l.y, red: l.unit < 2 })),
+    slopes: f.lights,
     beacons: f.beacons.map((b) => ({ x: b.x, y: b.y, h: BEACON_LAMP })),
   };
 }
@@ -273,9 +269,10 @@ export function airfieldFurniture(layout: Pick<Layout, 'airfield' | 'roads' | 'r
       }
       // The units in a row out from the runway's edge, the first nearest it.
       const units = (along: number, side: number): [number, number][] => Array.from({ length: 4 }, (_, k) => at(along, side * (out + PAPI_OUT + k * PAPI_SPACING)));
-      const papi = nearest(PAPI_IN, [PAPI_OUT], (along, side) => units(along, side).every(([x, y]) => clear(x, y, PAPI_CLEAR)));
+      const slope = SFO_APPROACH[end.name]?.papi;
+      const papi = slope && nearest(papiSetback(slope), [PAPI_OUT], (along, side) => units(along, side).every(([x, y]) => clear(x, y, PAPI_CLEAR)), [1]);
       // Facing back down the approach, to the aircraft coming in.
-      if (papi) units(papi[0], papi[1]).forEach(([x, y], unit) => furniture.lights.push({ x, y, h: 0, facing: approach, unit }));
+      if (papi) units(papi[0], papi[1]).forEach(([x, y], unit) => furniture.lights.push({ x, y, h: 0, facing: approach, unit, end: end.name }));
       if (!ILS_ENDS.includes(end.name)) continue;
       // The glide path beside the touchdown zone, on the side away from the light units, clear of
       // them, of the windsock and of every other runway's strip.

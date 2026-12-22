@@ -1,10 +1,11 @@
-// Points of light: runway, taxiway and approach lights, street lamps, and the lights carried by
-// aircraft and vehicles. One shader draws them all as soft glowing dots that keep a minimum size
-// on screen, flash if told to, and fade with haze. They come up as daylight goes.
+// Taxiways, streets, aircraft and vehicles share one point shader. The separate
+// runway layer also models the optics of the two faces and approach instruments.
 
 import * as THREE from 'three';
 import type { Airfield, Land, Roads } from '../shared/layout.ts';
 import { FLOOD_TILT, type Floodlight } from './static/apron-lamps.ts';
+import { RunwayLightLayer } from './runway-light-layer.ts';
+import type { SlopeUnit } from './runway-lights.ts';
 import type { RoadLamps } from './static/road-lamps.ts';
 
 const vertexShader = /* glsl */ `
@@ -91,12 +92,10 @@ function makeMaterial(): THREE.ShaderMaterial {
 /** Lamps of the airfield's furniture, where it is drawn (src/render/static/airfield-props.ts). */
 export interface AirfieldLamps {
   floodlights: readonly Floodlight[];
-  slopes: readonly { x: number; y: number; red: boolean }[];
+  slopes: readonly SlopeUnit[];
   beacons: readonly { x: number; y: number; h: number }[];
 }
 
-/** Height of an approach-slope unit's lamps, metres: the middle of its face (the model is 1.03 m tall). */
-const SLOPE_LAMP = 0.7;
 /** Seconds the beacon takes to turn once, showing white and then green. */
 const BEACON_TURN = 5;
 
@@ -179,6 +178,8 @@ export class Lights {
   private readonly fixed: THREE.Points;
   private readonly dynamic: THREE.Points;
   private readonly wallLights: number;
+  private readonly runway: RunwayLightLayer;
+  private readonly hasFurniture: boolean;
   private readonly street?: { mesh: THREE.Mesh; kept: number };
   private readonly capacity: number;
   private used = 0;
@@ -188,9 +189,8 @@ export class Lights {
 
   /**
    * `furniture`, when the airfield's furniture is drawn: where the gates' floodlights are, on
-   * their masts or the terminal's face; the lamps of the approach-slope units, red for those
-   * nearer the runway as a pilot on the slope sees them; and the rotating beacon. Without it each
-   * floodlight hangs ahead of its gate's stop point.
+   * their masts or the terminal's face, the approach-slope instruments and the rotating beacon.
+   * Without it each floodlight hangs ahead of its gate's stop point.
    */
   constructor(airfield: Airfield, _roads: Roads, land: Land, capacity = 24_000, furniture: AirfieldLamps | null = null, lamps?: RoadLamps) {
     this.group.name = 'lights';
@@ -207,42 +207,9 @@ export class Lights {
     }
     this.wallLights = list.positions.length / 3;
 
-    // ---- runways ------------------------------------------------------------------------
-    for (const r of airfield.runways) {
-      const [a, b] = r.ends;
-      const ux = (b.x - a.x) / r.length;
-      const uy = (b.y - a.y) / r.length;
-      const nx = -uy;
-      const ny = ux;
-      const half = r.width / 2 - 0.5;
-      for (let s = 0; s <= r.length; s += 60) {
-        // Edge lights are white, amber over the last 600 m as seen from either end.
-        const nearEnd = Math.min(s, r.length - s) < 600;
-        for (const side of [1, -1]) list.add(a.x + ux * s + nx * half * side, a.y + uy * s + ny * half * side, 0.4, nearEnd ? AMBER : WHITE, 2.6);
-      }
-      for (let s = 30; s < r.length; s += 30) list.add(a.x + ux * s, a.y + uy * s, 0.15, COLD, 1.5);
-      for (const [end, dir] of [[a, 1], [b, -1]] as const) {
-        const tx = end.x + ux * dir * end.displaced;
-        const ty = end.y + uy * dir * end.displaced;
-        for (let k = -9; k <= 9; k += 1) {
-          // Green bar at the landing threshold, red bar at the very end of the pavement.
-          list.add(tx + nx * k * 3.1, ty + ny * k * 3.1, 0.4, GREEN, 2.8);
-          list.add(end.x + nx * k * 3.1, end.y + ny * k * 3.1, 0.4, RED, 2.6);
-        }
-        // Touchdown zone: rows of three either side of the centreline for 900 m.
-        for (let s = 30; s <= 900; s += 60) {
-          for (const side of [1, -1]) for (let k = 0; k < 3; k += 1) list.add(tx + ux * dir * s + nx * side * (11 + k * 1.5), ty + uy * dir * s + ny * side * (11 + k * 1.5), 0.15, WHITE, 1.4);
-        }
-        // Approach lights: bars every 30 m out to 720 m, with a chasing flash down the last of them.
-        for (let s = 30; s <= 720; s += 30) {
-          const px = tx - ux * dir * s;
-          const py = ty - uy * dir * s;
-          for (let k = -2; k <= 2; k += 1) list.add(px + nx * k * 1.4, py + ny * k * 1.4, 2.8, WHITE, 2.4);
-          if (s === 300) for (let k = -7; k <= 7; k += 1) list.add(px + nx * k * 2.2, py + ny * k * 2.2, 2.8, WHITE, 2.4);
-          if (s > 300) list.add(px, py, 3.2, COLD, 5.5, 0.55, 0.07, 0.55 * (1 - (s - 300) / 420));
-        }
-      }
-    }
+    this.runway = new RunwayLightLayer(airfield, land, furniture?.slopes ?? []);
+    this.hasFurniture = !!furniture;
+    this.group.add(this.runway.group);
 
     // ---- taxiways: their edge lights stop at a runway's edge --------------------------------
     const onRunway = (x: number, y: number): boolean =>
@@ -259,12 +226,12 @@ export class Lights {
       if (e.kind !== 'twy') continue;
       along(e.pts, 2, 30, 11.5, edgeLight);
       along(e.pts, 2, 30, -11.5, edgeLight);
-      along(e.pts, 2, 15, 0, (x, y) => list.add(x, y, 0.1, GREEN, 1.1));
+      along(e.pts, 2, 15, 0, (x, y) => {
+        if (!onRunway(x, y)) list.add(x, y, 0.1, GREEN, 1.1);
+      });
     }
     for (const n of airfield.nodes) if (n.hold) for (const k of [-1, 0, 1]) list.add(n.x + k * 3, n.y, 0.3, RED, 2);
 
-    // ---- the approach-slope units and the beacon ------------------------------------------
-    for (const l of furniture?.slopes ?? []) list.add(l.x, l.y, SLOPE_LAMP, l.red ? RED : WHITE, 3.2);
     // White and green in turn, as its two lamps come round.
     for (const b of furniture?.beacons ?? []) {
       list.add(b.x, b.y, b.h, WHITE, 8, BEACON_TURN, 0.12, 0);
@@ -273,9 +240,6 @@ export class Lights {
 
     // Masts stand on the apron even when the terminal walls are cut away.
     for (const f of furniture?.floodlights ?? []) if (!f.wall) list.add(f.x, f.y, f.h, WHITE, 0.86, FLOOD, f.facing, FLOOD_TILT);
-
-    // ---- approach-light piers in the bay --------------------------------------------------
-    for (const pier of land.piers) along(pier, 2, 30, 0, (x, y) => list.add(x, y, 3.4, WHITE, 2.2));
 
     // The lamps on omitted decks come last. Shorten the same draw in the Arrivals view.
     for (const s of lamps?.sites ?? []) if (!s.cut) list.add(s.x, s.y, s.h, SODIUM, 1.55, SHIELDED);
@@ -304,8 +268,9 @@ export class Lights {
   }
 
   /** Start a new frame's worth of moving lights. */
-  begin(running = 1): void {
+  begin(running = 1, closed?: ReadonlySet<string>): void {
     this.running = running;
+    this.runway.begin(closed);
     this.used = 0;
     this.stops = 0;
   }
@@ -359,7 +324,9 @@ export class Lights {
     u.uScale.value = viewportHeight / (2 * Math.tan((fovDegrees * Math.PI) / 360));
     u.uFog.value = fogDensity;
     this.fixed.visible = night > 0.02;
-    this.group.visible = this.fixed.visible || this.stops > 0;
+    this.runway.end(seconds, night, u.uScale.value, fogDensity);
+    this.dynamic.visible = this.fixed.visible || this.stops > 0;
+    this.group.visible = this.hasFurniture || this.dynamic.visible;
   }
 }
 

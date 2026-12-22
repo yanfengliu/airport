@@ -11,11 +11,10 @@
 // Exit code 1 if any check fails, the page logs an error, it draws on a software renderer, or the
 // pruning fails.
 
-import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright';
 import { cuttingsSeen } from './cuttings-seen.mjs';
 import { roadZoomCoverage } from './road-visibility.mjs';
 import { pausedPictures, stoodStill } from './paused.mjs';
@@ -48,10 +47,8 @@ await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
 
 const results = [];
 const errors = [];
-const browser = await chromium.launch({ headless: true, channel: 'chromium', args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] });
-const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
-page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-page.on('pageerror', (e) => errors.push(e.message));
+let browser, page, complete = false;
+const started = new Date().toISOString();
 const sfo = (expression) => page.evaluate(expression);
 let step = 0;
 const check = async (name, ok, detail = '') => {
@@ -66,6 +63,15 @@ const check = async (name, ok, detail = '') => {
 const run = (ms) => page.waitForTimeout(ms);
 
 try {
+  if (existsSync(join(root, 'artifacts/pw'))) process.env.PLAYWRIGHT_BROWSERS_PATH ??= join(root, 'artifacts/pw');
+  const { chromium } = await import('playwright');
+  browser = await chromium.launch({ headless: true, channel: 'chromium', args: [
+    ...(process.platform==='darwin' ? ['--use-angle=metal'] : []),
+    '--enable-gpu', '--ignore-gpu-blocklist', '--sfo-controls='+process.pid,
+  ] });
+  page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
+  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`http://127.0.0.1:${server.address().port}/?${option('query', 't=14:00&view=terminals')}`);
   await page.waitForFunction(() => window.__sfo?.ready === true, null, { timeout: 120_000 });
   await page.waitForFunction(() => window.__sfo.settled(), null, { timeout: 30_000 });
@@ -506,7 +512,11 @@ try {
     closedRunway.runways.find((r) => r.id === '01R/19L').closed && !closedRunway.departing.includes('01R') && closedAt !== null && sentOff.sent >= 3 && sentOff.toClosed.length === 0 && sentOff.bad.length === 0,
     `taking off from ${closedRunway.departing.join(' ')}; ${sentOff.sent} departures pushed back in the ${Math.round(sentOff.minutes)} minutes after the closure, ${sentOff.toClosed.length} of them for 01R${sentOff.toClosed.length ? `: ${sentOff.toClosed.join(' ')}` : ''}`,
   );
+  const sign = page.locator('.minimap [data-closure="01R/19L"]');
+  const marked = await sign.getAttribute('display') === 'inline';
   await page.click('[data-runway="01R/19L"]');
+  await page.waitForFunction(() => document.querySelector('.minimap [data-closure="01R/19L"]')?.getAttribute('display') === 'none');
+  await check('the minimap marks both closed runway ends and clears them when reopened', marked);
   const c = await sfo(`window.__sfo.ops().checkpoints.find((cp) => cp.name === 'C').id`);
   await page.click(`[data-checkpoint="${c}"]`);
   await run(300);
@@ -1239,15 +1249,16 @@ try {
     });
   });
   await check('repaints streets and lane markings when the texture file is unavailable', (!usesTiles || lostTiles) && painted);
+  complete = true;
 } catch (error) {
   results.push({ name: 'run', ok: false, detail: error.message });
   console.log(`FAIL  ${error.message}`);
 } finally {
-  await browser.close();
-  server.close();
+  try { await browser?.close(); } finally { await new Promise(done => server.close(done)); }
 }
 for (const e of errors) console.log(`[console] ${e}`);
-writeFileSync(join(out, 'results.json'), JSON.stringify({ results, errors }, null, 1));
+const build = readdirSync(join(dist,'assets')).filter(name => name.endsWith('.js'));
+writeFileSync(join(out, 'results.json'), JSON.stringify({ started, build, size:[width,height], complete, results, errors }, null, 1));
 const failed = results.filter((r) => !r.ok).length;
 console.log(`${results.length - failed} of ${results.length} checks pass; captures in ${out}`);
 let pruned = true;

@@ -1,6 +1,7 @@
 // Close a runway with aircraft already committed, approaching, crossing, taxiing or on a tug.
 // Check the real mapped paths and ground claims, as well as the assignments in the flight book.
 import { describe, expect, it } from 'vitest';
+import { darkRunways } from '../src/render/runway-status.ts';
 import { TaxiNet } from '../src/sim/airfield/net.ts';
 import { buildPath, fuselageAt, newFuselage } from '../src/sim/airfield/path.ts';
 import { Traffic, newMover } from '../src/sim/airfield/traffic.ts';
@@ -110,12 +111,34 @@ describe('changing a departure runway', () => {
     const path = turning.mover.path;
     sim.setRunwayClosed(runway.id, true);
     expect(turning.mover.path).toBe(path);
+    const off = new Set<string>();
+    expect(darkRunways(sim.airside,off).has(runway.id)).toBe(false);
     expect(runway.cleared).toBe(turning.id);
     expect(tower.mayTakeOff(turning.id, '01R', sim.time, turning.type.wake, 30, [])).toBe(false);
     watch(sim, 150);
     expect(turning.visit.departureRunway).toBe('01R');
     expect(Number.isFinite(turning.visit.airborneAt)).toBe(true);
     expect(runway.cleared).toBeNull();
+    expect(darkRunways(sim.airside,off).has(runway.id)).toBe(true);
+    sim.setRunwayClosed(runway.id,false);
+    expect(darkRunways(sim.airside,off).size).toBe(0);
+  });
+
+  it('keeps guidance on until a landing below decision height clears the strip', () => {
+    const sim = morning(0,0);
+    const { aircraft, tower } = sim.airside;
+    const fixed = () => aircraft.find(p=>p.phase==='approach' && p.wayFixed);
+    for (let i=0;i<1200 && !fixed();i++) sim.step();
+    const plane = fixed()!;
+    const id = tower.runwayOf(plane.runwayEnd).id;
+    sim.setRunwayClosed(id,true);
+    const dark = new Set<string>();
+    expect(darkRunways(sim.airside,dark).has(id)).toBe(false);
+    for (let i=0;i<120 && plane.phase==='approach';i++) sim.step();
+    expect(plane.phase).toBe('landing');
+    expect(darkRunways(sim.airside,dark).has(id)).toBe(false);
+    sim.run(180);
+    expect(darkRunways(sim.airside,dark).has(id)).toBe(true);
   });
 
   it('holds departures at their gates and on the taxiways with all strips closed, then uses a reopened alternative', () => {

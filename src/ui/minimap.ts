@@ -1,5 +1,5 @@
-// North up. The SVG uses airport metres, with north negated for the screen. Only the camera
-// overlay moves. The terminal directory and its close-up floor plans stay separate.
+// North up. The SVG uses airport metres, with north negated for the screen.
+// The terminal directory and its close-up floor plans stay separate.
 
 import type { PerspectiveCamera } from 'three';
 import type { CameraView, MapCamera } from '../render/camera.ts';
@@ -60,9 +60,14 @@ export function createMinimap(layout: Layout, area: MapCamera['area'], locate: (
   };
   // One heading label between the ends of each pair of parallel runways.
   const ends = new Map<string, { x: number; y: number; n: number }>();
+  const strips = new Map<string, { line: SVGLineElement; signs: SVGPathElement }>();
   for (const runway of layout.airfield.runways) {
     const [a, b] = runway.ends;
-    map.append(svg('line', { x1: a.x, y1: -a.y, x2: b.x, y2: -b.y, stroke: '#d4e2ec', 'stroke-width': runway.width }));
+    const strip = svg('line', { x1:a.x, y1:-a.y, x2:b.x, y2:-b.y, stroke:'#d4e2ec', 'stroke-width':runway.width });
+    const signs = svg('path', { 'data-closure':runway.id, stroke:'#ffd357', 'stroke-width':46, display:'none',
+      d:runway.ends.map(p=>'M'+(p.x-86)+' '+(-p.y-86)+'l172 172m-172 0l172 -172').join('') });
+    map.append(strip,signs);
+    strips.set(runway.id,{line:strip,signs});
     for (const end of runway.ends) {
       const name = end.name.slice(0, 2);
       const pair = ends.get(name) ?? { x: 0, y: 0, n: 0 };
@@ -88,10 +93,23 @@ export function createMinimap(layout: Layout, area: MapCamera['area'], locate: (
     const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
     locate(Math.max(west, Math.min(east, point.x)), Math.max(south, Math.min(north, -point.y)));
   });
-  let last = '';
+  let last = '', lastClosed = '';
   return {
     root,
-    update(view: CameraView, lens: Lens): void {
+    update(view: CameraView, lens: Lens, closed?: ReadonlySet<string>): void {
+      const ids = closed?.size ? [...closed].join(', ') : '';
+      if (ids !== lastClosed) {
+        lastClosed = ids;
+        for (const [id,{line,signs}] of strips) {
+          const shut = closed?.has(id);
+          signs.setAttribute('display',shut?'inline':'none');
+          line.setAttribute('stroke',shut?'#ffb562':'#d4e2ec');
+          line.setAttribute('stroke-dasharray',shut?'98 60':'none');
+        }
+        root.title = 'Click to move the camera' + (ids ? '. Closed to new movements on ' + ids : '');
+        map.setAttribute('aria-label','SFO, north up. The arrow shows where you are looking.' +
+          (ids ? ' Closed to new movements on '+ids+'.' : ''));
+      }
       const { x, y, bearing, distance, tilt } = view;
       const turn = `rotate(${bearing.toFixed(2)})`;
       const pose = `translate(${x.toFixed(1)} ${-y.toFixed(1)}) ${turn}`;

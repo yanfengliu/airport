@@ -20,6 +20,7 @@ import { JET_BRIDGE, bridgeLines } from '../src/render/static/bridges.ts';
 import { AIRCRAFT } from '../src/sim/fleet.ts';
 import { Sim } from '../src/sim/sim.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
+import { runwayLighting } from '../src/render/runway-lights.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 import { once } from './helpers/once.ts';
 
@@ -80,7 +81,8 @@ describe('the airfield furniture', () => {
   it('stands at every runway end clear of the taxiways and roads, and off the runways', () => {
     const { socks, lights } = furniture();
     expect(socks.length).toBe(ends);
-    expect(lights.length).toBe(ends * 4);
+    expect(lights.length).toBe(6 * 4);
+    expect([...new Set(lights.map(p => p.end))].sort()).toEqual(['10L', '10R', '19L', '19R', '28L', '28R']);
     const faults: string[] = [];
     for (const [kind, places, margin] of [['windsock', socks, WINDSOCK_CLEAR], ['light unit', lights, PAPI_CLEAR]] as const) {
       for (const p of places) {
@@ -99,9 +101,9 @@ describe('the airfield furniture', () => {
     let left = 0;
     for (let i = 0; i < lights.length; i += 4) {
       const row = lights.slice(i, i + 4);
-      // One line across, 9 m apart, all facing the same way.
+      // One line across, 30 ft apart, all facing the same way.
       for (let k = 1; k < 4; k += 1) {
-        expect(Math.hypot(row[k].x - row[k - 1].x, row[k].y - row[k - 1].y)).toBeCloseTo(9, 3);
+        expect(Math.hypot(row[k].x - row[k - 1].x, row[k].y - row[k - 1].y)).toBeCloseTo(9.144, 3);
         expect(row[k].facing).toBe(row[0].facing);
       }
       // Facing back down the approach: the row runs out square to the way an aircraft lands.
@@ -111,8 +113,8 @@ describe('the airfield furniture', () => {
       expect(Math.abs(turn)).toBeCloseTo(Math.PI / 2, 3);
       if (turn > 0) left += 1;
     }
-    // On the left wherever there is room, as they usually are.
-    expect(left).toBeGreaterThanOrEqual(ends - 2);
+    // All six published P4L installations are on the pilot's left.
+    expect(left).toBe(6);
   });
 
   it('gives every runway end landed on its localizer, across the centreline beyond the far end, facing the approach', () => {
@@ -202,18 +204,34 @@ describe('the airfield furniture', () => {
     expect(fromRunways(b.x, b.y)).toBeGreaterThanOrEqual(100);
   });
 
-  it('lights the approach-slope units red nearer the runway and white beyond, the beacon in its head, and every floodlight outside the terminal', () => {
+  it('centres the two approach lights just outside each housing’s actual lens faces', () => {
+    const f = furniture();
+    const models = loadModelsFromDisk(['papi-unit-adc7c4']);
+    const props = buildAirfieldProps(f, models);
+    const housings = props.group.getObjectByName('airfield-lights') as InstancedMesh;
+    const { position, slot } = housings.geometry.attributes;
+    const lamps = runwayLighting(airfield, layout.land, airfieldLamps(f).slopes).lamps.filter(l => l.kind === 'papi');
+    const glass: Vector3[] = [];
+    for (let i = 0; i < position.count; i++) if (slot.getX(i) === 4 && position.getZ(i) > 0.26) {
+      glass.push(new Vector3().fromBufferAttribute(position, i));
+    }
+    expect(glass).toHaveLength(2);
+    expect(lamps).toHaveLength(housings.count * 2);
+    const matrix = new Matrix4();
+    for (let i = 0; i < housings.count; i++) {
+      housings.getMatrixAt(i, matrix);
+      matrix.invert();
+      const pair = lamps.slice(i * 2, i * 2 + 2).map(l => new Vector3(l.x, l.h, -l.y).applyMatrix4(matrix));
+      for (const centre of glass) {
+        const target = centre.clone().add(new Vector3(0, 0, 0.01));
+        expect(Math.min(...pair.map(p => p.distanceTo(target)))).toBeLessThan(0.0001);
+      }
+    }
+  });
+
+  it('puts the beacon in its head and every floodlight outside the terminal', () => {
     const f = furniture();
     const lamps = airfieldLamps(f);
-    expect(lamps.slopes.length).toBe(f.lights.length);
-    const fromCentreline = (x: number, y: number): number => Math.min(...airfield.runways.map((r) => toSegment(x, y, r.ends[0].x, r.ends[0].y, r.ends[1].x, r.ends[1].y)));
-    for (const red of lamps.slopes.filter((l) => l.red)) {
-      // The rest of its row: the units within the row's length of it.
-      const row = lamps.slopes.filter((l) => Math.hypot(l.x - red.x, l.y - red.y) < 30);
-      expect(row.filter((l) => l.red).length, 'two red to a row').toBe(2);
-      for (const white of row.filter((l) => !l.red)) expect(fromCentreline(white.x, white.y)).toBeGreaterThan(fromCentreline(red.x, red.y));
-    }
-    expect(lamps.slopes.filter((l) => l.red).length * 2).toBe(lamps.slopes.length);
     expect(lamps.beacons.map((b) => [b.x, b.y])).toEqual(f.beacons.map((b) => [b.x, b.y]));
     for (const b of lamps.beacons) expect(b.h).toBeLessThan(10.1);
     const rings = layout.terminals.buildings.map((t) => t.poly.outer);

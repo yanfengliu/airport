@@ -38,6 +38,7 @@ import { prepareShadows } from '../render/warm-shadows.ts';
 import { readLibrary, readScenery, readTiles, type Library, type Scenery } from '../render/scenery.ts';
 import { buildOverview } from '../render/static/overview.ts';
 import { buildBase, lampLevel, prepareStaticWorld, type StaticWorld } from '../render/world.ts';
+import { darkRunways } from '../render/runway-status.ts';
 import { disposeSheet, fightingSheet } from '../render/fighting-sheet.ts';
 import { prepareSignals } from '../render/road-signal-sites.ts';
 import { formatClock } from '../shared/sun.ts';
@@ -128,6 +129,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     return now;
   };
   let secondsOfDay = requestedTime;
+  const dark = new Set<string>();
   /** What the viewer has set the airport up for: kept when the day is started again at another time. */
   const operator = {
     weather: WEATHER_PRESETS.some((p) => p.id === params.get('weather')) ? params.get('weather')! : OPENING.weather,
@@ -793,7 +795,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     const showYardDetails = camera.distance < 950;
     for (const g of world?.yardDetailGroups ?? []) g.visible = showYardDetails;
     // Brake lights are visible even with the running lights switched off.
-    world?.lights.begin(lampLevel(stage.day) * stage.lampGain);
+    world?.lights.begin(lampLevel(stage.day) * stage.lampGain, darkRunways(sim.airside,dark));
     // The pavement index is only used when dipped beams are lit.
     if (world?.lights.running && !beams) {
       beams = new HeadlightBeams(world.streets, world.cutAway);
@@ -845,7 +847,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     stage.render();
     if (baggageRoom.isOpen) baggageRoom.draw(realSeconds);
     hud.update({ secondsOfDay, speed, presetId, inside, panels });
-    if (hud.visible) minimap.update(camera.view(), stage.camera);
+    if (hud.visible) minimap.update(camera.view(), stage.camera, sim.airside.tower.closed);
     const item = hud.visible && cabin && selected ? cabinMarker(sim, cabin, selected, peopleLayer) : undefined;
     pointToSeat(item, item && screenOfWorld(stage.camera, canvas, item.x, item.y, item.h));
     // Position the floating destination pill cleanly over the 3D destination beacon (respecting H hide).
