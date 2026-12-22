@@ -1,5 +1,13 @@
 # Defect register
 
+2026-12-22 · A full loop of early cases kept the sorter from serving its own discharge. The exit now has space to merge. The overflow test in `test/screening-flow.test.ts` forces both covered transfers and checks the time and position of re-entry. The rack sweep also catches a shelf bracket across the axle and guide slides.
+
+2026-12-22 · A diagonal brace ran through the upper shelf approach and there was no support for a case ascending from the sorter. `test/early-store-fit.test.ts` checks the upper bridge, moving tables and clearance around the case over the whole height of each lift. `tools/visual/screening-critic.ts` follows the actual load.
+
+2026-12-22 · At G the receiving hand missed the child's duffel and a change to a more distant animation pose separated the wrist from the grip. `test/checkin-lift.test.ts` checks one owner per receipt through set-down. The induction critic checks the shared handle, wrist speeds and clearances, including while zooming. `test/shop-section.test.ts` also traces through the foreground glass that hid both hands.
+
+2026-12-22 · A fold at the hips crossed both trouser legs and the visible kneecap on the seated mesh elongated by almost 10 cm. `test/wardrobe-fit.test.ts` detects open or disconnected legs, excess projection and seam stretch on the moving mesh.
+
 2026-12-22 · At F21, the first case had not passed the toes of the second person leaving the same row. The next traveller now waits for the rear of the roller to clear the next moving shoe. `test/aisle-turn.test.ts` reproduces the old 9G and 9H interval, checks the guides below the tread and injects a sliding shoe, a disconnected hand and a missing pose. `test/bin-timing.test.ts` measures all three door strokes.
 
 2026-12-22 · The passenger from 9H appeared to acquire personal belongings while turning into the aisle. The fitted and standing meshes disagreed about which belongings stayed on the body. A travel wallet, cameras and cushions remain visible through the turn. `test/accessory-critic.test.ts` rejects missing, shrunken and discontinuous items. The remaining large packs still need a physical transition.
