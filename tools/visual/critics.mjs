@@ -27,7 +27,7 @@ npm run critique -- --full
   normal image retention policy. Writes artifacts/critics/index.html.
   Requires the normal development tools, GPU Chromium and Playwright FFmpeg.
 npm run critique -- [--out DIR] [--replay DIR [--video]] [--tests FILE]
-  [--experience DIR] [--sweep DIR] [--controls DIR]
+  [--experience DIR] [--sweep DIR] [--controls DIR] [--studio DIR]
   Read explicit existing captures. Use the experience directory with evidence.json.
   Pass the Vitest JSON reporter output for --tests. Never infers latest from dates.
   A failed measurement exits 1. Missing required evidence also fails a full run.
@@ -40,11 +40,11 @@ const receipt = dir => read(join(dir,'manifest.json'));
 const files = dir => existsSync(dir) ? readdirSync(dir) : [];
 const tests = () => readdirSync(join(root,'test'),{recursive:true}).filter(f=>f.endsWith('.test.ts')).map(f=>'test/'+f);
 const say = (...values) => console.log('[critique]',...values);
-const opts = Object.fromEntries(['out','tests','sweep','controls','experience','replay'].map(k=>[k,{type:'string'}]));
+const opts = Object.fromEntries(['out','tests','sweep','controls','experience','replay','studio'].map(k=>[k,{type:'string'}]));
 for (const k of ['strict','help','full','video']) opts[k]={type:'boolean'};
 const {values:args} = parseArgs({options:opts});
 if (args.help) { console.log(help); process.exit(0); }
-if (args.full && ['tests','sweep','controls','experience','replay'].some(k=>args[k])) throw Error('Do not combine --full with existing evidence.');
+if (args.full && ['tests','sweep','controls','experience','replay','studio'].some(k=>args[k])) throw Error('Do not combine --full with existing evidence.');
 if (args.video && !args.full && !args.replay) throw Error('--video requires --replay DIR');
 const out = resolve(args.out ?? join(root,'artifacts/critics',args.full?'':'quick'));
 const started = new Date().toISOString(), stamp = started.replace(/[:.]/g,'-');
@@ -101,6 +101,8 @@ async function buildEvidence() {
   }
   args.experience=join(dir,'experience');
   await command('Cold launch and timing','tools/visual/experience.mjs',['--out',args.experience]);
+  args.studio=join(dir,'studio');
+  await command('Portrait and material study','tools/visual/studio-critic.mjs',['--out',args.studio]);
   args.video=true;
   args.replay=join(dir,'replay');
   await command('Production replay','tools/visual/boarding-replay.mjs',[
@@ -116,7 +118,7 @@ if (args.full) await add('commands','Production run',async()=>{
     severity:c.code?'fail':'pass',tolerance:'Exit 0',suggestion:'See the corresponding measurements and command output.',
   })),['One process at a time'],['Reported durations include process startup.']);
 });
-for (const key of ['tests','sweep','controls','experience','replay']) if (args[key]) {
+for (const key of ['tests','sweep','controls','experience','replay','studio']) if (args[key]) {
   run.inputs[key]=relative(root,resolve(args[key])).replaceAll('\\','/');
 }
 
@@ -124,6 +126,7 @@ await add('queue','Boarding passes and arrival order',()=>critiqueOrder());
 await add('timing','Aisle timing and recovery',()=>critiqueBoarding());
 await add('motion','Body motion, reach and grip',()=>critiqueBodies());
 await add('portraits','Faces, variation and eyelids',()=>critiquePortraits());
+await need('studio','Materials, wardrobe and lighting',()=>read(join(args.studio,'report.json')));
 await need('tests','Simulation and regression tests',()=>testCoverage(read(args.tests),tests()));
 
 await need('replay','Live cabin and seat ownership',()=>{
