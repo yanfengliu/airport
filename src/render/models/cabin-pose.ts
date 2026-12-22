@@ -89,7 +89,10 @@ export function cabinPassenger(model: Model, child: boolean): Model {
     if (!leg || b===14 || b===18) {
       const pad = 0.175 + 0.041 * Math.min(1,Math.max(0,(p.y-0.70)/0.16));
       p.x = Math.sign(p.x) * ease(Math.abs(p.x), pad, 0.041);
-      p.y = -ease(-p.y,-0.448,0.018);
+      const pastCushion = model.neck && !child && (b===14 || b===18) ? Math.max(0,Math.min(1,(p.z-.315)/.086)) : 0;
+      // The knee bends clear of the pan. Only the part above the cushion
+      // should be flattened. Preserve the round back of the knee in front.
+      p.y = -ease(-p.y,-.448 + .055*pastCushion, .018);
       p.z = -ease(-p.z,0.074,0.040);
       // Round the front corners of a jacket under the sleeve. Gather
       // folds above the thigh and rest the hands behind the tray latch.
@@ -98,6 +101,14 @@ export function cabinPassenger(model: Model, child: boolean): Model {
         p.z = ease(p.z, 0.168 - side * side * 0.138, 0.047);
       }
       if (b === 14 || b === 18) p.y = ease(p.y, 0.610, 0.028);
+      if (model.neck && !child && (b===14 || b===18)) {
+        // Gather the covered top of the trousers into the waistband. At
+        // the hip the thigh rotates upward inside the jacket. Preserve the
+        // full thigh for the belt, hand and knee contacts farther forward.
+        const amount = Math.max(0,Math.min(1,(.181-p.z)/.096));
+        p.x *= 1-.24*amount;
+        p.y -= amount*Math.max(0,p.y-.508)*.15;
+      }
       if (b === 8 || b === 9 || b === 12 || b === 13) p.z = 0.18 + 0.76 * (p.z - 0.18);
     } else {
       p.x = Math.sign(p.x) * ease(Math.abs(p.x), 0.211, 0.027);

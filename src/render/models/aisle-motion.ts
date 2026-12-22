@@ -216,8 +216,11 @@ export function aisleMotion(rig: CabinRig, frame: number, size: number, bag: Mod
       const pulling = side < 0 && bag;
       // Tuck the sleeves around the shoulder line. A free hand needs
       // its own space beside the coat in the narrowest aisle.
-      const width = Math.min(1, (pulling || child ? 0.663 : 0.42) / size);
-      const outward = child ? 0.018 : (pulling ? 0.035 : 0.094) / size;
+      // On a fitted garment let the cap of the free sleeve overlap
+      // the shoulder. Tuck at the elbow instead of flattening the cap.
+      const cloth = !!rig.actor.neck;
+      const width = Math.min(1, (pulling || child ? .663 : cloth ? .62 : .42) / size);
+      const outward = child ? .018 : (pulling ? .035 : cloth ? .052 : .094) / size;
       let hand: Vector3, bend: Vector3;
       if (pulling) {
         hand = reach?.hand ?? new Vector3(-0.141, shoulder * 0.714, (0.226 + 0.030 * swing) * span);

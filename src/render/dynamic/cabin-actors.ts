@@ -1,4 +1,4 @@
-import { BufferGeometry, type Material } from 'three';
+import { BufferGeometry, Float32BufferAttribute, type Material } from 'three';
 import { rowSample, sampleRow } from '../models/cabin-motion.ts';
 import { Crowd, outfitTable, type Model } from '../models/library.ts';
 import type { CabinSeat } from '../../shared/cabin.ts';
@@ -21,7 +21,7 @@ function rowMaterial(material: Material, portrait: boolean): void {
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec3 rowPosition;')
       .replace('#include <project_vertex>', `if (look.w < 0.) {
-              int b = int(bone + 0.5);
+              int b = int(${portrait ? 'rowNormal.w' : 'bone'} + 0.5);
               vec4 q = vec4(rowPosition, 1.);
               int g = int(look.x + 0.5) + 1;
               vec3 row = vec3(dot(texelFetch(uPoses, ivec2(b * 3, g), 0), q),
@@ -31,9 +31,9 @@ function rowMaterial(material: Material, portrait: boolean): void {
             }
             #include <project_vertex>`);
     if (portrait) {
-      shader.vertexShader = 'attribute vec3 rowNormal;\n' + shader.vertexShader
+      shader.vertexShader = 'attribute vec4 rowNormal;\n' + shader.vertexShader
         .replace('#include <defaultnormal_vertex>', `if (look.w < 0.) {
-            vec3 seated = posedNormal(rowNormal, int(bone + .5), int(look.x + .5) + 1);
+            vec3 seated = posedNormal(rowNormal.xyz, int(rowNormal.w + .5), int(look.x + .5) + 1);
             objectNormal = mix(objectNormal, seated, -look.w);
           }
           #include <defaultnormal_vertex>`)
@@ -49,16 +49,26 @@ export class CabinActors extends Crowd {
   private nextFrame = 0;
   private readonly fitted?: Model;
 
-  constructor(model: Model, seed: number, capacity: number, fitted?: Model) {
+  constructor(model: Model, seed: number, capacity: number, fitted?: Model, stowed = false) {
     const poses = new Float32Array(model.info.bones! * 12 * Math.min(4, capacity));
     // Share both rest positions by reference. The row mesh has the same
     // vertex order but its sleeves, coat and knees are folded for the seat.
     let geometry = model.geometry;
     if (fitted) {
-      geometry = new BufferGeometry().setIndex(model.geometry.index);
+      // A passenger briefly standing to let someone pass has already put
+      // their shoulder bag away. Use the same visible pieces on the way
+      // out, while waiting in the aisle, and on the way back in.
+      geometry = new BufferGeometry().setIndex(stowed ? fitted.geometry.index : model.geometry.index);
       for (const [key, attribute] of Object.entries(model.geometry.attributes)) geometry.setAttribute(key, attribute);
       geometry.setAttribute('rowPosition', fitted.geometry.attributes.position);
-      if (model.geometry.hasAttribute('portrait')) geometry.setAttribute('rowNormal', fitted.geometry.attributes.normal);
+      if (model.geometry.hasAttribute('portrait')) {
+        // Instancing and the two skins occupy all sixteen input locations.
+        // Store the seated neck joint beside its normal, in the fourth lane.
+        const { normal,bone } = fitted.geometry.attributes;
+        const row = new Float32BufferAttribute(new Float32Array(4*normal.count),4);
+        for (let i=0;i<normal.count;i++) row.setXYZW(i,normal.getX(i),normal.getY(i),normal.getZ(i),bone.getX(i));
+        geometry.setAttribute('rowNormal',row);
+      }
     }
     super({ ...model, geometry, poses }, capacity, outfitTable(model, false, seed));
     this.fitted = fitted;

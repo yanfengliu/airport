@@ -50,7 +50,7 @@ function face(s: Surface, skin: number, jaw: number, beard: boolean, variant: nu
   const first = s.slots.length;
   let loop = rim.map(i => start + i);
   for (let j=1;j<=11;j++) {
-    const fraction = j===11 ? 1.38 : j/10, scale = 1 + .31*clamp((fraction-.5)*2)**2;
+    const fraction = j===11 ? 1.38 : j/10, scale = 1 + .12*clamp((fraction-.5)*2)**2;
     const joint = j<10 ? 4 : 3, value = .72 + .15*Math.sin(fraction*3.14);
     const next = rim.map(i => {
       const id = start+i, k = 3*id;

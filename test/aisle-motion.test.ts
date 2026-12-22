@@ -14,6 +14,7 @@ import { CabinRig } from '../src/render/models/cabin-rig.ts';
 import { aisleHeadroom, aisleMotion, aisleStride } from '../src/render/models/aisle-motion.ts';
 import { claimPalm, withClaimMotions } from '../src/render/models/claim-motion.ts';
 import { personalStyle, pulledGrip, travelModel } from '../src/render/models/luggage.ts';
+import { travellerFace } from '../src/render/models/traveller-face.ts';
 import { posedVertices } from './helpers/posed.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 
@@ -48,14 +49,15 @@ it('grows the live pose rows together and measures each new foot contact even at
   expect(actor.poses).toEqual(before);
 });
 
-it('keeps both shoulders between the armrests and a grounded roller clear of two successive strides', () => {
+it.each(['base', 'dressed'])('keeps both shoulders between the armrests and a grounded roller clear of two successive strides (%s)', version => {
   const gap = CONFIG.turnaround.bridge;
   const half = Math.min(...Object.values(AIRCRAFT).flatMap(t => cabinOf(t).seats.map(s =>
     Math.abs(s.y - s.aisle) - s.width / 2)));
   const matrix = new Matrix4(), point = new Vector3();
   let width = 0, floor = 0, leading = 0, heel = 0, caseTail = 0, caseNose = Infinity, head = 0;
   for (const id of ids) {
-    const actor = withClaimMotions(models.get(id)!, id === CHILD ? 'child' : 'adult');
+    const source = withClaimMotions(models.get(id)!, id === CHILD ? 'child' : 'adult');
+    const actor = version === 'dressed' ? travellerFace(source) : source;
     const rig = new CabinRig(actor);
     const { position, bone } = actor.geometry.attributes;
     const indices = [...new Set(actor.geometry.index!.array)];

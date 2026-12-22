@@ -108,10 +108,10 @@ export function withCabinMotion(model: Model): Model {
             if (child) rotate(0.48, side > 0 ? 0.374 : 0.342, dy, 0.060 * lift + 0.053 * Math.sin(Math.PI * lift) - gatherKnees, 1.35 * lift);
             else {
               rotate(0.481, 0.412, bob + 0.013 * lift, -0.007 * lift, 1.165 * lift);
-              squeeze(0.405, 1 - 0.28 * lift);
+              squeeze(0.405, 1 - (fitted ? .08 : .28) * lift);
               // Hips stay behind the knees while the shins take the weight.
               // Pull the hem with them, clear of the hands at the waist.
-              const bend = 0.286 * lift, a = m.elements;
+              const bend = (fitted ? .243 : .286) * lift, a = m.elements;
               for (let j = 0; j < 16; j += 4) a[j + 2] -= bend * a[j + 1];
               a[14] += 0.532 * bend;
             }
@@ -121,7 +121,18 @@ export function withCabinMotion(model: Model): Model {
             // Gathering the cuffs and bringing the shoes 6 mm closer to the
             // midline leaves room for the next passenger's outstretched leg.
             if (!child && leg === 1) m.elements[0] = 1 - 0.08 * lift;
-            if (!child && leg > 1) m.elements[12] -= side * 0.006 * lift;
+            if (!child && leg > 1) {
+              m.elements[12] -= side * 0.006 * lift;
+              if (fitted && foot>0) {
+                // Clear the carpet at toe-off, roll through the swing and
+                // flatten before loading the next step. The planted sole
+                // keeps its original transform along the entire contact.
+                const pitch = .124 * Math.sin(2*phase) * (foot/.028);
+                m.multiply(t.makeTranslation(0, .075, .405));
+                m.multiply(t.makeRotationX(pitch));
+                m.multiply(t.makeTranslation(0,-.075,-.405));
+              }
+            }
           }
           if (walk && leg < 2) {
             // Hold each support shoe at its floor contact while the body moves past it.
@@ -144,9 +155,9 @@ export function withCabinMotion(model: Model): Model {
               // a little farther so the fingers overlap in depth as the
               // passenger squeezes between the armrest and the next tray.
               const inward = (left ? -1 : 1) * Math.min(.24, gatherRoom*1.3);
-              const reach = .135 + .22*(sizes[sizes.length-1]-size);
-              rotate(y(.73), .18 * size, .19*slide + bob, reach*slide,
-                (left ? .37 : .47)*gather, inward*gather, (left ? .163 : -.163)*size);
+              const reach = .128 + .22*(sizes[sizes.length-1]-size);
+              rotate(y(.73), .18 * size, .213*slide + bob, reach*slide,
+                (left ? .33 : .42)*gather, inward*gather, (left ? .163 : -.163)*size);
               squeeze(.408,1-.34*ease(time,.1,.65));
             } else {
               rotate(y(child ? 0.71 : 0.73), 0.087 * size, (child ? 0.025 : 0.189) * slide + bob,
@@ -170,7 +181,7 @@ export function withCabinMotion(model: Model): Model {
                 -0.11 * slide, 0, sign * 0.165 * size, sign * flare);
             } else m.makeTranslation(0, high * lift + bob, fore * slide + (child ? 0 : 0.026 * rock));
             if (child && b < 2) squeeze(0.35, 1 - 0.47 * slide);
-            if (!child && hip) squeeze(0.297, 1 - 0.43 * lift);
+            if (!child && hip) squeeze(0.297, 1 - (fitted ? .18 : .43) * lift);
             if (!child && spine) squeeze(0.160, 1 - 0.17 * lift);
           }
           m.multiply(t.makeTranslation(0, 0.45 * (1 - size), 0));

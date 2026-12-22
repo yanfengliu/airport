@@ -51,10 +51,10 @@ function cabinKey({ rider }: CabinWalker): number {
 
 class Passage extends CabinActors {
   readonly rig: CabinRig;
-  constructor(crowd: Crowd, row: Crowd | undefined, seed: number, light?: CabinLight) {
-    super(crowd.model, seed, row ? 512 : crowd.capacity, row?.model);
+  constructor(crowd: Crowd, row: Crowd | undefined, seed: number, light?: CabinLight, stowed = false) {
+    super(crowd.model, seed, row ? 512 : crowd.capacity, row?.model, stowed);
     this.rig = new CabinRig(crowd.model);
-    this.mesh.name = (row ? 'passage-' : 'bridge-walker-') + crowd.model.info.id;
+    this.mesh.name = (row ? 'passage-' : 'bridge-walker-') + crowd.model.info.id + (stowed ? '-standing-aside' : '');
     if (light) light.apply(this.mesh.material as Material, 'person');
     else lightTravellers(this.mesh.material as Material, true);
   }
@@ -104,6 +104,7 @@ export class CabinPassengers {
   readonly bridge = new Set<number>();
   private readonly crowds = new Map<string, Crowd>();
   private readonly file = new Map<Crowd, Passage>();
+  private readonly aside = new Map<Crowd, Passage>();
   private readonly gestures = new Map<Crowd, { actor: SeatGestures; batch: CabinActors; head: SeatedHead }>();
   private readonly live: CabinActors[] = [];
   private readonly attention = new SeatAttention();
@@ -166,12 +167,13 @@ export class CabinPassengers {
     return seated;
   }
 
-  private passage(look: Appearance): Passage {
+  private passage(look: Appearance, stowed=false): Passage {
     const crowd = this.dressed(look, false);
-    let file = this.file.get(crowd);
+    const lane = stowed ? this.aside : this.file;
+    let file = lane.get(crowd);
     if (!file) {
-      file = new Passage(crowd, this.dressed(look, true), look.seed, this.light);
-      this.file.set(crowd, file);
+      file = new Passage(crowd, this.dressed(look, true), look.seed, this.light, stowed);
+      lane.set(crowd, file);
       this.live.push(file);
       this.group.add(file.mesh);
     }
@@ -288,11 +290,11 @@ export class CabinPassengers {
         0, 0, 0, -Math.PI / 2, 0, TRAILING_BAG, 0, p.walking, false, key);
 
       let pose: Float32Array | undefined, retract = 0;
-      let file = this.file.get(crowd);
+      let file = (p.yieldingRow ? this.aside : this.file).get(crowd);
       // The roller can already be fully carried while the feet are
       // still turning. Blend to the short stride through both landings.
       if (stair === undefined || stair < 0 || stair > CABIN_STAIRS.steps) {
-        file ??= this.passage(look);
+        file ??= this.passage(look, p.yieldingRow);
         const pace = aisleStride(look.size) * (look.child ? 0.76 : 1);
         const cycles = (p.inbound ? -1 : 1) * p.distance / pace + traits.phaseOffset;
         const headroom = aisleHeadroom(route, p.distance);
