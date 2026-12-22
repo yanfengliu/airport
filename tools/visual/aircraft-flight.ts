@@ -16,7 +16,8 @@ import { AIRCRAFT, type AircraftType } from '../../src/sim/fleet.ts';
 import { Rng } from '../../src/sim/rng.ts';
 import { buildSchedule } from '../../src/sim/schedule.ts';
 import { measureGlazing } from './aircraft-glazing.ts';
-import { clearance, fans, gearClearance, panelMotion, readSurface, silhouette, wheelRoll, wingSections, type Sections, type Surface } from './aircraft-mesh.ts';
+import { measureA380Nose } from './aircraft-nose.ts';
+import { clearance, ductIntrusions, fans, gearClearance, panelMotion, readSurface, silhouette, wheelRoll, wingSections, type Sections, type Surface } from './aircraft-mesh.ts';
 
 const dt = CONFIG.dt;
 const degrees = 180 / Math.PI;
@@ -63,6 +64,7 @@ function fly(scene: Airside, layer: AircraftLayer, type: AircraftType) {
   const seam = peak(), speed = peak(), pitchRate = peak(), taxiRate = peak(), slide = peak(), contact = peak();
   let profile: ReturnType<typeof silhouette> | undefined;
   let glazing: ReturnType<typeof measureGlazing> | undefined;
+  let nose: ReturnType<typeof measureA380Nose> | undefined, blocked = NaN;
   let previous: Phase | undefined, route = '';
   let final: Sections | undefined, roll: Sections | undefined, parked: Sections | undefined;
   let touches = 0, floor = Infinity, tail = Infinity;
@@ -157,6 +159,8 @@ function fly(scene: Airside, layer: AircraftLayer, type: AircraftType) {
         if (phase === 'parked') {
           profile = silhouette(geometry, type);
           glazing = measureGlazing(body.geometry,type);
+          blocked = ductIntrusions(body.geometry,type);
+          if (type.id==='A388') nose = measureA380Nose(body.geometry);
           parked = wingSections(geometry, type);
         }
         if (now === airborne) liftNose = h.nose;
@@ -197,7 +201,7 @@ function fly(scene: Airside, layer: AircraftLayer, type: AircraftType) {
     previous = phase;
   }
   return {
-    id: type.id, route, phases: [...phases], departed: scene.totals.departed, steps, profile, glazing, engines, wheels, repeat,
+    id: type.id, route, phases: [...phases], departed: scene.totals.departed, steps, profile, glazing, nose, blocked, engines, wheels, repeat,
     seam, speed, pitchRate, taxiRate, slide, contact, touches, floor, tail,
     touchPitch, touchNose, noseDown, maxSink, finalSink, rotation: airborne - rotated, liftPitch, liftNose, high, low, stowed, transitions, gearStep,
     flaps: parked && final ? panelMotion(parked, final, 'flaps') : NaN,

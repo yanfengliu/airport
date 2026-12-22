@@ -58,8 +58,11 @@ export class AircraftArticulation {
     const surface = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
     const both = surface.clone();
     both.side = THREE.DoubleSide;
+    const turbine = new THREE.MeshStandardMaterial({
+      vertexColors:true, metalness:.37, roughness:.4, envMapIntensity:1.04, side:THREE.DoubleSide,
+    });
     for (const name of names) {
-      const material = name === 'fan' || name === 'inlet' || name === 'inletFar' ? both : surface;
+      const material = name === 'fan' || name === 'inlet' ? turbine : name === 'inletFar' ? both : surface;
       const batch = new Batch(name,capacity*perPlane[name],material);
       this.batches[name] = batch;
       this.group.add(batch.mesh);

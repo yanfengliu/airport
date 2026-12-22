@@ -3,6 +3,7 @@
 import { BufferAttribute, BufferGeometry, Float32BufferAttribute } from 'three';
 import { airframe } from '../../shared/airframe.ts';
 import { glazeAircraft } from './aircraft-skin.ts';
+import { noseJoint } from './aircraft-forebody.ts';
 import type { AircraftType } from '../../sim/fleet.ts';
 import { tyreMesh } from './aircraft-hardware.ts';
 
@@ -61,14 +62,20 @@ export interface AircraftRig {
 }
 
 /** The registered source aircraft include static gear and turbine faces.
- * Remove those triangles and compact the vertices, including from shadow and
- * cabin-cut meshes. Preserve all remaining source slots and cabin openings. */
+ * Remove those triangles, keeping the source order of each cabin opening. */
 function detach(g: BufferGeometry, type: AircraftType) {
   const wide = type.body === 'wide', giant = type.body === 'super';
+  const joint = giant ? noseJoint(airframe(type))[0]+.002 : Infinity;
   const p = g.getAttribute('position'), slot = g.getAttribute('slot');
+  // The nose of each A380 pylon was hidden by a solid intake disc. End
+  // its lower leading corner in the cowl, clear of the new swept blades.
+  if (giant) for (const e of airframe(type).sides[0].engines) {
+    for (let i=0;i<p.count;i++) if (slot.getX(i)===3 && Math.abs(Math.abs(p.getZ(i))-e.y)<.17 &&
+      p.getX(i)>e.front-e.radius && p.getY(i)<e.z+.7*e.radius) p.setY(i,e.z+.90*e.radius);
+  }
   const original = g.index!;
-  const map = new Int32Array(p.count).fill(-1);
-  const kept: number[] = [], indices: number[] = [];
+  const indices: number[] = [];
+  const same = (a:number,b:number) => p.getX(a)===p.getX(b) && p.getY(a)===p.getY(b) && p.getZ(a)===p.getZ(b);
   for (let i=0; i<original.count; i+=3) {
     const a = original.getX(i), b = original.getX(i+1), c = original.getX(i+2);
     const s = slot.getX(a);
@@ -77,8 +84,13 @@ function detach(g: BufferGeometry, type: AircraftType) {
     const z = Math.abs(p.getZ(a)+p.getZ(b)+p.getZ(c))/(3*type.span);
     if (giant) {
       if (s === 2 || s === 5 || s === 6 || s === 7 || s === 8) continue;
+      if (s <= 1 && Math.max(p.getX(a),p.getX(b),p.getX(c))>joint) continue;
     } else if (wide) {
       if (s === 6 || s === 7 || s === 5 && z < .13) continue;
+      // The original low-sided inner duct intersects the circular one at
+      // twelve and six o'clock. Keep the lip and remove the lining and fan.
+      if ((s===5 || s===10) && x>.115 && z>.12 && z<.208 &&
+        Math.min(p.getX(a),p.getX(b),p.getX(c)) < .145*type.length) continue;
       // Two folded plates under each wing use the same slot as the wing
       // underside. Test their full footprint, including the sloped top lips.
       if (s === 1 && Math.abs(x)<.016 && z > .078 && z < .109 &&
@@ -94,14 +106,25 @@ function detach(g: BufferGeometry, type: AircraftType) {
       // The two side plates of the original open nose well share the belly
       // paint. They would otherwise hang down behind the replacement strut.
       if (s === 2 && x > .29 && Math.min(p.getY(a),p.getY(b),p.getY(c)) < .10*type.height) continue;
-      if (s === 15 && x > .12 && z > .12 && z < .20 && y < .24) continue;
+      if ((s === 3 || s === 15) && x > .12 && z > .12 && z < .20 && y < .24) continue;
       // Only the central spinner. Slot 11 also colours the inlet ring.
       if (s === 11 && x > .13 && Math.hypot(z-.162, (y-.135)*.33) < .012) continue;
+      // Collapsed wing root faces have no normal after quantisation.
+      if (s === 11 && (same(a,b) || same(b,c) || same(c,a))) continue;
     }
-    for (const j of [a,b,c]) {
-      if (map[j] < 0) map[j] = kept.push(j)-1;
-      indices.push(map[j]);
-    }
+    indices.push(a,b,c);
+  }
+  g.setIndex(indices);
+}
+
+// Compact once, after replacing the cockpit and all cabin glazing. Removed
+// source hardware should not enter packed archives, shadow or cutaway meshes.
+function compact(g: BufferGeometry) {
+  const map = new Int32Array(g.getAttribute('position').count).fill(-1);
+  const kept: number[] = [], indices: number[] = [];
+  for (const j of g.index!.array) {
+    if (map[j] < 0) map[j] = kept.push(j)-1;
+    indices.push(map[j]);
   }
   for (const [key, attr] of Object.entries(g.attributes)) {
     const n = attr.itemSize;
@@ -152,6 +175,7 @@ function station(g: BufferGeometry, type: AircraftType, z: number) {
 export function fitMechanisms(g: BufferGeometry, type: AircraftType): AircraftRig {
   detach(g,type);
   glazeAircraft(g,type);
+  compact(g);
   const frame = airframe(type);
   const spec = gears[type.id];
   const giant = type.body === 'super', wide = type.body === 'wide';
@@ -181,8 +205,17 @@ export function fitMechanisms(g: BufferGeometry, type: AircraftType): AircraftRi
     ? { x: type.length*.4215, y: type.height*.157, length: type.length*.062, slope: type.height*.028, half: type.span*.012, movable: true }
     : { x: type.length*.3324, y: type.height*.148, length: type.length*.039, slope: 0, half: type.span*.0225, movable: false };
   const rotors = frame.sides.flatMap(s => s.engines.map(e => {
-    const depth = e.radius * (wide ? .55 : .47);
-    const radius = e.radius * (giant ? .805 : wide ? .705 : .73);
+    // Each fitted variant has its own cowling, sometimes flatter at
+    // the bottom. Size the spinning disc to its shortest lip radius.
+    const p=g.getAttribute('position');
+    let lip=Infinity;
+    for (let i=0;i<p.count;i++) if (Math.abs(p.getX(i)-e.front)<.04*e.radius) {
+      const r=Math.hypot(p.getY(i)-e.z,p.getZ(i)+e.y);
+      if (r>.60*e.radius && r<1.20*e.radius) lip=Math.min(lip,r);
+    }
+    if (!Number.isFinite(lip)) throw Error('Missing inlet lip on '+type.id);
+    const radius = lip*.866;
+    const depth = radius * (wide ? .77 : .65);
     return { x: e.front - depth, y: e.z, z: -e.y, radius, depth };
   }));
   const flaps: Panel[] = [], spoilers: Panel[] = [];

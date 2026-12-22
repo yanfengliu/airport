@@ -57,11 +57,12 @@ class Part {
     }
   }
 
-  geometry() {
+  geometry(smooth=false) {
     const g = new BufferGeometry();
     g.setAttribute('position', new Float32BufferAttribute(this.positions, 3));
     g.setAttribute('color', new Float32BufferAttribute(this.colours, 3));
     g.setIndex(this.indices);
+    if (smooth) g.computeVertexNormals();
     g.computeBoundingSphere();
     return g;
   }
@@ -134,14 +135,16 @@ function turbine() {
     p.vertex(x, radius * Math.cos(a), radius * Math.sin(a), paint);
   for (let i=0;i<20;i++) {
     const a = tau*i/20;
-    const edge = (r: number, shift: number, x: number, c: number) => [
-      disk(r, a+shift, x, c), disk(r,a+shift+.25,x-.085,0x26333b),
-    ];
-    const root = edge(.19,0,.033,0x626e74);
-    const mid = edge(.68,.14,.024,0x4b5960);
-    const tip = edge(.994,.11,.014,0x77838b);
-    p.quad(root[0],mid[0],mid[1],root[1]);
-    p.quad(mid[0],tip[0],tip[1],mid[1]);
+    // Chord and twist vary along each blade. A narrow metal leading
+    // edge catches light even when the swept suction side is in shade.
+    let previous:number[]=[];
+    for (const [r,shift,x,width,twist] of [[.19,0,.033,.29,.10],[.34,.075,.045,.284,.11],
+      [.53,.127,.038,.27,.123],[.75,.132,.019,.26,.11],[.91,.087,.021,.242,.084],[.994,.04,.028,.226,.072]]) {
+      const row=[disk(r,a+shift,x,0xb1b3b1),disk(r,a+shift+.014,x+.002,0x7a898e),
+        disk(r,a+shift+width*.53,x-twist*.26,0x4a565d),disk(r,a+shift+width,x-twist,0x29363e)];
+      if (previous.length) for (let j=0;j<3;j++) p.quad(previous[j],row[j],row[j+1],previous[j+1]);
+      previous=row;
+    }
     const next = a + tau/20;
     const metal = 0x28323b;
     p.quad(disk(.25,a,0,metal),disk(.25,next,0,metal),disk(.13,next,.28,0x1d252c),disk(.13,a,.28,0x1d252c));
@@ -153,14 +156,17 @@ function turbine() {
     return disk(r, i * .355, x + .01, 0xe6dfc8);
   };
   for (let i=0;i<17;i++) p.quad(spiral(i,0),spiral(i,.019),spiral(i+1,.019),spiral(i+1,0));
-  return p.geometry();
+  return p.geometry(true);
 }
 
 function throat() {
   const p = new Part();
   // Axis initially Z, then +X. A dark backing eliminates daylight through the fan.
-  p.lathe(24, [[.004,-.26,0x0d141a],[1.02,-.26,0x131a20],[1.02,.84,0x424e57],[1.09,1,0xc2cbd0],[1.16,.98,0x9aa7b1]]);
-  return p.geometry().rotateY(Math.PI/2);
+  p.lathe(48, [[.004,-.30,0x0c1216],[1.012,-.30,0x12191f],[1.012,-.17,0x171c21],
+    [1.012,.10,0x222a31],[1.016,.13,0x323b41],[1.019,.70,0x505961],[1.020,.72,0x323e46],
+    [1.024,.81,0x737e85],[1.044,.923,0xa5aeb5],[1.076,.980,0xced6d6],
+    [1.118,.995,0xced5d5],[1.153,.972,0x90989c],[1.194,.82,0x586168]]);
+  return p.geometry(true).rotateY(Math.PI/2);
 }
 
 // A few pixels across. Preserve every wheel and engine, replacing the tiny

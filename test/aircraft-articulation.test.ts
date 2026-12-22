@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { AircraftLayer, prepareFleet } from '../src/render/dynamic/aircraft-layer.ts';
 import { aircraftMotion } from '../src/render/dynamic/aircraft-motion.ts';
 import type { Stage } from '../src/render/stage.ts';
-import { modelFit, OWN_MODEL } from '../src/shared/airframe.ts';
+import { airframe, modelFit, OWN_MODEL } from '../src/shared/airframe.ts';
+import { frontSillRadius } from '../src/shared/jet-bridge.ts';
+import { openAircraftDoor } from '../src/render/models/aircraft-door.ts';
 import { Aircraft } from '../src/sim/airside/aircraft.ts';
 import { approachPitch } from '../src/sim/airside/flight.ts';
 import { NOT_YET, type Visit } from '../src/sim/airside/flights.ts';
@@ -173,6 +175,69 @@ it('loads all twenty A380 main tyres while the nose remains high', () => {
   }
 });
 
+it('packs only referenced shell vertices with finite unit normals on every aircraft',()=>{
+  const v=new Vector3();
+  for (const type of types) {
+    const body=layer.group.getObjectByName('aircraft-'+type.id) as InstancedMesh;
+    const {position,normal}=body.geometry.attributes;
+    expect(new Set(body.geometry.index!.array).size,type.id).toBe(position.count);
+    expect(normal.count).toBe(position.count);
+    let error=0;
+    for(let i=0;i<normal.count;i++) error=Math.max(error,Math.abs(v.fromBufferAttribute(normal,i).length()-1));
+    expect(error,type.id).toBeLessThan(1e-5);
+  }
+});
+
+it('meets the unchanged boarding plate on the fitted A380, then clears both door apertures',()=>{
+  const type=AIRCRAFT.A388;
+  const body=layer.group.getObjectByName('aircraft-A388') as InstancedMesh;
+  const material=new MeshBasicMaterial({side:DoubleSide});
+  const {x,sill}=airframe(type).doors.front;
+  expect(x).toBeCloseTo(27.626,6);
+  expect(sill).toBeCloseTo(6.68304,6);
+  for (const side of [-1,1] as const) {
+    const ray=new Raycaster(new Vector3(x,sill,-side*12),new Vector3(0,0,side));
+    const closed=new Mesh(body.geometry,material);
+    const hit=ray.intersectObject(closed,false)[0];
+    expect(Math.abs(hit.point.z+side*frontSillRadius(type))).toBeLessThan(.002);
+    const open=new Mesh(openAircraftDoor(body.geometry,type,side),material);
+    ray.far=11;
+    for (const width of [-.44,0,.44]) for(const height of [.08,.9,1.8]) {
+      ray.ray.origin.set(x+width,sill+height,-side*12);
+      // Only the recessed back wall of the vestibule should remain in this sightline.
+      const wall=ray.intersectObject(open,false)[0];
+      expect(wall.point.z).toBeCloseTo(-side*(frontSillRadius(type)-1.04),5);
+    }
+    open.geometry.dispose();
+  }
+  material.dispose();
+});
+
+it('keeps the fan inside the inlet through the formerly exposed upper and lower quadrants',()=>{
+  for(const type of types) {
+    const a=aircraft(type);
+    a.phase='parked';
+    layer.update([a],1,null,61);
+    layer.group.updateMatrixWorld();
+    const ray=new Raycaster(new Vector3(),new Vector3(-1,0,0));
+    const inlet=part('inlet'),fan=part('fan');
+    inlet.computeBoundingSphere();
+    fan.computeBoundingSphere();
+    const body=layer.group.getObjectByName('aircraft-'+type.id) as InstancedMesh;
+    body.computeBoundingSphere();
+    for(let i=0;i<fan.count;i++) {
+      const transform=at(fan,i);
+      const axis=new Vector3().setFromMatrixPosition(transform);
+      const radius=new Vector3().setFromMatrixScale(transform).x;
+      for (const sign of [-1,1]) for(const offset of [-.1,0,.1]) {
+        ray.ray.origin.set(axis.x+2*radius,axis.y+sign*.98*radius,axis.z+offset*radius);
+        const hit=ray.intersectObjects([body,fan,inlet],false)[0]?.object;
+        expect(hit===fan || hit===inlet,type.id).toBe(true);
+      }
+    }
+  }
+});
+
 describe.each(types)('$id articulated gear', type => {
   it('keeps ground travel and fan power continuous at the takeoff-to-climb boundary', () => {
     const a = aircraft(type);
@@ -205,32 +270,48 @@ describe.each(types)('$id articulated gear', type => {
     }
     layer.update([a],1,null,lo);
     const body = layer.group.getObjectByName('aircraft-' + type.id) as InstancedMesh;
-    const material = new MeshBasicMaterial({ side: DoubleSide });
-    const masks: Mesh[] = [];
+    // Index the real fuselage and door triangles by their horizontal
+    // footprint. This lets us ray-test every gear vertex on all 11 types.
+    const cells = new Map<number,Vector3[]>();
+    const key = (x:number,z:number) => Math.floor(x)*1024+Math.floor(z);
     for (const mesh of [body,part('door')]) for (let j=0; j<mesh.count; j++) {
-      const mask = new Mesh(mesh.geometry,material);
-      mask.matrixWorld.copy(at(mesh,j));
-      masks.push(mask);
+      const g = mesh.geometry, p = g.getAttribute('position'), matrix = at(mesh,j);
+      const points = Array.from({length:p.count},(_,i)=>new Vector3().fromBufferAttribute(p,i).applyMatrix4(matrix));
+      const index = g.index;
+      const vertex = (i:number) => points[index?.getX(i) ?? i];
+      for (let i=0; i<(index?.count ?? p.count); i+=3) {
+        const u=vertex(i),v=vertex(i+1),w=vertex(i+2);
+        for (let x=Math.floor(Math.min(u.x,v.x,w.x)); x<=Math.max(u.x,v.x,w.x); x++) {
+          for (let z=Math.floor(Math.min(u.z,v.z,w.z)); z<=Math.max(u.z,v.z,w.z); z++) {
+            const cell=key(x,z), tris=cells.get(cell) ?? [];
+            tris.push(u,v,w);
+            cells.set(cell,tris);
+          }
+        }
+      }
     }
-    const ray = new Raycaster(new Vector3(),new Vector3(0,1,0));
-    const pt = new Vector3();
+    const ray = new Raycaster(new Vector3(),new Vector3(0,1,0)).ray;
+    const pt = new Vector3(), hit = new Vector3();
     let protrusion = 0;
     expect(part('tyre').count).toBeGreaterThan(0);
     for (const name of ['tyre','leg','cover','beam','rim']) {
       const m = part(name), p = m.geometry.getAttribute('position');
       for (let i=0; i<m.count; i++) {
         const matrix = at(m,i);
-        for (let j=0; j<p.count; j+=7) {
+        for (let j=0; j<p.count; j++) {
           pt.fromBufferAttribute(p,j).applyMatrix4(matrix);
-          ray.ray.origin.set(pt.x,0,pt.z);
-          const hits = ray.intersectObjects(masks,false);
-          if (!hits.length) throw Error(name + ' outside aircraft shell');
-          protrusion = Math.max(protrusion, hits[0].point.y-pt.y, pt.y-hits[hits.length-1].point.y);
+          ray.origin.set(pt.x,0,pt.z);
+          const tris = cells.get(key(pt.x,pt.z)) ?? [];
+          let low=Infinity, high=-Infinity;
+          for(let t=0;t<tris.length;t+=3) if(ray.intersectTriangle(tris[t],tris[t+1],tris[t+2],false,hit)) {
+            low=Math.min(low,hit.y); high=Math.max(high,hit.y);
+          }
+          if (!Number.isFinite(low)) throw Error(name + ' outside aircraft shell');
+          protrusion = Math.max(protrusion, low-pt.y, pt.y-high);
         }
       }
     }
     expect(protrusion).toBeLessThan(.01);
-    material.dispose();
     layer.update([a],1,null,hi);
     expect(part('tyre').count).toBe(0);
   });

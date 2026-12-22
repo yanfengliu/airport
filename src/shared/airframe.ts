@@ -217,6 +217,23 @@ export interface Airframe {
 
 const airframes = new WeakMap<AirframeType, Airframe>();
 
+// Airbus A380 Aircraft Characteristics (Dec 2026), §2-2-0, sheets 2–3.
+// Approximate stations read from the side and plan drawings: distance aft
+// of the tip, half-width, bottom and crown, in metres. Align the drawing's
+// barrel centre to the registered cabin, easing into its existing section
+// ahead of door 1. No change in sill, gear, barrel or aircraft length.
+// https://mediaassets.airbus.com/pm_38_947_947448-2ahmdopq8d.pdf?fileName=airbus-commercial-aircraft-ac-a380-dec-2026.pdf#page=34
+const doubleDeckNose = [
+  [6.35, 3.181, 2.49, 10.11], [5.35, 2.897, 2.56, 9.52],
+  [4.35, 2.575, 2.68, 8.92], [3.35, 2.312, 2.84, 8.27],
+  [2.65, 2.095, 2.97, 7.68], [2.30, 1.971, 3.06, 7.35],
+  [1.83, 1.780, 3.19, 6.95], [1.55, 1.647, 3.30, 6.73],
+  [1.20, 1.470, 3.44, 6.50], [.85, 1.249, 3.62, 6.21],
+  [.55, 1.003, 3.83, 5.90], [.32, .770, 4.03, 5.60],
+  [.16, .548, 4.21, 5.33], [.065, .347, 4.40, 5.12],
+  [.016, .170, 4.59, 4.95], [0, .006, 4.76, 4.77],
+] as const;
+
 /** The drawn shape of a type of aircraft, worked out once per type. */
 export function airframe(type: AirframeType): Airframe {
   const known = airframes.get(type);
@@ -249,6 +266,12 @@ export function airframe(type: AirframeType): Airframe {
   const noseStart = half - noseLength;
   stations.push([(-half + tailLength + noseStart) / 2, zc, ry, rz]);
   for (let i = 0; i <= noseSteps; i += 1) {
+    if (type.id === 'A388' && i === 3) {
+      for (const [back, width, bottom, top] of doubleDeckNose) {
+        stations.push([half - back, zc + (bottom + top) / 2 - 6.5, width, (top - bottom) / 2]);
+      }
+      break;
+    }
     const t = i / noseSteps;
     const r = Math.sqrt(Math.max(0, 1 - t * t));
     stations.push([noseStart + noseLength * t, zc - rz * 0.16 * t * t, Math.max(0.12, ry * r), Math.max(0.12, rz * r)]);
@@ -504,6 +527,12 @@ export function planOf(type: AirframeType): number[][] {
   const f = airframe(type);
   const body: [number, number][] = [];
   for (const [x, , ry] of f.stations) body.push([x, ry], [x, -ry]);
+  // A stand must still clear the packed six-step nose before fitting.
+  // It is wider abreast of the flight deck and narrower at the radome.
+  if (type.id === 'A388') for (let i=3;i<=6;i++) {
+    const t=i/6, x=f.noseStart+t*f.noseLength, w=Math.max(.12,f.ry*Math.sqrt(1-t*t));
+    body.push([x,w],[x,-w]);
+  }
   for (const x of [f.windows.from, f.windows.to]) body.push([x, f.windows.y], [x, -f.windows.y]);
   const polygons = [hull(body)];
   for (const s of f.sides) {

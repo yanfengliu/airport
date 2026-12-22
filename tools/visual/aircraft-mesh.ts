@@ -1,12 +1,47 @@
 // Read only triangles submitted for a single aircraft. Strip out rigid flight
 // motion so that a banking or pitching wing cannot be mistaken for a moving flap.
-import { Box3, InstancedMesh, Matrix4, Mesh, Vector3, type Object3D } from 'three';
+import { Box3, BufferGeometry, DoubleSide, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, Raycaster, Vector3, type Object3D } from 'three';
 import type { AircraftType } from '../../src/sim/fleet.ts';
 import { airframe } from '../../src/shared/airframe.ts';
 
 export interface Surface {
   points: Vector3[];
   triangles: number[];
+}
+
+/** Probe the fixed cowl at blade-tip radius. A fan can rotate and still
+ * intersect the bright original duct or a pylon at twelve o'clock. Ignore
+ * the rounded forward lip and stop before the rear compressor. */
+export function ductIntrusions(geometry: BufferGeometry, type: AircraftType) {
+  const p=geometry.getAttribute('position'), t=geometry.index!;
+  const sector=new BufferGeometry().setAttribute('position',p);
+  const shell = new Mesh(sector, new MeshBasicMaterial({ side:DoubleSide }));
+  const ray = new Raycaster();
+  ray.ray.direction.set(-1,0,0);
+  let blocked = 0;
+  for (const {side,engines} of airframe(type).sides) for (const e of engines) {
+    const r=e.radius;
+    const centre=side*Math.abs(e.y);
+    const indices:number[]=[];
+    for(let j=0;j<t.count;j+=3) {
+      const a=t.getX(j),b=t.getX(j+1),c=t.getX(j+2);
+      if (Math.max(p.getX(a),p.getX(b),p.getX(c))<e.front-.735*r ||
+        Math.min(p.getX(a),p.getX(b),p.getX(c))>e.front-.285*r ||
+        Math.max(p.getZ(a),p.getZ(b),p.getZ(c))<centre-.72*r ||
+        Math.min(p.getZ(a),p.getZ(b),p.getZ(c))>centre+.72*r) continue;
+      indices.push(a,b,c);
+    }
+    sector.setIndex(indices);
+    ray.far=.45*r;
+    for (let i=0; i<32; i++) for (const radius of [.40,.71]) {
+      const a=i*Math.PI/16;
+      ray.ray.origin.set(e.front-.285*r,e.z+r*radius*Math.cos(a),centre+r*radius*Math.sin(a));
+      if (ray.intersectObject(shell,false).length) blocked++;
+    }
+  }
+  shell.material.dispose();
+  sector.dispose();
+  return blocked;
 }
 
 // Most frames only need vertex extrema. Reuse their vectors and omit the

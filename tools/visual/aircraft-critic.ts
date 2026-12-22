@@ -64,6 +64,34 @@ export function critiqueAircraft(evidence = observeAircraft()) {
       !!glass && glass.density>=.85 && glass.reach>=.92,
       'Per side and deck ≥0.85 visible panes per seat row and ≥92% of rows within 0.64 m of a pane. Then pane counts.',
       'Replace opaque strips and obstructed panes with individual windows at cabin height and pitch.');
+    check('Window reveals', [glass?.min??NaN,glass?.max??NaN,glass?.gaps??NaN,glass?.missing??NaN],
+      !!glass && glass.min>.68 && glass.max<.94 && glass.gaps===0 && glass.missing===0,
+      'Rounded panes fill 68–94% of their boxes. No isolated blank frame or opening 12 mm above the pane.',
+      'Use regular structural frame spacing and close the sill, head and both sides of each opening.');
+    check('Fan clearance',[d.blocked],d.blocked===0,
+      'No fixed shell crossing 64 probes per intake at 40% and 71% of cowl radius, behind the lip.',
+      'Trim original duct faces and pylons where they intrude into the rotating blades.');
+    if (d.id==='A388') {
+      const nose = d.nose;
+      check('Forebody sections',[nose?.error??NaN,nose?.open??NaN],!!nose && nose.sections===12 && nose.error<.18 && nose.open===0,
+        'Within two drawing line widths (0.18 m) at 12 sections 0.10–4 m aft. Zero unmatched or doubled edges.',
+        'Match both sides, crown and belly to the barrel datum and join the replacement to the original fuselage ring.');
+      check('Shoulder and barrel',[nose?.shoulder??NaN,nose?.datum??NaN],
+        !!nose && nose.shoulder<.18 && Math.abs(nose.datum)<.18,
+        'Seven sections 4.5–9 m aft and the barrel datum within two Airbus drawing line widths (0.18 m).',
+        'Refit the shoulder, door rings, cabin floors and boarding bridge together before lowering the barrel.', 'warn');
+      check('Barrel straightness',[nose?.ripple??NaN],!!nose && nose.ripple<.01,
+        'Under 10 mm skin variation across 4 m of straight barrel at five heights on both sides.',
+        'Divide panels at the fuselage facets before fitting windows to avoid dents in reflected light.');
+      check('Radome curvature',nose?.metrics.flatMap(m=>[m.ratio,m.angle])??[NaN],
+        !!nose && nose.metrics.length===2 && nose.metrics.every(m=>m.ratio>.42 && m.ratio<.58 && m.angle>12 && m.angle<40),
+        'Vertical and lateral radius at 0.25 m is 42–58% of radius at 1 m. Tangent changes by 12–40° (drawing ≈25°).',
+        'Use a rounded radome with a steeper tangent at the tip. A straight cone has no tangent change.');
+      check('Flight deck panels',[nose?.panels??NaN,nose?.visible??NaN,nose?.windscreen??NaN],
+        !!nose && nose.panels===6 && nose.visible===6 && nose.windscreen<.18,
+        'Six distinct windscreens visible on first hit. Clear pane extents within two Airbus drawing line widths (0.18 m).',
+        'Align the three lights on each side to the cockpit brow and preserve the central pillar and side frames.');
+    }
     if (!p || !ref) {
       findings.push({ check: 'Aircraft dimensions', location: d.id, severity: p ? 'unavailable' : 'fail',
         value: !p ? 'No parked geometry' : 'Missing independent dimensions', tolerance: 'Parked body and reference dimensions',
@@ -148,10 +176,12 @@ export function critiqueAircraft(evidence = observeAircraft()) {
     data.length + ' isolated SFO turnarounds, seed 3, shortest afternoon rotation per type',
     data.reduce((n, d) => n + d.touches, 0) + ' runway and stand geometry samples',
     'Fitted indexed triangles, submitted transforms, FAA dimensions and gear configurations',
+    'Airbus A380 orthographic drawings, §2-2-0 sheets 2–3, December 2026',
   ], [
     'Screening tolerances for visual defects. These are not operating limits or manufacturer approval.',
     'One clear-weather route per type. No traffic conflicts, go-arounds, GPU-only animation or pixel appearance.',
     'Glazing assumes dark blue-grey glass in the registered meshes. Occlusion sampled through the intakes and across the fuselage.',
+    'A380 nose fit uses the existing barrel. The shoulder check separately reports its apron height offset. Other noses lack surveyed sections.',
     'Wheel counting assumes connected tread shells. Sections measure relative travel, not flap angle. Fan motion does not determine RPM.',
   ]);
 }

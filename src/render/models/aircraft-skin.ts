@@ -6,6 +6,8 @@ import { airframe } from '../../shared/airframe.ts';
 import { cabinOf } from '../../shared/cabin.ts';
 import type { AircraftType } from '../../sim/fleet.ts';
 import { paintedMaterial } from './library.ts';
+import { fitNose, noseJoint } from './aircraft-forebody.ts';
+import { fitPanes } from './aircraft-panes.ts';
 
 const GLASS = 119;
 const PAINT = 0xf1f3f5, SEAL = 0x24303b, METAL = 0x87949e;
@@ -65,10 +67,7 @@ const contour = Array.from({ length: 16 }, (_,i) => {
 export function glazeAircraft(g: THREE.BufferGeometry, type: AircraftType) {
   const p = g.getAttribute('position'), s = g.getAttribute('slot');
   if (type.body !== 'super') {
-    // Imported models already have individual glazed recesses. Retain the
-    // faces, including the reshaped cockpit masks and plugged seat panels.
-    const glass = type.body === 'wide' ? 9 : 4;
-    for (let i=0;i<s.count;i++) if (s.getX(i) === glass) s.setX(i,GLASS);
+    fitPanes(g,type,GLASS);
     finishNormals(g);
     return;
   }
@@ -84,11 +83,21 @@ export function glazeAircraft(g: THREE.BufferGeometry, type: AircraftType) {
   };
   const positions = Array.from(p.array), slots = Array.from(s.array);
   const colours = Array.from(g.getAttribute('color').array), indices: number[] = [];
+  // The two sides of the original model change paints at different
+  // angles. Carry the pearl finish across the lower cargo shell.
+  const bodyPaint = new THREE.Color(PAINT);
+  for (let i=0;i<s.count;i++) if (slots[i]===1) bodyPaint.toArray(colours,3*i);
+  const joint=noseJoint(f)[0], surround=new Set<number>();
   const orig = g.index!;
   for (let i=0;i<orig.count;i+=3) {
     const a = orig.getX(i), b = orig.getX(i+1), d = orig.getX(i+2);
     if (s.getX(a) === 0 && [a,b,d].every(v => p.getX(v) >= aft-.001 && p.getX(v) <= fore+.001 &&
       p.getY(v) >= at(-1)-.001 && p.getY(v) <= at(3)+.001)) continue;
+    if (s.getX(a) === 0 && [a,b,d].every(v => p.getX(v)>=fore-.002 && p.getX(v)<=joint+.002 &&
+      p.getY(v)>at(-1)-.05 && p.getY(v)<at(1)+.05)) {
+      for (const v of [a,b,d]) surround.add(v);
+      continue;
+    }
     indices.push(a,b,d);
   }
   const shade = new THREE.Color();
@@ -111,22 +120,44 @@ export function glazeAircraft(g: THREE.BufferGeometry, type: AircraftType) {
     return slots.push(glass ? GLASS : 0)-1;
   }
 
-  // Project the cockpit panels and forward door onto the actual tapered
-  // sections. A plane tangent to the full barrel sinks into the nose here.
+  // Project the forward door onto the tapered sections. A plane tangent
+  // to the full barrel sinks into the nose here.
   const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
   const shell = new THREE.Mesh(g,material);
   const ray = new THREE.Raycaster();
-  const probe = (x: number, y: number, z: number, dx: number, dz: number) => {
+  const probe = (x: number, y: number, z: number) => {
     ray.ray.origin.set(x,y,z);
-    ray.ray.direction.set(dx,0,dz);
-    return ray.intersectObject(shell,false)[0].point;
+    ray.ray.direction.set(0,0,-Math.sign(z));
+    return ray.intersectObject(shell,false)[0].point.z;
   };
   for (const sign of [-1,1]) {
     const tri = (a: number, b: number, d: number) => sign>0 ? indices.push(a,b,d) : indices.push(a,d,b);
-    function stripe(a: number[], b: number[]) {
+    function stripe(a: number[], b: number[], seam?: number) {
       for (let j=0;j<a.length;j++) {
         const k = (j+1)%a.length;
-        tri(a[j],a[k],b[k]); tri(a[j],b[k],b[j]);
+        if (seam===undefined) {
+          tri(a[j],a[k],b[k]); tri(a[j],b[k],b[j]);
+          continue;
+        }
+        // Cut the panel along the knuckle of the source barrel. A long
+        // diagonal from roof to window otherwise cuts a repeating dent
+        // into the cheek, even if the four corners touch the skin.
+        const panel = [a[j],a[k],b[k],b[j]];
+        const lower:number[]=[], upper:number[]=[];
+        for (const [index,start] of panel.entries()) {
+          const end=panel[(index+1)%4];
+          const h=positions[3*start+1]-seam, t=positions[3*end+1]-seam;
+          if(h<=0) lower.push(start);
+          if(h>=0) upper.push(start);
+          if(h*t<0) {
+            const at=(axis:number)=>THREE.MathUtils.lerp(positions[start*3+axis],positions[end*3+axis],h/(h-t));
+            // Edge 2 is also the first edge of the gasket. Subdivide
+            // that exact chord or grazing light could show a pinhole.
+            const corner=vertex(at(0),seam,index===2 ? at(2) : sign*sideAt(seam),PAINT);
+            lower.push(corner);upper.push(corner);
+          }
+        }
+        cap(lower); cap(upper);
       }
     }
     const cap = (ring: number[]) => {
@@ -166,7 +197,7 @@ export function glazeAircraft(g: THREE.BufferGeometry, type: AircraftType) {
             return vertex(x+w*r*u,y,sign*(sideAt(y)+lip),paint,glass);
           });
         const outer = door ? ring(.566,1.01,1,0,PAINT,8) : ring(.194,.29,.98,0,PAINT);
-        stripe(outside,outer);
+        stripe(outside,outer,at(middle));
         let edge = outer;
         if (door) {
           const jamb = ring(.557,1.00,1,-.012,METAL,8);
@@ -186,18 +217,16 @@ export function glazeAircraft(g: THREE.BufferGeometry, type: AircraftType) {
         left=right;
       }
     }
-    function patch(x0: number, x1: number, y0: number, y1: number, paint: number, lift: number, cockpit=false) {
-      const cols = cockpit ? 8 : 3, rows = cockpit ? 5 : 6;
+    function patch(x0: number, x1: number, y0: number, y1: number, paint: number, lift: number) {
+      const cols = 3, rows = 6;
       let prev: number[] = [];
       for (let i=0;i<=rows;i++) {
         const y = y0+(y1-y0)*i/rows;
-        const head = cockpit ? probe(type.length*.5+1,y,sign*.068,-1,0).x : 0;
         const strip: number[] = [];
         for (let j=0;j<=cols;j++) {
           const u = j/cols;
-          const x = cockpit ? head-x1+(x1-x0)*u : x0+(x1-x0)*u;
-          const point = probe(x,y,sign*(f.ry+.32),0,-sign);
-          strip.push(vertex(x+(cockpit ? lift*.66 : 0),y,point.z+sign*lift,paint,cockpit&&paint!==SEAL));
+          const x = x0+(x1-x0)*u;
+          strip.push(vertex(x,y,probe(x,y,sign*(f.ry+.32))+sign*lift,paint));
           if (i && j) {
             tri(prev[j-1],prev[j],strip[j]); tri(prev[j-1],strip[j],strip[j-1]);
           }
@@ -206,16 +235,35 @@ export function glazeAircraft(g: THREE.BufferGeometry, type: AircraftType) {
       }
     }
     const x = c.door, floor = c.decks[0].floor;
-    patch(x-.55,x+.55,floor,floor+1.98,METAL,.014);
-    patch(x-.52,x+.52,floor+.03,floor+1.95,PAINT,.026);
-    patch(x-.10,x+.10,floor+1.25,floor+1.5,SEAL,.037);
-    patch(x-.16,x+.16,floor+.91,floor+.98,METAL,.04);
-    for (const [a,b] of [[0,.58],[.64,1.53],[1.59,2.60]]) {
-      patch(a,b,f.zc+.41,f.zc+1.26,SEAL,.028,true);
-      patch(a+.024,b-.042,f.zc+.46,f.zc+1.21,0x2e4966,.048,true);
+    // Door 1 is inset in the original taper. Reuse its eight boundary
+    // vertices. At the sill the contour follows the measured bridge lip.
+    const boundary=[...surround].filter(i=>sign*p.getZ(i)>0)
+      .sort((a,b)=>p.getX(a)-p.getX(b)||p.getY(a)-p.getY(b));
+    if (boundary.length!==9) throw Error('Missing A380 forward door stations');
+    const panel=(w:number,h:number,offset:number,lift:number,paint:number,glass=false)=>
+      contour.map(({u,v})=>{
+        const n=w<.15 ? 2.5 : 7;
+        const r=(Math.abs(u)**n+Math.abs(v)**n)**(-1/n);
+        const xx=x+w*u*r, y=floor+offset+h*v*r;
+        return vertex(xx,y,probe(xx,y,sign*(f.ry+.32))+sign*lift,paint,glass);
+      });
+    const corners=[7,8,5,2,1,0,3,6].map(k=>boundary[k]);
+    let trim=panel(.589,1.022,1.022,0,PAINT);
+    for (let j=0;j<8;j++) {
+      const a=corners[j],b=corners[(j+1)%8],mid=trim[2*j+1];
+      tri(a,b,mid);tri(a,mid,trim[2*j]);tri(b,trim[(2*j+2)%16],mid);
     }
+    for (const ring of [panel(.576,1.010,1.022,-.01,METAL),panel(.553,.993,1.022,-.013,SEAL),
+      panel(.538,.982,1.022,-.003,PAINT),panel(.113,.154,1.39,.003,PAINT),
+      panel(.103,.142,1.39,.004,METAL),panel(.089,.126,1.39,-.013,SEAL)]) {
+      stripe(trim,ring); trim=ring;
+    }
+    cap(panel(.089,.126,1.39,-.013,0x223446,true));
+    patch(x-.18,x+.18,floor+.885,floor+.977,METAL,.022);
+    patch(x-.12,x+.12,floor+.913,floor+.949,0x853128,.032);
   }
   material.dispose();
+  fitNose(f,{positions,indices,colours,slots},GLASS);
   g.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
   g.setAttribute('color',new THREE.Float32BufferAttribute(colours,3));
   g.setAttribute('slot',new THREE.Uint8BufferAttribute(slots,1));

@@ -1,19 +1,22 @@
 import { CylinderGeometry, Group, InstancedMesh, Matrix4, Mesh, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { AircraftLayer } from '../src/render/dynamic/aircraft-layer.ts';
-import { airframe, modelFit } from '../src/shared/airframe.ts';
+import { airframe, modelFit, OWN_MODEL } from '../src/shared/airframe.ts';
 import { Aircraft } from '../src/sim/airside/aircraft.ts';
 import type { Visit } from '../src/sim/airside/flights.ts';
 import { AIRCRAFT, AIRLINES } from '../src/sim/fleet.ts';
 import { critiqueAircraft } from '../tools/visual/aircraft-critic.ts';
 import { measureGlazing } from '../tools/visual/aircraft-glazing.ts';
+import { barrelRipple, measureA380Nose } from '../tools/visual/aircraft-nose.ts';
 import { boundaryGap, lateralSpeed, observeAircraft, replayGap } from '../tools/visual/aircraft-flight.ts';
-import { clearance, fans, gearClearance, panelMotion, readSurface, silhouette, wheelRoll, wingSections, type Surface } from '../tools/visual/aircraft-mesh.ts';
+import { clearance, ductIntrusions, fans, gearClearance, panelMotion, readSurface, silhouette, wheelRoll, wingSections, type Surface } from '../tools/visual/aircraft-mesh.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 import { once } from './helpers/once.ts';
 
 const type = AIRCRAFT.A320;
 const flights = once(observeAircraft);
+const fitted = once(()=>new AircraftLayer(loadModelsFromDisk([OWN_MODEL.A388,modelFit(type)!.id,modelFit(AIRCRAFT.B77W)!.id])));
+const shell=(id:string)=>(fitted().group.getObjectByName('aircraft-'+id) as InstancedMesh).geometry.clone();
 const parked = once(() => {
   const layer = new AircraftLayer(loadModelsFromDisk([modelFit(type)!.id]));
   const a = new Aircraft(1, {} as Visit, type, AIRLINES[0]);
@@ -43,9 +46,103 @@ describe('fitted aircraft in motion', () => {
     }
     const physical = ['Flight coverage', 'Wing silhouette', 'Runway contact', 'Touchdown', 'Flare', 'Rotation', 'Intakes',
       'Tyre count', 'Wheel stations', 'Tyre shape', 'All tyres down', 'Gear retraction', 'Rolling hubs', 'Fan motion',
-      'Flaps', 'Spoilers', 'Flight continuity', 'Time coherence', 'Flight deck glazing', 'Cabin glazing'];
+      'Flaps', 'Spoilers', 'Flight continuity', 'Time coherence', 'Flight deck glazing', 'Cabin glazing', 'Window reveals',
+      'Fan clearance', 'Forebody sections', 'Radome curvature', 'Flight deck panels', 'Barrel straightness'];
     const report = critiqueAircraft(evidence);
     expect(report.findings.filter(f => physical.includes(f.check) && f.severity !== 'pass')).toEqual([]);
+  });
+
+  it('distinguishes a cone from a rounded A380 nose with identical endpoints',()=>{
+    const body=shell('A388'), clean=measureA380Nose(body);
+    expect(clean).toMatchObject({sections:12,open:0,panels:6,visible:6});
+    expect(clean.error).toBeLessThan(.18);
+    const p=body.getAttribute('position'), tip=AIRCRAFT.A388.length/2;
+    for(let i=0;i<p.count;i++) {
+      const d=tip-p.getX(i);
+      if (d>=1.5) continue;
+      const u=Math.max(0,d/1.5);
+      p.setY(i,5.8+(p.getY(i)-5.8)*Math.sqrt(u));
+      p.setZ(i,p.getZ(i)*Math.sqrt(u));
+    }
+    const damaged=measureA380Nose(body);
+    expect(damaged.error).toBeGreaterThan(.18);
+    expect(damaged.metrics.every(m=>m.angle<12 && m.ratio<.42)).toBe(true);
+    const evidence=structuredClone(flights());
+    const aircraft=evidence.data.find(d=>d.id==='A388')!;
+    aircraft.nose=damaged;
+    const failed=critiqueAircraft(evidence).findings.filter(f=>f.severity==='fail').map(f=>f.check);
+    expect(failed).toEqual(expect.arrayContaining(['Radome curvature','Forebody sections']));
+  });
+
+  it('finds a split or doubled seam and independently counts each of the six exposed panes',()=>{
+    const body=shell('A388'),p=body.getAttribute('position'),col=body.getAttribute('color'),t=body.index!;
+    const all=Array.from(t.array);
+    const i=all.findIndex((v,i)=>i%3===0 && p.getX(v)>35.2);
+    expect(i).toBeGreaterThan(0);
+    body.setIndex([...all.slice(0,i),...all.slice(i+3)]);
+    expect(measureA380Nose(body).open).toBe(3);
+    body.setIndex([...all,...all.slice(i,i+3)]);
+    expect(measureA380Nose(body).open).toBe(3);
+    body.setIndex(all);
+    for(let i=0;i<p.count;i++) if(p.getX(i)>31 && p.getZ(i)>0) col.setXYZ(i,.8,.8,.8);
+    expect(measureA380Nose(body)).toMatchObject({open:0,panels:3,visible:3});
+  });
+
+  it('finds a local dent in the upper window belt between two true barrel sections',()=>{
+    const body=shell('A388'), p=body.getAttribute('position');
+    // The straight gasket edge crosses the barrel facet by about 1.1 mm.
+    // Hold that join below 2 mm, stricter than the 10 mm panel screen.
+    expect(barrelRipple(body)).toBeLessThan(.002);
+    for(let i=0;i<p.count;i++) if(Math.abs(p.getX(i)-10)<.45 && p.getY(i)>10.48 && p.getZ(i)>0) {
+      p.setZ(i,p.getZ(i)-.09);
+    }
+    expect(barrelRipple(body)).toBeGreaterThan(.06);
+  });
+
+  it('reports the height of the barrel independently of local nose shape',()=>{
+    const body=shell('A388');
+    const before=measureA380Nose(body);
+    body.translate(0,.7,0);
+    const after=measureA380Nose(body);
+    expect(after.error).toBeCloseTo(before.error,5);
+    expect(after.shoulder).toBeCloseTo(before.shoulder,5);
+    expect(after.datum-before.datum).toBeCloseTo(.7,5);
+    const evidence=structuredClone(flights());
+    const d=evidence.data.find(d=>d.id==='A388')!;
+    const shoulder=()=>critiqueAircraft(evidence).findings.find(f=>f.check==='Shoulder and barrel');
+    d.nose={...after,shoulder:.04,datum:.07};
+    expect(shoulder()?.severity).toBe('pass');
+    d.nose.datum=.36;
+    expect(shoulder()?.severity).toBe('warn');
+    d.nose.datum=0;
+    d.nose.shoulder=.34;
+    expect(shoulder()?.severity).toBe('warn');
+  });
+
+  it('catches a lone blank window, a missing upper reveal and a fixed duct at blade-tip radius',()=>{
+    const type=AIRCRAFT.B39M, original=shell(type.id), p=original.getAttribute('position');
+    const clean=measureGlazing(original,type);
+    expect(clean).toMatchObject({panels:[40,40],gaps:0,missing:0});
+    const blank=original.clone(), paint=blank.getAttribute('color');
+    const inPane=(i:number)=>Math.abs(p.getX(i)-1.77)<.15 && p.getZ(i)>1.8;
+    for(let i=0;i<p.count;i++) if(inPane(i)) paint.setXYZ(i,.8,.8,.8);
+    expect(measureGlazing(blank,type).gaps).toBe(1);
+    const toKeep:number[]=[], t=original.index!;
+    for(let i=0;i<t.count;i+=3) {
+      const vertices=[t.getX(i),t.getX(i+1),t.getX(i+2)];
+      if (!vertices.every(inPane)||!vertices.some(j=>p.getY(j)>4.61)) toKeep.push(...vertices);
+    }
+    original.setIndex(toKeep);
+    expect(measureGlazing(original,type).missing).toBe(1);
+
+    const wide=AIRCRAFT.B77W, inlet=shell(wide.id);
+    expect(ductIntrusions(inlet,wide)).toBe(0);
+    const e=airframe(wide).sides[0].engines[0];
+    const positions=inlet.getAttribute('position');
+    const obstruction=[[.64,-.11],[.64,.11],[.8,0]];
+    for (const [k,[dy,dz]] of obstruction.entries()) positions.setXYZ(inlet.index!.getX(k),
+      e.front-.55*e.radius,e.z+e.radius*dy,e.y+e.radius*dz);
+    expect(ductIntrusions(inlet,wide)).toBeGreaterThan(0);
   });
 
   it('catches hidden cockpit glass and a missing window belt on just one side', () => {

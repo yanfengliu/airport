@@ -2,7 +2,6 @@
 // (+X port, +Y up, +Z forward), before fitting to span, height and length. Keep the
 // measured door, wheel, cabin and wing-root stations used by the simulation.
 import * as THREE from 'three';
-import { cabinOf } from '../../shared/cabin.ts';
 import type { AircraftType } from '../../sim/fleet.ts';
 import type { AircraftGeometry } from './aircraft.ts';
 import type { Model } from './library.ts';
@@ -79,21 +78,12 @@ export function fittedJet(model: Model, type: AircraftType, fit: { mid: number; 
   const panel = wide ? 13.5 : 8;
   const wingEnd = wide ? 30 : 17.62;
   const offset = (wingEnd - joint) * (wide ? 0.72 : 0.29);
-  // Keep the glazed recess closest to each row, and fit a body-coloured
-  // plug in the remaining openings. The sidewall already has the reveals.
-  const paneAt = (z: number) => Math.round((z + 9.72) / 0.53);
-  const panes = new Set(cabinOf(type).decks[0].seats.map(seat => paneAt(seat.x / fit.along + fit.mid)));
-  const skin = new THREE.Color().fromBufferAttribute(color, Array.from(slot.array).indexOf(0));
   const shade = new THREE.Color();
   const fins = new Set<number>();
   for (let i = 0; i < position.count; i++) {
     let x = position.getX(i), y = position.getY(i), z = position.getZ(i), s = slot.getX(i);
     const out = Math.abs(x), side = Math.sign(x);
     shade.fromBufferAttribute(color, i);
-    if (!wide && s === 4 && z < 12 && !panes.has(paneAt(z))) {
-      s = 0;
-      shade.copy(skin);
-    }
     if ((type.id === 'A359' || type.id === 'BCS3') && s === 3 && z > (wide ? 27 : 15)) {
       // Dark surround to the cockpit glazing.
       shade.setHex(0x182330);
