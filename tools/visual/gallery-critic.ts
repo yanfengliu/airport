@@ -32,10 +32,17 @@ const ordered = (times: number[]) => times.every((t,i) => Number.isFinite(t) && 
 const lenses = ['seat', 'wide', 'oblique'];
 const names = ['Seat level', 'Overhead', 'Diagonal'];
 const iso = (stamp: string) => Number.isFinite(Date.parse(stamp)) && new Date(stamp).toISOString() === stamp;
+// Decimal seconds such as 17.4 can land a single rounding step short
+// of frame 435. Round only after checking the distance to a tick.
+function wholeFrames(seconds: number, fps: number) {
+  const count = seconds*fps, nearest = Math.round(count);
+  return Number.isSafeInteger(nearest) && Math.abs(count-nearest) < 1e-8 ? nearest : NaN;
+}
+
 function timeline({ duration = 0, fps = 0, moments = [] }: Story) {
-  return duration > 0 && Number.isInteger(fps) && fps > 0 && Number.isInteger(duration*fps) && moments[0]?.[0] === 0 &&
+  return duration > 0 && Number.isInteger(fps) && fps > 0 && wholeFrames(duration,fps) > 0 && moments[0]?.[0] === 0 &&
     ordered(moments.map(m => m[0])) && moments.every(([t,label]) =>
-      t < duration && Math.abs(t*fps - Math.round(t*fps)) < 1e-8 && nonempty(label));
+      t < duration && wholeFrames(t,fps) >= 0 && nonempty(label));
 }
 
 // Only literal, local, ordinary files. Reject Windows drives, encoded traversal and junctions.
@@ -135,7 +142,7 @@ export function critiqueGallery(directory: string, build?: readonly string[]) {
         const v = replay.views[i], r = rec.views[lens], a = r.camera.anchor;
         return v.name === names[i] && v.film === folder+r.video && r.video === lens+'.webm' && r.poster === lens+'.png' &&
           v.frames.length === 1 && v.frames[0].file === folder+r.poster && v.frames[0].ms === r.posterMs &&
-          tick(r.posterMs) && r.frames === duration*fps && a.flight === rec.flight && a.gate === rec.gate &&
+          tick(r.posterMs) && r.frames === wholeFrames(duration,fps) && a.flight === rec.flight && a.gate === rec.gate &&
           a.seed === rec.seed && a.seat === rec.target && same(a.blockers,anchor.blockers) &&
           same(a.door,anchor.door) && same(a.entered,rec.enteredBeforeClip);
       }), replay.views.length,'Matching seat, overhead and diagonal films, posters and passenger records',

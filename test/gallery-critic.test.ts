@@ -90,6 +90,19 @@ test('a newer airfield film keeps the boarding alias and has an independent film
   expect(critiqueGallery(f.gallery,build).summary.fail).toBeGreaterThan(0);
 }));
 
+test('17.4 seconds at 25 fps is exactly 435 pictures, with a final cue at 17.36', () => withGallery(f => {
+  f.replay.duration = f.receipt.video.durationSeconds = 17.4;
+  f.receipt.durationMs = 17400;
+  for (const r of Object.values(f.receipt.views)) r.frames = 435;
+  f.replay.moments.push([17.36,'Last visible frame']);
+  f.publish();
+  expect(critiqueGallery(f.gallery,build).summary.fail).toBe(0);
+  f.replay.duration = f.receipt.video.durationSeconds = 17.401;
+  f.receipt.durationMs = 17401;
+  f.publish();
+  expect(critiqueGallery(f.gallery,build).summary.fail).toBeGreaterThan(0);
+}));
+
 const faults: Record<string,(f: ReturnType<typeof publication>)=>void> = {
   'duplicate story': f => f.data.stories.push({...f.still}),
   'stale order': f => f.data.stories.reverse(),
