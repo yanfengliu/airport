@@ -2,8 +2,7 @@
 // posts. Reuse the same lane fitter, skin rows and luggage batches as the
 // terminal. A centre-to-centre distance misses both the web and the base.
 import { pathToFileURL } from 'node:url';
-import { Box3, DirectionalLight, Matrix4, PerspectiveCamera, Ray, Triangle, Vector3,
-  type BufferGeometry, type InstancedMesh, type Mesh } from 'three';
+import { DirectionalLight, Matrix4, PerspectiveCamera, Vector3, type InstancedMesh, type Mesh } from 'three';
 import { Obstacles } from '../../src/sim/behaviour/walking/obstacles.ts';
 import { CONFIG } from '../../src/sim/config.ts';
 import { carryOnKey } from '../../src/sim/terminal/inspect.ts';
@@ -13,12 +12,12 @@ import { ServiceQueue } from '../../src/sim/terminal/queue.ts';
 import { PeopleLayer, TRAVELLERS } from '../../src/render/dynamic/people-layer.ts';
 import { WalkingCrowd } from '../../src/render/dynamic/gait-crowd.ts';
 import { claimPalm } from '../../src/render/models/claim-motion.ts';
-import type { Model } from '../../src/render/models/library.ts';
 import { checkedStyle, CHECKED_STYLES, personalStyle, pulledGrip, travelModel } from '../../src/render/models/luggage.ts';
 import { fitQueue, queueMesh } from '../../src/render/static/checkin-queue.ts';
 import { STANCHIONS } from '../../src/render/static/interiors.ts';
 import { loadModelsFromDisk } from '../../test/helpers/models.ts';
 import { results, type Finding } from './critic-result.ts';
+import { crosses, Surface } from './walker-surface.ts';
 
 // Seed 7, departures level 1, check-in 132, 08:30:00. Half-second samples
 // on 62cdb73 before the change to aircraft taxiing. Repeat the stop for 1.5 s.
@@ -34,88 +33,7 @@ const path = [
 ];
 const serial = 1530, checked = 2273;
 const rate = 30, duration = 10.5;
-const matrix = new Matrix4(), second = new Vector3(), sample = new Vector3();
-
-function skin(a: Float32Array, k: number, x: number, y: number, z: number, v: Vector3) {
-  v.set(a[k]*x + a[k+1]*y + a[k+2]*z + a[k+3],
-    a[k+4]*x + a[k+5]*y + a[k+6]*z + a[k+7], a[k+8]*x + a[k+9]*y + a[k+10]*z + a[k+11]);
-}
-
-class Surface {
-  readonly geometry: BufferGeometry;
-  readonly bounds = new Box3();
-  private readonly points: Vector3[];
-
-  constructor(geometry: BufferGeometry) {
-    this.geometry = geometry;
-    this.points = Array.from({ length: geometry.attributes.position.count }, () => new Vector3());
-  }
-
-  place(at: Matrix4) {
-    this.bounds.makeEmpty();
-    const p = this.geometry.attributes.position;
-    for (let i = 0; i < p.count; i++) this.bounds.expandByPoint(this.points[i].fromBufferAttribute(p, i).applyMatrix4(at));
-    return this;
-  }
-
-  pose(model: Model, row: number, at: Matrix4, lean: number, hip: number) {
-    const { position, bone, portrait } = this.geometry.attributes;
-    const c = Math.cos(lean), s = Math.sin(lean), a = model.poses!, first = model.info.bones! * row;
-    this.bounds.makeEmpty();
-    for (let i = 0; i < position.count; i++) {
-      const x = position.getX(i), y = position.getY(i), z = position.getZ(i), b = bone.getX(i);
-      const v = this.points[i], code = portrait?.getW(i) ?? 0;
-      skin(a, 12 * (first + b), x, y, z, v);
-      // Two-joint seams on the detailed coat. Match cloth-skin.ts.
-      if (code > 0 && code < 8388608 && b < 22) {
-        skin(a, 12 * (first + Math.floor(code / 256)), x, y, z, second);
-        v.lerp(second, (code % 256) / 255);
-      }
-      if (lean && ((b >= 1 && b <= 13) || b >= 22)) {
-        const dy = v.y - hip;
-        v.y = hip + c * dy - s * v.z;
-        v.z = s * dy + c * v.z;
-      }
-      this.bounds.expandByPoint(v.applyMatrix4(at));
-    }
-  }
-
-  within(bounds: Box3, excludeGrip: boolean) {
-    const { index, attributes } = this.geometry, p = this.points;
-    const faces: { face: Triangle; box: Box3 }[] = [];
-    let box = new Box3();
-    for (let i = 0, n = index?.count ?? p.length; i < n; i += 3) {
-      const j = index ? index.getX(i) : i;
-      if (excludeGrip && attributes.bone.getX(j) === 13) continue;
-      const a = p[j], b = p[index ? index.getX(i+1) : i+1], c = p[index ? index.getX(i+2) : i+2];
-      box.makeEmpty().expandByPoint(a).expandByPoint(b).expandByPoint(c);
-      if (!box.intersectsBox(bounds)) continue;
-      faces.push({ face: new Triangle(a, b, c), box });
-      box = new Box3();
-    }
-    return faces;
-  }
-}
-
-const ray = new Ray();
-function cuts(a: Vector3, b: Vector3, t: Triangle) {
-  ray.origin.copy(a);
-  ray.direction.subVectors(b, a);
-  return !!ray.intersectTriangle(t.a, t.b, t.c, false, sample) && sample.distanceToSquared(a) < ray.direction.lengthSq();
-}
-function enters(s: Triangle, t: Triangle) {
-  return cuts(s.a, s.b, t) || cuts(s.b, s.c, t) || cuts(s.c, s.a, t);
-}
-function crosses(a: Surface, b: Surface, excludeGrip = false) {
-  if (!a.bounds.intersectsBox(b.bounds)) return false;
-  const left = a.within(b.bounds, excludeGrip);
-  if (!left.length) return false;
-  const right = b.within(a.bounds, false);
-  for (const x of left) for (const y of right) {
-    if (x.box.intersectsBox(y.box) && (enters(x.face, y.face) || enters(y.face, x.face))) return true;
-  }
-  return false;
-}
+const matrix = new Matrix4(), sample = new Vector3();
 
 export function recordQueue(close = false, carryOn = false, checkedKey = checked) {
   const models = loadModelsFromDisk([...TRAVELLERS.map(t => t[0]), ...CHECKED_STYLES, STANCHIONS]);
