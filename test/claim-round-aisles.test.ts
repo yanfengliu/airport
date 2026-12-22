@@ -14,6 +14,24 @@ import { once } from './helpers/once.ts';
 const airport = once(() => new Sim(loadLayoutFromDisk(), {seed: 7, startTime: 0, people: true}).terminals!);
 const floor = FLOOR.arrivals;
 
+it('checks both ends of short walks over a tile boundary, including after replacing the islands', () => {
+  const aisles = new ClaimAisles({ buildings: [], pois: [], areas: [], closed: [] });
+  const hall = { outer: [-100,-100,100,-100,100,100,-100,100] };
+  const grid = new NavGrid([hall], 2.5, CONFIG.walking.way);
+  const fit = (x: number, y: number) =>
+    aisles.includeCarousels([{ x, y, length: 12, width: 4, floor, place: 0, level: 0, heading: 0 }], grid, WALL_THROUGH);
+  // The starting cell contains no part of the island beyond its northeast corner.
+  fit(-24, 35);
+  expect(aisles.clear(-33, 31, -15, 39)).toBe(false);
+  expect(aisles.clear(-15, 39, -33, 31)).toBe(false);
+  expect(aisles.clear(-24, 35, -24, 35)).toBe(false);
+  fit(40, -29);
+  expect(aisles.clear(-33, 31, -15, 39)).toBe(true);
+  expect(aisles.clear(31, -33, 49, -25)).toBe(false);
+  expect(aisles.clear(40, -90, 40, 90)).toBe(false);
+  expect(aisles.clear(48, -90, 48, 90)).toBe(true);
+});
+
 it('widens the search when the only path is all the way around a long island', () => {
   const hall = { outer: [-60,-8,60,-8,60,8,-60,8] };
   const aisles = new ClaimAisles({ buildings: [], pois: [], areas: [], closed: [] });

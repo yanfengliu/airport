@@ -5,21 +5,26 @@
 // logistics system + personnel built for it.").
 
 import { describe, expect, it } from 'vitest';
-import { samplePath3D } from '../src/shared/baggage-network.ts';
+import { buildPath3D, samplePath3D } from '../src/shared/baggage-network.ts';
 import { claimBeltPoint } from '../src/shared/claim-belt.ts';
 import { pointInFlatRing } from '../src/shared/geo.ts';
 import { pavingOf } from '../src/shared/paving.ts';
 import { BaggageLogisticsLayer } from '../src/render/dynamic/baggage-logistics-layer.ts';
 import { buildBaggageHalls, buildCheckinCollectors, buildClaimFeeders } from '../src/render/static/baggage-halls.ts';
+import { Rng } from '../src/sim/rng.ts';
 import { Sim } from '../src/sim/sim.ts';
+import { BaggageLogistics } from '../src/sim/terminal/baggage-logistics.ts';
 import { DESK_FROM_PASSENGER } from '../src/sim/terminal/fittings.ts';
 import { FLOOR } from '../src/sim/terminal/plan.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
+import { once } from './helpers/once.ts';
 import { overlap, rectangleAt } from './helpers/rectangles.ts';
 
 const layout = loadLayoutFromDisk();
 const models = loadModelsFromDisk();
+const network = once(() => new Sim(layout, { seed: 7, startTime: 0, roads: false, people: true }).terminals!.baggageLogistics.network);
+const yard = () => new BaggageLogistics(network(), new Rng(7), () => undefined, () => '', 0);
 
 describe('SFO visible end-to-end baggage lifecycle, logistics and personnel', () => {
   it('sites all five SFO BHS halls cleanly inside their real terminal buildings with zero overlaps and connected OSM apron roads', () => {
@@ -381,6 +386,67 @@ describe('SFO visible end-to-end baggage lifecycle, logistics and personnel', ()
     expect(staticCartHits).toBe(0);
     expect(bagOverlaps).toBe(0);
   }, 90_000);
+
+  it('allows tangent cart envelopes and blocks overlapping ones, including on an oblique road', () => {
+    const starts = (angle: number, spacing: number) => {
+      const log = yard();
+      const c = Math.cos(angle), s = Math.sin(angle);
+      for (const [id, offset] of [[1, 0], [2, spacing]]) {
+        log.onInboundClaimBag(id, id, 7, 1, 200);
+        // Position the first train on y = 0 after the lane offset on the eastbound road.
+        const at = (d: number) => ({ x: 6000 + d * c - offset * s, y: 1.45 + d * s + offset * c, h: 0 });
+        log.tugs().at(-1)!.drivePath = buildPath3D([at(0), at(120)]);
+      }
+      log.step(1);
+      log.step(1.5);
+      expect(log.tug(1)!.visible).toBe(true);
+      return log.tug(2)!.visible;
+    };
+    expect(starts(0, 2.04)).toBe(true);
+    for (const heading of [0, 0.75, -1.25]) {
+      expect(starts(heading, 2.04 - 1e-7)).toBe(false);
+      expect(starts(heading, 2.04 + 1e-7)).toBe(true);
+    }
+  });
+
+  it('lets a delayed tug train out on the first clear tick after the vehicle ahead departs', () => {
+    const scene = () => {
+      const log = yard();
+      // Isolate a straight service road from the airport's stationary makeup carts.
+      const path = (from: number, to: number) => buildPath3D([{ x: 6000 + from, y: 100, h: 0 }, { x: 6000 + to, y: 100, h: 0 }]);
+      for (const [id, ready] of [[1, 35], [2, 155], [3, 190], [4, 245]]) {
+        log.onInboundClaimBag(id, id, 7, 1, ready);
+        const t = log.tugs().at(-1)!;
+        t.approachPath = path(-20, 0);
+        t.drivePath = path(0, id === 1 ? 24 : 160);
+        t.returnPath = path(24, 64);
+      }
+      return log;
+    };
+    const queued = scene();
+    const fresh = scene();
+    let waiting = 0, behind = 0, cleared = 0, emerged = 0;
+    for (let i = 2; i <= 265; i += 1) {
+      if ([49, 50, 87, 88, 155].includes(i)) continue;
+      // Same coordinates on new paths force every collision query to start afresh.
+      for (const tug of fresh.tugs()) {
+        tug.drivePath = { ...tug.drivePath };
+        tug.returnPath = { ...tug.returnPath };
+      }
+      queued.step(i / 2);
+      fresh.step(i / 2);
+      expect(queued.tugs()).toEqual(fresh.tugs());
+      const second = queued.tug(2)!;
+      const last = queued.tug(4)!;
+      if (second.visible && second.blockedTicks > 0) waiting = Math.max(waiting, second.blockedTicks);
+      if (!last.visible) behind = Math.max(behind, last.blockedTicks);
+      if (waiting > 18 && second.visible && !second.blockedTicks && !cleared) cleared = i / 2;
+      if (behind >= 3 && last.visible && !emerged) emerged = i / 2;
+    }
+    expect(cleared).toBeGreaterThan(0);
+    expect(emerged).toBeGreaterThanOrEqual(cleared);
+    expect(queued.tug(1)).toBeUndefined();
+  });
 
   it('is strictly deterministic on identical seeds', () => {
     const run = () => {

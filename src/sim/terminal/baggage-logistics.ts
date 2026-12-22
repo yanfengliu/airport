@@ -332,23 +332,40 @@ interface TugObb {
   hw: number;
 }
 
+/** A queued train often tries the same move again. Keep the box that
+ * collided and the slot where we found an obstacle on the previous try. */
+interface HeldMove {
+  tug: ApronTugTrip;
+  path: Path3D;
+  dist: number;
+  offset: number;
+  hitch: number;
+  slot: number;
+  box: TugObb;
+}
+
+// One hint per live trip. The first query after restoring an opening simply
+// checks the grid in full, as for a newly dispatched trip.
+const heldMoves = new WeakMap<ApronTugTrip, HeldMove>();
+type SkippedSamples = { cab?: HeldMove; cart?: HeldMove };
+
 /** Zero-allocation 2D Separating Axis Theorem check between two oriented boxes. */
 function obbOverlap(a: TugObb, b: TugObb): boolean {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const maxR = a.hl + a.hw + b.hl + b.hw;
   if (dx * dx + dy * dy > maxR * maxR) return false;
-  const testAxis = (nx: number, ny: number): boolean => {
-    const d = Math.abs(dx * nx + dy * ny);
-    const ra = a.hl * Math.abs(a.c * nx + a.s * ny) + a.hw * Math.abs(-a.s * nx + a.c * ny);
-    const rb = b.hl * Math.abs(b.c * nx + b.s * ny) + b.hw * Math.abs(-b.s * nx + b.c * ny);
-    return d < ra + rb;
-  };
+  // The same four projections in both directions. Keep the actual squared
+  // axis lengths and the original grouping at a just-touching boundary.
+  const along = Math.abs(a.c * b.c + a.s * b.s);
+  const across = Math.abs(a.c * b.s - a.s * b.c);
+  const aa = a.c * a.c + a.s * a.s;
+  const bb = b.c * b.c + b.s * b.s;
   return (
-    testAxis(a.c, a.s) &&
-    testAxis(-a.s, a.c) &&
-    testAxis(b.c, b.s) &&
-    testAxis(-b.s, b.c)
+    Math.abs(dx * a.c + dy * a.s) < a.hl * aa + (b.hl * along + b.hw * across) &&
+    Math.abs(dy * a.c - dx * a.s) < a.hw * aa + (b.hl * across + b.hw * along) &&
+    Math.abs(dx * b.c + dy * b.s) < a.hl * along + a.hw * across + b.hl * bb &&
+    Math.abs(dy * b.c - dx * b.s) < a.hl * across + a.hw * along + b.hw * bb
   );
 }
 
@@ -1476,9 +1493,10 @@ export class BaggageLogistics {
     return idx;
   }
 
-  private obbClearInGrid(obb: TugObb): boolean {
-    // Max possible center-to-center overlap distance is 2 * (1.88 + 1.02) = 5.80 m < TUG_GRID_CELL * 0.5 (6.0 m):
-    // so an OBB can ONLY intersect its own cell + at most 1 neighbor in X and 1 in Y (<= 4 buckets vs 9, 100% exact!).
+  /** First overlapping box in the current grid, or -1 if the way is clear. */
+  private tugObstruction(obb: TugObb): number {
+    // Even the largest boxes can overlap only within 2 × (1.88 + 1.02) m.
+    // That is less than half a cell, so four buckets cover every candidate.
     const gx = obb.x * TUG_INV_CELL;
     const gy = obb.y * TUG_INV_CELL;
     const cx = Math.floor(gx);
@@ -1501,13 +1519,55 @@ export class BaggageLogistics {
         while (idx >= 0) {
           if (active[idx]) {
             const other = nodes[idx];
-            if (other.tugId !== myId && obbOverlap(obb, other)) return false;
+            if (other.tugId !== myId && obbOverlap(obb, other)) return idx;
           }
           idx = next[idx];
         }
       }
     }
-    return true;
+    return -1;
+  }
+
+  private canPlaceTug(
+    tug: ApronTugTrip, path: Path3D, dist: number, offset: number,
+    skipped: SkippedSamples,
+  ): boolean {
+    const hitch = tug.wide ? HITCH_DOLLY : HITCH_CART;
+    const queued = tug.blockedTicks >= 2;
+    const held = queued ? heldMoves.get(tug) : undefined;
+    // The same distance and offset on a fixed path give the same box. Its
+    // previous obstacle may have moved or left the grid. A different vehicle
+    // can now occupy that slot. Always retest the live box before waiting.
+    if (held && held.path === path && held.dist === dist && held.offset === offset && held.hitch === hitch) {
+      const other = this.tugNodes[held.slot];
+      if (other && this.tugNodeActive[held.slot] && other.tugId !== tug.id && obbOverlap(held.box, other)) {
+        skipped.cab = held;
+        if (dist >= hitch) skipped.cart = held;
+        return false;
+      }
+    }
+    skipped.cab = undefined;
+    if (dist >= hitch) skipped.cart = undefined;
+    this.evaluateTugAt(tug, path, dist, offset);
+    if (tug.visible) {
+      // Reject a backwards step on the inside of a tight corner.
+      const mdx = this.candPose.x - tug.x;
+      const mdy = this.candPose.y - tug.y;
+      const mlenSq = mdx * mdx + mdy * mdy;
+      if (mlenSq > 0.0025) {
+        const dot = mdx * this.candPose.cabC + mdy * this.candPose.cabS;
+        if (dot < 0 || dot * dot < 0.01 * mlenSq) return false;
+      }
+    }
+    let box = this.candCabObb;
+    let slot = this.tugObstruction(box);
+    if (slot < 0) {
+      box = this.candCartObb;
+      slot = this.tugObstruction(box);
+      if (slot < 0) return true;
+    }
+    if (queued) heldMoves.set(tug, { tug, path, dist, offset, hitch, slot, box: { ...box } });
+    return false;
   }
 
   /**
@@ -1661,8 +1721,6 @@ export class BaggageLogistics {
     const maxSpeed = CONFIG.baggageLogistics.tugSpeed;
 
     // Determine target lifecycle phase & leg for every tug first; retire completed tugs cleanly.
-    const activeTugs = this.activeTugsScratch;
-    activeTugs.length = 0;
     const legChanged = this.legChangedScratch;
     legChanged.clear();
     for (let i = this.tugsList.length - 1; i >= 0; i -= 1) {
@@ -1790,25 +1848,26 @@ export class BaggageLogistics {
           const k = `${tug.visitId}:${tug.carousel}`;
           if (this.inboundTugIndex.get(k) === tug) this.inboundTugIndex.delete(k);
         }
-      } else {
-        activeTugs.push(tug);
       }
     }
 
-    // `tugsList` is monotonically ascending by `id`; reverse `activeTugs` in O(N) instead of O(N log N) sort!
-    activeTugs.reverse();
-
-    // Pass 1: Seed ALL static BHS make-up carts (tugId = -1) AND all already-visible tugs' CURRENT (cab, cart) OBBs
-    // into the spatial grid BEFORE any tug moves! By induction -> ZERO tug-tug and ZERO tug-static-cart overlaps!
+    // Put every static cart and visible train in the grid before any tug moves.
+    const activeTugs = this.activeTugsScratch;
     const activeEntries = this.activeEntriesScratch;
-    activeEntries.length = activeTugs.length;
+    // The trip list is already in dispatch order. A surviving trip at the same
+    // index still owns its two boxes and driver. Refresh only the changed slots.
+    const trips = this.tugsList;
+    activeEntries.length = activeTugs.length = trips.length;
     for (let i = 0; i < this.staticCartObbs.length; i += 1) {
       this.insertObb(this.staticCartObbs[i]);
     }
     for (let i = 0; i < activeTugs.length; i += 1) {
-      const tug = activeTugs[i];
-      const entry = this.tugObbs.get(tug.id)!;
-      activeEntries[i] = entry;
+      const tug = trips[i];
+      if (activeTugs[i] !== tug) {
+        activeTugs[i] = tug;
+        activeEntries[i] = this.tugObbs.get(tug.id)!;
+      }
+      const entry = activeEntries[i];
       if (!tug.visible || tug.phase === 'atStandWork') {
         entry.cabSlot = -1;
         entry.cartSlot = -1;
@@ -1819,6 +1878,7 @@ export class BaggageLogistics {
       entry.cartSlot = this.insertObb(entry.cart);
     }
 
+    const skipped: SkippedSamples = {};
     // Pass 2: Advance moving tugs strictly forward if their candidate (cab, cart) OBBs clear every other tug in the spatial grid.
     for (let i = 0; i < activeTugs.length; i += 1) {
       const tug = activeTugs[i];
@@ -1849,8 +1909,7 @@ export class BaggageLogistics {
         if (legChanged.has(tug.id)) continue;
         // Only emerge onto the apron road when the spawn point has ZERO OBB overlap with all visible tugs and static carts!
         const spawnDist = Math.min(legEnd, tug.activeLeg === 'drive' && tug.kind === 'outbound' ? 4.0 : 0);
-        this.evaluateTugAt(tug, path, spawnDist, APRON_LANE_OFFSET);
-        if (this.obbClearInGrid(this.candCabObb) && this.obbClearInGrid(this.candCartObb)) {
+        if (this.canPlaceTug(tug, path, spawnDist, APRON_LANE_OFFSET, skipped)) {
           tug.visible = true;
           tug.blockedTicks = 0;
           this.commitTugPose(tug, entry, spawnDist, true);
@@ -1868,16 +1927,7 @@ export class BaggageLogistics {
         const frac = ti === 0 ? 1.0 : ti === 1 ? 0.5 : 0.2;
         const candDist = Math.min(legEnd, tug.dist + maxStep * frac);
         if (candDist <= tug.dist + 0.01 && legEnd > tug.dist + 0.01) continue;
-        this.evaluateTugAt(tug, path, candDist, laneOff);
-        // Prevent tiny inner-corner offset cusps from ever moving opposite to cab.heading!
-        const mdx = this.candPose.x - tug.x;
-        const mdy = this.candPose.y - tug.y;
-        const mlenSq = mdx * mdx + mdy * mdy;
-        if (mlenSq > 0.0025) {
-          const dot = mdx * this.candPose.cabC + mdy * this.candPose.cabS;
-          if (dot < 0 || dot * dot < 0.01 * mlenSq) continue;
-        }
-        if (this.obbClearInGrid(this.candCabObb) && this.obbClearInGrid(this.candCartObb)) {
+        if (this.canPlaceTug(tug, path, candDist, laneOff, skipped)) {
           this.commitTugPose(tug, entry, candDist, false);
           tug.blockedTicks = 0;
           moved = true;
@@ -1893,6 +1943,12 @@ export class BaggageLogistics {
         }
       }
     }
+    // Opening images include scratch poses. Reproduce the last samples if
+    // skipped. Before the hitch fits on the path, only the cab is sampled,
+    // so the final cart sample may belong to an earlier train.
+    const { cab, cart } = skipped;
+    if (cart && cart !== cab) samplePath3DInto(cart.path, cart.dist - cart.hitch, this.poseB);
+    if (cab) this.evaluateTugAt(cab.tug, cab.path, cab.dist, cab.offset);
   }
 
   private clearBagGrid(): void {

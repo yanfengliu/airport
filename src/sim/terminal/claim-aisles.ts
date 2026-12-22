@@ -31,8 +31,38 @@ function bounds(points: Vec2[]) {
     south: Math.min(...points.map(p => p[1])), north: Math.max(...points.map(p => p[1]))};
 }
 
+type Island = { ring: Vec2[]; flat: Float64Array } & ReturnType<typeof bounds>;
+const groups = new WeakMap<Island[], Island[][]>();
+const CELL = 32;
+const SIDE = 32;
+
+// Wrap at 32 rows and columns. Distant islands that share a bucket
+// still have to pass the exact bounds test in clear().
+function bucket(x: number, y: number): number {
+  return (x & (SIDE - 1)) + (y & (SIDE - 1)) * SIDE;
+}
+
+/** Index the fitted islands by the southwest corner of a short walk's
+ * bounding box. Each bucket includes the next row and column as well.
+ * Replacing the islands gives the new layout its own index. */
+function group(islands: Island[]): Island[][] {
+  const cells: Island[][] = [];
+  for (const b of islands) {
+    const x = Math.floor(b.west / CELL) - 1, y = Math.floor(b.south / CELL) - 1;
+    const cols = Math.min(SIDE, Math.floor(b.east / CELL) - x + 1);
+    const rows = Math.min(SIDE, Math.floor(b.north / CELL) - y + 1);
+    for (let i = 0; i < cols; i++) {
+      for (let j = 0; j < rows; j++) {
+        (cells[bucket(x + i, y + j)] ??= []).push(b);
+      }
+    }
+  }
+  groups.set(islands, cells);
+  return cells;
+}
+
 export class ClaimAisles {
-  private islands: ({ring: Vec2[]; flat: Float64Array} & ReturnType<typeof bounds>)[] = [];
+  private islands: Island[] = [];
   private allWest = Infinity;
   private allEast = -Infinity;
   private allSouth = Infinity;
@@ -121,7 +151,13 @@ export class ClaimAisles {
     const minY = ay < by ? ay : by;
     const maxY = ay < by ? by : ay;
     if (maxX < this.allWest || minX > this.allEast || maxY < this.allSouth || minY > this.allNorth) return true;
-    const islands = this.islands;
+    let islands = this.islands;
+    const i = Math.floor(minX / CELL), j = Math.floor(minY / CELL);
+    if (Math.floor(maxX / CELL) <= i + 1 && Math.floor(maxY / CELL) <= j + 1) {
+      const cells = groups.get(islands) ?? group(islands);
+      islands = cells[bucket(i, j)];
+      if (!islands) return true;
+    }
     const dx = bx - ax;
     const dy = by - ay;
     const pointQuery = dx === 0 && dy === 0;
