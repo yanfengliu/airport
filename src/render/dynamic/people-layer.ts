@@ -4,6 +4,8 @@
 // suitcases they pull beside them. From further off people are small figures, a body and a head,
 // so that a whole terminal's crowd stays cheap to draw.
 
+import type { Stage } from '../stage.ts';
+import { VisibleSpace } from '../visible-space.ts';
 import { bridgeGain, bridgeLevels, lightTravellers } from '../bridge-light.ts';
 import * as THREE from 'three';
 import { carryOnKey } from '../../sim/terminal/inspect.ts';
@@ -299,6 +301,7 @@ export class PeopleLayer {
   private readonly bagParkMatrix = new THREE.Matrix4();
   /** The simulation's time as drawn, in seconds: for the idle clip and the bags on the claim belts. */
   private time = 0;
+  private readonly space = new VisibleSpace();
   /** What the camera looks at, and the square of how far round it people are characters (negative: nobody). */
   private nearX = 0;
   private nearY = 0;
@@ -615,7 +618,7 @@ export class PeopleLayer {
    * still while it is paused.
    */
   update(people: People, alpha: number, cameraDistance: number, focusX = 0, focusY = 0, time = 0, cabin?: OpenCabin,
-    lockers?: CabinLockers, flight?: SeatedFlight): void {
+    lockers?: CabinLockers, flight?: SeatedFlight, stage?:Pick<Stage,'camera'|'sun'>, tracked?:number): void {
     if (people.high > this.storeCap) this.growStore(people.high);
     this.pickPersonCount = 0;
     this.pickBagCount = 0;
@@ -650,7 +653,9 @@ export class PeopleLayer {
     this.cabin.end();
     this.bridgeWalkers.end();
     this.footShadows.update(this.crowds.values(), this.bridgeWalkers.file.values());
-    this.drawFar(people, alpha, visible);
+    const clip = visible && stage && cameraDistance <= NEAR && alpha>=0 && alpha<=1;
+    if (clip) this.space.begin(stage);
+    this.drawFar(people, alpha, visible, !!clip, tracked);
     this.checked.end();
     for (const crowd of this.crowds.values()) crowd.end();
     this.bags.end();
@@ -1142,7 +1147,23 @@ export class PeopleLayer {
     return kept;
   }
 
-  private drawFar(people: People, alpha: number, show: boolean): void {
+  // Far figures, unlike close characters, cast no shadows. Keep the
+  // full bridge turn, the followed party and both ends of a bench move.
+  // Leave a buffer for a family spreading out, turning or towing luggage,
+  // including an approach to a bench from up to 4.2 metres away.
+  private outOfView(people:People,id:number,x:number,y:number,h:number,tracked?:number):boolean {
+    if (people.serial[id]===tracked || people.bridge[id] || this.cabin.bridge.has(id)) return false;
+    const size=Math.max(1,people.size[id]);
+    if (this.space.containsCamera(x,y,h+1,10+1.5*size)) return false;
+    const seat=people.seat[id], positions=this.fittings?.seats;
+    if (seat>=0 && positions) for (let k=0; k<size; k++) {
+      const i=3*(seat+k);
+      if (i+2>=positions.length || this.space.containsCamera(positions[i],positions[i+1],h+1,7)) return false;
+    }
+    return true;
+  }
+
+  private drawFar(people: People, alpha: number, show: boolean, clip:boolean,tracked?:number): void {
     const seats = this.fittings?.seats;
     this.farBags.begin();
     let count = 0;
@@ -1154,6 +1175,7 @@ export class PeopleLayer {
         const y = people.py[id] + (people.y[id] - people.py[id]) * alpha;
         if (this.leftOut(people, id, x, y, alpha)) continue;
         const h = people.ph[id] + (people.h[id] - people.ph[id]) * alpha;
+        if (clip && this.outOfView(people,id,x,y,h,tracked)) continue;
         // Face the way they are moving; standing people face the way the simulation turns them.
         const dx = people.x[id] - people.px[id];
         const dy = people.y[id] - people.py[id];

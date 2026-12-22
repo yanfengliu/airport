@@ -7,6 +7,7 @@ import { apronCamera, cabinCamera, cabinMarker, cabinOffers, cabinPreset, cabinU
 import { cabinBar, cabinPointer } from '../ui/cabin-bar.ts';
 import { finishBuild } from '../shared/build-steps.ts';
 import { cabinOf } from '../shared/cabin.ts';
+import { decodeCarryOnKey } from '../sim/terminal/inspect.ts';
 import { AircraftLayer } from '../render/dynamic/aircraft-layer.ts';
 import { BaggageLogisticsLayer } from '../render/dynamic/baggage-logistics-layer.ts';
 import { BridgeLayer } from '../render/dynamic/bridge-layer.ts';
@@ -824,7 +825,9 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
       peopleLayer.counters = sim.terminals;
       peopleLayer.selectedCarryOn = hud.visible && selected?.kind === 'bag' && selected.id < 0 ? selected.id : undefined;
       peopleLayer.update(sim.terminals.people, owed / CONFIG.dt, camera.distance, camera.x, camera.y, poseTime, cabin,
-        aircraftLayer.cabinLockers, cabin?.seated ? { seats: cabin.seated, pose: cabinPose } : undefined);
+        aircraftLayer.cabinLockers, cabin?.seated ? { seats: cabin.seated, pose: cabinPose } : undefined,
+        stage, selected?.kind === 'person' ? selected.serial :
+          selected?.kind === 'bag' ? decodeCarryOnKey(selected.id)?.serial : undefined);
       if (inside !== 'off' && interiors) interiors.update(sim.terminals, poseTime, camera.distance, stage.camera.position, focus);
     }
     // Update city street pedestrians and building/yard life strictly from simulated time (0 pause drift).
