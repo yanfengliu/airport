@@ -166,18 +166,35 @@ export const CONFIG = {
   taxi: {
     /** Metres two parked aircraft keep between them, drawn at their true size, wings and all. */
     outlineGap: 1,
-    // Largest fleet spans that clear the mapped walls at D16, F12 and R102 and F9's gallery
-    // on the way into F11. Refit against every approach in test/stand-clearance.test.ts.
+    // Largest spans with room to steer onto D16 and clear the mapped walls
+    // at F12 and R102 and F9's gallery on the way into F11. Refit against
+    // every approach in test/stand-clearance.test.ts.
     apronSpan: { D16: 38, F11: 38, F12: 38, R102: 64.8 } as Readonly<Record<string, number>>,
     accel: 0.9,
     decel: 1.2,
-    pushbackSpeed: 2.1,
+    /** Tractor at a walking pace, measured at the swivelling nose pair.
+     * https://www.faa.gov/documentLibrary/media/Advisory_Circular/AC_65-9A.pdf#page=492 */
+    pushbackSpeed: 5 / 3.6,
+    /** Steering envelopes in degrees, used to discard physically implausible
+     * routes. The 757 has 65° full steering. The A380 has 70° powered and
+     * 60° under tow. The other types use fleet screening assumptions.
+     * https://www.boeing.com/content/dam/boeing/v2/airports/acaps/757_Rev_H.pdf#page=74
+     * https://www.fzt.haw-hamburg.de/pers/Scholz/dglr/hh/text_2008_06_05_LandingGear.pdf#page=12 */
+    steering: { powered: 70, tow: 75, wideTow: 60, b752: 65 },
+    /** Lateral acceleration at the main wheels (m/s²) and turn rate (rad/s).
+     * 0.133 g is a rapid-exit design reference, used here as a comfort target.
+     * https://www.airsafety.aero/getmedia/6a7b4810-a3e7-46a3-a6d8-2cdc26c0cbed/20250325_ALRE14_OTAC_139-34_190-16_191-1_Design_of_Aerodromes_Issue2.pdf#page=55 */
+    sideways: 1.3,
+    turnRate: 12 * Math.PI / 180,
     /** Seconds from the end of pushback until the aircraft taxis: engine start, tug away. */
     engineStart: [110, 200] as [number, number],
     /** Body length is padded by this much when reserving ground. */
     bodyMargin: 9,
     /** Aircraft queued for one runway before more are held at their stands. */
     queueLimit: 7,
+    /** Seconds before new, overlapping tow requests give way. Six minutes
+     * allows a long push and engine start before protecting the next turn. */
+    pushPriority: 6 * 60,
   },
 
   schedule: {

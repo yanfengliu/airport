@@ -1,7 +1,7 @@
 // Pose functions are evaluated at the displayed simulation instant. No deltas
 // accumulated by the renderer, so a pause, seek or dropped frame cannot spin
 // the hardware independently of the aircraft.
-import { pointAt } from '../../sim/airfield/path.ts';
+import { mainAxle } from '../../shared/aircraft-gear.ts';
 import type { Aircraft } from '../../sim/airside/aircraft.ts';
 import { approachPitch } from '../../sim/airside/flight.ts';
 import { CONFIG } from '../../sim/config.ts';
@@ -18,20 +18,6 @@ function run(t: number, duration: number) {
   return t*f*f*(1-.5*f);
 }
 
-const before = { x: 0, y: 0, heading: 0 }, after = { ...before };
-function steering(a: Aircraft, alpha: number, s: number, nose: number) {
-  const path = a.mover.path;
-  if (!path) return 0;
-  const reverse = path.shape.reversing;
-  const at = s - path.shape.front - (a.type.length/2 + (reverse ? nose : -nose));
-  pointAt(path, at-3, before);
-  pointAt(path, at+3, after);
-  const turn = a.heading-a.pheading;
-  const heading = a.pheading + alpha*Math.atan2(Math.sin(turn),Math.cos(turn));
-  const axis = Math.atan2(after.y-before.y,after.x-before.x) + (reverse ? Math.PI : 0) - heading;
-  return Math.max(-1.12, Math.min(1.12, Math.atan2(Math.sin(axis),Math.cos(axis))));
-}
-
 export function aircraftMotion(a: Aircraft, alpha: number, now: number, nose: number) {
   const { phase, visit, type } = a;
   const alt = a.palt + alpha*(a.alt-a.palt);
@@ -40,8 +26,10 @@ export function aircraftMotion(a: Aircraft, alpha: number, now: number, nose: nu
   const landing = now-visit.landedAt;
   const push = now-visit.offBlockAt;
   const s = a.mover.s - (1-alpha)*a.mover.v*dt;
-  const taxi = phase === 'taxiIn' || phase === 'taxiOut' || phase === 'pushback';
-  const steer = taxi ? steering(a,alpha,s,nose) : 0;
+  // Nose-wheel lateral speed is wheelbase times yaw rate. The signed
+  // main-wheel curvature keeps the steering sense right under tow.
+  const curvature = a.pcurvature + alpha * (a.curvature - a.pcurvature);
+  const steer = Math.atan((nose - mainAxle(type)) * curvature);
   let gear = 0, flap = 0, spoilers = 0;
   // 0 is down, 1 is stowed. The gear must remain extended until the aircraft
   // has left the runway. Heavy trucks and doors take longer to cycle.
@@ -69,19 +57,18 @@ export function aircraftMotion(a: Aircraft, alpha: number, now: number, nose: nu
   // update. Its arithmetic series gives exact ground travel including the
   // partial displayed tick. Coast down under the wheel brakes after lift.
   const accel = CONFIG.runway.takeoffAccel[type.body];
-  let roll = 0, travel = 0;
+  let roll = 0, departure = 0;
   if (phase === 'takeoff') {
     roll = a.speed/accel - dt*(1-alpha);
-    travel = a.speed*((a.speed/accel+dt)/2-dt*(1-alpha));
+    departure = a.speed*((a.speed/accel+dt)/2-dt*(1-alpha));
   } else if (phase === 'climb' && Number.isFinite(elapsed)) {
     const duration = dt*Math.ceil((type.vRot + CONFIG.climb.liftOffOverRotation)/(accel*dt));
     roll = duration + elapsed;
-    travel = duration*accel*((duration+dt)/2 + elapsed-run(elapsed,2.2));
-  } else if (phase === 'landing' && landing > 0) {
-    travel = a.along + a.distance - CONFIG.approach.touchdownBeyondThreshold - a.speed*dt*(1-alpha);
-  } else if (taxi || phase === 'parked' || phase === 'starting' || phase === 'lineUp') {
-    travel = a.reversing ? -s : s;
+    departure = duration*accel*((duration+dt)/2 + elapsed-run(elapsed,2.2));
   }
+  const travel = a.pmainRoll + alpha * (a.mainRoll - a.pmainRoll) + departure;
+  const noseTravel = a.pnoseRoll + alpha * (a.noseRoll - a.pnoseRoll) + departure;
+  const groundYaw = a.pgroundYaw + alpha * (a.groundYaw - a.pgroundYaw);
   // Keep the final rotor phase at rest throughout the turnaround. Ground
   // idle resumes with a stagger during pushback. Full thrust spools in on the roll.
   const shut = now-visit.onBlockAt;
@@ -91,7 +78,7 @@ export function aircraftMotion(a: Aircraft, alpha: number, now: number, nose: nu
   // load. On departure it follows the pavement until the strut unloads.
   const load = phase === 'landing' && Number.isFinite(landing) ? ease(landing/dt)
     : phase === 'takeoff' ? 1 : phase === 'climb' && Number.isFinite(elapsed) ? 1-ease(elapsed/1.4) : 0;
-  return { gear, flap, spoilers, travel, steer, coast, start, power: run(roll,5),
+  return { gear, flap, spoilers, travel, noseTravel, groundYaw, steer, coast, start, power: run(roll,5),
     load, touchdown: phase === 'landing' && Number.isFinite(landing) ? landing : Infinity, speed: a.speed };
 }
 
@@ -105,12 +92,15 @@ const noseDown = CONFIG.dt*Math.ceil(approachPitch(0)/(CONFIG.flight.derotation*
  * spins up use the arbitrary phase offset (e.g. a displaced threshold) only
  * modulo one turn, never as metres of extra travel. The transfer fits inside
  * one tick so the linear velocity is constant during it. */
-export function wheelAngle(m: AircraftMotion, radius: number, nose: boolean, row: number) {
+export function wheelAngle(m: AircraftMotion, radius: number, nose: boolean, row: number, z = 0) {
   const since = m.touchdown - (nose ? noseDown : row ? CONFIG.dt : 0);
   if (since <= 0) return 0;
   const ramp = .22;
-  if (since >= ramp) return -m.travel/radius;
-  const phase = (m.travel + (.5*ramp-since)*m.speed)/radius;
+  // In a turn the outside tyres travel farther. A steered nose pair also
+  // rolls around its own swivel, including while the aircraft is stopped.
+  const distance = nose ? m.noseTravel + z * (m.groundYaw + m.steer) : m.travel + z * m.groundYaw;
+  if (since >= ramp) return -distance/radius;
+  const phase = (distance + (.5*ramp-since)*m.speed)/radius;
   const remainder = phase - Math.floor(phase/(Math.PI*2))*Math.PI*2;
   return -run(since,ramp)*m.speed/radius - ease(since/ramp)*remainder;
 }

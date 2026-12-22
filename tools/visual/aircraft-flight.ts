@@ -15,6 +15,7 @@ import { CONFIG } from '../../src/sim/config.ts';
 import { AIRCRAFT, type AircraftType } from '../../src/sim/fleet.ts';
 import { Rng } from '../../src/sim/rng.ts';
 import { buildSchedule } from '../../src/sim/schedule.ts';
+import { pavement } from './aircraft-pavement.ts';
 import { measureGlazing } from './aircraft-glazing.ts';
 import { measureA380Nose } from './aircraft-nose.ts';
 import { clearance, ductIntrusions, fans, gearClearance, panelMotion, readSurface, silhouette, wheelRoll, wingSections, type Sections, type Surface } from './aircraft-mesh.ts';
@@ -39,6 +40,23 @@ export function lateralSpeed(from: Matrix4, to: Matrix4, axle: number, seconds: 
   return Math.abs(dx * z - dz * x) / Math.hypot(x, z) / seconds;
 }
 
+/** Measure the two submitted nose tyres together, cancelling the motion of
+ * each tyre about the swivel. The gear batch starts with this pair. */
+function nosePose(batch: unknown, out: Matrix4, scratch: Matrix4): boolean {
+  if (!(batch instanceof InstancedMesh) || batch.count < 2) return false;
+  batch.getMatrixAt(0, out);
+  batch.getMatrixAt(1, scratch);
+  const a = out.elements, b = scratch.elements;
+  a[12] = (a[12] + b[12]) / 2;
+  a[14] = (a[14] + b[14]) / 2;
+  return Number.isFinite(a[12] + a[14]) && Math.hypot(a[0], a[2]) > 0;
+}
+
+export function steeringAngle(body: Matrix4, nose: Matrix4) {
+  const a = body.elements, b = nose.elements;
+  return degrees * Math.abs(Math.atan2(a[2]*b[0] - a[0]*b[2], a[0]*b[0] + a[2]*b[2]));
+}
+
 /** Maximum movement of the origin, nose, tail or either wingtip at a step seam. */
 export function boundaryGap(a: Matrix4, b: Matrix4, type: AircraftType) {
   const u = a.elements, v = b.elements;
@@ -56,9 +74,14 @@ export function replayGap(a: Surface, b: Surface) {
   return gap;
 }
 
-function fly(scene: Airside, layer: AircraftLayer, type: AircraftType) {
+function fly(scene: Airside, layer: AircraftLayer, type: AircraftType, paved: ReturnType<typeof pavement>) {
   const body = layer.group.getObjectByName('aircraft-' + type.id);
   if (!(body instanceof InstancedMesh)) throw new Error('Missing instanced body');
+  const tyres = layer.group.getObjectByName('flight-tyre');
+  const w0 = new Matrix4(), w1 = new Matrix4(), tmp = new Matrix4();
+  const steering = peak(), towing = peak(), tractor = peak(), scrub = peak(), sideLoad = peak();
+  let taxiSteps = 0, noseSteps = 0, contacts = 0, shoulders = 0, uncovered = 0;
+  let edge = '';
   const phases = new Set<Phase>();
   const m0 = new Matrix4(), m1 = new Matrix4(), prior = new Matrix4();
   const seam = peak(), speed = peak(), pitchRate = peak(), taxiRate = peak(), slide = peak(), contact = peak();
@@ -90,7 +113,9 @@ function fly(scene: Airside, layer: AircraftLayer, type: AircraftType) {
     if (!a || a.phase === 'parked' && previous === a.phase) continue;
     const { phase } = a, { now } = scene;
     phases.add(phase);
+    const taxi = phase === 'taxiIn' || phase === 'taxiOut' || phase === 'pushback';
     draw(a, 0, m0);
+    const first = taxi && nosePose(tyres, w0, tmp);
     draw(a, 1, m1);
     if (previous) record(seam, boundaryGap(prior, m0, type), a, now);
     prior.copy(m1);
@@ -100,9 +125,30 @@ function fly(scene: Airside, layer: AircraftLayer, type: AircraftType) {
       const rate = Math.hypot(v[12] - u[12], v[14] - u[14]) / dt;
       record(speed, Math.abs(rate - a.groundSpeed), a, now);
     }
-    if (phase === 'taxiIn' || phase === 'taxiOut' || phase === 'pushback') {
+    if (taxi) {
       const yaw = Math.atan2(u[2] * v[0] - u[0] * v[2], u[0] * v[0] + u[2] * v[2]);
       record(taxiRate, degrees * Math.abs(yaw) / dt, a, now);
+      record(sideLoad, Math.hypot(v[12]-u[12],v[14]-u[14]) * Math.abs(yaw) / (dt*dt), a, now);
+      taxiSteps++;
+      if (first && nosePose(tyres, w1, tmp)) {
+        noseSteps++;
+        if (tyres instanceof InstancedMesh) for (let i = 0; i < tyres.count; i++) {
+          tyres.getMatrixAt(i, tmp);
+          const x = tmp.elements[12], z = tmp.elements[14];
+          const ground = paved(x,z);
+          contacts++;
+          if (ground === 'pavement') continue;
+          if (!edge || ground === 'uncovered' && !uncovered) edge = phase + ' tyre at ' + x.toFixed(1) + ', ' + (-z).toFixed(1) + ' m · ' + now + ' s';
+          if (ground === 'shoulder') shoulders++;
+          else uncovered++;
+        }
+        record(phase === 'pushback' ? towing : steering, steeringAngle(m1, w1), a, now);
+        if (phase === 'pushback') {
+          const p = w0.elements, q = w1.elements;
+          record(tractor, Math.hypot(q[12]-p[12],q[14]-p[14]) / dt, a, now);
+        }
+        record(scrub, lateralSpeed(w0, w1, 0, dt), a, now);
+      }
       if (profile) record(slide, lateralSpeed(m0, m1, profile.gear.mainX, dt), a, now);
     }
 
@@ -203,6 +249,7 @@ function fly(scene: Airside, layer: AircraftLayer, type: AircraftType) {
   return {
     id: type.id, route, phases: [...phases], departed: scene.totals.departed, steps, profile, glazing, nose, blocked, engines, wheels, repeat,
     seam, speed, pitchRate, taxiRate, slide, contact, touches, floor, tail,
+    taxiSteps, noseSteps, steering, towing, tractor, scrub, sideLoad, contacts, shoulders, uncovered, edge,
     touchPitch, touchNose, noseDown, maxSink, finalSink, rotation: airborne - rotated, liftPitch, liftNose, high, low, stowed, transitions, gearStep,
     flaps: parked && final ? panelMotion(parked, final, 'flaps') : NaN,
     spoilers: final && roll ? panelMotion(final, roll, 'spoilers') : NaN,
@@ -218,6 +265,7 @@ export function observeAircraft() {
   const layer = new AircraftLayer(models);
   const field = loadLayoutFromDisk().airfield;
   const net = new TaxiNet(field);
+  const paved = pavement(field);
   const usable = usableStands(net, [...WEST_PLAN.arrivals, ...SOUTHEAST_PLAN.arrivals],
     [...WEST_PLAN.departures, ...WEST_PLAN.longDepartures, ...SOUTHEAST_PLAN.departures]);
   const stands = field.stands.filter(s => usable.span.has(s.id)).map(s => ({ ...s, span: usable.span.get(s.id)! }));
@@ -233,7 +281,7 @@ export function observeAircraft() {
       continue;
     }
     const scene = new Airside(net, usable, [visit], rng.fork('airside'), visit.arr - 600);
-    data.push(fly(scene, layer, type));
+    data.push(fly(scene, layer, type, paved));
   }
   return { data, missing };
 }

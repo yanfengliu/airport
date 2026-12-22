@@ -16,10 +16,39 @@ const layout = loadLayoutFromDisk();
 const strips = stripsOf(layout);
 const bodies = ['regional', 'narrow', 'wide', 'super'] as const;
 
-function morning(minutes: number, seconds: number): Sim {
-  const sim = new Sim(layout, { seed: 7, startTime: 8 * 3600 });
-  sim.run(minutes * 60 + seconds);
+// These are controller events, independent of the taxi times on a specific
+// route. Fail if the chosen traffic never produces the required contention.
+function until(sim: Sim, description: string, ready: () => boolean): Sim {
+  const end = sim.time + 90 * 60;
+  while (!ready()) {
+    if (sim.time >= end) throw Error('No ' + description + ' in the first 90 minutes');
+    sim.step();
+  }
   return sim;
+}
+
+function morning(hour = 8): Sim {
+  return new Sim(layout, { seed: 7, startTime: hour * 3600 });
+}
+
+function mixedDepartures(crossing = false): Sim {
+  const sim = morning();
+  const { aircraft, tower } = sim.airside;
+  const left = tower.runwayOf('01L'), right = tower.runwayOf('01R');
+  return until(sim, 'mixed 01L departure queue', () => {
+    const moving = aircraft.filter(outbound);
+    const group = moving.filter(a => a.runwayEnd === '01L');
+    return left.cleared === null && right.cleared === null
+      && moving.every(a => a.runwayEnd === '01L' || a.runwayEnd === '01R')
+      && new Set(group.map(a => a.phase)).size === 3
+      && group.some(a => a.phase === 'taxiOut' && a.speed > 1)
+      // A tug must finish a committed push. Close all strips only in the
+      // last 150 m of each push, with a moving crossing to clear as well.
+      && (!crossing || (moving.every(a => a.phase !== 'pushback' || a.mover.path!.total - a.mover.s < 150)
+        && moving.some(a => a.runwayEnd === '01R' && a.speed > 0 &&
+          [...tower.runways.values()].some(r => r.occupants.get(a.id)?.kind === 'crossing'))))
+      && aircraft.some(a => a.phase === 'approach' && !a.wayFixed);
+  });
 }
 
 const outbound = (a: Aircraft) => a.phase === 'pushback' || a.phase === 'starting' || a.phase === 'taxiOut';
@@ -49,7 +78,7 @@ function watch(sim: Sim, seconds: number): void {
 
 describe('changing a departure runway', () => {
   it('keeps the wheels and braking distance on their path during pushback, engine start and taxi', () => {
-    const sim = morning(16, 15);
+    const sim = mixedDepartures();
     const { aircraft, net, tower, traffic } = sim.airside;
     const group = aircraft.filter((a) => outbound(a) && a.runwayEnd === '01L');
     expect(new Set(group.map((a) => a.phase))).toEqual(new Set(['pushback', 'starting', 'taxiOut']));
@@ -74,9 +103,16 @@ describe('changing a departure runway', () => {
   });
 
   it('keeps one line-up clearance, changes the next hold to a crossing and finishes crossings already in progress', () => {
-    const sim = morning(23, 15);
+    // The early departure bank supplies three overlapping movements.
+    const sim = morning(6);
     const { aircraft, tower, traffic } = sim.airside;
     const old = tower.runwayOf('01R');
+    until(sim, 'simultaneous line-up, hold and crossing at 01R', () => {
+      if (!aircraft.some(a => a.id === old.cleared && a.phase === 'lineUp')) return false;
+      const group = aircraft.filter(a => outbound(a) && a.runwayEnd === '01R');
+      return group.some(a => a.speed === 0 && old.asking.has(a.id))
+        && group.some(a => a.speed > 0 && [...tower.runways.values()].some(r => r.occupants.get(a.id)?.kind === 'crossing'));
+    });
     const cleared = aircraft.find((a) => a.id === old.cleared)!;
     expect(cleared.phase).toBe('lineUp');
     const group = aircraft.filter((a) => outbound(a) && a.runwayEnd === '01R');
@@ -102,9 +138,11 @@ describe('changing a departure runway', () => {
   });
 
   it('honours the clearance of an aircraft still turning onto the runway', () => {
-    const sim = morning(22, 30);
+    const sim = morning();
     const { aircraft, tower } = sim.airside;
     const runway = tower.runwayOf('01R');
+    until(sim, 'aircraft turning onto 01R', () =>
+      aircraft.some(a => a.id === runway.cleared && a.phase === 'taxiOut' && a.speed > 0));
     const turning = aircraft.find((a) => a.id === runway.cleared)!;
     expect(turning.phase).toBe('taxiOut');
     expect(turning.speed).toBeGreaterThan(0);
@@ -125,7 +163,7 @@ describe('changing a departure runway', () => {
   });
 
   it('keeps guidance on until a landing below decision height clears the strip', () => {
-    const sim = morning(0,0);
+    const sim = morning();
     const { aircraft, tower } = sim.airside;
     const fixed = () => aircraft.find(p=>p.phase==='approach' && p.wayFixed);
     for (let i=0;i<1200 && !fixed();i++) sim.step();
@@ -142,7 +180,8 @@ describe('changing a departure runway', () => {
   });
 
   it('holds departures at their gates and on the taxiways with all strips closed, then uses a reopened alternative', () => {
-    const sim = morning(16, 15);
+    // Include a crossing that must clear while every strip is closed.
+    const sim = mixedDepartures(true);
     const { aircraft, tower, traffic } = sim.airside;
     const departing = aircraft.filter(outbound);
     const inbound = aircraft.filter((a) => a.phase === 'approach' && !a.wayFixed);
@@ -167,12 +206,22 @@ describe('changing a departure runway', () => {
 
   it('holds short where the last taxiway at 28L has no forward exit, then resumes the same route', () => {
     const sim = new Sim(layout, { seed: 7, startTime: 13 * 3600 });
-    sim.run(45 * 60);
     const { aircraft, tower, net } = sim.airside;
-    const a = aircraft.find((a) => a.phase === 'taxiOut' && a.runwayEnd === '28L')!;
-    const path = a.mover.path!;
     const runway = tower.runwayOf('28L');
     const other = net.lineUpNodes('28R');
+    const exits = new Map<number, boolean>();
+    until(sim, 'departure on the last 28L taxiway with no forward exit', () => {
+      if (runway.cleared !== null) return false;
+      const a = aircraft.find(a => a.phase === 'taxiOut' && a.runwayEnd === '28L');
+      if (!a) return false;
+      const p = a.mover.path!;
+      const last = p.arcs[p.arcStart.findLastIndex(s => s <= a.mover.s)];
+      if (last === undefined) return false;
+      if (!exits.has(last)) exits.set(last, !!net.route([last], node => other.some(n => n.node === node)));
+      return !exits.get(last);
+    });
+    const a = aircraft.find((a) => a.phase === 'taxiOut' && a.runwayEnd === '28L')!;
+    const path = a.mover.path!;
     const last = path.arcs[path.arcStart.findLastIndex((s) => s <= a.mover.s)];
     expect(net.route([last], (node) => other.some((n) => n.node === node))).toBeNull();
     sim.setRunwayClosed(runway.id, true);

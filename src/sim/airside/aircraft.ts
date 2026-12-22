@@ -1,10 +1,12 @@
 // One aircraft, from short final to the stand and back into the air.
 
+import { gears, mainAxle, rollingDistance, wheelbase } from '../../shared/aircraft-gear.ts';
+import { angleDiff } from '../../shared/geo.ts';
 import type { RunwayEndInfo, RunwayExit, TaxiNet } from '../airfield/net.ts';
 import { arcPieces, buildPath, coveredPieces, fuselageAt, newFuselage, speedFor, type Fuselage, type Path, type Piece, type Shape } from '../airfield/path.ts';
 import { newMover, type Mover, type Traffic } from '../airfield/traffic.ts';
 import { CONFIG } from '../config.ts';
-import type { AircraftType, Airline } from '../fleet.ts';
+import { AIRCRAFT, type AircraftType, type Airline } from '../fleet.ts';
 import { approachHeight, approachPitch, approachSlope, climbPitch, climbSpeed, crabAngle, flareProgress, touchdownSpeed, towards } from './flight.ts';
 import type { Rng } from '../rng.ts';
 import type { Wind } from '../weather.ts';
@@ -20,6 +22,15 @@ const STRIP_STEP = 2;
 const STRIP_END = 40;
 /** The nose sits this far behind the lead point of its path. */
 const FRONT = CONFIG.taxi.bodyMargin / 3;
+// Stand planning also calls this with synthetic lengths, centred on the axle.
+const axles = new Map(Object.values(AIRCRAFT).map(type => {
+  const axle = mainAxle(type);
+  const base = wheelbase(gears[type.id]);
+  return [type.length, { axle, base }] as const;
+}));
+function shapeOf(length: number, reversing = false): Shape {
+  return { length, front: FRONT, reversing, ...axles.get(length) };
+}
 /** Length of centreline a departure turns onto before stopping to line up, beyond its own length. */
 const LINE_UP_RUN = 55;
 /** Metres beyond its stopping distance for which an aircraft takes the ground ahead of it. */
@@ -78,18 +89,57 @@ export interface PushPlan {
   speed: number;
 }
 
+/** Compare the same swept tiles as the push clearance. A path may carry
+ * a continuation well past tug release, which belongs to neither push. */
+function sharedLane(a: PushPlan, b: PushPlan): boolean {
+  const { tiles, from } = a.path;
+  for (let i = 0; i < tiles.length && from[i] <= a.pushEnd; i++) {
+    const j = b.path.index.get(tiles[i]);
+    if (j !== undefined && b.path.from[j] <= b.pushEnd) return true;
+  }
+  return false;
+}
+
+interface WaitingPush {
+  id: number;
+  plan: PushPlan;
+}
+
+/** Test actual wheel demand, not just the heading change from arc to arc.
+ * Two individually acceptable turns only a metre apart can be a U-turn.
+ * Recheck borderline routes at half-metre intervals and ignore the unused
+ * continuation on the far side of the tug release. */
+function steerable(path: Path, type: AircraftType, to = path.total): boolean {
+  const { powered, tow, wideTow, b752 } = CONFIG.taxi.steering;
+  const limit = type.id === 'B752' ? b752
+    : !path.shape.reversing ? powered
+    : type.body === 'wide' || type.body === 'super' ? wideTow : tow;
+  const base = wheelbase(gears[type.id]);
+  const maximum = Math.tan(limit * Math.PI / 180) / base;
+  if (path.curvature < maximum * .8) return true;
+  const body = newFuselage();
+  for (let s = path.origin; ; s = Math.min(s + .5, to)) {
+    fuselageAt(path, s, body);
+    if (!(Math.abs(body.turn) <= maximum * Math.abs(body.travel))) return false;
+    if (s >= to) return true;
+  }
+}
+
 /** The ways of pushing an aircraft of a type back from the stand whose stop point is `standNode`. */
 export function pushPlansFor(net: TaxiNet, standNode: number, type: AircraftType): PushPlan[] {
   const body = type.length + CONFIG.taxi.bodyMargin;
   // Put on the push where it stands: nose the same distance short of the stop point.
   const origin = type.length + 2 * FRONT;
   const plans: PushPlan[] = [];
+  const stand = net.nodes[standNode].stand;
+  const rest = stand ? standPath(net, stand, type.length) : null;
+  const dock = rest ? fuselageAt(rest, rest.total, newFuselage()) : undefined;
   for (const push of pushbackOptions(net, standNode, body + 10)) {
     // A swing is slower than a push down the painted line.
     const speed = push.pieces ? CONFIG.taxi.pushbackSpeed * 0.7 : CONFIG.taxi.pushbackSpeed;
-    const path = buildPath(net, pushPieces(net, push).map((p) => ({ ...p, speed })), { length: type.length, front: FRONT, reversing: true }, origin);
+    const path = buildPath(net, pushPieces(net, push).map((p) => ({ ...p, speed })), shapeOf(type.length, true), origin, dock);
     const pushEnd = Math.min(path.total, push.joinAt + body + 9);
-    if (pushEnd >= origin + 1) plans.push({ push, path, pushEnd, speed });
+    if (pushEnd >= origin + 1 && steerable(path, type, pushEnd)) plans.push({ push, path, pushEnd, speed });
   }
   return plans;
 }
@@ -98,7 +148,7 @@ export function pushPlansFor(net: TaxiNet, standNode: number, type: AircraftType
 export function leadInPath(net: TaxiNet, stand: string, length: number): Path | null {
   const arcs = net.standLine(stand)?.arcsIn ?? [];
   if (!arcs.length) return null;
-  return buildPath(net, arcPieces(net, arcs), { length, front: FRONT, reversing: false }, 0);
+  return buildPath(net, arcPieces(net, arcs), shapeOf(length), 0);
 }
 
 /** A way from a runway turn-off to a stand, as a landing aircraft would follow it. */
@@ -140,10 +190,15 @@ export function waysIn(svc: AirsideServices, end: string, stand: string, standNo
 /** The path of a way in for an aircraft of a type, starting on the runway behind the turn-off so the body has somewhere to be. */
 export function wayInPath(net: TaxiNet, info: RunwayEndInfo, way: WayIn, type: AircraftType): Path {
   if (way.path) return way.path;
-  const node = net.nodes[way.exit.node];
+  // Project the mapped junction onto the runway centreline, as on departure.
+  // The main axle rounds this corner only once the lead point reaches it.
+  const along = way.exit.along + info.end.displaced;
+  const x = info.end.x + info.ux * along, y = info.end.y + info.uy * along;
   const lead = type.length + CONFIG.taxi.bodyMargin + 14;
-  const runUp: Piece = { pts: [node.x - info.ux * lead, node.y - info.uy * lead, node.x, node.y], speed: way.exit.speed };
-  way.path = buildPath(net, [runUp, ...arcPieces(net, way.arcs)], { length: type.length, front: FRONT, reversing: false }, lead);
+  const runUp: Piece = { pts: [x - info.ux * lead, y - info.uy * lead, x, y], speed: way.exit.speed };
+  const pieces = arcPieces(net, way.arcs);
+  pieces[0].pts = [x, y, ...pieces[0].pts.slice(2)];
+  way.path = buildPath(net, [runUp, ...pieces], shapeOf(type.length), lead);
   return way.path;
 }
 
@@ -265,7 +320,7 @@ export function runwayStretches(net: TaxiNet, path: Path, from: number): Stretch
 export function standPath(net: TaxiNet, stand: string, length: number): Path | null {
   const arcs = net.standLine(stand)?.arcsIn ?? [];
   if (!arcs.length) return null;
-  return buildPath(net, arcPieces(net, arcs), { length, front: FRONT, reversing: false }, Infinity);
+  return buildPath(net, arcPieces(net, arcs), shapeOf(length), Infinity);
 }
 
 export class Aircraft {
@@ -290,6 +345,19 @@ export class Aircraft {
   pheading = 0;
   ppitch = 0;
   speed = 0;
+
+  /** Signed rolling distances and unwrapped yaw from touchdown to line-up.
+   * Accumulated on the simulation clock so parking and changing path do not
+   * reset tread phase. The straight takeoff roll has its own exact integral. */
+  mainRoll = 0;
+  noseRoll = 0;
+  groundYaw = 0;
+  pmainRoll = 0;
+  pnoseRoll = 0;
+  pgroundYaw = 0;
+  /** Signed curvature of the main-wheel track, radians per metre. */
+  curvature = 0;
+  pcurvature = 0;
 
   /** Airborne, the ground track follows the runway even when the nose points into a crosswind. */
   get track(): number {
@@ -378,10 +446,6 @@ export class Aircraft {
     this.airline = airline;
     this.mover = newMover(id);
     this.body = type.length + CONFIG.taxi.bodyMargin;
-  }
-
-  private shape(reversing: boolean): Shape {
-    return { length: this.type.length, front: FRONT, reversing };
   }
 
   /** The arcs this aircraft has still to taxi along, each in the direction it will travel it. */
@@ -562,6 +626,11 @@ export class Aircraft {
     this.palt = this.alt;
     this.pheading = this.heading;
     this.ppitch = this.pitch;
+    const rolling = this.phase === 'landing' || this.phase === 'taxiIn' || this.phase === 'pushback' || this.phase === 'taxiOut';
+    this.pmainRoll = this.mainRoll;
+    this.pnoseRoll = this.noseRoll;
+    this.pgroundYaw = this.groundYaw;
+    this.pcurvature = this.curvature;
     switch (this.phase) {
       case 'approach':
         this.flyApproach(svc, dt);
@@ -591,6 +660,19 @@ export class Aircraft {
       default:
         break;
     }
+    if (rolling) this.rollWheels();
+  }
+
+  private rollWheels(): void {
+    const dx = this.x - this.px, dy = this.y - this.py;
+    if (dx === 0 && dy === 0) return;
+    const turn = angleDiff(this.heading, this.pheading);
+    const distance = rollingDistance(dx, dy, this.pheading, turn);
+    const base = wheelbase(gears[this.type.id]);
+    const cross = base * turn;
+    this.mainRoll += distance;
+    this.noseRoll += Math.sign(distance) * Math.sqrt(distance * distance + cross * cross);
+    this.groundYaw += turn;
   }
 
   private snapPose(): void {
@@ -722,6 +804,16 @@ export class Aircraft {
     this.refusal = tried.length ? '' : 'no way to the stand';
     for (const option of tried) {
       const path = wayInPath(net, info, option, this.type);
+      if (!steerable(path, this.type)) {
+        this.refusal = 'way in too tight to steer';
+        continue;
+      }
+      const turnSpeed = Math.min(option.exit.speed, speedFor(path, path.origin, path.total, CONFIG.taxi.decel));
+      const run = option.exit.along - fromThreshold - path.track.lag - (path.shape.axle ?? 0);
+      if (run < (speed * speed - turnSpeed * turnSpeed) / (2 * CONFIG.runway.brakingHard)) {
+        this.refusal = 'too fast to make the turn-off';
+        continue;
+      }
       const parked = traffic.restingOn(this.mover, path);
       if (parked !== -1) {
         this.refusal = `way in runs over ground #${parked} rests on`;
@@ -744,9 +836,9 @@ export class Aircraft {
         continue;
       }
       this.refusal = '';
-      this.mover.startAt = svc.now + inSeconds + (option.exit.along - fromThreshold) / Math.max(20, (speed + option.exit.speed) / 2);
-      this.exit = option.exit;
-      this.exitAlong = option.exit.along + info.end.displaced;
+      this.mover.startAt = svc.now + inSeconds + run / Math.max(20, (speed + turnSpeed) / 2);
+      this.exit = { ...option.exit, speed: turnSpeed };
+      this.exitAlong = run + fromThreshold + info.end.displaced;
       this.vacateAt = found.vacateAt;
       this.stops = found.stops;
       return 'ok';
@@ -786,13 +878,16 @@ export class Aircraft {
     }
     const exitSpeed = this.exit ? this.exit.speed : 0;
     const remaining = this.exit ? this.exitAlong - this.along : info.runway.length - 60 - this.along;
-    const allowed = Math.sqrt(exitSpeed * exitSpeed + 2 * CONFIG.runway.brakingEasy * Math.max(0, remaining));
+    // Carry a full tick at the entry speed before transferring onto the
+    // curve so an exit between samples never inherits excess speed.
+    const braking = Math.max(0, remaining - exitSpeed * dt);
+    const allowed = Math.sqrt(exitSpeed * exitSpeed + 2 * CONFIG.runway.brakingEasy * braking);
     const coast = Math.max(exitSpeed, 28);
     let accel = 0;
-    if (this.speed > allowed) accel = -Math.min(CONFIG.runway.brakingHard, (this.speed * this.speed - exitSpeed * exitSpeed) / (2 * Math.max(1, remaining)) + 0.3);
+    if (this.speed > allowed) accel = -Math.min(CONFIG.runway.brakingHard, (this.speed * this.speed - exitSpeed * exitSpeed) / (2 * Math.max(1, braking)) + 0.3);
     else if (this.speed > coast) accel = -1.9;
     else if (this.speed < Math.min(coast, allowed) - 0.5 && remaining > 5) accel = 0.6;
-    this.speed = Math.max(0, this.speed + accel * dt);
+    this.speed = Math.max(Math.min(exitSpeed, this.speed), this.speed + accel * dt);
     this.along += this.speed * dt;
     this.x = info.end.x + info.ux * this.along;
     this.y = info.end.y + info.uy * this.along;
@@ -800,13 +895,11 @@ export class Aircraft {
     // The nose is lowered onto the runway, not dropped.
     this.pitch = Math.max(0, this.pitch - CONFIG.flight.derotation * dt);
     if (this.exit && this.along >= this.exitAlong) {
-      // Onto the turn-off: from here the aircraft follows its path. The runway places it by its
-      // middle and the path by a lead point ahead of its nose: carry it on from exactly where it is.
+      // The runway locates the centre, the path a point ahead of the nose.
+      // Start at the same pose and carry only the fraction of this tick
+      // already travelled past it into the curved part of the exit.
       this.phase = 'taxiIn';
-      const [wasX, wasY] = [this.x, this.y];
-      this.mover.s = this.body + 14 + (this.along - this.exitAlong);
-      this.poseOnPath();
-      this.mover.s += (wasX - this.x) * info.ux + (wasY - this.y) * info.uy;
+      this.mover.s = this.mover.path!.origin + (this.along - this.exitAlong);
       this.poseOnPath();
       this.mover.v = this.speed;
       this.mover.startAt = svc.now;
@@ -872,7 +965,9 @@ export class Aircraft {
     const cap = hold ? Math.max(0, mover.v - CONFIG.taxi.decel * dt) : this.phase === 'pushback' ? CONFIG.taxi.pushbackSpeed : Infinity;
     const target = Math.min(cap, speedFor(path, mover.s, limit, CONFIG.taxi.decel));
     mover.v += Math.max(-2.2 * dt, Math.min(CONFIG.taxi.accel * dt, target - mover.v));
-    if (mover.v < 0.05 && target < 0.05) mover.v = 0;
+    // Finish the last centimetre of a stop before changing paths. A hold
+    // for traffic may instead leave the lead point just short of the limit.
+    if (mover.v < 0.05 && target < 0.05 && limit < stopAt) mover.v = 0;
     mover.s = Math.min(limit, mover.s + mover.v * dt);
     if (mover.s >= limit - 0.02) mover.v = Math.min(mover.v, target);
     this.speed = mover.v;
@@ -1017,8 +1112,26 @@ export class Aircraft {
 
   // ---- parked, pushback, taxi out -------------------------------------------------------
 
+  /** After a long wait protect just the shortest usable push. No ground is
+   * taken here. Crews already moving keep their clearances and a parked
+   * neighbour blocking this path must be free to leave first. */
+  private waitingPush(svc: AirsideServices, later: Aircraft): PushPlan | undefined {
+    if (!this.pushPlans || this.readySince < 0 || this.readySince >= later.readySince ||
+      svc.now - this.readySince < CONFIG.taxi.pushPriority) return;
+    for (const end of svc.tower.departureEnds(this.type.body, svc.departuresFor)) {
+      if (svc.departuresFor(end) >= CONFIG.taxi.queueLimit) return;
+      let shortest: PushPlan | undefined;
+      for (const plan of this.pushPlans) {
+        if (shortest && shortest.pushEnd <= plan.pushEnd) continue;
+        if (!svc.leadsTo(plan.push.forward, end)) continue;
+        if (svc.traffic.restingOn(this.mover, plan.path, plan.pushEnd) === -1) shortest = plan;
+      }
+      if (shortest) return shortest;
+    }
+  }
+
   /** Called while parked, once the flight is ready to go: push back if the way is clear. */
-  tryPushback(svc: AirsideServices): boolean {
+  tryPushback(svc: AirsideServices, ready: readonly Aircraft[]): boolean {
     if (this.phase !== 'parked' || svc.now < this.nextAsk) return false;
     this.nextAsk = svc.now + 12;
     const standNode = svc.net.standNode.get(this.visit.stand);
@@ -1033,20 +1146,25 @@ export class Aircraft {
     this.pushPlans ??= pushPlansFor(svc.net, standNode, this.type);
     // The runway with the shortest queue first. Another of the same kind only when there is no way
     // to that one at all from here: a way that is only blocked for now is waited for.
+    const waiting: WaitingPush[] = [];
+    for (const other of ready) {
+      const plan = other.waitingPush(svc, this);
+      if (plan) waiting.push({ id: other.id, plan });
+    }
     const planned = { done: false };
     for (const end of ends) {
       if (svc.departuresFor(end) >= CONFIG.taxi.queueLimit) {
         this.refusal = 'runway queue full';
         return false;
       }
-      const result = this.pushTo(svc, end, planned);
+      const result = this.pushTo(svc, end, planned, waiting);
       if (result !== 'no way') return result === 'pushed';
     }
     return false;
   }
 
   /** Push back for runway `end` if the way is clear: 'no way' when no way of pushing back leads there. */
-  private pushTo(svc: AirsideServices, end: string, planned: { done: boolean }): 'pushed' | 'held' | 'no way' {
+  private pushTo(svc: AirsideServices, end: string, planned: { done: boolean }, waiting: WaitingPush[]): 'pushed' | 'held' | 'no way' {
     const net = svc.net;
     const traffic = svc.traffic;
     const info = net.runwayEnds.get(end);
@@ -1070,6 +1188,12 @@ export class Aircraft {
       const held = traffic.heldAhead(this.mover, plan.path, plan.pushEnd);
       if (held !== -1) {
         this.refusal = `push not clear of #${held}`;
+        if (svc.leadsTo(plan.push.forward, end)) leads = true;
+        continue;
+      }
+      const prior = waiting.length && waiting.find(w => sharedLane(w.plan, plan));
+      if (prior) {
+        this.refusal = `tug lane requested earlier by #${prior.id}`;
         if (svc.leadsTo(plan.push.forward, end)) leads = true;
         continue;
       }
@@ -1101,12 +1225,12 @@ export class Aircraft {
         const covered = coveredPieces(net, pushPath, pushEnd, push.joinAt, 12);
         const built = this.departurePath(net, info, [...covered, ...(push.link ?? [])], option.route, origin);
         const found = this.findStops(net, built, origin, 'depart', null);
-        way = { path: built, stops: found.stops, ok: found.ok };
+        way = { path: built, stops: found.stops, ok: found.ok && steerable(built, this.type) };
         if (this.taxiPaths.size > 12) this.taxiPaths.clear();
         this.taxiPaths.set(key, way);
       }
       if (!way.ok) {
-        this.refusal = 'way out has no room to stop short of a runway';
+        this.refusal = 'way out has no room to steer or stop short of a runway';
         continue;
       }
       const taxiPath = way.path;
@@ -1159,7 +1283,7 @@ export class Aircraft {
     const along = (last.x - info.end.x) * info.ux + (last.y - info.end.y) * info.uy;
     const at = (d: number) => [info.end.x + info.ux * (along + d), info.end.y + info.uy * (along + d)];
     const onRunway: Piece = { pts: [last.x, last.y, ...at(LINE_UP_RUN), ...at(this.body + LINE_UP_RUN)], speed: 8 };
-    return buildPath(net, [...lead, ...arcPieces(net, arcs), onRunway], this.shape(false), origin);
+    return buildPath(net, [...lead, ...arcPieces(net, arcs), onRunway], shapeOf(this.type.length), origin);
   }
 
   /** Check an assigned departure after a closure, and again while waiting for a way out. */
@@ -1205,6 +1329,7 @@ export class Aircraft {
       if (!route) continue;
       const arcs = [...old.arcs.slice(0, k + 1), ...route.arcs];
       const path = this.departurePath(net, info, lead, arcs, origin);
+      if (!steerable(path, this.type)) continue;
       // Sample the strips from the original departure point so a hold line under the nose
       // stays put, including when a line-up becomes a crossing to the parallel runway.
       const found = this.findStops(net, path, this.type.length + 2 * FRONT, 'depart', null);
@@ -1241,6 +1366,8 @@ export class Aircraft {
     svc.traffic.advance(mover, svc.now);
     this.reversing = false;
     this.phase = 'taxiOut';
+    const start = fuselageAt(mover.path!, mover.s, this.fuse);
+    this.curvature = start.turn / start.travel;
     this.visit.state = 'taxiOut';
     this.stops = this.taxiStops;
     this.taxiStops = [];
@@ -1318,13 +1445,14 @@ export class Aircraft {
     }
   }
 
-  /** Put the aircraft where its path says: nose wheel and main wheels on the line. */
+  /** Put the mean main axle on its track, tangent to the direction of roll. */
   private poseOnPath(): void {
     const mover = this.mover;
     const path = mover.path;
     if (!path) return;
     const at = fuselageAt(path, mover.s, this.fuse);
     if (at.ok) this.heading = at.heading;
+    this.curvature = at.turn / at.travel;
     this.x = at.x;
     this.y = at.y;
     this.alt = 0;

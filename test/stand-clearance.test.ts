@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { mainAxle, gears } from '../src/shared/aircraft-gear.ts';
 import { polygonGap, shapeOf } from '../src/shared/footprint.ts';
 import { bridgeLines, JET_BRIDGE } from '../src/shared/jet-bridge.ts';
 import { TaxiNet } from '../src/sim/airfield/net.ts';
@@ -24,7 +25,7 @@ function obstacle(x: number, y: number, u: number, v: number, radius = 0, base =
   };
 }
 
-it('admits every fleet type that clears the walls and fixed bridges on its stand line, and no larger one', () => {
+it('admits every fleet type that clears walls, fixed bridges and the steering envelope on its stand line, and no larger one', () => {
   const layout = loadLayoutFromDisk(), sim = new Sim(layout, { seed: 7, startTime: 4 * 3600 });
   const edges: ReturnType<typeof obstacle>[] = [];
   for (const b of [...layout.terminals.buildings, ...layout.buildings.buildings]) {
@@ -51,12 +52,20 @@ it('admits every fleet type that clears the walls and fixed bridges on its stand
       if (type.span > span + 0.5) continue;
       const path = standPath(net, id, type.length)!;
       const pose = newFuselage();
+      const wheelbase = type.length / 2 - gears[type.id].nose - mainAxle(type);
+      // The 757 planning guide gives 65° for full no-slip steering. Use
+      // this as a common stand screening limit. D16 also has a very short
+      // final curve which demands over 70° from the longer aircraft.
+      // https://www.boeing.com/content/dam/boeing/v2/airports/acaps/757_Rev_H.pdf#page=74
+      let peak = 0;
       // Sample at most one metre apart from the moment both axles are on the stand line to rest.
       const from = path.shape.front + 0.55 * type.length;
       const steps = Math.max(1, Math.ceil(path.total - from));
       let clear = true;
       approach: for (let i = 0; i <= steps; i++) {
         fuselageAt(path, path.total - (path.total - from) * i / steps, pose);
+        const angle = Math.abs(Math.atan(wheelbase * pose.turn / pose.travel));
+        peak = Math.max(peak, angle * 180 / Math.PI);
         const shape = shapeOf(type, pose.x, pose.y, pose.heading);
         const [x0, y0, x1, y1] = shape.box;
         for (const e of near) {
@@ -71,10 +80,11 @@ it('admits every fleet type that clears the walls and fixed bridges on its stand
           }
         }
       }
+      if (peak > 65) clear = false;
       tested++;
       if (clear) widest = Math.max(widest, type.span);
       else blocked = true;
-      if (clear !== (type.span <= usable + 0.5)) faults.push(id + ' ' + type.id + (clear ? ' unnecessarily restricted' : ' strikes an obstacle'));
+      if (clear !== (type.span <= usable + 0.5)) faults.push(id + ' ' + type.id + (clear ? ' unnecessarily restricted' : ' cannot clear the approach'));
     }
     if (blocked) limits[id] = widest;
   }

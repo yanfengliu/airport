@@ -2,6 +2,8 @@
 // and the ground its fuselage passes over on the way, tile by tile.
 
 import type { TaxiNet } from './net.ts';
+import { CONFIG } from '../config.ts';
+import { dockAt, rollingPose, segmentAt, wheelTrack, type WheelTrack } from './wheel-track.ts';
 
 /** Metres of centreline either side of a node that a body near it blocks for crossing traffic. */
 export const NODE_CLEARANCE = 14;
@@ -28,6 +30,16 @@ export interface Shape {
   /** Distance of the nose behind the lead point going forwards, or of the tail behind it going tail first. */
   front: number;
   reversing: boolean;
+  /** Mean main wheel station in metres forward of fuselage centre. */
+  axle?: number;
+  /** Distance from the effective main axle to the tug at the nose wheels. */
+  base?: number;
+}
+
+interface Pace {
+  cum: number[];
+  limit: number[];
+  clock: number[];
 }
 
 export interface Path {
@@ -39,8 +51,11 @@ export interface Path {
   /** Arcs followed, with the distance at which each starts. */
   arcs: number[];
   arcStart: number[];
-  /** Nominal seconds from the start of the path to each point, for a run that does not stop on the way. */
-  clock: number[];
+  /** Straight and turn speed limits and nominal seconds at each speed change. */
+  pace: Pace;
+  track: WheelTrack;
+  /** Maximum absolute steering curvature seen in the ground sweep (1/m). */
+  curvature: number;
   shape: Shape;
   /** Where along the path the aircraft is put on it; the ground is known from here on. */
   origin: number;
@@ -75,17 +90,20 @@ export interface Fuselage {
   heading: number;
   /** False when the path is too short behind the aircraft to give it a direction. */
   ok: boolean;
+  /** Signed main-wheel travel (m) and yaw (rad) per metre of lead-point travel. */
+  travel: number;
+  turn: number;
 }
 
 export function newFuselage(): Fuselage {
-  return { nx: 0, ny: 0, tx: 0, ty: 0, x: 0, y: 0, heading: 0, ok: false };
+  return { nx: 0, ny: 0, tx: 0, ty: 0, x: 0, y: 0, heading: 0, ok: false, travel: 0, turn: 0 };
 }
 
 /**
  * Join pieces into one path for an aircraft put on it with its lead point at `origin`, and work
  * out the ground it will pass over from there to the end.
  */
-export function buildPath(net: TaxiNet, pieces: readonly Piece[], shape: Shape, origin: number): Path {
+export function buildPath(net: TaxiNet, pieces: readonly Piece[], shape: Shape, origin: number, dock?: Fuselage): Path {
   const pts: number[] = [];
   const cum: number[] = [];
   const limit: number[] = [];
@@ -120,7 +138,9 @@ export function buildPath(net: TaxiNet, pieces: readonly Piece[], shape: Shape, 
     total: s,
     arcs,
     arcStart,
-    clock: freeRun(cum, limit),
+    track: wheelTrack(pts, cum, shape),
+    curvature: 0,
+    pace: { cum, limit, clock: [] },
     shape,
     origin: Math.min(origin, s),
     tiles: new Int32Array(0),
@@ -129,6 +149,8 @@ export function buildPath(net: TaxiNet, pieces: readonly Piece[], shape: Shape, 
     byTo: new Int32Array(0),
     index: new Map(),
   };
+  const end = shape.reversing ? path.origin : path.total;
+  if (end >= path.track.lag) dockAt(path, end, dock ?? stopPose(path, end, sweepBody));
   sweep(net, path);
   return path;
 }
@@ -143,6 +165,31 @@ function freeRun(cum: readonly number[], limit: readonly number[]): number[] {
   const clock = new Array<number>(n).fill(0);
   for (let i = 1; i < n; i += 1) clock[i] = clock[i - 1] + (cum[i] - cum[i - 1]) / Math.max(1.5, (v[i - 1] + v[i]) / 2);
   return clock;
+}
+
+// Coalesce speed limits from the same samples used to reserve the ground.
+// Distances for routing, slices and runway changes stay on the original line.
+function paced(path: Path, caps: number[]): Pace {
+  if (!caps.length) return { cum: path.cum, limit: path.limit, clock: freeRun(path.cum, path.limit) };
+  const cum: number[] = [];
+  const limit: number[] = [];
+  let segment = -1;
+  let j = 0;
+  let cap = Infinity;
+  while (segment + 1 < path.cum.length || j <= caps.length) {
+    const a = path.cum[segment + 1] ?? Infinity;
+    const b = j <= caps.length ? path.origin + j * SWEEP_STEP : Infinity;
+    const s = Math.min(a, b);
+    if (s > path.total) break;
+    if (a === s) ++segment;
+    if (b === s) cap = caps[j++] ?? Infinity;
+    const v = Math.min(path.limit[segment], cap);
+    if (a === s || v !== limit[limit.length - 1]) {
+      cum.push(s);
+      limit.push(v);
+    }
+  }
+  return { cum, limit, clock: freeRun(cum, limit) };
 }
 
 /** Reusable stamp-based scratch buffers for `sweep` (synchronous, non-reentrant). */
@@ -179,8 +226,27 @@ function sweep(net: TaxiNet, path: Path): void {
   const found = sweepFound;
   const total = path.total;
   const origin = path.origin;
-  for (let s = origin; ; s = Math.min(total, s + SWEEP_STEP)) {
+  const caps: number[] = [];
+  const tug = path.shape.reversing ? path.shape.base : 0;
+  let segment = segmentAt(path.cum, origin);
+  for (let s = origin, i = 0; ; s = Math.min(total, s + SWEEP_STEP), i++) {
     fuselageAt(path, s, body);
+    while (segment + 1 < path.cum.length && path.cum[segment + 1] <= s) ++segment;
+    const yaw = Math.abs(body.turn);
+    if (yaw > 0) path.curvature = Math.max(path.curvature, yaw / Math.abs(body.travel));
+    const v = path.limit[segment];
+    // The axle covers |travel| metres for each metre of route. Its normal
+    // acceleration is axle speed times yaw rate. Meet both limits before
+    // reaching the turn, allowing for one simulation tick and sampling.
+    // The tractor travels faster than the main axle while it swings the
+    // nose around. The push speed is the tractor's limit, even in a turn.
+    const drawbar = tug ? body.travel * body.travel + (tug*yaw) ** 2 : 0;
+    if (drawbar > 1.0001 || yaw * v > CONFIG.taxi.turnRate || yaw * Math.abs(body.travel) * v * v > CONFIG.taxi.sideways) {
+      let cap = drawbar > 1.0001 ? v / Math.sqrt(drawbar) : v;
+      if (yaw) cap = Math.min(cap, CONFIG.taxi.turnRate / yaw, Math.sqrt(CONFIG.taxi.sideways / (yaw * Math.abs(body.travel))));
+      const lead = Math.ceil(cap * CONFIG.dt / SWEEP_STEP + .5);
+      for (let j = Math.max(0, i - lead); j <= i; ++j) caps[j] = Math.min(caps[j] ?? Infinity, cap);
+    }
     found.length = 0;
     grid.cover(body.nx, body.ny, body.tx, body.ty, found);
     for (let j = 0; j < found.length; j += 1) {
@@ -194,6 +260,7 @@ function sweep(net: TaxiNet, path: Path): void {
     }
     if (s >= total) break;
   }
+  path.pace = paced(path, caps);
   const n = order.length;
   const tiles = new Int32Array(n);
   const from = new Float64Array(n);
@@ -219,22 +286,9 @@ function sweep(net: TaxiNet, path: Path): void {
   path.byTo = Int32Array.from(byToArr);
 }
 
-/** Index of the segment containing distance s. */
-function segmentAt(path: Path, s: number): number {
-  const cum = path.cum;
-  let lo = 0;
-  let hi = cum.length - 2;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (cum[mid] <= s) lo = mid;
-    else hi = mid - 1;
-  }
-  return Math.max(0, lo);
-}
-
 export function pointAt(path: Path, s: number, out: PathPoint): PathPoint {
   const clamped = Math.max(0, Math.min(path.total, s));
-  const i = segmentAt(path, clamped);
+  const i = segmentAt(path.cum, clamped);
   const span = path.cum[i + 1] - path.cum[i] || 1;
   const t = (clamped - path.cum[i]) / span;
   const x0 = path.pts[i * 2];
@@ -250,11 +304,9 @@ export function pointAt(path: Path, s: number, out: PathPoint): PathPoint {
 const scratchA: PathPoint = { x: 0, y: 0, heading: 0 };
 const scratchB: PathPoint = { x: 0, y: 0, heading: 0 };
 
-/**
- * Where the fuselage lies when the lead point is at s: nose wheel and main wheels on the line, the
- * rest of the aircraft straight through them.
- */
-export function fuselageAt(path: Path, s: number, out: Fuselage): Fuselage {
+/** The original stop placement keeps the parked door and bridge lined up.
+ * It also handles the incomplete path prefix before an aircraft fits. */
+function stopPose(path: Path, s: number, out: Fuselage): Fuselage {
   const { length, front, reversing } = path.shape;
   const nose = reversing ? s - front - length : s - front;
   const sign = reversing ? 1 : -1;
@@ -265,7 +317,8 @@ export function fuselageAt(path: Path, s: number, out: Fuselage): Fuselage {
   out.ok = dx * dx + dy * dy > 0.01;
   // With no room behind it on the path the aircraft faces the way the path runs there.
   out.heading = out.ok ? Math.atan2(dy, dx) : a.heading + (reversing ? Math.PI : 0);
-  // The middle of the aircraft is a little ahead of the main wheels.
+  out.travel = reversing ? -1 : 1;
+  out.turn = 0;
   out.x = a.x + (b.x - a.x) * 0.88;
   out.y = a.y + (b.y - a.y) * 0.88;
   const ux = Math.cos(out.heading);
@@ -277,6 +330,11 @@ export function fuselageAt(path: Path, s: number, out: Fuselage): Fuselage {
   return out;
 }
 
+/** The visible aircraft, ground ownership and runway clearance use this same pose. */
+export function fuselageAt(path: Path, s: number, out: Fuselage): Fuselage {
+  return s < path.track.lag ? stopPose(path, s, out) : rollingPose(path, s, out);
+}
+
 /** Nominal seconds for the lead point to run from distance a to distance b without stopping. */
 export function runSeconds(path: Path, a: number, b: number): number {
   return clockAt(path, b) - clockAt(path, a);
@@ -284,29 +342,32 @@ export function runSeconds(path: Path, a: number, b: number): number {
 
 function clockAt(path: Path, s: number): number {
   const clamped = Math.max(0, Math.min(path.total, s));
-  const i = segmentAt(path, clamped);
-  const span = path.cum[i + 1] - path.cum[i] || 1;
-  return path.clock[i] + (path.clock[i + 1] - path.clock[i]) * ((clamped - path.cum[i]) / span);
+  const { cum, clock } = path.pace;
+  const i = segmentAt(cum, clamped);
+  const span = cum[i + 1] - cum[i] || 1;
+  return clock[i] + (clock[i + 1] - clock[i]) * ((clamped - cum[i]) / span);
 }
 
 export function limitAt(path: Path, s: number): number {
-  return path.limit[segmentAt(path, Math.max(0, Math.min(path.total, s)))];
+  const { cum, limit } = path.pace;
+  return limit[segmentAt(cum, s)];
 }
 
-/**
- * The speed that still lets the lead point stop at `stop` and meet every lower limit ahead,
- * braking at `decel`.
- */
+/** Meet every lower limit ahead while retaining enough distance to stop. */
 export function speedFor(path: Path, s: number, stop: number, decel: number): number {
-  let allowed = Math.min(limitAt(path, s), Math.sqrt(2 * decel * Math.max(0, stop - s)));
-  const from = segmentAt(path, s) + 1;
-  for (let i = from; i < path.cum.length - 1; i += 1) {
-    const gap = path.cum[i] - s;
-    if (gap > 260 || path.cum[i] >= stop) break;
-    const v = path.limit[i];
-    allowed = Math.min(allowed, Math.sqrt(v * v + 2 * decel * gap));
+  const { cum, limit } = path.pace;
+  const j = segmentAt(cum, s);
+  // Taxi advances by the new speed, then brakes again next tick. The
+  // distance to stop from v is v(v + Δv)/(2a) for these discrete steps.
+  // Using v² alone would double the deceleration on the final half-second.
+  const dv = decel * CONFIG.dt;
+  let allowed = Math.min(limit[j] * (limit[j] + dv), 2 * decel * Math.max(0, stop - s));
+  for (let i = j + 1; i < cum.length - 1 && cum[i] < stop; i += 1) {
+    const brake = 2 * decel * (cum[i] - s);
+    if (brake >= allowed) break;
+    allowed = Math.min(allowed, limit[i] * (limit[i] + dv) + brake);
   }
-  return allowed;
+  return Math.sqrt(allowed + dv * dv / 4) - dv / 2;
 }
 
 /** The path's points from distance a to distance b as x, y pairs; reversed when b is less than a. */

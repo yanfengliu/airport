@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import type { Airfield, Land, Roads } from '../shared/layout.ts';
 import { FLOOD_TILT, type Floodlight } from './static/apron-lamps.ts';
+import { TAXIWAY_WIDTH, taxiCorners, taxiEdge, taxiEdgeMask, taxiFillets } from './taxi-pavement.ts';
 import { RunwayLightLayer } from './runway-light-layer.ts';
 import type { SlopeUnit } from './runway-lights.ts';
 import type { RoadLamps } from './static/road-lamps.ts';
@@ -219,13 +220,32 @@ export class Lights {
         const along = (x - a.x) * ux + (y - a.y) * uy;
         return along > -2 && along < r.length + 2 && Math.abs(-(x - a.x) * uy + (y - a.y) * ux) < r.width / 2 + 2;
       });
+    const fillets = taxiFillets(airfield);
+    const corners = taxiCorners(airfield);
+    const crosses = taxiEdgeMask(airfield, fillets);
     const edgeLight = (x: number, y: number): void => {
-      if (!onRunway(x, y)) list.add(x, y, 0.35, BLUE, 1.9);
+      if (onRunway(x, y) || crosses(x, y)) return;
+      for (const c of corners) {
+        const dx = x - c.x, dy = y - c.y;
+        if (dx*dx + dy*dy < c.tangent*c.tangent) return;
+      }
+      list.add(x, y, 0.35, BLUE, 1.9);
     };
+    for (const c of corners) {
+      const a = c.start + c.turn / 2;
+      const x = c.cx + c.radius * Math.cos(a), y = c.cy + c.radius * Math.sin(a);
+      if (!onRunway(x,y) && !crosses(x,y)) list.add(x, y, 0.35, BLUE, 1.9);
+    }
     for (const e of airfield.edges) {
       if (e.kind !== 'twy') continue;
-      along(e.pts, 2, 30, 11.5, edgeLight);
-      along(e.pts, 2, 30, -11.5, edgeLight);
+      const f = fillets.get(e);
+      if (f) {
+        along(taxiEdge(e.pts, f.lefts, 1), 2, 30, 0, edgeLight);
+        along(taxiEdge(e.pts, f.rights, -1), 2, 30, 0, edgeLight);
+      } else {
+        along(e.pts, 2, 30, TAXIWAY_WIDTH / 2, edgeLight);
+        along(e.pts, 2, 30, -TAXIWAY_WIDTH / 2, edgeLight);
+      }
       along(e.pts, 2, 15, 0, (x, y) => {
         if (!onRunway(x, y)) list.add(x, y, 0.1, GREEN, 1.1);
       });

@@ -8,7 +8,7 @@ import { AIRCRAFT, AIRLINES } from '../src/sim/fleet.ts';
 import { critiqueAircraft } from '../tools/visual/aircraft-critic.ts';
 import { measureGlazing } from '../tools/visual/aircraft-glazing.ts';
 import { barrelRipple, measureA380Nose } from '../tools/visual/aircraft-nose.ts';
-import { boundaryGap, lateralSpeed, observeAircraft, replayGap } from '../tools/visual/aircraft-flight.ts';
+import { boundaryGap, lateralSpeed, observeAircraft, replayGap, steeringAngle } from '../tools/visual/aircraft-flight.ts';
 import { clearance, ductIntrusions, fans, gearClearance, panelMotion, readSurface, silhouette, wheelRoll, wingSections, type Surface } from '../tools/visual/aircraft-mesh.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 import { once } from './helpers/once.ts';
@@ -47,9 +47,24 @@ describe('fitted aircraft in motion', () => {
     const physical = ['Flight coverage', 'Wing silhouette', 'Runway contact', 'Touchdown', 'Flare', 'Rotation', 'Intakes',
       'Tyre count', 'Wheel stations', 'Tyre shape', 'All tyres down', 'Gear retraction', 'Rolling hubs', 'Fan motion',
       'Flaps', 'Spoilers', 'Flight continuity', 'Time coherence', 'Flight deck glazing', 'Cabin glazing', 'Window reveals',
+      'Taxi rotation', 'Taxi pavement', 'Axle sideslip', 'Nose steering', 'Tow speed', 'Nose tyre scrub', 'Taxi lateral acceleration',
       'Fan clearance', 'Forebody sections', 'Radome curvature', 'Flight deck panels', 'Barrel straightness'];
     const report = critiqueAircraft(evidence);
     expect(report.findings.filter(f => physical.includes(f.check) && f.severity !== 'pass')).toEqual([]);
+  });
+
+  it('rejects excessive towing even at an angle permitted for powered taxi', () => {
+    const evidence = structuredClone(flights());
+    const d = evidence.data.find(r => r.id === 'A388')!;
+    const steering = () => critiqueAircraft(evidence).findings.find(f => f.check === 'Nose steering' && f.location.startsWith('A388'));
+    d.steering.value = 67;
+    d.towing.value = 59.5;
+    expect(steering()?.severity).toBe('pass');
+    d.towing.value = 61;
+    expect(steering()?.severity).toBe('fail');
+    d.towing.value = 59.5;
+    d.steering.value = 71;
+    expect(steering()?.severity).toBe('fail');
   });
 
   it('distinguishes a cone from a rounded A380 nose with identical endpoints',()=>{
@@ -194,11 +209,21 @@ describe('fitted aircraft in motion', () => {
     d.flaps = d.spoilers = 0;
     d.taxiRate.value = 44;
     d.slide.value = 5;
+    d.steering.value = 76;
+    d.scrub.value = 2;
+    d.tractor.value = 4;
+    d.sideLoad.value = 3;
+    d.contacts--;
+    expect(statuses().get('Taxi pavement')).toBe('fail');
+    d.contacts++;
+    d.shoulders++;
+    expect(statuses().get('Taxi pavement')).toBe('warn');
+    d.uncovered++;
     d.pitchRate.value = 7;
     d.repeat = .01;
     const bad = statuses();
     for (const check of ['Runway contact','All tyres down','Tyre count','Touchdown','Flare','Rotation','Gear retraction',
-      'Axle sideslip','Flight continuity','Time coherence']) expect(bad.get(check), check).toBe('fail');
+      'Axle sideslip','Taxi pavement','Nose steering','Tow speed','Nose tyre scrub','Taxi lateral acceleration','Flight continuity','Time coherence']) expect(bad.get(check), check).toBe('fail');
     for (const check of ['Wheel stations','Fan motion','Rolling hubs','Flaps','Spoilers','Taxi rotation']) expect(bad.get(check), check).toBe('warn');
     fixture.data.pop();
     expect(critiqueAircraft(fixture).findings.find(f => f.check === 'Fitted fleet')!.severity).toBe('fail');
@@ -272,6 +297,16 @@ describe('fitted aircraft in motion', () => {
     hub.visible = false;
     const smooth = readSurface(group, new Matrix4().makeTranslation(.6,0,0));
     expect(wheelRoll(smooth, smooth, 36, .6)).toEqual({ mains: 1, hubs: 0, rolling: 0 });
+  });
+
+  it('detects a frozen steering axle even with a perfect main-wheel track', () => {
+    const body = new Matrix4().makeRotationY(.3);
+    const nose = new Matrix4().makeRotationY(.3 + .6);
+    expect(steeringAngle(body, nose)).toBeCloseTo(.6 * 180 / Math.PI);
+    expect(steeringAngle(body, body)).toBe(0);
+    const next = nose.clone().setPosition(3 * Math.cos(.9), 0, -3 * Math.sin(.9));
+    expect(lateralSpeed(nose, next, 0, .5)).toBeCloseTo(0, 9);
+    expect(lateralSpeed(body, body.clone().copyPosition(next), 0, .5)).toBeGreaterThan(3);
   });
 
   it('allows a circular turn about the main axle line and catches sideways skating and a yaw seam', () => {

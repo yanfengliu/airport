@@ -164,6 +164,29 @@ export function critiqueAircraft(evidence = observeAircraft()) {
       'Main-axle midpoint drifts ≤1 m/s across the rolling direction. Above 2 m/s it slides over a metre per tick.',
       'Integrate the rear axle behind the steering axle instead of pinning both to separate points on the route.',
       d.slide.value > 2 ? 'fail' : 'warn', d.slide.where);
+    const full = d.taxiSteps > 0 && d.contacts === d.taxiSteps * (ref.mains + 2);
+    check('Taxi pavement', [d.contacts, d.shoulders, d.uncovered], full && d.uncovered === 0 && d.shoulders === 0,
+      'Tyre-centre samples, shoulder-only samples and uncovered samples. Every centre stays on a rendered runway, taxiway, apron or stand.',
+      'Inspect the swept wheel path and the rendered pavement edge at this junction.', d.uncovered || !full ? 'fail' : 'warn', d.edge);
+    // Independent of the route planner. The A380 towing limit is lower
+    // than its powered limit (Airbus UK, A380 Landing Gear & Systems, p12).
+    // https://www.fzt.haw-hamburg.de/pers/Scholz/dglr/hh/text_2008_06_05_LandingGear.pdf#page=12
+    const powered = d.id === 'B752' ? 65 : 70;
+    const tow = d.id === 'B752' ? 65 : t.body === 'wide' || t.body === 'super' ? 60 : 75;
+    check('Nose steering', [d.steering.value, d.towing.value, d.noseSteps, d.taxiSteps],
+      d.steering.value > 5 && d.steering.value <= powered && d.towing.value > 5 && d.towing.value <= tow && d.noseSteps === d.taxiSteps,
+      'Each taxi step has a steered nose pair. Peak movement >5° with ≤' + powered + '° powered and ≤' + tow + '° under tow.',
+      'Check the turn radius against the wheelbase, and the sign and range of nose-gear articulation.', 'fail',
+      d.towing.value > tow ? d.towing.where : d.steering.where);
+    check('Tow speed', [d.tractor.value], d.tractor.value > .5 && d.tractor.value <= 1.5,
+      'Nose pair moves at walking pace under tow, above 0.5 m/s and at most 1.5 m/s including half-second sampling.',
+      'Check the speed at the tractor as the nose swings out, not just at the main wheels.', 'fail', d.tractor.where);
+    check('Nose tyre scrub', [d.scrub.value], d.scrub.value <= .5,
+      'The submitted nose pair moves at most 0.25 m across its rolling direction per half-second sample.',
+      'Steer along the actual rolling direction at the nose gear, including on reverse pushes.', 'fail', d.scrub.where);
+    check('Taxi lateral acceleration', [d.sideLoad.value], d.sideLoad.value <= 1.5,
+      '≤1.5 m/s² at fuselage centre. Allows 0.2 m/s² above the 1.3 m/s² rapid-exit design target for sampling.',
+      'Brake before entering a curve and recover speed as the wheels straighten.', 'fail', d.sideLoad.where);
     check('Flight continuity', [d.speed.value, d.pitchRate.value], d.speed.value < 1 && d.pitchRate.value < 4,
       '≤1 m/s step speed mismatch on final, runway or climb and <4°/s nose motion',
       'Use the same horizontal speed and bounded pitch rate on both sides of each phase transition.', 'fail',
@@ -175,10 +198,14 @@ export function critiqueAircraft(evidence = observeAircraft()) {
   return results(findings, [
     data.length + ' isolated SFO turnarounds, seed 3, shortest afternoon rotation per type',
     data.reduce((n, d) => n + d.touches, 0) + ' runway and stand geometry samples',
+    data.reduce((n,d) => n + d.contacts, 0) + ' tyre centres projected on rendered ground triangles',
+    data.reduce((n,d) => n + d.noseSteps, 0) + ' taxi steps with both nose tyres measured from the submitted wheel matrices',
     'Fitted indexed triangles, submitted transforms, FAA dimensions and gear configurations',
     'Airbus A380 orthographic drawings, §2-2-0 sheets 2–3, December 2026',
   ], [
     'Screening tolerances for visual defects. These are not operating limits or manufacturer approval.',
+    'Pavement checks project wheel centres onto ground triangles at half-second intervals. They do not prove edge clearance between samples.',
+    'Steering and acceleration use fleet screening envelopes. They do not model tyre forces, individual truck scrub or differential braking.',
     'One clear-weather route per type. No traffic conflicts, go-arounds, GPU-only animation or pixel appearance.',
     'Glazing assumes dark blue-grey glass in the registered meshes. Occlusion sampled through the intakes and across the fuselage.',
     'A380 nose fit uses the existing barrel. The shoulder check separately reports its apron height offset. Other noses lack surveyed sections.',

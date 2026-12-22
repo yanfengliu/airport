@@ -157,12 +157,12 @@ export class AircraftArticulation {
     for (let j=0;j<t.rows;j++) {
       const x = (j-(t.rows-1)*.5)*t.pitch;
       this.piece('beam',base,x,0,0,thickness*1.4,thickness*1.4,t.dual);
-      const theta = detailed ? wheelAngle(m,radius,nose,j) + (nose ? 0 : j*2.84+t.z*1.91+this.id*.655) : 0;
-      const c = Math.cos(theta)*radius, s = Math.sin(theta)*radius;
       for (const sign of [-1,1]) {
         const z = sign*t.dual/2;
         this.piece(detailed ? 'tyre' : 'wheelFar',base,x,0,z,radius,radius,t.width);
         if (!detailed) continue;
+        const theta = wheelAngle(m,radius,nose,j,t.z+z) + (nose ? 0 : j*2.84+t.z*1.91+this.id*.655);
+        const c = Math.cos(theta)*radius, s = Math.sin(theta)*radius;
         // The inboard and outboard faces are opposite, but their angular
         // velocity is the same. Rotate the visible hub about the actual axle.
         this.work.set(sign*c,-s,0,x, sign*s,c,0,0, 0,0,sign*radius,z+sign*t.width*.49, 0,0,0,1);

@@ -631,6 +631,7 @@ export class Airside {
   private turnarounds(): void {
     const parked = this.aircraft.filter((a) => a.phase === 'parked');
     this.groundService.step(parked.map((a) => a.visit), this.now);
+    const ready: Aircraft[] = [];
     for (const a of parked) {
       const v = a.visit;
       const type = a.type;
@@ -660,8 +661,11 @@ export class Airside {
       }
       if (!v.doorsClosed) continue;
       if (this.net.stands.get(v.stand)?.contact && this.now < v.doorsClosedAt + BRIDGE_TRAVEL_SECONDS) continue;
-      if (!v.baggagePending && this.now >= (v.baggageUnloadUntil ?? -Infinity) && this.now >= (v.baggageOffloadUntil ?? -Infinity) && jobs.fuel.status === 'done' && jobs.inspection.status === 'done' && jobs.cleaning.status === 'done' && this.now >= v.etd) a.tryPushback(this.svc);
+      if (!v.baggagePending && this.now >= (v.baggageUnloadUntil ?? -Infinity) && this.now >= (v.baggageOffloadUntil ?? -Infinity) && jobs.fuel.status === 'done' && jobs.inspection.status === 'done' && jobs.cleaning.status === 'done' && this.now >= v.etd) ready.push(a);
     }
+    // Only crews asking for a push now can have priority. A gate waiting
+    // on turnaround work or baggage cannot hold up another gate.
+    for (const a of ready) a.tryPushback(this.svc, ready);
   }
 
   /** A number that changes if anything about the aircraft does; for the determinism test. */

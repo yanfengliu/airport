@@ -3,10 +3,10 @@
 import * as THREE from 'three';
 import type { Airfield, Runway, RunwayEnd } from '../../shared/layout.ts';
 import { MeshBuilder, fillPolygon, ribbon, type RGB } from '../builder.ts';
+import { TAXIWAY_WIDTH, taxiCorners, taxiFillets, taxiJoins } from '../taxi-pavement.ts';
 import { textTexture } from '../textures.ts';
 import { ORDER, PALETTE, decalMaterial, decalMesh, grainTexture, ofTheGround, slabTexture } from './common.ts';
 
-const TAXIWAY_WIDTH = 23;
 /** The width of a taxiway with its shoulders, and of the pavement along a stand's line, metres. */
 export const TAXIWAY_SHOULDER = 40;
 export const STAND_PAVEMENT = 40;
@@ -121,6 +121,20 @@ function groundText(text: string, cx: number, cy: number, height: number, upHead
   return mesh;
 }
 
+/** Upward triangles with the same texel density as the adjacent ribbon. */
+function sector(b: MeshBuilder, x: number, y: number, start: number, end: number, width: number, colour: RGB) {
+  const n = Math.ceil((end - start) / (Math.PI / 16));
+  const centre = b.vertex(x, y, 0, 0, 0, 1, colour, .5, .5);
+  let previous = 0;
+  for (let i = 0; i <= n; i++) {
+    const a = start + i * (end - start) / n;
+    const u = Math.cos(a) / 2, v = Math.sin(a) / 2;
+    const current = b.vertex(x + width*u, y + width*v, 0, 0, 0, 1, colour, .5 + u, .5 + v);
+    if (i) b.tri(centre, previous, current);
+    previous = current;
+  }
+}
+
 export function airfieldMeshes(airfield: Airfield) {
   // ---- pavement -------------------------------------------------------------------------
   const apron = new MeshBuilder();
@@ -129,11 +143,29 @@ export function airfieldMeshes(airfield: Airfield) {
 
   const shoulder = new MeshBuilder();
   const taxi = new MeshBuilder();
+  const fillets = taxiFillets(airfield);
   for (const e of airfield.edges) {
     if (e.kind !== 'twy') continue;
     ribbon(shoulder, e.pts, 2, TAXIWAY_SHOULDER, PALETTE.taxiShoulder, { vLength: TAXIWAY_SHOULDER });
-    ribbon(taxi, e.pts, 2, TAXIWAY_WIDTH, PALETTE.taxiway, { vLength: TAXIWAY_WIDTH });
+    ribbon(taxi, e.pts, 2, TAXIWAY_WIDTH, PALETTE.taxiway, { vLength: TAXIWAY_WIDTH, ...fillets.get(e) });
   }
+  for (const { x, y, cx, cy, radius, start, turn } of taxiCorners(airfield)) {
+    const vertex = (u: number, v: number) => taxi.vertex(u, v, 0, 0, 0, 1, PALETTE.taxiway,
+      .5 + (u - x) / TAXIWAY_WIDTH, .5 + (v - y) / TAXIWAY_WIDTH);
+    const corner = vertex(x,y);
+    let previous = 0;
+    for (let i = 0; i <= 12; i++) {
+      const a = start + turn * i / 12;
+      const current = vertex(cx + radius * Math.cos(a), cy + radius * Math.sin(a));
+      if (i) taxi.tri(corner, current, previous);
+      previous = current;
+    }
+  }
+  taxiJoins(airfield, (x,y,start,end,stand,lane) => {
+    if (stand) sector(apron,x,y,start,end,STAND_PAVEMENT,PALETTE.apron);
+    else sector(shoulder,x,y,start,end,TAXIWAY_SHOULDER,PALETTE.taxiShoulder);
+    if (lane) sector(taxi,x,y,start,end,TAXIWAY_WIDTH,PALETTE.taxiway);
+  });
 
   const runwayShoulder = new MeshBuilder();
   const runway = new MeshBuilder();

@@ -1,42 +1,11 @@
-// Aircraft-specific hard points. These are visual rig dimensions in metres,
-// not inputs to the route solver. Positive X forward, Y up, Z starboard.
+// Aircraft-specific rig in metres. Positive X forward, Y up, Z starboard.
 import { BufferAttribute, BufferGeometry, Float32BufferAttribute } from 'three';
+import { gears } from '../../shared/aircraft-gear.ts';
 import { airframe } from '../../shared/airframe.ts';
 import { glazeAircraft } from './aircraft-skin.ts';
 import { noseJoint } from './aircraft-forebody.ts';
 import type { AircraftType } from '../../sim/fleet.ts';
 import { tyreMesh } from './aircraft-hardware.ts';
-
-interface Gear {
-  nose: number;
-  noseDiameter: number;
-  base: number;
-  track: number;
-  rows: number;
-  pitch: number;
-  dual: number;
-  diameter: number;
-  width: number;
-}
-
-// Ground footprints from the manufacturers' airport planning guides (landing
-// gear footprint, section 7.2 or 7-2-0). Nose offsets and tyre sizes rounded
-// for the fitted airframes. The 380 body trucks are behind its wing trucks.
-// https://www.boeing.com/content/dam/boeing/boeingdotcom/commercial/airports/acaps/777_2lr_3er_f.pdf#page=137
-// https://www.aircraft.airbus.com/sites/g/files/jlcbta126/files/2023-12/ac_a380_1223.pdf
-const gears: Record<string, Gear> = {
-  E75L: { nose: 4.13, noseDiameter: .61, base: 11.40, track: 5.20, rows: 1, pitch: 0, dual: .71, diameter: .97, width: .33 },
-  BCS3: { nose: 4.22, noseDiameter: .69, base: 14.63, track: 6.62, rows: 1, pitch: 0, dual: 1.01, diameter: 1.07, width: .38 },
-  A320: { nose: 5.07, noseDiameter: .76, base: 12.64, track: 7.59, rows: 1, pitch: 0, dual: .93, diameter: 1.17, width: .43 },
-  A21N: { nose: 5.07, noseDiameter: .76, base: 16.90, track: 7.59, rows: 1, pitch: 0, dual: .93, diameter: 1.17, width: .43 },
-  B738: { nose: 4.09, noseDiameter: .69, base: 15.60, track: 5.72, rows: 1, pitch: 0, dual: .87, diameter: 1.12, width: .42 },
-  B39M: { nose: 4.09, noseDiameter: .69, base: 17.17, track: 5.72, rows: 1, pitch: 0, dual: .87, diameter: 1.12, width: .42 },
-  B752: { nose: 5.40, noseDiameter: .91, base: 18.29, track: 7.32, rows: 2, pitch: 1.32, dual: .83, diameter: 1.13, width: .40 },
-  B789: { nose: 5.72, noseDiameter: 1.02, base: 25.83, track: 9.80, rows: 2, pitch: 1.51, dual: 1.52, diameter: 1.27, width: .51 },
-  A359: { nose: 4.63, noseDiameter: 1.07, base: 28.66, track: 10.60, rows: 2, pitch: 1.68, dual: 1.70, diameter: 1.40, width: .53 },
-  B77W: { nose: 5.46, noseDiameter: 1.09, base: 31.22, track: 10.97, rows: 3, pitch: 1.45, dual: 1.40, diameter: 1.32, width: .53 },
-  A388: { nose: 4.97, noseDiameter: 1.27, base: 28.605, track: 12.456, rows: 2, pitch: 1.70, dual: 1.35, diameter: 1.40, width: .53 },
-};
 
 export interface Truck {
   kind: 'nose' | 'wing' | 'body';
@@ -196,8 +165,10 @@ export function fitMechanisms(g: BufferGeometry, type: AircraftType): AircraftRi
     const tucked = Math.max(z-frame.ry+r+.27, Math.min(z-r-.08, top-r-.002));
     trucks.push({ kind: 'wing', x, z: sign*z, top, radius: spec.diameter/2, width: spec.width,
       tucked, swing: Math.PI/2, rows: spec.rows, pitch: spec.pitch, dual: spec.dual });
-    if (type.id === 'A388') trucks.push({ kind: 'body', x: nose-31.881, z: sign*2.632,
-      top: 4.7, tucked: 3.9, swing: Math.PI/2+.23, radius: .70, width: .53, rows: 3, pitch: 1.70, dual: 1.53 });
+    const body = spec.body;
+    if (body) trucks.push({ kind: 'body', x: nose-body.base, z: sign*body.track/2,
+      top: 4.7, tucked: 3.9, swing: Math.PI/2+.23, radius: body.diameter/2, width: body.width,
+      rows: body.rows, pitch: body.pitch, dual: body.dual });
   }
   // The imported twins have a real recessed nose wheel well. On the narrow
   // source it is aft of every replacement leg, so close it permanently.
