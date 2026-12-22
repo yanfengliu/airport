@@ -4,7 +4,7 @@ import {luggageModel, pulledGrip, travelModel, walkingGeometry} from '../models/
 import {placement, type Models, type Model} from '../models/library.ts';
 
 const palm=new Vector3(), grip=new Vector3(), wristPlacement=new Matrix4();
-interface Pitches { heights:number[]; axle:number[] }
+interface Pitches { heights:number[]; axle:number[]; center:number[]; span:number[] }
 const pitches=new WeakMap<Model,Pitches>();
 
 /** The grip height above the wheels at each degree of tilt, using the actual mesh. */
@@ -13,19 +13,27 @@ function gripHeights(model:Model):Pitches {
   if(known)return known;
   const xyz=walkingGeometry(model).getAttribute('position');
   const g=pulledGrip(model,new Vector3());
-  const heights:number[]=[],axle:number[]=[];
+  const heights:number[]=[],axle:number[]=[],center:number[]=[],span:number[]=[];
   for(let degree=0;degree<=85;degree++){
     const angle=-degree*Math.PI/180, c=Math.cos(angle),s=Math.sin(angle);
-    let floor=Infinity;
+    let floor=Infinity,left=Infinity,right=-Infinity;
     const duffel=model.info.pull?.axis==='x';
     for(let i=0;i<xyz.count;i++){
       const y=duffel?xyz.getX(i):xyz.getY(i),z=xyz.getZ(i);
       const h=c*y-s*z;
+      if(h>floor+1e-6)continue;
+      const x=duffel?-xyz.getY(i):xyz.getX(i);
+      if(h<floor-1e-6)left=right=x;
+      else {left=Math.min(left,x);right=Math.max(right,x);}
       if(h<floor){floor=h;axle[degree]=s*y+c*z;}
     }
+    // Fit the two contact points, including cases whose side handle
+    // puts the centre of the bounding box off the axle.
+    center[degree]=(left+right)*.5;
+    span[degree]=1.76*Math.max(.06,right-left);
     heights.push(c*(duffel?g.x:g.y)-s*g.z-floor);
   }
-  const result={heights,axle};
+  const result={heights,axle,center,span};
   pitches.set(model,result);
   return result;
 }
@@ -84,13 +92,12 @@ export function placeTravelBag(out:Matrix4,models:Models|null,style:string,actor
 /** Centre a small ground patch between the two wheels. Project the
  * lowest vertex used for the handle fit along the bag's own heading. */
 export function rollerPatch(out:Matrix4,model:Model,bag:Matrix4,floor:number):Matrix4 {
-  const e=bag.elements,sideways=model.info.pull!.axis==='x',box=model.info.box;
-  const {axle}=gripHeights(model);
+  const e=bag.elements,sideways=model.info.pull!.axis==='x';
+  const fit=gripHeights(model);
   const pitch=Math.max(0,Math.min(85,Math.asin(Math.min(1,e[9]))*180/Math.PI));
   const from=Math.floor(pitch),to=Math.min(85,from+1);
-  const z=axle[from]+(axle[to]-axle[from])*(pitch-from);
-  const left=sideways?-box[4]:box[0],right=sideways?-box[1]:box[3];
-  const x=(left+right)/2,span=1.66*(right-left);
+  const sample=(a:number[])=>a[from]+(a[to]-a[from])*(pitch-from);
+  const z=sample(fit.axle),x=sample(fit.center),span=sample(fit.span);
   const dx=sideways?-e[4]:e[0],dz=sideways?-e[6]:e[2];
   return out.set(span*dx,0,-dz,e[12]+x*dx-z*dz,
     0,1,0,floor,

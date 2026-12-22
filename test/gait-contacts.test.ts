@@ -129,15 +129,24 @@ it('puts foot and wheel shadows under the actual shoes and case, with the palm o
     shadows.end();
     shadows.mesh.getMatrixAt(0, patch);
     patch.invert();
-    let wheel = Infinity, offset = Infinity;
+    let wheel = Infinity, offset = Infinity, left = Infinity, right = -Infinity;
     for (let i = 0; i < shell.count; i++) {
       v.fromBufferAttribute(shell, i).applyMatrix4(bag);
-      if (v.y >= wheel) continue;
-      wheel = v.y;
-      offset = Math.abs(v.applyMatrix4(patch).z);
+      const h = v.y;
+      if (h > wheel + 1e-5) continue;
+      v.applyMatrix4(patch);
+      if (h < wheel - 1e-5) left = right = v.x;
+      else { left = Math.min(left, v.x); right = Math.max(right, v.x); }
+      if (h < wheel) {
+        wheel = h;
+        offset = Math.abs(v.z);
+      }
     }
     worst = Math.max(worst, Math.abs(wheel));
     expect(offset).toBeLessThan(.018);
+    // The tyre patches are centred at x = ±.24 in shadow coordinates.
+    expect(Math.abs((left + right) / 2)).toBeLessThan(.01);
+    expect(Math.abs((right - left) / 2 - .24)).toBeLessThan(.06);
   }
   expect(contact).toBe(80);
   expect(lift).toBeGreaterThan(15);

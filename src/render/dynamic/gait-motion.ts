@@ -160,12 +160,14 @@ class Track {
     const dt = p.time - this.time, dx = p.x - this.x, dy = p.y - this.y;
     const moved = Math.hypot(dx, dy);
     const initial = dt < 0 || dt > .3 || moved > Math.min(1.7, .16 + dt * 8) || (dt === 0 && moved > 1e-6);
-    // During a turn resolve heading, step length and footfall at the
-    // same time scale on a 30 Hz display as at high frame rates.
-    if (!initial && dt > 1 / 90 && this.walking && p.walking && this.clip === p.clip
-      && (this.turning > .002 || Math.abs(this.face - p.face) > .002)) {
+    // At a turn or a change of pace resolve heading, step length and footfall
+    // at the same time scale on a 30 Hz display as at high frame rates.
+    const changing = this.clip !== p.clip || Math.abs(this.jog - Number(p.running)) > .003;
+    const steering = this.turning > .002 || Math.abs(this.face - p.face) > .002;
+    if (!initial && dt > 1 / 90 && this.walking && (changing || steering)) {
       const n = Math.min(8, Math.round(dt * 120)), time = this.time, x = this.x, y = this.y, face = this.face;
-      const sub = { ...p }, turn = wrapped(p.face - face);
+      const turn = wrapped(p.face - face);
+      const sub = { ...p, walking: true, running: this.running, clip: this.clip };
       for (let i = 1; i < n; i++) {
         sub.time = time + dt * i / n;
         sub.x = x + dx * i / n; sub.y = y + dy * i / n; sub.face = face + turn * i / n;
@@ -220,6 +222,9 @@ class Track {
       }
     }
     if (!initial && this.clip !== p.clip) {
+      if (this.walking && p.walking) {
+        samplePose(model, this, { ...p, clip: this.clip, running: this.running, time: this.time });
+      }
       this.previous.set(this.pose);
       this.changed = p.time;
     }
@@ -233,7 +238,9 @@ class Track {
       const travel = !initial && !start && moved > 1e-5 ? Math.atan2(dy, dx) : p.face;
       if (initial || start) this.direction = p.face;
       const midFace = p.face + .5 * wrapped(this.face - p.face);
-      const aim = ease(Math.abs(wrapped(travel - midFace)) / 1.12);
+      // Small differences are a torso turning to face the route.
+      // Reserve the short cornering steps for a real bend.
+      const aim = ease((Math.abs(wrapped(travel - midFace)) - .30) / .82);
       const previous = this.turning;
       this.turning = initial || start ? 0 : previous + (aim - previous) * (1 - Math.exp(-(aim > previous ? 11 : 4) * dt));
       const straight = Math.max(length * .73, Math.min(length * (1.96 + .98 * this.jog), natural));
