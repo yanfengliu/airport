@@ -6,6 +6,8 @@ import { classes } from '../src/sim/opening.ts';
 import { Rng } from '../src/sim/rng.ts';
 import type { Rotation } from '../src/sim/schedule.ts';
 import { logisticsBagFloor } from '../src/sim/terminal/baggage-logistics.ts';
+import { insidePolygon } from '../src/sim/terminal/fittings.ts';
+import { ROLE, STEP } from '../src/sim/terminal/people.ts';
 import { FLOOR, type PlaceKind } from '../src/sim/terminal/plan.ts';
 import { Terminals } from '../src/sim/terminal/terminals.ts';
 import { writeArchive } from '../tools/startup/encode.ts';
@@ -188,4 +190,41 @@ it('keeps one party and its bags through customs, re-check, renewed security and
   expect(bags.arrived).toBe(bags.collected + bags.lost + bags.swept);
   expect(bags.transferAccepted).toBe(rechecked.size);
   expect(bags.checked + bags.transferAccepted).toBe(bags.pendingOutbound + bags.loaded + bags.leftBehind + bags.misrouted + bags.returned + bags.offloaded);
+});
+
+it('keeps the way to every recheck counter and lift outside the inspection rooms, including narrow ramp clearances', () => {
+  const { t } = flights(), p = t.people;
+  const rooms = t.fittings.customsExits.map(exit => t['layout'].terminals.areas[exit.room].poly);
+  expect(rooms).toHaveLength(2);
+  let walked = 0;
+  function check(start: readonly number[], steps: number[]) {
+    // Vary the pedestrian's ordinary offset from each cell centre.
+    for (let seed = 0; seed < 40; seed++) {
+      const id = p.add(ROLE.passenger, FLOOR.arrivals, start[0], start[1], 1.24, 0, seed * 1677);
+      p.setScript(id, steps);
+      const route = p.plannedPath(id);
+      expect(route.length).toBeGreaterThan(1);
+      p.remove(id);
+      for (let i = 1; i < route.length; i++) {
+        const a = route[i - 1], b = route[i];
+        const steps = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / .15);
+        for (let j = 0; j <= steps; j++) {
+          const u = j / (steps || 1);
+          const x = a.x + (b.x - a.x) * u, y = a.y + (b.y - a.y) * u;
+          if (rooms.some(room => insidePolygon(room, x, y))) throw Error(`Public route through inspection at ${x}, ${y}`);
+        }
+      }
+      walked++;
+    }
+  }
+  for (const desk of t.plan.recheck) {
+    const hall = t['customsOf'].get(desk.area)!;
+    const lift = t['transferLift'](desk)!;
+    const entry = t['entryWay'](desk), leaving = [STEP.walk, lift.outField, STEP.point, lift.back];
+    check(p.pointAt(hall.beyond), entry);
+    check(p.pointAt(hall.doorOut), entry);
+    check(p.pointAt(hall.beyond), leaving);
+    for (const s of t.queues.get(desk.id)!.servers) check([s.x, s.y], leaving);
+  }
+  expect(walked).toBe(40 * (3 + CONFIG.travellers.recheck.servers) * 2);
 });

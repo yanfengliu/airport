@@ -66,7 +66,7 @@ import { sweep } from '../behaviour/baggage/unclaimed.ts';
 import { bagFliesAlone } from '../behaviour/baggage/match.ts';
 import { oddItem, oddLater } from '../behaviour/baggage/odd-size.ts';
 import { exitTime, liftedOff, liftTimes, referral, searchTime, type Look } from '../behaviour/baggage/customs.ts';
-import { ROOM_COLLECT, ROOM_DOOR, ROOM_LOAD, roomBench, roomWait, type CustomsExit } from './customs-exit.ts';
+import { CUSTOMS, ROOM_COLLECT, ROOM_DOOR, ROOM_LOAD, roomBench, roomWait, wallsWithDoors, type CustomsExit } from './customs-exit.ts';
 import { oddCaseId } from '../../shared/odd-size.ts';
 import { viaductColumns } from '../../shared/piers.ts';
 import { stayFor } from '../behaviour/time/keeping.ts';
@@ -1270,7 +1270,16 @@ export class Terminals {
       for (let i = 0; i < e.walls.length; i += 4) walls.push({ floor: e.floor === FLOOR.arrivals ? 'arrivals' : 'departures', pts: e.walls.slice(i, i + 4) });
       return walls;
     });
-    for (const w of customsWalls) this.eachPiece(w.floor, w.pts, (floor, ax, ay, bx, by) => this.plan.grids[floor].addWall(ax, ay, bx, by, CONFIG.walking.roomWallThrough));
+    // The public grid can reach inspection only by the passenger
+    // door. Opening the staff door to through traffic creates a
+    // shortcut from baggage claim to the recheck counters. Officers
+    // instead follow their posted route, including the staff door.
+    for (const e of this.fittings.customsExits) {
+      const x = (e.doorOut[0] + e.door[0]) / 2, y = (e.doorOut[1] + e.door[1]) / 2;
+      const walls = wallsWithDoors(e.outline, [[x, y, CUSTOMS.doorWide]]);
+      const grid = this.plan.grids[e.floor];
+      for (let i = 0; i < walls.length; i += 4) grid.addWall(walls[i], walls[i + 1], walls[i + 2], walls[i + 3], UNREACHABLE);
+    }
     if (customsWalls.length) {
       this.plan.walls = [...this.plan.walls, ...customsWalls];
       this.innerWalls = new InnerWalls(this.plan.walls, this.plan.closed, this.plan.piecesOn);

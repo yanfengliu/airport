@@ -1054,6 +1054,12 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
     if (place) down.set(letter, place);
   }
 
+  // In the preliminary pass retain rooms on either side of the
+  // ramps. On the final floor test public access with inspection
+  // rooms removed. Keep their doors on the real grid for referrals.
+  const restricted = withinAny([...secondary.values()].map(p => layout.terminals.areas[p.room].poly));
+  const publicFloor = shape && secondary.size ? below.subset((x, y) => !restricted(x, y)) : null;
+  const reachable = publicFloor && components(publicFloor);
   // The two narrow rows by the International Hall ramps take bags off connecting
   // passengers. Their desks are on arrivals and never assigned to local departures.
   const recheck: Place[] = [];
@@ -1067,11 +1073,25 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
     const grid = grids[FLOOR.arrivals], f = orient(a.poly);
     const half = CONFIG.travellers.recheck.servers * SIZE.desk[0] / 2 + 1;
     const back = DESK_FROM_PASSENGER + SIZE.desk[1] / 2 + 0.35;
-    const cell = grid.nearestCell(x, y, f.halfL, (k) => {
+    const group = (k: number) => publicFloor && reachable ? reachable[publicFloor.cellAt(grid.cx[k], grid.cy[k])] : 0;
+    const publicSide = hall && group(hall.cell);
+    const open = (k: number) => k >= 0 && publicSide !== undefined && publicSide === group(k);
+    const fits = (k: number) => {
       const [cx, cy] = [grid.cx[k], grid.cy[k]];
-      if (!insidePolygon(a.poly, cx, cy)) return false;
+      if (!open(k)) return false;
       for (let along = -half; along <= half; along++) for (const across of [-back, 0, back]) {
         if (!paving.clear(cx + f.ux * along - f.uy * across, cy + f.uy * along + f.ux * across, heights[FLOOR.arrivals][k], 0.8)) return false;
+      }
+      return true;
+    };
+    // A pair of ramps cuts off the mapped strip at A. If none of it
+    // connects, use the nearest public frontage with a clear aisle.
+    let cell = grid.nearestCell(x, y, f.halfL, (k) => insidePolygon(a.poly, grid.cx[k], grid.cy[k]) && fits(k));
+    if (cell < 0) cell = grid.nearestCell(x, y, f.halfL * 3, (k) => {
+      if (!fits(k)) return false;
+      for (let along = -half; along <= half; along++) for (let across = -back; across <= back; across++) {
+        const px = grid.cx[k] + f.ux * along - f.uy * across, py = grid.cy[k] + f.uy * along + f.ux * across;
+        if (!open(grid.cellAt(px, py))) return false;
       }
       return true;
     });
