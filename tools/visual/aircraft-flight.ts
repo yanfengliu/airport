@@ -1,9 +1,11 @@
 // One real arrival, turnaround and departure per type. Isolating the aircraft
 // keeps the fixture cheap without bypassing the tower, the path solver or any
 // takeoff/landing transitions. Every measurement below uses the submitted mesh.
-import { InstancedMesh, Matrix4 } from 'three';
+import { type Group, InstancedMesh, Matrix4 } from 'three';
 import { loadLayoutFromDisk } from '../../test/helpers/layout.ts';
 import { loadModelsFromDisk } from '../../test/helpers/models.ts';
+import { GseLayer } from '../../src/render/dynamic/gse-layer.ts';
+import { GSE_MODELS } from '../../src/render/dynamic/gse-places.ts';
 import { AircraftLayer } from '../../src/render/dynamic/aircraft-layer.ts';
 import { modelFit, OWN_MODEL } from '../../src/shared/airframe.ts';
 import { TaxiNet } from '../../src/sim/airfield/net.ts';
@@ -74,11 +76,55 @@ export function replayGap(a: Surface, b: Surface) {
   return gap;
 }
 
-function fly(scene: Airside, layer: AircraftLayer, type: AircraftType, paved: ReturnType<typeof pavement>) {
+const probe = new Matrix4();
+
+/** Compare independent submitted transforms. Narrow-body bars run between
+ * the axle and the physical vertical pin on the tug model. Wide-body
+ * axles sit inside the fork between two transverse rollers. Include yaw
+ * mismatch as the gap between two unit vectors, measured one metre out. */
+export function towAlignment(group: Group, nose: Matrix4, wide: boolean): number {
+  const a = nose.elements;
+  const r = Math.hypot(a[0], a[2]), c = a[0] / r, s = a[2] / r;
+  const tractor = group.getObjectByName(wide ? 'gse-towbarless' : 'gse-pushback');
+  if (!(tractor instanceof InstancedMesh) || tractor.count !== 1) return Infinity;
+  tractor.getMatrixAt(0, probe);
+  const t = probe.elements;
+  const pin = wide ? -3.15 : 2.9;
+  const x = t[12] + pin * t[8], z = t[14] + pin * t[10];
+  const sign = wide ? 1 : -1;
+  let gap = Math.hypot(sign * t[8] - c, sign * t[10] - s);
+  if (wide) {
+    gap = Math.max(gap, Math.hypot(x - a[12], z - a[14]));
+    const rollers = group.getObjectByName('gse-grip');
+    if (!(rollers instanceof InstancedMesh) || rollers.count !== 2) return Infinity;
+    for (let i = 0; i < 2; i++) {
+      rollers.getMatrixAt(i, probe);
+      const dx = t[12] - a[12], dz = t[14] - a[14];
+      if ((dx * c + dz * s) * (i ? 1 : -1) <= 0) return Infinity;
+      gap = Math.max(gap, Math.abs(dx * s - dz * c), Math.abs(Math.hypot(dx, t[13] - a[13], dz) - r - .125));
+    }
+  } else {
+    const bar = group.getObjectByName('gse-towbar');
+    if (!(bar instanceof InstancedMesh) || bar.count !== 1) return Infinity;
+    bar.getMatrixAt(0, probe);
+    const dx = t[8] / 2, dy = t[9] / 2, dz = t[10] / 2;
+    gap = Math.max(gap,
+      Math.hypot(t[12] - dx - a[12], t[13] - dy - a[13], t[14] - dz - a[14]),
+      Math.hypot(t[12] + dx - x, t[13] + dy - .54, t[14] + dz - z));
+  }
+  return gap;
+}
+
+function fly(scene: Airside, layer: AircraftLayer, tugs: GseLayer, type: AircraftType, paved: ReturnType<typeof pavement>) {
   const body = layer.group.getObjectByName('aircraft-' + type.id);
   if (!(body instanceof InstancedMesh)) throw new Error('Missing instanced body');
   const tyres = layer.group.getObjectByName('flight-tyre');
   const w0 = new Matrix4(), w1 = new Matrix4(), tmp = new Matrix4();
+  const prevBody = new Matrix4(), prevNose = new Matrix4(), bodyAt = new Matrix4(), noseAt = new Matrix4();
+  const lateralMain = peak(), lateralNose = peak(), coupling = peak();
+  const axle = new Matrix4(), wide = type.body === 'wide' || type.body === 'super';
+  let coupled = 0;
+  let subframes = 0;
   const steering = peak(), towing = peak(), tractor = peak(), scrub = peak(), sideLoad = peak();
   let taxiSteps = 0, noseSteps = 0, contacts = 0, shoulders = 0, uncovered = 0;
   let edge = '';
@@ -100,7 +146,14 @@ function fly(scene: Airside, layer: AircraftLayer, type: AircraftType, paved: Re
   let steps = 0;
   const scratch: Surface = { points:[],triangles:[] };
   const draw = (a: Aircraft, alpha: number, m: Matrix4) => {
-    layer.update([a], alpha, null, scene.now - (1 - alpha) * dt);
+    const now = scene.now - (1 - alpha) * dt;
+    layer.update([a], alpha, null, now);
+    if (a.phase === 'pushback') {
+      tugs.update([a], now, alpha, 25);
+      const gap = nosePose(tyres, axle, tmp) ? towAlignment(tugs.group, axle, wide) : Infinity;
+      record(coupling, gap, a, now);
+      coupled++;
+    }
     if (!body.visible || body.count !== 1) throw new Error('Body missing in ' + a.phase);
     body.getMatrixAt(0, m);
     if (!m.elements.every(Number.isFinite)) throw new Error('Non-finite pose in ' + a.phase);
@@ -148,6 +201,23 @@ function fly(scene: Airside, layer: AircraftLayer, type: AircraftType, paved: Re
           record(tractor, Math.hypot(q[12]-p[12],q[14]-p[14]) / dt, a, now);
         }
         record(scrub, lateralSpeed(w0, w1, 0, dt), a, now);
+        // Short chords detect brief skids at either end of a frame. A
+        // linear tween can be exact at both ticks yet slip through a bend.
+        if (profile && Math.abs(yaw) > .002) {
+          prevBody.copy(m0);
+          prevNose.copy(w0);
+          const divisions = 20;
+          for (let i = 1; i <= divisions; i++) {
+            const alpha = i / divisions, t = now - (1 - alpha) * dt;
+            draw(a, alpha, bodyAt);
+            if (!nosePose(tyres, noseAt, tmp)) throw new Error('Missing wheel pair on ' + type.id);
+            record(lateralMain, lateralSpeed(prevBody, bodyAt, profile.gear.mainX, dt / divisions), a, t);
+            record(lateralNose, lateralSpeed(prevNose, noseAt, 0, dt / divisions), a, t);
+            prevBody.copy(bodyAt);
+            prevNose.copy(noseAt);
+            subframes++;
+          }
+        }
       }
       if (profile) record(slide, lateralSpeed(m0, m1, profile.gear.mainX, dt), a, now);
     }
@@ -249,7 +319,7 @@ function fly(scene: Airside, layer: AircraftLayer, type: AircraftType, paved: Re
   return {
     id: type.id, route, phases: [...phases], departed: scene.totals.departed, steps, profile, glazing, nose, blocked, engines, wheels, repeat,
     seam, speed, pitchRate, taxiRate, slide, contact, touches, floor, tail,
-    taxiSteps, noseSteps, steering, towing, tractor, scrub, sideLoad, contacts, shoulders, uncovered, edge,
+    subframes, lateralMain, lateralNose, coupled, coupling, taxiSteps, noseSteps, steering, towing, tractor, scrub, sideLoad, contacts, shoulders, uncovered, edge,
     touchPitch, touchNose, noseDown, maxSink, finalSink, rotation: airborne - rotated, liftPitch, liftNose, high, low, stowed, transitions, gearStep,
     flaps: parked && final ? panelMotion(parked, final, 'flaps') : NaN,
     spoilers: final && roll ? panelMotion(final, roll, 'spoilers') : NaN,
@@ -261,7 +331,8 @@ export type AircraftEvidence = ReturnType<typeof fly>;
 export function observeAircraft() {
   const types = Object.values(AIRCRAFT);
   const model = (type: AircraftType) => modelFit(type)?.id ?? OWN_MODEL[type.id];
-  const models = loadModelsFromDisk(types.map(model));
+  const models = loadModelsFromDisk([...types.map(model), GSE_MODELS.pushback.id!, GSE_MODELS.towbarless.id!]);
+  const tugs = new GseLayer(new Set(), models);
   const layer = new AircraftLayer(models);
   const field = loadLayoutFromDisk().airfield;
   const net = new TaxiNet(field);
@@ -281,7 +352,7 @@ export function observeAircraft() {
       continue;
     }
     const scene = new Airside(net, usable, [visit], rng.fork('airside'), visit.arr - 600);
-    data.push(fly(scene, layer, type, paved));
+    data.push(fly(scene, layer, tugs, type, paved));
   }
   return { data, missing };
 }

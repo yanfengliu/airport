@@ -181,9 +181,17 @@ export function critiqueAircraft(evidence = observeAircraft()) {
     check('Tow speed', [d.tractor.value], d.tractor.value > .5 && d.tractor.value <= 1.5,
       'Nose pair moves at walking pace under tow, above 0.5 m/s and at most 1.5 m/s including half-second sampling.',
       'Check the speed at the tractor as the nose swings out, not just at the main wheels.', 'fail', d.tractor.where);
+    check('Tug coupling', [d.coupling.value, d.coupled], d.coupled > 0 && d.coupling.value <= .015,
+      'Axle to hitch or cradle, roller contact and steering at one metre. Maximum error ≤15 mm during pushback.',
+      'Attach the bar or cradle to the fitted nose gear and follow its steering between steps.', 'fail', d.coupling.where);
     check('Nose tyre scrub', [d.scrub.value], d.scrub.value <= .5,
       'The submitted nose pair moves at most 0.25 m across its rolling direction per half-second sample.',
       'Steer along the actual rolling direction at the nose gear, including on reverse pushes.', 'fail', d.scrub.where);
+    check('Turning wheels between ticks', [d.lateralMain.value, d.lateralNose.value, d.subframes],
+      d.subframes > 0 && d.lateralMain.value <= .04 && d.lateralNose.value <= .04,
+      'Main and nose lateral motion ≤0.04 m/s each. This allows 1 mm per 25 ms, including float precision and chord error.',
+      'Sample the curved path at display time and derive steering from its tangent.', 'fail',
+      d.lateralMain.value > d.lateralNose.value ? d.lateralMain.where : d.lateralNose.where);
     check('Taxi lateral acceleration', [d.sideLoad.value], d.sideLoad.value <= 1.5,
       '≤1.5 m/s² at fuselage centre. Allows 0.2 m/s² above the 1.3 m/s² rapid-exit design target for sampling.',
       'Brake before entering a curve and recover speed as the wheels straighten.', 'fail', d.sideLoad.where);
@@ -200,11 +208,14 @@ export function critiqueAircraft(evidence = observeAircraft()) {
     data.reduce((n, d) => n + d.touches, 0) + ' runway and stand geometry samples',
     data.reduce((n,d) => n + d.contacts, 0) + ' tyre centres projected on rendered ground triangles',
     data.reduce((n,d) => n + d.noseSteps, 0) + ' taxi steps with both nose tyres measured from the submitted wheel matrices',
+    data.reduce((n,d) => n + d.subframes, 0) + ' wheel motions at 25 ms spacing in turns above 0.002 radians per tick',
+    data.reduce((n,d) => n + d.coupled, 0) + ' tow poses checked against the visible hitch and steering axle',
     'Fitted indexed triangles, submitted transforms, FAA dimensions and gear configurations',
     'Airbus A380 orthographic drawings, §2-2-0 sheets 2–3, December 2026',
   ], [
     'Screening tolerances for visual defects. These are not operating limits or manufacturer approval.',
     'Pavement checks project wheel centres onto ground triangles at half-second intervals. They do not prove edge clearance between samples.',
+    'Cradle supports meet the loaded nose tyres. Hydraulic lift, coupling and uncoupling tasks are outside this check.',
     'Steering and acceleration use fleet screening envelopes. They do not model tyre forces, individual truck scrub or differential braking.',
     'One clear-weather route per type. No traffic conflicts, go-arounds, GPU-only animation or pixel appearance.',
     'Glazing assumes dark blue-grey glass in the registered meshes. Occlusion sampled through the intakes and across the fuselage.',

@@ -47,10 +47,25 @@ describe('fitted aircraft in motion', () => {
     const physical = ['Flight coverage', 'Wing silhouette', 'Runway contact', 'Touchdown', 'Flare', 'Rotation', 'Intakes',
       'Tyre count', 'Wheel stations', 'Tyre shape', 'All tyres down', 'Gear retraction', 'Rolling hubs', 'Fan motion',
       'Flaps', 'Spoilers', 'Flight continuity', 'Time coherence', 'Flight deck glazing', 'Cabin glazing', 'Window reveals',
-      'Taxi rotation', 'Taxi pavement', 'Axle sideslip', 'Nose steering', 'Tow speed', 'Nose tyre scrub', 'Taxi lateral acceleration',
+      'Taxi rotation', 'Taxi pavement', 'Axle sideslip', 'Nose steering', 'Tow speed', 'Tug coupling', 'Nose tyre scrub', 'Turning wheels between ticks', 'Taxi lateral acceleration',
       'Fan clearance', 'Forebody sections', 'Radome curvature', 'Flight deck panels', 'Barrel straightness'];
     const report = critiqueAircraft(evidence);
     expect(report.findings.filter(f => physical.includes(f.check) && f.severity !== 'pass')).toEqual([]);
+  });
+
+  it('rejects transient skid in either axle between clean end poses, or a missing turn sample', () => {
+    const evidence = structuredClone(flights());
+    const d = evidence.data[0];
+    const turn = () => critiqueAircraft(evidence).findings.find(f => f.check === 'Turning wheels between ticks' && f.location.startsWith(d.id));
+    expect(turn()?.severity).toBe('pass');
+    d.lateralMain.value = .31;
+    expect(turn()?.severity).toBe('fail');
+    d.lateralMain.value = .004;
+    d.lateralNose.value = .68;
+    expect(turn()?.severity).toBe('fail');
+    d.lateralNose.value = .008;
+    d.subframes = 0;
+    expect(turn()?.severity).toBe('fail');
   });
 
   it('rejects excessive towing even at an angle permitted for powered taxi', () => {
@@ -212,6 +227,7 @@ describe('fitted aircraft in motion', () => {
     d.steering.value = 76;
     d.scrub.value = 2;
     d.tractor.value = 4;
+    d.coupling.value = .9;
     d.sideLoad.value = 3;
     d.contacts--;
     expect(statuses().get('Taxi pavement')).toBe('fail');
@@ -223,7 +239,7 @@ describe('fitted aircraft in motion', () => {
     d.repeat = .01;
     const bad = statuses();
     for (const check of ['Runway contact','All tyres down','Tyre count','Touchdown','Flare','Rotation','Gear retraction',
-      'Axle sideslip','Taxi pavement','Nose steering','Tow speed','Nose tyre scrub','Taxi lateral acceleration','Flight continuity','Time coherence']) expect(bad.get(check), check).toBe('fail');
+      'Axle sideslip','Taxi pavement','Nose steering','Tow speed','Tug coupling','Nose tyre scrub','Taxi lateral acceleration','Flight continuity','Time coherence']) expect(bad.get(check), check).toBe('fail');
     for (const check of ['Wheel stations','Fan motion','Rolling hubs','Flaps','Spoilers','Taxi rotation']) expect(bad.get(check), check).toBe('warn');
     fixture.data.pop();
     expect(critiqueAircraft(fixture).findings.find(f => f.check === 'Fitted fleet')!.severity).toBe('fail');

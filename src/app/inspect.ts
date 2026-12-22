@@ -2,6 +2,7 @@
 // the pointer, and building simulation-grounded inspector cards with cross-entity links.
 
 import * as THREE from 'three';
+import { taxiSample } from '../render/dynamic/aircraft-motion.ts';
 import type { AircraftLayer } from '../render/dynamic/aircraft-layer.ts';
 import type { BaggageLogisticsLayer } from '../render/dynamic/baggage-logistics-layer.ts';
 import type { CityLifeLayer } from '../render/dynamic/city-life-layer.ts';
@@ -346,7 +347,8 @@ export function entityWorldPosition(sim: Sim, entity: SelectedEntity, sources: P
     if (!a || a.phase === 'gone') return null;
     // Match AircraftLayer's frame. On final the next step can be a whole fuselage ahead.
     const t = sources.share ?? 1;
-    return { x: a.px + (a.x - a.px) * t, y: a.py + (a.y - a.py) * t, h: a.palt + (a.alt - a.palt) * t };
+    const sample = taxiSample(a, t);
+    return { x: sample?.x ?? a.px + (a.x - a.px) * t, y: sample?.y ?? a.py + (a.y - a.py) * t, h: a.palt + (a.alt - a.palt) * t };
   }
   if (entity.kind === 'vehicle') {
     const v = sim.roads?.traffic.vehicles.find((x) => x.id === entity.id && !x.gone);

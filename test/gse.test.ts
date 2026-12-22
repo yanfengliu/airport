@@ -8,10 +8,17 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { InstancedMesh, Matrix4, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
+import { GseLayer } from '../src/render/dynamic/gse-layer.ts';
+import { gears, mainAxle } from '../src/shared/aircraft-gear.ts';
+import { Aircraft } from '../src/sim/airside/aircraft.ts';
+import type { Visit } from '../src/sim/airside/flights.ts';
+import { towAlignment } from '../tools/visual/aircraft-flight.ts';
+import { loadModelsFromDisk } from './helpers/models.ts';
 import { GSE_MODELS, gseAround, pushbackLayout, turnaroundLayout, type GseKind, type GsePlace, type Served } from '../src/render/dynamic/gse-places.ts';
 import { airframe, surfaceOver, type Surface } from '../src/shared/airframe.ts';
-import { AIRCRAFT, type AircraftType } from '../src/sim/fleet.ts';
+import { AIRCRAFT, AIRLINES, type AircraftType } from '../src/sim/fleet.ts';
 import { repoRoot } from './helpers/layout.ts';
 
 /** Room kept between two things, metres: closer than this, they are in each other. */
@@ -234,6 +241,48 @@ describe('ground equipment round a parked aircraft', () => {
             if (hit) faults.push(`${type.id} ${where}: ${part.name} in the ${hit}`);
           }
         }
+      }
+    }
+    expect(faults).toEqual([]);
+  });
+
+  it('couples every fitted nose pair through a turn, with room for the tractor to swing', () => {
+    const models = loadModelsFromDisk([GSE_MODELS.pushback.id!, GSE_MODELS.towbarless.id!]);
+    const layer = new GseLayer(new Set(), models);
+    const faults: string[] = [];
+    for (const type of types) {
+      const a = new Aircraft(1, { stand: 'E5' } as Visit, type, AIRLINES[0]);
+      a.x = a.px = 43;
+      a.y = a.py = -652;
+      a.phase = 'pushback';
+      a.heading = a.pheading = .83;
+      const wide = type.body === 'wide' || type.body === 'super';
+      const limit = wide ? 60 : type.id === 'B752' ? 65 : 75;
+      const { nose, noseDiameter } = gears[type.id];
+      const radius = noseDiameter / 2, along = type.length / 2 - nose;
+      for (let angle = -limit; angle <= limit; angle += 5) {
+        const yaw = angle * Math.PI / 180;
+        const axle = new Matrix4().makeRotationY(a.heading + yaw).scale(new Vector3(radius, radius, .1));
+        axle.setPosition(a.x + along * Math.cos(a.heading), radius, -a.y - along * Math.sin(a.heading));
+        a.curvature = a.pcurvature = Math.tan(yaw) / (along - mainAxle(type));
+        layer.update([a], 13, .37, 25);
+        expect(towAlignment(layer.group, axle, wide), type.id + ' at ' + angle).toBeLessThan(.001);
+        for (const p of pushbackLayout(type)) {
+          const r = p.along - along;
+          const turned = { ...p, along: along + r * Math.cos(yaw), side: r * Math.sin(yaw), turn: p.turn + yaw };
+          for (const part of partsOf(turned, 0)) {
+            const hit = inAircraft(type, part);
+            if (hit) faults.push(type.id + ' at ' + angle + ' ' + part.name + ' in ' + hit);
+          }
+        }
+        // A detached eye or missing roller must be found independently
+        // of an otherwise perfectly steered tractor.
+        const coupling = layer.group.getObjectByName(wide ? 'gse-grip' : 'gse-towbar') as InstancedMesh;
+        const moved = new Matrix4();
+        coupling.getMatrixAt(0, moved);
+        moved.elements[12] += .4;
+        coupling.setMatrixAt(0, moved);
+        expect(towAlignment(layer.group, axle, wide)).toBeGreaterThan(.025);
       }
     }
     expect(faults).toEqual([]);

@@ -1,4 +1,8 @@
+import { Matrix4 } from 'three';
 import { describe, expect, it } from 'vitest';
+import { entityWorldPosition, type PickSources } from '../src/app/inspect.ts';
+import { AircraftLayer } from '../src/render/dynamic/aircraft-layer.ts';
+import type { Sim } from '../src/sim/sim.ts';
 import { aircraftMotion, wheelAngle } from '../src/render/dynamic/aircraft-motion.ts';
 import { gears, mainAxle } from '../src/shared/aircraft-gear.ts';
 import { angleDiff } from '../src/shared/geo.ts';
@@ -89,7 +93,10 @@ it('rolls on the simulation clock across an arrival, tow, path reversal and depa
     { visits: CONFIG.visitsPerDay, conflicts: usable.conflicts, parkingSpan: usable.parkingSpan });
   const visit = schedule.filter(r => r.type === 'BCS3' && r.arr > 12 * 3600)
     .sort((a,b) => (a.dep-a.arr) - (b.dep-b.arr))[0];
+  const layer = new AircraftLayer();
+  const display = new Matrix4();
   const replay = () => {
+    let checked = 0;
     const scene = new Airside(net, usable, [visit], new Rng(3).fork('airside'), visit.arr - 600);
     const phases = new Set<string>();
     const history: number[] = [];
@@ -119,9 +126,26 @@ it('rolls on the simulation clock across an arrival, tow, path reversal and depa
         sample(.66);
         sample(.93);
         expect(sample(.17)).toEqual(early);
-        expect(early.travel).toBeCloseTo(first.travel + .17*d, 8);
+        if (Math.abs(angleDiff(a.heading, a.pheading)) < .002 || !a.mover.path) continue;
+        const p = fuselageAt(a.mover.path, a.mover.s - .83 * dt * a.mover.v, newFuselage());
+        const m = layer.pose(a, .17, display).elements;
+        const target = entityWorldPosition({ airside: scene } as Sim, { kind: 'aircraft', id: a.id }, { share: .17 } as PickSources)!;
+        expect(Math.hypot(m[12] - p.x, m[14] + p.y)).toBeLessThan(.00001);
+        expect(Math.hypot(target.x - p.x, target.y - p.y)).toBeLessThan(.00001);
+        const turn = angleDiff(p.heading, a.pheading);
+        // Recover fractional roll independently from the axle positions.
+        // Exact arc/chord ratio, projected along the mean rolling direction.
+        const axle = mainAxle(a.type), mid = a.pheading + turn / 2;
+        const dx = p.x - a.px + axle * (Math.cos(p.heading) - Math.cos(a.pheading));
+        const dy = p.y - a.py + axle * (Math.sin(p.heading) - Math.sin(a.pheading));
+        const roll = (dx * Math.cos(mid) + dy * Math.sin(mid)) * (turn ? turn / (2 * Math.sin(turn / 2)) : 1);
+        expect(early.travel).toBeCloseTo(first.travel + roll, 8);
+        expect(early.noseTravel).toBeCloseTo(first.noseTravel + Math.sign(roll) * Math.hypot(roll, (nose - axle) * turn), 8);
+        expect(early.steer).toBeCloseTo(Math.atan((nose - axle) * p.turn / p.travel), 8);
+        checked++;
       }
     }
+    expect(checked).toBeGreaterThan(5);
     expect(seam).toBeLessThan(.00001);
     for (const phase of ['taxiIn', 'parked', 'pushback', 'starting', 'taxiOut', 'lineUp', 'takeoff', 'climb']) expect(phases.has(phase), phase).toBe(true);
     expect(backwards).toBeLessThan(-25);

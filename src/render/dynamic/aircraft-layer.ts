@@ -20,6 +20,7 @@ import { aircraftFinish } from '../models/aircraft-skin.ts';
 import type { Models } from '../models/library.ts';
 import type { Stage } from '../stage.ts';
 import { VisibleSpace } from '../visible-space.ts';
+import { taxiSample } from './aircraft-motion.ts';
 import { AircraftArticulation } from './aircraft-articulation.ts';
 import { RunwayContact } from './runway-contact.ts';
 
@@ -210,11 +211,12 @@ export class AircraftLayer {
    * contact limits pitch and raises the nose even before lift-off. */
   pose(a: Aircraft, alpha: number, target: THREE.Matrix4): THREE.Matrix4 {
     const contact = this.meshes.get(a.type.id)!.contact;
-    const x = a.px + (a.x - a.px) * alpha;
-    const y = a.py + (a.y - a.py) * alpha;
+    const sample = taxiSample(a, alpha);
+    const x = sample?.x ?? a.px + (a.x - a.px) * alpha;
+    const y = sample?.y ?? a.py + (a.y - a.py) * alpha;
     const alt = a.palt + (a.alt - a.palt) * alpha;
     const turn = a.heading - a.pheading;
-    const heading = a.pheading + Math.atan2(Math.sin(turn), Math.cos(turn)) * alpha;
+    const heading = sample?.heading ?? a.pheading + Math.atan2(Math.sin(turn), Math.cos(turn)) * alpha;
     const pitch = contact.pitch(a.ppitch + (a.pitch - a.ppitch) * alpha, alt);
     this.position.set(x, alt + contact.lift(pitch), -y);
     this.euler.set(a.bank, heading, pitch, 'YZX');

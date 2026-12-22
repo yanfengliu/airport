@@ -1,7 +1,9 @@
 // Pose functions are evaluated at the displayed simulation instant. No deltas
 // accumulated by the renderer, so a pause, seek or dropped frame cannot spin
 // the hardware independently of the aircraft.
-import { mainAxle } from '../../shared/aircraft-gear.ts';
+import { fuselageAt, newFuselage } from '../../sim/airfield/path.ts';
+import { angleDiff } from '../../shared/geo.ts';
+import { mainAxle, rollingDistance } from '../../shared/aircraft-gear.ts';
 import type { Aircraft } from '../../sim/airside/aircraft.ts';
 import { approachPitch } from '../../sim/airside/flight.ts';
 import { CONFIG } from '../../sim/config.ts';
@@ -18,6 +20,31 @@ function run(t: number, duration: number) {
   return t*f*f*(1-.5*f);
 }
 
+const frame = newFuselage();
+
+/** The lead point advances by v·dt each tick. Sample the reserved curve
+ * itself between ticks so the rendered wheels stay tangent throughout a
+ * turn. A shortened final step or route handover may invalidate that
+ * relationship. Check the previous endpoint before using it. The returned
+ * scratch record is valid only until the next call. */
+export function taxiSample(a: Aircraft, alpha: number) {
+  if (alpha <= 0 || alpha >= 1 || (a.phase !== 'taxiIn' && a.phase !== 'taxiOut' && a.phase !== 'pushback')) return;
+  const { path, s, v } = a.mover;
+  if (!path || !v || a.mainRoll === a.pmainRoll) return;
+  if (!a.curvature && !a.pcurvature && a.heading === a.pheading) return;
+  const step = v * CONFIG.dt;
+  fuselageAt(path, s - step, frame);
+  if (Math.abs(frame.x - a.px) + Math.abs(frame.y - a.py) > 1e-5 || Math.abs(angleDiff(frame.heading, a.pheading)) > 1e-5) return;
+  return fuselageAt(path, s - step * (1 - alpha), frame);
+}
+
+/** Nose-wheel lateral speed is wheelbase times yaw rate. The signed
+ * main-wheel curvature keeps steering and tug aligned in reverse. */
+export function noseSteering(a: Aircraft, alpha: number, nose: number, pose: ReturnType<typeof taxiSample>): number {
+  const curvature = pose ? pose.turn / pose.travel : a.pcurvature + alpha * (a.curvature - a.pcurvature);
+  return Math.atan((nose - mainAxle(a.type)) * curvature);
+}
+
 export function aircraftMotion(a: Aircraft, alpha: number, now: number, nose: number) {
   const { phase, visit, type } = a;
   const alt = a.palt + alpha*(a.alt-a.palt);
@@ -26,10 +53,8 @@ export function aircraftMotion(a: Aircraft, alpha: number, now: number, nose: nu
   const landing = now-visit.landedAt;
   const push = now-visit.offBlockAt;
   const s = a.mover.s - (1-alpha)*a.mover.v*dt;
-  // Nose-wheel lateral speed is wheelbase times yaw rate. The signed
-  // main-wheel curvature keeps the steering sense right under tow.
-  const curvature = a.pcurvature + alpha * (a.curvature - a.pcurvature);
-  const steer = Math.atan((nose - mainAxle(type)) * curvature);
+  const pose = taxiSample(a, alpha);
+  const steer = noseSteering(a, alpha, nose, pose);
   let gear = 0, flap = 0, spoilers = 0;
   // 0 is down, 1 is stowed. The gear must remain extended until the aircraft
   // has left the runway. Heavy trucks and doors take longer to cycle.
@@ -66,9 +91,17 @@ export function aircraftMotion(a: Aircraft, alpha: number, now: number, nose: nu
     roll = duration + elapsed;
     departure = duration*accel*((duration+dt)/2 + elapsed-run(elapsed,2.2));
   }
-  const travel = a.pmainRoll + alpha * (a.mainRoll - a.pmainRoll) + departure;
-  const noseTravel = a.pnoseRoll + alpha * (a.noseRoll - a.pnoseRoll) + departure;
-  const groundYaw = a.pgroundYaw + alpha * (a.groundYaw - a.pgroundYaw);
+  let travel = a.pmainRoll + alpha * (a.mainRoll - a.pmainRoll) + departure;
+  let noseTravel = a.pnoseRoll + alpha * (a.noseRoll - a.pnoseRoll) + departure;
+  let groundYaw = a.pgroundYaw + alpha * (a.groundYaw - a.pgroundYaw);
+  if (pose) {
+    // Fractional tick, using the same signed rolling chord as the simulation.
+    const turn = angleDiff(pose.heading, a.pheading);
+    const d = rollingDistance(pose.x - a.px, pose.y - a.py, a.pheading, turn);
+    travel = a.pmainRoll + d;
+    noseTravel = a.pnoseRoll + Math.sign(d) * Math.hypot(d, (nose - mainAxle(type)) * turn);
+    groundYaw = a.pgroundYaw + turn;
+  }
   // Keep the final rotor phase at rest throughout the turnaround. Ground
   // idle resumes with a stagger during pushback. Full thrust spools in on the roll.
   const shut = now-visit.onBlockAt;

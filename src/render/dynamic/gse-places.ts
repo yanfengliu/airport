@@ -11,6 +11,7 @@
 
 import { isRampWork, type RampJob } from '../../shared/ramp-baggage.ts';
 import { rampHandling } from './ramp-handling.ts';
+import { gears } from '../../shared/aircraft-gear.ts';
 import { airframe, wingOver } from '../../shared/airframe.ts';
 import type { Aircraft } from '../../sim/airside/aircraft.ts';
 
@@ -60,7 +61,7 @@ export interface GseModel {
 
 export const GSE_MODELS: Record<GseKind, GseModel> = {
   pushback: { id: 'pushback-tug-8eab46', back: -2.98, front: 2.98, right: -1.37, left: 1.37, top: 2.56 },
-  towbar: { id: null, back: -0.5, front: 0.5, right: -0.12, left: 0.12, top: 0.62 },
+  towbar: { id: null, back: -0.5, front: 0.5, right: -0.34, left: 0.34, top: 0.19 },
   towbarless: { id: 'towbarless-pushback-tug-989602', back: -4.25, front: 4.25, right: -2.12, left: 2.12, top: 1.91 },
   power: { id: 'ground-power-unit-326361', back: -2.23, front: 2.24, right: -1.17, left: 1.17, top: 2.59 },
   loader: { id: 'belt-loader-3d84fd', back: -3.94, front: 3.95, right: -1.15, left: 1.15, top: 2.6 },
@@ -147,7 +148,10 @@ const LAVATORY = [240, 1500];
 const GAP = 0.15;
 const CLEAR = 0.6;
 /** Length of the tow bar from the tug to the nose gear, metres, at least: long enough for the tug to stand clear ahead of the nose. */
-const TOWBAR = 3.6;
+const TOWBAR = 3.78;
+// Pivot through the two plates of pushback-tug-8eab46. The bumper is
+// another 8 cm forward of the pin, which sits 54 cm above the pavement.
+const PIN = { forward: 2.9, height: .54 };
 /** How far into the towbarless tug's cradle the nose wheel sits, metres. */
 const CRADLE = 1.1;
 /** Gap between the cars of a train of carts or dollies, metres. */
@@ -303,21 +307,28 @@ export function turnaroundLayout(type: Aircraft['type'], remote: boolean): reado
 
 const pushes = new Map<string, GsePlace[]>();
 
-/** The tug that pushes an aircraft of a type back: a wide-body's lifts its nose wheel in its cradle, a narrow-body's pushes on a tow bar. */
+/** Straight positions before swivelling around the steering axle.
+ * Wide-body tractors capture the nose tyres. Narrow-body tugs connect by
+ * bar, using the 737 clamp type as a reference for eye and minimum length.
+ * https://www.tronair.com/products/a003819d */
 export function pushbackLayout(type: Aircraft['type']): readonly GsePlace[] {
   const known = pushes.get(type.id);
   if (known) return known;
-  const f = airframe(type);
+  const gear = gears[type.id];
+  const nose = type.length / 2 - gear.nose;
   const wide = type.body === 'wide' || type.body === 'super';
   const out: GsePlace[] = [];
   if (wide) {
     // Heading the way the aircraft heads, the nose wheel in the cradle at its back.
-    out.push({ kind: 'towbarless', task: 'push', along: f.noseGearX - CRADLE - GSE_MODELS.towbarless.back, side: 0, h: 0, turn: 0 });
+    out.push({ kind: 'towbarless', task: 'push', along: nose - CRADLE - GSE_MODELS.towbarless.back, side: 0, h: 0, turn: 0 });
   } else {
     // Facing the aircraft, the bar from its front to the nose gear.
-    const bar = Math.max(TOWBAR, f.half - f.noseGearX + CLEAR);
-    out.push({ kind: 'towbar', task: 'push', along: f.noseGearX + bar / 2, side: 0, h: 0, turn: 0, length: bar });
-    out.push({ kind: 'pushback', task: 'push', along: f.noseGearX + bar + GSE_MODELS.pushback.front, side: 0, h: 0, turn: Math.PI });
+    const bar = Math.max(TOWBAR, gear.nose + CLEAR + GSE_MODELS.pushback.front - PIN.forward);
+    const axle = gear.noseDiameter / 2;
+    const rise = PIN.height - axle;
+    out.push({ kind: 'towbar', task: 'push', along: nose + bar / 2, side: 0, h: axle + rise / 2, turn: 0,
+      length: Math.hypot(bar, rise), tilt: -Math.atan2(rise, bar) });
+    out.push({ kind: 'pushback', task: 'push', along: nose + bar + PIN.forward, side: 0, h: 0, turn: Math.PI });
   }
   pushes.set(type.id, out);
   return out;
