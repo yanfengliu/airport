@@ -15,6 +15,7 @@ export interface ShopFront extends Standing {
   frame: [number, number];
   glass?: [number, number];
   headerOnly?: boolean;
+  exterior?: boolean;
 }
 
 /** Look from the eye to the people around the focus, from shoe to head. At the focus
@@ -25,6 +26,10 @@ function across(front: ShopFront, eye: Vector3, focus: Vector3, dx: number, dy: 
   if (focus.y < h - 0.2 || focus.y > h + tall || Math.min(ax, bx) > Math.max(eye.x, focus.x) + 2 ||
       Math.max(ax, bx) < Math.min(eye.x, focus.x) - 2 || Math.min(ay, by) > Math.max(-eye.z, -focus.z) + 2 ||
       Math.max(ay, by) < Math.min(-eye.z, -focus.z) - 2) return 0;
+  // When the eye straddles the curtain wall the centre ray starts
+  // within the mullion. Include that near-plane margin, and leave
+  // the far wall alone when the camera points back into the hall.
+  const near=front.exterior ? .46 : 0;
   const bottom = front.headerOnly ? tall - HEADER_HEIGHT : 0;
   const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / SAMPLE));
   let margin = 0;
@@ -32,12 +37,12 @@ function across(front: ShopFront, eye: Vector3, focus: Vector3, dx: number, dy: 
     const x = ax - eye.x + (bx - ax) * i / steps;
     const y = ay + eye.z + (by - ay) * i / steps;
     const depth = x * dx + y * dy;
-    if (depth <= 0 || depth >= run) continue;
+    if (depth <= -near || depth >= run) continue;
     const share = depth / run;
-    const side = 1.6 * share + SAMPLE / 2 + LIP - Math.abs(x * dy - y * dx);
+    const side = near+1.6 * share + SAMPLE / 2 + LIP - Math.abs(x * dy - y * dx);
     if (side <= 0) continue;
     const z = (eye.y - h) * (1 - share);
-    margin = Math.max(margin, Math.min(side, depth, run - depth, tall - z + LIP, z + 2 * share - bottom + LIP));
+    margin = Math.max(margin, Math.min(side, depth+near, run - depth, tall - z + LIP, z + 2 * share - bottom + LIP));
     if (margin >= 0.3) return 1;
   }
   return MathUtils.smoothstep(margin, 0, 0.3);

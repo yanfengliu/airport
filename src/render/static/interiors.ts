@@ -8,7 +8,7 @@
 // the view shows one at a time.
 
 import * as THREE from 'three';
-import { CHECKIN_DESK, CheckinBelt, onDesk } from '../dynamic/checkin-case.ts';
+import { CHECKIN_DESK, CheckinBelt, casesOnDesks } from '../dynamic/checkin-case.ts';
 import { beltCaseMatrix } from '../dynamic/claim-case.ts';
 import { caseLie } from '../../shared/claim-belt.ts';
 import { claimFeed } from './claim-feed.ts';
@@ -338,18 +338,27 @@ const CUT_DEPTH = 0.28;
  * An edge with floor on both sides is where two of the map's building parts meet inside a hall: no
  * wall stands there.
  */
-function glassWalls(glass: MeshBuilder, frame: MeshBuilder, pieces: readonly Standing[], bay: number): void {
+function glassWalls(glass: MeshBuilder, frame: MeshBuilder, pieces: readonly Standing[], bay: number, fronts: ShopFront[]): void {
   for (const { wall, h, tall } of pieces) {
     const [x0, y0, x1, y1] = wall;
     const height = tall - CUT_DEPTH;
     const len = Math.hypot(x1 - x0, y1 - y0);
-    pane(glass, x0, y0, x1, y1, h + 0.25, h + height, rgb(0xffffff));
-    wallAlong(frame, x0, y0, x1, y1, h - 0.05, h + 0.25, 0.22, MULLION, MULLION);
-    wallAlong(frame, x0, y0, x1, y1, h + height, h + height + CUT_DEPTH, 0.3, CUT, CUT);
     const bays = Math.max(1, Math.round(len / bay));
-    for (let k = 0; k <= bays; k += 1) {
-      const t = k / bays;
-      box(frame, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, h, h + height, 0.05, 0.07, Math.atan2(y1 - y0, x1 - x0), MULLION, MULLION);
+    const angle=Math.atan2(y1-y0,x1-x0);
+    const post=(x:number,y:number) => box(frame,x,y,h,h+height,.05,.07,angle,MULLION,MULLION);
+    // Cut only the foreground bays which would mask the point of
+    // interest. Keep the glazing on either side and behind.
+    for (let k=0;k<bays;k++) {
+      const ax=x0+(x1-x0)*k/bays, ay=y0+(y1-y0)*k/bays;
+      const bx=x0+(x1-x0)*(k+1)/bays, by=y0+(y1-y0)*(k+1)/bays;
+      const start=frame.vertexCount, paneStart=glass.vertexCount;
+      pane(glass,ax,ay,bx,by,h+.25,h+height,rgb(0xffffff));
+      wallAlong(frame,ax,ay,bx,by,h-.05,h+.25,.22,MULLION,MULLION);
+      wallAlong(frame,ax,ay,bx,by,h+height,h+tall,.3,CUT,CUT);
+      post(ax,ay);
+      if(k===bays-1)post(bx,by);
+      fronts.push({wall:[ax,ay,bx,by],h,tall,exterior:true,
+        frame:[start,frame.vertexCount],glass:[paneStart,glass.vertexCount]});
     }
   }
 }
@@ -554,6 +563,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   const wallsOf = (lv: 'up' | 'down'): void => {
     const { lower, gallery } = common();
     const glass = new MeshBuilder();
+    const fronts: ShopFront[] = [];
     const frame = new MeshBuilder();
     // What stands on the floor stands on the slab of the building it is in, as high as the slab is
     // under each piece of it, only where the floor is, clear of the roads, and no taller than the
@@ -578,11 +588,11 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     const { panels: afterGates, headers: gateHeaders } = splitGateWalls(exterior, gateDoors);
     const { panels, headers: curbHeaders } = lv === 'down' ? terminals.curbWalks.arrivalFront
       : splitCurbWalls(afterGates, plan.curbDoors.filter((d) => d.floor === floorName));
-    glassWalls(glass, frame, panels.flatMap((w) => stand(w, GLASS_HEIGHT + CUT_DEPTH)), 3.0);
+    glassWalls(glass, frame, panels.flatMap((w) => stand(w, GLASS_HEIGHT + CUT_DEPTH)), 3.0,fronts);
     glassWalls(glass, frame, plan.roadside.filter((w) => w.floor === floorName).map((w): Standing => {
       const wall: Wall = [w.pts[0], w.pts[1], w.pts[2], w.pts[3]];
       return { wall, h: w.h, tall: roomUnder(wall, w.h, GLASS_HEIGHT + CUT_DEPTH, plan.paving) };
-    }), 3.0);
+    }), 3.0,fronts);
     const drawHeaders = (list: readonly Wall[], doorHeight: number): void => {
       for (const { wall: [ax, ay, bx, by], h, tall } of list.flatMap((w) => stand(w, GLASS_HEIGHT + CUT_DEPTH))) {
         const height = tall - CUT_DEPTH;
@@ -599,7 +609,6 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     const rooms = fittings.rooms.filter(room => !isOpenFloor(room) && (room.kind === 'toilets'
       ? lower.roomFloors[room.room] === (lv === 'down' ? 'arrivals' : 'departures')
       : level(room.floor) === lv));
-    const fronts: ShopFront[] = [];
     for (const room of rooms) {
       const area = layout.terminals.areas[room.room];
       const building = plan.buildingAt(...middle(area.poly));
@@ -1119,24 +1128,19 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       const floor = groups.up.visible ? 'up' : 'down';
       const checkinBags = deskBags[floor];
       if (groups[floor].visible && checkinBags.available) {
-        // Each receipt is visible from its own release at the desk onto the transverse rear conveyor.
         checkinBags.begin();
-        for (const item of world.recentCheckinCases()) {
-          if (!onDesk(item.at, time)) continue;
-          const age = time - item.at;
-          const place = world.plan.places[item.place];
-          if (level(place.floor) !== floor) continue;
-          const server = world.queues.get(place.id)?.servers[item.server];
-          if (!server) continue;
-          const shape = checkedGeometry(models, item.id);
-          if (shape) {
-            const m = checkinBelt.caseMatrix(matrix, shape, age, server.x, server.y, world.plan.heightAt(place.floor, server.x, server.y), place.heading);
-            checkinBags.add(item.id, m);
-            // Origins are at the grip. Keep the camera on the same
-            // physical centre as the collector takes over this case.
-            recordBag(item.id, m, shape.boundingBox!.getCenter(deskCentre).applyMatrix4(m));
-          }
-        }
+        casesOnDesks(world,time,(id,placeId,slot,age) => {
+          const place = world.plan.places[placeId];
+          if (level(place.floor) !== floor) return;
+          const server = world.queues.get(placeId)?.servers[slot];
+          if (!server) return;
+          const shape = checkedGeometry(models,id);
+          if (!shape) return;
+          const h = world.plan.heightAt(place.floor,server.x,server.y);
+          const m = checkinBelt.caseMatrix(matrix,shape,age,server.x,server.y,h,place.heading);
+          checkinBags.add(id,m);
+          recordBag(id,m,shape.boundingBox!.getCenter(deskCentre).applyMatrix4(m));
+        });
         checkinBags.end();
       }
       if (!ready.has('departures') || !groups.up.visible) return;

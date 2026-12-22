@@ -7,7 +7,7 @@ import { Sim } from '../src/sim/sim.ts';
 import { standInCanvases } from './helpers/canvas.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 
-it('clears the view to both sides of the Andalé till and restores the same front from the opposite side', () => {
+it('clears sight lines at the Andalé till and the G recheck desk and restores the glass on leaving', () => {
   const layout = loadLayoutFromDisk();
   const t = new Sim(layout, { seed: 7, startTime: 12 * 3600, people: true, roads: false }).terminals!;
   standInCanvases();
@@ -62,7 +62,20 @@ it('clears the view to both sides of the Andalé till and restores the same fron
     update(eye);
     scene.show('arrivals');
     expect(restored()).toBe(true);
+    const arrivals = ['walls', 'glass'].map(s => scene.arrivals.getObjectByName('interior-down-' + s) as Mesh);
+    // At 08:30:17 a mullion of the curtain wall at international G
+    // filled the centre of the screen between the parent and child.
+    const desk = new Vector3(-1234.953, 8.2, 334.674);
+    const fromGate = new Vector3().setFromSphericalCoords(3.82, 48 * Math.PI / 180, -192.158 * Math.PI / 180).add(desk);
+    const family = [desk, new Vector3(-1234.89, 8.45, 334.78),
+      new Vector3(-1234.21, 8.1, 334.51), new Vector3(-1234.62, 8.3, 335.88)];
+    const blocked = () => family.filter(p => new Raycaster(fromGate,
+      p.clone().sub(fromGate).normalize(), .154, fromGate.distanceTo(p)).intersectObjects(arrivals).length);
+    expect(blocked()).toHaveLength(family.length);
+    scene.update(t, 30617, 3.82, fromGate, desk);
+    expect(blocked()).toHaveLength(0);
     scene.show('departures');
+    expect(blocked()).toHaveLength(family.length);
     update(eye);
     scene.show('off');
     expect(restored()).toBe(true);
