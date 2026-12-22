@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { critiqueAircraft } from './aircraft-critic.ts';
 import { critiqueAirfield } from './airfield-critic.ts';
 import { critiqueRoads } from './road-critic.ts';
 import { critiqueGallery } from './gallery-critic.ts';
@@ -21,7 +22,7 @@ import { assess } from './experience-score.mjs';
 import { aggregate, issue, section, writeReport } from './critic-report.mjs';
 
 const help = `npm run critique
-  Run the deterministic admission, timing, pose, face and runway checks on this checkout.
+  Run the deterministic admission, timing, pose, face, aircraft and runway checks on this checkout.
   The default report goes to artifacts/critics/quick/index.html.
 npm run critique -- --full [--gallery DIR]
   Build, run all tests including the simulated days, sweep the airport,
@@ -131,6 +132,7 @@ await add('queue','Boarding passes and arrival order',()=>critiqueOrder());
 await add('timing','Aisle timing and recovery',()=>critiqueBoarding());
 await add('motion','Body motion, reach and grip',()=>critiqueBodies());
 await add('portraits','Faces, variation and eyelids',()=>critiquePortraits());
+await add('aircraft','Aircraft dimensions, landing gear and flight paths',()=>critiqueAircraft());
 await add('runways','Runway lights and closures',()=>critiqueAirfield());
 await add('traffic','Road contacts and queues',()=>args.roads || args.full ? critiqueRoads() :
   issue('Peak traffic','unavailable','No traffic run','Run with --roads or --full.'));
