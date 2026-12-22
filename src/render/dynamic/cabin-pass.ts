@@ -45,6 +45,11 @@ function display() {
   const face = new PlaneGeometry(PASS.width - 0.007, PASS.length - 0.010)
     .rotateX(Math.PI / 2).translate(0, -PASS.depth / 2 - 0.0009, 0);
   const screen = new Mesh(face, new MeshBasicMaterial({ map, toneMapped: false, fog: false }));
+  // Preserve a luminous white ticket when compositing cabin light in HDR.
+  // The direct pass already sends the display texture to the canvas as is.
+  screen.onBeforeRender = renderer => {
+    screen.material.color.setScalar(renderer.getRenderTarget() ? 3 / renderer.toneMappingExposure : 1);
+  };
   screen.name = 'boarding-pass-screen';
   screen.matrixAutoUpdate = false;
   return { screen, context, map, key: '' };

@@ -1,5 +1,7 @@
 import * as T from 'three';
-import { Stage } from '../../../src/render/stage.ts';
+import { results } from '../critic-result.ts';
+import { wallStudy } from './wall.ts';
+import { renderPopulated, Stage } from '../../../src/render/stage.ts';
 import { CHILD, TRAVELLERS } from '../../../src/render/dynamic/people-layer.ts';
 import { CabinActors } from '../../../src/render/dynamic/cabin-actors.ts';
 import { Crowd, decode, outfitTable, type ModelInfo } from '../../../src/render/models/library.ts';
@@ -149,7 +151,7 @@ function illuminate(name: string, hour: number, heading = 0) {
   chair.visible = true;
   frame(20, 12, .7, 2.1, true);
   scene.background = bg;
-  stage.render();
+  stage.render(true);
   chair.visible = false;
 }
 
@@ -165,7 +167,8 @@ function read(): Capture {
   const pixels = (diagnostics: boolean) => {
     for (const [mesh, materials] of probes) if (mesh.visible) mesh.material = materials[diagnostics ? 1 : 0];
     scene.background = diagnostics ? black : bg;
-    stage.render();
+    if (diagnostics) renderPopulated(renderer, scene, camera);
+    else stage.render(true);
     const data = new Uint8Array(4 * side * side);
     gl.readPixels(0, 0, side, side, gl.RGBA, gl.UNSIGNED_BYTE, data);
     if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR) throw Error('Studio WebGL readback failed');
@@ -230,7 +233,7 @@ function models(cast: Awaited<ReturnType<typeof wardrobe>>, mode: string) {
     chair.visible = true;
     frame(mode === 'profile' ? 153 : 25, 10, .70, 2, true);
     scene.background = bg;
-    stage.render();
+    stage.render(true);
     paint(23, '24   A21N   /   26F', 6);
     chair.visible = false;
   }
@@ -267,9 +270,12 @@ async function init() {
         ? studio.toDataURL('image/png').split(',')[1] : '';
     },
     result() {
-      const report = inspect(study);
+      const actor = inspect(study);
+      const { report: light, measurements: wall } = wallStudy(renderer);
+      const report = results([...actor.findings, ...light.findings],
+        [...actor.coverage, ...light.coverage], [...actor.limits, ...light.limits]);
       const gpu = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'unknown';
-      return { report, measurements: { three: T.REVISION, gpu, settings, study } };
+      return { report, measurements: { three: T.REVISION, gpu, settings, study, wall } };
     },
   };
 }

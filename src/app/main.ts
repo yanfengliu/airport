@@ -844,7 +844,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     world?.update(poseTime, stage.day, { wind: sim.airside.wind.at(poseTime), height: canvas.height, fov: stage.camera.fov, fog: stage.fogDensity, lamp: stage.lampGain });
   };
   const finishDrawFrame = (realSeconds: number): void => {
-    stage.render();
+    stage.render(!!cabin);
     if (baggageRoom.isOpen) baggageRoom.draw(realSeconds);
     hud.update({ secondsOfDay, speed, presetId, inside, panels });
     if (hud.visible) minimap.update(camera.view(), stage.camera, sim.airside.tower.closed);

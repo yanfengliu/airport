@@ -46,6 +46,11 @@ export function bridgeLevels(capacity: number, old?: InstancedBufferAttribute): 
 // Work at the same exposure as the adjoining cabin. Preserve a little sky
 // and sun from the glazed side without treating the walk as open apron.
 export const bridgeLamp = `
+// The intermediate cabin target stores linear light. Three only declares
+// its exposure uniform on passes which also perform the display transform.
+#ifndef TONE_MAPPING
+uniform float toneMappingExposure;
+#endif
 const float bridgeSun = .18;
 const float bridgeSky = .43;
 // Stage raises exposure from about .47 in clear noon sun to 3.2 at night.

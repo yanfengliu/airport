@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { daylight, sunAt } from '../shared/sun.ts';
 import { loadReflections } from './reflections.ts';
+import { InteriorShade } from './interior-shade.ts';
 
 const DEG = Math.PI / 180;
 /** The widest the "aperture" opens, at night. */
@@ -73,6 +74,7 @@ export class Stage {
   private envHaze = -1;
   private readonly sunDir = new THREE.Vector3(0, 1, 0);
   private readonly listeners: (() => void)[] = [];
+  private shade?: InteriorShade;
 
   constructor(options: StageOptions) {
     this.renderer = new THREE.WebGLRenderer({
@@ -266,7 +268,18 @@ export class Stage {
     previous?.dispose();
   }
 
-  render(): void {
+  /** Native resolution and render-target storage of the last completed frame. */
+  interiorQuality() {
+    return this.shade?.quality() ?? null;
+  }
+
+  render(interior = false): void {
+    if (interior) {
+      this.shade ??= new InteriorShade(this.renderer);
+      if (this.shade.render(this.renderer, this.camera, () =>
+        renderPopulated(this.renderer, this.scene, this.camera))) return;
+    }
+    this.shade?.release();
     renderPopulated(this.renderer, this.scene, this.camera);
   }
 
@@ -274,6 +287,7 @@ export class Stage {
     for (const off of this.listeners) off();
     this.envTarget?.dispose();
     this.pmrem.dispose();
+    this.shade?.dispose();
     this.renderer.dispose();
   }
 }
