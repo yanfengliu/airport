@@ -4,24 +4,30 @@ import {luggageModel, pulledGrip, travelModel, walkingGeometry} from '../models/
 import {placement, type Models, type Model} from '../models/library.ts';
 
 const palm=new Vector3(), grip=new Vector3(), wristPlacement=new Matrix4();
-const pitches=new WeakMap<Model, number[]>();
+interface Pitches { heights:number[]; axle:number[] }
+const pitches=new WeakMap<Model,Pitches>();
 
 /** The grip height above the wheels at each degree of tilt, using the actual mesh. */
-function gripHeights(model:Model):number[] {
-  let heights=pitches.get(model);
-  if(heights)return heights;
+function gripHeights(model:Model):Pitches {
+  const known=pitches.get(model);
+  if(known)return known;
   const xyz=walkingGeometry(model).getAttribute('position');
   const g=pulledGrip(model,new Vector3());
-  heights=[];
+  const heights:number[]=[],axle:number[]=[];
   for(let degree=0;degree<=85;degree++){
     const angle=-degree*Math.PI/180, c=Math.cos(angle),s=Math.sin(angle);
     let floor=Infinity;
     const duffel=model.info.pull?.axis==='x';
-    for(let i=0;i<xyz.count;i++)floor=Math.min(floor,c*(duffel?xyz.getX(i):xyz.getY(i))-s*xyz.getZ(i));
+    for(let i=0;i<xyz.count;i++){
+      const y=duffel?xyz.getX(i):xyz.getY(i),z=xyz.getZ(i);
+      const h=c*y-s*z;
+      if(h<floor){floor=h;axle[degree]=s*y+c*z;}
+    }
     heights.push(c*(duffel?g.x:g.y)-s*g.z-floor);
   }
-  pitches.set(model,heights);
-  return heights;
+  const result={heights,axle};
+  pitches.set(model,result);
+  return result;
 }
 
 /** How far out to the side of the hand, from straight behind, a bag of one's own pulled on its wheels trails: further than a golf bag, a case being wider (rad). */
@@ -55,7 +61,7 @@ export function placeTravelBag(out:Matrix4,models:Models|null,style:string,actor
   const pull=model.info.pull;
   let tilt=0;
   if(pull){
-    const heights=gripHeights(model),wanted=palm.y-floor;
+    const {heights}=gripHeights(model),wanted=palm.y-floor;
     // Choose the first attainable wheel contact. The duffel can roll at a shallow
     // angle to the ground for a child; lifting the hand target breaks its grip.
     let closest=0;
@@ -73,4 +79,21 @@ export function placeTravelBag(out:Matrix4,models:Models|null,style:string,actor
   if(style==='wheeled-travel-duffel')out.multiply(wristPlacement.makeRotationZ(Math.PI/2));
   grip.applyMatrix4(out);
   return out.setPosition(palm.x-grip.x,palm.y-grip.y,palm.z-grip.z);
+}
+
+/** Centre a small ground patch between the two wheels. Project the
+ * lowest vertex used for the handle fit along the bag's own heading. */
+export function rollerPatch(out:Matrix4,model:Model,bag:Matrix4,floor:number):Matrix4 {
+  const e=bag.elements,sideways=model.info.pull!.axis==='x',box=model.info.box;
+  const {axle}=gripHeights(model);
+  const pitch=Math.max(0,Math.min(85,Math.asin(Math.min(1,e[9]))*180/Math.PI));
+  const from=Math.floor(pitch),to=Math.min(85,from+1);
+  const z=axle[from]+(axle[to]-axle[from])*(pitch-from);
+  const left=sideways?-box[4]:box[0],right=sideways?-box[1]:box[3];
+  const x=(left+right)/2,span=1.66*(right-left);
+  const dx=sideways?-e[4]:e[0],dz=sideways?-e[6]:e[2];
+  return out.set(span*dx,0,-dz,e[12]+x*dx-z*dz,
+    0,1,0,floor,
+    span*dz,0,dx,e[14]+x*dz+z*dx,
+    0,0,0,1);
 }

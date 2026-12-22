@@ -175,6 +175,8 @@ export interface MemberStepInput {
   partyHeading: number;
   partySpeed: number;
   partyWalking: boolean;
+  /** Seconds elapsed on the current straight simulation segment. */
+  segmentAge?: number;
   /** Current smooth formation blend weights (abreast + file + knot = 1). */
   abreast: number;
   file: number;
@@ -330,6 +332,8 @@ export class PartyMemberStore {
       return;
     }
 
+    const goalDx = anchorX - this.lastGoalX[slot];
+    const goalDy = anchorY - this.lastGoalY[slot];
     this.at[slot] = input.now;
     this.lastGoalX[slot] = anchorX;
     this.lastGoalY[slot] = anchorY;
@@ -350,7 +354,11 @@ export class PartyMemberStore {
         curFace = input.targetFace;
       } else {
         const err = wrapAngle(input.targetFace - curFace);
-        const maxTurn = traits.turnRate * dt;
+        // On a corner the new heading is already known at alpha = 0.
+        // Account only for the part of this frame spent on the new leg.
+        const changed = !input.constrained && input.partyWalking && (input.segmentAge ?? dt) < dt
+          && stepDist > 1e-5 && Math.abs(wrapAngle(Math.atan2(goalDy, goalDx) - input.targetFace)) > .02;
+        const maxTurn = traits.turnRate * (changed ? input.segmentAge! : dt);
         curFace = wrapAngle(curFace + Math.max(-maxTurn, Math.min(maxTurn, err)));
       }
       this.face[slot] = curFace;
@@ -409,6 +417,15 @@ export class PartyMemberStore {
         // slide backwards when an inside corner momentarily places the anchor behind the walker.
         const forwardDot = ux * fc + uy * fs;
         const sideDot = -fs * ux + fc * uy;
+        if (forwardDot > 0.25 && dt < 0.15) {
+          // Integrate pursuit of the moving goal along the closing direction.
+          // Treating the *next* goal as stationary for the whole frame would
+          // put a 30 Hz walker centimetres ahead of the same walker at 120 Hz.
+          const speed = Math.max(-maxStepSpeed, Math.min(maxStepSpeed, (goalDx * ux + goalDy * uy) / dt));
+          const from = gain * (dist - speed * dt) + input.partySpeed * 0.35;
+          const average = speed + (from - speed) * -Math.expm1(-gain * dt) / (gain * dt);
+          desiredSpeed = Math.min(maxStepSpeed, Math.max(0, average));
+        }
         const speedScale = forwardDot < 0.25 ? Math.max(0.22, 0.45 + 0.55 * Math.max(0, forwardDot)) : 1.0;
         const fwdComp = Math.max(0.45, forwardDot);
         const sideComp = Math.max(-0.55, Math.min(0.55, sideDot * 0.48));

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { type Crowd, type Model, uploadInstances } from '../models/library.ts';
+import { rollerPatch } from './travel-bag.ts';
 import { FINISH_HEIGHT } from '../static/terminal-finishes.ts';
 
 // These are the foot and toe bones left planted by the Crowd shader during a reach.
@@ -10,7 +11,7 @@ function planted(pose: Float32Array, k: number): boolean {
   for (let i = 0; i < 12; i++) if (pose[k+i] !== pose[k+12+i]) return false;
   return true;
 }
-function soleTable(model: Model, live?: Crowd): Float32Array {
+function soleTable(model: Model, live?: Crowd, instanceRows = false): Float32Array {
   let entry = soles.get(model);
   if (entry && !live) return entry.table;
   const { position, bone, rowPosition } = model.geometry.attributes;
@@ -35,7 +36,7 @@ function soleTable(model: Model, live?: Crowd): Float32Array {
   for (const [side, { vertices, bounds }] of shoes.entries()) {
     for (let f = 0; f < frames; f++) {
       let left = Infinity, right = -Infinity, front = -Infinity, back = Infinity, low = Infinity;
-      const frame = live ? live.look.getX(f) : f;
+      const frame = instanceRows ? f : live ? live.look.getX(f) : f;
       const amount = live && rowPosition ? -live.look.getW(f) : 0;
       const o = f * 6 + side * 3, k = frame * stride + 12 * (16 + side * 4);
       // A seated hand or head can move while its two shoe joints share
@@ -123,11 +124,12 @@ export class FootShadows {
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   }
 
-  private append(crowds: Iterable<Crowd>, count: number, live: boolean): number {
+  private append(crowds: Iterable<Crowd & { readonly liveRows?: Model }>, count: number, live: boolean): number {
     const matrices = this.mesh.instanceMatrix;
     for (const crowd of crowds) {
       if (!crowd.count) continue;
-      const table = soleTable(crowd.model, live ? crowd : undefined);
+      const rows = crowd.liveRows;
+      const table = soleTable(rows ?? crowd.model, live || rows ? crowd : undefined, !!rows);
       const n = Math.min(crowd.count, matrices.count - count);
       matrices.array.set(crowd.mesh.instanceMatrix.array.subarray(0, 16 * n), count * 16);
       for (let i = 0; i < n; i++) {
@@ -139,7 +141,7 @@ export class FootShadows {
           matrices.array[k + 9] = grade * matrices.array[k + 5];
           matrices.array[k + 13] += .023;
         }
-        const f = (live ? i : crowd.look.getX(i)) * 6;
+        const f = (live || rows ? i : crowd.look.getX(i)) * 6;
         this.left.setXYZ(count, table[f], table[f + 1], table[f + 2]);
         this.right.setXYZ(count, table[f + 3], table[f + 4], table[f + 5]);
         count++;
@@ -156,4 +158,45 @@ export class FootShadows {
     uploadInstances(this.left, count);
     uploadInstances(this.right, count);
   }
+}
+
+/** Only the nearby rolling cases. Use the wheel contact and a soft
+ * patch under the case, both in one draw independent of the people. */
+export class RollerShadows {
+  readonly mesh: THREE.InstancedMesh;
+  private readonly matrix = new THREE.Matrix4();
+
+  constructor(capacity: number) {
+    const material = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false,
+      vertexShader: `
+        varying vec2 point;
+        void main() {
+          point = position.xz;
+          vec4 p = instanceMatrix * vec4(position, 1.);
+          p.y += ${FINISH_HEIGHT.contact};
+          gl_Position = projectionMatrix * modelViewMatrix * p;
+        }`,
+      fragmentShader: `
+        varying vec2 point;
+        void main() {
+          vec2 wheel = (vec2(abs(point.x), point.y) - vec2(.24, 0.)) / vec2(.094, .058);
+          vec2 body = (point + vec2(0., .065)) / vec2(.29, .19);
+          float shade = .21 * exp(-dot(body, body)) + .33 * exp(-dot(wheel, wheel));
+          gl_FragColor = vec4(0., 0., 0., shade);
+        }`,
+    });
+    this.mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry().rotateX(-Math.PI / 2), material, capacity);
+    this.mesh.name = 'roller-shadows';
+    this.mesh.count = 0;
+    this.mesh.frustumCulled = false;
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  }
+
+  begin() { this.mesh.count = 0; }
+  add(model: Model | undefined, bag: THREE.Matrix4, floor: number) {
+    if (!model?.info.pull || this.mesh.count === this.mesh.instanceMatrix.count) return;
+    this.mesh.setMatrixAt(this.mesh.count++, rollerPatch(this.matrix, model, bag, floor));
+  }
+  end() { uploadInstances(this.mesh.instanceMatrix, this.mesh.count); }
 }

@@ -10,7 +10,7 @@ import { bridgeGain, bridgeLevels, lightTravellers } from '../bridge-light.ts';
 import * as THREE from 'three';
 import { carryOnKey } from '../../sim/terminal/inspect.ts';
 import { foundryPassengers, foundryStaff } from '../models/foundry-wardrobe.ts';
-import { withClaimMotions } from '../models/claim-motion.ts';
+import { claimRig, withClaimMotions } from '../models/claim-motion.ts';
 import { cabinSit } from '../models/cabin-pose.ts';
 import { gatePassenger, parkRoller } from './gate-rest.ts';
 import { blendBagMatrix, SeatTransitions, type SeatPose } from './seat-transition.ts';
@@ -36,7 +36,9 @@ import { uploadInstances, Crowd, OUTFITS, outfitTable, placement, type Model, ty
 
 import { checkedStyle, personalStyle, LuggageBatches, travelModel } from '../models/luggage.ts';
 import { placeTravelBag, travelClip } from './travel-bag.ts';
-import { FootShadows } from './foot-shadows.ts';
+import { GroundTracks, WalkingCrowd } from './gait-crowd.ts';
+import { ease } from '../models/cabin-rig.ts';
+import { FootShadows, RollerShadows } from './foot-shadows.ts';
 import { BridgePassengers, CabinPassengers, type SeatedFlight } from './cabin-passengers.ts';
 import type { CabinLockers } from '../models/cabin-lockers.ts';
 import type { OpenCabin } from '../../sim/terminal/cabin-walk.ts';
@@ -257,6 +259,8 @@ export class PeopleLayer {
   cafeCups?: CafeCups;
   private readonly checked: ClaimTravellers;
   private readonly footShadows: FootShadows;
+  private readonly rollerShadows: RollerShadows;
+  private readonly gaitTracks = new GroundTracks();
   private readonly cabin: CabinPassengers;
   private readonly bridgeWalkers: BridgePassengers;
   private readonly claimRows = new ClaimRows();
@@ -393,10 +397,11 @@ export class PeopleLayer {
     this.bags=new LuggageBatches(models,'luggage',PER_MODEL*2,'personal',true);
     this.farBags=new LuggageBatches(models,'luggage-far',capacity,'distant',true);
     this.group.add(this.bags.group,this.farBags.group);
+    this.rollerShadows = new RollerShadows(Math.min(capacity, NEAR_MOST));
     this.footShadows = new FootShadows(Math.min(capacity, NEAR_MOST + MAX_PARTY_MEMBERS));
     this.payments = new Payments(Math.min(capacity, NEAR_MOST));
     this.passes = new MobilePasses(Math.min(capacity, NEAR_MOST));
-    this.group.add(this.footShadows.mesh, this.payments.group, this.passes.mesh);
+    this.group.add(this.footShadows.mesh, this.rollerShadows.mesh, this.payments.group, this.passes.mesh);
   }
 
   private makeFarMeshes(cap: number): [THREE.InstancedMesh, THREE.InstancedMesh] {
@@ -477,8 +482,10 @@ export class PeopleLayer {
     const walker = withClaimMotions(def.model, def.uniform ? undefined : id === CHILD ? 'child' : 'adult');
     // At the gate, rest forearms on thighs and keep both legs clear of the trestle.
     // The lap has its own mesh, separate from standing and café cup motions.
-    crowd = new Crowd(seated ? gatePassenger(walker, id === CHILD) : walker, PER_MODEL,
-      this.distant.get(id)?.outfits ?? outfitTable(def.model, def.uniform, def.seed), true);
+    const outfits = this.distant.get(id)?.outfits ?? outfitTable(def.model, def.uniform, def.seed);
+    crowd = !seated && claimRig(walker)
+      ? new WalkingCrowd(walker, PER_MODEL, outfits, true, this.gaitTracks)
+      : new Crowd(seated ? gatePassenger(walker, id === CHILD) : walker, PER_MODEL, outfits, true);
     crowd.mesh.userData.crowdOrder = def.seed;
     if (seated) crowd.mesh.name = 'crowd-' + key;
     this.crowds.set(key, crowd);
@@ -630,6 +637,8 @@ export class PeopleLayer {
     this.nearX = focusX;
     this.nearY = focusY;
     this.reach2 = reach * Math.abs(reach);
+    this.rollerShadows.begin();
+    this.gaitTracks.begin();
     for (const crowd of this.crowds.values()) crowd.begin();
     this.bags.begin();
     this.cafeCups?.begin();
@@ -648,10 +657,13 @@ export class PeopleLayer {
     (id, x, y, h) => this.recordBag(id, x, y, h), lockers, this.selectedCarryOn);
     if (near && cabin && flight) this.cabin.seatedFlight(cabin, flight, appearance);
     this.bridgeWalkers.begin();
-    if (near) this.drawNear(people, alpha);
+    if (near) this.drawNear(people, alpha, cameraDistance, stage?.camera.position);
     else this.drawnNear.fill(0, 0, people.high);
     this.cabin.end();
     this.bridgeWalkers.end();
+    for (const crowd of this.crowds.values()) if (crowd instanceof WalkingCrowd) crowd.prepare();
+    this.gaitTracks.end();
+    this.rollerShadows.end();
     this.footShadows.update(this.crowds.values(), this.bridgeWalkers.file.values());
     const clip = visible && stage && cameraDistance <= NEAR && alpha>=0 && alpha<=1;
     if (clip) this.space.begin(stage);
@@ -769,7 +781,7 @@ export class PeopleLayer {
     return this.floors[people.floor[id]] || (this.showCurb && people.curb[id] !== 0);
   }
 
-  private drawNear(people: People, alpha: number): void {
+  private drawNear(people: People, alpha: number, cameraDistance: number, eye?: THREE.Vector3): void {
     const seats = this.fittings?.seats;
     let drawn = 0;
     this.drawnNear.fill(0, 0, people.high);
@@ -926,6 +938,7 @@ export class PeopleLayer {
             partyHeading: facing,
             partySpeed,
             partyWalking: walking,
+            segmentAge: Math.max(0, alpha * CONFIG.dt),
             abreast,
             file,
             constrained,
@@ -1000,6 +1013,8 @@ export class PeopleLayer {
         let frame: number;
         let fitted = false;
         let cycle = 0;
+        let gaitClip = '';
+        let gaitPhase = 0;
         if (reading && reading.phase >= 0) {
           frame = passFrame(crowd.model, bodyScale, reading.phase);
           fitted = true;
@@ -1019,6 +1034,8 @@ export class PeopleLayer {
           const gait = people.bridge[id] ? people.strideFromDoor(id, member, alpha) : pose.walked;
           cycle = (((gait / stride + pose.traits.phaseOffset) % 1) + 1) % 1;
           frame = first + (Math.floor(cycle * count) % count);
+          gaitClip = clip;
+          gaitPhase = cycle;
         } else if (acting && crowd.model.info.poses?.[acting[0]]) {
           // At what they are doing with their hands, played through over its own time.
           const [first, count] = crowd.pose(acting[0]);
@@ -1037,9 +1054,11 @@ export class PeopleLayer {
           }
         } else {
           // Each standing person breathes and shifts weight at their own idle tempo and phase.
-          const [first, count] = crowd.pose(held('idle', false, false));
+          gaitClip = held('idle', false, false);
+          const [first, count] = crowd.pose(gaitClip);
           const idlePeriod = IDLE_SECONDS * pose.traits.idleRate;
-          frame = first + (Math.floor((((this.time / idlePeriod + pose.traits.idleOffset) % 1) + 1) % 1 * count) % count);
+          gaitPhase = this.time / idlePeriod + pose.traits.idleOffset;
+          frame = first + (Math.floor((((gaitPhase % 1) + 1) % 1) * count) % count);
         }
         const feet = corner?.feet ?? h + grade * ((mx - x) * c + (my - y) * s);
         const standH = member >= 2 && size >= 3 ? 1.25 : 1.72 * tall;
@@ -1073,6 +1092,7 @@ export class PeopleLayer {
             continue;
           }
         }
+        let gaitModel: Model | undefined, gaitFrame = frame;
         if (person) {
           const at = entered >= backInFile - 0.0001 ? door : undefined;
           const px = at?.x ?? mx, py = at?.y ?? my, ph = at?.height ?? feet;
@@ -1083,6 +1103,25 @@ export class PeopleLayer {
             ? (memberWalking ? pose.traits.gaitLean + pose.traits.gaitBob * Math.sin(cycle * Math.PI * 4) : pose.traits.gaitLean * 0.5)
             : 0;
           const hipHeight = freeHanded ? 0.92 * bodyScale : 0;
+          if (gaitClip && !reading && !acting && !people.bridge[id] && !people.curb[id]
+            && !owned?.length && (!sp.active || (sp.rejoining && !seatBlend)) && !at && crowd instanceof WalkingCrowd) {
+            // Follow the real eye position on a low pass. Blend back to the
+            // shared clip between 25 m and 38 m from the camera.
+            const range2 = eye ? (eye.x - px) ** 2 + (eye.z + py) ** 2 + (eye.y - ph - .9) ** 2
+              : cameraDistance ** 2 + fx ** 2 + fy ** 2;
+            if (range2 < 38 * 38) {
+              const weight = ease((38 - Math.sqrt(range2)) / 13);
+              gaitModel = crowd.gait({
+                key: carryOnKey(serial, member), time: this.time, x: px, y: py, face, size: bodyScale,
+                // A queue only moves a few places at once. Shorten each
+                // step so the toes stay clear of the heels ahead.
+                clip: gaitClip, phase: gaitPhase, stride: pose.traits.gaitStride * (queued ? .78 : 1),
+                speed: size === 1 ? partySpeed : pose.speed,
+                walking: memberWalking, running: gaitClip === 'run' || gaitClip === 'pullRightRun',
+              }, frame, weight);
+              if (gaitModel) gaitFrame = crowd.count;
+            }
+          }
           crowd.add(px, py, ph, face, frame, outfit, bodyScale, hipPitch, hipHeight, 0, gain, people.bridge[id] ? grade : 0);
           if (reading && reading.phase >= 0) this.passes.present(crowd.model, frame, bodyScale, px, py, ph, face);
           if (checkout && atTill && !member && this.time >= checkout.tender) {
@@ -1115,11 +1154,12 @@ export class PeopleLayer {
             parkRoller(this.bagParkMatrix, gateBagModel, mx, my, feet, face);
             targetBag = blendBagMatrix(this.bagTargetMatrix, this.bagWalkMatrix, this.bagParkMatrix, seatBlend);
           } else {
-            targetBag = placeTravelBag(this.bagTargetMatrix, this.models, style, crowd.model, frame, bodyScale,
+            targetBag = placeTravelBag(this.bagTargetMatrix, this.models, style, gaitModel ?? crowd.model, gaitFrame, bodyScale,
               at?.x ?? mx, at?.y ?? my, feet, face, at?.x ?? bx, at?.y ?? by, at?.height ?? feet - grade * back, memberWalking, memberSeated || acting !== undefined, key);
           }
           const matrix = this.seatMoves.smoothBag(id, member, serial, this.time, fresh, sp.active && !at, targetBag, this.matrix);
           this.bags.add(key, matrix, style, 0, 1, gain);
+          if (gaitModel && !sp.active) this.rollerShadows.add(travelModel(this.models, style, key), matrix, feet - grade * back);
           const e = matrix.elements;
           this.recordBag(key, e[12], -e[14], e[13] + 0.3);
         }

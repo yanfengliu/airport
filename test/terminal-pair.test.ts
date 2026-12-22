@@ -4,6 +4,7 @@
 import { Box3, Matrix4, Ray, Triangle, Vector3, type BufferGeometry, type InstancedMesh } from 'three';
 import { expect, it } from 'vitest';
 import { PeopleLayer, TRAVELLERS } from '../src/render/dynamic/people-layer.ts';
+import { WalkingCrowd } from '../src/render/dynamic/gait-crowd.ts';
 import { CHECKED_STYLES } from '../src/render/models/luggage.ts';
 import { carryOnKey } from '../src/sim/terminal/inspect.ts';
 import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
@@ -57,8 +58,9 @@ it('keeps two departing adults and their rollers clear of each other walking, wa
     const actor = layer['crowdOf'](p, id, m)!;
     const row = m && actor === layer['crowdOf'](p, id, 0) ? 1 : 0;
     actor.mesh.getMatrixAt(row, transform);
-    // A held roller uses the unbent pose from the atlas.
-    const vertices = posedVertices(actor.model, actor.look.getX(row), transform);
+    // A close walker uses their own texture row, including the loaded arm.
+    const live = actor instanceof WalkingCrowd ? actor.liveRows : undefined;
+    const vertices = posedVertices(live ?? actor.model, live ? row : actor.look.getX(row), transform);
     const body = surface(actor.model.geometry, vertices.map(v => v.at));
     const key = carryOnKey(p.serial[id], m);
     const mesh = layer['bags'].group.children.find(o => o.userData.caseIds.includes(key)) as InstancedMesh;
