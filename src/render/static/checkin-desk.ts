@@ -1,9 +1,9 @@
 // The Polyfork Check-In Desk Run provides the measured counter, scale,
-// take-away belt, printer and terminal. Preserve its actual points of
-// support, including the incline and the uneven tops of the rear slats.
+// take-away belt, printer and terminal. The support solver samples
+// the same adapted rails and slats used to finish the visible model.
 // Additional fittings and finishes are original. Local +Z faces the line.
 import * as T from 'three';
-import { checkinFeed, checkinReturn, FEED_SECONDS } from '../dynamic/checkin-case.ts';
+import { casesOnDesks, fittedDeck, checkinFeed, checkinReturn, FEED_SECONDS } from '../dynamic/checkin-case.ts';
 import { MeshBuilder, box, rgb, shade, type RGB } from '../builder.ts';
 import type { Fitting } from '../../sim/terminal/fittings.ts';
 import type { Terminals } from '../../sim/terminal/terminals.ts';
@@ -33,7 +33,7 @@ function finish(slot: number, x: number, y: number, z: number): [RGB,number] {
 
 export function checkinGeometry(model: T.BufferGeometry, overhead: boolean) {
   const b = new MeshBuilder();
-  const {position:p, slot} = model.attributes, index = model.getIndex()!;
+  const {position:p, slot} = fittedDeck(model).attributes, index = model.getIndex()!;
   // In the added geometry the UV channel selects a finish. This keeps a
   // row of mixed metals, laminate and rubber in a single instanced draw.
   const vertex = (x:number,y:number,z:number,c:RGB,kind:number,key=0) =>
@@ -84,10 +84,10 @@ export function checkinGeometry(model: T.BufferGeometry, overhead: boolean) {
   part(.646,.234,1.216,.48,.023,.006,dark,grille);
   // Replaceable rubbing strips on the fixed guards. Recess the paired
   // infeed lamps in the ends, completely outside the bag path.
-  for (const [x,top] of [[.325,.42],[.9635,.44]]) {
-    part(x,top+.0017,.906,.041,.0034,.50,alloy,brushed);
-    part(x,.343,1.212,.042,.099,.010,dark,plain,.005);
-    part(x,.343,1.218,.024,.073,.004,dark,marker,.004);
+  for (const [x,top] of [[.3085,.42],[.9795,.44]]) {
+    part(x,top+.0017,.906,.016,.0034,.50,alloy,brushed);
+    part(x,.343,1.212,.017,.099,.010,dark,plain,.005);
+    part(x,.343,1.218,.013,.073,.004,dark,marker,.004);
   }
   part(.146,1.063,1.046,.217,.026,.163,steel,brushed);
   part(.146,1.119,1.035,.201,.086,.127,housing,plain,.012);
@@ -138,11 +138,10 @@ export function checkinGeometry(model: T.BufferGeometry, overhead: boolean) {
   return geometry;
 }
 
-// Rubber tread travels with the case. Eight pitches between receipts
-// 1.2 seconds apart and 31 in the complete 4.65 s feed avoid a phase
-// discontinuity when the second bag takes over an already moving belt.
+// Each advance moves ten full ribs so the next case can take
+// over the belt at the same phase.
 export function feedPitch(age: number): number {
-  return 31 * checkinFeed(age);
+  return 30 * checkinFeed(age);
 }
 export function returnPitch(age: number): number {
   return 16 * checkinReturn(age);
@@ -192,9 +191,9 @@ const deskFinish = `
     diffuseColor.rgb *= (.99-.08*worn+.025*hair)*(.66+.34*smoothstep(0.,.108,q.y));
   } else if (surface == ${incline} || surface == ${returnBelt}) {
     // The catalogue return carries cases towards -X, the scale feeds -Z.
-    float pos = surface == ${incline} ? q.z*(31./1.9)+vJob.x : q.x*(16./1.122)+vJob.y;
+    float pos = surface == ${incline} ? q.z*(30./1.9)+vJob.x : q.x*(16./1.122)+vJob.y;
     float span = surface == ${incline} ? abs(q.x-.64) : abs(q.z+.89);
-    float width = surface == ${incline} ? change.z*(31./1.9) : change.x*(16./1.122);
+    float width = surface == ${incline} ? change.z*(30./1.9) : change.x*(16./1.122);
     float groove = 1.-smoothstep(.012,.022+width,abs(fract(pos)-.5));
     float wear = 1.-smoothstep(.12,.29,span);
     float border = 1.-.36*smoothstep(.22,.301,span);
@@ -358,16 +357,14 @@ export function checkinCounters(terminal: Terminals, arrivals: boolean, model: T
     update(world:Terminals,time:number) {
       for (const row of lines.values()) row.returnTravel=0;
       for (const station of byDesk.values()) station.feed=0;
-      for (const item of world.recentCheckinCases()) {
-        const age=time-item.at;
-        if (age<0 || age>6) continue;
-        const station=lines.get(item.place)?.stations[item.server];
-        if (!station) continue;
+      casesOnDesks(world,time,(_id,place,server,age) => {
+        const station=lines.get(place)?.stations[server];
+        if (!station) return;
         if (age<=FEED_SECONDS) station.feed=Math.max(station.feed,feedPitch(age));
         // The collector runs past the whole row. Add overlapping motor
         // strokes. Removing a completed stroke changes only whole ribs.
         station.row.returnTravel+=returnPitch(age);
-      }
+      });
       for (const { bay, i, motion, press, slot, feed, row } of byDesk.values()) {
         const server = world.queues.get(bay.place)?.servers[bay.server];
         display.change(i,deskSignal(server,time));

@@ -24,7 +24,7 @@ function hall(arrivals=true) {
   const drops: {id:number; at:number; place:number; server:number}[]=[];
   const world={
     queues:new Map([[0,{servers}]]), fittings:{items:desks},
-    plan:{places:[place],recheck:arrivals?[place]:[],heightAt:()=>0}, recentCheckinCases:()=>drops,
+    plan:{places:[place],recheck:arrivals?[place]:[],heightAt:()=>0}, recentCheckinCases:()=>drops, checkinLoad:()=>undefined,
   } as unknown as Terminals;
   return {world,desks,servers,drops};
 }
@@ -103,11 +103,18 @@ it('follows service and individual case releases and holds the same pose when pa
     const version=uv.version;
     drops.push({id:11,at:100.5,place:0,server:0});
     counters.update(world,101.7);
-    expect([motion.getX(0),motion.getX(1),motion.getX(2)]).toEqual([0,0,8]);
+    // The reader still holds the first case on the scale. Each
+    // 1.2-second advance on the incline moves ten complete ribs.
+    expect([motion.getX(0),motion.getX(1),motion.getX(2)]).toEqual([0,0,0]);
+    counters.update(world,102.9);
+    expect([motion.getX(0),motion.getX(1),motion.getX(2)]).toEqual([0,0,10]);
     const frozen=motion.version;
-    counters.update(world,101.7);
+    counters.update(world,102.9);
     expect([motion.version,uv.version]).toEqual([frozen,version]);
-    counters.update(world,105.55);
+    counters.update(world,104.1);
+    expect(motion.getX(2)).toBe(20);
+    // Halfway through the last 16 ribs on the rear collector.
+    counters.update(world,105.9);
     expect(motion.getY(0)).toBeCloseTo(8,4);
     expect(motion.getY(1)).toBe(motion.getY(2));
     counters.update(world,106.6);

@@ -38,6 +38,7 @@ import { MeshBuilder, box, type RGB } from '../builder.ts';
 import { uploadInstances, Crowd, OUTFITS, outfitTable, placement, type Model, type Models } from '../models/library.ts';
 
 import { checkedStyle, personalStyle, LuggageBatches, travelModel } from '../models/luggage.ts';
+import { approachScale, CaseLift, heldDuringLoad, loadingIndex } from './checkin-lift.ts';
 import { placeTravelBag, travelClip } from './travel-bag.ts';
 import { GroundTracks, WalkingCrowd } from './gait-crowd.ts';
 import { ease } from '../models/cabin-rig.ts';
@@ -256,7 +257,7 @@ export class PeopleLayer {
 
   selectedCarryOn?: number;
   claims: ClaimProvider | null = null;
-  counters: Pick<Terminals, 'counterParty'> & Partial<Pick<Terminals, 'activeCheckout' | 'checkinDesk'>> | null = null;
+  counters: Pick<Terminals, 'counterParty'> & Partial<Pick<Terminals, 'activeCheckout' | 'checkinDesk' | 'checkinLoad'>> | null = null;
   private readonly payments: Payments;
   private readonly passes: MobilePasses;
   cafeCups?: CafeCups;
@@ -274,6 +275,7 @@ export class PeopleLayer {
   private readonly travellers: { id: string; weight: number }[] = [];
   private readonly distant = new Map<string, ReturnType<typeof passengerColours>>();
   private travellerWeight = 0;
+  private readonly lift: CaseLift | null;
   private readonly bags: LuggageBatches;
   private readonly farBags: LuggageBatches;
   private readonly models: Models|null;
@@ -399,7 +401,8 @@ export class PeopleLayer {
     this.group.add(this.cabin.group, this.bridgeWalkers.group);
     this.checked=new ClaimTravellers(models);
     this.checked.install(this.group);
-    this.bags=new LuggageBatches(models,'luggage',PER_MODEL*2,'personal',true);
+    this.lift=models ? new CaseLift(models) : null;
+    this.bags=new LuggageBatches(models,'luggage',PER_MODEL*2,'terminal',true);
     this.farBags=new LuggageBatches(models,'luggage-far',capacity,'distant',true);
     this.group.add(this.bags.group,this.farBags.group);
     this.rollerShadows = new RollerShadows(Math.min(capacity, NEAR_MOST));
@@ -1007,6 +1010,8 @@ export class PeopleLayer {
           this.members.put(id, member, pose.x, pose.y);
         }
       }
+      const load = queued && people.departureCases.has(id) ? this.counters?.checkinLoad?.(id) : undefined;
+      if (load) for (let member=0;member<tracked;member++) approachScale(load,member,this.time,this.memberPoses[member]);
       // Resolve crossings after fitting all the parties, before sampling the
       // feet, hands and bags. Keep each service pose exactly on its fixture.
       const formation = this.walkingRoom.hold(tracked, this.memberPoses, this.seatPoses);
@@ -1020,12 +1025,12 @@ export class PeopleLayer {
       }
       plans.push({ id, serial, fresh, x, y, h, fx, fy, facing, grade, size, sitting, queued, luggage, atTill,
         c, s, partySpeed, walking, running, partyAct, entered, door, open, cab, previous, turn, pass, cases, owned,
-        operator, ringing, checkout, reach, collect, row, lane, depth, poses: formation.poses });
+        load, operator, ringing, checkout, reach, collect, row, lane, depth, poses: formation.poses });
     }
     this.walkingRoom.resolve();
     for (const { id, serial, fresh, x, y, h, fx, fy, facing, grade, size, sitting, queued, luggage, atTill,
       c, s, partySpeed, walking, running, partyAct, entered, door, open, cab, previous, turn, pass, cases, owned,
-      operator, ringing, checkout, reach, collect, row, lane, depth, poses } of plans) {
+      load, operator, ringing, checkout, reach, collect, row, lane, depth, poses } of plans) {
       // Pass 2: draw each member with their own async walk/idle cycle, gait cadence, posture and luggage.
       for (let member = 0; member < size; member += 1) {
         const pose = poses[Math.min(member, MAX_PARTY_MEMBERS - 1)];
@@ -1038,8 +1043,11 @@ export class PeopleLayer {
         // Use the eye position, including its height on the upper floor.
         // Spread the boundary by identity so a row doesn't all change at once.
         const radius = 19 + 6 * mix(serial, 47 + member) / 2 ** 32;
-        const portrait = eye && (eye.x - pose.x) ** 2 + (eye.z + pose.y) ** 2 +
-          (eye.y - h - .9) ** 2 < radius * radius;
+        // Keep a working group on the same articulated hands for the
+        // entire exchange. The simplified forearm extends through the
+        // pull bar and would change the grip during a camera orbit.
+        const portrait = !!load || (eye && (eye.x - pose.x) ** 2 + (eye.z + pose.y) ** 2 +
+          (eye.y - h - .9) ** 2 < radius * radius);
         const crowd = this.crowdOf(people, id, member, atGate, portrait);
         const acting = member > 0 && people.doing[id] === DOING.pay ? undefined
           : !member && collect ? ACT_CLIP[DOING.pay] : partyAct;
@@ -1058,9 +1066,13 @@ export class PeopleLayer {
         // A bag of their own, as many members as the party has bags: a checked case until bag drop,
         // then a cabin bag; none while the claim draws cases they have taken off a belt, in their
         // hands or set down for customs.
-        const checked = people.departureCases.get(id)?.[member];
+        const receipts=people.departureCases.get(id);
+        const paired=receipts && receipts.length>size;
+        const slot = load ? loadingIndex(load,member,this.time) : member+(member&&paired?1:0);
+        const checked = receipts?.[slot];
+        const carrying = !load || checked===undefined || heldDuringLoad(load,member,slot,this.time);
         const key = checked ?? carryOnKey(serial, member);
-        const style = !cases?.length && this.bags.available && member < luggage
+        const style = carrying && !cases?.length && this.bags.available && member < luggage
           ? checked !== undefined ? checkedStyle(key) : personalStyle(key, people.role[id] === ROLE.crew) : undefined;
         const tow = lane?.places[member];
         if (tow) tow.compact = key < 0;
@@ -1160,7 +1172,7 @@ export class PeopleLayer {
           const px = at?.x ?? mx, py = at?.y ?? my, ph = at?.height ?? feet;
           // Subtle personal torso posture and stride rhythm for free-handed walkers (kept 0 with
           // bags or on jet bridges so every luggage handle grip and doorway ray stays exact).
-          const freeHanded = !memberSeated && !operator && !fitted && !people.bridge[id] && style === undefined && !owned?.length;
+          const freeHanded = !memberSeated && !load && !operator && !fitted && !people.bridge[id] && style === undefined && !owned?.length;
           const hipPitch = freeHanded
             ? (memberWalking ? pose.traits.gaitLean + pose.traits.gaitBob * Math.sin(cycle * Math.PI * 4) : pose.traits.gaitLean * 0.5)
             : 0;
@@ -1171,8 +1183,11 @@ export class PeopleLayer {
             // shared clip between 25 m and 38 m from the camera.
             const range2 = eye ? (eye.x - px) ** 2 + (eye.z + py) ** 2 + (eye.y - ph - .9) ** 2
               : cameraDistance ** 2 + fx ** 2 + fy ** 2;
-            if (range2 < 38 * 38) {
-              const weight = ease((38 - Math.sqrt(range2)) / 13);
+            // A second case or a transfer needs a live hand at every
+            // range in this pass. The shared clip cannot move the bag.
+            const working=load || paired;
+            if (working || range2 < 38 * 38) {
+              const weight = working ? 1 : ease((38 - Math.sqrt(range2)) / 13);
               // Leave room for the feet when a short queue advances.
               // The outside walker also checks their pace on a bend.
               const stride = tow ? Math.max(.5, Math.min(.78, 1.5 * (depth - .32)) * (1 - .24 * tow.corner)) : .78;
@@ -1180,7 +1195,7 @@ export class PeopleLayer {
                 key: carryOnKey(serial, member), time: this.time, x: px, y: py, face, size: bodyScale,
                 clip: gaitClip, phase: gaitPhase, stride: pose.traits.gaitStride * (queued ? stride : 1),
                 style, tow,
-                speed: size === 1 && !pose.adjusted ? partySpeed : pose.speed,
+                speed: !load && size === 1 && !pose.adjusted ? partySpeed : pose.speed,
                 walking: memberWalking, running: gaitClip === 'run' || gaitClip === 'pullRightRun',
               }, frame, weight, operator);
               if (gaitModel) gaitFrame = crowd.count;
@@ -1198,6 +1213,20 @@ export class PeopleLayer {
             }
           }
           this.recordPerson(serial, member, px, py, ph, personH);
+        }
+        if(!member && paired && luggage && this.lift && gaitModel && !cases?.length &&
+          this.lift.spare(receipts[1],load,this.time,feet,gaitModel,gaitFrame,mx,my,face,bodyScale,memberWalking)) {
+          const {matrix,centre}=this.lift;
+          this.bags.add(receipts[1],matrix,checkedStyle(receipts[1]),0,1,gain,1,hall);
+          this.recordBag(receipts[1],centre.x,-centre.z,centre.y);
+        }
+        if (gaitModel && load && checked!==undefined) {
+          this.lift?.gather(gaitModel,gaitFrame,load,slot,member,this.time);
+        }
+        if (!roller && gaitModel && load && checked!==undefined) {
+          // The person releases the load before straightening. During
+          // acceptance only the scale should submit this receipt.
+          this.lift?.fit(load,slot,this.time,feet,this.bagTargetMatrix,gaitModel,gaitFrame,mx,my,face,bodyScale,member);
         }
         if (roller) {
           const fc = Math.cos(face);
@@ -1219,11 +1248,17 @@ export class PeopleLayer {
             targetBag = blendBagMatrix(this.bagTargetMatrix, this.bagWalkMatrix, this.bagParkMatrix, seatBlend);
           } else {
             targetBag = placeTravelBag(this.bagTargetMatrix, this.models, style, gaitModel ?? crowd.model, gaitFrame, bodyScale,
-              at?.x ?? mx, at?.y ?? my, feet, face, at?.x ?? bx, at?.y ?? by, at?.height ?? feet - grade * back, memberWalking, memberSeated || acting !== undefined, key, tow, pose.sidestep);
+              at?.x ?? mx, at?.y ?? my, feet, face, at?.x ?? bx, at?.y ?? by, at?.height ?? feet - grade * back, memberWalking, memberSeated || acting !== undefined, key, tow, pose.sidestep, true);
+          }
+          if (load && checked!==undefined && this.lift?.fit(load,slot,this.time,feet,targetBag,gaitModel,gaitFrame,mx,my,face,bodyScale,member)) {
+            const {matrix,closed,centre}=this.lift;
+            this.bags.add(key,matrix,style,closed,1,gain,1,hall);
+            this.recordBag(key,centre.x,-centre.z,centre.y);
+            continue;
           }
           const matrix = this.seatMoves.smoothBag(id, member, serial, this.time, fresh, pose.active && !at, targetBag, this.matrix);
           this.bags.add(key, matrix, style, 0, 1, gain, 1, hall);
-          if (gaitModel && !pose.active) this.rollerShadows.add(travelModel(this.models, style, key), matrix, feet - grade * back);
+          if (gaitModel && !pose.active) this.rollerShadows.add(travelModel(this.models, style, key,true), matrix, feet - grade * back);
           const e = matrix.elements;
           this.recordBag(key, e[12], -e[14], e[13] + 0.3);
         }
@@ -1290,6 +1325,7 @@ export class PeopleLayer {
         const size = Math.max(1, people.size[id]);
         const luggage = this.claims?.thingsOnBelt?.(id, this.time) ? 0 : Math.max(people.cabinLuggage[id],people.luggage[id]);
         const receipts = people.departureCases.get(id);
+        const load = receipts ? this.counters?.checkinLoad?.(id) : undefined;
         const sitting = people.pose[id] === POSE.sitting && people.seat[id] >= 0 && seats;
         const bridge = people.bridge[id];
         const entered = bridge ? people.pastSill(id, x, y) : -Infinity;
@@ -1316,7 +1352,10 @@ export class PeopleLayer {
           const gain = bridgeGain(people, id, alpha, backInFile);
           const hall = people.curb[id] || people.role[id] === ROLE.ramp ? 0 : 1 - gain;
           const trailing = this.cabin.bridge.has(id) ? 0 : TRAILING_BAG;
-          const hasBag = !cases?.length && member < luggage && this.farBags.available && previous < backInFile+trailing-.0001;
+          const paired=receipts && receipts.length>size;
+          const slot = load ? loadingIndex(load,member,this.time) : member+(member&&paired?1:0);
+          const carrying = !load || receipts?.[slot]===undefined || heldDuringLoad(load,member,slot,this.time);
+          const hasBag = carrying && !cases?.length && member < luggage && this.farBags.available && previous < backInFile+trailing-.0001;
           if (previous >= backInFile - 0.0001 && !hasBag) continue;
           const at = entered >= backInFile - 0.0001 ? door : undefined;
           const corner = turn ? memberOnTurn(turn, member, size) : null;
@@ -1341,6 +1380,13 @@ export class PeopleLayer {
           const feet = corner?.feet ?? h - grade * back;
           const face = sp.active ? sp.face : sitting ? seats[seatIdx * 3 + 2] : baseFace;
           const faceCos = sp.active || reading || corner || sitting || spot ? Math.cos(face) : c, faceSin = sp.active || reading || corner || sitting || spot ? Math.sin(face) : s;
+          if (!member && paired && luggage && !cases?.length && this.farBags.available &&
+              (!load || this.lift?.waiting(load,this.time))) {
+            const key=receipts[1];
+            const spare=placement(this.bagTargetMatrix,footX-faceCos*.25-faceSin*.42,footY-faceSin*.25+faceCos*.42,feet,face);
+            this.farBags.add(key,spare,checkedStyle(key),0,1,gain,1,hall);
+            this.recordBag(key,spare.elements[12],-spare.elements[14],feet+.3);
+          }
           if (hasBag) {
             const farWalking = (walking && (!sp.active || sp.rejoining)) || Boolean(bridge);
             const trail = farWalking ? TRAILING_BAG : -.05;
@@ -1349,8 +1395,8 @@ export class PeopleLayer {
             const bx = sill?.x ?? footX-faceCos*trail+faceSin*right;
             const by = sill?.y ?? footY-faceSin*trail-faceCos*right;
             const bh = sill?.height ?? feet-grade*trail;
-            const key = receipts?.[member] ?? carryOnKey(serialFar, member);
-            const style = receipts?.[member]!==undefined ? checkedStyle(key) : personalStyle(key,people.role[id]===ROLE.crew);
+            const key = receipts?.[slot] ?? carryOnKey(serialFar, member);
+            const style = receipts?.[slot]!==undefined ? checkedStyle(key) : personalStyle(key,people.role[id]===ROLE.crew);
             const gateBag = seatIdx >= 0 && !bridge && !owned?.length && !pass && people.role[id] === ROLE.passenger &&
               key < 0 && this.atGate(seatIdx) ? travelModel(this.models, style, key) : undefined;
             let targetBag: THREE.Matrix4;

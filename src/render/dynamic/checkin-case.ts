@@ -1,6 +1,9 @@
 // The right side of the check-in module has a scale, an incline and a transverse rear belt.
 // Catalogue cases have different handle offsets as well as different resting faces.
 import { BufferGeometry, Matrix4, Quaternion, Vector3 } from 'three';
+import type { Terminals } from '../../sim/terminal/terminals.ts';
+import { acceptedAge, loadingAge } from '../../sim/terminal/checkin-load.ts';
+import { CASE_SCALE } from './claim-case.ts';
 import { CONFIG } from '../../sim/config.ts';
 import type { TrackedLogisticsBag } from '../../sim/terminal/baggage-logistics.ts';
 import { BELT_PART } from '../static/roller-belt.ts';
@@ -16,24 +19,43 @@ export function onDesk(at: number, time: number): boolean {
   return time >= at && time < at + duration;
 }
 
-// Lay each case broadside from the first scale roller. The largest
-// fitted shell and grip span 500 mm, the limit of the storage racks.
-export const BELT_CASE_SCALE = .64;
+/** Include cases on a scale while they still belong to their owner.
+ * Read both the visible load and the tread phase from this one clock.
+ * The simulation has already advanced by up to a tick at release. */
+export function casesOnDesks(world:Terminals, time:number,
+  show:(id:number, place:number, desk:number, age:number)=>void):void {
+  for (const [id,line] of world.queues) {
+    if (world.plan.places[id].kind!=='checkin') continue;
+    for (const desk of line.servers) {
+      if (!desk.arrived || desk.serving<0) continue;
+      const load = world.checkinLoad(desk.serving);
+      if (!load) continue;
+      for (let i=0; i<load.ids.length; i++) {
+        const age = loadingAge(load,i,time);
+        if (age>=0) show(load.ids[i],load.place,load.server,age);
+      }
+    }
+  }
+  for (const item of world.recentCheckinCases()) {
+    const age = acceptedAge(item,time);
+    if (age>=0) show(item.id,item.place,item.server,age);
+  }
+}
+
+// Lay each case broadside on the same gauge as baggage claim.
+export const BELT_CASE_SCALE = CASE_SCALE;
+const pocket = CONFIG.baggageLogistics.deskTagSeconds;
 const scale = new Vector3().setScalar(BELT_CASE_SCALE);
-export const FEED_SECONDS = 4.65;
+export const FEED_SECONDS = duration-pocket;
 export function checkinFeed(age: number): number {
-  return Math.min(1,Math.max(0,age/FEED_SECONDS));
+  // Three indexed advances. Engage once the previous case has
+  // cleared the corner of the transverse conveyor.
+  const v = (age - FEED_SECONDS) / pocket + 3;
+  const step = Math.min(2,Math.max(0,Math.floor(v)));
+  return (step + ease((v-step-.39)/.61)) / 3;
 }
 export function checkinReturn(age: number): number {
-  // Take the case sideways once its trailing edge clears the side
-  // guards. Ease into the new drive and decelerate at the handoff.
-  const middle = 5.05, start = middle-4.4, finish = duration-middle;
-  if (age < middle) {
-    const u = Math.max(0,age-4.4)/start;
-    return .5*u*u*(2-u);
-  }
-  const u = Math.min(1,(age-middle)/finish);
-  return .5+.5*(ease(u)+(finish/start)*u*(1-u)*(1-u));
+  return ease((age-FEED_SECONDS) / pocket);
 }
 // The final slat runs down from its ridge to the discharge lip. The
 // collector continues on exposed rollers underneath the desk model.
@@ -52,8 +74,8 @@ const point = new Vector3();
 function pose(out: Matrix4, time: number, mid: Vector3): Matrix4 {
   const z = 1-1.9*checkinFeed(time);
   const x = .642-1.122*checkinReturn(time);
-  const tilt = Math.atan(.33)*ease((.64-z)/.36)*(1-ease((-.36-z)/.26))
-    - .45*ease((-.57-z)/.17)*(1-ease((-.81-z)/.09));
+  const t = Math.max(0,Math.min(1,(.634-z)/1.25));
+  const tilt = Math.atan(.220/1.25*6*t*(1-t));
   rotation.setFromAxisAngle(axisY, Math.PI/2).multiply(pitch.setFromAxisAngle(axisX, -Math.PI/2));
   rotation.premultiply(pitch.setFromAxisAngle(axisX,tilt));
   out.compose(origin.set(0,0,0), rotation, scale);
@@ -61,11 +83,40 @@ function pose(out: Matrix4, time: number, mid: Vector3): Matrix4 {
   return out.setPosition(x-centre.x, 0, z-centre.z);
 }
 
+/** Adapt these catalogue slats for the lower departure conveyor.
+ * The unmodified incline ends 121 mm above the receiving belt.
+ * Keep the support legs, enclosure and discharge lip at their heights. */
+const decks = new WeakMap<BufferGeometry,BufferGeometry>();
+export function fittedDeck(source:BufferGeometry):BufferGeometry {
+  const known=decks.get(source);
+  if (known) return known;
+  const desk=source.clone(), {position:p,slot}=desk.attributes;
+  if(!slot)return desk;
+  for(let i=0;i<p.count;i++){
+    const x=p.getX(i), y=p.getY(i), z=p.getZ(i);
+    const left=x>.339 && x<.355, right=x>.930 && x<.940;
+    // Only the inner edges move. Each cheek retains an 18 mm wall.
+    if(left||right)p.setX(i,x+(left?-.032:.032));
+    if(slot.getX(i)<8)continue;
+    if(left||right){
+      if(z<-.52 && y<.62){p.setY(i,.531);continue;}
+      if(y<.3)continue;
+      const height=.332+.220*ease((.634-z)/1.25);
+      // Keep a 0.6 mm reveal between the raised and recessed faces.
+      const high=y>.327+.317*Math.max(0,.45-z);
+      p.setY(i,height-(high?0:.0006));
+    } else if(x>-.998 && y<.55) p.setY(i,.5514);
+  }
+  desk.computeBoundingBox();
+  decks.set(source,desk);
+  return desk;
+}
+
 export class CheckinBelt {
   private readonly surface: SupportSurface | undefined;
   private readonly rests = new WeakMap<BufferGeometry, Profile>();
 
-  constructor(desk?: BufferGeometry) { this.surface = desk && new SupportSurface(desk); }
+  constructor(desk?: BufferGeometry) { if(desk) this.surface=new SupportSurface(fittedDeck(desk)); }
 
   private profile(shape: BufferGeometry): Profile {
     let profile = this.rests.get(shape);

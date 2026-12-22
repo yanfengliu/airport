@@ -37,7 +37,7 @@ it('matches the GPU instance key to the service clock, pauses and releases after
     queues:new Map([[0,{ servers:[server] }]]),
     fittings:{ items:[{ kind:'desk', floor:0, x:0,y:0, heading:0 }] },
     plan:{ places:[{id:0,kind:'checkin',floor:0,heading:Math.PI/2}], recheck:[{id:0}], heightAt:()=>0 },
-    recentCheckinCases:()=>[],
+    recentCheckinCases:()=>[], checkinLoad:()=>undefined,
   } as unknown as Terminals;
   standInCanvases();
   try {

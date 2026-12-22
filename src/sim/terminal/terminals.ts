@@ -7735,7 +7735,7 @@ export class Terminals {
     const i = desks?.findIndex(d => d.serving === person && d.arrived);
     if (!desks || i === undefined || i < 0) return;
     const d = desks[i];
-    return loadAt(d.x,d.y,place.heading,place.id,i,ids,d.arrivedAt,d.until);
+    return loadAt(d.x,d.y,place.heading,place.id,i,ids,d.arrivedAt,d.until,this.people.size[person]);
   }
 
   /** Cases for which a receipt has been issued. Each tag reserves a

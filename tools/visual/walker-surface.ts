@@ -19,10 +19,14 @@ export class Surface {
     this.points = Array.from({ length: geometry.attributes.position.count }, () => new Vector3());
   }
 
-  place(at: Matrix4) {
+  place(at: Matrix4, retract=0) {
     this.bounds.makeEmpty();
-    const p = this.geometry.attributes.position;
-    for (let i = 0; i < p.count; i++) this.bounds.expandByPoint(this.points[i].fromBufferAttribute(p, i).applyMatrix4(at));
+    const {position:p,handleSlide} = this.geometry.attributes;
+    for (let i = 0; i < p.count; i++) {
+      const point=this.points[i].fromBufferAttribute(p,i);
+      if (retract && handleSlide)point.addScaledVector(second.fromBufferAttribute(handleSlide,i),retract);
+      this.bounds.expandByPoint(point.applyMatrix4(at));
+    }
     return this;
   }
 
@@ -48,16 +52,19 @@ export class Surface {
     }
   }
 
-  within(bounds: Box3, excludeGrip: boolean) {
+  within(bounds: Box3, excludeGrip: boolean | 'palms') {
     const { index, attributes } = this.geometry, p = this.points;
     const faces: { face: Triangle; box: Box3 }[] = [];
     let box = new Box3();
     for (let i = 0, n = index?.count ?? p.length; i < n; i += 3) {
       const j = index ? index.getX(i) : i;
-      if (excludeGrip && attributes.bone.getX(j) === 13) continue;
+      if (excludeGrip && (attributes.bone.getX(j) === 13 || excludeGrip==='palms' && attributes.bone.getX(j)===9)) continue;
       const a = p[j], b = p[index ? index.getX(i+1) : i+1], c = p[index ? index.getX(i+2) : i+2];
+      const {min,max}=bounds;
+      if ((a.x<min.x && b.x<min.x && c.x<min.x) || (a.x>max.x && b.x>max.x && c.x>max.x)
+        || (a.z<min.z && b.z<min.z && c.z<min.z) || (a.z>max.z && b.z>max.z && c.z>max.z)
+        || (a.y<min.y && b.y<min.y && c.y<min.y) || (a.y>max.y && b.y>max.y && c.y>max.y))continue;
       box.makeEmpty().expandByPoint(a).expandByPoint(b).expandByPoint(c);
-      if (!box.intersectsBox(bounds)) continue;
       faces.push({ face: new Triangle(a, b, c), box });
       box = new Box3();
     }
@@ -74,7 +81,7 @@ function cuts(a: Vector3, b: Vector3, t: Triangle) {
 function enters(s: Triangle, t: Triangle) {
   return cuts(s.a, s.b, t) || cuts(s.b, s.c, t) || cuts(s.c, s.a, t);
 }
-export function crosses(a: Surface, b: Surface, excludeGrip = false) {
+export function crosses(a: Surface, b: Surface, excludeGrip: boolean | 'palms' = false) {
   if (!a.bounds.intersectsBox(b.bounds)) return false;
   const left = a.within(b.bounds, excludeGrip);
   if (!left.length) return false;

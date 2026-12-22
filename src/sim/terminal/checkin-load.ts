@@ -22,17 +22,21 @@ export interface CheckinLoad {
   place:number;
   server:number;
   ids:readonly number[];
+  arrived:number;
   release:number;
   period:number;
+  paired:boolean;
 }
 
 /** Person id and receipt order are stable until service ends, even
  * when the desk changes staff. The queue releases on a tick boundary. */
 export function loadAt(x:number, y:number, heading:number, place:number, server:number, ids:readonly number[],
-  arrived:number, until:number):CheckinLoad {
+  arrived:number, until:number, members=ids.length):CheckinLoad {
   const release = Math.ceil(until / CONFIG.dt - 1e-8) * CONFIG.dt;
   const period = Math.min(deskLoadSeconds, (release - arrived - deskReturnSeconds) / ids.length);
-  return {x,y,heading,place,server,ids,release,period};
+  // A large family can have one more receipt than travellers. Its
+  // lead adult handles both of the first two cases, in that order.
+  return {x,y,heading,place,server,ids,arrived,release,period,paired:ids.length>members};
 }
 
 /** Zero is the instant the closed case comes to rest on the front scale. */

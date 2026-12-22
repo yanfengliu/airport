@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import * as T from 'three';
 import { loadLayoutFromDisk } from '../../test/helpers/layout.ts';
 import { loadModelsFromDisk } from '../../test/helpers/models.ts';
+import { loadAt, loadingAge, acceptedAge } from '../../src/sim/terminal/checkin-load.ts';
 import { CONFIG } from '../../src/sim/config.ts';
 import { Rng } from '../../src/sim/rng.ts';
 import { BaggageLogistics } from '../../src/sim/terminal/baggage-logistics.ts';
@@ -177,28 +178,76 @@ function gapBetween(a:T.Box3,b:T.Box3) {
   return Math.max(a.min.x-b.max.x,b.min.x-a.max.x,a.min.y-b.max.y,b.min.y-a.max.y,a.min.z-b.max.z,b.min.z-a.max.z);
 }
 
-/** Check conservative case envelopes at the real 1.2 s tagging cadence.
- * A second bag can be on the climb as the first clears the crest. */
-export function partyClearance(models:Models, source:T.BufferGeometry, headway=1.2) {
-  const belt = new CheckinBelt(source);
-  const matrix = new T.Matrix4();
-  const bounds:T.Box3[][] = [];
-  const offset = Math.round(headway*100);
-  let min = Infinity, pairs = 0;
-  for (let k=0; k<=600; k++) {
+/** Sample two adjacent cases while advancing on the scale and while
+ * transferring to the rear collector. A lighter, deliberately overfast
+ * cadence exercises the very same belt profile in the negative test. */
+export function partyClearance(models:Models, source:T.BufferGeometry, headway:number=CONFIG.baggageLogistics.deskTagSeconds) {
+  const belt = new CheckinBelt(source), matrix = new T.Matrix4();
+  const bounds = new Map<number, T.Box3[]>();
+  const follower = {id:2, at:100+headway, index:1, count:2, place:0, server:0};
+  const leader = {...follower,id:1,at:100,index:0};
+  const near = (age:number) => {
+    const k = Math.round(age * 1e6);
+    const previous = bounds.get(k);
+    if (previous) return previous;
     const row = caseIds.map(id => {
       const shape = checkedGeometry(models,id)!;
-      belt.caseMatrix(matrix,shape,k/100,-.5,-1.705,0,Math.PI/2);
+      belt.caseMatrix(matrix,shape,age,-.5,-1.705,0,Math.PI/2);
       return shape.boundingBox!.clone().applyMatrix4(matrix);
     });
-    if (k>=offset) for (const leading of row) for (const next of bounds[k-offset]) {
-      min = Math.min(min,gapBetween(leading,next));
+    bounds.set(k,row);
+    return row;
+  };
+  let min = Infinity, pairs = 0;
+  const check = (first:number,second:number) => {
+    if (first<0 || second<0) return;
+    for (const a of near(first)) for (const b of near(second)) {
+      min = Math.min(min,gapBetween(a,b));
       pairs++;
     }
-    bounds.push(row);
+  };
+  const group = loadAt(0,0,0,0,0,[2,6,1,3,16],61,100);
+  for (let k=0; k<3900; k++) {
+    for (let i=1; i<group.ids.length; i++) {
+      const time = 61+k/100;
+      check(loadingAge(group,i-1,time),loadingAge(group,i,time));
+    }
+  }
+  for (let k=0; k<=600; k++) {
+    const time = 100+k/100;
+    check(acceptedAge(leader,time),acceptedAge(follower,time));
   }
   return judge('Adjacent cases',pairs+' pairs at 100 Hz · '+headway+' s between tags',millimetres(min),pairs>0 && min>.004,
     'Over 4 mm of clearance between every pair of envelopes','Check the scale speed, nose at the crest and the start of the cross belt.');
+}
+
+/** A contact check alone missed a 121 mm drop across the crown. Record
+ * speed and pitch between poses independently of the support geometry. */
+export function deskRide(models:Models, source:T.BufferGeometry) {
+  const belt = new CheckinBelt(source), matrix = new T.Matrix4();
+  let speed=0, rise=0, angle=0, samples=0;
+  const now=new T.Vector3(), prev=now.clone(), q=new T.Quaternion(), before=q.clone();
+  const scale = now.clone(), position = now.clone();
+  for (const id of caseIds) {
+    const shape = checkedGeometry(models,id)!;
+    for (let k=0; k<=600; k++) {
+      belt.caseMatrix(matrix,shape,k/100,-.5,-1.705,0,Math.PI/2);
+      shape.boundingBox!.getCenter(now).applyMatrix4(matrix);
+      matrix.decompose(position,q,scale);
+      if (k) {
+        samples++;
+        speed=Math.max(speed,100*now.distanceTo(prev));
+        rise=Math.max(rise,100*Math.abs(now.y-prev.y));
+        angle=Math.max(angle,before.angleTo(q)*180/Math.PI);
+      }
+      prev.copy(now);
+      before.copy(q);
+    }
+  }
+  return judge('Motion over the crest',samples+' consecutive intervals at 100 Hz',
+    [speed,rise,angle].map(x=>+x.toFixed(3)),samples===3600 && speed<1.6 && rise<.55 && angle<1.2,
+    'Under 1.6 m/s overall, 0.55 m/s vertically and 1.2° of tilt per interval',
+    'Check the feed slope, the slat heights at the turn and the roller phase.');
 }
 
 export function caseChecks(library:Models,source:T.BufferGeometry,finished:T.BufferGeometry) {
@@ -227,7 +276,7 @@ export function caseChecks(library:Models,source:T.BufferGeometry,finished:T.Buf
       const at=k/20;
       belt.caseMatrix(matrix,shape,at,-.5,-1.705,0,Math.PI/2);
       p.copy(centre).applyMatrix4(matrix);
-      slip=Math.max(slip,Math.abs(p.x-(.642-1.122*returnPitch(at)/16)),Math.abs(p.z-(1-1.90*feedPitch(at)/31)));
+      slip=Math.max(slip,Math.abs(p.x-(.642-1.122*returnPitch(at)/16)),Math.abs(p.z-(1-1.90*feedPitch(at)/30)));
       let gap=Infinity;
       moving.makeEmpty();
       for (const v of corners) {
@@ -403,7 +452,7 @@ export function handoffChecks(t: Terminals, library: Models, layer = new Baggage
         if (count > 1) duplicates++;
         matrix.decompose(centre,rotation,scale);
         shape.boundingBox!.getCenter(centre).applyMatrix4(matrix);
-        worstScale = Math.max(worstScale,...scale.toArray().map(v => Math.abs(v-.64)));
+        worstScale = Math.max(worstScale,...scale.toArray().map(v => Math.abs(v-.8)));
         // The case tips lengthwise at the exposed rollers. Its width
         // must remain square to the belt and the contact point on track.
         shape.boundingBox!.getCenter(contact);
@@ -470,7 +519,7 @@ export function screeningChecks(t:Terminals, models:Models, halls=buildBaggageHa
   const solid = halls.getObjectByName('bhs-halls-structure') as T.Mesh;
   const matrix = new T.Matrix4(), local = new T.Matrix4(), triangle = new T.Triangle();
   const ray = new T.Raycaster(new T.Vector3(),new T.Vector3(0,-1,0),0,.5);
-  const sweep = new T.Box3(new T.Vector3(-2.55,.801,-.194),new T.Vector3(2.55,1.03,.194));
+  const sweep = new T.Box3(new T.Vector3(-2.55,.801,-.242),new T.Vector3(2.55,1.08,.242));
   let blocked = 0, spans = 0, supports = 0, rise = 0;
   for (const name of [reader,xray]) {
     const gates = network.halls.flatMap(h => h.equipment.filter(e=>e.kind===(name===reader?'atr':'eds')));
@@ -519,19 +568,19 @@ export function screeningChecks(t:Terminals, models:Models, halls=buildBaggageHa
       matrix.premultiply(placement(local,bag.x,bag.y,base,bag.heading-Math.PI/2).invert());
       const bounds = shape.boundingBox!.clone().applyMatrix4(matrix);
       const width = bounds.getSize(new T.Vector3()), mid = bounds.getCenter(new T.Vector3());
-      if (Math.abs(bounds.min.y)>.001 || Math.hypot(mid.x,mid.z)>.001 || width.x>.501 || width.y>.230 || width.z>.385 ||
-        Math.abs(matrix.elements[4]-.64)>.001) outside++;
+      if (Math.abs(bounds.min.y)>.001 || Math.hypot(mid.x,mid.z)>.001 || width.x>.626 || width.y>.28 || width.z>.481 ||
+        Math.abs(matrix.elements[4]-.8)>.001) outside++;
       placed++;
     }
   }
   return [
     judge('Screening tunnel',spans+' portals and scanners',blocked,spans===20 && blocked===0,
-      'Clear 388 × 229 mm passage through five readers and fifteen scanners, no degenerate faces',
+      'Clear 484 × 279 mm passage through five readers and fifteen scanners, no degenerate faces',
       'Centre each throat, trim closed panels and check the leading and trailing guards.'),
     judge('Scanner tread',supports+' support samples',millimetres(rise),supports===75 && rise<.001,
       'Rubber, steel bed and output belt all within 1 mm of 800 mm','Check the housing offset and actual top of the belt.'),
     judge('Screening and storage',placed+' submitted cases',outside,placed===24 && outside===0,
-      'Six styles in four stages, centred and supported within 1 mm inside the 501 × 385 × 230 mm rack gauge',
+      'Six styles in four stages, centred and supported within 1 mm inside the 626 × 481 × 280 mm rack gauge',
       'Keep the same case, centre, scale and leading handle from the collector through storage.'),
   ];
 }
@@ -545,7 +594,7 @@ export function critiqueConcourse() {
     const where=arrivals?'A and G':'Departures';
     const geometry=checkinGeometry(source,!arrivals), bays=counterBays(t,arrivals);
     findings.push(...fittedDisplays(t,bays,geometry,arrivals),hardwareCheck(geometry,where));
-    if (!arrivals) findings.push(...caseChecks(library,source,geometry),partyClearance(library,source));
+    if (!arrivals) findings.push(...caseChecks(library,source,geometry),partyClearance(library,source),deskRide(library,source));
     const queues=checkinQueues(t,arrivals,library.get(STANCHIONS)!.geometry);
     findings.push(...queueChecks(queues?.mesh ?? new T.Group(),where));
     geometry.dispose();

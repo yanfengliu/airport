@@ -61,11 +61,11 @@ export function travelClip(models:Models|null,style:string,checked:boolean,walki
  * tilted back until they are on the floor, or, with none, carried at the side, turned to hang along it.
  */
 export function placeTravelBag(out:Matrix4,models:Models|null,style:string,actor:Model,frame:number,tall:number,
-  x:number,y:number,h:number,face:number,bx:number,by:number,floor:number,walking:boolean,seated:boolean,key=0,tow?:QueueTow,sidestep=0):Matrix4 {
-  const model=travelModel(models,style,key);
+  x:number,y:number,h:number,face:number,bx:number,by:number,floor:number,walking:boolean,seated:boolean,key=0,tow?:QueueTow,sidestep=0,terminal=false,left=false):Matrix4 {
+  const model=travelModel(models,style,key,terminal);
   if(!model?.info.grip)return placement(out,bx,by,floor,face,.85,.85,.85,walking?.5:0);
   if(seated)return placement(out,bx,by,floor-model.info.box[1],face);
-  claimPalm(actor,frame,1,palm).applyMatrix4(placement(wristPlacement,x,y,h,face,tall,tall,tall));
+  claimPalm(actor,frame,left?0:1,palm).applyMatrix4(placement(wristPlacement,x,y,h,face,tall,tall,tall));
   pulledGrip(model,grip);
   const pull=model.info.pull;
   let tilt=0;
@@ -89,7 +89,8 @@ export function placeTravelBag(out:Matrix4,models:Models|null,style:string,actor
   const narrow=style==='checked-trunk-suitcase' ? .7 : .5;
   // Give the trailing shin room as the traveller moves sideways in a crowd.
   const angle=tow ? TRAIL_OUT*(1-narrow*tow.weight)+Math.min(0,tow.bend)*.22*tow.weight : TRAIL_OUT+.18*sidestep;
-  placement(out,0,0,0,pull?face+Math.PI+angle:face-Math.PI/2,1,1,1,tilt);
+  const sign=left?-1:1;
+  placement(out,0,0,0,pull?face+Math.PI+sign*angle:face-sign*Math.PI/2,1,1,1,tilt);
   if(style==='wheeled-travel-duffel')out.multiply(wristPlacement.makeRotationZ(Math.PI/2));
   grip.applyMatrix4(out);
   return out.setPosition(palm.x-grip.x,palm.y-grip.y,palm.z-grip.z);

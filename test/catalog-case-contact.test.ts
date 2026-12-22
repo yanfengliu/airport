@@ -41,11 +41,15 @@ it('rests every checked model on the drawn scale, incline, and rear conveyor at 
   const server = airport.queues.get(place.id)!.servers[0];
   const nearest = airport.fittings.items.filter(f=>f.kind==='desk').reduce((a,b)=>
     Math.hypot(a.x-server.x,a.y-server.y)<Math.hypot(b.x-server.x,b.y-server.y)?a:b);
-  const desk = new THREE.Mesh(library.get('check-in-desk-run-b96c12')!.geometry,new THREE.MeshBasicMaterial());
+  // Sample the submitted millwork, including its calibrated guards and
+  // slats. The source model has a taller and narrower incline.
+  const mesh = scene.departures.children.find(o=>o.name.startsWith('interior-up-check-in-desk-run-b96c12-')) as THREE.InstancedMesh;
+  expect(mesh.geometry).not.toBe(library.get('check-in-desk-run-b96c12')!.geometry);
+  const desk = new THREE.Mesh(mesh.geometry,new THREE.MeshBasicMaterial());
   const inverse = placement(new THREE.Matrix4(),nearest.x,nearest.y,airport.plan.heightAt(place.floor,nearest.x,nearest.y),nearest.heading-Math.PI/2).invert();
   const reported = receipts.map(id=>({id, at:100, place:place.id, server:0}));
   const world = Object.assign(Object.create(airport) as typeof airport, {recentCheckinCases:()=>reported});
-  for (const age of [0,.425,2,3.625,4.075,5.2]) {
+  for (const age of [0,.425,2,3.187,3.625,4.075,4.261,4.535,5.2,5.91]) {
     scene.update(world,100+age,50);
     for (const id of receipts) {
       const {shape, transform} = submitted(scene.departures,'interior-checkin-bags',id);

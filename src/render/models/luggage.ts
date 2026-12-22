@@ -101,11 +101,49 @@ export function carryOnModel(source:Model):Model {
   return model;
 }
 
+// An intact shell passes from the passenger to the scale and through
+// screening. Scale about the wheel plane and the closed grip line, then
+// pull out the rods to the unscaled handle height. A rigid carry handle
+// remains the origin of the valise and equipment case.
+const weighed = new WeakMap<Model,Model>();
+export function checkedRoller(source:Model):Model {
+  const known = weighed.get(source);
+  if (known) return known;
+  const { grip, pull, box } = source.info;
+  if (!grip) return source;
+  const origin = new Vector3(...grip), axis = pull?.axis==='x' ? 0 : 1;
+  if (pull) origin.setComponent(axis,box[axis]);
+  const geometry = source.geometry.clone();
+  geometry.translate(-origin.x,-origin.y,-origin.z).scale(CASE_SCALE,CASE_SCALE,CASE_SCALE)
+    .translate(origin.x,origin.y,origin.z);
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+  const bounds = geometry.boundingBox!, size = bounds.getSize(new Vector3()).toArray();
+  const handle = new Vector3(...grip).lerp(origin,1-CASE_SCALE);
+  const model:Model = {...source, geometry, info: {
+    ...source.info, size, box:[...bounds.min.toArray(),...size],
+    grip:[handle.x,handle.y,handle.z], pull:pull && {...pull, travel:pull.travel*CASE_SCALE},
+  }};
+  if (pull) fullHeight.set(model,pulledGrip(source,new Vector3()).getComponent(axis)-box[axis]);
+  weighed.set(source,model);
+  return model;
+}
+
+/** The same vertices as checkedGeometry, before its registration at
+ * CASE_GRIP. Map a fitted, closed traveller's roller to those vertices. */
+export function onBelt(out:Matrix4,model:Model):Matrix4 {
+  const [x,y,z] = model.info.grip!;
+  out.makeTranslation(CASE_GRIP.x,CASE_GRIP.y,CASE_GRIP.z);
+  if (HELD_TURN[model.info.id]) out.multiply(HELD_TURN[model.info.id]);
+  const k = 1/CASE_SCALE;
+  return out.scale(new Vector3(k,k,k)).multiply(new Matrix4().makeTranslation(-x,-y,-z));
+}
+
 /** Positive keys follow a checked receipt. Negative ones belong to a
  * passenger or crew member and travel with them into the cabin. */
-export function travelModel(models:Models|null,style:string,key:number):Model|undefined {
+export function travelModel(models:Models|null,style:string,key:number,terminal=false):Model|undefined {
   const source = luggageModel(models,style);
-  return source && key < 0 ? carryOnModel(source) : source;
+  return source && key < 0 ? carryOnModel(source) : source && key>0 && terminal ? checkedRoller(source) : source;
 }
 
 /** How much further than the model's own slide a handle is pulled out to reach `HANDLE_TOP` (m). */
@@ -235,7 +273,7 @@ function retractable(model:Model,capacity:number):BufferGeometry {
   return open;
 }
 
-type Use = 'checked'|'personal'|'distant'|'cabin';
+type Use = 'checked'|'terminal'|'personal'|'distant'|'cabin';
 
 /** A draw call per occupied silhouette. Instance storage grows independently with demand. */
 export class LuggageBatches {
@@ -253,8 +291,17 @@ export class LuggageBatches {
   constructor(models:Models|null,name:string,initialCapacity:number,usage:Use='checked',onBridge=false){
     this.models=models;this.name=name;this.capacity=Math.max(1,initialCapacity);this.usage=usage;
     this.group.name=name+'-batches';
-    this.onBridge=onBridge&&(usage==='personal'||usage==='distant');
+    this.onBridge=onBridge&&(usage==='personal'||usage==='terminal'||usage==='distant');
     if(this.onBridge)lightTravellers(this.material);
+    if(usage==='terminal'){
+      const base=this.material.onBeforeCompile, key=this.material.customProgramCacheKey();
+      this.material.customProgramCacheKey=()=>key+'-roller';
+      this.material.onBeforeCompile=(shader,renderer)=>{
+        base.call(this.material,shader,renderer);
+        shader.vertexShader='attribute vec3 handleSlide; attribute float retract;\n'+shader.vertexShader.replace(
+          '#include <begin_vertex>','#include <begin_vertex>\ntransformed += handleSlide * retract;');
+      };
+    }
     if(usage==='cabin'){
       this.material.transparent=true;
       this.material.forceSinglePass=true;
@@ -277,7 +324,17 @@ export class LuggageBatches {
     const capacity=old?old.instanceMatrix.count*2:Math.min(this.capacity,128);
     const shape=this.usage==='checked'?heldGeometry(model):this.usage==='distant'?distantLuggage(model):
       this.usage==='cabin'?retractable(model,capacity):walkingGeometry(model);
-    const geometry=this.onBridge?shareBaseGeometry({geometry:shape}):shape;
+    const geometry=this.onBridge||this.usage==='terminal'?shareBaseGeometry({geometry:shape}):shape;
+    if(this.usage==='terminal'){
+      const open=shape.attributes.position, closed=model.geometry.attributes.position;
+      const delta=new Float32Array(open.count*3);
+      if(model.info.pull) for(let i=0;i<open.count;i++)
+        for(let j=0;j<3;j++) delta[3*i+j]=closed.getComponent(i,j)-open.getComponent(i,j);
+      geometry.setAttribute('handleSlide',new BufferAttribute(delta,3));
+      const retract = new InstancedBufferAttribute(new Float32Array(capacity),1).setUsage(DynamicDrawUsage);
+      if(old) retract.array.set(old.geometry.attributes.retract.array);
+      geometry.setAttribute('retract',retract);
+    }
     if(this.onBridge){
       const levels=bridgeLevels(capacity,old?.geometry.attributes.bridgeLevel as InstancedBufferAttribute|undefined);
       geometry.setAttribute('bridgeLevel',levels);
@@ -289,7 +346,8 @@ export class LuggageBatches {
     }
     const mesh=new InstancedMesh(geometry,this.material,capacity);
     mesh.name=id===spinner?this.name:this.name+'-'+id;
-    if(fullHeight.has(model))mesh.name+='-carry-on';
+    const source=this.models?.get(id);
+    if(source && handLuggage.get(source)===model)mesh.name+='-carry-on';
     mesh.userData.modelId=id;
     mesh.userData.caseIds=old?.userData.caseIds??[];
     mesh.instanceMatrix.setUsage(DynamicDrawUsage);
@@ -315,7 +373,7 @@ export class LuggageBatches {
   }
   add(key:number,matrix:Matrix4,style=this.usage==='checked'?checkedStyle(key):personalStyle(key),closed=0,pastSill=1,bridge=0,cutaway=1,hall=0):void{
     const source=luggageModel(this.models,style);
-    const compact=source && key<0 && this.usage!=='checked'?carryOnModel(source):source;
+    const compact=this.usage==='checked'?source:travelModel(this.models,style,key,this.usage==='terminal'||this.usage==='distant');
     const model=this.usage==='distant'?source:compact;
     if(!model)return;
     let mesh=this.batches.get(model)??this.allocate(model);
@@ -327,8 +385,8 @@ export class LuggageBatches {
       matrix=this.distantMatrix.makeScale(k,k,k).premultiply(matrix);
     }
     mesh.setMatrixAt(slot,matrix);mesh.userData.caseIds.push(key);
+    if(this.usage==='terminal'||this.usage==='cabin')mesh.geometry.attributes.retract.setX(slot,closed);
     if(this.usage==='cabin'){
-      mesh.geometry.attributes.retract.setX(slot,closed);
       mesh.geometry.attributes.pastSill.setX(slot,pastSill);
       mesh.geometry.attributes.cutaway.setX(slot,cutaway);
     }
@@ -338,8 +396,8 @@ export class LuggageBatches {
   end():void{
     for(const mesh of this.batches.values()){
       uploadInstances(mesh.instanceMatrix,mesh.count);
+      if(this.usage==='terminal'||this.usage==='cabin')uploadInstances(mesh.geometry.attributes.retract as InstancedBufferAttribute,mesh.count);
       if(this.usage==='cabin'){
-        uploadInstances(mesh.geometry.attributes.retract as InstancedBufferAttribute,mesh.count);
         uploadInstances(mesh.geometry.attributes.pastSill as InstancedBufferAttribute,mesh.count);
         uploadInstances(mesh.geometry.attributes.cutaway as InstancedBufferAttribute,mesh.count);
       }
