@@ -15,8 +15,8 @@ import { signalCheck, fittedDisplays, queueChecks, caseChecks, hardwareCheck } f
 const models=loadModelsFromDisk([MODEL_OF.desk!,STANCHIONS,...CHECKED_STYLES]);
 const source=models.get(MODEL_OF.desk!)!.geometry;
 
-function hall() {
-  const floor=FLOOR.arrivals;
+function hall(arrivals=true) {
+  const floor=arrivals ? FLOOR.arrivals : FLOOR.landside;
   const desks:Fitting[] = [-2,0,2].map(x=>({kind:'desk',floor,x,y:0,heading:0,length:2,width:2.51,height:1.43,tint:-1}));
   // Queue order, left-to-right display numbers and mesh order all differ.
   const servers=[2,-2,0].map(x=>({x:x-.5,y:-1.705,open:true,attended:true,serving:-1,arrived:false,arrivedAt:Infinity}));
@@ -24,7 +24,7 @@ function hall() {
   const drops: {id:number; at:number; place:number; server:number}[]=[];
   const world={
     queues:new Map([[0,{servers}]]), fittings:{items:desks},
-    plan:{places:[place],recheck:[place],heightAt:()=>0}, recentCheckinCases:()=>drops,
+    plan:{places:[place],recheck:arrivals?[place]:[],heightAt:()=>0}, recentCheckinCases:()=>drops,
   } as unknown as Terminals;
   return {world,desks,servers,drops};
 }
@@ -43,8 +43,8 @@ it('mounts both screens on every module and detects a missing station',()=>{
   expect(fittedDisplays(world,counterBays(world,true),g,true)[0].severity).toBe('fail');
 });
 
-it('puts the right number and service text inside each sampled texture rectangle',()=>{
-  const {world,servers}=hall();
+it.each([true,false])('keeps the correct number and text on each screen (arrivals %s)',arrivals=>{
+  const {world,servers}=hall(arrivals);
   standInCanvases();
   try {
     const create=document.createElement;
@@ -52,14 +52,14 @@ it('puts the right number and service text inside each sampled texture rectangle
     vi.stubGlobal('document',{ createElement:()=>{
       const canvas=create('canvas');
       const ctx=canvas.getContext('2d')!;
-      let dx=0, dy=0;
+      let dx=0, dy=0, sx=1, sy=1;
       Object.assign(ctx,{
-        setTransform:(_a:number,_b:number,_c:number,_d:number,x:number,y:number)=>{dx=x;dy=y;},
-        fillText:(text:string,x:number,y:number)=>ink.push({text,x:x+dx,y:y+dy}),
+        setTransform:(a:number,_b:number,_c:number,d:number,x:number,y:number)=>{dx=x;dy=y;sx=a;sy=d;},
+        fillText:(text:string,x:number,y:number)=>ink.push({text,x:x*sx+dx,y:y*sy+dy}),
       });
       return canvas;
     }});
-    const counters=checkinCounters(world,true,source)!;
+    const counters=checkinCounters(world,arrivals,source)!;
     const {geometry,material}=counters.mesh;
     const texture=(material as T.MeshBasicMaterial).map!.image as HTMLCanvasElement;
     const uv=geometry.getAttribute('uv');
@@ -69,12 +69,19 @@ it('puts the right number and service text inside each sampled texture rectangle
     servers[1].open=false;
     servers[0].serving=41;
     counters.update(world,20);
-    expect([read(0),read(8),read(16)]).toEqual([['01','Closed'],['02','Open'],['03','Next']]);
-    expect([read(4),read(12),read(20)]).toEqual([[],['Open'],['Next']]);
+    const stride=arrivals ? 8 : 12;
+    const front=(i:number)=>read(i*stride);
+    const light=(i:number)=>read(i*stride+(arrivals?0:8));
+    const employee=(i:number)=>read(i*stride+4);
+    const title=arrivals?[]:['CHECK-IN'];
+    if (!arrivals) expect([front(0),front(1),front(2)]).toEqual([['01'],['02'],['03']]);
+    expect([light(0),light(1),light(2)]).toEqual([['01',...title,'Closed'],['02',...title,'Open'],['03',...title,'Next']]);
+    expect([employee(0),employee(1),employee(2)]).toEqual([[],['Open'],['Next']]);
     servers[0].arrived=true;
     servers[0].arrivedAt=20.5;
     counters.update(world,20.5);
-    expect([read(16),read(20)]).toEqual([['03','In use'],['In use']]);
+    expect([light(2),employee(2)]).toEqual([['03',...title,'In use'],['In use']]);
+    if (!arrivals) expect(front(2)).toEqual(['03']);
   } finally { vi.unstubAllGlobals(); }
 });
 
@@ -124,6 +131,17 @@ it('keeps all six cases supported throughout the feed and detects raised steel',
   expect(caseChecks(models,source,equipment).filter(f=>f.severity!=='pass')).toEqual([]);
   equipment.translate(0,.017,0);
   expect(caseChecks(models,source,equipment)[0].severity).toBe('fail');
+},20000);
+
+it('distinguishes a guard in the bag path from an unsupported bag',()=>{
+  const g=checkinGeometry(source,true), p=g.getAttribute('position');
+  // Shift only the outer rubbing strip, leaving the case support intact.
+  for (let i=g.userData.catalogVertices; i<p.count;i++) {
+    if (p.getX(i)>.938 && p.getY(i)>.43 && p.getY(i)<.45 && p.getZ(i)>0)
+      p.setX(i,p.getX(i)-.32);
+  }
+  const checks=caseChecks(models,source,g);
+  expect(checks.filter(c=>c.severity==='fail').map(c=>c.check)).toEqual(['Clearance from new hardware']);
 },20000);
 
 it('shares a junction post and never shrinks a base to fit a short return',()=>{

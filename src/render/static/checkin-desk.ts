@@ -11,7 +11,7 @@ import { counterBays, deskDisplays, deskSignal, displayMesh, type CounterBay } f
 const steel = rgb(0xa9b5bc), alloy = rgb(0x687984), dark = rgb(0x192535), rubber = rgb(0x212835);
 const porcelain = rgb(0xd2d0c7), bronze = rgb(0x70503d), housing = rgb(0x3a4551);
 const plain = 0, laminate = 1, stone = 2, brushed = 3, incline = 4, returnBelt = 5;
-const keys = 6, caution = 7, signal = 8, light = 9, grille = 10, rubberMat = 11;
+const keys = 6, caution = 7, signal = 8, light = 9, grille = 10, rubberMat = 11, marker = 12;
 
 /** Per-triangle finish in the desk's own coordinate system. */
 function finish(slot: number, x: number, y: number, z: number): [RGB,number] {
@@ -26,7 +26,7 @@ function finish(slot: number, x: number, y: number, z: number): [RGB,number] {
   if (slot === 6) return [rgb(0x12202d),plain];
   if (slot === 7) return [rgb(0xdfddd3),plain];
   const rear = z < -.589 && y < .56;
-  return [rear ? rgb(0x333d48) : rgb(0x303944),rear ? returnBelt : incline];
+  return [rear ? rgb(0x424f59) : rgb(0x3d4853),rear ? returnBelt : incline];
 }
 
 export function checkinGeometry(model: T.BufferGeometry, overhead: boolean) {
@@ -80,6 +80,13 @@ export function checkinGeometry(model: T.BufferGeometry, overhead: boolean) {
   part(.646,.16,1.211,.664,.257,.005,alloy,brushed);
   part(.646,.062,1.216,.603,.045,.005,rubber,caution);
   part(.646,.234,1.216,.48,.023,.006,dark,grille);
+  // Replaceable rubbing strips on the fixed guards. Recess the paired
+  // infeed lamps in the ends, completely outside the bag path.
+  for (const [x,top] of [[.325,.42],[.9635,.44]]) {
+    part(x,top+.0017,.906,.041,.0034,.50,alloy,brushed);
+    part(x,.343,1.212,.042,.099,.010,dark,plain,.005);
+    part(x,.343,1.218,.024,.073,.004,dark,marker,.004);
+  }
   part(.146,1.063,1.046,.217,.026,.163,steel,brushed);
   part(.146,1.119,1.035,.201,.086,.127,housing,plain,.012);
   part(.146,1.119,1.102,.169,.067,.009,dark,plain,.007);
@@ -100,7 +107,13 @@ export function checkinGeometry(model: T.BufferGeometry, overhead: boolean) {
       part(x,.774,-1.22,.10,.048,.051,alloy,brushed);
       part(x,1.373,-1.22,.043,1.18,.044,steel,brushed);
     }
+    // Cross member behind each post and a light under its leading edge.
+    // Both end inside the width of one replaceable two-metre module.
+    part(0,1.775,-1.18,1.986,.089,.065,alloy,brushed,.006);
+    part(0,1.741,-1.146,1.968,.011,.004,porcelain,light);
     part(-.29,2.245,-1.201,1.13,.632,.097,dark,plain,.018);
+    part(-.29,2.384,-1.252,.795,.066,.006,housing,grille);
+    part(-.29,2.053,-1.252,.453,.151,.006,housing);
     part(-.29,1.945,-1.153,.045,.008,.005,porcelain,light);
   }
   const geometry=b.build();
@@ -213,13 +226,32 @@ export function deskMaterial() {
         // Warm overhead task light, muted on the underside of the ledge.
         vec3 roomUp = inverseTransformDirection(normal,viewMatrix);
         float work = .047+.07*roomUp.y+.054*max(0.,-roomUp.y);
+        // Task lights at the monitor and the strip just below the ledge
+        // become the main sources as daylight falls. Keep an unattended
+        // desk dimmer and leave the underside of the worktop in shade.
+        float dusk = smoothstep(1.2,2.8,toneMappingExposure);
+        float staffed = step(1.5,vJob.z);
+        float facingUp = smoothstep(-.6,.75,roomUp.y);
+        float panel = smoothstep(.05,.72,q.y)*step(1.19,q.z);
+        work += dusk*(.54+.46*staffed)*(.09+.29*facingUp+.25*panel);
         float lamp = 1./toneMappingExposure;
         reflectedLight.indirectDiffuse += diffuseColor.rgb*vec3(1.,.955,.88)*work*lamp;
         if (surface == ${light}) totalEmissiveRadiance += vec3(1.8,1.6,1.2)*lamp;
+        if (surface == ${marker}) {
+          // The infeed is still running when the agent can call again.
+          // These lamps follow the actual feed, independent of staffing.
+          float running = smoothstep(0.,.62,min(vJob.x,29.-vJob.x));
+          totalEmissiveRadiance += vec3(2.8,.72,.016)*lamp*running;
+        }
         if (surface == ${signal}) {
-          vec3 led = vJob.z > 3.5 || (vJob.z > 1.5 && vJob.z < 2.5) ? vec3(.08,1.78,.62)
+          bool transfer = vJob.x>0.;
+          vec3 led = transfer ? vec3(.02,.9,1.37)
+            : vJob.z > 3.5 || (vJob.z > 1.5 && vJob.z < 2.5) ? vec3(.08,1.78,.62)
             : vJob.z > .5 ? vec3(1.65,.24,.03) : vec3(.036,.04,.044);
-          totalEmissiveRadiance += led*lamp;
+          float band = (q.x-.087)*42.37;
+          float edge = smoothstep(.028,.081+change.x*21.,abs(fract(band)-.5));
+          float strength = transfer ? .22+.78*step(floor(band),floor(vJob.x*5./29.)) : 1.;
+          totalEmissiveRadiance += led*lamp*strength*mix(1.,edge,1.-smoothstep(.002,.007,change.x));
         }
       `);
   };
@@ -242,6 +274,11 @@ export function deskWall(b: MeshBuilder, wall: Fitting, h: number, brand: RGB) {
     const centre = length*((i+.5)/n-.5);
     low(centre,h+.125,stripe-.048,length/n-.008,width,shade(silver,.98+.015*((i*7)%4)));
     low(centre,stripe-.046,stripe-.012,length/n-.008,width,rgb(0xe9c996));
+    // Flush service locks on the passenger-facing side of the rear belt.
+    const a = centre+length/n*.361, z = width/2+.002;
+    const px = x+a*Math.cos(heading)+z*Math.sin(heading);
+    const py = y+a*Math.sin(heading)-z*Math.cos(heading);
+    box(b,px,py,stripe-.25,stripe-.171,.021,.003,heading,alloy,steel);
   }
   low(0,stripe,stripe+.035,length,width+.025,alloy);
   low(0,stripe+.035,h+height-.024,length,width+.04,brand);

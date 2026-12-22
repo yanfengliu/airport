@@ -123,7 +123,7 @@ export function fittedDisplays(t: Terminals,bays:CounterBay[],model:T.BufferGeom
 
 // Every additional solid has connected faces and its own set of indices.
 // Grow out from the floor and catalogue triangles through the solid bounds.
-export function hardwareCheck(mesh:T.BufferGeometry,where:string) {
+function fittedHardware(mesh:T.BufferGeometry) {
   const p=mesh.getAttribute('position'), idx=mesh.getIndex()!;
   const first:number=mesh.userData.catalogVertices;
   const roots = Int32Array.from({length:p.count},(_,i)=>i);
@@ -141,6 +141,11 @@ export function hardwareCheck(mesh:T.BufferGeometry,where:string) {
     if (!regions.has(k)) regions.set(k,new T.Box3());
     regions.get(k)!.expandByPoint(point(i));
   }
+  return {panels,regions};
+}
+
+export function hardwareCheck(mesh:T.BufferGeometry,where:string) {
+  const {panels,regions}=fittedHardware(mesh);
   const floating=new Set(regions.values()), grounded:T.Box3[]=[];
   for (let n=Infinity; n>floating.size;) {
     n=floating.size;
@@ -161,9 +166,18 @@ export function hardwareCheck(mesh:T.BufferGeometry,where:string) {
 /** A pointwise support test at each pose uses the finished equipment,
  * separate from the catalogue's original belt that drives the animation. */
 export function caseChecks(library:Models,source:T.BufferGeometry,finished:T.BufferGeometry) {
-  const belt=new CheckinBelt(source), support=new SupportSurface(finished);
+  // A vertical column can contain both the belt and an overhead rail.
+  // Test the finished catalogue surface for support, then separately
+  // bound every added part against the swept case, including handles.
+  const parts=fittedHardware(finished).regions;
+  const moving=new T.Box3();
+  const deck=new T.BufferGeometry();
+  deck.setAttribute('position',finished.getAttribute('position'));
+  const beltIndices=finished.getIndex()!.array.filter(i=>i<finished.userData.catalogVertices);
+  deck.setIndex(new T.BufferAttribute(beltIndices,1));
+  const belt=new CheckinBelt(source), support=new SupportSurface(deck);
   const matrix=new T.Matrix4(), p=new T.Vector3();
-  let peak=0, slip=0, frames=0;
+  let peak=0, slip=0, frames=0, clearance=Infinity;
   const styles=[];
   for (const style of CHECKED_STYLES) {
     const shape=library.get(style)?.geometry;
@@ -179,21 +193,31 @@ export function caseChecks(library:Models,source:T.BufferGeometry,finished:T.Buf
       p.copy(centre).applyMatrix4(matrix);
       slip=Math.max(slip,Math.abs(p.x-(.61-1.09*returnPitch(at)/16)),Math.abs(p.z-(.85-1.75*feedPitch(at)/29)));
       let gap=Infinity;
+      moving.makeEmpty();
       for (const v of corners) {
         p.copy(v).applyMatrix4(matrix);
-        const below=support.at(p.x,p.z);
-        if (below>1.82) continue; // the overhead monitor is above the entire case
-        gap=Math.min(gap,p.y-below);
+        moving.expandByPoint(p);
+        gap=Math.min(gap,p.y-support.at(p.x,p.z));
+      }
+      for (const fixed of parts.values()) {
+        const x=Math.max(fixed.min.x-moving.max.x,moving.min.x-fixed.max.x);
+        const y=Math.max(fixed.min.y-moving.max.y,moving.min.y-fixed.max.y);
+        const z=Math.max(fixed.min.z-moving.max.z,moving.min.z-fixed.max.z);
+        clearance=Math.min(clearance,Math.max(x,y,z));
       }
       peak=Math.max(peak,Math.abs(gap));
       frames++;
     }
   }
+  deck.dispose();
   const where=styles.length+' styles · '+frames+' poses at 20 Hz';
   return [
     judge('Case support',where,millimetres(peak),styles.length===6&&frames===726&&peak<.001,
       'All six styles within 1 mm of the finished belt at a support vertex',
       'Inspect the belt scale, incline, rear rollers and new trim.'),
+    judge('Clearance from new hardware',where,millimetres(clearance),frames===726&&parts.size>0&&clearance>=.001,
+      'At least 1 mm between each case envelope and each new fitting on a separating axis',
+      'Check the guard ends, mounting rails and the case turn above the rear belt.'),
     judge('Tread displacement',where,millimetres(slip),frames===726&&slip<.001,
       'One drop, the displacement in each belt direction follows the case within 1 mm',
       'Check the feed speed, pitch and the turn onto the collector.'),

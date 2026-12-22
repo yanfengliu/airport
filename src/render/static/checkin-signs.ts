@@ -61,13 +61,16 @@ const strip = ['#263746', '#59687b', '#0966b0', '#124b75', '#007266'];
 const colour = ['#c1cdd7', '#f6ce7c', '#e5f6ff', '#f3d19d', '#e0fff9'];
 const count = signals.length;
 
-function canvasFor(numbers: number, columns: number, rows: number) {
+function canvasFor(numbers: number, columns: number, rows: number, arrivals: boolean) {
   const canvas = document.createElement('canvas');
-  canvas.width = columns * tile.w;
-  canvas.height = rows * tile.h;
+  // The extra departure number plates are close views. Render those
+  // tiles at 252 × 140 so the whole sheet fits a 2880 × 1600 texture.
+  const scale = arrivals ? 1 : .875;
+  canvas.width = columns * tile.w * scale;
+  canvas.height = rows * tile.h * scale;
   const ctx = canvas.getContext('2d')!;
   const cell = (i: number, background: string) => {
-    ctx.setTransform(1,0,0,1,(i % columns) * tile.w,Math.floor(i / columns) * tile.h);
+    ctx.setTransform(scale,0,0,scale,(i % columns) * tile.w * scale,Math.floor(i / columns) * tile.h * scale);
     ctx.fillStyle = background;
     ctx.fillRect(0,0,tile.w,tile.h);
     ctx.textAlign = 'left';
@@ -82,11 +85,15 @@ function canvasFor(numbers: number, columns: number, rows: number) {
       ctx.font = 'bold 79px Helvetica,Arial,sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(String(n+1).padStart(2,'0'),62,84,99);
+      if (!arrivals) {
+        ctx.font = 'bold 23px Helvetica,Arial,sans-serif';
+        ctx.fillText('CHECK-IN',201,40,128);
+      }
       ctx.fillStyle = j ? '#ffffff' : '#9dafc0';
-      ctx.font = 'bold 37px Helvetica,Arial,sans-serif';
-      ctx.fillText(signal,198,85,137);
+      ctx.font = 'bold 39px Helvetica,Arial,sans-serif';
+      ctx.fillText(signal,201,arrivals ? 85 : 102,137);
       ctx.fillStyle = colour[j];
-      ctx.fillRect(141,47,116,3);
+      ctx.fillRect(141,arrivals ? 47 : 62,119,3);
     }
     // A staff-facing display. No generated bookings or passenger data.
     cell(numbers * count + j, j === 0 ? '#17212b' : '#153047');
@@ -105,12 +112,33 @@ function canvasFor(numbers: number, columns: number, rows: number) {
     ctx.fillRect(216,62,32,6);
     for (const x of [216,242]) ctx.fillRect(x,66,6,10);
   }
+  // A waist-high plaque, separate from the service monitor. The
+  // little suitcase and arrow point to the scale on the right.
+  if (!arrivals) for (let n=0; n<numbers; n++) {
+    cell((numbers+1)*count+n,'#23384b');
+    ctx.fillStyle='#e2e7e9';
+    ctx.font='bold 92px Helvetica,Arial,sans-serif';
+    ctx.textAlign='center';
+    ctx.fillText(String(n+1).padStart(2,'0'),81,85,111);
+    ctx.fillStyle='#95a6b3';
+    ctx.fillRect(148,28,3,104);
+    ctx.fillStyle='#cad7dc';
+    ctx.fillRect(176,60,45,43);
+    ctx.fillRect(186,51,5,10);
+    ctx.fillRect(206,51,5,10);
+    ctx.fillRect(186,47,25,5);
+    ctx.fillRect(172,109,52,5);
+    ctx.fillStyle='#e7c27c';
+    ctx.fillRect(228,77,30,7);
+    for (let k=0;k<12;k++) ctx.fillRect(243+k,66+k,7,29-2*k);
+  }
   return canvas;
 }
 
 export function deskDisplays(bays: readonly CounterBay[]) {
   const numbers = Math.max(1,...bays.map(d => d.number));
-  const cells = (numbers+1) * count;
+  const plates = bays.some(b => !b.recheck) ? numbers : 0;
+  const cells = (numbers+1) * count + plates;
   const columns = Math.ceil(Math.sqrt(cells)), rows = Math.ceil(cells / columns);
   const b = new MeshBuilder();
   const starts: number[] = [];
@@ -147,7 +175,9 @@ export function deskDisplays(bays: readonly CounterBay[]) {
       if (state === current[i]) return false;
       current[i] = state;
       const bay = bays[i], at = starts[i], cell = (bay.number-1)*count+state;
-      apply(at,cell);
+      // Recheck has one passenger signal below the ledge. Upstairs
+      // the overhead display carries status and the lower plaque is fixed.
+      apply(at,bay.recheck ? cell : (numbers+1)*count+bay.number-1);
       apply(at+4,numbers*count+state);
       if (!bay.recheck) apply(at+8,cell);
       uv.needsUpdate = true;
@@ -158,7 +188,7 @@ export function deskDisplays(bays: readonly CounterBay[]) {
 
 export function displayMesh(display: ReturnType<typeof deskDisplays>, arrivals: boolean) {
   const { numbers, columns, rows, geometry } = display;
-  const map = new CanvasTexture(canvasFor(numbers,columns,rows));
+  const map = new CanvasTexture(canvasFor(numbers,columns,rows,arrivals));
   map.colorSpace = SRGBColorSpace;
   map.anisotropy = 8;
   const mesh = new Mesh<BufferGeometry>(geometry,new MeshBasicMaterial({map, toneMapped:false}));
