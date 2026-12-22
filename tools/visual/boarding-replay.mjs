@@ -12,6 +12,7 @@ import { cabinOf } from '../../src/shared/cabin.ts';
 import { overheads, SHELF } from '../../src/shared/cabin-overheads.ts';
 import { AIRCRAFT } from '../../src/sim/fleet.ts';
 import { carryOnKey } from '../../src/sim/terminal/inspect.ts';
+import { measureReach, releaseProbe } from './reach-mask.mjs';
 import { preview } from 'vite';
 import { encode, encoderPath, FPS } from './boarding-video.mjs';
 
@@ -20,6 +21,7 @@ const USAGE = `node tools/visual/boarding-replay.mjs [options]
   --out DIR      New folder (default artifacts/gallery-work/boarding-<timestamp>)
   --views LIST   Comma-separated cameras (default wide,seat,oblique)
   --times LIST   PNGs at elapsed seconds (default 0,2,4,9,13.5,16,18,22,28)
+  --visibility   Measure head, hand and case visibility at stills and at 5 Hz on film
   --video        Also encode a continuous 25 fps WebM for each camera
   --arriving     Follow two people retrieving cases under the same lid
   --gate ID      Stand with an active flight (default A12)
@@ -42,7 +44,7 @@ Choose a time when the seat is on the door strip, or start earlier and
 use --offset. Allow time for everyone in the row to sit before the end.
 Seat images include a separate 1:1 detail of the legs, armrest and footwell.`;
 const { values } = parseArgs({ options: {
-  build: { type: 'string' }, out: { type: 'string' }, video: { type: 'boolean' }, help: { type: 'boolean' },
+  build: { type: 'string' }, out: { type: 'string' }, video: { type: 'boolean' }, visibility: { type:'boolean' }, help: { type: 'boolean' },
   arriving: { type: 'boolean' }, views: { type: 'string', default: 'wide,seat,oblique' }, times: { type: 'string' },
   gate: { type: 'string', default: 'A12' }, seat: { type: 'string', default: '26F' },
   start: { type: 'string', default: '08:30' }, seed: { type: 'string', default: '7' },
@@ -105,6 +107,7 @@ const record = {
   coordinates: 'Row x and y are cabin-local pose origins in meters. The seat and aisle rigs have different origins. Do not infer foot speed across a change of rig.',
   controls: ['Click ' + seat + (arriving ? ' on the overhead bag strip' : ' on the door strip'), 'H hides HUD', 'Escape releases Follow', 'Frame using held keys',
     'Space starts 1×', 'Space pauses at ' + pause / 1000 + ' s', 'Space resumes', 'Space pauses at ' + end / 1000 + ' s'],
+  reachMasks:values.visibility || undefined,
   stillsMs: [...stills], seatCropPx: crop,
   video: values.video ? { fps: FPS, durationSeconds: end / 1000, codec: 'VP8', input: 'Native canvas JPEG, quality 0.98' } : undefined,
   views: {},
@@ -241,6 +244,7 @@ async function frameCamera(page, lens) {
       fov: camera.fov, near: camera.near, far: camera.far, projection: camera.projectionMatrix.toArray(),
       quality: {
         preset: 'Production defaults, capture buffer', gpu: app.gpu, pixelRatio: renderer.getPixelRatio(),
+        interior: app.stage.interiorQuality?.() ?? null,
         width: gl.drawingBufferWidth, height: gl.drawingBufferHeight, antialias: gl.getContextAttributes().antialias,
         samples: gl.getParameter(gl.SAMPLES), shadows: renderer.shadowMap.enabled, shadowMapType: renderer.shadowMap.type,
         toneMapping: renderer.toneMapping, colorSpace: renderer.outputColorSpace, weather: app.operator().weather,
@@ -326,6 +330,14 @@ async function take(page, name, writeFrame) {
     const frame = await page.evaluate(sample, { step: ms - prior, ...scene, still, film, detail });
     prior = ms;
     const { meta, view, png, jpeg } = frame;
+    if (values.visibility && (still || (film && ms % 200 === 0))) {
+      for (const name of arriving ? seats : [seat]) {
+        const person = meta.row[name];
+        if (person.bin === undefined) continue;
+        meta.reach ??= {};
+        meta.reach[name] = await page.evaluate(measureReach, carryOnKey(person.serial,person.member));
+      }
+    }
     assert(Math.abs(meta.time - start - ms / 1000) < 1e-7, 'Playback drift at ' + ms);
     assert.equal(meta.speed, 1);
     for (const key of Object.keys(camera.view)) assert(Math.abs(camera.view[key] - view[key]) < 1e-5, 'Camera drift in ' + key);
@@ -393,12 +405,19 @@ try {
       await page.clock.install();
       await page.goto(server.resolvedUrls.local[0] + query);
       const run = async write => { record.views[name] = await take(page, name, write); };
-      if (encoder) await encode(encoder, join(out, name + '.webm'), run);
-      else await run();
+      try {
+        if (encoder) await encode(encoder, join(out, name + '.webm'), run);
+        else await run();
+      } finally {
+        if (values.visibility && !page.isClosed()) await page.evaluate(releaseProbe);
+      }
       const rows = view => record.views[view].frames.map(f => f.row);
       assert.deepEqual(rows(name), rows(views[0]), 'Occupants took different paths between cameras');
       assert.deepEqual(errors, []);
       writeFileSync(join(out, 'manifest.json'), JSON.stringify(record, null, 2) + '\n');
+    } catch (error) {
+      if (errors.length) console.error(errors.join('\n'));
+      throw error;
     } finally {
       await context.close();
     }

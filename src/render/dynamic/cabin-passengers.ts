@@ -54,12 +54,22 @@ function cabinKey({ rider }: CabinWalker): number {
 
 class Passage extends CabinActors {
   readonly rig: CabinRig;
+  // Same identity as the roller. Only record instances at the locker.
+  readonly reachIds: number[] = [];
+  readonly reachPhase: number[] = [];
   constructor(crowd: Crowd, row: Crowd | undefined, seed: number, light?: CabinLight, stowed = false) {
     super(crowd.model, seed, row ? 512 : crowd.capacity, row?.model, stowed);
     this.rig = new CabinRig(crowd.model);
+    if (row) Object.assign(this.mesh.userData, { reachIds:this.reachIds, reachPhase:this.reachPhase });
     this.mesh.name = (row ? 'passage-' : 'bridge-walker-') + crowd.model.info.id + (stowed ? '-standing-aside' : '');
     if (light) light.apply(this.mesh.material as Material, 'person');
     else lightTravellers(this.mesh.material as Material, true);
+  }
+
+  override begin(): void {
+    super.begin();
+    this.reachIds.length = 0;
+    this.reachPhase.length = 0;
   }
 }
 
@@ -355,6 +365,8 @@ export class CabinPassengers {
         const facing = plane.heading + side * Math.PI / 2;
         if (motion.tread) this.ledges.add(placement(this.origin, x, y, h, facing), motion.tread);
         const row = motion.row ? { seat, ahead: p.x - seat.x + forward, amount: motion.row } : undefined;
+        file.reachIds[file.count] = key;
+        file.reachPhase[file.count] = t;
         file.draw(motion.pose, ax, ay, h, facing + motion.yaw, look.outfit, look.size, row);
         person(p, ax, ay, h, look.size * 1.75);
         if (!motion.open && t > 0.5) {

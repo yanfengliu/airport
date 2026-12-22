@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util';
 import { PNG } from 'playwright-core/lib/utilsBundle';
 import { framingChecks, imageChecks, inspectStill, subjectBox } from './lens-image.mjs';
 import { inspectFilm, shotKey } from './lens-motion.mjs';
+import { critiqueReach } from './reach-critic.ts';
 import { MOST, BLOCK, TURN } from './jumps.mjs';
 
 const usage = `node tools/visual/lens-critic.mjs <capture-directory> [--video] [--all-stills] [--night] [--out report.json]
@@ -213,11 +214,16 @@ export async function critique(directory,{video=false,allStills=false,night=fals
     problem('Motion','all images',scheduled ? 'Use --video to inspect the supplied movies' : 'No continuous movie',video?'fail':'unavailable');
   if (analysed) limits.push('Motion uses 384×216 luma, up to 900 frames per clip. Locations are change centroids. Check native detail separately.');
   if (lowLight) limits.push('Low-light scenes allow lower contrast and skip the colour threshold.');
+  const reach=m.views && m.target && m.viewport ? critiqueReach(m) : undefined;
+  if (reach) {
+    findings.push(...reach.findings);
+    limits.push(...reach.limits);
+  }
   const summary={pass:0,warn:0,fail:0,unavailable:0};
   findings.sort((a,b)=>rank[b.severity]-rank[a.severity]);
   for (const item of findings) summary[item.severity]++;
   const coverage=[inspected+'/'+expected+' stills, '+lowLight+' low light',framed+' subject projections',
-    filmFrames+'/'+scheduled+' film frames decoded',jumps+' paused depth checks'];
+    filmFrames+'/'+scheduled+' film frames decoded',jumps+' paused depth checks',...(reach?.coverage ?? [])];
   return {summary,findings,coverage,limits};
 }
 

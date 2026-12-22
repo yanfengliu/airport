@@ -115,13 +115,13 @@ async function buildEvidence() {
   args.video=true;
   args.replay=join(dir,'replay');
   await command('Production replay','tools/visual/boarding-replay.mjs',[
-    '--out',args.replay,'--views','seat,wide,oblique','--video',
+    '--out',args.replay,'--views','seat,wide,oblique','--video','--visibility',
     '--times','0,1.76,2.2,3.8,4.6,7,9,11.5,12,13,13.5,14,14.5,16,17.6,17.64,17.68,18,20,21,23,24,26,28',
   ]);
   args.arrival=join(dir,'arrival');
   await command('Shared bin replay','tools/visual/boarding-replay.mjs',[
     '--out',args.arrival,'--arriving','--gate','F21','--seat','9G',
-    '--offset','0','--duration','17','--pause','6','--views','seat,wide,oblique','--video',
+    '--offset','0','--duration','17','--pause','6','--views','seat,wide,oblique','--video','--visibility',
     '--times','0,1,2,3,3.9,4.2,4.5,4.8,5,5.5,6,6.5,7,7.5,8,8.75,9.5,10,10.6,11,11.2,11.8,12,12.4,12.8,13,13.6,14,14.5,15,16,17',
   ]);
 }
