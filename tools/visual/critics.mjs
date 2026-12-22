@@ -6,6 +6,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { critiqueAirfield } from './airfield-critic.ts';
+import { critiqueRoads } from './road-critic.ts';
+import { critiqueGallery } from './gallery-critic.ts';
 import { critiqueBoarding } from './boarding-critic.ts';
 import { critiqueBodies } from './body-critic.ts';
 import { critiqueOrder } from './order-critic.ts';
@@ -18,17 +21,19 @@ import { assess } from './experience-score.mjs';
 import { aggregate, issue, section, writeReport } from './critic-report.mjs';
 
 const help = `npm run critique
-  Run the deterministic admission, timing, pose and face checks on this checkout.
+  Run the deterministic admission, timing, pose, face and runway checks on this checkout.
   The default report goes to artifacts/critics/quick/index.html.
-npm run critique -- --full
+npm run critique -- --full [--gallery DIR]
   Build, run all tests including the simulated days, sweep the airport,
   exercise controls, measure performance, capture three 28-second films
-  and inspect their frames. Serial, local, headless. Uses the visual gate's
+  and inspect their frames, the studio poses and three traffic peaks. Serial, local, headless. Uses the visual gate's
   normal image retention policy. Writes artifacts/critics/index.html.
   Requires the normal development tools, GPU Chromium and Playwright FFmpeg.
 npm run critique -- [--out DIR] [--replay DIR [--video]] [--tests FILE]
-  [--experience DIR] [--sweep DIR] [--controls DIR] [--studio DIR]
+  [--experience DIR] [--sweep DIR] [--controls DIR] [--studio DIR] [--gallery DIR] [--roads]
   Read explicit existing captures. Use the experience directory with evidence.json.
+  --roads runs the contact checks on this checkout. --gallery verifies the local
+  stream and, with --replay or --full, compares its flight build to the captures.
   Pass the Vitest JSON reporter output for --tests. Never infers latest from dates.
   A failed measurement exits 1. Missing required evidence also fails a full run.
   Use --strict to fail on any warning or unmeasured item in any mode.`;
@@ -40,8 +45,8 @@ const receipt = dir => read(join(dir,'manifest.json'));
 const files = dir => existsSync(dir) ? readdirSync(dir) : [];
 const tests = () => readdirSync(join(root,'test'),{recursive:true}).filter(f=>f.endsWith('.test.ts')).map(f=>'test/'+f);
 const say = (...values) => console.log('[critique]',...values);
-const opts = Object.fromEntries(['out','tests','sweep','controls','experience','replay','studio'].map(k=>[k,{type:'string'}]));
-for (const k of ['strict','help','full','video']) opts[k]={type:'boolean'};
+const opts = Object.fromEntries(['out','tests','sweep','controls','experience','replay','studio','gallery'].map(k=>[k,{type:'string'}]));
+for (const k of ['strict','help','full','video','roads']) opts[k]={type:'boolean'};
 const {values:args} = parseArgs({options:opts});
 if (args.help) { console.log(help); process.exit(0); }
 if (args.full && ['tests','sweep','controls','experience','replay','studio'].some(k=>args[k])) throw Error('Do not combine --full with existing evidence.');
@@ -118,7 +123,7 @@ if (args.full) await add('commands','Production run',async()=>{
     severity:c.code?'fail':'pass',tolerance:'Exit 0',suggestion:'See the corresponding measurements and command output.',
   })),['One process at a time'],['Reported durations include process startup.']);
 });
-for (const key of ['tests','sweep','controls','experience','replay','studio']) if (args[key]) {
+for (const key of ['tests','sweep','controls','experience','replay','studio','gallery']) if (args[key]) {
   run.inputs[key]=relative(root,resolve(args[key])).replaceAll('\\','/');
 }
 
@@ -126,6 +131,9 @@ await add('queue','Boarding passes and arrival order',()=>critiqueOrder());
 await add('timing','Aisle timing and recovery',()=>critiqueBoarding());
 await add('motion','Body motion, reach and grip',()=>critiqueBodies());
 await add('portraits','Faces, variation and eyelids',()=>critiquePortraits());
+await add('runways','Runway lights and closures',()=>critiqueAirfield());
+await add('traffic','Road contacts and queues',()=>args.roads || args.full ? critiqueRoads() :
+  issue('Peak traffic','unavailable','No traffic run','Run with --roads or --full.'));
 await need('studio','Materials, wardrobe and lighting',()=>read(join(args.studio,'report.json')));
 await need('tests','Simulation and regression tests',()=>testCoverage(read(args.tests),tests()));
 
@@ -163,6 +171,11 @@ await need('controls','Mouse and keyboard checks',()=>{
     const name=basename(f), file=join(args.controls,name);
     return name.endsWith('.png') && existsSync(file) && statSync(file).size>0;
   });
+});
+if (args.gallery) await add('gallery','Latest gallery and boarding evidence',()=>{
+  const build=args.full ? files(join(dist,'assets')).filter(f=>f.endsWith('.js')) :
+    args.replay ? evidence.replay?.build ?? [] : undefined;
+  return critiqueGallery(args.gallery,build);
 });
 if (captures.length) await add('build','Capture consistency',()=>{
   const assets=files(join(dist,'assets')).filter(name=>name.endsWith('.js')).sort();
