@@ -141,7 +141,7 @@ function drawEdsSplitLane(solid: MeshBuilder, look: BeltLook, lane: Path3D): voi
     return;
   }
   const mid = lane.length * 0.5;
-  const halfScan = 2.35; // Half length of scaled `x-ray-baggage-conveyor-b3d1cc` (4.65 m)
+  const halfScan = 2.27; // The rubber runs end 55 mm inside each end guard.
   const inEnd = Math.max(0.8, mid - halfScan);
   const outStart = Math.min(lane.length - 0.8, mid + halfScan);
   // Infeed curved run stopping flush at the scanner's -u mouth
@@ -172,6 +172,72 @@ function flowRack(source: THREE.BufferGeometry): THREE.BufferGeometry {
   }
   rack.computeVertexNormals();
   return rack;
+}
+
+const EDS_MODEL = 'x-ray-baggage-conveyor-b3d1cc';
+const scannerWidth = 1.32, scannerHeight = 1.28;
+const tunnelHalf = .265, tunnelTop = 1.155, tread = .80;
+
+/** The catalogue machine has its belt 160 mm off the model origin, at
+ * 785 mm above the feet. Keep the feet and roof, line up the tread and
+ * open the sealed bulkheads and lower ends of the inspection curtains.
+ * This copy is only for the inline scanners in the five bag rooms. */
+export function flowScanner(source: THREE.BufferGeometry): THREE.BufferGeometry {
+  const p = source.getAttribute('position'), colour = source.getAttribute('color');
+  const indices = source.getIndex()!, slot = source.getAttribute('slot');
+  const fitted: number[] = [], rgb: number[] = [], slots: number[] = [], faces: number[] = [];
+  const low = tread/scannerHeight, high = tunnelTop/scannerHeight, side = tunnelHalf/scannerWidth;
+  const limits = [
+    (v:THREE.Vector3) => low-v.y,
+    (v:THREE.Vector3) => v.y-high,
+    (v:THREE.Vector3) => v.z-side,
+    (v:THREE.Vector3) => -v.z-side,
+  ];
+  const vertices = Array.from({length:p.count},(_,i) => {
+    const y = p.getY(i);
+    // Quantisation in the source shifts the flat rubber top by 8 μm.
+    const fit = Math.abs(y-.785)<.0001 ? low : y<.785 ? y*low/.785 : low+(y-.785)*(1.5-low)/(1.5-.785);
+    return new THREE.Vector3(p.getX(i),fit,p.getZ(i)+.16);
+  });
+  const add = (polygon:THREE.Vector3[], key:number) => {
+    if (polygon.length<3) return;
+    const base = fitted.length/3;
+    for (const v of polygon) {
+      fitted.push(v.x,v.y,v.z);
+      rgb.push(colour.getX(key),colour.getY(key),colour.getZ(key));
+      slots.push(slot.getX(key));
+    }
+    for (let j=2; j<polygon.length; j++) faces.push(base,base+j-1,base+j);
+  };
+  for (let i=0; i<indices.count; i+=3) {
+    const a = indices.getX(i);
+    let span = [vertices[a],vertices[indices.getX(i+1)],vertices[indices.getX(i+2)]];
+    // Disjoint outside pieces retain their face colour and winding.
+    // Only the part inside all four planes is discarded.
+    for (const distance of limits) {
+      const outside:THREE.Vector3[] = [], inside:THREE.Vector3[] = [];
+      for (let j=0; j<span.length; j++) {
+        const v = span[j], w = span[(j+1)%span.length];
+        const from = distance(v), to = distance(w);
+        if (from>=-1e-7) outside.push(v);
+        if (from<=1e-7) inside.push(v);
+        if ((from>1e-7 && to< -1e-7) || (from< -1e-7 && to>1e-7)) {
+          const cut = v.clone().lerp(w,from/(from-to));
+          outside.push(cut);
+          inside.push(cut);
+        }
+      }
+      add(outside,a);
+      if (inside.length<3 || outside.length===span.length && !inside.some(v=>distance(v)<-1e-7)) break;
+      span = inside;
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.Float32BufferAttribute(fitted,3));
+  geometry.setAttribute('color',new THREE.Float32BufferAttribute(rgb,3));
+  geometry.setAttribute('slot',new THREE.Uint8BufferAttribute(slots,1));
+  geometry.setIndex(faces);
+  return geometry;
 }
 
 function drawTransfers(solid: MeshBuilder, look: BeltLook, hall: BhsHall): void {
@@ -287,14 +353,22 @@ function buildHallGeometry(
       pushProp('walk-through-security-arch-5c2a43', { x: eq.x, y: eq.y, h: ch, facing: facingForAxis(eq.heading, '+Z'), sx: 1.0, sy: 0.96, sz: 0.9 });
     } else if (eq.kind === 'eds') {
       // Real Polyfork inline X-Ray Baggage Conveyor aligned along +u (length 7.5 * 0.62 = 4.65 m)
-      pushProp('x-ray-baggage-conveyor-b3d1cc', {
+      // The rubber tread ends at ±0.465 m inside the casing. Continue
+      // the bed through the aperture and line its walls and inner roof.
+      box(solid,eq.x,eq.y,ch+tread-.03,ch+tread,.465,tunnelHalf,eq.heading,FRAME_STEEL,TRANSFER_PLATE);
+      box(solid,eq.x,eq.y,ch+tunnelTop,ch+tunnelTop+.02,.546,tunnelHalf,eq.heading,FRAME_STEEL,FRAME_STEEL);
+      for (const side of [-1,1]) {
+        const off = side*(tunnelHalf+.01);
+        box(solid,eq.x-es*off,eq.y+ec*off,ch+tread,ch+tunnelTop,.546,.01,eq.heading,FRAME_STEEL,TRANSFER_PLATE);
+      }
+      pushProp(EDS_MODEL, {
         x: eq.x,
         y: eq.y,
         h: ch,
         facing: facingForAxis(eq.heading, '+X'),
         sx: 0.62,
-        sy: 1.28,
-        sz: 1.32,
+        sy: scannerHeight,
+        sz: scannerWidth,
       });
     } else if (eq.kind === 'tsaConsole') {
       // Real Polyfork lit dual-monitor computer workstation facing south (-v) toward the two TSA officers
@@ -492,7 +566,8 @@ export function buildBaggageHalls(network: BaggageNetwork, models: Models, layou
   for (const [modelId, list] of props) {
     const model = models.get(modelId);
     if (model && list.length) {
-      const prop = modelId === 'pallet-racking-bay-bf8fc7' ? { ...model, geometry: flowRack(model.geometry) } : model;
+      const prop = modelId === 'pallet-racking-bay-bf8fc7' ? { ...model, geometry: flowRack(model.geometry) }
+        : modelId === EDS_MODEL ? { ...model, geometry: flowScanner(model.geometry) } : model;
       baggage.add(propInstances(prop, flat, list, `bhs-prop-${modelId}`));
     }
   }

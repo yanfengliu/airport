@@ -20,7 +20,7 @@ import { foundryStaff, rampWorker } from '../models/foundry-wardrobe.ts';
 import { Crowd, OUTFITS, flatMaterial, outfitTable, placement, uploadInstances, type Models } from '../models/library.ts';
 import { LuggageBatches, checkedBack, checkedGeometry } from '../models/luggage.ts';
 import { BELT_PART } from '../static/roller-belt.ts';
-import { CHECKIN_DESK, CheckinBelt } from './checkin-case.ts';
+import { BELT_CASE_SCALE, CHECKIN_DESK, CheckinBelt } from './checkin-case.ts';
 import { GSE_MODELS } from './gse-places.ts';
 import { emptyBaggageCart } from './rig-geometry.ts';
 
@@ -30,7 +30,7 @@ const MAX_DOLLIES = 160;
 const MAX_BAGS_APRON = 2400;
 const MAX_BAGS_INTERIOR = 3200;
 const IDLE_SECONDS = 2.5;
-const BAG_SCALE = 0.64;
+const BAG_SCALE = BELT_CASE_SCALE;
 const DOLLY_BED = 0.52;
 
 /** A stored case lies flat with its centre over a bay. The shared
@@ -324,10 +324,15 @@ export class BaggageLogisticsLayer {
           if (x * dx + y * dy < 0 || Math.abs(x * dy - y * dx) > BELT_PART.rail.inner * Math.hypot(dx, dy)) continue;
         }
         const hdg = lerpAngle(bag.pheading, bag.heading, alpha);
-        if (bag.stage === 'earlyStore' || bag.stage === 'makeUpBelt' || bag.stage === 'lateStore') {
-          const centre = storeCase(this.matrix, this.models, bag.id, bx, by, bh, hdg);
+        const screening = bag.stage === 'atrPortal' || bag.stage === 'manualEncode' || bag.stage === 'transferBelt' ||
+          bag.stage === 'edsScanner' || bag.stage === 'tsaScreen' || bag.stage === 'tsaSearch' || bag.stage === 'sorterLoop';
+        if (screening || bag.stage === 'earlyStore' || bag.stage === 'makeUpBelt' || bag.stage === 'lateStore') {
+          // Screening paths mark the nominal belt line. A rack position
+          // already marks the actual roller crown. Keep the grip leading.
+          const bed = screening ? bh + BELT_PART.roller.top - BELT_PART.surface : bh;
+          const centre = storeCase(this.matrix, this.models, bag.id, bx, by, bed, hdg-Math.PI);
           this.interiorBags.add(bag.id, this.matrix);
-          this.recordBag(bag.id, bx, by, bh + centre);
+          this.recordBag(bag.id, bx, by, bed + centre);
           continue;
         }
         const pitch = bag.ppitch + (bag.pitch - bag.ppitch) * alpha;

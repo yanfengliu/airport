@@ -7,13 +7,15 @@ import { BaggageLogistics } from '../src/sim/terminal/baggage-logistics.ts';
 import { BaggageLogisticsLayer } from '../src/render/dynamic/baggage-logistics-layer.ts';
 import { CHECKED_STYLES, checkedGeometry, checkedStyle } from '../src/render/models/luggage.ts';
 import { buildInteriors, MODEL_OF } from '../src/render/static/interiors.ts';
-import { handoffChecks, partyClearance } from '../tools/visual/concourse-critic.ts';
+import { buildBaggageHalls } from '../src/render/static/baggage-halls.ts';
+import { handoffChecks, partyClearance, screeningChecks } from '../tools/visual/concourse-critic.ts';
 import { standInCanvases } from './helpers/canvas.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
 
 const t = new Sim(loadLayoutFromDisk(), {seed:7,startTime:30600,people:true,roads:false}).terminals!;
-const models = loadModelsFromDisk([MODEL_OF.desk!,...CHECKED_STYLES]);
+const scanner = 'x-ray-baggage-conveyor-b3d1cc';
+const models = loadModelsFromDisk([MODEL_OF.desk!,...CHECKED_STYLES,scanner,'walk-through-security-arch-5c2a43']);
 
 it('draws and picks exactly one case at G when the next tick arrives before the visible pose', () => {
   standInCanvases();
@@ -107,3 +109,14 @@ it('detects a second tag too close behind the leading case on the same belt', ()
   expect(partyClearance(models,source).severity).toBe('pass');
   expect(partyClearance(models,source,.95).severity).toBe('fail');
 },20000);
+
+it('fits every reader and scanner, and detects the uncut housing at its original tread height', () => {
+  const group = buildBaggageHalls(t.baggageLogistics.network,models);
+  expect(screeningChecks(t,models,group).filter(f=>f.severity!=='pass')).toEqual([]);
+  const mesh = group.getObjectByName('bhs-prop-'+scanner) as T.InstancedMesh;
+  const original = models.get(scanner)!.geometry;
+  expect(mesh.geometry).not.toBe(original);
+  mesh.geometry = original;
+  const failed = screeningChecks(t,models,group).filter(f=>f.severity==='fail');
+  expect(failed.map(f=>f.check)).toEqual(['Screening tunnel','Scanner tread']);
+},30000);

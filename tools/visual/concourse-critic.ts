@@ -12,13 +12,14 @@ import { postAt } from '../../src/sim/terminal/staff-doors.ts';
 import { ROPE_FOOT } from '../../src/sim/terminal/queue.ts';
 import type { Terminals } from '../../src/sim/terminal/terminals.ts';
 import { placement, type Models } from '../../src/render/models/library.ts';
-import { CHECKED_STYLES, checkedGeometry } from '../../src/render/models/luggage.ts';
+import { CHECKED_STYLES, checkedGeometry, checkedStyle } from '../../src/render/models/luggage.ts';
 import { BaggageLogisticsLayer } from '../../src/render/dynamic/baggage-logistics-layer.ts';
 import { CheckinBelt, onDesk } from '../../src/render/dynamic/checkin-case.ts';
 import { distinctCorners, SupportSurface } from '../../src/render/dynamic/support-surface.ts';
 import { counterBays, deskDisplays, deskSignal, type CounterBay } from '../../src/render/static/checkin-signs.ts';
 import { checkinGeometry, feedPitch, returnPitch } from '../../src/render/static/checkin-desk.ts';
 import { checkinQueues } from '../../src/render/static/checkin-queue.ts';
+import { buildBaggageHalls } from '../../src/render/static/baggage-halls.ts';
 import { BELT_PART } from '../../src/render/static/roller-belt.ts';
 import { MODEL_OF, STANCHIONS } from '../../src/render/static/interiors.ts';
 import { results, type Finding } from './critic-result.ts';
@@ -460,11 +461,86 @@ export function handoffChecks(t: Terminals, library: Models, layer = new Baggage
   ];
 }
 
+const xray = 'x-ray-baggage-conveyor-b3d1cc', reader = 'walk-through-security-arch-5c2a43';
+
+/** Sweep the occupied space through each fitted arch, including its
+ * quantised instance transform, then check the actual rubber and steel. */
+export function screeningChecks(t:Terminals, models:Models, halls=buildBaggageHalls(t.baggageLogistics.network,models)) {
+  const network = t.baggageLogistics.network;
+  const solid = halls.getObjectByName('bhs-halls-structure') as T.Mesh;
+  const matrix = new T.Matrix4(), local = new T.Matrix4(), triangle = new T.Triangle();
+  const ray = new T.Raycaster(new T.Vector3(),new T.Vector3(0,-1,0),0,.5);
+  const sweep = new T.Box3(new T.Vector3(-2.55,.801,-.194),new T.Vector3(2.55,1.03,.194));
+  let blocked = 0, spans = 0, supports = 0, rise = 0;
+  for (const name of [reader,xray]) {
+    const gates = network.halls.flatMap(h => h.equipment.filter(e=>e.kind===(name===reader?'atr':'eds')));
+    const mesh = halls.getObjectByName('bhs-prop-'+name) as T.InstancedMesh;
+    const geometry = mesh.geometry, index = geometry.getIndex()!, p = geometry.getAttribute('position');
+    for (const [slot,e] of gates.entries()) {
+      if (slot>=mesh.count) continue;
+      mesh.getMatrixAt(slot,matrix);
+      matrix.premultiply(placement(local,e.x,e.y,e.h,e.heading-Math.PI/2).invert());
+      for (let j=0; j<index.count; j+=3) {
+        triangle.a.fromBufferAttribute(p,index.getX(j)).applyMatrix4(matrix);
+        triangle.b.fromBufferAttribute(p,index.getX(j+1)).applyMatrix4(matrix);
+        triangle.c.fromBufferAttribute(p,index.getX(j+2)).applyMatrix4(matrix);
+        if (sweep.intersectsTriangle(triangle) || triangle.getArea()<1e-9) blocked++;
+      }
+      spans++;
+      if (name!==xray) continue;
+      for (const u of [-1.85,-.6,0,.6,1.85]) {
+        ray.ray.origin.set(e.x+u*Math.cos(e.heading),e.h+1.10,-e.y-u*Math.sin(e.heading));
+        const bearing = ray.intersectObject(u===0 ? solid : mesh)[0];
+        if (!bearing) continue;
+        rise = Math.max(rise,Math.abs(bearing.point.y-e.h-.80));
+        supports++;
+      }
+    }
+  }
+
+  const layer = new BaggageLogisticsLayer(models);
+  layer.setInside('baggage');
+  let placed = 0, outside = 0;
+  for (const id of caseIds) {
+    const log = new BaggageLogistics(network,new Rng(7),()=>undefined,()=>'',0);
+    log.onSortScheduled(id,1,100,600,700,900,{onScreen:false,searched:false,keyed:false},'desk');
+    log.onCheckinDrop(id,1,network.checkins[0].placeId,0,100);
+    const wanted = new Set(['atrPortal','edsScanner','sorterLoop','earlyStore']);
+    for (let now=106; now<620 && wanted.size; now+=2) {
+      log.step(now);
+      const bag = log.bag(id)!;
+      if (!wanted.delete(bag.stage)) continue;
+      layer.update(log,1,12,now);
+      const shape = checkedGeometry(models,id)!;
+      const batch = layer.group.getObjectByName('logistics-interior-bags-'+checkedStyle(id)) as T.InstancedMesh;
+      if (batch?.count!==1 || batch.geometry!==shape || batch.userData.caseIds[0]!==id) continue;
+      batch.getMatrixAt(0,matrix);
+      const base = bag.h-(bag.stage==='earlyStore'?0:.05);
+      matrix.premultiply(placement(local,bag.x,bag.y,base,bag.heading-Math.PI/2).invert());
+      const bounds = shape.boundingBox!.clone().applyMatrix4(matrix);
+      const width = bounds.getSize(new T.Vector3()), mid = bounds.getCenter(new T.Vector3());
+      if (Math.abs(bounds.min.y)>.001 || Math.hypot(mid.x,mid.z)>.001 || width.x>.501 || width.y>.230 || width.z>.385 ||
+        Math.abs(matrix.elements[4]-.64)>.001) outside++;
+      placed++;
+    }
+  }
+  return [
+    judge('Screening tunnel',spans+' portals and scanners',blocked,spans===20 && blocked===0,
+      'Clear 388 × 229 mm passage through five readers and fifteen scanners, no degenerate faces',
+      'Centre each throat, trim closed panels and check the leading and trailing guards.'),
+    judge('Scanner tread',supports+' support samples',millimetres(rise),supports===75 && rise<.001,
+      'Rubber, steel bed and output belt all within 1 mm of 800 mm','Check the housing offset and actual top of the belt.'),
+    judge('Screening and storage',placed+' submitted cases',outside,placed===24 && outside===0,
+      'Six styles in four stages, centred and supported within 1 mm inside the 501 × 385 × 230 mm rack gauge',
+      'Keep the same case, centre, scale and leading handle from the collector through storage.'),
+  ];
+}
+
 export function critiqueConcourse() {
   const t=new Sim(loadLayoutFromDisk(),{seed:7,startTime:30600,people:true,roads:false}).terminals!;
-  const library=loadModelsFromDisk([MODEL_OF.desk!,STANCHIONS,...CHECKED_STYLES]);
+  const library=loadModelsFromDisk([MODEL_OF.desk!,STANCHIONS,...CHECKED_STYLES,xray,reader]);
   const source=library.get(MODEL_OF.desk!)!.geometry;
-  const findings:Finding[]=[signalCheck(),...handoffChecks(t,library)];
+  const findings:Finding[]=[signalCheck(),...handoffChecks(t,library),...screeningChecks(t,library)];
   for (const arrivals of [true,false]) {
     const where=arrivals?'A and G':'Departures';
     const geometry=checkinGeometry(source,!arrivals), bays=counterBays(t,arrivals);
@@ -478,6 +554,7 @@ export function critiqueConcourse() {
     'Check-in and recheck bays on both levels, six suitcase styles, 20 Hz for six seconds.',
     'Thirty-six same-party case combinations on the incline and turn, 100 Hz at 1.2 s intervals.',
     'Seeded receipt 3410 and six styles handed off to the collector at G, A and Departures, including between-tick releases.',
+    'All 20 BHS readers and scanners, 75 heights along the tread and all six case styles at induction, screening, sorting and storage.',
     'Synthetic staffing changes plus projection at both transfer shortcuts.',
   ],[
     'Checks mounting bounds and a 38 × 28 cm stance. Text recognition, full body motion and passing obstructions require the live view.',
