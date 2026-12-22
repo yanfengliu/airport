@@ -76,6 +76,7 @@ const horizon = cameraSpace + `
 
 const finish = cameraSpace + `
   uniform sampler2D lightBuffer,shade;
+  uniform float contactStrength;
   float contact(ivec2 at) {
     float base=texelFetch(shade,at,0).r;
     float z=metres(at);
@@ -98,7 +99,7 @@ const finish = cameraSpace + `
     // Keep the bright parts of the diffuser and direct sun alive.
     float high=max(pixel.r,max(pixel.g,pixel.b))*toneMappingExposure;
     float ambient=mix(.88,.3,smoothstep(.58,2.8,high));
-    pixel.rgb *= mix(1.,visible,ambient);
+    pixel.rgb *= mix(1.,visible,ambient * contactStrength);
     gl_FragColor=pixel;
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -150,7 +151,7 @@ export class InteriorShade {
     this.shade=new ShaderMaterial({ ...common, fragmentShader:horizon,
       uniforms:{cameraDepth,aperture,resolution}, toneMapped:false });
     this.composite=new ShaderMaterial({ ...common, fragmentShader:finish,
-      uniforms:{cameraDepth,aperture,resolution,lightBuffer:{value:this.image.texture},shade:{value:this.horizon.texture}} });
+      uniforms:{cameraDepth,aperture,resolution,contactStrength:{value:1},lightBuffer:{value:this.image.texture},shade:{value:this.horizon.texture}} });
     const geometry=new BufferGeometry();
     geometry.setAttribute('position',new Float32BufferAttribute([-1,-1,0,3,-1,0,-1,3,0],3));
     this.triangle=new Mesh(geometry,this.shade);
@@ -160,12 +161,13 @@ export class InteriorShade {
 
   // A multisampled and a resolved colour/depth pair, plus one R8 texture.
   // Above the budget use the ordinary stage at native resolution.
-  render(renderer:WebGLRenderer,camera:PerspectiveCamera,draw:()=>void):boolean {
+  render(renderer:WebGLRenderer,camera:PerspectiveCamera,draw:()=>void,strength=1):boolean {
     renderer.getDrawingBufferSize(this.resolution);
     const {x:w,y:h}=this.resolution;
     if (!this.available || renderer.getRenderTarget() ||
       !fitsInterior(w,h,this.image.samples,this.maxSide)) return false;
     this.active=true;
+    this.composite.uniforms.contactStrength.value=strength;
     this.image.setSize(w,h);
     this.horizon.setSize(w,h);
     const p=camera.projectionMatrix.elements;

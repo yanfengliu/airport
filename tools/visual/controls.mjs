@@ -648,6 +648,34 @@ try {
       Boolean(plan && plan.points?.length >= 1 && plan.destination?.label && /Go to /.test(txt)),
       JSON.stringify(plan?.destination),
     );
+    // Full zoom is where a ground-level follow can crop the wearer
+    // above the waist. Project both ends of the actual picking column.
+    const priorView = await sfo('window.__sfo.view()');
+    await page.evaluate(() => window.__sfo.camera.setView({ tilt:76 },true));
+    await page.keyboard.press('KeyF');
+    await page.keyboard.press('KeyH');
+    const { width, height } = page.viewportSize();
+    await page.mouse.move(width/2,height/2);
+    for (let turn=0; turn<6; turn++) await page.mouse.wheel(0,-235);
+    await page.waitForFunction(() => window.__sfo.view().distance<3.02 && window.__sfo.settled(), null,
+      { timeout:8000 }).catch(()=>{});
+    const crop = await page.evaluate(() => {
+      const app=window.__sfo, who=app.followingEntity();
+      const project = h => who?.kind === 'person' && app.screenOfPerson(who.serial,who.member,h);
+      return { who, top:project(1), middle:project(.5), bottom:project(0),
+        path:app.stage.scene.getObjectByName('selection-planned-path')?.visible,
+        route:app.plannedPath()?.destination?.label, distance:app.view().distance };
+    });
+    await check('F at full zoom keeps the head and shoes in frame',crop.who?.serial === sel?.serial &&
+      crop.distance < 3.02 && crop.top?.onScreen && crop.bottom?.onScreen && crop.top.y < crop.bottom.y &&
+      Math.abs(crop.middle.y/height-.5)<.16, JSON.stringify(crop));
+    await page.keyboard.press('KeyH');
+    await run(200);
+    const route = await page.evaluate(() => window.__sfo.stage.scene.getObjectByName('selection-planned-path')?.visible);
+    await check('H hides and restores the route while following the same traveller',
+      crop.path===false && route && !!crop.route && crop.route===plan?.destination?.label, JSON.stringify(crop));
+    await page.keyboard.press('KeyF');
+    await page.evaluate(v=>window.__sfo.camera.setView(v,true),priorView);
     // Cross-entity jump (to checked BHS bag or linked aircraft) must switch rendering to the target floor level and enable Back.
     const bagLink = page.locator('.inspector .inspect-link', { hasText: /^Bag #/ }).first();
     const flightLink = page.locator('.inspector .inspect-link', { hasText: /[A-Z]{2}\d+/ }).first();

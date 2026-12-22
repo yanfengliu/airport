@@ -273,11 +273,11 @@ export class Stage {
     return this.shade?.quality() ?? null;
   }
 
-  render(interior = false): void {
+  render(interior: boolean | number = false): void {
     if (interior) {
       this.shade ??= new InteriorShade(this.renderer);
       if (this.shade.render(this.renderer, this.camera, () =>
-        renderPopulated(this.renderer, this.scene, this.camera))) return;
+        renderPopulated(this.renderer, this.scene, this.camera), Number(interior))) return;
     }
     this.shade?.release();
     renderPopulated(this.renderer, this.scene, this.camera);

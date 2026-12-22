@@ -538,7 +538,12 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
           const deck = followedCabin(sim, target, cabin);
           if (deck?.plane === cabin.plane) cabin = deck;
         }
-        return p && cabin && target.kind === 'person' ? { ...p, h: p.h + 0.85 } : p;
+        // Person positions are on the floor. Keep the same centre through
+        // a bridge, a change of storey and a seat transition. Tracking the
+        // moving head instead would pass every footfall to the camera.
+        if (p && target.kind === 'person') return { ...p, h: p.h + .85 };
+        if (p && target.kind === 'cityPerson') return { ...p, h: p.h + .90 };
+        return p;
       }, target.kind === 'aircraft' || target.kind === 'train');
     } else {
       camera.setFollow(null);
@@ -838,14 +843,15 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     cityLife?.update(poseTime, secondsOfDay, camera.distance, camera.x, camera.y, inside === 'off' && !cabin);
     // Update 3D planned-path ribbon, marching directional chevrons (driven by poseTime -> 0 pause drift), and destination beacon.
     activePath = selected ? entityPlannedPath(sim, selected, pickSources()) : null;
-    selectionPathLayer.update(activePath, camera.distance, poseTime);
+    selectionPathLayer.update(hud.visible ? activePath : null, camera.distance, poseTime);
     // Whatever moves on its own, the water and the lights that flash, keeps the simulation's time
     // as drawn, as people standing about do, so that nothing moves while it is paused.
     if (!world) base.ground.animate(poseTime, sim.airside.wind.at(poseTime), lampLevel(stage.day) * stage.lampGain);
     world?.update(poseTime, stage.day, { wind: sim.airside.wind.at(poseTime), height: canvas.height, fov: stage.camera.fov, fog: stage.fogDensity, lamp: stage.lampGain });
   };
   const finishDrawFrame = (realSeconds: number): void => {
-    stage.render(!!cabin);
+    const close = inside !== 'off' ? 1 - THREE.MathUtils.smoothstep(camera.distance, 23, 36) : 0;
+    stage.render(cabin ? 1 : close);
     if (baggageRoom.isOpen) baggageRoom.draw(realSeconds);
     hud.update({ secondsOfDay, speed, presetId, inside, panels });
     if (hud.visible) minimap.update(camera.view(), stage.camera, sim.airside.tower.closed);
@@ -980,8 +986,8 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
       const pos = entityWorldPosition(sim, { kind: 'train', id, car }, pickSources());
       return pos ? screenOfWorld(stage.camera, canvas, pos.x, pos.y, pos.h) : null;
     },
-    screenOfPerson: (serial: number) => {
-      const pos = peopleLayer.positionOfPerson(serial, undefined, 0.5);
+    screenOfPerson: (serial: number, member?: number, heightFraction = .5) => {
+      const pos = peopleLayer.positionOfPerson(serial, member, heightFraction);
       return pos ? screenOfWorld(stage.camera, canvas, pos.x, pos.y, pos.h) : null;
     },
     screenOfCityPerson: (id: number) => {
