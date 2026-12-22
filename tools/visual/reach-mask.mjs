@@ -72,7 +72,12 @@ export function measureReach(key) {
       second+=positive[i+2]-negative[i+2];
     }
     const pixels = n => Math.round(n/255);
-    return { body:pixels(body), head:pixels(head), hands:[pixels(first),pixels(second)], bag:pixels(bag) };
+    // No material sends negative red without a separately tagged bag.
+    // Preserve that residual as measured noise. Counting the sign of
+    // a one-pixel depth disagreement as luggage invents an object.
+    const tagged = changed.some(t => !t.person);
+    return { body:pixels(body), head:pixels(head), hands:[pixels(first),pixels(second)],
+      bag:tagged ? pixels(bag) : 0, residual:tagged ? 0 : pixels(bag) };
   }
 
   try {

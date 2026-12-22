@@ -10,6 +10,7 @@ interface Area {
   head: number;
   hands: [number,number];
   bag: number;
+  residual?: number;
 }
 
 interface Signal {
@@ -40,6 +41,8 @@ function valid(signal:Signal, key:number, pixels:number):boolean {
   if (signal.key!==key || !(signal.phase>=0 && signal.phase<=1) || typeof signal.casePresent!=='boolean') return false;
   for (const area of [signal.visible,signal.isolated]) {
     if (area?.hands?.length!==2) return false;
+    const noise = area.residual ?? 0;
+    if (!Number.isInteger(noise) || noise<0 || noise>(signal.casePresent ? 0 : 2)) return false;
     if (![area.body,area.head,...area.hands,area.bag].every(n=>Number.isInteger(n) && n>=0 && n<=pixels)) return false;
     if (area.head+area.hands[0]+area.hands[1]>area.body+4 || (!signal.casePresent && area.bag>0)) return false;
   }
@@ -150,6 +153,7 @@ export function critiqueReach(record: Sequence) {
   return results(findings,[count+' paired visibility samples in the real cabin and in isolation'],[
     'Signed direct MSAA colour differences estimate visible area before contact shading. A quarter of the isolated signal must remain.',
     'The minimum frame areas are 0.3% for a person, 0.045% for the head and bag, and 0.004% for hands combined.',
+    'Without a tagged case, at most two pixels of opposite-sign residual may be reported separately. They never count as luggage.',
     'Measures visibility in the recorded framing, including self-occlusion. Does not prove grip, comprehension or eye direction.',
   ]);
 }

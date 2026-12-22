@@ -55,3 +55,19 @@ it('identifies a missing frame, a substituted person, incorrect areas and unsamp
   m.reachMasks=false;
   expect(critiqueReach(m).summary.unavailable).toBe(1);
 });
+
+it('tracks a one-pixel signed residual without crediting an absent case or allowing drift in the mask', () => {
+  const m = replay(), f = m.views.aisle.frames[0].reach['9G'];
+  f.casePresent = false;
+  f.visible.bag = f.isolated.bag = 0;
+  Object.assign(f.visible, {residual:1});
+  const report = critiqueReach(m);
+  expect(report.findings.find(f => f.check==='Coverage across angles')).toMatchObject({ severity:'warn', value:'3/4 samples' });
+  const invalid = () => critiqueReach(m).findings.some(x=>x.check==='Identity masks' && x.severity==='fail');
+  expect(invalid()).toBe(false);
+  f.visible.bag = 1;
+  expect(invalid()).toBe(true);
+  f.visible.bag = 0;
+  Object.assign(f.visible, {residual:3});
+  expect(invalid()).toBe(true);
+});
