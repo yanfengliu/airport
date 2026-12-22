@@ -21,11 +21,13 @@
 
 import { angleDiff } from '../../shared/geo.ts';
 import { CONFIG } from '../config.ts';
-import { entryLane, lanesFor, type Lanes } from './lane-choice.ts';
+import { entryLane, lanesFor, wideRight, type Lanes } from './lane-choice.ts';
 import { LanePath, type PathPoint } from './lane-path.ts';
 import { JUNCTION_LENGTH, type Link, type RoadNet } from './net.ts';
 
 const DRIVING = CONFIG.driving;
+/** A representative length for choosing a lane on the long wheelbase's path. */
+const LONG_LENGTH = DRIVING.longestWheelbase / (DRIVING.rearAxle - DRIVING.frontAxle);
 const BEND = DRIVING.bend;
 
 /** How far apart, metres, the places are that a table has a radius for. */
@@ -206,9 +208,10 @@ export class Bends {
   private measure(known: Known, long: boolean, on: readonly number[], own: number): void {
     const net = this.net;
     const link = net.links[on[own]];
-    lanesFor(net, link, link.len, on, own + 1, -1, LANES, 0, false);
+    const length = long ? LONG_LENGTH : 0;
+    lanesFor(net, link, link.len, on, own + 1, -1, LANES, length, false);
     const before = own > 0 ? net.connection(on[own - 1], on[own]) : undefined;
-    const came = before ? net.landingLane(before, (before.lo + before.hi) >> 1) : (LANES.lo + LANES.hi) >> 1;
+    const came = before ? net.landingLane(before, wideRight(before, length) ? before.hi : (before.lo + before.hi) >> 1) : (LANES.lo + LANES.hi) >> 1;
     const leaves = Math.max(LANES.lo, Math.min(LANES.hi, came));
     const count = Math.ceil(link.len / BEND_STEP) + Math.round((BEND_BEHIND + AFTER) / BEND_STEP) + 1;
     const radius = new Float32Array(count).fill(WIDEST);
@@ -241,15 +244,16 @@ export class Bends {
     const net = this.net;
     const links = net.links;
     const half = spanOf(long);
+    const length = long ? LONG_LENGTH : 0;
     const lanes: number[] = [];
     lanes[own] = lane;
     for (let k = own + 1; k < on.length; k += 1) {
       const c = net.connection(on[k - 1], on[k]);
-      lanes[k] = c ? entryLane(net, c, lanes[k - 1], on, k + 1, -1, 0, false) : 0;
+      lanes[k] = c ? entryLane(net, c, lanes[k - 1], on, k + 1, -1, length, false) : 0;
     }
     for (let k = own - 1; k >= 0; k -= 1) {
       const c = net.connection(on[k], on[k + 1]);
-      lanes[k] = c ? Math.max(c.lo, Math.min(c.hi, c.lo + lanes[k + 1] - c.base)) : 0;
+      lanes[k] = !c ? 0 : wideRight(c, length) ? c.lo : Math.max(c.lo, Math.min(c.hi, c.lo + lanes[k + 1] - c.base));
     }
     const path = this.path;
     path.clear();

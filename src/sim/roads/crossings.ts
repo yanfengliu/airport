@@ -26,12 +26,21 @@ interface Box {
 
 interface Movement {
   entry: Link;
+  origin: number;
   left: boolean;
   straight: boolean;
+  /** A single lane that splits from oncoming traffic into its own carriageway. */
+  fork: boolean;
   long: boolean;
   exit: Link;
   lane: number;
+  /** Links from the approach to the exit and room past its last conflict. */
+  pieces: number;
+  toExit: number;
+  clearance: number;
   direct: boolean;
+  /** Metres between the swept body samples. */
+  spacing: number;
   /** First sample at or beyond the stop line. */
   line: number;
   boxes: Box[];
@@ -61,6 +70,8 @@ interface Request extends Approach {
 interface Crossings {
   group: Int32Array;
   enter: Int32Array;
+  compound: Set<number>;
+  exit: Uint8Array;
   toLine: Float64Array;
   reach: number;
   cache: Map<string, Movement>;
@@ -71,11 +82,11 @@ const known = new WeakMap<RoadNet, Crossings>();
 function crossings(net: RoadNet): Crossings {
   const group = new Int32Array(net.nodeCount).fill(-1);
   const enter = new Int32Array(net.links.length).fill(-1);
-  // Wide turns on the short links inside compound interchanges already
-  // have a reciprocal lane-by-lane merge controller (Connection.crossing).
-  // Reserving all the way to their shared exit from the outer signals
-  // holds streams that are still tens of metres apart against each other.
-  const local = new Set(net.links.filter(l => l.next.some(c => c.crossing)).map(l => l.junction));
+  const exit = new Uint8Array(net.links.length);
+  // Several close crossings of divided streets. Use one order for
+  // turning, crossing and merging, from the first physical stop line
+  // (often some distance after the signals) until clear on the far side.
+  const compound = new Set(net.links.filter(l => l.next.some(c => c.crossing)).map(l => l.junction));
   let reach = 0;
   for (const l of net.links) {
     reach = Math.max(reach, l.hold);
@@ -83,7 +94,7 @@ function crossings(net: RoadNet): Crossings {
     // It controls entry, but drivers still follow one another along the
     // stretch from the signal to the first road that actually crosses.
     if (!l.hold) continue;
-    if (l.junction >= 0) group[l.to] = local.has(l.junction) ? -1 : l.junction;
+    if (l.junction >= 0) group[l.to] = l.junction;
     else if (l.next.length > 1 || l.next.some(c => net.links[c.link].prev.length > 1)) group[l.to] = l.to;
   }
   // The two crossings of a divided street form one junction even without
@@ -96,7 +107,26 @@ function crossings(net: RoadNet): Crossings {
     }
   }
   for (const l of net.links) {
+    // At a hairpin, the two directions may have to share the bend
+    // and the whole short two-way road between it and the junction.
+    if (l.opposing !== 1 || l.lanes !== 1 || l.junction >= 0 || l.len >= JUNCTION_LENGTH ||
+      l.prev.length !== 1 || l.next.length !== 1 || group[l.from] >= 0 || group[l.to] < 0) continue;
+    const turn = net.connection(l.prev[0], l.id)!.turn;
+    if (Math.abs(turn) > Math.PI - RUNS_ON) group[l.from] = group[l.to];
+  }
+  // At a short two-way throat splitting into two one-way streets,
+  // a turn from either end can occupy both directions. Where there is
+  // no stop line at the split, reserve the throat before entering it.
+  // Otherwise each driver's nose waits for the other's tail.
+  for (const l of net.links) {
+    if (l.lanes !== 1 || l.opposing !== 1 || l.hold || l.junction >= 0 || l.len >= JUNCTION_LENGTH ||
+      l.next.length !== 1 || group[l.from] < 0 || group[l.to] < 0) continue;
+    const out = net.links[l.next[0].link];
+    if (out.lanes === 1 && !out.opposing && out.prev.length > 1 && out.junction < 0) group[l.from] = group[l.to];
+  }
+  for (const l of net.links) {
     if (group[l.to] !== group[l.from]) enter[l.id] = group[l.to];
+    if (group[l.to] < 0 && compound.has(group[l.from])) exit[l.id] = 1;
   }
   // A lower bound from each link's end to the end of any link where
   // the look ahead can encounter a crossing or signal. Include every
@@ -117,9 +147,16 @@ function crossings(net: RoadNet): Crossings {
     }
     if (!changed) break;
   }
-  const data = { group, enter, toLine, reach, cache: new Map() };
+  const data = { group, enter, compound, exit, toLine, reach, cache: new Map() };
   known.set(net, data);
   return data;
+}
+
+/** The order through this crossing already includes the merge into its exit. */
+export function orderedAtCrossing(net: RoadNet, from: Link): boolean {
+  if (from.junction < 0) return false;
+  const data = known.get(net) ?? crossings(net);
+  return data.group[from.to] === from.junction && data.compound.has(from.junction);
 }
 
 /** Blocks crossing either carriageway as long as any part of the body sweeps it. */
@@ -146,15 +183,18 @@ function conflict(a: Movement, b: Movement): { enter: number; leave: number } {
   // A bus turning into a narrow road can swing into the opposite lane,
   // further up it than the ordinary stop line. Include the waiting area
   // of that approach, but never count two drivers waiting behind lines.
-  const startA = b.long && !b.straight && a.entry !== b.entry ? 0 : a.line;
-  const startB = a.long && !a.straight && a.entry !== b.entry ? 0 : b.line;
+  const separate = a.entry !== b.entry || a.origin !== b.origin;
+  // Also include the approach where the two directions draw together
+  // at a fork. Someone already in the narrow part must be able to leave.
+  const startA = (b.long && !b.straight && separate) || (a.fork && a.entry.edge === b.exit.edge) ? 0 : a.line;
+  const startB = (a.long && !a.straight && separate) || (b.fork && b.entry.edge === a.exit.edge) ? 0 : b.line;
   for (let i = startA; i < a.boxes.length; ++i) {
     for (let j = i < a.line ? b.line : startB; j < b.boxes.length; ++j) {
       if (overlap(a.boxes[i], b.boxes[j])) {
-        first.enter = Math.min(first.enter, (i - a.line) * SAMPLE);
-        first.leave = (i - a.line + 1) * SAMPLE;
-        second.enter = Math.min(second.enter, (j - b.line) * SAMPLE);
-        second.leave = Math.max(second.leave, (j - b.line + 1) * SAMPLE);
+        first.enter = Math.min(first.enter, (i - a.line) * a.spacing);
+        first.leave = (i - a.line + 1) * a.spacing;
+        second.enter = Math.min(second.enter, (j - b.line) * b.spacing);
+        second.leave = Math.max(second.leave, (j - b.line + 1) * b.spacing);
       }
     }
   }
@@ -191,6 +231,14 @@ function movement(net: RoadNet, request: Approach, { group, cache, reach }: Cros
   const cached = cache.get(key);
   if (cached) return cached;
   const path = new LanePath(net);
+  // An internal approach can be shorter than the vehicle. Follow the
+  // lane on either side of the crossing, so the front is where it will
+  // actually swing when the rear wheels are still on the previous road.
+  const compound = orderedAtCrossing(net, entry);
+  if (compound && entry.prev.length === 1) {
+    const prev = net.links[entry.prev[0]];
+    if (prev.lanes === entry.lanes && prev.next.length === 1) path.add(prev, request.lane, -prev.len);
+  }
   path.add(entry, request.lane, 0);
   const line = entry.len - entry.hold;
   let exit = entry.len;
@@ -198,12 +246,22 @@ function movement(net: RoadNet, request: Approach, { group, cache, reach }: Cros
     exit = path.end;
     path.add(out, into, exit);
   }
+  if (compound && link.next.length === 1) {
+    const c = link.next[0], next = net.links[c.link];
+    if (next.lanes === link.lanes && Math.abs(c.turn) < RUNS_ON) path.add(next, net.landingLane(c, lane), path.end);
+  }
   path.close();
   const boxes: Box[] = [];
   const p = { x: 0, y: 0, z: 0 };
   const u = { ...p };
-  const before = entry.lanes === 1 && entry.opposing === 1 ? Math.floor(Math.min(SIGNAL.zone, line) / SAMPLE) : 0;
-  for (let d = -before * SAMPLE; d <= exit - line + v.length + reach; d += SAMPLE) {
+  const fork = entry.lanes === 1 && entry.opposing > 0 && entry.next.length === 1 &&
+    link.lanes === 1 && !link.opposing && link.prev.length > 1;
+  // Side-by-side turns may be close at the exit without crossing.
+  // Padding each end of a van by half a metre reserved both lanes
+  // even with 0.21 m clear. Keep the same coverage with closer samples.
+  const spacing = compound ? SAMPLE / 2 : SAMPLE;
+  const before = compound || fork || (entry.lanes === 1 && entry.opposing === 1) ? Math.floor(Math.min(SIGNAL.zone, line) / spacing) : 0;
+  for (let d = -before * spacing; d <= exit - line + v.length + reach; d += spacing) {
     path.rear(line + d - v.rearAxle, v.halfSpan, p, u);
     const length = Math.hypot(u.x, u.y) || 1;
     const ux = u.x / length;
@@ -211,11 +269,13 @@ function movement(net: RoadNet, request: Approach, { group, cache, reach }: Cros
     const ahead = v.rearAxle - v.length / 2;
     // Extend the ends to cover the half sample either side.
     boxes.push({ x: p.x + ahead * ux, y: p.y + ahead * uy, z: p.z + ahead * u.z, ux, uy,
-      half: (v.length + SAMPLE) / 2, side: RULE.widths[v.kind] / 2 });
+      half: (v.length + spacing) / 2, side: RULE.widths[v.kind] / 2 });
   }
   const angle = angleDiff(link.headIn, entry.headOut);
-  const move = { entry, left: angle > RUNS_ON, straight: Math.abs(angle) < RUNS_ON, exit: link, lane,
-    direct: route.length === 1, long: wideSwing(v), line: before, boxes, conflicts: new Map() };
+  const move = { entry, fork, origin: request.lane, left: angle > RUNS_ON, straight: Math.abs(angle) < RUNS_ON, exit: link, lane,
+    toExit: exit - line,
+    pieces: route.length, clearance: route.length > 1 ? route[route.length - 2][0].hold : entry.hold,
+    direct: route.length === 1, long: wideSwing(v), line: before, spacing, boxes, conflicts: new Map() };
   cache.set(key, move);
   return move;
 }
@@ -231,6 +291,35 @@ function wideSwing(v: Vehicle): boolean {
 }
 
 type Stops = (vehicle: Vehicle, link: Link, distance: number) => boolean;
+type Queues = readonly (readonly (readonly Vehicle[])[])[];
+
+/** Room between a standing queue and the last crossing, including
+ * vehicles already committed to this exit but still in the junction. */
+function fitsAfter(net: RoadNet, queues: Queues, mine: Request, list: Request[]): boolean {
+  const v = mine.vehicle, move = mine.move!;
+  let link = move.exit, lane = move.lane;
+  let needed = move.clearance + v.length + FOLLOW.minGap;
+  for (const prior of list) {
+    if (prior.distance >= 0 || prior.index <= -prior.move!.pieces) continue;
+    if (prior.move!.exit === link && prior.move!.lane === lane) needed += prior.vehicle.length + FOLLOW.minGap;
+  }
+  let at = v.routeAt + mine.index + move.pieces;
+  for (let i = 0; i < CONFIG.driving.trail; ++i) {
+    for (const ahead of queues[link.id][lane]) {
+      if (ahead.s - ahead.length >= needed) return true;
+      if (ahead.v < FOLLOW.slowest || ahead.accel < -FOLLOW.brake) return false;
+      needed += ahead.length + FOLLOW.minGap;
+    }
+    needed -= link.len;
+    if (needed <= 0 || link.hold) break;
+    const c = net.leadsTo(link, lane, v.route[at]);
+    if (!c) break;
+    lane = c.link === v.route[at] ? entryLane(net, c, lane, v.route, at + 1, v.stopLink, v.length) : net.landingLane(c, lane);
+    link = net.links[c.link];
+    ++at;
+  }
+  return true;
+}
 
 /** A long vehicle needs the full width of some narrow exits. Someone
  * arriving at red who sees it coming leaves room. If the space is
@@ -254,7 +343,7 @@ function leaveRoom(net: RoadNet, data: Crossings, turn: Approach, car: Approach,
 }
 
 /** Stop lines still to wait at, in metres ahead of the front bumper. */
-export function crossingHolds(net: RoadNet, vehicles: readonly Vehicle[], stops: Stops): Map<Vehicle, number> {
+export function crossingHolds(net: RoadNet, vehicles: readonly Vehicle[], stops: Stops, queues?: Queues): Map<Vehicle, number> {
   const data = known.get(net) ?? crossings(net);
   const { reach, group, enter, toLine } = data;
   const requests = new Map<number, Request[]>();
@@ -262,7 +351,7 @@ export function crossingHolds(net: RoadNet, vehicles: readonly Vehicle[], stops:
   const turns = new Map<number, Approach>();
   const red: Approach[] = [];
   const add = (vehicle: Vehicle, entry: Link, lane: number, index: number, distance: number): void => {
-    const key = enter[entry.id];
+    const key = group[entry.to];
     let list = requests.get(key);
     if (!list) requests.set(key, list = []);
     // Only the first in each lane can enter. A whole queue has no claim
@@ -293,16 +382,24 @@ export function crossingHolds(net: RoadNet, vehicles: readonly Vehicle[], stops:
     const current = net.links[v.link];
     // The vehicle's rear can still be sweeping a lane after its front
     // bumper has left the junction. Trace back to the original approach.
-    if (group[current.from] >= 0 && (v.s <= reach + v.length || group[current.from] === group[current.to])) {
-      let past = v.s;
-      for (let i = 0; i < v.trail.length; ++i) {
+    // Some exits are shorter than a trailer. Its front may already be
+    // on the next road while the back is still across the junction.
+    const beyond = v.trail.length && data.exit[v.trail[0]] ? net.links[v.trail[0]].len : 0;
+    if ((group[current.from] >= 0 || beyond) && (v.s + beyond <= reach + v.length ||
+      !beyond && group[current.from] === group[current.to])) {
+      let past = v.s + beyond;
+      for (let i = beyond ? 1 : 0; i < v.trail.length; ++i) {
         const previous = net.links[v.trail[i]];
-        if (enter[previous.id] >= 0) {
+        if (enter[previous.id] >= 0 || (i + 1 === v.trail.length && orderedAtCrossing(net, previous))) {
           add(v, previous, v.trailLanes[i], -i - 1, -past - previous.hold);
           break;
         }
         if (group[previous.to] < 0) break;
         past += previous.len;
+      }
+      // Arrivals originating inside the signals have no outer approach.
+      if (!v.trail.length && group[current.from] === group[current.to] && orderedAtCrossing(net, current)) {
+        add(v, current, v.lane, 0, current.len - current.hold - v.s);
       }
     }
     if (v.gone || v.stoppedUntil >= 0) continue;
@@ -350,12 +447,13 @@ export function crossingHolds(net: RoadNet, vehicles: readonly Vehicle[], stops:
     if (turn) leaveRoom(net, data, turn, car, true, holds);
   }
   const run = { t: 0, v: 0 };
-  for (const list of requests.values()) {
-    if (list.length < 2 && !turns.size) continue;
+  for (const [key, list] of requests) {
+    const compound = data.compound.has(key);
+    if (list.length < 2 && !turns.size && !compound) continue;
     for (const r of list) {
       const turn = turns.get(r.entry.edge);
       if (turn && r.distance >= 0 && r.entry.signal) leaveRoom(net, data, turn, r, false, holds);
-      if (list.length < 2) continue;
+      if (list.length < 2 && !compound) continue;
       r.move = movement(net, r, data);
       if (r.distance < 0) continue;
       const v = r.vehicle;
@@ -365,6 +463,18 @@ export function crossingHolds(net: RoadNet, vehicles: readonly Vehicle[], stops:
       r.priority = v.stuck === 0 && v.v > 0 && r.distance < Math.max(v.v * v.v / (2 * FOLLOW.brake), FOLLOW.minGap) ? 2 : 3;
       r.score = run.t + (r.move.left ? RULE.gap : 0) - (r.entry.junction >= 0 ? 0 : RULE.lane * r.entry.lanes) -
         Math.max(0, v.stuck - RULE.patience);
+    }
+    if (compound && queues) for (const r of list) {
+      if (r.distance >= 0 && !fitsAfter(net, queues, r, list)) holds.set(r.vehicle, r.distance);
+    }
+    // Let a vehicle already in the narrowing mouth of a fork leave
+    // before admitting the opposing stream onto that road.
+    for (const r of list) {
+      if (r.distance < 0 || !r.move?.fork) continue;
+      for (const t of list) {
+        if (t !== r && t.distance >= 0 && r.entry.edge === t.move!.exit.edge &&
+          r.distance + conflict(r.move, t.move!).enter < 0) r.priority = 1;
+      }
     }
     // The nose of a long turn would strike someone already inside its
     // swept path. Let that driver out first.
@@ -387,7 +497,8 @@ export function crossingHolds(net: RoadNet, vehicles: readonly Vehicle[], stops:
         // A truck needs a larger opening than the cars beside it.
         if (other.distance >= 0 && holds.has(other.vehicle) &&
           (other.vehicle.stuck < RULE.patience || a.exit !== b.exit || a.lane !== b.lane)) continue;
-        if (a.exit === b.exit) {
+        if (compound && other.entry === mine.entry && other.lane === mine.lane && a.exit === b.exit && a.lane === b.lane) continue;
+        if (!compound && a.exit === b.exit) {
           // Don't follow a crawling queue into the junction until it
           // leaves room for the whole vehicle on the far side. Otherwise
           // the cross street never gets a gap between successive tails.
@@ -398,7 +509,7 @@ export function crossingHolds(net: RoadNet, vehicles: readonly Vehicle[], stops:
             // At consecutive junctions the leader may still be moving
             // when a truck commits. If they cannot both wait at the
             // next line, the trailer would shut the crossing behind it.
-            const short = b.long && b.exit.hold > 0 && b.exit.len - b.exit.hold - SIGNAL.short < room + lead.length;
+            const short = (a.long || b.long) && b.exit.hold > 0 && b.exit.len - b.exit.hold - SIGNAL.short < room + lead.length;
             if ((short || lead.v < FOLLOW.slowest) && (lead.link !== a.exit.id || lead.s - lead.length < room)) {
               // On a bend the truck's nose can swing across the opposing
               // lane before the axle reaches the line. Leave a nose length
@@ -419,7 +530,13 @@ export function crossingHolds(net: RoadNet, vehicles: readonly Vehicle[], stops:
           if (a.lane === b.lane && a.direct && b.direct && !a.left && !b.left &&
             (other.entry !== mine.entry || a.straight || b.straight)) continue;
         }
-        const remaining = other.distance + conflict(a, b).leave;
+        // Drivers entering the same lane follow one another once the
+        // leader's tail clears the junction. They do not have to wait
+        // until the end of the overlapping paths along the exit.
+        const leave = conflict(a, b).leave;
+        const shared = compound && a.exit === b.exit && a.lane === b.lane;
+        const remaining = other.distance + (shared ? Math.min(leave, a.toExit + other.vehicle.length +
+          Math.max(a.clearance, FOLLOW.minGap)) : leave);
         if (remaining <= 0) continue;
         if (other.distance < 0 && other.vehicle.v > 0 && other.vehicle.accel >= -FOLLOW.brake) {
           const v = mine.vehicle;

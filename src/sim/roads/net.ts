@@ -487,9 +487,8 @@ export class RoadNet {
       });
     }
 
-    // On the short internal links of a divided junction, a single outer right turn from a wider
-    // road merges onto the rightmost receiving lane so long vehicles clear the kerb and walls.
-    // Keep both through lanes fed when the inner lane's continuation runs straight across.
+    // Inside a divided junction keep the outer lane on the outside
+    // round a right turn. Keep the aligned through lanes fed as well.
     for (const out of this.links) {
       if (out.lanes !== 2 || out.opposing || out.prev.length !== 2 || FREEWAY[out.cls]) continue;
       const [a, b] = out.prev.map((id) => this.links[id]);
@@ -506,7 +505,13 @@ export class RoadNet {
         straight.lo -= 1;
         straight.base = 0;
       }
-      turn.base = out.lanes - 1;
+      // Where both receiving lanes run continuously across the
+      // junction, share the turning movement with the adjoining lane.
+      // At a lane gain or drop, keep it to the outer lane.
+      if (through.lanes === out.lanes && straight.lo === 0 && straight.hi === out.lanes - 1) {
+        turn.lo -= 1;
+        turn.base = 0;
+      } else turn.base = out.lanes - 1;
 
       // A long vehicle sweeps across both lanes before settling into its own. All lanes on a short
       // approach can make this turn (`leadsTo`). Through lanes travelling side by side remain
@@ -805,13 +810,19 @@ export class RoadNet {
   }
 
   /**
-   * Whether the link a connection leads into is the same freeway or slip road still as `from`,
-   * which it leaves: running straight on, not a turn off it. There a lane that ends is signed
-   * well before, and where it ends is counted back along the road through such links; on any
-   * other road a junction is taken where it is.
+   * Whether to follow the road through this link to the merge ahead.
+   * On freeways the lanes that end are signed well before. A short fork
+   * at the end of a one-way road may start nearer a merge than a driver
+   * can stop in. Look along the same road to its fork when no junction,
+   * light or turn intervenes. Both drivers must see the same approaches.
    */
   carriesOn(from: Link, c: Connection): boolean {
-    return Math.abs(c.turn) < RUNS_ON && FREEWAY[from.cls] === true && FREEWAY[this.links[c.link].cls] === true;
+    const into = this.links[c.link];
+    if (Math.abs(c.turn) >= RUNS_ON) return false;
+    if (FREEWAY[from.cls] && FREEWAY[into.cls]) return true;
+    return !from.opposing && !into.opposing && from.junction < 0 && into.junction < 0 &&
+      !from.signal && !into.signal && !from.hold && !into.hold && from.name === into.name && from.cls === into.cls &&
+      from.next.length === 1 && into.prev.length === 1 && into.next.length > 1 && into.len < JUNCTION_LENGTH;
   }
 
   /** Vehicles may stand at the kerb of link `link` from `from` metres along it on: a curb (`kerbFrom`). */

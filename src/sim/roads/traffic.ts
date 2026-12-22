@@ -14,7 +14,7 @@ import { GREEN, amberFor, comingToLine, stopsForLight } from '../behaviour/drivi
 import { CONFIG } from '../config.ts';
 import { Rng } from '../rng.ts';
 import { BEND_BEHIND, BEND_STEP, Bends, longSpan } from './bends.ts';
-import { crossingHolds } from './crossings.ts';
+import { crossingHolds, orderedAtCrossing } from './crossings.ts';
 import { NO_CHANGE, entryLane, lanesFor, lookDistance, type Lanes } from './lane-choice.ts';
 import { PATH_RANGE, axleBack, turnHalfSpan } from './lane-path.ts';
 import { JOIN_REACH, JUNCTION_LENGTH, RUNS_ON, approachOf, type Approach, type Connection, type Link, type RoadNet } from './net.ts';
@@ -737,8 +737,19 @@ export class RoadTraffic {
       }
       // A driver that got over the line just before it went red may
       // still have its whole vehicle on this side of it in a queue.
-      if (wait) return { gap: first ? Math.min(line, gap + first.s - first.length) : line, v: 0 };
-      if (first) return { gap: gap + first.s - first.length, v: first.v, accel: first.accel };
+      if (first) {
+        let space = gap + first.s - first.length;
+        // The two drivers may turn differently just across the light.
+        // A right turn cuts the corner and leaves the tail of the
+        // queue well behind the indicated distance along the road.
+        if (!k && link.signal && next.hold && next.len < JOIN_REACH && toEnd < JOIN_REACH &&
+          Math.abs(c.turn) < RUNS_ON && first.trail[0] === link.id && first.trailLanes[0] === vehicle.lane &&
+          first.route[first.routeAt] !== vehicle.route[vehicle.routeAt + 1]) {
+          space = Math.min(space, this.bumper(first, link, false) - this.bumper(vehicle, link, true));
+        }
+        return wait ? { gap: Math.min(line, space), v: 0 } : { gap: space, v: first.v, accel: first.accel };
+      }
+      if (wait) return { gap: line, v: 0 };
       gap += next.len;
       if (gap > SEEN) return FREE;
       if (this.stopsFor(vehicle, next, gap - next.hold, now)) return { gap: gap - next.hold + PAST_LINE, v: 0 };
@@ -821,6 +832,9 @@ export class RoadTraffic {
     }
     // With a place at the kerb to pull up at before it is there, it takes no turn yet.
     if (this.kerbFirst(vehicle)) return Infinity;
+    // A second order here can make someone in the crossing wait for
+    // the same driver who was asked to let them out.
+    if (orderedAtCrossing(this.net, from)) return Infinity;
     // Its own place among the lanes that lead there. Its distance is counted as everyone else's
     // is, from the same entry: any two of them have to agree, to the last digit, on which could
     // be there sooner.
@@ -968,7 +982,7 @@ export class RoadTraffic {
     const net = this.net;
     this.dt = dt;
     this.signals.step(now, this.wanted);
-    const holds = crossingHolds(net, this.vehicles, (vehicle, link, distance) => this.stopsFor(vehicle, link, distance, now));
+    const holds = crossingHolds(net, this.vehicles, (vehicle, link, distance) => this.stopsFor(vehicle, link, distance, now), this.lanes);
     // Forget the vehicles that are clear of the lane they left, or gone from the link.
     if (this.changingOn.length) {
       const links = this.changingOn.splice(0);
@@ -1054,7 +1068,11 @@ export class RoadTraffic {
           if (vehicle.backIn < Infinity) accel = Math.min(accel, follow(FOLLOW, vehicle.v, desired, vehicle.backIn - vehicle.s, 0));
           // Still looking for room to move over to a lane it has to be in: slow, so as to be able
           // to stop at the last place it can move over, and stop there if it must, to be let in.
-          if (vehicle.movingOver >= now && vehicle.gaveUpOn !== linkId && link.cls !== 'motorway') {
+          // At the lights the last chance to get across can be the
+          // next step, before the driver would next look for a space.
+          const lastChance = link.signal && vehicle.slide >= 1 && (vehicle.lane < vehicle.laneLo || vehicle.lane > vehicle.laneHi) &&
+            link.next.length === 1 && this.net.links[link.next[0].link].next.some(c => c.crossing && c.turn < -RUNS_ON);
+          if ((vehicle.movingOver >= now || lastChance) && vehicle.gaveUpOn !== linkId && link.cls !== 'motorway') {
             if (vehicle.stuck > MOVE_OVER.patience) vehicle.gaveUpOn = linkId;
             else accel = Math.min(accel, stopWithin(FOLLOW, MOVE_OVER.brake, vehicle.v, this.toLastPlace(vehicle, link) - MOVE_OVER.short, dt));
           }
@@ -1566,6 +1584,9 @@ export class RoadTraffic {
     // Keep the approach lane through the crossing. A driver swapping for
     // a momentary gain here would need to cut across the queue to turn.
     if (link.junction >= 0 && (!link.signal || link.len - vehicle.s < link.hold + vehicle.length)) return;
+    // A long vehicle creeping in a signal queue cannot swing its nose
+    // into a quicker lane without sweeping the next one as well.
+    if (link.signal && vehicle.v < DRIVING.yawSpeed && longSpan(vehicle.halfSpan)) return;
     const desired = link.speed * vehicle.keenness;
     if (vehicle.v > desired * 0.86) return;
     const list = this.lanes[vehicle.link][vehicle.lane];
@@ -1967,6 +1988,12 @@ export class RoadTraffic {
       const c = this.net.connection(from.id, nextId);
       if (!c) return Infinity;
       if (lane < c.lo || lane > c.hi) {
+        // A short road after the lights is already the turning area.
+        // Sort before the signal so the turn starts in its own lane.
+        if (k && c.crossing && c.turn < -RUNS_ON && from.prev.length === 1) {
+          const before = this.net.links[from.prev[0]];
+          if (before.signal && before.lanes === from.lanes && before.next.length === 1) return toEnd - from.len - before.hold;
+        }
         // On a short piece of road inside a junction a turn is made from any lane (`lanesFor`).
         if (from.len >= JUNCTION_LENGTH || from.pointed) return from.lanes > 1 ? toEnd : Infinity;
         lane = Math.min(c.hi, Math.max(c.lo, lane));

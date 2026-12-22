@@ -6,6 +6,7 @@
 // lays its lane's path through the junction before it is there (pose.ts), come to the same lane.
 
 import { CONFIG } from '../config.ts';
+import { turnHalfSpan } from './lane-path.ts';
 import { JUNCTION_LENGTH, RUNS_ON, type Connection, type Link, type RoadNet } from './net.ts';
 
 /**
@@ -53,6 +54,28 @@ export interface Lanes {
 /** The connections a way takes from a link, and the link each is taken from: scratch for `lanesFor`. */
 const CHAIN = new Array<Connection>(LOOK_AHEAD);
 const SOURCES = new Array<Link>(LOOK_AHEAD);
+
+/** Start a long vehicle in the inner turning lane and finish it in
+ * the outer one. Staying inside sends the nose over the opposite edge
+ * of the exit. Hugging the kerb all the way cuts the inside corner. */
+export function wideRight(c: Connection, length: number): boolean {
+  return !!c.crossing && c.turn < -RUNS_ON && turnHalfSpan(length) > CONFIG.driving.turnRadius * Math.SQRT2;
+}
+
+/** Can a driver change lanes on an unbroken two-lane stretch before
+ * the next junction? A turn on the next street need not close a lane
+ * of this crossing if there's room to sort after it. */
+function roomAfterCrossing(net: RoadNet, at: number, count: number, length: number, pastCurbs: boolean): boolean {
+  for (let k = at + 1; k < count; k++) {
+    const link = SOURCES[k];
+    if (link.lanes !== 2 || link.signal || link.hold) break;
+    const clear = pastCurbs ? Math.min(link.len, net.kerbFrom[link.id]) : link.len;
+    if (movedOverBy(link, length) <= clear) return true;
+    const c = CHAIN[k];
+    if (c.lo !== 0 || c.hi !== 1 || c.base !== 0 || Math.abs(c.turn) >= RUNS_ON) break;
+  }
+  return false;
+}
 
 /**
  * Which lanes of `link` keep a driver `s` metres along it on its way, which is `route[at]` and
@@ -117,13 +140,19 @@ export function lanesFor(net: RoadNet, link: Link, s: number, route: readonly nu
       // On the way to a crossing choose a marked lane *before* entering
       // it. If no marked lane was reachable a short piece between two
       // carriageways can still admit a driver from another lane (leadsTo).
-      // A wide right turn with its own crossing list meters every feeder
-      // separately. Do not funnel all of its traffic into one at source.
-      const crossing = source.signal || (k > 0 && source.hold > 0 && !(c.crossing && c.turn < -RUNS_ON) &&
+      const crossing = source.signal || (k > 0 && source.hold > 0 &&
         (source.junction >= 0 || source.next.some(turn => net.links[turn.link].prev.length > 1)));
       const any = source.len < JUNCTION_LENGTH && !source.pointed && !crossing;
       let first = any ? 0 : c.lo;
       let last = any ? source.lanes - 1 : c.hi;
+      if (wideRight(c, length)) first = last = c.lo;
+      else if (c.crossing && c.base === 0 && c.hi - c.lo === 1 && roomAfterCrossing(net, k, count, length, pastCurbs)) {
+        // A driver turning left across the divided road keeps left,
+        // leaving room for someone turning right from the other side.
+        goodLo = c.lo;
+        goodHi = k > 0 && CHAIN[k - 1].turn > RUNS_ON ? c.lo : c.hi;
+        continue;
+      }
       // An outer lane pointing at a turn as well as at the same receiving
       // lane as its neighbour is a turn pocket. Keep through traffic clear.
       if (crossing && !source.pointed && Math.abs(c.turn) < RUNS_ON) {
@@ -172,8 +201,16 @@ export function lanesFor(net: RoadNet, link: Link, s: number, route: readonly nu
       goodLo = newLo;
       goodHi = newHi;
     }
-    lo = goodLo;
-    hi = goodHi;
+    // Keep both receiving lanes through the far side of the turn.
+    // With room on the road beyond, do not cut into the other file
+    // while its first car is still coming round the corner.
+    const c = CHAIN[0];
+    const leaving = link.junction >= 0 && !link.signal && !link.hold && link.lanes === 2 &&
+      link.prev.length > 1 && c.base === 0 && c.lo === 0 && c.hi === 1 &&
+      (!pastCurbs || net.kerbFrom[link.id] === Infinity) &&
+      link.prev.some(id => net.connection(id, link.id)?.crossing) && roomAfterCrossing(net, 0, count, length, pastCurbs);
+    lo = leaving ? 0 : goodLo;
+    hi = leaving ? 1 : goodHi;
   }
   if (stopLink === link.id) {
     lo = kerbBeside(link);
@@ -249,6 +286,7 @@ export function drivable(net: RoadNet, from: number, route: readonly number[]): 
  * there were no curbs.
  */
 export function entryLane(net: RoadNet, c: Connection, lane: number, route: readonly number[], at: number, stopLink: number, length: number, pastCurbs = true): number {
+  if (wideRight(c, length)) return net.landingLane(c, c.hi);
   const landed = net.landingLane(c, lane);
   if ((!c.opensLeft || lane > c.lo) && (!c.opensRight || lane < c.hi)) return landed;
   const first = net.entryFirst(c, lane);
