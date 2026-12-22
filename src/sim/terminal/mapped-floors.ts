@@ -44,7 +44,7 @@ export function mappedFloors(terminals: Terminals, places: Place[], evidence = p
     const place = places.find(p => p.room === i);
     if (place) return place.floor === FLOOR.arrivals ? 'arrivals' : 'departures';
     if (evidence.publicArrivalAreas.includes(area)) return 'arrivals';
-    // A room no place of the plan's is in, as the hall's two baggage re-check rooms by the ramps:
+    // A room no place of the plan's is in:
     // on the floor its mapped level is in its building, where that level holds only one.
     const ring = area.poly.outer;
     let x = 0, y = 0;

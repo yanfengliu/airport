@@ -650,10 +650,19 @@ export class BaggageLogistics {
   // ---- Lifecycle hooks invoked by Terminals / BaggageRamp / BaggageClaim --------------------
 
   /** A bag was placed on a check-in desk belt at `deskAt`. */
-  onCheckinDrop(id: number, visitId: number, placeId: number, server: number, deskAt: number): void {
+  onCheckinDrop(id: number, visitId: number, placeId: number, server: number, deskAt: number, fromVisitId?: number): void {
     const conv = this.network.checkinByPlace.get(placeId);
     const hallId = conv?.hallId ?? this.pierForFlight(visitId, 'T1').hallId;
     const bag = this.ensureBag(id, visitId, 'outbound', hallId);
+    if (fromVisitId !== undefined) {
+      // A through-tagged bag leaves its owner here, on the arrivals floor.
+      // A desk induction is screened even though this is a connecting case.
+      bag.direction = 'outbound';
+      bag.visitId = visitId;
+      bag.fromVisitId = fromVisitId;
+      bag.carousel = -1;
+      bag.tugId = -1;
+    }
     // `BaggageRamp.accept` schedules sorting before `onCheckinDrop` runs; bind the bag to its real check-in terminal's BHS hall!
     if (bag.hallId !== hallId) {
       bag.hallId = hallId;
@@ -667,7 +676,7 @@ export class BaggageLogistics {
     bag.sortStartAt = deskAt + CONFIG.baggageLogistics.deskBeltSeconds;
     if (Number.isFinite(bag.sortReadyAt)) bag.sortReadyAt = Math.max(bag.sortStartAt + 15, bag.sortReadyAt);
     bag.stage = 'checkinDesk';
-    bag.zone = 'departures';
+    bag.zone = fromVisitId === undefined ? 'departures' : 'arrivals';
     this.wakeBag(bag);
     const startP = conv?.serverExits[Math.max(0, Math.min((conv.serverExits.length || 1) - 1, server))];
     if (startP) {
@@ -2245,10 +2254,12 @@ export class BaggageLogistics {
       }
     }
 
+    // Only re-checked cases have both an inbound tag and a desk.
+    const deskZone = bag.fromVisitId !== undefined ? 'arrivals' : 'departures';
     // Stage 1: First 6 s on check-in desk scale & rear transverse belt (drawn by CheckinBelt in interiors.ts!).
     if (bag.checkinPlace >= 0 && now < bag.sortStartAt) {
       bag.stage = 'checkinDesk';
-      hideBag(bag, 'departures'); // Drawn by CheckinBelt in interiors.ts with zero duplicate!
+      hideBag(bag, deskZone); // Drawn by CheckinBelt in interiors.ts with zero duplicate!
       bag.workerId = null;
       bag.nextWakeAt = bag.sortStartAt;
       return true;
@@ -2276,7 +2287,7 @@ export class BaggageLogistics {
 
       if (conv && elapsed < collectorDur * scalePre) {
         bag.stage = 'checkinCollector';
-        bag.zone = 'departures';
+        bag.zone = deskZone;
         bag.workerId = null;
         const startOff = conv.serverOffsets[bag.checkinServer] ?? 0;
         const dist = startOff + (elapsed / Math.max(1e-4, collectorDur * scalePre)) * collectorLen;
@@ -2290,8 +2301,8 @@ export class BaggageLogistics {
       if (conv && elapsed < (collectorDur + chuteDur) * scalePre) {
         bag.stage = 'dropChute';
         const frac = (elapsed - collectorDur * scalePre) / Math.max(1e-4, chuteDur * scalePre);
-        // Visible in Departures near top of chute, and in Baggage all the way down!
-        bag.zone = frac < 0.45 ? 'departures' : 'baggage';
+        // Visible on the counter's floor near the top and in Baggage all the way down.
+        bag.zone = frac < 0.45 ? deskZone : 'baggage';
         bag.workerId = null;
         samplePath3DInto(conv.chute, frac * conv.chute.length, pose);
         this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);

@@ -135,6 +135,11 @@ export function opsSnapshot(sim: Sim): OpsSnapshot {
     weather: { windFrom: w.windFrom, windKnots: w.windKnots, visibility: w.visibility, ceiling: w.ceiling, tailwind28: tailwindOn28(w) },
     movements: { arrivals: (arrivals * HOUR) / span, departures: (departures * HOUR) / span, goArounds: tower.stats.goArounds, arrivalDelay: arrivals ? arrivalLate / arrivals : 0, departureDelay: offBlock ? departureLate / offBlock : 0, approaching, taxiing, waitingToLand, queuedForTakeoff },
     gates: { occupied: [...occupied].filter((id) => contact.has(id)).length, usable },
+    connections: t ? { ...t.stats.internationalConnections } : null,
+    recheck: t?.plan.recheck.map(desk => {
+      const q = t.queues.get(desk.id)!;
+      return { area: desk.area, open: q.openServers, desks: q.servers.length };
+    }) ?? [],
     crews,
     concessions: t?.concessionSummary() ?? null,
     curbs: sim.roads?.airport.curbDemandPerHour ?? null,

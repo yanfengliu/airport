@@ -486,6 +486,15 @@ export const CONFIG = {
      * waits are more common than the extremes (SFO survey, 2018).
      * The preference and width are fitted parameters, not survey quantiles. */
     connection: { least: 45 * 60, most: 4 * 3600, preferred: 105 * 60, width: 100 * 60 },
+    /** Connections via customs allow for reclaim, declarations, re-check and screening.
+     * Synthetic timing in seconds, centred on SFO's suggested two to three hours. */
+    internationalConnection: {
+      least: 120 * 60, most: 4 * 3600, preferred: 150 * 60, width: 60 * 60,
+      /** Time still needed at customs exit, and a lift's wait and ride between the two floors. */
+      withBags: 45 * 60, cabinOnly: 25 * 60, lift: [12, 38] as [number, number],
+    },
+    /** Staffed re-check rows outside customs. Line dimensions in metres. */
+    recheck: { servers: 4, length: 8, width: 5 },
     /** Walking speed used to estimate how far a typical party got before a mid-day start. */
     warmWalk: 1.25,
     /**
@@ -547,6 +556,7 @@ export const CONFIG = {
     service: {
       checkpoint: { base: 10, each: 16, low: 0.7, high: 1.4 },
       checkin: { base: 35, each: 18, low: 0.7, high: 1.6 },
+      recheck: { base: 10, each: 9, low: 0.7, high: 1.4 },
       customs: { base: 25, each: 15, low: 0.6, high: 1.6 },
       holdroom: { base: 0, each: 4, low: 0.8, high: 1.4 },
     },

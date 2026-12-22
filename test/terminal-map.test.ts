@@ -10,6 +10,16 @@ const layout = loadLayoutFromDisk();
 const plan = buildTerminalPlan(layout, AIRLINES);
 const maps = passengerMaps(layout, plan);
 
+it('lists the two onward baggage desks on International arrivals', () => {
+  const desks = maps[3].destinations.filter(p => p.name.startsWith('Baggage Re-check'));
+  expect(desks.map(d => d.name).sort()).toEqual(['Baggage Re-check · A', 'Baggage Re-check · G']);
+  for (const desk of desks) {
+    expect(desk.group).toBe('Terminal connections');
+    expect(desk.floor).toBe('arrivals');
+    expect(insidePolygon(desk.room!, desk.x, desk.y)).toBe(true);
+  }
+});
+
 it('places every simulated passenger gate under the official terminal and on the departure floor', () => {
   const seen = new Set<string>();
   for (const [i, map] of maps.entries()) {

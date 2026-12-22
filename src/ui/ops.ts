@@ -5,6 +5,7 @@
 import { formatClock } from '../shared/sun.ts';
 import type { ConcessionSummary } from '../sim/terminal/concessions.ts';
 import type { CheckoutSummary } from '../sim/terminal/checkouts.ts';
+import type { TerminalStats } from '../sim/terminal/terminals.ts';
 import { el, setText } from './dom.ts';
 
 /** Everything the panel shows, as plain numbers and words. */
@@ -21,6 +22,8 @@ export interface OpsSnapshot {
   /** Landings and take-offs an hour, recently; delays in seconds; aircraft in each state now. */
   movements: { arrivals: number; departures: number; goArounds: number; arrivalDelay: number; departureDelay: number; approaching: number; taxiing: number; waitingToLand: number; queuedForTakeoff: number };
   gates: { occupied: number; usable: number };
+  connections: TerminalStats['internationalConnections'] | null;
+  recheck: { area: string; open: number; desks: number }[];
   /** Each checkpoint: lanes open of all, people waiting, and the recent wait in seconds. */
   checkpoints: { id: number; name: string; open: number; lanes: number; line: number; wait: number; closed: boolean }[];
   bags: {
@@ -48,6 +51,7 @@ export interface OpsSnapshot {
 
 export interface OpsActions {
   openBaggageRoom(): void;
+  openRecheck(area: string): void;
   setWeather(id: string): void;
   setRunwayClosed(id: string, closed: boolean): void;
   setCheckpointClosed(id: number, closed: boolean): void;
@@ -116,6 +120,19 @@ export function createOpsPanel(presets: readonly { id: string; label: string }[]
   ]);
   const security = el('div', { class: 'ops-table', attrs: { role: 'table', 'aria-label': 'Security checkpoints' } });
   const securityRows = new Map<number, { row: HTMLElement; lanes: HTMLElement; wait: HTMLElement; line: HTMLElement; button: HTMLButtonElement }>();
+  const connections = stats([
+    ['booked', 'Onward tickets'],
+    ['cleared', 'Passengers through customs'],
+    ['rechecked', 'Bags re-checked'],
+    ['screened', 'Passengers through security'],
+    ['boarded', 'Aboard onward flights'],
+    ['rebooked', 'Rebooked on later flights'],
+    ['missed', 'Missed connections'],
+    ['cancelled', 'Cancelled onward trips'],
+  ]);
+  const deskButtons = el('div', { class: 'ops-chips' });
+  const desks = new Map<string, HTMLButtonElement>();
+  const onward = section('Connections after customs', [connections.node, deskButtons]);
   const bags = stats([
     ['inSystem', 'Checked bags awaiting loading'],
     ['inBhs', 'In BHS conveyors & screening'],
@@ -160,6 +177,7 @@ export function createOpsPanel(presets: readonly { id: string; label: string }[]
     section('Movements', [moves.node]),
     section('Ground handling', [crews.node]),
     section('Security', [security]),
+    onward,
     section('Bags', [bags.node, el('button', {class: 'chip', text: 'View baggage handling', attrs: {type: 'button'}, on: {click: actions.openBaggageRoom}})]),
     section('Concessions', [retail.node]),
     section('Roads', [roads.node]),
@@ -239,6 +257,20 @@ export function createOpsPanel(presets: readonly { id: string; label: string }[]
       row.row.classList.toggle('closed', c.closed);
     }
 
+    onward.hidden = !s.connections;
+    if (s.connections) for (const [key, n] of Object.entries(s.connections)) {
+      connections.set(key, n.toLocaleString('en-US'), key === 'missed' && n ? 'warn' : undefined);
+    }
+    for (const { area, open, desks: total } of s.recheck) {
+      let button = desks.get(area);
+      if (!button) {
+        button = el('button', { class: 'chip', title: 'View the connecting flights desks at ' + area,
+          attrs: { type: 'button', 'data-recheck': area }, on: { click: () => actions.openRecheck(area) } });
+        desks.set(area, button);
+        deskButtons.append(button);
+      }
+      setText(button, 'Re-check ' + area + ' · ' + open + '/' + total + ' open');
+    }
     bags.set('inSystem', s.bags.inSystem.toLocaleString('en-US'));
     bags.set('inBhs', s.bags.inBhs.toLocaleString('en-US'));
     bags.set('inEbs', s.bags.inEbs.toLocaleString('en-US'));

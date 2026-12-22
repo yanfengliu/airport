@@ -387,15 +387,16 @@ function chuteGlass(): THREE.MeshLambertMaterial {
   return new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.34, side: THREE.DoubleSide, depthWrite: false });
 }
 
-/** Departures cutaway: the check-in collector conveyors behind the desks, and the top of each chute down through the floor, walled in glass. */
-export function buildCheckinCollectors(network: BaggageNetwork, models: Models): THREE.Group {
+/** Only the collectors and chute mouths on the floor currently cut away. */
+export function buildCheckinCollectors(network: Pick<BaggageNetwork, 'checkins'>, models: Models,
+  level: 'departures' | 'arrivals' = 'departures'): THREE.Group {
   const flat = flatMaterial();
   const look = beltLook(models.get(ROLLER));
   const depSolid = new MeshBuilder();
   const depGlass = new MeshBuilder();
   for (const conv of network.checkins) {
     drawConveyor(depSolid, look, conv.collector, { widthScale: 1.18 });
-    // Top 3.5 m of the gentle decline chute descending cleanly through the Departures floor opening
+    // The upper part of each chute descends through its own floor opening.
     if (conv.chute.length > 0.5) {
       const topLen = Math.min(3.6, conv.chute.length * 0.45);
       const pts: Pt3[] = [];
@@ -408,15 +409,15 @@ export function buildCheckinCollectors(network: BaggageNetwork, models: Models):
       addChuteGlass(depGlass, topChute, 0.42);
     }
   }
-  const departures = new THREE.Group();
-  departures.name = 'baggage-departures-collectors';
-  if (depSolid.vertexCount > 0) departures.add(solidMesh(depSolid, flat, 'baggage-checkin-collectors'));
+  const group = new THREE.Group();
+  group.name = 'baggage-' + level + '-collectors';
+  if (depSolid.vertexCount > 0) group.add(solidMesh(depSolid, flat, level === 'departures' ? 'baggage-checkin-collectors' : 'baggage-recheck-collectors'));
   if (depGlass.vertexCount > 0) {
     const gm = new THREE.Mesh(depGlass.build(), chuteGlass());
-    gm.name = 'baggage-chute-glass-departures';
-    departures.add(gm);
+    gm.name = 'baggage-chute-glass-' + level;
+    group.add(gm);
   }
-  return departures;
+  return group;
 }
 
 /** Arrivals cutaway: the short stub of each inbound feeder belt inside its claim feed hood. */

@@ -296,7 +296,7 @@ export class BaggageLogisticsLayer {
         const bx = bag.px + (bag.x - bag.px) * alpha;
         const by = bag.py + (bag.y - bag.py) * alpha;
         const bh = bag.ph + (bag.h - bag.ph) * alpha;
-        if (showArrivals && bag.zone === 'arrivals') {
+        if (showArrivals && bag.stage === 'intakeBelt' && bag.zone === 'arrivals') {
           // The last tick can straddle the turn into the hood. An interpolated or queued case
           // still behind its back wall or outside the nominal rail opening belongs downstairs.
           const pts = logistics.network.claimIntakes[bag.carousel].feeder.pts;

@@ -70,7 +70,7 @@ export function passengerMaps(layout: Layout, plan: TerminalPlan): PassengerMap[
   }
   const gates = [...plan.holdroom.values()];
   for (const p of plan.places) {
-    const group = GROUP[p.kind];
+    const group = plan.recheck.includes(p) ? 'Terminal connections' : GROUP[p.kind];
     if (!group) continue;
     // Limit the directory to public destinations actually present in the imported layout.
     if ((p.kind === 'checkin' || p.kind === 'claim' || p.kind === 'food' || p.kind === 'shop' || p.kind === 'lounge') && p.room < 0) continue;
@@ -85,7 +85,8 @@ export function passengerMaps(layout: Layout, plan: TerminalPlan): PassengerMap[
     const room = layout.terminals.areas[p.room]?.poly;
     const belt = p.kind === 'claim' && room ? terminal2ClaimNumber(room.outer) : undefined;
     if (belt) terminal = 1;
-    const name = belt ? 'Baggage Claim ' + belt : p.kind === 'airtrain' ? 'AirTrain · ' + p.name : p.kind === 'bart' ? 'BART station connection' : p.name;
+    const name = plan.recheck.includes(p) ? 'Baggage Re-check · ' + p.area :
+      belt ? 'Baggage Claim ' + belt : p.kind === 'airtrain' ? 'AirTrain · ' + p.name : p.kind === 'bart' ? 'BART station connection' : p.name;
     const destination: MapDestination = { name, group, x: p.x, y: p.y, floor: p.floor === FLOOR.arrivals ? 'arrivals' : 'departures', room };
     if (belt && room) {
       const corners: Vec2[] = [];

@@ -1275,7 +1275,7 @@ export function buildFittings(layout: Layout, plan: TerminalPlan, queues: Readon
   for (const id of ids) {
     const place = plan.places[id];
     const queue = queues.get(id)!;
-    if (place.kind === 'checkin') kiosks(out, place, queue);
+    if (place.kind === 'checkin' && place.floor === FLOOR.landside) kiosks(out, place, queue);
     if (place.kind === 'checkin' || place.kind === 'checkpoint') boardAt(out, place, queue);
   }
   // Ticket machines where people come in from the BART station.

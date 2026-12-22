@@ -40,6 +40,14 @@ it('reconciles concessions, occupied claim slots and parked ramp teams at the mo
   const sim = new Sim(layout, {seed:7, startTime:8*3600, people:true});
   sim.warmUp(30*60, 0);
   const t = sim.terminals!, ids = new Set<number>();
+  const { connections, recheck } = opsSnapshot(sim);
+  expect(connections).toEqual(t.stats.internationalConnections);
+  expect(connections?.rechecked).toBeGreaterThan(0);
+  expect(recheck.map(d => d.area).sort()).toEqual(['A', 'G']);
+  for (const row of recheck) {
+    const q = t.queues.get(t.plan.recheck.find(d => d.area === row.area)!.id)!;
+    expect(row).toMatchObject({ open: q.openServers, desks: q.servers.length });
+  }
   const outlets = opsSnapshot(sim).concessions!;
   expect(outlets).toEqual(t.concessionSummary());
   expect(outlets.stock + outlets.unitsSold).toBe(outlets.openingStock + outlets.unitsDelivered);

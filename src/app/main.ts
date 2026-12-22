@@ -425,6 +425,17 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
   };
   const ops = createOpsPanel(WEATHER_PRESETS, {
     openBaggageRoom: viewBaggageHandling,
+    openRecheck: area => {
+      const t = sim.terminals, desk = t?.plan.recheck.find(p => p.area === area);
+      if (!t || !desk) return;
+      select(null);
+      presetId = null;
+      if (panels.map) togglePanel('map');
+      showLevel('arrivals');
+      const { x, y, heading } = desk;
+      camera.setView({ x, y, h: t.plan.heightAt(desk.floor, x, y) + 1,
+        distance: 11, bearing: 90 - heading * 180 / Math.PI + 21, tilt: 66 });
+    },
     setWeather: (id) => {
       operator.weather = id;
       sim.setWeather(weatherOf(id));

@@ -7,7 +7,13 @@ Updated: 2026-12-22
 
 ## December 22 realism and operations pass
 
-We started on main at `6ffa80b8dc5934174735e3a861cb5fa18dd6b226`. I own the scene, passenger experience, integration and release checks. The gallery worker keeps the full-resolution baseline and matching milestone views in `artifacts/gallery/`. The roads worker owns turning conflicts and yielding. The tower worker owns diversion of departures after runway closures. Neither simulation change may strand traffic, sidestep a separation rule or lose a passenger or bag.
+We started on main at `6ffa80b8dc5934174735e3a861cb5fa18dd6b226`. I own the scene, passenger experience, integration and release checks. The gallery worker presents only the latest results in `artifacts/gallery/index.html`. The roads worker owns turning conflicts and yielding. The tower worker handled runway diversions and international connections and is rebuilding the control tower. The simulation must preserve separation, account for every passenger and bag and keep traffic moving.
+
+The morning view fits all eight runway ends on desktop displays. USGS heights and Census roads now carry the Peninsula beyond the simulated city. The coastal water follows the simulation clock and wind.
+
+The boarding films use operating departures in the prepared morning. A12 shows two seated passengers vacating the row for 26F. C11 shows the seat order as the door receives each party. Gate tickets, passenger cards, the two readers and the cabin use the same seats. Real-input checks follow a passenger from the new door list. The tests cover the full fleet and the C11 turnaround, including parties joining through different readers.
+
+The international transfer path keeps the party and case IDs through reclaim, customs, the lower baggage desks, fresh screening and boarding. The two re-check lines connect to the A and G baggage halls. The forced early closure test covers rebooking and returning bags to passengers who cannot continue. The passenger day also checks the order of transfer counts and requires onward boardings and re-checked cases.
 
 The baseline shows a rectangular change of terrain at the edge of the map, repeating water, gaps between stands, blank terminal roofs and a simplified control tower. Work outward from the airport overview and approaches to the aprons, terminals and close views. Compare the same views in daylight, at dusk and at night. Exercise weather changes and runway closures while the clock runs. Keep the map, motion, lighting and camera in agreement through pauses, acceleration and changes of view.
 

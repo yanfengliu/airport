@@ -235,11 +235,17 @@ export class BaggageRamp {
     return hold;
   }
 
-  /** Bags checked at a desk at `at` for flight `visit`, by count or by their ids: down to the bag room, and on through it. */
-  accept(visit: Visit | undefined, bags: number | number[], at: number, misrouted: boolean): number[] {
+  /** Bags checked at a desk, including through-tagged cases re-checked after
+   * customs. These are transfers for the ledger, but enter the same screening
+   * line as local departures. They have already been unloaded and reclaimed. */
+  accept(visit: Visit | undefined, bags: number | number[], at: number, misrouted: boolean, fromVisitId?: number): number[] {
     const ids = typeof bags === 'number' ? Array.from({ length: bags }, () => this.caseId()) : bags;
-    this.counts.checked += ids.length;
-    this.induct(visit, ids, at, 'desk', misrouted);
+    if (fromVisitId === undefined) this.counts.checked += ids.length;
+    else {
+      this.counts.transferAccepted += ids.length;
+      if (visit && !visit.outboundCancelled && !misrouted) this.counts.sortedTransfers += ids.length;
+    }
+    this.induct(visit, ids, at, 'desk', misrouted, fromVisitId);
     return ids;
   }
 

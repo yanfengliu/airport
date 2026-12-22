@@ -593,16 +593,28 @@ const PLAIN = 18;
 const WAIT_BINS = 181;
 const WAIT_BIN = 20;
 
+/** A party keeps this ticket through passport control, reclaim and customs.
+ * Its onward flight does not control the party's movements until it is out. */
+interface InternationalConnection {
+  arrivalId: number;
+  onward: Visit;
+  desk: Place;
+  lift: StaffLink;
+  rebooked: boolean;
+}
+
 export interface TerminalStats {
   /** People, not parties. */
   departing: { created: number; boarded: number; missed: number; cancelled: number; placed: number; hurried: number };
   /** Unmatched travellers end their journey here when no onward flight fits. */
   arriving: { created: number; left: number; alreadyGone: number; unmatched: number };
   /**
-   * Passengers who change here from one flight to another without leaving the airside: counted
-   * among the departing as well, as the travellers of their onward flight.
+   * Passengers starting the onward leg, counted among the departing as well.
+   * Those from abroad join here only after clearing customs.
    */
   connecting: { created: number; boarded: number; missed: number };
+  /** Through customs. People, except rechecked which counts physical cases. */
+  internationalConnections: { booked: number; cleared: number; rechecked: number; screened: number; boarded: number; rebooked: number; missed: number; cancelled: number };
   /**
    * Departing bags: accepted cases remain pending until loaded, left behind or misrouted; a cancelled
    * flight's loaded bags are returned. Arriving bags: every one that arrives is in time collected
@@ -833,6 +845,8 @@ export class Terminals {
   private readonly onwardChoices = new Map<number, Visit[]>();
   /** A seat stays assigned on its visit even after its traveller leaves the floor. */
   private readonly connectionSeats = new WeakMap<Visit, number>();
+  /** A walker's serial survives the change of flight and cannot be reused. */
+  private readonly internationalConnections = new Map<number, InternationalConnection>();
   /** Queues by place: check-in halls, checkpoints, customs, gates. */
   readonly queues = new Map<number, ServiceQueue>();
   private readonly queueId = new Map<number, number>();
@@ -841,6 +855,7 @@ export class Terminals {
   private readonly rng: Rng;
   private readonly screenRng: Rng;
   private readonly transferRng: Rng;
+  private readonly connectionRng: Rng;
   private readonly layout: Layout;
   private readonly fieldId = new Map<number, number>();
   private readonly pointsAround = new Map<number, number[]>();
@@ -1073,6 +1088,7 @@ export class Terminals {
     this.book = book;
     this.rng = rng;
     this.transferRng = rng.fork('transfer-bags');
+    this.connectionRng = rng.fork('connections through customs');
     this.restroomRng = rng.fork('restrooms');
     this.ticketRng = rng.fork('tickets');
     this.kioskRng = rng.fork('kiosks');
@@ -1121,6 +1137,7 @@ export class Terminals {
       departing: { created: 0, boarded: 0, missed: 0, cancelled: 0, placed: 0, hurried: 0 },
       arriving: { created: 0, left: 0, alreadyGone: 0, unmatched: 0 },
       connecting: { created: 0, boarded: 0, missed: 0 },
+      internationalConnections: { booked: 0, cleared: 0, rechecked: 0, screened: 0, boarded: 0, rebooked: 0, missed: 0, cancelled: 0 },
       bags: { checked: 0, transferAccepted: 0, pendingOutbound: 0, loaded: 0, leftBehind: 0, misrouted: 0, returned: 0, offloaded: 0,
         stored: 0, onScreen: 0, searched: 0, keyed: 0, carts: 0, carted: 0, tailToTail: 0, sortedTransfers: 0, sentOn: 0, arrived: 0, delivered: 0, collected: 0, lost: 0, swept: 0, reported: 0, handedBack: 0 },
       customsExit: { cleared: 0, referred: 0, xrayed: 0, opened: 0, bags: 0 },
@@ -1646,6 +1663,7 @@ export class Terminals {
         }
         // Out of customs' lines, desks, benches and X-ray.
         this.fromAbroad.delete(person);
+        this.internationalConnections.delete(this.people.serial[person]);
         const c = this.clearing.get(person);
         if (c) this.dropClearing(person, c);
       },
@@ -2222,9 +2240,12 @@ export class Terminals {
       width = 14;
     } else if (place.kind === 'checkin') {
       servers = place.size ? Math.max(6, Math.min(20, Math.round(place.size / 20))) : 8;
-      // Counters face the hall away from the road outside, squared up to the walls of the hall.
-      const curb = this.nearestWay(place, 'curb');
-      if (curb) heading = Math.atan2(place.y - curb.y, place.x - curb.x);
+      // The re-check rows stand with their backs against the ramp walls on the
+      // road side. Upstairs passengers come in off the road and face the other way.
+      const recheck = place.floor === FLOOR.arrivals;
+      if (recheck) ({ servers, length, width } = CONFIG.travellers.recheck);
+      const curb = this.nearestWay(place, recheck ? 'pickup' : 'curb');
+      if (curb) heading = recheck ? Math.atan2(curb.y - place.y, curb.x - place.x) : Math.atan2(place.y - curb.y, place.x - curb.x);
       if (place.room >= 0) {
         const f = orient(this.layout.terminals.areas[place.room].poly);
         const base = Math.atan2(f.uy, f.ux);
@@ -2307,7 +2328,8 @@ export class Terminals {
         ? { ...this.turnToFloor(place, heading, length, width, servers, spacing), back: 0, score: 0 }
         : partner ? { heading: partner.heading, length, back: partner.back, score: Infinity } : { heading, length, back: 0, score: -Infinity };
     for (const len of place.kind === 'checkin' && !partner ? [length, length / 2] : []) {
-      for (const turn of TURNS) {
+      // A ramp wall at the back of each re-check row fixes which side its line can stand on.
+      for (const turn of place.floor === FLOOR.arrivals ? [0] : TURNS) {
         for (const back of [0, 1.5, 3, 4.5]) {
           let score = fit(heading + turn, len) - (turn === 0 ? 0 : 0.02) - back * 0.01;
           // Its desks in another's desks or another's line count against it; its line over another's
@@ -2432,6 +2454,9 @@ export class Terminals {
       const across = (i - (servers - 1) / 2) * spacing;
       const sx = rowX - uy * across;
       const sy = rowY + ux * across;
+      // At the end of a ramp wall the arrivals floor can run out partway
+      // along a mapped row. Nobody can stand at a desk over that opening.
+      if (place.floor === FLOOR.arrivals && this.plan.grids[place.floor].cellAt(sx, sy) < 0) return false;
       const dx = sx + ux * DESK_FROM_PASSENGER + uy * 0.5;
       const dy = sy + uy * DESK_FROM_PASSENGER - ux * 0.5;
       const [hl, hw] = [SIZE.desk[0] / 2, SIZE.desk[1] / 2];
@@ -2728,7 +2753,7 @@ export class Terminals {
     if (f.halfL < 3 * f.halfW) return null;
     const across = Math.atan2(f.ux, -f.uy);
     for (const other of this.plan.places) {
-      if (other === place || other.kind !== 'checkin' || other.room < 0) continue;
+      if (other === place || other.kind !== 'checkin' || other.floor !== place.floor || other.room < 0) continue;
       const g = orient(this.layout.terminals.areas[other.room].poly);
       if (g.halfL < 3 * g.halfW || Math.abs(f.ux * g.ux + f.uy * g.uy) < 0.95) continue;
       const dx = other.x - place.x;
@@ -3038,7 +3063,7 @@ export class Terminals {
       this.planned.add(visit.id);
       this.partiesOf.set(visit.id, new Set());
       const international = visit.rotation.internationalOut;
-      // The airline's connecting passengers fill the rest, coming off its arrivals airside.
+      // The airline's connecting passengers fill the rest, airside or via customs.
       let left = Math.round(visit.rotation.paxOut * (1 - (AIRLINE_BY_CODE[visit.rotation.airline]?.connecting ?? 0)));
       // Include local travellers still at home, riding, or on their way through the hall.
       this.connectionSeats.set(visit, visit.rotation.paxOut - left);
@@ -3847,6 +3872,12 @@ export class Terminals {
     if (held && held.state === 'led' && held.serial === people.serial[person]) {
       held.missed = cancelled || held.missed === true;
       return;
+    }
+    const ticket = this.internationalConnections.get(people.serial[person]);
+    if (ticket) {
+      if (this.rebook(person, ticket)) return;
+      this.stats.internationalConnections[cancelled ? 'cancelled' : 'missed'] += people.size[person];
+      this.internationalConnections.delete(people.serial[person]);
     }
     const within = this.withinRestroom(person);
     this.leaveRestroom(person);
@@ -5060,14 +5091,57 @@ export class Terminals {
     }
   }
 
-  /**
-   * A flight of the same airline that a passenger off `arrival` could change to: leaving between
-   * three quarters of an hour and four hours from now, still taking passengers, its travellers
-   * already planned, and its gate one that can be walked to from `from` without leaving the
-   * airside. The whole party needs seats before it can check bags through. The candidate
-   * departures are shared by the arriving flight. Gates, times and seat counts can change.
-   */
-  private onwardFlight(arrival: Visit, from: Place, size: number): Visit | null {
+  /** From the arrivals hall back up to check-in at one of the mapped lifts.
+   * Pick a shared landing on the two grids, clear of ropes and furniture. */
+  private transferLift(desk: Place): StaffLink | null {
+    const key = `transfer:${desk.id}`;
+    const known = this.links.get(key);
+    if (known !== undefined) return known;
+    const [below, land] = [this.plan.grids[FLOOR.arrivals], this.plan.grids[FLOOR.landside]];
+    const building = this.plan.buildingAt(desk.x, desk.y);
+    const fromDesk = this.plan.field(desk);
+    const hall = this.customsOf.get(desk.area);
+    if (!hall) return null;
+    const [x, y] = this.people.pointAt(hall.beyond);
+    const exit = below.nearestCell(x, y, below.cell * 2);
+    if (exit < 0 || fromDesk[exit] === UNREACHABLE) return null;
+    let best: Link | null = null;
+    for (const poi of this.layout.terminals.pois) {
+      if (poi.kind !== 'lift' || poi.to === undefined || this.plan.buildingAt(poi.x, poi.y) !== building) continue;
+      const near: Point = [poi.x, poi.y];
+      const link = linkNear(land, below, {
+        near, around: near, reach: land.cell * 2, beside: false,
+        ok: (c, b) => !land.extra[c] && !below.extra[b] && fromDesk[b] !== UNREACHABLE,
+      });
+      if (link && (!best || fromDesk[link.to] < fromDesk[best.to])) best = link;
+    }
+    const lift = best && this.makeLink(FLOOR.arrivals, best);
+    this.links.set(key, lift);
+    return lift;
+  }
+
+  /** Any open checkpoint will do if the party can reach it before security
+   * and the gate after it. Minimise the walk on the two sides together. */
+  private transferCheckpoint(lift: StaffLink, gate: Place): Place | undefined {
+    const toGate = this.plan.field(gate);
+    let best: Place | undefined;
+    let shortest = Infinity;
+    for (const [area, checkpoint] of this.plan.checkpoint) {
+      const exit = this.plan.exit.get(area);
+      if (!exit || this.closedCheckpoints.has(checkpoint.id)) continue;
+      const before = this.plan.field(checkpoint)[lift.cell], after = toGate[exit.cell];
+      if (before === UNREACHABLE || after === UNREACHABLE || before + after >= shortest) continue;
+      best = checkpoint;
+      shortest = before + after;
+    }
+    return best;
+  }
+
+  /** A flight of the same airline still taking passengers, its travellers
+   * already planned, and its gate reachable airside or, after customs, via
+   * a lift and a checkpoint. The whole party needs seats before it can check
+   * bags through. Gates, times and seat counts can change between parties. */
+  private onwardFlight(arrival: Visit, from: Place, size: number, lift?: StaffLink): Visit | null {
     let choices = this.onwardChoices.get(arrival.id);
     if (!choices) {
       choices = [];
@@ -5078,19 +5152,97 @@ export class Terminals {
       }
       this.onwardChoices.set(arrival.id, choices);
     }
-    const { least, most, preferred, width } = CONFIG.travellers.connection;
+    const { least, most, preferred, width } = lift ? CONFIG.travellers.internationalConnection : CONFIG.travellers.connection;
     const open = choices.filter((v) => {
       const wait = v.etd - this.now;
       if (wait < least || wait > most || departureClosed(v) || v.state === 'done' || (this.connectionSeats.get(v) ?? 0) < size) return false;
       const gate = this.holdroomOf(v);
-      return gate && this.plan.field(gate)[from.cell] !== UNREACHABLE;
+      return gate && (lift ? this.transferCheckpoint(lift, gate) : this.plan.field(gate)[from.cell] !== UNREACHABLE);
     });
     if (!open.length) return null;
     // A uniform choice with the seat limit shifted the median wait to 152
     // minutes. The broad preference gives 137 across six held-out days.
-    const selected = this.rng.weighted(open, v => 1 / (1 + ((v.etd - this.now - preferred) / width) ** 2));
+    const selected = (lift ? this.connectionRng : this.rng).weighted(open, v => 1 / (1 + ((v.etd - this.now - preferred) / width) ** 2));
     this.connectionSeats.set(selected, this.connectionSeats.get(selected)! - size);
     return selected;
+  }
+
+  /** Book before reclaim. The original flight and party still own the cases
+   * on the inbound carts, claim belt, walk to customs and any secondary search. */
+  private bookThroughCustoms(person: number, arrival: Visit, hall: Place): void {
+    if (!this.connectionRng.chance(AIRLINE_BY_CODE[arrival.rotation.airline]?.connecting ?? 0)) return;
+    const desk = this.plan.recheck.find((p) => p.area === hall.area);
+    const lift = desk && this.transferLift(desk);
+    const size = this.people.size[person];
+    const onward = lift && this.onwardFlight(arrival, hall, size, lift);
+    if (!desk || !lift || !onward) {
+      this.stats.arriving.unmatched += size;
+      return;
+    }
+    this.internationalConnections.set(this.people.serial[person], { arrivalId: arrival.id, onward, desk, lift, rebooked: false });
+    this.stats.internationalConnections.booked += size;
+  }
+
+  /** The declaration desk or the secondary room has released this party.
+   * Change the flight of the existing walker. Only cases actually collected
+   * come along to the re-check counter, including separately reclaimed odd items. */
+  private throughCustoms(person: number, ticket: InternationalConnection): void {
+    const p = this.people, size = p.size[person], serial = p.serial[person];
+    const carried = this.reclaim.partyCases(serial, this.now).filter((bag) => bag.carried && !bag.lost).map((bag) => bag.id);
+    if (carried.length) p.departureCases.set(person, carried);
+    this.reclaim.forget(serial);
+    this.bags[person] = carried.length;
+    p.luggage[person] = Math.min(LUGGAGE_SHOWN, carried.length);
+    this.activityPlace[person] = -1;
+    this.carouselOf[person] = -1;
+    p.visit[person] = ticket.onward.id;
+    p.flags[person] = KIND.departing | CONNECTING | (ticket.onward.rotation.internationalOut ? INTERNATIONAL : 0);
+    this.stats.arriving.left += size;
+    this.stats.departing.created += size;
+    this.stats.connecting.created += size;
+    this.stats.internationalConnections.cleared += size;
+    if (!this.toOnwardFlight(person, ticket)) this.missed(person, ticket.onward.outboundCancelled);
+  }
+
+  /** At customs exit, and again if the airline can protect a missed party
+   * on a later flight before taking its bags. Never put cases on a closed flight. */
+  private toOnwardFlight(person: number, ticket: InternationalConnection): boolean {
+    const { onward, desk, lift } = ticket, timing = CONFIG.travellers.internationalConnection;
+    const bags = this.bags[person];
+    const remaining = this.partiesOf.get(onward.id);
+    if (!remaining || departureClosed(onward) || onward.state === 'done' || onward.etd - this.now < (bags ? timing.withBags : timing.cabinOnly)) return false;
+    const gate = this.holdroomOf(onward);
+    const checkpoint = gate && this.transferCheckpoint(lift, gate);
+    if (!checkpoint) return false;
+    remaining.add(person);
+    const steps: number[] = [];
+    if (bags) steps.push(...this.entryWay(desk), STEP.queue, this.queueAt(desk));
+    steps.push(STEP.walk, lift.outField, STEP.point, lift.back, STEP.wait, Math.round(this.connectionRng.range(...timing.lift)), STEP.floor, FLOOR.landside,
+      ...this.entryWay(checkpoint), STEP.queue, this.queueAt(checkpoint), STEP.walk, this.airsideField(checkpoint), STEP.floor, FLOOR.airside, STEP.notify, EVENT.airside);
+    this.people.setScript(person, steps);
+    return true;
+  }
+
+  /** Before a party hands over its bags the airline can still move it to
+   * the next reachable flight for its destination with seats for everyone. */
+  private rebook(person: number, ticket: InternationalConnection): boolean {
+    if (ticket.rebooked || this.people.floor[person] !== FLOOR.arrivals || this.checkedBags(person).length) return false;
+    const old = ticket.onward, size = this.people.size[person];
+    const alternatives = [...this.book.visits.values()].filter((v) =>
+      v !== old && v.id !== ticket.arrivalId && v.rotation.airline === old.rotation.airline && v.rotation.to === old.rotation.to &&
+      v.etd > old.etd && v.etd <= this.now + CONFIG.travellers.internationalConnection.most && (this.connectionSeats.get(v) ?? 0) >= size);
+    for (const onward of alternatives.sort((a, b) => a.etd - b.etd)) {
+      const replacement = { ...ticket, onward, rebooked: true };
+      if (!this.toOnwardFlight(person, replacement)) continue;
+      this.partiesOf.get(old.id)?.delete(person);
+      this.connectionSeats.set(old, (this.connectionSeats.get(old) ?? 0) + size);
+      this.connectionSeats.set(onward, this.connectionSeats.get(onward)! - size);
+      this.internationalConnections.set(this.people.serial[person], replacement);
+      this.people.visit[person] = onward.id;
+      this.stats.internationalConnections.rebooked += size;
+      return true;
+    }
+    return false;
   }
 
   private spawnArriving(visit: Visit, size: number, passage?: Passage, pastBooth?: [number, number], landing?: LandingParty): void {
@@ -5130,7 +5282,7 @@ export class Terminals {
       this.stats.arriving.unmatched += size;
     }
     // From a gate with no customs hall of its own, international passengers are bussed to the
-    // nearest one, and leave the building from there.
+    // nearest one, including those changing planes.
     const start = arrivalStart(this.plan, holdroom, international);
     const area = start.area;
     const id = pastBooth
@@ -5150,6 +5302,7 @@ export class Terminals {
     const customs = international ? this.plan.customs.get(area) ?? [...this.plan.customs.values()][0] : undefined;
     let entrancePlace: Place | undefined;
     if (customs) {
+      if (this.customsOf.has(area)) this.bookThroughCustoms(id, visit, customs);
       if (!pastBooth) {
         if (start.floor !== customs.floor) steps.push(...this.sterileEntry(start));
         steps.push(...this.entryWay(customs), STEP.queue, this.queueAt(customs));
@@ -5267,6 +5420,7 @@ export class Terminals {
     visit.boarded += people.size[person];
     this.stats.departing.boarded += people.size[person];
     if (people.flags[person] & CONNECTING) this.stats.connecting.boarded += people.size[person];
+    if (this.internationalConnections.delete(people.serial[person])) this.stats.internationalConnections.boarded += people.size[person];
     this.partiesOf.get(visit.id)?.delete(person);
     this.shopPlans.delete(person);
     this.receipts.delete(person);
@@ -5517,6 +5671,11 @@ export class Terminals {
         }
         // From abroad: through customs first.
         if (this.toCustoms(person)) return;
+        const ticket = this.internationalConnections.get(people.serial[person]);
+        if (ticket) {
+          this.throughCustoms(person, ticket);
+          return;
+        }
         people.flags[person] |= LEAVING;
         this.activityPlace[person] = -1;
         this.carouselOf[person] = -1;
@@ -5600,17 +5759,25 @@ export class Terminals {
       return;
     }
     if (place?.kind === 'checkpoint') {
+      if (this.internationalConnections.has(this.people.serial[person])) this.stats.internationalConnections.screened += this.people.size[person];
       this.screen(person, place, server);
       return;
     }
     if (!place || place.kind !== 'checkin') return;
     // Bags go down to the bag room: screened, sorted to their flight's make-up and out to the aircraft in time, or not.
     const bags = this.bags[person];
+    const visit = this.book.visits.get(this.people.visit[person]);
+    const ticket = this.internationalConnections.get(this.people.serial[person]);
+    const carried = this.people.departureCases.get(person);
+    if (ticket && (visit !== ticket.onward || carried?.length !== bags || departureClosed(visit) || visit.etd - this.now < CONFIG.travellers.internationalConnection.withBags)) {
+      this.missed(person, ticket.onward.outboundCancelled);
+      return;
+    }
     this.people.luggage[person] = 0;
     if (!bags) return;
     this.dropped.push(this.now, place.id, server, bags);
-    const visit = this.book.visits.get(this.people.visit[person]);
-    const ids = this.ramp.accept(visit, this.people.departureCases.get(person) ?? bags, this.now, this.rng.chance(0.002));
+    const ids = this.ramp.accept(visit, carried ?? bags, this.now, (ticket ? this.connectionRng : this.rng).chance(0.002), ticket?.arrivalId);
+    if (ticket) this.stats.internationalConnections.rechecked += ids.length;
     this.people.departureCases.delete(person);
     if (visit) this.checked(visit, person, ids);
     for (let i = 0; i < ids.length; i++) {
@@ -5618,7 +5785,7 @@ export class Terminals {
       this.checkinCases.push({id:ids[i], at, place:place.id, server});
       const prev = this.caseOwners.get(ids[i]);
       if (prev) { prev.checkinPlace = place.id; prev.checkinServer = server; }
-      if (visit) this.baggageLogistics.onCheckinDrop(ids[i], visit.id, place.id, server, at);
+      if (visit) this.baggageLogistics.onCheckinDrop(ids[i], visit.id, place.id, server, at, ticket?.arrivalId);
     }
     this.bags[person] = 0;
   }
@@ -6021,6 +6188,7 @@ export class Terminals {
       case 'checkpoint':
         return serviceTime(SERVICE.checkpoint, size, this.rng);
       case 'checkin':
+        if (place.floor === FLOOR.arrivals) return serviceTime(SERVICE.recheck, this.bags[person], this.connectionRng);
         return serviceTime(SERVICE.checkin, this.bags[person], this.rng);
       case 'customs':
         return serviceTime(SERVICE.customs, size, this.rng);
@@ -6143,7 +6311,9 @@ export class Terminals {
       if (place.kind === 'holdroom') continue;
       let people = 0;
       for (const p of queue.line) people += this.people.size[p] || 1;
-      const mean = place.kind === 'checkpoint' ? STAFFING.mean.checkpoint : place.kind === 'checkin' ? STAFFING.mean.checkin : STAFFING.mean.customs;
+      const mean = place.kind === 'checkpoint' ? STAFFING.mean.checkpoint
+        : place.kind === 'checkin' ? (place.floor === FLOOR.arrivals ? meanService(SERVICE.recheck, 1) : STAFFING.mean.checkin)
+        : STAFFING.mean.customs;
       // A closed checkpoint takes nobody new, but works through whoever is in line, then shuts.
       const least = this.closedCheckpoints.has(placeId) ? (people > 0 ? 1 : 0) : night ? STAFFING.leastAtNight : STAFFING.least;
       queue.setOpen(openNext(queue.openServers, countersFor({ target: STAFFING.target, least, most: queue.servers.length }, people, mean)));
@@ -7965,7 +8135,8 @@ export class Terminals {
     // ---- Passenger -------------------------------------------------------------
     const kind = this.kind(id);
     const flags = p.flags[id];
-    const connecting = (flags & CONNECTING) !== 0;
+    const ticket = this.internationalConnections.get(serial);
+    const connecting = (flags & CONNECTING) !== 0 || !!ticket;
     const missed = (flags & MISSED) !== 0;
     const leaving = (flags & LEAVING) !== 0;
     const visitId = p.visit[id] >= 0 ? p.visit[id] : null;
@@ -8074,7 +8245,7 @@ export class Terminals {
       headingTo = brief ? `${brief.flight} (Gate ${brief.gate})` : 'Aircraft cabin';
     } else if (p.bridge[id] === BRIDGE_FLOW.arriving) {
       doing = `Deplaning ${brief ? brief.flight : 'aircraft'} via jet bridge`;
-      headingTo = connecting && brief ? `Connecting Gate ${brief.gate}` : (flags & INTERNATIONAL) ? 'Customs & Immigration' : 'Baggage Claim / Exit';
+      headingTo = ticket ? 'Passport control' : connecting && brief ? `Connecting Gate ${brief.gate}` : (flags & INTERNATIONAL) ? 'Customs & Immigration' : 'Baggage Claim / Exit';
     } else if (heldAside && heldAside.state !== 'chosen') {
       const at = this.formatPlacePost(heldAside.place, -1);
       doing = heldAside.state === 'waiting' ? `Kept back at ${at}: a bag opened, the police called` : p.act[id] === ACT.away ? `Held by the police at ${at}` : `Led away by the police at ${at}`;
@@ -8090,7 +8261,7 @@ export class Terminals {
     } else if (activeQueue) {
       const served = p.act[id] === ACT.served;
       if (activeQueue.kind === 'checkin') {
-        doing = served ? `Checking bags at ${activeQueue.name} desk` : `Queuing at ${activeQueue.name}`;
+        doing = served ? (ticket ? 'Re-checking bags for the connecting flight' : `Checking bags at ${activeQueue.name} desk`) : `Queuing at ${activeQueue.name}`;
         headingTo = brief ? `Security → Gate ${brief.gate}` : 'Security checkpoint';
       } else if (activeQueue.kind === 'checkpoint') {
         const at = this.formatPlacePost(activeQueue, -1);
@@ -8125,7 +8296,7 @@ export class Terminals {
       } else {
         doing = `Joining the Customs declarations line (${area})`;
       }
-      headingTo = exitDestination();
+      headingTo = ticket ? (this.reclaim.passengerCases(serial, now).length ? ticket.desk.name : 'Connecting flights → Security') : exitDestination();
     } else if (collect) {
       doing = collect.waiting ? `Waiting for offloaded bags at ${collect.office.place.name} Baggage Service Office` : `Heading to ${collect.office.place.name} Baggage Service Office for offloaded bags`;
       headingTo = `${collect.office.place.name} Baggage Service Office`;
@@ -8181,6 +8352,9 @@ export class Terminals {
         else if (waiting || p.act[id] === ACT.wait) doing = brief ? `Waiting near Gate ${brief.gate}` : 'Waiting at gate';
         else doing = (flags & HURRIED) ? `Hurrying to Gate ${brief?.gate ?? ''}` : brief ? `Walking to Gate ${brief.gate}` : 'Walking through concourse';
         headingTo = brief ? `Gate ${brief.gate} (${brief.route})` : 'Departure gate';
+      } else if (ticket && p.floor[id] === FLOOR.arrivals) {
+        doing = this.bags[id] > 0 ? 'Walking to baggage re-check' : p.act[id] === ACT.wait ? 'Waiting for the elevator to departures' : 'Walking to the elevator to departures';
+        headingTo = this.bags[id] > 0 ? ticket.desk.name : brief ? `Security → Gate ${brief.gate}` : 'Security checkpoint';
       } else {
         doing = this.bags[id] > 0 ? 'Walking to airline check-in' : 'Walking to security checkpoint';
         headingTo = this.bags[id] > 0 ? 'Airline check-in' : brief ? `Security → Gate ${brief.gate}` : 'Security checkpoint';
@@ -8189,7 +8363,10 @@ export class Terminals {
       doing = (flags & INTERNATIONAL) ? 'Walking toward Customs & Immigration' : 'Walking from gate to arrivals hall';
       headingTo = (flags & INTERNATIONAL) ? 'Customs & Immigration' : exitDestination();
     }
+    if (ticket && kind === KIND.arriving) headingTo += ` → ${ticket.onward.rotation.depFlight} to ${ticket.onward.rotation.to}`;
 
+    const pass = visit && this.outboundCabins.get(visit)?.passFor(serial);
+    const assigned = pass?.routes[index]?.seat;
     return {
       serial,
       personId: id,
@@ -8430,8 +8607,6 @@ export class Terminals {
       return null;
     }
 
-    const pass = visit && this.outboundCabins.get(visit)?.passFor(serial);
-    const assigned = pass?.routes[index]?.seat;
     return {
       id,
       tagLabel,

@@ -43,6 +43,7 @@ import { GATE_SIGN_MODEL, gateSignFaces, gateSigns } from './gate-signs.ts';
 import { baggageServiceFaces, baggageServicePanels } from './baggage-service.ts';
 import { galleryEntrances } from './gallery-entrances.ts';
 import { customsSigns } from './customs-signs.ts';
+import { connectionSigns } from './connection-signs.ts';
 import { merchandiseGlass, merchandisePlacement, shopMerchandise } from './shop-merchandise.ts';
 import { reserveShopRegisters, shopRegisters } from './shop-register.ts';
 import { HEADER_HEIGHT, shopSections, type ShopFront } from './shop-section.ts';
@@ -900,6 +901,8 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     if (lv === 'down') {
       displays = claimDisplays(terminals, own);
       if (displays) { groups.down.add(displays.mesh); detail.push(displays.mesh); }
+      const signs = connectionSigns(terminals, own);
+      if (signs) { groups.down.add(signs); detail.push(signs); }
     } else {
       readers = boardingReaders(terminals, own);
       if (readers) { groups.up.add(readers.mesh); detail.push(readers.mesh); }
@@ -957,7 +960,10 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
 
   // ---- what moves: bags and trays ---------------------------------------------------------
   const claimBags = new LuggageBatches(models, 'interior-claim-bags', BAGS_ON_CAROUSEL * Math.max(1, fittings.carousels.length));
-  const checkinBags = new LuggageBatches(models, 'interior-checkin-bags', BAGS_AT_CHECKIN);
+  const deskBags = {
+    up: new LuggageBatches(models, 'interior-checkin-bags', BAGS_AT_CHECKIN),
+    down: new LuggageBatches(models, 'interior-recheck-bags', BAGS_AT_CHECKIN),
+  };
   const checkinBelt = new CheckinBelt(models.get(MODEL_OF.desk!)?.geometry);
   const trayBuilder = new MeshBuilder();
   box(trayBuilder, 0, 0, 0, 0.1, 0.3, 0.22, 0, rgb(0x8f959c), rgb(0x9fa5ab));
@@ -1009,7 +1015,9 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       groups[lv].add(shade);
       detail.push(shade);
     }
-    if (lv === 'up') groups.up.add(checkinBags.group, buildCheckinCollectors(network, models), trays);
+    const checkins = network.checkins.filter(c => level(plan.places[c.placeId].floor) === lv);
+    groups[lv].add(deskBags[lv].group, buildCheckinCollectors({ checkins }, models, lv === 'up' ? 'departures' : 'arrivals'));
+    if (lv === 'up') groups.up.add(trays);
     else groups.down.add(claimBags.group, buildClaimFeeders(network, models), ...galleryEntrances(terminals, material));
   };
   const ready = new Set<InsideLevel>();
@@ -1086,15 +1094,16 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
         });
         claimBags.end();
       }
-      if (!ready.has('departures') || !groups.up.visible) return;
-      if (near) cups?.update(world.people, Math.floor(time / CONFIG.dt));
-      if (checkinBags.available) {
+      const floor = groups.up.visible ? 'up' : 'down';
+      const checkinBags = deskBags[floor];
+      if (groups[floor].visible && checkinBags.available) {
         // Each receipt is visible from its own release at the desk onto the transverse rear conveyor.
         checkinBags.begin();
         for (const item of world.recentCheckinCases()) {
           const age = time - item.at;
           if (age < 0 || age > 6) continue;
           const place = world.plan.places[item.place];
+          if (level(place.floor) !== floor) continue;
           const server = world.queues.get(place.id)?.servers[item.server];
           if (!server) continue;
           const shape = checkedGeometry(models, item.id);
@@ -1106,6 +1115,8 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
         }
         checkinBags.end();
       }
+      if (!ready.has('departures') || !groups.up.visible) return;
+      if (near) cups?.update(world.people, Math.floor(time / CONFIG.dt));
       // The trays on each lane's belt: what those going through it have put on it, from when they
       // come to the belt until they take their things off its far end (`Terminals.beltTrays`).
       world.beltTrays(time, riding);

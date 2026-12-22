@@ -27,7 +27,7 @@ import { courtyard3 } from '../../shared/courtyard3.ts';
 import type { ClosedRoom, IndoorFloor, IndoorWall, Layout, PolygonData } from '../../shared/layout.ts';
 import { cutDoorways, pockets } from './doorways.ts';
 import { CONFIG } from '../config.ts';
-import { insidePolygon, withinAny } from './fittings.ts';
+import { DESK_FROM_PASSENGER, insidePolygon, orient, SIZE, withinAny } from './fittings.ts';
 import { NavGrid, UNREACHABLE } from '../behaviour/walking/grid.ts';
 
 /** The walkable floors, by index into `grids`. */
@@ -213,6 +213,8 @@ export interface TerminalPlan {
   claim: Map<string, { domestic: Place; international: Place }>;
   /** Check-in halls by airline code. */
   checkin: Map<string, Place[]>;
+  /** Through-tagged bags go back to the airline here, on arrivals outside customs. */
+  recheck: Place[];
   /** Ways in and out of the terminals by kind, with the terminal area each is nearest. */
   ways: Place[];
   /**
@@ -1052,6 +1054,31 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
     if (place) down.set(letter, place);
   }
 
+  // The two narrow rows by the International Hall ramps take bags off connecting
+  // passengers. Their desks are on arrivals and never assigned to local departures.
+  const recheck: Place[] = [];
+  layout.terminals.areas.forEach((a, room) => {
+    if (a.kind !== 'checkin' || !/re-check/i.test(a.name ?? '')) return;
+    const [x, y] = centroid(a.poly);
+    const distance = (p: Place) => Math.hypot(p.x - x, p.y - y);
+    const hall = [...customs.values()].sort((a, b) => distance(a) - distance(b))[0];
+    // The room extends over a rising road. Centre the row on the nearest
+    // part of its strip with clear floor for every desk and its back wall.
+    const grid = grids[FLOOR.arrivals], f = orient(a.poly);
+    const half = CONFIG.travellers.recheck.servers * SIZE.desk[0] / 2 + 1;
+    const back = DESK_FROM_PASSENGER + SIZE.desk[1] / 2 + 0.35;
+    const cell = grid.nearestCell(x, y, f.halfL, (k) => {
+      const [cx, cy] = [grid.cx[k], grid.cy[k]];
+      if (!insidePolygon(a.poly, cx, cy)) return false;
+      for (let along = -half; along <= half; along++) for (const across of [-back, 0, back]) {
+        if (!paving.clear(cx + f.ux * along - f.uy * across, cy + f.uy * along + f.ux * across, heights[FLOOR.arrivals][k], 0.8)) return false;
+      }
+      return true;
+    });
+    if (cell < 0) return;
+    const place = add('checkin', a.name!, FLOOR.arrivals, grid.cx[cell], grid.cy[cell], { area: hall?.area ?? '', size: area(a.poly), room });
+    if (place) recheck.push(place);
+  });
   const fields = new Map<number, Uint16Array>();
   return {
     walls,
@@ -1083,6 +1110,7 @@ function planOf(layout: Layout, airlines: readonly { code: string; areas: readon
     holdroom,
     claim,
     checkin,
+    recheck,
     ways,
     fields,
   };

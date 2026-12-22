@@ -1276,7 +1276,10 @@ export function buildBaggageNetwork(
     const serverOffsets = serverExits.map((ex) => hypot(ex.x - first.x, ex.y - first.y));
 
     // Gentle glass-walled decline chute (<= 16° slope) drops smoothly in arc-length from Departures to sub-deck mezzanine.
-    const chuteMid2D: Pt3 = { x: collectorEnd.x + c * 1.6 + lx * 1.4, y: collectorEnd.y + s * 1.6 + ly * 1.4, h: collectorEnd.h };
+    const recheck = place.floor === FLOOR.arrivals;
+    const chuteMid2D: Pt3 = recheck
+      ? { x: collectorEnd.x + lx * 0.8, y: collectorEnd.y + ly * 0.8, h: collectorEnd.h }
+      : { x: collectorEnd.x + c * 1.6 + lx * 1.4, y: collectorEnd.y + s * 1.6 + ly * 1.4, h: collectorEnd.h };
     const headerEntry = hallPt(hall.x, hall.y, hall.h, hall.heading, -hall.halfL - 3.5, -2.0, BELT_DH);
     const dropDx = headerEntry.x - chuteMid2D.x;
     const dropDy = headerEntry.y - chuteMid2D.y;
@@ -1284,8 +1287,10 @@ export function buildBaggageNetwork(
     const isIntlMain = floorH >= 10.0;
     let chuteTargetH = isIntlMain ? 11.4 : Math.max(5.2, floorH - 1.55);
     const chuteRun = Math.max(8.0, Math.abs(collectorEnd.h - chuteTargetH) / 0.24 + 3.0);
-    const rawFootX = chuteMid2D.x + (dropDx / dropDist) * chuteRun;
-    const rawFootY = chuteMid2D.y + (dropDy / dropDist) * chuteRun;
+    // The lower rows back directly onto the glass around the rising roads.
+    // Run the decline away from the ramp before turning for the bag room.
+    const rawFootX = chuteMid2D.x + (recheck ? -c : dropDx / dropDist) * chuteRun;
+    const rawFootY = chuteMid2D.y + (recheck ? -s : dropDy / dropDist) * chuteRun;
     while (chuteTargetH < 15.5 && !paving.clear(rawFootX, rawFootY, chuteTargetH, 0.9)) chuteTargetH += 0.5;
     const chute2D = smoothPath3D(buildPath3D([collectorEnd, chuteMid2D, { x: rawFootX, y: rawFootY, h: collectorEnd.h }]), 0.9, 5);
     const chutePts: Pt3[] = chute2D.pts.map((pt, idx) => {

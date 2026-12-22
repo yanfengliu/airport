@@ -116,6 +116,7 @@ const s = t.stats;
 const a = t.audit();
 console.log(`bags: ${JSON.stringify(s.bags)}`);
 console.log(`customs at the way out: ${JSON.stringify(s.customsExit)}`);
+console.log(`connections through customs: ${JSON.stringify(s.internationalConnections)}`);
 const idle = t.idleBelts();
 console.log(`reclaim belts: ${t.fittings.carousels.length - idle.length} of ${t.fittings.carousels.length} brought bags round${idle.length ? `; none came onto ${idle.join(', ')}` : ''}`);
 console.log(`takings: ${Object.entries(s.takings).map(([k, v]) => `${k} $${Math.round(v)}`).join(', ')}`);
@@ -174,6 +175,10 @@ if (hours >= 24 && (c.xrayed === 0 || c.opened === 0)) failures.push('no bags lo
 if (c.xrayed + c.opened > c.referred || c.bags < c.xrayed + c.opened) failures.push('more parties through secondary than were sent, or fewer bags looked in than parties');
 if (share(s.departing.missed, s.departing.boarded + s.departing.missed) >= 0.02) failures.push('2% or more missed their flight');
 if (share(s.connecting.missed, s.connecting.boarded + s.connecting.missed) >= 0.02) failures.push('2% or more missed their connection');
+const through = s.internationalConnections;
+if (hours >= 24 && (!through.rechecked || !through.boarded)) failures.push('no re-checked bags or onward boardings after customs');
+if (through.cleared > through.booked || through.screened > through.cleared || through.boarded > through.screened ||
+    through.boarded + through.missed + through.cancelled > through.cleared) failures.push('inconsistent onward journeys through customs');
 // Over a whole day bags go through the bag room's make-ups on carts, some through its early store,
 // and bags changing planes both ways, sorted and straight across: they only waited, until 3 December.
 if (hours >= 24 && (b.carts === 0 || b.stored === 0 || b.tailToTail === 0 || b.sortedTransfers === 0)) failures.push('no bags out of the make-ups on carts, kept in the early bag store, or changing planes both ways');

@@ -562,6 +562,21 @@ try {
 
   // Clicking a real passenger, a real staff member, a claim-belt suitcase, and a BHS bag & baggage worker opens grounded inspector cards.
   await page.click('[data-speed="0"]');
+  for (const area of ['A', 'G']) {
+    await page.click('[data-recheck="' + area + '"]');
+    await page.waitForFunction(() => window.__sfo.settled());
+    const connected = await page.evaluate(letter => {
+      const sim = window.__sfo.sim(), desk = sim.terminals.plan.recheck.find(d => d.area === letter);
+      const view = window.__sfo.view(), visible = new Set();
+      window.__sfo.stage.scene.traverseVisible(o => visible.add(o.name));
+      return desk && Math.hypot(desk.x - view.x, desk.y - view.y) < 0.2 && window.__sfo.layers().arrivals &&
+        visible.has('interior-connecting-flights') && visible.has('baggage-recheck-collectors') &&
+        !visible.has('baggage-checkin-collectors');
+    }, area);
+    await check('Operations finds re-check ' + area + ' on the arrivals floor', connected);
+  }
+  await page.click('[data-preset="terminals"]');
+  await page.waitForFunction(() => window.__sfo.settled());
   await page.click('[data-inside="departures"]');
   await run(400);
   const samplePassenger = await page.evaluate(() => {
