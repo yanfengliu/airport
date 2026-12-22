@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { QueueFormation } from '../src/render/dynamic/queue-formation.ts';
+import { Obstacles } from '../src/sim/behaviour/walking/obstacles.ts';
 import { People, ROLE } from '../src/sim/terminal/people.ts';
 import { FLOOR } from '../src/sim/terminal/plan.ts';
 import { ServiceQueue } from '../src/sim/terminal/queue.ts';
@@ -18,6 +19,9 @@ it('checks the actual roller, both walkers, post bases and belts around an 88 de
 });
 
 it('rediscovers the hardware and shin crossings with the queue guide disabled', () => {
+  // Isolate the physical posts first. Restore the walking grid's virtual
+  // closure in the next test to exercise the distinct entrance defect.
+  const opening = vi.spyOn(ServiceQueue.prototype, 'firstLaneBack').mockReturnValue([]);
   const bypass = vi.spyOn(QueueFormation.prototype, 'follow').mockReturnValue(undefined);
   try {
     const run = recordQueue();
@@ -26,7 +30,51 @@ it('rediscovers the hardware and shin crossings with the queue guide disabled', 
     expect(run.contacts.companion).toEqual([]);
   } finally {
     bypass.mockRestore();
+    opening.mockRestore();
   }
+});
+
+it('detects a companion snapping through the leader when the virtual closure blocks the entry', () => {
+  const closed = vi.spyOn(QueueFormation.prototype, 'entering').mockImplementation(level => level);
+  try {
+    const run = recordQueue();
+    expect(run.speed).toBeGreaterThan(5);
+    expect(run.contacts.companion.length).toBeGreaterThan(0);
+    expect(run.contacts.post.length).toBeGreaterThan(0);
+  } finally {
+    closed.mockRestore();
+  }
+});
+
+it('keeps a wheeled duffel clear of both pairs of legs and a hard equipment case above the floor', () => {
+  const rolling = recordQueue(false, false, 1);
+  const carried = recordQueue(false, false, 3);
+  expect(rolling.carried).toBe(false);
+  expect(carried.carried).toBe(true);
+  const problems = () => [...judgeQueue('duffel', rolling), ...judgeQueue('equipment', carried)]
+    .filter(f => f.severity !== 'pass').map(f => f.check);
+  expect(problems()).toEqual([]);
+  rolling.contacts.companion.push(164);
+  carried.clearance = -.004;
+  expect(problems()).toEqual(['Crossing the companion', 'Case grip and ground clearance (mm)']);
+});
+
+it('admits a party through its own short entrance while preserving the real walls and other queues', () => {
+  const formation = new QueueFormation();
+  const q = new ServiceQueue({ x: 0, y: 0, length: 18, width: 10, heading: 0 }, []);
+  const level = new Obstacles();
+  const [x, y, u, v] = q.firstLaneBack();
+  const mid = (y + v) / 2;
+  level.add(x, y, u, v);
+  level.add(x, v, u, v + 4);
+  const entry = formation.entering(level, q, x, mid);
+  const crosses = (walls: Obstacles, h: number) => walls.crosses(x - 1, h, x + 1, h);
+  expect(crosses(entry, mid)).toBe(false);
+  expect(crosses(level, mid)).toBe(true);
+  expect(crosses(entry, v + .4)).toBe(true);
+  expect(formation.entering(level, q, x + 8, mid)).toBe(level);
+  level.add(x + .5, y, x + .5, v);
+  expect(crosses(formation.entering(level, q, x, mid), mid)).toBe(true);
 });
 
 function setup(size: number, jitter = 36878) {

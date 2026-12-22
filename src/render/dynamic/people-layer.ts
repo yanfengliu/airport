@@ -823,9 +823,7 @@ export class PeopleLayer {
       // knot standing about; the way drawn moved towards it, and the way faced.
       // What stands on their floor, for a party of two and more on it: not for one in its seats, on
       // a bridge or out of doors, whose places are laid out for them.
-      const level = size >= 2 && !sitting && !people.bridge[id] && !people.curb[id] ? people.obstacles?.[people.floor[id]] : undefined;
-      // How near the party's own point is to any of it: its members keep as clear, up to half a body.
-      const need = level ? Math.min(MEMBER_CLEAR, level.clearance(x, y, MEMBER_CLEAR)) : 0;
+      let level = size >= 2 && !sitting && !people.bridge[id] && !people.curb[id] ? people.obstacles?.[people.floor[id]] : undefined;
       // Their bags are not with them while they ride a security lane's belt; and what they do with
       // their hands meanwhile, as long as the simulation says.
       const luggage = this.claims?.thingsOnBelt?.(id, this.time) ? 0 : Math.max(people.cabinLuggage[id], people.luggage[id]);
@@ -874,6 +872,9 @@ export class PeopleLayer {
       const lane = queued && luggage && people.queue[id] >= 0 && people.role[id] === ROLE.passenger
         && !(atTill || scan || turn || sitting || people.bridge[id] || people.curb[id] || owned?.length || people.readerWalk(id))
         ? this.queueFormation.follow(people, id, alpha, this.time, fresh, facing) : undefined;
+      if (level && lane?.direct) level = this.queueFormation.entering(level, lane.queue, x, y);
+      // How near the party's own point is to any of it: its members keep as clear, up to half a body.
+      const need = level ? Math.min(MEMBER_CLEAR, level.clearance(x, y, MEMBER_CLEAR)) : 0;
       const depth = lane || (pair && queued) ? Math.min(PAIR_DEPTH, people.room(id) / size) : pair ? PAIR_DEPTH : 0.62;
       let anySeatActive = false;
       // Pass 1: advance each member's independent world position, turning speed, turning radius,
@@ -1150,7 +1151,7 @@ export class PeopleLayer {
               gaitModel = crowd.gait({
                 key: carryOnKey(serial, member), time: this.time, x: px, y: py, face, size: bodyScale,
                 clip: gaitClip, phase: gaitPhase, stride: pose.traits.gaitStride * (queued ? stride : 1),
-                tow,
+                style, tow,
                 speed: size === 1 ? partySpeed : pose.speed,
                 walking: memberWalking, running: gaitClip === 'run' || gaitClip === 'pullRightRun',
               }, frame, weight);

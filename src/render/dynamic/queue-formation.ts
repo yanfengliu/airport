@@ -1,5 +1,6 @@
 // A party is one simulation point. Guide each walker and their case around
 // the inside of the same queue, using only the positions already visited.
+import { Obstacles } from '../../sim/behaviour/walking/obstacles.ts';
 import type { People } from '../../sim/terminal/people.ts';
 import { LANE_WIDTH, ROPE_FOOT, ROUND_OUT, SPACING, TURN_IN, type ServiceQueue } from '../../sim/terminal/queue.ts';
 import { ease } from '../models/cabin-rig.ts';
@@ -167,12 +168,37 @@ class Trail {
 /** Release a trail as soon as its party leaves the near pass. */
 export class QueueFormation {
   private readonly paths = new Map<number, Trail>();
+  private readonly entries = new WeakMap<ServiceQueue, { level: Obstacles; version: number; open: Obstacles; ax: number; ay: number }>();
   private frame = 0;
 
   begin() { this.frame++; }
 
   end() {
     for (const [id, path] of this.paths) if (path.seen !== this.frame) this.paths.delete(id);
+  }
+
+  // The walking grid closes the back of the first lane to passers-by.
+  // A short queue admits its own parties there. Until the last companion
+  // steps through, keep all real obstacles and omit just that virtual edge.
+  entering(level: Obstacles, queue: ServiceQueue, x: number, y: number) {
+    if (queue.lanes < 2) return level;
+    const cached = this.entries.get(queue);
+    if (cached?.level === level && cached.version === level.version) {
+      return Math.abs(x - cached.ax) <= 4 && Math.abs(y - cached.ay) <= 4 ? cached.open : level;
+    }
+    const [ax, ay, bx, by] = queue.firstLaneBack();
+    // Four people, their stagger, and shoulder clearance fit inside
+    // the extra five metres. A segment may appear in several buckets.
+    const open = new Obstacles(), seen = new Set<string>();
+    level.each(ax - 9, ay - 9, ax + 9, ay + 9, (a, b, c, d) => {
+      if (a === ax && b === ay && c === bx && d === by) return;
+      const key = [a, b, c, d].join(',');
+      if (seen.has(key)) return;
+      seen.add(key);
+      open.add(a, b, c, d);
+    });
+    this.entries.set(queue, { level, version: level.version, open, ax, ay });
+    return Math.abs(x - ax) <= 4 && Math.abs(y - ay) <= 4 ? open : level;
   }
 
   follow(p: People, id: number, alpha: number, now: number, fresh: boolean, face: number) {

@@ -117,7 +117,7 @@ function crosses(a: Surface, b: Surface, excludeGrip = false) {
   return false;
 }
 
-export function recordQueue(close = false, carryOn = false) {
+export function recordQueue(close = false, carryOn = false, checkedKey = checked) {
   const models = loadModelsFromDisk([...TRAVELLERS.map(t => t[0]), ...CHECKED_STYLES, STANCHIONS]);
   const q = new ServiceQueue(route, []), floor = FLOOR.landside;
   const ropes = q.ropes().map(pts => ({ floor, pts }));
@@ -138,18 +138,21 @@ export function recordQueue(close = false, carryOn = false) {
   p.facing[id] = 3.005064;
   const walls = new Obstacles();
   for (const { pts } of ropes) walls.add(pts[0], pts[1], pts[2], pts[3]);
+  // The departures floor closes this opening to passers-by only.
+  const back = q.firstLaneBack();
+  if (back.length) walls.add(back[0], back[1], back[2], back[3]);
   p.obstacles = [];
   p.obstacles[floor] = walls;
   if (carryOn) p.cabinLuggage[id] = 1;
-  else { p.luggage[id] = 1; p.departureCases.set(id, [checked]); }
-  const key = carryOn ? carryOnKey(serial, 0) : checked;
+  else { p.luggage[id] = 1; p.departureCases.set(id, [checkedKey]); }
+  const key = carryOn ? carryOnKey(serial, 0) : checkedKey;
   const luggage = travelModel(models, carryOn ? personalStyle(key) : checkedStyle(key), key)!;
   const stage = close ? { camera: new PerspectiveCamera(), sun: new DirectionalLight() } : undefined;
   const people: Surface[] = [], roots = [new Vector3(), new Vector3()];
   const previous = new Vector3(), hand = new Vector3();
   let bag: Surface | undefined;
   const contacts = { post: [] as number[], belt: [] as number[], owner: [] as number[], companion: [] as number[] };
-  let spacing = Infinity, speed = 0, grip = 0, wheel = 0, drift = 0, frames = 0;
+  let spacing = Infinity, speed = 0, grip = 0, wheel = 0, clearance = Infinity, drift = 0, frames = 0;
   for (let n = 0; n <= duration * rate; n++) {
     const t = n / rate, step = Math.min(path.length - 1, Math.floor(t / CONFIG.dt));
     const a = path[step], b = path[step + 1] ?? a;
@@ -177,7 +180,8 @@ export function recordQueue(close = false, carryOn = false) {
     (bag ??= new Surface(mesh.geometry)).place(matrix);
     spacing = Math.min(spacing, roots[0].distanceTo(roots[1]));
     grip = Math.max(grip, pulledGrip(luggage, sample).applyMatrix4(matrix).distanceTo(hand));
-    wheel = Math.max(wheel, Math.abs(bag.bounds.min.y));
+    if (luggage.info.pull) wheel = Math.max(wheel, Math.abs(bag.bounds.min.y));
+    clearance = Math.min(clearance, bag.bounds.min.y);
     if (crosses(people[0], bag, true)) contacts.owner.push(n);
     if (crosses(people[1], bag) || crosses(people[0], people[1])) contacts.companion.push(n);
     for (const [i, item] of barriers.entries()) {
@@ -188,7 +192,7 @@ export function recordQueue(close = false, carryOn = false) {
     }
     frames++;
   }
-  return { frames, speed, spacing, grip, wheel, drift, contacts };
+  return { frames, speed, spacing, grip, wheel, drift, contacts, clearance, carried: !luggage.info.pull };
 }
 
 export function judgeQueue(location: string, run: ReturnType<typeof recordQueue>): Finding[] {
@@ -201,8 +205,13 @@ export function judgeQueue(location: string, run: ReturnType<typeof recordQueue>
     frames === duration * rate + 1 && speed >= 1 && speed <= 1.8 && spacing >= .65 && spacing < 1 && drift <= .002,
     'All samples · peak 1–1.8 m/s · minimum gap 650–1000 mm · settled motion at most 2 mm per frame',
     'Trace both travellers around the corner and keep each in their own place when the line stops.');
-  add('Roller grip and ground (mm)', [mm(grip), mm(wheel)], grip <= .002 && wheel <= .002,
-    'Within 2 mm of the hand and floor', 'Check both handle height and wheel tilt in the submitted pose.');
+  if (run.carried) {
+    add('Case grip and ground clearance (mm)', [mm(grip), mm(run.clearance)], grip <= .002 && run.clearance > .02,
+      'Handle within 2 mm of the palm · at least 20 mm clear of the ground', 'Keep the carried case off the floor throughout the stride.');
+  } else {
+    add('Roller grip and ground (mm)', [mm(grip), mm(wheel)], grip <= .002 && wheel <= .002,
+      'Within 2 mm of the hand and floor', 'Check both handle height and wheel tilt in the submitted pose.');
+  }
   for (const [part, hits] of Object.entries(run.contacts)) {
     add('Crossing the ' + part, hits.length ? [hits.length, Math.round(1000 * hits[0] / rate)] : 0, !hits.length,
       'No intersections · frames and first time in ms if present', 'Inspect the case and both travellers against the queue hardware at the first crossing.');
@@ -212,10 +221,17 @@ export function judgeQueue(location: string, run: ReturnType<typeof recordQueue>
 
 export function critiqueQueue() {
   const findings: Finding[] = [], coverage: string[] = [];
-  for (const [close, carry] of [[false, false], [true, false], [true, true]]) {
-    const name = 'Check-in 132 · 1530 · ' + (close ? 'close' : 'regular') + (carry ? ' · carry-on variant' : ' · checked case');
+  const variants = [
+    { key: checked, item: 'checked case', style: 'softside-rolling-suitcase' },
+    { key: 1, item: 'wheeled duffel', style: 'wheeled-travel-duffel' },
+    { key: 3, item: 'equipment case', style: 'hard-equipment-case' },
+    { key: 0, item: 'carry-on variant' },
+  ];
+  for (const { key, item, style } of variants) for (const close of [false, true]) {
+    const name = 'Check-in 132 · 1530 · ' + (close ? 'close' : 'regular') + ' · ' + item;
     try {
-      const run = recordQueue(close, carry);
+      if (style && checkedStyle(key) !== style) throw Error('Checked case ' + key + ' must be a ' + style);
+      const run = recordQueue(close, !key, key);
       findings.push(...judgeQueue(name, run));
       coverage.push(name + ' · ' + run.frames + ' frames at ' + rate + ' Hz');
     } catch (error) {
@@ -225,7 +241,7 @@ export function critiqueQueue() {
     }
   }
   return results(findings, coverage, [
-    'Fixed replay of the 08:30 approach and stop, plus a shorter case on the same path. The queue geometry comes from the actual check-in profile.',
+    'Fixed replay of the 08:30 approach and stop, plus a shorter roller, duffel and carried equipment case on the same path. The queue geometry comes from the actual check-in profile.',
     'CPU triangle intersections at sample times on a level floor. The right hand may touch its own handle. Includes the weighted coat seams and torso lean.',
     'Does not cover every queue, interactions with other parties, expression changes, rendering on the GPU or contacts between samples.',
   ]);

@@ -20,6 +20,7 @@ export interface GroundSample {
   stride: number;
   walking: boolean;
   running: boolean;
+  style?: string;
   /** A tighter grip in the roped part of a queue, with the roller more upright. */
   tow?: QueueTow;
 }
@@ -448,12 +449,12 @@ function smoothMin(a: number, b: number, k = .035) {
   return Math.min(a, b) - Math.max(0, k - Math.abs(a - b)) ** 2 / (4 * k);
 }
 
-// Swing the free arm nearer the body in a narrow queue. Turn the
-// complete sleeve about the shoulder so the elbow stays connected.
-function tuckSleeve(row: Float32Array, bind: Vector3[], weight: number) {
-  shoulder.copy(bind[7]).applyMatrix4(readBone(row, 7, matrix));
-  const angle = -.078 * weight, c = Math.cos(angle), s = Math.sin(angle);
-  for (let k = 7 * 12; k < 10 * 12; k += 12) {
+// Turn the complete sleeve about the shoulder so elbow and palm stay
+// connected. The free arm tucks in. A loaded arm can open out instead.
+function swingSleeve(row: Float32Array, bind: Vector3[], joint: 7 | 11, angle: number) {
+  shoulder.copy(bind[joint]).applyMatrix4(readBone(row, joint, matrix));
+  const c = Math.cos(angle), s = Math.sin(angle);
+  for (let k = joint * 12; k < (joint + 3) * 12; k += 12) {
     for (let i = k; i < k + 4; i++) {
       const x = row[i], y = row[i + 4];
       row[i] = c * x - s * y;
@@ -537,8 +538,12 @@ export class GroundMotion {
     const dy = Math.max(-.15, smoothMin(maxRise, natural * weight));
     for (let k = 0; k < row.length; k += 12) { row[k + 3] += dx + shiftX; row[k + 7] += dy; row[k + 11] += shiftZ; }
     for (const leg of this.legs) solve(row, leg, this.bind, dy);
-    if (p.tow?.weight) tuckSleeve(row, this.bind, p.tow.weight);
+    if (p.tow?.weight) swingSleeve(row, this.bind, 7, -.078 * p.tow.weight);
     if (p.clip.startsWith('pullRight')) pull(row, this.bind, this.palm, this.leg, shiftX, shiftZ, p);
+    // The side pocket of a duffel and the corners of an equipment
+    // case need room for a passing shin before and through the bend.
+    if (p.style === 'wheeled-travel-duffel' && p.clip.startsWith('pullRight')) swingSleeve(row, this.bind, 11, -.067);
+    if (p.style === 'hard-equipment-case' && p.clip.startsWith('carryRight')) swingSleeve(row, this.bind, 11, -.04);
     return row;
   }
 }
