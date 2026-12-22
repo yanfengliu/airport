@@ -18,6 +18,7 @@ import { travelClip, placeTravelBag } from './travel-bag.ts';
 import { FootShadows } from './foot-shadows.ts';
 import { lightTravellers } from '../bridge-light.ts';
 import { CabinLight } from '../models/cabin-light.ts';
+import { travellerFace } from '../models/traveller-face.ts';
 import type { CabinLockers } from '../models/cabin-lockers.ts';
 import { cabinOf, CABIN_STAIRS, type CabinSeat } from '../../shared/cabin.ts';
 import { JET_BRIDGE, sillPlateLength } from '../../shared/jet-bridge.ts';
@@ -117,6 +118,7 @@ export class CabinPassengers {
   private readonly centre = new Vector3();
   private readonly stored: CabinWalker[] = [];
   private cabLength = 0;
+  private clock = 0;
 
   constructor(models: Models | null) {
     this.models = models;
@@ -138,7 +140,8 @@ export class CabinPassengers {
     const name = (row ? 'row-' : 'aisle-') + walker.model.info.id;
     let crowd = this.crowds.get(name);
     if (!crowd) {
-      const actor = row ? withCabinMotion(cabinPassenger(walker.model, child)) : walker.model;
+      const wearer = travellerFace(walker.model);
+      const actor = row ? withCabinMotion(cabinPassenger(wearer, child)) : wearer;
       crowd = new Crowd(actor, 512, outfitTable(walker.model, false, seed));
       crowd.mesh.name = name;
       this.light.apply(crowd.mesh.material as Material, row ? undefined : 'person');
@@ -219,6 +222,7 @@ export class CabinPassengers {
     this.bridge.clear();
     this.stored.length = 0;
     this.group.visible = !!cabin;
+    this.clock = time;
     this.attention.begin();
     if (!cabin) return;
     const { plane } = cabin;
@@ -396,9 +400,18 @@ export class CabinPassengers {
     this.passes.end();
     this.belts.end();
     this.bags.end();
-    for (const { batch } of this.steps.values()) batch.end();
+    for (const { batch } of this.steps.values()) {
+      batch.clock.value = this.clock;
+      batch.end();
+    }
     this.shadows.update(this.crowds.values(), this.live);
-    for (const batch of this.live) batch.end();
-    for (const crowd of this.crowds.values()) crowd.end();
+    for (const batch of this.live) {
+      batch.clock.value = this.clock;
+      batch.end();
+    }
+    for (const crowd of this.crowds.values()) {
+      crowd.clock.value = this.clock;
+      crowd.end();
+    }
   }
 }

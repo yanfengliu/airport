@@ -158,6 +158,7 @@ export function cabinPassenger(model: Model, child: boolean): Model {
     position.setXYZ(i, 0, 0.57 + Math.min(3, b) * 0.123, b ? 0.072 : 0.145);
   }
   geometry.setIndex(keep);
+  if (geometry.hasAttribute('portrait')) geometry.computeVertexNormals();
   geometry.computeBoundingSphere();
   const count = child ? 1 : 120;
   const poses = new Float32Array(count * stride);

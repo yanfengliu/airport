@@ -489,6 +489,8 @@ export class Crowd {
   ankle: THREE.InstancedBufferAttribute;
   private bridge?: THREE.InstancedBufferAttribute;
   shadowGrade?: Float32Array;
+  /** Seconds of the drawn pose, shared with the blink animation. */
+  readonly clock = { value: 0 };
   count = 0;
 
   constructor(model: Model, capacity: number, outfits: Float32Array, onBridge = false) {
@@ -518,7 +520,8 @@ export class Crowd {
     geometry.setAttribute('look', this.look);
     this.ankle = new THREE.InstancedBufferAttribute(new Float32Array(initial), 1).setUsage(THREE.DynamicDrawUsage);
     geometry.setAttribute('ankle', this.ankle);
-    const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+    const portrait = geometry.hasAttribute('portrait');
+    const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: !portrait });
     material.onBeforeCompile = (shader) => {
       shader.uniforms.uPoses = { value: poses };
       shader.uniforms.uOutfits = { value: table };
@@ -547,9 +550,50 @@ export class Crowd {
           }`,
         )
         .replace('#include <color_vertex>', 'vColor = vec4(texelFetch(uOutfits, ivec2(int(slot + 0.5), int(look.y + 0.5)), 0).rgb, 1.0);');
+      if (portrait) {
+        shader.uniforms.uFaceTime = this.clock;
+        shader.vertexShader = shader.vertexShader
+          .replace('uniform highp sampler2D uOutfits;', `uniform highp sampler2D uOutfits;
+          attribute vec4 tint;
+            attribute vec3 portrait;
+          uniform float uFaceTime;
+          vec3 expression(vec3 p) {
+            float trait = fract(look.y * .618034 + .127);
+            float phase = mod(uFaceTime + 13.6*trait, 2.75 + 2.26*trait);
+            float blink = smoothstep(.0, .086, phase) * (1. - smoothstep(.091, .22, phase));
+            p.y += portrait.x * blink;
+              if (portrait.z > 0.) {
+                // The iris shifts a few millimetres, covered by the lid on a blink.
+                float attention = smoothstep(.25,.39,phase) - smoothstep(1.57,1.70,phase);
+                vec2 gaze = vec2((trait-.5)*.0054*attention, -.0007-.0013*attention);
+                p.xy += portrait.z*gaze;
+                p.z -= portrait.z*.002*blink;
+              }
+            p.x *= 1. + (.112 * trait - .056) * portrait.y;
+            return p;
+          }
+          vec3 posedNormal(vec3 n, int b, int f) {
+            // Inverse transpose up to a scalar, including compression at a bent elbow.
+            vec3 x = texelFetch(uPoses, ivec2(b * 3, f), 0).xyz;
+            vec3 y = texelFetch(uPoses, ivec2(b * 3+1, f), 0).xyz;
+            vec3 z = texelFetch(uPoses, ivec2(b * 3+2, f), 0).xyz;
+            return vec3(dot(n,cross(y,z)), dot(n,cross(z,x)), dot(n,cross(x,y)));
+          }`)
+          .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+          vColor.rgb = mix(vColor.rgb, vec3(1.), tint.a) * tint.rgb;
+          objectNormal = posedNormal(objectNormal, int(bone + .5), int(look.x + .5));
+          if (look.z != 0.0 && ((bone >= 1. && bone <= 13.) || bone >= 22.)) {
+            float c = cos(look.z), s = sin(look.z);
+            objectNormal.yz = mat2(c,s,-s,c) * objectNormal.yz;
+          }
+          if (ankle != 0. && (bone < 16. || (bone > 17. && bone < 20.) || bone > 21.)) {
+            float c = cos(ankle), s = sin(ankle);
+            objectNormal.yz = mat2(c,s,-s,c) * objectNormal.yz;
+          }`)
+          .replace('vec4 p = vec4(position, 1.0);', 'vec4 p = vec4(expression(position), 1.0);');
+      }
     };
-    // Every Crowd uses the exact same shader source (uPoses and uOutfits are uniforms), so share one WebGL program.
-    material.customProgramCacheKey = () => 'crowd';
+    material.customProgramCacheKey = () => portrait ? 'crowd-portrait' : 'crowd';
     if (onBridge) {
       this.bridge = bridgeLevels(initial);
       geometry.setAttribute('bridgeLevel', this.bridge);

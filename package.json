@@ -15,6 +15,7 @@
     "audit": "npm audit --audit-level=high",
     "data:fetch": "node tools/osm/fetch.mjs",
     "data:build": "node tools/osm/build-layout.ts",
+    "replay": "node tools/visual/boarding-replay.mjs",
     "visual": "node tools/visual/sweep.mjs && node tools/visual/controls.mjs"
   },
   "dependencies": {

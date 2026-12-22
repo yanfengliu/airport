@@ -14,7 +14,7 @@ export interface RowTransfer {
   yaw?: number;
 }
 
-function rowMaterial(material: Material): void {
+function rowMaterial(material: Material, portrait: boolean): void {
   const draw = material.onBeforeCompile, key = material.customProgramCacheKey();
   material.onBeforeCompile = (shader, renderer) => {
     draw.call(material, shader, renderer);
@@ -30,6 +30,15 @@ function rowMaterial(material: Material): void {
               transformed = mix(transformed, row, -look.w);
             }
             #include <project_vertex>`);
+    if (portrait) {
+      shader.vertexShader = 'attribute vec3 rowNormal;\n' + shader.vertexShader
+        .replace('#include <defaultnormal_vertex>', `if (look.w < 0.) {
+            vec3 seated = posedNormal(rowNormal, int(bone + .5), int(look.x + .5) + 1);
+            objectNormal = mix(objectNormal, seated, -look.w);
+          }
+          #include <defaultnormal_vertex>`)
+        .replace('vec4 q = vec4(rowPosition, 1.);', 'vec4 q = vec4(expression(rowPosition), 1.);');
+    }
   };
   material.customProgramCacheKey = () => key + '-row-transfer';
 }
@@ -49,10 +58,11 @@ export class CabinActors extends Crowd {
       geometry = new BufferGeometry().setIndex(model.geometry.index);
       for (const [key, attribute] of Object.entries(model.geometry.attributes)) geometry.setAttribute(key, attribute);
       geometry.setAttribute('rowPosition', fitted.geometry.attributes.position);
+      if (model.geometry.hasAttribute('portrait')) geometry.setAttribute('rowNormal', fitted.geometry.attributes.normal);
     }
     super({ ...model, geometry, poses }, capacity, outfitTable(model, false, seed));
     this.fitted = fitted;
-    if (fitted) rowMaterial(this.mesh.material as Material);
+    if (fitted) rowMaterial(this.mesh.material as Material, model.geometry.hasAttribute('portrait'));
   }
 
   override begin(): void {
