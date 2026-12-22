@@ -29,6 +29,7 @@ import { FLOOR } from '../../sim/terminal/plan.ts';
 import type { Terminals } from '../../sim/terminal/terminals.ts';
 import { MeshBuilder, box, fillPolygon, rgb, shade, type RGB } from '../builder.ts';
 import { checkedBody, checkedGeometry, LuggageBatches } from '../models/luggage.ts';
+import { lightTerminal } from '../terminal-light.ts';
 import { flatMaterial, placement, propInstances, type Model, type Models } from '../models/library.ts';
 import { ORDER, solidMesh } from './common.ts';
 import { arrivalsFootprint, fillWithin } from './arrivals-floor.ts';
@@ -1037,6 +1038,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     groups[lv].add(deskBags[lv].group, buildCheckinCollectors({ checkins }, models, lv === 'up' ? 'departures' : 'arrivals'));
     if (lv === 'up') groups.up.add(trays);
     else groups.down.add(claimBags.group, buildClaimFeeders(network, models), ...galleryEntrances(terminals, material));
+    lightTerminal(groups[lv]);
   };
   const ready = new Set<InsideLevel>();
   const build = (which: InsideLevel): void => {

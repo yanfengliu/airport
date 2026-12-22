@@ -313,7 +313,7 @@ export class LuggageBatches {
   begin():void{
     for(const mesh of this.batches.values()){mesh.count=0;mesh.userData.caseIds.length=0;}
   }
-  add(key:number,matrix:Matrix4,style=this.usage==='checked'?checkedStyle(key):personalStyle(key),closed=0,pastSill=1,bridge=0,cutaway=1):void{
+  add(key:number,matrix:Matrix4,style=this.usage==='checked'?checkedStyle(key):personalStyle(key),closed=0,pastSill=1,bridge=0,cutaway=1,hall=0):void{
     const source=luggageModel(this.models,style);
     const compact=source && key<0 && this.usage!=='checked'?carryOnModel(source):source;
     const model=this.usage==='distant'?source:compact;
@@ -332,7 +332,7 @@ export class LuggageBatches {
       mesh.geometry.attributes.pastSill.setX(slot,pastSill);
       mesh.geometry.attributes.cutaway.setX(slot,cutaway);
     }
-    if(this.onBridge)mesh.geometry.attributes.bridgeLevel.setX(slot,bridge);
+    if(this.onBridge)mesh.geometry.attributes.bridgeLevel.setXY(slot,bridge,hall);
     if(!model.info.grip)mesh.setColorAt(slot,caseColour(key,this.colour));
   }
   end():void{

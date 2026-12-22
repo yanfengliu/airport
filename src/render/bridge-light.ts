@@ -1,3 +1,4 @@
+import { indoorExposure, terminalWash } from './terminal-light.ts';
 import { DynamicDrawUsage, InstancedBufferAttribute, MathUtils, Vector4, type Material } from 'three';
 import { JET_BRIDGE as J, type WalkwayPoint } from '../shared/jet-bridge.ts';
 import { BRIDGE_FLOW, type People } from '../sim/terminal/people.ts';
@@ -35,9 +36,9 @@ export function bridgeGain(people: People, id: number, alpha: number, back: numb
   return MathUtils.smoothstep(distance, 0, 1.25);
 }
 
-/** One normalised byte per instance, shared by the distant body and head. */
+/** Bridge and terminal shares in one attribute, also shared by the distant body and head. */
 export function bridgeLevels(capacity: number, old?: InstancedBufferAttribute): InstancedBufferAttribute {
-  const levels = new InstancedBufferAttribute(new Uint8Array(capacity), 1, true).setUsage(DynamicDrawUsage);
+  const levels = new InstancedBufferAttribute(new Uint8Array(2 * capacity), 2, true).setUsage(DynamicDrawUsage);
   if (old) levels.array.set(old.array);
   return levels;
 }
@@ -46,11 +47,7 @@ export function bridgeLevels(capacity: number, old?: InstancedBufferAttribute): 
 // Work at the same exposure as the adjoining cabin. Preserve a little sky
 // and sun from the glazed side without treating the walk as open apron.
 export const bridgeLamp = `
-// The intermediate cabin target stores linear light. Three only declares
-// its exposure uniform on passes which also perform the display transform.
-#ifndef TONE_MAPPING
-uniform float toneMappingExposure;
-#endif
+${indoorExposure}
 const float bridgeSun = .18;
 const float bridgeSky = .43;
 // Stage raises exposure from about .47 in clear noon sun to 3.2 at night.
@@ -77,15 +74,17 @@ function light<T extends Material>(material: T, key: string, input: string, outp
 
 export function lightTravellers(material: Material, cab = false): void {
   // A batch confined to the aircraft end never crosses the terminal jamb.
-  light(material, cab ? 'cab' : 'walk', cab ? '' : 'attribute float bridgeLevel;',
-    cab ? 'const float vBridge = 1.;\n' : 'varying float vBridge;\n', cab ? '' : 'vBridge = bridgeLevel;', `
+  light(material, cab ? 'cab' : 'walk', cab ? '' : 'attribute vec2 bridgeLevel;',
+    cab ? 'const float vBridge = 1.;\n' : 'varying float vBridge, vHall;\n',
+    cab ? '' : 'vBridge = bridgeLevel.x; vHall = bridgeLevel.y;', `
 float power = vBridge * bridgeStrength();
 if (power > 0.) {
   float facing = (normal * mat3(viewMatrix)).y;
   reflectedLight.directDiffuse *= mix(1., bridgeSun, power);
   reflectedLight.indirectDiffuse *= mix(1., bridgeSky, power);
   totalEmissiveRadiance += diffuseColor.rgb * power * bridgeWash(facing) / toneMappingExposure;
-}`);
+}
+${cab ? '' : terminalWash}`);
 }
 
 // Local frame in metres. The fixed gallery retains its coordinates before

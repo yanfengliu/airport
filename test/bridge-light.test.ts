@@ -1,6 +1,7 @@
-import { InstancedMesh, Matrix4, Mesh, ShaderLib, type Material, type WebGLRenderer } from 'three';
+import { Group, MeshBasicMaterial, MeshLambertMaterial, InstancedMesh, Matrix4, Mesh, ShaderLib, type Material, type WebGLRenderer } from 'three';
 import { expect, it } from 'vitest';
 import { bridgeCutaway } from '../src/render/bridge-cutaway.ts';
+import { lightTerminal } from '../src/render/terminal-light.ts';
 import { bridgeGain } from '../src/render/bridge-light.ts';
 import { BridgeLayer } from '../src/render/dynamic/bridge-layer.ts';
 import { PeopleLayer } from '../src/render/dynamic/people-layer.ts';
@@ -78,6 +79,7 @@ it('fades the same near or distant traveller and roller at the terminal, with br
     }
     for (const mesh of [...bodies, ...bags] as InstancedMesh[]) {
       expect(mesh.geometry.attributes.bridgeLevel.getX(0)).toBeCloseTo(alpha, 2);
+      expect(mesh.geometry.attributes.bridgeLevel.getY(0)).toBeCloseTo(1 - alpha, 2);
       const code = shader(mesh.material as Material);
       expect(code.fragmentShader).toContain('bridgeWash(facing)');
       if (mesh.name.startsWith('crowd-')) expect(code.vertexShader).toContain('uOutfits');
@@ -106,8 +108,9 @@ it('retains per-instance levels across growth and clears them on reuse without t
     bags.begin();
     for (let i = 0; i < count; i++) {
       const level = count === 1 ? 0 : (i + 1) % 2;
-      crowd.add(0, 0, 0, 0, 0, 0, 1, 0, 0, 0, level, count === 1 ? 0 : i % 2 ? -.1 : .1);
-      bags.add(-2, new Matrix4(), CHECKED_STYLES[0], 0, 1, level);
+      const hall = count === 1 ? 0 : 1 - level;
+      crowd.add(0, 0, 0, 0, 0, 0, 1, 0, 0, 0, level, count === 1 ? 0 : i % 2 ? -.1 : .1, hall);
+      bags.add(-2, new Matrix4(), CHECKED_STYLES[0], 0, 1, level, 1, hall);
     }
     crowd.end();
     bags.end();
@@ -116,7 +119,10 @@ it('retains per-instance levels across growth and clears them on reuse without t
     const bag = bags.group.children.find(o => (o as InstancedMesh).count) as InstancedMesh;
     for (const mesh of [crowd.mesh, bag]) {
       expect(mesh.count).toBe(count);
-      for (let i = 0; i < count; i++) expect(mesh.geometry.attributes.bridgeLevel.getX(i)).toBe(count === 1 ? 0 : (i + 1) % 2);
+      for (let i = 0; i < count; i++) {
+        expect(mesh.geometry.attributes.bridgeLevel.getX(i)).toBe(count === 1 ? 0 : (i + 1) % 2);
+        expect(mesh.geometry.attributes.bridgeLevel.getY(i)).toBe(count === 1 ? 0 : i % 2);
+      }
     }
   }
   for (const model of models.values()) expect(model.geometry.hasAttribute('bridgeLevel')).toBe(false);
@@ -205,4 +211,42 @@ it('carries the bridge light across both changes of stride, in either direction,
       }
     }
   }
+});
+
+it('keeps the same traveller and case under the terminal lights until the curb', () => {
+  const p = new People(4, [], () => 0), layer = new PeopleLayer(32, models);
+  const id = p.add(ROLE.passenger, 1, 0, 0, 1.25, 4, 0, 1, 5);
+  p.cabinLuggage[id] = 1;
+  for (const distance of [10, 500]) for (const curb of [0, 1, 0]) {
+    p.curb[id] = curb;
+    layer.update(p, 1, distance, 0, 0, 1);
+    let bodies = 0, rollers = 0;
+    layer.group.traverseVisible(mesh => {
+      if (!(mesh instanceof InstancedMesh) || !mesh.count || !mesh.geometry.hasAttribute('bridgeLevel')) return;
+      if (mesh.userData.caseIds) rollers++;
+      else bodies++;
+      const light = mesh.geometry.attributes.bridgeLevel;
+      expect(light.getX(0)).toBe(0);
+      expect(light.getY(0)).toBe(1 - curb);
+      expect(shader(mesh.material as Material).fragmentShader).toContain('ceilingHall');
+    });
+    expect(rollers).toBe(1);
+    expect(bodies).toBe(distance === 10 ? 1 : 2);
+  }
+});
+
+it('installs ceiling bounce once even for shared trim and never alters self-lit signs', () => {
+  const root = new Group();
+  const surfaces = new MeshLambertMaterial(), sign = new MeshBasicMaterial();
+  const before = sign.customProgramCacheKey();
+  surfaces.onBeforeCompile = code => { code.vertexShader += '\n// trim'; };
+  root.add(new Mesh(undefined, surfaces), new Mesh(undefined, [sign, surfaces]));
+  lightTerminal(root);
+  lightTerminal(root);
+  const { vertexShader, fragmentShader } = shader(surfaces);
+  expect(vertexShader).toContain('// trim');
+  expect(fragmentShader.match(/vec3 ceilingHall/g)).toHaveLength(1);
+  expect(fragmentShader.match(/uniform float toneMappingExposure/g)).toHaveLength(1);
+  expect(sign.customProgramCacheKey()).toBe(before);
+  expect(shader(sign).fragmentShader).not.toContain('ceilingHall');
 });

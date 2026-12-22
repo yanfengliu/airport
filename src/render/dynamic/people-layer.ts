@@ -1097,12 +1097,13 @@ export class PeopleLayer {
         const seatH = member >= 2 && size >= 3 ? SEATED_CHILD : SEATED_ADULT * tall;
         const smoothBlend = seatBlend * seatBlend * (3 - 2 * seatBlend);
         const personH = standH + (seatH - standH) * smoothBlend;
+        const backInFile = bridgeOffset(member, luggage);
+        const gain = bridgeGain(people, id, alpha, backInFile);
+        const hall = people.curb[id] || people.role[id] === ROLE.ramp ? 0 : 1 - gain;
         if (owned?.length && this.checked.draw(owned, member, crowd, this.fittings, this.time, x, y, feet, row ? facing : face, size, memberWalking,
           bodyScale, pose.walked / pose.traits.gaitStride + pose.traits.phaseOffset * STRIDE, outfit, place ?? (size >= 2 ? [mx, my] : undefined),
           (ax, ay, ah) => this.recordPerson(serial, member, ax, ay, ah, personH),
-          (bid, bx, by, bh) => this.recordBag(bid, bx, by, bh))) continue;
-        const backInFile = bridgeOffset(member, luggage);
-        const gain = bridgeGain(people, id, alpha, backInFile);
+          (bid, bx, by, bh) => this.recordBag(bid, bx, by, bh), hall)) continue;
         // An open cabin takes over at the sill. At other gates, let
         // each owner and case finish their last interpolated step.
         // Pinning the first to the sill puts them in the next stride.
@@ -1156,7 +1157,7 @@ export class PeopleLayer {
               if (gaitModel) gaitFrame = crowd.count;
             }
           }
-          crowd.add(px, py, ph, face, frame, outfit, bodyScale, hipPitch, hipHeight, 0, gain, people.bridge[id] ? grade : 0);
+          crowd.add(px, py, ph, face, frame, outfit, bodyScale, hipPitch, hipHeight, 0, gain, people.bridge[id] ? grade : 0, hall);
           if (reading && reading.phase >= 0) this.passes.present(crowd.model, frame, bodyScale, px, py, ph, face);
           if (checkout && atTill && !member && this.time >= checkout.tender) {
             const { method, site, tender, due } = checkout;
@@ -1192,7 +1193,7 @@ export class PeopleLayer {
               at?.x ?? mx, at?.y ?? my, feet, face, at?.x ?? bx, at?.y ?? by, at?.height ?? feet - grade * back, memberWalking, memberSeated || acting !== undefined, key, tow);
           }
           const matrix = this.seatMoves.smoothBag(id, member, serial, this.time, fresh, sp.active && !at, targetBag, this.matrix);
-          this.bags.add(key, matrix, style, 0, 1, gain);
+          this.bags.add(key, matrix, style, 0, 1, gain, 1, hall);
           if (gaitModel && !sp.active) this.rollerShadows.add(travelModel(this.models, style, key), matrix, feet - grade * back);
           const e = matrix.elements;
           this.recordBag(key, e[12], -e[14], e[13] + 0.3);
@@ -1284,6 +1285,7 @@ export class PeopleLayer {
           const back = bridge ? Math.floor(member / 2) * BRIDGE_ROW_DEPTH : (member % 2) * 0.35;
           const backInFile = bridgeOffset(member, luggage);
           const gain = bridgeGain(people, id, alpha, backInFile);
+          const hall = people.curb[id] || people.role[id] === ROLE.ramp ? 0 : 1 - gain;
           const trailing = this.cabin.bridge.has(id) ? 0 : TRAILING_BAG;
           const hasBag = !cases?.length && member < luggage && this.farBags.available && previous < backInFile+trailing-.0001;
           if (previous >= backInFile - 0.0001 && !hasBag) continue;
@@ -1333,7 +1335,7 @@ export class PeopleLayer {
               targetBag = placement(this.bagTargetMatrix, bx, by, bh, face);
             }
             const matrix = this.seatMoves.smoothBag(id, member, serialFar, this.time, false, sp.active && !sill, targetBag, this.matrix);
-            this.farBags.add(key, matrix, style, 0, 1, gain);
+            this.farBags.add(key, matrix, style, 0, 1, gain, 1, hall);
             this.recordBag(key, matrix.elements[12], -matrix.elements[14], matrix.elements[13] + 0.3);
           }
           if (previous >= backInFile - .0001) continue;
@@ -1350,14 +1352,14 @@ export class PeopleLayer {
             if (this.checked.draw(owned,member,this.crowdOf(people,id,member),this.fittings,this.time,x,y,h,heading,size,dx*dx+dy*dy>0.0004,tall,walked,
               this.outfit(people.wardrobe(id), member),place,
               (ax, ay, ah) => this.recordPerson(people.serial[id], member, ax, ay, ah, farHeight),
-              (bid, bx, by, bh) => this.recordBag(bid, bx, by, bh))) continue;
+              (bid, bx, by, bh) => this.recordBag(bid, bx, by, bh), hall)) continue;
           }
           this.recordPerson(people.serial[id], member, mx, my, mh, farHeight);
           if (count >= this.farCap) {
             this.growFar(count + 1);
             matrices = this.bodies.instanceMatrix.array as Float32Array;
           }
-          this.farLevels.setX(count, gain);
+          this.farLevels.setXY(count, gain, hall);
           const o = count * 16;
           matrices[o] = faceCos;
           matrices[o + 1] = 0;

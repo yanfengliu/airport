@@ -11,6 +11,7 @@
 //
 // Strictly simulation-clock driven (`alpha` + `poseTime`): 0 pixels move while paused.
 
+import { lightTerminal } from '../terminal-light.ts';
 import * as THREE from 'three';
 import type { BaggageLogistics, BaggageWorker } from '../../sim/terminal/baggage-logistics.ts';
 import type { Inside } from '../../ui/hud.ts';
@@ -140,6 +141,7 @@ export class BaggageLogisticsLayer {
 
     this.apronBags = new LuggageBatches(models, 'logistics-apron-bags', MAX_BAGS_APRON);
     this.interiorBags = new LuggageBatches(models, 'logistics-interior-bags', MAX_BAGS_INTERIOR);
+    lightTerminal(this.interiorBags.group);
     this.group.add(this.apronBags.group, this.interiorBags.group);
 
     const makeCrowd = (model: ReturnType<Models['get']>, seed: number, name: string, claimMotions: boolean): Crowd | null => {
