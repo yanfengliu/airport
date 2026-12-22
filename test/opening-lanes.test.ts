@@ -504,11 +504,18 @@ describe('the map’s lanes that open', () => {
       }
     }
     for (const [key, n] of from) expect(n, key).toBe(1);
-    // 237 lanes of the map begin at a node with nothing running into them (one former opening lane
-    // now receives an aligned straight continuation at a divided-junction wide right turn), and
-    // 206 of them are entered there. The rest are beside a lane that two roads turn into, or
-    // between two lanes: as they were, found from the lane beside once on the road.
-    expect(opens).toBe(237);
+    // Nine previously empty outside lanes now receive a right turn from
+    // the outside lane of a multi-lane approach. They were all beside
+    // a shared lane, leaving the count of direct taper entries unchanged.
+    for (const [approach, exit] of [[2123,1161],[2521,2116],[2111,2129],[2054,2154],
+      [1922,2155],[2124,2520],[2021,2618],[2834,3182],[3541,3543]]) {
+      const road = net.links[approach], next = net.links[exit];
+      const turn = road.next.find(c => c.link === exit)!;
+      expect(turn.turn).toBeLessThan(0);
+      expect(net.landingLane(turn, road.lanes - 1)).toBe(next.lanes - 1);
+      expect(next.runIn.at(-1)).toBe(1);
+    }
+    expect(opens).toBe(228);
     expect(entered).toBe(206);
   });
 });
