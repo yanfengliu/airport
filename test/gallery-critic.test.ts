@@ -26,7 +26,7 @@ function publication() {
   const door = ['1A','26D','2A','2B','2C','26E','26F','3A','3B','4B','4C'].map((seat,i) =>
     ({ seat, serial:100 + Math.floor(i/2), member:i%2 }));
   const entered = door.slice(-8).map(p => p.seat);
-  const anchor = { flight:'HA 491', gate:'A12', seed:7, seat:'26F', blockers:['26D','26E'], door, entered };
+  const anchor = { flight:'HA 491', gate:'A12', seed:7, seat:'26F', time:30632, blockers:['26D','26E'], door, entered };
   const views = ['seat','wide','oblique'].map((lens,i) => {
     const file = folder+lens+'.png', video = folder+lens+'.webm';
     save(file,png);
@@ -75,6 +75,21 @@ test('only an unversioned inspection tolerates an older capture without recorded
     expect(critiqueGallery(gallery,build).summary.fail).toBeGreaterThan(0);
   });
 });
+
+test('the aisle camera is required exactly when recorded and uses the same flight clock',() => withGallery(f => {
+  const aisle = { ...structuredClone(f.receipt.views.seat), poster:'aisle.png', video:'aisle.webm' };
+  f.receipt.views.aisle = aisle;
+  f.save(folder+aisle.poster,png);
+  f.save(folder+aisle.video,film);
+  const check = () => { f.publish(); return critiqueGallery(f.gallery,build).summary.fail; };
+  expect(check()).toBeGreaterThan(0);
+  f.replay.views.push({name:'Aisle',film:folder+aisle.video,frames:[{file:folder+aisle.poster,ms:aisle.posterMs}]});
+  expect(check()).toBe(0);
+  aisle.camera.anchor.time += .04;
+  expect(check()).toBeGreaterThan(0);
+  Reflect.deleteProperty(f.receipt.views,'aisle');
+  expect(check()).toBeGreaterThan(0);
+}));
 
 test('a newer airfield film keeps the boarding alias and has an independent film clock',() => withGallery(f => {
   const airfield = { ...f.replay, id:'approach', section:'Airfield', title:'Approach lights', date:new Date(3500).toISOString(),

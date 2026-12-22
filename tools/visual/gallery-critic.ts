@@ -16,7 +16,7 @@ interface Replay extends Story {
   moments: [number, string][];
 }
 interface Anchor {
-  flight: string; gate: string; seed: number; seat: string; blockers: string[]; entered: string[];
+  flight: string; gate: string; seed: number; seat: string; time?: number; blockers: string[]; entered: string[];
   door?: { seat: string; serial: number; member: number }[];
 }
 interface Receipt {
@@ -29,8 +29,7 @@ const nonempty = (s: unknown) => typeof s === 'string' && s.trim().length > 0;
 const unique = (items: unknown[]) => new Set(items).size === items.length;
 const inside = (i: number, n: number) => Number.isInteger(i) && i >= 0 && i < n;
 const ordered = (times: number[]) => times.every((t,i) => Number.isFinite(t) && t >= 0 && (!i || t > times[i-1]));
-const lenses = ['seat', 'wide', 'oblique'];
-const names = ['Seat level', 'Overhead', 'Diagonal'];
+const names = ['Seat level', 'Overhead', 'Diagonal', 'Aisle'];
 const iso = (stamp: string) => Number.isFinite(Date.parse(stamp)) && new Date(stamp).toISOString() === stamp;
 // Decimal seconds such as 17.4 can land a single rounding step short
 // of frame 435. Round only after checking the distance to a tick.
@@ -137,16 +136,19 @@ export function critiqueGallery(directory: string, build?: readonly string[]) {
       rec.durationMs === duration*1000 && rec.video.durationSeconds === duration,
       moments.length,'Chronological cues on movie frames','Rebuild the cues from the recording clock.');
     const anchor = rec.views.seat.camera.anchor;
-    check('Camera records', replay.views.length === lenses.length && replay.flight === rec.flight+' · '+rec.gate &&
+    const lenses = ['seat', 'wide', 'oblique'];
+    if (Object.hasOwn(rec.views,'aisle')) lenses.push('aisle');
+    check('Camera records', Object.keys(rec.views).length === lenses.length &&
+      replay.views.length === lenses.length && replay.flight === rec.flight+' · '+rec.gate &&
       lenses.every((lens,i) => {
         const v = replay.views[i], r = rec.views[lens], a = r.camera.anchor;
         return v.name === names[i] && v.film === folder+r.video && r.video === lens+'.webm' && r.poster === lens+'.png' &&
           v.frames.length === 1 && v.frames[0].file === folder+r.poster && v.frames[0].ms === r.posterMs &&
           tick(r.posterMs) && r.frames === wholeFrames(duration,fps) && a.flight === rec.flight && a.gate === rec.gate &&
-          a.seed === rec.seed && a.seat === rec.target && same(a.blockers,anchor.blockers) &&
+          a.seed === rec.seed && a.seat === rec.target && a.time === anchor.time && same(a.blockers,anchor.blockers) &&
           same(a.door,anchor.door) && same(a.entered,rec.enteredBeforeClip);
-      }), replay.views.length,'Matching seat, overhead and diagonal films, posters and passenger records',
-      'Publish all three angles from a single flight.');
+      }), replay.views.length,'Every recorded angle has a matching film, poster, start time and passenger list',
+      'Publish all recorded angles from a single flight.');
     const order = doorOrder(anchor);
     const strip = replay.entered.length === 8 && unique(replay.entered) && same(replay.entered,rec.enteredBeforeClip);
     const missing = !build && order === undefined && replay.order === undefined && strip;
