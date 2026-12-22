@@ -26,9 +26,10 @@ import { AIRCRAFT, AIRLINE_BY_CODE, DESTINATIONS } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
 import type { CartAccess } from './baggage-ramp.ts';
 import {
-  advanceScreening, approachCrossing, earliestPickup, placeScreening, planCrossing, planScreening, type ScreeningProgress,
+  advanceScreening, approachCrossing, earliestPickup, leaveStorage, nextDistributor, passedTurnout,
+  placeScreening, planCrossing, planScreening, planStorage, type ScreeningProgress,
 } from './screening-flow.ts';
-import type { RackTransfer } from './rack-transfer.ts';
+import { markTables, moveTables, rackElevation, rackTransfer, requestTable, resetTables, type RackTransfer } from './rack-transfer.ts';
 import { MakeUpSchedule, makeUpDistance, makeUpPose, type MakeUpRun } from './make-up.ts';
 
 // Four lanes, five cases per level and two levels per lane. Overflow is
@@ -130,6 +131,9 @@ export interface TrackedLogisticsBag {
    * A delayed island case retains its original arrival at the platform. */
   pickupAt?: number;
   delayedFrom?: number;
+  /** Infinity while heading into the deep-store portal. The entry
+   * time keeps its concealed onward passage on the same belt clock. */
+  deepAt?: number;
   ebsLane: number;
   ebsSlot: number;
   holdSlot: number;
@@ -484,6 +488,8 @@ export class BaggageLogistics {
   private nextTugId = 1;
   private stepTick = 0;
   private now = 0;
+  /** Last submitted tick, absent during a discontinuous initialization. */
+  private liveFrom?: number;
 
   connect(lookup: (visitId: number) => Visit | undefined, area: (visit: Visit) => string, access: (id: number) => CartAccess): void {
     this.visitLookup = lookup;
@@ -741,6 +747,7 @@ export class BaggageLogistics {
     bag.visitId = visitId;
     if (fromVisitId !== undefined) bag.fromVisitId = fromVisitId;
     bag.screening = undefined;
+    bag.deepAt = undefined;
     bag.pickupAt = undefined;
     bag.delayedFrom = undefined;
     bag.onScreen = flags.onScreen;
@@ -809,7 +816,10 @@ export class BaggageLogistics {
     this.ebsOccupied.get(hall)!.delete(index);
     const waiting = this.ebsWaiting.get(hall);
     if (waiting?.size) for (const next of [...waiting].sort(releaseOrder)) {
-      if (!this.tryShelf(next)) continue;
+      // Live overflow circulates. Grant a shelf only at the actual
+      // distributor, so a later arrival cannot enter a row ahead of
+      // an earlier grant still on the far side of the sorter.
+      if (next.screening?.active || !this.tryShelf(next)) continue;
       waiting.delete(next);
       this.wakeBag(next);
     }
@@ -831,6 +841,7 @@ export class BaggageLogistics {
     }
     bag.ebsSlot = -1;
     bag.ebsLane = -1;
+    bag.deepAt = undefined;
   }
 
   /** A tag can sleep in early storage through an inbound delay. Shift
@@ -1386,6 +1397,7 @@ export class BaggageLogistics {
 
   step(now: number): void {
     const dt = this.now > 0 && now > this.now ? Math.min(2.0, now - this.now) : CONFIG.dt;
+    this.liveFrom = now > this.now && now - this.now <= CONFIG.dt + 1e-6 ? this.now : undefined;
     this.now = now;
     this.stepTick += 1;
     const checkRetire = (this.stepTick & 63) === 0;
@@ -1412,6 +1424,8 @@ export class BaggageLogistics {
     for (let i = this.clearing.length - 1; i >= 0; i--) {
       const slot = this.clearing[i];
       if (slot.at > now) continue;
+      const f = this.ebsOccupied.get(slot.hall)?.get(slot.index)?.screening;
+      if (f?.storage?.outbound && f.distance < f.storage.start + (slot.index % STORE_DEPTH + 1) * EARLY_STORE.pitch) continue;
       this.clearing.splice(i, 1);
       this.freeShelf(slot.hall, slot.index);
     }
@@ -2030,7 +2044,10 @@ export class BaggageLogistics {
   private resolveBeltBagOverlaps(): void {
     this.clearBagGrid();
     const separationSq = CONFIG.baggageLogistics.beltSpacing ** 2;
-    for (const meta of this.hallMeta.values()) meta.loopFull = false;
+    for (const meta of this.hallMeta.values()) {
+      meta.loopFull = false;
+      if (meta.rack) resetTables(meta.rack, this.liveFrom ?? this.now - CONFIG.dt, this.now);
+    }
 
     const active = this.activeBags;
     // A booked crossing has priority over the next motion, but cannot
@@ -2039,7 +2056,13 @@ export class BaggageLogistics {
     for (const b of active) if (b.onBelt && b.screening) {
       queue.push(b);
       if (b.screening.active) this.insertBagInGrid(b.px, b.py, b.ph);
+      if (b.screening.storage) markTables(b.screening.storage, b.id, b.screening.distance);
     }
+    for (const b of queue) {
+      const f = b.screening!;
+      if (f.storage) requestTable(f.storage, b.id, f.distance);
+    }
+    for (const meta of this.hallMeta.values()) if (meta.rack) moveTables(meta.rack);
     const deferred = this.deferredMerge ??= new Set();
     for (const b of active) {
       if (!b.onBelt || b.screening || b.stage !== 'makeUpBelt' || !b.makeUpRun || this.now < b.makeUpRun.leaveAt) continue;
@@ -2485,7 +2508,10 @@ export class BaggageLogistics {
       && bag.pickupAt === undefined && now >= run.liftAt) {
       const pier = bag.pierIndex % hall.piers.length;
       const free = meta.liftFree ??= [];
-      const arrival = bag.screening?.crossing ? earliestPickup(bag.screening) : run.liftAt;
+      const f = bag.screening;
+      const arrival = !f ? run.liftAt : f.crossing ? earliestPickup(f)
+        : f.time + Math.max(0, (f.storage?.end ?? f.track.sorter) - f.distance) / CONFIG.baggageLogistics.conveyorSpeed
+          + run.loopAt - run.leaveAt + hall.piers[pier].belt.length / (2 * CONFIG.baggageLogistics.makeUpSpeed);
       const lift = Math.max(run.liftAt, arrival, free[pier] ?? -Infinity);
       if (lift > run.liftAt + 1e-6) {
         bag.delayedFrom ??= run.liftAt;
@@ -2494,6 +2520,59 @@ export class BaggageLogistics {
       if (now >= run.liftAt) {
         bag.pickupAt = run.liftAt;
         free[pier] = run.liftAt + CONFIG.baggageLogistics.handlerLiftSeconds + CONFIG.baggageLogistics.handlerReturnSeconds;
+      }
+    }
+    const f = bag.screening;
+    // A live tick can advance at most one speed-limited segment. A
+    // reconstructed start or a discontinuous seek uses the known bay
+    // or booked trajectory below, without replaying hours of work.
+    if (!init && this.liveFrom !== undefined && eligible) {
+      if (f && !f.active && !f.storage) {
+        // An occupied induction can outlast the nominal work estimate.
+        // Finish screening instead of jumping from the inlet to a shelf.
+        planScreening(bag, hall, 1, now - bag.sortStartAt, now, false);
+        return true;
+      }
+      if (f && !f.storage?.outbound) {
+        if (f.storage && f.distance >= f.storage.end) {
+          if (f.storage.deep) bag.deepAt = now;
+          bag.screening = undefined;
+        } else if ((!run && now < release) || (bag.ebsSlot >= 0 && bag.ebsSlot !== OVERFLOW) || f.storage) {
+          if (f.crossing && passedTurnout(f)) return planCrossing(bag, hall, f.crossing.run, now);
+          if (!f.storage && bag.ebsLane < 0 && nextDistributor(f, hall) - f.distance
+            <= (now - f.time) * CONFIG.baggageLogistics.conveyorSpeed + 1e-6) {
+            this.releaseEbsSlot(bag);
+            this.allocateEbsSlot(bag);
+            // Keep at most one live waiter per visible row on the
+            // sorter. The rest continue into the covered deep store.
+            const waiting = this.ebsWaiting.get(bag.hallId);
+            if (bag.ebsSlot === OVERFLOW && waiting && (waiting.size > STORE_LANES * 2 || f.congested)) {
+              waiting.delete(bag);
+              bag.deepAt = Infinity;
+            }
+          }
+          planStorage(bag, hall, meta.rack ??= rackTransfer(now), now);
+          return true;
+        }
+      }
+      if (bag.deepAt !== undefined && now >= bag.deepAt) {
+        const travel = (now - bag.deepAt) * CONFIG.baggageLogistics.conveyorSpeed;
+        const { entry, exit, deep, roller } = EARLY_STORE;
+        if (travel < exit - entry || now < release) {
+          const c = Math.cos(hall.heading), s = Math.sin(hall.heading);
+          const u = Math.min(exit, entry + travel);
+          this.snapBag(bag, hall.x + c * u - s * deep, hall.y + s * u + c * deep,
+            hall.h + roller, hall.heading, 0, false);
+          bag.stage = 'earlyStore';
+          hideBag(bag, 'baggage');
+          if (u === exit) bag.nextWakeAt = release;
+          return true;
+        }
+      }
+      if (run && bag.ebsSlot === OVERFLOW && bag.screening) this.releaseEbsSlot(bag);
+      if (run && bag.ebsSlot >= 0 && now >= run.leaveAt) {
+        leaveStorage(bag, hall, meta.rack ??= rackTransfer(now), run, this.liveFrom);
+        this.releaseEbsSlot(bag, now);
       }
     }
     if (run && (!assigned || now < run.liftAt) && planCrossing(bag, hall, run, now)) return true;
@@ -2711,8 +2790,17 @@ export class BaggageLogistics {
     const rack = this.hallMeta.get(hall.id)?.rack;
     if (!rack) return 0;
     const table = rack[end][lane];
-    return rack.end <= rack.start ? table.height
-      : lerp(table.previous, table.height, (time - rack.start) / (rack.end - rack.start));
+    const progress = rack.end <= rack.start ? table.travel
+      : lerp(table.previous, table.travel, (time - rack.start) / (rack.end - rack.start));
+    return rackElevation(progress);
+  }
+
+  /** During a vertical stroke, rider and platform follow one trajectory
+   * including the ramp away from, and back to, a stationary surface. */
+  rackCaseHeight(bag: TrackedLogisticsBag, time: number, linearHeight: number): number {
+    const f = bag.screening, r = f?.storage;
+    if (!f || !r?.upper || f.distance < r.table || f.distance > r.level || bag.ph === bag.h) return linearHeight;
+    return r.hall.h + EARLY_STORE.roller + this.rackLift(r.hall, r.lane, r.outbound ? 'exit' : 'entry', time);
   }
 
   tugs(): readonly ApronTugTrip[] {

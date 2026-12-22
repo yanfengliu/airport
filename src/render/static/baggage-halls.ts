@@ -31,6 +31,7 @@ import { flatMaterial, propInstances, type Models } from '../models/library.ts';
 import { solidMesh } from './common.ts';
 import { addConveyorSupports, facingForAxis } from './polyfork-path.ts';
 import { beltLook, rollerBelt, type BeltLook } from './roller-belt.ts';
+import { rackHousing, rackPortals, TRANSFER_HALF } from './rack-lift.ts';
 import { fillClear } from './split-floor.ts';
 
 const BASEMENT_SLAB: RGB = rgb(0xa5acb2);
@@ -155,9 +156,6 @@ function transferHub(solid: MeshBuilder, x: number, y: number, h: number, headin
   box(solid, x, y, h - 0.14, h - 0.01, halfL, halfW, heading, FRAME_STEEL, TRANSFER_PLATE);
 }
 
-/** All four sets of rails stop short of a right-angle transfer. */
-const TRANSFER_HALF = 0.40;
-
 /** Fit the pallet rack as a flow rack without changing its catalogue
  * geometry. Split the shared brace attachment around the conveyor.
  * The middle diagonal has a 48 mm section, its neighbour 42 mm. */
@@ -165,8 +163,12 @@ function flowRack(source: THREE.BufferGeometry): THREE.BufferGeometry {
   const rack = source.clone(), p = rack.getAttribute('position');
   for (let i = 0; i < p.count; i++) {
     const y = p.getY(i);
-    if (y < 0.75 || y > 0.80 || Math.abs(p.getZ(i)) > 0.50) continue;
+    if (Math.abs(p.getZ(i)) > 0.50) continue;
     const half = Math.abs(Math.abs(p.getX(i)) - 1.4);
+    // The top stay used to cut diagonally across the delivery slot.
+    // Fix its lower end near the head of the upright to form a lintel.
+    if (y > 1.42 && y < 1.46 && Math.abs(half - 0.021) < 0.001) p.setY(i, y + 0.71);
+    if (y < 0.75 || y > 0.80) continue;
     if (Math.abs(half - 0.024) < 0.001) p.setY(i, y + 0.37);
     if (Math.abs(half - 0.021) < 0.001) p.setY(i, y - 0.16);
   }
@@ -253,7 +255,7 @@ function drawTransfers(solid: MeshBuilder, look: BeltLook, hall: BhsHall): void 
     }
   }
   function run(a: Pt3, b: Pt3): void {
-    drawConveyor(solid, look, buildPath3D([a, b]), { widthScale: 1.12, trimStart: half, trimEnd: half });
+    drawConveyor(solid, look, buildPath3D([a, b]), { widthScale: 1.26, trimStart: half, trimEnd: half });
   }
   // From the outermost lane inward. Each common section is drawn once.
   for (let i = 0; i < ebsLanes.length; i++) {
@@ -262,8 +264,9 @@ function drawTransfers(solid: MeshBuilder, look: BeltLook, hall: BhsHall): void 
     run(inner?.[1] ?? entry, start);
     run(start, end);
     run(end, inner?.[2] ?? exit);
-    table(start);
-    table(end);
+    // The moving tables themselves are drawn with the bags at poseTime.
+    rackHousing(solid, hall, start, true);
+    rackHousing(solid, hall, end, false);
     if (!inner) {
       table(entry);
       table(exit);
@@ -283,7 +286,7 @@ function drawTransfers(solid: MeshBuilder, look: BeltLook, hall: BhsHall): void 
       table(feed.pts[i]);
       if (i) run(feed.pts[i - 1], feed.pts[i]);
     }
-    drawConveyor(solid, look, belt, { widthScale: 1.22, trimStart: half, trimEnd: half });
+    drawConveyor(solid, look, belt, { widthScale: 1.34, trimStart: half, trimEnd: half });
   }
   for (const { belt } of hall.holdBelts) {
     table(belt.pts[0]);
@@ -326,8 +329,7 @@ function buildHallGeometry(
   box(solid, westX, westY, ch, ch + 1.85, 0.15, halfW, heading, WALL_SIDE, WALL_TOP);
   const [northX, northY] = toWorld(0, halfW - 0.15);
   box(solid, northX, northY, ch, ch + 1.85, halfL, 0.15, heading, WALL_SIDE, WALL_TOP);
-  const [southX, southY] = toWorld(-3.5, -halfW + 0.15);
-  box(solid, southX, southY, ch, ch + 1.85, halfL - 3.5, 0.15, heading, WALL_SIDE, WALL_TOP);
+  rackPortals(solid, hall, WALL_SIDE, WALL_TOP);
 
   // Continuous roller conveyors and their connecting spurs.
   drawConveyor(solid, look, hall.induction, { widthScale: 1.24 });

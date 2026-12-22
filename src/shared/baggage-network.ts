@@ -68,6 +68,8 @@ export type BhsHallId = 'T1' | 'T2' | 'T3' | 'INTL_A' | 'INTL_G';
 export const EARLY_STORE = {
   u: 7, v: -7, lanes: 4, frameOffset: 1.6, lanePitch: 1.2, depth: 5, pitch: 0.70,
   entry: 3, exit: 9.95, sorter: -2,
+  // Case centre at the covered handoff to the remote early store.
+  deep: -10.55,
   roller: 0.80, beam: 1.68, deck: 1.71,
 } as const;
 

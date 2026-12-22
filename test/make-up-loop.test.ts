@@ -1,4 +1,4 @@
-import { Box3, Matrix4, Mesh, Triangle, Vector3 } from 'three';
+import { Box3, Matrix4, Mesh, Triangle } from 'three';
 import { expect, it } from 'vitest';
 import { buildBaggageHalls } from '../src/render/static/baggage-halls.ts';
 import { samplePath3D, type Pt3 } from '../src/shared/baggage-network.ts';
@@ -7,6 +7,7 @@ import { Sim } from '../src/sim/sim.ts';
 import { BaggageLogistics } from '../src/sim/terminal/baggage-logistics.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
+import { envelope, sweepRadius } from './helpers/transfer-volume.ts';
 
 const now = 36000;
 const airport = new Sim(loadLayoutFromDisk(), { seed: 7, startTime: now, roads: false, people: true });
@@ -74,7 +75,6 @@ it('passes the checked case envelope between the actual steel rails at every tur
   const { geometry } = drawn.getObjectByName('bhs-halls-structure') as Mesh;
   const pos = geometry.getAttribute('position'), index = geometry.index;
   const y = net.halls[0].h;
-  const envelope = new Box3(new Vector3(-0.25, 0.803, -0.192), new Vector3(0.25, 1.03, 0.192));
   const cells = new Map<number, Triangle[]>();
   const cell = (x: number, z: number) => Math.floor(x) * 100000 + Math.floor(z);
   const t = new Triangle(), bounds = new Box3(), local = new Matrix4();
@@ -82,7 +82,7 @@ it('passes the checked case envelope between the actual steel rails at every tur
     for (const [offset, p] of [t.a, t.b, t.c].entries()) p.fromBufferAttribute(pos, index ? index.getX(i + offset) : i + offset);
     bounds.setFromPoints([t.a, t.b, t.c]);
     if (bounds.max.y < y + envelope.min.y || bounds.min.y > y + envelope.max.y) continue;
-    bounds.expandByScalar(0.32);
+    bounds.expandByScalar(sweepRadius);
     const tri = t.clone();
     for (let x = Math.floor(bounds.min.x); x <= bounds.max.x; x++) {
       for (let z = Math.floor(bounds.min.z); z <= bounds.max.z; z++) {

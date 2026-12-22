@@ -13,6 +13,8 @@
 
 import { lightTerminal } from '../terminal-light.ts';
 import * as THREE from 'three';
+import { EARLY_STORE } from '../../shared/baggage-network.ts';
+import { rackCarriage } from '../static/rack-lift.ts';
 import type { BaggageLogistics, BaggageWorker } from '../../sim/terminal/baggage-logistics.ts';
 import type { Inside } from '../../ui/hud.ts';
 import { withClaimMotions } from '../models/claim-motion.ts';
@@ -91,6 +93,7 @@ export class BaggageLogisticsLayer {
   private readonly cartMesh: THREE.InstancedMesh | null;
   private readonly dollyMesh: THREE.InstancedMesh | null;
   private readonly uldMesh: THREE.InstancedMesh | null;
+  private readonly rackLifts: THREE.InstancedMesh;
   private readonly apronBags: LuggageBatches;
   private readonly interiorBags: LuggageBatches;
   private readonly handlerCrowd: Crowd | null;
@@ -138,6 +141,10 @@ export class BaggageLogisticsLayer {
     this.cartMesh = makeInst(cartModel ? emptyBaggageCart(cartModel.geometry) : null, MAX_CARTS, 'logistics-carts');
     this.dollyMesh = makeInst(dollyModel?.geometry, MAX_DOLLIES, 'logistics-dollies');
     this.uldMesh = makeInst(uldModel?.geometry, MAX_DOLLIES, 'logistics-ulds');
+
+    // One pair per lane and five bag rooms. This batch has its own
+    // draw call so the fixed steel stays in the stationary hall mesh.
+    this.rackLifts = makeInst(rackCarriage(), 5 * EARLY_STORE.lanes * 2, 'logistics-rack-lifts')!;
 
     this.apronBags = new LuggageBatches(models, 'logistics-apron-bags', MAX_BAGS_APRON);
     this.interiorBags = new LuggageBatches(models, 'logistics-interior-bags', MAX_BAGS_INTERIOR);
@@ -280,6 +287,26 @@ export class BaggageLogisticsLayer {
       }
     }
 
+    // Upload the loaded and empty strokes on the same clock as the
+    // case. A camera cut or a pause can span several simulation ticks.
+    let liftCount = 0;
+    if (showBhs) {
+      for (const hall of logistics.network.halls) {
+        this.matrix.makeRotationY(hall.heading);
+        for (let lane = 0; lane < hall.ebsLanes.length; ++lane) {
+          const path = hall.ebsLanes[lane];
+          for (let i = 1; i <= 2; ++i) {
+            const p = path.pts[i];
+            const rise = logistics.rackLift(hall, lane, i === 1 ? 'entry' : 'exit', poseTime);
+            this.matrix.setPosition(p.x, hall.h + EARLY_STORE.roller + rise, -p.y);
+            this.rackLifts.setMatrixAt(liftCount++, this.matrix);
+          }
+        }
+      }
+    }
+    this.rackLifts.count = liftCount;
+    uploadInstances(this.rackLifts.instanceMatrix, liftCount);
+
     // 3. All tracked suitcases across collectors, chutes, BHS halls, make-up carts, apron tug carts & claim intake conveyors!
     if (showApron) {
       for (const bag of logistics.bags()) {
@@ -314,7 +341,9 @@ export class BaggageLogisticsLayer {
         }
         const bx = bag.px + (bag.x - bag.px) * alpha;
         const by = bag.py + (bag.y - bag.py) * alpha;
-        const bh = bag.ph + (bag.h - bag.ph) * alpha;
+        // A lift accelerates and brakes inside the simulation step.
+        // Seat its load on the same profile as the carriage.
+        const bh = logistics.rackCaseHeight(bag, poseTime, bag.ph + (bag.h - bag.ph) * alpha);
         if (showArrivals && bag.stage === 'intakeBelt' && bag.zone === 'arrivals') {
           // The last tick can straddle the turn into the hood. An interpolated or queued case
           // still behind its back wall or outside the nominal rail opening belongs downstairs.

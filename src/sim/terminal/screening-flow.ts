@@ -1,10 +1,11 @@
 // A case occupies a place on a conveyor, including while waiting at a merge.
 // Its reservation follows the belt, never the tangent of the next bend.
 import {
-  buildPath3D, samplePath3DInto, type BhsHall, type Path3D, type Pt3, type SampledPose,
+  buildPath3D, EARLY_STORE, samplePath3DInto, type BhsHall, type Path3D, type Pt3, type SampledPose,
 } from '../../shared/baggage-network.ts';
 import { CONFIG } from '../config.ts';
 import { MakeUpSchedule, makeUpPose, type MakeUpRun } from './make-up.ts';
+import { infeedPose, loadTable, rackElevation, rackLimit, rackRoute, type RackRoute, type RackTransfer } from './rack-transfer.ts';
 import type { TrackedLogisticsBag } from './baggage-logistics.ts';
 
 /** Offsets along the actual connected path, in metres. */
@@ -24,7 +25,9 @@ interface Track {
 }
 
 const { beltSpacing, conveyorSpeed, mergeSpacing, makeUpSpeed } = CONFIG.baggageLogistics;
-const clearanceSq = beltSpacing * beltSpacing;
+// A table stop is exactly one pitch from its edge. Allow only the
+// roundoff from projecting that stop into hall coordinates.
+const clearanceSq = beltSpacing * beltSpacing - 1e-9;
 const tracks = new WeakMap<BhsHall, Map<number, Track>>();
 
 function nearest(points: Pt3[], p: Pt3): number {
@@ -139,6 +142,8 @@ export interface ScreeningProgress {
   active: boolean;
   priority: number;
   queuedAt: number;
+  storage?: RackRoute;
+  congested?: boolean;
   crossing?: {
     hall: BhsHall;
     run: MakeUpRun;
@@ -178,6 +183,66 @@ export function planScreening(b: TrackedLogisticsBag, hall: BhsHall, u: number, 
   b.workerId = null;
 }
 
+/** The next distributor on the running loop, measured along this case's
+ * route. Reserve a bay only as its nose reaches the transfer. */
+export function nextDistributor(f: ScreeningProgress, hall: BhsHall): number {
+  const from = f.distance - f.track.sorter;
+  return f.track.sorter + Math.max(0, Math.ceil((from - 1e-6) / hall.sorterLoop.length)) * hall.sorterLoop.length;
+}
+
+/** A loaded island has no return to the store. It recirculates through
+ * a cart hold. Before that turnout an unbooked case can still divert. */
+export function passedTurnout(f: ScreeningProgress): boolean {
+  const c = f.crossing;
+  return Boolean(c && f.distance >= c.entry + c.hall.piers[c.pier].sorterD);
+}
+
+export function planStorage(b: TrackedLogisticsBag, hall: BhsHall, rack: RackTransfer, now: number): void {
+  const f = b.screening!, t = f.track;
+  if (!f.storage && b.ebsSlot >= 0 && (b.ebsLane >= 0 || b.deepAt !== undefined)) {
+    f.storage = rackRoute(b, hall, rack, nextDistributor(f, hall), false);
+  }
+  if (f.crossing) {
+    f.crossing = undefined;
+    if (b.stage === 'makeUpBelt') {
+      b.ph = hall.sorterLoop.pts[0].h;
+      b.stage = 'sorterLoop';
+    }
+  }
+  f.step = (now - f.time) * conveyorSpeed;
+  f.time = now;
+  f.wanted = f.distance + f.step;
+  const r = f.storage;
+  f.priority = r && f.distance >= r.start ? 2 + hall.sorterLoop.length + f.distance - r.start
+    : f.distance < t.merge ? f.distance - t.merge
+    : f.distance < t.sorter ? 1 + (f.distance - t.merge) / (t.sorter - t.merge)
+    : 2 + (f.distance - t.sorter) % hall.sorterLoop.length;
+  b.onBelt = true;
+  b.zone = 'baggage';
+  b.workerId = null;
+}
+
+/** Leave the very bay in which this tag was sleeping. The schedule's
+ * approach starts at the shelf and includes the upper outfeed lift. */
+export function leaveStorage(b: TrackedLogisticsBag, hall: BhsHall, rack: RackTransfer, run: MakeUpRun, from: number): void {
+  const track = trackFor(b, hall), start = track.sorter;
+  const storage = rackRoute(b, hall, rack, start, true);
+  if (storage.deep) {
+    // The overflow store feeds the far end of the same discharge,
+    // instead of starting again on the first square of the sorter.
+    const c = Math.cos(hall.heading), s = Math.sin(hall.heading), u = EARLY_STORE.exit;
+    const at = (v: number) => ({
+      x: hall.x + c * u - s * v, y: hall.y + s * u + c * v, h: hall.h + EARLY_STORE.roller,
+    });
+    run.approach = buildPath3D([at(EARLY_STORE.deep), at(EARLY_STORE.sorter), ...run.approach.pts.slice(1)]);
+    run.loopAt = run.leaveAt + run.approach.length / conveyorSpeed;
+  }
+  b.screening = {
+    track, distance: start, time: Math.max(from, run.leaveAt), wanted: start,
+    step: 0, active: !storage.deep, priority: 0, queuedAt: Infinity, storage,
+  };
+}
+
 const approaches = new WeakMap<BhsHall, MakeUpRun[]>();
 
 /** Allow a direct case already circling the sorter to take its own
@@ -204,7 +269,7 @@ export function approachCrossing(b: TrackedLogisticsBag, hall: BhsHall, now: num
  * feed on this or the next lap and follow the booked route from there. */
 export function planCrossing(b: TrackedLogisticsBag, hall: BhsHall, run: MakeUpRun, now: number): boolean {
   const f = b.screening;
-  if (!f?.active || now - f.time > CONFIG.dt + 1e-6 || now < f.time) return false;
+  if (!f || (!f.active && !f.storage?.outbound) || now - f.time > CONFIG.dt + 1e-6 || now < f.time) return false;
   if (!f.crossing) {
     const pier = b.pierIndex % hall.piers.length;
     const loop = hall.sorterLoop.length, turn = hall.piers[pier].sorterD;
@@ -265,12 +330,20 @@ function pathDistance(t: Track, d: number): number {
 
 const pose: SampledPose = { x: 0, y: 0, h: 0, heading: 0, pitch: 0 };
 function sample(f: ScreeningProgress, d: number): void {
+  const r = f.storage;
+  if (r && !r.outbound && d >= r.start) {
+    infeedPose(r, d, pose);
+    return;
+  }
   const end = f.crossing;
   if (end && d >= end.entry) {
     const time = d < end.island
       ? end.run.leaveAt + (d - end.entry) / conveyorSpeed
       : end.run.loopAt + (d - end.island) / makeUpSpeed;
     makeUpPose(end.hall, end.pier, end.run, time, pose);
+    if (r?.upper && d >= r.table && d <= r.level) {
+      pose.h = end.hall.h + EARLY_STORE.roller + rackElevation(r.level - d);
+    }
   } else samplePath3DInto(f.track.path, pathDistance(f.track, d), pose);
 }
 
@@ -285,6 +358,15 @@ export function placeScreening(b: TrackedLogisticsBag, distance: number, fresh: 
   if (fresh) {
     b.px = b.x; b.py = b.y; b.ph = b.h;
     b.pheading = b.heading; b.ppitch = b.pitch;
+  }
+  const r = f.storage;
+  if (r && distance >= r.start) {
+    loadTable(r, distance);
+    if (!r.outbound) {
+      if (b.stage !== 'earlyStore') b.ph = r.hall.h + EARLY_STORE.roller;
+      b.stage = 'earlyStore';
+      return;
+    }
   }
   if (f.crossing && distance >= f.crossing.entry) {
     // A screening path marks the nominal rubber belt surface. The
@@ -329,20 +411,102 @@ function neighbours(queue: TrackedLogisticsBag[], b: TrackedLogisticsBag, x: num
   }
 }
 
+/** Only the straight bay rollers pack cases to rack pitch. */
+function inBay(r: RackRoute, d: number): boolean {
+  return r.outbound ? d <= r.table - beltSpacing : d >= r.level + beltSpacing;
+}
+
 /** Both cases interpolate between their submitted poses. Test the full
  * relative segment. Clear endpoints on diverging paths are not enough. */
-function clear(x: number, y: number, px: number, py: number): boolean {
+function clear(b: TrackedLogisticsBag, p: SampledPose, px: number, py: number, ph: number): boolean {
+  const rack = b.screening!.storage;
   for (let i = 0; i < nearby.length; i++) {
-    const b = nearby[i];
-    const fx = x - b.x, fy = y - b.y;
-    if (fx * fx + fy * fy < clearanceSq) return false;
-    const sx = px - b.px, sy = py - b.py;
-    if (sx * sx + sy * sy < clearanceSq) return false;
+    const other = nearby[i];
+    const z = ph - other.ph, endZ = p.h - other.h;
+    // Restrict the closest-approach test to the interval of overlapping
+    // layers. A lower roller can run below an occupied upper lane.
+    if (z >= .35 && endZ >= .35 || z <= -.35 && endZ <= -.35) continue;
+    const row = other.screening!.storage;
+    const sameRow = rack && row && !rack.deep && !row.deep && rack.lane === row.lane && rack.upper === row.upper;
+    let gap = clearanceSq;
+    const sx = px - other.px, sy = py - other.py;
+    const fx = p.x - other.x, fy = p.y - other.y;
     const dx = fx - sx, dy = fy - sy;
-    const n = dx * dx + dy * dy, dot = -(sx * dx + sy * dy);
-    if (dot > 0 && dot < n && sx * sx + sy * sy - dot * dot / n < clearanceSq) return false;
+    if (sameRow) {
+      if (inBay(rack, b.screening!.distance) && inBay(row, other.screening!.distance)) {
+        gap = EARLY_STORE.pitch ** 2 - 1e-8;
+      } else if (b.screening!.active && sx * sx + sy * sy < clearanceSq) {
+        // The outfeed needs more space than the packed bays. Let the
+        // lead case open that gap even on ticks shorter than 80 mm.
+        if (sx * dx + sy * dy < -1e-9 || fx * fx + fy * fy <= sx * sx + sy * sy) return false;
+        continue;
+      }
+    }
+    const n = dx * dx + dy * dy;
+    let t = n ? -(sx * dx + sy * dy) / n : 0;
+    if (Math.abs(z) > .35) t = Math.max(t, (Math.sign(z) * .35 - z) / (endZ - z));
+    if (Math.abs(endZ) > .35) t = Math.min(t, (Math.sign(endZ) * .35 - z) / (endZ - z));
+    t = Math.max(0, Math.min(1, t));
+    if ((sx + t * dx) ** 2 + (sy + t * dy) ** 2 < gap) return false;
   }
   return true;
+}
+
+function outfeedGap(f: ScreeningProgress): number {
+  const { distance: d, storage: r, crossing: c } = f;
+  if (r?.outbound) return r.end - d;
+  if ((r && d >= r.start) || (c && d >= c.entry + c.hall.piers[c.pier].sorterD)) return Infinity;
+  return EARLY_STORE.exit - EARLY_STORE.entry - (pathDistance(f.track, d) - f.track.sorter);
+}
+
+/** Both entrances reserve capacity. At least one clear transfer
+ * square per corner must remain for the recirculating cases. */
+function sorterRoom(b: TrackedLogisticsBag): number {
+  const { path, sorter } = b.screening!.track;
+  const capacity = Math.floor((path.length - sorter - 4 * mergeSpacing) / beltSpacing);
+  return capacity - (occupancy.get(b.hallId) ?? 0);
+}
+
+function saturated(b: TrackedLogisticsBag): boolean {
+  // A full collector can keep taking every newly free slot for
+  // minutes while a flight's cases wait at the discharge. Hold
+  // one place for a case already at the second transfer.
+  const reserve = !b.screening!.storage?.outbound && discharging.has(b.hallId);
+  return sorterRoom(b) <= Number(reserve);
+}
+
+/** Hold the more distant approach outside a common transfer square.
+ * A lower discharge joins other discharges on the outfeed, then joins
+ * the main return at right angles. There is no space to wait mid-turn. */
+function meterOutfeed(b: TrackedLogisticsBag, target: number): number {
+  const f = b.screening!, d = f.distance, r = f.storage;
+  const out = r?.outbound;
+  const toward = outfeedGap(f);
+  if (toward <= 0 || toward === Infinity || (out && r.upper && d < r.level)) return target;
+  if (out && toward >= mergeSpacing - 1e-6 && saturated(b)) {
+    target = Math.min(target, d + Math.max(0, toward - mergeSpacing));
+  }
+  for (const other of nearby) {
+    const o = other.screening!, s = o.storage;
+    let gap: number, ahead: number;
+    if (out && s?.outbound && (r.lane !== s.lane || r.deep !== s.deep)) {
+      // The lower lane nearest the sorter joins the through discharge.
+      // A raised table already excludes through traffic physically.
+      // The deep store approaches lane zero from beyond the frame.
+      const closer = r.lane > s.lane || (r.lane === s.lane && s.deep) ? r : s;
+      if (closer.upper) continue;
+      const offset = closer.end - closer.level;
+      gap = r.end - offset - d;
+      ahead = s.end - offset - o.distance;
+    } else if (Boolean(out) !== Boolean(s?.outbound)) {
+      gap = toward;
+      ahead = outfeedGap(o);
+      if (!out && ahead >= mergeSpacing - 1e-6 && sorterRoom(b) <= 0) continue;
+    } else continue;
+    if (gap <= 0 || gap > mergeSpacing + f.step || ahead < -beltSpacing || ahead > gap + 1e-6) continue;
+    if (ahead < gap - 1e-6 || other.id < b.id) target = Math.min(target, d + Math.max(0, gap - mergeSpacing));
+  }
+  return target;
 }
 
 function order(a: TrackedLogisticsBag, b: TrackedLogisticsBag): number {
@@ -367,6 +531,7 @@ function candidate(b: TrackedLogisticsBag, backlog: boolean): number {
   const margin = mergeSpacing;
   const d = f.distance;
   const { gates, split, sorter, review, reader } = f.track;
+  if (f.storage && !f.storage.outbound && d >= f.storage.start) return f.wanted;
   let target = f.wanted;
   const passage = d < split + margin && (!b.keyed || d < reader + margin || d > split - margin)
     || d >= merge - margin && d < Math.min(sorter, review) + margin;
@@ -380,6 +545,12 @@ function candidate(b: TrackedLogisticsBag, backlog: boolean): number {
     const exit = f.crossing, belt = exit.hall.piers[exit.pier].belt;
     const direct = d < exit.island;
     const gap = direct ? exit.island - d : belt.length - (d - exit.island) % belt.length;
+    // A full island cannot recirculate through the feed. Leave the
+    // transfer clear so a missed pickup can pass the handler again.
+    if (direct && gap >= margin - 1e-6
+      && (islands.get(belt) ?? 0) >= Math.floor((belt.length - 2 * margin) / beltSpacing)) {
+      return Math.min(f.wanted, d + Math.max(0, gap - margin));
+    }
     if (gap <= margin + f.step) for (const other of nearby) {
       const of = other.screening!, cross = of.crossing;
       if (!cross || cross.pier !== exit.pier || direct === (of.distance < cross.island)) continue;
@@ -388,8 +559,7 @@ function candidate(b: TrackedLogisticsBag, backlog: boolean): number {
     }
     return f.wanted;
   }
-  const capacity = Math.floor((path.length - sorter - 2 * margin) / beltSpacing);
-  const full = (occupancy.get(b.hallId) ?? 0) >= capacity;
+  const full = saturated(b);
   if (d >= sorter) {
     // The return meets fresh cases at right angles. Once either has
     // entered the square, the other waits outside until it is clear.
@@ -402,7 +572,7 @@ function candidate(b: TrackedLogisticsBag, backlog: boolean): number {
     return d + f.step;
   }
   // Leave clearance for a return through the right-angle transfer.
-  if (!f.crossing && full && d <= sorter - margin + 1e-6 && d + f.step >= sorter - margin) {
+  if (full && d <= sorter - margin + 1e-6 && d + f.step >= sorter - margin) {
     return Math.max(d, sorter - margin);
   }
   if (d > target) target = d + (path.length - d) / Math.max(1, (b.sortReadyAt - f.time) / CONFIG.dt);
@@ -435,7 +605,9 @@ function candidate(b: TrackedLogisticsBag, backlog: boolean): number {
 }
 
 const backlogs = new Set<string>();
+const discharging = new Set<string>();
 const occupancy = new Map<string, number>();
+const islands = new Map<Path3D, number>();
 
 export function advanceScreening(
   queue: TrackedLogisticsBag[],
@@ -444,13 +616,27 @@ export function advanceScreening(
   head.fill(-1);
   queue.sort(order);
   backlogs.clear();
+  discharging.clear();
   occupancy.clear();
+  islands.clear();
   for (let i = 0; i < queue.length; i++) {
     const f = queue[i].screening!;
     if (f.active) {
       reserve(queue, i);
-      if (f.distance >= f.track.sorter && (!f.crossing || f.distance < f.crossing.entry
-        + f.crossing.hall.piers[f.crossing.pier].sorterD)) {
+      const c = f.crossing;
+      if (c && f.distance > c.island - mergeSpacing + 1e-6) {
+        const belt = c.hall.piers[c.pier].belt;
+        islands.set(belt, (islands.get(belt) ?? 0) + 1);
+      }
+      const r = f.storage;
+      if (r?.outbound && f.distance <= r.end - mergeSpacing + 1e-6
+        && f.distance >= r.end - 2 * mergeSpacing) discharging.add(queue[i].hallId);
+      const onRing = r?.outbound
+        ? f.distance > r.end - mergeSpacing + 1e-6 && c
+          && f.distance < r.end + c.hall.piers[c.pier].sorterD - (EARLY_STORE.exit - EARLY_STORE.entry)
+        : f.distance > f.track.sorter - mergeSpacing + 1e-6 && (!r || f.distance < r.start)
+          && (!c || f.distance < c.entry + c.hall.piers[c.pier].sorterD);
+      if (onRing) {
         occupancy.set(queue[i].hallId, (occupancy.get(queue[i].hallId) ?? 0) + 1);
       }
     }
@@ -459,6 +645,18 @@ export function advanceScreening(
   for (let i = 0; i < queue.length; i++) {
     const b = queue[i], f = b.screening!;
     const path = f.track.path;
+    if (!f.active && f.storage?.outbound) {
+      // A deep-store return owns no visible space until a complete
+      // position at the outlet is clear of any preceding case.
+      sample(f, f.distance);
+      neighbours(queue, b, pose.x, pose.y);
+      if (available(pose.x, pose.y, pose.h) && clear(b, pose, pose.x, pose.y, pose.h)) {
+        placeScreening(b, f.distance, true);
+        f.active = true;
+        reserve(queue, i);
+      }
+      continue;
+    }
     if (!f.active) {
       // If the airport opens mid-journey, fill in running order. Backing
       // up is allowed here only before the first ever submitted position.
@@ -473,7 +671,7 @@ export function advanceScreening(
             return lead <= -mergeSpacing || lead >= 0;
           });
         });
-        if (availableGate && available(pose.x, pose.y, pose.h) && clear(pose.x, pose.y, pose.x, pose.y)) {
+        if (availableGate && available(pose.x, pose.y, pose.h) && clear(b, pose, pose.x, pose.y, pose.h)) {
           placeScreening(b, d, true);
           f.active = true;
           reserve(queue, i);
@@ -488,13 +686,16 @@ export function advanceScreening(
       continue;
     }
     neighbours(queue, b, b.px, b.py);
+    if (f.distance >= f.track.sorter && !f.crossing && !f.storage) f.congested = saturated(b);
     // The start pose remains reserved. Bisect the requested movement
     // down to millimetres if the case ahead advanced only partway.
     let low = f.distance, high = candidate(b, backlogs.has(b.hallId));
+    if (f.distance >= f.track.sorter && nearby.length) high = meterOutfeed(b, high);
+    if (f.storage) high = rackLimit(f.storage, b.id, low, high);
     let d = high;
     for (;;) {
       sample(f, d);
-      if (available(pose.x, pose.y, pose.h) && clear(pose.x, pose.y, b.px, b.py)) {
+      if (available(pose.x, pose.y, pose.h) && clear(b, pose, b.px, b.py, b.ph)) {
         low = d;
         if (d === high) break;
       } else high = d;

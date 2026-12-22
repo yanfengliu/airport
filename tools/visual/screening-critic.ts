@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import * as T from 'three';
 import { loadLayoutFromDisk } from '../../test/helpers/layout.ts';
 import { loadModelsFromDisk } from '../../test/helpers/models.ts';
-import { type BhsHall, type Path3D } from '../../src/shared/baggage-network.ts';
+import { EARLY_STORE, storeLane, type BhsHall, type Path3D } from '../../src/shared/baggage-network.ts';
 import { BaggageLogisticsLayer } from '../../src/render/dynamic/baggage-logistics-layer.ts';
 import { CHECKED_STYLES, checkedStyle } from '../../src/render/models/luggage.ts';
 import { BELT_PART } from '../../src/render/static/roller-belt.ts';
@@ -133,7 +133,7 @@ function exercise(hall: BhsHall, log: BaggageLogistics, layer: BaggageLogisticsL
     let waiting = 0, ring = 0;
     for (const b of receipts) {
       const flow = b.screening;
-      if (!flow) continue;
+      if (!flow || b.stage === 'earlyStore' || b.stage === 'makeUpBelt') continue;
       const old = prev.get(b.id);
       if (b.zone !== 'baggage') {
         if (visible.has(b.id)) missing++;
@@ -172,7 +172,7 @@ function exercise(hall: BhsHall, log: BaggageLogistics, layer: BaggageLogisticsL
         for (let i = 0; i < group.count; i++) {
           const id = group.userData.caseIds[i];
           const b = log.bag(id);
-          if (!b?.screening) continue;
+          if (!b?.screening || b.stage === 'earlyStore' || b.stage === 'makeUpBelt') continue;
           submitted.set(id, (submitted.get(id) ?? 0) + 1);
           styles.add(checkedStyle(id));
           group.getMatrixAt(i, m);
@@ -293,9 +293,243 @@ function pickupChecks(log: BaggageLogistics, visit: number): Finding[] {
   ];
 }
 
+/** Submitted height and actual presence at one occupied transfer table.
+ * An observer may inject an incorrect instance to exercise the critic. */
+export interface RackSample {
+  id: number;
+  lane: number;
+  end: 'entry' | 'exit';
+  time: number;
+  floor: number;
+  surface: number;
+  present: boolean;
+}
+
+type RackObserver = (sample: RackSample) => void;
+
+/** One flight per row forces an actual deposit and collection on each
+ * tier of each lane. The more distant lanes cross other tables. */
+function rackChecks(hall: BhsHall, log: BaggageLogistics, layer: BaggageLogisticsLayer, mutate?: RackObserver): Finding[] {
+  const t = 30600, opens = t + 227, count = EARLY_STORE.lanes * 2;
+  const cases: TrackedLogisticsBag[] = [];
+  for (let i = 0; i < count; i++) {
+    const id = 8201 + i;
+    log.onSortScheduled(id, 700 + i, t, t + 120 + i * 4, opens, t + 900,
+      { onScreen: false, searched: false, keyed: false }, 'desk');
+    const b = log.bag(id)!;
+    b.edsLane = i % hall.edsLanes.length;
+    cases.push(b);
+  }
+  const lower = new Set<number>(), upper = new Set<number>(), seated = new Set<number>(), delivered = new Set<number>();
+  const prior = new Map<number, XY & { h: number }>(), submitted = new Map<number, number>();
+  const offset = log.network.halls.indexOf(hall) * count;
+  const c = Math.cos(hall.heading), s = Math.sin(hall.heading), bed = hall.h + EARLY_STORE.roller;
+  const local = new T.Matrix4().set(c, 0, -s, -c * hall.x - s * hall.y, 0, 1, 0, -bed,
+    -s, 0, -c, s * hall.x - c * hall.y, 0, 0, 0, 1);
+  const matrix = new T.Matrix4(), tray = new T.Matrix4(), box = new T.Box3();
+  let jump = 0, heightError = 0, platformError = 0, missing = 0, absent = 0, contacts = 0;
+  let minimum = Infinity, pairs = 0, crossed = 0, missPath = 0, skew = 0;
+  let ends = 0, stopSpeed = 0, stopAcceleration = 0;
+  const stroke = new Map<number, { id: number; t: number; height: number }>();
+  const movements = new Map<number, number[]>();
+  for (let tick = 0; tick <= (opens - t + 140) / dt; tick++) {
+    const time = t + tick * dt;
+    if (time === t + 230) cases.forEach((b, i) => log.onMakeUpCart(b.id, b.visitId, opens, i));
+    log.step(time);
+    const moving: TrackedLogisticsBag[] = [];
+    for (const b of cases) {
+      if (b.stage === 'makeUpCart') delivered.add(b.id);
+      if (b.stage === 'makeUpCart' || b.stage === 'handlerLift') continue;
+      if (b.zone !== 'baggage') {
+        if (prior.has(b.id)) missing++;
+        continue;
+      }
+      const rack = b.stage === 'earlyStore', pickup = b.stage === 'makeUpBelt';
+      const h = b.h + (rack || pickup ? 0 : BELT_PART.roller.top - BELT_PART.surface);
+      const prev = prior.get(b.id);
+      if (prev) jump = Math.max(jump, Math.hypot(b.x - prev.x, b.y - prev.y, h - prev.h));
+      prior.set(b.id, { x: b.x, y: b.y, h });
+      if (rack && !b.screening) seated.add(b.id);
+      if (rack) missPath = Math.max(missPath, miss(b, hall.ebsLanes[b.ebsLane]));
+      if (rack || pickup) moving.push(b);
+    }
+    if (!moving.length) continue;
+    for (const alpha of [.25, .5, .75, 1]) {
+      const at = time - (1 - alpha) * dt;
+      layer.update(log, alpha, 12, at);
+      const tables = layer.group.getObjectByName('logistics-rack-lifts') as T.InstancedMesh | undefined;
+      submitted.clear();
+      const here: (XY & { h: number })[] = [];
+      for (const batch of batches(layer)) {
+        const mesh = batch.geometry;
+        if (!mesh.boundingBox) mesh.computeBoundingBox();
+        for (let i = 0; i < batch.count; i++) {
+          const id = batch.userData.caseIds[i], b = log.bag(id);
+          if (!b || (b.stage !== 'earlyStore' && b.stage !== 'makeUpBelt')) continue;
+          submitted.set(id, (submitted.get(id) ?? 0) + 1);
+          batch.getMatrixAt(i, matrix);
+          box.copy(mesh.boundingBox!).applyMatrix4(matrix.premultiply(local));
+          const x = (box.min.x + box.max.x) / 2, y = (box.min.z + box.max.z) / 2, h = box.min.y;
+          for (const other of here) if (Math.abs(other.h - h) <= .35) {
+            minimum = Math.min(minimum, Math.hypot(x - other.x, y - other.y));
+            pairs++;
+          }
+          here.push({ x, y, h });
+          for (let lane = 0; lane < EARLY_STORE.lanes; lane++) {
+            const v = storeLane(lane);
+            // Test any part of the case footprint over the 790 mm top.
+            if (box.max.z < v - .395 || box.min.z > v + .395) continue;
+            for (const end of ['entry', 'exit'] as const) {
+              const u = EARLY_STORE[end];
+              if (box.max.x < u - .395 || box.min.x > u + .395) continue;
+              const plate = lane * 2 + Number(end === 'exit'), index = offset + plate;
+              const present = Boolean(tables?.visible && tables.count > index);
+              if (present) tables!.getMatrixAt(index, tray);
+              const e = tray.elements;
+              const sample = { id, lane, end, time: at, floor: h, surface: e[13] - bed, present };
+              mutate?.(sample);
+              if (!sample.present) absent++;
+              const expected = hall.ebsLanes[lane].pts[end === 'entry' ? 1 : 2];
+              const height = log.rackLift(hall, lane, end, at);
+              platformError = Math.max(platformError, Math.abs(height - sample.surface),
+                Math.hypot(e[12] - expected.x, e[14] + expected.y));
+              heightError = Math.max(heightError, Math.abs(sample.floor - sample.surface));
+              skew = Math.max(skew, Math.abs(b.pitch), Math.abs(Math.atan2(
+                Math.sin(b.heading - hall.heading), Math.cos(b.heading - hall.heading))));
+              const last = stroke.get(plate);
+              const delta = last && last.id === id && last.t === at - dt / 4 ? sample.surface - last.height : 0;
+              if (last && Math.abs(delta) > 1e-6) {
+                const run = movements.get(plate) ?? [];
+                run.push(Math.abs(delta));
+                movements.set(plate, run);
+                // Near each hard stop, also check speed and acceleration
+                // on the native clock at tenth-millisecond intervals.
+                const start = alpha === .25;
+                const level = start ? last.height : sample.surface;
+                if ((start || alpha === 1) && Math.min(Math.abs(level), Math.abs(level - EARLY_STORE.deck + EARLY_STORE.roller)) < .0002) {
+                  const edge = start ? time - dt : time, step = start ? .0001 : -.0001;
+                  const height = (i: number) => log.rackLift(hall, lane, end, edge + i * step);
+                  const y0 = height(0), y1 = height(1), y2 = height(2);
+                  stopSpeed = Math.max(stopSpeed, Math.abs((y1 - y0) / step));
+                  stopAcceleration = Math.max(stopAcceleration, Math.abs(y2 - 2 * y1 + y0) / (step * step));
+                  ends++;
+                }
+              }
+              stroke.set(plate, { id, t: at, height: sample.surface });
+              if (h < .0002) lower.add(plate);
+              if (h > EARLY_STORE.deck - EARLY_STORE.roller - .0002) upper.add(plate);
+              if (b.screening?.storage && lane !== b.screening.storage.lane) crossed++;
+              contacts++;
+            }
+          }
+        }
+      }
+      for (const b of moving) if (submitted.get(b.id) !== 1) missing++;
+    }
+  }
+  let variation = 0, fastest = 0, complete = 0;
+  for (const run of movements.values()) {
+    if (run.length === 8) complete++;
+    for (const [i, distance] of run.entries()) {
+      variation = Math.max(variation, Math.abs(distance - run[run.length - 1 - i]));
+      fastest = Math.max(fastest, distance / (dt / 4));
+    }
+  }
+  const location = hall.id + ' two-tier early store';
+  return [
+    check('Early-store turnover', location, [seated.size, delivered.size, missing],
+      seated.size === count && delivered.size === count && !missing,
+      'Eight seated receipts reach their assigned carts, with one visible body per active receipt.',
+      'Keep the tag on the real distributor, shelf and discharge instead of changing its position at booking.'),
+    check('Early-store motion', location, [mm(jump), mm(missPath), mm(skew)],
+      jump <= conveyorSpeed * dt + 1e-6 && missPath < .0002 && skew < .0002,
+      'Travel at belt speed. Stay horizontal, heading along the rack and within 0.2 mm of its centreline.',
+      'Stop on the transfer centre and between each vertical and lateral motion.'),
+    check('Rack table coverage', location, [lower.size, upper.size, crossed, contacts],
+      lower.size === count && upper.size === count && crossed > 0,
+      'All eight platforms at both levels, including crossings over neighbouring lanes.',
+      'Exercise both ends of every aisle with real arrivals and later releases.'),
+    check('Rack table support', location, [absent, mm(heightError), mm(platformError)],
+      contacts > 0 && !absent && heightError < .0002 && platformError < .0002,
+      'No missing table. Case floor, submitted table and platform clock agree to 0.2 mm.',
+      'Lower the empty table before a crossing route can enter. Move the load and its platform together.'),
+    check('Rack lift travel', location, [complete, ends, mm(variation), mm(fastest), mm(stopSpeed), mm(stopAcceleration)],
+      complete === count && ends === 2 * count && variation < .0002 && fastest <= conveyorSpeed + .0002
+        && stopSpeed < .001 && stopAcceleration < .02,
+      'Eight one-second strokes, symmetric to 0.2 mm, at most belt speed. At each stop stay below 1 mm/s and 20 mm/s².',
+      'Ramp up to cruising speed and settle symmetrically. Interpolate both load and platform on the physical clock.'),
+    check('Rack case clearance', location, [mm(minimum), pairs],
+      pairs > 0 && minimum >= beltSpacing - .0002,
+      'One case per row in this fixture. At least 780 mm separation on shared cross transfers within float precision.',
+      'Reserve the outfeed before admitting either intersecting route.'),
+  ];
+}
+
 /** Target the original burst and a second, independent mix. A caller
  * may corrupt an observation to exercise the detector in a test. */
-export function critiqueScreening(mutate?: Observation) {
+/** A case may disappear only inside the entry hood. Its next submitted
+ * pose must be in the other hood, after time for the concealed travel. */
+function portalChecks(hall: BhsHall, log: BaggageLogistics, layer: BaggageLogisticsLayer): Finding {
+  const t = 30600, opens = t + 230;
+  const { entry, exit, deep } = EARLY_STORE;
+  const cases = Array.from({ length: 20 }, (_, i) => {
+    const id = 9101 + i;
+    log.onSortScheduled(id, 800 + i, t, t + 120 + i * 2, opens, t + 900,
+      { onScreen: false, searched: false, keyed: false }, 'desk');
+    return log.bag(id)!;
+  });
+  const hidden = new Map<number, number>(), returned = new Set<number>();
+  const prior = new Map<number, number>(), centres = new Map<number, XY>();
+  const c = Math.cos(hall.heading), s = Math.sin(hall.heading);
+  const matrix = new T.Matrix4(), centre = new T.Vector3();
+  let errors = 0, deviation = 0;
+  for (let at = t; at <= opens + 210; at += dt) {
+    if (at === opens + 3) cases.forEach(b => log.onMakeUpCart(b.id, b.visitId, opens, 0));
+    log.step(at);
+    layer.update(log, 1, 12, at);
+    centres.clear();
+    for (const batch of batches(layer)) {
+      const mesh = batch.geometry;
+      if (!mesh.boundingBox) mesh.computeBoundingBox();
+      for (let i = 0; i < batch.count; i++) {
+        const id = batch.userData.caseIds[i];
+        if (centres.has(id)) errors++;
+        batch.getMatrixAt(i, matrix);
+        mesh.boundingBox!.getCenter(centre).applyMatrix4(matrix);
+        const x = centre.x - hall.x, y = -centre.z - hall.y;
+        centres.set(id, { x: x * c + y * s, y: y * c - x * s });
+      }
+    }
+    for (const b of cases) {
+      if (b.stage === 'handlerLift' || b.stage === 'makeUpCart') continue;
+      const p = centres.get(b.id);
+      if (Boolean(p) !== (b.zone === 'baggage')) errors++;
+      if (!p) {
+        const old = prior.get(b.id);
+        if (old !== undefined && !hidden.has(b.id)) {
+          deviation = Math.max(deviation, old);
+          hidden.set(b.id, at);
+        }
+        if (returned.has(b.id)) errors++;
+      } else {
+        const since = hidden.get(b.id);
+        if (since !== undefined && !returned.has(b.id)) {
+          if ((at - since) * conveyorSpeed < exit - entry) errors++;
+          deviation = Math.max(deviation, Math.hypot(p.x - exit, p.y - deep));
+          returned.add(b.id);
+        }
+        prior.set(b.id, Math.hypot(p.x - entry, p.y - deep));
+      }
+    }
+  }
+  const delivered = cases.filter(b => b.stage === 'makeUpCart').length;
+  return check('Deep store transfer', hall.id, [hidden.size, returned.size, delivered, errors, mm(deviation)],
+    hidden.size > 0 && hidden.size === returned.size && delivered === cases.length && !errors && deviation < .001,
+    'All 20 arrive. Overflow travels between covers at belt speed or slower, within 1 mm of both portal centres.',
+    'Check the last and first submitted poses and meter discharge before the lower rack joins.');
+}
+
+export function critiqueScreening(mutate?: Observation, perturbRack?: RackObserver) {
   const { yard, visit, layer, network } = initial();
   const now = 30600, opens = now + 3000, closes = opens + 1000;
   const hall = network.hallById.get('T3')!;
@@ -330,15 +564,18 @@ export function critiqueScreening(mutate?: Observation) {
     check('Screening variety', hall.id, [load.lanes.size, load.styles.size],
       load.lanes.size === hall.edsLanes.length && load.styles.size === CHECKED_STYLES.length,
       'All scanner lanes and every checked case style.', 'Verify all actual instance batches.'));
-  findings.push(...pickupChecks(yard('F'), visit.id));
+  findings.push(...pickupChecks(yard('F'), visit.id), ...rackChecks(hall, yard('F'), layer, perturbRack),
+    portalChecks(hall, yard('F'), layer));
   return results(findings, [
     '19 recorded starts from the seed 7 T3 scanner queue including receipt 2453.',
     'An oversubscribed three-lane burst with 65 receipts, transfers, manual encoding and both inspection branches.',
     'A rushed transfer and two other receipts share one make-up handler.',
-    'Each half-second tick and three submitted poses per tick, including continuous pair clearance.',
+    'Every half-second and three submitted poses per screening tick, including continuous pair clearance.',
+    'Twenty concurrent flights force overflow through both covered portals and back onto the collector.',
+    'Eight flights exercise all entry and exit tables at both heights, with four submitted poses per tick.',
   ], [
     'The burst starts at induction. Cases too early for an admission wait at the input.',
-    'Direct pickups are tested. Rack entry, shelf releases, cart departure and flight outcomes require the separate integrated replay.',
+    'The shelf fixture uses a single receipt per flight. Denser rack packing, cart departures and flight outcomes use separate tests and replays.',
     'The tunnel clearance uses a conservative oriented bounding box in the scanner frame.',
   ]);
 }
