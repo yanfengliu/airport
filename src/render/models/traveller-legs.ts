@@ -1,4 +1,5 @@
-import { TAU, Surface, type Tint } from './tailor.ts';
+import { stitchJoint } from './cloth-skin.ts';
+import { TAU, Surface, clamp, type Tint } from './tailor.ts';
 import type { Cut } from './traveller-wardrobe.ts';
 
 const jeans: Tint = [.026,.047,.085];
@@ -58,9 +59,62 @@ function shoes(s: Surface, cut: Cut, sign: number) {
   }
 }
 
+// One pair of trousers. The bottom course of the waistband divides
+// into two arches. A single run of stitches from the back to the fly
+// supplies the inside edge of both arches, in opposite directions.
+const around = 20, arch = 14;
+function waist(s: Surface, cut: Cut) {
+  const { bind, pants, width, weight, height } = cut;
+  const colour = pants < 0 ? jeans : undefined;
+  const fit = width*weight;
+  const hip = bind[0].y;
+  let previous = -1;
+  // Height from the pelvis, half-width, front and back depth, take-up
+  // by the upper leg and shade. The back stays fuller than the front.
+  for (const [h,w,front,back,flex,shade] of [
+    [43,140,79,85,0,.59],[19,153,90,93,0,.77],[4,158,93,100,.04,.87],
+    [-21,169,92,110,.18,.93],[-48,181,90,117,.48,.97],[-87,189,91,120,.81,.94],
+  ]) {
+    const first = s.slots.length;
+    for (let i=0;i<2*arch;i++) {
+      const j = Math.min(i,2*arch-i), sign = i<=arch ? 1 : -1;
+      const a = j*Math.PI/arch, across = Math.sin(a), ahead = Math.cos(a);
+      const seam = Math.min(j,arch-j);
+      const curve = Math.min(1,flex*1.23);
+      const y = h - 7*curve*across;
+      // The centre front turns inward between the two thighs. Keep
+      // the outer seam straight through the widest part of the hip.
+      const x = w*across + curve*15*Math.sin(2*a)*ahead;
+      const z = ahead*(ahead>0 ? front : back)
+        - curve*(ahead>0 ? 24 : -19)*Math.exp(-seam*seam*.26)
+        - 3;
+      const joint = sign>0 ? 14 : 18;
+      const moving = flex>.12 && seam>0;
+      const tone = 1-.20*Math.exp(-seam*seam*.46)*curve-.14*Number(j===arch/2)-.05*Math.sin(5*a+flex);
+      const p=s.vertex(.001*sign*x*fit,hip+.001*y*height,.001*z*height*weight,
+        moving?joint:0,pants,shade*tone,colour);
+      // Give the centre seam to the pelvis. Its two sides keep one
+      // shared edge even while the legs take opposite strides.
+      const swing = flex*Math.min(1,seam*.62);
+      stitchJoint(s,p,moving?0:joint,moving?1-swing:swing);
+    }
+    if (previous>=0) s.stitch(previous,first,2*arch);
+    previous=first;
+  }
+  const under = [[-106,-80],[-129,-53],[-141,-25],[-133,8],[-114,40]].map(([h,z],i)=>{
+    const p=s.vertex(0,hip+.001*h*height,.001*z*height,14,pants,.53+.05*i,colour);
+    stitchJoint(s,p,18,.5);
+    return p;
+  });
+  return (sign:number, i:number) => {
+    const j=(around+2+sign*i)%around;
+    return j<=arch ? previous+(2*arch+sign*j)%(2*arch) : under[j-arch-1];
+  };
+}
+
 /** A continuous leg, with enough fabric across the knee to pull it
  * around the front of the seat without opening a seam at the hinge. */
-function leg(s: Surface, cut: Cut, sign: number) {
+function leg(s: Surface, cut: Cut, sign: number, seam: (sign:number,i:number)=>number) {
   const thigh = sign>0?14:18;
   const { bind, pants, skin, width, weight, short, child } = cut;
   const r=width * weight, hip=bind[thigh], knee=bind[thigh+1], ankle=bind[thigh+2];
@@ -69,7 +123,7 @@ function leg(s: Surface, cut: Cut, sign: number) {
   const size = (bind[thigh+3].z-bind[thigh+2].z)/.10;
   const z = (mm: number) => mm*.001*size;
   const cuts = [
-    [953,75,75,-13,.61],[902,96,103,-15,.82],[842,97,107,-14,.93],
+    [820,95,106,-10,.95],
     [766,93,103,-7,.97],[713,87,99,-4,.99],[647,84,90,0,1],
     [599,80,83,1,.96],[579,78,82,2,.75],[570,80,83,3,.91],
     [565,short?64:77,short?65:80,2,short?.59:.94],[518,71,74,3,.86],
@@ -81,48 +135,62 @@ function leg(s: Surface, cut: Cut, sign: number) {
     [107,short?37:55,short?42:58,-2,.79],[103,short?37:56,short?42:58,-2,.97],
     [101,35,39,-2,.63],[77,30,36,1,.53],
   ];
-  const n=20;
+  const n=around;
   let previous = -1;
-  const top=s.vertex(hip.x,height(962),-.012,thigh,pants,.7,pants<0?jeans:undefined);
   for (const [k,[h,rx,rz,cz,l]] of cuts.entries()){
     const first = s.slots.length;
     const joint = h>=470 ? thigh : thigh+1;
+    // Ease the bend over the width of the knee. A hard change of
+    // joint made one panel span the entire front of a bent knee.
+    const t=clamp(.5+(470-h)/182);
+    const flex=t*t*(3-2*t);
+    const bend = joint===thigh ? flex : 1-flex;
+    const phase=k+2;
     const calf = short && h<565 && h>151;
     const sock = h<102 || short && h<=151;
     for (let i=0;i<n;i++) {
       const a=i*TAU/n, side=Math.sin(a), front=Math.cos(a);
-      const bunch=(k>17&&k<24 || k>=9&&k<=13) && !short;
-      const wave = bunch ? Math.sin(2*a+.84*k)*.028 : .011*Math.cos(7*a+k*.52);
+      const bunch=(h<254&&h>103 || h<=565&&h>=421) && !short;
+      const wave = bunch ? Math.sin(2*a+.84*phase)*.028 : .011*Math.cos(7*a+phase*.52);
       const taper = short && h<=565 ? .77 : 1;
-      const seam = !sock&&!calf && side*sign>.985 ? .65 : 1;
+      const piping = !sock&&!calf && side*sign>.985 ? .73 : 1;
       const shade = .86+.14*sign*side+.064*front;
-      s.vertex(knee.x+.001*rx*side*(1+wave)*r*taper, height(h) + (bunch?.006*Math.sin(a*3+k):0)*size,
-        z(cz+rz*front*(1+wave)*weight*taper),joint,sock?-1:calf?skin:pants,l*shade*seam*(1+wave*2),
+      const inseam = Math.max(0,-sign*side);
+      const draw = k===0 ? 34*inseam**3 : 0;
+      const x = knee.x+.001*rx*side*(1+wave)*r*taper;
+      const crease = cut.formal && front>.94 ? Math.max(0,1-Math.abs(h-550)/300) : 0;
+      const p=s.vertex(sign*Math.max(sign*x,.003*size), height(h-draw) + (bunch?.006*Math.sin(a*3+phase):0)*size,
+        z(cz+rz*front*(1+wave)*weight*taper),joint,sock?-1:calf?skin:pants,l*shade*piping*(1+wave*2+crease*(i===0?.12:-.045)),
         sock ? (child ? cotton : webbing) : calf || pants>=0 ? undefined : jeans);
+      if (k<2) stitchJoint(s,p,0,k===0 ? .08+.285*inseam*inseam : .11*inseam*inseam);
+      if (bend>0) stitchJoint(s,p,joint===thigh ? thigh+1 : thigh,bend);
     }
     if (previous>=0) s.stitch(previous,first,n);
-    else s.cap(top,first,n);
+    else {
+      // Let out a bias strip at the top of each leg. It takes up the
+      // difference between the fixed back seam and the swinging thigh.
+      const strip=s.slots.length;
+      for (let i=0;i<n;i++) {
+        const a=seam(sign,i), b=first+i;
+        const at=(j:number)=>(s.xyz[3*a+j]+s.xyz[3*b+j])*.5;
+        const side=sign*Math.sin(i*TAU/n);
+        const inside=clamp((.1-side)/.85);
+        const flex=.84-.49*clamp((-side+.08)/.71)**1.75;
+        const p=s.vertex(at(0),at(1),at(2),flex>.5?thigh:0,pants,.84+.16*side-.13*inside,pants<0?jeans:undefined);
+        stitchJoint(s,p,flex>.5?0:thigh,flex>.5?1-flex:flex);
+      }
+      for (let i=0;i<n;i++) {
+        const j=(i+1)%n, a=seam(sign,i), b=seam(sign,j);
+        s.triangles.push(a,strip+i,b,strip+i,strip+j,b);
+      }
+      s.stitch(strip,first,n);
+    }
     previous=first;
   }
   shoes(s,cut,sign);
 }
 
 export function trousers(s: Surface, cut: Cut) {
-  const { bind, pants, weight, width } = cut;
-  // Round the seat below the waistband so the legs meet the jacket even
-  // during a high step. The crotch stops above the seat pan.
-  let prior=-1;
-  for (const [h,rx,rz,l] of [[986,141,85,.78],[959,155,96,.92],[918,173,106,.88],
-      [875,162,101,.75],[846,108,83,.64],[839,58,54,.56]]) {
-    const first = s.slots.length;
-    for (let i=0;i<24;i++) {
-      const a=TAU*i/24;
-      s.vertex(rx*.001*width*weight*Math.sin(a),bind[0].y+(h-950)*.001*cut.height,
-        (rz*Math.cos(a)-3)*.001*width,0,pants,l,pants<0?jeans:undefined);
-    }
-    if (prior>=0) s.stitch(prior,first,24);
-    prior=first;
-  }
-  s.cap(s.vertex(0,bind[0].y-.105*cut.height,0,0,pants,.5,pants<0?jeans:undefined),prior,24,true);
-  leg(s,cut,1);leg(s,cut,-1);
+  const seam=waist(s,cut);
+  for(const side of [1,-1]) leg(s,cut,side,seam);
 }
