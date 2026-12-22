@@ -28,6 +28,7 @@ import { BIN_ACTION, binPhase } from '../models/bin-timing.ts';
 import { checkSeat } from '../models/check-seat.ts';
 import { CabinPasses } from './cabin-pass.ts';
 import { SeatGestures } from '../models/cabin-clasp.ts';
+import { restAmount, restPose } from '../models/cabin-rest.ts';
 import { SeatedHead } from '../models/cabin-gaze.ts';
 import { SeatAttention } from './seat-attention.ts';
 import { LapBelts } from '../models/cabin-belts.ts';
@@ -263,9 +264,11 @@ export class CabinPassengers {
         const pose = rowSample(model, look.size, p.rise, p.y - route.seat.y);
         const clasp = p.belt === undefined ? undefined : this.belts.add(model, pose.size, x, y, h, face, p.belt, p.inbound);
         const gaze = this.attention.look(p, time);
-        if (clasp || gaze || pose.mix) {
+        const amount = restAmount(p, time, clasp);
+        if (clasp || gaze || pose.mix || amount) {
           const { actor, batch, head } = this.seated(crowd, look.seed);
-          const movement = actor.sample(pose.frame, pose.size, clasp, pose);
+          const rest = amount ? restPose(party.look ?? party.serial, member, route.seat) : undefined;
+          const movement = actor.sample(pose.frame, pose.size, amount ? undefined : clasp, pose, rest, amount);
           if (gaze) head.turn(movement, pose.size, route.seat.width, gaze);
           batch.draw(movement, x, y, h, face, look.outfit, pose.size);
         } else crowd.add(x, y, h, face, pose.frame, look.outfit, pose.size);
@@ -391,7 +394,9 @@ export class CabinPassengers {
       if (!person) continue;
       const crowd = this.dressed(person, true);
       const pose = cabinMotion(crowd.model, person.size, 0);
-      crowd.add(seat.x, seat.y, floor, 0, pose.frame, person.outfit, pose.size);
+      const { actor, batch } = this.seated(crowd, person.seed);
+      const movement = actor.sample(pose.frame, pose.size, undefined, undefined, restPose(look, member, seat));
+      batch.draw(movement, seat.x, seat.y, floor, 0, person.outfit, pose.size);
       this.belts.add(crowd.model, pose.size, seat.x, seat.y, floor, 0);
     }
   }

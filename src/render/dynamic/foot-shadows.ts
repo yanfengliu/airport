@@ -4,7 +4,12 @@ import { FINISH_HEIGHT } from '../static/terminal-finishes.ts';
 
 // These are the foot and toe bones left planted by the Crowd shader during a reach.
 // Measure the two shoes in each pose once. The same frame can be worn by a whole crowd.
-const soles = new WeakMap<Model, { shoes: number[][]; table: Float32Array }>();
+const soles = new WeakMap<Model, { shoes: { vertices: number[]; bounds: THREE.Box3 }[]; table: Float32Array }>();
+function planted(pose: Float32Array, k: number): boolean {
+  if (pose[k+1] || pose[k+2] || pose[k+4] || pose[k+6] || pose[k+8] || pose[k+9] || pose[k+5] < 0) return false;
+  for (let i = 0; i < 12; i++) if (pose[k+i] !== pose[k+12+i]) return false;
+  return true;
+}
 function soleTable(model: Model, live?: Crowd): Float32Array {
   let entry = soles.get(model);
   if (entry && !live) return entry.table;
@@ -13,25 +18,37 @@ function soleTable(model: Model, live?: Crowd): Float32Array {
   const frames = live?.count || poses.length / stride;
   if (!entry) {
     const shoes = [16, 20].map(foot => {
-      const shoe: number[] = [];
+      const vertices: number[] = [], bounds = new THREE.Box3(), point = new THREE.Vector3();
       for (let i = 0; i < position.count; i++) {
-        if (bone.getX(i) === foot || bone.getX(i) === foot + 1) shoe.push(i);
+        if (bone.getX(i) !== foot && bone.getX(i) !== foot + 1) continue;
+        vertices.push(i);
+        bounds.expandByPoint(point.fromBufferAttribute(position, i));
       }
-      return shoe;
+      return { vertices, bounds };
     });
     entry = { shoes, table: new Float32Array(6 * poses.length / stride) };
     soles.set(model, entry);
   }
-  // The aisle has a new pose for each walker each frame. Only the
-  // vertex indices are reusable there. Recompute both contact points.
+  // The aisle has a new pose for each walker each frame.
   if (entry.table.length < frames * 6) entry.table = new Float32Array(6 * poses.length / stride);
   const { table, shoes } = entry;
-  for (const [side, shoe] of shoes.entries()) {
+  for (const [side, { vertices, bounds }] of shoes.entries()) {
     for (let f = 0; f < frames; f++) {
       let left = Infinity, right = -Infinity, front = -Infinity, back = Infinity, low = Infinity;
       const frame = live ? live.look.getX(f) : f;
       const amount = live && rowPosition ? -live.look.getW(f) : 0;
-      for (const i of shoe) {
+      const o = f * 6 + side * 3, k = frame * stride + 12 * (16 + side * 4);
+      // A seated hand or head can move while its two shoe joints share
+      // one diagonal scale and translation. Their extrema stay on the
+      // same vertices. Keep scanning vertices during a turn or gait.
+      if (live && !amount && planted(poses, k)) {
+        const { min, max } = bounds;
+        table[o] = poses[k] * (min.x + max.x) / 2 + poses[k + 3];
+        table[o + 1] = poses[k + 10] * (min.z + max.z) / 2 + poses[k + 11];
+        table[o + 2] = poses[k + 5] * min.y + poses[k + 7];
+        continue;
+      }
+      for (const i of vertices) {
         const k = frame * stride + 12 * bone.getX(i);
         const x = position.getX(i), y = position.getY(i), z = position.getZ(i);
         let u = poses[k] * x + poses[k + 1] * y + poses[k + 2] * z + poses[k + 3];
@@ -50,7 +67,6 @@ function soleTable(model: Model, live?: Crowd): Float32Array {
         back = Math.min(back, v);
         low = Math.min(low, h);
       }
-      const o = f * 6 + side * 3;
       table[o] = (left + right) / 2;
       table[o + 1] = (front + back) / 2;
       table[o + 2] = low;

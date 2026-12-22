@@ -3,6 +3,7 @@ import type { Model } from './library.ts';
 import { sampleRow, type RowSample } from './cabin-motion.ts';
 import { beltAngle, beltRadius, claspParts, type Clasp } from './cabin-belts.ts';
 import { ease, orientLimb, readBone, writeBone } from './cabin-rig.ts';
+import { RestHand, type Rest } from './cabin-rest.ts';
 
 const c = Math.cos(beltAngle), s = Math.sin(beltAngle);
 const aim = new Vector3(0, c, s);
@@ -179,6 +180,7 @@ export class SeatGestures {
   readonly model: Model;
   private readonly source: Model;
   private readonly arms: Arm[];
+  readonly rest: RestHand[] = [];
   private readonly row: Float32Array;
 
   constructor(source: Model) {
@@ -191,16 +193,24 @@ export class SeatGestures {
       arm.rings = wristRings(fitted.geometry, arm.hand, bones);
       bones += arm.rings.length;
     }
+    if (fitted.geometry.hasAttribute('portrait')) for (const arm of this.arms) {
+      this.rest.push(new RestHand(fitted.geometry, source.info.id, arm, bones));
+      bones += 2;
+    }
     this.row = new Float32Array(12 * bones);
     this.model = { ...fitted, poses: this.row, info: { ...source.info, bones } };
   }
 
-  sample(frame: number, size: number, clasp?: Clasp, sample?: RowSample): Float32Array {
+  sample(frame: number, size: number, clasp?: Clasp, sample?: RowSample, rest?: Rest, amount = 1): Float32Array {
     const stride = 12 * this.source.info.bones!;
     if (sample) sampleRow(this.source,sample,this.row);
     else this.row.set(this.source.poses!.subarray(frame * stride, (frame + 1) * stride));
     if (clasp) fasten(this.arms, this.row, size, clasp);
-    for (const { hand, rings } of this.arms) {
+    for (let i = 0; i < this.arms.length; i++) {
+      const { hand, rings } = this.arms[i];
+      const fingers = this.rest[i];
+      if (!clasp && rest && fingers?.place(this.row, frame, rest[i], amount)) continue;
+      fingers?.close(this.row);
       if (clasp) twist(this.row, rings, readBone(this.row, hand - 1), readBone(this.row, hand));
       else {
         const wrist = this.row.subarray(12 * (hand - 1), 12 * hand);

@@ -45,7 +45,7 @@ function distance(a: Triangle, b: Triangle, measure: boolean, best: number): num
 /** Reuse storage across the whole size range. Work from the actual float32
  * shader rows and rendered indices, independently of the fitter and its pivots.
  * A mixed knee triangle can start on either the shin or the thigh. */
-export function lapContacts(model: Model) {
+export function lapContacts(model: Model, sourceJoint = model.geometry.attributes.bone) {
   const { attributes: { position, bone }, index } = model.geometry;
   const poses = model.poses!, stride = model.info.bones! * 12;
   const legs: LimbFace[] = [], jacket: LimbFace[] = [], arms: LimbFace[] = [];
@@ -56,7 +56,9 @@ export function lapContacts(model: Model) {
   };
   for (let j = 0; j < index!.count; j += 3) {
     const ids = [index!.getX(j), index!.getX(j+1), index!.getX(j+2)];
-    const joints = ids.map(i => bone.getX(i));
+    // A live gesture can split a hand into moving fingers and wrist rings.
+    // Classify by the original limb, transform by each actual shader joint.
+    const joints = ids.map(i => sourceJoint.getX(i));
     const hand = joints.find(n => n === 9 || n === 13);
     const arm = hand !== undefined || joints.some(n => n === 8 || n === 12);
     const leg = joints.find(n => n >= 14 && n <= 21);

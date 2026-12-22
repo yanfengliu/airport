@@ -67,8 +67,15 @@ it.each([false, true])('moves the belt only on the cushion and agrees with the p
   expect([loose.count, moving.count]).toEqual([0, 0]);
   expect(at(-0.3).slice(0, 2)).toEqual([undefined, 0]);
   expect([loose.visible, moving.visible]).toEqual([false, false]);
+  // An interpolated rise uses the live pose row too. The rider still
+  // draws exactly once, without the clasp. Rewind past the entry into
+  // this row to verify the old gesture is gone from the next batch.
+  const row = layer.group.getObjectByName('row-traveller-92f20c') as InstancedMesh;
+  expect(row.count + live.count).toBe(1);
+  expect(at(-cfg.sit - occupant.rowTime - .3).slice(0, 2)).toEqual([undefined, 0]);
   expect(live.visible).toBe(false);
   expect(live.count).toBe(0);
+  expect(row.count).toBe(0);
   expect(at(wait + 0.65 * cfg.belt.motion)).toEqual(during);
   expect(live.visible).toBe(true);
   expect(live.count).toBe(1);
