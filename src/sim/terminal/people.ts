@@ -7,7 +7,7 @@ import type { WalkwayPoint } from '../../shared/jet-bridge.ts';
 import { hypot } from '../behaviour/geometry.ts';
 import { UNREACHABLE, type NavGrid } from '../behaviour/walking/grid.ts';
 import type { Obstacles } from '../behaviour/walking/obstacles.ts';
-import { cellToTake, nextStretch, paceIn, preference, type LookAhead, type Stretch } from '../behaviour/walking/steering.ts';
+import { cellToTake, nextStretch, paceIn, preference, retainLookAhead, type LookAhead, type Stretch } from '../behaviour/walking/steering.ts';
 import { WaysRound } from '../behaviour/walking/ways-round.ts';
 import { CONFIG } from '../config.ts';
 import { SPACING, stopFor, type LineSpot, type Server, type ServiceQueue, type Stop } from './queue.ts';
@@ -459,6 +459,7 @@ export class People {
   private trail: PathVertex[] | null = null;
 
   reconnect(heights: Float64Array[]): void {
+    retainLookAhead(this.stretch);
     this.handlers = this.queueHandlers();
     this.floorHeight = (floor, cell) => heights[floor][cell];
     this.aisleClear = (ax, ay, bx, by) => this.claimAisles!.clear(ax, ay, bx, by);
@@ -1493,6 +1494,8 @@ export class People {
     const levels = this.obstacles;
     if (!levels) return undefined;
     if (this.roundsOf.levels !== levels || this.roundsOf.aisles !== this.claimAisles) {
+      // The floor plan and its fields stay fixed while these levels are in use.
+      retainLookAhead(this.stretch);
       this.rounds.length = 0;
       this.roundsOf = { levels, aisles: this.claimAisles };
     }
@@ -1606,6 +1609,7 @@ export class People {
       return;
     }
     let next = Math.max(to, this.dry ? line.turnBefore(at) : at - distance);
+    let placed = false;
     if (!this.dry) {
       // No further in a step than they walk. Everyone stands a little to one side of the line's
       // middle, and where the line turns that side swings round with it: a step along the line
@@ -1640,10 +1644,14 @@ export class People {
           return;
         }
         next = near;
+      } else {
+        // The trial spot is already the one we need. Only the crowd past
+        // the file can change a person's place while looking for it.
+        placed = !line.inCrowd(next);
       }
     }
     this.lineAt[id] = next;
-    this.standAt(id, line, next);
+    if (!placed) this.standAt(id, line, next);
     this.x[id] = this.spot.x;
     this.y[id] = this.spot.y;
     this.standOn(id);
@@ -1934,7 +1942,13 @@ export class People {
     const far = hypot(dx, dy);
     const ahead = far > grid.cell ? grid.cellAt(this.x[id] + (dx / far) * grid.cell, this.y[id] + (dy / far) * grid.cell) : grid.cellAt(gx, gy);
     const pace = ahead >= 0 ? paceIn(CROWD, grid.occupancy[ahead]) : 1;
-    const there = this.moveTowards(id, gx, gy, this.speed[id] * pace * dt);
+
+    // We already measured the step to find the crowd ahead. At baggage
+    // claim the belts can still send us round a different corner.
+    const distance = this.speed[id] * pace * dt;
+    const there = this.floor[id] === 0 && this.claimAisles
+      ? this.moveTowards(id, gx, gy, distance)
+      : this.straight(id, gx, gy, distance, dx, dy, far);
     const now = this.lastStandCell;
     if (now >= 0 && now !== cell) {
       if (!this.dry) {
@@ -2186,16 +2200,19 @@ export class People {
     }
     const dx = x - px;
     const dy = y - py;
-    const d = hypot(dx, dy);
+    return this.straight(id, x, y, distance, dx, dy, hypot(dx, dy)) && final;
+  }
+
+  private straight(id: number, x: number, y: number, distance: number, dx: number, dy: number, d: number): boolean {
     if (d <= distance || d < 0.05) {
       this.x[id] = x;
       this.y[id] = y;
       this.standOn(id);
       this.mark(id);
-      return final;
+      return true;
     }
-    this.x[id] = px + (dx / d) * distance;
-    this.y[id] = py + (dy / d) * distance;
+    this.x[id] += (dx / d) * distance;
+    this.y[id] += (dy / d) * distance;
     this.standOn(id);
     return false;
   }

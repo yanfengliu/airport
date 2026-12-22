@@ -197,6 +197,86 @@ function cutAtCorner(grid: NavGrid, field: Uint16Array, s: Stretch): void {
   }
 }
 
+/**
+ * A walk repeats much of the look ahead on reaching its next turn. Keep
+ * only the straight stretches, before any detour search and its counters.
+ * The actual stride and sight from the walker's current position are always
+ * worked out afresh. Nothing here is part of the opening image.
+ */
+interface Preview {
+  grid: NavGrid;
+  level: Obstacles;
+  version: number;
+  field: object;
+  choice: number;
+  ox: number;
+  oy: number;
+  tight: number;
+  look: LookAhead;
+  fromTo: Float64Array;
+  used: number;
+  write: number;
+}
+// At four stretches ahead the packed coordinates take at most 768 KiB
+// per People instance, however many walkers pass through it.
+const PREVIEW_SLOTS = 4096;
+const previews = new WeakMap<Stretch, (Preview | undefined)[]>();
+// An evicted field must not stay alive through its walkers.
+const identities = new WeakMap<Uint16Array, object>();
+
+/** Opt in with a fixed floor plan, immutable distance fields and fixed look settings. */
+export function retainLookAhead(out: Stretch): void {
+  previews.set(out, new Array<Preview | undefined>(PREVIEW_SLOTS));
+}
+
+function preview(out: Stretch, grid: NavGrid, field: Uint16Array, level: Obstacles, round: WaysRound, choice: number,
+    ox: number, oy: number, look: LookAhead): Preview | undefined {
+  const walkers = previews.get(out);
+  if (!walkers) return;
+  let key = identities.get(field);
+  if (!key) {
+    key = {};
+    identities.set(field, key);
+  }
+  // Use 12 bits of preference(id) to bound storage. A collision costs a miss.
+  const slot = (choice * 4294967296) & (PREVIEW_SLOTS - 1);
+  const p = walkers[slot];
+  if (p && p.field === key && p.grid === grid && p.level === level && p.version === level.version &&
+      p.choice === choice && p.ox === ox && p.oy === oy && p.tight === round.tight && p.look === look) return p;
+  const fromTo = p?.look === look ? p.fromTo : new Float64Array(6 * look.on);
+  const entry = { grid, level, version: level.version, field: key, choice, ox, oy, tight: round.tight, look, fromTo, used: 0, write: 0 };
+  walkers[slot] = entry;
+  return entry;
+}
+
+// Both ends of a clear stretch as (cell, x, y). Coordinates here must keep
+// all their bits, even though a walker's eventual position is Float32.
+function reuse(p: Preview, cell: number, x: number, y: number, end: Stretch): boolean {
+  const a = p.fromTo;
+  for (let i = 0; i < p.used; i += 6) {
+    if (cell !== a[i] || x !== a[i + 1] || y !== a[i + 2]) continue;
+    end.cell = a[i + 3];
+    end.x = a[i + 4];
+    end.y = a[i + 5];
+    end.via = null;
+    end.forced = false;
+    return true;
+  }
+  return false;
+}
+
+function retain(p: Preview, cell: number, x: number, y: number, end: Stretch): void {
+  const a = p.fromTo, i = p.write;
+  a[i] = cell;
+  a[i + 1] = x;
+  a[i + 2] = y;
+  a[i + 3] = end.cell;
+  a[i + 4] = end.x;
+  a[i + 5] = end.y;
+  p.used = Math.max(i + 6, p.used);
+  p.write = i + 6 < a.length ? i + 6 : 0;
+}
+
 export function nextStretch(grid: NavGrid, field: Uint16Array, x: number, y: number, cell: number, ox: number, oy: number, choice: number, level: Obstacles | undefined, round: WaysRound | undefined, look: LookAhead, also: ((ax: number, ay: number, bx: number, by: number) => boolean) | undefined, out: Stretch): boolean {
   if (!stretchFrom(grid, field, x, y, cell, ox, oy, choice, level, round, look, also, out)) return false;
   cutAtCorner(grid, field, out);
@@ -205,12 +285,14 @@ export function nextStretch(grid: NavGrid, field: Uint16Array, x: number, y: num
   const clear = look.clear;
   const xOnFloor = grid.cellAt(x, y) >= 0;
   let xClear = -1;
+  // A custom clearance test may depend on something that changed.
+  const memo = !also && level && round && look.on > 0 ? preview(out, grid, field, level, round, choice, ox, oy, look) : undefined;
   let have = 0;
   for (let guard = 0; guard < 2 * look.on; guard += 1) {
     // The chain on from this stretch's end, to `look.on` stretches; none past the goal.
     while (have < look.on) {
       const from = have ? CHAIN[have - 1] : out;
-      if (field[from.cell] <= look.arrived || !stretchFrom(grid, field, from.x, from.y, from.cell, ox, oy, choice, level, round, look, also, CHAIN[have])) break;
+      if (field[from.cell] <= look.arrived || !stretchFrom(grid, field, from.x, from.y, from.cell, ox, oy, choice, level, round, look, also, CHAIN[have], memo)) break;
       cutAtCorner(grid, field, CHAIN[have]);
       have += 1;
     }
@@ -293,7 +375,8 @@ function seesStretch(
   return !also || also(x, y, px, py);
 }
 
-function stretchFrom(grid: NavGrid, field: Uint16Array, x: number, y: number, cell: number, ox: number, oy: number, choice: number, level: Obstacles | undefined, round: WaysRound | undefined, look: LookAhead, also: ((ax: number, ay: number, bx: number, by: number) => boolean) | undefined, out: Stretch): boolean {
+function stretchFrom(grid: NavGrid, field: Uint16Array, x: number, y: number, cell: number, ox: number, oy: number, choice: number, level: Obstacles | undefined, round: WaysRound | undefined, look: LookAhead, also: ((ax: number, ay: number, bx: number, by: number) => boolean) | undefined, out: Stretch, memo?: Preview): boolean {
+  if (memo && reuse(memo, cell, x, y, out)) return true;
   let n = cellsAhead(grid, field, cell, choice, look.arrived, look.cells, WAY);
   if (!n) return false;
   out.via = null;
@@ -361,6 +444,7 @@ function stretchFrom(grid: NavGrid, field: Uint16Array, x: number, y: number, ce
     out.cell = WAY[pick - 1];
     out.x = pickX;
     out.y = pickY;
+    if (memo) retain(memo, cell, x, y, out);
     return true;
   }
   const tight = Math.min(width, round?.tight ?? 0);
@@ -373,12 +457,14 @@ function stretchFrom(grid: NavGrid, field: Uint16Array, x: number, y: number, ce
       out.cell = to;
       out.x = HERE.x;
       out.y = HERE.y;
+      if (memo) retain(memo, cell, x, y, out);
       return true;
     }
     if (seesStretch(grid, onFloor, level, also, x, y, mx, my, tight)) {
       out.cell = to;
       out.x = mx;
       out.y = my;
+      if (memo) retain(memo, cell, x, y, out);
       return true;
     }
   }
