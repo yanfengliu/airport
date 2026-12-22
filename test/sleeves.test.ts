@@ -122,7 +122,19 @@ it('only fits covered elbows, preserving source buffers, exposed arms, hands, cu
     if (!long) continue;
     if (foundry.has(id)) outfits++;
     else originals++;
-    expect(fitted(m).geometry).toBe(arms);
+    const working = fitted(m).geometry;
+    if (id === foundryStaff.agent) {
+      // The gate agent frees the right hand to work the counter. Compare
+      // the actual cloth and every triangle except the tablet in that hand.
+      const { bone, slot } = arms.attributes;
+      const tablet = (i: number) => bone.getX(i) === 13 && slot.getX(i) >= 27;
+      const original = Array.from(arms.index!.array);
+      expect(original.some(tablet)).toBe(true);
+      expect(Array.from(working.index!.array)).toEqual(original.filter(i => !tablet(i)));
+      for (const [name, attr] of Object.entries(arms.attributes)) {
+        expect(working.getAttribute(name).array).toEqual(attr.array);
+      }
+    } else expect(working).toBe(arms);
     expect(g.index!.array.every((i, k) => raw[k] === i)).toBe(true);
     for (const [name, a] of Object.entries(g.attributes)) {
       const b = arms.getAttribute(name);
