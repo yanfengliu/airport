@@ -24,9 +24,11 @@ export interface ContactFrame {
   shoes:Vector3[];
 }
 
-export function transferFrames(trial: BodyTrial) {
+type FrameVisitor = (phase:number, sample:(vertex:number, out:Vector3) => Vector3) => void;
+type Study = ReturnType<typeof bodyRig>;
+export function transferFrames(trial: BodyTrial, props:Study = bodyRig(trial), visit?:FrameVisitor) {
   const { size, duration, inbound=false }=trial;
-  const { rig, model, fitted, roller, seat, bay, frame, fit }=bodyRig(trial);
+  const { rig, model, fitted, roller, seat, bay, frame, fit }=props;
   const { side }=bay.locker, stop=seat.x+cfg.rowOffset;
   const actors=new CabinActors(model,1,2,fitted);
   const bag=new Matrix4(), root=new Matrix4();
@@ -61,6 +63,11 @@ export function transferFrames(trial: BodyTrial) {
     for (let i=0; i<bones*(blend?2:1); i++) matrices.push(readBone(rows,i));
     const centre=[new Vector3(),new Vector3(),new Vector3(),new Vector3()], counts=[0,0,0,0];
     const q=new Vector3();
+    visit?.(phase,(i,p)=>{
+      p.fromBufferAttribute(position,i).applyMatrix4(matrices[bone.getX(i)]);
+      if (blend) p.lerp(q.fromBufferAttribute(second.position,i).applyMatrix4(matrices[bones+second.bone.getX(i)]),blend);
+      return p.applyMatrix4(root);
+    });
     const sole:Spot[]=[];
     for (const { i,group,b,folded,a,z } of points) {
       const point=a.clone().applyMatrix4(matrices[b]);

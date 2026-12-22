@@ -267,19 +267,78 @@ export function lanyard(s: Surface, cut: Cut, jacket: Pattern, accent?: Tint) {
   for (let i=first;i<s.slots.length;i++) s.xyz[3*i+2]+=(s.xyz[3*i+1]-.001*y)*slope;
 }
 
-function cushion(s: Surface, dye: number) {
-  const { cord }=sew(s,3);
-  // Leave a gap under the chin. Carry a line of piping along the
-  // outside edge where the two halves of the velour meet.
-  const path:Point[]=[], seam:Point[]=[];
-  for (let i=-12;i<=12;i++) {
-    const a=i*.179, x=Math.sin(a), z=-Math.cos(a), front=Math.max(0,z);
-    const y=1426+16*Math.cos(a)-28*front;
-    path.push([122*x,y,116*z+6+73*front]);
-    seam.push([172*x,y-7,164*z+6+73*front]);
+// A shallow travel pouch clips across the chest, above the belt.
+// Curve the leather back to the ribs. Keep the zip pulls separate
+// from the pocket seam so that both survive a side view.
+function travelPouch(s: Surface, cut: Cut, back: number[], jacket: Pattern) {
+  const shell = coatSurface(s,jacket);
+  const [leather, flap, tag, strap] = back;
+  const sign = cut.formal ? -1 : 1, w = cut.width;
+  const {top,end} = tapeOnCoat(s,jacket,[[6,sign*98*w,15],[7,sign*96*w,15],
+    [8,sign*75*w,18],[9,sign*41*w,20],[10,sign*4*w,20],[11,-sign*37*w,20]],strap,6);
+  const {cord} = sew(s,3);
+  const sling = sew(s,2);
+  const x = -sign*18, y = shell(11,0).y-12, z = shell(11,0).z+27;
+  cord([top,[sign*110*w,1416,65],[sign*109*w,1436,16],[sign*105*w,1427,-31],
+    [sign*96*w,1404,-79],[sign*73*w,1368,-99],[sign*39*w,1322,-113],
+    [0,1271,-119],[-sign*51*w,1229,-111],[-sign*110*w,1190,-93],
+    [-sign*158*w,1150,-59]],15,3.6,strap);
+  sling.cord([[-sign*158*w,1150,-59],[-sign*176*w,1137,0],[-sign*168*w,1123,58],
+    [-sign*137*w,1112,94],[x-sign*92,y-42,z-23]],14,3.8,strap,10,new Vector3(0,1,0));
+  sling.cord([end,[x,y-10,z-19]],16,4,strap);
+  const first = s.slots.length;
+  sling.padded([x,y,z],102,57,28,leather,.52,20);
+  sling.padded([x,y-13,z+24],92,37,11,flap,.57,20);
+  const zip:Point[] = [[-94,21,18],[-80,30,24],[-55,36,26],[0,39,27],[55,36,26],[80,30,24],[94,21,18]];
+  sling.cord(zip.map(([u,v,d])=>[x+u,y+v,z+d]),3,2.5,binding,8,new Vector3(0,1,0));
+  sling.padded([x+55,y+34,z+29],9,5,4,alloy,.55,8);
+  sling.cord([[x+56,y+35,z+29],[x+49,y+24,z+37],[x+45,y+9,z+38]],4,2,tab);
+  sling.padded([x-47,y-18,z+35],17,10,1.8,tag,.41,10);
+  sling.padded([x-47,y-18,z+37],11,2,1.2,alloy,.3,8);
+  for(let i=first;i<s.slots.length;i++){
+    const dx=s.xyz[i*3]-.001*x, dy=s.xyz[i*3+1]-.001*y;
+    const a=sign*.31;
+    s.xyz[i*3]=x*.001+Math.cos(a)*dx-Math.sin(a)*dy;
+    s.xyz[i*3+1]=y*.001+Math.sin(a)*dx+Math.cos(a)*dy;
+    s.xyz[i*3+2]+=dy*.135-1.93*s.xyz[i*3]**2;
   }
-  cord(path,42,51,dye,16,new Vector3(0,1,0),.84);
-  cord(seam,2,2,binding,6,new Vector3(0,1,0));
+}
+
+// A foam core in a sewn cover. The front rolls close in rounded
+// cheeks. The back rises along the neck. Follow a real course with
+// the piping, including the two end turns.
+function cushion(s: Surface, dye: number) {
+  const n=20, sections=36, seam:Point[]=[];
+  let previous=-1;
+  for (let i=-sections/2-4;i<=sections/2+4;i++) {
+    const index=Math.max(-sections/2,Math.min(sections/2,i));
+    const a=index*2.19/(sections/2), u=Math.sin(a), v=-Math.cos(a);
+    const front=Math.max(0,v), centre=1-u*u;
+    const angle=(i-index)*(Math.PI/10);
+    const depth=38*Math.sin(angle);
+    const x=111*u-v*depth, z=91*v+20+81*front+u*depth;
+    const h=1443-48*front+centre*8-12*Math.abs(Math.sin(angle));
+    const r=Math.cos(angle);
+    const first=s.slots.length;
+    for (let j=0;j<n;j++) {
+      const t=TAU*j/n, height=Math.sin(t);
+      const seamLine=j===0 || j===n/2;
+      const band=seamLine ? .954 : 1;
+      const fill=round(Math.cos(t),.86)*r*band;
+      const lateral=(53-10*centre)*fill;
+      const xx=x+u*lateral, zz=z+v*lateral;
+      const y=h+round(height,.86)*(47-8*front)*r*band - 6*fill;
+      const value=(seamLine ? .68 : 1)+.105*height-.09*centre+.018*Math.sin(a*18+t*3);
+      s.vertex(xx*.001,y*.001,zz*.001,3,dye,value);
+      if (!j) seam.push([xx+2*u,y,zz+2*v]);
+    }
+    if (previous>=0) s.stitch(previous,first,n,true);
+    else s.cap(s.vertex((x+v*2)*.001,(h-1)*.001,(z-u*2)*.001,3,dye,.81),first,n,true);
+    if (i===sections/2+4) s.cap(s.vertex((x-v*2)*.001,(h-1)*.001,(z+u*2)*.001,3,dye,.81),first,n);
+    previous=first;
+  }
+  const {cord}=sew(s,3);
+  cord(seam,1.95,2.1,binding,6,new Vector3(0,1,0));
 }
 
 function scarf(s:Surface, cut:Cut, dye:number, jacket:Pattern) {
@@ -305,10 +364,20 @@ export function belongings(s: Surface, cut: Cut, parts: string[], jacket: Patter
   const neck=parts.indexOf('neck');
   if (/business-|visitor-/.test(cut.id)) lanyard(s,cut,jacket);
   else if (neck>=0 && !cut.id.startsWith('photographer')) scarf(s,cut,neck,jacket);
+  // Neck cushions, cameras and travel wallets stay on when seated,
+  // including while standing up to let another passenger through.
+  const compact = cut.id.startsWith('family-parent-');
+  const worn: { kind:string; first:number; count:number }[] = [];
+  const keep = (kind:string, draw:()=>void) => {
+    const first = s.slots.length;
+    draw();
+    worn.push({ kind,first,count:s.slots.length-first });
+  };
+  if (/photographer|vacation-/.test(cut.id)) keep('camera',()=>camera(s,jacket));
+  if (/senior-|family-parent-/.test(cut.id)) keep('cushion',()=>cushion(s,parts.indexOf('Trim paint')));
+  if (compact && back.length>=4) keep('wallet',()=>travelPouch(s,cut,back,jacket));
   const first=s.slots.length;
-  if (back.length>=6) rucksack(s,cut,back,jacket);
-  else if (back.length>=4) satchel(s,cut,back,jacket);
-  if (/photographer|vacation-/.test(cut.id)) camera(s,jacket);
-  if (/senior-|family-parent-/.test(cut.id)) cushion(s,parts.indexOf('Trim paint'));
-  return { first,count:s.slots.length-first };
+  if (!compact && back.length>=6) rucksack(s,cut,back,jacket);
+  else if (!compact && back.length>=4) satchel(s,cut,back,jacket);
+  return { first,count:s.slots.length-first,worn };
 }

@@ -67,7 +67,12 @@ export interface Model {
   /** Rings of neck vertices from the head down, for the seated pose. */
   neck?: { first: number; count: number };
   /** Personal articles that leave the wearer when stowed, including straps. */
-  carry?: { first: number; count: number };
+  carry?: {
+    first: number;
+    count: number;
+    /** Accessories that stay on both the upright and folded rig. */
+    worn?: readonly { kind: string; first: number; count: number }[];
+  };
   /** Bind-to-seat transforms of thighs through toes, starting at joint 14. */
   foldedLegs?: readonly THREE.Matrix4[];
 }
