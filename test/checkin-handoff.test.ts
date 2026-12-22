@@ -7,7 +7,7 @@ import { BaggageLogistics } from '../src/sim/terminal/baggage-logistics.ts';
 import { BaggageLogisticsLayer } from '../src/render/dynamic/baggage-logistics-layer.ts';
 import { CHECKED_STYLES, checkedGeometry, checkedStyle } from '../src/render/models/luggage.ts';
 import { buildInteriors, MODEL_OF } from '../src/render/static/interiors.ts';
-import { handoffChecks } from '../tools/visual/concourse-critic.ts';
+import { handoffChecks, partyClearance } from '../tools/visual/concourse-critic.ts';
 import { standInCanvases } from './helpers/canvas.ts';
 import { loadLayoutFromDisk } from './helpers/layout.ts';
 import { loadModelsFromDisk } from './helpers/models.ts';
@@ -65,7 +65,7 @@ it('catches a one-tick overlap, reversed and shrunken case, lowered support and 
   expect(handoffChecks(t,models).filter(f=>f.severity!=='pass')).toEqual([]);
   class BrokenTransfer extends BaggageLogisticsLayer {
     override update(log:BaggageLogistics, alpha:number, distance:number, time:number) {
-      super.update(log,alpha,distance,time+CONFIG.dt);
+      super.update(log,alpha,distance,log.bag(3410) ? time+CONFIG.dt : time);
       const m = new T.Matrix4();
       this.group.traverseVisible(obj => {
         const mesh = obj as T.InstancedMesh;
@@ -81,4 +81,29 @@ it('catches a one-tick overlap, reversed and shrunken case, lowered support and 
   expect(broken.filter(f=>f.severity==='fail').map(f=>f.check)).toEqual([
     'One visible receipt','Case identity and picking','Case scale and direction','Exit, step and belt travel',
   ]);
+},20000);
+
+it('rejects a suitcase lowered through the end of the desk before its wheels clear the slat', () => {
+  class EarlyDescent extends BaggageLogisticsLayer {
+    override update(log:BaggageLogistics, alpha:number, distance:number, time:number) {
+      super.update(log,alpha,distance,time);
+      const item = log.bag(2);
+      if (!item || time-item.sortStartAt < .5) return;
+      const mesh = this.group.getObjectByName('logistics-interior-bags-'+checkedStyle(item.id)) as T.InstancedMesh;
+      if (!mesh?.count) return;
+      const m = new T.Matrix4();
+      mesh.getMatrixAt(0,m);
+      m.elements[13] -= .04;
+      mesh.setMatrixAt(0,m);
+    }
+  }
+  const hit = handoffChecks(t,models,new EarlyDescent(models)).find(f=>f.check==='Final slat and rollers');
+  expect(hit?.severity).toBe('fail');
+  expect((hit?.value as number[])[0]).toBeLessThan(-35);
+},20000);
+
+it('detects a second tag too close behind the leading case on the same belt', () => {
+  const source = models.get(MODEL_OF.desk!)!.geometry;
+  expect(partyClearance(models,source).severity).toBe('pass');
+  expect(partyClearance(models,source,.95).severity).toBe('fail');
 },20000);

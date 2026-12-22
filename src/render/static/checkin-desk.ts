@@ -3,6 +3,7 @@
 // support, including the incline and the uneven tops of the rear slats.
 // Additional fittings and finishes are original. Local +Z faces the line.
 import * as T from 'three';
+import { checkinFeed, checkinReturn, FEED_SECONDS } from '../dynamic/checkin-case.ts';
 import { MeshBuilder, box, rgb, shade, type RGB } from '../builder.ts';
 import type { Fitting } from '../../sim/terminal/fittings.ts';
 import type { Terminals } from '../../sim/terminal/terminals.ts';
@@ -123,14 +124,13 @@ export function checkinGeometry(model: T.BufferGeometry, overhead: boolean) {
 }
 
 // Rubber tread travels with the case. Eight pitches between receipts
-// 1.2 seconds apart and 29 in the complete 4.35 s feed avoid a phase
+// 1.2 seconds apart and 31 in the complete 4.65 s feed avoid a phase
 // discontinuity when the second bag takes over an already moving belt.
 export function feedPitch(age: number): number {
-  return 29 * Math.max(0, Math.min(1, age/4.35));
+  return 31 * checkinFeed(age);
 }
 export function returnPitch(age: number): number {
-  const t=Math.max(0,Math.min(1,(age-4.1)/1.9));
-  return 16*t*t*(3-2*t);
+  return 16 * checkinReturn(age);
 }
 
 // Broad colour follows the installed materials. Fine scuffs stay in
@@ -177,9 +177,9 @@ const deskFinish = `
     diffuseColor.rgb *= (.99-.08*worn+.025*hair)*(.66+.34*smoothstep(0.,.108,q.y));
   } else if (surface == ${incline} || surface == ${returnBelt}) {
     // The catalogue return carries cases towards -X, the scale feeds -Z.
-    float pos = surface == ${incline} ? q.z*(29./1.75)+vJob.x : q.x*(16./1.09)+vJob.y;
+    float pos = surface == ${incline} ? q.z*(31./1.9)+vJob.x : q.x*(16./1.122)+vJob.y;
     float span = surface == ${incline} ? abs(q.x-.64) : abs(q.z+.89);
-    float width = surface == ${incline} ? change.z*(29./1.75) : change.x*(16./1.09);
+    float width = surface == ${incline} ? change.z*(31./1.9) : change.x*(16./1.122);
     float groove = 1.-smoothstep(.012,.022+width,abs(fract(pos)-.5));
     float wear = 1.-smoothstep(.12,.29,span);
     float border = 1.-.36*smoothstep(.22,.301,span);
@@ -240,7 +240,7 @@ export function deskMaterial() {
         if (surface == ${marker}) {
           // The infeed is still running when the agent can call again.
           // These lamps follow the actual feed, independent of staffing.
-          float running = smoothstep(0.,.62,min(vJob.x,29.-vJob.x));
+          float running = smoothstep(0.,.62,min(vJob.x,31.-vJob.x));
           totalEmissiveRadiance += vec3(2.8,.72,.016)*lamp*running;
         }
         if (surface == ${signal}) {
@@ -250,7 +250,7 @@ export function deskMaterial() {
             : vJob.z > .5 ? vec3(1.65,.24,.03) : vec3(.036,.04,.044);
           float band = (q.x-.087)*42.37;
           float edge = smoothstep(.028,.081+change.x*21.,abs(fract(band)-.5));
-          float strength = transfer ? .22+.78*step(floor(band),floor(vJob.x*5./29.)) : 1.;
+          float strength = transfer ? .22+.78*step(floor(band),floor(vJob.x*5./31.)) : 1.;
           totalEmissiveRadiance += led*lamp*strength*mix(1.,edge,1.-smoothstep(.002,.007,change.x));
         }
       `);
@@ -336,7 +336,7 @@ export function checkinCounters(terminal: Terminals, arrivals: boolean, model: T
         if (age<0 || age>6) continue;
         const station=lines.get(item.place)?.stations[item.server];
         if (!station) continue;
-        if (age<=4.35) station.feed=Math.max(station.feed,feedPitch(age));
+        if (age<=FEED_SECONDS) station.feed=Math.max(station.feed,feedPitch(age));
         // The collector runs past the whole row. Add overlapping motor
         // strokes. Removing a completed stroke changes only whole ribs.
         station.row.returnTravel+=returnPitch(age);

@@ -16,7 +16,30 @@ export function onDesk(at: number, time: number): boolean {
   return time >= at && time < at + duration;
 }
 
-const scale = new Vector3(.75, .75, .75);
+// Lay each case broadside from the first scale roller. The largest
+// fitted shell and grip span 500 mm, the limit of the storage racks.
+export const BELT_CASE_SCALE = .64;
+const scale = new Vector3().setScalar(BELT_CASE_SCALE);
+export const FEED_SECONDS = 4.65;
+export function checkinFeed(age: number): number {
+  return Math.min(1,Math.max(0,age/FEED_SECONDS));
+}
+export function checkinReturn(age: number): number {
+  // Take the case sideways once its trailing edge clears the side
+  // guards. Ease into the new drive and decelerate at the handoff.
+  const middle = 5.05, start = middle-4.4, finish = duration-middle;
+  if (age < middle) {
+    const u = Math.max(0,age-4.4)/start;
+    return .5*u*u*(2-u);
+  }
+  const u = Math.min(1,(age-middle)/finish);
+  return .5+.5*(ease(u)+(finish/start)*u*(1-u)*(1-u));
+}
+// The final slat runs down from its ridge to the discharge lip. The
+// collector continues on exposed rollers underneath the desk model.
+const rear = { toLip:.52, pitch:.2, ridge:.552, lip:.538 };
+const rollerOffset = BELT_PART.roller.top - BELT_PART.surface;
+const maxTip = .22, maxStretch = Math.hypot(1,maxTip);
 const axisY = new Vector3(0, 1, 0), axisX = new Vector3(1, 0, 0);
 const origin = new Vector3(), centre = new Vector3(), rotation = new Quaternion(), pitch = new Quaternion();
 const local = new Matrix4();
@@ -27,11 +50,12 @@ interface Profile {mid: Vector3; heights: Float32Array; vertices: readonly Vecto
 const point = new Vector3();
 
 function pose(out: Matrix4, time: number, mid: Vector3): Matrix4 {
-  const transfer = ease((time-3.35)/1.15);
-  const z = .85-1.75*Math.min(time/4.35, 1);
-  const x = .61-1.09*ease((time-4.1)/1.9);
-  const tilt = Math.atan(.33)*ease((.64-z)/.36)*(1-ease((-.43-z)/.4));
-  rotation.setFromAxisAngle(axisY, Math.PI/2*transfer).multiply(pitch.setFromAxisAngle(axisX, -Math.PI/2+tilt));
+  const z = 1-1.9*checkinFeed(time);
+  const x = .642-1.122*checkinReturn(time);
+  const tilt = Math.atan(.33)*ease((.64-z)/.36)*(1-ease((-.36-z)/.26))
+    - .45*ease((-.57-z)/.17)*(1-ease((-.81-z)/.09));
+  rotation.setFromAxisAngle(axisY, Math.PI/2).multiply(pitch.setFromAxisAngle(axisX, -Math.PI/2));
+  rotation.premultiply(pitch.setFromAxisAngle(axisX,tilt));
   out.compose(origin.set(0,0,0), rotation, scale);
   centre.copy(mid).applyMatrix4(out);
   return out.setPosition(x-centre.x, 0, z-centre.z);
@@ -95,28 +119,78 @@ export class CheckinBelt {
     const u = span > 1e-8 ? elapsed / span : 0;
     const t = first ? u*u*(2-u) : alpha;
     const x0 = first ? exit.x : bag.px, y0 = first ? exit.y : bag.py, h0 = first ? exit.h : bag.ph;
-    const x = x0 + (bag.x-x0)*t, y = y0 + (bag.y-y0)*t;
+    let x = x0 + (bag.x-x0)*t, y = y0 + (bag.y-y0)*t;
     let h = h0 + (bag.h-h0)*t;
     const yaw0 = first ? along : bag.pheading, slope0 = first ? 0 : bag.ppitch;
     const turn = bag.heading - yaw0;
-    const yaw = yaw0 + Math.atan2(Math.sin(turn), Math.cos(turn))*t;
-    const slope = slope0 + (bag.pitch-slope0)*t;
+    let yaw = yaw0 + Math.atan2(Math.sin(turn), Math.cos(turn))*t;
+    let slope = slope0 + (bag.pitch-slope0)*t;
 
-    const profile = this.profile(shape), back = shape.boundingBox!.min.z;
-    // The rear slats sit over the rollers. Keep the loaded height until
-    // the case passes the outer edge of the final 2 m desk module.
-    let rollers = 1;
-    if (bag.stage === 'checkinCollector' || first) {
-      const last = row.serverExits[row.serverExits.length-1];
-      const past = (x-last.x)*Math.cos(along) + (y-last.y)*Math.sin(along);
-      rollers = ease((past-.52)/.26);
-      const travel = Math.hypot(x-exit.x, y-exit.y);
-      if (travel < .2) {
-        const rest = this.support(profile,samples) + back*scale.z;
-        h += (rest - (exit.h-row.floorH)) * (1-ease(travel/.2));
+    if (bag.stage === 'dropChute' && slope0 === 0) {
+      // A tick can straddle the first bend into the chute. Interpolating
+      // the chord would pull a case off its last straight rollers.
+      const corner = row.collector.pts[row.collector.pts.length-1];
+      const before = Math.hypot(corner.x-x0,corner.y-y0,corner.h-h0);
+      const after = Math.hypot(bag.x-corner.x,bag.y-corner.y,bag.h-corner.h);
+      if (before > 1e-6 && after > 1e-6) {
+        const d = (before+after)*t;
+        if (d < before) {
+          const f = d/before;
+          x = x0+(corner.x-x0)*f;
+          y = y0+(corner.y-y0)*f;
+          h = corner.h;
+          yaw = along;
+          slope = 0;
+        } else {
+          const f = (d-before)/after;
+          x = corner.x+(bag.x-corner.x)*f;
+          y = corner.y+(bag.y-corner.y)*f;
+          h = corner.h+(bag.h-corner.h)*f;
+          yaw = yaw0+Math.atan2(Math.sin(turn),Math.cos(turn))*f;
+          slope = bag.pitch*f;
+        }
       }
     }
-    h += (BELT_PART.roller.top-BELT_PART.surface)*rollers;
+
+    const profile = this.profile(shape), back = shape.boundingBox!.min.z;
+    // Only the start of a decline can share a tick with a flat collector.
+    // After the first bend the chute may turn back across the desk row.
+    if (bag.stage === 'checkinCollector' || (bag.stage === 'dropChute' && slope0 === 0)) {
+      const last = row.serverExits[row.serverExits.length-1];
+      const past = (x-last.x)*Math.cos(along) + (y-last.y)*Math.sin(along) - rear.toLip;
+      const tail = (profile.mid.y-shape.boundingBox!.min.y)*scale.y;
+      const nominal = exit.h-row.floorH;
+      if (past <= -rear.pitch/2) {
+        const travel = Math.hypot(x-exit.x, y-exit.y);
+        h += rear.ridge-nominal;
+        if (travel < rear.pitch) {
+          const rest = this.support(profile,samples) + back*scale.z;
+          h += (rest-rear.ridge)*(1-ease(travel/rear.pitch));
+        }
+      } else if (past < tail+.16) {
+        // Pivot over the lip. The forward wheels or shell limit how far
+        // the nose can dip before it reaches the lower roller surface.
+        const roller = nominal+rollerOffset;
+        let tip = maxTip;
+        for (const p of profile.vertices) {
+          const over = past+(p.y-profile.mid.y)*scale.y;
+          const left = rear.lip-roller+(p.z-back)*scale.z*maxStretch;
+          if (over*tip > left) tip = left/over;
+        }
+        tip *= ease(past/rear.pitch+.5)*(1-ease((past-tail)/.16));
+        let support = -Infinity;
+        for (const p of profile.vertices) {
+          support = Math.max(support,(p.y-profile.mid.y)*scale.y*tip-(p.z-back)*scale.z);
+        }
+        let height = roller+support/Math.hypot(1,tip);
+        if (past <= tail) {
+          // The bottom plane must also clear both ends of the final slat.
+          height = Math.max(height,rear.lip-past*tip,rear.ridge-(past+rear.pitch)*tip);
+        }
+        slope -= Math.atan(tip);
+        h += height-nominal;
+      } else h += rollerOffset;
+    } else h += rollerOffset;
     placement(out, x, y, h, yaw-Math.PI, scale.x, scale.y, scale.z, slope-Math.PI/2);
     out.multiply(local.makeTranslation(-profile.mid.x, -profile.mid.y, -back));
     pick.copy(profile.mid).applyMatrix4(out);

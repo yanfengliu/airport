@@ -19,6 +19,7 @@ import { distinctCorners, SupportSurface } from '../../src/render/dynamic/suppor
 import { counterBays, deskDisplays, deskSignal, type CounterBay } from '../../src/render/static/checkin-signs.ts';
 import { checkinGeometry, feedPitch, returnPitch } from '../../src/render/static/checkin-desk.ts';
 import { checkinQueues } from '../../src/render/static/checkin-queue.ts';
+import { BELT_PART } from '../../src/render/static/roller-belt.ts';
 import { MODEL_OF, STANCHIONS } from '../../src/render/static/interiors.ts';
 import { results, type Finding } from './critic-result.ts';
 
@@ -169,6 +170,36 @@ export function hardwareCheck(mesh:T.BufferGeometry,where:string) {
 
 /** A pointwise support test at each pose uses the finished equipment,
  * separate from the catalogue's original belt that drives the animation. */
+const caseIds = [2,6,1,3,16,17];
+
+function gapBetween(a:T.Box3,b:T.Box3) {
+  return Math.max(a.min.x-b.max.x,b.min.x-a.max.x,a.min.y-b.max.y,b.min.y-a.max.y,a.min.z-b.max.z,b.min.z-a.max.z);
+}
+
+/** Check conservative case envelopes at the real 1.2 s tagging cadence.
+ * A second bag can be on the climb as the first clears the crest. */
+export function partyClearance(models:Models, source:T.BufferGeometry, headway=1.2) {
+  const belt = new CheckinBelt(source);
+  const matrix = new T.Matrix4();
+  const bounds:T.Box3[][] = [];
+  const offset = Math.round(headway*100);
+  let min = Infinity, pairs = 0;
+  for (let k=0; k<=600; k++) {
+    const row = caseIds.map(id => {
+      const shape = checkedGeometry(models,id)!;
+      belt.caseMatrix(matrix,shape,k/100,-.5,-1.705,0,Math.PI/2);
+      return shape.boundingBox!.clone().applyMatrix4(matrix);
+    });
+    if (k>=offset) for (const leading of row) for (const next of bounds[k-offset]) {
+      min = Math.min(min,gapBetween(leading,next));
+      pairs++;
+    }
+    bounds.push(row);
+  }
+  return judge('Adjacent cases',pairs+' pairs at 100 Hz · '+headway+' s between tags',millimetres(min),pairs>0 && min>.004,
+    'Over 4 mm of clearance between every pair of envelopes','Check the scale speed, nose at the crest and the start of the cross belt.');
+}
+
 export function caseChecks(library:Models,source:T.BufferGeometry,finished:T.BufferGeometry) {
   // A vertical column can contain both the belt and an overhead rail.
   // Test the finished catalogue surface for support, then separately
@@ -183,10 +214,10 @@ export function caseChecks(library:Models,source:T.BufferGeometry,finished:T.Buf
   const matrix=new T.Matrix4(), p=new T.Vector3();
   let peak=0, slip=0, frames=0, clearance=Infinity;
   const styles=[];
-  for (const style of CHECKED_STYLES) {
-    const shape=library.get(style)?.geometry;
+  for (const id of caseIds) {
+    const shape=checkedGeometry(library,id);
     if (!shape) continue;
-    styles.push(style);
+    styles.push(shape);
     const corners=distinctCorners(shape);
     if (!shape.boundingBox) shape.computeBoundingBox();
     const centre=shape.boundingBox!.getCenter(new T.Vector3());
@@ -195,7 +226,7 @@ export function caseChecks(library:Models,source:T.BufferGeometry,finished:T.Buf
       const at=k/20;
       belt.caseMatrix(matrix,shape,at,-.5,-1.705,0,Math.PI/2);
       p.copy(centre).applyMatrix4(matrix);
-      slip=Math.max(slip,Math.abs(p.x-(.61-1.09*returnPitch(at)/16)),Math.abs(p.z-(.85-1.75*feedPitch(at)/29)));
+      slip=Math.max(slip,Math.abs(p.x-(.642-1.122*returnPitch(at)/16)),Math.abs(p.z-(1-1.90*feedPitch(at)/31)));
       let gap=Infinity;
       moving.makeEmpty();
       for (const v of corners) {
@@ -278,6 +309,30 @@ export function queueChecks(group:T.Group,where:string) {
   ];
 }
 
+// The bottom can span a slat while every wheel and corner is clear. Clip
+// each case triangle edge at the discharge lip and the two nearby ridges.
+function gapAtLip(shape:T.BufferGeometry, matrix:T.Matrix4, deck:SupportSurface): number {
+  const a = new T.Vector3(), b = new T.Vector3();
+  const roller = .55 + BELT_PART.roller.top - BELT_PART.surface;
+  let gap = Infinity;
+  for (const v of distinctCorners(shape)) {
+    a.copy(v).applyMatrix4(matrix);
+    gap = Math.min(gap,a.y-Math.max(roller,deck.at(a.x,a.z)));
+  }
+  const index = shape.getIndex()!, positions = shape.getAttribute('position');
+  for (let i=0; i<index.count; i+=3) for (let side=0; side<3; side++) {
+    a.fromBufferAttribute(positions,index.getX(i+side)).applyMatrix4(matrix);
+    b.fromBufferAttribute(positions,index.getX(i+(side+1)%3)).applyMatrix4(matrix);
+    if (Math.min(a.y,b.y) > .58) continue;
+    for (const x of [-.999999,-.800001,-.600001]) {
+      if ((a.x-x)*(b.x-x)>=0) continue;
+      const f = (x-a.x)/(b.x-a.x);
+      gap = Math.min(gap,a.y+(b.y-a.y)*f-deck.at(x,a.z+(b.z-a.z)*f));
+    }
+  }
+  return gap;
+}
+
 // Case 3410 was drawn twice for a tick at G. Exercise real logistics, including
 // party drops that fall between ticks, without advancing a full airport day.
 export function handoffChecks(t: Terminals, library: Models, layer = new BaggageLogisticsLayer(library)) {
@@ -285,12 +340,16 @@ export function handoffChecks(t: Terminals, library: Models, layer = new Baggage
   const rechecks = t.plan.recheck;
   const rows = [...rechecks.map(p => network.checkinByPlace.get(p.id)!),
     network.checkins.find(c => !rechecks.some(p => p.id === c.placeId))!];
-  const desk = new CheckinBelt(library.get(MODEL_OF.desk!)!.geometry);
+  const geometry = library.get(MODEL_OF.desk!)!.geometry;
+  const desk = new CheckinBelt(geometry), deck = new SupportSurface(geometry);
+  const bays = counterBays(t,true);
   const matrix = new T.Matrix4(), end = new T.Matrix4();
-  const centre = new T.Vector3(), prior = new T.Vector3(), exit = new T.Vector3();
+  const centre = new T.Vector3(), prior = new T.Vector3(), exit = new T.Vector3(), contact = new T.Vector3();
+  const across = new T.Vector3(), width = new T.Vector3(), local = new T.Matrix4(), prevRotation = new T.Quaternion();
   const rotation = new T.Quaternion(), target = new T.Quaternion(), scale = new T.Vector3();
   let missing = 0, duplicates = 0, changes = 0, worstScale = 0, worstAngle = 0;
   let step = 0, join = 0, drift = 0, picking = 0, frames = 0;
+  let low = Infinity, high = -Infinity, maxTip = 0, turn = 0, edgeFrames = 0;
   const styles = new Set<T.BufferGeometry>();
   for (const row of rows) {
     const arrivals = rechecks.some(p => p.id === row.placeId);
@@ -298,7 +357,10 @@ export function handoffChecks(t: Terminals, library: Models, layer = new Baggage
     layer.setInside(arrivals ? 'arrivals' : 'departures');
     for (const [i,id] of [3410,1,2,3,6,16,17].entries()) {
       const log = new BaggageLogistics(network, new Rng(7), () => undefined, () => '', 0);
-      const server = i % row.serverExits.length;
+      const last = row.serverExits.length-1;
+      const server = i===0 ? 0 : last;
+      const bay = server===last && place.area==='G' && arrivals && bays.find(b => b.place===row.placeId && b.server===server);
+      const inverse = bay ? deskSpace(bay).invert() : undefined;
       // A party's next suitcase is tagged 1.2 s after its predecessor.
       const at = 100 + 1.2*i, release = at + CONFIG.baggageLogistics.deskBeltSeconds;
       const fixture = t.queues.get(row.placeId)!.servers[server];
@@ -306,6 +368,7 @@ export function handoffChecks(t: Terminals, library: Models, layer = new Baggage
       const h = t.plan.heightAt(place.floor,fixture.x,fixture.y);
       desk.caseMatrix(end, shape, release-at, fixture.x, fixture.y, h, place.heading);
       end.decompose(centre, target, scale);
+      across.set(1,0,0).applyQuaternion(target);
       shape.boundingBox!.getCenter(exit).applyMatrix4(end);
       log.onSortScheduled(id, 1, at, at+1800, at, at+2100, {onScreen:false,searched:false,keyed:false}, 'desk');
       log.onCheckinDrop(id, 1, row.placeId, server, at, arrivals ? 2 : undefined);
@@ -339,16 +402,35 @@ export function handoffChecks(t: Terminals, library: Models, layer = new Baggage
         if (count > 1) duplicates++;
         matrix.decompose(centre,rotation,scale);
         shape.boundingBox!.getCenter(centre).applyMatrix4(matrix);
-        worstScale = Math.max(worstScale,...scale.toArray().map(v => Math.abs(v-.75)));
-        worstAngle = Math.max(worstAngle,rotation.angleTo(target));
-        if (previous) step = Math.max(step,centre.distanceTo(prior));
-        prior.copy(centre);
+        worstScale = Math.max(worstScale,...scale.toArray().map(v => Math.abs(v-.64)));
+        // The case tips lengthwise at the exposed rollers. Its width
+        // must remain square to the belt and the contact point on track.
+        shape.boundingBox!.getCenter(contact);
+        contact.z = shape.boundingBox!.min.z;
+        contact.applyMatrix4(matrix);
+        const travel = Math.hypot(contact.x-exit.x,contact.z-exit.z);
+        const tipping = !waiting && server===last && travel>=.4 && travel<=1;
+        const angle = rotation.angleTo(target);
+        worstAngle = Math.max(worstAngle,tipping ? width.set(1,0,0).applyQuaternion(rotation).angleTo(across) : angle);
+        if (inverse && tipping) {
+          const delta = gapAtLip(shape,local.multiplyMatrices(inverse,matrix),deck);
+          low = Math.min(low,delta);
+          high = Math.max(high,delta);
+          maxTip = Math.max(maxTip,angle);
+          edgeFrames++;
+        }
+        if (previous) {
+          step = Math.max(step,contact.distanceTo(prior));
+          if (inverse && tipping) turn = Math.max(turn,rotation.angleTo(prevRotation));
+        }
+        prevRotation.copy(rotation);
+        prior.copy(contact);
         previous = true;
         if (frame === 0) join = Math.max(join,centre.distanceTo(exit));
         if (elapsed >= CONFIG.dt) {
           const speed = CONFIG.baggageLogistics.conveyorSpeed;
-          const dx = centre.x-exit.x + Math.sin(row.heading)*speed*elapsed;
-          const dz = centre.z-exit.z + Math.cos(row.heading)*speed*elapsed;
+          const dx = contact.x-exit.x + Math.sin(row.heading)*speed*elapsed;
+          const dz = contact.z-exit.z + Math.cos(row.heading)*speed*elapsed;
           drift = Math.max(drift,Math.hypot(dx,dz));
         }
         const pick = layer.positionOfBag(id);
@@ -370,6 +452,11 @@ export function handoffChecks(t: Terminals, library: Models, layer = new Baggage
     judge('Exit, step and belt travel',where,[join,step,drift].map(mm),
       join<.001 && step<.04 && drift<.002,'Under 1 mm discontinuity, 40 mm per frame and 2 mm drift at speed',
       'Check the support point, first partial tick and motion along the row.'),
+    judge('Final slat and rollers','G · '+edgeFrames+' frames over the last desk',
+      [mm(low),mm(high),+(maxTip*180/Math.PI).toFixed(2),+(turn*180/Math.PI).toFixed(2)],
+      edgeFrames>0 && low>-.001 && high<.014 && maxTip>.05 && maxTip<.23 && turn<.065,
+      'Under 1 mm penetration and one slat depth (14 mm) of clearance. Tip under 13.2° and under 3.73° per frame.',
+      'Check the lower wheels, discharge edge and roller crowns while the tail clears.'),
   ];
 }
 
@@ -382,18 +469,19 @@ export function critiqueConcourse() {
     const where=arrivals?'A and G':'Departures';
     const geometry=checkinGeometry(source,!arrivals), bays=counterBays(t,arrivals);
     findings.push(...fittedDisplays(t,bays,geometry,arrivals),hardwareCheck(geometry,where));
-    if (!arrivals) findings.push(...caseChecks(library,source,geometry));
+    if (!arrivals) findings.push(...caseChecks(library,source,geometry),partyClearance(library,source));
     const queues=checkinQueues(t,arrivals,library.get(STANCHIONS)!.geometry);
     findings.push(...queueChecks(queues?.mesh ?? new T.Group(),where));
     geometry.dispose();
   }
   return results(findings,[
     'Check-in and recheck bays on both levels, six suitcase styles, 20 Hz for six seconds.',
+    'Thirty-six same-party case combinations on the incline and turn, 100 Hz at 1.2 s intervals.',
     'Seeded receipt 3410 and six styles handed off to the collector at G, A and Departures, including between-tick releases.',
     'Synthetic staffing changes plus projection at both transfer shortcuts.',
   ],[
     'Checks mounting bounds and a 38 × 28 cm stance. Text recognition, full body motion and passing obstructions require the live view.',
-    'The contact test samples one case at a time. Oversize items, queues of cases and motion inside the chute are separate.',
+    'The contact test samples one case at a time. The roller tops are a continuous plane. Oversize items, queues of cases and motion inside the chute are separate.',
   ]);
 }
 
