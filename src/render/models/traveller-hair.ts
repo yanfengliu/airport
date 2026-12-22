@@ -365,6 +365,10 @@ function cap(s: Surface, body: number, band: number) {
     return { x: 92 * r * sin(a), y: h + r * 6 * cos(a), z: 7 + 111 * r * cos(a),
       shade: 0.99 - 0.21 * seam + 0.035 * sin(3 * a) };
   });
+  visor(s,body);
+}
+
+function visor(s:Surface,body:number) {
   // A crescent bill. Vary the extension along its cut so the edges
   // sweep back to the sides of the hat. Return underneath to close it.
   const n = 25;
@@ -386,7 +390,27 @@ function cap(s: Surface, body: number, band: number) {
 }
 
 export function hat(s: Surface, id: string, body: number, band: number) {
-  if (/winter|passenger|spectator|backpacker/.test(id)) beanie(s, id, body, band);
+  if (/airline-pilot|police-officer|customs-border/.test(id)) {
+    const profile:Course[] = [
+      [154,.45,1.03],[148,.85,.97],[140,1.03,1.04],[135,1.06,.79],
+      [130,1.045,.54,true],[128,1.04,.98],[121,1.025,.71],[90,.99,.86],
+      [82,1.024,.96,true],[75,1.023,.73,true],[57,1.015,.92,true],[53,.98,.42,true],[48,.78,.36],
+    ];
+    crown(s,156,body,band,48,profile,(a,h,r)=>({
+      x:99*r*sin(a), y:h+10*r*cos(a)*clamp((h-72)/50),
+      z:6+116*r*cos(a)+clamp((h-83)/41)*7, shade:.98+.064*cos(4*a),
+    }));
+    visor(s,band);
+  } else if (id.startsWith('flight-attendant')) {
+    // Small soft-sided pillbox. Return the brim beneath the hair.
+    const profile:Course[] = [
+      [149,.53,1.07],[143,.86,1.08],[134,.97,.9],[119,1,.95],
+      [74,1,.81],[68,1.04,1.14],[57,1.04,.9],[54,.97,.59],[56,.77,.48],
+    ];
+    crown(s,151,body,band,48,profile,(a,h,r)=>({
+      x:95*r*sin(a), y:h+9*r*sin(a)-8*r*cos(a), z:4+118*r*cos(a), shade:.98-.072*cos(5*a),
+    }));
+  } else if (/winter|passenger|spectator|backpacker/.test(id)) beanie(s, id, body, band);
   else if (/tourist|luxury|senior|photographer/.test(id)) brimmed(s, id, body, band);
   else cap(s, body, band);
 }

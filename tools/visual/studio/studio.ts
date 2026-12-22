@@ -1,4 +1,7 @@
 import * as T from 'three';
+import { staffOutfits } from '../../../src/render/models/foundry-wardrobe.ts';
+import { CabinRig } from '../../../src/render/models/cabin-rig.ts';
+import { staffViews, inspectStaff, type Employee } from './uniforms.ts';
 import { results } from '../critic-result.ts';
 import { wallStudy } from './wall.ts';
 import { renderPopulated, Stage } from '../../../src/render/stage.ts';
@@ -65,8 +68,8 @@ async function fetchAsset(url: string) {
   return response;
 }
 
+const files = new Map<string, { info: ModelInfo; url: string }>();
 async function wardrobe() {
-  const files = new Map<string, { info: ModelInfo; url: string }>();
   for (const root of ['/models/', '/models/foundry/']) {
     const index = await (await fetchAsset(root + 'index.json')).json();
     for (const info of index.models as ModelInfo[]) files.set(info.id, { info, url: root + info.file });
@@ -240,6 +243,66 @@ function models(cast: Awaited<ReturnType<typeof wardrobe>>, mode: string) {
   if (mode === 'night' || mode === 'change') loads.clear();
 }
 
+function service(walker: ReturnType<typeof withClaimMotions>, i:number) {
+  const id=walker.info.id;
+  const wearer=travellerFace(walker);
+  const table=outfitTable(walker,true,2+i);
+  const actor=new Crowd(wearer,1,table,true);
+  const { classes,shape,bad,triangles,fibres }=construction(actor.mesh.geometry,wearer);
+  const { paletteRows }=outfits(walker,table,0);
+  const hands=new CabinRig(wearer);
+  const palms=hands.palms.map((p,k)=>p.distanceTo(hands.bind[k?13:9]));
+  const subject:Employee = { id,shape,triangles,fibres,paletteRows,badVertices:bad,views:{},relit:0,crown:0,palms };
+  register(actor.mesh,classes);
+  const choice=(5*i+23)%32;
+  actor.begin();
+  actor.add(seat.x,seat.aisle,0,0,actor.pose('stand')[0],choice);
+  actor.end();
+  actor.mesh.visible=false;
+  actor.clock.value=.42;
+  const rest=new CabinRig(walker).bind;
+  const eye=rest[5].y+.084*rest[4].y/1.42;
+  return { actor,subject,choice,eye };
+}
+
+function uniformViews(team:ReturnType<typeof service>[], mode:string) {
+  side=496;
+  const close=mode==='uniforms'||mode==='late';
+  const angle=close?4:mode==='post'?27:-146;
+  const hour=mode==='late'?18.1:10;
+  illuminate(mode,hour,mode==='late'?Math.PI/2:0);
+  const label=mode==='uniforms'?'Portraits':mode==='post'?'On duty':mode==='reverse'?'From behind':'Late light';
+  sheet('Terminal    /    '+label,'SFO    /    '+angle+'°    ·    '+(mode==='late'?'18:06':'10:00')+
+    ' local    ·    direct and sky light    ·    ACES / sRGB    ·    496 px crops',5,Math.ceil(team.length/5));
+  for (const [i,{subject:s,actor,choice,eye}] of team.entries()) {
+    actor.mesh.visible=true;
+    frame(angle,close?-4:4,close?eye-.094:.89,close?.78:2.68,false,close?.04:0);
+    const capture=read();
+    s.views[mode]=measure(capture);
+    if (mode==='uniforms') {
+      loads.set(s.id,capture);
+      let j=capture.label.length-4;
+      while (j>=0 && capture.label[j]<8) j-=4;
+      s.crown=side-1-Math.floor(j/(side*4));
+    }
+    if (mode==='late') {
+      s.relit=difference(capture,loads.get(s.id)!,part.face);
+      loads.delete(s.id);
+    }
+    paint(i,s.id+'   /   '+choice,5);
+    actor.mesh.visible=false;
+  }
+}
+
+async function staff() {
+  return Promise.all(Object.keys(staffOutfits).map(async (id,i)=>{
+    const file=files.get(id);
+    if (!file) throw Error('Missing uniform model '+id);
+    const raw=decode(file.info,await (await fetchAsset(file.url)).arrayBuffer());
+    return service(withClaimMotions(raw),i);
+  }));
+}
+
 function seatStudy() {
   side = 1024;
   sheet('05   /   Economy seat     ·     26F',
@@ -260,22 +323,28 @@ function seatStudy() {
 
 async function init() {
   const cast = await wardrobe();
+  const team = await staff();
   study.subjects = cast.map(c => c.subject);
   const ext = gl.getExtension('WEBGL_debug_renderer_info');
   return {
     render(mode: string) {
+      if (staffViews.some(name=>mode===name)) {
+        uniformViews(team,mode);
+        return studio.toDataURL('image/png').split(',')[1];
+      }
       if (mode === 'seat') seatStudy();
       else models(cast, mode);
       return (titles[mode] && mode !== 'body' || mode === 'change' || mode === 'seat')
         ? studio.toDataURL('image/png').split(',')[1] : '';
     },
     result() {
-      const actor = inspect(study);
+      const actor = inspect(study), uniforms = team.map(t=>t.subject);
+      const employees = inspectStaff(uniforms);
       const { report: light, measurements: wall } = wallStudy(renderer);
-      const report = results([...actor.findings, ...light.findings],
-        [...actor.coverage, ...light.coverage], [...actor.limits, ...light.limits]);
+      const report = results([...actor.findings, ...employees.findings, ...light.findings],
+        [...actor.coverage, ...employees.coverage, ...light.coverage], [...actor.limits, ...employees.limits, ...light.limits]);
       const gpu = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'unknown';
-      return { report, measurements: { three: T.REVISION, gpu, settings, study, wall } };
+      return { report, measurements: { three: T.REVISION, gpu, settings, study, uniforms, wall } };
     },
   };
 }

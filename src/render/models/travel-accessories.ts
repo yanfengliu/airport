@@ -5,7 +5,7 @@ import { Vector3 } from 'three';
 import { TAU, type Surface, type Tint } from './tailor.ts';
 import type { Cut } from './traveller-wardrobe.ts';
 
-type Point = [x: number, y: number, z: number];
+export type Point = [x: number, y: number, z: number];
 type Dye = Tint | number;
 const binding: Tint = [.019,.024,.029];
 const tape: Tint = [.059,.066,.076];
@@ -15,7 +15,7 @@ const cotton: Tint = [.77,.73,.66];
 const cross = new Vector3(1,0,0);
 const round = (v:number, k:number) => Math.sign(v)*Math.abs(v)**k;
 
-function sew(s: Surface, joint: number) {
+export function sew(s: Surface, joint: number) {
   function point(p: Vector3, dye: Dye, value: number) {
     const v = typeof dye === 'number';
     return s.vertex(.001*p.x, .001*p.y, .001*p.z, joint, v?dye:-1, value, v?undefined:dye);
@@ -68,15 +68,11 @@ function sew(s: Surface, joint: number) {
   return { cord, padded };
 }
 
-type Pattern = { front: number[]; n: number };
+export type Pattern = { front: number[]; n: number };
 type Pin = [course:number, centre:number, halfWidth:number];
 
-// Project the panel onto the actual jacket. The old constant-depth
-// ribbons cut a sawtooth across every quilted chest. Use the same
-// lower joint at each change of course as the material underneath.
-function tapeOnCoat(s: Surface, jacket: Pattern, pins: Pin[], dye: Dye, thick: number) {
-  const { front, n }=jacket;
-  const shell = (k:number,x:number) => {
+export function coatSurface(s: Surface, { front, n }: Pattern) {
+  return (k:number,x:number) => {
     const side = x<0 ? -1 : 1;
     let a=front[k];
     for (let j=1;j<n/2;j++) {
@@ -91,6 +87,14 @@ function tapeOnCoat(s: Surface, jacket: Pattern, pins: Pin[], dye: Dye, thick: n
     }
     throw Error('Missing jacket profile');
   };
+}
+
+// Project the panel onto the actual jacket. The old constant-depth
+// ribbons cut a sawtooth across every quilted chest. Use the same
+// lower joint at each change of course as the material underneath.
+export function tapeOnCoat(s: Surface, jacket: Pattern, pins: Pin[], dye: Dye, thick: number) {
+  const { front }=jacket;
+  const shell = coatSurface(s,jacket);
   const strip = [[-1,.31,.54],[-.97,.86,.87],[-.88,1,1.12],[-.73,.93,.76],[-.64,1,.94],
     [-.22,1,.95],[.22,1,.96],[.64,1,.95],[.73,.93,.77],[.88,1,1.11],[.97,.86,.83],[1,.31,.55],
     [.98,-.34,.42],[.42,-.34,.39],[-.42,-.34,.39],[-.98,-.34,.42]];
@@ -234,23 +238,33 @@ function camera(s: Surface, jacket: Pattern) {
   s.cap(s.vertex(.007,1.132,.208,2,-1,1,rubber),last,24);
 }
 
-function lanyard(s: Surface, cut: Cut, jacket: Pattern) {
+export function lanyard(s: Surface, cut: Cut, jacket: Pattern, accent?: Tint) {
   const { cord }=sew(s,3);
   const { padded }=sew(s,2);
-  const ribbon:Tint = cut.formal ? [.013,.084,.12] : [.16,.017,.024];
+  const ribbon:Tint = accent ?? (cut.formal ? [.013,.084,.12] : [.16,.017,.024]);
+  const shell = coatSurface(s,jacket);
+  const pin=shell(11,0), hem=shell(13,0);
+  const x=1.5, y=pin.y-10, z=pin.z+12;
+  const k=cut.height, w=cut.width;
   for (const side of [-1,1]) {
-    const pins:Pin[]=[[6,side*82,9],[7,side*76,9],[8,side*68,9],[9,side*57,10],[10,side*37,10],[11,side*7,9]];
-    const {top,end}=tapeOnCoat(s,jacket,pins,ribbon,5);
-    cord([[side*88,1393,-41],[side*87,1433,7],[side*90,1417,53],top],9,3,ribbon);
-    sew(s,2).cord([end,[side*4,1191,166]],7,2,tape);
+    const pins:Pin[]=[[6,side*82*w,8],[7,side*76*w,8],[8,side*68*w,8],[9,side*57*w,9],
+      [10,side*37*w,9],[11,side*6,7]];
+    const {top,end}=tapeOnCoat(s,jacket,pins,ribbon,3.4);
+    cord([[side*88*w,1393*k,-41],[side*87*w,1433*k,7],[side*90*w,1417*k,53],top],8,3,ribbon);
+    sew(s,2).cord([end,[side*4,y,z]],6,2,tape);
   }
-  padded([1,1149,156],31,48,4,tape,.31);
-  padded([1,1149,160],28,45,2,cotton,.25);
-  padded([1,1195,161],9,10,4,alloy,.5,8);
-  padded([1,1181,162],28,5,1,ribbon,.2,8);
-  padded([-10,1155,162],11,13,1,[.186,.254,.274],.21,8);
-  for (let i=0;i<4;i++) padded([11,1161-i*5,162],7,1,1,tape,.42,8);
-  padded([0,1120,162],17,4,1,binding,.34,8);
+  // Fit the pass to the slope of the chest. The swivel sits just
+  // below the join of the two tapes, with an opaque pocket behind it.
+  const first=s.slots.length;
+  padded([x,y-45,z],31,47,3,tape,.31);
+  padded([x,y-45,z+3],28.5,44.5,1.5,cotton,.25);
+  padded([x,y,z+3],9,10,4,alloy,.5,8);
+  padded([x,y-13,z+5],28,5,.8,ribbon,.2,8);
+  padded([x-12,y-38,z+5],10,13,.8,[.186,.254,.274],.21,8);
+  for (let i=0;i<4;i++) padded([x+11,y-32-i*5,z+5],i===3?5:9,.8,.8,tape,.42,8);
+  padded([x,y-74,z+5],17,4,.8,binding,.34,8);
+  const slope=(pin.z-hem.z)/(pin.y-hem.y);
+  for (let i=first;i<s.slots.length;i++) s.xyz[3*i+2]+=(s.xyz[3*i+1]-.001*y)*slope;
 }
 
 function cushion(s: Surface, dye: number) {

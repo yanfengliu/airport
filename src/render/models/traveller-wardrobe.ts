@@ -2,6 +2,7 @@
 // metres, +X to the passenger's left, +Z forward. The arm and head
 // openings overlap the next surface on the inside of the garment.
 import type { Vector3 } from 'three';
+import { uniformFor, type Uniform } from './foundry-wardrobe.ts';
 import type { Model } from './library.ts';
 import { TAU, Surface, clamp, spot, type Tint } from './tailor.ts';
 import { sleeve } from './traveller-arms.ts';
@@ -14,6 +15,7 @@ export interface Cut {
   skin: number;
   top: number;
   coat: number;
+  uniform?: Uniform;
   pants: number;
   feet: number;
   short: boolean;
@@ -40,12 +42,34 @@ export function wardrobe(model: Model, bind: Vector3[], grip: Vector3[]): Cut {
   const skin = parts!.indexOf('body');
   const top = cloth('top',-1);
   const coat = cloth('Catalog cloth',cloth('coat',top));
-  const child = id.includes('child');
+  const child = id.includes('child'), uniform = uniformFor(id);
+  if (uniform) {
+    // A radio, pitcher or broom may be welded to the palm joint.
+    // Locate the empty hand on skin or glove vertices only. The
+    // attachment is carried separately in this wardrobe.
+    const { position,slot,bone }=model.geometry.attributes;
+    grip=grip.map((p,side)=>{
+      const joint=side?13:9;
+      const mid=p.clone().setScalar(0), point=mid.clone();
+      let count=0;
+      for (let j=0;j<bone.count;j++) if (bone.getX(j)===joint) {
+        const part=parts![slot.getX(j)];
+        if (part!=='body' && part!=='hands') continue;
+        mid.add(point.fromBufferAttribute(position,j));
+        count++;
+      }
+      return count ? mid.divideScalar(count) : p;
+    });
+  }
+  // The ramp vest and cabin jacket come without a trouser slot.
+  const trouser = uniform === 'ramp' ? top : uniform === 'cabin' ? coat : -1;
+  const formal = uniform === 'desk' || uniform === 'pilot' || uniform === 'cabin' ||
+    uniform === 'store' || /salaryman|business|luxury|visitor|commuter-52/.test(id);
   const height = bind[4].y/1.42, width = bind[7].x/.193;
   let key = 0;
   for (const char of id) key = (Math.imul(key,67) + char.charCodeAt(0)) >>> 0;
-  return { bind, grip, id, skin, coat, top:top<0 ? coat : top, pants:cloth('bottom',-1), feet:cloth('feet',-1), child,
-    short: /backpacker|athlete|child|tourist/.test(id), formal: /salaryman|business|luxury|visitor|commuter-52/.test(id),
+  return { bind, grip, id, skin, coat, uniform, top:top<0 ? coat : top, pants:cloth('bottom',trouser), feet:cloth('feet',-1), child,
+    short: /backpacker|athlete|child|tourist/.test(id), formal,
     quilt: /ski-|family|student|spectator|traveller-92/.test(id), height, width,
     weight: .932+(key%17)*.0078, detail: (key%83)/83 };
 }

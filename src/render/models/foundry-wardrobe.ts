@@ -14,6 +14,24 @@ export const foundryStaff = {
   crew: 'flight-attendant', officer: 'customs-border-officer',
 } as const;
 
+/** The working clothes follow the person's post, even when a second
+ * variant comes from the same fitted body. The order is also the order
+ * of the wardrobe contact sheet. */
+export const staffOutfits = {
+  [foundryStaff.agent]: 'desk', 'check-in-agent-229fce': 'desk',
+  [foundryStaff.crew]: 'cabin', 'flight-attendant-befaf4': 'cabin', 'airline-pilot-63226a': 'pilot',
+  [foundryStaff.security]: 'security', 'airport-security-officer-8fd38a': 'security',
+  [foundryStaff.officer]: 'officer', 'police-officer-1cc379': 'officer',
+  [foundryStaff.ramp]: 'ramp', 'baggage-handler-0823f5': 'ramp',
+  [foundryStaff.cleaner]: 'cleaner', 'barista-505240': 'cafe',
+  [foundryStaff.shop]: 'store', 'shopkeeper-be5547': 'store',
+} as const;
+
+export type Uniform = typeof staffOutfits[keyof typeof staffOutfits];
+export function uniformFor(id: string): Uniform | undefined {
+  return Object.hasOwn(staffOutfits,id) ? staffOutfits[id as keyof typeof staffOutfits] : undefined;
+}
+
 /** The hold receiver and outside loader use the same fitted human and palm rig. */
 export function rampWorker(models: Models) {
   const fitted=models.get(foundryStaff.ramp);

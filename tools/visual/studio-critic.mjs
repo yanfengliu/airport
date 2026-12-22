@@ -11,10 +11,11 @@ import { results } from './critic-result.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const entry = 'tools/visual/studio/index.html';
-const modes = ['front', 'side', 'profile', 'night', 'body', 'change', 'rest', 'seat'];
+const modes = ['front', 'side', 'profile', 'night', 'body', 'change', 'rest', 'seat', 'uniforms', 'post', 'reverse', 'late'];
 const source = ['stage.ts', 'interior-shade.ts', 'dynamic/cabin-actors.ts', 'dynamic/people-layer.ts',
   ...['library', 'fibre-light', 'portrait-skin', 'cabin-light', 'cabin-seats', 'cabin-clasp',
-    'seat-upholstery', 'traveller-face', 'traveller-wardrobe', 'traveller-hair'].map(k => 'models/' + k + '.ts')];
+    'seat-upholstery', 'traveller-face', 'traveller-wardrobe', 'traveller-hair', 'travel-accessories',
+    'staff-wardrobe', 'foundry-wardrobe', 'traveller-legs', 'traveller-arms'].map(k => 'models/' + k + '.ts')];
 
 async function revision() {
   const hash = createHash('sha256');

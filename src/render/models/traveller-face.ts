@@ -7,6 +7,7 @@ import type { Model } from './library.ts';
 import { TAU, Surface, border, clamp, spot, type Tint } from './tailor.ts';
 import { CabinRig } from './cabin-rig.ts';
 import { wardrobe, dress } from './traveller-wardrobe.ts';
+import { uniform } from './staff-wardrobe.ts';
 import { belongings } from './travel-accessories.ts';
 import { claimRig } from './claim-motion.ts';
 import { action } from './portrait-skin.ts';
@@ -217,27 +218,29 @@ export function travellerFace(model: Model): Model {
   const small = info.id.startsWith('spectator');
   const skin = parts.indexOf('body');
   if (skin < 0) return model;
-  const locks = parts.findIndex(p => p === 'hair' || p === 'Silver hair');
-  s.eye = child ? 1.072 : small ? 1.435 : 1.604;
-  s.size = (child ? .86 : small ? .915 : 1) * (.975 + .05 * variant);
-  s.wide = (child ? .90 : small ? .92 : 1) * (.965 + .087 * (key % 53) / 53);
-  for (let i = 0; i < position.count; i++) {
-    const joint = bone.getX(i), colour = slot.getX(i), part = parts[colour];
-    if (joint === 5 && part !== 'hair' && part !== 'Silver hair' && part !== 'face' && part !== 'body') headwear.add(colour);
-  }
   const rig = new CabinRig(model);
   const cut = wardrobe(model,rig.bind,rig.palms);
+  const job = cut.uniform;
+  const locks = job==='desk' ? parts.indexOf('face') : parts.findIndex(p => p === 'hair' || p === 'Silver hair');
+  s.eye = job ? rig.bind[5].y+.084*cut.height : child ? 1.072 : small ? 1.435 : 1.604;
+  s.size = (job ? cut.height : child ? .86 : small ? .915 : 1) * (.975 + .05 * variant);
+  s.wide = (job ? cut.height : child ? .90 : small ? .92 : 1) * (.965 + .087 * (key % 53) / 53);
+  for (let i = 0; i < position.count; i++) {
+    const joint = bone.getX(i), colour = slot.getX(i), part = parts[colour];
+    if (job && (part!=='hat' || job==='store')) continue;
+    if (joint === 5 && part !== 'hair' && part !== 'Silver hair' && part !== 'face' && part !== 'body') headwear.add(colour);
+  }
   const jacket = dress(s,cut);
-  const carry = belongings(s,cut,parts,jacket);
+  const carry = job ? uniform(s,cut,jacket) : belongings(s,cut,parts,jacket);
   const build = character(info.id,child);
   const neck = face(s, skin, child ? -.036 : ((key % 89)/89-.36)*.114, build,
-    variant, child ? .915 : small ? 1.235 : 1.381, headwear.size > 0, locks);
-  const long = /family|traveller-92|passenger-|hoodie|ski-|senior|luxury|business-/.test(info.id);
-  const crop = /salaryman|athlete|photographer|backpacker/.test(info.id);
+    variant, job ? 1.381*cut.height : child ? .915 : small ? 1.235 : 1.381, headwear.size > 0, locks);
+  const long = job==='desk' || job==='store' || job==='cabin' || /family|traveller-92|passenger-|hoodie|ski-|senior|luxury|business-/.test(info.id);
+  const crop = job==='security' || job==='ramp' || job==='pilot' || /salaryman|athlete|photographer|backpacker/.test(info.id);
   const hairSlot = locks<0 ? parts[3] === 'body' ? 3 : skin : locks;
   if (locks>=0 || headwear.size) hair(s, hairSlot, long ? 57+115*variant : child ? 14 : 0,
     headwear.size || crop ? .02 : variant, key%2 ? -1 : 1, crop, !!headwear.size, info.id);
-  if (/visitor-|senior-|commuter-38|family-parent|business-/.test(info.id)) glasses(s,key%2===0);
+  if (info.id==='duty-free-clerk' || info.id==='airport-security-officer-8fd38a' || /visitor-|senior-|commuter-38|family-parent|business-/.test(info.id)) glasses(s,key%2===0);
   if (headwear.size) {
     const [main, trim = main] = [...headwear];
     hat(s, info.id, main, trim);
