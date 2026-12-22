@@ -74,7 +74,8 @@ export function cabinPassenger(model: Model, child: boolean): Model {
   // The low-poly clothes include rigid overcoats. Ease their folds onto the pan and
   // between the arms instead of letting a long hem swing through the next row.
   const geometry = model.geometry.clone(), { position, bone, slot } = geometry.attributes;
-  const parts = model.info.parts, p = new Vector3();
+  const parts = model.info.parts, p = new Vector3(), other = new Vector3();
+  const portrait = geometry.getAttribute('portrait');
   const stowed = new Set<number>();
   let knee = 0, palm = Infinity, longCoat = false;
   const ease = (x: number, limit: number, band: number) => x <= limit - band ? x :
@@ -82,6 +83,9 @@ export function cabinPassenger(model: Model, child: boolean): Model {
   for (let i=0; i<position.count; i++) {
     const b = bone.getX(i), part = parts?.[slot.getX(i)];
     p.fromBufferAttribute(position,i).applyMatrix4(pose[b]);
+    const code = portrait?.getW(i) ?? 0;
+    if (code>0 && code<8388608)
+      p.lerp(other.fromBufferAttribute(position,i).applyMatrix4(pose[code>>8]),(code&255)/255);
     if (part==='back' || satchelPocket(model.info, b, part) || (b===3 && model.info.source==='form-foundry' && part!=='Catalog cloth' &&
       part!=='top' && part!=='body' && p.z < 0)) stowed.add(i);
     if ((b === 15 || b === 19) && (part === 'coat' || part === 'Catalog cloth')) longCoat = true;

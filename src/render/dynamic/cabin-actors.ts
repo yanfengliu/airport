@@ -35,10 +35,11 @@ function rowMaterial(material: Material, portrait: boolean): void {
     if (portrait) {
       shader.vertexShader = '#define ROW_TRANSFER\nattribute vec4 rowNormal;\n' + shader.vertexShader
         .replace('#include <defaultnormal_vertex>', `if (look.w < 0.) {
-            vec3 seated = posedNormal(rowNormal.xyz, int(rowNormal.w + .5), int(look.x + .5) + 1);
+            vec3 seated = drapeNormal(rowNormal.xyz, int(rowNormal.w + .5), int(look.x + .5) + 1);
             objectNormal = mix(objectNormal, seated, -look.w);
           }
           #include <defaultnormal_vertex>`)
+        .replace('mix(transformed, row, -look.w)', 'mix(transformed, drape(row,q,g), -look.w)')
         .replace('vec4 q = vec4(rowPosition, 1.);', 'vec4 q = vec4(expression(rowPosition), 1.);');
     }
   };

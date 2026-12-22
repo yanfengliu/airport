@@ -6,6 +6,7 @@
 // gives a crowd of people dressed differently: the customizable part of the library.
 
 import { bridgeLevels, lightTravellers } from '../bridge-light.ts';
+import { foldShader } from './cloth-skin.ts';
 import { complexion, expression, tissue } from './portrait-skin.ts';
 import { comb, daylightGlint, fibreHeader, fibreLobes, hang } from './fibre-light.ts';
 import * as THREE from 'three';
@@ -579,12 +580,14 @@ export class Crowd {
             vec3 y = texelFetch(uPoses, ivec2(b * 3+1, f), 0).xyz;
             vec3 z = texelFetch(uPoses, ivec2(b * 3+2, f), 0).xyz;
             return vec3(dot(n,cross(y,z)), dot(n,cross(z,x)), dot(n,cross(x,y)));
-          }`)
+          }
+          ${foldShader}`)
+          .replace('if (look.z != 0.0', 'transformed = drape(transformed,p,f);\n            if (look.z != 0.0')
           .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
           ${comb}
           ${tissue}
           vColor.rgb = mix(vColor.rgb, vec3(1.), tint.a) * tint.rgb;
-          objectNormal = posedNormal(objectNormal, int(bone + .5), int(look.x + .5));
+          objectNormal = drapeNormal(objectNormal, int(bone + .5), int(look.x + .5));
           if (look.z != 0.0 && ((bone >= 1. && bone <= 13.) || bone >= 22.)) {
             float c = cos(look.z), s = sin(look.z);
             objectNormal.yz = mat2(c,s,-s,c) * objectNormal.yz;
