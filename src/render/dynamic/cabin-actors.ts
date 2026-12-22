@@ -33,7 +33,7 @@ function rowMaterial(material: Material, portrait: boolean): void {
             }
             #include <project_vertex>`);
     if (portrait) {
-      shader.vertexShader = 'attribute vec4 rowNormal;\n' + shader.vertexShader
+      shader.vertexShader = '#define ROW_TRANSFER\nattribute vec4 rowNormal;\n' + shader.vertexShader
         .replace('#include <defaultnormal_vertex>', `if (look.w < 0.) {
             vec3 seated = posedNormal(rowNormal.xyz, int(rowNormal.w + .5), int(look.x + .5) + 1);
             objectNormal = mix(objectNormal, seated, -look.w);

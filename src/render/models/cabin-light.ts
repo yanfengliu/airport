@@ -8,6 +8,7 @@ import { CEILING, LIGHT_DEPTH, SHELF } from './cabin-bin.ts';
 // A normal looking along it receives about 1/pi as much light as a face looking
 // straight up. Soften the falloff within 25 cm to represent the translucent cover.
 const lightsHeader = bridgeLamp + `
+#define CABIN_LIGHT
 uniform vec4 uPort, uBins;
 uniform mat4 uCabinFrame;
 float stripIrradiance(vec3 n, float height, float offset) {
@@ -51,6 +52,16 @@ float daylight = 0.17 + 0.3*smoothstep(uBins.z-0.80,uBins.z,abs(y));
 float bridge = bridgeStrength();
 daylight = mix(mix(1., bridgeSun, bridge), daylight, vEntry);
 float sky = mix(mix(1., bridgeSky, bridge), .45, vEntry);
+#ifdef COMBED_HAIR
+  if (vLock.w > .5) {
+    vec3 source = vec3(0.,mix(height,1.681-h,row),mix(d,rail-y,row));
+    vec3 toward = vec3(uPort.x*source.z,source.y,uPort.y*source.z);
+    vec3 l = mat3(viewMatrix) * (toward * mat3(uCabinFrame));
+    l *= inversesqrt(max(.007, dot(l,l)));
+    vec3 highlight = glint(l, normalize(vViewPosition), normal, diffuseColor.rgb);
+    totalEmissiveRadiance += highlight * vec3(1.,.93,.84) * clamp(lamp+.30, .25, 1.63) * vEntry / toneMappingExposure;
+  }
+#endif
 reflectedLight.directDiffuse *= daylight;
 reflectedLight.indirectDiffuse *= sky;
 reflectedLight.directSpecular *= daylight;

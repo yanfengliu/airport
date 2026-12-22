@@ -16,6 +16,7 @@ export class Surface {
   triangles: number[] = [];
   lining: number[] = [];
   attributes: number[] = [];
+  detail: number[] = [];
   eye = 1.604;
   size = 1;
   wide = 1;
@@ -36,6 +37,19 @@ export class Surface {
     this.tint.push(colour[0]*shade, colour[1]*shade, colour[2]*shade, slot < 0 ? 1 : 0);
     this.attributes.push(blink, face, eye);
     return index;
+  }
+
+  /** The fourth portrait component is an exactly representable 24-bit
+   * integer. Two bytes store an octahedral tangent, four bits measure
+   * the free end of a lock and three describe its surface roughness. */
+  fibre(i: number, dx: number, dy: number, dz: number, flex=0, roughness=.42): void {
+    const norm = Math.abs(dx) + Math.abs(dy) + Math.abs(dz);
+    if (!(norm > 0)) throw new RangeError('Missing hair tangent');
+    const a=dx/norm, b=dy/norm;
+    const u = dz < 0 ? (a<0?-1:1)*(1-Math.abs(b)) : a;
+    const v = dz < 0 ? (b<0?-1:1)*(1-Math.abs(a)) : b;
+    this.detail[i] = 8388608 + Math.round(127.5*(u+1)) + 256*Math.round(127.5*(v+1))
+      + 65536*Math.round(15*clamp(flex)) + 1048576*Math.round(7*clamp(roughness));
   }
 
   cap(apex: number, ring: number, n: number, flip = false): void {
@@ -61,7 +75,10 @@ export class Surface {
     g.setAttribute('slot', new Uint8BufferAttribute(this.slots, 1));
     g.setAttribute('bone', new Uint8BufferAttribute(this.bones, 1));
     g.setAttribute('tint', new Float32BufferAttribute(this.tint, 4));
-    g.setAttribute('portrait', new Float32BufferAttribute(this.attributes, 3));
+    const portrait = new Float32BufferAttribute(new Float32Array(4*this.slots.length),4);
+    for (let i=0; i<this.slots.length; i++) portrait.setXYZW(i,this.attributes[3*i],this.attributes[3*i+1],
+      this.attributes[3*i+2],this.detail[i] ?? 0);
+    g.setAttribute('portrait',portrait);
     g.computeVertexNormals();
     g.computeBoundingSphere();
     return g;

@@ -8,6 +8,7 @@ import { TAU, Surface, border, clamp, spot, type Tint } from './tailor.ts';
 import { CabinRig } from './cabin-rig.ts';
 import { wardrobe, dress } from './traveller-wardrobe.ts';
 import { claimRig } from './claim-motion.ts';
+import { hair,hat } from './traveller-hair.ts';
 
 const cache = new WeakMap<Model, Model>();
 const rim = border(data.head.faces);
@@ -116,45 +117,6 @@ function eyes(s: Surface, hair: number, variant: number) {
   }
 }
 
-/** An asymmetrical crown and a taper at the ears. Sweep the last third
- * of a longer cut down to the collar. The layer below the part is solid. */
-function hair(s: Surface, slot: number, length: number, curl: number, part: number, cropped: boolean, hat: boolean) {
-  const n = 76, layers = 18;
-  const crown = cropped ? 135 : hat ? 133 : 139+12*curl;
-  const origin = s.point(0,crown,9,slot,.92);
-  let previous = -1;
-  for (let k=1; k<=layers+1; k++) {
-    const first = s.slots.length, fold = k>layers;
-    for (let i=0; i<n; i++) {
-      const u = Math.min(1,k/layers), a = i*TAU/n;
-      const front = Math.cos(a), side = Math.sin(a);
-      const sweep = part * (.43+curl*.23)*(1-u)**1.6;
-      const t = a + sweep + .08*Math.sin(5*a+2*u)*curl;
-      const line = clamp((front-.32)/.52), back = clamp((.46-front)/.79);
-      const locks = Math.cos(22*a + 2.2*u + .69*Math.sin(5*a-7*u));
-      const texture = Math.sin(34*a+5*u);
-      const main = Math.cos(7*a - 3*u + 1.34*Math.sin(t*5)) * (cropped ? .26 : 1);
-      const arch = cropped ? .97 : 1.235 + .11*curl - part*side*.23;
-      const end = 1.74 + .84*back - line*(1.74-arch) + .12*side*part;
-      const arc = Math.min(1.92,end*u);
-      const roll = clamp((end*u-1.36)/.93) * clamp((.74-front)*2);
-      const y0 = 19 + (crown-19)*Math.cos(arc);
-      const lift = u*(5.7*main + 2.3*locks + 3*curl*texture + (end>1.91 ? 1 : 6)*part*side);
-      const drape = (end-1.92)*Math.max(0,u-.74)*3.85;
-      const y = y0 + lift - Math.max(0,drape)*76 - roll*length*(.92+.06*main+.046*locks) + (fold?6:0);
-      const bob = length>30 ? 1 : 0;
-      const ring = Math.sin(arc) * (fold ? .785 : 1) * (1 + (.017*locks+.085*curl*main+.015*texture)*u);
-      const x = (cropped?84:86+curl*8+bob*6) * Math.sin(t)*ring*(1+.087*bob*roll-.20*(1-bob)*roll);
-      const z = 9 + (cropped?108:109+6*curl) * Math.cos(t)*ring - (bob?3:-11)*roll;
-      const value = (.51+.095*locks+.105*texture+.15*main + .34*Math.cos(arc) + .12*Math.cos(8*t)) * (fold?.48:1);
-      s.point(x,y,z,slot,Math.max(.13,value));
-    }
-    if (previous >= 0) s.stitch(previous,first,n);
-    else s.cap(origin,first,n);
-    previous = first;
-  }
-}
-
 function glasses(s: Surface, light: boolean) {
   const frame: Tint = light ? [.18,.145,.1] : [.025,.018,.014];
   const n = 30;
@@ -180,34 +142,6 @@ function glasses(s: Surface, light: boolean) {
         prev = ring;
       }
     }
-  }
-}
-
-function hat(s: Surface, id: string, body: number, band: number) {
-  const knit = /winter|passenger|spectator|backpacker/.test(id);
-  const sun = /tourist|luxury/.test(id);
-  const crown = /winter|spectator/.test(id) ? 171 : knit ? 152 : 143;
-  // Profile pairs give height above eyes and radius. Close the inside
-  // below the brim so it still reads as a shell from the seat below.
-  const rings = [[crown-.8,.205,0], [crown-4,.46,0], [crown-12,.69,0], [crown-21,.826,0], [crown-31,.912,0], [crown-39,.955,0],
-    [79,1,0], [73,1.022,1], [56,1.034,1], [52,1.05,0],
-    ...(knit ? [[46,1.07,0],[40,1.035,0],[42,.88,1]] :
-      [[51,1.09,0],[48,sun?1.51:1.09,0],[44,sun?1.51:1.09,0],[46,.9,0]])];
-  const apex = s.point(0,crown,5,body);
-  const count = knit ? 96 : 48;
-  let prior = -1;
-  for (const [y,r,b] of rings) {
-    const first = s.slots.length;
-    for (let i = 0; i < count; i++) {
-      const t = i * TAU/count, front = Math.cos(t);
-      const visor = !sun && !knit && (y === 48 || y === 44) ? 59*clamp(front*1.8)**2 : 0;
-      const ridge = knit ? 1+.012*Math.cos(24*t) : 1;
-      s.point(94*r*ridge*Math.sin(t), y + (knit ? 8 : 2)*front - .12*visor, 5+114*r*ridge*front+visor,
-        b ? band : body, y === 44 || r === .9 ? .44 : knit ? .82+.11*Math.cos(24*t) : .87 + .08*front);
-    }
-    if (prior >= 0) s.stitch(prior,first,count);
-    else s.cap(apex,first,count);
-    prior = first;
   }
 }
 
@@ -265,7 +199,7 @@ export function travellerFace(model: Model): Model {
   const crop = /salaryman|athlete|photographer|backpacker/.test(info.id);
   const hairSlot = locks<0 ? parts[3] === 'body' ? 3 : skin : locks;
   if (locks>=0 || headwear.size) hair(s, hairSlot, long ? 57+115*variant : child ? 14 : 0,
-    headwear.size || crop ? .02 : variant, key%2 ? -1 : 1, crop, !!headwear.size);
+    headwear.size || crop ? .02 : variant, key%2 ? -1 : 1, crop, !!headwear.size, info.id);
   if (/visitor-|senior-|commuter-38|family-parent|business-/.test(info.id)) glasses(s,key%2===0);
   if (headwear.size) {
     const [main, trim = main] = [...headwear];

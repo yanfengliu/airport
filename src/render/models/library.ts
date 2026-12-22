@@ -6,6 +6,7 @@
 // gives a crowd of people dressed differently: the customizable part of the library.
 
 import { bridgeLevels, lightTravellers } from '../bridge-light.ts';
+import { comb, daylightGlint, fibreHeader, fibreLobes, hang } from './fibre-light.ts';
 import * as THREE from 'three';
 import { fitSatchel } from './satchel-fit.ts';
 import { fitChest } from './chest-fit.ts';
@@ -559,12 +560,14 @@ export class Crowd {
         shader.vertexShader = shader.vertexShader
           .replace('uniform highp sampler2D uOutfits;', `uniform highp sampler2D uOutfits;
           attribute vec4 tint;
-            attribute vec3 portrait;
+          attribute vec4 portrait;
+          ${fibreHeader}
           uniform float uFaceTime;
           vec3 expression(vec3 p) {
             float trait = fract(look.y * .618034 + .127);
             float phase = mod(uFaceTime + 13.6*trait, 2.75 + 2.26*trait);
             float blink = smoothstep(.0, .086, phase) * (1. - smoothstep(.091, .22, phase));
+            ${hang}
             p.y += portrait.x * blink;
               if (portrait.z > 0.) {
                 // The iris shifts a few millimetres, covered by the lid on a blink.
@@ -584,6 +587,7 @@ export class Crowd {
             return vec3(dot(n,cross(y,z)), dot(n,cross(z,x)), dot(n,cross(x,y)));
           }`)
           .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+          ${comb}
           vColor.rgb = mix(vColor.rgb, vec3(1.), tint.a) * tint.rgb;
           objectNormal = posedNormal(objectNormal, int(bone + .5), int(look.x + .5));
           if (look.z != 0.0 && ((bone >= 1. && bone <= 13.) || bone >= 22.)) {
@@ -595,6 +599,8 @@ export class Crowd {
             objectNormal.yz = mat2(c,s,-s,c) * objectNormal.yz;
           }`)
           .replace('vec4 p = vec4(position, 1.0);', 'vec4 p = vec4(expression(position), 1.0);');
+        if (shader.fragmentShader) shader.fragmentShader = fibreLobes + shader.fragmentShader.replace(
+          '#include <lights_fragment_end>', '#include <lights_fragment_end>\n' + daylightGlint);
       }
     };
     material.customProgramCacheKey = () => portrait ? 'crowd-portrait' : 'crowd';
