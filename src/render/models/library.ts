@@ -6,6 +6,7 @@
 // gives a crowd of people dressed differently: the customizable part of the library.
 
 import { bridgeLevels, lightTravellers } from '../bridge-light.ts';
+import { complexion, expression, tissue } from './portrait-skin.ts';
 import { comb, daylightGlint, fibreHeader, fibreLobes, hang } from './fibre-light.ts';
 import * as THREE from 'three';
 import { fitSatchel } from './satchel-fit.ts';
@@ -557,26 +558,19 @@ export class Crowd {
         .replace('#include <color_vertex>', 'vColor = vec4(texelFetch(uOutfits, ivec2(int(slot + 0.5), int(look.y + 0.5)), 0).rgb, 1.0);');
       if (portrait) {
         shader.uniforms.uFaceTime = this.clock;
+        let key = 37;
+        for (const c of info.id) key=(Math.imul(key,131)+c.charCodeAt(0))>>>0;
+        shader.uniforms.uCharacter = { value: (key%65521)/65521 };
         shader.vertexShader = shader.vertexShader
           .replace('uniform highp sampler2D uOutfits;', `uniform highp sampler2D uOutfits;
           attribute vec4 tint;
           attribute vec4 portrait;
           ${fibreHeader}
           uniform float uFaceTime;
+          uniform float uCharacter;
           vec3 expression(vec3 p) {
-            float trait = fract(look.y * .618034 + .127);
-            float phase = mod(uFaceTime + 13.6*trait, 2.75 + 2.26*trait);
-            float blink = smoothstep(.0, .086, phase) * (1. - smoothstep(.091, .22, phase));
             ${hang}
-            p.y += portrait.x * blink;
-              if (portrait.z > 0.) {
-                // The iris shifts a few millimetres, covered by the lid on a blink.
-                float attention = smoothstep(.25,.39,phase) - smoothstep(1.57,1.70,phase);
-                vec2 gaze = vec2((trait-.5)*.0054*attention, -.0007-.0013*attention);
-                p.xy += portrait.z*gaze;
-                p.z -= portrait.z*.002*blink;
-              }
-            p.x *= 1. + (.112 * trait - .056) * portrait.y;
+            ${expression}
             return p;
           }
           vec3 posedNormal(vec3 n, int b, int f) {
@@ -588,6 +582,7 @@ export class Crowd {
           }`)
           .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
           ${comb}
+          ${tissue}
           vColor.rgb = mix(vColor.rgb, vec3(1.), tint.a) * tint.rgb;
           objectNormal = posedNormal(objectNormal, int(bone + .5), int(look.x + .5));
           if (look.z != 0.0 && ((bone >= 1. && bone <= 13.) || bone >= 22.)) {
@@ -599,7 +594,7 @@ export class Crowd {
             objectNormal.yz = mat2(c,s,-s,c) * objectNormal.yz;
           }`)
           .replace('vec4 p = vec4(position, 1.0);', 'vec4 p = vec4(expression(position), 1.0);');
-        if (shader.fragmentShader) shader.fragmentShader = fibreLobes + shader.fragmentShader.replace(
+        if (shader.fragmentShader) shader.fragmentShader = fibreLobes + complexion + shader.fragmentShader.replace(
           '#include <lights_fragment_end>', '#include <lights_fragment_end>\n' + daylightGlint);
       }
     };

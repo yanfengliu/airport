@@ -1,6 +1,7 @@
 // Adapt just the face and hand of MakeHuman's CC0 base mesh. The body,
 // skeleton, clothes, animation and passenger identities belong to the app.
 // Run with Node 24, optionally providing the path to an offline base.obj.
+import { headShapes } from './head-shapes.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { Box3, Ray, Triangle, Vector3 } from 'three';
@@ -93,7 +94,7 @@ function ambient(points: Vector3[], faces: number[]) {
 
 /** Coordinates in millimetres relative to the neck and wrist joints.
  * Store at 10 micrometre precision. The rig and GPU work in metres. */
-function piece(position: (v: Vector3) => Vector3 | null) {
+function piece(position: (v: Vector3) => Vector3 | null, source?: number[]) {
   const ids = new Map<number, number>();
   const points: Vector3[] = [], faces: number[] = [];
   const local = vertices.map(position);
@@ -103,6 +104,7 @@ function piece(position: (v: Vector3) => Vector3 | null) {
     const [a, b, c, d] = f.map(i => {
       if (!ids.has(i)) {
         ids.set(i, points.length);
+        source?.push(i);
         points.push(local[i]!);
       }
       return ids.get(i)!;
@@ -115,7 +117,9 @@ function piece(position: (v: Vector3) => Vector3 | null) {
 
 const eye = joint('eye');
 const face = (p: Vector3) => new Vector3(p.x, p.y - eye.y, p.z - 0.45).multiplyScalar(100);
-const head = piece(v => v.y >= 5.82 ? face(v) : null);
+const source: number[] = [];
+const head = piece(v => v.y >= 5.82 ? face(v) : null, source);
+const profiles = await headShapes(source, head.points, [...new Set(groups.get('joint-l-eye')!.flat())], process.argv[3]);
 const wrist = joint('hand');
 const length = joint('finger-3-1').sub(wrist).normalize();
 const across = joint('finger-2-1').sub(joint('finger-5-1')).normalize();
@@ -132,4 +136,4 @@ const data = {
   url, sha256, eye: face(eye).toArray().map(v => Math.round(v * 100)), head, hand,
 };
 console.log(head.points.length / 3, 'head vertices,', hand.points.length / 3, 'hand vertices');
-writeFileSync(new URL('../../src/render/models/traveller-anatomy.json', import.meta.url), JSON.stringify(data) + '\n');
+writeFileSync(new URL('../../src/render/models/traveller-anatomy.json', import.meta.url), JSON.stringify(data) + '\n');writeFileSync(new URL('../../src/render/models/traveller-profiles.json', import.meta.url), JSON.stringify(profiles) + '\n');

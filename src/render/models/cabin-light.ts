@@ -53,12 +53,15 @@ float bridge = bridgeStrength();
 daylight = mix(mix(1., bridgeSun, bridge), daylight, vEntry);
 float sky = mix(mix(1., bridgeSky, bridge), .45, vEntry);
 #ifdef COMBED_HAIR
-  if (vLock.w > .5) {
+  if (abs(vLock.w) > .05) {
     vec3 source = vec3(0.,mix(height,1.681-h,row),mix(d,rail-y,row));
     vec3 toward = vec3(uPort.x*source.z,source.y,uPort.y*source.z);
     vec3 l = mat3(viewMatrix) * (toward * mat3(uCabinFrame));
     l *= inversesqrt(max(.007, dot(l,l)));
     vec3 highlight = glint(l, normalize(vViewPosition), normal, diffuseColor.rgb);
+    #ifdef PORTRAIT_SKIN
+      highlight += warmBounce(l, normalize(vViewPosition), normal, diffuseColor.rgb);
+    #endif
     totalEmissiveRadiance += highlight * vec3(1.,.93,.84) * clamp(lamp+.30, .25, 1.63) * vEntry / toneMappingExposure;
   }
 #endif

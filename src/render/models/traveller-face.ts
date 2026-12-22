@@ -8,57 +8,101 @@ import { TAU, Surface, border, clamp, spot, type Tint } from './tailor.ts';
 import { CabinRig } from './cabin-rig.ts';
 import { wardrobe, dress } from './traveller-wardrobe.ts';
 import { claimRig } from './claim-motion.ts';
+import { action } from './portrait-skin.ts';
+import { browSurface, character, sculpt, type Character } from './portrait-shape.ts';
 import { hair,hat } from './traveller-hair.ts';
 
 const cache = new WeakMap<Model, Model>();
 const rim = border(data.head.faces);
 
-function face(s: Surface, skin: number, jaw: number, beard: boolean, variant: number, collar: number, brim: boolean, locks: number) {
+function face(s: Surface, skin: number, jaw: number, build:Character, variant: number, collar: number, brim: boolean, locks: number) {
+  const { shape,close,smile,brows } = sculpt(build);
+  const { beard,age } = build;
   const tone = .9 + variant*.07;
   const { points, light, faces } = data.head;
   const start = s.slots.length;
   for (let i = 0, j = 0; i < points.length; i += 3, j++) {
     const x = points[i] / 100, y = points[i+1] / 100, z = points[i+2] / 100;
     const side = Math.abs(x), eye = side - 30.78;
-    const lips = z > 89 ? spot(x / 22, (y + 67) / 7.2) : 0;
+    const lips = z > 89 ? spot(x / 22, (y + 67) / 7.1) : 0;
     const cheek = z > 0 ? spot((side-45) / 27, (y+32) / 23) : 0;
     const socket = z > 50 ? spot(eye/23, y/12) : 0;
     const stubble = beard && z > 0 ?
       clamp((-y-47+side*.42)/18) * clamp((z-23)/28) * (1-lips) * clamp((side-9-y*.45)/22) : 0;
     const forehead = (brim ? .45 : .16) * clamp((y + 11)/56) * clamp((z+58)/97);
     const mouth = z > 95 ? spot(x / 24, (y + 67) / 3.8) : 0;
-    const eyelash = z > 94 ? spot(eye / 15, (y-4.9)/1.36) : 0;
+    const eyelash = z > 91 ? spot(eye / 14, (y-4.9)/1.24) : 0;
+    const waterline = z > 91 ? spot(eye / 15, (y+4.65)/1.3) : 0;
+    const junction = z > 94 ? spot((side - 19) / 2.6,(y+67)/2) : 0;
+    const nose = z > 100 ? spot((side - 7.7) / 4,(y+39.5)/2.8) : 0;
+    const nasolabial = z > 63 ? spot((side - 20 - .31*(Math.abs(y)-46)) / 2.4,(y+56)/16) : 0;
+    const fatigue = z > 68 ? spot(eye/17,(y+11-(eye/10)**2)/4.9) : 0;
+    const line = z > 73 ? spot(x/39,(y-37)/12)*Math.sin(y*1.42) : 0;
+    const texture = 1 + .024*Math.sin(x*11+y*3+z*2) + .013*Math.sin(y*6-x*17);
+    const crease = clamp(.42*junction+.64*nose+.15*waterline+(.08+.26*age)*fatigue +
+      (.08+.26*age)*nasolabial+.12*age*line);
     const shade = tone * (.19 + .81 * (light[j] / 255)**1.7) *
-      (1 - .60*stubble - .30*socket - .38*mouth - .49*eyelash) * (1-forehead);
-    const flush = .23*cheek + .63*lips;
+      (1 - .53*stubble - .27*socket - .39*mouth - .69*eyelash) * (1-forehead)*(1-crease)*texture;
+    const flush = .114*cheek + (build.male?.31:.50)*lips + .036*fatigue;
     // Both eyelid margins close over the eye rather than scaling the eyeball.
     const lid = z > 83 && Math.abs(eye) < 15 ? clamp(1.8 - Math.abs(y)/10) * clamp((15 - Math.abs(eye))/4) : 0;
-    const neck = clamp((-y - 97) / 47) * clamp((60-z) / 42);
     const tip = spot(x/16,(y+33)/18) * clamp((z-101)/14);
-    const smile = z > 94 ? spot((side-19)/9,(y+67)/11) : 0;
     const temple = clamp((z-66)/35) * spot(eye/21,y/12);
     const throat = spot(x/37,(y+103)/46) * clamp((62-z)/17);
     // A fine undercoat follows the cranium underneath the parted locks.
     // Keep the outer ears and temples bare.
     const scalp = locks>=0 && (y>70 || (z<38 && y>27) || (z<-26 && y>-54));
-    s.point(x * (1 + jaw * clamp(-y/95)), y + (1+variant*2.4)*smile - .24*lid*y*temple,
-      z + neck*27 + .7*temple + (variant-.4)*10*tip, scalp ? locks : skin, scalp ? .43 : shade * (1-.53*throat),
-      [1+.1*cheek, .96-flush, .928-.53*flush], 5, lid * (-1.1 - .76*y) * s.size * .001);
+    shape[i] *= 1 + jaw * clamp(-y/95);
+    shape[i+1] -= .15*lid*y*temple;
+    shape[i+2] += .73*temple + (variant-.4)*5*tip;
+    // Meet on a shared curved margin even after shaping the cheekbones.
+    const margin = -1.09+.004*eye*eye + Math.sign(y)*(.84*Math.max(0, Math.abs(y)-4.78)-.23);
+    const lidY = lid*(margin-shape[i+1]);
+    const pt = s.point(shape[i],shape[i+1],shape[i+2],scalp ? locks : skin,scalp ? .43 : shade*(1-.45*throat),
+      [1+.037*cheek,.977-flush,.942-.57*flush],5,lidY*s.size*.001);
+    if (!scalp) {
+      if (lid) {
+        // Slide the visible surface over the sphere, keeping the inner
+        // lining behind it. The fold at the upper crease stays rounded.
+        const dx = close[i]*.22, dy = shape[i+1]+lidY;
+        const r2 = (Math.abs(shape[i]+dx)-30.78)**2 + dy*dy;
+        const bulge = 79.54+Math.sqrt(Math.max(0,16.5**2-r2)) - shape[i+2];
+        const dz = clamp((z-91)/3) * Math.max(Math.min(1.5,close[i+2]*.22),bulge);
+        action(s,pt,1,dx,0,dz);
+      }
+      else if (y>5 && y<38 && z>51) action(s,pt,2,brows[i]*.25,brows[i+1]*.25,brows[i+2]*.25);
+      else action(s,pt,lips>.22 ? 3 : 0,smile[i]*.25,smile[i+1]*.25,smile[i+2]*.25);
+    }
   }
   for (const i of faces) s.triangles.push(start + i);
+  // The border crosses three staggered rows of the source mesh. Relax
+  // those edges onto the same loop so a nod cannot form a pointed nape.
+  for (let pass=0; pass<4; pass++) {
+    const next = rim.map((i,k) => {
+      const l=start+rim[(k+rim.length-1)%rim.length], r=start+rim[(k+1)%rim.length];
+      return [0,1,2].map(j=>.5*s.xyz[3*(start+i)+j]+.25*(s.xyz[3*l+j]+s.xyz[3*r+j]));
+    });
+    rim.forEach((i,k)=>next[k].forEach((v,j)=>{s.xyz[3*(start+i)+j]=v;}));
+  }
   // Continue the cut at the base of the scanned neck all the way to the
   // collar. The upper loop follows the nod. The shoulders own the last one.
   const first = s.slots.length;
   let loop = rim.map(i => start + i);
   for (let j=1;j<=11;j++) {
-    const fraction = j===11 ? 1.38 : j/10, scale = 1 + .12*clamp((fraction-.5)*2)**2;
-    const joint = j<10 ? 4 : 3, value = .72 + .15*Math.sin(fraction*3.14);
+    const fraction = j===11 ? 1.44 : j/10, scale = 1 + .27*clamp((fraction-.3)*1.52)**2;
+    const joint = j<10 ? 4 : 3;
     const next = rim.map(i => {
       const id = start+i, k = 3*id;
-      const dx = s.xyz[k]/.053, dz = (s.xyz[k+2]-.004)/.052;
-      const r = 1 + (1/Math.max(.6,Math.hypot(dx,dz)) - 1) * clamp(fraction*2.1);
-      const y = s.xyz[k+1] + (collar - s.xyz[k+1]) * fraction;
-      return s.vertex(dx*.053*r*scale, y, dz*.057*r*scale, joint, skin, value, [1,.95,.935]);
+      const w = .048 + .004*build.fullness + (build.male ? .004 : 0);
+      const dx = s.xyz[k]/w, dz = (s.xyz[k+2]-.003)/.054;
+      const side = Math.abs(dx);
+      const muscle = spot((side-.69+.26*fraction)/.15,(fraction-.32)/.66)*clamp(2*dz);
+      const r = 1 + (1/Math.max(.6,Math.hypot(dx,dz)) - 1) * clamp(fraction*1.98) + muscle*.072;
+      const y = s.xyz[k+1] + (collar - s.xyz[k+1])*fraction;
+      const value = .63 + .19*Math.sin(fraction*3.14) - .12*clamp((fraction-.57)*3.4);
+      const pt = s.vertex(dx*w*r*scale, y, .003+dz*.054*r*(.33+.67*scale), joint, skin, value, [1,.97,.943]);
+      action(s,pt,0);
+      return pt;
     });
     for (let i=0; i<loop.length; i++) {
       const j = (i+1)%loop.length;
@@ -66,10 +110,12 @@ function face(s: Surface, skin: number, jaw: number, beard: boolean, variant: nu
     }
     loop = next;
   }
+  eyes(s, locks>=0 ? locks : skin, build, shape);
   return { first, count: rim.length };
 }
 
-function eyes(s: Surface, hair: number, variant: number) {
+function eyes(s: Surface, hair: number, build:Character, points:Float32Array) {
+  const variant = build.iris, surface = browSurface(points);
   const [ex,, ez] = data.eye.map(v => v / 100);
   const iris: Tint = variant < 0.23 ? [.051,.14,.16] : variant < .37 ? [.124,.156,.082] : [.125,.055,.023];
   const segments = 24;
@@ -78,6 +124,7 @@ function eyes(s: Surface, hair: number, variant: number) {
     // catchlight sit on that same sphere, with a dark limbal ring.
     const centre = s.point(side*ex, 0, ez+15.6, -1, 1,[.004,.003,.003]);
     s.attributes[centre*3+2] = 1;
+    action(s,centre,4);
     let prior = -1;
     for (const [r, colour] of [[2.66,[.006,.005,.004]], [2.9,iris], [5.4,iris],
         [5.8,[.019,.016,.016]], [6.15,[.415,.392,.347]], [9,[.365,.347,.306]], [13,[.265,.232,.215]], [15.25,[.183,.115,.113]]] as [number, Tint][]) {
@@ -86,8 +133,9 @@ function eyes(s: Surface, hair: number, variant: number) {
         const t = TAU * i / segments;
         const x = r * Math.cos(t), y = r * Math.sin(t);
         const highlight = spot((x+2.4)/1.27, (y-1.65)/1.24);
-        const pt = s.point(side*ex+x, y+.3, ez + Math.sqrt(15.6**2 - r*r), -1, .83 - .035*y,
-          colour.map(c => c + highlight*1.9) as Tint);
+        const pt = s.point(side*ex+x, y+.3, ez + Math.sqrt(15.6**2 - r*r) - .68*Math.max(0,r-8.5), -1, .83 - .035*y,
+          colour.map(c => c*(1+(r<5.6?.20*Math.sin(t*23):0)) + highlight*.74) as Tint);
+        action(s,pt,4);
         s.attributes[pt*3+2] = clamp((13-r)/6);
       }
       if (prior >= 0) s.stitch(prior, first, segments);
@@ -95,20 +143,17 @@ function eyes(s: Surface, hair: number, variant: number) {
       prior = first;
     }
     // Fit the brow to the actual forehead. End hairs taper towards the temple.
-    const points = data.head.points;
-    for (let i = 0; i <= 13; i++) {
-      const u = i / 13;
-      const x = 14 + 39*u, y = 12.4 + 4.9*Math.sin(3.33*u) - 2.2*u + variant*3.1;
-      let z = -Infinity;
-      for (let k = 0; k < points.length; k += 3) {
-        const x0 = points[k]/100, y0 = points[k+1]/100;
-        if (Math.abs(y0-y) < 17 && Math.abs(x0-x) < 14)
-          z = Math.max(z, points[k+2]/100 - .062*((x0-x)**2+(y0-y)**2));
+    for (let i=0; i<=18; i++) {
+      const u = i/18;
+      const x = side*(12.5+40*u), y = 11.8+(.36+build.hairline*.74)*6*Math.sin(3.44*u)
+        - 1.95*u + variant*3.5 + .44*side*build.expression;
+      const r = (build.male ? 3.68 : 2.18+variant*.94)*(1-u**2) * (.59+.41*clamp(9*u)) + .18;
+      const a = s.slots.length;
+      for (const sign of [-1,1]) {
+        const h = y + sign*r, z = surface(x,h);
+        const b = s.point(x,h,z+.83,hair,sign<0 ? .265 : .45);
+        action(s,b,2,0,2.04*(1-.52*u),.40);
       }
-      if (!Number.isFinite(z)) throw Error('Missing brow surface');
-      const r = (2+variant*1.4) * (1-u**2) + .23;
-      const a = s.point(side*x, y-r, z+2.55, hair, .34);
-      s.point(side*x, y+r, z+2.65, hair, .51);
       if (i) {
         if (side > 0) s.triangles.push(a-2, a, a+1, a-2, a+1, a-1);
         else s.triangles.push(a-2, a+1, a, a-2, a-1, a+1);
@@ -191,10 +236,9 @@ export function travellerFace(model: Model): Model {
   }
   const rig = new CabinRig(model);
   dress(s, wardrobe(model,rig.bind,rig.palms));
-  const brow = locks >= 0 ? locks : skin;
-  const neck = face(s, skin, child ? -.075 : ((key % 89)/89-.5)*.21, /salaryman|business-flyer|visitor-with|photographer|athlete/.test(info.id),
+  const build = character(info.id,child);
+  const neck = face(s, skin, child ? -.036 : ((key % 89)/89-.36)*.114, build,
     variant, child ? .915 : small ? 1.235 : 1.381, headwear.size > 0, locks);
-  eyes(s, brow, variant);
   const long = /family|traveller-92|passenger-|hoodie|ski-|senior|luxury|business-/.test(info.id);
   const crop = /salaryman|athlete|photographer|backpacker/.test(info.id);
   const hairSlot = locks<0 ? parts[3] === 'body' ? 3 : skin : locks;
