@@ -1,5 +1,23 @@
 # Defect register
 
+2026-12-22 · At F21, the first case had not passed the toes of the second person leaving the same row. The next traveller now waits for the rear of the roller to clear the next moving shoe. `test/aisle-turn.test.ts` reproduces the old 9G and 9H interval, checks the guides below the tread and injects a sliding shoe, a disconnected hand and a missing pose. `test/bin-timing.test.ts` measures all three door strokes.
+
+2026-12-22 · The passenger from 9H appeared to acquire personal belongings while turning into the aisle. The fitted and standing meshes disagreed about which belongings stayed on the body. A travel wallet, cameras and cushions remain visible through the turn. `test/accessory-critic.test.ts` rejects missing, shrunken and discontinuous items. The remaining large packs still need a physical transition.
+
+2026-12-22 · The check-in layer interpolated the scale while the next section of belt used the current tick and a different case origin. This briefly drew two cases at the same transfer. `test/checkin-handoff.test.ts` checks ownership, scale, pose and picking across the change of belt.
+
+2026-12-22 · At full zoom a person could lose the top half of their body above the frame. Following now centres the camera above the floor while keeping the head free to move. `tools/visual/controls.mjs` follows with F, checks the projected head and feet, then uses H twice to confirm route visibility and ownership.
+
+2026-12-22 · At F21 the projected aisle passenger was in frame but the overhead fascia hid the entire hand opening the locker. The replay now measures light from the exact hand and luggage instances at the corresponding pose and compares it with the same subjects alone. `test/reach-critic.test.ts` covers hidden hands, mixed identities and missing footage.
+
+2026-12-22 · Cars at a short fork could stop permanently nose to nose. Crossing requests did not reserve the other end of a short two-way section. `test/road-clearance.test.ts` checks fork reservations, space on the far side and marked double turns. The traffic day and six morning samples are in the work record. Some vehicles still intersect on other paths.
+
+2026-12-22 · Arriving passengers swung the same compartment shut and reopened it for the next case. The first carrier now raises it and leaves it up. Inspect the angle on both sides of a delayed handover and on a cold seek, compare actual case IDs and use the same delayed clock for the collection list.
+
+2026-12-22 · A fitted arm could snap through 32 mm as the passenger turned towards the overhead latch. The constraint on leg extension lowered the shoulder after the wrist was placed for only part of the turn. The same leg solve now precedes both hands throughout. The two directions and both banks, with a short and a regular adult, are covered at seven transitions in `test/bin-motion.test.ts`. The motion critic also reports the speed and midpoint error of the fitted limbs.
+
+2026-12-22 · The shortest adult could only reach the raised lid by stretching the arm beyond its physical length. An independent vertical bound still fell short. A sole can now load a tread supported by the seat. The shoulder also used to move twice when the body twisted under a backpack. The second adjustment has been removed. `test/body-stance.test.ts` covers load transfer, clearance and the runner assembly. `test/wardrobe-critic.test.ts` checks the joint locations and stowage across the fitted clothing.
+
 2026-12-22 · The purple base of the vertical stabiliser floated above occupied rows when the roof came off. The cutaway kept every triangle with a single vertex above roof height. The same five planes now section the entire skin, including the dorsal fillet. A downward ray every 16 cm through each cabin in `test/cabin-shell.test.ts` caught this in both the registered and fallback fleets. Separate rays still require the wing, aft fin and nose.
 
 2026-12-22 · The dressed travellers at 26D and 26E briefly put their bags back on when they stepped aside. The aisle mesh used the walking index, including every carried item, while the seat mesh had already removed them. The waiting passengers now keep the fitted index through both changes of stance. The seated neck uses its own joint indices during the blend. The trousers of 26F also poked through the jacket during the shuffle. Gathering the waist and rotating the thigh about the knee keeps it inside the hem. `test/cabin-yield.test.ts` checks the actual visible meshes through release, exit and return and measures the waist in the raised pose.
