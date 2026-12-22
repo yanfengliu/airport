@@ -4,7 +4,7 @@
 import type { Aircraft } from '../airside/aircraft.ts';
 import { CONFIG } from '../config.ts';
 import { inAisle } from './cabin-route.ts';
-import type { BoardingCabin, BoardingPassenger, CabinParty, LandingCabin, Occupant } from './cabin-traffic.ts';
+import { rowStepTime, type BoardingCabin, type BoardingPassenger, type CabinParty, type LandingCabin, type Occupant } from './cabin-traffic.ts';
 import { BRIDGE_FLOW, type People } from './people.ts';
 
 const cfg = CONFIG.turnaround.cabin;
@@ -41,7 +41,26 @@ export interface CabinWalker {
   waitingForRow?: boolean;
   /** True while temporarily standing up / stepping into the aisle to let an inner row-mate past. */
   yieldingRow?: boolean;
+  /** Blend between the open aisle and the fitted sideways stance at the aisle mouth. */
+  rowBlend?: number;
   bag: boolean;
+}
+
+/** Changing places after a lift never brings the case back out of the locker. */
+export function inLocker(p: CabinWalker): boolean {
+  return p.rider.bagTime > 0 && (p.rise !== undefined || !!p.waitingForRow || !!p.yieldingRow);
+}
+
+/** From the fitted sideways stance, step along the aisle, turn towards
+ * the row, then reverse the same path. Both directions use walking feet. */
+function stepAside(rider: Occupant, distance: number, u: number, stepX: number, waiting: boolean): CabinWalker {
+  const { seat, legs } = rider.route;
+  const shift = smooth(u), x = seat.x + cfg.rowOffset + stepX * shift;
+  const face = Math.sign(seat.y - seat.aisle) * Math.PI / 2 * shift;
+  const walking = u > 0 && u < 1;
+  return { rider, inbound: false, x, y: seat.aisle, h: legs.at(-1)!.h, face, walking,
+    rowBlend: 1 - smooth(Math.abs(stepX) * shift / cfg.rowSpacing), distance: distance - stepX * shift,
+    stride: walking ? Math.sin(Math.PI * u) : 0, bag: false, waitingForRow: waiting, yieldingRow: !waiting };
 }
 
 /** Signed distance past the sill at the drawing instant, using the same
@@ -68,46 +87,38 @@ function place(cabin: OpenCabin, rider: Occupant, inbound: boolean, distance: nu
   const boarder = !inbound ? (rider as BoardingPassenger) : undefined;
   const yieldDelay = boarder?.yieldDelay ?? 0;
 
-  // Check if an already-seated outbound passenger is currently performing a stand-up-and-let-past shuffle.
+  let reseated = -Infinity;
   if (boarder?.yields && time !== undefined) {
     for (const y of boarder.yields) {
-      if (time < y.start || time > y.end) continue;
-      const side = Math.sign(seat.y - seat.aisle);
-      const h = route.legs.at(-1)!.h;
-      if (time < y.outAt) {
-        // Rising from seat and sidestepping out into the aisle (slightly aft of row, clear of arriving pax).
-        const u = Math.max(0, Math.min(1, (time - y.start) / Math.max(0.1, y.outAt - y.start)));
-        const rise = smooth(Math.min(1, u / 0.45));
-        const shiftOut = smooth(Math.max(0, (u - 0.35) / 0.65));
-        const posY = seat.y + (seat.aisle - seat.y) * shiftOut;
-        const posX = seat.x + y.stepX * shiftOut;
-        draw({ rider, inbound: false, x: posX, y: posY, h, face: side * Math.PI / 2 * shiftOut, distance, walking: false, rise: shiftOut >= 0.99 ? undefined : rise, yieldingRow: true, bag: false });
+      if (time < y.start) break;
+      if (time >= y.end) { reseated = y.end; continue; }
+      if (time >= y.edgeAt && time <= y.backAt) {
+        const along = Math.min(time - y.edgeAt, y.backAt - time) / (y.outAt - y.edgeAt);
+        draw(stepAside(rider, distance, along, y.stepX, false));
         return;
       }
-      if (time < y.returnAt) {
-        // Standing politely in the aisle facing their row while the window/middle passenger slips past.
-        draw({ rider, inbound: false, x: seat.x + y.stepX, y: seat.aisle, h, face: side * Math.PI / 2, distance, walking: false, yieldingRow: true, bag: false });
-        return;
-      }
-      // Returning from aisle into their seat and sitting back down.
-      const u = Math.max(0, Math.min(1, (time - y.returnAt) / Math.max(0.1, y.end - y.returnAt)));
-      const shiftIn = smooth(Math.min(1, u / 0.65));
-      const sitFrac = smooth(Math.max(0, (u - 0.55) / 0.45));
-      const rise = 1 - sitFrac;
-      const posY = seat.aisle + (seat.y - seat.aisle) * shiftIn;
-      const posX = seat.x + y.stepX * (1 - shiftIn);
-      draw({ rider, inbound: false, x: posX, y: posY, h, face: side * Math.PI / 2 * (1 - shiftIn), distance, walking: false, rise, yieldingRow: true, bag: false });
+      // Stay facing the nose until the hips are clear of the armrest.
+      // Traverse the same fitted row poses as a passenger taking a seat.
+      const out = time < y.edgeAt;
+      const t = out ? time - y.riseAt : y.end - time;
+      const rise = smooth(t / cfg.sit);
+      const across = Math.max(0, (t - cfg.sit) * cfg.shuffle);
+      const remaining = seat.y - seat.aisle;
+      const side = Math.sign(remaining);
+      const belt = t > 0 ? undefined : Math.max(0, y.belt - (time - y.start) / cfg.belt.motion);
+      draw({ rider, inbound: false, x: seat.x + (seat.width > 0.655 ? 0.055 * rise : 0),
+        y: seat.y - side * Math.min(Math.abs(remaining), across), h: route.legs.at(-1)!.h,
+        face: 0, distance, walking: false, rise, belt, yieldingRow: true, bag: false });
       return;
     }
   }
-
   const across = elapsed - bagTime - yieldDelay;
   if (across >= 0) {
     const rise = 1 - smooth((across - rowTime) / cfg.sit);
     const shift = Math.max(0, Math.min(1, across / rowTime));
     const y = seat.aisle + (seat.y - seat.aisle) * shift;
     const x = seat.x + (seat.width > 0.655 ? 0.055 * rise : 0);
-    const seated = across - rowTime - cfg.sit;
+    const seated = reseated > -Infinity ? time! - reseated : across - rowTime - cfg.sit;
     const atSeat = rise === 0 ? Math.max(0, seated) : undefined;
     const belt = atSeat === undefined ? undefined : Math.max(0, Math.min(1, (atSeat - rider.beltWait) / cfg.belt.motion));
     draw({ rider, inbound, x, y, h: route.legs.at(-1)!.h, face: 0, distance, walking: false, rise, atSeat, belt, bag: false });
@@ -115,10 +126,8 @@ function place(cabin: OpenCabin, rider: Occupant, inbound: boolean, distance: nu
   }
   // Outbound passenger has finished stowing their bag and is waiting in the aisle while row-mate(s) step out.
   if (!inbound && yieldDelay > 0 && elapsed >= bagTime) {
-    const pose = inAisle(route, distance);
-    const side = Math.sign(seat.y - seat.aisle);
-    pose.face = side * Math.PI / 2;
-    draw({ rider, inbound: false, ...pose, distance, walking: false, waitingForRow: true, bag: false });
+    const along = Math.min(elapsed - bagTime, -across) / rowStepTime;
+    draw(stepAside(rider, distance, along, cfg.rowSpacing, true));
     return;
   }
   const pose = inAisle(route, distance);

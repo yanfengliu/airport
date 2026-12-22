@@ -1,7 +1,7 @@
 // The cabin and the walker on its bridge share the same outfit, serial, size
 // and luggage. Only the fitted pose atlas and the ceiling lights are local.
 import { Group, Matrix4, Vector3, type Material } from 'three';
-import { cabinWalk, type CabinWalker, type OpenCabin } from '../../sim/terminal/cabin-walk.ts';
+import { cabinWalk, inLocker, type CabinWalker, type OpenCabin } from '../../sim/terminal/cabin-walk.ts';
 import { CONFIG } from '../../sim/config.ts';
 import { carryOnKey } from '../../sim/terminal/inspect.ts';
 import { TRAILING_BAG, type People } from '../../sim/terminal/people.ts';
@@ -252,8 +252,8 @@ export class CabinPassengers {
       const h = plane.alt + p.h, face = plane.heading + p.face;
       const crowd = this.dressed(look, p.rise !== undefined);
       const { model } = crowd;
+      if (lockers && inLocker(p) && this.bags.available) this.stored.push(p);
       if (p.rise !== undefined) {
-        if (lockers && p.rider.bagTime && this.bags.available) this.stored.push(p);
         const pose = cabinMotion(model, look.size, p.rise, p.y - route.seat.y);
         const clasp = p.belt === undefined ? undefined : this.belts.add(model, pose.size, x, y, h, face, p.belt, p.inbound);
         const gaze = this.attention.look(p, time);
@@ -341,7 +341,7 @@ export class CabinPassengers {
         // Duck and shift the feet into the same fitted stance used by
         // the sideways shuffle, in reverse order when leaving the row.
         const turn = p.inbound ? 0.42 : CONFIG.turnaround.cabin.stowing.turn;
-        const amount = p.bag ? 0 : ease(1 - (route.length - p.distance) / turn);
+        const amount = p.bag ? 0 : p.rowBlend ?? ease(1 - (route.length - p.distance) / turn);
         const row = amount ? { seat: route.seat, ahead: p.x - route.seat.x, amount, yaw: p.face } : undefined;
         file.draw(pose, x, y, h, face, look.outfit, look.size, row);
       } else {

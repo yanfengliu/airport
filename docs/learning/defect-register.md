@@ -1,5 +1,7 @@
 # Defect register
 
+2026-12-22 · A cabin demonstration still showed passengers in seat order after the airport had switched to boarding groups. The gallery now shows current results only. The prepared airport test checks that solo passengers actually crossing the bridge move both forward and aft by multiple rows and encounter occupied seats. When two neighbours stepped aside together their paths crossed, the queue could move through them and a stowed bag followed its owner again. The aisle now stays reserved through their return. The first person out moves furthest aft and the last person out returns first. Tests in `test/opening.test.ts` and `test/cabin-boarding-groups.test.ts` cover admission order, separation on both boarding sides, lap belts and bag location.
+
 2026-12-20 · Ten types shared two airliner shapes, making different aircraft look alike. Each now has its own wing profile, engine proportions and fin. The finished meshes in `test/outline.test.ts` must differ even at equal scale and fit the stand clearances on both wings.
 
 2026-12-20 · Cabin inspection depended on a docked jet bridge, so selecting a taxiing or airborne aircraft left the viewer outside. A selected cabin now moves with the airframe and keeps its doors shut away from the bridge. Only the gate tour needs a bridge. `test/cabins.test.ts` covers every live phase and the transfer of seats at door closure, `test/cabin-cutaway.test.ts` checks the lens against the drawn airframe, and `tools/visual/controls.mjs` enters and leaves a taxiing aircraft.

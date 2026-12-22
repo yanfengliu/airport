@@ -199,15 +199,17 @@ export class LandingCabin {
 /** One stand-up-and-let-past yield performed by an already-seated passenger when a
  * window/middle passenger arrives later for the same row and side. */
 export interface RowYield {
-  /** When the seated passenger starts rising to let the arriving passenger past. */
+  /** Release as much of the lap belt as was already fastened. */
   start: number;
-  /** When the seated passenger has cleared into the aisle. */
+  belt: number;
+  riseAt: number;
+  /** Cross the row first, then take one or more steps along the aisle. */
+  edgeAt: number;
   outAt: number;
-  /** When the arriving passenger has passed this seat so this passenger steps back in. */
   returnAt: number;
-  /** When this passenger finishes sitting back down in their seat. */
+  backAt: number;
   end: number;
-  /** Longitudinal offset in the aisle (metres, aft of seat.x) clear of the arriving passenger. */
+  /** Longitudinal offset from the aisle entrance. Negative is aft. */
   stepX: number;
 }
 
@@ -220,6 +222,10 @@ export interface BoardingPassenger extends Occupant {
   atRow: number;
   /** Extra aisle pause after stowing while seated row-mate(s) stand up and step into the aisle. */
   yieldDelay?: number;
+  /** People already admitted between the traveller and the aisle. */
+  blockers?: BoardingPassenger[];
+  /** Hold the queue until the last returning passenger is inside the row. */
+  clearAt?: number;
   /** True once row-entry seat interference has been resolved for this passenger. */
   rowChecked?: boolean;
   /** Stand-up-and-let-past events performed by this passenger while already seated. */
@@ -231,6 +237,16 @@ export interface BoardingPassenger extends Occupant {
 const { rollerSpacing } = CONFIG.turnaround.bridge;
 const spare = cfg.laneGap - BRIDGE_FILE_SPACING;
 const { stowing } = cfg;
+export const rowStepTime = cfg.rowSpacing / cfg.aisleSpeed;
+
+function depthOf(route: CabinRoute): number {
+  return Math.abs(route.seat.y - route.seat.aisle);
+}
+
+function sameBank(a: CabinSeat, b: CabinSeat): boolean {
+  return a.deck === b.deck && a.row === b.row && a.aisle === b.aisle &&
+    Math.sign(a.y - a.aisle) === Math.sign(b.y - b.aisle);
+}
 
 /** A lift may overlap a neighbour's preparation, but the door and
  * roller need the space in front before either starts to swing out. */
@@ -314,12 +330,6 @@ export class BoardingCabin {
 
     const anchor = pool[anchorIdx];
     const targetGroup = anchor.seat.boardingGroup;
-    const sameRowBank = (a: CabinRoute, b: CabinRoute) =>
-      a.seat.deck === b.seat.deck &&
-      a.seat.row === b.seat.row &&
-      a.seat.aisle === b.seat.aisle &&
-      Math.sign(a.seat.y - a.seat.aisle) === Math.sign(b.seat.y - b.seat.aisle);
-
     // Search within the same boarding group for `size` companions in the same row/bank, then same row.
     const findPartyBlock = (strictGroup: boolean): number[] | null => {
       for (let i = 0; i < pool.length; i++) {
@@ -327,7 +337,7 @@ export class BoardingCabin {
         if (strictGroup && seed.seat.boardingGroup !== targetGroup) continue;
         const bankMatches: number[] = [];
         for (let j = 0; j < pool.length; j++) {
-          if (sameRowBank(seed, pool[j])) bankMatches.push(j);
+          if (sameBank(seed.seat, pool[j].seat)) bankMatches.push(j);
         }
         if (bankMatches.length >= size) {
           // Sort party members deep-seat first so a family naturally files into its own row without
@@ -408,6 +418,12 @@ export class BoardingCabin {
         atRow: Infinity,
         boardingGroup: path.seat.boardingGroup,
       };
+      // The file cannot overtake in an aisle. At admission we already
+      // know how many people will have to get up, even during a long lift.
+      for (const other of this.passengers) {
+        if (sameBank(path.seat, other.route.seat) && depthOf(other.route) < depthOf(path))
+          (rider.blockers ??= []).push(other);
+      }
       group.push(rider);
       this.passengers.push(rider);
       this.recordGroup(path.seat.boardingGroup);
@@ -418,57 +434,47 @@ export class BoardingCabin {
     if (door) door.admitted = true;
   }
 
-  /** Resolve realistic seat interference when `p` finishes stowing at their row and one or two
-   * passengers sitting closer to the aisle in the same row/bank are already seated. Those
-   * blockers unbuckle, rise, step aft into the clear aisle, let `p` slide past, and sit back down. */
+  /** The first person out walks furthest aft. Returning in reverse order
+   * keeps the two paths disjoint, even when both middle and aisle seats
+   * were sold before the window. Times derive from actual seat spacing. */
   private resolveRowYield(p: BoardingPassenger, stowDone: number): void {
     p.rowChecked = true;
-    const seat = p.route.seat;
-    const side = Math.sign(seat.y - seat.aisle);
-    const myDepth = Math.abs(seat.y - seat.aisle);
-    const blockers: BoardingPassenger[] = [];
-    for (const other of this.passengers) {
-      if (other === p || other.party === p.party) continue;
-      const os = other.route.seat;
-      if (os.deck !== seat.deck || os.row !== seat.row || os.aisle !== seat.aisle) continue;
-      if (Math.sign(os.y - os.aisle) !== side) continue;
-      const otherDepth = Math.abs(os.y - os.aisle);
-      if (otherDepth >= myDepth - 0.05) continue;
-      const otherEnter = other.atRow + other.bagTime + (other.yieldDelay ?? 0);
-      if (otherEnter < stowDone) blockers.push(other);
+    const blockers = p.blockers;
+    if (!blockers) return;
+    blockers.sort((a, b) => depthOf(a.route) - depthOf(b.route));
+    const moves: RowYield[] = [];
+    let open = stowDone, edgeFree = stowDone;
+    for (const [i, b] of blockers.entries()) {
+      const seated = b.yields?.at(-1)?.end ?? b.atRow + b.bagTime + (b.yieldDelay ?? 0) + b.rowTime + cfg.sit;
+      const start = Math.max(stowDone, seated);
+      const belt = Math.max(0, Math.min(1, (start - seated - b.beltWait) / cfg.belt.motion));
+      const cross = depthOf(b.route) / cfg.shuffle;
+      const riseAt = Math.max(start + cfg.belt.motion * belt, edgeFree - cross - cfg.sit);
+      const edgeAt = riseAt + cfg.sit + cross;
+      const stepX = -(blockers.length - i) * cfg.rowSpacing;
+      const outAt = edgeAt - stepX / cfg.aisleSpeed;
+      // Leave room to pivot into the aisle before the next person moves
+      // sideways from the middle seat.
+      edgeFree = edgeAt + rowStepTime + cross;
+      open = Math.max(open, outAt);
+      const move = { start, belt, riseAt, edgeAt, outAt, stepX, returnAt: 0, backAt: 0, end: 0 };
+      (b.yields ??= []).push(move);
+      moves.push(move);
     }
-    if (!blockers.length) return;
-    // Closest to the aisle stands up and steps out first.
-    blockers.sort((a, b) => Math.abs(a.route.seat.y - a.route.seat.aisle) - Math.abs(b.route.seat.y - b.route.seat.aisle));
-    let maxOutAt = stowDone;
-    const outTimes: number[] = [];
-    for (let i = 0; i < blockers.length; i++) {
-      const b = blockers[i];
-      const depth = Math.abs(b.route.seat.y - b.route.seat.aisle);
-      const start = stowDone + i * 0.65;
-      const outDur = cfg.sit + Math.max(0.5, depth / cfg.shuffle);
-      const outAt = start + outDur;
-      outTimes.push(outAt);
-      if (outAt > maxOutAt) maxOutAt = outAt;
-    }
-    p.yieldDelay = maxOutAt - stowDone;
-    // Once `p` has slid past the blocking seat(s), blockers step back in reverse order (inner first).
-    for (let i = 0; i < blockers.length; i++) {
-      const b = blockers[i];
-      const depth = Math.abs(b.route.seat.y - b.route.seat.aisle);
-      const start = stowDone + i * 0.65;
-      const outAt = outTimes[i];
-      const reverseIdx = blockers.length - 1 - i;
-      const returnAt = maxOutAt + p.rowTime * 0.72 + reverseIdx * 0.75;
-      const returnDur = Math.max(0.5, depth / cfg.shuffle) + cfg.sit;
-      const end = returnAt + returnDur;
-      // Step slightly aft of seat.x (passengers arrive from +x, so -x is open aisle clear of p at +0.40!).
-      const stepX = -0.26 - i * 0.46;
-      (b.yields ??= []).push({ start, outAt, returnAt, end, stepX });
-      if (end > this.yieldUntil) this.yieldUntil = end;
+    // The new arrival took a pace towards the nose, away from the row.
+    // Walk back to the entrance before turning in.
+    p.yieldDelay = open + rowStepTime - stowDone;
+    let next = stowDone + p.yieldDelay + cfg.enterRow;
+    for (let i = moves.length - 1; i >= 0; i--) {
+      const move = moves[i];
+      move.returnAt = next;
+      move.backAt = next - move.stepX / cfg.aisleSpeed;
+      move.end = move.backAt + depthOf(blockers[i].route) / cfg.shuffle + cfg.sit;
+      next += cfg.rowSpacing / cfg.shuffle;
+      p.clearAt = Math.max(p.clearAt ?? -Infinity, move.end - cfg.sit);
+      this.yieldUntil = Math.max(this.yieldUntil, move.end);
     }
   }
-
   /** The previous pose is the last rendered point of this party's bridge walk.
    * The last person may be half a metre in already, clearing a trailing bag. */
   receive(people: People, id: number): CabinParty | undefined {
@@ -498,6 +504,12 @@ export class BoardingCabin {
       p.priorSpeed = p.priorSpeed === undefined ? cfg.aisleSpeed : (p.distance - p.previous) / dt;
       p.previous = p.distance;
       let limit = Math.min(route.length, stop[lane], shared, seat.deck ? stairs : Infinity);
+      if (p.blockers && p.distance < route.length) {
+        // Do not invite people to step out underneath a carrier working
+        // at the next bin. The extra space is needed only at this row.
+        const need = p.blockers.length * cfg.rowSpacing;
+        if (stop[lane] < route.length + need) limit = Math.min(limit, route.length - cfg.rowSpacing);
+      }
       const prior = ahead[lane];
       let extra = 0;
       if (prior) {
@@ -513,24 +525,26 @@ export class BoardingCabin {
       const stowDone = p.atRow + p.bagTime;
       if (!p.rowChecked && now >= stowDone) this.resolveRowYield(p, stowDone);
       const elapsed = now - stowDone - (p.yieldDelay ?? 0);
-      if (elapsed >= p.rowTime + cfg.sit) {
+      const occupied = p.clearAt !== undefined && now < p.clearAt;
+      if (!occupied && elapsed >= p.rowTime + cfg.sit) {
         this.settled++;
         continue;
       }
       this.walking[keep++] = p;
-      if (elapsed >= cfg.enterRow) continue;
+      if (!occupied && elapsed >= cfg.enterRow) continue;
       ahead[lane] = p;
       // On the straight the queue can close up by the amount just
       // reserved, keeping at least the ordinary bridge spacing.
       const straight = p.distance > route.legs.at(-1)!.start + rollerSpacing;
-      const behind = p.distance - Math.max(cfg.laneGap - (straight ? extra : 0), p.gap);
+      const front = p.blockers ? Math.min(p.distance, route.length - cfg.rowSpacing) : p.distance;
+      const behind = front - Math.max(cfg.laneGap - (straight ? extra : 0), p.gap);
       stop[lane] = Math.min(stop[lane], behind);
       // A trailing roller can still project into the crossing at the end of the bend.
       const clearTurn = p.bagTime ? route.legs[1].length + p.gap - cfg.corner : 2 * cfg.corner;
       const lobby = p.distance < route.turn + clearTurn;
       if (lobby) shared = Math.min(shared, seat.deck ? p.distance - stairPitch : behind);
       if (lobby || seat.deck && p.distance < route.hold + cfg.corner) stairs = Math.min(stairs, p.distance - stairPitch);
-      this.room = Math.min(this.room, p.distance - Math.max(CONFIG.turnaround.bridge.gap, p.gap));
+      this.room = Math.min(this.room, front - Math.max(CONFIG.turnaround.bridge.gap, p.gap));
     }
     this.walking.length = keep;
     return keep > 0 || now < this.yieldUntil;

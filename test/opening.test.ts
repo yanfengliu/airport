@@ -22,7 +22,7 @@ it('continues the prepared morning exactly like a fresh run, including arrivals 
   expect(restored.time).toBe(fresh.time);
   expect(restored.checksum()).toBe(fresh.checksum());
   expect(restored.airside.tower.plan).toBe(fresh.airside.tower.plan);
-  let checked = 0;
+  let checked = 0, forward = 0, aft = 0, yields = 0;
   const terminal = restored.terminals!;
   const paving = terminal.plan.paving;
   expect(paving.index).toBeDefined();
@@ -34,12 +34,25 @@ it('continues the prepared morning exactly like a fresh run, including arrivals 
     const cabin = cabinOf(type);
     const arrivals = terminal.inboundCabins.get(visit)?.parties.flatMap(p => p.travellers) ?? [];
     const departures = terminal.outboundCabins.get(visit)?.passengers ?? [];
+    expect(new Set(departures.map(p => p.route.seat)).size).toBe(departures.length);
+    // Measure the actual sequence across the bridge. Ignore people placed
+    // directly in seats on startup and the order chosen by a family.
+    const singles = departures.filter(p => p.atRow !== -Infinity && p.party.person < 0 && p.party.size === 1);
+    for (let i = 1; i < singles.length; i++) {
+      const jump = singles[i].route.seat.row - singles[i - 1].route.seat.row;
+      if (jump > 1) aft++;
+      if (jump < -1) forward++;
+    }
+    for (const passenger of departures) yields += passenger.yields?.length ?? 0;
     for (const { route: { seat } } of [...arrivals, ...departures]) {
       expect(overheads(cabin, seat.deck).bySeat.has(seat)).toBe(true);
       checked++;
     }
   }
   expect(checked).toBeGreaterThan(0);
+  expect(forward).toBeGreaterThan(0);
+  expect(aft).toBeGreaterThan(0);
+  expect(yields).toBeGreaterThan(0);
   for (let i = 0; i < 300; i++) {
     for (const run of [fresh, restored]) {
       if (i === 120) run.setWeather(WEATHER_PRESETS[2].weather);

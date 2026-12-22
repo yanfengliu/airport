@@ -9,7 +9,8 @@ import { CONFIG } from '../src/sim/config.ts';
 import { AIRCRAFT, AIRLINES } from '../src/sim/fleet.ts';
 import { Rng } from '../src/sim/rng.ts';
 import { BoardingCabin } from '../src/sim/terminal/cabin-traffic.ts';
-import { cabinWalk } from '../src/sim/terminal/cabin-walk.ts';
+import { cabinWalk, type CabinWalker } from '../src/sim/terminal/cabin-walk.ts';
+import { cabinBag } from '../src/sim/terminal/cabin-inspect.ts';
 import { People, ROLE } from '../src/sim/terminal/people.ts';
 
 it('models First, Business, Premium Economy and Economy with distinct geometry, dividers and groups 1-9', () => {
@@ -159,4 +160,62 @@ it('animates seated aisle/middle blockers standing up and stepping into the aisl
   // While 12F waits forward of the row (+x) and 12D steps aft (-x), they keep clear physical separation.
   expect(minSeparation).toBeGreaterThan(0.45);
   expect(cabin.settled).toBe(3);
+});
+
+it.each([1, -1])('reserves the aisle for row-mates until they are back inside, bridge side %s', side => {
+  const type = AIRCRAFT.A320;
+  const labels = ['12D', '12E', '13A', '12F', '12A', '14D', '15E'];
+  const order = labels.map(label => cabinOf(type).seats.find(s => s.label === label)!);
+  const visit = { id: 91, stand: 'C11', rotation: { type: type.id, paxOut: order.length } } as Visit;
+  const plane = new Aircraft(4, visit, type, AIRLINES[0]);
+  const cabin = new BoardingCabin(visit, side, new Rng(91), order);
+  const people = new People(8, [], () => 0);
+  cabin.seated(2, () => people.reserveSerial());
+  const { dt } = CONFIG;
+  let minimum = Infinity, worst = '', checked = 0, release = false, refasten = false;
+  const sample = (time: number, alpha: number) => {
+    const walkers: CabinWalker[] = [];
+    cabinWalk({ plane, level: 0, outbound: cabin }, people, time, alpha, p => walkers.push(p));
+    const yielding = walkers.filter(p => p.yieldingRow);
+    const first = walkers.find(p => p.rider === cabin.passengers[0])!;
+    if (first.belt !== undefined && first.belt > 0 && first.belt < 1) {
+      if (first.yieldingRow) release = true;
+      else refasten = true;
+    }
+    if (!yielding.length) return;
+    const target = walkers.find(p => p.rider.route.seat.label === '12F')!;
+    if (target.waitingForRow) {
+      expect(cabinBag({ walker: target, plane, seats: ['12F'] }, 20)?.now).toBe('Stowed above row 12');
+    }
+    for (const a of yielding) for (const b of walkers) {
+      if (a === b) continue;
+      // Row poses pivot on the seat. The hips advance as the actor rises.
+      const x = (p: CabinWalker) => p.x + 0.32 * (p.rise ?? 0);
+      const gap = Math.hypot(x(a) - x(b), a.y - b.y);
+      if (gap < minimum) {
+        minimum = gap;
+        worst = a.rider.route.seat.label + ' and ' + b.rider.route.seat.label + ' at ' + time.toFixed(2);
+      }
+    }
+    checked++;
+  };
+  for (let now = 0; now < 120; now += dt) {
+    if (cabin.passengers.length < order.length && cabin.room >= CONFIG.turnaround.bridge.rollerSpacing) {
+      const id = people.add(ROLE.passenger, 0, 0, 0, 1.2, 0, 0, 1);
+      const n = cabin.passengers.length;
+      people.cabinLuggage[id] = Number(n === 2 || n === 3);
+      cabin.admit(people, id);
+      cabin.receive(people, id);
+      people.remove(id);
+      if (n === 2 || n === 3) cabin.passengers[n].bagTime = n === 2 ? 15 : 6;
+    }
+    const moving = cabin.advance(now, dt);
+    for (let i = 1; i <= 12; i++) sample(now - dt + dt * i / 12, i / 12);
+    if (!moving && cabin.passengers.length === order.length) break;
+  }
+  expect(cabin.settled).toBe(order.length);
+  expect(checked).toBeGreaterThan(60);
+  expect(minimum, worst).toBeGreaterThan(0.42);
+  expect(release).toBe(true);
+  expect(refasten).toBe(true);
 });

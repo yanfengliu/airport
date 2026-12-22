@@ -6,7 +6,7 @@ import { storagePoint } from '../../shared/cabin-overheads.ts';
 import type { Aircraft } from '../airside/aircraft.ts';
 import type { Visit } from '../airside/flights.ts';
 import { CONFIG } from '../config.ts';
-import { cabinWalk, type CabinWalker } from './cabin-walk.ts';
+import { cabinWalk, inLocker, type CabinWalker } from './cabin-walk.ts';
 import type { BoardingCabin, BoardingPassenger, LandingCabin } from './cabin-traffic.ts';
 import { formatFlightBrief, type BagInspection, type InspectedBagLink, type PersonInspection } from './inspect.ts';
 import type { ParkedAircraft } from './passenger-bridges.ts';
@@ -77,7 +77,8 @@ function checkingRow({ inbound, atBin, rider }: CabinWalker): boolean {
 
 function passengerActivity({ walker, plane }: CabinMember): string {
   const { inbound, walking, rise, atBin, h, waitingForRow, yieldingRow } = walker;
-  if (yieldingRow) return 'Standing to let row-mate in';
+  if (yieldingRow) return walker.belt !== undefined && walker.belt > 0
+    ? 'Unfastening to let a row-mate in' : 'Standing to let a row-mate in';
   if (waitingForRow) return 'Waiting for row to clear';
   if (rise === 0) return 'Seated';
   if (rise !== undefined) {
@@ -104,7 +105,7 @@ export function cabinPerson(member: CabinMember, bags: InspectedBagLink[]): Pers
     cabinClass: CABIN_CLASS_LABEL[route.seat.cabinClass],
     boardingGroup: inbound ? undefined : boardingGroup,
     belt: walker.belt === undefined ? undefined : walker.belt === 0 ? 'Unfastened'
-      : walker.belt === 1 ? 'Fastened' : inbound ? 'Unfastening' : 'Fastening',
+      : walker.belt === 1 ? 'Fastened' : inbound || walker.yieldingRow ? 'Unfastening' : 'Fastening',
     headingTo: inbound ? 'Jet bridge at ' + plane.visit.stand : rise === 0 ? 'Departure' : seat,
     bags, carryOnCount: party.bags, purchase: party.purchase, post: null, shift: null, handlingBags: [],
   };
@@ -112,11 +113,11 @@ export function cabinPerson(member: CabinMember, bags: InspectedBagLink[]): Pers
 
 export function cabinBag(member: CabinMember, id: number): BagInspection | null {
   const { plane, walker } = member;
-  const { rider: { party, route, bagTime }, inbound, atBin, rise } = walker;
+  const { rider: { party, route, bagTime }, inbound, atBin } = walker;
   if (!bagTime) return null;
   const { roleLabel, ...flight } = labels(member);
   const slot = 'Overhead bin at ' + route.seat.label;
-  const stored = rise !== undefined;
+  const stored = inLocker(walker);
   const p = stored ? storagePoint(cabinOf(plane.type), route.seat) : { ...walker, h: walker.h + 0.5 };
   return {
     ...inWorld(plane, p), ...flight, id, kind: 'carry-on', kindLabel: 'Personal carry-on bag',
