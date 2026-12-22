@@ -808,7 +808,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     if (apronDetail) gseLayer.update(sim.airside.aircraft, poseTime, owed / CONFIG.dt, camera.distance, rampJob);
     bridgeLayer.update(sim.airside.aircraft, sim.time + owed);
     if (sim.roads) {
-      vehicleLayer.update(sim.roads.traffic.vehicles, poseOf, owed / CONFIG.dt, camera.distance, world?.lights, camera.x, camera.y, stage.camera.position);
+      vehicleLayer.update(sim.roads.traffic.vehicles, poseOf, owed / CONFIG.dt, camera.distance, world?.lights, camera.x, camera.y, stage.camera.position, stage, sim.roads.net);
       roadSignals?.update(sim.roads.traffic.signals, camera.distance);
     }
     parked?.update(stage.camera);

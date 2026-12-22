@@ -6,9 +6,13 @@
 import * as THREE from 'three';
 import type { Roads } from '../../shared/layout.ts';
 import { CONFIG } from '../../sim/config.ts';
+import { PATH_RANGE } from '../../sim/roads/lane-path.ts';
+import type { Link, RoadNet } from '../../sim/roads/net.ts';
 import type { Pose } from '../../sim/roads/pose.ts';
 import { VEHICLE_LENGTH, type Vehicle, type VehicleKind } from '../../sim/roads/traffic.ts';
 import { LIGHT_COLOURS, type Lights } from '../lights.ts';
+import type { Stage } from '../stage.ts';
+import { VisibleSpace } from '../visible-space.ts';
 import { placement, uploadInstances, type Models } from '../models/library.ts';
 import { buildVehicleGeometry } from '../models/vehicles.ts';
 import { coupledTrailer } from '../models/trailer.ts';
@@ -59,6 +63,36 @@ const TAIL: readonly [number, number, number] = [0.40, 0.019, 0.01];
 
 const CAPACITY: Record<VehicleKind, number> = { car: 3200, suv: 1800, van: 700, taxi: 500, shuttle: 260, bus: 160, truck: 500 };
 
+// The axle path can follow an adjoining road through a bend. Allow a
+// PATH_RANGE on either side of the join, plus the whole longest vehicle
+// for its wheelbase and another for its overhang, lights and tyre shade.
+const JOIN_MARGIN = 2 * (PATH_RANGE + Math.max(...Object.values(VEHICLE_LENGTH)));
+
+/** Bound every lane of a mapped link. The lane offset changes linearly
+ * across the lanes, so the two outer lanes enclose the ones between. */
+function boundLink(net: RoadNet, link: Link) {
+  const { pts, mitre } = link;
+  const right = Math.max(Math.abs(net.offset(link, 0)), Math.abs(net.offset(link, link.lanes - 1)));
+  let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity, lo = Infinity, hi = -Infinity;
+  for (let i = 0, j = 0; i < pts.length; i += 3, j += 2) {
+    const dx = Math.abs(mitre[j]) * right, dy = Math.abs(mitre[j + 1]) * right;
+    west = Math.min(west, pts[i] - dx);
+    east = Math.max(east, pts[i] + dx);
+    south = Math.min(south, pts[i + 1] - dy);
+    north = Math.max(north, pts[i + 1] + dy);
+    lo = Math.min(lo, pts[i + 2]);
+    hi = Math.max(hi, pts[i + 2]);
+  }
+  return { x: (west + east) / 2, y: (north + south) / 2, z: (lo + hi) / 2,
+    radius: Math.hypot(east - west, north - south, hi - lo) / 2 + JOIN_MARGIN, frame: -1, visible: true };
+}
+
+// Infer active braking from speed loss. Hold the brake in a queue and
+// release it at a parked passenger pickup. Ignore slight coasting losses.
+function braking(v: Vehicle): boolean {
+  return v.pv - v.v >= 0.7 * CONFIG.dt || (v.v < 0.15 && v.stoppedUntil < 0);
+}
+
 /** One of Polyfork's vehicles as drawn: its instances, scale and the offset that centres it. */
 interface Fleet {
   mesh: THREE.InstancedMesh;
@@ -85,6 +119,10 @@ export class VehicleLayer {
   private readonly colour = new THREE.Color();
   private readonly pose: Pose = { x: 0, y: 0, z: 0, heading: 0 };
   private readonly contact: RoadContact;
+  private readonly space = new VisibleSpace();
+  private readonly bounds: ReturnType<typeof boundLink>[] = [];
+  private network?: RoadNet;
+  private frame = 0;
   /** Ground contacts of the truck in both kits. Forward, left, in metres. */
   private readonly truckTread: number[] = [];
   private beams?: HeadlightBeams;
@@ -175,8 +213,23 @@ export class VehicleLayer {
    * then (`VehiclePoser.pose`). With `lights`, each also shows head and tail lights. (`focusX`,
    * `focusY`) is what the camera looks at. Keep detail both there and
    * near the lens itself (`eye` in the renderer's world coordinates).
+   * Supply the current stage and the poser's road network to cull traffic
+   * outside the view and the shadow map.
    */
-  update(vehicles: readonly Vehicle[], poseOf: (vehicle: Vehicle, share: number, out: Pose) => unknown, alpha: number, cameraDistance: number, lights: Lights | null = null, focusX = 0, focusY = 0, eye?: THREE.Vector3): void {
+  update(vehicles: readonly Vehicle[], poseOf: (vehicle: Vehicle, share: number, out: Pose) => unknown, alpha: number, cameraDistance: number, lights: Lights | null = null, focusX = 0, focusY = 0, eye?: THREE.Vector3,
+    stage?: Pick<Stage, 'camera' | 'sun'>, net?: RoadNet): void {
+    // Skip work before solving a curved lane path. At a distant overview
+    // almost the entire road network is in view. With dipped beams on,
+    // keep all vehicles for the beam obstruction and lamp passes.
+    const clip = stage && !lights?.running && cameraDistance <= NEAR && alpha >= 0 && alpha <= 1;
+    if (clip) {
+      this.space.begin(stage);
+      if (this.network !== net) {
+        this.network = net;
+        this.bounds.length = 0;
+      }
+      this.frame++;
+    }
     if (this.beams) {
       this.beams.begin(eye);
       this.blockers.begin(eye);
@@ -189,8 +242,22 @@ export class VehicleLayer {
       const m = this.matrix.elements;
       const pose = this.pose;
       for (const v of vehicles) {
+        // Preserve all brake lamps. A bumper still on the preceding link,
+        // or carrying a lane change through the junction, needs a full pose.
+        const canCull = clip && !(lights && braking(v));
+        if (canCull && net && v.ps >= 0 && v.ps <= v.s && v.pcarry >= 1 && v.s <= net.links[v.link].len) {
+          const box = this.bounds[v.link] ??= boundLink(net, net.links[v.link]);
+          if (box.frame !== this.frame) {
+            box.frame = this.frame;
+            box.visible = this.space.contains(box.x, box.y, box.z, box.radius);
+          }
+          if (!box.visible) continue;
+        }
         poseOf(v, alpha, pose);
         const { x, y, heading } = pose;
+        // A long link can pass through the view with all its traffic
+        // outside. Keep room for the trailer, deck lift and tyre shade.
+        if (canCull && !this.space.contains(x, y, pose.z, v.length + 4)) continue;
         if (this.hidden?.(x, y, pose.z)) continue;
         const c = Math.cos(heading);
         const s = Math.sin(heading);
@@ -291,10 +358,7 @@ export class VehicleLayer {
       p.copy(lens).applyMatrix4(this.matrix);
       lights.road(p, HEADLIGHT, 0.72, heading, this.contact.pitch);
     }
-    // There is no pedal sensor. Infer active braking from the actual loss of
-    // speed (including a last-moment stop). Hold the brake in a queue, not
-    // throughout a parked passenger pickup. Ignore slight coasting losses.
-    const brake = v.pv - v.v >= 0.7 * CONFIG.dt || (v.v < 0.15 && v.stoppedUntil < 0);
+    const brake = braking(v);
     if (fleet) fleet.levels.setXY(fleet.count, lights.running, brake ? 1.12 : lights.running * 0.3);
     if (!lights.running && !brake) return;
     const size = (lamps.rear.length === 4 ? 0.32 : 0.45) * (brake ? 1.38 : 1);
