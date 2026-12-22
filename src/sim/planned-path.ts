@@ -9,6 +9,7 @@ import { PURPOSE, kerbAlong } from './roads/airport.ts';
 import type { Link } from './roads/net.ts';
 import type { Vehicle, VehicleKind } from './roads/traffic.ts';
 import type { Sim } from './sim.ts';
+import { onTakeaway } from './terminal/checkin-load.ts';
 import { logisticsBagFloor } from './terminal/baggage-logistics.ts';
 import { decodeCarryOnKey } from './terminal/inspect.ts';
 import type { PathVertex } from './terminal/people.ts';
@@ -314,9 +315,9 @@ export function floorHintForEntity(sim: Sim, entity: SimEntityRef): FloorLevelHi
     const decoded = decodeCarryOnKey(entity.id);
     return decoded ? floorHintForEntity(sim, { kind: 'person', serial: decoded.serial }) : 'departures';
   }
-  // 1. Check active check-in takeaway belt (Departures)
-  const drop = t.recentCheckinCases().find((c) => c.id === entity.id && sim.time >= c.at && sim.time - c.at <= 6);
-  if (drop) return 'departures';
+  // Connecting customers recheck at arrivals before taking the lift.
+  const drop = t.recentCheckinCases().find(c => c.id === entity.id && onTakeaway(c,sim.time));
+  if (drop) return t.plan.places[drop.place].floor === FLOOR.arrivals ? 'arrivals' : 'departures';
 
   // 2. Check live BHS / apron tug logistics pipeline
   const logiBag = t.baggageLogistics.bag(entity.id);

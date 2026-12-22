@@ -797,8 +797,17 @@ export const CONFIG = {
   baggageLogistics: {
     /** Seconds a bag rides the check-in desk scale & rear belt before handing off to the row collector belt. */
     deskBeltSeconds: 6,
+    /** Minimum spacing between receipt tags on the same takeaway belt, seconds. */
+    deskTagSeconds: 1.2,
+    /** Time between setting consecutive suitcases on the scale. Leave time to step back after the last. */
+    deskLoadSeconds: 6.5,
+    deskReturnSeconds: 3.2,
+    /** Dwell while the person lets go of a weighed case, seconds. */
+    deskDwellSeconds: .54,
     /** Speed of BHS conveyor belts and decline chutes, metres a second. */
     conveyorSpeed: 1.35,
+    /** Minimum horizontal centre spacing for checked cases, including on bends and at merges, metres. */
+    beltSpacing: 0.78,
     /** Slower roller loop beside a handler, metres a second. */
     makeUpSpeed: 0.9,
     /** Leave this many metres between cases crossing the sorter merge. */

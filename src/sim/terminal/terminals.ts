@@ -35,6 +35,7 @@ import type { AreaKind, IndoorFloor, IndoorWall, Layout, PolygonData, Stand } fr
 import { eachInTheWay, floorsIn } from '../../shared/storeys.ts';
 import { closePassengerDoors, departureClosed, NOT_YET, type FlightBook, type Visit } from '../airside/flights.ts';
 import { CONFIG } from '../config.ts';
+import { loadAt, onTakeaway, sinceSetDown, type CheckinLoad, type DeskReceipt } from './checkin-load.ts';
 import { AIRCRAFT, AIRLINES, AIRLINE_BY_CODE, DESTINATIONS } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
 import { Concessions, tradingHours, type ConcessionSummary } from './concessions.ts';
@@ -1027,7 +1028,7 @@ export class Terminals {
   private readonly gateFieldId = new Map<number, number>();
   /** Bags dropped at check-in: the time, the place, the desk and how many, four numbers each. */
   private readonly dropped: number[] = [];
-  private readonly checkinCases: {id:number; at:number; place:number; server:number}[] = [];
+  private readonly checkinCases: DeskReceipt[] = [];
   /** Read-only ownership & provenance index for entity inspection: caseId -> owner/flight metadata. */
   private readonly caseOwners = new Map<number, CaseOwnerRecord>();
   /** Read-only reverse index for entity inspection: owner serial -> checked/arriving caseIds. */
@@ -5790,8 +5791,8 @@ export class Terminals {
     this.people.departureCases.delete(person);
     if (visit) this.checked(visit, person, ids);
     for (let i = 0; i < ids.length; i++) {
-      const at = this.now + i * 1.2;
-      this.checkinCases.push({id:ids[i], at, place:place.id, server});
+      const at = this.now + i * CONFIG.baggageLogistics.deskTagSeconds;
+      this.checkinCases.push({id:ids[i], at, place:place.id, server, index:i, count:ids.length});
       const prev = this.caseOwners.get(ids[i]);
       if (prev) { prev.checkinPlace = place.id; prev.checkinServer = server; }
       if (visit) this.baggageLogistics.onCheckinDrop(ids[i], visit.id, place.id, server, at, ticket?.arrivalId);
@@ -7724,8 +7725,22 @@ export class Terminals {
     return this.reclaim.cases(carousel, this.now).length;
   }
 
-  /** Bags dropped at check-in lately: the time, the place, the desk and how many, four numbers each. */
-  recentCheckinCases(): readonly {id:number; at:number; place:number; server:number}[] { return this.checkinCases; }
+  /** A customer's own cases, including a connecting party returning from customs. */
+  checkinLoad(person:number):CheckinLoad | undefined {
+    const ids = this.people.departureCases.get(person);
+    if (!ids?.length) return;
+    const place = this.placeOfQueue(this.people.queue[person]);
+    if (place?.kind !== 'checkin') return;
+    const desks = this.queues.get(place.id)?.servers;
+    const i = desks?.findIndex(d => d.serving === person && d.arrived);
+    if (!desks || i === undefined || i < 0) return;
+    const d = desks[i];
+    return loadAt(d.x,d.y,place.heading,place.id,i,ids,d.arrivedAt,d.until);
+  }
+
+  /** Cases for which a receipt has been issued. Each tag reserves a
+   * separate place on the rear belt, in the order they were weighed. */
+  recentCheckinCases(): readonly DeskReceipt[] { return this.checkinCases; }
 
   recentDrops(): readonly number[] {
     return this.dropped;
@@ -8436,9 +8451,11 @@ export class Terminals {
 
   private shortBagStage(id: number, ownerPerson: number, now: number): string {
     if (ownerPerson >= 0 && this.people.departureCases.get(ownerPerson)?.includes(id)) {
+      const job = this.checkinLoad(ownerPerson);
+      if (job && sinceSetDown(job,job.ids.indexOf(id),now)>=0) return 'On the scale at check-in';
       return this.pendingCurbLuggage.has(ownerPerson) ? 'In vehicle trunk' : 'Carried by owner';
     }
-    const drop = this.checkinCases.find((c) => c.id === id && now >= c.at && now - c.at <= 6);
+    const drop = this.checkinCases.find((c) => c.id === id && onTakeaway(c,now));
     if (drop) return 'On check-in belt';
     const claim = this.reclaim.inspectCase(id, now);
     for (const s of this.services) {
@@ -8545,14 +8562,17 @@ export class Terminals {
     // 1. Currently in owner's departureCases (pre-check-in, garage deck, or handed back from baggage office).
     if (ownerIdx >= 0 && this.people.departureCases.get(ownerIdx)?.includes(id)) {
       const pInfo = this.inspectPerson(ownerSerial!, now);
-      doing = this.pendingCurbLuggage.has(ownerIdx)
+      const load = this.checkinLoad(ownerIdx);
+      doing = load && sinceSetDown(load,load.ids.indexOf(id),now)>=0
+        ? 'On the check-in belt awaiting acceptance'
+        : this.pendingCurbLuggage.has(ownerIdx)
         ? 'Inside vehicle trunk awaiting unloading'
         : pInfo ? `Carried by owner (${pInfo.now.toLowerCase()})` : 'Carried by owner';
       headingTo = pInfo?.headingTo ?? headingTo;
       location = pInfo?.location ?? this.floorLabel(ownerIdx);
       handler = 'Owner';
       handlerSerial = ownerSerial;
-    } else if (drop && now >= drop.at && now - drop.at <= 6) {
+    } else if (drop && onTakeaway(drop,now)) {
       const place = this.plan.places[drop.place];
       const hallName = place?.name || 'Check-in';
       doing = `Riding check-in takeaway conveyor at ${hallName} Desk ${drop.server + 1}`;
