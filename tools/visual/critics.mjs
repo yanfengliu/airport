@@ -19,6 +19,7 @@ import { critiqueCaseSpacing } from './exit-spacing-critic.ts';
 import { landing } from './flight-scenes.ts';
 import { critiqueAccessories } from './accessory-critic.ts';
 import { critiqueGait } from './gait-critic.ts';
+import { critiqueQueue } from './queue-critic.ts';
 import { critiqueConcourse } from './concourse-critic.ts';
 import { critiqueOrder } from './order-critic.ts';
 import { critiquePortraits } from './portrait-critic.ts';
@@ -150,6 +151,7 @@ await add('retrieval','Shared compartments and retrievals',()=>critiqueRetrieval
 await add('spacing','Lower legs and roller clearance',()=>critiqueCaseSpacing());
 await add('transfer','Footwork at the overhead locker',()=>critiqueRowTurns());
 await add('gait','Walking, turning, stopping and running',()=>critiqueGait());
+await add('queueFlow','Rolling cases through queue bends',()=>critiqueQueue());
 await add('concourse','Check-in desks, signs, belts and queues',()=>critiqueConcourse());
 await add('motion','Body motion, reach and grip',()=>critiqueBodies());
 await add('wardrobe','Clothing, equipment and joint limits',()=>critiqueWardrobe());
