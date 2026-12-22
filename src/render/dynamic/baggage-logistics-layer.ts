@@ -1,7 +1,7 @@
 // Dynamic GPU-instanced layer for SFO's live baggage logistics system:
 // - Always visible on the airside apron (even with Roofs ON): live baggage tugs, seated drivers,
 //   hitched baggage carts / ULD dollies & containers, and real tracked suitcases riding on carts.
-// - Departures cutaway: suitcases continuing past CheckinBelt (age > 6 s) onto row collector belts
+// - Departures cutaway: suitcases continuing past CheckinBelt (age ≥ 6 s) onto row collector belts
 //   and descending into the glass drop chutes (zero disappearance after check-in!).
 // - Arrivals cutaway: arriving suitcases gliding along inbound intake belts into claimFeed hoods.
 // - Baggage cutaway: all suitcases across all 26 check-in chutes/trunks, all 5 SFO BHS halls
@@ -19,6 +19,7 @@ import { foundryStaff, rampWorker } from '../models/foundry-wardrobe.ts';
 import { Crowd, OUTFITS, flatMaterial, outfitTable, placement, uploadInstances, type Models } from '../models/library.ts';
 import { LuggageBatches, checkedBack, checkedGeometry } from '../models/luggage.ts';
 import { BELT_PART } from '../static/roller-belt.ts';
+import { CHECKIN_DESK, CheckinBelt } from './checkin-case.ts';
 import { GSE_MODELS } from './gse-places.ts';
 import { emptyBaggageCart } from './rig-geometry.ts';
 
@@ -95,6 +96,8 @@ export class BaggageLogisticsLayer {
   private readonly tsaCrowd: Crowd | null;
   private readonly clerkCrowd: Crowd | null;
   private readonly matrix = new THREE.Matrix4();
+  private checkin?: CheckinBelt;
+  private readonly checkinCentre = new THREE.Vector3();
   private inside: Inside = 'off';
   private arrivalsFloor?: ArrivalsFloor;
   private readonly underFloor = new Set<number>();
@@ -293,6 +296,20 @@ export class BaggageLogisticsLayer {
           (showArrivals && bag.zone === 'arrivals');
         if (!visibleInApron && !visibleInCutaway) continue;
 
+        if (bag.checkinConvRef && (bag.stage === 'checkinCollector' || bag.stage === 'dropChute' || bag.stage === 'trunkBelt')) {
+          // The simulation has advanced to its next tick before we draw the
+          // interpolated frame. The fitted desk still owns earlier poses.
+          if (poseTime < bag.sortStartAt) continue;
+          const shape = checkedGeometry(this.models, bag.id);
+          if (shape) {
+            const belt = this.checkin ??= new CheckinBelt(this.models.get(CHECKIN_DESK)?.geometry);
+            const centre = this.checkinCentre;
+            belt.collectorMatrix(this.matrix, shape, bag, poseTime, alpha, centre);
+            this.interiorBags.add(bag.id, this.matrix);
+            this.recordBag(bag.id, centre.x, -centre.z, centre.y);
+            continue;
+          }
+        }
         const bx = bag.px + (bag.x - bag.px) * alpha;
         const by = bag.py + (bag.y - bag.py) * alpha;
         const bh = bag.ph + (bag.h - bag.ph) * alpha;

@@ -8,7 +8,7 @@
 // the view shows one at a time.
 
 import * as THREE from 'three';
-import { CheckinBelt } from '../dynamic/checkin-case.ts';
+import { CHECKIN_DESK, CheckinBelt, onDesk } from '../dynamic/checkin-case.ts';
 import { beltCaseMatrix } from '../dynamic/claim-case.ts';
 import { caseLie } from '../../shared/claim-belt.ts';
 import { claimFeed } from './claim-feed.ts';
@@ -142,7 +142,7 @@ const SEAT_ROW = 'gate-seating-row-cc0ff3';
 export const MODEL_OF: Record<FittingKind, string | null> = {
   atm: 'atm-terminal-3b84f5',
   bottlefiller: 'water-fountain-bottle-filler-919fbb',
-  desk: 'check-in-desk-run-b96c12',
+  desk: CHECKIN_DESK,
   backwall: null,
   kiosk: 'self-check-in-kiosk-3fe1c1',
   board: 'departures-board-7b85c8',
@@ -998,7 +998,8 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   let pickBagCount = 0;
   let pickBagId = new Float64Array(pickBagCap);
   let pickBagPos = new Float32Array(pickBagCap * 3);
-  const recordBag = (id: number, m: THREE.Matrix4): void => {
+  const deskCentre = new THREE.Vector3();
+  const recordBag = (id: number, m: THREE.Matrix4, centre?: THREE.Vector3): void => {
     const i = pickBagCount;
     if (i >= pickBagCap) {
       const next = pickBagCap * 2;
@@ -1013,9 +1014,9 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     const e = m.elements;
     pickBagId[i] = id;
     const o = i * 3;
-    pickBagPos[o] = e[12];
-    pickBagPos[o + 1] = -e[14];
-    pickBagPos[o + 2] = e[13] + 0.18;
+    pickBagPos[o] = centre ? centre.x : e[12];
+    pickBagPos[o + 1] = centre ? -centre.z : -e[14];
+    pickBagPos[o + 2] = centre ? centre.y : e[13] + 0.18;
     pickBagCount = i + 1;
   };
 
@@ -1119,8 +1120,8 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
         // Each receipt is visible from its own release at the desk onto the transverse rear conveyor.
         checkinBags.begin();
         for (const item of world.recentCheckinCases()) {
+          if (!onDesk(item.at, time)) continue;
           const age = time - item.at;
-          if (age < 0 || age > 6) continue;
           const place = world.plan.places[item.place];
           if (level(place.floor) !== floor) continue;
           const server = world.queues.get(place.id)?.servers[item.server];
@@ -1129,7 +1130,9 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
           if (shape) {
             const m = checkinBelt.caseMatrix(matrix, shape, age, server.x, server.y, world.plan.heightAt(place.floor, server.x, server.y), place.heading);
             checkinBags.add(item.id, m);
-            recordBag(item.id, m);
+            // Origins are at the grip. Keep the camera on the same
+            // physical centre as the collector takes over this case.
+            recordBag(item.id, m, shape.boundingBox!.getCenter(deskCentre).applyMatrix4(m));
           }
         }
         checkinBags.end();

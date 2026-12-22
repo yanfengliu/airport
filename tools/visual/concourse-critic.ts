@@ -4,13 +4,17 @@ import { pathToFileURL } from 'node:url';
 import * as T from 'three';
 import { loadLayoutFromDisk } from '../../test/helpers/layout.ts';
 import { loadModelsFromDisk } from '../../test/helpers/models.ts';
+import { CONFIG } from '../../src/sim/config.ts';
+import { Rng } from '../../src/sim/rng.ts';
+import { BaggageLogistics } from '../../src/sim/terminal/baggage-logistics.ts';
 import { Sim } from '../../src/sim/sim.ts';
 import { postAt } from '../../src/sim/terminal/staff-doors.ts';
 import { ROPE_FOOT } from '../../src/sim/terminal/queue.ts';
 import type { Terminals } from '../../src/sim/terminal/terminals.ts';
 import { placement, type Models } from '../../src/render/models/library.ts';
-import { CHECKED_STYLES } from '../../src/render/models/luggage.ts';
-import { CheckinBelt } from '../../src/render/dynamic/checkin-case.ts';
+import { CHECKED_STYLES, checkedGeometry } from '../../src/render/models/luggage.ts';
+import { BaggageLogisticsLayer } from '../../src/render/dynamic/baggage-logistics-layer.ts';
+import { CheckinBelt, onDesk } from '../../src/render/dynamic/checkin-case.ts';
 import { distinctCorners, SupportSurface } from '../../src/render/dynamic/support-surface.ts';
 import { counterBays, deskDisplays, deskSignal, type CounterBay } from '../../src/render/static/checkin-signs.ts';
 import { checkinGeometry, feedPitch, returnPitch } from '../../src/render/static/checkin-desk.ts';
@@ -274,11 +278,106 @@ export function queueChecks(group:T.Group,where:string) {
   ];
 }
 
+// Case 3410 was drawn twice for a tick at G. Exercise real logistics, including
+// party drops that fall between ticks, without advancing a full airport day.
+export function handoffChecks(t: Terminals, library: Models, layer = new BaggageLogisticsLayer(library)) {
+  const network = t.baggageLogistics.network;
+  const rechecks = t.plan.recheck;
+  const rows = [...rechecks.map(p => network.checkinByPlace.get(p.id)!),
+    network.checkins.find(c => !rechecks.some(p => p.id === c.placeId))!];
+  const desk = new CheckinBelt(library.get(MODEL_OF.desk!)!.geometry);
+  const matrix = new T.Matrix4(), end = new T.Matrix4();
+  const centre = new T.Vector3(), prior = new T.Vector3(), exit = new T.Vector3();
+  const rotation = new T.Quaternion(), target = new T.Quaternion(), scale = new T.Vector3();
+  let missing = 0, duplicates = 0, changes = 0, worstScale = 0, worstAngle = 0;
+  let step = 0, join = 0, drift = 0, picking = 0, frames = 0;
+  const styles = new Set<T.BufferGeometry>();
+  for (const row of rows) {
+    const arrivals = rechecks.some(p => p.id === row.placeId);
+    const place = t.plan.places[row.placeId];
+    layer.setInside(arrivals ? 'arrivals' : 'departures');
+    for (const [i,id] of [3410,1,2,3,6,16,17].entries()) {
+      const log = new BaggageLogistics(network, new Rng(7), () => undefined, () => '', 0);
+      const server = i % row.serverExits.length;
+      // A party's next suitcase is tagged 1.2 s after its predecessor.
+      const at = 100 + 1.2*i, release = at + CONFIG.baggageLogistics.deskBeltSeconds;
+      const fixture = t.queues.get(row.placeId)!.servers[server];
+      const shape = checkedGeometry(library,id)!;
+      const h = t.plan.heightAt(place.floor,fixture.x,fixture.y);
+      desk.caseMatrix(end, shape, release-at, fixture.x, fixture.y, h, place.heading);
+      end.decompose(centre, target, scale);
+      shape.boundingBox!.getCenter(exit).applyMatrix4(end);
+      log.onSortScheduled(id, 1, at, at+1800, at, at+2100, {onScreen:false,searched:false,keyed:false}, 'desk');
+      log.onCheckinDrop(id, 1, row.placeId, server, at, arrivals ? 2 : undefined);
+
+      let now = 0, previous = false;
+      for (let frame = -26; frame <= 44; frame++) {
+        const elapsed = frame / 50, time = release + elapsed;
+        const tick = Math.ceil(time / CONFIG.dt - 1e-8) * CONFIG.dt;
+        if (tick !== now) {
+          log.step(tick);
+          now = tick;
+        }
+        const alpha = Math.min(1, 1 - (tick-time)/CONFIG.dt);
+        layer.update(log, alpha, 10, time);
+        const waiting = onDesk(at,time);
+        let count = +waiting;
+        if (waiting) desk.caseMatrix(matrix, shape, time-at, fixture.x, fixture.y, h, place.heading);
+        layer.group.traverseVisible(obj => {
+          const mesh = obj as T.InstancedMesh;
+          if (!mesh.userData.caseIds) return;
+          for (let slot = 0; slot < mesh.count; slot++) {
+            if (mesh.userData.caseIds[slot] !== id) continue;
+            count++;
+            if (mesh.geometry !== shape) changes++;
+            styles.add(mesh.geometry);
+            mesh.getMatrixAt(slot,matrix);
+          }
+        });
+        frames++;
+        if (count === 0) { missing++; previous = false; continue; }
+        if (count > 1) duplicates++;
+        matrix.decompose(centre,rotation,scale);
+        shape.boundingBox!.getCenter(centre).applyMatrix4(matrix);
+        worstScale = Math.max(worstScale,...scale.toArray().map(v => Math.abs(v-.75)));
+        worstAngle = Math.max(worstAngle,rotation.angleTo(target));
+        if (previous) step = Math.max(step,centre.distanceTo(prior));
+        prior.copy(centre);
+        previous = true;
+        if (frame === 0) join = Math.max(join,centre.distanceTo(exit));
+        if (elapsed >= CONFIG.dt) {
+          const speed = CONFIG.baggageLogistics.conveyorSpeed;
+          const dx = centre.x-exit.x + Math.sin(row.heading)*speed*elapsed;
+          const dz = centre.z-exit.z + Math.cos(row.heading)*speed*elapsed;
+          drift = Math.max(drift,Math.hypot(dx,dz));
+        }
+        const pick = layer.positionOfBag(id);
+        if (waiting === Boolean(pick)) changes++;
+        if (pick) picking = Math.max(picking,Math.hypot(centre.x-pick.x,centre.z+pick.y,centre.y-pick.h));
+      }
+    }
+  }
+  const where = 'Check-in and A/G recheck · '+frames+' frames at 50 Hz';
+  const mm = (d:number) => +(1000*d).toFixed(3);
+  return [
+    judge('One visible receipt',where,[missing,duplicates],!missing && !duplicates && frames>0,
+      'No gap or double submission, including the last fraction of a tick','Use the interpolated pose time in both layers.'),
+    judge('Case identity and picking',where,[changes,styles.size,mm(picking)],
+      !changes && styles.size===CHECKED_STYLES.length && picking<.001,
+      'One pick per case, all six fitted meshes retained, pick within 1 mm of centre','Keep the same model and track the centre, not the handle.'),
+    judge('Case scale and direction',where,[+worstScale.toFixed(5),+(worstAngle*180/Math.PI).toFixed(3)],
+      worstScale < .001 && worstAngle < .01,'Scale error under 0.001 and turn under 0.01 radians','Carry the desk scale and leading end onto the rear belt.'),
+    judge('Exit, step and belt travel',where,[join,step,drift].map(mm),
+      join<.001 && step<.04 && drift<.002,'Under 1 mm discontinuity, 40 mm per frame and 2 mm drift at speed',
+      'Check the support point, first partial tick and motion along the row.'),
+  ];
+}
+
 export function critiqueConcourse() {
   const t=new Sim(loadLayoutFromDisk(),{seed:7,startTime:30600,people:true,roads:false}).terminals!;
   const library=loadModelsFromDisk([MODEL_OF.desk!,STANCHIONS,...CHECKED_STYLES]);
   const source=library.get(MODEL_OF.desk!)!.geometry;
-  const findings:Finding[]=[signalCheck()];
+  const findings:Finding[]=[signalCheck(),...handoffChecks(t,library)];
   for (const arrivals of [true,false]) {
     const where=arrivals?'A and G':'Departures';
     const geometry=checkinGeometry(source,!arrivals), bays=counterBays(t,arrivals);
@@ -290,10 +389,11 @@ export function critiqueConcourse() {
   }
   return results(findings,[
     'Check-in and recheck bays on both levels, six suitcase styles, 20 Hz for six seconds.',
+    'Seeded receipt 3410 and six styles handed off to the collector at G, A and Departures, including between-tick releases.',
     'Synthetic staffing changes plus projection at both transfer shortcuts.',
   ],[
     'Checks mounting bounds and a 38 × 28 cm stance. Text recognition, full body motion and passing obstructions require the live view.',
-    'The contact test samples one case at a time. Oversize items and motion after the rear belt are separate.',
+    'The contact test samples one case at a time. Oversize items, queues of cases and motion inside the chute are separate.',
   ]);
 }
 
