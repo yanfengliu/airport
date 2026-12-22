@@ -5,7 +5,7 @@ import { Matrix4, Vector3 } from 'three';
 import type { Model } from './library.ts';
 import type { CabinRig } from './cabin-rig.ts';
 import { SHELF } from './cabin-bin.ts';
-import { progress } from './bin-lift.ts';
+import { type LidStroke, progress } from './bin-lift.ts';
 
 const upper = [0, 1, 2, 3, 4, 5, 6, 10, 22, 23, 24, 25, 26, 27, 28, 29, 30];
 const groups = [
@@ -43,9 +43,9 @@ function clearLid(t: number): number {
 // The eyes lead the gesture. Watch the pull, check the floor handle,
 // then track the leading end of the case before turning to the lid.
 // Positive pitch in the actor frame looks down.
-function headTurn(rig: CabinRig, trail: number, t: number) {
+function headTurn(rig: CabinRig, trail: number, t: number, lid: LidStroke) {
   if (!rig.actor.neck || rig.bind[11].y<1.25 || !t || t >= 1) return;
-  const door = progress(t,.002,.054)-progress(t,.137,.219);
+  const door = lid !== 'both' ? 0 : progress(t,.002,.054)-progress(t,.137,.219);
   const grip = progress(t,.156,.247)-progress(t,.31,.439);
   const follow = progress(t,.354,.532)-progress(t,.715,.806);
   const close = progress(t,.72,.83)-progress(t,.903,.981);
@@ -61,7 +61,7 @@ function headTurn(rig: CabinRig, trail: number, t: number) {
 // Keep the face, jaw and collar on one frame. Lower the hips before
 // solving the legs and arms so the feet can plant and palms can aim.
 export function bendUnderLid(rig: CabinRig, root: Matrix4, base: Matrix4, centre: Vector3, half: number,
-  trail: number, t: number, open: number, roll: number): void {
+  trail: number, t: number, open: number, roll: number, lid: LidStroke): void {
   const byBone = points(rig.actor), body = root.clone().multiply(base);
   const brace = rig.bind[11].y<1.25 ? rig.actor.neck ? progress(t,.51,.615) - progress(t,.794,.838) : 0 :
     progress(t,.62,.723) - progress(t,.763,.823);
@@ -78,7 +78,7 @@ export function bendUnderLid(rig: CabinRig, root: Matrix4, base: Matrix4, centre
   const tilt = roll ? new Matrix4().makeTranslation(0, chest, 0).multiply(new Matrix4().makeRotationZ(roll))
     .multiply(new Matrix4().makeTranslation(0, -chest, 0)) : undefined;
   const lean = tilt ? body.clone().multiply(tilt) : body;
-  const look = headTurn(rig,trail,t);
+  const look = headTurn(rig,trail,t,lid);
   const turned = look?.(1);
   const head = turned ? lean.clone().multiply(turned) : lean;
   let high = -Infinity, min = Infinity, max = -Infinity, ahead = -Infinity;

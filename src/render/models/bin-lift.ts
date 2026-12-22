@@ -7,14 +7,19 @@ import type { Model } from './library.ts';
 
 export const progress = (t: number, from: number, to: number) => ease((t - from) / (to - from));
 
-/** The same fixed path in reverse for retrieval. The bag pivots onto
+// The first person off a row opens the lid, and leaves it up for
+// everyone behind them. A full cycle uses both ends of the path.
+export type LidStroke = 'both' | 'raise' | 'none';
+
+/** The same bag path in reverse for retrieval. The case pivots onto
  * its nearer edge. Sliding it into its slot before finishing the turn
  * would hit either the valance or the neighbouring case. */
-export function binLift(out: Matrix4, model: Model, bay: Bay, stopX: number, inbound: boolean, t: number, startSlide: number) {
+export function binLift(out: Matrix4, model: Model, bay: Bay, stopX: number, inbound: boolean, t: number,
+  startSlide: number, lid: LidStroke = 'both') {
   const { side } = bay.locker;
   const trail = inbound ? side : -side;
   const [x, y, z, width, length, depth] = model.info.box;
-  const open = progress(t, 0.072, 0.192) - progress(t, 0.83, 0.94);
+  const open = (lid === 'both' ? progress(t, 0.072, 0.192) : 1) - (lid === 'none' ? 0 : progress(t, 0.83, 0.94));
   const retract = startSlide + (1 - startSlide) * progress(t, 0.22, 0.285);
   const first = progress(t, 0.302, 0.432);
   const clear = progress(t, 0.455, 0.546);
@@ -33,7 +38,7 @@ export function binLift(out: Matrix4, model: Model, bay: Bay, stopX: number, inb
   const centre = new Vector3(
     aisle + (slot - aisle) * align,
     length / 2 + (1.353 - length / 2) * first + (high + 0.005 - 1.353) * lift - 0.005 * settle,
-    -0.075 * trail * (1 - progress(t, 0.14, 0.31)) + (SHELF.inside + length / 2) * push,
+    -0.075 * trail * (1 - progress(t, 0.22, 0.31)) + (SHELF.inside + length / 2) * push,
   );
   const angle = tip * Math.PI / 2, c = Math.cos(angle), s = Math.sin(angle);
   out.set(0, 0, trail, 0, -trail*s, c, 0, 0, -trail*c, -s, 0, 0, 0, 0, 0, 1);

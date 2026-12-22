@@ -2,6 +2,7 @@
 // render frame or a nearby passenger cannot cause a false pose jump.
 import { pathToFileURL } from 'node:url';
 import { personalStyle } from '../../src/render/models/luggage.ts';
+import { handTimes } from './retrieval-critic.ts';
 import { bodyTrials, retrievals, sampleBodyMotion, stressTrial, type BodyFrame, type BodyTrial } from './body-samples.ts';
 
 type Severity = 'pass' | 'warn' | 'fail' | 'unavailable';
@@ -35,6 +36,7 @@ export function critiqueBodyFrames(trial: BodyTrial, frames: BodyFrame[]): Findi
     frames.some((f, i) => Math.abs(f.time - i / hz) > 1e-6 || !Number.isFinite(f.time + f.phase))) {
     return [unavailable(trial.name, 'Sampling', 'Missing or irregular frames')];
   }
+  const full = frames;
   if (trial.inbound) {
     // The first fraction of the retrieval mixes two distinct vertex
     // sets on the GPU. Only score the actual single-skin lift here.
@@ -149,8 +151,22 @@ export function critiqueBodyFrames(trial: BodyTrial, frames: BodyFrame[]): Findi
   contact('support', 'Case support', 'Check the grip before the roller clears the lip.', t => t >= 0.302 && t <= 0.73);
   contact('both', 'Two-hand support', 'Check whether the second hand reaches the lower corner.', t => t >= 0.48 && t <= 0.69);
   contact('slide', 'Final push', 'Inspect release and remaining travel after the case passes the lip.', t => t > 0.73 && t < 0.792);
-  contact('door', 'Door contact', 'Check spring travel and whether the wearer needs help starting the return.',
-    t => (t >= 0.072 && t <= 0.192) || (t >= 0.83 && t <= 0.94));
+  if (!trial.alreadyOpen) contact('door', 'Door contact', 'Check spring travel and whether the wearer needs help starting the return.',
+    t => (!trial.inbound && t >= 0.072 && t <= 0.192) || (t >= 0.83 && t <= 0.94));
+  if (trial.inbound) {
+    const action = handTimes(full.map(f=>({
+      time:f.time, waist:f.waist ?? NaN, lifted:f.gaps.support !== undefined,
+      high:f.handHeight ?? NaN,
+    })));
+    const check = 'Hands up to waist in seconds';
+    if (action) {
+      const value = Math.round((action.end-action.start)*1000)/1000;
+      const ok = value >= 2 && value <= 15;
+      findings.push({ check, value, location:trial.name, severity:ok ? 'pass' : 'warn',
+        tolerance:'2 to 15 s observed in 51 normal-flight retrievals. Median 4 s.',
+        suggestion:ok ? '' : 'Compare active lift time and aisle occupancy. Look for earlier room to prepare.' });
+    } else findings.push(unavailable(trial.name,check,'Incomplete hand or waist trace'));
+  }
   return findings;
 }
 
@@ -173,8 +189,9 @@ export function critiqueBodies(seed = 7) {
   const limits = [
     'A12 26F times are seconds from the seed 7 replay at offset 9, with negative times before the cut. Variants start at the lift.',
     'Dressed CPU poses in the cabin frame. No camera, neighbours, force model or frame scheduling. The 30 Hz comparison uses alternate samples.',
-    'Retrieval follows the inbound aisle with reversed grip and door hand, from the first door movement to the pull handle. It excludes the mixed row skin before that.',
+    'Arriving passengers leave the lid open. The shared compartment test starts with the lid raised. The mixed exit from the row contributes to the hand timer. The limb tests start once the full standing skin is visible.',
     'Motion budgets are animation review cues. A miss over five times budget fails if it persists above half the 30 Hz error or exceeds ten times budget.',
+    'The waist is approximated 6 cm above the pelvis. Time from hands rising to both returning within 6 cm of that level, after reaching at least 35 cm higher. Resolution 1/60 s.',
     'Unsigned vertex-to-mesh distances cannot rule out penetration. Check support at phases .302–.73 and both hands .48–.69. The final slide through .792 is measured separately.',
     'Stance screen during the lift. Projects a point 40% from hips to ribs against the hull of sole vertices within 8 mm of a support. No luggage inertia or contact forces.',
     'Uses the fitted head and aisle seat, rigid vertices before cloth blending, a 22 mm solid tread and the runners below. Excludes hair, hats, loose fabric and adjacent rows.',

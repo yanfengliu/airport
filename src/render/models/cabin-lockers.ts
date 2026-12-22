@@ -222,10 +222,11 @@ export class CabinLockers {
     }
   }
 
-  open(seat: CabinSeat, fraction: number): void {
+  open(seat: CabinSeat, fraction: number, work = 1): void {
     const panel = this.panels.get(seat);
     if (!panel || fraction <= panel.opening) return;
     const { rack } = panel;
+    if (!rack.shown && !work) return;
     const reset = !rack.shown && !panel.opening;
     if (!panel.opening) {
       panel.stroke = rack.flags.count++;
@@ -240,7 +241,7 @@ export class CabinLockers {
     panel.opening = Math.min(fraction, 1);
     if (!rack.shown) {
       const t = Math.min(1, panel.opening / .64);
-      rack.reveal.setX(panel.at, t*t*(3 - 2*t));
+      rack.reveal.setX(panel.at, t*t*(3 - 2*t)*work);
       rack.reveal.needsUpdate = true;
     }
     this.active.add(panel);

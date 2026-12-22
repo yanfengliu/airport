@@ -7,14 +7,16 @@ import { plant } from './bin-clearance.ts';
 
 // Load a foot only after its toe has reached the recess. Before
 // lifting the case, step down to collect it, then climb a second time.
-export function climb(t:number) {
+export function climb(t:number, workDoor = true) {
   const up = (a:number,b:number,c:number,d:number) => progress(t,a,b) - progress(t,c,d);
+  const latch = workDoor ? up : () => 0;
   return {
-    slide:up(.016,.071,.253,.296)+up(.375,.475,.937,.981),
+    workDoor,
+    slide:latch(.016,.071,.253,.296)+up(.375,.475,.937,.981),
     stance:up(.002,.049,.948,.994),
-    shoe:up(.029,.057,.267,.326)+up(.386,.456,.948,.992),
-    inSlot:up(.056,.074,.249,.267)+up(.446,.479,.932,.948),
-    weight:up(.074,.155,.192,.249)+up(.491,.618,.858,.932),
+    shoe:latch(.029,.057,.267,.326)+up(.386,.456,.948,.992),
+    inSlot:latch(.056,.074,.249,.267)+up(.446,.479,.932,.948),
+    weight:latch(.074,.155,.192,.249)+up(.491,.618,.858,.932),
   };
 }
 
@@ -50,7 +52,7 @@ export function stepUp(rig: CabinRig, root: Matrix4, bay: Bay, stop: number, pit
   const other = thigh===14 ? 18 : 14;
   const world = (i:number) => root.clone().multiply(pose[i]);
   const place = (i:number) => bind[i].clone().applyMatrix4(world(i));
-  floorMarks(rig,root,trail,slot,t,start);
+  floorMarks(rig,root,trail,slot,t,phase.workDoor,start);
   const contact = place(foot);
   pitch = pitch + ((second?.94:.89) - pitch)*shoe;
   const toe = .161 * Math.cos(pitch) + .018*Math.sin(pitch);
@@ -103,6 +105,20 @@ export function stepUp(rig: CabinRig, root: Matrix4, bay: Bay, stop: number, pit
     for(const b of [0,1,2,3,4,5,6,7,10,11,22,23,24,25,26,27,28,29,30])if(pose[b])pose[b].premultiply(shift);
     base.premultiply(shift);
   }
+  if (base && !second && !phase.workDoor) {
+    // At the end of the turn the far ankle sits forward of its hip.
+    // Flex both knees before the free foot leaves the floor. Raising
+    // the planted ankle instead would unweight both feet together.
+    let down = 0;
+    for (const leg of [14,18]) {
+      const offset = bind[leg].clone().applyMatrix4(world(0)).sub(place(leg+2));
+      const limit = Math.sqrt(Math.max(.001, (.996*radius)**2-offset.x**2-offset.z**2));
+      down = Math.max(down, offset.y-limit);
+    }
+    down *= (progress(t,.014,.062) - progress(t,.29,.343))/size;
+    for (let b=0; b<pose.length; b++) if (b<14 || b>=22) pose[b].elements[13] -= down;
+    base.elements[13] -= down;
+  }
   // The trailing toe bears weight while the leading knee bends.
   // Once the body rises let the free boot hang back in the aisle.
   for (const i of [thigh,other]) {
@@ -135,15 +151,19 @@ export function stepUp(rig: CabinRig, root: Matrix4, bay: Bay, stop: number, pit
 // The shoes meet the floor in three places: the incoming stride,
 // a staggered stance at the bag, and the turn back from the shelf.
 // Work in the locker frame so the torso can pivot independently.
-function floorMarks(rig: CabinRig, root: Matrix4, trail: number, slot: number, t: number, start?: Matrix4[]) {
+function floorMarks(rig: CabinRig, root: Matrix4, trail: number, slot: number, t: number, workDoor: boolean, start?: Matrix4[]) {
   const { pose,bind }=rig;
   const inverse=root.clone().invert(), size=root.elements[5], scale=new Vector3().setScalar(size);
   for (const j of [16,20]) {
     const sign = j===16?1:-1;
     const near = sign===trail;
-    const roll = progress(t,.014,.055) - progress(t,.183,.216) + progress(t,.355,.52)
-      - progress(t,.943,.976);
-    const approach = progress(t,.153,.207);
+    const roll = (workDoor ? progress(t,.014,.055) - progress(t,.183,.216) : 0)
+      + progress(t,.355,.52) - progress(t,.943,.976);
+    // Without the separate reach for the latch, take two alternating
+    // steps directly into the lifting stance. Keep the loaded foot still.
+    const turn = workDoor ? (near ? progress(t,.002,.029) : progress(t,.032,.064))
+      : (near ? progress(t,.002,.075) : progress(t,.076,.164));
+    const approach = workDoor ? progress(t,.153,.207) : 1;
     const returnToRow = progress(t,.74,.894);
     const swing = near ? progress(t,.326,.384) : 0;
     const reach = near ? Math.min(.143,Math.max(.011,.39*(-slot*trail+.045))) : .143;
@@ -157,7 +177,6 @@ function floorMarks(rig: CabinRig, root: Matrix4, trail: number, slot: number, t
     const m = new Matrix4().makeRotationY(yaw).multiply(new Matrix4().makeRotationX(tilt));
     const toe = new Vector3(bind[j].x,.003,.158).applyMatrix4(m).multiplyScalar(size);
     m.setPosition(footX-toe.x,0,footZ-toe.z).scale(scale);
-    const turn = near? progress(t,.002,.029) : progress(t,.032,.064);
     const relax = progress(t,.968,.995);
     const fade = turn - relax;
     if (fade<1 && start) {

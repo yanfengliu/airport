@@ -2,6 +2,7 @@
 // The roller handle is fully retracted over the airborne interval.
 import { Box3, Matrix4, Triangle, Vector3, type BufferGeometry } from 'three';
 import { SHELF, type Locker } from '../../src/render/models/cabin-bin.ts';
+import type { LidStroke } from '../../src/render/models/bin-lift.ts';
 import type { Model } from '../../src/render/models/library.ts';
 import { lockerDoor } from '../../src/render/models/locker-shell.ts';
 
@@ -40,7 +41,7 @@ function distanceTo(geometry: BufferGeometry) {
   };
 }
 
-export function bodyContact(actor: Model, roller: Model, locker: Locker, stop: number, inbound = false) {
+export function bodyContact(actor: Model, roller: Model, locker: Locker, stop: number, inbound = false, stroke: LidStroke = 'both') {
   const { attributes: { position, bone }, index } = actor.geometry;
   const hands = [9, 13].map(b => {
     const points = new Map<string, Vector3>();
@@ -65,7 +66,7 @@ export function bodyContact(actor: Model, roller: Model, locker: Locker, stop: n
       if (t >= 0.48 && t <= 0.69) gaps.both = Math.max(a, b);
       return gaps;
     }
-    if ((t >= 0.072 && t <= 0.192) || (t >= 0.83 && t <= 0.94)) {
+    if ((stroke === 'both' && t >= 0.072 && t <= 0.192) || (stroke !== 'none' && t >= 0.83 && t <= 0.94)) {
       local.makeRotationX(open * Math.PI / 2)
         .setPosition(-locker.side * (locker.x - stop), SHELF.hinge, SHELF.front).invert();
       const free = (locker.side < 0) !== inbound ? 1 : 0;

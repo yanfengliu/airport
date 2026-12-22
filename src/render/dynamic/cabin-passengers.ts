@@ -25,6 +25,7 @@ import { JET_BRIDGE, sillPlateLength } from '../../shared/jet-bridge.ts';
 import { overheads, parkedCase } from '../models/cabin-bin.ts';
 import { binMotion, settleAtShelf } from '../models/bin-motion.ts';
 import { BIN_ACTION, binPhase } from '../models/bin-timing.ts';
+import { arrivingLids, cutawayWork } from '../models/cabin-retrieval.ts';
 import { checkSeat } from '../models/check-seat.ts';
 import { CrewSteps } from './crew-steps.ts';
 import { CabinPasses } from './cabin-pass.ts';
@@ -240,6 +241,8 @@ export class CabinPassengers {
     this.ledges.begin();
     this.belts.begin();
     const bays = overheads(cabinOf(plane.type), cabin.level).bySeat;
+    const retrieval = cabin.inbound ?
+      arrivingLids(cabin.inbound, bays, time, seat => lockers?.open(seat, 1, 0)) : undefined;
     const c = Math.cos(plane.heading), s = Math.sin(plane.heading);
     for (const crowd of this.crowds.values()) crowd.begin();
     for (const { batch } of this.steps.values()) batch.begin();
@@ -327,7 +330,8 @@ export class CabinPassengers {
       } else if (p.atBin !== undefined && roller && file && style && p.rider.bagTime) {
         const { seat } = route, bay = bays.get(seat)!;
         const duration = p.rider.bagTime;
-        const t = binPhase(p.inbound ? duration - p.atBin : p.atBin, duration);
+        const lid = p.inbound && retrieval ? retrieval(p.rider) : 'both';
+        const t = binPhase(p.inbound ? duration - p.atBin : p.atBin, duration, lid);
         if (!p.inbound && !t && duration > BIN_ACTION) {
           const pass = checkSeat(file.rig, look.size, bay.locker.side, p.atBin, duration - BIN_ACTION, traits.idleOffset);
           if (pass) {
@@ -335,7 +339,7 @@ export class CabinPassengers {
             this.passes.show(at, plane.visit, seat.label);
           }
         }
-        const motion = binMotion(file.rig, look.size, roller, this.matrix, bay, p.x, p.inbound, t, retract, p.waitAtShelf);
+        const motion = binMotion(file.rig, look.size, roller, this.matrix, bay, p.x, p.inbound, t, retract, p.waitAtShelf, lid);
         if (p.waitAtShelf && t > .95) {
           // The latch has caught. Relax into the same two-foot stance
           // that starts the sidestep, still facing the seated passengers.
@@ -345,7 +349,7 @@ export class CabinPassengers {
           settleAtShelf(last, rest, t, motion.stepped);
           motion.pose = last;
         }
-        lockers?.open(seat, motion.open);
+        lockers?.open(seat, motion.open, cutawayWork(t, lid));
         const side = bay.locker.side, forward = -side * motion.x, left = side * motion.z;
         const ax = x + forward * c - left * s, ay = y + forward * s + left * c;
         const facing = plane.heading + side * Math.PI / 2;

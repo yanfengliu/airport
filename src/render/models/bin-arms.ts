@@ -137,7 +137,14 @@ export function reachLocker(rig: CabinRig, right: boolean, turn: Matrix4, trail:
     mat.makeRotationFromQuaternion(rotation);
     steer.lerp(pole, 1 - followCase);
     // Swing the elbow outward before lowering the pushing arm.
-    if (push) steer.addScaledVector(new Vector3(sign*2.12,.5,.42),arc);
+    if (push) {
+      const out = new Vector3().setFromMatrixColumn(turn,0).multiplyScalar(sign);
+      const back = new Vector3().setFromMatrixColumn(turn,2);
+      out.y = -.25;
+      const away = sign * (target.x-shoulder.x);
+      out.addScaledVector(back,-Math.max(0,Math.min(1,away/.18)));
+      steer.lerp(out,1-(1-arc)**2);
+    }
     if (door) steer.z -= 0.54 * arc;
     if (door) {
       // Pull the knuckles back before passing the seat at shoulder

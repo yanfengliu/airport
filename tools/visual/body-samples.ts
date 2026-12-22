@@ -37,6 +37,7 @@ export interface BodyTrial {
   step: number;
   offset: number;
   inbound?: boolean;
+  alreadyOpen?: boolean;
 }
 export const bodyTrials: BodyTrial[] = [
   { ...lift, name: 'A12 26F', offset: 23.593431895605 - 10 - 9 - BIN_ACTION },
@@ -46,6 +47,7 @@ export const bodyTrials: BodyTrial[] = [
 export const retrievals: BodyTrial[] = [
   { ...bodyTrials[2], name: 'short retrieval', seat: '26E', duration: cfg.retrieve[1], inbound: true, step: 0 },
   { ...bodyTrials[1], name: 'fast retrieval', seat: '26C', duration: cfg.retrieve[0], inbound: true, step: 0 },
+  { ...bodyTrials[1], name: 'shared bin', seat: '26D', duration: cfg.retrieve[0], inbound: true, alreadyOpen: true, step: 0 },
 ];
 
 /** Pair the top of the wardrobe scale range with the shortest stop.
@@ -63,6 +65,8 @@ export interface BodyFrame {
   turns: Record<string, Quaternion>;
   gaps: Record<string, number>;
   stance?: Stance;
+  waist?: number;
+  handHeight?: number;
 }
 
 // Remove the squeeze of the fitted sleeve. Three non-orthogonal columns
@@ -87,6 +91,7 @@ function stage(t: number): string {
 
 export function sampleBodyMotion(trial: BodyTrial, hz: 30 | 60, withStance = false): BodyFrame[] {
   const { actor, key, size, duration, inbound = false } = trial;
+  const lid = inbound ? trial.alreadyOpen ? 'none' : 'raise' : 'both';
   const step = inbound ? 0 : trial.step;
   const style = personalStyle(key);
   const models = loadModelsFromDisk([actor, style]);
@@ -99,7 +104,24 @@ export function sampleBodyMotion(trial: BodyTrial, hz: 30 | 60, withStance = fal
   const rig = new CabinRig(model), fitted = withCabinMotion(cabinPassenger(model, false));
   const target = rowSample(fitted, size, 1, seat.aisle - seat.y);
   const row = new Float32Array(2 * rig.result.length);
-  const contact = bodyContact(model, roller, bay.locker, seat.x + cfg.rowOffset, inbound);
+  // Measure the same palms at the initial row-to-aisle blend. The
+  // fitted hand vertices differ from the walker's. Yaw and the seat
+  // offset leave height unchanged, so only the two scales matter here.
+  const seatedHands = [0, 0];
+  if (inbound) {
+    sampleRow(fitted,target,row);
+    const { position, bone } = fitted.geometry.attributes;
+    for (const [i,hand] of [9,13].entries()) {
+      let n = 0;
+      const palm = new Vector3(), v = new Vector3();
+      for (let j=0; j<position.count; j++) if (bone.getX(j) === hand) {
+        palm.add(v.fromBufferAttribute(position,j));
+        n++;
+      }
+      seatedHands[i] = palm.divideScalar(n).applyMatrix4(readBone(row,hand)).y * target.size;
+    }
+  }
+  const contact = bodyContact(model, roller, bay.locker, seat.x + cfg.rowOffset, inbound, lid);
   const support = withStance ? stanceProbe(model, bay.locker, seat.x + cfg.rowOffset) : undefined;
   const matrix = new Matrix4(), root = new Matrix4(), scale = new Vector3().setScalar(size);
   const frame = model.info.poses!.pullRightIdle[0];
@@ -110,15 +132,16 @@ export function sampleBodyMotion(trial: BodyTrial, hz: 30 | 60, withStance = fal
   const frames: BodyFrame[] = [];
   const parts = [['left', 7], ['right', 11]] as const;
   for (let i = 0; i <= Math.ceil((duration + step) * hz) + 1; i++) {
-    const time = i / hz, phase = binPhase(inbound ? duration - time : time, duration);
-    let pose: Float32Array, open = 0, tread;
+    const time = i / hz, phase = binPhase(inbound ? duration - time : time, duration, lid);
+    let pose: Float32Array, open = 0, blend = 0, tread;
     if (inbound || time < duration) {
       const start = aisleMotion(rig, frame, size, roller, matrix.identity(), 1, 0, fit);
       const motion = binMotion(rig, size, roller, matrix, bay, seat.x + cfg.rowOffset,
-        inbound, phase, start.retract, !inbound);
+        inbound, phase, start.retract, !inbound, lid);
       root.makeRotationY(motion.yaw).setPosition(motion.x, 0, motion.z).scale(scale);
       pose = motion.pose;
       open = motion.open;
+      blend = motion.row;
       tread = motion.tread;
       // Match CabinPassengers' blend to a stopped stance after the latch.
       if (!inbound) settleAtShelf(pose, rest, phase, motion.stepped);
@@ -134,7 +157,7 @@ export function sampleBodyMotion(trial: BodyTrial, hz: 30 | 60, withStance = fal
     }
     const bone = (b: number) => readBone(pose, b).premultiply(root);
     const gaps = contact(phase, open, matrix, bone(9), bone(13));
-    const task = inbound ? retrieval(phase) : time >= duration ? 'step aside' : stage(phase);
+    const task = inbound ? retrieval(phase, trial.alreadyOpen) : time >= duration ? 'step aside' : stage(phase);
     const sample: BodyFrame = { time, phase, stage: task, points: {}, turns: {}, gaps };
     for (const [side, arm] of parts) {
       const hand = bone(arm+2);
@@ -145,6 +168,10 @@ export function sampleBodyMotion(trial: BodyTrial, hz: 30 | 60, withStance = fal
       sample.points[side + ' ankle'] = rig.bind[arm+9].clone().applyMatrix4(bone(arm+9));
       sample.turns[side + ' hand'] = rotation(hand);
     }
+    // Keep a separate height reading for the end of a retrieval.
+    if (inbound) sample.handHeight = Math.max(...parts.map(([side],j)=>
+      sample.points[side+' palm'].y*(1-blend)+seatedHands[j]*blend));
+    sample.waist = rig.bind[0].clone().applyMatrix4(bone(0)).y + .06*size;
     sample.points.head = rig.bind[5].clone().applyMatrix4(bone(5));
     sample.points.roller = centre.clone().applyMatrix4(matrix);
     sample.turns.roller = rotation(matrix);
@@ -157,13 +184,12 @@ export function sampleBodyMotion(trial: BodyTrial, hz: 30 | 60, withStance = fal
   return frames;
 }
 
-function retrieval(t: number) {
+function retrieval(t: number, ready = false) {
   if (t > .94) return 'leave row';
-  if (t > .83) return 'raise door';
+  if (t > .83 && !ready) return 'raise door';
   if (t > .792) return 'reach into bin';
   if (t > .655) return 'slide out';
   if (t > .302) return 'tip and lower';
   if (t > .192) return 'extend handle';
-  if (t > .072) return 'latch door';
   return 'take roller';
 }

@@ -1,3 +1,4 @@
+import type { LidStroke } from './bin-lift.ts';
 import { CONFIG } from '../../sim/config.ts';
 
 // Phase and relative time spent per unit phase, calibrated on the
@@ -42,21 +43,35 @@ export const BIN_ACTION = CONFIG.turnaround.cabin.binAction;
 // Integrate the linearly varying pace. Blending elapsed times at
 // common phases keeps both profiles strictly increasing and gives
 // every point of the path the same velocity on either side of a key.
-function schedule(column:1|2) {
+// Coming off the aircraft, turn straight towards the aisle once
+// the handle is extended. Only the first person reaches for the
+// spring. Redistribute that time across the remaining actions.
+function schedule(column: 1 | 2, lid: LidStroke) {
   const times = [0];
+  const slopes = pace.map(k => {
+    const v = k[column], phase = k[0];
+    if (lid === 'both') return v;
+    if (phase <= .142) return Math.max(column === 1 ? 1.45 : 2.5, v * .52);
+    if (phase < .22) return v * .84;
+    if (phase < .943 && phase > .852 && lid === 'none') return v * .67;
+    return v;
+  });
   for (let i=1; i<pace.length; i++) {
-    const a=pace[i-1], b=pace[i];
-    times.push(times[i-1] + (b[0]-a[0])*(b[column]+a[column])/2);
+    times.push(times[i-1] + (pace[i][0]-pace[i-1][0])*(slopes[i]+slopes[i-1])/2);
   }
   const span = times[times.length-1];
-  return times.map((v,i)=>({ time:v/span, slope:pace[i][column]/span }));
+  return times.map((v,i)=>({ time:v/span, slope:slopes[i]/span }));
 }
-const quick = schedule(1), ordinary = schedule(2);
+function profiles(lid: LidStroke) {
+  return { quick: schedule(1, lid), ordinary: schedule(2, lid) };
+}
+const clocks = { both: profiles('both'), raise: profiles('raise'), none: profiles('none') };
 
 /** Elapsed seconds from reaching the row, or seconds remaining before
  * walking away with the roller on arrival. Play the same path in reverse.
  * Longer waits happen with the wheels on the floor before lifting. */
-export function binPhase(elapsed: number, duration: number): number {
+export function binPhase(elapsed: number, duration: number, lid: LidStroke = 'both'): number {
+  const { quick, ordinary } = clocks[lid];
   const movement = Math.min(BIN_ACTION, duration);
   const t = (elapsed - (duration - movement)) / movement;
   if (t <= 0) return 0;

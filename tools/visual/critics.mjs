@@ -12,6 +12,7 @@ import { critiqueAirfield } from './airfield-critic.ts';
 import { critiqueRoads } from './road-critic.ts';
 import { critiqueGallery } from './gallery-critic.ts';
 import { critiqueBoarding } from './boarding-critic.ts';
+import { critiqueRetrieval } from './retrieval-critic.ts';
 import { critiqueBodies } from './body-critic.ts';
 import { critiqueOrder } from './order-critic.ts';
 import { critiquePortraits } from './portrait-critic.ts';
@@ -131,6 +132,7 @@ for (const key of ['tests','sweep','controls','experience','replay','studio','ga
 
 await add('queue','Boarding passes and arrival order',()=>critiqueOrder());
 await add('timing','Aisle timing and recovery',()=>critiqueBoarding());
+await add('retrieval','Shared compartments and retrievals',()=>critiqueRetrieval());
 await add('motion','Body motion, reach and grip',()=>critiqueBodies());
 await add('wardrobe','Clothing, equipment and joint limits',()=>critiqueWardrobe());
 await add('portraits','Faces, variation and eyelids',()=>critiquePortraits());
