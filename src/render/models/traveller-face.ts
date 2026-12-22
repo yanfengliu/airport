@@ -9,6 +9,7 @@ import { CabinRig } from './cabin-rig.ts';
 import { wardrobe, dress } from './traveller-wardrobe.ts';
 import { claimRig } from './claim-motion.ts';
 import { action } from './portrait-skin.ts';
+import { stitchJoint } from './cloth-skin.ts';
 import { browSurface, character, sculpt, type Character } from './portrait-shape.ts';
 import { hair,hat } from './traveller-hair.ts';
 
@@ -84,24 +85,29 @@ function face(s: Surface, skin: number, jaw: number, build:Character, variant: n
     });
     rim.forEach((i,k)=>next[k].forEach((v,j)=>{s.xyz[3*(start+i)+j]=v;}));
   }
-  // Continue the cut at the base of the scanned neck all the way to the
-  // collar. The upper loop follows the nod. The shoulders own the last one.
+  // Ease the silhouette, pigment and bend from the edge of the scan to
+  // the collar. The throat stays in the shade of the jaw for a few rings.
   const first = s.slots.length;
   let loop = rim.map(i => start + i);
   for (let j=1;j<=11;j++) {
     const fraction = j===11 ? 1.44 : j/10, scale = 1 + .27*clamp((fraction-.3)*1.52)**2;
+    const fade = clamp(fraction*1.95), transition = fade*fade*(3-2*fade);
     const joint = j<10 ? 4 : 3;
     const next = rim.map(i => {
       const id = start+i, k = 3*id;
-      const w = .048 + .004*build.fullness + (build.male ? .004 : 0);
-      const dx = s.xyz[k]/w, dz = (s.xyz[k+2]-.003)/.054;
+      const w = (.048 + .004*build.fullness + (build.male ? .004 : 0))*s.wide;
+      const depth = .054*s.size, centre = .003*s.size;
+      const dx = s.xyz[k]/w, dz = (s.xyz[k+2]-centre)/depth;
       const side = Math.abs(dx);
       const muscle = spot((side-.69+.26*fraction)/.15,(fraction-.32)/.66)*clamp(2*dz);
-      const r = 1 + (1/Math.max(.6,Math.hypot(dx,dz)) - 1) * clamp(fraction*1.98) + muscle*.072;
+      const r = 1 + (1/Math.max(.6,Math.hypot(dx,dz)) - 1 + muscle*.072)*transition;
       const y = s.xyz[k+1] + (collar - s.xyz[k+1])*fraction;
-      const value = .63 + .19*Math.sin(fraction*3.14) - .12*clamp((fraction-.57)*3.4);
-      const pt = s.vertex(dx*w*r*scale, y, .003+dz*.054*r*(.33+.67*scale), joint, skin, value, [1,.97,.943]);
-      action(s,pt,0);
+      const middle = .76 + .053*Math.sin(fraction*3.14) - .22*clamp((fraction-.57)*3.4);
+      const value = s.tint[id*4]*(1-transition)+middle*transition;
+      const pt = s.vertex(dx*w*r*scale, y, centre+dz*depth*r*(.33+.67*scale), joint, skin, value, [1,.97,.943]);
+      const weight = 1-2*fraction;
+      if (joint===4 && weight) stitchJoint(s,pt,weight>0 ? 5 : 3,Math.abs(weight));
+      else action(s,pt,0);
       return pt;
     });
     for (let i=0; i<loop.length; i++) {

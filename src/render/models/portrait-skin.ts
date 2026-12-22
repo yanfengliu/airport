@@ -66,6 +66,8 @@ if (portrait.w < 0.) {
   float area = floor(-portrait.w/2097152.);
   vLock = vec4(position, area==4. ? -3. : area==3. ? -2. : -1.);
   if (area == 4.) vLock.xy = meridian();
+} else if (portrait.w > 0. && portrait.w < 8388608. && (bone == 4. || bone >= 22.)) {
+  vLock = vec4(position, -1.);
 }
 `;
 

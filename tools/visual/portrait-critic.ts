@@ -8,6 +8,42 @@ import anatomy from '../../src/render/models/traveller-anatomy.json' with { type
 import { TRAVELLERS, CHILD } from '../../src/render/dynamic/people-layer.ts';
 import { loadModelsFromDisk } from '../../test/helpers/models.ts';
 
+import { border } from '../../src/render/models/tailor.ts';
+import { SeatedHead } from '../../src/render/models/cabin-gaze.ts';
+import { cabinPassenger,cabinSit } from '../../src/render/models/cabin-pose.ts';
+
+const rim = border(anatomy.head.faces);
+
+// Measure the kink below the scanned jaw in the actual folded mesh.
+// A uniform slope, including a tilted neck, gives zero. The two rings
+// immediately below the jaw predict where the shared edge should be.
+export function neckSurface(model:Model) {
+  const child=model.info.poses!.sit[1]===1;
+  const seated=cabinPassenger(model,child);
+  const { first,count }=model.neck!, { position:p,bone,tint }=seated.geometry.attributes;
+  const head=new SeatedHead(seated), stride=12*model.info.bones!;
+  const k=stride*cabinSit(seated,1);
+  let kink=0, tintEdge=0;
+  const point=(i:number, row:Float32Array) => {
+    const b=bone.getX(i)*12, x=p.getX(i),y=p.getY(i),z=p.getZ(i);
+    const component=(j:number) => x*row[b+j]+y*row[b+j+1]+z*row[b+j+2]+row[b+j+3];
+    return [component(0),component(4),component(8)];
+  };
+  const directions=[[0,0],[-.489,.14],[.489,.14],[.065,.34],[0,-.07]];
+  for (const [yaw,pitch] of directions) {
+    const row=seated.poses!.slice(k,k+stride);
+    head.turn(row,1,.455,{yaw,pitch});
+    for (let i=0;i<count;i++) {
+      const last=first-anatomy.head.light.length+rim[i];
+      const a=point(last,row), b=point(first+i,row), c=point(first+i+count,row);
+      kink=Math.max(kink,1000*Math.hypot(...a.map((x,j)=>x-2*b[j]+c[j])));
+      const contrast=Math.abs(tint.getX(first+i)-tint.getX(last));
+      tintEdge=Math.max(tintEdge,contrast);
+    }
+  }
+  return { kink,tintEdge,poses:directions.length };
+}
+
 const width = 208, height = 48;
 type Finding = { check: string; location:string; severity:'pass'|'warn'|'fail'; value:number|string;
   tolerance:string; suggestion:string };
@@ -99,10 +135,15 @@ export function critiquePortraits() {
     'Profile distance tests geometry repeatability. It does not rate expression, appearance or identity.',
   ];
   const findings:Finding[]=[];
+  let kink=0, edge=0, poses=0, bend='', seam='';
   let closest=Infinity, pair='', separation=Infinity;
   let least=Infinity, most=0, remaining=0, flare=0, worst='', small='', wide='', rise='';
   for (const id of ids) {
     const model=travellerFace(withClaimMotions(models.get(id)!,id===CHILD?'child':'adult'));
+    const neck=neckSurface(model);
+    if (neck.kink>kink) { kink=neck.kink; bend=id; }
+    if (neck.tintEdge>edge) { edge=neck.tintEdge; seam=id; }
+    poses+=neck.poses;
     const frames=[0,.25,.5,.75,1].map(blink=>exposure(model,blink));
     for (let k=0;k<2;k++) {
       const open=frames[0][k], closed=frames[4][k];
@@ -138,9 +179,11 @@ export function critiquePortraits() {
   check('Lid reversal',rise,flare,'No increase >2 mm² during a close',flare<=2,'Check the closing path against the eyeball.');
   check('Closest normalized profiles',pair,closest,'≥0.5 mm RMS displacement',closest>=.5,'Vary the underlying cheek, nose or chin.');
   check('Neck ring separation','Jaw to collar',separation,'Strictly descending in bind pose',separation>0,'Untangle the rings under the jaw.');
+  check('Fold at the jaw',bend,kink,'≤3 mm second difference in five seated poses',kink<=3,'Spread the nod over the neck and collar.');
+  check('Pigment at the jaw',seam,edge,'≤0.04 linear tint change',edge<=.04,'Blend the throat shadow across the seam.');
   const fail=findings.filter(f=>f.severity==='fail').length;
   return { summary:{pass:findings.length-fail,warn:0,fail,unavailable:0},findings,limits,
-    coverage:[ids.length+' head variants',ids.length*2*5+' eye projections',ids.length*(ids.length-1)/2+' profile pairs'] };
+    coverage:[ids.length+' head variants',ids.length*2*5+' eye projections',ids.length*(ids.length-1)/2+' profile pairs',poses+' seated neck poses'] };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {

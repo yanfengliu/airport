@@ -194,7 +194,7 @@ export function withCabinMotion(model: Model): Model {
         }
         const a = m.elements, k = frame * stride + b * 12;
         for (let j = 0; j < 12; j++) poses[k + j] = a[(j % 4) * 4 + Math.floor(j / 4)];
-        if (model.neck && b>=22 && b<30) {
+        if (model.neck && b>=22 && b<=30) {
           const w=(31-b)/10, chest=frame*stride+36, head=frame*stride+60;
           for (let j=0;j<12;j++) poses[k+j] = poses[chest+j]*(1-w) + poses[head+j]*w;
         }

@@ -84,7 +84,13 @@ export function cabinPassenger(model: Model, child: boolean): Model {
     const b = bone.getX(i), part = parts?.[slot.getX(i)];
     p.fromBufferAttribute(position,i).applyMatrix4(pose[b]);
     const code = portrait?.getW(i) ?? 0;
-    if (code>0 && code<8388608)
+    if (model.neck && i>=model.neck.first && i<model.neck.first+9*model.neck.count) {
+      // The sitting clip was recorded with one joint at the middle
+      // of the neck. Fit each ring to the two ends of the same arc.
+      const t = .1*(1+Math.floor((i-model.neck.first)/model.neck.count));
+      p.fromBufferAttribute(position,i).applyMatrix4(pose[5])
+        .lerp(other.fromBufferAttribute(position,i).applyMatrix4(pose[3]), t*t*(3-2*t));
+    } else if (code>0 && code<8388608)
       p.lerp(other.fromBufferAttribute(position,i).applyMatrix4(pose[code>>8]),(code&255)/255);
     if (part==='back' || satchelPocket(model.info, b, part) || (b===3 && model.info.source==='form-foundry' && part!=='Catalog cloth' &&
       part!=='top' && part!=='body' && p.z < 0)) stowed.add(i);
@@ -178,11 +184,11 @@ export function cabinPassenger(model: Model, child: boolean): Model {
     position.setXYZ(i, 0, 0.57 + Math.min(3, b) * 0.123, b ? 0.072 : 0.145);
   }
   // The new face has no separate box-shaped eyelids, brows or lips. Reuse
-  // those eight tracks only on this private seated rig. The neck can then
+  // those nine tracks only on this private seated rig. The neck can then
   // twist gradually from the jaw to the collar without stretching one seam.
-  if (model.neck && bones>=30) {
+  if (model.neck && bones>=31) {
     const { first, count } = model.neck;
-    for (let i=0;i<8*count;i++) bone.setX(first+i,22+Math.floor(i/count));
+    for (let i=0;i<9*count;i++) bone.setX(first+i,22+Math.floor(i/count));
   }
   geometry.setIndex(keep);
   if (geometry.hasAttribute('portrait')) geometry.computeVertexNormals();

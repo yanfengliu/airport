@@ -39,7 +39,7 @@ function rowMaterial(material: Material, portrait: boolean): void {
             objectNormal = mix(objectNormal, seated, -look.w);
           }
           #include <defaultnormal_vertex>`)
-        .replace('mix(transformed, row, -look.w)', 'mix(transformed, drape(row,q,g), -look.w)')
+        .replace('mix(transformed, row, -look.w)', 'mix(transformed, drape(row,q,g,b), -look.w)')
         .replace('vec4 q = vec4(rowPosition, 1.);', 'vec4 q = vec4(expression(rowPosition), 1.);');
     }
   };

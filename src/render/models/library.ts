@@ -583,7 +583,7 @@ export class Crowd {
           }
           ${cornea}
           ${foldShader}`)
-          .replace('if (look.z != 0.0', 'transformed = drape(transformed,p,f);\n            if (look.z != 0.0')
+          .replace('if (look.z != 0.0', 'transformed = drape(transformed,p,f,b);\n            if (look.z != 0.0')
           .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
           ${comb}
           ${tissue}

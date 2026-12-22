@@ -68,7 +68,7 @@ export class SeatedHead {
     const lift = row[7];
     for (let b = 4; b < this.count; b++) {
       if (b > 5 && b < 22) continue;
-      const k = b * 12, w = b === 4 ? neck : this.continuous && b>=22 && b<30 ? (31-b)/10 : 1;
+      const k = b * 12, w = b === 4 ? neck : this.continuous && b>=22 && b<=30 ? (31-b)/10 : 1;
       const s = w === 1 ? sy : Math.sin(yaw * w), c = w === 1 ? cy : Math.cos(yaw * w);
       const a = w === 1 ? sp : Math.sin(pitch * w), d = w === 1 ? cp : Math.cos(pitch * w);
       const centre = a * this.top + d * 0.125;
