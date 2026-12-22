@@ -34,6 +34,7 @@ export function sampleDesk(model: Model, mesh: BufferGeometry, size: number, vis
   const links = rig.bind.map(()=>new Matrix4()), previous = [new Vector3(), new Vector3()];
   const a = new Vector3(), b = new Vector3(), u = new Vector3();
   const visible = [...new Set(data.index!.array)].filter(i => [7,8,9,11,12,13].includes(bone.getX(i)));
+  let kneeMin=Infinity, kneeMax=0;
   let stretch=0, step=0, worst=0, buried=0, clearance=Infinity, errors=0, count=0;
   const pressed = [0,0], seen = new Set<number>();
   const vertex = (i:number,out:Vector3) => out.copy(rig.bind[i]).applyMatrix4(links[i]);
@@ -45,6 +46,14 @@ export function sampleDesk(model: Model, mesh: BufferGeometry, size: number, vis
     const row = motion.fit(idle,size,time,visit);
     tracks.end();
     links.forEach((m,i)=>readBone(row,i,m));
+    for (const root of [14,18]) {
+      // A clerk can soften the knees while reaching. Holding a low
+      // squat across a transaction reads as walking in place.
+      vertex(root,a).sub(vertex(root+1,b));
+      const flex = 180/Math.PI * a.angleTo(b.sub(vertex(root+2,u)));
+      kneeMin = Math.min(kneeMin,flex);
+      kneeMax = Math.max(kneeMax,flex);
+    }
     const work=deskWork(visit,time), strokes = [work.left,work.right];
     const closest = [Infinity,Infinity];
     let left = Infinity, right = -Infinity;
@@ -88,7 +97,7 @@ export function sampleDesk(model: Model, mesh: BufferGeometry, size: number, vis
     });
     count++;
   }
-  return { count, caps:caps.filter(Boolean).length, pressed, keys:seen.size, errors, worst, buried, clearance, stretch, step };
+  return { count, kneeMin, kneeMax, caps:caps.filter(Boolean).length, pressed, keys:seen.size, errors, worst, buried, clearance, stretch, step };
 }
 
 export function judgeDesk(location:string, sample:ReturnType<typeof sampleDesk>) {
@@ -107,6 +116,10 @@ export function judgeDesk(location:string, sample:ReturnType<typeof sampleDesk>)
   grade('Reach and motion (mm)',[mm(stretch),mm(step)],stretch<.0005 && step<.012,
     'Bone length error below 0.5 mm and wrist travel below 12 mm per 60 Hz frame.',
     'Verify the height, arm bend and release of the final stroke.');
+  grade('Standing knee bend (degrees)',[sample.kneeMin,sample.kneeMax].map(a=>Number(a.toFixed(2))),
+    sample.kneeMin>3 && sample.kneeMax<20,
+    'Between 3 and 20 degrees in this planted idle pose.',
+    'Check the hip height against the reach of the supporting leg before changing limb lengths.');
   return findings;
 }
 

@@ -152,6 +152,7 @@ class Track {
   walking = false;
   running = false;
   jog = 0;
+  standing = 0;
   clip = '';
 
   constructor(n: number, key: number) {
@@ -184,6 +185,14 @@ class Track {
   private step(p: GroundSample, leg: number, model: Model, initial: boolean) {
     const dt = p.time - this.time, dx = p.x - this.x, dy = p.y - this.y, moved = Math.hypot(dx, dy);
     const start = !this.walking && p.walking && !initial;
+    // Settle the pelvis over the supporting leg. Release the standing
+    // height over the first step instead of dropping as the clip changes.
+    // On a transition the previous interval belonged to the old
+    // clip. Start the change at its timestamp, at every display rate.
+    if (initial) this.standing = Number(!p.walking);
+    else if (this.walking === p.walking) {
+      this.standing = Math.min(1, Math.max(0, this.standing + dt * (p.walking ? -4.5 : 2)));
+    }
     const length = leg * p.size;
     if (initial) {
       this.phase = p.phase;
@@ -517,7 +526,10 @@ export class GroundMotion {
     const dx = p.walking ? .017 * Math.sin(2 * Math.PI * track.phase) * weight : 0;
     const a = this.legs[0].support(p, track.steps[0].current, this.bind, row, dx);
     const b = this.legs[1].support(p, track.steps[1].current, this.bind, row, dx);
-    let maxRise = smoothMin(a, b), shiftX = 0, shiftZ = 0;
+    // Broad smoothing lets the stance change legs without snapping in
+    // motion. At rest that extra shortening makes both knees crouch.
+    const upright = ease(track.standing), width = .035 - .03 * upright;
+    let maxRise = smoothMin(a, b, width), shiftX = 0, shiftZ = 0;
     // A right-angle bend can arrive just after a foot was planted along
     // the old course. Transfer weight onto that leg before pushing off.
     if (maxRise < -.045) {
@@ -532,10 +544,10 @@ export class GroundMotion {
         item.atHip.x += shiftX;
         item.atHip.z += shiftZ;
       }
-      maxRise = smoothMin(this.legs[0].limit(), this.legs[1].limit());
+      maxRise = smoothMin(this.legs[0].limit(), this.legs[1].limit(), width);
     }
-    const natural = p.walking ? 0 : .017;
-    const dy = Math.max(-.15, smoothMin(maxRise, natural * weight));
+    const natural = .052 * upright + (p.walking ? 0 : .017 * weight * (1 - upright));
+    const dy = Math.max(-.15, smoothMin(maxRise, natural, width));
     for (let k = 0; k < row.length; k += 12) { row[k + 3] += dx + shiftX; row[k + 7] += dy; row[k + 11] += shiftZ; }
     for (const leg of this.legs) solve(row, leg, this.bind, dy);
     if (p.tow?.weight) swingSleeve(row, this.bind, 7, -.078 * p.tow.weight);

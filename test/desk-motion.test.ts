@@ -68,7 +68,8 @@ it('measures a sleeve behind the raised keys and catches a lowered keyboard or a
   const actor=travellerFace(withClaimMotions(models.get(agent)!));
   const hardware=checkinGeometry(catalog,false);
   const ok=sampleDesk(actor,hardware,.94);
-  expect(judgeDesk(agent,ok).map(f=>f.severity)).toEqual(['pass','pass','pass']);
+  expect(judgeDesk(agent,ok).map(f=>f.severity)).toEqual(['pass','pass','pass','pass']);
+  expect(judgeDesk(agent,{...ok,kneeMax:31.7})[3].severity).toBe('fail');
   const displaced=hardware.translate(0,-.01,0);
   expect(judgeDesk(agent,sampleDesk(actor,displaced,.94))[0].severity).toBe('fail');
   expect(judgeDesk(agent,{...ok,stretch:.021})[2].severity).toBe('fail');
