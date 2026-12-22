@@ -76,7 +76,7 @@ import { LevelFollower } from './follow-level.ts';
 import { fetchModels, type Assets } from './preload.ts';
 import { loadLayout, loadProvenance } from './layout-loader.ts';
 import { opsSnapshot } from './ops-source.ts';
-import { airTrainView, PRESETS, presetById } from './presets.ts';
+import { airTrainView, overviewView, PRESETS, presetById } from './presets.ts';
 
 declare global {
   interface Window {
@@ -379,7 +379,8 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     presetId = id;
     camera.setFollow(null);
     cabinAngle = undefined;
-    const view = id === 'airtrain' && sim.transit ? airTrainView(sim.transit, sim.time, preset.view) : preset.view;
+    const view = id === 'overview' ? overviewView(preset.view, stage.camera.aspect)
+      : id === 'airtrain' && sim.transit ? airTrainView(sim.transit, sim.time, preset.view) : preset.view;
     camera.setView({ h: 0, ...view }, immediate || !!cabin);
   };
   // A manual orbit still rides the selected flight. On leaving the hull
@@ -822,7 +823,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     selectionPathLayer.update(activePath, camera.distance, poseTime);
     // Whatever moves on its own, the water and the lights that flash, keeps the simulation's time
     // as drawn, as people standing about do, so that nothing moves while it is paused.
-    if (!world) base.ground.animate(poseTime);
+    if (!world) base.ground.animate(poseTime, sim.airside.wind.at(poseTime), lampLevel(stage.day) * stage.lampGain);
     world?.update(poseTime, stage.day, { wind: sim.airside.wind.at(poseTime), height: canvas.height, fov: stage.camera.fov, fog: stage.fogDensity, lamp: stage.lampGain });
   };
   const finishDrawFrame = (realSeconds: number): void => {

@@ -332,10 +332,10 @@ export function* prepareStaticWorld(layout: Layout, models: Models, signals: rea
     lights,
     cutAway,
     update(seconds: number, day: number, view: FrameView): void {
-      ground.animate(seconds);
       props?.updateWind?.(view.wind);
       const night = Math.pow(1 - day, 1.5);
       const lit = lampLevel(day);
+      ground.animate(seconds, view.wind, lit * view.lamp);
       for (const g of glows) g.material.emissiveIntensity = g.strength * Math.max(night, lit * 0.8) * view.lamp;
       lights.end(seconds, lit * view.lamp, view.height, view.fov, view.fog, terminals.shell.visible);
       glow.set(lit * lit * view.lamp);

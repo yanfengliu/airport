@@ -2,10 +2,13 @@
 
 import * as THREE from 'three';
 import type { Land, SurfaceKind } from '../../shared/layout.ts';
+import type { Wind } from '../../sim/weather.ts';
 import { MeshBuilder, box, fillPolygon, ribbon, rgb, wallPolygon, type RGB } from '../builder.ts';
 import { waterNormals, waterPixels } from '../textures.ts';
 import { ORDER, PALETTE, decalMaterial, decalMesh, grainTexture, ofTheGround, solidMesh } from './common.ts';
 import { drawRelief, reliefMesh, localLand } from './relief.ts';
+import { bayWater, coastalDepth, riprap } from './bay.ts';
+import { peninsulaMaterial, peninsulaPixels } from './peninsula.ts';
 
 const WATER_LEVEL = -1.4;
 const TILE = 1 / 40;
@@ -28,7 +31,7 @@ const SURFACE_COLOUR: Record<SurfaceKind, RGB> = {
 export interface Ground {
   group: THREE.Group;
   /** Call each frame with the simulation's time in seconds to drift the ripples on the bay. */
-  animate(seconds: number): void;
+  animate(seconds: number, wind: Wind, lighting: number): void;
 }
 
 export function groundMeshes(land: Land) {
@@ -42,6 +45,7 @@ export function groundMeshes(land: Land) {
   for (const p of patches) {
     fillPolygon(solid, p, 0, PALETTE.land, TILE);
     wallPolygon(edges, p, WATER_LEVEL - 0.4, 0, rock);
+    riprap(edges, p, WATER_LEVEL);
   }
   for (const s of land.surfaces) {
     if (s.kind !== 'rock') continue;
@@ -79,7 +83,10 @@ export function groundMeshes(land: Land) {
       carried = (carried + len) % 18;
     }
   }
-  return { solid, edges, cover, pier, relief: reliefMesh(patches, WATER_LEVEL), water: waterPixels() };
+  return {
+    solid, edges, cover, pier, relief: reliefMesh(patches, WATER_LEVEL), water: waterPixels(),
+    depth: coastalDepth(patches), towns: peninsulaPixels(),
+  };
 }
 
 export function buildGround(land: Land, saved?: ReturnType<typeof groundMeshes>): Ground {
@@ -87,39 +94,25 @@ export function buildGround(land: Land, saved?: ReturnType<typeof groundMeshes>)
   group.name = 'ground';
 
   // ---- the bay --------------------------------------------------------------------------
-  const { solid, edges, cover, pier, relief, water: normals } = saved ?? groundMeshes(land);
+  const { solid, edges, cover, pier, relief, water: normals, depth, towns } = saved ?? groundMeshes(land);
   const ripples = waterNormals(normals.size, normals.data);
-  ripples.repeat.set(330, 330);
-  // It lies under the land too, and is not to be seen in a cutting that goes below it.
-  const waterMaterial = ofTheGround(new THREE.MeshStandardMaterial({
-    color: 0x2a5568,
-    roughness: 0.16,
-    metalness: 0.02,
-    normalMap: ripples,
-    normalScale: new THREE.Vector2(0.22, 0.22),
-    envMapIntensity: 2.6,
-    polygonOffset: true,
-    polygonOffsetFactor: 2,
-    polygonOffsetUnits: 8,
-  }));
-  const water = new THREE.Mesh(new THREE.PlaneGeometry(90_000, 90_000), waterMaterial);
-  water.rotation.x = -Math.PI / 2;
-  water.position.y = WATER_LEVEL;
-  water.receiveShadow = true;
-  water.name = 'bay';
-  group.add(water);
+  const water = bayWater(ripples, depth, WATER_LEVEL);
+  group.add(water.mesh);
 
-  group.add(drawRelief(relief));
-  const landMaterial = (): THREE.Material => new THREE.MeshLambertMaterial({ vertexColors: true, map: grainTexture() });
-  group.add(solidMesh(solid, ofTheGround(landMaterial()), 'land', false));
-  group.add(solidMesh(edges, landMaterial(), 'shore', false));
-  group.add(decalMesh(cover, ORDER.surface, ofTheGround(decalMaterial({ map: grainTexture() })), 'ground-cover'));
+  const peninsula = peninsulaMaterial(towns, ripples);
+  const hills = drawRelief(relief);
+  peninsula.apply(hills.material as THREE.Material);
+  group.add(hills);
+  group.add(solidMesh(solid, ofTheGround(peninsula.apply(new THREE.MeshLambertMaterial({ vertexColors: true }))), 'land', false));
+  group.add(solidMesh(edges, new THREE.MeshLambertMaterial({ vertexColors: true, map: grainTexture() }), 'shore', false));
+  group.add(decalMesh(cover, ORDER.surface, ofTheGround(peninsula.apply(decalMaterial())), 'ground-cover'));
   group.add(solidMesh(pier, new THREE.MeshLambertMaterial({ vertexColors: true }), 'light-piers'));
 
   return {
     group,
-    animate(seconds: number): void {
-      ripples.offset.set(seconds * 0.012, seconds * 0.007);
+    animate(seconds: number, wind: Wind, lighting: number): void {
+      water.animate(seconds, wind);
+      peninsula.night.value = lighting;
     },
   };
 }

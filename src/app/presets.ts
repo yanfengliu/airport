@@ -10,7 +10,7 @@ export interface Preset {
 }
 
 export const PRESETS: Preset[] = [
-  { id: 'overview', label: 'Overview', view: { x: -330, y: 260, distance: 8200, bearing: 0, tilt: 36 } },
+  { id: 'overview', label: 'Overview', view: { x: -205, y: -40, distance: 4230, bearing: 349, tilt: 44 } },
   { id: 'terminals', label: 'Terminals', view: { x: -1130, y: -410, distance: 1750, bearing: 28, tilt: 50 } },
   { id: 'international', label: 'International', view: { x: -1420, y: -400, distance: 720, bearing: 78, tilt: 56 } },
   { id: 'arrivals', label: '28 arrivals', view: { x: 1250, y: -690, distance: 1500, bearing: 298, tilt: 74 } },
@@ -24,6 +24,11 @@ export const PRESETS: Preset[] = [
   { id: 'longhaul', label: 'Long-haul', view: { x: -1560, y: -40, distance: 460, bearing: 240, tilt: 56 } },
   { id: 'cabin', label: 'Cabins', view: { x: -1270, y: 160, distance: 300, bearing: 110, tilt: 58 } },
 ];
+
+/** Keep both 28 thresholds clear of the minimap on a narrower desktop. */
+export function overviewView(view: CameraView, aspect: number): CameraView {
+  return { ...view, distance: view.distance * Math.max(1, 1.6 / aspect) };
+}
 
 /** Frame a live AirTrain beside the platform, preferring a loaded train with time to board.
  * A fixed view of the closed Terminal 3 stop could sit empty for minutes. */

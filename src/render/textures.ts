@@ -137,7 +137,8 @@ export function waterPixels(size = 256) {
       data[i] = Math.round((nx * 0.5 + 0.5) * 255);
       data[i + 1] = Math.round((ny * 0.5 + 0.5) * 255);
       data[i + 2] = Math.round((nz / len) * 0.5 * 255 + 127.5);
-      data[i + 3] = 255;
+      // Retain the smooth height field for multi-scale land cover and water colour.
+      data[i + 3] = Math.round(height[y * size + x] * 255);
     }
   }
   return { data, size };

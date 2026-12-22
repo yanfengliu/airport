@@ -71,7 +71,15 @@ function halfAxis(near: number, mid: number): number[] {
   return values;
 }
 const full = halfAxis(9600, 17700), negative = full.slice().reverse().map(p => -p);
-const east = [...negative, 0, ...halfAxis(4200, 12300)], northing = [...negative, 0, ...full];
+// Keep native sample spacing at the edge of the water visible beyond the OSM extract.
+// The 150 m cells are conspicuous stair steps behind the runways in the arrivals view.
+function coast(axis: number[], ranges: [number, number][]): number[] {
+  const values = new Set(axis);
+  for (const [lo, hi] of ranges) for (let p = lo; p <= hi; p += 50) values.add(p);
+  return [...values].sort((a, b) => a - b);
+}
+const east = coast([...negative, 0, ...halfAxis(4200, 12300)], [[-2250, 5100]]);
+const northing = coast([...negative, 0, ...full], [[-6300, -3900], [4200, 7500]]);
 function span(axis: number[], i: number): number {
   return Math.min(axis[i] - axis[i - 1] || Infinity, axis[i + 1] - axis[i] || Infinity);
 }

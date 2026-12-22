@@ -100,7 +100,9 @@ The pickup and carrying movements use Quaternius's CC0 Universal Animation Libra
 
 The airport's geometry is from [OpenStreetMap](https://www.openstreetmap.org/copyright), © OpenStreetMap contributors, available under the [Open Database License](https://opendatacommons.org/licenses/odbl/). `public/data/` is built from it by `npm run data:build` (after `npm run data:fetch`); `public/data/provenance.json` records the query, its date and the licence, and the app shows the attribution on screen.
 
-Schedules, airlines' shares, passenger loads and every other number are synthetic, shaped to look like SFO's day; nothing is live or real flight data.
+The skyline uses [USGS 3DEP](https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer) elevation samples, retaining 50 m spacing near the continuation of the shore. Outside the simulated streets, the hills carry a static backdrop based on the [Census Bureau's 2025 San Mateo County road centre lines](https://www.census.gov/cgi-bin/geo/shapefiles/index.php?layergroup=Roads&year=2025). Lot sizes, lamps, roof colours, rock armour and water colour are illustrative. To regenerate the backdrop, extract the [county archive](https://www2.census.gov/geo/tiger/TIGER2025/ROADS/tl_2025_06081_roads.zip) into `artifacts/peninsula-source/` and run `node tools/relief/make-streets.ts`. Use `node tools/relief/make-grid.ts --fetch` for new elevations.
+
+Schedules, airlines' shares and passenger loads are synthetic and follow the shape of a day at SFO.
 
 The code is under the MIT licence; see [LICENSE](LICENSE).
 
