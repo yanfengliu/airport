@@ -39,6 +39,7 @@ import { ELEVATED_FROM, drawRoads, roadMeshes } from './static/roads.ts';
 import { INTERNATIONAL_MAIN_HALL, drawTerminals, terminalMeshes } from './static/terminals.ts';
 import { prepareYardPlan } from './static/yard-layout.ts';
 import { facadeTextures } from './textures.ts';
+import { propDetail } from './static/prop-detail.ts';
 
 /** Running lights come on through dusk before the sky is fully dark. */
 export function lampLevel(day: number): number {
@@ -47,6 +48,7 @@ export function lampLevel(day: number): number {
 
 export interface FrameView {
   wind: Wind;
+  eye: THREE.Vector3;
   /** Height of the drawing area in pixels, vertical field of view in degrees, fog density. */
   height: number;
   fov: number;
@@ -317,6 +319,7 @@ export function* prepareStaticWorld(layout: Layout, models: Models, signals: rea
     triangles += (geometry.index ? geometry.index.count : geometry.attributes.position.count) / 3;
   });
   group.updateMatrixWorld(true);
+  const selectProps = propDetail(group);
 
   return {
     group,
@@ -332,6 +335,7 @@ export function* prepareStaticWorld(layout: Layout, models: Models, signals: rea
     lights,
     cutAway,
     update(seconds: number, day: number, view: FrameView): void {
+      selectProps(view.eye, view.height, view.fov);
       props?.updateWind?.(view.wind);
       const night = Math.pow(1 - day, 1.5);
       const lit = lampLevel(day);

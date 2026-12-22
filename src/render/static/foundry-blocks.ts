@@ -4,6 +4,7 @@
 
 import * as THREE from 'three';
 import { flatMaterial, placement, tintedMaterial, type Model, type Models } from '../models/library.ts';
+import { registerPropBlock } from './prop-detail.ts';
 
 export interface FoundryInstance {
   x: number;
@@ -179,6 +180,7 @@ export function buildFoundryBlocks(name: string, model: Model, material: THREE.M
     if (colors) mesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
     mesh.count = matrices.length / 16;
     mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(cx, cy, cz), halfDiag + geoPad * maxScale);
+    registerPropBlock(mesh, maxScale);
     mesh.castShadow = castShadow;
     mesh.receiveShadow = true;
     group.add(mesh);

@@ -38,6 +38,7 @@ import { prepareShadows } from '../render/warm-shadows.ts';
 import { readLibrary, readScenery, readTiles, type Library, type Scenery } from '../render/scenery.ts';
 import { buildOverview } from '../render/static/overview.ts';
 import { buildBase, lampLevel, prepareStaticWorld, type StaticWorld } from '../render/world.ts';
+import { preparePropDetail } from '../render/static/prop-detail.ts';
 import { darkRunways } from '../render/runway-status.ts';
 import { disposeSheet, fightingSheet } from '../render/fighting-sheet.ts';
 import { prepareSignals } from '../render/road-signal-sites.ts';
@@ -138,6 +139,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
   };
   const weatherOf = (id: string): Weather => (WEATHER_PRESETS.find((p) => p.id === id) ?? WEATHER_PRESETS[0]).weather;
   const provenanceLoading = opening ? loadProvenance().catch(() => null) : null;
+  const detailReady = preparePropDetail();
   const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
   const stage = new Stage({ canvas, preserveDrawingBuffer: params.has('capture') });
   const gl = stage.renderer.getContext();
@@ -269,6 +271,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
   if (opening) for (const group of traffic) stage.renderer.compile(group, stage.camera, stage.scene);
   let overview = panoramic && !scenery ? buildOverview(layout) : null;
   if (overview) stage.scene.add(base.group, overview.group);
+  await detailReady;
   let world: StaticWorld | undefined;
   let roadSignals: RoadSignals | undefined;
   let parked: ParkedCars | undefined;
@@ -847,7 +850,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     // Whatever moves on its own, the water and the lights that flash, keeps the simulation's time
     // as drawn, as people standing about do, so that nothing moves while it is paused.
     if (!world) base.ground.animate(poseTime, sim.airside.wind.at(poseTime), lampLevel(stage.day) * stage.lampGain);
-    world?.update(poseTime, stage.day, { wind: sim.airside.wind.at(poseTime), height: canvas.height, fov: stage.camera.fov, fog: stage.fogDensity, lamp: stage.lampGain });
+    world?.update(poseTime, stage.day, { eye: stage.camera.position, wind: sim.airside.wind.at(poseTime), height: canvas.height, fov: stage.camera.fov, fog: stage.fogDensity, lamp: stage.lampGain });
   };
   const finishDrawFrame = (realSeconds: number): void => {
     const close = inside !== 'off' ? 1 - THREE.MathUtils.smoothstep(camera.distance, 23, 36) : 0;
