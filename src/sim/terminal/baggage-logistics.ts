@@ -7,7 +7,6 @@ import {
   buildPath3D,
   EARLY_STORE,
   EXCEPTION_LANE,
-  joinPaths3D,
   samplePath3D,
   samplePath3DInto,
   smoothPath3D,
@@ -26,6 +25,10 @@ import { CONFIG } from '../config.ts';
 import { AIRCRAFT, AIRLINE_BY_CODE, DESTINATIONS } from '../fleet.ts';
 import type { Rng } from '../rng.ts';
 import type { CartAccess } from './baggage-ramp.ts';
+import {
+  advanceScreening, approachCrossing, earliestPickup, placeScreening, planCrossing, planScreening, type ScreeningProgress,
+} from './screening-flow.ts';
+import type { RackTransfer } from './rack-transfer.ts';
 import { MakeUpSchedule, makeUpDistance, makeUpPose, type MakeUpRun } from './make-up.ts';
 
 // Four lanes, five cases per level and two levels per lane. Overflow is
@@ -122,6 +125,11 @@ export interface TrackedLogisticsBag {
   searched: boolean;
   keyed: boolean;
   edsLane: number;
+  screening?: ScreeningProgress;
+  /** Lift starts once both the case and the handler reach the pickup.
+   * A delayed island case retains its original arrival at the platform. */
+  pickupAt?: number;
+  delayedFrom?: number;
   ebsLane: number;
   ebsSlot: number;
   holdSlot: number;
@@ -403,8 +411,8 @@ function worldOnCartInto(cx: number, cy: number, ch: number, heading: number, sl
 
 interface HallMeta {
   readonly hall: BhsHall;
-  readonly transferInduct: Path3D;
-  readonly edsClear: Path3D[];
+  liftFree?: number[];
+  rack?: RackTransfer;
   encWorker: BaggageWorker | null;
   scrWorker: BaggageWorker | null;
   etdWorker: BaggageWorker | null;
@@ -463,6 +471,8 @@ export class BaggageLogistics {
   private bagNodeH = new Float64Array(512);
   private bagNodeNext = new Int32Array(512);
   private readonly cartBagsSet = new Set<TrackedLogisticsBag>();
+  private deferredMerge?: Set<TrackedLogisticsBag>;
+  private screeningQueue?: TrackedLogisticsBag[];
   private readonly cartScratch: TrackedLogisticsBag[] = [];
   private cartDirty = false;
   private readonly poseA: SampledPose = { x: 0, y: 0, h: 0, heading: 0, pitch: 0, cosH: 1, sinH: 0 };
@@ -516,8 +526,6 @@ export class BaggageLogistics {
     for (const hall of this.network.halls) {
       const meta: HallMeta = {
         hall,
-        transferInduct: joinPaths3D(hall.transferBelt, hall.induction),
-        edsClear: hall.edsLanes.map((e) => joinPaths3D(e, hall.mainConnect)),
         encWorker: null,
         scrWorker: null,
         etdWorker: null,
@@ -732,6 +740,9 @@ export class BaggageLogistics {
     }
     bag.visitId = visitId;
     if (fromVisitId !== undefined) bag.fromVisitId = fromVisitId;
+    bag.screening = undefined;
+    bag.pickupAt = undefined;
+    bag.delayedFrom = undefined;
     bag.onScreen = flags.onScreen;
     bag.searched = flags.searched;
     bag.keyed = flags.keyed;
@@ -2014,27 +2025,56 @@ export class BaggageLogistics {
     this.bagHashHead[bucket] = idx;
   }
 
-  /**
-   * Inductive spatial-grid spacing pass over active visible conveyor bags: accepts each bag
-   * only at a position >= 0.78 m clear of every previously accepted visible belt bag,
-   * guaranteeing ZERO overlapping suitcases on any BHS belt with pure L1 typed-array lookups.
-   */
+  /** Keep screening cases on their tracks. Resolve the booked crossings
+   * and the unrelated intake and collector belts against the same grid. */
   private resolveBeltBagOverlaps(): void {
     this.clearBagGrid();
-    const BELT_SEP_SQ = 0.78 * 0.78;
+    const separationSq = CONFIG.baggageLogistics.beltSpacing ** 2;
     for (const meta of this.hallMeta.values()) meta.loopFull = false;
 
     const active = this.activeBags;
-    // Booked releases have a physical slot at the transfer. Wait behind
-    // them on the incoming belt, never shove them back onto another line.
-    for (let pass = 0; pass < 2; pass++) {
-      for (let i = 0; i < active.length; i += 1) {
-        const a = active[i];
-        if (!a.onBelt) continue;
-        const booked = a.stage === 'makeUpBelt' && a.makeUpRun && this.now >= a.makeUpRun.leaveAt;
-        if (Boolean(booked) !== (pass === 0)) continue;
-        this.spaceBeltBag(a, BELT_SEP_SQ);
+    // A booked crossing has priority over the next motion, but cannot
+    // retroactively occupy a slot in use at the start of the tick.
+    const queue = this.screeningQueue ??= [];
+    for (const b of active) if (b.onBelt && b.screening) {
+      queue.push(b);
+      if (b.screening.active) this.insertBagInGrid(b.px, b.py, b.ph);
+    }
+    const deferred = this.deferredMerge ??= new Set();
+    for (const b of active) {
+      if (!b.onBelt || b.screening || b.stage !== 'makeUpBelt' || !b.makeUpRun || this.now < b.makeUpRun.leaveAt) continue;
+      if (this.bagClearInGrid(b.x, b.y, b.h, separationSq, .35)) this.insertBagInGrid(b.x, b.y, b.h);
+      else deferred.add(b);
+    }
+    this.clearBagGrid();
+    for (const b of active) {
+      if (!b.onBelt || b.screening || b.stage !== 'makeUpBelt' || !b.makeUpRun || this.now < b.makeUpRun.leaveAt || deferred.has(b)) continue;
+      this.insertBagInGrid(b.x, b.y, b.h);
+    }
+    if (queue.length) {
+      advanceScreening(queue, (x, y, h) => this.bagClearInGrid(x, y, h, separationSq, .35));
+      for (const b of queue) {
+        if (b.screening!.active) {
+          this.insertBagInGrid(b.x, b.y, b.h);
+          const meta = b.hallMetaRef!;
+          const worker = b.stage === 'manualEncode' ? meta.encWorker : b.stage === 'tsaScreen' ? meta.scrWorker
+            : b.stage === 'tsaSearch' ? meta.etdWorker : null;
+          if (worker) {
+            b.workerId = worker.id;
+            this.noteWorkerObj(worker, b.id, b.visitId);
+          }
+        } else {
+          hideBag(b, 'baggage');
+          b.onBelt = false;
+        }
       }
+      queue.length = 0;
+    }
+    for (const b of deferred) this.spaceBeltBag(b, separationSq);
+    deferred.clear();
+    for (const b of active) {
+      if (!b.onBelt || b.screening || b.stage === 'makeUpBelt' && b.makeUpRun && this.now >= b.makeUpRun.leaveAt) continue;
+      this.spaceBeltBag(b, separationSq);
     }
 
     this.spaceCartBags();
@@ -2065,6 +2105,36 @@ export class BaggageLogistics {
         }
         // Exhausted the entire closed loop with no clear slot; skip redundant full-loop scans for remaining overflow bags this tick.
         meta.loopFull = true;
+      }
+    } else if (a.stage === 'makeUpBelt' && run) {
+      // A booked release delayed by a case already crossing the junction
+      // stays on the connected approach. Following the current tangent
+      // backwards here would send it through the rails at a corner.
+      const hall = a.hallMetaRef!.hall;
+      const pier = a.pierIndex % hall.piers.length;
+      const pose = this.poseA;
+      const { conveyorSpeed, makeUpSpeed, beltSpacing } = CONFIG.baggageLogistics;
+      const speed = this.now < run.loopAt ? conveyorSpeed : makeUpSpeed;
+      const first = run.approach.pts[0], entry = hall.sorterLoop.pts[0];
+      const fromShelf = first.x !== entry.x || first.y !== entry.y;
+      if (Math.hypot(a.x-a.px, a.y-a.py, a.h-a.ph) <= conveyorSpeed * CONFIG.dt + 1e-6
+        && this.bagClearInGrid(a.px, a.py, a.ph, sep, 0.35)) {
+        this.snapBag(a, a.px, a.py, a.ph, a.pheading, a.ppitch, false);
+        a.cosH = Math.cos(a.heading);
+        a.sinH = Math.sin(a.heading);
+        this.insertBagInGrid(a.x, a.y, a.h);
+        return;
+      }
+      for (let k = 1; k <= 3; k++) {
+        const time = this.now - k * beltSpacing / speed;
+        if (time < run.leaveAt && fromShelf) break;
+        makeUpPose(hall, pier, run, time, pose);
+        if (!this.bagClearInGrid(pose.x, pose.y, pose.h, sep, 0.35)) continue;
+        this.snapBag(a, pose.x, pose.y, pose.h, pose.heading, pose.pitch, false);
+        a.cosH = pose.cosH!;
+        a.sinH = pose.sinH!;
+        this.insertBagInGrid(a.x, a.y, a.h);
+        return;
       }
     } else {
       for (let k = 1; k <= 3; k++) {
@@ -2172,6 +2242,7 @@ export class BaggageLogistics {
     const cartPt = this.cartPt;
     bag.nextWakeAt = -Infinity;
     bag.onBelt = false;
+    if (bag.screening && (now < bag.sortStartAt || bag.direction === 'inbound' || bag.tugId >= 0)) bag.screening = undefined;
 
     // ---- Inbound arrival lifecycle (aircraft unload -> apron tug -> intake handler -> intake belt -> claim carousel) ----
     if (bag.direction === 'inbound') {
@@ -2384,62 +2455,9 @@ export class BaggageLogistics {
       const bhsElapsed = Math.max(0, elapsed - preBhsDur);
       const bhsDur = Math.max(1, totalDur - preBhsDur);
       const u = Math.max(0, Math.min(1, bhsElapsed / bhsDur));
-      bag.zone = 'baggage';
-
-      if (u < 0.14) {
-        bag.stage = bag.direction === 'transfer' ? 'transferBelt' : 'atrPortal';
-        bag.workerId = null;
-        const path = bag.direction === 'transfer' ? meta.transferInduct : hall.induction;
-        samplePath3DInto(path, (u / 0.14) * path.length, pose);
-        this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
-      } else if (bag.keyed && u < 0.34) {
-        bag.stage = 'manualEncode';
-        bag.workerId = meta.encWorker?.id ?? null;
-        const f = (u - 0.14) / 0.20;
-        samplePath3DInto(hall.encodeSpur, f * hall.encodeSpur.length, pose);
-        this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
-        this.noteWorkerObj(meta.encWorker, bag.id, bag.visitId);
-      } else if (u < (bag.onScreen || bag.searched ? 0.50 : 0.82)) {
-        bag.stage = 'edsScanner';
-        bag.workerId = null;
-        const startU = bag.keyed ? 0.34 : 0.14;
-        const endU = bag.onScreen || bag.searched ? 0.50 : 0.82;
-        const f = (u - startU) / Math.max(0.01, endU - startU);
-        const laneIdx = bag.edsLane % hall.edsLanes.length;
-        const path = bag.onScreen || bag.searched ? hall.edsLanes[laneIdx] : meta.edsClear[laneIdx];
-        samplePath3DInto(path, f * path.length, pose);
-        this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
-      } else if (bag.searched) {
-        if (u < 0.66) {
-          bag.stage = 'tsaScreen';
-          bag.workerId = meta.scrWorker?.id ?? null;
-          samplePath3DInto(hall.tsaScreenSpur, ((u - 0.50) / 0.16) * hall.tsaScreenSpur.length, pose);
-          this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
-          this.noteWorkerObj(meta.scrWorker, bag.id, bag.visitId);
-        } else {
-          bag.stage = 'tsaSearch';
-          bag.workerId = meta.etdWorker?.id ?? null;
-          const f = (u - 0.66) / 0.34;
-          samplePath3DInto(hall.tsaSearchSpur, f * hall.tsaSearchSpur.length, pose);
-          this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
-          this.noteWorkerObj(meta.etdWorker, bag.id, bag.visitId);
-        }
-      } else if (bag.onScreen) {
-        bag.stage = 'tsaScreen';
-        bag.workerId = meta.scrWorker?.id ?? null;
-        samplePath3DInto(hall.tsaScreenSpur, ((u - 0.50) / 0.50) * hall.tsaScreenSpur.length, pose);
-        this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
-        this.noteWorkerObj(meta.scrWorker, bag.id, bag.visitId);
-      } else {
-        bag.stage = 'sorterLoop';
-        bag.workerId = null;
-        const f = (u - 0.82) / 0.18;
-        samplePath3DInto(hall.sorterLoop, f * hall.sorterLoop.length, pose);
-        this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
-      }
-      bag.onBelt = true;
-      bag.cosH = pose.cosH ?? 1;
-      bag.sinH = pose.sinH ?? 0;
+      if (!init && approachCrossing(bag, hall, now)) return true;
+      planScreening(bag, hall, u, bhsElapsed, now, init);
+      if (init) placeScreening(bag, bag.screening!.wanted, true);
       return true;
     }
 
@@ -2459,6 +2477,27 @@ export class BaggageLogistics {
     const run = !blocked && eligible && now >= ready ? this.reserveMakeUp(bag, ready) : null;
     // Assignment wakes it immediately. Also recheck cancellations while waiting.
     const release = blocked ? now + CONFIG.baggageLogistics.cartRecheck : run && bag.ebsSlot >= 0 ? run.leaveAt : opens;
+    // The booked lift can become unreachable after a physical hold.
+    // Keep admission, cart slot and release unchanged. The ramp consults
+    // stagedAt before every departure, so only the affected cart waits.
+    // Never reapply this to a case already lifted or staged.
+    if (run && !init && assigned && (bag.screening || bag.stage === 'makeUpBelt')
+      && bag.pickupAt === undefined && now >= run.liftAt) {
+      const pier = bag.pierIndex % hall.piers.length;
+      const free = meta.liftFree ??= [];
+      const arrival = bag.screening?.crossing ? earliestPickup(bag.screening) : run.liftAt;
+      const lift = Math.max(run.liftAt, arrival, free[pier] ?? -Infinity);
+      if (lift > run.liftAt + 1e-6) {
+        bag.delayedFrom ??= run.liftAt;
+        run.liftAt = lift;
+      }
+      if (now >= run.liftAt) {
+        bag.pickupAt = run.liftAt;
+        free[pier] = run.liftAt + CONFIG.baggageLogistics.handlerLiftSeconds + CONFIG.baggageLogistics.handlerReturnSeconds;
+      }
+    }
+    if (run && (!assigned || now < run.liftAt) && planCrossing(bag, hall, run, now)) return true;
+    bag.screening = undefined;
     if (now < release) {
       bag.stage = 'earlyStore';
       bag.workerId = null;
@@ -2545,7 +2584,7 @@ export class BaggageLogistics {
       return !visit || (!visit.outboundCancelled && !Number.isFinite(visit.offBlockAt));
     }
     bag.stage = 'makeUpBelt';
-    makeUpPose(hall, pierIdx, run, now, pose);
+    makeUpPose(hall, pierIdx, run, Math.min(now, bag.delayedFrom ?? now), pose);
     this.snapBag(bag, pose.x, pose.y, pose.h, pose.heading, pose.pitch, init);
     bag.onBelt = true;
     bag.cosH = pose.cosH ?? 1;
@@ -2664,6 +2703,16 @@ export class BaggageLogistics {
 
   bag(id: number): TrackedLogisticsBag | undefined {
     return this.bagsMap.get(id);
+  }
+
+  /** Table surface above the lower conveyor in metres, sampled at the
+   * same interpolated time as the case on top. Empty tables rest low. */
+  rackLift(hall: BhsHall, lane: number, end: 'entry' | 'exit', time: number): number {
+    const rack = this.hallMeta.get(hall.id)?.rack;
+    if (!rack) return 0;
+    const table = rack[end][lane];
+    return rack.end <= rack.start ? table.height
+      : lerp(table.previous, table.height, (time - rack.start) / (rack.end - rack.start));
   }
 
   tugs(): readonly ApronTugTrip[] {
