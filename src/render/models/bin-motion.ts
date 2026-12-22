@@ -142,9 +142,10 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
   // While standing on the tread the knee constrains the maximum
   // shoulder height. Fit it before placing the two wrists.
   const standing = !small && !!rig.actor.neck;
-  const early = t>=.056 && t<=.947;
-  if (standing && early) binFeet(rig, root, t, trail, -side*(bay.x-stop), pitch, start, base);
-  let tread = footing && early ? stepUp(rig,root,bay,stop,pitch,footing,trail,t,base,start) : undefined;
+  // Fit the feet before the wrists throughout the turn. Switching
+  // that order mid-reach changed the height of the hand in one frame.
+  if (standing) binFeet(rig, root, t, trail, -side*(bay.x-stop), pitch, start, base);
+  const tread = footing ? stepUp(rig,root,bay,stop,pitch,footing,trail,t,base,start) : undefined;
   const shut = new Vector3(...roller.info.grip!);
   const grip = pulledGrip(roller, new Vector3()).lerp(shut, retract).applyMatrix4(at);
 
@@ -230,18 +231,19 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
       reachLocker(rig,right,turn,trail,flip,followCase+door,rest,point,door ? angle : undefined,near ? turnWrist : 0,cup,z);
     }
   }
-  clearAisle(rig, root, centre, box[5] / 2, trail, t, angle, operate, end * grasp, box[3], box[4], tip, (climbing || standing) && early);
+  clearAisle(rig, root, centre, box[5] / 2, trail, t, angle, operate, end * grasp, box[3], box[4], tip, climbing || standing);
   if (start && t < .048) {
     // Interpolate in the aisle, not in the turning passenger's frame.
     // Otherwise the outgoing stride can sweep sideways through a chair.
     const from = new Matrix4().makeRotationY(-trail * Math.PI / 2 - yaw);
     const weight = progress(t, 0, 0.048);
     for (const [i, bone] of pose.entries()) {
+      // The stance solver already splices from the arriving shoes.
+      if (t && (climbing || standing) && (i===16 || i===17 || i===20 || i===21)) continue;
       const e = bone.elements, prev = start[i].clone().premultiply(from).elements;
       for (let j = 0; j < 16; j++) e[j] = mix(prev[j], e[j], weight);
     }
   }
-  if (standing && !early) binFeet(rig, root, t, trail, -side*(bay.x-stop), pitch, start);
   if (climbing) {
     // Track the load as it crosses eye level. Keep the face beside
     // the rising forearm, with the hat clear of the opposite rail.
@@ -253,7 +255,6 @@ export function binMotion(rig: CabinRig, size: number, roller: Model, at: Matrix
     pivot.premultiply(root.clone().invert()).multiply(root);
     for (const b of [4,5,22,23,24,25,26,27,28,29,30]) if (rig.pose[b]) rig.pose[b].premultiply(pivot);
   }
-  if (footing && !early) tread = stepUp(rig,root,bay,stop,pitch,footing,trail,t,undefined,start);
   if (arriving) approachLid(rig, trail, turn, arriving, turnIn);
   return { pose: rig.finish(), tread, stepped: !!rig.actor.neck, x, z, yaw, open, retract, row: waitAtShelf ? 0 : progress(t, 0.94, 1) };
 }

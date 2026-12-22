@@ -220,6 +220,36 @@ it('rolls the working fingers around the real door skin and stops at the limits 
   expect(gap[1]).toBeLessThan(0.012);
 });
 
+it('keeps the fitted skeleton continuous when the arriving stride gives way to the reach', () => {
+  const cabin = cabinOf(AIRCRAFT.A21N), bays = overheads(cabin, 0).bySeat;
+  const actors = ['passenger-ac425a', 'spectator-d086fe'];
+  const style = personalStyle(-1321);
+  const models = loadModelsFromDisk([...actors, style]);
+  const bag = travelModel(models, style, -1321)!;
+  const at = new Matrix4();
+  let jump = 0;
+  for (const id of actors) {
+    const actor = travellerFace(withClaimMotions(models.get(id)!, 'adult'));
+    const rig = new CabinRig(actor);
+    for (const inbound of [false, true]) for (const label of ['26F', '26A']) {
+      const seat = cabin.seats.find(s => s.label === label)!;
+      const bay = bays.get(seat)!, size = id === actors[0] ? .972 : .94;
+      const sample = (t: number) => {
+        const idle = aisleMotion(rig, actor.info.poses!.pullRightIdle[0], size, bag, at.identity(), 1);
+        const m = binMotion(rig, size, bag, at, bay, seat.x + CONFIG.turnaround.cabin.rowOffset,
+          inbound, t, idle.retract, !inbound);
+        const root = new Matrix4().makeRotationY(m.yaw).setPosition(m.x, 0, m.z).scale(new Vector3().setScalar(size));
+        return [0, 3, 5, 8, 9, 12, 13, 15, 16, 19, 20].map(b => rig.joint(b).applyMatrix4(root));
+      };
+      for (const t of [.048, .056, .072, .135, .917, .94, .947]) {
+        const a = sample(t - .000001), b = sample(t + .000001);
+        a.forEach((p,i) => { jump = Math.max(jump, p.distanceTo(b[i])); });
+      }
+    }
+  }
+  expect(jump).toBeLessThan(.00025);
+});
+
 it('supports the lift with both dressed hands, clears the shelf and can finish facing it on planted feet', () => {
   const cabin = cabinOf(AIRCRAFT.A320), bays = overheads(cabin, 0).bySeat;
   const styles = [...new Set(Array.from({ length: 64 }, (_, i) => personalStyle(-1-i)))];
