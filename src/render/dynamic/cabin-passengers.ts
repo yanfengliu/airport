@@ -301,8 +301,8 @@ export class CabinPassengers {
         const pace = aisleStride(look.size) * (look.child ? 0.76 : 1);
         const cycles = (p.inbound ? -1 : 1) * p.distance / pace + traits.phaseOffset;
         const headroom = aisleHeadroom(route, p.distance);
-        ({ pose, retract } = aisleMotion(file.rig, frame, look.size, roller, this.matrix, 1, cycles,
-          { headroom, stride: p.stride, remaining: route.length - p.distance }));
+        ({ pose, retract } = aisleMotion(file.rig, frame, look.size, roller, this.matrix, 1, p.pivot ? 0 : cycles,
+          p.pivot ? { headroom, stride: 0, remaining: 0 } : { headroom, stride: p.stride, remaining: route.length - p.distance }));
       }
       if (stair !== undefined) {
         let moving = this.steps.get(crowd);
@@ -331,7 +331,16 @@ export class CabinPassengers {
             this.passes.show(at, plane.visit, seat.label);
           }
         }
-        const motion = binMotion(file.rig, look.size, roller, this.matrix, bay, p.x, p.inbound, t, retract);
+        const motion = binMotion(file.rig, look.size, roller, this.matrix, bay, p.x, p.inbound, t, retract, p.waitAtShelf);
+        if (p.waitAtShelf && t > .95) {
+          // The latch has caught. Relax into the same two-foot stance
+          // that starts the sidestep, still facing the seated passengers.
+          const last = motion.pose.slice();
+          const { pose: rest } = aisleMotion(file.rig, frame, look.size, undefined, this.matrix, 1, 0,
+            { headroom: aisleHeadroom(route, p.distance), stride: 0, remaining: 0 });
+          const blend = ease((t-.95)/.05);
+          for (let i=0; i<last.length; i++) motion.pose[i] = last[i] + blend * (rest[i]-last[i]);
+        }
         lockers?.open(seat, motion.open);
         const side = bay.locker.side, forward = -side * motion.x, left = side * motion.z;
         const ax = x + forward * c - left * s, ay = y + forward * s + left * c;
@@ -346,6 +355,12 @@ export class CabinPassengers {
         this.matrix.premultiply(placement(this.origin, x, y, h, facing));
         drawBag(key, style, roller, motion.retract);
         return;
+      } else if (pose && file && p.pivot) {
+        // The turn is built in aircraft coordinates with the feet on
+        // their own pivots. Only rotate by the aircraft heading here.
+        const pivot = { ...p.pivot, rig: file.rig };
+        file.draw(pose, x, y, h, plane.heading, look.outfit, look.size,
+          { seat: route.seat, ahead: p.x - route.seat.x, amount: p.rowBlend!, pivot });
       } else if (pose && file) {
         // Duck and shift the feet into the same fitted stance used by
         // the sideways shuffle, in reverse order when leaving the row.

@@ -111,8 +111,13 @@ export function cabinPassenger(model: Model, child: boolean): Model {
       }
       if (b === 8 || b === 9 || b === 12 || b === 13) p.z = 0.18 + 0.76 * (p.z - 0.18);
     } else {
-      p.x = Math.sign(p.x) * ease(Math.abs(p.x), 0.211, 0.027);
-      if (p.y < 0.46) p.z = -ease(-p.z,-0.319,0.025);
+      // Keep the fitted shoe rigid. Its heel goes back under the lip
+      // of the pan, just like the same shoe in a standing pose.
+      const shoe = model.neck && (b===16 || b===17 || b===20 || b===21);
+      if (!shoe) {
+        p.x = Math.sign(p.x) * ease(Math.abs(p.x), 0.211, 0.027);
+        if (p.y < 0.46) p.z = -ease(-p.z,-0.319,0.025);
+      }
     }
     // A little slack at the collar lets the wearer look down at
     // the buckle without catching the jaw. Keep the badge clip fixed.
@@ -196,5 +201,5 @@ export function cabinPassenger(model: Model, child: boolean): Model {
       }
     }
   }
-  return { ...model, geometry, poses, info: { ...model.info, poses: { sit: [0,count] } } };
+  return { ...model, geometry, poses, foldedLegs: pose.slice(14,22), info: { ...model.info, poses: { sit: [0,count] } } };
 }

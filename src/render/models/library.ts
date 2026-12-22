@@ -63,6 +63,8 @@ export interface Model {
   lining?: THREE.Uint8BufferAttribute;
   /** Rings of neck vertices from the head down, for the seated pose. */
   neck?: { first: number; count: number };
+  /** Bind-to-seat transforms of thighs through toes, starting at joint 14. */
+  foldedLegs?: readonly THREE.Matrix4[];
 }
 
 export type Models = ReadonlyMap<string, Model>;

@@ -249,6 +249,17 @@ export const CONFIG = {
       belt: { fastenAfter: [0.65, 3.2], releaseBefore: [2, 25], motion: 1.85 },
       /** Clear the aisle into an empty row, then lower onto the cushion. */
       enterRow: 2.4, sit: 1.15, shuffle: 0.52, rowOffset: 0.40, corner: 0.36,
+      /** Seconds. Fitted to the four seat interference situations in
+       * Schultz (2018), fig. 12. The components are estimates.
+       * A pivot has two footfalls. The same pace applies on return. */
+      exchange: {
+        entrySpread: .92, pivot: [.83, 1.06],
+        /** The next neighbour starts unbuckling as the aisle seat clears. */
+        anticipate: [.12, .96],
+        /** Confirm both people are clear, then let them back one by one.
+         * Sitting is the fraction of the window passenger's descent. */
+        invite: [.25, 1.12], pass: [.12, .56], sitting: .50,
+      },
       /** Move towards the nose after clearing the door frame. Keep the
        * outside line until turning into the aisle, then centre the feet. */
       entry: { offset: 0.14, taper: 0.50 },

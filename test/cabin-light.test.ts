@@ -44,8 +44,8 @@ it('lights seats, people and telescoping cases from the same strips as the cabin
     layer.group.getObjectByName('cabin-travellers')!.traverseVisible(o => {
       if (o instanceof InstancedMesh && o.count && (o.geometry.hasAttribute('look') || o.geometry.hasAttribute('pullSlide'))) meshes.push(o);
     });
-    const moving = 'passage';
-    expect(meshes.map(m => m.name.split('-')[0]).sort()).toEqual(['cabin', 'cabin', moving, 'row'].sort());
+    // A settled traveller has a live hand pose even away from the belt.
+    expect(meshes.map(m => m.name.split('-')[0]).sort()).toEqual(['cabin', 'cabin', 'gesture', 'passage']);
     for (const mesh of meshes) {
       const material = mesh.material as Material;
       const structure = mesh.name === 'cabin-floor';

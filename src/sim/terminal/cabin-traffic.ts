@@ -220,6 +220,10 @@ export interface BoardingPassenger extends Occupant {
   /** Metres per second in the preceding interval, after leaving the bridge. */
   priorSpeed?: number;
   atRow: number;
+  /** Seconds until this passenger clears an empty aisle. */
+  entryTime: number;
+  /** Time for a two-foot pivot over one place in the aisle. */
+  stepTime: number;
   /** Extra aisle pause after stowing while seated row-mate(s) stand up and step into the aisle. */
   yieldDelay?: number;
   /** People already admitted between the traveller and the aisle. */
@@ -237,7 +241,7 @@ export interface BoardingPassenger extends Occupant {
 const { rollerSpacing } = CONFIG.turnaround.bridge;
 const spare = cfg.laneGap - BRIDGE_FILE_SPACING;
 const { stowing } = cfg;
-export const rowStepTime = cfg.rowSpacing / cfg.aisleSpeed;
+const transfer = cfg.exchange;
 
 function depthOf(route: CabinRoute): number {
   return Math.abs(route.seat.y - route.seat.aisle);
@@ -376,6 +380,8 @@ export class BoardingCabin {
       const g = route.seat.boardingGroup;
       this.passengers.push({
         ...occupant(party, 0, route, 0, 0),
+        entryTime: cfg.enterRow,
+        stepTime: cfg.rowSpacing / cfg.aisleSpeed,
         atRow: -Infinity,
         previous: route.length,
         distance: route.length,
@@ -395,8 +401,15 @@ export class BoardingCabin {
       const path = routes[member];
       const bag = member < party.bags ? stowSeconds(this.stream) : 0;
       const seat = occupant(party, member, path, bag, this.belts.range(...cfg.belt.fastenAfter));
+      // The pace of each booking is independent of luggage and the
+      // number of encounters elsewhere in the cabin.
+      const pace = this.stream.fork('row ' + party.serial + '/' + member);
+      const extra = pace.range(-transfer.entrySpread, transfer.entrySpread);
       const rider: BoardingPassenger = {
         ...seat,
+        rowTime: seat.rowTime + extra,
+        entryTime: cfg.enterRow + extra,
+        stepTime: pace.range(...transfer.pivot),
         previous: 0,
         distance: 0,
         atRow: Infinity,
@@ -425,20 +438,23 @@ export class BoardingCabin {
     const blockers = p.blockers;
     if (!blockers) return;
     blockers.sort((a, b) => depthOf(a.route) - depthOf(b.route));
+    const turn = p.stepTime, several = blockers.length > 1;
+    const reactions = this.stream.fork('response ' + p.party.serial + '/' + p.member);
     const moves: RowYield[] = [];
-    let open = stowDone, edgeFree = stowDone;
+    let open = stowDone, request = stowDone, edgeFree = stowDone;
     for (const [i, b] of blockers.entries()) {
       const seated = b.yields?.at(-1)?.end ?? b.atRow + b.bagTime + (b.yieldDelay ?? 0) + b.rowTime + cfg.sit;
-      const start = Math.max(stowDone, seated);
+      const start = Math.max(request, seated);
       const belt = Math.max(0, Math.min(1, (start - seated - b.beltWait) / cfg.belt.motion));
       const cross = depthOf(b.route) / cfg.shuffle;
       const riseAt = Math.max(start + cfg.belt.motion * belt, edgeFree - cross - cfg.sit);
       const edgeAt = riseAt + cfg.sit + cross;
       const stepX = -(blockers.length - i) * cfg.rowSpacing;
-      const outAt = edgeAt - stepX / cfg.aisleSpeed;
+      const outAt = edgeAt + turn * (blockers.length - i);
       // Leave room to pivot into the aisle before the next person moves
       // sideways from the middle seat.
-      edgeFree = edgeAt + rowStepTime + cross;
+      edgeFree = edgeAt + turn + cross;
+      request = edgeAt - reactions.range(...transfer.anticipate);
       open = Math.max(open, outAt);
       const move = { start, belt, riseAt, edgeAt, outAt, stepX, returnAt: 0, backAt: 0, end: 0 };
       (b.yields ??= []).push(move);
@@ -446,14 +462,17 @@ export class BoardingCabin {
     }
     // The new arrival took a pace towards the nose, away from the row.
     // Walk back to the entrance before turning in.
-    p.yieldDelay = open + rowStepTime - stowDone;
-    let next = stowDone + p.yieldDelay + cfg.enterRow;
+    p.yieldDelay = open + turn + (several ? reactions.range(...transfer.invite) : 0) - stowDone;
+    // With two neighbours in the file the middle passenger waits for
+    // the window passenger to start sitting before stepping back in.
+    // A single neighbour can follow once there is space to turn.
+    let next = stowDone + p.yieldDelay + (several ? p.rowTime + cfg.sit * transfer.sitting : p.entryTime);
     for (let i = moves.length - 1; i >= 0; i--) {
       const move = moves[i];
       move.returnAt = next;
-      move.backAt = next - move.stepX / cfg.aisleSpeed;
+      move.backAt = next + turn * (moves.length - i);
       move.end = move.backAt + depthOf(blockers[i].route) / cfg.shuffle + cfg.sit;
-      next += cfg.rowSpacing / cfg.shuffle;
+      next = move.end - cfg.sit + reactions.range(...transfer.pass);
       p.clearAt = Math.max(p.clearAt ?? -Infinity, move.end - cfg.sit);
       this.yieldUntil = Math.max(this.yieldUntil, move.end);
     }
@@ -516,7 +535,7 @@ export class BoardingCabin {
         continue;
       }
       this.walking[keep++] = p;
-      if (!occupied && elapsed >= cfg.enterRow) continue;
+      if (!occupied && elapsed >= p.entryTime) continue;
       ahead[lane] = p;
       // On the straight the queue can close up by the amount just
       // reserved, keeping at least the ordinary bridge spacing.

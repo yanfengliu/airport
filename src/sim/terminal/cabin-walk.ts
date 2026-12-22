@@ -4,7 +4,7 @@
 import type { Aircraft } from '../airside/aircraft.ts';
 import { CONFIG } from '../config.ts';
 import { inAisle } from './cabin-route.ts';
-import { rowStepTime, type BoardingCabin, type BoardingPassenger, type CabinParty, type LandingCabin, type Occupant } from './cabin-traffic.ts';
+import type { BoardingCabin, BoardingPassenger, CabinParty, LandingCabin, Occupant } from './cabin-traffic.ts';
 import { BRIDGE_FLOW, type People } from './people.ts';
 
 const cfg = CONFIG.turnaround.cabin;
@@ -43,6 +43,10 @@ export interface CabinWalker {
   yieldingRow?: boolean;
   /** Blend between the open aisle and the fitted sideways stance at the aisle mouth. */
   rowBlend?: number;
+  /** Progress along the same reserved step out of the row and back. */
+  pivot?: { stepX: number; progress: number; fromShelf: boolean };
+  /** Face the locker until the neighbours clear, even after closing it. */
+  waitAtShelf?: boolean;
   bag: boolean;
 }
 
@@ -53,13 +57,14 @@ export function inLocker(p: CabinWalker): boolean {
 
 /** From the fitted sideways stance, step along the aisle, turn towards
  * the row, then reverse the same path. Both directions use walking feet. */
-function stepAside(rider: Occupant, distance: number, u: number, stepX: number, waiting: boolean): CabinWalker {
+function stepAside(rider: Occupant, distance: number, u: number, stepX: number, waiting: boolean, fromShelf=false): CabinWalker {
   const { seat, legs } = rider.route;
   const shift = smooth(u), x = seat.x + cfg.rowOffset + stepX * shift;
-  const face = Math.sign(seat.y - seat.aisle) * Math.PI / 2 * shift;
+  const face = Math.sign(seat.y - seat.aisle) * Math.PI / 2 * (fromShelf ? 1 : shift);
   const walking = u > 0 && u < 1;
   return { rider, inbound: false, x, y: seat.aisle, h: legs.at(-1)!.h, face, walking,
-    rowBlend: 1 - smooth(Math.abs(stepX) * shift / cfg.rowSpacing), distance: distance - stepX * shift,
+    pivot: { stepX, progress: Math.max(0, Math.min(1, u)), fromShelf },
+    rowBlend: fromShelf ? 0 : 1 - smooth(Math.abs(stepX) * shift / cfg.rowSpacing), distance: distance - stepX * shift,
     stride: walking ? Math.sin(Math.PI * u) : 0, bag: false, waitingForRow: waiting, yieldingRow: !waiting };
 }
 
@@ -126,8 +131,9 @@ function place(cabin: OpenCabin, rider: Occupant, inbound: boolean, distance: nu
   }
   // Outbound passenger has finished stowing their bag and is waiting in the aisle while row-mate(s) step out.
   if (!inbound && yieldDelay > 0 && elapsed >= bagTime) {
-    const along = Math.min(elapsed - bagTime, -across) / rowStepTime;
-    draw(stepAside(rider, distance, along, cfg.rowSpacing, true));
+    const turn = boarder!.stepTime;
+    const along = Math.min(elapsed - bagTime, -across) / turn;
+    draw(stepAside(rider, distance, along, cfg.rowSpacing, true, bagTime > 0 && elapsed - bagTime < turn));
     return;
   }
   const pose = inAisle(route, distance);
@@ -135,15 +141,16 @@ function place(cabin: OpenCabin, rider: Occupant, inbound: boolean, distance: nu
   // Travellers with a roller keep it directly behind them until they
   // stop. The turn at the bin is part of the lift.
   const side = Math.sign(seat.y - seat.aisle);
+  const waitAtShelf = !!boarder?.blockers && bagTime > 0;
   if (elapsed >= 0) {
-    pose.face = side * Math.PI / 2 * (1 - smooth((elapsed - bagTime + 0.65) / 0.65));
+    pose.face = side * Math.PI / 2 * (waitAtShelf ? 1 : 1 - smooth((elapsed - bagTime + 0.65) / 0.65));
   } else if (!bagTime && distance > route.length - cfg.stowing.turn) {
     const turn = !inbound ? -side * Math.PI : Math.atan2(-Math.sin(pose.face), Math.cos(pose.face));
     pose.face += turn * smooth(1 - (route.length - distance) / cfg.stowing.turn);
   }
   const atBin = elapsed >= 0 ? (inbound ? bagTime - elapsed : elapsed) : undefined;
   const bag = bagTime > 0;
-  draw({ rider, inbound, ...pose, distance, walking, stride, atBin, bag });
+  draw({ rider, inbound, ...pose, distance, walking, stride, atBin, bag, waitAtShelf });
 }
 
 export function cabinWalk(cabin: OpenCabin, people: People, time: number, alpha: number,

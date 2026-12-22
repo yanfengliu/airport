@@ -1,5 +1,6 @@
 import { BufferGeometry, Float32BufferAttribute, type Material } from 'three';
 import { rowSample, sampleRow } from '../models/cabin-motion.ts';
+import { pivotRow, type RowPivot } from '../models/cabin-turn.ts';
 import { Crowd, outfitTable, type Model } from '../models/library.ts';
 import type { CabinSeat } from '../../shared/cabin.ts';
 
@@ -12,6 +13,7 @@ export interface RowTransfer {
   amount: number;
   /** Walk direction relative to the nose during the turn, in radians. */
   yaw?: number;
+  pivot?: RowPivot;
 }
 
 function rowMaterial(material: Material, portrait: boolean): void {
@@ -99,6 +101,12 @@ export class CabinActors extends Crowd {
     if (row) {
       const fitted = this.fitted!, { seat } = row;
       const target = rowSample(fitted, size, 1, seat.aisle - seat.y);
+      if (row.pivot && fitted.foldedLegs) {
+        sampleRow(fitted, target, data, (frame + 1) * pose.length);
+        pivotRow(data, frame, fitted, seat, size, target.size, row.pivot);
+        this.add(x, y, h, face, frame, outfit, size, 0, -row.amount);
+        return;
+      }
       // Pivot the crouch three quarters towards the nose about its own hips.
       // Rotating the whole distance to the seat sweeps the passenger
       // sideways into the seat ahead. Convert back to the walker's frame.

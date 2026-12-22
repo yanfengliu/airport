@@ -15,22 +15,22 @@ const USAGE = `node tools/visual/boarding-replay.mjs [options]
   --build DIR    Existing production build (default dist). Never runs a build.
   --out DIR      New folder (default artifacts/gallery-work/boarding-<timestamp>)
   --views LIST   Comma-separated cameras (default wide,seat,oblique)
-  --times LIST   PNGs at elapsed seconds (default 0,2,7,9,11.5,13.5,16,20)
+  --times LIST   PNGs at elapsed seconds (default 0,2,4,9,13.5,16,18,22,28)
   --video        Also encode a continuous 25 fps WebM for each camera
   --gate ID      Stand with a boarding flight (default A12)
   --seat ID      Traveler entering a row with seated neighbors (default 26F)
   --seed N       Airport seed (default 7)
   --start HH:MM  Airport opening time (default 08:30)
-  --offset SEC   Follow the seat during this lead-in before recording (default 0)
-  --duration SEC Length of the segment (default 20)
-  --pause SEC    Pause and resume at this point (default 11.5)
+  --offset SEC   Follow the seat during this lead-in before recording (default 9)
+  --duration SEC Length of the segment (default 28)
+  --pause SEC    Pause and resume at this point (default halfway)
   --yaw DEGREES  Change the oblique camera's yaw across the aisle (default -25)
   --help         Print this message
 
 Examples
-  --views seat --times 11.5,13.5
+  --views seat --times 13,14.5,17.6
   --views wide,seat --video
-  --gate C11 --seat 4A --offset 9 --pause 11 --views wide
+  --gate C11 --seat 1A --offset 0 --duration 20 --views wide
 
 Choose a time when the seat is on the door strip, or start earlier and
 use --offset. Allow time for everyone in the row to sit before the end.
@@ -40,7 +40,7 @@ const { values } = parseArgs({ options: {
   views: { type: 'string', default: 'wide,seat,oblique' }, times: { type: 'string' },
   gate: { type: 'string', default: 'A12' }, seat: { type: 'string', default: '26F' },
   start: { type: 'string', default: '08:30' }, seed: { type: 'string', default: '7' },
-  duration: { type: 'string', default: '20' }, offset: { type: 'string', default: '0' },
+  duration: { type: 'string', default: '28' }, offset: { type: 'string', default: '9' },
   pause: { type: 'string' }, yaw: { type: 'string', default: '-25' },
 } });
 if (values.help) { console.log(USAGE); process.exit(0); }
@@ -55,7 +55,7 @@ const { gate, seat, start: clock } = values;
 const seed = Number(values.seed);
 const milliseconds = s => Math.round(Number(s) * 1000);
 const end = milliseconds(values.duration), offset = milliseconds(values.offset);
-const pause = values.pause ? milliseconds(values.pause) : Math.round(end * 0.575);
+const pause = values.pause ? milliseconds(values.pause) : Math.round(end * 0.5);
 assert(/^([01]\d|2[0-3]):[0-5]\d$/.test(clock), 'Expected a 24-hour opening time, HH:MM');
 assert(/^[A-Z]\d+[A-Z]?$/.test(gate) && /^\d+[A-Z]$/.test(seat), 'Expected a gate and seat, e.g. A12 and 26F');
 assert(Number.isSafeInteger(seed) && seed > 0, 'Expected a positive integer seed');
@@ -75,7 +75,7 @@ const cameras = {
 const views = [...new Set(values.views.split(','))];
 for (const name of views) assert(Object.hasOwn(cameras, name), 'Unknown camera ' + name);
 const stills = new Set(values.times ? values.times.split(',').map(milliseconds)
-  : [0, 0.1, 0.35, 0.45, 0.575, 0.675, 0.8, 1].map(f => Math.round(end * f)));
+  : [0, 2, 4, 9, 13.5, 16, 18, 22, 28].map(t => Math.round(end*t/28)));
 for (const ms of stills) assert(ms >= 0 && ms <= end, 'Each still must fall within the segment');
 const times = new Set([0, pause, end, ...stills]);
 // Observe the exchange even if the requested stills and pause both fall
@@ -225,7 +225,8 @@ function sample({ step, tick, seats, still, film, detail }) {
     const p = sim.terminals.onBoard(party.serial, member, poseTime).walker;
     const phase = p.atBin !== undefined ? 'stowing' : p.waitingForRow ? 'waiting' : p.yieldingRow ? 'making room'
       : p.atSeat !== undefined ? 'seated' : p.rise !== undefined ? 'entering row' : 'aisle';
-    row[seat] = { phase, x: p.x, y: p.y, rise: p.rise, belt: p.belt };
+    row[seat] = { phase, x: p.x, y: p.y, floor: plane.alt + p.h, face: p.face, rise: p.rise, belt: p.belt,
+      bin: p.atBin, step: p.pivot?.progress, moving: p.walking };
   }
   const meta = { time, poseTime, speed, row, seated: out.settled, exposure: stage.renderer.toneMappingExposure };
   const canvas = stage.renderer.domElement;
