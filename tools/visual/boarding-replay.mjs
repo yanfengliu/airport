@@ -148,6 +148,7 @@ async function frameCamera(page, lens) {
       seed: sim.seed, speed, time: s.time(), heading: plane.heading, seat: seat.label,
       side: Math.sign(seat.y - seat.aisle), blockers: (target.blockers ?? []).map(p => p.route.seat.label),
       plane: { x: plane.x, y: plane.y }, rowX: seat.x, aisle: seat.aisle,
+      door: out.entered.map(p => ({ seat: p.route.seat.label, serial: p.party.serial, member: p.member })),
       entered: out.entered.slice(-8).map(p => p.route.seat.label), view: s.view(),
       tick: (sim.time - sim.startTime) / sim.steps, hudHidden: !!document.querySelector('.hud-hidden'),
     };
@@ -225,7 +226,7 @@ function sample({ step, tick, seats, still, film, detail }) {
     const p = sim.terminals.onBoard(party.serial, member, poseTime).walker;
     const phase = p.atBin !== undefined ? 'stowing' : p.waitingForRow ? 'waiting' : p.yieldingRow ? 'making room'
       : p.atSeat !== undefined ? 'seated' : p.rise !== undefined ? 'entering row' : 'aisle';
-    row[seat] = { phase, x: p.x, y: p.y, floor: plane.alt + p.h, face: p.face, rise: p.rise, belt: p.belt,
+    row[seat] = { serial: party.serial, member, phase, x: p.x, y: p.y, floor: plane.alt + p.h, face: p.face, rise: p.rise, belt: p.belt,
       bin: p.atBin, step: p.pivot?.progress, moving: p.walking };
   }
   const meta = { time, poseTime, speed, row, seated: out.settled, exposure: stage.renderer.toneMappingExposure };
@@ -245,6 +246,7 @@ function sample({ step, tick, seats, still, film, detail }) {
 async function take(page, name, writeFrame) {
   const camera = await frameCamera(page, cameras[name]);
   const frames = [];
+  let pausedSample;
   const { tick, blockers } = camera.anchor;
   const seats = [...blockers, seat];
   await page.keyboard.press('Space');
@@ -265,6 +267,7 @@ async function take(page, name, writeFrame) {
       assert.equal(paused.meta.speed, 0);
       assert.deepEqual(paused.meta.row, meta.row);
       assert.equal(paused.meta.time, meta.time);
+      pausedSample = { ms, heldMs: 750, ...paused.meta };
       await page.keyboard.press('Space');
     }
     const base = name + '-' + String(ms).padStart(5, '0');
@@ -285,7 +288,7 @@ async function take(page, name, writeFrame) {
   }
   assert(Object.values(frames.at(-1).row).every(p => p.phase === 'seated'), 'The row did not settle. Increase --duration.');
   console.log(name, stills.size, 'stills,', count, 'video frames,', camera.quality.gpu);
-  return { camera, frames };
+  return { camera, frames, pausedSample };
 }
 
 const errors = [];
