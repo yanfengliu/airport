@@ -5,6 +5,8 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type { CabinDeck, CabinSeat } from '../../shared/cabin.ts';
 import { MeshBuilder, rgb, shade } from '../builder.ts';
+import { seatCover, upholstery } from './seat-upholstery.ts';
+import { economyFittings } from './seat-fittings.ts';
 
 const hard = new THREE.BoxGeometry();
 const soft = new RoundedBoxGeometry(1, 1, 1, 1, 0.08);
@@ -34,7 +36,7 @@ export class CabinParts extends MeshBuilder {
   }
 }
 
-const SHELL = 0x253343, CLOTH = 0x325272, SEAM = 0x54789a, ALLOY = 0x9aa6b1;
+const SHELL = 0x253343, ALLOY = 0x9aa6b1;
 const WALNUT = 0x5c3e2a, WALNUT_TOP = 0x6f4c34, CHAMPAGNE = 0xcfb27c, IVORY = 0xe9e2d4;
 const SLATE_OUT = 0x2b3a4b, PEARL_IN = 0xd6dde2, BRONZE = 0xc2a26b, SCREEN_BG = 0x101e2b, SCREEN_GLOW = 0x274a6b;
 
@@ -54,27 +56,6 @@ function seatGeometry(seat: CabinSeat): THREE.BufferGeometry {
   const bay = Math.min(width, isFirstSuite ? 0.74 : isBizPod ? 0.68 : isDomFirst ? 0.62 : isPrem ? 0.58 : 0.56);
   const cushion = bay - 0.058;
 
-  const cloth = isFirstSuite ? 0x7d4c32
-    : isDomFirst ? 0x5d2e38
-    : isBiz ? 0x1e3550
-    : isPrem ? 0x1e5c6b
-    : economyPlus ? 0x274d7a
-    : CLOTH;
-  const piping = isFirstSuite ? 0xdcc29a
-    : isDomFirst ? 0xd4b47c
-    : isBiz ? BRONZE
-    : isPrem ? 0x67b1b8
-    : economyPlus ? 0x68b4e2
-    : SEAM;
-  const headBase = isFirstSuite ? 0x653b25
-    : isDomFirst ? 0x452028
-    : isBiz ? 0x16283e
-    : isPrem ? 0x164452
-    : economyPlus ? 0x1d3b5f
-    : 0x243e59;
-  const antimacassar = isFirst ? 0xf3ece0 : isBiz ? 0xe3e7ea : isPrem ? 0xdfeaeb : economyPlus ? 0xd6eaf5 : 0xc4d7e0;
-  const shellHex = isFirstSuite ? WALNUT : isDomFirst ? 0x3b2c2a : isBiz ? SLATE_OUT : SHELL;
-
   // Floor rails, braced cross beam and under-seat frame.
   b.block(0.05, 0, 0.307, 0.105, width - 0.02, 0.069, isFirstSuite ? WALNUT : 0x4a535b);
   for (const side of [-1, 1]) {
@@ -82,6 +63,16 @@ function seatGeometry(seat: CabinSeat): THREE.BufferGeometry {
     b.block(0.06, y, 0.015, 0.345, 0.038, 0.03, 0x56616b);
     b.block(0.057, y, 0.16, 0.071, 0.037, 0.29, isFirst ? CHAMPAGNE : ALLOY, 0, 0.25);
   }
+  if (cabinClass === 'economy') {
+    upholstery(b, cushion, economyPlus);
+    economyFittings(b, seat, bay, cushion);
+    return b.build();
+  }
+  const cloth = isFirstSuite ? 0x7d4c32 : isDomFirst ? 0x5d2e38 : isBiz ? 0x1e3550 : 0x1e5c6b;
+  const piping = isFirstSuite ? 0xdcc29a : isDomFirst ? 0xd4b47c : isBiz ? BRONZE : 0x67b1b8;
+  const headBase = isFirstSuite ? 0x653b25 : isDomFirst ? 0x452028 : isBiz ? 0x16283e : 0x164452;
+  const antimacassar = isFirst ? 0xf3ece0 : isBiz ? 0xe3e7ea : 0xdfeaeb;
+  const shellHex = isFirstSuite ? WALNUT : isDomFirst ? 0x3b2c2a : isBiz ? SLATE_OUT : SHELL;
   b.block(0.069, 0, 0.355, 0.439, cushion + 0.009, 0.059, shellHex, 0.019);
   b.block(0.075, 0, 0.408, 0.46, cushion, 0.084, cloth, 0.036);
 
@@ -125,7 +116,7 @@ function seatGeometry(seat: CabinSeat): THREE.BufferGeometry {
       back(-0.095, 0, 0.74, 0.018, cushion * 0.84, 0.23, isDomFirst ? WALNUT : 0x263848, 0.008);
       back(-0.106, 0, 0.56, 0.032, cushion * 0.82, 0.18, isDomFirst ? 0x452028 : 0x182636, 0.014);
     } else {
-      // Economy: compact IFE screen, folding tray table, latch and safety card in stretch pocket.
+      // A non-suite business seat still carries the original entertainment display.
       back(-0.095, 0, 1.06, 0.014, cushion * 0.58, 0.15, SCREEN_BG, 0.007);
       back(-0.103, 0, 1.06, 0.005, cushion * 0.51, 0.12, SCREEN_GLOW, 0.003);
       back(-0.095, 0, 0.835, 0.017, cushion * 0.87, 0.255, 0x101e2b, 0.008);
@@ -139,7 +130,7 @@ function seatGeometry(seat: CabinSeat): THREE.BufferGeometry {
   }
 
   // Armrests: fixed solid cocktail-top arms on Domestic First & Premium Economy; plush arms on suites;
-  // slim shared flip-up arms in Economy. Keep outer arms strictly inside seat width.
+  // keep outer arms strictly inside seat width.
   for (const side of [-1, 1]) {
     const end = side === 1 ? seat.left : seat.right;
     if (!end && side === -1 && width === bay) continue;
@@ -243,7 +234,8 @@ export function cabinSeats(deck: CabinDeck, material: THREE.Material): THREE.Ins
     groups.get(key)!.push(s);
   }
   return [...groups.values()].map(seats => {
-    const mesh = new THREE.InstancedMesh(seatGeometry(seats[0]), material, seats.length);
+    const finish = seats[0].cabinClass === 'economy' ? seatCover(material) : material;
+    const mesh = new THREE.InstancedMesh(seatGeometry(seats[0]), finish, seats.length);
     mesh.name = 'cabin-seats-' + seats[0].cabinClass + '-' + seats[0].label;
     const matrix = new THREE.Matrix4();
     seats.forEach((seat, i) => mesh.setMatrixAt(i, matrix.makeTranslation(seat.x, 0, -seat.y)));
