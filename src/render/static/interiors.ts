@@ -44,6 +44,8 @@ import { baggageServiceFaces, baggageServicePanels } from './baggage-service.ts'
 import { galleryEntrances } from './gallery-entrances.ts';
 import { customsSigns } from './customs-signs.ts';
 import { connectionSigns } from './connection-signs.ts';
+import { checkinCounters, deskWall } from './checkin-desk.ts';
+import { checkinQueues } from './checkin-queue.ts';
 import { merchandiseGlass, merchandisePlacement, shopMerchandise } from './shop-merchandise.ts';
 import { reserveShopRegisters, shopRegisters } from './shop-register.ts';
 import { HEADER_HEIGHT, shopSections, type ShopFront } from './shop-section.ts';
@@ -351,7 +353,7 @@ function glassWalls(glass: MeshBuilder, frame: MeshBuilder, pieces: readonly Sta
   }
 }
 
-type Placed = { x: number; y: number; h: number; facing: number; sx?: number; sy?: number; sz?: number; tilt?: number };
+type Placed = { x: number; y: number; h: number; facing: number; sx?: number; sy?: number; sz?: number; tilt?: number; desk?: Fitting };
 
 /** The box round a ring: west, south, east and north. */
 function boxOfRing(ring: readonly number[]): [number, number, number, number] {
@@ -425,6 +427,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   /** What is drawn only when the camera is near: the fittings, and the faces of the signs. */
   const detail: THREE.Object3D[] = [];
   let declarations: ReturnType<typeof customsSigns> = null;
+  const counters: Partial<Record<'up' | 'down', ReturnType<typeof checkinCounters>>> = {};
   let displays: ReturnType<typeof claimDisplays> = null;
   let readers: ReturnType<typeof boardingReaders> = null;
   let cups: CafeCups | undefined;
@@ -706,6 +709,13 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
   /** What the simulation lays out on one level: the library's models where it has them, made here where not. */
   const fittingsOf = (lv: 'up' | 'down'): void => {
     const placed = new Map<string, Placed[]>();
+    const desk = model(MODEL_OF.desk!);
+    const checkin = desk ? checkinCounters(terminals, lv === 'down', desk.geometry) : null;
+    if (checkin) {
+      counters[lv] = checkin;
+      groups[lv].add(checkin.mesh);
+      detail.push(checkin.mesh);
+    }
     const at = (id: string, p: Placed): void => {
       const list = placed.get(id) ?? [];
       list.push(p);
@@ -750,13 +760,13 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       }
       if (m) {
         const [sx, sy, sz] = m.info.size;
-        at(m.info.id, { x: f.x, y: f.y, h, facing, sx: f.length / sx, sy: f.height / sy, sz: f.width / sz });
+        const placement: Placed = { x: f.x, y: f.y, h, facing, sx: f.length / sx, sy: f.height / sy, sz: f.width / sz };
+        if (f.kind === 'desk') placement.desk = f;
+        at(m.info.id, placement);
         return;
       }
       if (f.kind === 'backwall') {
-        const c = f.tint >= 0 ? BRAND[f.tint] : NO_BRAND;
-        box(b, f.x, f.y, h, h + f.height - 0.4, f.length / 2, f.width / 2, f.heading, rgb(0xe4e2dd), rgb(0xd0cdc6));
-        box(b, f.x, f.y, h + f.height - 0.4, h + f.height, f.length / 2, f.width / 2 + 0.02, f.heading, c, shade(c, 0.8));
+        deskWall(b, f, h, lv === 'down' ? rgb(0x203747) : f.tint >= 0 ? BRAND[f.tint] : NO_BRAND);
       } else if (f.kind === 'bins') {
         // A stack of grey trays.
         box(b, f.x, f.y, h, h + f.height, f.length / 2, f.width / 2, f.heading, rgb(0x8f959c), rgb(0x6f757c));
@@ -877,12 +887,18 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
     // The baggage service offices' panels and doors.
     if (lv === 'down') baggageServicePanels(own, fittings.baggageServices, serviceLevel);
 
-    // Stanchions along every rope, stretched a little to fit each run.
+    // The check-in lines have individual junction posts. Keep the
+    // catalogue runs for the other queues on this level.
     const stanchion = model(STANCHIONS);
     if (stanchion) {
+      const fitted = checkinQueues(terminals, lv === 'down', stanchion.geometry);
+      if (fitted) {
+        groups[lv].add(fitted.mesh);
+        detail.push(fitted.mesh);
+      }
       const length = stanchion.info.size[0];
       for (const rope of fittings.ropes) {
-        if (level(rope.floor) !== lv) continue;
+        if (level(rope.floor) !== lv || fitted?.served.has(rope)) continue;
         const h = plan.heightAt(rope.floor, rope.pts[0], rope.pts[1]);
         for (let i = 2; i < rope.pts.length; i += 2) {
           const [x0, y0, x1, y1] = [rope.pts[i - 2], rope.pts[i - 1], rope.pts[i], rope.pts[i + 1]];
@@ -944,6 +960,7 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       }
       for (const [key, tile] of tiles) {
         const mesh = propInstances(m, flat, tile, `interior-${lv}-${id}-${key}`);
+        if (id === MODEL_OF.desk) checkin?.fit(mesh, tile.map(p => p.desk!));
         if (table) mesh.geometry = table.furniture;
         if (surfaces) {
           mesh.geometry = surfaces.geometry;
@@ -1066,6 +1083,8 @@ export function buildInteriors(layout: Layout, terminals: Terminals, models: Mod
       if (groups.down.visible) sections.down?.(eye, focus);
       const near = cameraDistance <= DETAIL_DISTANCE;
       for (const mesh of detail) mesh.visible = near;
+      if (near && groups.up.visible) counters.up?.update(world, time);
+      if (near && groups.down.visible) counters.down?.update(world, time);
       if (near && groups.up.visible) readers?.update(world, time);
       if (near && groups.down.visible) {
         declarations?.update(world);
