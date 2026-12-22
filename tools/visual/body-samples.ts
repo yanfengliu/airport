@@ -19,12 +19,13 @@ import { withClaimMotions } from '../../src/render/models/claim-motion.ts';
 import { personalStyle, travelModel } from '../../src/render/models/luggage.ts';
 import { travellerFace } from '../../src/render/models/traveller-face.ts';
 import { loadModelsFromDisk } from '../../test/helpers/models.ts';
+import { boarding } from './flight-scenes.ts';
 import { stanceProbe, type Stance } from './body-stance.ts';
 import { bodyContact } from './body-contact.ts';
 
 const cabin = cabinOf(AIRCRAFT.A21N), cfg = CONFIG.turnaround.cabin;
-// Fixed measurements from the 08:30 seed 7 A12 opening. The replay
-// begins nine seconds later. Retain the full reach before that cut.
+// Preserve the first reach before the recording starts. In that first
+// camera frame the traveller has been at 26F for 18.5 seconds.
 const lift = { actor: 'passenger-ac425a', size: 0.972, seat: '26F', key: -1321,
   duration: BIN_ACTION, step: 0.9372785315220244 };
 export interface BodyTrial {
@@ -40,7 +41,7 @@ export interface BodyTrial {
   alreadyOpen?: boolean;
 }
 export const bodyTrials: BodyTrial[] = [
-  { ...lift, name: 'A12 26F', offset: 23.593431895605 - 10 - 9 - BIN_ACTION },
+  { ...lift, name: 'A12 26F', offset: boarding.atRow + boarding.bagTime + CONFIG.dt - boarding.lead - BIN_ACTION },
   { ...lift, name: 'faster lift', duration: cfg.quickStow[1], offset: 0 },
   { ...lift, name: 'short reach', actor: 'spectator-d086fe', size: 0.94, seat: '26A', key: -1, offset: 0 },
 ];
@@ -89,10 +90,8 @@ function stage(t: number): string {
   return 'lower arms';
 }
 
-export function sampleBodyMotion(trial: BodyTrial, hz: 30 | 60, withStance = false): BodyFrame[] {
-  const { actor, key, size, duration, inbound = false } = trial;
-  const lid = inbound ? trial.alreadyOpen ? 'none' : 'raise' : 'both';
-  const step = inbound ? 0 : trial.step;
+export function bodyRig(trial: BodyTrial) {
+  const { actor, key } = trial;
   const style = personalStyle(key);
   const models = loadModelsFromDisk([actor, style]);
   const roller = travelModel(models, style, key);
@@ -102,6 +101,16 @@ export function sampleBodyMotion(trial: BodyTrial, hz: 30 | 60, withStance = fal
   const bay = overheads(cabin, 0).bySeat.get(seat)!;
   const model = travellerFace(withClaimMotions(models.get(actor)!, 'adult'));
   const rig = new CabinRig(model), fitted = withCabinMotion(cabinPassenger(model, false));
+  const frame = model.info.poses!.pullRightIdle[0];
+  const fit = { headroom: aisleHeadroom(route, route.length), stride: 0, remaining: 0 };
+  return { roller, seat, bay, model, rig, fitted, frame, fit };
+}
+
+export function sampleBodyMotion(trial: BodyTrial, hz: 30 | 60, withStance = false): BodyFrame[] {
+  const { size, duration, inbound = false } = trial;
+  const lid = inbound ? trial.alreadyOpen ? 'none' : 'raise' : 'both';
+  const step = inbound ? 0 : trial.step;
+  const { roller, seat, bay, model, rig, fitted, frame, fit } = bodyRig(trial);
   const target = rowSample(fitted, size, 1, seat.aisle - seat.y);
   const row = new Float32Array(2 * rig.result.length);
   // Measure the same palms at the initial row-to-aisle blend. The
@@ -124,8 +133,6 @@ export function sampleBodyMotion(trial: BodyTrial, hz: 30 | 60, withStance = fal
   const contact = bodyContact(model, roller, bay.locker, seat.x + cfg.rowOffset, inbound, lid);
   const support = withStance ? stanceProbe(model, bay.locker, seat.x + cfg.rowOffset) : undefined;
   const matrix = new Matrix4(), root = new Matrix4(), scale = new Vector3().setScalar(size);
-  const frame = model.info.poses!.pullRightIdle[0];
-  const fit = { headroom: aisleHeadroom(route, route.length), stride: 0, remaining: 0 };
   const rest = aisleMotion(rig, frame, size, undefined, matrix, 1, 0, fit).pose.slice();
   const [x, y, z, w, h, d] = roller.info.box;
   const centre = new Vector3(x + w/2, y + h/2, z + d/2);

@@ -1,5 +1,6 @@
 // CPU animation checks in metres and seconds. A camera pan, a skipped
 // render frame or a nearby passenger cannot cause a false pose jump.
+import { boarding } from './flight-scenes.ts';
 import { pathToFileURL } from 'node:url';
 import { personalStyle } from '../../src/render/models/luggage.ts';
 import { handTimes } from './retrieval-critic.ts';
@@ -187,7 +188,7 @@ export function critiqueBodies(seed = 7) {
   const summary = { pass: 0, warn: 0, fail: 0, unavailable: 0 };
   for (const f of findings) summary[f.severity]++;
   const limits = [
-    'A12 26F times are seconds from the seed 7 replay at offset 9, with negative times before the cut. Variants start at the lift.',
+    `A12 26F times are seconds from the seed 7 replay at offset ${boarding.lead}, with negative times before the cut. Variants start at the lift.`,
     'Dressed CPU poses in the cabin frame. No camera, neighbours, force model or frame scheduling. The 30 Hz comparison uses alternate samples.',
     'Arriving passengers leave the lid open. The shared compartment test starts with the lid raised. The mixed exit from the row contributes to the hand timer. The limb tests start once the full standing skin is visible.',
     'Motion budgets are animation review cues. A miss over five times budget fails if it persists above half the 30 Hz error or exceeds ten times budget.',

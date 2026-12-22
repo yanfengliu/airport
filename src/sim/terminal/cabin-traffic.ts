@@ -92,7 +92,15 @@ function stepOut(party: LandingParty, member: number, route: CabinRoute, lane: L
   const constrained = previous && (previous.route.seat.row === seat.row ||
     (bag > 0 && route.length - previous.route.length < CONFIG.turnaround.bridge.rollerSpacing + reach));
   const clear = Math.max(previous?.freeAt ?? -Infinity, tail);
-  const step = cfg.rowSpacing / cfg.shuffle;
+  // The following passenger's toes enter the path of the roller
+  // before their hips reach the aisle. On a wide seat they stand
+  // a little farther forward. The case trails on the right.
+  const afterRoller = previous?.bagTime && previous.route.seat.row === seat.row;
+  const rear = cfg.caseClearance;
+  const step = afterRoller
+    ? (rear.aft + (seat.width > .655 ? rear.extra : 0)) / cfg.aisleSpeed +
+      (seat.y < seat.aisle ? rear.right : rear.left) / cfg.shuffle
+    : cfg.rowSpacing / cfg.shuffle;
   const spacing = constrained ? step + bag : (previous?.gap ?? 0) / cfg.aisleSpeed;
   const freeAt = Math.max(party.due + person.trail / cfg.aisleSpeed - cfg.readyEarly, clear + spacing);
   // Extend a lift into spare time only after the queue clears.
@@ -129,7 +137,7 @@ export class LandingCabin {
     // Both this association and the spread are modelling assumptions.
     const [slow, fast] = CONFIG.turnaround.deplaning.narrow.initial;
     const pace = door.aisle ? (door.aisle.rate - slow) / (fast - slow) : 0;
-    const carries = cfg.carries + (door.aisle ? (1 - 2 * pace) * cfg.carrySpread : 0);
+    const carries = door.aisle ? cfg.narrowCarries + (1 - 2 * pace) * cfg.carrySpread : cfg.carries;
     const [quick, long] = cfg.retrieve;
     const extra = (long - quick) * (1 - pace);
     const timing = { ...door };

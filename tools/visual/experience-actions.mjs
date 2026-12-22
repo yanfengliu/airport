@@ -2,6 +2,7 @@
 // stepped replay gets its own context so timing in other views stays native.
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
+import { boarding } from './flight-scenes.ts';
 
 export const routes = {
   overview: '',
@@ -61,7 +62,7 @@ export async function cabin(page, name) {
   await page.locator('[data-seat="26F"]').click();
   const start = 8.5 * 3600;
   await page.keyboard.press(accelerated ? 'Space' : 'BracketRight');
-  await page.waitForFunction(t => window.__sfo.time() >= t, start + 9);
+  await page.waitForFunction(t => window.__sfo.time() >= t, start + boarding.lead);
   await page.keyboard.press('Space');
   await page.keyboard.press('h');
   await ready(page);
@@ -95,7 +96,7 @@ export async function cabin(page, name) {
   // Warm the high-speed diagnostic camera here, before unpausing.
   if (accelerated) await frames(page, 36);
   await page.keyboard.press('Space');
-  await page.waitForFunction(t => window.__sfo.time() >= t, start + (accelerated ? 10 : 22.8));
+  await page.waitForFunction(t => window.__sfo.time() >= t, start + boarding.lead + (accelerated ? 1 : 13.8));
   if (!accelerated) await page.keyboard.press('BracketLeft');
   const live = await frames(page, 2);
   assert.equal(live.speed, accelerated ? 8 : 1);

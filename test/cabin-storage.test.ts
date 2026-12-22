@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import { AircraftLayer } from '../src/render/dynamic/aircraft-layer.ts';
 import { PeopleLayer } from '../src/render/dynamic/people-layer.ts';
 import { overheads, SHELF } from '../src/render/models/cabin-bin.ts';
+import { binPhase } from '../src/render/models/bin-timing.ts';
 import { CHECKED_STYLES, personalStyle, travelModel } from '../src/render/models/luggage.ts';
 import { cabinOf } from '../src/shared/cabin.ts';
 import { Aircraft } from '../src/sim/airside/aircraft.ts';
@@ -65,8 +66,18 @@ it.each([false, true])('reopens the same locker for its neighbour and hides the 
   const crowd = new PeopleLayer(8, models);
   const cabin = { plane, level: 0, inbound: arriving ? inbound : undefined, outbound: arriving ? undefined : outbound };
   const seat = (i: number) => c.seats.find(s => s.label === seats[i])!;
+  // Lifting, collecting and collecting through an already open lid
+  // have different clocks. Seek a known point on the physical path
+  // instead of assuming the hinge always moves at the same time.
   const render = (t: number) => {
-    const now = start + (arriving ? 1 - t : t) * duration;
+    let lo = 0, hi = duration;
+    for (let i=0; i<36; i++) {
+      const at = (lo + hi)/2;
+      if (binPhase(at, duration, arriving ? 'raise' : 'both') < t) lo = at;
+      else hi = at;
+    }
+    const elapsed = t > 1 ? t * duration : (lo + hi)/2;
+    const now = start + (arriving ? duration - elapsed : elapsed);
     const eye = new Vector3(plane.x, deck.floor + 5, -plane.y);
     aircraft.update([plane], 1, null, now, undefined, { ...cabin, eye });
     crowd.update(people, 1, 10, plane.x, plane.y, now, cabin, aircraft.cabinLockers);
@@ -78,7 +89,7 @@ it.each([false, true])('reopens the same locker for its neighbour and hides the 
         expect(live.has(key)).toBe(false);
         const alpha = o.geometry.attributes.cutaway.getX(i);
         const fade = aircraft.cabinLockers!.visibility(seat(0));
-        expect(alpha).toBe(key === keys[1] || t > .82 ? fade : 1);
+        expect(alpha).toBe(key === keys[1] || t > .75 ? fade : 1);
         expect(o.userData.modelId).toBe(personalStyle(key));
         const matrix = new Matrix4();
         o.getMatrixAt(i, matrix);

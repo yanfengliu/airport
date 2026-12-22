@@ -255,7 +255,7 @@ export const CONFIG = {
       aisleSpeed: 0.8, stowShape: 1.7, stowScale: 16,
       /** Floor for opening, lifting and closing, and end of the first
        * observed time bucket. Only the floor is an animation estimate. */
-      quickStow: [3.5, 5],
+      quickStow: [4.15, 5],
       /** Seconds to bring the moving foot down when the file pauses. */
       stepSettle: 0.20,
       /** Seconds for the lift and both door movements, at most. A
@@ -282,8 +282,14 @@ export const CONFIG = {
       entry: { offset: 0.14, taper: 0.50 },
       /** One roller per carrying arrival party. Seconds to reserve in
        * the row queue, calibrated to single-aisle exit flow. Where there
-       * is room, allow longer for the lift and both door movements. */
-      carries: 0.58, carrySpread: 0.15, retrieve: [3, 7], unhurried: [4.5, 9], laneGap: 0.76,
+       * is room, allow longer for the lift. The narrow domestic mean
+       * and spread are fitted to exit flow, not a count of all baggage. */
+      carries: 0.58, narrowCarries: 0.43, carrySpread: 0.22,
+      retrieve: [3.85, 7.5], unhurried: [5.5, 9], laneGap: 0.76,
+      /** Allow the case to pass the shoes coming out of the row. Metres
+       * along the aisle, extra on wide seats and metres across each side
+       * of the aisle to keep clear. Includes the sideways shuffle. */
+      caseClearance: { aft: 0.70, extra: 0.055, right: 0.532, left: 0.382 },
       /** Metres the farthest carrier moves along the row of bins,
        * including the 16 cm offset to the last slot in a bay. */
       binReach: 0.55,

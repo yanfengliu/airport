@@ -29,18 +29,23 @@ it('gives every lift its reserved space and never stretches one across a long wa
   }
 });
 
-it('limits peak roller speed, vertical acceleration and door speed even on the quickest retrieval', () => {
+it.each(['both', 'raise', 'none'] as const)('limits roller speed, vertical acceleration and door speed with lid stroke %s', lid => {
   const cabin = cabinOf(AIRCRAFT.A320), bays = overheads(cabin, 0).bySeat;
   const models = loadModelsFromDisk(CHECKED_STYLES);
   const styles = new Set(Array.from({ length: 64 }, (_, i) => personalStyle(-1 - i)));
   const matrix = new Matrix4(), count = 1200;
-  const duration = cfg.retrieve[0], dt = duration / count;
+  const inbound = lid !== 'both';
+  // Check both fitted curves and interpolation between them. Include
+  // the fastest possible curve with the stow stroke as a stress case.
+  const durations = [cfg.retrieve[0], cfg.quickStow[0], 4.6, cfg.quickStow[1]];
   let speed = 0, accel = 0, angle = 0;
-  for (const seat of cabin.seats.slice(0, 6)) for (const style of styles) {
+  for (const duration of durations) for (const seat of cabin.seats.slice(0, 6)) for (const style of styles) {
+    const dt = duration / count;
     const model = travelModel(models, style, -1)!;
-    const lift = (i: number) => binLift(matrix, model, bays.get(seat)!, seat.x + cfg.rowOffset, true,
-      binPhase(duration - dt * i, duration), 0);
+    const lift = (i: number) => binLift(matrix, model, bays.get(seat)!, seat.x + cfg.rowOffset, inbound,
+      binPhase(inbound ? duration - dt * i : dt * i, duration, lid), 0, lid);
     let a = lift(0), b = lift(1);
+    expect(a.open).toBe(lid === 'none' ? 1 : 0);
     for (let i = 2; i <= count; i++) {
       const c = lift(i);
       speed = Math.max(speed, b.centre.distanceTo(c.centre) / dt);
@@ -49,10 +54,13 @@ it('limits peak roller speed, vertical acceleration and door speed even on the q
       a = b;
       b = c;
     }
+    expect(b.open).toBe(inbound ? 1 : 0);
   }
   expect(styles.size).toBe(3);
   expect(speed).toBeGreaterThan(1);
   expect(speed).toBeLessThan(2.7);
   expect(accel).toBeLessThan(21);
   expect(angle).toBeLessThan(440);
+  if (lid === 'none') expect(angle).toBe(0);
+  else expect(angle).toBeGreaterThan(90);
 });

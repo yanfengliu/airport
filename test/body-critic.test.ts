@@ -54,7 +54,16 @@ it('keeps the dressed 26F elbows continuous through both releases at common 30 a
     expect(a.gaps).toEqual(b.gaps);
   }
   expect(drift).toBeLessThan(1e-6);
-  expect(frames.filter(f => 'support' in f.gaps).length).toBeGreaterThan(200);
+  // The lift clock can redistribute time between pushing and raising.
+  // Require every sample from first weight to shelf contact across
+  // both rates, including the two ends, with at least 3 s of support.
+  for (const [hz, samples] of [[60, frames], [30, half]] as const) {
+    const lifting = samples.filter(f => f.phase >= .302 && f.phase <= .73);
+    expect(lifting.length).toBeGreaterThanOrEqual(3 * hz);
+    expect(samples.filter(f => 'support' in f.gaps).map(f=>f.time)).toEqual(lifting.map(f=>f.time));
+    expect(lifting[0].phase).toBeLessThan(.31);
+    expect(lifting.at(-1)!.phase).toBeGreaterThan(.72);
+  }
   for (const check of ['Case support', 'Two-hand support', 'Final push', 'Door contact', 'Step from locker']) {
     expect(metrics.find(f => f.check === check)?.severity).toBe('pass');
   }

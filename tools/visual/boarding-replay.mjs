@@ -12,6 +12,7 @@ import { cabinOf } from '../../src/shared/cabin.ts';
 import { overheads, SHELF } from '../../src/shared/cabin-overheads.ts';
 import { AIRCRAFT } from '../../src/sim/fleet.ts';
 import { carryOnKey } from '../../src/sim/terminal/inspect.ts';
+import { boarding, landing } from './flight-scenes.ts';
 import { measureReach, releaseProbe } from './reach-mask.mjs';
 import { preview } from 'vite';
 import { encode, encoderPath, FPS } from './boarding-video.mjs';
@@ -28,7 +29,7 @@ const USAGE = `node tools/visual/boarding-replay.mjs [options]
   --seat ID      Traveler entering a row with seated neighbors (default 26F)
   --seed N       Airport seed (default 7)
   --start HH:MM  Airport opening time (default 08:30)
-  --offset SEC   Follow the seat during this lead-in before recording (default 9)
+  --offset SEC   Follow the seat during this lead-in before recording (default ${boarding.lead})
   --duration SEC Length of the segment (default 28)
   --pause SEC    Pause and resume at this point (default halfway)
   --yaw DEGREES  Change the oblique camera's yaw across the aisle (default -25)
@@ -38,7 +39,7 @@ Examples
   --views seat --times 13,14.5,17.6
   --views wide,seat --video
   --gate C11 --seat 1A --offset 0 --duration 20 --views wide
-  --arriving --gate F21 --seat 9G --offset 0 --duration 17 --pause 6 --video
+  --arriving --gate F21 --seat 9G --start ${landing.start} --offset ${landing.lead} --duration ${landing.duration} --pause ${landing.pause} --video
 
 Choose a time when the seat is on the door strip, or start earlier and
 use --offset. Allow time for everyone in the row to sit before the end.
@@ -48,7 +49,7 @@ const { values } = parseArgs({ options: {
   arriving: { type: 'boolean' }, views: { type: 'string', default: 'wide,seat,oblique,aisle' }, times: { type: 'string' },
   gate: { type: 'string', default: 'A12' }, seat: { type: 'string', default: '26F' },
   start: { type: 'string', default: '08:30' }, seed: { type: 'string', default: '7' },
-  duration: { type: 'string', default: '28' }, offset: { type: 'string', default: '9' },
+  duration: { type: 'string', default: '28' }, offset: { type: 'string', default: String(boarding.lead) },
   pause: { type: 'string' }, yaw: { type: 'string', default: '-25' },
 } });
 if (values.help) { console.log(USAGE); process.exit(0); }
