@@ -2,6 +2,7 @@ import {Matrix4, Vector3} from 'three';
 import {claimPalm} from '../models/claim-motion.ts';
 import {luggageModel, pulledGrip, travelModel, walkingGeometry} from '../models/luggage.ts';
 import {placement, type Models, type Model} from '../models/library.ts';
+import type {QueueTow} from './queue-formation.ts';
 
 const palm=new Vector3(), grip=new Vector3(), wristPlacement=new Matrix4();
 interface Pitches { heights:number[]; axle:number[]; center:number[]; span:number[] }
@@ -60,7 +61,7 @@ export function travelClip(models:Models|null,style:string,checked:boolean,walki
  * tilted back until they are on the floor, or, with none, carried at the side, turned to hang along it.
  */
 export function placeTravelBag(out:Matrix4,models:Models|null,style:string,actor:Model,frame:number,tall:number,
-  x:number,y:number,h:number,face:number,bx:number,by:number,floor:number,walking:boolean,seated:boolean,key=0):Matrix4 {
+  x:number,y:number,h:number,face:number,bx:number,by:number,floor:number,walking:boolean,seated:boolean,key=0,tow?:QueueTow):Matrix4 {
   const model=travelModel(models,style,key);
   if(!model?.info.grip)return placement(out,bx,by,floor,face,.85,.85,.85,walking?.5:0);
   if(seated)return placement(out,bx,by,floor-model.info.box[1],face);
@@ -83,7 +84,11 @@ export function placeTravelBag(out:Matrix4,models:Models|null,style:string,actor
     }
     tilt=-closest*Math.PI/180;
   }
-  placement(out,0,0,0,pull?face+Math.PI+TRAIL_OUT:face-Math.PI/2,1,1,1,tilt);
+  // Pull a wide trunk closer to parallel with the belt. Allow the case
+  // to follow the hand around an inside bend without sweeping the post.
+  const narrow=style==='checked-trunk-suitcase' ? .7 : .5;
+  const angle=tow ? TRAIL_OUT*(1-narrow*tow.weight)+Math.min(0,tow.bend)*.22*tow.weight : TRAIL_OUT;
+  placement(out,0,0,0,pull?face+Math.PI+angle:face-Math.PI/2,1,1,1,tilt);
   if(style==='wheeled-travel-duffel')out.multiply(wristPlacement.makeRotationZ(Math.PI/2));
   grip.applyMatrix4(out);
   return out.setPosition(palm.x-grip.x,palm.y-grip.y,palm.z-grip.z);

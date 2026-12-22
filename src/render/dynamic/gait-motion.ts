@@ -5,6 +5,7 @@
 import { Matrix4, Quaternion, Vector3 } from 'three';
 import { CabinRig, ease, readBone, writeBone } from '../models/cabin-rig.ts';
 import type { Model } from '../models/library.ts';
+import type { QueueTow } from './queue-formation.ts';
 
 export interface GroundSample {
   key: number;
@@ -19,6 +20,8 @@ export interface GroundSample {
   stride: number;
   walking: boolean;
   running: boolean;
+  /** A tighter grip in the roped part of a queue, with the roller more upright. */
+  tow?: QueueTow;
 }
 
 function wrapped(a: number): number { return Math.atan2(Math.sin(a), Math.cos(a)); }
@@ -92,7 +95,7 @@ class Step {
     if (initial || start || f < this.phase) this.duty = .60 - .265 * jog;
     const duty = this.duty;
     const ahead = .214 - .074 * jog;
-    const width = this.side * .102 * length;
+    const width = this.side * (.102 - .021 * (p.tow?.weight ?? 0)) * length;
     const footTurn = this.side * .062;
     const at = this.current;
     if (initial) {
@@ -250,8 +253,12 @@ class Track {
       const stride = straight * ramp * (1 - .52 * this.turning);
       if (!initial && !start) this.phase += moved / (.5 * (stride + straight * before * (1 - .52 * previous)));
       this.stride = stride;
-      const target = p.face + .72 * wrapped(travel - p.face);
-      this.direction += Math.max(-7 * dt, Math.min(7 * dt, wrapped(target - this.direction)));
+      // In a line the feet turn into the lane before the shoulders.
+      // A wide pivot behind the hip would strike the trailing roller.
+      const close = p.tow?.weight ?? 0;
+      const target = p.face + (.72 + .28 * close) * wrapped(travel - p.face);
+      const turn = (7 + 4 * close) * dt;
+      this.direction += Math.max(-turn, Math.min(turn, wrapped(target - this.direction)));
       const heading = this.direction;
       for (let i = 0; i < 2; i++) {
         this.steps[i].move(p, length, stride, cycle(this.phase + i * .5), heading, initial, start, dt, this.jog);
@@ -398,14 +405,29 @@ function aim(row: Float32Array, bind: Vector3[], b: number, a: Vector3, end: Vec
 
 // A pulled case carries the weight of the arm. Keep it just behind the hip.
 // Accommodate the rise and fall of the shoulder by opening the elbow.
-function pull(row: Float32Array, bind: Vector3[], palm: Vector3, length: number, shiftX: number, shiftZ: number) {
+function pull(row: Float32Array, bind: Vector3[], palm: Vector3, length: number, shiftX: number, shiftZ: number, sample: GroundSample) {
   const upper = bind[11].distanceTo(bind[12]), lower = bind[12].distanceTo(bind[13]);
   shoulder.copy(bind[11]).applyMatrix4(readBone(row, 11, matrix));
   readBone(row, 13, matrix).setPosition(0, 0, 0);
   naturalHand.subVectors(palm, bind[13]).applyMatrix4(matrix);
   const scale = length / .81;
   wrist.set(.65 * shiftX - .355 * scale + .35 * (shoulder.x + .22 * scale), .822 * scale + .19 * (shoulder.y - 1.30 * scale),
-    .82 * shiftZ - .105 * scale + .18 * shoulder.z).sub(naturalHand);
+    .82 * shiftZ - .105 * scale + .18 * shoulder.z);
+  const tow = sample.tow;
+  if (tow) {
+    const k = tow.weight;
+    const child = scale < .8;
+    // On the inside lift the handle to shorten the roller's sweep. On
+    // the outside bring it forward so the next walker can take a step.
+    const outside = Math.max(0, tow.bend), inside = Math.max(0, -tow.bend);
+    const side = child ? .374 : .392;
+    const height = child ? .735 : .89 + .028 * inside + (tow.compact ? .02 : .01) * outside;
+    const back = child ? .145 : .19 - .02 * inside - (tow.compact ? .115 : .07) * outside;
+    wrist.x += k * (-side / sample.size + .14 * (shoulder.x + .22 * scale) - wrist.x);
+    wrist.y += k * (height / sample.size + .095 * (shoulder.y - 1.30 * scale) - wrist.y);
+    wrist.z += k * (-back / sample.size + .1 * shoulder.z - wrist.z);
+  }
+  wrist.sub(naturalHand);
   const reach = upper + lower - .005;
   const low = shoulder.y - Math.sqrt(Math.max(0, reach * reach - (wrist.x - shoulder.x) ** 2 - (wrist.z - shoulder.z) ** 2));
   wrist.y = -smoothMin(-wrist.y, -low, .032);
@@ -424,6 +446,22 @@ function pull(row: Float32Array, bind: Vector3[], palm: Vector3, length: number,
 
 function smoothMin(a: number, b: number, k = .035) {
   return Math.min(a, b) - Math.max(0, k - Math.abs(a - b)) ** 2 / (4 * k);
+}
+
+// Swing the free arm nearer the body in a narrow queue. Turn the
+// complete sleeve about the shoulder so the elbow stays connected.
+function tuckSleeve(row: Float32Array, bind: Vector3[], weight: number) {
+  shoulder.copy(bind[7]).applyMatrix4(readBone(row, 7, matrix));
+  const angle = -.078 * weight, c = Math.cos(angle), s = Math.sin(angle);
+  for (let k = 7 * 12; k < 10 * 12; k += 12) {
+    for (let i = k; i < k + 4; i++) {
+      const x = row[i], y = row[i + 4];
+      row[i] = c * x - s * y;
+      row[i + 4] = s * x + c * y;
+    }
+    row[k + 3] += (1 - c) * shoulder.x + s * shoulder.y;
+    row[k + 7] += (1 - c) * shoulder.y - s * shoulder.x;
+  }
 }
 
 /** Per-layer history follows each traveller across casts and LOD switches.
@@ -499,7 +537,8 @@ export class GroundMotion {
     const dy = Math.max(-.15, smoothMin(maxRise, natural * weight));
     for (let k = 0; k < row.length; k += 12) { row[k + 3] += dx + shiftX; row[k + 7] += dy; row[k + 11] += shiftZ; }
     for (const leg of this.legs) solve(row, leg, this.bind, dy);
-    if (p.clip.startsWith('pullRight')) pull(row, this.bind, this.palm, this.leg, shiftX, shiftZ);
+    if (p.tow?.weight) tuckSleeve(row, this.bind, p.tow.weight);
+    if (p.clip.startsWith('pullRight')) pull(row, this.bind, this.palm, this.leg, shiftX, shiftZ, p);
     return row;
   }
 }

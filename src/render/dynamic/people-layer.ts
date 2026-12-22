@@ -28,6 +28,7 @@ import type { CafeCups } from '../static/cafe-table.ts';
 import { FLOOR } from '../../sim/terminal/plan.ts';
 import { bridgeCab, memberOnTurn, turningParty } from './bridge-formation.ts';
 import { MAX_PARTY_MEMBERS, memberTraits, PartyMemberStore, type MemberPose } from './party-members.ts';
+import { QueueFormation } from './queue-formation.ts';
 import { CONFIG } from '../../sim/config.ts';
 import type { Obstacles } from '../../sim/behaviour/walking/obstacles.ts';
 import type { Fittings } from '../../sim/terminal/fittings.ts';
@@ -296,6 +297,7 @@ export class PeopleLayer {
   private lastY: Float64Array;
   private lastSerial: Float64Array;
   private readonly members: PartyMemberStore;
+  private readonly queueFormation = new QueueFormation();
   private readonly memberPoses: MemberPose[];
   private readonly seatMoves: SeatTransitions;
   private readonly seatPoses: SeatPose[];
@@ -661,8 +663,10 @@ export class PeopleLayer {
     (id, x, y, h) => this.recordBag(id, x, y, h), lockers, this.selectedCarryOn);
     if (near && cabin && flight) this.cabin.seatedFlight(cabin, flight, appearance);
     this.bridgeWalkers.begin();
+    this.queueFormation.begin();
     if (near) this.drawNear(people, alpha, cameraDistance, stage?.camera.position);
     else this.drawnNear.fill(0, 0, people.high);
+    this.queueFormation.end();
     this.cabin.end();
     this.bridgeWalkers.end();
     for (const crowd of this.crowds.values()) if (crowd instanceof WalkingCrowd) crowd.prepare();
@@ -865,8 +869,12 @@ export class PeopleLayer {
       const file = this.file[id];
       const knot = Math.max(0, 1 - abreast - file);
       const tracked = Math.min(size, MAX_PARTY_MEMBERS);
-      // Leave half the party's reservation for the gap to the next party.
-      const depth = pair ? (queued ? Math.min(PAIR_DEPTH, people.room(id) / size) : PAIR_DEPTH) : 0.62;
+      // A family in file uses the same reservation as the simulation.
+      // Keep fitted positions at desks, readers and on the bridge.
+      const lane = queued && luggage && people.queue[id] >= 0 && people.role[id] === ROLE.passenger
+        && !(atTill || scan || turn || sitting || people.bridge[id] || people.curb[id] || owned?.length || people.readerWalk(id))
+        ? this.queueFormation.follow(people, id, alpha, this.time, fresh, facing) : undefined;
+      const depth = lane || (pair && queued) ? Math.min(PAIR_DEPTH, people.room(id) / size) : pair ? PAIR_DEPTH : 0.62;
       let anySeatActive = false;
       // Pass 1: advance each member's independent world position, turning speed, turning radius,
       // and ground distance walked (then gently separate free-walking companions on tight turns).
@@ -895,6 +903,13 @@ export class PeopleLayer {
           targetFace = facing + knot * ((((mix(serial, 41 + member) % 100) / 100) - 0.5) * 0.9);
           goalX = x + c * ahead - s * left;
           goalY = y + s * ahead + c * left;
+          if (lane) {
+            const slot = lane.place(member, depth, size);
+            slot.weight *= file;
+            goalX += file * (slot.x - goalX);
+            goalY += file * (slot.y - goalY);
+            targetFace = slot.face;
+          }
         }
         const place = row ? placeInClaimRow(row, member, size, x, y) : undefined;
         if (place) {
@@ -942,7 +957,7 @@ export class PeopleLayer {
             goalX,
             goalY,
             targetFace,
-            partyHeading: facing,
+            partyHeading: lane ? targetFace : facing,
             partySpeed,
             partyWalking: walking,
             segmentAge: Math.max(0, alpha * CONFIG.dt),
@@ -963,7 +978,10 @@ export class PeopleLayer {
       if (!sitting && !anySeatActive && !people.bridge[id] && !row && tracked >= 2) {
         // Let them close up as they enter a narrow way. Otherwise the wider
         // steering gap can pin the outside walker against a wall.
-        const minimum = pair && (!narrow || file > 0.99) ? PAIR_DEPTH + file * (depth - PAIR_DEPTH) : undefined;
+        // A gap measured along a bend is longer than its chord. Enforcing
+        // the straight-line gap here would push a sleeve through a post.
+        const minimum = lane ? (size === 4 ? .54 : .65)
+          : pair && (!narrow || file > 0.99) ? PAIR_DEPTH + file * (depth - PAIR_DEPTH) : undefined;
         this.members.separate(id, tracked, frameDt, this.memberPoses, minimum);
       }
       // Where they have come to, on the way to their places and nudged apart: kept out of what
@@ -1015,6 +1033,8 @@ export class PeopleLayer {
         const key = checked ?? carryOnKey(serial, member);
         const style = !cases?.length && this.bags.available && member < luggage
           ? checked !== undefined ? checkedStyle(key) : personalStyle(key, people.role[id] === ROLE.crew) : undefined;
+        const tow = lane?.places[member];
+        if (tow) tow.compact = key < 0;
         /** The clip they are drawn in with their bag in hand, where their model has it; else `bare`. */
         const held = (bare: string, walk: boolean, run: boolean) => {
           const clip = style === undefined ? undefined : travelClip(this.models, style, checked !== undefined, walk, run);
@@ -1123,11 +1143,13 @@ export class PeopleLayer {
               : cameraDistance ** 2 + fx ** 2 + fy ** 2;
             if (range2 < 38 * 38) {
               const weight = ease((38 - Math.sqrt(range2)) / 13);
+              // Leave room for the feet when a short queue advances.
+              // The outside walker also checks their pace on a bend.
+              const stride = tow ? Math.max(.5, Math.min(.78, 1.5 * (depth - .32)) * (1 - .24 * tow.corner)) : .78;
               gaitModel = crowd.gait({
                 key: carryOnKey(serial, member), time: this.time, x: px, y: py, face, size: bodyScale,
-                // A queue only moves a few places at once. Shorten each
-                // step so the toes stay clear of the heels ahead.
-                clip: gaitClip, phase: gaitPhase, stride: pose.traits.gaitStride * (queued ? .78 : 1),
+                clip: gaitClip, phase: gaitPhase, stride: pose.traits.gaitStride * (queued ? stride : 1),
+                tow,
                 speed: size === 1 ? partySpeed : pose.speed,
                 walking: memberWalking, running: gaitClip === 'run' || gaitClip === 'pullRightRun',
               }, frame, weight);
@@ -1167,7 +1189,7 @@ export class PeopleLayer {
             targetBag = blendBagMatrix(this.bagTargetMatrix, this.bagWalkMatrix, this.bagParkMatrix, seatBlend);
           } else {
             targetBag = placeTravelBag(this.bagTargetMatrix, this.models, style, gaitModel ?? crowd.model, gaitFrame, bodyScale,
-              at?.x ?? mx, at?.y ?? my, feet, face, at?.x ?? bx, at?.y ?? by, at?.height ?? feet - grade * back, memberWalking, memberSeated || acting !== undefined, key);
+              at?.x ?? mx, at?.y ?? my, feet, face, at?.x ?? bx, at?.y ?? by, at?.height ?? feet - grade * back, memberWalking, memberSeated || acting !== undefined, key, tow);
           }
           const matrix = this.seatMoves.smoothBag(id, member, serial, this.time, fresh, sp.active && !at, targetBag, this.matrix);
           this.bags.add(key, matrix, style, 0, 1, gain);
