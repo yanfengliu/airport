@@ -36,12 +36,12 @@ function shots(dir,m) {
 
 // Include both ends, plus what's happening just after each change of
 // phase. Spend the remaining budget evenly across the rest of the shot.
-function select(stills,target,all) {
+function select(stills,subject,all) {
   if (all || stills.length<=12) return stills;
   const chosen=new Set([stills[0],stills.at(-1)]);
   let phase;
   for (const f of stills) {
-    const current=f.row?.[target]?.phase;
+    const current=f.row?.[subject(f)]?.phase;
     if (current!==phase && chosen.size<12) chosen.add(f);
     phase=current;
   }
@@ -111,10 +111,17 @@ export async function critique(directory,{video=false,allStills=false,night=fals
   const add=(where,{point,risk,...finding})=>findings.push({...finding,location:where+(point??'')});
   let expected=0, inspected=0, framed=0, analysed=0, filmFrames=0, scheduled=0, jumps=0, lowLight=0;
   const collection=new Map();
+  if (m.arriving) limits.push('The framing check follows the second carrier once the first starts walking away.');
   if (m.errors?.length) problem('Capture errors','manifest.json',m.errors[0]);
+  if (m.plannedViews) {
+    const missing = m.plannedViews.filter(name=>!m.views?.[name]?.frames?.length);
+    if (missing.length) problem('Incomplete capture','manifest.json','Missing views '+missing.join(', '));
+  }
   for (const {name,camera,frames} of views) {
     const stills=frames.filter(f=>f.file);
     const target=m.target ?? camera?.anchor?.seat;
+    const next=m.arriving && camera?.anchor?.collecting?.[1]?.seat;
+    const subject=f=>next && f.row?.[target]?.phase==='aisle' ? next : target;
     const bucket=m.views ? new Map() : collection;
     expected+=stills.length;
     if (m.views && m.stillsMs) {
@@ -131,16 +138,20 @@ export async function critique(directory,{video=false,allStills=false,night=fals
       for (const f of frames) {
         const lens=f.camera ?? (f.worldMatrix ? f : undefined);
         if (camera.following && !lens?.worldMatrix) continue;
-        const box=subjectBox(lens ? {...camera,...lens} : camera,target,f.row,viewport);
-        if (!box) continue;
+        const focus=subject(f);
+        const box=subjectBox(lens ? {...camera,...lens} : camera,focus,f.row,viewport);
+        if (!box) {
+          problem('Framing',name+' at '+f.ms+' ms','Missing pose or lens for '+focus);
+          break;
+        }
         framed++;
-        const label=name+' '+target+' at '+f.ms/1000+' s';
+        const label=name+' '+focus+' at '+f.ms/1000+' s';
         for (const result of framingChecks(box)) strongest(bucket,label,result);
         if (f.file) projections.set(f.file,box);
       }
       if (!projections.size) problem('Framing',name,'No target positions','unavailable');
     } else if (m.views) problem('Framing',name,'Missing tracked subject or camera','unavailable');
-    for (const f of select(stills,target,allStills)) {
+    for (const f of select(stills,subject,allStills)) {
       const file=captureFile(dir,f.file,'.png');
       if (!existsSync(file)) continue;
       try {

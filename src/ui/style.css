@@ -283,12 +283,24 @@ body {
   border-bottom-right-radius: 0;
 }
 
-.door-seat:last-child {
+.door-order:where(:not(.collections)) .door-seat:last-child,
+.door-order .collecting {
   color: var(--accent);
   border-color: var(--accent);
 }
 
-.door-seat:hover, .door-seat:focus-visible {
+.door-order .collecting::before {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-right: 4px;
+  vertical-align: 2px;
+  background: currentColor;
+  border-radius: 50%;
+}
+
+.door-order .door-seat:hover, .door-order .door-seat:focus-visible {
   background: var(--accent);
   color: var(--accent-ink);
 }

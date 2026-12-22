@@ -8,6 +8,10 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { cabinOf } from '../../src/shared/cabin.ts';
+import { overheads, SHELF } from '../../src/shared/cabin-overheads.ts';
+import { AIRCRAFT } from '../../src/sim/fleet.ts';
+import { carryOnKey } from '../../src/sim/terminal/inspect.ts';
 import { preview } from 'vite';
 import { encode, encoderPath, FPS } from './boarding-video.mjs';
 
@@ -17,7 +21,8 @@ const USAGE = `node tools/visual/boarding-replay.mjs [options]
   --views LIST   Comma-separated cameras (default wide,seat,oblique)
   --times LIST   PNGs at elapsed seconds (default 0,2,4,9,13.5,16,18,22,28)
   --video        Also encode a continuous 25 fps WebM for each camera
-  --gate ID      Stand with a boarding flight (default A12)
+  --arriving     Follow two people retrieving cases under the same lid
+  --gate ID      Stand with an active flight (default A12)
   --seat ID      Traveler entering a row with seated neighbors (default 26F)
   --seed N       Airport seed (default 7)
   --start HH:MM  Airport opening time (default 08:30)
@@ -31,13 +36,14 @@ Examples
   --views seat --times 13,14.5,17.6
   --views wide,seat --video
   --gate C11 --seat 1A --offset 0 --duration 20 --views wide
+  --arriving --gate F21 --seat 9G --offset 0 --duration 17 --pause 6 --video
 
 Choose a time when the seat is on the door strip, or start earlier and
 use --offset. Allow time for everyone in the row to sit before the end.
 Seat images include a separate 1:1 detail of the legs, armrest and footwell.`;
 const { values } = parseArgs({ options: {
   build: { type: 'string' }, out: { type: 'string' }, video: { type: 'boolean' }, help: { type: 'boolean' },
-  views: { type: 'string', default: 'wide,seat,oblique' }, times: { type: 'string' },
+  arriving: { type: 'boolean' }, views: { type: 'string', default: 'wide,seat,oblique' }, times: { type: 'string' },
   gate: { type: 'string', default: 'A12' }, seat: { type: 'string', default: '26F' },
   start: { type: 'string', default: '08:30' }, seed: { type: 'string', default: '7' },
   duration: { type: 'string', default: '28' }, offset: { type: 'string', default: '9' },
@@ -51,7 +57,7 @@ const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 const out = resolve(values.out ?? join(root, 'artifacts/gallery-work', 'boarding-' + stamp));
 const viewport = { width: 2560, height: 1440 };
 const crop = { x: 848, y: 448, width: 992, height: 896 };
-const { gate, seat, start: clock } = values;
+const { gate, seat, start: clock, arriving = false } = values;
 const seed = Number(values.seed);
 const milliseconds = s => Math.round(Number(s) * 1000);
 const end = milliseconds(values.duration), offset = milliseconds(values.offset);
@@ -94,10 +100,10 @@ const encoder = values.video && encoderPath(chromium);
 mkdirSync(out, { recursive: true });
 const record = {
   query, build: readdirSync(join(build, 'assets')).filter(name => name.endsWith('.js')),
-  viewport, seed, gate, target: seat, start, offsetMs: offset, durationMs: end, pauseMs: pause,
+  viewport, seed, gate, arriving, plannedViews:views, target: seat, start, offsetMs: offset, durationMs: end, pauseMs: pause,
   timeline: 'Elapsed milliseconds from clip start. Seconds of day include the fractional tick. The rendered pose interpolates one tick behind the HUD.',
   coordinates: 'Row x and y are cabin-local pose origins in meters. The seat and aisle rigs have different origins. Do not infer foot speed across a change of rig.',
-  controls: ['Click ' + seat + ' on the door strip', 'H hides HUD', 'Escape releases Follow', 'Frame using held keys',
+  controls: ['Click ' + seat + (arriving ? ' on the overhead bag strip' : ' on the door strip'), 'H hides HUD', 'Escape releases Follow', 'Frame using held keys',
     'Space starts 1×', 'Space pauses at ' + pause / 1000 + ' s', 'Space resumes', 'Space pauses at ' + end / 1000 + ' s'],
   stillsMs: [...stills], seatCropPx: crop,
   video: values.video ? { fps: FPS, durationSeconds: end / 1000, codec: 'VP8', input: 'Native canvas JPEG, quality 0.98' } : undefined,
@@ -108,10 +114,11 @@ const record = {
 // may move on before our traveler reaches the right row.
 async function follow(page, tick) {
   const button = page.locator('[data-seat="' + seat + '"]');
-  let clickedAt;
+  let clickedAt, strip;
   if (offset) await page.keyboard.press('Space');
   for (let ms = 0; ; ) {
     if (clickedAt === undefined && await button.isVisible()) {
+      strip = await page.locator('.door-order [data-seat]').allTextContents();
       const { x, y, width, height } = await button.boundingBox();
       await page.mouse.click(x + width / 2, y + height / 2);
       clickedAt = ms;
@@ -122,9 +129,9 @@ async function follow(page, tick) {
     ms += step;
   }
   if (offset) await page.keyboard.press('Space');
-  assert(clickedAt !== undefined, seat + ' did not appear on the door strip. Adjust --start and --offset.');
+  assert(clickedAt !== undefined, seat + ' did not appear on the passenger strip. Adjust --start and --offset.');
   assert.equal(await page.evaluate(() => window.__sfo.followingEntity()?.kind), 'person');
-  return clickedAt;
+  return { clickedAt, strip };
 }
 
 // The cabin camera inherits the real passenger's height and row.
@@ -132,15 +139,39 @@ async function frameCamera(page, lens) {
   const tick = ms => page.evaluate(n => window.advanceTime(n), ms);
   await page.waitForFunction(() => window.__sfo?.ready && window.__sfo.settled());
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 500));
-  const clickedAt = await follow(page, tick);
+  const { clickedAt, strip } = await follow(page, tick);
   await page.keyboard.press('h');
   await tick(5000);
-  const anchor = await page.evaluate(() => {
+  const anchor = await page.evaluate(arriving => {
     const s = window.__sfo, sim = s.sim();
     const { cabin, speed } = JSON.parse(window.render_game_to_text());
     const plane = sim.airside.byIdMap.get(cabin.aircraft);
-    const out = sim.terminals.outboundCabins.get(plane.visit);
     const followed = s.followingEntity();
+    if (arriving) {
+      const landing = sim.terminals.inboundCabins.get(plane.visit);
+      const all = landing.parties.flatMap(p => p.travellers);
+      const target = all.find(p => p.party.serial === followed.serial && p.member === followed.member);
+      const seat = target.route.seat;
+      const side = Math.sign(seat.y - seat.aisle);
+      const bank = all.filter(rider => {
+        const other = rider.route.seat;
+        return rider.bagTime && other.deck === seat.deck && other.row === seat.row &&
+          other.aisle === seat.aisle && Math.sign(other.y - other.aisle) === side;
+      }).sort((a,b)=>a.freeAt-b.freeAt);
+      const next = bank[bank.indexOf(target)+1];
+      if (!next || target !== bank[0] || !target.bagTime) throw Error('Choose the first of two carriers sharing one compartment');
+      return {
+        flight: plane.visit.rotation.arrFlight, gate: cabin.gate, type: plane.type.id,
+        seed: sim.seed, speed, time: s.time(), heading: plane.heading, seat: seat.label, deck: seat.deck,
+        door: [], blockers: [], entered: [],
+        side, rowX: seat.x, aisle: seat.aisle, plane: { x:plane.x, y:plane.y },
+        collecting: [target,next].map(p => ({ seat:p.route.seat.label, serial:p.party.serial, member:p.member,
+          duration:p.bagTime, row:p.route.seat.row, deck:p.route.seat.deck, aisle:p.route.seat.aisle,
+          side:Math.sign(p.route.seat.y-p.route.seat.aisle) })),
+        view:s.view(), tick:(sim.time-sim.startTime)/sim.steps, hudHidden:!!document.querySelector('.hud-hidden'),
+      };
+    }
+    const out = sim.terminals.outboundCabins.get(plane.visit);
     const target = out.entered.find(p => p.party.serial === followed.serial && p.member === followed.member);
     const seat = target.route.seat;
     return {
@@ -152,13 +183,24 @@ async function frameCamera(page, lens) {
       entered: out.entered.slice(-8).map(p => p.route.seat.label), view: s.view(),
       tick: (sim.time - sim.startTime) / sim.steps, hudHidden: !!document.querySelector('.hud-hidden'),
     };
-  });
+  },arriving);
+  anchor.strip = strip;
+  if (arriving) {
+    const cabin = cabinOf(AIRCRAFT[anchor.type]);
+    const layout = overheads(cabin,anchor.deck);
+    const { locker } = layout.bySeat.get(cabin.seats.find(s=>s.label===anchor.seat));
+    anchor.box = { x:locker.x, z:-locker.aisle-locker.side*SHELF.front, side:locker.side };
+    for (const p of anchor.collecting) {
+      assert(locker.seats.some(s=>s.label===p.seat),'Expected adjacent slots under one panel');
+      p.key = carryOnKey(p.serial,p.member);
+    }
+  }
   record.flight ??= anchor.flight;
   for (const key of ['seed', 'flight', 'gate']) assert.equal(anchor[key], record[key], key);
   assert(Math.abs(anchor.time - start) < 1e-7, 'Lead-in clock drift');
   assert.equal(anchor.speed, 0);
   assert.equal(anchor.seat, record.target);
-  assert(anchor.blockers.length, seat + ' has no earlier arrivals to pass in this row');
+  if (!arriving) assert(anchor.blockers.length, seat + ' has no earlier arrivals to pass in this row');
   assert(anchor.hudHidden && anchor.tick > 0, 'Expected a paused cabin with a hidden HUD');
   await page.keyboard.press('Escape');
   await tick(1000);
@@ -213,7 +255,7 @@ async function frameCamera(page, lens) {
 }
 
 // Read poses at the interpolated drawing instant, including pauses.
-function sample({ step, tick, seats, still, film, detail }) {
+function sample({ step, tick, seats, still, film, detail, box, collecting }) {
   if (step) window.advanceTime(step);
   const app = window.__sfo, sim = app.sim(), { stage } = app;
   const time = app.time(), poseTime = time - tick;
@@ -222,14 +264,39 @@ function sample({ step, tick, seats, still, film, detail }) {
   const out = sim.terminals.outboundCabins.get(plane.visit);
   const row = {};
   for (const seat of seats) {
-    const { party, member } = out.entered.find(p => p.route.seat.label === seat);
-    const p = sim.terminals.onBoard(party.serial, member, poseTime).walker;
-    const phase = p.atBin !== undefined ? 'stowing' : p.waitingForRow ? 'waiting' : p.yieldingRow ? 'making room'
-      : p.atSeat !== undefined ? 'seated' : p.rise !== undefined ? 'entering row' : 'aisle';
-    row[seat] = { serial: party.serial, member, phase, x: p.x, y: p.y, floor: plane.alt + p.h, face: p.face, rise: p.rise, belt: p.belt,
+    const ticket = collecting ? collecting.find(p=>p.seat===seat) : out.entered.find(p=>p.route.seat.label===seat);
+    const { serial, member } = collecting ? ticket : { serial:ticket.party.serial, member:ticket.member };
+    const p = sim.terminals.onBoard(serial, member, poseTime)?.walker;
+    if (!p) throw Error(seat+' left the cabin before the end of the requested clip');
+    const phase = p.atBin !== undefined ? (collecting ? 'retrieving' : 'stowing') : p.waitingForRow ? 'waiting' : p.yieldingRow ? 'making room'
+      : p.atSeat !== undefined ? 'seated' : p.rise !== undefined ? (collecting ? 'leaving row' : 'entering row') : 'aisle';
+    row[seat] = { serial, member, phase, x: p.x, y: p.y, floor: plane.alt + p.h, face: p.face, rise: p.rise, belt: p.belt,
       bin: p.atBin, step: p.pivot?.progress, moving: p.walking };
   }
-  const meta = { time, poseTime, speed, row, seated: out.settled, exposure: stage.renderer.toneMappingExposure };
+  const meta = { time, poseTime, speed, row, seated: out?.settled, exposure: stage.renderer.toneMappingExposure };
+  if (box) {
+    // Read the transform actually submitted to the instanced material.
+    // In plan, the roof cutaway can omit a raised panel between uses.
+    stage.scene.traverseVisible(o => {
+      if (o.name !== 'locker-doors' || !o.isInstancedMesh) return;
+      for (let i=0; i<o.count; i++) {
+        const m = o.instanceMatrix.array, j = i*16;
+        if (Math.abs(m[j+12]-box.x) > .001 || Math.abs(m[j+14]-box.z) > .001) continue;
+        meta.doorAngle = Math.atan2(-box.side*m[j+6],m[j+5])*180/Math.PI;
+      }
+    });
+    meta.cases = {};
+    stage.scene.getObjectByName('cabin-travellers')?.traverseVisible(o => {
+      if (!o.userData.caseIds || !o.isInstancedMesh) return;
+      for (let i=0; i<o.count; i++) {
+        const ticket = collecting.find(p => p.key === o.userData.caseIds[i]);
+        if (!ticket) continue;
+        const m = o.instanceMatrix.array, j = i*16;
+        // Translation in metres. The case rotates around its own pivot.
+        meta.cases[ticket.seat] = { key:ticket.key, pose:Array.from(m.slice(j,j+16)) };
+      }
+    });
+  }
   const canvas = stage.renderer.domElement;
   const pixels = (source, type = 'image/png') => source.toDataURL(type, 0.98).split(',')[1];
   let crop;
@@ -247,15 +314,16 @@ async function take(page, name, writeFrame) {
   const camera = await frameCamera(page, cameras[name]);
   const frames = [];
   let pausedSample;
-  const { tick, blockers } = camera.anchor;
-  const seats = [...blockers, seat];
+  const { tick, blockers, box, collecting } = camera.anchor;
+  const seats = arriving ? collecting.map(p=>p.seat) : [...blockers, seat];
+  const scene = { tick, seats, box, collecting };
   await page.keyboard.press('Space');
   let prior = 0, count = 0;
   for (const ms of timeline) {
     const still = stills.has(ms);
     const film = !!writeFrame && ms < end && ms % (1000 / FPS) === 0;
     const detail = still && name === 'seat' && crop;
-    const frame = await page.evaluate(sample, { step: ms - prior, tick, seats, still, film, detail });
+    const frame = await page.evaluate(sample, { step: ms - prior, ...scene, still, film, detail });
     prior = ms;
     const { meta, view, png, jpeg } = frame;
     assert(Math.abs(meta.time - start - ms / 1000) < 1e-7, 'Playback drift at ' + ms);
@@ -263,9 +331,11 @@ async function take(page, name, writeFrame) {
     for (const key of Object.keys(camera.view)) assert(Math.abs(camera.view[key] - view[key]) < 1e-5, 'Camera drift in ' + key);
     if (ms === pause) {
       await page.keyboard.press('Space');
-      const paused = await page.evaluate(sample, { step: 750, tick, seats });
+      const paused = await page.evaluate(sample, { step: 750, ...scene });
       assert.equal(paused.meta.speed, 0);
       assert.deepEqual(paused.meta.row, meta.row);
+      assert.deepEqual(paused.meta.cases, meta.cases);
+      assert.equal(paused.meta.doorAngle, meta.doorAngle);
       assert.equal(paused.meta.time, meta.time);
       pausedSample = { ms, heldMs: 750, ...paused.meta };
       await page.keyboard.press('Space');
@@ -279,14 +349,24 @@ async function take(page, name, writeFrame) {
   await page.keyboard.press('Space');
   assert.equal(await page.evaluate(() => JSON.parse(window.render_game_to_text()).speed), 0);
   if (writeFrame) assert.equal(count, end * FPS / 1000);
-  assert.notEqual(frames[0].row[seat].phase, 'seated', 'Choose an earlier starting time');
-  for (const other of blockers) {
-    // On some flights the preceding traveler is still stowing a bag when
-    // recording begins. They must step out and return within the segment.
-    assert.notEqual(frames[0].row[other].phase, 'making room', 'Choose an earlier starting time');
-    assert(frames.some(f => f.row[other].phase === 'making room'), 'No exchange with ' + other + ' in this segment');
+  if (arriving) {
+    const names = camera.anchor.collecting.map(p=>p.seat);
+    for (const name of names) {
+      assert(frames.some(f=>f.row[name].phase === 'retrieving'), 'No retrieval for '+name);
+      assert.equal(frames.at(-1).row[name].phase,'aisle','Extend the clip to include both exits');
+    }
+    assert(frames.some(f=>f.doorAngle > 89), 'No fully opened hinge in this bank');
+    assert(frames.some(f=>names.every(s=>f.cases[s])), 'No two rollers visible together in the shared compartment');
+  } else {
+    assert.notEqual(frames[0].row[seat].phase, 'seated', 'Choose an earlier starting time');
+    for (const other of blockers) {
+      // On some flights the preceding traveler is still stowing a bag when
+      // recording begins. They must step out and return within the segment.
+      assert.notEqual(frames[0].row[other].phase, 'making room', 'Choose an earlier starting time');
+      assert(frames.some(f => f.row[other].phase === 'making room'), 'No exchange with ' + other + ' in this segment');
+    }
+    assert(Object.values(frames.at(-1).row).every(p => p.phase === 'seated'), 'The row did not settle. Increase --duration.');
   }
-  assert(Object.values(frames.at(-1).row).every(p => p.phase === 'seated'), 'The row did not settle. Increase --duration.');
   console.log(name, stills.size, 'stills,', count, 'video frames,', camera.quality.gpu);
   return { camera, frames, pausedSample };
 }

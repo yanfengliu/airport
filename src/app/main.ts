@@ -776,7 +776,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
         !prior.attached && prior.plane.visit.doorsClosed && eyeHeight(prior) < CEILING)) leaveCabin(prior);
     if (bridgeOpen !== cutBridges()) updateBridges();
     const offers = cabin && cabinOffers(sim, poseTime);
-    showCabin(cabin, cabinAngle, !!offers?.arriving, !!offers?.boarding);
+    showCabin(cabin, cabinAngle, !!offers?.arriving, !!offers?.boarding, poseTime);
     const fov = cabin ? THREE.MathUtils.lerp(64, normalFov, THREE.MathUtils.smoothstep(camera.distance, 7.2, 9.3)) : normalFov;
     if (stage.camera.fov !== fov) {
       stage.camera.fov = fov;

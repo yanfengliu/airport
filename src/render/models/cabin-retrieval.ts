@@ -1,12 +1,11 @@
 import type { CabinSeat } from '../../shared/cabin.ts';
 import type { Bay, Locker } from '../../shared/cabin-overheads.ts';
-import { CONFIG } from '../../sim/config.ts';
+import { collections } from '../../sim/terminal/cabin-collection.ts';
 import type { LandingCabin, Occupant } from '../../sim/terminal/cabin-traffic.ts';
 import { progress, type LidStroke } from './bin-lift.ts';
 
 interface FirstUse {
   rider: Occupant;
-  start: number;
   done: number;
 }
 
@@ -17,23 +16,17 @@ export function arrivingLids(cabin: LandingCabin, bays: ReadonlyMap<CabinSeat, B
   holdOpen: (seat: CabinSeat) => void) {
   const first = new Map<Locker, FirstUse>();
   const now = cabin.clock(time);
-  for (const party of cabin.parties) for (const rider of party.travellers) {
-    if (!rider.bagTime) continue;
-    const { seat, length } = rider.route;
-    const bay = bays.get(seat);
-    if (!bay) continue; // Another deck.
-    const done = rider.freeAt - length / CONFIG.turnaround.cabin.aisleSpeed;
-    const start = done - rider.bagTime;
-    if (start < (first.get(bay.locker)?.start ?? Infinity)) {
-      first.set(bay.locker, { rider, start, done });
-    }
+  for (const { rider, done } of collections(cabin)) {
+    const bay = bays.get(rider.route.seat);
+    if (bay && !first.has(bay.locker)) first.set(bay.locker, { rider, done });
   }
   // The active person supplies the exact hinge angle. After they
   // leave the aisle, the spring continues to hold the raised lid.
   for (const { rider, done } of first.values()) if (now >= done) holdOpen(rider.route.seat);
   return (rider: Occupant): LidStroke => {
     const bay = bays.get(rider.route.seat);
-    return bay && first.get(bay.locker)?.rider !== rider ? 'none' : 'raise';
+    const opening = bay && first.get(bay.locker);
+    return opening && opening.rider !== rider ? 'none' : 'raise';
   };
 }
 

@@ -162,6 +162,20 @@ try {
             (await page.isVisible('.inspector')) && (await page.innerText('.inspector')).includes(last.seat) && await openRoom());
           await page.click('.inspector [data-action="close"]');
         }
+      } else {
+        const first = page.locator('.door-order.collections [data-seat]').first();
+        if (await first.isVisible()) {
+          const label = await first.getAttribute('data-seat');
+          await first.click();
+          const same = await page.evaluate(label => {
+            const app = window.__sfo, entity = app.followingEntity();
+            const match = entity?.kind === 'person' && app.sim().terminals.onBoard(entity.serial,entity.member);
+            return match?.walker.inbound && match.walker.rider.route.seat.label === label && !!match.walker.rider.bagTime;
+          },label);
+          await check('the overhead bag strip follows its owner on arrival', !!same && await openRoom() &&
+            (await page.innerText('.inspector')).includes(label),label);
+          await page.click('.inspector [data-action="close"]');
+        }
       }
     } else await check(text + ' unavailable between flights', !live);
     const angle = action === 'boarding' ? 'aisle' : 'door';

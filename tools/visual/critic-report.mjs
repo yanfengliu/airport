@@ -1,6 +1,6 @@
 // The static report works from file://. Captured strings are text, never markup.
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { results } from './critic-result.ts';
 
 const labels = { fail:'Failed', warn:'Review', unavailable:'Unmeasured', pass:'Passed' };
@@ -33,25 +33,46 @@ export function aggregate(run,sections) {
   return { ...run,finished:new Date().toISOString(),verdict,summary,sections };
 }
 
-export function renderReport(report) {
+// Only link local, known media types in directories the operator supplied.
+// Never interpret a captured URL or tag as a path or HTML.
+function recording(dir,inputs,id) {
+  const key=({pictures:'replay',collection:'arrival',airport:'sweep'})[id] ?? id;
+  if (!dir || !['replay','arrival','sweep','controls','studio'].includes(key) || !inputs[key]) return ()=>'';
+  return (name,label) => {
+    if (!/^[a-zA-Z0-9_-]+\.(?:png|webm)$/.test(name)) return '';
+    const file=join(inputs[key],name), local=relative(dir,file);
+    if (isAbsolute(local) || !existsSync(file)) return '';
+    const href='./'+local.split(sep).map(encodeURIComponent).join('/');
+    return '<a href="'+esc(href)+'">'+esc(label)+'</a>';
+  };
+}
+
+export function renderReport(report,dir,inputs={}) {
   const { sections, summary, mode, source, finished } = report;
   const ordered = [...sections].sort((a,b)=>rank(a.verdict)-rank(b.verdict));
   const time = new Date(finished).toLocaleString('en-US',{dateStyle:'medium',timeStyle:'medium',timeZone:'America/Los_Angeles'});
   const tally = ({summary:s}) => order.filter(k=>s[k]).map(k=>`<b class="${k}">${s[k]} ${labels[k].toLowerCase()}</b>`).join(' ');
-  const result = f => `<div class="row" data-kind="${f.severity}"><b class="${f.severity}">${labels[f.severity]}</b>
-    <div><strong>${esc(f.check)}</strong><small>${esc(f.location)}</small></div>
+  const result = link => f => `<div class="row" data-kind="${f.severity}"><b class="${f.severity}">${labels[f.severity]}</b>
+    <div><strong>${esc(f.check)}</strong><small>${link(f.location.split(/\s/)[0],f.location) || esc(f.location)}</small></div>
     <div class="measurement">${esc(f.value)}</div>
     <div class="detail">${esc(f.tolerance)}${f.severity!=='pass' && f.suggestion ? '<p>'+esc(f.suggestion)+'</p>':''}
     ${f.severity!=='pass' && f.peaks?.length ? '<small>'+esc(f.peaks.slice(0,3).map(p=>p.part+' · '+p.time+' s').join(' / '))+'</small>':''}</div></div>`;
-  const content = s=>`<section id="${s.id}">
+  const content = s=>{
+    const link=recording(dir,inputs,s.id);
+    const movies=inputs.video && ['replay','arrival','pictures','collection'].includes(s.id)
+      ? ['wide','seat','oblique'].map(view=>link(view+'.webm',view[0].toUpperCase()+view.slice(1))).filter(Boolean) : [];
+    const row=result(link);
+    return `<section id="${s.id}">
     <header><h2>${esc(s.title)}</h2><span>${tally(s)}</span></header>
     ${s.coverage.length?'<div class="coverage">'+s.coverage.map(line=>'<div>'+esc(line)+'</div>').join('')+'</div>':''}
+    ${movies.length?'<div class="movies">Films &nbsp; '+movies.join(' · ')+'</div>':''}
     ${s.gpu?'<div class="coverage">'+esc(s.gpu)+'</div>':''}
-    ${[...s.findings].filter(f=>f.severity!=='pass').sort((a,b)=>rank(a.severity)-rank(b.severity)).map(result).join('')}
-    ${s.summary.pass?`<details class="checks"><summary>Inspect ${s.summary.pass} passed ${s.summary.pass===1?'check':'checks'}</summary>${s.findings.filter(f=>f.severity==='pass').map(result).join('')}</details>`:''}
+    ${[...s.findings].filter(f=>f.severity!=='pass').sort((a,b)=>rank(a.severity)-rank(b.severity)).map(row).join('')}
+    ${s.summary.pass?`<details class="checks"><summary>Inspect ${s.summary.pass} passed ${s.summary.pass===1?'check':'checks'}</summary>${s.findings.filter(f=>f.severity==='pass').map(row).join('')}</details>`:''}
     ${s.limits.length?'<details><summary>Scope and limits</summary>'+s.limits.map(line=>'<p>'+esc(line)+'</p>').join('')+'</details>':''}
     <a class="top" href="#report">Back to summary ↑</a>
   </section>`;
+  };
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark">
 <title>SFO · Simulation checks</title>
@@ -70,6 +91,7 @@ nav a{background:#101f2a;color:#edf5fb;padding:12px 16px;text-decoration:none;di
 nav a:hover{background:#203441}b{white-space:nowrap;font-size:.84rem;font-weight:600}b+b{margin-left:.65rem}
 .fail{color:#ff9288}.warn{color:#ffcc58}.pass{color:#7ee2be}.unavailable{color:#b7c7db}
 section{border-top:1px solid #577084;margin:2.2rem 0;padding-top:.35em}
+.movies{margin-bottom:.8rem;color:#d0e1ee}.movies a{padding:.4em .16em}
 .coverage{font-size:.9rem;color:#c5d7e4;margin-bottom:.85rem;overflow-wrap:anywhere}
 .row{display:grid;grid-template-columns:100px minmax(0,1fr) minmax(0,.67fr) minmax(0,1.15fr);gap:1rem;
 padding:13px 0;border-top:1px solid #24394a;overflow-wrap:anywhere}
@@ -86,9 +108,9 @@ padding:13px 0;border-top:1px solid #24394a;overflow-wrap:anywhere}
 ${ordered.map(content).join('')}<footer class="sub">Reproduce the full check with <code>npm run critique -- --full</code></footer></body></html>\n`;
 }
 
-export function writeReport(dir,report) {
+export function writeReport(dir,report,inputs) {
   mkdirSync(dir,{recursive:true});
-  for (const [name,body] of [['report.json',JSON.stringify(report,null,2)+'\n'],['index.html',renderReport(report)]]) {
+  for (const [name,body] of [['report.json',JSON.stringify(report,null,2)+'\n'],['index.html',renderReport(report,dir,inputs)]]) {
     const file=join(dir,name), next=file+'.'+process.pid+'.tmp';
     writeFileSync(next,body);
     renameSync(next,file);

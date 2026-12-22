@@ -28,15 +28,16 @@ const help = `npm run critique
   The default report goes to artifacts/critics/quick/index.html.
 npm run critique -- --full [--gallery DIR]
   Build, run all tests including the simulated days, sweep the airport,
-  exercise controls, measure performance, capture three 28-second films
-  and inspect their frames, the studio poses and three traffic peaks. Serial, local, headless. Uses the visual gate's
+  exercise controls, measure performance, film boarding and arrival from three angles,
+  inspect the studio poses and check three traffic peaks. Serial, local,
+  headless. Uses the visual gate's
   normal image retention policy. Writes artifacts/critics/index.html.
   Requires the normal development tools, GPU Chromium and Playwright FFmpeg.
-npm run critique -- [--out DIR] [--replay DIR [--video]] [--tests FILE]
+npm run critique -- [--out DIR] [--replay DIR] [--arrival DIR] [--video] [--tests FILE]
   [--experience DIR] [--sweep DIR] [--controls DIR] [--studio DIR] [--gallery DIR] [--roads]
   Read explicit existing captures. Use the experience directory with evidence.json.
   --roads runs the contact checks on this checkout. --gallery verifies the local
-  stream and, with --replay or --full, compares its flight build to the captures.
+  stream and, with a film or --full, compares its flight build to the captures.
   Pass the Vitest JSON reporter output for --tests. Never infers latest from dates.
   A failed measurement exits 1. Missing required evidence also fails a full run.
   Use --strict to fail on any warning or unmeasured item in any mode.`;
@@ -48,12 +49,12 @@ const receipt = dir => read(join(dir,'manifest.json'));
 const files = dir => existsSync(dir) ? readdirSync(dir) : [];
 const tests = () => readdirSync(join(root,'test'),{recursive:true}).filter(f=>f.endsWith('.test.ts')).map(f=>'test/'+f);
 const say = (...values) => console.log('[critique]',...values);
-const opts = Object.fromEntries(['out','tests','sweep','controls','experience','replay','studio','gallery'].map(k=>[k,{type:'string'}]));
+const opts = Object.fromEntries(['out','tests','sweep','controls','experience','replay','arrival','studio','gallery'].map(k=>[k,{type:'string'}]));
 for (const k of ['strict','help','full','video','roads']) opts[k]={type:'boolean'};
 const {values:args} = parseArgs({options:opts});
 if (args.help) { console.log(help); process.exit(0); }
-if (args.full && ['tests','sweep','controls','experience','replay','studio'].some(k=>args[k])) throw Error('Do not combine --full with existing evidence.');
-if (args.video && !args.full && !args.replay) throw Error('--video requires --replay DIR');
+if (args.full && ['tests','sweep','controls','experience','replay','arrival','studio'].some(k=>args[k])) throw Error('Do not combine --full with existing evidence.');
+if (args.video && !args.full && !args.replay && !args.arrival) throw Error('--video requires --replay DIR or --arrival DIR');
 const out = resolve(args.out ?? join(root,'artifacts/critics',args.full?'':'quick'));
 const started = new Date().toISOString(), stamp = started.replace(/[:.]/g,'-');
 const dir = join(out,'runs',stamp);
@@ -117,6 +118,12 @@ async function buildEvidence() {
     '--out',args.replay,'--views','seat,wide,oblique','--video',
     '--times','0,1.76,2.2,3.8,4.6,7,9,11.5,12,13,13.5,14,14.5,16,17.6,17.64,17.68,18,20,21,23,24,26,28',
   ]);
+  args.arrival=join(dir,'arrival');
+  await command('Shared bin replay','tools/visual/boarding-replay.mjs',[
+    '--out',args.arrival,'--arriving','--gate','F21','--seat','9G',
+    '--offset','0','--duration','17','--pause','6','--views','seat,wide,oblique','--video',
+    '--times','0,1,2,3,3.9,4.2,4.5,4.8,5,5.5,6,6.5,7,7.5,8,8.75,9.5,10,10.6,11,11.2,11.8,12,12.4,12.8,13,13.6,14,14.5,15,16,17',
+  ]);
 }
 
 if (args.full) await add('commands','Production run',async()=>{
@@ -126,7 +133,7 @@ if (args.full) await add('commands','Production run',async()=>{
     severity:c.code?'fail':'pass',tolerance:'Exit 0',suggestion:'See the corresponding measurements and command output.',
   })),['One process at a time'],['Reported durations include process startup.']);
 });
-for (const key of ['tests','sweep','controls','experience','replay','studio','gallery']) if (args[key]) {
+for (const key of ['tests','sweep','controls','experience','replay','arrival','studio','gallery']) if (args[key]) {
   run.inputs[key]=relative(root,resolve(args[key])).replaceAll('\\','/');
 }
 
@@ -143,15 +150,21 @@ await add('traffic','Road contacts and queues',()=>args.roads || args.full ? cri
 await need('studio','Materials, wardrobe and lighting',()=>read(join(args.studio,'report.json')));
 await need('tests','Simulation and regression tests',()=>testCoverage(read(args.tests),tests()));
 
-await need('replay','Live cabin and seat ownership',()=>{
-  const m = evidence.replay = receipt(args.replay);
-  captures.push(['Replay',m.build]);
-  return critiqueReplay(m);
-});
-await add('pictures','Camera, exposure and motion',async()=>{
-  if (!args.replay) return issue('Replay','unavailable','No replay','Run with --replay DIR --video or --full.');
-  return lens(args.replay,{video:args.video,allStills:true});
-});
+for (const [key,title,images,where] of [
+  ['replay','Boarding order and seat ownership','pictures','Boarding'],
+  ['arrival','Arriving passengers and their cases','collection','Arrival'],
+]) {
+  await need(key,title,()=>{
+    const m = evidence[key] = receipt(args[key]);
+    if (!!m.arriving !== (key==='arrival')) throw Error('Wrong flight direction for --'+key);
+    captures.push([where,m.build]);
+    return critiqueReplay(m);
+  });
+  await add(images,where+' camera, exposure and motion',async()=>{
+    if (!args[key]) return issue(where,'unavailable','No film','Run with --'+key+' DIR --video or --full.');
+    return lens(args[key],{video:args.video,allStills:true});
+  });
+}
 await need('experience','Controls, performance and recovery',()=>{
   const c = read(join(args.experience,'evidence.json'));
   captures.push(['Experience',c.assets]);
@@ -180,7 +193,7 @@ await need('controls','Mouse and keyboard checks',()=>{
 });
 if (args.gallery) await add('gallery','Latest gallery and boarding evidence',()=>{
   const build=args.full ? files(join(dist,'assets')).filter(f=>f.endsWith('.js')) :
-    args.replay ? evidence.replay?.build ?? [] : undefined;
+    args.replay || args.arrival ? evidence.replay?.build ?? evidence.arrival?.build ?? [] : undefined;
   return critiqueGallery(args.gallery,build);
 });
 if (captures.length) await add('build','Capture consistency',()=>{
@@ -196,6 +209,6 @@ if (captures.length) await add('build','Capture consistency',()=>{
   }),[captures.length+' browser records'],[args.full?'Build identity is compared with dist.':'Imported evidence may predate the current source revision.']);
 });
 const report=aggregate(run,reports);
-writeReport(out,report);
+writeReport(out,report,args);
 say(report.summary,join(out,'index.html'));
 if (report.summary.fail || args.strict && (report.summary.warn || report.summary.unavailable)) process.exitCode=1;
