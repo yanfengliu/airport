@@ -1,0 +1,237 @@
+import { DirectionalLight, DoubleSide, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, PerspectiveCamera, Raycaster, Vector3 } from 'three';
+import { describe, expect, it } from 'vitest';
+import { AircraftLayer, prepareFleet } from '../src/render/dynamic/aircraft-layer.ts';
+import { aircraftMotion } from '../src/render/dynamic/aircraft-motion.ts';
+import type { Stage } from '../src/render/stage.ts';
+import { modelFit, OWN_MODEL } from '../src/shared/airframe.ts';
+import { Aircraft } from '../src/sim/airside/aircraft.ts';
+import { approachPitch } from '../src/sim/airside/flight.ts';
+import { NOT_YET, type Visit } from '../src/sim/airside/flights.ts';
+import { CONFIG } from '../src/sim/config.ts';
+import { AIRCRAFT, AIRLINES, type AircraftType } from '../src/sim/fleet.ts';
+import { loadModelsFromDisk } from './helpers/models.ts';
+
+const types = Object.values(AIRCRAFT);
+const models = loadModelsFromDisk(types.map(t => modelFit(t)?.id ?? OWN_MODEL[t.id]));
+const fleet = prepareFleet(models);
+const layer = new AircraftLayer(models, [], fleet);
+function aircraft(type: AircraftType, id = 4) {
+  const visit = { landedAt: NOT_YET, airborneAt: NOT_YET, onBlockAt: NOT_YET, offBlockAt: NOT_YET } as Visit;
+  return new Aircraft(id, visit, type, AIRLINES[0]);
+}
+
+const part = (kind: string) => layer.group.getObjectByName('flight-' + kind) as InstancedMesh;
+function at(mesh: InstancedMesh, index = 0) {
+  const pose = new Matrix4();
+  mesh.getMatrixAt(index, pose);
+  return pose;
+}
+
+it('picks the actual main tyre and its shadow owner and clears both once the gear is tucked away', () => {
+  const a = aircraft(AIRCRAFT.A320), b = aircraft(AIRCRAFT.B77W, 9);
+  a.x = a.px = 80;
+  a.phase = b.phase = 'parked';
+  layer.update([a,b], 1);
+  const tyre = part('tyre');
+  expect(tyre.count).toBe(20);
+  for (const key of ['tyre','rim','leg','beam','inlet','flap','spoiler']) {
+    const m = part(key);
+    expect(m.castShadow && m.receiveShadow && m.visible).toBe(true);
+  }
+  const point = new Vector3().setFromMatrixPosition(at(tyre,tyre.count-1));
+  const shot = new Raycaster(point.clone().add(new Vector3(0,.44,12)), new Vector3(0,0,-1));
+  expect(shot.intersectObject(tyre,false)[0].instanceId).toBe(tyre.count-1);
+  expect(layer.pick(shot)?.id).toBe(b.id);
+  b.visit.airborneAt = 1;
+  b.phase = 'climb';
+  b.alt = b.palt = 800;
+  layer.update([b], 1, null, 30);
+  expect(layer.pick(shot)).toBeNull();
+  for (const key of ['tyre','rim','leg','beam','cover','wheelFar']) {
+    expect(part(key).count).toBe(0);
+    expect(part(key).visible).toBe(false);
+  }
+});
+
+it('keeps the rendered aircraft, shadows and wheel count through near, distant and off-axis cuts', () => {
+  const a = aircraft(AIRCRAFT.A388);
+  a.phase = 'parked';
+  const camera = new PerspectiveCamera(42,16/9,.1,12000);
+  const sun = new DirectionalLight();
+  sun.position.set(-20,50,30);
+  const stage = { camera, sun, renderer: { domElement: { height: 1440 } } } as Stage;
+  const draw = (x: number, distance: number) => {
+    camera.position.set(x,8,distance);
+    camera.lookAt(x,8,0);
+    layer.update([a],1,null,60,undefined,undefined,true,stage);
+    return ['tyre','wheelFar','fan','inletFar'].map(k => part(k).count);
+  };
+  expect(draw(0,120)).toEqual([22,0,4,0]);
+  expect(draw(0,4000)).toEqual([0,22,0,4]);
+  // Out of the camera, but a low sun may still project a visible shadow.
+  expect(draw(500,120)).toEqual([22,0,4,0]);
+  sun.position.x = sun.target.position.x = 500;
+  expect(draw(500,120)).toEqual([0,0,0,0]);
+  expect(draw(0,120)).toEqual([22,0,4,0]);
+});
+
+it('spools down, stays parked and starts in sequence on the simulation clock, including a seek back', () => {
+  const a = aircraft(AIRCRAFT.A320);
+  a.phase = 'parked';
+  a.visit.onBlockAt = 100;
+  const pair = (time: number) => {
+    layer.update([a],1,null,time);
+    return [at(part('fan')),at(part('fan'),1)];
+  };
+  expect(pair(100)).not.toEqual(pair(100.17));
+  const resting = pair(180);
+  expect(pair(203)).toEqual(resting);
+  a.phase = 'pushback';
+  a.visit.offBlockAt = 204;
+  const start = pair(211);
+  expect(start[0]).not.toEqual(resting[0]);
+  expect(start[1]).toEqual(resting[1]);
+  expect(pair(214)[1]).not.toEqual(resting[1]);
+  expect(pair(211)).toEqual(start);
+});
+
+it('tracks gear and speed brakes through approach, touchdown and go-around', () => {
+  const a = aircraft(AIRCRAFT.B789);
+  const motion = () => aircraftMotion(a, 1, 10, 0);
+  a.phase = 'approach';
+  a.alt = 600;
+  expect(motion().gear).toBe(1);
+  a.alt = 523;
+  expect(motion().gear).toBeCloseTo(.5,1);
+  a.alt = 60;
+  expect(motion()).toMatchObject({ gear: 0, flap: 1, spoilers: 0 });
+  a.phase = 'goAround';
+  a.climb = -2;
+  expect(motion()).toMatchObject({ gear: 0, flap: 1, spoilers: 0 });
+  a.climb = 8;
+  a.alt = 120;
+  expect(motion().gear).toBeCloseTo(.6,1);
+  a.alt = 500;
+  expect(motion()).toMatchObject({ gear: 1, flap: 0, spoilers: 0 });
+  a.phase = 'landing';
+  a.alt = 0;
+  a.visit.landedAt = 10;
+  expect(motion().spoilers).toBe(0);
+  a.visit.landedAt = 9.54;
+  expect(motion().spoilers).toBeCloseTo(.5,6);
+  a.visit.landedAt = 9;
+  expect(motion().spoilers).toBe(1);
+});
+
+it('settles a 777 truck rear axle first and only spins the nose hub after contact', () => {
+  const a = aircraft(AIRCRAFT.B77W);
+  a.phase = 'landing';
+  a.visit.landedAt = 100;
+  a.speed = 71;
+  const settle = (seconds: number) => {
+    a.along = CONFIG.approach.touchdownBeyondThreshold + 90 + a.speed*seconds;
+    a.pitch = Math.max(0,approachPitch(0)-CONFIG.flight.derotation*seconds);
+    layer.update([a],1,null,100+seconds);
+    const axles = [2,4,6].map(i => {
+      const m = at(part('tyre'),i), p = part('tyre').geometry.getAttribute('position');
+      const v = new Vector3();
+      let low = Infinity;
+      for (let j=0; j<p.count; j++) low = Math.min(low,v.fromBufferAttribute(p,j).applyMatrix4(m).y);
+      return low;
+    });
+    const nose = at(part('rim'),1);
+    // Relative hub orientation excludes the nose-down motion of the body.
+    const body = at(layer.group.getObjectByName('aircraft-B77W') as InstancedMesh);
+    nose.premultiply(body.invert());
+    return { axles, spin: Math.atan2(nose.elements[1],nose.elements[0]) };
+  };
+  const first = settle(0), half = settle(.25), level = settle(.5);
+  expect(first.axles[2]).toBeGreaterThan(.2);
+  expect(half.axles[2]).toBeGreaterThan(.05);
+  expect(half.axles[2]).toBeLessThan(first.axles[2]);
+  for (const y of [first.axles[0],half.axles[0],...level.axles]) expect(y).toBeCloseTo(.002,4);
+  expect(settle(2.8).spin).toBeCloseTo(0,5);
+  expect(settle(3).spin).toBeCloseTo(0,5);
+  expect(Math.abs(settle(3.1).spin)).toBeGreaterThan(.01);
+  expect(settle(3.21999).spin).toBeCloseTo(settle(3.22001).spin,2);
+});
+
+it('loads all twenty A380 main tyres while the nose remains high', () => {
+  const a = aircraft(AIRCRAFT.A388);
+  a.phase = 'landing';
+  a.visit.landedAt = 100;
+  a.pitch = approachPitch(0)-CONFIG.flight.derotation*CONFIG.dt;
+  layer.update([a],1,null,100+CONFIG.dt);
+  const tyre = part('tyre'), p = tyre.geometry.getAttribute('position'), v = new Vector3();
+  expect(tyre.count).toBe(22);
+  for (let i=0; i<tyre.count; i++) {
+    const m = at(tyre,i);
+    let low = Infinity;
+    for (let j=0; j<p.count; j++) low = Math.min(low,v.fromBufferAttribute(p,j).applyMatrix4(m).y);
+    if (i<2) expect(low).toBeGreaterThan(1);
+    else expect(low).toBeCloseTo(.002,4);
+  }
+});
+
+describe.each(types)('$id articulated gear', type => {
+  it('keeps ground travel and fan power continuous at the takeoff-to-climb boundary', () => {
+    const a = aircraft(type);
+    a.phase = 'takeoff';
+    const step = CONFIG.dt * CONFIG.runway.takeoffAccel[type.body];
+    while (a.speed+step < type.vRot+CONFIG.climb.liftOffOverRotation) a.speed += step;
+    const prior = aircraftMotion(a,1,60,0);
+    a.speed += step;
+    a.phase = 'climb';
+    a.visit.airborneAt = 60 + CONFIG.dt;
+    const first = aircraftMotion(a,0,60,0);
+    expect(first.power).toBeCloseTo(prior.power,8);
+    expect(first.travel).toBeCloseTo(prior.travel,8);
+    const lift = aircraftMotion(a,1,a.visit.airborneAt,0);
+    expect(lift.travel-first.travel).toBeCloseTo(a.speed*CONFIG.dt,8);
+    expect(lift.gear).toBe(0);
+    expect(aircraftMotion(a,1,64,0).travel).toBeCloseTo(aircraftMotion(a,1,65,0).travel,8);
+  });
+
+  it('has tucked the moving wheels and struts inside the actual shell before omitting them', () => {
+    const a = aircraft(type);
+    a.phase = 'climb';
+    a.visit.airborneAt = 0;
+    a.alt = a.palt = 130;
+    let lo = 0, hi = 20;
+    for (let k = 0; k < 15; k++) {
+      const mid = (lo+hi)/2;
+      if (aircraftMotion(a,1,mid,0).gear === 1) hi = mid;
+      else lo = mid;
+    }
+    layer.update([a],1,null,lo);
+    const body = layer.group.getObjectByName('aircraft-' + type.id) as InstancedMesh;
+    const material = new MeshBasicMaterial({ side: DoubleSide });
+    const masks: Mesh[] = [];
+    for (const mesh of [body,part('door')]) for (let j=0; j<mesh.count; j++) {
+      const mask = new Mesh(mesh.geometry,material);
+      mask.matrixWorld.copy(at(mesh,j));
+      masks.push(mask);
+    }
+    const ray = new Raycaster(new Vector3(),new Vector3(0,1,0));
+    const pt = new Vector3();
+    let protrusion = 0;
+    expect(part('tyre').count).toBeGreaterThan(0);
+    for (const name of ['tyre','leg','cover','beam','rim']) {
+      const m = part(name), p = m.geometry.getAttribute('position');
+      for (let i=0; i<m.count; i++) {
+        const matrix = at(m,i);
+        for (let j=0; j<p.count; j+=7) {
+          pt.fromBufferAttribute(p,j).applyMatrix4(matrix);
+          ray.ray.origin.set(pt.x,0,pt.z);
+          const hits = ray.intersectObjects(masks,false);
+          if (!hits.length) throw Error(name + ' outside aircraft shell');
+          protrusion = Math.max(protrusion, hits[0].point.y-pt.y, pt.y-hits[hits.length-1].point.y);
+        }
+      }
+    }
+    expect(protrusion).toBeLessThan(.01);
+    material.dispose();
+    layer.update([a],1,null,hi);
+    expect(part('tyre').count).toBe(0);
+  });
+});

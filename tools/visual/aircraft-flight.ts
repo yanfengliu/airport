@@ -1,0 +1,235 @@
+// One real arrival, turnaround and departure per type. Isolating the aircraft
+// keeps the fixture cheap without bypassing the tower, the path solver or any
+// takeoff/landing transitions. Every measurement below uses the submitted mesh.
+import { InstancedMesh, Matrix4 } from 'three';
+import { loadLayoutFromDisk } from '../../test/helpers/layout.ts';
+import { loadModelsFromDisk } from '../../test/helpers/models.ts';
+import { AircraftLayer } from '../../src/render/dynamic/aircraft-layer.ts';
+import { modelFit, OWN_MODEL } from '../../src/shared/airframe.ts';
+import { TaxiNet } from '../../src/sim/airfield/net.ts';
+import type { Aircraft, Phase } from '../../src/sim/airside/aircraft.ts';
+import { Airside } from '../../src/sim/airside/airside.ts';
+import { usableStands } from '../../src/sim/airside/stands.ts';
+import { SOUTHEAST_PLAN, WEST_PLAN } from '../../src/sim/airside/tower.ts';
+import { CONFIG } from '../../src/sim/config.ts';
+import { AIRCRAFT, type AircraftType } from '../../src/sim/fleet.ts';
+import { Rng } from '../../src/sim/rng.ts';
+import { buildSchedule } from '../../src/sim/schedule.ts';
+import { measureGlazing } from './aircraft-glazing.ts';
+import { clearance, fans, gearClearance, panelMotion, readSurface, silhouette, wheelRoll, wingSections, type Sections, type Surface } from './aircraft-mesh.ts';
+
+const dt = CONFIG.dt;
+const degrees = 180 / Math.PI;
+const pitch = (pose: Matrix4) => Math.asin(pose.elements[1]) * degrees;
+const peak = () => ({ value: 0, where: '' });
+function record(stat: ReturnType<typeof peak>, value: number, plane: Aircraft, now: number) {
+  if (value <= stat.value) return;
+  stat.value = value;
+  stat.where = plane.phase + ' at ' + plane.x.toFixed(0) + ', ' + plane.y.toFixed(0) + ' m · ' + now.toFixed(1) + ' s';
+}
+
+/** Perpendicular displacement of the main bogie centre divided by time. A
+ * constant-radius turn around an instantaneous centre on the axle gives 0. */
+export function lateralSpeed(from: Matrix4, to: Matrix4, axle: number, seconds: number) {
+  const a = from.elements, b = to.elements;
+  const dx = b[12] - a[12] + axle * (b[0] - a[0]);
+  const dz = b[14] - a[14] + axle * (b[2] - a[2]);
+  const x = a[0] + b[0], z = a[2] + b[2];
+  return Math.abs(dx * z - dz * x) / Math.hypot(x, z) / seconds;
+}
+
+/** Maximum movement of the origin, nose, tail or either wingtip at a step seam. */
+export function boundaryGap(a: Matrix4, b: Matrix4, type: AircraftType) {
+  const u = a.elements, v = b.elements;
+  const d = (i: number) => u[i] - v[i];
+  const distance = (i: number, r: number) => Math.hypot(d(12) + d(i) * r, d(13) + d(i+1) * r, d(14) + d(i+2) * r);
+  return Math.max(distance(0, 0), distance(0, type.length / 2), distance(0, -type.length / 2),
+    distance(8, type.span / 2), distance(8, -type.span / 2));
+}
+
+export function replayGap(a: Surface, b: Surface) {
+  if (a.points.length !== b.points.length || a.triangles.length !== b.triangles.length ||
+    a.triangles.some((v,i) => v !== b.triangles[i])) return Infinity;
+  let gap = 0;
+  for (let i = 0; i < a.points.length; i++) gap = Math.max(gap, a.points[i].distanceTo(b.points[i]));
+  return gap;
+}
+
+function fly(scene: Airside, layer: AircraftLayer, type: AircraftType) {
+  const body = layer.group.getObjectByName('aircraft-' + type.id);
+  if (!(body instanceof InstancedMesh)) throw new Error('Missing instanced body');
+  const phases = new Set<Phase>();
+  const m0 = new Matrix4(), m1 = new Matrix4(), prior = new Matrix4();
+  const seam = peak(), speed = peak(), pitchRate = peak(), taxiRate = peak(), slide = peak(), contact = peak();
+  let profile: ReturnType<typeof silhouette> | undefined;
+  let glazing: ReturnType<typeof measureGlazing> | undefined;
+  let previous: Phase | undefined, route = '';
+  let final: Sections | undefined, roll: Sections | undefined, parked: Sections | undefined;
+  let touches = 0, floor = Infinity, tail = Infinity;
+  let landed = NaN, touchPitch = NaN, touchNose = NaN, noseDown = NaN;
+  let lastMain = NaN, maxSink = 0, finalSink = 0;
+  let rotated = NaN, airborne = NaN, liftPitch = NaN, liftNose = NaN;
+  let engines: ReturnType<typeof fans> | undefined, repeat = NaN;
+  let wheels: ReturnType<typeof wheelRoll> | undefined;
+  let high = NaN, low = NaN, stowed = NaN, transitions = 0, lastGear = 0, gearStep = 0;
+  let steps = 0;
+  const scratch: Surface = { points:[],triangles:[] };
+  const draw = (a: Aircraft, alpha: number, m: Matrix4) => {
+    layer.update([a], alpha, null, scene.now - (1 - alpha) * dt);
+    if (!body.visible || body.count !== 1) throw new Error('Body missing in ' + a.phase);
+    body.getMatrixAt(0, m);
+    if (!m.elements.every(Number.isFinite)) throw new Error('Non-finite pose in ' + a.phase);
+    return m;
+  };
+  // Bound even a broken route to five simulated hours, with no wall clock or GPU.
+  for (; steps < 5 * 3600 / dt && !scene.totals.departed; steps++) {
+    scene.step(dt);
+    const a = scene.aircraft[0];
+    if (!a || a.phase === 'parked' && previous === a.phase) continue;
+    const { phase } = a, { now } = scene;
+    phases.add(phase);
+    draw(a, 0, m0);
+    draw(a, 1, m1);
+    if (previous) record(seam, boundaryGap(prior, m0, type), a, now);
+    prior.copy(m1);
+    const u = m0.elements, v = m1.elements;
+    record(pitchRate, Math.abs(pitch(m1) - pitch(m0)) / dt, a, now);
+    if (phase === 'approach' || phase === 'landing' || phase === 'takeoff' || phase === 'climb') {
+      const rate = Math.hypot(v[12] - u[12], v[14] - u[14]) / dt;
+      record(speed, Math.abs(rate - a.groundSpeed), a, now);
+    }
+    if (phase === 'taxiIn' || phase === 'taxiOut' || phase === 'pushback') {
+      const yaw = Math.atan2(u[2] * v[0] - u[0] * v[2], u[0] * v[0] + u[2] * v[2]);
+      record(taxiRate, degrees * Math.abs(yaw) / dt, a, now);
+      if (profile) record(slide, lateralSpeed(m0, m1, profile.gear.mainX, dt), a, now);
+    }
+
+    if (phase === 'landing' && previous === 'approach') {
+      landed = now;
+      touchPitch = pitch(m1);
+      route = a.runwayEnd + ' → ' + a.visit.stand;
+    }
+    if (phase === 'takeoff' && pitch(m1) > .1 && !Number.isFinite(rotated)) rotated = now;
+    if (phase === 'climb' && previous === 'takeoff') {
+      airborne = now;
+      liftPitch = pitch(m1);
+      route += ' → ' + a.runwayEnd;
+    }
+
+    // Inspect both ends of the touchdown and rotation, including frames
+    // between simulation ticks. On the ground each main truck must support
+    // the aircraft. In the air tail clearance is still relative to pavement.
+    const close = phase === 'approach' && a.alt < 12 || phase === 'landing' && now - landed <= 6 ||
+      phase === 'takeoff' && a.speed >= type.vRot - 5 || phase === 'climb' && now - airborne <= 1;
+    const stop = phase === 'parked' || phase === 'lineUp' && previous !== phase;
+    if (close || stop) {
+      for (const alpha of close ? [.5, 1] : [1]) {
+        const pose = close ? draw(a, alpha, new Matrix4()) : m1;
+        const needCuts = alpha===1 && (phase==='parked' || phase==='approach' && !final ||
+          phase==='landing' && (!profile || !roll));
+        const geometry = readSurface(layer.group,pose,scratch,needCuts);
+        const h = clearance(geometry, pose, type);
+        const alt = a.palt + alpha * (a.alt - a.palt);
+        touches++;
+        floor = Math.min(floor, h.floor);
+        tail = Math.min(tail, h.tail);
+        if (phase !== 'climb' || alt === 0) {
+          record(contact, Math.max(Math.abs(h.left - alt), Math.abs(h.right - alt),
+            Math.abs(pitch(pose)) < .01 ? Math.abs(h.nose - alt) : 0), a, now);
+        }
+        if (phase === 'approach' || now === landed) {
+          const main = Math.min(h.left, h.right);
+          if (Number.isFinite(lastMain)) {
+            const sink = (lastMain - main) / (dt / 2);
+            maxSink = Math.max(maxSink, sink);
+            if (lastMain <= 1) finalSink = Math.max(finalSink, sink);
+          }
+          lastMain = main;
+        }
+        if (alpha !== 1) continue;
+        if (phase === 'approach' && !final) final = wingSections(geometry, type);
+        if (now === landed) touchNose = h.nose;
+        if (phase === 'landing' && !Number.isFinite(noseDown) && h.nose < .025) {
+          noseDown = now - landed;
+          profile = silhouette(geometry, type);
+        }
+        if (phase === 'landing' && now - landed >= 2 && !roll) roll = wingSections(geometry, type);
+        if (phase === 'parked') {
+          profile = silhouette(geometry, type);
+          glazing = measureGlazing(body.geometry,type);
+          parked = wingSections(geometry, type);
+        }
+        if (now === airborne) liftNose = h.nose;
+      }
+    }
+    if (phase === 'climb' && profile && (now - airborne <= 24 || a.alt >= 700 && !Number.isFinite(high))) {
+      // Mid-tick samples expose binary gear hiding even when the terminal
+      // state is clean. The distance is in the body frame, independent of altitude.
+      for (const alpha of [.5, 1]) {
+        const h = gearClearance(readSurface(layer.group,draw(a,alpha,new Matrix4()),scratch,false),profile);
+        const fraction = h.gear / profile.belly;
+        if (now - airborne <= 24) {
+          if (fraction > .035 && fraction < .55) transitions++;
+          const rise = Math.min(.55, fraction);
+          gearStep = Math.max(gearStep, Math.abs(rise - lastGear));
+          lastGear = rise;
+        }
+        if (alpha === 1 && a.alt >= 700) {
+          high = a.alt;
+          low = h.floor;
+          stowed = fraction;
+        }
+      }
+    }
+    if (phase === 'takeoff' && a.speed >= 30 && !engines) {
+      // Irregular intervals avoid aliasing RPM to a single regularly sampled angle.
+      const poses: Matrix4[] = [];
+      const samples = [.19, .263, .353, .19].map(t => {
+        const pose = draw(a, t, new Matrix4());
+        poses.push(pose);
+        return readSurface(layer.group,pose);
+      });
+      engines = fans(samples, type);
+      const p = poses[0].elements, q = poses[1].elements;
+      wheels = wheelRoll(samples[0], samples[1], type.length, Math.hypot(p[12]-q[12], p[14]-q[14]));
+      repeat = Math.max(replayGap(samples[0], samples[3]), boundaryGap(poses[0], poses[3], type));
+    }
+    previous = phase;
+  }
+  return {
+    id: type.id, route, phases: [...phases], departed: scene.totals.departed, steps, profile, glazing, engines, wheels, repeat,
+    seam, speed, pitchRate, taxiRate, slide, contact, touches, floor, tail,
+    touchPitch, touchNose, noseDown, maxSink, finalSink, rotation: airborne - rotated, liftPitch, liftNose, high, low, stowed, transitions, gearStep,
+    flaps: parked && final ? panelMotion(parked, final, 'flaps') : NaN,
+    spoilers: final && roll ? panelMotion(final, roll, 'spoilers') : NaN,
+  };
+}
+
+export type AircraftEvidence = ReturnType<typeof fly>;
+
+export function observeAircraft() {
+  const types = Object.values(AIRCRAFT);
+  const model = (type: AircraftType) => modelFit(type)?.id ?? OWN_MODEL[type.id];
+  const models = loadModelsFromDisk(types.map(model));
+  const layer = new AircraftLayer(models);
+  const field = loadLayoutFromDisk().airfield;
+  const net = new TaxiNet(field);
+  const usable = usableStands(net, [...WEST_PLAN.arrivals, ...SOUTHEAST_PLAN.arrivals],
+    [...WEST_PLAN.departures, ...WEST_PLAN.longDepartures, ...SOUTHEAST_PLAN.departures]);
+  const stands = field.stands.filter(s => usable.span.has(s.id)).map(s => ({ ...s, span: usable.span.get(s.id)! }));
+  const rng = new Rng(3);
+  const schedule = buildSchedule(rng.fork('schedule'), stands,
+    { visits: CONFIG.visitsPerDay, conflicts: usable.conflicts, parkingSpan: usable.parkingSpan });
+  const data: AircraftEvidence[] = [], missing: string[] = [];
+  for (const type of types) {
+    const visit = schedule.filter(r => r.type === type.id && r.arr > 12 * 3600)
+      .sort((a,b) => (a.dep - a.arr) - (b.dep - b.arr))[0];
+    if (!visit || !models.has(model(type))) {
+      missing.push(type.id + (visit ? ' missing fitted model' : ' missing rotation'));
+      continue;
+    }
+    const scene = new Airside(net, usable, [visit], rng.fork('airside'), visit.arr - 600);
+    data.push(fly(scene, layer, type));
+  }
+  return { data, missing };
+}

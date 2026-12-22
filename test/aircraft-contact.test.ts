@@ -41,33 +41,40 @@ describe.each(['fitted', 'procedural'])('%s aircraft over the runway', source =>
     aircraft.pheading = aircraft.heading = 1.3;
     const mesh = layer.group.getObjectByName('aircraft-' + type.id) as THREE.InstancedMesh;
     const matrix = new THREE.Matrix4();
-    function sample(alpha: number): number {
-      layer.update([aircraft], alpha);
+    function sample(alpha: number, elapsed = 0): number {
+      layer.update([aircraft], alpha, null, elapsed);
       expect(mesh.count).toBe(1);
       mesh.getMatrixAt(0, matrix);
       const alt = aircraft.palt + (aircraft.alt - aircraft.palt) * alpha;
       let rear = Infinity, nose = Infinity, tail = Infinity, lowest = Infinity;
-      for (const part of layer.group.children as THREE.InstancedMesh[]) {
-        if (!part.count) continue;
+      const inverse = matrix.clone().invert();
+      layer.group.traverseVisible(part => {
+        if (!(part instanceof THREE.InstancedMesh) || !part.count) return;
         const vertices = part.geometry.getAttribute('position');
-        const m = new THREE.Matrix4();
-        part.getMatrixAt(0, m);
-        expect(m.elements).toEqual(matrix.elements);
-        const v = new THREE.Vector3();
-        for (let i = 0; i < vertices.count; i++) {
-          v.fromBufferAttribute(vertices, i);
-          const x = v.x, tyre = v.y < 0.25;
-          const h = v.applyMatrix4(m).y;
-          lowest = Math.min(lowest, h);
-          if (x < -0.2 * type.length) tail = Math.min(tail, h);
-          else if (tyre && x > 0.25 * type.length) nose = Math.min(nose, h);
-          else if (tyre) rear = Math.min(rear, h);
+        const m = new THREE.Matrix4(), v = new THREE.Vector3();
+        for (let index = 0; index < part.count; index++) {
+          part.getMatrixAt(index, m);
+          if (part.parent === layer.group) expect(m.elements).toEqual(matrix.elements);
+          for (let i = 0; i < vertices.count; i++) {
+            const h = v.fromBufferAttribute(vertices,i).applyMatrix4(m).y;
+            // The moving trucks share the body's frame, not its local pivots.
+            v.applyMatrix4(inverse);
+            lowest = Math.min(lowest, h);
+            if (v.x < -0.2 * type.length) tail = Math.min(tail, h);
+            else if (v.y < .25 && v.x > .25 * type.length) nose = Math.min(nose, h);
+            else if (v.y < .25) rear = Math.min(rear, h);
+          }
         }
-      }
+      });
       const pitch = Math.asin(matrix.elements[1]);
       expect(lowest).toBeGreaterThanOrEqual(0);
       expect(Number.isFinite(tail)).toBe(true);
       expect(tail).toBeGreaterThan(0.1);
+      if (elapsed > 0) {
+        expect(rear).toBe(Infinity);
+        expect(nose).toBe(Infinity);
+        return pitch;
+      }
       expect(Math.abs(rear - alt)).toBeLessThan(0.004);
       expect(nose - rear).toBeGreaterThanOrEqual(0.15 * type.length * Math.sin(pitch) - 0.001);
       if (pitch === 0) {
@@ -102,6 +109,7 @@ describe.each(['fitted', 'procedural'])('%s aircraft over the runway', source =>
     }
     expect(prior).toBeGreaterThan(4 * Math.PI / 180);
     aircraft.phase = 'climb';
+    aircraft.visit.airborneAt = 0;
     aircraft.ppitch = aircraft.pitch;
     aircraft.alt = 1.5;
     for (let step = 0; step <= 10; step++) {
@@ -113,6 +121,7 @@ describe.each(['fitted', 'procedural'])('%s aircraft over the runway', source =>
     aircraft.pitch = 0.27;
     aircraft.alt = 100;
     expect(sample(1)).toBeCloseTo(aircraft.pitch, 5);
+    if (source === 'fitted') expect(sample(1, 30)).toBeCloseTo(aircraft.pitch, 5);
   });
 });
 

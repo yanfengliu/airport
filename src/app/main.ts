@@ -806,7 +806,7 @@ export async function start(assets: Assets, requestedTime: number, seed: number,
     // A door is less than a pixel wide at the opening distance. Use the fleet
     // meshes until the view can resolve individual openings and ramp crews.
     const apronDetail = !!world || camera.distance < 3000;
-    aircraftLayer.update(sim.airside.aircraft, owed / CONFIG.dt, lamps, poseTime, rampJob, cut, apronDetail);
+    aircraftLayer.update(sim.airside.aircraft, owed / CONFIG.dt, lamps, poseTime, rampJob, cut, apronDetail, stage);
     gseLayer.group.visible = apronDetail;
     if (apronDetail) gseLayer.update(sim.airside.aircraft, poseTime, owed / CONFIG.dt, camera.distance, rampJob);
     bridgeLayer.update(sim.airside.aircraft, sim.time + owed);

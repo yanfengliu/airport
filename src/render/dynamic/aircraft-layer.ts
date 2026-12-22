@@ -15,7 +15,12 @@ import { cabinOf } from '../../shared/cabin.ts';
 import { OWN_MODEL, modelFit } from '../../shared/airframe.ts';
 import { buildAircraftGeometry, lightsOf, type AircraftGeometry } from '../models/aircraft.ts';
 import { fittedJet } from '../models/aircraft-variants.ts';
-import { paintedMaterial, type Models } from '../models/library.ts';
+import { deployedTreads, fitMechanisms, type AircraftRig } from '../models/aircraft-rig.ts';
+import { aircraftFinish } from '../models/aircraft-skin.ts';
+import type { Models } from '../models/library.ts';
+import type { Stage } from '../stage.ts';
+import { VisibleSpace } from '../visible-space.ts';
+import { AircraftArticulation } from './aircraft-articulation.ts';
 import { RunwayContact } from './runway-contact.ts';
 
 /** Phases in which an aircraft has its engines running, and so its beacon flashing. */
@@ -49,11 +54,12 @@ export function prepareFleet(models: Models) {
       // left), its middle on the aircraft's point, and scaled to the type's length, span and height.
       const lights = lightsOf(type);
       const geometry = fittedJet(model, type, fit, lights);
-      const contact = new RunwayContact(geometry, type.length);
+      const rig = fitMechanisms(geometry, type);
+      const contact = new RunwayContact(deployedTreads(rig), type.length, geometry);
       const attributes = Object.entries(geometry.attributes).map(([name, a]) => ({ name, array: a.array, size: a.itemSize }));
       const bound = geometry.boundingSphere!;
       const sphere = [...bound.center.toArray(), bound.radius];
-      entries.push([type.id, { id: fit.id, lights, contact, attributes, index: geometry.index!.array, sphere }] as const);
+      entries.push([type.id, { id: fit.id, lights, contact, rig, attributes, index: geometry.index!.array, sphere }] as const);
     }
   }
   return new Map(entries);
@@ -68,6 +74,7 @@ interface TypeMeshes {
   ids: number[];
   lights: AircraftGeometry['lights'];
   contact: RunwayContact;
+  rig?: AircraftRig;
   cutaway?: boolean;
 }
 
@@ -91,6 +98,8 @@ export class AircraftLayer {
   private readonly colour = new THREE.Color();
   private readonly lamp = new THREE.Vector3();
   private readonly roomFrame = new THREE.Group();
+  private readonly hardware?: AircraftArticulation;
+  private readonly visible = new VisibleSpace();
   private room?: { key: string; owner: number; interior: CabinRoom };
 
   get cabinLockers() {
@@ -104,6 +113,10 @@ export class AircraftLayer {
     this.roomFrame.matrixAutoUpdate = false;
     this.roomFrame.visible = false;
     this.group.add(this.roomFrame);
+    if (fleet.size) {
+      this.hardware = new AircraftArticulation(CAPACITY * fleet.size);
+      this.group.add(this.hardware.group);
+    }
     const bodyMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.12, envMapIntensity: 0.9 });
     const liveryMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.1, envMapIntensity: 0.9 });
     const painted = new Map<string, THREE.Material>();
@@ -118,7 +131,7 @@ export class AircraftLayer {
         geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3().fromArray(sphere), sphere[3]);
         // The livery slots: listed for Polyfork's, named 'livery' in our own.
         const livery = LIVERY_SLOTS[id] ?? (model.info.parts ?? []).flatMap((name, slot) => (name === 'livery' ? [slot] : []));
-        if (!painted.has(id)) painted.set(id, paintedMaterial(livery));
+        if (!painted.has(id)) painted.set(id, aircraftFinish(livery));
         const body = new THREE.InstancedMesh(geometry, painted.get(id)!, CAPACITY);
         body.count = 0;
         body.castShadow = true;
@@ -128,7 +141,7 @@ export class AircraftLayer {
         body.name = `aircraft-${type.id}`;
         body.setColorAt(0, this.colour.set(0xffffff));
         this.group.add(body);
-        this.meshes.set(type.id, { body, livery: null, ids: [], lights, contact });
+        this.meshes.set(type.id, { body, livery: null, ids: [], lights, contact, rig: jet.rig });
         continue;
       }
       const geometry = buildAircraftGeometry(type);
@@ -187,7 +200,7 @@ export class AircraftLayer {
         livery.count = 0;
         this.group.add(livery);
       }
-      entry = { body, livery, ids: [], lights: ordinary.lights, contact: ordinary.contact, cutaway: inside };
+      entry = { body, livery, ids: [], lights: ordinary.lights, contact: ordinary.contact, rig: ordinary.rig, cutaway: inside };
       this.meshes.set(key, entry);
     }
     return entry;
@@ -213,9 +226,13 @@ export class AircraftLayer {
    * Place every aircraft; `alpha` is how far the frame is between the last two simulation steps.
    * With `lights`, each aircraft also shows its navigation lights, beacon, strobes and landing light.
    */
-  update(aircraft: readonly Aircraft[], alpha: number, lights: Lights | null = null, now = 0, rampJob?: RampJobLookup, cut?: CabinCut, doors = true): void {
+  update(aircraft: readonly Aircraft[], alpha: number, lights: Lights | null = null, now = 0, rampJob?: RampJobLookup, cut?: CabinCut,
+    doors = true, stage?: Stage): void {
     this.displayed.clear();
     this.roomFrame.visible = false;
+    this.hardware?.begin();
+    if (stage) this.visible.begin(stage);
+    const focal = stage ? stage.camera.projectionMatrix.elements[5]*stage.renderer.domElement.height/2 : Infinity;
     for (const entry of this.meshes.values()) entry.ids.length = 0;
     for (const a of aircraft) {
       if (a.phase === 'gone') continue;
@@ -226,6 +243,17 @@ export class AircraftLayer {
       this.displayed.set(a.id, entry);
       this.pose(a, alpha, this.matrix);
       entry.body.setMatrixAt(index, this.matrix);
+      if (entry.rig) {
+        const p = this.position;
+        const radius = Math.hypot(a.type.length/2,a.type.span/2,a.type.height)+3;
+        if (!stage || this.visible.contains(p.x,-p.z,p.y,radius)) {
+          const v = stage?.camera.matrixWorldInverse.elements;
+          // Nearest possible depth. An oblique view of the wingtip can be
+          // much closer than the aircraft's centre.
+          const depth = v ? -(v[2]*p.x+v[6]*p.y+v[10]*p.z+v[14])-radius : 1;
+          this.hardware!.place(a, entry.rig, this.matrix, alpha, now, focal/Math.max(1,depth));
+        }
+      }
       if (cut && this.room && entry.cutaway) {
         this.roomFrame.visible = true;
         this.roomFrame.matrix.copy(this.matrix);
@@ -241,6 +269,7 @@ export class AircraftLayer {
       } else entry.body.setColorAt(index, this.colour);
       if (lights) this.addLights(lights, entry.lights, a);
     }
+    this.hardware?.end();
     for (const entry of this.meshes.values()) {
       for (const mesh of entry.livery ? [entry.body, entry.livery] : [entry.body]) {
         mesh.count = entry.ids.length;
@@ -284,11 +313,11 @@ export class AircraftLayer {
 
   /** The aircraft drawn under a ray, if any: its id and how far along the ray it was hit. */
   pick(raycaster: THREE.Raycaster): { id: number; distance: number } | null {
-    let best: { id: number; distance: number } | null = null;
+    let best = this.hardware?.pick(raycaster) ?? null;
     if (this.room && this.roomFrame.visible) {
       const hits = raycaster.intersectObject(this.roomFrame, true);
       const first = hits.find(h => h.object.visible);
-      if (first) best = { id: this.room.owner, distance: first.distance };
+      if (first && (!best || first.distance < best.distance)) best = { id: this.room.owner, distance: first.distance };
     }
     for (const entry of this.meshes.values()) {
       if (!entry.ids.length) continue;
